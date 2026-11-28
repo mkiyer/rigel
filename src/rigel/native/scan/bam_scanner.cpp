@@ -260,8 +260,9 @@ void BamScanner::Worker::scan_template(QnameGroup& group) {
     if (records.empty()) return;
 
     // NH counts a template's pair alignments, and an aligner writes a mate's record in each; a mate reported in fewer
-    // records means the aligner truncated its output (counted). A template none of whose primary or secondary records
-    // is eligible reports no alignment to compare NH with.
+    // records means the aligner truncated its output, or the template's records sit in two places in a BAM that is
+    // not collated, each run read as a template (counted). A template none of whose primary or secondary records is
+    // eligible reports no alignment to compare NH with.
     int32_t n_r1 = 0, n_r2 = 0;
     for (const auto& r : records)
         if (!r.is_supplementary()) ++(r.is_read1() ? n_r1 : n_r2);

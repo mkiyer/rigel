@@ -5,6 +5,15 @@ All notable changes to Rigel will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **The NH warning names both of its causes.** A template whose NH exceeds the records reported for a mate is
+  either a truncated aligner output or a read pair whose records sit in two places in a BAM that is not
+  collated, which is then counted once in each place. The warning now says so and asks for
+  `samtools collate`; it used to name truncation alone.
+
 ## [0.8.0] - 2026-11-26
 
 The calibration stage — how a library's unspliced fragments are separated into genomic DNA and RNA

@@ -164,8 +164,10 @@ def _log_hit_verdicts(stats: PipelineStats) -> None:
     }
     if stats.n_nh_above_reported:
         logger.warning(
-            "%d templates carry an NH above the records reported for a mate, so their multiplicity is "
-            "read from the alignments present; STAR reports every alignment with --outSAMmultNmax -1",
+            "%d templates carry an NH above the records reported for a mate. Either the aligner truncated its "
+            "output, and the multiplicity is read from the alignments present (STAR reports every alignment with "
+            "--outSAMmultNmax -1), or a read pair's records sit in two places in a BAM that is not collated, and the "
+            "pair is counted once in each (collate the BAM with samtools collate)",
             stats.n_nh_above_reported,
         )
     if not any(rejected.values()):

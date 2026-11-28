@@ -19,6 +19,7 @@ The toy reference, 0-based half-open:
 
 from __future__ import annotations
 
+import logging
 from functools import partial
 
 import pysam
@@ -27,7 +28,7 @@ from _bam_builder import R1_FWD, R1_REV, R2_FWD, R2_REV, SECONDARY, record, writ
 from _index_builder import build_index
 
 from rigel.config import BamScanConfig, EMConfig, PipelineConfig
-from rigel.pipeline import run_pipeline, scan_and_buffer
+from rigel.pipeline import _log_hit_verdicts, run_pipeline, scan_and_buffer
 
 GENOME = 20_000
 SUPPLEMENTARY = 0x800
@@ -813,6 +814,34 @@ def test_an_nh_above_the_records_reported_is_counted(index, tmp_path):
     stats = _scan(tmp_path, index, records)
     assert stats.n_nh_above_reported == 1
     assert stats.n_multimapper_groups == 1 and stats.n_multimapper_alignments == 3
+
+
+def test_a_read_pair_written_in_two_places_is_counted_in_each_and_the_warning_says_to_collate(
+    index, tmp_path, caplog
+):
+    """One template's two alignments (NH 2) written apart, another template between them, in a BAM that is not
+    collated, as STAR's unsorted output can write a chimeric multimapper. The scan reads each run of the name as a
+    template, so the pair is counted twice and each run's NH is above its records. The warning names both causes, a
+    truncated output and a pair split in an output that is not collated, and says to collate."""
+    records = (
+        _pair("split", 1010, "100M", 1100, "100M", nh=2)
+        + _pair("between", 2150, "100M", 2250, "100M")
+        + _pair("split", 1500, "100M", 1600, "100M", nh=2, secondary=True)
+    )
+    header = {"HD": {"VN": "1.6", "SO": "unsorted"}, "SQ": [{"SN": "chr1", "LN": GENOME}]}
+    path = str(tmp_path / "split.bam")
+    with pysam.AlignmentFile(path, "wb", header=header) as out:
+        for r in records:
+            out.write(r)
+    stats, _strand, _buffer, _payload = scan_and_buffer(path, index, BamScanConfig(total_threads=1))
+    assert stats.n_fragments == 3, (
+        "the split pair is one fragment in each place, beside the pair between"
+    )
+    assert stats.n_nh_above_reported == 2
+    with caplog.at_level(logging.WARNING, logger="rigel.pipeline"):
+        _log_hit_verdicts(stats)
+    warning = " ".join(r.getMessage() for r in caplog.records if r.name == "rigel.pipeline")
+    assert "truncated" in warning and "two places" in warning and "samtools collate" in warning
 
 
 def test_the_aligners_pairing_is_not_read(index, tmp_path):
