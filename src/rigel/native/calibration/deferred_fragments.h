@@ -66,6 +66,20 @@ struct DeferredFragments {
     /// `(ref, start, end, align_strand, sj_strand, observed_introns, hypotheses)`, compared as Python compares
     /// tuples (a prefix sorts first). Returns -1, 0 or 1; placements equal here deposit identically.
     int compare_placements(std::size_t a, std::size_t b) const noexcept;
+    /// `compare_placements` across two banks: placement `a` of `A` against placement `b` of `B`.
+    static int compare_placements(const DeferredFragments& A, std::size_t a, const DeferredFragments& B,
+                                  std::size_t b) noexcept;
+    /// The canonical order between record `ra` of `A` and record `rb` of `B`: the sequence of their placements'
+    /// `compare_placements` keys, a prefix sorting first, then their (nm, clip). Records that tie on both are
+    /// identical, so the order is total.
+    static bool record_less(const DeferredFragments& A, std::size_t ra, const DeferredFragments& B,
+                            std::size_t rb) noexcept;
+
+    /// Copy record `r` of `from`, every placement, onto this bank as one record.
+    void copy_record(const DeferredFragments& from, std::size_t r);
+
+    /// Release every array's spare capacity.
+    void shrink_to_fit();
 
     /// Forget every record, keeping the capacity (the set's per-fragment scratch).
     void clear();
@@ -73,9 +87,8 @@ struct DeferredFragments {
     /// Concatenate `other`, shifting its offsets. The order is not canonical until `canonicalise` runs.
     void merge_from(const DeferredFragments& other);
 
-    /// Reorder the records into the specification's canonical order: a record's key is the sequence of its
-    /// placements' `compare_placements` keys, a prefix sorting first, then their (nm, clip). Records that tie on
-    /// both are identical, so the order is total. Idempotent: the export calls it on banks already sorted.
+    /// Reorder the records into the specification's canonical order (`record_less`). Idempotent: the export calls
+    /// it on banks already sorted.
     void canonicalise();
 
 private:
@@ -90,6 +103,40 @@ private:
         return std::array{&b.placement_offsets, &b.observed_intron_offsets, &b.hypothesis_offsets,
                           &b.hypothesis_intron_offsets};
     }
+};
+
+/// The scan's held records as its workers wrote them, read in canonical order without being merged into one bank.
+///
+/// `parts` are the banks the scan's accumulator sets filled, taken whole; `order` is the canonical sequence of
+/// (part, record), so `slice(r0, r1)` copies out exactly the records a merged, `canonicalise`d bank would hold at
+/// [r0, r1). A deep library's side buffer is then held once, not once per merge, sort and export, and the second
+/// pass reads it a slice at a time.
+class DeferredBank {
+public:
+    DeferredBank() = default;
+    /// Take `parts` and order their records canonically; each part's spare capacity is released first.
+    explicit DeferredBank(std::vector<DeferredFragments> parts);
+
+    std::size_t n_records() const noexcept { return order_.size(); }
+    std::size_t n_placements() const noexcept { return n_placements_; }
+    std::size_t n_hypotheses() const noexcept { return n_hypotheses_; }
+    /// The records held on two or more placements, which `qc.deferred_multiple_placements` counts.
+    std::size_t n_multi_placement() const noexcept { return n_multi_placement_; }
+
+    /// Records [r0, r1) of the canonical order as one bank, offsets from 0.
+    DeferredFragments slice(std::size_t r0, std::size_t r1) const;
+
+private:
+    // A record is (part, index) packed into one word: the part in the high bits, the record in the low ones. A scan
+    // hands over a part per worker per reference holding held records, so a genome of thousands of contigs read by
+    // tens of workers can pass 2^16 parts; 24 bits address 16.7 M parts, and the 40 left 1.1e12 records in one part,
+    // beyond any library. The constructor refuses either overflow.
+    static constexpr int kRecordBits = 40;
+    std::vector<DeferredFragments> parts_;
+    std::vector<std::uint64_t>     order_;
+    std::size_t                    n_placements_ = 0;
+    std::size_t                    n_hypotheses_ = 0;
+    std::size_t                    n_multi_placement_ = 0;
 };
 
 }  // namespace rigel::accumulator

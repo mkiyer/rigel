@@ -992,6 +992,15 @@ class ResourceConstants:
     #: large enough that each block's native call spreads over the threads.
     share_block_rows: int = 1 << 20
 
+    #: Held records the second pass scores, draws and drains at once (``second_pass.drain_held``). Each record's
+    #: score reads only pass one and itself, the draw is one stream with one running sum and each reference deposits
+    #: in canonical order, so the slice sets memory only, never a bit. A record is a few placements and hypotheses, and
+    #: scoring holds about two dozen arrays over them, about 2 kB a record, so a slice of this many records holds about
+    #: half a GB however deep the library: a deep library's side buffer can run to tens of millions of records, most of
+    #: them multimappers, and scored whole its temporaries were more than twice the bank. A resource choice, not a
+    #: measured optimum.
+    held_records_per_slice: int = 1 << 18
+
     #: Read size when the index digests its input files.
     digest_chunk_bytes: int = 1 << 20
 

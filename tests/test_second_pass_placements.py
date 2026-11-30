@@ -119,7 +119,7 @@ def _scored(scanned):
         regions=regions,
         sj=sj,
     )
-    d = payload.deferred
+    d = payload.deferred.materialise()
     multi = np.flatnonzero(np.diff(d.placement_offsets) > 1)
     runs = d.record_hypothesis_offsets
     return payload, scores, multi, runs, region_types, sj
@@ -169,7 +169,7 @@ def one_density_one_copy_masked(tmp_path_factory):
 
 def test_the_fixture_holds_every_multimapper_on_its_two_placements(three_to_one):
     payload = three_to_one[0]
-    d = payload.deferred
+    d = payload.deferred.materialise()
     assert payload.qc.deferred_multiple_placements == N_MULTI
     assert int((np.diff(d.placement_offsets) == 2).sum()) == N_MULTI
     assert payload.qc.deferred_undetermined_gap == 0, (
@@ -205,7 +205,7 @@ def test_the_draw_follows_the_placement_scores_and_the_drain_deposits_where_it_d
     sd = np.sqrt(N_MULTI * 0.75 * 0.25)
     assert abs(chr1 - 0.75 * N_MULTI) < 4.0 * sd, f"{chr1} of {N_MULTI} drawn to chr1 against 0.75"
     drained = drain(payload, choices, region_types=region_types, sj=sj)
-    d = payload.deferred
+    d = payload.deferred.materialise()
 
     def exon(ref: int) -> int:  # the first exon region of each contig
         return int(payload.ref_region_offsets[ref]) + 1

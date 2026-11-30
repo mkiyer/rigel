@@ -204,7 +204,9 @@ nb::dict BamScanner::build_result() {
     // The QC denominators, the side buffer and the umbrella census go through the exporters the bindings use, so the
     // payload and the bound accumulators share their keys.
     cal["qc"] = qc_dict(set.total_counters());
-    cal["deferred"] = deferred_dict(set.total_deferred());
+    // The side buffer stays native, its records where the workers wrote them and read in canonical order a slice
+    // at a time (`DeferredBank`): a deep library's bank is held once, never merged, sorted and exported whole.
+    cal["deferred"] = nb::cast(set.take_deferred());
     cal["gap_resolution"] = gap_census_dict(set.total_gap_census());
     cal["n_strand_columns"] = static_cast<int>(kNStrandColumns);
     cal["max_length"] = partition_.max_length;

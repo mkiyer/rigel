@@ -390,7 +390,9 @@ def scanned(tmp_path_factory):
 def _record(payload, start: int):
     """The one held record whose clipped extent begins at ``start``."""
     matches = [
-        i for i in range(payload.deferred.n_fragments) if int(payload.deferred.start[i]) == start
+        i
+        for i in range(payload.deferred.n_fragments)
+        if int(payload.deferred.materialise().start[i]) == start
     ]
     assert len(matches) == 1, f"expected exactly one held record starting at {start}, got {matches}"
     return matches[0]
@@ -398,7 +400,7 @@ def _record(payload, start: int):
 
 def _hypotheses(payload, i: int):
     """Record ``i``'s hypotheses as ``(implied introns, implied strand)``."""
-    d = payload.deferred
+    d = payload.deferred.materialise()
     return [
         ([tuple(p) for p in d.hypothesis_introns_of(h).tolist()], int(d.hypothesis_sj_strand[h]))
         for h in range(int(d.hypothesis_offsets[i]), int(d.hypothesis_offsets[i + 1]))

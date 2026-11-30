@@ -451,7 +451,7 @@ def test_two_candidates_implying_different_introns_are_deferred(scenario):
     # And they are held, not dropped: the bank carries as many fragments as the counter claims, with
     # both paths on each, which is what makes them recoverable in the second pass.
     assert payload.deferred.n_fragments == payload.qc.deferred_undetermined_gap
-    assert int(np.diff(payload.deferred.hypothesis_offsets).min()) >= 2
+    assert int(np.diff(payload.deferred.materialise().hypothesis_offsets).min()) >= 2
 
 
 def test_a_retained_intron_isoform_alone_is_enough_to_defer(scenario):
@@ -485,8 +485,8 @@ def test_a_retained_intron_isoform_alone_is_enough_to_defer(scenario):
     # because cutting nothing is the statement that the gap is real template.
     empty = [
         h
-        for h in range(payload.deferred.n_hypotheses)
-        if payload.deferred.hypothesis_introns_of(h).size == 0
+        for h in range(payload.deferred.materialise().n_hypotheses)
+        if payload.deferred.materialise().hypothesis_introns_of(h).size == 0
     ]
     assert len(empty) == payload.deferred.n_fragments, (
         "exactly one hypothesis per held fragment must be the empty (unspliced) path"

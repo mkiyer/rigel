@@ -74,12 +74,10 @@ inline nanobind::dict gap_census_dict(const accumulator::GapCensus& census) {
 }
 
 /// The deferred queue as the CSR `Tally.deferred_arrays()` specifies: same keys, same dtype (int64 throughout), same
-/// canonical order. Every array is copied out, since a later canonicalise may reseat the vectors under a numpy view.
-inline nanobind::dict deferred_dict(const accumulator::DeferredFragments& deferred) {
+/// canonical order. The bank's vectors move into the arrays, so it is consumed.
+inline nanobind::dict deferred_dict(accumulator::DeferredFragments&& deferred) {
     nanobind::dict out;
-    const auto put = [&out](const char* name, const std::vector<int64_t>& v) {
-        out[name] = vec_to_ndarray(std::vector<int64_t>(v));
-    };
+    const auto put = [&out](const char* name, std::vector<int64_t>& v) { out[name] = vec_to_ndarray(std::move(v)); };
     put("placement_offsets", deferred.placement_offsets);
     put("ref", deferred.ref);
     put("start", deferred.start);
@@ -95,6 +93,12 @@ inline nanobind::dict deferred_dict(const accumulator::DeferredFragments& deferr
     put("nm", deferred.nm);
     put("clip", deferred.clip);
     return out;
+}
+
+/// The bank's arrays as fresh numpy arrays, the bank left whole: a copy, since a later canonicalise may reseat its
+/// vectors under a numpy view.
+inline nanobind::dict deferred_dict(const accumulator::DeferredFragments& deferred) {
+    return deferred_dict(accumulator::DeferredFragments(deferred));
 }
 
 }  // namespace rigel

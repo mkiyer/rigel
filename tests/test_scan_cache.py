@@ -21,7 +21,7 @@ import pytest
 from rigel import scan_payload
 from rigel.calibration.region_arrays import RegionArrays
 from rigel.calibration.splice_graph import EDGE_KIND_CONTIGUOUS, EDGE_KIND_SJ
-from rigel.scan_payload import AccumulatorPayload
+from rigel.scan_payload import AccumulatorPayload, NativeDeferred
 
 #: The scan cache is an instrument's helper (`scripts/design/_scan_cache.py`), imported by name as the instruments
 #: import it.
@@ -103,7 +103,10 @@ def round_trip(scanned, tmp_path: Path) -> tuple:
 
 def _assert_round_trip(before, after, name: str) -> None:
     """``after`` is ``before``: an array by dtype, shape and content, a dataclass by type and then field by
-    field over ``dataclasses.fields`` at whatever depth it nests, anything else by type and value."""
+    field over ``dataclasses.fields`` at whatever depth it nests, anything else by type and value. The scan's native
+    side buffer is compared by its arrays, which are what the cache holds."""
+    if isinstance(before, NativeDeferred):
+        before = before.materialise()
     if isinstance(before, np.ndarray):
         assert isinstance(after, np.ndarray), f"{name} came back as {type(after).__name__}"
         assert after.dtype == before.dtype, f"{name} dtype moved"
@@ -160,7 +163,7 @@ class TestTheCachedTallyIsTheScannedTally:
         )
         assert isinstance(cache.payload.deferred, DeferredFragments)
         for field in dataclasses.fields(DeferredFragments):
-            before = getattr(original.deferred, field.name)
+            before = getattr(original.deferred.materialise(), field.name)
             after = getattr(cache.payload.deferred, field.name)
             assert after.dtype == np.int64 == before.dtype, f"deferred.{field.name} dtype moved"
             assert np.array_equal(after, before), f"deferred.{field.name} content moved"
@@ -436,18 +439,19 @@ class TestTheKeyRefusesAMovedIndex:
         nested bank: renaming a ``ScanQC`` field would let a stale cache be accepted and then fail deep in
         ``_payload_from_parts`` with a bare ``TypeError``.
 
-        Tested one level down on each of the three nested banks, because the claim is that each bank is
-        covered, and a recursion that skipped one would still recurse.
+        Tested one level down on each of the four nested banks, because the claim is that each bank is
+        covered, and a recursion that skipped one would still recurse. A bank is found as the reader finds it,
+        through a union: the side buffer is arrays or the scan's native bank, and the drain's report is optional.
         """
 
         before = payload_schema_digest()
         names = set(_schema_names())
         banks = {
-            name: cls
+            name: scan_cache._nested_dataclass(cls)
             for name, cls in _payload_field_types().items()
-            if dataclasses.is_dataclass(cls)
+            if scan_cache._nested_dataclass(cls) is not None
         }
-        assert set(banks) == {"qc", "deferred", "gap_resolution"}, (
+        assert set(banks) == {"qc", "deferred", "gap_resolution", "drain"}, (
             f"the payload's nested banks are {sorted(banks)}; a new one must join this gate deliberately "
             f"rather than by a recursion that happens to reach it"
         )

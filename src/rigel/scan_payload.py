@@ -355,6 +355,34 @@ class DeferredFragments:
             )
         return cls(**arrays)
 
+    @property
+    def n_multi_placement(self) -> int:
+        """The records held on two or more placements, which ``qc.deferred_multiple_placements`` counts."""
+        return int((np.diff(self.placement_offsets) > 1).sum())
+
+    def slice(self, r0: int, r1: int) -> DeferredFragments:
+        """Records ``[r0, r1)`` as one bank whose offsets start at 0: views, the offsets rebased."""
+        if not 0 <= r0 <= r1 <= self.n_fragments:
+            raise IndexError(f"slice [{r0}, {r1}) of a bank of {self.n_fragments} records")
+        p0, p1 = int(self.placement_offsets[r0]), int(self.placement_offsets[r1])
+        o0, o1 = int(self.observed_intron_offsets[p0]), int(self.observed_intron_offsets[p1])
+        h0, h1 = int(self.hypothesis_offsets[p0]), int(self.hypothesis_offsets[p1])
+        i0, i1 = int(self.hypothesis_intron_offsets[h0]), int(self.hypothesis_intron_offsets[h1])
+        return DeferredFragments(
+            placement_offsets=self.placement_offsets[r0 : r1 + 1] - p0,
+            **{name: getattr(self, name)[p0:p1] for name in DEFERRED_RECORD_FIELDS},
+            observed_intron_offsets=self.observed_intron_offsets[p0 : p1 + 1] - o0,
+            observed_introns=self.observed_introns[2 * o0 : 2 * o1],
+            hypothesis_offsets=self.hypothesis_offsets[p0 : p1 + 1] - h0,
+            hypothesis_sj_strand=self.hypothesis_sj_strand[h0:h1],
+            hypothesis_intron_offsets=self.hypothesis_intron_offsets[h0 : h1 + 1] - i0,
+            hypothesis_introns=self.hypothesis_introns[2 * i0 : 2 * i1],
+        )
+
+    def materialise(self) -> DeferredFragments:
+        """The whole bank as arrays: itself."""
+        return self
+
     def observed_introns_of(self, p: int) -> np.ndarray:
         """Placement ``p``'s observed introns as a ``[k, 2]`` view; cut under every hypothesis."""
         lo, hi = int(self.observed_intron_offsets[p]), int(self.observed_intron_offsets[p + 1])
@@ -364,6 +392,44 @@ class DeferredFragments:
         """Hypothesis ``h``'s implied introns as a ``[k, 2]`` view; empty ⇒ the unspliced hypothesis."""
         lo, hi = int(self.hypothesis_intron_offsets[h]), int(self.hypothesis_intron_offsets[h + 1])
         return self.hypothesis_introns[2 * lo : 2 * hi].reshape(hi - lo, 2)
+
+
+class NativeDeferred:
+    """The side buffer as the scan hands it over: native (``rigel.native.DeferredBank``), its records where the scan's
+    workers wrote them, read in canonical order a slice at a time.
+
+    A deep library holds millions of records here, most of them multimappers on repeated loci (the rDNA, 7SL). Kept
+    native, the bank is never merged, sorted and exported whole, nor held in Python as int64 arrays: :meth:`slice`
+    copies records ``[r0, r1)`` out as a validated :class:`DeferredFragments`, and the second pass reads it a slice
+    at a time. :meth:`materialise` copies every record out, a design tool's read and never the pipeline's.
+    """
+
+    __slots__ = ("_bank",)
+
+    def __init__(self, bank) -> None:
+        self._bank = bank
+
+    @property
+    def n_fragments(self) -> int:
+        return int(self._bank.n_records)
+
+    @property
+    def n_placements(self) -> int:
+        return int(self._bank.n_placements)
+
+    @property
+    def n_hypotheses(self) -> int:
+        return int(self._bank.n_hypotheses)
+
+    @property
+    def n_multi_placement(self) -> int:
+        return int(self._bank.n_multi_placement)
+
+    def slice(self, r0: int, r1: int) -> DeferredFragments:
+        return DeferredFragments.from_dict(self._bank.slice(int(r0), int(r1)))
+
+    def materialise(self) -> DeferredFragments:
+        return self.slice(0, self.n_fragments)
 
 
 def _int64_columns(deferred: dict[str, Any], names: list[str]) -> dict[str, np.ndarray]:
@@ -472,8 +538,9 @@ class AccumulatorPayload:
     deposited_lengths: np.ndarray
 
     #: The side buffer: exactly the fragments the two ``qc.deferred_*`` counters count, so
-    #: ``deposited + deferred_* + dropped_* == offered``.
-    deferred: DeferredFragments
+    #: ``deposited + deferred_* + dropped_* == offered``. Native as the scan hands it over (:class:`NativeDeferred`),
+    #: arrays when built from them (a test, a cached scan); either is read a slice at a time.
+    deferred: DeferredFragments | NativeDeferred
     #: How each gap was resolved — its own axis, cutting across the splice census.
     gap_resolution: GapCensus
 
@@ -696,10 +763,14 @@ def _length_banks(
     return pool_lengths.reshape(N_FRAGMENT_POOLS, max_length + 1), deposited_lengths
 
 
-def _held_fragments(cal: dict[str, Any], qc: ScanQC) -> tuple[DeferredFragments, GapCensus]:
+def _held_fragments(
+    cal: dict[str, Any], qc: ScanQC
+) -> tuple[DeferredFragments | NativeDeferred, GapCensus]:
     """The side buffer and the gap census. The bank must hold exactly the fragments the held counters count (a
-    truncated cache would arrive short), and the census's deferred classes must sum to its counter."""
-    deferred = DeferredFragments.from_dict(cal["deferred"])
+    truncated cache would arrive short), and the census's deferred classes must sum to its counter. The scan hands its
+    bank over native (:class:`NativeDeferred`); a dict of the bank's arrays is adopted as they are."""
+    bank = cal["deferred"]
+    deferred = DeferredFragments.from_dict(bank) if isinstance(bank, dict) else NativeDeferred(bank)
     held = qc.deferred_undetermined_gap + qc.deferred_multiple_placements
     if deferred.n_fragments != held:
         raise ValueError(
@@ -708,10 +779,9 @@ def _held_fragments(cal: dict[str, Any], qc: ScanQC) -> tuple[DeferredFragments,
             f"and the fragments they count must be the same population, or the second pass silently "
             f"drains a different one."
         )
-    multi = np.diff(deferred.placement_offsets) > 1
-    if int(multi.sum()) != qc.deferred_multiple_placements:
+    if deferred.n_multi_placement != qc.deferred_multiple_placements:
         raise ValueError(
-            f"the deferred bank holds {int(multi.sum())} multi-placement records but "
+            f"the deferred bank holds {deferred.n_multi_placement} multi-placement records but "
             f"qc.deferred_multiple_placements is {qc.deferred_multiple_placements}."
         )
     gap_resolution = GapCensus.from_dict(cal["gap_resolution"])
@@ -782,5 +852,6 @@ __all__ = [
     "AccumulatorPayload",
     "DeferredFragments",
     "GapCensus",
+    "NativeDeferred",
     "ScanQC",
 ]

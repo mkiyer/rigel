@@ -208,7 +208,8 @@ public:
     // What the worker found, merged into the scanner's once the BAM is read
     BamScanStats stats;
     StrandObservations strand_obs;
-    const AccumulatorSet& accumulators() const { return *acc_set_; }
+    /// The worker's accumulator set, handed over: the merge takes its held records whole and frees the rest with it.
+    std::unique_ptr<AccumulatorSet> take_accumulators() { return std::move(acc_set_); }
 
 private:
     /// One placement waiting for the offer: offsets into the arenas, resolved to pointers once nothing more grows.
@@ -595,7 +596,9 @@ void BamScanner::merge_workers(std::vector<std::unique_ptr<Worker>>& workers) {
     for (auto& w : workers) {
         stats_.merge_from(w->stats);
         strand_obs_.merge_from(w->strand_obs);
-        acc_set_->merge_from(w->accumulators());
+        // Taken, not copied: the worker's held records join the scanner's bank as they are, and its set is freed
+        // here rather than when the scan returns.
+        acc_set_->merge_from(std::move(*w->take_accumulators()));
     }
 }
 

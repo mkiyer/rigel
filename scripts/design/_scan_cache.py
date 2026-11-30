@@ -54,7 +54,7 @@ from rigel.config import PipelineConfig
 from rigel.index import TranscriptIndex
 from rigel.native import Accumulator
 from rigel.pipeline import drain_side_buffer, library_fl_models
-from rigel.scan_payload import AccumulatorPayload
+from rigel.scan_payload import AccumulatorPayload, NativeDeferred
 
 logger = logging.getLogger(__name__)
 
@@ -441,6 +441,8 @@ def write_scan_cache(
     scalars: dict[str, object] = {}
     for field in dataclasses.fields(AccumulatorPayload):
         value = getattr(payload, field.name)
+        if isinstance(value, NativeDeferred):  # the side buffer as the scan hands it over, copied out as arrays
+            value = value.materialise()
         if isinstance(value, np.ndarray):
             arrays[field.name] = np.ascontiguousarray(value)
         elif dataclasses.is_dataclass(value):
@@ -611,10 +613,10 @@ def _payload_from_parts(arrays: dict, scalars: dict) -> AccumulatorPayload:
     types = _payload_field_types()
     kwargs: dict[str, object] = {}
     for field in dataclasses.fields(AccumulatorPayload):
-        nested = types.get(field.name)
+        nested = _nested_dataclass(types.get(field.name))
         if field.name in arrays:
             kwargs[field.name] = arrays[field.name]
-        elif dataclasses.is_dataclass(nested):
+        elif nested is not None and scalars.get(field.name) is not None:  # a bank, not an absent optional one
             recorded = scalars[field.name]
             kwargs[field.name] = nested(
                 **{

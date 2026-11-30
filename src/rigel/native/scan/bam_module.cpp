@@ -321,6 +321,26 @@ void bind_held_bank(nb::module_& m) {
              nb::arg("hypothesis_sj_strand"), nb::arg("hypothesis_intron_offsets"), nb::arg("hypothesis_introns"));
 }
 
+/// The scan's side buffer as it hands it over (`DeferredBank`): its records stay native and are read a slice at a
+/// time in canonical order, each slice the arrays `deferred_dict` names.
+void bind_deferred_bank(nb::module_& m) {
+    using accumulator::DeferredBank;
+    nb::class_<DeferredBank>(m, "DeferredBank")
+        .def_prop_ro("n_records", [](const DeferredBank& b) { return static_cast<int64_t>(b.n_records()); })
+        .def_prop_ro("n_placements", [](const DeferredBank& b) { return static_cast<int64_t>(b.n_placements()); })
+        .def_prop_ro("n_hypotheses", [](const DeferredBank& b) { return static_cast<int64_t>(b.n_hypotheses()); })
+        .def_prop_ro("n_multi_placement",
+                     [](const DeferredBank& b) { return static_cast<int64_t>(b.n_multi_placement()); })
+        .def(
+            "slice",
+            [](const DeferredBank& b, int64_t r0, int64_t r1) {
+                if (r0 < 0 || r1 < r0) throw std::out_of_range("DeferredBank.slice: need 0 <= r0 <= r1");
+                return deferred_dict(b.slice(static_cast<size_t>(r0), static_cast<size_t>(r1)));
+            },
+            nb::arg("r0"), nb::arg("r1"),
+            "Records [r0, r1) of the canonical order, as the arrays of one bank whose offsets start at 0.");
+}
+
 void bind_scanner(nb::module_& m) {
     nb::exception<UnpairedRecordError>(m, "UnpairedRecordError", PyExc_ValueError);
     nb::class_<BamScanner>(m, "BamScanner")
@@ -473,6 +493,7 @@ NB_MODULE(_bam_impl, m) {
     m.attr("PLACE_SJ") = static_cast<int>(accumulator::kPlaceSj);
 
     bind_held_bank(m);
+    bind_deferred_bank(m);
     bind_accumulator(m);
     bind_scanner(m);
     bind_annotation_writer(m);

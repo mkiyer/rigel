@@ -33,6 +33,7 @@ from .scan_payload import (
     ADDITIVE_AXES,
     AccumulatorPayload,
     DrainQC,
+    NativeDeferred,
 )
 from .types import Strand
 
@@ -41,12 +42,14 @@ if TYPE_CHECKING:
 
 
 __all__ = [
+    "HeldDrain",
     "HeldScores",
     "HypothesisTerms",
     "PlacementPath",
     "choose_hypotheses",
     "combine_factors",
     "drain",
+    "drain_held",
     "score_held_fragments",
     "strand_terms",
 ]
@@ -138,6 +141,12 @@ def strand_terms(*, align: int, implied_strand: int, rna_sense_frac: float) -> t
     return float(spliced[0]), float(genomic[0])
 
 
+def _whole(deferred):
+    """The side buffer as arrays, for the functions that read it whole: a native bank copied out, arrays as they are.
+    The pipeline reads it a slice at a time instead (:func:`drain_held`)."""
+    return deferred.materialise() if isinstance(deferred, NativeDeferred) else deferred
+
+
 def _expand(starts: np.ndarray, counts: np.ndarray) -> np.ndarray:
     """The flat indices ``starts[i] + k`` for ``0 ≤ k < counts[i]``, run after run."""
     counts = np.asarray(counts, dtype=np.int64)
@@ -224,7 +233,9 @@ def combine_factors(
     return scores, bool(undecided[0])
 
 
-def resolve_intron_lookups(payload, accumulators) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def resolve_intron_lookups(
+    payload, accumulators, deferred=None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Answer, one reference at a time, the two questions the scoring loop asks of each hypothesis intron.
 
     Which annotated junction it is, if any (the kernel's own ``Accumulator.sj_edge_ids``), and the local boundary
@@ -232,9 +243,10 @@ def resolve_intron_lookups(payload, accumulators) -> tuple[np.ndarray, np.ndarra
     reference rather than per intron, which on a deep library is millions of numpy calls.
 
     Returns three arrays over the flat hypothesis-intron axis (``hypothesis_intron_offsets`` indexes it): the
-    payload's sj id or -1, and the range's two ends, local to the reference.
+    payload's sj id or -1, and the range's two ends, local to the reference. ``deferred`` is the slice of the bank
+    asked about, the whole bank by default.
     """
-    d = payload.deferred
+    d = _whole(payload.deferred) if deferred is None else deferred
     n_intron = int(d.hypothesis_introns.shape[0]) // 2
     sj_of = np.full(n_intron, -1, dtype=np.int64)
     first_of = np.zeros(n_intron, dtype=np.int64)
@@ -511,7 +523,9 @@ def _held_bank(deferred) -> NativeHeldBank:
 @dataclass(frozen=True, slots=True)
 class _HeldScorer:
     """What scoring the held fragments reads beyond the fragments themselves: the length laws, the strand fraction,
-    the pass-one tallies' derived terms and the per-reference accumulators (:func:`score_held_fragments`)."""
+    the pass-one tallies' derived terms and the per-reference accumulators. Built once per payload; :meth:`score`
+    scores one slice of the bank, and every record's score reads only pass one and the record itself, so the bank
+    scores the same whole or a slice at a time."""
 
     payload: AccumulatorPayload
     rna_pmf: np.ndarray
@@ -526,11 +540,6 @@ class _HeldScorer:
     clip_price: float
     junction_strands: np.ndarray
     accumulators: _Accumulators
-    #: over the flat hypothesis-intron axis: each intron's sj id or -1, and its distinguishing boundary range
-    sj_of: np.ndarray
-    first_of: np.ndarray
-    last_of: np.ndarray
-    intron_offsets: np.ndarray
 
     @classmethod
     def build(
@@ -545,8 +554,6 @@ class _HeldScorer:
         region_types = coarse_type_array(regions.signature)
         region_support = observable_contained_eff_length(regions, fl_models.global_pmf)
         mismatch_price, clip_price = sequence_log_penalties(payload.mismatch_rate)
-        accumulators = _Accumulators(payload, region_types, sj)
-        sj_of, first_of, last_of = resolve_intron_lookups(payload, accumulators)
         return cls(
             payload=payload,
             rna_pmf=fl_models.rna_pmf,
@@ -558,18 +565,30 @@ class _HeldScorer:
             mismatch_price=mismatch_price,
             clip_price=clip_price,
             junction_strands=np.asarray(sj.strand, dtype=np.int64),
-            accumulators=accumulators,
-            sj_of=sj_of,
-            first_of=first_of,
-            last_of=last_of,
-            intron_offsets=np.asarray(payload.deferred.hypothesis_intron_offsets, dtype=np.int64),
+            accumulators=_Accumulators(payload, region_types, sj),
         )
 
-    def reads(self) -> tuple[np.ndarray, _Paths]:
+    def score(self, d) -> HeldScores:
+        """Every hypothesis of the bank slice ``d`` scored, combined over each record's whole run, every placement's
+        hypotheses at once."""
+        terms = self.terms(d)
+        per_record = np.diff(d.placement_offsets)
+        multi = per_record > 1
+        with np.errstate(divide="ignore"):
+            factors = [
+                (np.log(terms.length_likelihood), None),
+                (np.log(terms.strand), None),
+                (terms.sequence, multi),
+                (np.log(terms.placement_abundance), multi),
+                (np.log(terms.density), None),
+            ]
+        score, undecided = _combine_runs(d.record_hypothesis_offsets, factors)
+        return HeldScores(score=score, terms=terms, n_undecided=int(undecided.sum()))
+
+    def reads(self, d) -> tuple[np.ndarray, _Paths]:
         """Every hypothesis's ``L`` (``Accumulator.length_under``) and every placement's :class:`PlacementPath`
         (``Accumulator.placement_masses``), the deposit's own reads, one batch per reference."""
         payload = self.payload
-        d = payload.deferred
         bank = _held_bank(d)
         length = np.zeros(d.n_hypotheses, dtype=np.int64)
         n_objects = np.zeros(d.n_placements, dtype=np.int64)
@@ -597,15 +616,15 @@ class _HeldScorer:
             kinds[at], ids[at] = batch_kinds, batch_ids
         return length, _Paths.from_objects(payload, offsets, kinds, ids, self.junction_strands)
 
-    def terms(self) -> HypothesisTerms:
+    def terms(self, d) -> HypothesisTerms:
         """Every hypothesis's factors; the placement's own terms (``A_p`` and the sequence price) only on a
         multi-placement record."""
         payload = self.payload
-        d = payload.deferred
-        length, paths = self.reads()
+        length, paths = self.reads(d)
         per_placement = np.diff(d.hypothesis_offsets)
         placement = np.repeat(np.arange(d.n_placements, dtype=np.int64), per_placement)
-        implies = np.diff(self.intron_offsets) > 0
+        intron_offsets = np.asarray(d.hypothesis_intron_offsets, dtype=np.int64)
+        implies = np.diff(intron_offsets) > 0
         spliced = paths.spliced[placement]
         # the length pmf: RNA's where the path is certified spliced, the unconditional anchor's otherwise
         inside = (length >= 0) & (length <= self.max_size)
@@ -636,30 +655,33 @@ class _HeldScorer:
         abundance = _abundances(payload, paths, self.region_support, self.bulk)
         return HypothesisTerms(
             length=length,
-            density=self._density(implies, placement),
+            density=self._density(d, implies, placement, intron_offsets),
             length_likelihood=length_likelihood,
             strand=strand,
             placement_abundance=np.where(multi, abundance, 1.0)[placement],
             sequence=np.where(multi, sequence, 0.0)[placement],
         )
 
-    def _density(self, implies: np.ndarray, placement: np.ndarray) -> np.ndarray:
+    def _density(
+        self, d, implies: np.ndarray, placement: np.ndarray, offsets: np.ndarray
+    ) -> np.ndarray:
         """``rho``: a spliced path's evidence is its junctions' ``sj_inv_length_sum``, deposited by the same rule as a
         contiguous boundary's, so it is on ∅'s scale; the genomic path's is the unspliced crossing density where the
         others jump. ∅ is scored only over the union of the competing implied introns, the stretch it claims
         contiguous and every spliced path jumps, so it is not penalised for touching more objects than they do; that
         union is the placement's contiguous run of the flat hypothesis-intron axis. Each is the bottleneck of its
         objects, 0 where it has none."""
-        payload, d, offsets = self.payload, self.payload.deferred, self.intron_offsets
+        payload = self.payload
+        sj_of, first_of, last_of = resolve_intron_lookups(payload, self.accumulators, d)
         sj_traffic = np.asarray(payload.sj_inv_length_sum, dtype=np.float64)
-        annotated = self.sj_of >= 0
-        junction = np.zeros(self.sj_of.shape[0], dtype=np.float64)
-        junction[annotated] = sj_traffic[self.sj_of[annotated]]
+        annotated = sj_of >= 0
+        junction = np.zeros(sj_of.shape[0], dtype=np.float64)
+        junction[annotated] = sj_traffic[sj_of[annotated]]
         spliced = _segment_min(junction, offsets, 0.0)
         # ∅: every boundary in each intron's distinguishing range, over the placement's run of introns
         run = offsets[d.hypothesis_offsets]
-        n_boundaries = np.maximum(self.last_of - self.first_of, 0)
-        boundary = _expand(self.first_of, n_boundaries)
+        n_boundaries = np.maximum(last_of - first_of, 0)
+        boundary = _expand(first_of, n_boundaries)
         intron = np.repeat(np.arange(n_boundaries.shape[0], dtype=np.int64), n_boundaries)
         intron_placement = np.repeat(np.arange(d.n_placements, dtype=np.int64), np.diff(run))
         base = np.asarray(payload.ref_boundary_offsets, dtype=np.int64)[d.ref][intron_placement]
@@ -686,7 +708,7 @@ def score_held_fragments(
     Parameters
     ----------
     payload
-        Pass 1's tally and its side buffer.
+        Pass 1's tally and its side buffer, scored whole (:func:`drain_held` scores it a slice at a time).
     fl_models
         ``pipeline.library_fl_models(payload, index, regions)``. ``rna_pmf`` scores a spliced hypothesis
         (certified RNA); ``global_pmf``, the unconditional anchor, scores the genomic one, whose component is unknown.
@@ -697,51 +719,129 @@ def score_held_fragments(
         From the index, since neither is on the payload: ``RegionArrays.from_index`` (the scanner's partition with
         the unobservable mask, giving region types and observable support) and ``build_sj_arrays``.
     """
-    deferred = payload.deferred
-    terms = _HeldScorer.build(payload, fl_models, rna_sense_frac, regions, sj).terms()
-    # Combined over each record's whole run, every placement's hypotheses at once.
-    per_record = np.diff(deferred.placement_offsets)
-    multi = per_record > 1
-    with np.errstate(divide="ignore"):
-        factors = [
-            (np.log(terms.length_likelihood), None),
-            (np.log(terms.strand), None),
-            (terms.sequence, multi),
-            (np.log(terms.placement_abundance), multi),
-            (np.log(terms.density), None),
-        ]
-    score, undecided = _combine_runs(deferred.record_hypothesis_offsets, factors)
-    return HeldScores(score=score, terms=terms, n_undecided=int(undecided.sum()))
+    scorer = _HeldScorer.build(payload, fl_models, rna_sense_frac, regions, sj)
+    return scorer.score(_whole(payload.deferred))
+
+
+def _draw(
+    score: np.ndarray, runs: np.ndarray, draws: np.ndarray, carry: float
+) -> tuple[np.ndarray, float]:
+    """One pick per record from its run of ``score`` at the uniform ``draws``; returns the local picks and the
+    running total to carry into the next slice.
+
+    The picks read a running sum of every score before them in canonical order, ``carry`` being the sum of the slices
+    already drawn, so the slices sum exactly as the whole bank would: ``np.cumsum`` adds left to right, and a cumulative
+    sum restarted at 0 would round differently and could move a pick that falls on a boundary.
+    """
+    starts, ends = runs[:-1], runs[1:]
+    n = starts.shape[0]
+    # Scores are normalised within each run, so a run's cumulative sum spans [base, base + 1].
+    cumulative = np.cumsum(np.concatenate(([carry], score)))[1:]
+    base = cumulative[starts] - score[starts]
+    picked = np.searchsorted(cumulative, base + draws, side="right")
+    # Clamp onto the run's last positive slot: a uniform near 1 can overshoot the run's final cumulative value by one
+    # rounding and land on the next record's hypothesis, or on a trailing hypothesis the score excluded.
+    record = np.repeat(np.arange(n, dtype=np.int64), ends - starts)
+    slot = np.arange(score.shape[0], dtype=np.int64)
+    positive = score > 0.0
+    last = np.full(n, -1, dtype=np.int64)
+    np.maximum.at(last, record[positive], slot[positive])
+    carry_out = float(cumulative[-1]) if cumulative.size else carry
+    return np.clip(picked, starts, last) - starts, carry_out
+
+
+class _Draw:
+    """One multinomial stream over the bank in canonical order, drawn a slice at a time: the generator's uniforms in
+    order, one per record, and the running sum of every score before the slice (:func:`_draw`). Called on every slice
+    in turn, it picks exactly as one call on the whole bank."""
+
+    def __init__(self, rng) -> None:
+        self.rng = rng
+        self.carry = 0.0
+
+    def __call__(self, score: np.ndarray, runs: np.ndarray) -> np.ndarray:
+        choices, self.carry = _draw(score, runs, self.rng.random(runs.shape[0] - 1), self.carry)
+        return choices
 
 
 def choose_hypotheses(scores: HeldScores, payload: AccumulatorPayload, *, seed: int) -> np.ndarray:
     """One multinomial draw per held fragment; returns a local hypothesis index per record.
 
     One hypothesis wins the whole fragment, so counts stay integers. The bank's canonical order is identical at any
-    worker count, and one ``rng.random(n)`` call draws once per record in that order, so the draw is reproducible.
+    worker count, and one ``rng.random(n)`` stream draws once per record in that order, so the draw is reproducible.
 
     The draw must never be keyed on the fragment's content: identical fragments would then draw identically, and a
     60/40 posterior over a hundred duplicates would collapse to 100/0.
     """
-    offsets = payload.deferred.record_hypothesis_offsets
-    starts, ends = offsets[:-1], offsets[1:]
-    n = payload.deferred.n_fragments
+    d = _whole(payload.deferred)
+    n = d.n_fragments
     if n == 0:
         return np.zeros(0, np.int64)
+    return _Draw(np.random.default_rng(seed))(scores.score, d.record_hypothesis_offsets)
 
-    # Scores are normalised within each run, so a run's cumulative sum spans [base, base + 1].
-    cumulative = np.cumsum(scores.score)
-    base = cumulative[starts] - scores.score[starts]
-    draws = np.random.default_rng(seed).random(n)
-    picked = np.searchsorted(cumulative, base + draws, side="right")
-    # Clamp onto the run's last positive slot: a uniform near 1 can overshoot the run's final cumulative value by one
-    # rounding and land on the next record's hypothesis, or on a trailing hypothesis the score excluded.
-    record = np.repeat(np.arange(n, dtype=np.int64), ends - starts)
-    slot = np.arange(scores.score.shape[0], dtype=np.int64)
-    positive = scores.score > 0.0
-    last = np.full(n, -1, dtype=np.int64)
-    np.maximum.at(last, record[positive], slot[positive])
-    return np.clip(picked, starts, last) - starts
+
+class _DrainSink:
+    """The drain's replay target: fresh per-reference accumulators that held records deposit into, slice after slice
+    in canonical order, and the drain's counts. :meth:`drained` adds the delta to pass one's arrays."""
+
+    def __init__(self, payload: AccumulatorPayload, region_types: np.ndarray, sj) -> None:
+        self.payload = payload
+        self.accumulators = _Accumulators(payload, region_types, sj)
+        self.counts = {
+            "deposited": 0,
+            "dropped_too_long": 0,
+            "dropped_empty": 0,
+            "dropped_strand_undefined": 0,
+        }
+        self.offered = 0
+        self.offered_multimapper = 0
+        self.chose_no_implied_intron = 0
+
+    def deposit(self, d, choices: np.ndarray) -> None:
+        """Replay each record of the bank slice ``d`` with its chosen hypothesis."""
+        n = d.n_fragments
+        choices = np.ascontiguousarray(choices, dtype=np.int64)
+        # The choice indexes the record's run of hypotheses over all its placements, so it names a placement and a
+        # hypothesis at once; the replay goes onto that placement's reference.
+        record_runs = d.record_hypothesis_offsets
+        chosen = record_runs[:-1] + choices
+        outside = np.flatnonzero((choices < 0) | (chosen >= record_runs[1:]))
+        if outside.size:
+            i = int(outside[0])
+            raise ValueError(f"choice {choices[i]} is outside record {i}'s hypothesis set")
+        placement = np.searchsorted(d.hypothesis_offsets, chosen, side="right") - 1
+        bank = _held_bank(d)
+        ref = d.ref[placement]
+        for r in np.unique(ref):
+            mine = ref == r
+            for outcome, k in (
+                self.accumulators[int(r)].deposit_held(placement[mine], chosen[mine], bank).items()
+            ):
+                if outcome == "deferred_undetermined_gap":
+                    raise AssertionError(
+                        "a hypothesis set of size one deferred, which is unreachable: arbitration defers only "
+                        "when two or more hypotheses survive."
+                    )
+                self.counts[outcome] += k
+        self.offered += n
+        self.offered_multimapper += int((np.diff(d.placement_offsets) > 1).sum())
+        self.chose_no_implied_intron += int(
+            (np.diff(d.hypothesis_intron_offsets)[chosen] == 0).sum()
+        )
+
+    def drained(self) -> AccumulatorPayload:
+        payload = self.payload
+        return payload.with_drain(
+            _gather_delta(payload, self.accumulators),
+            DrainQC(
+                offered=self.offered,
+                offered_multimapper=self.offered_multimapper,
+                **self.counts,
+                chose_no_implied_intron=self.chose_no_implied_intron,
+                chose_implied_intron=self.offered - self.chose_no_implied_intron,
+                census_before=payload.gap_resolution,
+            ),
+        )
 
 
 def drain(
@@ -758,11 +858,10 @@ def drain(
     arbitration is degenerate and the ordinary deposit rules apply: there is one tally path.
 
     Pure: the delta accumulates into fresh per-reference accumulators and is added to pass one's arrays, so both
-    tallies exist afterwards. The bank is already merged and ordered, so the drain is single-threaded and reproducible:
-    each reference's records are replayed in the bank's order.
+    tallies exist afterwards. The bank is ordered, so the drain is single-threaded and reproducible: each reference's
+    records are replayed in the bank's order.
     """
-    deferred = payload.deferred
-    n = deferred.n_fragments
+    n = payload.deferred.n_fragments
     choices = np.ascontiguousarray(choices, dtype=np.int64)
     if choices.shape != (n,):
         raise ValueError(
@@ -770,48 +869,63 @@ def drain(
             f"in the bank's canonical order — a mismatch means the scores and the draw walked different "
             f"queues."
         )
-    # The choice indexes the record's run of hypotheses over all its placements, so it names a placement and a
-    # hypothesis at once; the replay goes onto that placement's reference.
-    record_runs = deferred.record_hypothesis_offsets
-    chosen = record_runs[:-1] + choices
-    outside = np.flatnonzero((choices < 0) | (chosen >= record_runs[1:]))
-    if outside.size:
-        i = int(outside[0])
-        raise ValueError(f"choice {choices[i]} is outside record {i}'s hypothesis set")
-    placement = np.searchsorted(deferred.hypothesis_offsets, chosen, side="right") - 1
-    accumulators = _Accumulators(payload, region_types, sj)
-    bank = _held_bank(deferred)
-    counts = {
-        "deposited": 0,
-        "dropped_too_long": 0,
-        "dropped_empty": 0,
-        "dropped_strand_undefined": 0,
-    }
-    ref = deferred.ref[placement]
-    for r in np.unique(ref):
-        mine = ref == r
-        for outcome, k in (
-            accumulators[int(r)].deposit_held(placement[mine], chosen[mine], bank).items()
-        ):
-            if outcome == "deferred_undetermined_gap":
-                raise AssertionError(
-                    "a hypothesis set of size one deferred, which is unreachable: arbitration defers only "
-                    "when two or more hypotheses survive."
-                )
-            counts[outcome] += k
-    chose_no_implied_intron = int((np.diff(deferred.hypothesis_intron_offsets)[chosen] == 0).sum())
-    delta = _gather_delta(payload, accumulators)
-    return payload.with_drain(
-        delta,
-        DrainQC(
-            offered=n,
-            offered_multimapper=int((np.diff(deferred.placement_offsets) > 1).sum()),
-            **counts,
-            chose_no_implied_intron=chose_no_implied_intron,
-            chose_implied_intron=n - chose_no_implied_intron,
-            census_before=payload.gap_resolution,
-        ),
-    )
+    sink = _DrainSink(payload, region_types, sj)
+    sink.deposit(_whole(payload.deferred), choices)
+    return sink.drained()
+
+
+@dataclass(frozen=True, slots=True)
+class HeldDrain:
+    """:func:`drain_held`'s result: the drained payload, the records whose lead was tied, and every record's choice
+    when they were asked for (an oracle's lift), else ``None``."""
+
+    payload: AccumulatorPayload
+    n_undecided: int
+    choices: np.ndarray | None
+
+
+def drain_held(
+    payload: AccumulatorPayload,
+    *,
+    fl_models,
+    rna_sense_frac: float,
+    regions: RegionArrays,
+    sj,
+    region_types: np.ndarray,
+    seed: int,
+    records_per_slice: int,
+    keep_choices: bool = False,
+) -> HeldDrain:
+    """Score, draw and drain the side buffer a slice of ``records_per_slice`` records at a time.
+
+    Exactly :func:`drain` of :func:`choose_hypotheses` of :func:`score_held_fragments`, with the bank never read whole:
+    a record's score reads only pass one and the record itself; the draw is one ``rng.random`` stream in canonical
+    order, continued slice to slice, over one running sum (:class:`_Draw`); and each reference's records deposit in
+    canonical order. The temporaries are then one slice's, however deep the library.
+    """
+    if records_per_slice < 1:
+        raise ValueError(f"records_per_slice must be >= 1; got {records_per_slice}")
+    bank = payload.deferred
+    n = bank.n_fragments
+    scorer = _HeldScorer.build(payload, fl_models, rna_sense_frac, regions, sj)
+    draw = _Draw(np.random.default_rng(seed))
+    sink = _DrainSink(payload, region_types, sj)
+    n_undecided, kept = 0, []
+    for r0 in range(0, n, records_per_slice):
+        d = bank.slice(r0, min(r0 + records_per_slice, n))
+        scores = scorer.score(d)
+        choices = draw(scores.score, d.record_hypothesis_offsets)
+        sink.deposit(d, choices)
+        n_undecided += scores.n_undecided
+        if keep_choices:
+            kept.append(choices)
+    if not keep_choices:
+        every_choice = None
+    elif kept:
+        every_choice = np.concatenate(kept)
+    else:
+        every_choice = np.zeros(0, np.int64)
+    return HeldDrain(payload=sink.drained(), n_undecided=n_undecided, choices=every_choice)
 
 
 def _gather_delta(

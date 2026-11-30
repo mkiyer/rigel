@@ -155,7 +155,7 @@ def lift_choices(whole, parts, choices: np.ndarray):
     :raises ValueError: if a partition holds a record ``whole`` does not, or more copies of one key than ``whole`` does;
     either means the payloads are not a partition of one scan.
     """
-    w = whole.deferred
+    w = whole.deferred.materialise()
     parts = list(parts)
     choices = np.asarray(choices, np.int64)
     if choices.shape[0] != w.n_fragments:
@@ -205,7 +205,7 @@ def lift_choices(whole, parts, choices: np.ndarray):
 
     out, ambiguous = [], 0
     for p in parts:
-        d = p.deferred
+        d = p.deferred.materialise()
         lifted = np.zeros(d.n_fragments, np.int64)
         for j, k in enumerate(_keys(d)):
             run = pool.get(k)

@@ -259,6 +259,9 @@ public:
     /// The deferred queue in its canonical order. Non-const because it sorts; there is no accessor for the append
     /// order, which depends on the worker count.
     const DeferredFragments& deferred_canonical();
+    /// The deferred queue in its append order, moved out and left empty: the set's merge takes a worker's bank whole
+    /// rather than copying it, and `DeferredBank` orders it.
+    DeferredFragments take_deferred() noexcept { return std::exchange(deferred_, DeferredFragments{}); }
 
     /// Index of the region containing `position`, clamped into [0, n_regions - 1]. `deposit` has already clipped
     /// the path to this reference; the clamp matches the spec's

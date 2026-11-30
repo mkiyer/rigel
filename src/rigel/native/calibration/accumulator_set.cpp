@@ -1,6 +1,7 @@
 // accumulator_set.cpp — the per-reference accumulators over the flat partition, and the multi-placement offer.
 #include "calibration/accumulator_set.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -134,6 +135,25 @@ void AccumulatorSet::merge_from(const AccumulatorSet& other) {
     }
     for (std::size_t f = 0; f < accs_.size(); ++f) accs_[f].merge_from(other.accs_[f]);
     deferred_.merge_from(other.deferred_);
+    for (const DeferredFragments& taken : other.taken_) deferred_.merge_from(taken);
+    counters_.merge_from(other.counters_);
+}
+
+void AccumulatorSet::merge_from(AccumulatorSet&& other) {
+    if (accs_.size() != other.accs_.size()) {
+        throw std::invalid_argument(
+            "accumulator set: merge_from requires the same reference count (this has " +
+            std::to_string(accs_.size()) + ", other has " + std::to_string(other.accs_.size()) + ")");
+    }
+    // The banks first, so the tally merge below copies none
+    for (std::size_t f = 0; f < accs_.size(); ++f) taken_.push_back(other.accs_[f].take_deferred());
+    taken_.push_back(std::exchange(other.deferred_, DeferredFragments{}));
+    for (DeferredFragments& taken : other.taken_) taken_.push_back(std::move(taken));
+    other.taken_.clear();
+    taken_.erase(std::remove_if(taken_.begin(), taken_.end(),
+                                [](const DeferredFragments& bank) { return bank.n_records() == 0; }),
+                 taken_.end());
+    for (std::size_t f = 0; f < accs_.size(); ++f) accs_[f].merge_from(other.accs_[f]);
     counters_.merge_from(other.counters_);
 }
 
@@ -150,14 +170,20 @@ GapCensus AccumulatorSet::total_gap_census() const {
 }
 
 DeferredFragments AccumulatorSet::total_deferred() {
-    // Each reference's bank is canonical on its own, but the set's records span references, so the union is
-    // re-canonicalised.
-    DeferredFragments all;
-    for (Accumulator& a : accs_) all.merge_from(a.deferred_canonical());
-    deferred_.canonicalise();
-    all.merge_from(deferred_);
-    all.canonicalise();
-    return all;
+    // A copy of every bank, ordered as `take_deferred` orders them: the bound sets' read, which leaves the set whole.
+    std::vector<DeferredFragments> parts;
+    for (Accumulator& a : accs_) parts.push_back(a.deferred_canonical());
+    parts.push_back(deferred_);
+    for (const DeferredFragments& taken : taken_) parts.push_back(taken);
+    const DeferredBank bank(std::move(parts));
+    return bank.slice(0, bank.n_records());
+}
+
+DeferredBank AccumulatorSet::take_deferred() {
+    std::vector<DeferredFragments> parts = std::exchange(taken_, {});
+    for (Accumulator& a : accs_) parts.push_back(a.take_deferred());
+    parts.push_back(std::exchange(deferred_, DeferredFragments{}));
+    return DeferredBank(std::move(parts));
 }
 
 // ============================================================================

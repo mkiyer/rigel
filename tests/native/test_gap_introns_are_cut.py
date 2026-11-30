@@ -88,7 +88,7 @@ def _covered_length(start: int, end: int, introns) -> int:
 
 def _hypotheses_of(payload, i: int) -> list[tuple[list[tuple[int, int]], int]]:
     """Deferred record ``i``'s hypotheses as ``(implied introns, implied L)``, observed introns included."""
-    deferred = payload.deferred
+    deferred = payload.deferred.materialise()
     observed = [tuple(pair) for pair in deferred.observed_introns_of(i).tolist()]
     out = []
     for h in range(int(deferred.hypothesis_offsets[i]), int(deferred.hypothesis_offsets[i + 1])):
@@ -179,9 +179,11 @@ def test_u3_an_unspliced_pair_keeps_both_readings_of_its_gap(payload):
     genomic reading (L=400, no intron) stays beside it and the record is held for the second pass.
     """
     (record,) = [
-        i for i in range(payload.deferred.n_fragments) if int(payload.deferred.start[i]) == 62_100
+        i
+        for i in range(payload.deferred.n_fragments)
+        if int(payload.deferred.materialise().start[i]) == 62_100
     ]
-    assert payload.deferred.observed_introns_of(record).tolist() == []
+    assert payload.deferred.materialise().observed_introns_of(record).tolist() == []
     hypotheses = _hypotheses_of(payload, record)
     assert hypotheses == [([(62_200, 62_400)], 200), ([], 400)], (
         "the spliced reading must cut exactly the gap's annotated intron, and the genomic one must stay"
@@ -198,7 +200,9 @@ def test_u5_a_mixed_fragment_with_disagreeing_candidates_is_deferred_and_held(pa
     fragment-length distribution the first pass did not have.
     """
     (record,) = [
-        i for i in range(payload.deferred.n_fragments) if int(payload.deferred.start[i]) == 66_100
+        i
+        for i in range(payload.deferred.n_fragments)
+        if int(payload.deferred.materialise().start[i]) == 66_100
     ]
     hypotheses = _hypotheses_of(payload, record)
     assert [introns for introns, _ in hypotheses] == [[(66_600, 66_800)], [(66_600, 66_700)]], (
@@ -223,7 +227,7 @@ def test_every_held_record_is_stamped_with_its_own_reference(payload):
     most: ``[66100,67000)`` is a plausible interval on chr1 too, so a wrong stamp fails only when the coordinates are
     checked against the real partition.
     """
-    deferred = payload.deferred
+    deferred = payload.deferred.materialise()
     stamped = sorted(int(deferred.ref[i]) for i in range(deferred.n_fragments))
     assert stamped == [REF_CHR1, REF_CHR2], (
         f"the held records are stamped {stamped}; `implicit` is on chr1 and `ambig` is on chr2, so a constant "

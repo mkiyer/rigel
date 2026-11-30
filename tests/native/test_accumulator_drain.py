@@ -423,10 +423,13 @@ def test_the_fixture_holds_fragments_on_both_contigs(scanned_two_contigs):
     """If everything deferred on reference 0, every per-reference slice would be exercised only where its base offset is
     0."""
     payload = scanned_two_contigs[0]
-    refs = set(payload.deferred.ref.tolist())
+    refs = set(payload.deferred.materialise().ref.tolist())
     assert refs == {0, 1}, f"both contigs must hold fragments; got {refs}"
     assert payload.deferred.n_fragments == 10, "six held on their gap, four on their placements"
-    assert sorted(np.diff(payload.deferred.placement_offsets).tolist()) == [1] * 6 + [2] * 4
+    assert (
+        sorted(np.diff(payload.deferred.materialise().placement_offsets).tolist())
+        == [1] * 6 + [2] * 4
+    )
     assert (
         payload.qc.deferred_undetermined_gap == 6 and payload.qc.deferred_multiple_placements == 4
     )
@@ -475,14 +478,14 @@ def test_the_drain_credits_the_sj_on_the_right_contig(scanned_two_contigs):
     assert chr2_slot_base > 0, (
         "the fixture must give chr2 a non-zero slot base or this gate is vacuous"
     )
-    held_refs = before.deferred.ref
+    held_refs = before.deferred.materialise().ref
     spliced_on_chr2 = sum(
         1
         for i in range(before.deferred.n_fragments)
         if int(held_refs[i]) == 1
         and len(
-            before.deferred.hypothesis_introns_of(
-                int(before.deferred.hypothesis_offsets[i]) + int(choices[i])
+            before.deferred.materialise().hypothesis_introns_of(
+                int(before.deferred.materialise().hypothesis_offsets[i]) + int(choices[i])
             )
         )
     )
@@ -504,6 +507,100 @@ def test_the_drain_is_reproducible_and_the_seed_is_what_moves_it(scanned_two_con
             f"{name} differs between two drains at one seed"
         )
     assert first.drain == again.drain
+
+
+@pytest.mark.parametrize("records_per_slice", [1, 2, 3, 7, 10])
+def test_the_drain_a_slice_at_a_time_is_the_whole_drain_bit_for_bit(
+    scanned_two_contigs, records_per_slice
+):
+    """The pipeline drains the side buffer a slice at a time (``drain_held``) so a deep library's bank is never
+    scored whole; that is a memory choice only if every bit is the whole drain's. A slice of one record carries the
+    draw's running sum and the generator's stream across every record boundary, and splits each reference's deposits
+    across slices; the slice holding the whole bank is the whole path."""
+    from _length_models import payload_fl_models
+
+    from rigel.second_pass import drain_held, score_held_fragments
+
+    _, whole, choices = _drained(scanned_two_contigs, seed=11)
+    payload, region_types, sj, strand_model, regions = scanned_two_contigs
+    kwargs = {
+        "fl_models": payload_fl_models(payload),
+        "rna_sense_frac": strand_model.p_r1_sense,
+        "regions": regions,
+        "sj": sj,
+    }
+    sliced = drain_held(
+        payload,
+        **kwargs,
+        region_types=region_types,
+        seed=11,
+        records_per_slice=records_per_slice,
+        keep_choices=True,
+    )
+    assert np.array_equal(sliced.choices, choices), (
+        "the slices drew other hypotheses than the whole bank"
+    )
+    for name, _axis in ADDITIVE_AXES:
+        left, right = getattr(sliced.payload, name), getattr(whole, name)
+        assert left.dtype == right.dtype and np.array_equal(
+            left.view(np.uint8), right.view(np.uint8)
+        ), f"{name} differs, to the bit, between the sliced drain and the whole one"
+    assert sliced.payload.drain == whole.drain
+    assert sliced.n_undecided == score_held_fragments(payload, **kwargs).n_undecided
+
+
+class _Uniforms:
+    """A generator that hands out fixed uniforms in order, as ``rng.random`` would its own."""
+
+    def __init__(self, values: np.ndarray) -> None:
+        self.values, self.at = values, 0
+
+    def random(self, m: int) -> np.ndarray:
+        self.at += m
+        return self.values[self.at - m : self.at]
+
+
+def test_the_draw_carries_the_running_sum_across_slices():
+    """A pick reads the running sum of every score before it in canonical order. Restarted at 0 in each slice, the sum
+    rounds differently, and a uniform that falls on a boundary moves to the next hypothesis; carried, the slices pick
+    exactly as the whole bank. The uniforms are put on the whole bank's boundaries, where the rounding decides, and a
+    fresh stream per slice (which restarts the sum) is shown to move at least one pick, so the carry is what this
+    test holds."""
+    from rigel.second_pass import _Draw
+
+    rng = np.random.default_rng(3)
+    n, k, size = 20_000, 3, 997
+    runs = np.arange(n + 1, dtype=np.int64) * k
+    raw = rng.random(n * k)
+    score = raw / np.repeat(np.add.reduceat(raw, runs[:-1]), k)
+    cumulative = np.cumsum(score)
+    base = cumulative[runs[:-1]] - score[runs[:-1]]
+    uniforms = np.clip(
+        cumulative[runs[:-1]] - base, 0.0, np.nextafter(1.0, 0.0)
+    )  # on each first boundary
+
+    whole = _Draw(_Uniforms(uniforms))(score, runs)
+    stream = _Draw(_Uniforms(uniforms))
+    carried, restarted = [], []
+    for r0 in range(0, n, size):
+        r1 = min(r0 + size, n)
+        local, part = runs[r0 : r1 + 1] - runs[r0], score[runs[r0] : runs[r1]]
+        carried.append(stream(part, local))
+        restarted.append(_Draw(_Uniforms(uniforms[r0:r1]))(part, local))
+    assert np.array_equal(np.concatenate(carried), whole)
+    assert not np.array_equal(np.concatenate(restarted), whole), (
+        "restarting the running sum moved no pick: the uniforms do not sit on the boundaries, so this test no "
+        "longer holds the carry"
+    )
+
+
+def test_the_generator_draws_one_stream_however_it_is_sliced():
+    """``drain_held`` draws ``rng.random(len(slice))`` slice after slice where the whole path draws ``rng.random(n)``
+    once; the two are one stream only while the generator hands out uniforms one by one, in order."""
+    whole = np.random.default_rng(11).random(10_000)
+    rng = np.random.default_rng(11)
+    sliced = np.concatenate([rng.random(m) for m in (1, 2, 997, 4000, 4999, 1)])
+    assert np.array_equal(whole.view(np.uint64), sliced.view(np.uint64))
 
 
 def test_a_payload_cannot_be_drained_twice(scanned_two_contigs):
@@ -553,9 +650,9 @@ def _held_banks(scanned_two_contigs, spliced_multimappers):
     payload, region_types, sj, _strand, _regions = scanned_two_contigs
     spliced, regions, spliced_sj, _strand_model = spliced_multimappers
     return [
-        (payload.deferred, lambda: _Accumulators(payload, region_types, sj)),
+        (payload.deferred.materialise(), lambda: _Accumulators(payload, region_types, sj)),
         (
-            spliced.deferred,
+            spliced.deferred.materialise(),
             lambda: _Accumulators(spliced, coarse_type_array(regions.signature), spliced_sj),
         ),
     ]

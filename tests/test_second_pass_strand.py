@@ -100,7 +100,7 @@ def _spliced_placements(scanned):
     scores = score_held_fragments(
         payload, fl_models=fl, rna_sense_frac=strand_model.p_r1_sense, regions=regions, sj=sj
     )
-    d = payload.deferred
+    d = payload.deferred.materialise()
     multi = np.flatnonzero(np.diff(d.placement_offsets) == 2)
     assert multi.size == N_MULTI
     out = []
@@ -153,7 +153,7 @@ def test_a_spliced_placement_never_takes_gdnas_bound(scanned):
     from rigel.second_pass import PlacementPath, placement_abundance
 
     payload, regions, sj, _strand_model = scanned
-    d = payload.deferred
+    d = payload.deferred.materialise()
     support = observable_contained_eff_length(regions, payload_fl_models(payload).global_pmf)
     chr1_sj = int(payload.ref_sj_offsets[0])
     chr2_sj = int(payload.ref_sj_offsets[1])
@@ -187,7 +187,7 @@ def test_a_wrong_strand_spliced_placement_carries_1_minus_p_beside_an_unspliced_
         regions=regions,
         sj=sj,
     )
-    d = payload.deferred
+    d = payload.deferred.materialise()
     multi = np.flatnonzero(np.diff(d.placement_offsets) == 2)
     assert multi.size == N_MULTI, "every multimapper must be held on both of its placements"
     expected_spliced, expected_genomic = None, None

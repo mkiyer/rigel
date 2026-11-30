@@ -2,6 +2,8 @@
 #include "calibration/deferred_fragments.h"
 
 #include <algorithm>
+#include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace rigel::accumulator {
@@ -104,28 +106,68 @@ std::pair<const std::int64_t*, std::size_t> intron_run(const std::vector<std::in
 }  // namespace
 
 int DeferredFragments::compare_placements(std::size_t a, std::size_t b) const noexcept {
-    for (const std::vector<std::int64_t>* column : {&ref, &start, &end, &align_strand, &sj_strand}) {
-        const int c = scalar_compare((*column)[a], (*column)[b]);
+    return compare_placements(*this, a, *this, b);
+}
+
+int DeferredFragments::compare_placements(const DeferredFragments& A, std::size_t a, const DeferredFragments& B,
+                                          std::size_t b) noexcept {
+    for (const auto column : {&DeferredFragments::ref, &DeferredFragments::start, &DeferredFragments::end,
+                              &DeferredFragments::align_strand, &DeferredFragments::sj_strand}) {
+        const int c = scalar_compare((A.*column)[a], (B.*column)[b]);
         if (c != 0) return c;
     }
-    const auto [a_obs, a_n_obs] = intron_run(observed_intron_offsets, observed_introns, a);
-    const auto [b_obs, b_n_obs] = intron_run(observed_intron_offsets, observed_introns, b);
+    const auto [a_obs, a_n_obs] = intron_run(A.observed_intron_offsets, A.observed_introns, a);
+    const auto [b_obs, b_n_obs] = intron_run(B.observed_intron_offsets, B.observed_introns, b);
     const int c_obs = lex_compare(a_obs, a_n_obs, b_obs, b_n_obs);
     if (c_obs != 0) return c_obs;
 
-    const std::size_t a_h0 = static_cast<std::size_t>(hypothesis_offsets[a]);
-    const std::size_t b_h0 = static_cast<std::size_t>(hypothesis_offsets[b]);
-    const std::size_t common = std::min(n_hypotheses(a), n_hypotheses(b));
+    const std::size_t a_h0 = static_cast<std::size_t>(A.hypothesis_offsets[a]);
+    const std::size_t b_h0 = static_cast<std::size_t>(B.hypothesis_offsets[b]);
+    const std::size_t common = std::min(A.n_hypotheses(a), B.n_hypotheses(b));
     for (std::size_t k = 0; k < common; ++k) {
         const std::size_t ga = a_h0 + k, gb = b_h0 + k;
-        const auto [a_in, a_n_in] = intron_run(hypothesis_intron_offsets, hypothesis_introns, ga);
-        const auto [b_in, b_n_in] = intron_run(hypothesis_intron_offsets, hypothesis_introns, gb);
+        const auto [a_in, a_n_in] = intron_run(A.hypothesis_intron_offsets, A.hypothesis_introns, ga);
+        const auto [b_in, b_n_in] = intron_run(B.hypothesis_intron_offsets, B.hypothesis_introns, gb);
         int c = lex_compare(a_in, a_n_in, b_in, b_n_in);
         if (c != 0) return c;
-        c = scalar_compare(hypothesis_sj_strand[ga], hypothesis_sj_strand[gb]);
+        c = scalar_compare(A.hypothesis_sj_strand[ga], B.hypothesis_sj_strand[gb]);
         if (c != 0) return c;
     }
-    return scalar_compare(static_cast<std::int64_t>(n_hypotheses(a)), static_cast<std::int64_t>(n_hypotheses(b)));
+    return scalar_compare(static_cast<std::int64_t>(A.n_hypotheses(a)), static_cast<std::int64_t>(B.n_hypotheses(b)));
+}
+
+bool DeferredFragments::record_less(const DeferredFragments& A, std::size_t ra, const DeferredFragments& B,
+                                    std::size_t rb) noexcept {
+    // The specification's key: the sequence of the placements' `compare_placements` keys, a prefix sorting first.
+    const std::size_t a0 = static_cast<std::size_t>(A.placement_offsets[ra]);
+    const std::size_t a1 = static_cast<std::size_t>(A.placement_offsets[ra + 1]);
+    const std::size_t b0 = static_cast<std::size_t>(B.placement_offsets[rb]);
+    const std::size_t b1 = static_cast<std::size_t>(B.placement_offsets[rb + 1]);
+    const std::size_t common = std::min(a1 - a0, b1 - b0);
+    for (std::size_t k = 0; k < common; ++k) {
+        const int c = compare_placements(A, a0 + k, B, b0 + k);
+        if (c != 0) return c < 0;
+    }
+    if (a1 - a0 != b1 - b0) return (a1 - a0) < (b1 - b0);
+    // (nm, clip) breaks only a content tie, so it never reorders records the content orders (the draw's stream
+    // follows that order); it makes the order total, and a set's offer keeps the fewest-mismatch copy.
+    for (std::size_t k = 0; k < common; ++k) {
+        if (A.nm[a0 + k] != B.nm[b0 + k]) return A.nm[a0 + k] < B.nm[b0 + k];
+        if (A.clip[a0 + k] != B.clip[b0 + k]) return A.clip[a0 + k] < B.clip[b0 + k];
+    }
+    return false;
+}
+
+void DeferredFragments::copy_record(const DeferredFragments& from, std::size_t r) {
+    for (std::size_t p = static_cast<std::size_t>(from.placement_offsets[r]);
+         p < static_cast<std::size_t>(from.placement_offsets[r + 1]); ++p)
+        copy_placement(from, p);
+    close_record();
+}
+
+void DeferredFragments::shrink_to_fit() {
+    for (std::vector<std::int64_t>* v : value_arrays(*this)) v->shrink_to_fit();
+    for (std::vector<std::int64_t>* v : offset_arrays(*this)) v->shrink_to_fit();
 }
 
 void DeferredFragments::clear() {
@@ -156,31 +198,12 @@ void DeferredFragments::canonicalise() {
     const std::size_t n = n_records();
     if (n < 2) return;
 
-    // The specification's key: the sequence of the placements' `compare_placements` keys, a prefix sorting first.
-    const auto record_less = [this](std::size_t a, std::size_t b) {
-        const std::size_t a0 = static_cast<std::size_t>(placement_offsets[a]);
-        const std::size_t a1 = static_cast<std::size_t>(placement_offsets[a + 1]);
-        const std::size_t b0 = static_cast<std::size_t>(placement_offsets[b]);
-        const std::size_t b1 = static_cast<std::size_t>(placement_offsets[b + 1]);
-        const std::size_t common = std::min(a1 - a0, b1 - b0);
-        for (std::size_t k = 0; k < common; ++k) {
-            const int c = compare_placements(a0 + k, b0 + k);
-            if (c != 0) return c < 0;
-        }
-        if (a1 - a0 != b1 - b0) return (a1 - a0) < (b1 - b0);
-        // (nm, clip) breaks only a content tie, so it never reorders records the content orders (the draw's stream
-        // follows that order); it makes the order total, and a set's offer keeps the fewest-mismatch copy.
-        for (std::size_t k = 0; k < common; ++k) {
-            if (nm[a0 + k] != nm[b0 + k]) return nm[a0 + k] < nm[b0 + k];
-            if (clip[a0 + k] != clip[b0 + k]) return clip[a0 + k] < clip[b0 + k];
-        }
-        return false;
-    };
+    const auto less = [this](std::size_t a, std::size_t b) { return record_less(*this, a, *this, b); };
 
     std::vector<std::size_t> order(n);
     for (std::size_t i = 0; i < n; ++i) order[i] = i;
     // Not stable, and need not be: records that tie on the whole key are byte-identical.
-    std::sort(order.begin(), order.end(), record_less);
+    std::sort(order.begin(), order.end(), less);
 
     bool identity = true;
     for (std::size_t i = 0; i < n && identity; ++i) identity = (order[i] == i);
@@ -193,14 +216,51 @@ void DeferredFragments::canonicalise() {
     const auto out_offsets = offset_arrays(out);
     const auto in_offsets = offset_arrays(*this);
     for (std::size_t k = 0; k < out_offsets.size(); ++k) out_offsets[k]->reserve(in_offsets[k]->size());
-    for (const std::size_t r : order) {
-        for (std::size_t p = static_cast<std::size_t>(placement_offsets[r]);
-             p < static_cast<std::size_t>(placement_offsets[r + 1]); ++p) {
-            out.copy_placement(*this, p);
-        }
-        out.close_record();
-    }
+    for (const std::size_t r : order) out.copy_record(*this, r);
     *this = std::move(out);
+}
+
+// ============================================================================
+// the bank the scan hands over
+// ============================================================================
+
+DeferredBank::DeferredBank(std::vector<DeferredFragments> parts) {
+    std::size_t n = 0;
+    for (DeferredFragments& part : parts) {
+        if (part.n_records() == 0) continue;
+        part.shrink_to_fit();
+        n += part.n_records();
+        n_placements_ += part.n_placements();
+        n_hypotheses_ += part.hypothesis_sj_strand.size();
+        for (std::size_t r = 0; r < part.n_records(); ++r)
+            n_multi_placement_ += (part.placement_offsets[r + 1] - part.placement_offsets[r] > 1);
+        parts_.push_back(std::move(part));
+    }
+    if (parts_.size() >= (std::size_t{1} << (64 - kRecordBits)))
+        throw std::length_error("deferred bank: too many parts to address");
+    order_.reserve(n);
+    for (std::size_t p = 0; p < parts_.size(); ++p) {
+        if (parts_[p].n_records() >= (std::size_t{1} << kRecordBits))
+            throw std::length_error("deferred bank: a part holds too many records to address");
+        for (std::size_t r = 0; r < parts_[p].n_records(); ++r)
+            order_.push_back((static_cast<std::uint64_t>(p) << kRecordBits) | r);
+    }
+    constexpr std::uint64_t kRecordMask = (std::uint64_t{1} << kRecordBits) - 1;
+    // Not stable, and need not be: records that tie on the whole key are byte-identical.
+    std::sort(order_.begin(), order_.end(), [this](std::uint64_t a, std::uint64_t b) {
+        return DeferredFragments::record_less(parts_[a >> kRecordBits], a & kRecordMask, parts_[b >> kRecordBits],
+                                              b & kRecordMask);
+    });
+}
+
+DeferredFragments DeferredBank::slice(std::size_t r0, std::size_t r1) const {
+    if (r0 > r1 || r1 > order_.size())
+        throw std::out_of_range("deferred bank: slice [" + std::to_string(r0) + ", " + std::to_string(r1) +
+                                ") of " + std::to_string(order_.size()) + " records");
+    constexpr std::uint64_t kRecordMask = (std::uint64_t{1} << kRecordBits) - 1;
+    DeferredFragments out;
+    for (std::size_t i = r0; i < r1; ++i) out.copy_record(parts_[order_[i] >> kRecordBits], order_[i] & kRecordMask);
+    return out;
 }
 
 }  // namespace rigel::accumulator

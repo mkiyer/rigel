@@ -1,7 +1,9 @@
 // testing/bam.cpp — rigel._bam_impl.testing: the read-outs the parity gates take from an accumulator and the
 // accumulator set the multimapper offer is held to, and the scan's splice labels.
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <nanobind/nanobind.h>
@@ -19,6 +21,8 @@ namespace {
 
 using accumulator::Accumulator;
 using accumulator::AccumulatorSet;
+using accumulator::DeferredBank;
+using accumulator::DeferredFragments;
 
 /// The production Accumulator with what only the gates read: its counters, its census, its held bank in canonical
 /// order, its region lookup, and the per-worker merge.
@@ -105,11 +109,37 @@ void bind_accumulator_set(nb::module_& m) {
         .def_prop_ro("gap_resolution", [](const AccumulatorSet& s) { return gap_census_dict(s.total_gap_census()); });
 }
 
+/// A bank of `n_parts` parts of one record each, as the scan hands over one part per worker per reference: part `i`
+/// holds a fragment held on its gap, one placement at `100 * (n_parts - i)` read as contiguous or as spliced over one
+/// implied intron, so the canonical order reverses the parts.
+DeferredBank deferred_bank_of_parts(int64_t n_parts) {
+    std::vector<DeferredFragments> parts(static_cast<size_t>(n_parts));
+    for (int64_t i = 0; i < n_parts; ++i) {
+        DeferredFragments& part = parts[static_cast<size_t>(i)];
+        const int64_t start = 100 * (n_parts - i);
+        part.ref.push_back(0);
+        part.start.push_back(start);
+        part.end.push_back(start + 90);
+        part.align_strand.push_back(0);
+        part.sj_strand.push_back(0);
+        part.observed_intron_offsets.push_back(0);
+        part.hypothesis_offsets.push_back(2);
+        part.hypothesis_sj_strand.insert(part.hypothesis_sj_strand.end(), {0, 0});
+        part.hypothesis_intron_offsets.insert(part.hypothesis_intron_offsets.end(), {0, 1});
+        part.hypothesis_introns.insert(part.hypothesis_introns.end(), {start + 30, start + 60});
+        part.nm.push_back(0);
+        part.clip.push_back(0);
+        part.close_record();
+    }
+    return DeferredBank(std::move(parts));
+}
+
 }  // namespace
 
 void bind_testing(nb::module_ m) {
     bind_inspected_accumulator(m);
     bind_accumulator_set(m);
+    m.def("deferred_bank_of_parts", &deferred_bank_of_parts, nb::arg("n_parts"));
     // The label a `SpliceType` code takes in the census keys and the ZS tag
     m.def("splice_type_label", [](int32_t code) { return std::string(splice_type_label(code)); }, nb::arg("code"));
 }

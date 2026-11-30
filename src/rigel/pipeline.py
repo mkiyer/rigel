@@ -561,7 +561,7 @@ def drain_side_buffer(
     ``regions`` is the index's region frame (``RegionArrays.from_index``), which a run builds once.
     """
     from .calibration.splice_graph import build_sj_arrays, build_region_partition_arrays
-    from .second_pass import choose_hypotheses, drain, score_held_fragments
+    from .second_pass import drain_held
 
     held = payload.deferred.n_fragments
     if held == 0:
@@ -573,7 +573,9 @@ def drain_side_buffer(
     start = time.perf_counter()
     _, _, region_types = build_region_partition_arrays(index)
     sj = build_sj_arrays(index)
-    scores = score_held_fragments(
+    # Scored, drawn and drained a slice of the bank at a time, the same bits as whole: a deep library's side buffer
+    # can run to tens of millions of records, and its whole-bank temporaries were more than twice the bank.
+    result = drain_held(
         payload,
         # Pass one's length models, de-tilted as calibration's are: the scorer weighs a candidate length by
         # `f(L)`, and the raw sj-tilted RNA pool would favour the longer hypothesis
@@ -582,13 +584,16 @@ def drain_side_buffer(
         rna_sense_frac=strand_models.p_r1_sense,
         regions=regions,
         sj=sj,
+        region_types=region_types,
+        seed=seed,
+        records_per_slice=CONSTANTS.resources.held_records_per_slice,
+        keep_choices=lift is not None,
     )
-    choices = choose_hypotheses(scores, payload, seed=seed)
-    drained = drain(payload, choices, region_types=region_types, sj=sj)
+    drained = result.payload
     if lift is not None:
         # ``undrained`` is the payload as it entered here, not ``drained``: the drained bank is empty by
         # design ("after it nothing is held"), so it cannot supply `lift_choices`' key pool.
-        lift.update(undrained=payload, choices=choices, region_types=region_types, sj=sj)
+        lift.update(undrained=payload, choices=result.choices, region_types=region_types, sj=sj)
     report = drained.drain
     logger.info(
         "[SP2] drained %d held fragments (%d held on their placements) in %.1f s: %d deposited, "
@@ -601,7 +606,7 @@ def drain_side_buffer(
         report.dropped,
         report.chose_no_implied_intron,
         report.chose_implied_intron,
-        scores.n_undecided,
+        result.n_undecided,
     )
     return drained
 

@@ -210,7 +210,7 @@ def scored(tmp_path_factory):
 
 def _shares(payload, result, base: int) -> dict[tuple, float]:
     """The held record at ``base`` as ``{implied introns: normalised score}``; ``()`` is ∅."""
-    d = payload.deferred
+    d = payload.deferred.materialise()
     matches = [i for i in range(d.n_fragments) if int(d.start[i]) == base + 500]
     assert len(matches) == 1, f"expected one held record at {base + 500}, got {matches}"
     i = matches[0]
@@ -222,7 +222,7 @@ def _shares(payload, result, base: int) -> dict[tuple, float]:
 
 def _terms(payload, result, base: int) -> dict[tuple, tuple]:
     """The same record's ``(L, f, strand)`` per hypothesis — everything except ``rho``."""
-    d = payload.deferred
+    d = payload.deferred.materialise()
     i = next(i for i in range(d.n_fragments) if int(d.start[i]) == base + 500)
     t = result.terms
     return {
@@ -346,7 +346,7 @@ def test_the_strand_term_decides_when_rho_and_length_both_tie(scored):
     # And ∅'s own term must be symmetric here. This locus offers candidates on both strands, so there is
     # no locus orientation for an unspliced molecule to be sense or antisense to, and a rule that picked
     # one anyway would make the answer depend on which annotation row was read first.
-    d = payload.deferred
+    d = payload.deferred.materialise()
     i = next(j for j in range(d.n_fragments) if int(d.start[j]) == L7 + 500)
     result = rescore(0.99)
     for h in range(int(d.hypothesis_offsets[i]), int(d.hypothesis_offsets[i + 1])):
@@ -463,7 +463,7 @@ def test_when_rho_ties_the_length_term_decides(scored):
     payload, result = scored[0], scored[1]
     shares = _shares(payload, result, L5)
     wide, narrow = ((L5 + 650, L5 + 950),), ((L5 + 700, L5 + 800),)
-    d = payload.deferred
+    d = payload.deferred.materialise()
     i = next(j for j in range(d.n_fragments) if int(d.start[j]) == L5 + 500)
     rho = {
         tuple(tuple(p) for p in d.hypothesis_introns_of(h).tolist()): float(result.terms.density[h])

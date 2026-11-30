@@ -26,6 +26,9 @@ from ._bam_impl import Accumulator
 # the held bank as the accumulator's batch reads take it
 from ._bam_impl import HeldBank
 
+# the scan's side buffer as it hands it over, read a slice at a time in canonical order
+from ._bam_impl import DeferredBank
+
 # the kinds of object a placement's mass lands on, which the place weight reads
 from ._bam_impl import PLACE_REGION, PLACE_BOUNDARY, PLACE_SJ
 
@@ -85,6 +88,7 @@ __all__ = [
     # The accumulator
     "Accumulator",
     "HeldBank",
+    "DeferredBank",
     "PLACE_REGION",
     "PLACE_BOUNDARY",
     "PLACE_SJ",

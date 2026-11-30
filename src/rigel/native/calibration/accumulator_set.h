@@ -81,8 +81,14 @@ public:
     DepositCounters   total_counters() const;
     GapCensus         total_gap_census() const;
     DeferredFragments total_deferred();
+    /// Every held record, of this set and of every set merged into it, as one bank in canonical order. The banks are
+    /// moved out, not copied, so the set holds none afterwards: the scan's export, called once.
+    DeferredBank      take_deferred();
 
     void merge_from(const AccumulatorSet& other);
+    /// Merge `other`'s tallies and take its held records whole: its banks join this set's as parts of the bank
+    /// `take_deferred` orders, rather than being copied in, so a worker's bank is never held twice.
+    void merge_from(AccumulatorSet&& other);
 
 private:
     /// The admitted placements, one record each, clipped, into `scratch.admitted`; the fragment's rejection,
@@ -94,6 +100,7 @@ private:
 
     std::vector<Accumulator> accs_;
     DeferredFragments        deferred_;  // the multi-placement records: a record spans references
+    std::vector<DeferredFragments> taken_;  // banks taken whole from merged sets, in no order
     DepositCounters          counters_;  // the fragments the set rejected whole and the ones it held
     // Each reference's first region, boundary and sj on the flat axes.
     std::vector<std::int64_t> region_base_, boundary_base_, sj_base_;

@@ -16,9 +16,15 @@ import dataclasses
 import numpy as np
 import pytest
 
+from rigel._bam_impl.testing import deferred_bank_of_parts
 from rigel.config import BamScanConfig, EMConfig, PipelineConfig
 from rigel.pipeline import run_pipeline, scan_and_buffer
-from rigel.scan_payload import POOL_DNA_INTERGENIC, POOL_DNA_INTRONIC, AccumulatorPayload
+from rigel.scan_payload import (
+    POOL_DNA_INTERGENIC,
+    POOL_DNA_INTRONIC,
+    AccumulatorPayload,
+    NativeDeferred,
+)
 from rigel.sim import GDNAConfig, ReadSimConfig, Scenario
 
 
@@ -436,7 +442,7 @@ def test_the_tally_is_bit_identical_at_1_2_4_and_8_workers(every_bank_oracle):
     # exactly (counts) or within the derived tolerance (float64). The deferred queue is a list:
     # concatenating per-worker queues gives a different byte sequence at 1, 2, 4 and 8 workers with
     # identical contents, so the C++ export sorts on the record's own content, which this checks.
-    deferred_keys = [f.name for f in dataclasses.fields(baseline.deferred)]
+    deferred_keys = [f.name for f in dataclasses.fields(baseline.deferred.materialise())]
     assert baseline.deferred.n_fragments > 0, (
         "no fragment was deferred, so the canonical sort is compared only against an empty bank — which "
         "is bit-identical for free. The fixture must produce an undetermined gap."
@@ -475,8 +481,8 @@ def test_the_tally_is_bit_identical_at_1_2_4_and_8_workers(every_bank_oracle):
                     f"difference here is a real merge defect."
                 )
         for key in deferred_keys:
-            expected = getattr(baseline.deferred, key)
-            actual = getattr(other.deferred, key)
+            expected = getattr(baseline.deferred.materialise(), key)
+            actual = getattr(other.deferred.materialise(), key)
             assert actual.dtype == expected.dtype, f"{n_workers} workers: deferred.{key} dtype"
             assert np.array_equal(actual, expected), (
                 f"{n_workers} workers: deferred.{key} is not bit-identical to the single-worker run. "
@@ -505,10 +511,22 @@ def test_the_deferred_bank_holds_the_fragments_its_counter_claims(every_bank_ora
     )
 
     # Every record replays: two or more hypotheses, an extent inside its own reference, and a strand.
-    runs = np.diff(payload.deferred.hypothesis_offsets)
+    bank = payload.deferred.materialise()
+    runs = np.diff(bank.hypothesis_offsets)
     assert int(runs.min()) >= 2
-    assert np.all(payload.deferred.end > payload.deferred.start)
-    assert np.all(payload.deferred.ref < payload.n_refs)
+    assert np.all(bank.end > bank.start)
+    assert np.all(bank.ref < payload.n_refs)
+
+
+def test_the_handed_over_bank_orders_more_parts_than_sixteen_bits_address():
+    """The scan hands its side buffer over as parts, one per worker per reference holding held records, so a genome
+    of thousands of contigs read by tens of workers can pass 2**16 of them. The bank must order them all canonically,
+    not refuse: a refusal here is a scan that fails on a many-contig assembly at a high thread count."""
+    n_parts = (1 << 16) + 1
+    bank = NativeDeferred(deferred_bank_of_parts(n_parts))
+    assert bank.n_fragments == bank.n_placements == n_parts
+    # part i holds the record starting at 100 * (n_parts - i), so the canonical order is the parts reversed
+    assert np.array_equal(bank.materialise().start, 100 * np.arange(1, n_parts + 1))
 
 
 def test_the_start_count_invariant_holds_on_a_real_scan(every_bank_oracle):
