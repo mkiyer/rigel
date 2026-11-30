@@ -182,14 +182,15 @@ Next. The validation's receipts are in `$RIGEL_RUNS/prototypes/2026-11-02_previe
 
 ## Next
 
-0.8.1 ships the no-RNA hypothesis and the simulator's uneven gDNA background, with bar 1's stranded capture-ON 5 %
-row stated as 0.8.0 stated it (the owner, 2026-11-30). The release tree's scores are the review's: 44 pinned
-end-to-end rows beside same-build controls without the hypothesis, and calibration on every ladder and side-panel row
-(`$RIGEL_RUNS/prototypes/2026-11-30_no_rna_landing/review/`). What is left, in order:
+0.8.1, released 2026-11-30 (tag `v0.8.1`), ships the no-RNA hypothesis and the simulator's uneven gDNA background,
+with bar 1's stranded capture-ON 5 % row stated as 0.8.0 stated it (the owner, 2026-11-30). The release tree's scores
+are the review's: 44 pinned end-to-end rows beside same-build controls without the hypothesis, and calibration on
+every ladder and side-panel row (`$RIGEL_RUNS/prototypes/2026-11-30_no_rna_landing/review/`). What is left, in order:
 
-1. **The release.** The native solve changed, so `ci.yml` and `publish.yml` with `publish: no` run on the release
-   commit first (both dispatch only). Then `release.sh 0.8.1`, the publish workflow, and the conda sha256 by hand:
-   `post_release.sh` refuses a tree with untracked files, and the sandbox holds the owner's notes (`PUBLISHING.md`).
+1. **A deep library's memory** (issue #39, the owner's release blocker for what follows 0.8.1). Full-depth total RNA
+   is killed at 47 GB: rRNA and 7SL multimappers fuse thousands of genes into one locus (issue #78's shape). A
+   separate session diagnoses it on branch `memory-deep-libraries`. Until it lands, a deep library cannot be read
+   without screening its rRNA first.
 2. **The capture model**, developed with the owner. It is a local DNA rate at each object's placements, with its
    uncertainty carried into calibration and into the capture-contracted lengths. Its target is the donor substitution's
    4.85 % on bar 1's row. Its single-library test is the review's split-half experiment, which every reading tried so
