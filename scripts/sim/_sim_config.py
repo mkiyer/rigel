@@ -176,6 +176,8 @@ _GDNA_FIELDS: dict[str, Callable] = {
     "strand_overdispersion": float,
     "strand_overdispersions": _optional(_list_of(float)),
     "strand_overdispersion_labels": _as_is,
+    "level_size": _optional(float),
+    "level_segment": int,
 }
 
 
@@ -397,6 +399,8 @@ def parse_yaml_config(path: str | Path) -> WholeGenomeSimConfig:
     _read_fields(raw.get("abundance", {}), cfg.abundance, _ABUNDANCE_FIELDS)
     _read_nascent(raw.get("nascent", {}), cfg.nascent)
     _read_fields(raw.get("gdna", {}), cfg.gdna, _GDNA_FIELDS)
+    # the fields were set past the dataclass's own check, so it runs here, on what the YAML gave
+    cfg.gdna.__post_init__()
     _read_capture(raw.get("capture", {}), cfg)
     cfg.strand_specificities = [float(s) for s in raw.get("strand_specificities", [1.0])]
     cfg.oracle_bam = bool(raw.get("oracle_bam", True))

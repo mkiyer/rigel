@@ -217,8 +217,13 @@ what `rigel quant` reads: the annotated transcripts plus the synthetic spans `in
 | one multinomial over every RNA row | `prob ∝ abundance × capture-aware effective length`, annotated and span rows together |
 | capture binds by genomic overlap, at the probe's strength | a probe binds at the strength its own sequence's GC content gives, falling at both extremes (`CaptureConfig.gc_optimum`, `gc_half_distance`); a fragment binds through ONE contiguous part of a probe, the one with the largest strength times overlap, never the sum: a transcript holding a probed junction holds the probe whole, while gDNA, a span and an isoform without the junction bind the better part, every part at its probe's one strength; gDNA and nascent RNA enrich alike |
 
-Capture depletes nascent RNA, and the post-capture lengths and abundances are the truth (`truth_summary.json`). The
-simulator does not do: dispersion beyond Poisson (it can plant a gDNA strand overdispersion, which no panel uses); R1-sense panels
+Capture depletes nascent RNA, and the post-capture lengths and abundances are the truth (`truth_summary.json`). With `gdna.level_size` set, each reference has a gamma-distributed placement
+level per `gdna.level_segment` bases (default 100,000). The size is the gamma shape at unit mean. The field multiplies
+the existing gDNA placement weight under capture and off capture. Disabling it preserves the draw stream.
+The oracle checks the allowed genomic references and zero controls on every panel. Its within-reference uniformity
+check applies to even, capture-OFF conditions. Strand overdispersion is a separate simulator setting.
+
+The standard panels also omit R1-sense libraries
 (`ReadSimConfig.r1_sense` exists, gated in `tests/calibration/test_strand_sense_convention.py`, but
 `run_condition_grid` in `scripts/sim/_sim_grid.py` does not expose it); gDNA on the spike-ins, so `taper_g = 1` is untested.
 

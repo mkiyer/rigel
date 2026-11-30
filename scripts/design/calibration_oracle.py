@@ -7,8 +7,9 @@ transcript strand (``n_rna_pos`` / ``n_rna_neg``), and ``true_f_g``. No solver r
 
 - sum-to-full: the partitions reconstruct every bank of the full scan;
 - partition-projects-exactly: ``n_gdna + n_nascent + n_annotated == count`` at every slot;
-- gdna-field-uniformity (capture-OFF only): each slot's gDNA count is Poisson about ``rho_ref x E_g``, scored as
-  a z per slot and a ratio-z per object class, which is how a counting or divisor bug shows;
+- gdna-field-uniformity (an even field only: capture-OFF, and no gDNA level field in the panel): each slot's gDNA
+  count is Poisson about ``rho_ref x E_g``, scored as a z per slot and a ratio-z per object class, which is how a
+  counting or divisor bug shows;
 - exact-zeros: a bank that must be empty is identically zero (an empty selection is vacuous, not a pass);
 - nascent-in-annotation: nascent RNA only where a transcript span admits RNA;
 - rna-strands-close: the strand split and the mature/nascent split partition the same reads.
@@ -285,21 +286,34 @@ def genomic_ref_ids(manifest: dict, condition: str, ref_name_to_id: Mapping[str,
     return np.array(sorted(int(ref_name_to_id[n]) for n in names), np.int64)
 
 
-def gdna_scope_verdicts(capture_on: bool, n_g, eff_g, label, ref, gdna_refs) -> list[dict]:
-    """Where gDNA may be: uniform over each genomic reference (capture-OFF), and exactly zero on every other one (the
-    spike-in backbone, and every reference in a zero-gDNA condition)."""
+def nonuniform_reason(manifest: Mapping, condition: str) -> str | None:
+    """Why a condition's gDNA field is uneven by design, or ``None`` for an even one: capture concentrates gDNA on
+    the probes, and a panel's level field (the manifest's ``gdna.level_size``) draws one level per segment. A panel
+    recorded before the field existed names no ``level_size``, and is even."""
+    if capture_label(condition) == "on":
+        return "capture-ON: the field is deliberately non-uniform"
+    level_size = (manifest.get("gdna") or {}).get("level_size")
+    if level_size is not None:
+        return f"gdna.level_size {level_size}: the panel's gDNA level field is deliberately non-uniform"
+    return None
+
+
+def gdna_scope_verdicts(nonuniform: str | None, n_g, eff_g, label, ref, gdna_refs) -> list[dict]:
+    """Where gDNA may be: uniform over each genomic reference (an even field; ``nonuniform`` is
+    :func:`nonuniform_reason`), and exactly zero on every other one (the spike-in backbone, and every reference in a
+    zero-gDNA condition)."""
     return [
-        *uniformity_verdicts(capture_on, n_g, eff_g, label, ref, gdna_refs),
+        *uniformity_verdicts(nonuniform, n_g, eff_g, label, ref, gdna_refs),
         gate_zero(n_g, ~np.isin(ref, gdna_refs), "gdna outside genomic refs"),
     ]
 
 
-def uniformity_verdicts(capture_on: bool, n_g, eff_g, label, ref, gdna_refs) -> list[dict]:
-    """gdna-field-uniformity on every reference that carries gDNA; not applicable under capture, vacuous where there
-    is no gDNA."""
-    if capture_on:
+def uniformity_verdicts(nonuniform: str | None, n_g, eff_g, label, ref, gdna_refs) -> list[dict]:
+    """gdna-field-uniformity on every reference that carries gDNA; not applicable where the field is uneven by design
+    (``nonuniform`` names why), vacuous where there is no gDNA."""
+    if nonuniform is not None:
         return [{"gate": "gate gdna-field-uniformity", "ok": True, "vacuous": True,
-                 "note": "capture-ON: the field is deliberately non-uniform; gate not applicable"}]
+                 "note": f"{nonuniform}; gate not applicable"}]
     out = []
     for r in gdna_refs:
         v = gate_uniformity(n_g, eff_g, label, ref == r)
@@ -342,7 +356,7 @@ def derive(index, suite: Path, condition: str) -> tuple[dict, list[dict]]:
          "gdna_spliced_leak": truth.gdna_spliced_leak,
          "n_ambiguous_origins": int(truth.n_ambiguous),
          "n_ambiguous_strands": n_amb_strand},
-        *gdna_scope_verdicts(capture_label(condition) == "on", n_g, eff_g, label, ref, gdna_refs),
+        *gdna_scope_verdicts(nonuniform_reason(manifest, condition), n_g, eff_g, label, ref, gdna_refs),
         gate_nascent_scope(n_n, np.asarray(statics.free_pos, bool) | np.asarray(statics.free_neg, bool)),
     ]
     mass = n_g + n_n + n_m
@@ -456,11 +470,21 @@ def self_test() -> int:
 
     def outside(field):
         refs = genomic_ref_ids(manifest, "c", names)
-        return [v for v in gdna_scope_verdicts(True, field, eff, cls, on_ref, refs)
+        reason = nonuniform_reason(manifest, "c_capture_on")
+        return [v for v in gdna_scope_verdicts(reason, field, eff, cls, on_ref, refs)
                 if v["gate"].endswith("gdna outside genomic refs")][0]
 
     check("gDNA confined to the genomic references passes", outside(np.where(on_ref == 0, n_g, 0.0))["ok"])
     check("gDNA planted on an RNA-only reference fires", not outside(planted)["ok"])
+
+    # an uneven panel (a gDNA level field) is exempt from uniformity, as capture-ON is; an even one is not
+    uneven = {"gdna": {"genomic_refs": ["genome"], "level_size": 1.5}}
+    patchy = np.where(np.arange(n) < n // 2, n_g, 10.0 * n_g)
+    check("an even capture-OFF panel is held to uniformity", nonuniform_reason(manifest, "c") is None)
+    check("a patchy field fails uniformity on an even panel",
+          not uniformity_verdicts(None, patchy, eff, cls, np.zeros(n), np.array([0]))[0]["ok"])
+    exempt = uniformity_verdicts(nonuniform_reason(uneven, "c"), patchy, eff, cls, np.zeros(n), np.array([0]))
+    check("an uneven panel's field is not applicable to the uniformity gate", exempt[0]["vacuous"])
 
     print(f"\n   self-test: {ok} passed, {fail} failed")
     return 1 if fail else 0

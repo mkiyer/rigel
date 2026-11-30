@@ -133,6 +133,8 @@ def solve_chain(
     block_slots: int | None = None,
     n_threads: int = 1,
     diagnostics: SweepDiagnostics | None = None,
+    atom: np.ndarray | None = None,
+    atom_out: np.ndarray | None = None,
 ) -> RegionBelief:
     """One forward-backward sweep over the chain; returns the resolved :class:`RegionBelief`.
 
@@ -165,6 +167,14 @@ def solve_chain(
 
     ``diagnostics``, a record instruments and tests pass, asks the kernel for its diagnostic arrays and is filled with
     them (:class:`~.diagnostics.SweepDiagnostics`); production passes none.
+
+    ``atom`` is each slot's no-RNA atom, or ``None`` for a sweep with none: the log prior odds that the slot holds gDNA
+    and nothing else, against the lattice's reference mass (``rna_presence.atom_log_odds``), ``−inf`` at a slot with no
+    such hypothesis. Only the final solve reads it, as one more cell at ``f_g = 1``; the self-solve and the messages
+    are the same with and without, so an atom can only move a slot toward gDNA. ``atom_out``, a ``float64[n_slots]``
+    array of the caller's, is written at every solved slot with the atom's log posterior odds against the lattice
+    (``−inf`` where the slot has none): the prior odds times the slot's Bayes factor for "no RNA". A slot the sweep
+    does not solve is left as it was.
     """
     kappa = float(strand.rna_sense_frac)
     disc = strand_discriminability(kappa, float(strand.n_observations))
@@ -205,6 +215,8 @@ def solve_chain(
         out_fg=out["f_g"],
         out_var=out["var_gdna"],
         out_has_composition=has_composition,
+        atom=None if atom is None else np.ascontiguousarray(atom, np.float64),
+        out_atom=atom_out,
         diagnostics=buffers,
         n_threads=int(n_threads),
     )

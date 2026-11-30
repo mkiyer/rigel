@@ -53,8 +53,8 @@ def _to_sim_params(sim_config: ReadSimConfig) -> SimulationParams:
 
 
 def to_gdna_sim(gdna_config: GDNAConfig | None) -> GDNASimConfig:
-    """Translate a ``GDNAConfig`` into the engine's ``GDNASimConfig``: fragment lengths and strand overdispersion. The
-    gDNA count comes from the pool split."""
+    """Translate a ``GDNAConfig`` into the engine's ``GDNASimConfig``: fragment lengths, strand overdispersion and the
+    level field. The gDNA count comes from the pool split."""
     if gdna_config is None:
         return GDNASimConfig()
     return GDNASimConfig(
@@ -63,6 +63,8 @@ def to_gdna_sim(gdna_config: GDNAConfig | None) -> GDNASimConfig:
         frag_min=gdna_config.frag_min,
         frag_max=gdna_config.frag_max,
         strand_overdispersion=gdna_config.strand_overdispersion,
+        level_size=gdna_config.level_size,
+        level_segment=gdna_config.level_segment,
     )
 
 

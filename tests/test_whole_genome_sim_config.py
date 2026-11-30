@@ -211,6 +211,30 @@ def test_an_unknown_key_is_refused_at_the_top_level_and_in_each_section(tmp_path
             parse_yaml_config(config_path)
 
 
+def test_the_gdna_level_field_is_read_from_the_gdna_section_and_a_bad_one_refused(tmp_path):
+    """`gdna.level_size` and `gdna.level_segment` reach the engine's config; with neither named the field is off.
+    The parser sets a section's fields past the dataclass's own check, so it runs the check on what the YAML gave:
+    a bad level is refused when the config is read, not at the first condition simulated."""
+    config_path = tmp_path / "sim.yaml"
+    base = "genome: /tmp/genome.fa\ngtf: /tmp/genes.gtf\n"
+    config_path.write_text(base)
+    assert parse_yaml_config(config_path).gdna.level_size is None
+    config_path.write_text(base + "gdna:\n  level_size: null\n  level_segment: 20000\n")
+    assert parse_yaml_config(config_path).gdna.level_size is None
+    config_path.write_text(base + "gdna:\n  level_size: 1.5\n  level_segment: 20000\n")
+    gdna = parse_yaml_config(config_path).gdna
+    assert (gdna.level_size, gdna.level_segment) == (1.5, 20000)
+    for body, key in [
+        ("gdna:\n  level_size: 0\n", "level_size"),
+        ("gdna:\n  level_size: -2\n", "level_size"),
+        ("gdna:\n  level_segment: 0\n", "level_segment"),
+        ("gdna:\n  strand_overdispersion: 1.0\n", "strand_overdispersion"),
+    ]:
+        config_path.write_text(base + body)
+        with pytest.raises(ValueError, match=key):
+            parse_yaml_config(config_path)
+
+
 @pytest.mark.parametrize(
     ("body", "key"),
     [
@@ -637,6 +661,39 @@ def test_a_condition_simulated_under_another_config_is_never_resumed(tiny_refere
     with pytest.raises(SystemExit, match="different config"):
         run_simulation(parse_yaml_config(moved))
     assert json.loads((outdir / "manifest.json").read_text()) == before
+
+
+_TINY_GDNA = (
+    "gdna:\n  rates: [0.5]\n  genomic_refs: [chr1]\n  frag_mean: 150\n  frag_std: 20\n"
+    "  frag_min: 100\n  frag_max: 200\n"
+)
+
+
+def test_a_panel_resumes_only_under_the_level_field_it_was_simulated_with(tiny_reference, tmp_path):
+    """A level field is part of what a condition is: its reads are not an even panel's. An even panel's record names
+    no level field at all, the segment being a length nothing reads, so it is the record such a panel has always
+    written and another segment length resumes it; a level size does not.
+
+    Perturbation: listing `level_size` among the fields that only lay out the grid resumes the last config."""
+    genome, gtf, index = tiny_reference
+    outdir = tmp_path / "out"
+    config = _tiny_config(tmp_path / "sim.yaml", genome, gtf, index, outdir, _TINY_GDNA)
+    run_simulation(parse_yaml_config(config))
+    record = json.loads(next(outdir.glob("gdna_*/condition.json")).read_text())
+    assert not {"level_size", "level_segment"} & set(record["panel"]["gdna"])
+    assert json.loads((outdir / "manifest.json").read_text())["gdna"]["level_size"] is None
+
+    config.write_text(config.read_text() + "  level_segment: 500\n")
+    run_simulation(parse_yaml_config(config))
+    config.write_text(config.read_text() + "  level_size: 1.5\n")
+    with pytest.raises(SystemExit, match=r"different config \(differs in \['panel.gdna'\]\)"):
+        run_simulation(parse_yaml_config(config))
+
+    uneven = tmp_path / "uneven"
+    config.write_text(config.read_text().replace(str(outdir), str(uneven)))
+    run_simulation(parse_yaml_config(config))
+    recorded = json.loads(next(uneven.glob("gdna_*/condition.json")).read_text())["panel"]["gdna"]
+    assert (recorded["level_size"], recorded["level_segment"]) == (1.5, 500)
 
 
 def test_a_condition_resumes_under_the_config_it_was_simulated_with(tiny_reference, tmp_path):

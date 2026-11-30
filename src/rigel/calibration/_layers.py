@@ -86,6 +86,10 @@ LAYERS: tuple[tuple[int, str, tuple[str, ...]], ...] = (
             # `lock_departure` is the locks' departure for the library: what each locked object's two strands can
             # share, in the same two groups, from the library's sense fraction (4).
             "lock_departure",
+            # `rna_presence` is the no-RNA hypothesis's prior: each annotation class's share of objects that hold
+            # RNA, fitted on the slots no spliced molecule certifies (it reads the geometry's certified counts, 3),
+            # and that share as the weight of ψ's atom.
+            "rna_presence",
         ),
     ),
     (

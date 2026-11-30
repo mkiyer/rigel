@@ -492,7 +492,8 @@ A fitted landscape's gDNA arm is added on top of both halves (issue #21).
 
 **9a. A vertex is unreachable without evidence.** A prior with a density has its median strictly inside `(0, 1)`, and
 with no composition evidence posterior = prior, so the read-out (the median) cannot reach a vertex at any depth. On an
-unstranded library §5.2's information is 0, so that shortfall is depth-independent.
+unstranded library §5.2's information is 0, so that shortfall is depth-independent. §9g gives the gDNA vertex a
+hypothesis of its own.
 
 ---
 
@@ -623,6 +624,67 @@ among the hypotheses; `f_g` is still the θ-marginal's median, `w₊` the RNA-ma
 **The witness.** A pure column also explains an interior tilt at the cap. A held RNA level delivered on strand `s`
 certifies `s` carries RNA, so the pure `−s` column is `−∞` wherever the slot's row holds a profile on `s`; with
 nothing delivered both atoms stand (issue #42).
+
+## 9g. The no-RNA hypothesis — the gDNA vertex as a hypothesis of its own
+
+`rna_presence`; `native/psi_kernel.h`'s `solve_slot`; `calibrate._solve_with_no_rna`. §9's reference answers "how much
+of this object is RNA", and by §9a its median cannot answer "none". Whether an object holds RNA at all is asked first,
+per annotation class `c`: a region's type, at a boundary the unordered pair of types it joins, the slots that admit RNA
+on both strands apart.
+
+    no RNA    prior 1 − ε_c    f_g = 1: every unspliced fragment of the object is gDNA
+    RNA       prior ε_c        the composition is ψ's, under Beta(½, ½)
+
+**The atom.** Let `M_k` be the θ-marginal of ψ on lattice cell `k`. Its reference weight is
+`exp(r_k) = √(f_k (1 − f_k))`. Write `R = Σ_k exp(r_k)`. A cell has prior probability `exp(r_k)/R` conditional on
+RNA being present. The full-domain Beta integral gives `π/h` at step `h`, and the finite lattice represents a
+fraction `hR/π` of that integral. Including this fraction gives the specified prior odds even on a short lattice.
+
+At the endpoint both RNA fractions are zero. The strand term reads `p = ½` at the same frozen variance used for the
+lattice. The landscape reads `log(n/E)` and the intron count law reads `n`. A tabulated composition message extends
+by its last value. A delivered RNA profile extends by its first value at zero RNA density and uses the same additive
+normalisation as the rest of its row. The tilt integral covers its entire domain at this endpoint. Its continuous
+part has unit mass, plus unit mass for each pure-strand tilt admitted by the witness rule (§9f). On the RNA lattice
+the integration weights include the local angular step (§9e).
+
+With endpoint log likelihood `ℓ₁` on this scale, the posterior odds and the read-out are
+
+    log B = ℓ₁ + log R − log Σ_k M_k
+    log O = log((1 − ε_c)/ε_c) + log B
+    p_slab = 1/(1 + O)
+
+For `O > 1` the median is exactly 1. Otherwise read quantile `0.5/p_slab` of the conditional RNA lattice. At a tie the
+upper edge of the occupied continuous support is a median. The endpoint's `log f_g` is zero, so the first and second
+raw log moments are the corresponding slab moments times `p_slab`. The two RNA strand moments retain their ratio.
+The kernel computes log odds before exponentiating. A deeply RNA-rich slot can therefore contribute finite evidence
+thousands of nats below the best cell.
+
+**The fit.** A sweep that holds every eligible slot's atom at ε = ½ reads back `log B_i`. A class's slots then have the
+likelihood `Π_i (ε + (1 − ε)·B_i)`, and with one pseudo-slot on each side, the prior Beta(2, 2), the log posterior
+
+    Σ_i log(ε + (1 − ε)·B_i) + log ε + log(1 − ε)
+
+is concave, each term the log of an affine function of ε. ε̂_c is the one root of its slope,
+
+    Σ_i (1 − B_i)/(ε + (1 − ε)·B_i) + 1/ε − 1/(1 − ε)
+
+by bisection (§7.2's form). A class of `n` slots that all refuse RNA reads `1/(n + 2)`, and one that all show it
+`(n + 1)/(n + 2)`: the pseudo-slots keep the atom's odds finite. The final sweep holds each slot's atom at its class's
+ε̂. Every eligible slot contributes, including a decisive vote for RNA at high depth. The estimated share is
+conditional on the observed, uncertified population of this library and on its fitted landscape and messages.
+
+**Certification.** gDNA cannot splice, so a spliced molecule proves RNA where it lay (`rna_presence.certified`). One
+that crossed a boundary contiguously and spliced elsewhere certifies the boundary and both regions it joins. A
+junction's flux at a boundary did not cross it: it certifies the region its molecules' bodies lie in, the low end's
+flux the low neighbour and the high end's the high one. And RNA crosses an exon|exon boundary freely, so a certified
+exon certifies its exonic block, the exon regions joined by exon|exon boundaries, and those boundaries. A certified
+slot has no atom and does not train ε; a slot is eligible if the sweep solves it and nothing certifies it.
+
+**What it reads.** "No RNA" predicts `p = ½` at every κ, so the hypothesis has no strand gate: at κ = ½ the strand
+term cancels in `B`, and the arm, an intron's row and the delivered rows decide alone. The endpoint arm reads the
+object's full-count density, so where the landscape holds little gDNA at that density it weighs against the atom. The atom
+enters one last sweep's final solve and nothing else: the self-solve, the messages and the landscape are the refits',
+so against the refits' solve no slot moves away from gDNA, and a slot with no atom is the same to the bit.
 
 ---
 

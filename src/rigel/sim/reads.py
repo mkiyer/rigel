@@ -7,7 +7,20 @@ import numpy as np
 
 from ..config import CONSTANTS
 
-__all__ = ["ReadSimConfig", "GDNAConfig"]
+__all__ = ["ReadSimConfig", "GDNAConfig", "check_gdna_level_field"]
+
+
+def check_gdna_level_field(level_size: float | None, level_segment: int) -> None:
+    """Refuse a gDNA level field no draw can make: its levels are a gamma's, whose shape is positive and finite, and
+    its segments a whole number of bases. The segment is checked with the field off too."""
+    if level_size is not None and not (np.isfinite(float(level_size)) and float(level_size) > 0.0):
+        raise ValueError(
+            f"gdna level_size must be positive and finite, or None for one even level; got {level_size!r}"
+        )
+    if not (isinstance(level_segment, (int, np.integer)) and level_segment >= 1):
+        raise ValueError(
+            f"gdna level_segment must be a whole number of bases, 1 or more; got {level_segment!r}"
+        )
 
 
 @dataclass
@@ -55,6 +68,14 @@ class GDNAConfig:
     strand_overdispersion : float
         The intra-class correlation of the per-region sense/antisense split, in ``[0, 1)``, in the
         calibrator's units. ``0`` is an exact Binomial 50/50; larger is more region-to-region skew.
+    level_size : float or None
+        The unevenness of gDNA along a reference. Each run of ``level_segment`` bases draws one level from a gamma
+        law of this shape and mean 1, and a fragment's weight is multiplied by the level of the segment holding
+        its start, so the gDNA count of a region inside one segment is negative binomial of about this size rather
+        than Poisson; a region across several segments averages their levels and is less dispersed. Smaller is
+        more uneven. ``None`` is one even level: no field is built and nothing more is drawn.
+    level_segment : int
+        The length (bp) of one segment of the level field; read only with a ``level_size``.
     """
 
     abundance: float = 10.0
@@ -63,6 +84,8 @@ class GDNAConfig:
     frag_min: int = 100
     frag_max: int = 1000
     strand_overdispersion: float = 0.0
+    level_size: float | None = None
+    level_segment: int = CONSTANTS.simulator.gdna_level_segment
 
     def __post_init__(self) -> None:
         if not (np.isfinite(float(self.abundance)) and float(self.abundance) >= 0.0):
@@ -74,3 +97,4 @@ class GDNAConfig:
                 "GDNAConfig.strand_overdispersion must be in [0, 1); "
                 f"got {self.strand_overdispersion!r}."
             )
+        check_gdna_level_field(self.level_size, self.level_segment)

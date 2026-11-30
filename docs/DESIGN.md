@@ -324,6 +324,7 @@ drawn choices (the oracle in `scripts/design/_oracle.py`).
 substrate → chain, geometry, statics → strand model (κ; binomial) → the locks' departure → G1/G2/G3 initial belief
   → pass 0: solve_chain with no fitted prior
   → refits (calib_refit_iters): fit the gDNA landscape on the belief, reset the belief, solve_chain again
+  → the no-RNA hypothesis: a sweep at even odds, each class's share of objects that hold RNA, the final sweep
   → deconvolved mass per region and boundary → capture efficiencies → CalibrationResult
 ```
 
@@ -339,7 +340,7 @@ placed (`tests/calibration/test_layering.py`).
 | 2 · opportunity | `effective_length` `capture_eff_length` `sj_opportunity` `gdna_opportunity` `gdna_density` `fl` `shared_length_law` | how many places a fragment COULD have sat |
 | 3 · geometry + per-slot solve | `region_geometry` `simplex_logodds` | one slot's own numbers, and ψ |
 | 4 · strand | `strand_balance` | which strand a fragment came from |
-| 5 · density and prior | `landscape` `capture_efficiency` | how dense a component is, and the priors |
+| 5 · density and prior | `landscape` `capture_efficiency` `intron_departure` `lock_departure` `rna_presence` | how dense a component is, and the priors |
 | 6 · the solve | `diagnostics` `sweep` `messages/` | what one neighbour tells another |
 | 7 · assemble | `calibrate` `priors` `result` `track` | turning the solve into a result |
 
@@ -437,7 +438,23 @@ alone) and the delivered message rows. It never reads the spliced mass.
 - **The tilt atom**: an AMBIG slot's tilt is {pure +, pure −, mixed} at equal reference weight, two columns at τ = ±1
   beside the continuum (`slot_cube`); a held RNA level on a strand rules the other strand's atom out
   (issue #42).
-- **The read-out** (`compose`): `f_g` the continuous ½-quantile of the λ posterior, interpolated on λ
+- **The no-RNA hypothesis** (`rna_presence`, EQUATIONS §9g). The reference is a prior on how much of an object is RNA,
+  and a prior with a density cannot say "none": an object that holds gDNA alone was booked short of whole at any
+  depth, and the EM received the shortfall as RNA. So ψ asks first whether the object holds RNA at all. An
+  object of an annotation class holds RNA with probability ε, learned per library per class by marginal likelihood
+  with one pseudo-slot on each side; otherwise every unspliced fragment it holds is gDNA, one more cell of the lattice
+  at `f_g = 1` (the atom). **A spliced molecule certifies RNA**: the boundary it crossed and both regions that joins,
+  the region a junction's body lies in, and the whole exonic block of a certified exon. A certified object has no atom
+  and does not train ε. This is "gDNA until proven otherwise" with a spliced molecule as the proof and the library's
+  own odds of "otherwise" everywhere else; RNA that only a class proves in aggregate stays gDNA (the owner,
+  2026-11-29). The hypothesis predicts an even strand split at every κ, so it has no strand gate: an unstranded
+  library reads it through the density terms alone. The sweep under the last fitted landscape measures each eligible slot's
+  log Bayes factor at even odds. All eligible slots train the class share, including those with decisive strand
+  evidence. One further sweep applies the fitted odds. Both sweeps use the same initial belief, messages and
+  landscape. The point mass participates only in the final slot solve. The median reaches exactly 100% gDNA when
+  the point has more than half the posterior mass. Under capture, weak nascent signal at intron–exon boundaries
+  can consequently be assigned to gDNA.
+- **The read-out** (`compose`): `f_g` the median of the mixture, with its continuous part interpolated on λ
   (`TRAPS: interpolate-on-the-axis-where-the-lattice-is-uniform`), with `Var(log f_g)` its moment and the RNA split
   `(1 − f_g)·w_+`, `(1 − f_g)·(1 − w_+)`, so the composition closes identically. The median, because it is closer to
   truth at both vertices, where most error lives. A slot with no counts publishes `(0, 0, 0)`.

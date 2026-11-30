@@ -391,6 +391,12 @@ _NOT_IDENTITY = {
 }
 
 
+#: The gDNA level field's two settings: identity only when the field is on. With ``level_size`` unset the simulator
+#: draws no field, so a record names neither and an even panel's record is the same whatever segment its config
+#: carries.
+_LEVEL_FIELD_KEYS = frozenset({"level_size", "level_segment"})
+
+
 def condition_identity(manifest: dict, name: str) -> dict | None:
     """What condition *name* of a manifest-shaped record was simulated from: the panel's inputs (the index, the
     simulation and gDNA laws, the nascent and abundance models, the genome, the shadow transcripts) and its own entry,
@@ -402,6 +408,10 @@ def condition_identity(manifest: dict, name: str) -> dict | None:
     for section, keys in _NOT_IDENTITY.items():
         if section and isinstance(panel.get(section), dict):
             panel[section] = {k: v for k, v in panel[section].items() if k not in keys}
+    gdna = panel.get("gdna")
+    if isinstance(gdna, dict) and gdna.get("level_size") is None:
+        # an even panel: no level field is drawn and its segment length is read by nothing
+        panel["gdna"] = {k: v for k, v in gdna.items() if k not in _LEVEL_FIELD_KEYS}
     identity = {"panel": panel, "condition": {k: v for k, v in entry.items() if k not in _OUTCOME_KEYS}}
     # the record is compared as JSON reads it back
     return json.loads(json.dumps(identity))

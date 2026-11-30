@@ -63,7 +63,7 @@ void psi_cube(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, Vec fg
 void posterior_median(Mat post, Vec lam, Vec out) {
     const int m = static_cast<int>(post.shape(0)), K = static_cast<int>(post.shape(1));
     std::vector<double> cdf;
-    for (int i = 0; i < m; ++i) out.data()[i] = P::posterior_median(post.data() + sz(i) * K, lam.data(), K, cdf);
+    for (int i = 0; i < m; ++i) out.data()[i] = P::posterior_quantile(post.data() + sz(i) * K, lam.data(), K, cdf);
 }
 
 // The fitted gDNA arm as an (m, K) matrix: the kernel's own construction at every (slot, cell).

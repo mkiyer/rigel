@@ -7,12 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Calibration now asks whether an object holds RNA at all. Fragments are genomic DNA until the library proves
+otherwise: a spliced molecule proves RNA, and so do strands and density that depart from gDNA. Indexes built by 0.8.0
+are read unchanged. What this release leaves undone is stated under Known limitations in `docs/MANUAL.md`.
+
 ### Changed
 
+- **The no-RNA hypothesis.** Every region and boundary that admits RNA, holds an unspliced fragment and has no
+  spliced molecule in its exonic block weighs two answers: it holds RNA, in a composition the solve reads as before,
+  or it holds none and every unspliced fragment in it is gDNA, exactly. The second answer's prior is the share of the
+  object's annotation class that shows no RNA, fitted from the library itself by marginal likelihood. A spliced
+  molecule certifies RNA across its exonic block, and a certified object is solved as before. The hypothesis enters
+  calibration's final solve only, so it can move an object toward gDNA and never away from it. Scored per object
+  against truth:
+  - calibration on the simulator ladder: unstranded capture OFF 340,111 → 276,392 fragments (−18.7 %), stranded
+    capture OFF 263,390 → 225,460 (−14.4 %), stranded capture ON 442,014 → 376,534 (−14.8 %);
+  - the real VCaP DNA/RNA mix: gDNA count error over regions 507,020 → 444,583 (−12.3 %), and DNA booked as RNA
+    216,797 → 135,569 (−37.5 %);
+  - the transcript tables barely move (within ±0.2 % per in-scope stratum); genes move −1.9 % to +4.1 %.
+- **Its costs.**
+  - A single-exon gene in an unstranded library has no splice and no strand to prove its RNA with. At 98 % gDNA
+    without capture, gene error rises 9,571 → 11,641 fragments.
+  - Bar 1's stranded capture-ON 5 % row moves 9.17 % → 9.29 % of the library's gDNA above chance, against the 5 %
+    target.
+  - Calibration runs one more sweep. On the VCaP mix (18.7 million read pairs), back to back on one machine, a
+    whole `rigel quant` run takes 95 → 102 s (+7 %).
 - **The NH warning names both of its causes.** A template whose NH exceeds the records reported for a mate is
   either a truncated aligner output or a read pair whose records sit in two places in a BAM that is not
   collated, which is then counted once in each place. The warning now says so and asks for
   `samtools collate`; it used to name truncation alone.
+
+### Added
+
+- **An uneven gDNA background in the whole-genome simulator.** `gdna.level_size` draws a mean-one gamma level for
+  gDNA placement per `gdna.level_segment` bases (default 100,000) of each reference. A smaller size gives a patchier
+  field. Without it the background is even, as before, and the draws are unchanged.
 
 ## [0.8.0] - 2026-11-26
 

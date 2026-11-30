@@ -8,7 +8,9 @@
 //     + the fitted gDNA arm (`Arm`, evaluated per cell, never stored as an (n, K) matrix)
 //     + an intron's abundance row (the intron abundance model, `solve_kernel.cpp`) + the delivered composition row
 //     + the delivered RNA level row + the θ quadrature's log-weights.
-// The read-out: `f_g` is the continuous ½-quantile of the θ-marginal on λ (through σ), `Var(log f_g)` its grid
+// A slot handed the no-RNA atom also holds one cell beyond the lattice, f_g = 1 exactly, at the prior weight it is
+// handed (`solve_slot`): the hypothesis that the slot holds no RNA, which the reference's density cannot state.
+// The read-out: `f_g` is the median of the θ-marginal on λ (through σ) and the endpoint atom, `Var(log f_g)` its
 // moment, `w_+` the RNA-mass-weighted share of the + strand over every column, and the composition their image on
 // the admissible strands. `solve_kernel.cpp` calls `solve_slot` for every slot of a block; the gates' bindings
 // (`testing/solve.cpp`: `psi_cube`, `posterior_median`, `compose`, `gdna_arm`) run the same code.
@@ -112,6 +114,9 @@ struct SlotInputs {
     const double* row_prior;   // (K,) the delivered composition row, or nullptr
     const Delivered* row;      // the delivered RNA level row, or nullptr
     const double* intron_row = nullptr;  // (K,) an intron's abundance row against the intergenic background, or nullptr
+    double intron_at_one = 0.0;  // the same abundance likelihood at the slot's full count, on the row's scale
+    // the no-RNA atom: the log prior odds of "gDNA whole" against the lattice's reference mass, or -inf for none
+    double atom = rigel::NEG_INF;
 };
 
 struct Grid {
@@ -121,14 +126,20 @@ struct Grid {
     double kappa;
     int n_tilt;
     const Arm* arm;  // the fitted gDNA arm, built or not
+    double log_reference_coverage;  // the finite lattice's Jeffreys mass in units of the full Beta integral
     explicit Grid(const double* lam_, int K_, double kappa_, int n_tilt_, const Arm* arm_)
         : lam(lam_), K(K_), fg(K_), jeffreys(K_), log_frac(K_), log_fg(K_), kappa(kappa_), n_tilt(n_tilt_), arm(arm_) {
+        if (K < 2) throw std::invalid_argument("psi: the log-odds lattice needs at least two nodes");
         for (int k = 0; k < K; ++k) {
             fg[k] = sigmoid(lam[k]);
             log_fg[k] = log_expit(lam[k]);
             jeffreys[k] = JEFFREYS_REF * log_fg[k] + JEFFREYS_REF * log_expit(-lam[k]);
             log_frac[k] = arm_abscissa(fg[k]);
         }
+        const double peak = *std::max_element(jeffreys.begin(), jeffreys.end());
+        double sum = 0.0;
+        for (double r : jeffreys) sum += std::exp(r - peak);
+        log_reference_coverage = peak + std::log(sum) + std::log((lam[1] - lam[0]) / PI);
     }
     int columns(bool ambig) const { return ambig ? n_tilt + 2 : 1; }
 };
@@ -170,7 +181,7 @@ inline void tilt_grid(const Grid& g, const SlotInputs& s, bool ambig, double n, 
 
 // The delivered RNA level row's map onto the cube, added to ψ: each held profile read at the density every cell
 // implies, f_s·n/a_r relative to ρ_ref, summed over the strands and max-normalised over the whole cube.
-inline void add_delivered_row(const Grid& g, const Delivered& row, int C, const double* tau, double* psi) {
+inline double add_delivered_row(const Grid& g, const Delivered& row, int C, const double* tau, double* psi) {
     const int K = g.K;
     const size_t cells = static_cast<size_t>(K) * C;
     std::vector<double> rv(cells, 0.0), u(cells), r(cells);
@@ -193,11 +204,13 @@ inline void add_delivered_row(const Grid& g, const Delivered& row, int C, const 
     double rmax = NEG_INF;
     for (size_t at = 0; at < cells; ++at) rmax = std::max(rmax, rv[at]);
     for (size_t at = 0; at < cells; ++at) psi[at] += rv[at] - rmax;
+    // At zero RNA both log levels are -inf. Interpolation extends each profile by its first value.
+    return (row.pos ? row.pos[0] : 0.0) + (row.neg ? row.neg[0] : 0.0) - rmax;
 }
 
 // ψ over one slot's (K, C) cube, with the tilt and the two strand-fraction grids beside it; C = 1 for a
 // single-strand slot, n_tilt + 2 at an AMBIG one. Every buffer is K·C long.
-inline void slot_cube(const Grid& g, const SlotInputs& s, bool ambig, double* psi, double* f_pos, double* f_neg,
+inline double slot_cube(const Grid& g, const SlotInputs& s, bool ambig, double* psi, double* f_pos, double* f_neg,
                       double* tau, std::vector<double>& scratch) {
     const int K = g.K, C = g.columns(ambig);
     const double n = s.u_pos + s.u_neg;
@@ -222,24 +235,38 @@ inline void slot_cube(const Grid& g, const SlotInputs& s, bool ambig, double* ps
             psi[at] = strand_term(s.u_pos, n, p, var, half_log_var) + base;
         }
     }
-    if (s.row != nullptr && (s.row->pos != nullptr || s.row->neg != nullptr)) add_delivered_row(g, *s.row, C, tau, psi);
-    if (!ambig) return;
+    double delivered_at_one = 0.0;
+    if (s.row != nullptr && (s.row->pos != nullptr || s.row->neg != nullptr))
+        delivered_at_one = add_delivered_row(g, *s.row, C, tau, psi);
     // the weights, and the witness: a held level on a strand certifies that the strand carries RNA, so the atom that
     // puts all the RNA on the other strand is excluded
-    const int Kt = g.n_tilt;
-    for (size_t at = 0; at < static_cast<size_t>(K) * C; ++at) psi[at] += log_w[at];
-    if (s.row == nullptr) return;
-    for (int k = 0; k < K; ++k) {
-        if (s.row->neg != nullptr) psi[static_cast<size_t>(k) * C + Kt] = NEG_INF;
-        if (s.row->pos != nullptr) psi[static_cast<size_t>(k) * C + Kt + 1] = NEG_INF;
+    int tilt_mass = 1;  // the continuous tilt has unit mass over its full window at f_g = 1
+    if (ambig) {
+        const int Kt = g.n_tilt;
+        for (size_t at = 0; at < static_cast<size_t>(K) * C; ++at) psi[at] += log_w[at];
+        const bool exclude_plus = s.row && s.row->neg;
+        const bool exclude_minus = s.row && s.row->pos;
+        tilt_mass += static_cast<int>(!exclude_plus) + static_cast<int>(!exclude_minus);
+        if (exclude_plus || exclude_minus) {
+            for (int k = 0; k < K; ++k) {
+                if (exclude_plus) psi[static_cast<size_t>(k) * C + Kt] = NEG_INF;
+                if (exclude_minus) psi[static_cast<size_t>(k) * C + Kt + 1] = NEG_INF;
+            }
+        }
     }
+    if (s.atom == NEG_INF) return NEG_INF;
+    // The endpoint predicts p=1/2 on every strand. The sampled composition message extends by its last
+    // value. All analytic factors and the RNA-level profiles have their own endpoint evaluations.
+    return strand_term(s.u_pos, n, 0.5, var, half_log_var) + (s.has_arm ? g.arm->at(0.0, s.arm_shift) : 0.0)
+        + s.intron_at_one + (s.row_prior ? s.row_prior[K - 1] : 0.0) + delivered_at_one + std::log(tilt_mass);
 }
 
 // ---- the read-out ---------------------------------------------------------------------------------------
 
-// the continuous ½-quantile of a λ posterior, read on λ's midpoint edges and mapped through σ: the grid mass
+// a quantile of a continuous λ posterior, read on λ's midpoint edges and mapped through σ: the grid mass
 // as a histogram, the crossing bin interpolated; a posterior with no mass reads the bin the empty CDF leaves it in
-inline double posterior_median(const double* post, const double* lam, int K, std::vector<double>& cdf) {
+inline double posterior_quantile(const double* post, const double* lam, int K, std::vector<double>& cdf,
+                                 double quantile = 0.5) {
     double tot = 0.0;
     for (int k = 0; k < K; ++k) tot += post[k];
     const double scale = tot > 0.0 ? 1.0 / tot : 1.0;
@@ -251,10 +278,10 @@ inline double posterior_median(const double* post, const double* lam, int K, std
         cdf[k + 1] = acc;
     }
     int below = 0;
-    for (int k = 0; k <= K; ++k) if (cdf[k] < 0.5) ++below;
+    for (int k = 0; k <= K; ++k) if (cdf[k] < quantile) ++below;
     const int j = std::clamp(below, 1, K);
     const double lo = cdf[j - 1], hi = cdf[j], span = hi - lo;
-    const double t = span > 0.0 ? (0.5 - lo) / span : 0.5;
+    const double t = span > 0.0 ? std::clamp((quantile - lo) / span, 0.0, 1.0) : 0.5;
     auto edge = [&](int e) {  // the histogram edges on the uniform λ lattice, the outer half-bins mirrored
         if (e == 0) return lam[0] - 0.5 * (lam[1] - lam[0]);
         if (e == K) return lam[K - 1] + 0.5 * (lam[K - 1] - lam[K - 2]);
@@ -276,6 +303,7 @@ inline void compose(double f_g, double w_pos, bool ap, bool an, double& f_pos, d
 
 struct Scratch {
     std::vector<double> psi, f_pos, f_neg, tau, log_w, post_lam, cdf;
+    double atom_logodds = rigel::NEG_INF;  // the last solve's log posterior odds of the atom against the lattice
 };
 
 // one slot, solved: the cube, one posterior over it, the read-out
@@ -285,7 +313,7 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
     const int K = g.K, C = g.columns(ambig);
     const size_t cells = static_cast<size_t>(K) * C;
     S.psi.resize(cells); S.f_pos.resize(cells); S.f_neg.resize(cells); S.tau.resize(cells);
-    slot_cube(g, s, ambig, S.psi.data(), S.f_pos.data(), S.f_neg.data(), S.tau.data(), S.log_w);
+    const double at_one = slot_cube(g, s, ambig, S.psi.data(), S.f_pos.data(), S.f_neg.data(), S.tau.data(), S.log_w);
     // one posterior over the cube (max-shifted), its θ-marginal per λ, the RNA-mass moments
     double m = NEG_INF;
     for (size_t at = 0; at < cells; ++at) if (S.psi[at] > m) m = S.psi[at];
@@ -306,18 +334,24 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
         S.post_lam[k] = row;
         z += row;
     }
+    // Keep the two supports distinct. Log evidence remains meaningful even for a null many thousands
+    // of nats below the best cell. Its log f_g is zero, so only the slab contributes to the moments.
+    S.atom_logodds = s.atom > NEG_INF && z > 0.0
+        ? (at_one - m) + s.atom + g.log_reference_coverage - std::log(z) : NEG_INF;
+    const double slab = sigmoid(-S.atom_logodds);
     const double inv_z = z > 0.0 ? 1.0 / z : 0.0;
     for (int k = 0; k < K; ++k) S.post_lam[k] *= inv_z;
     m_pos *= inv_z; m_neg *= inv_z;
     // the λ read-out on the θ-marginal: the ½-quantile and the log-variance moment
-    const double f_g = posterior_median(S.post_lam.data(), g.lam, K, S.cdf);
+    const double f_g = S.atom_logodds > 0.0 ? 1.0 :
+        posterior_quantile(S.post_lam.data(), g.lam, K, S.cdf, 0.5 / slab);
     double e1 = 0.0, e2 = 0.0;
     for (int k = 0; k < K; ++k) {
         const double lf = g.log_fg[k];
         e1 += S.post_lam[k] * lf;
         e2 += S.post_lam[k] * (lf * lf);
     }
-    const double var_g = std::max(e2 - e1 * e1, 0.0);
+    const double var_g = std::max(slab * (e2 - slab * e1 * e1), 0.0);
     // the tilt share, and the composition as the image of the two parameters; a slot with no counts reports 0
     const double rna = m_pos + m_neg;
     const double w_pos = rna > 0.0 ? m_pos / rna : 0.5;

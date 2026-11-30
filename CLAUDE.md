@@ -10,8 +10,8 @@ Rigel is a Bayesian RNA-seq transcript quantifier that separates RNA from genomi
 2. A **calibration** stage splits each region's unspliced count into gDNA and RNA.
 3. A per-locus EM assigns RNA to transcripts.
 
-The PyPI package is `rigel-rnaseq`; the import and the CLI are `rigel`. The version on disk is 0.7.1
-(`pyproject.toml`); the target is **0.8.0**.
+The PyPI package is `rigel-rnaseq`. The import and CLI are `rigel`. The version on disk is 0.8.0
+(`pyproject.toml`). The working tree contains an unreleased calibration change for 0.8.1.
 
 ## Axiom 0: RNA is RNA
 
@@ -29,6 +29,16 @@ for robustness, so a number measured at the panel's nascent share is a stress re
 (`docs/DESIGN.md` §0).
 
 ## Where things stand
+
+0.8.1 is being released (the owner, 2026-11-30) with two changes:
+- the **no-RNA hypothesis** (`rna_presence`, layer 5). An object no spliced molecule certifies may hold no RNA at all,
+  every unspliced fragment gDNA, at a prior fitted per annotation class from the library;
+- the simulator's **uneven gDNA background** (`gdna.level_size`).
+
+Bar 1's stranded capture-ON 5 % row ships stated, at 9.29 % (0.8.0: 9.17 %). The capture model is the next program,
+developed with the owner. The assessment and the order of work are in `docs/ROADMAP.md`, at its top and under Next.
+
+### 0.8.0 development history
 
 - `src/`'s numbers are 1f97ff96's (the junction cap and the share over one tally) plus the **capture weight**, landed
   2026-11-15: the capture reading is raised to the share of the library's reads whose own gDNA would show. At 5 % gDNA
@@ -122,7 +132,7 @@ An import may point down a layer or sideways, never up. `src/rigel/calibration/_
 | how many places a fragment could have sat | **2 · opportunity**: `effective_length` `capture_eff_length` `sj_opportunity` `gdna_opportunity` `gdna_density` `fl` |
 | one slot's own numbers and ψ | **3 · geometry + the per-slot solve**: `region_geometry` `simplex_logodds` |
 | which strand a fragment came from | **4 · strand**: `strand_balance` |
-| how dense a component is, and the priors | **5 · density and prior**: `landscape` `capture_efficiency` |
+| how dense a component is, and the priors | **5 · density and prior**: `landscape` `capture_efficiency` `rna_presence` |
 | what one neighbour tells another | **6 · the solve**: `sweep` + `diagnostics` + `messages/` |
 | turning the solve into a result | **7 · assemble**: `calibrate` `priors` `result` `track` |
 
@@ -164,8 +174,9 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-**The baseline: 0 failed / 3,929 passed / 0 skipped, 3,929 collected** (re-derived 2026-11-25, the review's
-stage F). Any failure is a regression.
+**The working-tree baseline is 4,007 passed, 0 failed, 0 skipped, 4,007 collected** (full suite, 2026-11-30).
+The adaptive quadrature comparison emits one SciPy roundoff warning, and the simulator's sharded test can add a
+fork DeprecationWarning when a thread is alive. Any failure is a regression.
 - Re-derive the count; never edit it by hand. Only adding or removing a test moves it.
 - A golden update (`--update-golden`) is where a regression gets laundered into "intended". Read the diff and check the
   truth-scored instruments first.

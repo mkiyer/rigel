@@ -1,9 +1,8 @@
 """The instruments' window onto a calibration solve: two records the solve fills when handed one.
 
 Production never passes a record, and nothing the solve computes reads one. ``calibrate(diagnostics=...)`` fills a
-:class:`CalibrationDiagnostics` with the solve's intermediates; ``sweep.solve_chain(diagnostics=...)`` fills a
-:class:`SweepDiagnostics` with what one sweep's kernel saw, and ``calibrate`` hands every sweep the same record, so it
-ends holding the last.
+:class:`CalibrationDiagnostics` with the solve's intermediates. ``sweep.solve_chain(diagnostics=...)`` fills a
+:class:`SweepDiagnostics` with what one sweep's kernel saw. ``calibrate`` records the final sweep.
 
 Gate: ``tests/calibration/test_sweep_backbone.py``.
 """

@@ -4,7 +4,23 @@ The tool's state in one paragraph, the claims that still hold with the instrumen
 next steps. Every open problem's substance is in its GitHub issue (https://github.com/mkiyer/rigel/issues); how
 performance is judged is `SUCCESS.md`; the changelog is git.
 
-## State
+## 0.8.1 release assessment, 2026-11-30
+
+The no-RNA hypothesis is implemented at exactly 100% gDNA. The full production calibration target remains open.
+On the simulator's stranded capture-ON 5% row, absolute error over regions and boundaries is 81,311 against a
+chance floor of 34,844.5 and 500,004 true library gDNA fragments. This gives 9.29% against the 5% target.
+An additional 21,467 object-count errors must be removed at the same floor to pass. The largest residual is at
+exon–exon boundaries (32,963). Adding the no-RNA hypothesis increases error most at intron–exon boundaries
+(23,238 to 25,013).
+
+The next capture design needs a local DNA rate with uncertainty on the fragment placements available to each
+object. In two controlled substitutions on that row, a separately simulated library with the same capture prep
+and known DNA origins brought the score to 4.85% and 4.93%. Estimating the donor counts and both library totals
+with Rigel gave 5.42% and 5.89%. Each substitution changes only calibration's final density factor and refits the
+RNA-presence probabilities. A routine single-library analysis must learn that information from its own DNA
+evidence. The effective-length calculation must integrate the same capture model over each template's placements.
+
+## 0.8.0 development and validation history
 
 `src/`'s numbers are 1f97ff96's, the tree with the junction cap (2026-11-13, `DESIGN.md` §9.2) and the EM's gDNA share
 over one tally (2026-11-14, §9.3), with the capture weight landed on 2026-11-15 (§7.2): the capture reading is raised to
@@ -166,25 +182,22 @@ Next. The validation's receipts are in `$RIGEL_RUNS/prototypes/2026-11-02_previe
 
 ## Next
 
-The `0.8.0` milestone (https://github.com/mkiyer/rigel/milestone/1) is what the release fixes or states; its
-`release-blocker` label is what it waits for. Several items are done:
-- the performance pass (issue #84) and the code review (issue #85), closed 2026-11-25;
-- the rebuild of the indexes and panels with the one rule, and the re-score of 0.7.1 on the same reads;
-- issues #9 and #76, closed 2026-11-25;
-- issues #1 and #23, which ship stated (the owner, 2026-11-25). At 1 % of the VCaP mix's depth HEAD reads less of the
-  DNA as gDNA than 0.7.1 did (54 % against 67 %): calibration's landscape collapses where gDNA is sparse. The repairs
-  for 0.8.1 are on the issue, in order.
+0.8.1 ships the no-RNA hypothesis and the simulator's uneven gDNA background, with bar 1's stranded capture-ON 5 %
+row stated as 0.8.0 stated it (the owner, 2026-11-30). The release tree's scores are the review's: 44 pinned
+end-to-end rows beside same-build controls without the hypothesis, and calibration on every ladder and side-panel row
+(`$RIGEL_RUNS/prototypes/2026-11-30_no_rna_landing/review/`). What is left, in order:
 
-The MANUAL's Known limitations state the milestone's open issues, and issue #89 is new among them. CI (`ci.yml`,
-dispatch only) passed on 00cfd50b: Ubuntu and macOS, Python 3.12 and 3.13, all 3,929 tests in each. What is left, in
-order:
+1. **The release.** The native solve changed, so `ci.yml` and `publish.yml` with `publish: no` run on the release
+   commit first (both dispatch only). Then `release.sh 0.8.1`, the publish workflow, and the conda sha256 by hand:
+   `post_release.sh` refuses a tree with untracked files, and the sandbox holds the owner's notes (`PUBLISHING.md`).
+2. **The capture model**, developed with the owner. It is a local DNA rate at each object's placements, with its
+   uncertainty carried into calibration and into the capture-contracted lengths. Its target is the donor substitution's
+   4.85 % on bar 1's row. Its single-library test is the review's split-half experiment, which every reading tried so
+   far fails.
+3. **The STAR rung's mappability.** The ladder's index masks only the genome's N runs, while a production index masks
+   every base no read can be placed at. STAR loses 3.44 % of the intergenic gDNA on a 50 % row and 0.02 % inside
+   genes. Rigel's gDNA still equals the aligned gDNA to within 0.5 %, so this is the instrument's fidelity, not a
+   driver. An alignable store for the ladder genome makes the STAR rows run as production does.
 
-1. **The cluster:** build and run on the Slurm cluster, and read timing and memory there. Linux has never been timed.
-2. **The release** (issue #11): a last read of the CHANGELOG's unreleased section, then `release.sh 0.8.0`, the
-   publish workflow, `post_release.sh` and the bioconda recipe (`PUBLISHING.md`).
-
-After 0.8.0:
-1. Real data through the production pipeline, whole-transcriptome simulations on the cluster, and in-silico DNA/RNA
-   mixes. Their fixes make 0.8.1. The first candidates are issue #1's repair upstream of the reader and issue #23's
-   pooled strand reading.
-2. The open issues outside the milestone, in issue order.
+After 0.8.1: real data, whole-transcriptome simulations and wide ablations on the cluster; the density reading, which
+stays in its prototype, on real uneven gDNA; then the open issues in order.

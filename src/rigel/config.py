@@ -711,6 +711,13 @@ class CalibrationConstants:
     #: departure (``lock_departure``) reads a departed lock's ``Var(log f)`` at as many quantiles of its share.
     departure_quadrature_nodes: int = 64
 
+    #: Pseudo-slots on each side of a class's share of objects that hold RNA (``rna_presence.fit_presence``): one that
+    #: holds RNA and one that does not, the prior ``Beta(2, 2)``. Any positive count keeps the share off 0 and 1, so
+    #: the no-RNA atom's prior odds stay finite in a class whose every slot agrees. At one each the prior weighs what
+    #: two of the class's own slots do: a class of thousands is decided by its slots, and a class of ``n`` unanimous
+    #: slots reads ``1/(n + 2)`` from its end.
+    presence_pseudo_slots: float = 1.0
+
     def __post_init__(self) -> None:
         _check_ranges(
             self,
@@ -725,6 +732,7 @@ class CalibrationConstants:
             background_rate_shape=self.background_rate_shape > 0.0,
             background_fit_tolerance=0.0 < self.background_fit_tolerance < 1.0,
             departure_quadrature_nodes=self.departure_quadrature_nodes >= 1,
+            presence_pseudo_slots=self.presence_pseudo_slots > 0.0,
         )
 
 
@@ -912,7 +920,8 @@ class SimulatorConstants:
     """The simulator's fixed numbers (``rigel.sim``). They change what is drawn, so a change re-simulates."""
 
     #: Truncated fragment lengths are drawn by rejection: each pass draws ``floor(needed × ratio) + extra``
-    #: candidates so the truncation usually fills the request in one pass.
+    #: candidates so the truncation usually fills the request in one pass. The gDNA level field thins its starts
+    #: the same way, ``needed`` taken over the share a pass keeps.
     oversample_ratio: float = 1.5
     oversample_extra: int = 10
     #: Below this share of the rounded normal inside the window, rejection would draw over a hundred candidates per
@@ -924,6 +933,11 @@ class SimulatorConstants:
     #: a genome length (bp) and a fragment count small enough that a scenario builds in seconds.
     scenario_genome_length: int = 5000
     scenario_fragments: int = 1000
+
+    #: The length (bp) of one segment of the optional gDNA level field (``sim.reads.GDNAConfig.level_size``) where a
+    #: config names none: 100 kb, longer than most regions gDNA is counted in, so a region's count is one draw at
+    #: one level. Chosen, not derived.
+    gdna_level_segment: int = 100_000
 
     #: The simulator's seed and its reference's name wherever the caller gives none (a scenario, its genome, a read
     #: simulation, a whole-genome run). The seed's value is arbitrary: any fixed one makes a run reproducible.
@@ -938,6 +952,7 @@ class SimulatorConstants:
             min_rejection_acceptance=0.0 < self.min_rejection_acceptance < 1.0,
             scenario_genome_length=self.scenario_genome_length >= 1,
             scenario_fragments=self.scenario_fragments >= 1,
+            gdna_level_segment=self.gdna_level_segment >= 1,
             seed=self.seed >= 0,
             ref_name=bool(self.ref_name),
         )

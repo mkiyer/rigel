@@ -53,6 +53,7 @@ BROKEN = {
         "background_rate_shape": 0.0,
         "background_fit_tolerance": 1.0,
         "departure_quadrature_nodes": 0,
+        "presence_pseudo_slots": 0.0,
     },
     "fragment_length": {
         "pool_prior_ess": -1.0,
@@ -93,6 +94,7 @@ BROKEN = {
         "min_rejection_acceptance": 1.0,
         "scenario_genome_length": 0,
         "scenario_fragments": 0,
+        "gdna_level_segment": 0,
         "seed": -1,
         "ref_name": "",
     },

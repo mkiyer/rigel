@@ -41,7 +41,7 @@ def test_gdna_planted_on_a_spike_in_fails_the_gate():
     ref, eff_g, label = _slots()
     n_g = np.array([7.0, 9.0, 0.0, 3.0])  # three gDNA fragments on the RNA-only spike-in
     gdna_refs = co.genomic_ref_ids(_manifest(["chr1"]), "c", REF_IDS)
-    gate = _outside_gate(co.gdna_scope_verdicts(False, n_g, eff_g, label, ref, gdna_refs))
+    gate = _outside_gate(co.gdna_scope_verdicts(None, n_g, eff_g, label, ref, gdna_refs))
     assert not gate["vacuous"]
     assert not gate["ok"] and gate["mass"] == 3.0
 
@@ -50,7 +50,7 @@ def test_gdna_confined_to_the_genomic_references_passes_the_gate():
     ref, eff_g, label = _slots()
     n_g = np.array([7.0, 9.0, 0.0, 0.0])
     gdna_refs = co.genomic_ref_ids(_manifest(["chr1"]), "c", REF_IDS)
-    gate = _outside_gate(co.gdna_scope_verdicts(False, n_g, eff_g, label, ref, gdna_refs))
+    gate = _outside_gate(co.gdna_scope_verdicts(None, n_g, eff_g, label, ref, gdna_refs))
     assert gate["ok"] and not gate["vacuous"]
 
 
@@ -59,7 +59,7 @@ def test_a_zero_gdna_condition_holds_every_reference_to_zero():
     n_g = np.array([1.0, 0.0, 0.0, 0.0])  # one gDNA fragment in a condition that simulated none
     gdna_refs = co.genomic_ref_ids(_manifest(["chr1"], n_gdna=0), "c", REF_IDS)
     assert gdna_refs.size == 0
-    gate = _outside_gate(co.gdna_scope_verdicts(False, n_g, eff_g, label, ref, gdna_refs))
+    gate = _outside_gate(co.gdna_scope_verdicts(None, n_g, eff_g, label, ref, gdna_refs))
     assert not gate["ok"]
 
 
@@ -77,3 +77,38 @@ def test_a_genomic_reference_the_index_does_not_hold_is_refused():
 def test_a_condition_the_manifest_does_not_list_is_refused():
     with pytest.raises(KeyError, match="other"):
         co.genomic_ref_ids(_manifest(["chr1"]), "other", REF_IDS)
+
+
+def _uniformity_gates(verdicts):
+    return [v for v in verdicts if v["gate"] == "gate gdna-field-uniformity"]
+
+
+def test_an_uneven_panel_is_not_held_to_a_uniform_gdna_field():
+    """A panel simulated with a gDNA level field (the manifest's ``gdna.level_size``) is uneven by design, as a
+    capture-ON condition is: the uniformity gate must not apply to it, and must still apply to an even panel.
+
+    Perturbation: reading the field's reason from the condition's capture label alone holds the uneven panel to
+    uniformity, which its field fails."""
+    rng = np.random.default_rng(3)
+    n = 2000
+    ref = np.zeros(n, np.int64)
+    eff_g = np.full(n, 1000.0)
+    label = np.array(["R intron", "R exon"])[np.arange(n) % 2]
+    # half the genome at a tenth of the other half's level, deep enough that each slot's z shows it
+    n_g = rng.poisson(np.where(np.arange(n) < n // 2, 5.0, 50.0)).astype(float)
+    gdna_refs = np.array([0], np.int64)
+
+    even = {"gdna": {"genomic_refs": ["chr1"], "level_size": None}}
+    uneven = {"gdna": {"genomic_refs": ["chr1"], "level_size": 1.5}}
+    assert co.nonuniform_reason(even, "g05_capture_off") is None
+    assert co.nonuniform_reason({"gdna": {"genomic_refs": ["chr1"]}}, "g05_capture_off") is None
+    assert "capture" in co.nonuniform_reason(even, "g05_capture_on")
+    assert "level_size" in co.nonuniform_reason(uneven, "g05_capture_off")
+
+    (held,) = _uniformity_gates(co.gdna_scope_verdicts(None, n_g, eff_g, label, ref, gdna_refs))
+    assert not held["ok"] and not held["vacuous"]
+    reason = co.nonuniform_reason(uneven, "g05_capture_off")
+    (skipped,) = _uniformity_gates(
+        co.gdna_scope_verdicts(reason, n_g, eff_g, label, ref, gdna_refs)
+    )
+    assert skipped["ok"] and skipped["vacuous"] and reason in skipped["note"]

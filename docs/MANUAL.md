@@ -304,6 +304,11 @@ genes:
       - {t_id: t1, exons: [[100, 300], [500, 700]], abundance: 100}
 ```
 
+Whole-genome simulation panels run by `scripts/sim/panel.py` accept `gdna.level_size` and `gdna.level_segment`.
+A positive finite size draws a mean-one gamma multiplier for gDNA placement in each genomic segment. Smaller
+values give more spatial variation. Segment length defaults to 100,000 bases. Omitting the size uses the even
+background. These fields belong to the panel YAML.
+
 ### rigel export
 
 Converts a completed run's tables (its `.feather` products) to TSV or Parquet.
@@ -1057,6 +1062,12 @@ locus is also the one that most often reaches the iteration cap. What this costs
 
 ### Libraries without capture
 
+**Single-exon expression in highly contaminated, unstranded libraries.** A single-exon transcript cannot supply
+a splice junction of its own. In an unstranded library, a small amount of genuine RNA at such an exon can fit
+the local gDNA level. Rigel can then assign its unspliced count entirely to gDNA. In the simulated 98% gDNA
+library without capture this increased the sum of absolute gene-count errors from about 9,600 to 11,600
+fragments compared with 0.8.0. A zero at such a gene can reflect this detection limit.
+
 **A STAR-aligned library with little gDNA can read capture it does not have**
 ([issue #1](https://github.com/mkiyer/rigel/issues/1)). Rigel takes an unspliced fragment for genomic DNA wherever the
 annotation has no RNA to give it to:
@@ -1102,6 +1113,11 @@ one row. None moved to annotated RNA.
 
 ### Captured libraries
 
+**Calibration at modest gDNA contamination.** On the stranded 5% gDNA capture simulation, calibration's
+per-object error above the chance floor is 9.29% of the library's true gDNA (0.8.0: 9.17%). The accuracy target is 5%.
+At some intron–exon boundaries with an RNA excess visible in the simulation truth, calibration assigns too
+much to gDNA. Aggregate library totals can conceal errors in both directions.
+
 **Capture is read from gDNA alone** ([issue #89](https://github.com/mkiyer/rigel/issues/89)). Rigel reads hybrid-capture
 enrichment from the gDNA the probes pulled down. A captured library with no gDNA, or very little, gives it nothing to
 read, and Rigel then treats the library as uncaptured. It books part of the nascent RNA as annotated RNA: about a
@@ -1117,14 +1133,21 @@ shallow gDNA as RNA. The EM weighs calibration's count as heavily as its own dat
 of the gDNA it loses goes to nascent RNA and some to annotated RNA. On the one real shallow library tested, this
 release reads worse than 0.7.1 did.
 
-That library was an exome-captured DNA library mixed into a stranded RNA library, with a quarter of its fragments DNA.
-It was subsampled by read name and scored by each read's source:
+The real mix combined exome-captured DNA and stranded RNA libraries. About a quarter of its pairs came from the
+DNA preparation. A pair's name identifies its source library. These sources can produce identical unspliced
+alignments, and the RNA preparation can contain gDNA. On name-based subsamples, the following counts use each
+assigned on-index pair once, in the region containing its leftmost aligned base.
 
-| depth (read pairs) | gDNA fraction (truth 0.25) | DNA called gDNA / nascent RNA / annotated RNA | 0.7.1 |
-|---|---:|---|---|
-| 1 % (187,000) | 0.15 | 54 % / 30 % / 13 % | 0.19; 67 % / 21 % / 10 % |
-| 10 % (1.87 million) | 0.21 | 71 % / 20 % / 6 % | 0.25; 88 % / 3 % / 6 % |
-| full (18.7 million) | 0.26 | 87 % / 5 % / 5 % | 0.26 |
+| Depth | Scored pairs | DNA source called annotated RNA | DNA source called nascent RNA | RNA source called gDNA | Sum of absolute gDNA count errors across regions |
+|---|---:|---:|---:|---:|---:|
+| 1% | 183,486 | 6,225 | 13,803 | 2,062 | 21,758 |
+| 10% | 1,835,051 | 29,472 | 84,591 | 41,140 | 126,723 |
+| Full | 18,354,836 | 217,631 | 152,872 | 543,948 | 444,583 |
+
+At 10% depth, opposing assignments in the same region cancel for the count Rigel estimates. Across regions,
+the final gDNA count has 99,823 missing and 26,900 excess, for a net deficit of 72,923. Calibration's own
+upstream tally assigns 691,482 gDNA counts against 884,241 DNA-source counts. Their ratio of 78.2% describes
+the total gDNA level in that tally. A pair can contribute to several calibration boundaries.
 
 Simulated stranded captured libraries show the same collapse at 11,700 fragments: 44 % of the gDNA is read at 5 %
 gDNA, and 32 % at 1 %. At 117,000 fragments they hold. Simulated libraries without capture hold at both depths, and no

@@ -4,11 +4,11 @@
 //
 //   solve_blocks     the sweep. Per locus block: the introns' abundance rows, the self-solve ψ, the own-evidence
 //                    precision, the message layer (builders, two passes, solve; skipped under the silent policy), the
-//                    final ψ, the write-back on the owned slots, `has_composition`, and the counts of the backbone's
-//                    assertions. Each block runs on one pool thread with that thread's arena; the belief is written
-//                    in place and the diagnostics captured on request. Bit-identical at every thread count: a block's
-//                    arithmetic does not depend on its thread, and only integer counts are reduced across blocks
-//                    (`sweep.solve_chain`).
+//                    final ψ (with each slot's no-RNA atom, where the call hands one), the write-back on the owned
+//                    slots, `has_composition`, and the counts of the backbone's assertions. Each block runs on one
+//                    pool thread with that thread's arena; the belief is written in place and the diagnostics captured
+//                    on request. Bit-identical at every thread count: a block's arithmetic does not depend on its
+//                    thread, and only integer counts are reduced across blocks (`sweep.solve_chain`).
 //   psi_solve        ψ over a slot list, one slot at a time on the same pool: the pre-sweep solve
 //                    (`simplex_logodds.solve_regions_logodds`) and the gates (`tests/calibration/_psi_reference.py`).
 //   side_shares      the cut shares the effective lengths are built from (`cut_shares.cpp`).
@@ -135,7 +135,8 @@ double log_negbinom(double g, double mu, double size) {
 
 // one intron's row over the uniform λ lattice: its gDNA count f_g·C against the background at its opportunity, at each
 // node, and at the background's mode for the node whose cell holds it
-void intron_row(const Background& bg, double count, double eff, const double* lam, int K, double* out) {
+double intron_row(const Background& bg, double count, double eff, const double* lam, int K, double* out,
+                  bool need_endpoint) {
     const double mu = std::exp(bg.log_rate) * std::max(eff, P::ARM_EPS);
     // the continuous count's mode, where digamma(g + size) − digamma(g + 1) = log((μ + size)/μ), to O(1/g²); 0 below
     // size 1
@@ -148,12 +149,14 @@ void intron_row(const Background& bg, double count, double eff, const double* la
     }
     // the departure: log((1 − ε)·NB + ε/(C + 1)), summed in the log domain
     const double a = std::log1p(-bg.departure), b = std::log(bg.departure) - std::log(count + 1.0);
-    for (int k = 0; k < K; ++k) {
-        const double x = a + out[k], hi = std::max(x, b);
-        out[k] = hi + std::log(std::exp(x - hi) + std::exp(b - hi));
-    }
+    auto mixture = [&](double log_nb) {
+        const double x = a + log_nb, hi = std::max(x, b);
+        return hi + std::log(std::exp(x - hi) + std::exp(b - hi));
+    };
+    for (int k = 0; k < K; ++k) out[k] = mixture(out[k]);
     const double m = vmax(out, K);
     for (int k = 0; k < K; ++k) out[k] -= m;
+    return need_endpoint ? mixture(log_negbinom(count, mu, bg.size)) - m : 0.0;
 }
 
 
@@ -179,6 +182,10 @@ struct Sweep {  // the whole chain and the call's settings, read-only
     const P::Grid* grid;
     bool want_capture;
     const Background* background;  // the intergenic background's law, or nullptr: no intron abundance rows
+    // The no-RNA atom per slot, its log prior odds (-inf: the slot has none), or nullptr: no slot has one. Only the
+    // final solve reads it; the self-solve and the messages are the same with and without.
+    const double* atom = nullptr;
+    double* atom_out = nullptr;  // per solved slot, the atom's log posterior odds against the lattice, or nullptr
 };
 
 struct Outputs {  // written in place, the owned slots of each block
@@ -205,6 +212,7 @@ struct Arena {
     std::vector<uint8_t> solvable, has_own, own_ev, held, empty_g, empty_r;
     std::vector<const double*> row_ptr;
     std::vector<double> intron;               // the block's intron abundance rows, (n, K)
+    std::vector<double> intron_at_one;        // the corresponding endpoint, f_g = 1
     std::vector<const double*> intron_ptr;    // each slot's row, or nullptr
     BuilderTables builders;
     ReceivedStore received[2];
@@ -222,6 +230,7 @@ struct Arena {
         grow(row_ptr, n);
         grow(intron, static_cast<size_t>(n) * K);
         grow(intron_ptr, n);
+        grow(intron_at_one, n);
     }
 };
 
@@ -262,9 +271,12 @@ void intron_rows(const Sweep& W, const Block& b, Arena& A) {
     const int K = W.K;
     for (int i = 0; i < b.n; ++i) {
         const double* r = nullptr;
+        A.intron_at_one[i] = 0.0;
         if (W.background != nullptr && !b.obs.is_bnd[i] && !b.obs.is_exon[i] && (b.obs.fp[i] || b.obs.fn[i])) {
             double* dest = A.intron.data() + static_cast<size_t>(i) * K;
-            intron_row(*W.background, A.sums.n_u[i], b.obs.a_g[i], W.lam, K, dest);
+            const bool need_endpoint = W.atom && W.atom[b.start + i] > P::NEG_INF;
+            A.intron_at_one[i] = intron_row(*W.background, A.sums.n_u[i], b.obs.a_g[i], W.lam, K, dest,
+                                            need_endpoint);
             r = dest;
         }
         A.intron_ptr[i] = r;
@@ -412,17 +424,21 @@ void capture_slots(const Block& b, const Arena& A, int K, bool has_rows, Outputs
     }
 }
 
-// The final solve of every solvable owned slot, with the fused λ row and its delivered cube row, written back
-// clamped; a locked or empty slot keeps the incoming belief. Then `has_composition`: an own composition channel,
-// structural certainty, or a composition held from either side.
+// The final solve of every solvable owned slot, with the fused λ row, its delivered cube row and its no-RNA atom,
+// written back clamped; a locked or empty slot keeps the incoming belief. Then `has_composition`: an own composition
+// channel, structural certainty, or a composition held from either side.
 void final_solve(const Sweep& W, const Block& b, Arena& A, const P::Rows& delivered, Outputs& out) {
     for (int i = 0; i < b.n_owned; ++i) {
         if (!as_bool(A.solvable)[i]) continue;
         const P::Delivered* row =
             delivered.index.empty() || delivered.index[i] < 0 ? nullptr : &delivered.rows[delivered.index[i]];
         double f_g, f_p, f_n, v_g;
-        P::solve_slot(*W.grid, slot_inputs(W, b, A, i, A.row_ptr[i], row), A.psi, f_g, f_p, f_n, v_g);
         const int64_t at = b.start + i;
+        P::SlotInputs in = slot_inputs(W, b, A, i, A.row_ptr[i], row);
+        in.intron_at_one = A.intron_at_one[i];
+        if (W.atom) in.atom = W.atom[at];
+        P::solve_slot(*W.grid, in, A.psi, f_g, f_p, f_n, v_g);
+        if (W.atom_out) W.atom_out[at] = A.psi.atom_logodds;
         out.fpos[at] = std::clamp(f_p, 0.0, 1.0);
         out.fneg[at] = std::clamp(f_n, 0.0, 1.0);
         out.fg[at] = std::clamp(f_g, 0.0, 1.0);
@@ -541,11 +557,12 @@ nb::dict sweep_result(std::vector<BlockResult>& results, const int64_t* blocks, 
 }
 
 // The sweep. `blocks` is (B, 3) int64: start, stop, end per block. `gdna` is None or (log_rho, logP). The out arrays
-// arrive as copies of the incoming belief and are written in place on the owned slots; `diagnostics` is None or a dict
-// of capture arrays to fill. Returns a dict: `counts` (B, 2, 2) int64, per assertion (violations, eligible);
-// `assertions`, their names; `rows_delivered` and `cube_delivered`, (B,) bool; and under a capture `cubes`, per block
-// None or the delivered cube rows as (slot, pos, has_pos, neg, has_neg, total, opportunity, rho) in the block's local
-// slots, and `received`, per block None or the two received tables as dicts.
+// arrive as copies of the incoming belief and are written in place on the owned slots; `atom` is None or each slot's
+// no-RNA atom, and `out_atom` None or the array each solved slot's posterior odds of it are written to; `diagnostics`
+// is None or a dict of capture arrays to fill. Returns a dict: `counts` (B, 2, 2) int64, per assertion (violations,
+// eligible); `assertions`, their names; `rows_delivered` and `cube_delivered`, (B,) bool; and under a capture `cubes`,
+// per block None or the delivered cube rows as (slot, pos, has_pos, neg, has_neg, total, opportunity, rho) in the
+// block's local slots, and `received`, per block None or the two received tables as dicts.
 nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, BoolVec free_neg, BoolVec exon_pos,
                       BoolVec exon_neg, BoolVec terminal, IdxVec left, IdxVec right, FlagVec flags, Mat cnt,
                       Mat spliced, Mat sj_count, Mat sj_count_lo, Mat sj_count_hi, Mat route_rate_lo,
@@ -553,7 +570,7 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
                       nb::ndarray<int64_t, nb::ndim<2>, nb::c_contig> blocks, double kappa, double disc, Vec lam,
                       int n_tilt, int policy, double rho_gdna, double rho_rna, bool split_live, nb::object gdna,
                       nb::object background, Vec out_fpos, Vec out_fneg, Vec out_fg, Vec out_var, BoolVec out_has_composition,
-                      nb::object diagnostics, int n_threads) {
+                      nb::object atom, nb::object out_atom, nb::object diagnostics, int n_threads) {
     const int64_t n = static_cast<int64_t>(free_pos.shape(0));
     const int K = static_cast<int>(lam.shape(0)), B = static_cast<int>(blocks.shape(0));
     if (n_tilt < 2) throw std::invalid_argument("solve_blocks: the tilt needs at least two nodes");
@@ -588,13 +605,23 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
         out.tau_lam = exact<Vec>(cd["tau_lam"]).data();
         out.lam_rows = cd["lam_rows"].is_none() ? nullptr : exact<Mat>(cd["lam_rows"]).data();
     }
+    // the atom's two arrays are the caller's own, one value per slot: the kernel keeps the one's data and writes into
+    // the other
+    auto per_slot = [n](const nb::object& h) -> double* {
+        if (h.is_none()) return nullptr;
+        const Vec values = exact<Vec>(h);
+        if (static_cast<int64_t>(values.shape(0)) != n)
+            throw std::invalid_argument("solve_blocks: the no-RNA atom and its posterior odds are one value per slot");
+        return values.data();
+    };
     const P::Grid grid(lam.data(), K, kappa, n_tilt, &curve);
     const Sweep W{ChainArrays{is_boundary.data(), is_exon.data(), free_pos.data(), free_neg.data(), exon_pos.data(),
                               exon_neg.data(), terminal.data(), flags.data(), cnt.data(), spliced.data(),
                               sj_count.data(), sj_count_lo.data(), sj_count_hi.data(), route_rate_lo.data(),
                               route_rate_hi.data(), eff_gdna.data(), eff_rna.data()},
                   left.data(), right.data(), Belief{belief_fpos.data(), belief_fneg.data(), belief_fg.data()},
-                  kappa, disc, lam.data(), K, policy, rho_gdna, rho_rna, split_live, &grid, want_capture, bg_ptr};
+                  kappa, disc, lam.data(), K, policy, rho_gdna, rho_rna, split_live, &grid, want_capture, bg_ptr,
+                  per_slot(atom), per_slot(out_atom)};
     const int64_t* bl = blocks.data();
     std::vector<BlockResult> results(B);
     const int T = pool_threads(n_threads, B);
@@ -624,11 +651,14 @@ NB_MODULE(_solve_impl, m) {
           nb::arg("n_tilt"), nb::arg("policy"), nb::arg("rho_gdna"), nb::arg("rho_rna"), nb::arg("split_live"),
           nb::arg("gdna").none(), nb::arg("background").none(), nb::arg("out_fpos").noconvert(),
           nb::arg("out_fneg").noconvert(), nb::arg("out_fg").noconvert(), nb::arg("out_var").noconvert(),
-          nb::arg("out_has_composition").noconvert(), nb::arg("diagnostics").none(), nb::arg("n_threads"),
+          nb::arg("out_has_composition").noconvert(), nb::arg("atom").none(), nb::arg("out_atom").none(),
+          nb::arg("diagnostics").none(), nb::arg("n_threads"),
           "Solve every locus block of the chain — the introns' abundance rows, the self-solve, the own evidence, the "
           "message layer, the final solve, the write-back, the assertions' counts — on a pool of threads, one block at "
           "a time; the belief and `has_composition` written in place on the owned slots; the counts and the capture "
-          "returned. Bit-identical at every thread count.");
+          "returned. `atom` is None or each slot's no-RNA atom, the log prior odds of gDNA whole against the lattice's "
+          "reference mass (-inf: none), read by the final solve; `out_atom` is None or the array each solved slot's "
+          "log posterior odds of its atom are written to. Bit-identical at every thread count.");
     m.def("psi_solve", &psi_solve, nb::arg("slots"), nb::arg("u_pos"), nb::arg("u_neg"), nb::arg("allow_pos"),
           nb::arg("allow_neg"), nb::arg("fg_ref"), nb::arg("fpos_ref"), nb::arg("fneg_ref"), nb::arg("kappa"),
           nb::arg("lam"), nb::arg("gdna").none(), nb::arg("row_logprior").none(), nb::arg("cube_slot"),

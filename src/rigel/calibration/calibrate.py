@@ -15,6 +15,8 @@ module below it. An object's composition has three sources: the binomial strand 
       -> signature-binary init (G1/G2/G3)         a locked object at its strands' share
       -> pass 1: solve_chain with no fitted prior, one forward and one backward pass
       -> refits (calib_refit_iters): fit the gDNA landscape on the belief, reset the belief, solve again
+      -> the no-RNA hypothesis: a sweep at even odds reads each uncertified slot's Bayes factor for "gDNA whole",
+         each annotation class's share of objects that hold RNA is fitted, and the final sweep solves under it
       -> chain_region_deconv, chain_boundary_deconv: per-object gDNA / RNA mass
       -> gdna_density_global: the library-average gDNA density (QC)
       -> capture_efficiencies: each object's gDNA density against the last landscape (1 everywhere without one)
@@ -59,7 +61,9 @@ from .region_geometry import (
     region_gdna_geometry,
 )
 from .result import CalibrationResult
+from .rna_presence import atom_log_odds, certified, fit_presence, presence_class
 from .signature import RegionType
+from .simplex_logodds import logodds_grid
 from .strand_balance import StrandBalance, fit_strand_balance
 from .substrate import CalibrationSubstrate
 from .sweep import chain_boundary_deconv, chain_region_deconv, solve_chain
@@ -381,7 +385,15 @@ def _init_belief(s: _SweepInputs):
     return _lock_belief(belief, s.lock)
 
 
-def _sweep(s: _SweepInputs, belief, prior, diagnostics: SweepDiagnostics | None):
+def _sweep(
+    s: _SweepInputs,
+    belief,
+    prior,
+    diagnostics: SweepDiagnostics | None,
+    *,
+    presence: np.ndarray | None = None,
+    atom_out: np.ndarray | None = None,
+):
     """One sweep of the chain from ``belief`` under the composition prior ``prior`` (``None``: the prior-free pass).
 
     The λ bracket is ``max(the configured window, the prior's own demand)``. ψ evaluates the landscape at
@@ -389,7 +401,12 @@ def _sweep(s: _SweepInputs, belief, prior, diagnostics: SweepDiagnostics | None)
     support would make the answer depend on ``L``. The demand is derived (`required_logodds_window`), never chosen.
     The step stays fixed, so the point count scales with the bracket (:func:`lattice_points`); the tilt axis θ is a
     share with no bracket and does not scale, which keeps the ambiguous cube linear in the bracket. Each message is
-    priced inside the sweep from the two nodes' own counts, so nothing is fitted here."""
+    priced inside the sweep from the two nodes' own counts, so nothing is fitted here.
+
+    ``presence`` is the no-RNA hypothesis at each slot, or ``None`` for a sweep without it: the prior probability that
+    the slot holds RNA, 1 where it has no atom. It becomes the atom's weight on this sweep's own lattice
+    (`rna_presence.atom_log_odds`), and ``atom_out`` is written with each solved slot's posterior odds of the atom
+    (`sweep.solve_chain`)."""
     cfg = s.config
     window = float(cfg.sweep_logodds_window)
     if prior is not None:
@@ -402,6 +419,12 @@ def _sweep(s: _SweepInputs, belief, prior, diagnostics: SweepDiagnostics | None)
                 lattice_points(window, cfg.sweep_logodds_step),
                 cfg.sweep_logodds_step,
             )
+    n_grid = lattice_points(window, cfg.sweep_logodds_step)
+    atom = None
+    if presence is not None:
+        # the lattice's own step: the configured one, to the rounding of the point count
+        lam, _ = logodds_grid(n_grid, window)
+        atom = atom_log_odds(presence, float(lam[1] - lam[0]))
     return solve_chain(
         s.chain,
         s.statics,
@@ -409,7 +432,7 @@ def _sweep(s: _SweepInputs, belief, prior, diagnostics: SweepDiagnostics | None)
         belief,
         s.region_arrays,
         strand=s.strand,
-        n_grid=lattice_points(window, cfg.sweep_logodds_step),
+        n_grid=n_grid,
         logodds_window=window,
         gdna_prior=prior,
         background=s.background,
@@ -417,11 +440,55 @@ def _sweep(s: _SweepInputs, belief, prior, diagnostics: SweepDiagnostics | None)
         block_slots=cfg.sweep_block_slots,
         n_threads=int(cfg.n_threads),
         diagnostics=diagnostics,
+        atom=atom,
+        atom_out=atom_out,
     )
 
 
+def _solve_with_no_rna(s: _SweepInputs, initial, landscape, diagnostics: SweepDiagnostics | None):
+    """The final solve, under the no-RNA hypothesis (:mod:`.rna_presence`): an object holds RNA with its annotation
+    class's probability ε, and otherwise every unspliced fragment it holds is gDNA.
+
+    A slot is eligible if the sweep solves it (it admits an RNA strand and holds a fragment) and no spliced molecule
+    certifies RNA at it. One sweep under ``landscape`` holds every eligible slot's atom at ε = ½, even prior odds, so
+    the posterior odds it reads back are each slot's Bayes factor for "no RNA"; its belief is dropped. Each class's ε
+    is fitted on those, and the sweep that is the answer holds each eligible slot's atom at its class's ε. Every other
+    slot is solved as the refits solved it.
+
+    The atom enters a sweep's final solve only: the messages, the landscape and the locks are the refits', so the
+    hypothesis can only move a slot toward gDNA. ``diagnostics`` is filled by the last sweep."""
+    count = np.asarray(s.message_geometry.unspliced_count, np.float64).sum(axis=1)
+    solved = (np.asarray(s.statics.free_pos, bool) | np.asarray(s.statics.free_neg, bool)) & (
+        count > 0.0
+    )
+    eligible = solved & ~certified(s.chain, s.statics, s.geometry)
+    if not eligible.any():
+        return _sweep(s, initial, landscape, diagnostics)
+    log_odds = np.full(int(s.chain.n_slots), np.nan)
+    _sweep(
+        s,
+        initial,
+        landscape,
+        None,
+        presence=np.where(eligible, 0.5, 1.0),
+        atom_out=log_odds,
+    )
+    presence = fit_presence(presence_class(s.chain, s.statics), eligible, log_odds)
+    held = presence[presence < 1.0]
+    logger.info(
+        "calibration: the no-RNA hypothesis at %d of %d solved slots (a spliced molecule certifies %d); their classes' "
+        "fitted shares of eligible objects with detectable RNA run from %.4g to %.4g",
+        held.size,
+        int(solved.sum()),
+        int((solved & ~eligible).sum()),
+        float(held.min()) if held.size else 1.0,
+        float(held.max()) if held.size else 1.0,
+    )
+    return _sweep(s, initial, landscape, diagnostics, presence=presence)
+
+
 def _solve(s: _SweepInputs, diagnostics: SweepDiagnostics | None):
-    """The two phases; returns ``(belief, landscape)``.
+    """The phases; returns ``(belief, landscape)``.
 
     Phase 1 solves with no fitted prior: the Beta(½,½) reference, the strand likelihood and the messages.
     Single-strand regions solve from strand; ambiguous regions on unstranded data are grounded only by the messages,
@@ -430,13 +497,15 @@ def _solve(s: _SweepInputs, diagnostics: SweepDiagnostics | None):
     over-confident region cannot resist the prior, and solve again with the landscape as ψ's gDNA arm. Each refit's
     landscape starts the next one's E-step. The messages never read the prior, so on the same grid every refit
     recomputes the same messages; caching them would hold memory through calibration behind a key that must name
-    every input the layer reads.
+    every input the layer reads. Phase 3 solves once more under the last landscape with the no-RNA hypothesis
+    (:func:`_solve_with_no_rna`), and its belief is the answer.
 
-    The landscape is ``None`` if no refit fitted one. Every sweep fills ``diagnostics`` when given one, so it ends
-    holding the last."""
-    belief = _sweep(s, _init_belief(s), None, diagnostics)
+    The landscape is ``None`` if no refit fitted one. The even-odds sweep uses the last fitted landscape directly.
+    Each sweep reads the same initial belief and returns new arrays. Only the answer fills ``diagnostics``."""
+    initial = _init_belief(s)
     landscape: DensityLandscape | None = None
     for it in range(int(s.config.calib_refit_iters)):
+        belief = _sweep(s, initial, landscape, None)
         fitted = _fit_gdna_hyperprior(
             s.chain,
             belief,
@@ -449,14 +518,13 @@ def _solve(s: _SweepInputs, diagnostics: SweepDiagnostics | None):
             # the belief stands as solved under the previous landscape, so that landscape is the answer's
             break
         landscape = fitted
-        belief = _sweep(s, _init_belief(s), landscape, diagnostics)
         logger.debug(
             "calibration: PHASE 2 gDNA-landscape refit %d/%d (%d training regions)",
             it + 1,
             s.config.calib_refit_iters,
             landscape.n_train,
         )
-    return belief, landscape
+    return _solve_with_no_rna(s, initial, landscape, diagnostics), landscape
 
 
 def _result(

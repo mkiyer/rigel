@@ -32,6 +32,22 @@ for a current number), and lessons (`TRAPS.md`).
   It is read on every stratum and never tuned on: at truth zero, anything that lowers the estimate "improves" it
   (`TRAPS: zero-target-guards-are-one-sided`).
 
+## Reading a library-origin mixture
+
+For each calibration object `i`, let `P_i` be its estimated gDNA count and `O_i` the count contributed by
+the DNA origin in the same tally. Report the sum of positive differences (excess) and the sum of the magnitudes
+of negative differences (deficit). Adding the two gives the absolute count error. Subtracting deficit from excess
+gives the library net in that tally. The ratio of the two totals, `sum(P) / sum(O)`, measures the level assigned
+to gDNA. It can exceed one and cannot measure the fraction of individual DNA molecules correctly identified.
+A fragment crossing several boundaries contributes an incidence at each one. Unique-pair results require one
+disjoint object assignment per pair.
+
+In a mixture of separately prepared libraries, the read name identifies the source library. On the same scored pairs
+in a region, the number of RNA-library pairs called gDNA minus the number of DNA-library pairs called RNA equals the
+region's gDNA count error. Opposite assignments within the region cancel for this count objective. Keep the two gross
+flows, including annotated and nascent destinations, available alongside the net. Record withheld and off-index pairs
+separately. DNA present in the RNA preparation limits the interpretation of source labels as biochemical truth.
+
 ## Two primary numbers
 
 | the question | the number | the instruments |

@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..config import CONSTANTS
-from .reads import GDNAConfig, ReadSimConfig
+from .reads import GDNAConfig, ReadSimConfig, check_gdna_level_field
 
 
 @dataclass
@@ -49,9 +49,15 @@ class GDNASimConfig:
     #: ``strand_overdispersion``.
     strand_overdispersions: list[float] | None = None
     strand_overdispersion_labels: list[str] | None = None
+    #: The unevenness of gDNA along a reference, ``None`` for one even level: each ``level_segment`` bases draw one
+    #: level from a gamma law of this shape and mean 1, and a gDNA fragment's weight is multiplied by the level of
+    #: the segment holding its start (the engine's ``_init_gdna_level_field``). One value per panel, not an axis.
+    level_size: float | None = None
+    level_segment: int = GDNAConfig.level_segment
 
     def __post_init__(self) -> None:
         # the engine draws each region's strand rate from Beta(a, a), a from the correlation, so 1 or more has no law
         for od in [self.strand_overdispersion, *(self.strand_overdispersions or [])]:
             if not (0.0 <= float(od) < 1.0):
                 raise ValueError(f"gdna strand_overdispersion must be in [0, 1); got {od!r}")
+        check_gdna_level_field(self.level_size, self.level_segment)

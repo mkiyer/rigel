@@ -175,6 +175,16 @@ class _Mate(NamedTuple):
     reverse: bool
 
 
+class _LevelField(NamedTuple):
+    """One genomic reference's gDNA level field, as the thinning of its starts reads it: the segment length, each
+    segment's level over the reference's highest (the chance a start drawn there is kept), and the mean of those,
+    about the share of evenly drawn starts a pass keeps."""
+
+    segment: int
+    keep: np.ndarray
+    acceptance: float
+
+
 # ═══════════════════════════════════════════════════════════════════
 # Genome sequence cache
 # ═══════════════════════════════════════════════════════════════════
@@ -350,6 +360,14 @@ class WholeGenomeSimulator:
         if gdna_od > 0.0 and self.genomic_refs:
             self._init_gdna_strand_regions(gdna_od)
 
+        # the gDNA level field: consecutive segments of each reference, each with a level ~ Gamma(size, mean 1)
+        # (`_init_gdna_level_field`); with no size no field is built, nothing is drawn and every start keeps the
+        # capture sampler's weight.
+        self._gdna_level_field: dict[str, _LevelField] = {}
+        level_size = self.gdna_config.level_size
+        if level_size is not None and self.genomic_refs:
+            self._init_gdna_level_field(float(level_size), int(self.gdna_config.level_segment))
+
     def _spliced_sequence(self, t: Transcript) -> str:
         """A row's spliced sequence, 5' to 3'."""
         seq = "".join(self.fasta.fetch(t.ref, e.start, e.end).upper() for e in t.exons)
@@ -392,6 +410,30 @@ class WholeGenomeSimulator:
             n_regions = max(len(boundaries) - 1, 1)
             p_plus = self._rng.beta(alpha, alpha, size=n_regions)
             self._gdna_strand_regions[ref] = (boundaries, p_plus)
+
+    def _init_gdna_level_field(self, size: float, segment: int) -> None:
+        """Cut each gDNA reference into consecutive segments of ``segment`` bases, the last one shorter, and draw each
+        segment's level from Gamma(shape ``size``, mean 1). A gDNA start's weight is the capture sampler's times its
+        segment's level, so a region's gDNA count is a Poisson draw at a gamma rate, a negative binomial of size
+        ``size`` where the region sits in one segment: the over-dispersion a real library's intergenic gDNA shows,
+        which one exact level everywhere cannot.
+
+        The field redistributes gDNA within a reference only. Each reference's count at each fragment length is
+        drawn before any start is placed (`_accumulate_gdna_counts`) and stays as drawn, so only the ratios of a
+        reference's levels are read, each kept over the highest (`_gdna_starts`). A level of 0, which a gamma of a
+        very small shape underflows to, is refused: its segment could hold no gDNA, and a reference of such
+        segments could not hold the count already drawn for it.
+        """
+        for ref, length in zip(self.genomic_refs, self._gdna_ref_lengths):
+            n_segments = max(-(-int(length) // segment), 1)
+            levels = self._rng.gamma(size, 1.0 / size, size=n_segments)
+            if not float(levels.min()) > 0.0:
+                raise ValueError(
+                    f"the gDNA level field drew a level of 0 on {ref} at level_size={size!r}: a gamma of so small "
+                    "a shape leaves segments that can hold no gDNA. Use a larger level_size."
+                )
+            keep = levels / levels.max()
+            self._gdna_level_field[ref] = _LevelField(segment, keep, float(keep.mean()))
 
     def _sample_gdna_frag_lengths(self, n: int) -> np.ndarray:
         g = self.gdna_config
@@ -730,6 +772,34 @@ class WholeGenomeSimulator:
         reg_idx = np.clip(np.searchsorted(boundaries, starts, side="right") - 1, 0, len(p_plus) - 1)
         return self._rng.random(count) >= p_plus[reg_idx]
 
+    def _gdna_starts(self, ref: str, chrom_len: int, fl: int, count: int) -> np.ndarray:
+        """``count`` gDNA starts of length ``fl`` on ``ref``: the capture sampler's, thinned by the reference's level
+        field where it has one.
+
+        The thinning is by rejection, exact within the reference: each pass asks the sampler for candidates at its
+        own weight and keeps each with probability its segment's level over the reference's highest, so a kept
+        start's weight is the sampler's times its level. A pass is sized as the fragment-length sampler sizes its
+        own, over the share an even draw keeps, and passes repeat until ``count`` are kept. With no field this is
+        the sampler's one call and draws nothing more.
+        """
+        field = self._gdna_level_field.get(ref)
+        if field is None:
+            return self.capture.sample_starts("gdna", ref, chrom_len, fl, count, self._rng)
+        starts = np.empty(count, dtype=np.int64)
+        filled = 0
+        while filled < count:
+            needed = count - filled
+            size = (
+                int(needed / field.acceptance * CONSTANTS.simulator.oversample_ratio)
+                + CONSTANTS.simulator.oversample_extra
+            )
+            drawn = self.capture.sample_starts("gdna", ref, chrom_len, fl, size, self._rng)
+            kept = drawn[self._rng.random(size) < field.keep[drawn // field.segment]]
+            n_keep = min(len(kept), needed)
+            starts[filled : filled + n_keep] = kept[:n_keep]
+            filled += n_keep
+        return starts
+
     def _write_gdna_chunk(
         self,
         ref_idx: int,
@@ -748,7 +818,7 @@ class WholeGenomeSimulator:
         if chrom_len - fl + 1 <= 0:
             return 0
         read_len = min(self.sim_params.read_length, fl)
-        starts = self.capture.sample_starts("gdna", ref, chrom_len, fl, count, self._rng)
+        starts = self._gdna_starts(ref, chrom_len, fl, count)
         reverse = self._gdna_reverse(ref, starts, count)
         # a reverse-strand fragment is the reverse complement, so its mates swap
         reads = self._read_pairs(self._genome.get(ref), starts, fl, read_len, reverse)
