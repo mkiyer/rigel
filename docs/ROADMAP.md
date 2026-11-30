@@ -191,10 +191,10 @@ every ladder and side-panel row (`$RIGEL_RUNS/prototypes/2026-11-30_no_rna_landi
    is killed at 47 GB: rRNA and 7SL multimappers fuse thousands of genes into one locus (issue #78's shape). A
    separate session diagnoses it on branch `memory-deep-libraries`. Until it lands, a deep library cannot be read
    without screening its rRNA first.
-2. **The capture model**, developed with the owner. It is a local DNA rate at each object's placements, with its
-   uncertainty carried into calibration and into the capture-contracted lengths. Its target is the donor substitution's
-   4.85 % on bar 1's row. Its single-library test is the review's split-half experiment, which every reading tried so
-   far fails.
+2. **The capture model** (issue #91), developed with the owner. It is a local DNA rate at each object's placements,
+   with its uncertainty carried into calibration and into the capture-contracted lengths. Its target is the donor
+   substitution's 4.85 % on bar 1's row. Its single-library test is the review's split-half experiment, which every
+   reading tried so far fails.
 3. **The STAR rung's mappability.** The ladder's index masks only the genome's N runs, while a production index masks
    every base no read can be placed at. STAR loses 3.44 % of the intergenic gDNA on a 50 % row and 0.02 % inside
    genes. Rigel's gDNA still equals the aligned gDNA to within 0.5 %, so this is the instrument's fidelity, not a

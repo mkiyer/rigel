@@ -1113,10 +1113,10 @@ one row. None moved to annotated RNA.
 
 ### Captured libraries
 
-**Calibration at modest gDNA contamination.** On the stranded 5% gDNA capture simulation, calibration's
-per-object error above the chance floor is 9.29% of the library's true gDNA (0.8.0: 9.17%). The accuracy target is 5%.
-At some intron–exon boundaries with an RNA excess visible in the simulation truth, calibration assigns too
-much to gDNA. Aggregate library totals can conceal errors in both directions.
+**Calibration at modest gDNA contamination** ([issue #91](https://github.com/mkiyer/rigel/issues/91)). On the stranded
+5% gDNA capture simulation, calibration's per-object error above the chance floor is 9.29% of the library's true gDNA
+(0.8.0: 9.17%). The accuracy target is 5%. At some intron–exon boundaries with an RNA excess visible in the simulation
+truth, calibration assigns too much to gDNA. Aggregate library totals can conceal errors in both directions.
 
 **Capture is read from gDNA alone** ([issue #89](https://github.com/mkiyer/rigel/issues/89)). Rigel reads hybrid-capture
 enrichment from the gDNA the probes pulled down. A captured library with no gDNA, or very little, gives it nothing to
