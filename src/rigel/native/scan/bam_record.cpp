@@ -2,6 +2,7 @@
 #include "scan/bam_record.h"
 
 #include <limits>
+#include <string>
 
 #include "constants.h"
 

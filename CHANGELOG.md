@@ -5,6 +5,17 @@ All notable changes to Rigel will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+A build fix only: no number changes.
+
+### Fixed
+
+- **The conda package builds again.** Six native sources used `std::string` without including `<string>`, and
+  relied on another standard header to bring it in. conda-forge's current toolchain (libc++ 23, nanobind 3.1) no
+  longer does, so 0.8.1's conda build failed on macOS arm64. Each source now includes what it uses. The PyPI wheels
+  were not affected.
+
 ## [0.8.1] - 2026-11-30
 
 Calibration now asks whether an object holds RNA at all. Fragments are genomic DNA until the library proves
