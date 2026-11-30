@@ -76,20 +76,23 @@ struct LocalCandidate {
     uint8_t count_col;
 };
 
-// One locus's sub-problem, reused across the loci a thread solves.
+// One locus's sub-problem, reused across the loci a thread solves: its components, and its units' candidates read off
+// the partition a unit at a time (`LocusRows`), never copied whole. A locus can hold most of a deep library's units
+// (multimapping fragments, read across the genes' nascent spans, can fuse thousands of genes into one), and a whole
+// copy of its candidates in double precision was the EM's largest allocation.
 struct LocusSubProblem {
     int n_t;           // number of transcripts in locus
     int n_components;  // n_t + 1, or n_t + 2 with the intergenic term
     int gdna_idx;      // = n_t     (single gDNA component)
     int ig_idx = -1;   // = n_t + 1 when a unit has an intergenic place (the intergenic term), else -1
     int n_local_units;
+    int n_units_with_candidates = 0;  // the units with any candidate, gDNA and intergenic included
     bool has_gdna_candidate = false;
 
-    // Local CSR
+    // The units' candidates as local components and count columns, CSR over the units: gathered only for SAMPLE's
+    // whole-count draw, which needs every unit's candidates at once (`gather_candidate_ids`).
     std::vector<int64_t>  offsets;      // [n_local_units + 1]
     std::vector<int32_t>  t_indices;    // local component indices
-    std::vector<double>   log_liks;
-    std::vector<double>   coverage_wts;
     std::vector<uint8_t>  count_cols;
 
     // Per-component
@@ -102,25 +105,34 @@ struct LocusSubProblem {
     std::vector<int32_t>  local_to_global_t; // [n_t]
 };
 
+// Which of unit ui's two locus-wide terms are among its candidates: the gDNA component when the unit is unspliced with
+// a finite gDNA term, and the intergenic term when the locus has one (`ig_idx`) and the unit's place is finite. The one
+// rule `unit_candidates` and the sub-problem's census of its units both read.
+struct UnitTerms {
+    bool gdna;
+    bool intergenic;
+};
+
+inline UnitTerms unit_terms(const LocusSubProblem& sub, const PartitionView& pv, int ui) {
+    return {pv.gdna_excluded[ui] == 0 && std::isfinite(static_cast<double>(pv.gdna_log_liks[ui])),
+            sub.ig_idx >= 0 && std::isfinite(static_cast<double>(pv.intergenic_log_liks[ui]))};
+}
+
 // Unit ui's candidates in buf, as local components: its transcripts that belong to the locus, then the gDNA component
-// (n_t) when the unit is unspliced with a finite gDNA term, and the intergenic term (n_t + 1) when it has an
-// intergenic place, sorted by component as the equivalence-class builder requires. The scorer supplies log h_G(ell_f)
-// and the non-length terms for gDNA; the EM applies the locus's -log L̃_gDNA. Returns how many there are.
+// (n_t) and the intergenic term (n_t + 1) as `unit_terms` admits them, sorted by component as the equivalence-class
+// builder requires. The scorer supplies log h_G(ell_f) and the non-length terms for gDNA; the EM applies the locus's
+// -log L̃_gDNA. Returns how many there are.
 inline int unit_candidates(const LocusSubProblem& sub, const PartitionView& pv, int ui,
-                           const std::vector<int32_t>& local_map, std::vector<LocalCandidate>& buf, bool& has_gdna) {
+                           const std::vector<int32_t>& local_map, std::vector<LocalCandidate>& buf) {
     const int64_t p_start = pv.offsets[ui], p_end = pv.offsets[ui + 1];
-    const double gdna_ll = static_cast<double>(pv.gdna_log_liks[ui]);
-    has_gdna = pv.gdna_excluded[ui] == 0 && std::isfinite(gdna_ll);
-    const double ig_ll = sub.ig_idx >= 0 ? static_cast<double>(pv.intergenic_log_liks[ui])
-                                         : NEG_INF;
-    const bool has_ig = std::isfinite(ig_ll);
-    buf.resize(static_cast<size_t>(p_end - p_start) + (has_gdna ? 1 : 0) + (has_ig ? 1 : 0));
+    const UnitTerms terms = unit_terms(sub, pv, ui);
+    buf.resize(static_cast<size_t>(p_end - p_start) + (terms.gdna ? 1 : 0) + (terms.intergenic ? 1 : 0));
     int k = 0;
     for (int64_t j = p_start; j < p_end; ++j)  // every candidate is one of the locus's transcripts (read_partitions)
         buf[k++] = {local_map[pv.t_indices[j]], static_cast<double>(pv.log_liks[j]),
                     static_cast<double>(pv.coverage_wts[j]), pv.count_cols[j]};
-    if (has_gdna) buf[k++] = {sub.gdna_idx, gdna_ll, 1.0, 0};
-    if (has_ig) buf[k++] = {sub.ig_idx, ig_ll, 1.0, 0};
+    if (terms.gdna) buf[k++] = {sub.gdna_idx, static_cast<double>(pv.gdna_log_liks[ui]), 1.0, 0};
+    if (terms.intergenic) buf[k++] = {sub.ig_idx, static_cast<double>(pv.intergenic_log_liks[ui]), 1.0, 0};
     if (k > 1) {
         std::sort(buf.begin(), buf.begin() + k,
                   [](const LocalCandidate& a, const LocalCandidate& b) { return a.local_comp < b.local_comp; });
@@ -128,36 +140,48 @@ inline int unit_candidates(const LocusSubProblem& sub, const PartitionView& pv, 
     return k;
 }
 
-// The sub-problem's local CSR, every unit's candidates in turn. local_map maps a global transcript to its local
-// component (-1 outside the locus).
-inline void gather_candidates(LocusSubProblem& sub, const PartitionView& pv, const std::vector<int32_t>& local_map) {
-    const int n_u = pv.n_units;
-    // Sized to the worst case: the input candidates plus one gDNA and one intergenic candidate per unit.
-    const size_t max_out = static_cast<size_t>(pv.n_candidates) + static_cast<size_t>(n_u) * (sub.ig_idx >= 0 ? 2 : 1);
-    sub.t_indices.resize(max_out);
-    sub.log_liks.resize(max_out);
-    sub.coverage_wts.resize(max_out);
-    sub.count_cols.resize(max_out);
-    sub.offsets.resize(n_u + 1);
-    sub.offsets[0] = 0;
-    std::vector<LocalCandidate> buf;
-    size_t cursor = 0;
-    for (int ui = 0; ui < n_u; ++ui) {
-        bool has_gdna;
-        const int k = unit_candidates(sub, pv, ui, local_map, buf, has_gdna);
-        sub.has_gdna_candidate = sub.has_gdna_candidate || has_gdna;
-        for (int i = 0; i < k; ++i, ++cursor) {
-            sub.t_indices[cursor] = buf[i].local_comp;
-            sub.log_liks[cursor] = buf[i].log_lik;
-            sub.coverage_wts[cursor] = buf[i].cov_wt;
-            sub.count_cols[cursor] = buf[i].count_col;
-        }
-        sub.offsets[ui + 1] = static_cast<int64_t>(cursor);
+// A locus's units' candidates read off its partition a unit at a time, as `unit_candidates` gives them. The caller's
+// `local_map` holds the locus's transcripts while this lives and is -1 everywhere again when it goes.
+class LocusRows {
+public:
+    LocusRows(const LocusSubProblem& sub, const PartitionView& pv, std::vector<int32_t>& local_map)
+        : sub_(sub), pv_(pv), local_map_(local_map) {
+        for (int i = 0; i < pv.n_transcripts; ++i) local_map_[pv.transcript_indices[i]] = i;
     }
-    sub.t_indices.resize(cursor);
-    sub.log_liks.resize(cursor);
-    sub.coverage_wts.resize(cursor);
-    sub.count_cols.resize(cursor);
+    ~LocusRows() {
+        for (int i = 0; i < pv_.n_transcripts; ++i) local_map_[pv_.transcript_indices[i]] = -1;
+    }
+    LocusRows(const LocusRows&) = delete;
+    LocusRows& operator=(const LocusRows&) = delete;
+
+    int n_units() const noexcept { return pv_.n_units; }
+    /// Unit `ui`'s candidates into `buf`, sorted by component; returns how many.
+    int operator()(int ui, std::vector<LocalCandidate>& buf) const {
+        return unit_candidates(sub_, pv_, ui, local_map_, buf);
+    }
+
+private:
+    const LocusSubProblem& sub_;
+    const PartitionView& pv_;
+    std::vector<int32_t>& local_map_;
+};
+
+// Every unit's candidates' components and count columns into the sub-problem's CSR: SAMPLE's draw reads them all at
+// once. Their likelihoods stay on the partition.
+inline void gather_candidate_ids(LocusSubProblem& sub, const LocusRows& rows) {
+    const int n_u = rows.n_units();
+    sub.offsets.assign(static_cast<size_t>(n_u) + 1, 0);
+    sub.t_indices.clear();
+    sub.count_cols.clear();
+    std::vector<LocalCandidate> buf;
+    for (int ui = 0; ui < n_u; ++ui) {
+        const int k = rows(ui, buf);
+        for (int i = 0; i < k; ++i) {
+            sub.t_indices.push_back(buf[i].local_comp);
+            sub.count_cols.push_back(buf[i].count_col);
+        }
+        sub.offsets[ui + 1] = static_cast<int64_t>(sub.t_indices.size());
+    }
 }
 
 // The per-component arrays: each transcript's global index, unambiguous total, RNA prior weight (empty when the caller
@@ -185,12 +209,12 @@ inline void fill_components(LocusSubProblem& sub, const PartitionView& pv, doubl
     sub.log_eff_len[sub.gdna_idx] = gdna_eff_len > 0.0 ? std::log(gdna_eff_len) : inf;
 }
 
-// Extract one locus's sub-problem from its partition. `all_t_eff_lens` is the EM's capture-contracted effective length
-// per transcript (computed in Python) and `gdna_eff_len` the locus's gDNA counterpart. `local_map` is the caller's
-// scratch over the global transcripts, -1 everywhere on entry and on return.
+// Extract one locus's sub-problem from its partition: its components and what its candidates say of it as a whole.
+// `all_t_eff_lens` is the EM's capture-contracted effective length per transcript (computed in Python) and
+// `gdna_eff_len` the locus's gDNA counterpart. The candidates themselves stay on the partition (`LocusRows`).
 inline void extract_locus_sub_problem(LocusSubProblem& sub, const PartitionView& pv, double gdna_eff_len,
                                       const double* all_unambig_row_sums, const double* all_t_eff_lens,
-                                      const double* all_t_rna_prior_weight, std::vector<int32_t>& local_map) {
+                                      const double* all_t_rna_prior_weight) {
     const int n_t = pv.n_transcripts;
     bool any_intergenic = false;
     for (int ui = 0; ui < pv.n_units && !any_intergenic; ++ui)
@@ -200,15 +224,18 @@ inline void extract_locus_sub_problem(LocusSubProblem& sub, const PartitionView&
     sub.gdna_idx = n_t;
     sub.ig_idx = any_intergenic ? n_t + 1 : -1;
     sub.n_components = n_t + (any_intergenic ? 2 : 1);
+    // What the candidates say of the locus as a whole, by the rule `unit_candidates` reads each unit with
+    // (`unit_terms`): is any unit's gDNA term a candidate, and how many units hold any candidate
     sub.has_gdna_candidate = false;
-
-    // every transcript is one of the index's (read_partitions)
-    auto map_transcripts = [&](bool to_local) {
-        for (int i = 0; i < n_t; ++i) local_map[pv.transcript_indices[i]] = to_local ? i : -1;
-    };
-    map_transcripts(true);
-    gather_candidates(sub, pv, local_map);
-    map_transcripts(false);
+    sub.n_units_with_candidates = 0;
+    for (int ui = 0; ui < pv.n_units; ++ui) {
+        const UnitTerms terms = unit_terms(sub, pv, ui);
+        sub.has_gdna_candidate = sub.has_gdna_candidate || terms.gdna;
+        if (pv.offsets[ui + 1] > pv.offsets[ui] || terms.gdna || terms.intergenic) ++sub.n_units_with_candidates;
+    }
+    sub.offsets.clear();
+    sub.t_indices.clear();
+    sub.count_cols.clear();
     fill_components(sub, pv, gdna_eff_len, all_unambig_row_sums, all_t_eff_lens, all_t_rna_prior_weight);
 }
 
@@ -218,9 +245,7 @@ inline IntergenicTerm intergenic_term(const LocusSubProblem& sub, double log_rat
     if (sub.ig_idx < 0) return ig;
     ig.idx = sub.ig_idx;
     ig.log_rate = log_rate;
-    double n_all = 0.0;
-    for (int u = 0; u < sub.n_local_units; ++u)
-        if (sub.offsets[u + 1] > sub.offsets[u]) n_all += 1.0;
+    double n_all = static_cast<double>(sub.n_units_with_candidates);
     for (int c = 0; c < sub.n_components; ++c) n_all += sub.unambig_totals[c];
     ig.n_all = n_all;
     return ig;

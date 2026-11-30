@@ -253,18 +253,19 @@ struct BatchEM {
     std::vector<LocusProfile> profiles;
 
     // One locus, end to end: extract, classes, warm start, SQUAREM, assignment. `pool` runs the E-step on every
-    // thread (a mega-locus), or is nullptr.
+    // thread (a mega-locus), or is nullptr. The candidates stay on the partition, read a unit at a time (`LocusRows`),
+    // and the classes are freed before the assignment: a locus holding most of a deep library's units is held as its
+    // partition and its distinct rows, never as a second copy of every candidate.
     void solve(int li, LocusScratch& scratch, ThreadPool* pool, bool mega) {
         auto now = [&] { return emit_locus_stats ? hrclock::now() : hrclock::time_point{}; };
         const auto t0 = now();
         const PartitionView& pv = views[li];
         LocusSubProblem& sub = scratch.sub;
-        extract_locus_sub_problem(sub, pv, gdna_eff_len[li], t_unambig_totals.data(), t_eff_len, t_rna_prior_weight,
-                                  scratch.local_map);
+        extract_locus_sub_problem(sub, pv, gdna_eff_len[li], t_unambig_totals.data(), t_eff_len, t_rna_prior_weight);
+        const LocusRows rows(sub, pv, scratch.local_map);
         const auto t_extract = now();
         const IntergenicTerm ig = intergenic_term(sub, log_intergenic_rate);
-        const auto ec_data = build_equiv_classes(sub.offsets.data(), sub.t_indices.data(), sub.log_liks.data(),
-                                                 sub.coverage_wts.data(), sub.n_local_units, ig.idx);
+        std::vector<EmEquivClass> ec_data = build_equiv_classes(rows, ig.idx);
         const auto t_classes = now();
 
         const AggregatePrior prior{gdna_prior[li], rna_prior[li], sub.gdna_idx,
@@ -279,37 +280,41 @@ struct BatchEM {
                                         init_counts.data(), sub.n_components, max_iterations, convergence_delta,
                                         use_vbem, pool, ig);
         const auto t_em = now();
+        LocusProfile* prof = emit_locus_stats ? &profiles[li] : nullptr;
+        if (prof != nullptr) {
+            // what the profile reads of the classes, before they go
+            prof->describe_classes(ec_data);
+            std::vector<double> lw(static_cast<size_t>(sub.n_components));
+            converged_log_weights(em.theta.data(), sub.log_eff_len.data(), sub.n_components, ig, em.data_count,
+                                  lw.data());
+            prof->final_data_loglik = marginal_data_loglik(ec_data, lw.data());
+        }
+        std::vector<EmEquivClass>().swap(ec_data);
         SplitMix64 rng = SplitMix64::stream(rng_seed, static_cast<uint64_t>(li));
-        const LocusAssignment assigned = assign_posteriors(sub, em.theta.data(), ig, em.data_count, assignment_mode,
-                                                           rng, sinks, unit_offsets[li]);
+        const LocusAssignment assigned = assign_posteriors(sub, rows, em.theta.data(), ig, em.data_count,
+                                                           assignment_mode, rng, sinks, unit_offsets[li]);
         const auto t_assign = now();
         locus_rna[li] = assigned.rna;
         locus_gdna[li] = assigned.gdna;
         locus_ig[li] = assigned.intergenic;
-        if (!emit_locus_stats) return;
+        if (prof == nullptr) return;
 
         auto us = [](auto a, auto b) { return std::chrono::duration<double, std::micro>(b - a).count(); };
-        LocusProfile& prof = profiles[li];
-        prof.locus_idx = li;
-        prof.n_transcripts = pv.n_transcripts;
-        prof.n_units = pv.n_units;
-        prof.n_components = sub.n_components;
-        prof.describe_classes(ec_data);
-        prof.estep_threads_used = pool != nullptr ? pool->n_threads() : 1;
-        prof.is_mega_locus = mega;
-        prof.squarem = em.stats;
-        prof.assignment = assigned;
-        prof.gdna_eff_len = gdna_eff_len[li];
-        std::vector<double> lw(static_cast<size_t>(sub.n_components));
-        converged_log_weights(em.theta.data(), sub.log_eff_len.data(), sub.n_components, ig, em.data_count,
-                              lw.data());
-        prof.final_data_loglik = marginal_data_loglik(ec_data, lw.data());
-        prof.extract_us = us(t0, t_extract);
-        prof.build_ec_us = us(t_extract, t_classes);
-        prof.warm_start_us = us(t_classes, t_warm);
-        prof.squarem_us = us(t_warm, t_em);
-        prof.assign_us = us(t_em, t_assign);
-        prof.total_us = us(t0, t_assign);
+        prof->locus_idx = li;
+        prof->n_transcripts = pv.n_transcripts;
+        prof->n_units = pv.n_units;
+        prof->n_components = sub.n_components;
+        prof->estep_threads_used = pool != nullptr ? pool->n_threads() : 1;
+        prof->is_mega_locus = mega;
+        prof->squarem = em.stats;
+        prof->assignment = assigned;
+        prof->gdna_eff_len = gdna_eff_len[li];
+        prof->extract_us = us(t0, t_extract);
+        prof->build_ec_us = us(t_extract, t_classes);
+        prof->warm_start_us = us(t_classes, t_warm);
+        prof->squarem_us = us(t_warm, t_em);
+        prof->assign_us = us(t_em, t_assign);
+        prof->total_us = us(t0, t_assign);
     }
 
     // Every locus: the mega-loci first, one at a time with the E-step on the pool, then the rest pulled one at a time

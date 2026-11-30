@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "constants.h"
+#include "em_locus.h"
 #include "fast_exp.h"
 #include "thread_pool.h"
 
@@ -58,33 +59,31 @@ inline uint64_t row_hash(const double* row, int k) {
     return h;
 }
 
-// The units of a candidate CSR grouped by their (sorted) candidate set, in comp_idx order; within a class, units
-// whose log-likelihood rows are bit-identical share one row, in first-seen order, with their count in row_units and
-// their coverage shares summed. ig_idx is the intergenic component (-1 for none), which takes no coverage share.
-inline std::vector<EmEquivClass> build_equiv_classes(
-    const int64_t* offsets,
-    const int32_t* t_indices,
-    const double*  log_liks,
-    const double*  coverage_wts,
-    int n_units,
-    int ig_idx)
-{
+// The units of a locus grouped by their (sorted) candidate set, in comp_idx order; within a class, units whose
+// log-likelihood rows are bit-identical share one row, in first-seen order, with their count in row_units and their
+// coverage shares summed. ig_idx is the intergenic component (-1 for none), which takes no coverage share. `rows` reads
+// a unit's candidates off the partition (`LocusRows`), so the locus's candidates are never copied whole: only the
+// classes' distinct rows are held.
+template <class Rows>
+inline std::vector<EmEquivClass> build_equiv_classes(const Rows& rows, int ig_idx) {
+    const int n_units = rows.n_units();
     if (n_units == 0) return {};
 
+    std::vector<LocalCandidate> buf;
     std::unordered_map<std::vector<int32_t>, std::vector<int>, VecHash> class_map;
     class_map.reserve(static_cast<size_t>(n_units));
     for (int u = 0; u < n_units; ++u) {
-        auto start = static_cast<size_t>(offsets[u]);
-        auto end   = static_cast<size_t>(offsets[u + 1]);
-        if (start == end) continue;
-        std::vector<int32_t> key(t_indices + start, t_indices + end);
+        const int k = rows(u, buf);
+        if (k == 0) continue;
+        std::vector<int32_t> key(static_cast<size_t>(k));
+        for (int j = 0; j < k; ++j) key[j] = buf[j].local_comp;
         class_map[std::move(key)].push_back(u);
     }
 
     std::vector<EmEquivClass> result;
     result.reserve(class_map.size());
     std::unordered_map<uint64_t, std::vector<int>> rows_by_hash;
-    std::vector<double> share;
+    std::vector<double> share, ll_row;
     for (auto& [key, unit_list] : class_map) {
         const int k = static_cast<int>(key.size());
         EmEquivClass ec;
@@ -94,17 +93,19 @@ inline std::vector<EmEquivClass> build_equiv_classes(
         ec.wt_flat.reserve(unit_list.size() * static_cast<size_t>(k));
         rows_by_hash.clear();
         share.assign(static_cast<size_t>(k), 0.0);
+        ll_row.resize(static_cast<size_t>(k));
         int n = 0;
         for (int u : unit_list) {
-            const auto s = static_cast<size_t>(offsets[u]);
-            const double* ll = log_liks + s;
+            rows(u, buf);
+            for (int j = 0; j < k; ++j) ll_row[j] = buf[j].log_lik;
+            const double* ll = ll_row.data();
             // the unit's coverage weights normalised over its candidates, the intergenic slot excluded
             double row_sum = 0.0;
             for (int j = 0; j < k; ++j)
-                if (key[j] != ig_idx) row_sum += coverage_wts[s + static_cast<size_t>(j)];
+                if (key[j] != ig_idx) row_sum += buf[j].cov_wt;
             const double inv_row_sum = 1.0 / (row_sum == 0.0 ? 1.0 : row_sum);
             for (int j = 0; j < k; ++j)
-                share[j] = key[j] == ig_idx ? 0.0 : coverage_wts[s + static_cast<size_t>(j)] * inv_row_sum;
+                share[j] = key[j] == ig_idx ? 0.0 : buf[j].cov_wt * inv_row_sum;
 
             auto& bucket = rows_by_hash[row_hash(ll, k)];
             int row = -1;

@@ -44,28 +44,24 @@ struct SplitMix64 {
     double uniform() { return static_cast<double>(next() >> 11) * 0x1.0p-53; }
 };
 
-// Every unit's posterior at the components' log-weights, aligned with sub.t_indices. A unit no component can emit
-// keeps all zeros and is assigned nothing, in either mode.
-inline std::vector<double> unit_posteriors(const LocusSubProblem& sub, const std::vector<double>& log_weights) {
-    std::vector<double> post(static_cast<size_t>(sub.offsets[sub.n_local_units]), 0.0);
-    for (int ui = 0; ui < sub.n_local_units; ++ui) {
-        const int64_t s = sub.offsets[ui], e = sub.offsets[ui + 1];
-        double max_val = NEG_INF;
-        for (int64_t k = s; k < e; ++k) max_val = std::max(max_val, sub.log_liks[k] + log_weights[sub.t_indices[k]]);
-        if (max_val == NEG_INF) continue;
-        double sum_exp = 0.0;
-        for (int64_t k = s; k < e; ++k) {
-            post[k] = std::exp(sub.log_liks[k] + log_weights[sub.t_indices[k]] - max_val);
-            sum_exp += post[k];
-        }
-        if (sum_exp > 0.0 && std::isfinite(sum_exp)) {
-            double inv = 1.0 / sum_exp;
-            for (int64_t k = s; k < e; ++k) post[k] *= inv;
-        } else {
-            for (int64_t k = s; k < e; ++k) post[k] = 0.0;
-        }
+// One unit's posterior over its k candidates at the components' log-weights, into post[0, k). A unit no component can
+// emit keeps all zeros and is assigned nothing, in either mode.
+inline void unit_posterior(const LocalCandidate* c, int k, const std::vector<double>& log_weights, double* post) {
+    std::fill(post, post + k, 0.0);
+    double max_val = NEG_INF;
+    for (int j = 0; j < k; ++j) max_val = std::max(max_val, c[j].log_lik + log_weights[c[j].local_comp]);
+    if (max_val == NEG_INF) return;
+    double sum_exp = 0.0;
+    for (int j = 0; j < k; ++j) {
+        post[j] = std::exp(c[j].log_lik + log_weights[c[j].local_comp] - max_val);
+        sum_exp += post[j];
     }
-    return post;
+    if (sum_exp > 0.0 && std::isfinite(sum_exp)) {
+        double inv = 1.0 / sum_exp;
+        for (int j = 0; j < k; ++j) post[j] *= inv;
+    } else {
+        std::fill(post, post + k, 0.0);
+    }
 }
 
 // SAMPLE's whole counts and the draw that meets them. `choice[ui]` is the unit's candidate position, -1 for a unit
@@ -309,21 +305,19 @@ struct AssignmentSinks {
     const uint8_t* t_is_synthetic;
 };
 
-// Each unit's posterior mass by class (`EM_CLASS_*`), from the posterior the assignment keeps (FRACTIONAL) or draws
-// from (SAMPLE): a transcript component is annotated or nascent by its transcript's flag, then the locus's gDNA and
-// the intergenic term. Under FRACTIONAL the class columns add up to the pools.
-inline void add_class_mass(const LocusSubProblem& sub, const IntergenicTerm& ig, const std::vector<double>& post,
-                           const AssignmentSinks& out, int unit_offset) {
-    for (int ui = 0; ui < sub.n_local_units; ++ui) {
-        double* row = out.class_mass + static_cast<size_t>(N_EM_CLASSES) * static_cast<size_t>(unit_offset + ui);
-        for (int64_t k = sub.offsets[ui]; k < sub.offsets[ui + 1]; ++k) {
-            const int32_t comp = sub.t_indices[k];
-            int cls = comp == ig.idx ? EM_CLASS_INTERGENIC : EM_CLASS_GDNA;
-            if (comp < sub.n_t) {
-                cls = out.t_is_synthetic[sub.local_to_global_t[comp]] ? EM_CLASS_NASCENT : EM_CLASS_ANNOTATED;
-            }
-            row[cls] += post[k];
+// A unit's posterior mass by class (`EM_CLASS_*`), from the posterior the assignment keeps (FRACTIONAL) or draws from
+// (SAMPLE), into its row: a transcript component is annotated or nascent by its transcript's flag, then the locus's
+// gDNA and the intergenic term. Under FRACTIONAL the class columns add up to the pools.
+inline void add_class_mass(const LocusSubProblem& sub, const IntergenicTerm& ig, const int32_t* comps,
+                           const double* post, int k, const AssignmentSinks& out, int at) {
+    double* row = out.class_mass + static_cast<size_t>(N_EM_CLASSES) * static_cast<size_t>(at);
+    for (int j = 0; j < k; ++j) {
+        const int32_t comp = comps[j];
+        int cls = comp == ig.idx ? EM_CLASS_INTERGENIC : EM_CLASS_GDNA;
+        if (comp < sub.n_t) {
+            cls = out.t_is_synthetic[sub.local_to_global_t[comp]] ? EM_CLASS_NASCENT : EM_CLASS_ANNOTATED;
         }
+        row[cls] += post[j];
     }
 }
 
@@ -337,8 +331,9 @@ struct LocusAssignment {
 
 // A unit's annotation: its candidate count, and its winner (SAMPLE's draw; FRACTIONAL's most probable candidate) as a
 // transcript or an EM_WINNER_* code with the winner's posterior.
-inline void annotate_unit(const LocusSubProblem& sub, const IntergenicTerm& ig, const double* posteriors, int64_t s,
-                          int seg_len, int winner, bool fractional, const AssignmentSinks& out, int at) {
+inline void annotate_unit(const LocusSubProblem& sub, const IntergenicTerm& ig, const double* posteriors,
+                          const int32_t* comps, int seg_len, int winner, bool fractional, const AssignmentSinks& out,
+                          int at) {
     if (fractional) {
         double best_post = -1.0;
         for (int j = 0; j < seg_len; ++j) {
@@ -354,54 +349,98 @@ inline void annotate_unit(const LocusSubProblem& sub, const IntergenicTerm& ig, 
         out.winner_post[at] = 0.0f;
         return;
     }
-    const int32_t comp = sub.t_indices[s + winner];
+    const int32_t comp = comps[winner];
     out.winner_tid[at] = comp < sub.n_t ? sub.local_to_global_t[comp]
                        : comp == ig.idx ? EM_WINNER_INTERGENIC
                        : EM_WINNER_GDNA;
     out.winner_post[at] = static_cast<float>(posteriors[winner]);
 }
 
+// A unit's posterior (FRACTIONAL) or its drawn candidate (SAMPLE) scattered into the accumulators and the locus's
+// assigned mass.
+inline void scatter_unit(const LocusSubProblem& sub, const IntergenicTerm& ig, const int32_t* comps,
+                         const uint8_t* count_cols, const double* posteriors, int seg_len, int winner, bool fractional,
+                         const AssignmentSinks& out, LocusAssignment& res) {
+    for (int j = 0; j < seg_len; ++j) {
+        const double p = fractional ? posteriors[j] : (j == winner ? 1.0 : 0.0);
+        if (p == 0.0) continue;
+        const int32_t comp = comps[j];
+        if (comp < sub.n_t) {
+            const int32_t global_t = sub.local_to_global_t[comp];
+            const uint8_t col = count_cols[j];
+            out.em_counts[global_t * out.n_cols + col] += p;
+            res.rna += p;
+            out.posterior_sq_sum[global_t] += posteriors[j] * posteriors[j];
+            out.posterior_mass[global_t] += posteriors[j];
+        } else if (comp == ig.idx) {
+            res.intergenic += p;
+        } else {
+            res.gdna += p;
+        }
+    }
+}
+
 // Assign each unit's posterior at the converged theta and scatter it into the accumulators. The weights are MAP's
 // E-step's at theta, whichever EM ran, a dead component's -inf (`converged_log_weights`), with the intergenic term's
 // at the locus's converged data count. rng is this locus's stream (SAMPLE only); `unit_offset` is the locus's first
-// unit in the per-unit annotation.
-inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const double* theta, const IntergenicTerm& ig,
-                                         double data_count, int assignment_mode, SplitMix64& rng,
-                                         const AssignmentSinks& out, int unit_offset) {
+// unit in the per-unit annotation. FRACTIONAL reads each unit off the partition and scatters it at once; SAMPLE's
+// draw needs every unit's candidates and posterior together, so it gathers them first (`gather_candidate_ids`).
+inline LocusAssignment assign_posteriors(LocusSubProblem& sub, const LocusRows& rows, const double* theta,
+                                         const IntergenicTerm& ig, double data_count, int assignment_mode,
+                                         SplitMix64& rng, const AssignmentSinks& out, int unit_offset) {
     std::vector<double> log_weights(sub.n_components);
     converged_log_weights(theta, sub.log_eff_len.data(), sub.n_components, ig, data_count, log_weights.data());
-    const std::vector<double> post = unit_posteriors(sub, log_weights);
-    if (out.class_mass != nullptr) add_class_mass(sub, ig, post, out, unit_offset);
     const bool fractional = assignment_mode == ASSIGN_FRACTIONAL;
     LocusAssignment res;
-    std::vector<int> choice;
-    if (!fractional) choice = WholeCountDraw(sub, post).run(rng, res.stranded, res.unrepaired);
+    std::vector<LocalCandidate> buf;
 
+    if (fractional) {
+        std::vector<double> post;
+        std::vector<int32_t> comps;
+        std::vector<uint8_t> cols;
+        for (int ui = 0; ui < sub.n_local_units; ++ui) {
+            const int k = rows(ui, buf);
+            post.resize(static_cast<size_t>(k));
+            comps.resize(static_cast<size_t>(k));
+            cols.resize(static_cast<size_t>(k));
+            for (int j = 0; j < k; ++j) {
+                comps[j] = buf[j].local_comp;
+                cols[j] = buf[j].count_col;
+            }
+            unit_posterior(buf.data(), k, log_weights, post.data());
+            if (out.class_mass != nullptr) add_class_mass(sub, ig, comps.data(), post.data(), k, out, unit_offset + ui);
+            if (k == 0) continue;
+            if (out.winner_tid != nullptr)
+                annotate_unit(sub, ig, post.data(), comps.data(), k, -1, true, out, unit_offset + ui);
+            scatter_unit(sub, ig, comps.data(), cols.data(), post.data(), k, -1, true, out, res);
+        }
+        return res;
+    }
+
+    gather_candidate_ids(sub, rows);
+    std::vector<double> post(static_cast<size_t>(sub.offsets[sub.n_local_units]), 0.0);
+    for (int ui = 0; ui < sub.n_local_units; ++ui) {
+        const int k = rows(ui, buf);
+        unit_posterior(buf.data(), k, log_weights, post.data() + sub.offsets[ui]);
+    }
+    if (out.class_mass != nullptr) {
+        for (int ui = 0; ui < sub.n_local_units; ++ui) {
+            const int64_t s = sub.offsets[ui];
+            add_class_mass(sub, ig, sub.t_indices.data() + s, post.data() + s,
+                           static_cast<int>(sub.offsets[ui + 1] - s), out, unit_offset + ui);
+        }
+    }
+    const std::vector<int> choice = WholeCountDraw(sub, post).run(rng, res.stranded, res.unrepaired);
     for (int ui = 0; ui < sub.n_local_units; ++ui) {
         const int64_t s = sub.offsets[ui];
         const int seg_len = static_cast<int>(sub.offsets[ui + 1] - s);
         if (seg_len == 0) continue;
-        const double* posteriors = post.data() + s;
-        const int winner = fractional ? -1 : choice[ui];   // SAMPLE's candidate position within the unit
+        const int winner = choice[ui];   // SAMPLE's candidate position within the unit
         if (out.winner_tid != nullptr)
-            annotate_unit(sub, ig, posteriors, s, seg_len, winner, fractional, out, unit_offset + ui);
-        for (int j = 0; j < seg_len; ++j) {
-            const double p = fractional ? posteriors[j] : (j == winner ? 1.0 : 0.0);
-            if (p == 0.0) continue;
-            const int32_t comp = sub.t_indices[s + j];
-            if (comp < sub.n_t) {
-                const int32_t global_t = sub.local_to_global_t[comp];
-                const uint8_t col = sub.count_cols[s + j];
-                out.em_counts[global_t * out.n_cols + col] += p;
-                res.rna += p;
-                out.posterior_sq_sum[global_t] += posteriors[j] * posteriors[j];
-                out.posterior_mass[global_t] += posteriors[j];
-            } else if (comp == ig.idx) {
-                res.intergenic += p;
-            } else {
-                res.gdna += p;
-            }
-        }
+            annotate_unit(sub, ig, post.data() + s, sub.t_indices.data() + s, seg_len, winner, false, out,
+                          unit_offset + ui);
+        scatter_unit(sub, ig, sub.t_indices.data() + s, sub.count_cols.data() + s, post.data() + s, seg_len, winner,
+                     false, out, res);
     }
     return res;
 }
