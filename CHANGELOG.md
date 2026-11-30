@@ -5,7 +5,7 @@ All notable changes to Rigel will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.8.1] - 2026-11-30
 
 Calibration now asks whether an object holds RNA at all. Fragments are genomic DNA until the library proves
 otherwise: a spliced molecule proves RNA, and so do strands and density that depart from gDNA. Indexes built by 0.8.0
@@ -1173,3 +1173,4 @@ Initial development release.
 [0.7.1]: https://github.com/mkiyer/rigel/compare/v0.7.0...v0.7.1
 [Unreleased]: https://github.com/mkiyer/rigel/compare/v0.7.1...HEAD
 [0.8.0]: https://github.com/mkiyer/rigel/compare/v0.7.1...v0.8.0
+[0.8.1]: https://github.com/mkiyer/rigel/compare/v0.8.0...v0.8.1
