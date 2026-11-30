@@ -2,12 +2,14 @@
 #include "calibration/accumulator_set.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace rigel::accumulator {
 

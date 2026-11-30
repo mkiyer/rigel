@@ -2,9 +2,12 @@
 #include "calibration/deferred_fragments.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace rigel::accumulator {
 

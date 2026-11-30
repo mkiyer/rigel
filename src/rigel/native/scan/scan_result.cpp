@@ -1,6 +1,11 @@
 // scan_result.cpp — what the scan returns: its stats, the strand observations, and the calibration payload.
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "ndarray_util.h"
 #include "scan/accumulator_python.h"

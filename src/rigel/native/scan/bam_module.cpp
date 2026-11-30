@@ -1,6 +1,6 @@
 // bam_module.cpp — the rigel._bam_impl module (built against htslib): the scan, the annotated-BAM pass, and the
 // per-reference accumulator the second pass and the scan cache rebuild.
-#include <climits>
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
