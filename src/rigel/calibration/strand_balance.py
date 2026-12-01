@@ -43,15 +43,17 @@ class StrandBalance:
 
 
 def fit_strand_balance(strand_model: "StrandModels") -> StrandBalance:
-    """RNA strand mean: κ's posterior is ``Beta(n_same + 1, n_opp + 1)`` from the ``StrandModel``'s spliced 2×2
-    counts, and ``rna_sense_frac`` is its mean. With ``n_obs == 0`` that is ½ and ``fallback_used`` is set.
+    """RNA strand mean: κ's posterior is ``Beta(n_same + 1, n_opp + 1)`` from the ``StrandModel``'s fitted RNA
+    spliced counts (excluding discarded splice artifacts when the junction fit is live), and ``rna_sense_frac`` is
+    its mean. With ``n_obs == 0`` that is ½ and ``fallback_used`` is set.
     """
-    n_obs = float(strand_model.n_observations)
-    p_sense = float(
-        strand_model.p_r1_sense
-    )  # the genuine junctions' sense count over n_obs (0.5 when n_obs == 0)
-    n_same = p_sense * n_obs
-    n_opp = n_obs - n_same
+    if hasattr(strand_model, "genuine_n_observations"):
+        n_obs = float(strand_model.genuine_n_observations)
+        n_same = float(strand_model.genuine_n_same)
+    else:
+        n_obs = float(strand_model.n_observations)
+        n_same = float(strand_model.p_r1_sense) * n_obs
+    n_opp = max(n_obs - n_same, 0.0)
     a = n_same + 1.0  # rna_sense_frac posterior Beta(a, b) — Laplace prior Beta(1, 1)
     b = n_opp + 1.0
     rna_sense_frac = a / (a + b)  # posterior mean = (n_same + 1) / (n_obs + 2)

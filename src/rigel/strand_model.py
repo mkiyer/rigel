@@ -20,7 +20,7 @@ from functools import cached_property
 import numpy as np
 
 from .config import CONSTANTS
-from .junction_fit import genuine_sense_fraction
+from .junction_fit import fit_junction_strand
 from .types import Strand
 
 logger = logging.getLogger(__name__)
@@ -188,22 +188,39 @@ class StrandModel:
     # ------------------------------------------------------------------
 
     @cached_property
-    def genuine_n_same(self) -> float:
-        """The sense count of the genuine junctions: ``n_same`` without the splice artifacts and reversed junctions,
-        scaled so that ``(genuine_n_same + 1) / (n_obs + 2)`` is :func:`genuine_sense_fraction`.
+    def _genuine_counts(self) -> tuple[float, float]:
+        """``(n_same, n_total)`` backing the genuine RNA strand estimate and its uncertainty.
 
-        ``n_same`` itself where there is no per-sj table, no observation, or no live strand channel (judged on the pooled
-        counts by ``calibration.strand_balance.strand_discriminability``). Removing junctions at ½ or on the opposite side
-        only moves κ away from ½, so this never switches a live channel off."""
+        ``(n_same, n_obs)`` itself where there is no per-sj table or no observation. Otherwise the oriented junction
+        mixture (:func:`rigel.junction_fit.fit_junction_strand`) decides orientation, channel liveness, and effective
+        RNA evidence counts directly against the unstranded null (½), excluding discarded splice-artifact reads from
+        posterior uncertainty; when no live oriented channel is found, the pooled counts are kept if they already read
+        dead, or ``(½·n, n)`` is returned so an unequal-depth tie never reads as a live protocol."""
         n = self.n_observations
         if self.sj_table is None or n == 0:
-            return float(self.n_same)
+            return (float(self.n_same), float(n))
         from .calibration.strand_balance import strand_discriminability
 
-        if strand_discriminability((self.n_same + 1.0) / (n + 2.0), n) <= 0.0:
-            return float(self.n_same)
-        kappa = genuine_sense_fraction(self.sj_table.n_sense, self.sj_table.depth)
-        return min(max(kappa * (n + 2.0) - 1.0, 0.0), float(n))
+        fit = fit_junction_strand(self.sj_table.n_sense, self.sj_table.depth)
+        if (
+            not fit.live
+            or fit.n_total <= 0.0
+            or strand_discriminability(fit.kappa, fit.n_total) <= 0.0
+        ):
+            if strand_discriminability((self.n_same + 1.0) / (n + 2.0), n) <= 0.0:
+                return (float(self.n_same), float(n))
+            return (0.5 * n, float(n))
+        return (min(max(fit.n_sense, 0.0), fit.n_total), fit.n_total)
+
+    @property
+    def genuine_n_same(self) -> float:
+        """Sense count of the genuine RNA evidence backing :attr:`p_r1_sense`."""
+        return self._genuine_counts[0]
+
+    @property
+    def genuine_n_observations(self) -> float:
+        """Total RNA evidence count backing :attr:`p_r1_sense` and its uncertainty."""
+        return self._genuine_counts[1]
 
     @property
     def p_r1_sense(self) -> float:
@@ -214,10 +231,10 @@ class StrandModel:
         Near 0.50 for weakly-stranded libraries.
         Returns 0.5 (uninformative) when no observations are available.
         """
-        n = self.n_observations
-        if n == 0:
+        n_same, n = self._genuine_counts
+        if n <= 0.0:
             return 0.5
-        return self.genuine_n_same / n
+        return n_same / n
 
     @property
     def p_r1_antisense(self) -> float:
@@ -239,9 +256,9 @@ class StrandModel:
         return self.p_r1_sense >= 0.5
 
     def posterior_variance(self) -> float:
-        """Variance of p_r1_sense using binomial variance."""
-        n = self.n_observations
-        if n == 0:
+        """Variance of p_r1_sense using binomial variance over the fitted RNA evidence count."""
+        n = self.genuine_n_observations
+        if n <= 0.0:
             return 0.25  # max variance when unknown
         p = self.p_r1_sense
         return (p * (1.0 - p)) / n
@@ -252,8 +269,8 @@ class StrandModel:
 
         from scipy.special import ndtri
 
-        n = self.n_observations
-        if n == 0:
+        n = self.genuine_n_observations
+        if n <= 0.0:
             return (0.0, 1.0)
         p = self.p_r1_sense
         se = math.sqrt(p * (1.0 - p) / n)
@@ -375,6 +392,16 @@ class StrandModels:
     def n_observations(self) -> int:
         """RNA model's observation count."""
         return self.exonic_spliced.n_observations
+
+    @property
+    def genuine_n_same(self) -> float:
+        """RNA model's effective genuine sense count."""
+        return self.exonic_spliced.genuine_n_same
+
+    @property
+    def genuine_n_observations(self) -> float:
+        """RNA model's effective genuine observation count."""
+        return self.exonic_spliced.genuine_n_observations
 
     def strand_specificity_ci_epsilon(self) -> float:
         """The RNA model's :meth:`StrandModel.strand_specificity_ci_epsilon`."""

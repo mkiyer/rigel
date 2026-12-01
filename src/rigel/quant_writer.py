@@ -355,8 +355,9 @@ def strand_fit_summary(strand_models) -> dict:
     are most of the junctions and few of the fragments); whether the strand channel is live, the protocol decision
     calibration's strand channel reads, made here by the same two functions on the same 2×2; and the strand
     overdispersion, 0 by policy for gDNA and RNA alike, so the channel is binomial. Where the channel is dead the
-    classes are not identified and calibration reads the pooled counts (``StrandModel.genuine_n_same``), so the
-    genuine κ is the pooled one and there are no class shares."""
+    classes are not identified, so there are no class shares and the genuine κ is the sense fraction calibration
+    reads from :func:`~rigel.calibration.strand_balance.fit_strand_balance` (the pooled rate when pooled counts
+    already read dead, or ½ on an unresolved tie)."""
     from .calibration.strand_balance import fit_strand_balance
     from .junction_fit import junction_classes
 
@@ -372,13 +373,15 @@ def strand_fit_summary(strand_models) -> dict:
             else {k: round(v, SUMMARY_DECIMALS) for k, v in zip(names, values)}
         )
 
-    live = fit_strand_balance(strand_models).live
+    balance = fit_strand_balance(strand_models)
+    live = balance.live
     if live:
         classes = junction_classes(table.n_sense, table.depth)
         genuine = round(classes.kappa, SUMMARY_DECIMALS)
         by_junction, by_fragment = shares(classes.by_junction), shares(classes.by_fragment)
     else:
-        genuine, by_junction, by_fragment = pooled, None, None
+        genuine = round(balance.rna_sense_frac, SUMMARY_DECIMALS)
+        by_junction, by_fragment = None, None
     return {
         "kappa": {"pooled": pooled, "genuine": genuine},
         "junction_classes": {"by_junction": by_junction, "by_fragment": by_fragment},
