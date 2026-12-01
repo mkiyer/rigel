@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 #include "constants.h"
@@ -65,11 +66,19 @@ inline void compute_grouped_warm_start(
     apply_grouped_prior_update(warm_raw.data(), nullptr, aggregate_prior, warm_counts_out, n_components);
 }
 
+inline double squarem_extrapolated_entry(double s0, double r, double v, double step, double step2) {
+    return s0 + 2.0 * step * r + step2 * v;
+}
+
 // SQUAREM step length: backtracked, never clamped. SQUAREM jumps to `state0 + 2·step·r + step²·v`, which can carry a
-// shrinking component below the floor, where it never returns. Clamping there would let the accelerator, not the EM,
-// decide which components live. So the step halves its excess over 1 (the plain double step `state2`) until no
-// component `state2` keeps above the floor lands below it; a component `state2` itself takes below the floor does not
-// hold the step back. `backtracks` counts the halvings.
+// shrinking locus component to or below the floor (where it never returns), overflow to infinity, or carry the
+// intergenic data count outside [0, ig_upper]. Clamping there would let the accelerator, not the EM, decide which
+// components live. So the step halves its excess over 1 (the plain double step `state2`) until `step²` and every
+// extrapolated entry are finite, every locus component `state2` keeps strictly above the floor stays strictly above it
+// (also after MAP renormalisation when `normalise` is true), the locus mass is positive and finite with a finite
+// reciprocal, and any intergenic slot lies in [0, ig_upper] (allowing a legitimate 0). A locus component `state2`
+// itself takes to or below the floor does not hold the step back, provided its extrapolated entry stays finite.
+// `backtracks` counts the halvings.
 inline double backtracked_squarem_step(
     double step,
     const std::vector<double>& state0,
@@ -77,17 +86,51 @@ inline double backtracked_squarem_step(
     const std::vector<double>& v_vec,
     const std::vector<double>& state2,
     double floor,
-    int& backtracks)
+    int& backtracks,
+    int ig_idx = -1,
+    double ig_upper = 0.0,
+    bool normalise = false)
 {
     const size_t nc = state0.size();
     while (step > 1.0) {
-        bool feasible = true;
-        for (size_t i = 0; i < nc; ++i) {
-            if (!(state2[i] > floor)) continue;
-            const double e = state0[i] + 2.0 * step * r_vec[i] + step * step * v_vec[i];
-            if (!(e >= floor)) {
+        const double step2 = step * step;
+        bool feasible = std::isfinite(step) && std::isfinite(step2);
+        double locus_sum = 0.0;
+        double min_live = std::numeric_limits<double>::infinity();
+        bool has_locus = false;
+        bool has_live = false;
+        for (size_t i = 0; feasible && i < nc; ++i) {
+            const double e = squarem_extrapolated_entry(state0[i], r_vec[i], v_vec[i], step, step2);
+            if (!std::isfinite(e)) {
                 feasible = false;
                 break;
+            }
+            if (static_cast<int>(i) == ig_idx) {
+                if (!(e >= 0.0 && e <= ig_upper)) {
+                    feasible = false;
+                    break;
+                }
+                continue;
+            }
+            has_locus = true;
+            if (state2[i] > floor) {
+                if (!(e > floor)) {
+                    feasible = false;
+                    break;
+                }
+                has_live = true;
+                min_live = std::min(min_live, e);
+            }
+            locus_sum += (e > floor) ? e : floor;
+        }
+        if (feasible && has_locus) {
+            if (!(std::isfinite(locus_sum) && locus_sum > 0.0)) {
+                feasible = false;
+            } else {
+                const double inv = 1.0 / locus_sum;
+                if (!std::isfinite(inv) || (normalise && has_live && !(min_live * inv > floor))) {
+                    feasible = false;
+                }
             }
         }
         if (feasible) return step;
@@ -118,6 +161,71 @@ struct EMResult {
     SquaremStats stats;
 };
 
+// Normalise non-negative MAP counts in place to a probability share. Handles subnormal totals (`0 < total < 1/DBL_MAX`,
+// where `1 / total` overflows to +inf) by direct division, and overflowing finite sums (e.g. `[1e308, 1e308]`) by
+// rescaling by the maximum entry first. Leaves arrays containing a non-finite entry untouched so rollback catches them.
+inline void normalise_map_counts(double* next, int n) {
+    double total = 0.0;
+    for (int i = 0; i < n; ++i) total += next[i];
+    if (std::isfinite(total)) {
+        if (!(total > 0.0)) return;
+        const double inv_total = 1.0 / total;
+        if (std::isfinite(inv_total)) {
+            for (int i = 0; i < n; ++i) next[i] *= inv_total;
+        } else {
+            for (int i = 0; i < n; ++i) next[i] /= total;
+        }
+        return;
+    }
+    double mx = 0.0;
+    for (int i = 0; i < n; ++i) {
+        if (!std::isfinite(next[i])) return;
+        mx = std::max(mx, next[i]);
+    }
+    if (!(mx > 0.0)) return;
+    double scaled_total = 0.0;
+    for (int i = 0; i < n; ++i) {
+        next[i] /= mx;
+        scaled_total += next[i];
+    }
+    if (std::isfinite(scaled_total) && scaled_total > 0.0) {
+        const double inv_scaled = 1.0 / scaled_total;
+        for (int i = 0; i < n; ++i) next[i] *= inv_scaled;
+    }
+}
+
+// L1 distance between two states for the convergence test: the normalised locus shares' L1 distance (MAP's state is
+// normalised already) plus any intergenic slot's change in M / N. Returns +inf if a VBEM locus sum is non-finite so
+// convergence is never falsely declared.
+inline double state_change(const std::vector<double>& before, const std::vector<double>& after,
+                           int n_locus, int ig_idx, double ig_n_all, bool vbem) {
+    double delta = 0.0;
+    if (!vbem) {
+        const size_t nc = before.size();
+        for (size_t i = 0; i < nc; ++i) delta += std::abs(after[i] - before[i]);
+        return delta;
+    }
+    double sum_old = 0.0, sum_new = 0.0;
+    for (int i = 0; i < n_locus; ++i) {
+        sum_old += before[i];
+        sum_new += after[i];
+    }
+    if (!std::isfinite(sum_old) || !std::isfinite(sum_new)) {
+        return std::numeric_limits<double>::infinity();
+    }
+    if (sum_old > 0.0 && sum_new > 0.0) {
+        const double inv_old = 1.0 / sum_old;
+        const double inv_new = 1.0 / sum_new;
+        if (!std::isfinite(inv_old) || !std::isfinite(inv_new)) {
+            for (int i = 0; i < n_locus; ++i) delta += std::abs(after[i] / sum_new - before[i] / sum_old);
+        } else {
+            for (int i = 0; i < n_locus; ++i) delta += std::abs(after[i] * inv_new - before[i] * inv_old);
+        }
+    }
+    if (ig_idx >= 0 && ig_n_all > 0.0) delta += std::abs(after[ig_idx] - before[ig_idx]) / ig_n_all;
+    return delta;
+}
+
 // One locus's EM: its E-step, its prior, and the variant. The state's locus components are [0, n_locus); the
 // intergenic slot, if any, is the last and holds M (VBEM) or M / N (MAP).
 struct LocusEM {
@@ -131,6 +239,7 @@ struct LocusEM {
 
     int n_locus() const { return ig.idx >= 0 ? ig.idx : n_components; }
     double floor() const { return vbem ? VBEM_SQUAREM_PRIOR_FLOOR : 0.0; }
+    double ig_upper() const { return vbem ? ig.n_all : 1.0; }
 
     // The E-step's weights at a state: VBEM's digamma(alpha_c) − digamma(Σ alpha) − log L̃_c, MAP's log(theta_c + eps)
     // − log L̃_c, and the intergenic term's at the state's data count.
@@ -167,19 +276,21 @@ struct LocusEM {
         apply_grouped_prior_update(raw_counts.data(), state, prior, next, n, floor());
         if (vbem) {
             // Keep dead components on the VBEM floor so SQUAREM sees r = v = 0 on them instead of extrapolating
-            // floor * (step - 1)^2 > floor when step > 2; leave NaN untouched so clamp_to_floor counts it.
+            // floor * (step - 1)^2 > floor when step > 2; leave NaN untouched so clamp_or_rollback counts it.
             for (int i = 0; i < n; ++i) {
                 if (next[i] < VBEM_SQUAREM_PRIOR_FLOOR) next[i] = VBEM_SQUAREM_PRIOR_FLOOR;
             }
         } else {
-            double total = 0.0;
-            for (int i = 0; i < n; ++i) total += next[i];
-            if (total > 0.0) {
-                double inv_total = 1.0 / total;
-                for (int i = 0; i < n; ++i) next[i] *= inv_total;
+            normalise_map_counts(next, n);
+        }
+        if (ig.idx >= 0) {
+            if (std::isfinite(data)) {
+                const double bounded = std::clamp(data, 0.0, ig.n_all);
+                next[ig.idx] = vbem ? bounded : (ig.n_all > 0.0 ? bounded / ig.n_all : 0.0);
+            } else {
+                next[ig.idx] = data;
             }
         }
-        if (ig.idx >= 0) next[ig.idx] = vbem ? data : data / ig.n_all;
     }
 
     // The starting state from the warm start's counts: VBEM's floored alpha, MAP's normalised share; the intergenic
@@ -192,54 +303,43 @@ struct LocusEM {
             if (ig.idx >= 0) state[ig.idx] = ig.n_all;
             return state;
         }
-        double total = 0.0;
-        for (int i = 0; i < n; ++i) {
-            state[i] = nonnegative_finite(init_counts[i]);
-            total += state[i];
-        }
-        if (total > 0.0) {
-            double inv = 1.0 / total;
-            for (int i = 0; i < n; ++i) state[i] *= inv;
-        }
+        for (int i = 0; i < n; ++i) state[i] = nonnegative_finite(init_counts[i]);
+        normalise_map_counts(state.data(), n);
         if (ig.idx >= 0) state[ig.idx] = 1.0;
         return state;
     }
 
-    // MAP's extrapolated state, renormalised to a share; a state with no mass left falls back to the plain double step.
+    // MAP's extrapolated state, renormalised to a share; an unnormalisable state or one that would extinguish a live
+    // component falls back to the plain double step.
     void normalise(std::vector<double>& extrap, const std::vector<double>& state2) const {
         if (vbem) return;
         const int n = n_locus();
         double s = 0.0;
         for (int i = 0; i < n; ++i) s += extrap[i];
-        if (s > 0.0) {
-            double inv = 1.0 / s;
-            for (int i = 0; i < n; ++i) extrap[i] *= inv;
-        } else {
-            std::copy(state2.begin(), state2.end(), extrap.begin());
+        if (std::isfinite(s) && s > 0.0) {
+            const double inv = 1.0 / s;
+            if (std::isfinite(inv)) {
+                bool ok = true;
+                for (int i = 0; i < n; ++i) {
+                    const double scaled = extrap[i] * inv;
+                    if (!std::isfinite(scaled) || (state2[i] > 0.0 && !(scaled > 0.0))) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    for (int i = 0; i < n; ++i) extrap[i] *= inv;
+                    return;
+                }
+            }
         }
+        std::copy(state2.begin(), state2.end(), extrap.begin());
     }
 
     // The change between two states the convergence test reads: the L1 distance of the normalised shares (MAP's
     // state is one already), plus the intergenic slot's change in M / N.
     double change(const std::vector<double>& before, const std::vector<double>& after) const {
-        double delta = 0.0;
-        if (!vbem) {
-            for (int i = 0; i < n_components; ++i) delta += std::abs(after[i] - before[i]);
-            return delta;
-        }
-        const int n = n_locus();
-        double sum_old = 0.0, sum_new = 0.0;
-        for (int i = 0; i < n; ++i) {
-            sum_old += before[i];
-            sum_new += after[i];
-        }
-        if (sum_old > 0.0 && sum_new > 0.0) {
-            double inv_old = 1.0 / sum_old;
-            double inv_new = 1.0 / sum_new;
-            for (int i = 0; i < n; ++i) delta += std::abs(after[i] * inv_new - before[i] * inv_old);
-        }
-        if (ig.idx >= 0 && ig.n_all > 0.0) delta += std::abs(after[ig.idx] - before[ig.idx]) / ig.n_all;
-        return delta;
+        return state_change(before, after, n_locus(), ig.idx, ig.n_all, vbem);
     }
 
     // theta at the converged state, the intergenic slot zeroed, and the locus's data count M beside it. A VBEM
@@ -267,16 +367,21 @@ struct LocusEM {
     }
 };
 
-// A state's entries floored: a non-finite entry is set to the floor and counted, as is one below it.
-inline int clamp_to_floor(std::vector<double>& state, double floor) {
+// Finalise a candidate state over [0, n_locus) and any intergenic slot past it: if any entry is non-finite, roll the
+// entire vector back to `fallback` and return how many entries were non-finite, rather than zeroing individual live
+// entries to `floor`. Finite locus entries below `floor` are raised to `floor`; the intergenic slot is left untouched
+// so a legitimate M = 0 stays 0.
+inline int clamp_or_rollback(std::vector<double>& state, const std::vector<double>& fallback, int n_locus,
+                             double floor) {
     int nonfinite = 0;
-    for (double& x : state) {
-        if (!std::isfinite(x)) {
-            x = floor;
-            ++nonfinite;
-        } else if (x < floor) {
-            x = floor;
-        }
+    for (double x : state) {
+        if (!std::isfinite(x)) ++nonfinite;
+    }
+    if (nonfinite > 0) {
+        std::copy(fallback.begin(), fallback.end(), state.begin());
+    }
+    for (int i = 0; i < n_locus; ++i) {
+        if (state[i] < floor) state[i] = floor;
     }
     return nonfinite;
 }
@@ -302,18 +407,38 @@ inline void extrapolate(const LocusEM& em, const std::vector<double>& state0, co
         step = 1.0;
         ++stats.nonfinite;
     }
-    step = backtracked_squarem_step(step, state0, r_vec, v_vec, state2, em.floor(), stats.backtracks);
+    step = backtracked_squarem_step(step, state0, r_vec, v_vec, state2, em.floor(), stats.backtracks,
+                                    em.ig.idx, em.ig_upper(), !em.vbem);
     stats.step_scale_sum += step;
     stats.step_scale_max = std::max(stats.step_scale_max, step);
     ++stats.step_scale_count;
-    for (size_t i = 0; i < nc; ++i) {
+    if (step == 1.0) {
         // At step 1 the jump is the plain double step: copied, because recomputing it rounds on the scale of state0
         // and could carry a small live component below the floor.
-        extrap[i] = (step == 1.0) ? state2[i] : state0[i] + 2.0 * step * r_vec[i] + step * step * v_vec[i];
+        std::copy(state2.begin(), state2.end(), extrap.begin());
+    } else {
+        const double step2 = step * step;
+        for (size_t i = 0; i < nc; ++i) {
+            extrap[i] = squarem_extrapolated_entry(state0[i], r_vec[i], v_vec[i], step, step2);
+        }
     }
-    // Only a component the plain step itself carried to the floor can land below it here.
-    stats.nonfinite += clamp_to_floor(extrap, em.floor());
-    em.normalise(extrap, state2);
+    // Only a component the plain step itself carried to the floor can land below it here. Any non-finite entry rolls
+    // the entire candidate back to `state2`.
+    const int nonfinite = clamp_or_rollback(extrap, state2, em.n_locus(), em.floor());
+    stats.nonfinite += nonfinite;
+    if (nonfinite == 0) {
+        if (em.ig.idx >= 0) {
+            const double m = extrap[em.ig.idx];
+            if (!(m >= 0.0 && m <= em.ig_upper())) {
+                std::copy(state2.begin(), state2.end(), extrap.begin());
+                for (int i = 0; i < em.n_locus(); ++i)
+                    if (extrap[i] < em.floor()) extrap[i] = em.floor();
+                return;
+            }
+            if (m == 0.0) extrap[em.ig.idx] = 0.0;
+        }
+        em.normalise(extrap, state2);
+    }
 }
 
 // Initial counts with uncovered-row seeding: when an equivalence-class row has no live starting mass on any candidate
@@ -394,7 +519,7 @@ inline EMResult run_squarem(
         em.step(state1.data(), em_totals.data(), state2.data());
         extrapolate(em, state0, state1, state2, r_vec, v_vec, extrap, stats);
         em.step(extrap.data(), em_totals.data(), next.data());
-        const int nonfinite = clamp_to_floor(next, em.floor());
+        const int nonfinite = clamp_or_rollback(next, state2, em.n_locus(), em.floor());
         stats.nonfinite += nonfinite;
         stats.stabilization_fails += nonfinite;
         const double delta = em.change(state0, next);
