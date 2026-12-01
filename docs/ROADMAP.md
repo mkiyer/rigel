@@ -200,9 +200,11 @@ fixed the conda build only. What is left, in order:
    - the sampled repair searches in phases, not once per stranded fragment.
 
    What is left, measured at 8 threads, in order:
-   - **The junction-cap fit's temporaries** (`fit_junction_cap`). This sets the peak for every library up to about
-     20 M pairs: 9.7 GiB at 2 M, where every other stage stays at or below 4.3 GiB, and 12.6 GiB at 20 M. The fit
-     makes about two dozen numpy temporaries, each the size of the frame of every transcript's pieces.
+   - **The transcript frame itself** (2.5 GB on the K562 index). The junction-cap fit's frame is now built and read a
+     block of transcripts at a time (2026-12-01, bit-identical): the run's peak falls 9.6 → 6.1 GiB at 2 M pairs and
+     12.9 → 9.3 GiB at 10 M, and at 20 M the locus EM sets it. The geometry stage is still the 2 M peak. Its row
+     indices could be int32 and each block's transcripts derived, about 0.8 GB, and glibc keeps the frame's freed heap
+     resident after it (about 1.8 GB at 2 M), which the later stages reuse.
    - **The giant locus's run time at 81 M pairs.** SQUAREM takes 536 s, and the assignment 319 s on one thread. The
      fractional-count and scatter passes can run in parallel; only the draw is sequential.
    - **The partition's scatter.** Reading the scored arrays in place saves its 42 s and its one-column transient,

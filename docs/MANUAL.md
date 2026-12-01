@@ -1258,8 +1258,9 @@ chunks of `--scan-fragments-per-chunk` fragments (one it is filling, two finishe
 in the scanner's queue), and the spill writer up to two until they are written;
 the index, the fragments the second pass holds, calibration and the EM take their
 own memory. Measured on an ENCODE K562 total RNA library at 8 threads, a whole
-`rigel quant` run peaks at about 10 GiB at 2 million read pairs, 13 GiB at 20
-million and 32 GiB at 81 million, and takes about 5, 15 and 40 minutes.
+`rigel quant` run peaks at about 6 GiB at 2 million read pairs, 9 GiB at 10
+million, 13 GiB at 20 million and 32 GiB at 81 million, and takes about 4, 8, 13
+and 40 minutes.
 
 **Can I run Rigel on a cluster?**
 Yes. Each `rigel quant` is independent. Parallelise at the sample level via

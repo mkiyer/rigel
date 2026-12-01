@@ -45,7 +45,7 @@ which fragments the sampled repair moves.
 - The sampled repair searches in phases.
 
 Bar 1's stranded capture-ON 5 % row ships stated, at 9.29 % (0.8.0: 9.17 %). Next, in order: what is left of a deep
-library's memory, starting with the junction-cap fit; then the capture model, developed with the owner. The
+library's memory and run time, starting with the giant locus's EM; then the capture model, developed with the owner. The
 assessment and the order of work are in `docs/ROADMAP.md`, at its top and under Next.
 
 ### 0.8.0 development history
@@ -184,7 +184,7 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-**The working-tree baseline is 4,017 passed, 0 failed, 0 skipped, 4,017 collected** (full suite, 2026-12-01).
+**The working-tree baseline is 4,021 passed, 0 failed, 0 skipped, 4,021 collected** (full suite, 2026-12-01).
 The adaptive quadrature comparison emits one SciPy roundoff warning, and the simulator's sharded test can add a
 fork DeprecationWarning when a thread is alive. Any failure is a regression.
 - Re-derive the count; never edit it by hand. Only adding or removing a test moves it.

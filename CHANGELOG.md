@@ -38,6 +38,13 @@ an ENCODE K562 total RNA library of 81 million read pairs, at 8 threads:
   assignment took 52 s at 2 M read pairs and 1,219 s at 10 M, and at 81 M it ran for hours. It now searches in phases
   (Dinic's method): each phase is one search from every over-full transcript at once. The same assignment takes 4.0 s
   at 2 M, 33 s at 10 M and 319 s at 81 M.
+- **The transcript frame is built and read a block at a time.** Every template's pieces and cuts with their shares,
+  about 31 million rows of each on a whole genome with its nascent spans, were built whole. The junction cap's fit
+  and the capture-contracted lengths then made frame-sized temporaries over them. That stage set the peak of every
+  library up to about 10 million read pairs. The frame is now built a block of transcripts at a time and keeps only
+  what its readers read, and every reader reads it a block at a time. A transcript's rows are all in its block, so
+  every number is the same to the bit. On K562 at 8 threads the run's peak falls 9.6 → 6.1 GiB at 2 M read pairs and
+  12.9 → 9.3 GiB at 10 M; at 20 M the locus EM sets it, 12.6 GiB. The stage takes 17 s instead of 35 s.
 
 ### Changed
 
