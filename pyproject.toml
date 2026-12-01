@@ -34,6 +34,8 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
+    # The lint gate's version: ruff's rule set changes between releases (0.17 fires hundreds of findings 0.15 does not)
+    "ruff==0.15.5",
     "rigel-rnaseq[report]",
 ]
 # QC report builder (`rigel report`). vl-convert-python ships the Vega / Vega-Lite
