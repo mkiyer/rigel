@@ -1884,34 +1884,124 @@ def test_the_lengths_and_the_place_weights_read_the_cap_they_are_handed(cap_inde
     ] == pytest.approx(_annotated_length(fl[a1], [_LEVEL] * 3, [600.0] * 2), rel=1e-12)
 
 
-def test_a_run_builds_the_pieces_once_and_each_tables_shares_once(tmp_path_factory, monkeypatch):
-    """The junction cap's fit, the observable lengths and the capture-contracted lengths read one frame: a run builds
-    the transcripts' pieces once and each length table's shares once. On a whole genome the pieces are ten million rows
-    and a table's shares a second's work, so a reader that rebuilt them would cost seconds and move no number."""
+def test_a_run_builds_each_transcripts_pieces_once_and_each_tables_shares_once_a_block(
+    tmp_path_factory, monkeypatch
+):
+    """The junction cap's fit, the observable lengths and the capture-contracted lengths read one frame, built a block
+    of transcripts at a time: a run builds every transcript's pieces once, in one block, and each length table's shares
+    once per block. On a whole genome the pieces are tens of millions of rows and a table's shares seconds of work, so
+    a reader that rebuilt them would cost seconds and move no number."""
+    from _constants import replaced
     from _prior_toy import build_toy
 
     import rigel.calibration.capture_eff_length as CEL
-    from rigel.config import PipelineConfig
+    from rigel.config import CONSTANTS, PipelineConfig
     from rigel.pipeline import run_pipeline
 
     toy = build_toy(tmp_path_factory)
-    built = {"pieces": 0, "shares": []}
+    blocks, priced = [], []
     pieces, shares = CEL.transcript_pieces, CEL.object_shares
 
-    def count_pieces(index, region_arrays):
-        built["pieces"] += 1
-        return pieces(index, region_arrays)
+    def count_pieces(index, region_arrays, transcripts=None, spans=None):
+        blocks.append(transcripts)
+        return pieces(index, region_arrays, transcripts, spans)
 
     def count_shares(frame_pieces, pmf, *rest):
-        built["shares"].append(np.asarray(pmf, dtype=np.float64).tobytes())
+        priced.append((blocks[-1], np.asarray(pmf, dtype=np.float64).tobytes()))
         return shares(frame_pieces, pmf, *rest)
 
+    monkeypatch.setattr(CEL, "CONSTANTS", replaced(CONSTANTS, "resources.share_block_rows", 2))
     monkeypatch.setattr(CEL, "transcript_pieces", count_pieces)
     monkeypatch.setattr(CEL, "object_shares", count_shares)
     run_pipeline(str(toy.bam_path), toy.index, PipelineConfig())
-    assert built["pieces"] == 1
-    assert built["shares"], "the toy never priced a transcript: no shares were built"
-    assert len(built["shares"]) == len(set(built["shares"]))
+    assert len(blocks) > 1, "the toy's frame is one block: a block rebuilt would go unseen"
+    assert [first for first, _ in blocks] == [0] + [end for _, end in blocks[:-1]]
+    assert blocks[-1][1] == toy.index.t_df.shape[0]
+    assert priced, "the toy never priced a transcript: no shares were built"
+    assert len(priced) == len(set(priced))
+
+
+# a spliced transcript, then one whose middle exon is shorter than a fragment, so its junctions' placements leave
+# their exons across the other junction, then another: at any block size below the whole, the second transcript's
+# junctions are counted after the first's
+_BLOCK_GTF = "".join(
+    f'chr1\ttest\texon\t{a + 1}\t{b}\t.\t+\t.\tgene_id "{gene}"; transcript_id "{tid}";\n'
+    for gene, tid, exons in (
+        ("g0", "t0", ((500, 1000), (2000, 2500))),
+        ("ga", "a1", ((4000, 4500), (5000, 5120), (6500, 7000))),
+        ("gb", "b1", ((9000, 9500), (10500, 11000))),
+    )
+    for a, b in exons
+)
+
+
+@pytest.fixture(scope="module")
+def block_index(tmp_path_factory):
+    return build_test_index(tmp_path_factory, _BLOCK_GTF, genome_size=12000, name="blocks")
+
+
+def _block_library(idx, ra, tables):
+    """A captured library split at a junction price of 800 on ``tables``, with each junction's boundaries at their own
+    level: a1's first junction sums to about 500 by conservation and its second to about 1,200, so near the cap the
+    first's placements that leave across the second are priced at the second's crossing level, and t0's junction sums
+    to about 300. A placement priced at the wrong junction reads another number, and the cap moves with it."""
+    exons = np.flatnonzero(_exon_regions(ra))
+    c = np.ones(ra.n_regions)
+    c[exons] = 300.0 + 50.0 * np.arange(exons.shape[0])
+    lo, _hi = boundary_region_indices(np.asarray(ra.ref_id))
+    at = np.asarray(ra.end)[lo]
+    boundary = np.select(
+        [at < 3000, (at > 4400) & (at < 5100), (at >= 5100) & (at < 6600)],
+        [150.0, 250.0, 600.0],
+        400.0,
+    )
+    rna, spliced = _split_at(idx, ra, c, 800.0, tables, {"t0": 20.0, "a1": 50.0, "b1": 300.0})
+    return _cal(ra, c, 1e-3, boundary=boundary, saturation=100.0, rna_region=rna, sj_mass=spliced)
+
+
+@pytest.mark.parametrize("rows", [1, 2, 3, 7])
+def test_the_frame_read_a_block_at_a_time_is_the_whole_frame_to_the_bit(
+    block_index, monkeypatch, rows
+):
+    """The frame is built and read a block of transcripts at a time, of about ``share_block_rows`` pieces. A
+    transcript's rows are all in its block and every number a reader forms reads its own transcript's rows alone, so
+    the cap, the observable lengths and the capture-contracted lengths are the one-block frame's to the bit at any
+    block size, with capture's excess carried and the junctions a placement leaves across counted from each block's
+    first row."""
+    from _constants import replaced
+
+    import rigel.calibration.capture_eff_length as CEL
+    from rigel.calibration.capture_eff_length import observable_fl_eff_lengths
+    from rigel.config import CONSTANTS
+    from rigel.frag_length_model import FragmentLengthModel
+
+    idx = block_index
+    ra = RegionArrays.from_index(idx)
+    g = np.zeros(PMF.shape[0])
+    g[[120, 190, 260]] = [0.4, 0.35, 0.25]
+    tables = LengthTables(PMF, PMF, g, None)
+    cal = _block_library(idx, ra, tables)
+    fl = contained_support(idx.t_df["length"].to_numpy(), PMF)
+
+    def read():
+        frame = TranscriptFrame(idx, ra, tables)
+        cap = fit_junction_cap(cal, frame)
+        return (
+            len(frame.blocks),
+            cap,
+            observable_fl_eff_lengths(frame, FragmentLengthModel.from_pmf(PMF)),
+            transcript_capture_eff_lengths(cal, frame, fl, cap),
+            transcript_capture_eff_lengths(cal, frame, fl, 500.0),
+        )
+
+    whole = read()
+    monkeypatch.setattr(CEL, "CONSTANTS", replaced(CONSTANTS, "resources.share_block_rows", rows))
+    blocked = read()
+    assert whole[0] == 1 and blocked[0] > 1, "the frame was not cut into blocks"
+    assert whole[1] > cal.gdna_capture_saturation, "the cap did not move: the fit read nothing"
+    assert blocked[1] == whole[1]
+    for got, want in zip(blocked[2:], whole[2:], strict=True):
+        np.testing.assert_array_equal(got, want)
 
 
 def test_the_pipeline_fits_the_cap_once_and_hands_it_to_both_readers(tmp_path_factory, monkeypatch):

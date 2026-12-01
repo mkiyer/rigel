@@ -105,12 +105,35 @@ class TranscriptPieces:
     leave_hi: np.ndarray
 
 
+@dataclass(frozen=True, slots=True)
+class TranscriptRuns:
+    """Every transcript's runs — its stretches no masked base interrupts — and the bases the mask took from it
+    (``masked``, one per transcript): what :func:`observable_fl_eff_lengths` reads."""
+
+    run_t: np.ndarray
+    run_length: np.ndarray
+    masked: np.ndarray
+
+
+@dataclass(frozen=True, slots=True)
+class FrameBlock:
+    """One block of transcripts' objects: their shares on RNA's table (``rna``) and, where capture's excess is carried,
+    ``(on_uncaptured, on_table)`` (``carry``, :func:`_carry_shares`). ``t`` is each row's own transcript; a cut row and
+    a junction are rows of the block's own pieces and cuts."""
+
+    rna: TranscriptObjects
+    carry: tuple[TranscriptObjects, TranscriptObjects] | None
+
+
 class TranscriptFrame:
-    """Every template's pieces and cuts (:func:`transcript_pieces`) and their shares on the EM's length tables
-    (:func:`object_shares`, and :func:`_carry_shares` where capture's excess is carried), each built on first use and
-    kept. The junction cap's fit, the observable lengths and the capture-contracted lengths read the same frame; on a
-    whole genome it is ten million rows and each table's shares a second's work, so it is built once and dropped once
-    the lengths are."""
+    """Every template's pieces and cuts and their shares on the EM's length tables, as blocks of transcripts
+    (``blocks``, :func:`_blocks`), and every transcript's runs (``runs``). The junction cap's fit, the observable
+    lengths and the capture-contracted lengths read the same frame. On a whole genome it is tens of millions of rows:
+    a block's pieces are built (:func:`transcript_pieces`) and priced on each table read (:func:`object_shares`), its
+    lengths, reaches and homes dropped once its shares are priced, and every reader reads a block at a time, so
+    nothing frame-sized is ever built. A transcript's rows are all in its block, and every number a reader forms reads
+    its own transcript's rows alone, so the blocks give the whole frame's numbers to the bit. Built once, on first use,
+    and dropped once the lengths are."""
 
     def __init__(
         self,
@@ -125,18 +148,70 @@ class TranscriptFrame:
         self.n_threads = n_threads
 
     @cached_property
-    def pieces(self) -> TranscriptPieces:
-        return transcript_pieces(self.index, self.region_arrays)
+    def _built(self) -> tuple[list[FrameBlock], TranscriptRuns]:
+        spans = _spans(self.index, self.region_arrays)
+        blocks, runs = [], []
+        for first, end in _blocks(spans):
+            pieces = transcript_pieces(self.index, self.region_arrays, (first, end), spans)
+            rna = object_shares(pieces, self.tables.rna, self.n_threads)
+            blocks.append(FrameBlock(rna, _carry_shares(pieces, rna, self.tables, self.n_threads)))
+            runs.append((pieces.run_t, pieces.run_length, pieces.masked))
+        return blocks, TranscriptRuns(*(np.concatenate(part) for part in zip(*runs, strict=True)))
 
-    @cached_property
-    def rna(self) -> TranscriptObjects:
-        """The shares on RNA's table."""
-        return object_shares(self.pieces, self.tables.rna, self.n_threads)
+    @property
+    def blocks(self) -> list[FrameBlock]:
+        return self._built[0]
 
-    @cached_property
-    def carry(self) -> tuple[TranscriptObjects, TranscriptObjects] | None:
-        """``(on_uncaptured, on_table)``, or ``None`` where nothing is carried (:func:`_carry_shares`)."""
-        return _carry_shares(self.pieces, self.rna, self.tables, self.n_threads)
+    @property
+    def runs(self) -> TranscriptRuns:
+        return self._built[1]
+
+
+@dataclass(frozen=True, slots=True)
+class _Spans:
+    """Every template's exons (``offsets`` per transcript into the rest) on the partition: reference, ends, and the
+    run of regions ``[lo, hi)`` each covers (:func:`overlapping_region_runs`)."""
+
+    offsets: np.ndarray
+    rid: np.ndarray
+    a: np.ndarray
+    b: np.ndarray
+    lo: np.ndarray
+    hi: np.ndarray
+
+
+def _spans(index: TranscriptIndex, region_arrays: RegionArrays) -> _Spans:
+    """Every transcript's exons, a nascent span's one exon its whole span, in transcript then genomic order: the
+    index's exon CSR (:meth:`TranscriptIndex.build_exon_csr`). ``rid`` is ``-1`` on a reference the index does not
+    carry."""
+    offsets, starts, ends, _ = index.build_exon_csr()
+    offsets = np.asarray(offsets, dtype=np.int64)
+    t_rid = pd.Series(index.t_df["ref"].astype(str).to_numpy()).map(index.ref_name_to_id)
+    rid = t_rid.fillna(-1).to_numpy(np.int64)[
+        np.repeat(np.arange(offsets.size - 1), np.diff(offsets))
+    ]
+    a, b = starts.astype(np.int64), ends.astype(np.int64)
+    lo, hi = overlapping_region_runs(
+        rid,
+        a,
+        b,
+        np.asarray(region_arrays.start, dtype=np.int64),
+        np.asarray(region_arrays.end, dtype=np.int64),
+        np.asarray(region_arrays.ref_offsets, dtype=np.int64),
+    )
+    return _Spans(offsets=offsets, rid=rid, a=a, b=b, lo=lo, hi=hi)
+
+
+def _blocks(spans: _Spans) -> list[tuple[int, int]]:
+    """``(first, end)`` ranges of transcripts, each holding about ``CONSTANTS.resources.share_block_rows`` pieces
+    before the mask cuts them; a transcript with more is a block of its own. One empty block where there is none."""
+    width = np.where((spans.rid >= 0) & (spans.hi > spans.lo), spans.hi - spans.lo, 0)
+    at = np.r_[0, np.cumsum(width)][spans.offsets]
+    n_t = spans.offsets.shape[0] - 1
+    step = CONSTANTS.resources.share_block_rows
+    ends = np.searchsorted(at, np.arange(step, int(at[-1]), step), side="left")
+    ends = np.unique(np.r_[ends[(ends > 0) & (ends < n_t)], n_t])
+    return list(zip(np.r_[0, ends[:-1]].tolist(), ends.tolist(), strict=True))
 
 
 def _observable_parts(
@@ -194,42 +269,43 @@ def _observable_parts(
     return t[row], piece[row], k[row], (pb - pa).astype(np.float64), u[row] + (pa - a[row])
 
 
-def transcript_pieces(index: "TranscriptIndex", region_arrays: "RegionArrays") -> TranscriptPieces:
+def transcript_pieces(
+    index: "TranscriptIndex",
+    region_arrays: "RegionArrays",
+    transcripts: tuple[int, int] | None = None,
+    spans: _Spans | None = None,
+) -> TranscriptPieces:
     """The observable parts of the regions every transcript's exons (or an unspliced entity's span) cover, in
     transcript then genomic order, and between consecutive parts a cut — a junction where they belong to different
     exons with a region between them. No part holds a base of the index's unobservable mask
     (``region_arrays.unobservable``) and no cut joins two parts a masked base separates: a fragment touching one is
-    never observed. With nothing masked the parts are the pieces. Annotation only: no length law enters."""
-    t, rid, a, b = _template_spans(index)
-    tk, piece, k, seg_a, seg_b = _region_overlaps(t, rid, a, b, region_arrays)
+    never observed. With nothing masked the parts are the pieces. Annotation only: no length law enters.
+
+    ``transcripts`` is ``(first, end)`` for those transcripts' rows alone, in the same order, a cut row and a junction
+    counted from the block's first row and ``masked`` one per transcript of the block; ``spans`` is
+    :func:`_spans`'s, built once for every block."""
+    spans = _spans(index, region_arrays) if spans is None else spans
+    first, end = (0, spans.offsets.shape[0] - 1) if transcripts is None else transcripts
+    rows = slice(int(spans.offsets[first]), int(spans.offsets[end]))
+    t = np.repeat(np.arange(first, end, dtype=np.int64), np.diff(spans.offsets[first : end + 1]))
+    rid = spans.rid[rows]
+    tk, piece, k, seg_a, seg_b = _region_overlaps(
+        t, rid, spans.a[rows], spans.b[rows], spans.lo[rows], spans.hi[rows], region_arrays
+    )
     length = (seg_b - seg_a).astype(np.float64)
-    n_t = int(index.t_df.shape[0])
-    whole = _total_by(tk, length, n_t)
+    n_t = end - first
+    whole = _total_by(tk - first, length, n_t)
     tk, piece, k, length, full_start = _observable_parts(
         tk, piece, k, rid[k], seg_a, seg_b, _start_within(tk, length), region_arrays.unobservable
     )
-    return _runs(tk, piece, k, length, full_start, n_t, whole - _total_by(tk, length, n_t))
+    return _runs(tk, piece, k, length, full_start, n_t, whole - _total_by(tk - first, length, n_t))
 
 
-def _template_spans(index: "TranscriptIndex"):
-    """``(t, ref_id, start, end)``: every transcript's exons, a nascent span's one exon its whole span, in transcript
-    then genomic order: the index's exon CSR (:meth:`TranscriptIndex.build_exon_csr`). ``ref_id`` is ``-1`` on a
-    reference the index does not carry."""
-    offsets, starts, ends, _ = index.build_exon_csr()
-    t = np.repeat(np.arange(offsets.size - 1, dtype=np.int64), np.diff(offsets))
-    ref = index.t_df["ref"].astype(str).to_numpy()[t]
-    rid = pd.Series(ref).map(index.ref_name_to_id).fillna(-1).to_numpy(np.int64)
-    return t, rid, starts.astype(np.int64), ends.astype(np.int64)
-
-
-def _region_overlaps(t, rid, a, b, region_arrays: "RegionArrays"):
-    """Each span expanded into the regions it covers: ``(t, region, span row, start, end)`` per piece, a piece being a
-    span's overlap with one region."""
+def _region_overlaps(t, rid, a, b, lo, hi, region_arrays: RegionArrays):
+    """Each span expanded into the regions it covers, ``[lo, hi)``: ``(t, region, span row, start, end)`` per piece, a
+    piece being a span's overlap with one region."""
     starts = np.asarray(region_arrays.start, dtype=np.int64)
     ends = np.asarray(region_arrays.end, dtype=np.int64)
-    lo, hi = overlapping_region_runs(
-        rid, a, b, starts, ends, np.asarray(region_arrays.ref_offsets, dtype=np.int64)
-    )
     width = np.where((rid >= 0) & (hi > lo), hi - lo, 0)
     k = np.repeat(np.arange(t.size), width)
     piece = np.repeat(lo, width) + (
@@ -327,7 +403,7 @@ def observable_fl_eff_lengths(frame: TranscriptFrame, rna_fl) -> np.ndarray:
     closed form's floor of one base, as one shorter than every fragment does."""
     lengths = frame.index.t_df["length"].to_numpy(np.int64)
     eff = rna_fl.compute_all_transcript_eff_lens(lengths)
-    pieces = frame.pieces
+    pieces = frame.runs
     touched = pieces.masked > 0.0
     if not touched.any():
         return eff
@@ -553,48 +629,36 @@ def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -
     index, region_arrays = frame.index, frame.region_arrays
     c_region = np.asarray(calibration.gdna_capture_efficiency_region, dtype=np.float64)
     c_boundary = np.asarray(calibration.gdna_capture_efficiency_boundary, dtype=np.float64)
-    obj = frame.rna
-    # the ruler's own terms: a piece enters at its share times its region's efficiency as carried, and a junction
-    # priced p above 1 at its share plus the carried excess, ``share + slope·(p − 1)`` (:func:`_carried`)
-    c_piece = c_region[obj.piece]
-    cut_slope = obj.cut_share
-    law = obj
-    carry = frame.carry
-    if carry is not None:
-        on_uncaptured, on_table = carry
-        c_piece = _carried(c_piece, on_uncaptured.contained, on_table.contained)
-        cut_slope = obj.cut_share * _carry_factor(on_uncaptured.cut_share, on_table.cut_share)
-        law = on_uncaptured
-    piece_term = obj.contained * c_piece
-
-    # each annotated transcript's junction cuts, on the sj axis
     geo = build_sj_geometry_arrays(index)
     src = np.asarray(geo.src_region, dtype=np.int64)
     dst = np.asarray(geo.dst_region, dtype=np.int64)
     n_regions, n_sj = int(region_arrays.n_regions), src.shape[0]
     synthetic = index.t_df["is_synthetic"].to_numpy(dtype=bool)
     strand = index.t_df["strand"].to_numpy(dtype=np.int64)
-    cut_t = obj.t[obj.cut_row]
-    sj_of_cut = _sj_rows(
-        (src, dst, np.asarray(geo.strand, dtype=np.int64)),
-        (obj.piece[obj.cut_row], obj.piece[obj.cut_row + 1], strand[cut_t]),
-        n_regions,
-    )
-    used = obj.is_junction & ~synthetic[cut_t] & (sj_of_cut >= 0)
-    users = np.bincount(sj_of_cut[used], minlength=n_sj)
-
-    # the junction's own footprint: an exon region beside it that only its transcripts cover. The mask can cut a
-    # transcript's piece of a region into parts, so a transcript counts once per region and its term there is the sum
-    # over its parts; every transcript covering a region holds the same observable parts of it, so they agree.
-    annotated = ~synthetic[obj.t]
-    pair, part_of = np.unique(
-        obj.t[annotated] * n_regions + obj.piece[annotated], return_inverse=True
-    )
-    cover = np.bincount(pair % n_regions, minlength=n_regions)
+    # the junction's own footprint (:func:`_region_terms`), and every junction cut as the ruler prices it
+    # (:func:`_junction_cuts`): each block's in the frame's order
+    cover = np.zeros(n_regions, dtype=np.int64)
     region_term = np.zeros(n_regions)
-    np.maximum.at(
-        region_term, pair % n_regions, np.bincount(part_of, weights=piece_term[annotated])
+    sj_keys = _sj_keys((src, dst, np.asarray(geo.strand, dtype=np.int64)), n_regions)
+    prices = (
+        region_right_boundary(np.asarray(region_arrays.ref_id)),
+        c_region,
+        c_boundary,
+        np.asarray(calibration.gdna_region_eff_len, dtype=np.float64),
     )
+    junction = []
+    n_junctions = 0
+    for block in frame.blocks:
+        _region_terms(block, c_region, synthetic, n_regions, cover, region_term)
+        junction.append(
+            _junction_cuts(block, n_junctions, sj_keys, n_regions, strand, synthetic, prices)
+        )
+        n_junctions += junction[-1][0].shape[0]
+    sj, counted, summed, best, leave_lo, leave_hi, low, high, both, law_share, share, slope = (
+        np.concatenate(part) for part in zip(*junction, strict=True)
+    )
+    del junction
+    users = np.bincount(sj[counted], minlength=n_sj)
     rna = np.asarray(calibration.count_rna_region, dtype=np.float64)
     own_rna = np.zeros(n_sj)
     own_term = np.zeros(n_sj)
@@ -604,25 +668,8 @@ def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -
         own_term += np.where(own, region_term[side], 0.0)
     spliced = np.asarray(calibration.sj_conserved_mass, dtype=np.float64)
 
-    # every junction cut as the ruler prices it: its own rule's two bounds, and the junctions its placements leave
-    # across (:func:`_best_part`), as rows of the junction cuts
-    cuts = np.flatnonzero(obj.is_junction)
-    at = np.full(obj.cut_row.shape[0], -1, dtype=np.int64)
-    at[cuts] = np.arange(cuts.shape[0])
-    summed, best = _junction_parts(
-        obj.piece[obj.cut_row][cuts],
-        obj.piece[obj.cut_row + 1][cuts],
-        region_right_boundary(np.asarray(region_arrays.ref_id)),
-        c_region,
-        c_boundary,
-        np.asarray(calibration.gdna_region_eff_len, dtype=np.float64),
-    )
-    leave = [
-        np.where(to[cuts] >= 0, at[np.maximum(to[cuts], 0)], -1)
-        for to in (law.leave_lo, law.leave_hi)
-    ]
-    leaving = (law.leave_lo_share[cuts], law.leave_hi_share[cuts], law.leave_both_share[cuts])
-    slope, sj, counted = cut_slope[cuts], sj_of_cut[cuts], used[cuts]
+    leave = [leave_lo, leave_hi]
+    leaving = (low, high, both)
 
     # a junction is in the fit when the cap can move its term: its own price (conservation's sum above the saturated
     # level and the best object beside it), or the crossing level of a junction its placements leave across (a sum
@@ -639,7 +686,7 @@ def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -
     if in_fit.size == 0:
         return saturation
     # the grid ends at the largest sum the fit's junctions read, their own or one they leave across
-    read = np.zeros(cuts.shape[0], dtype=bool)
+    read = np.zeros(summed.shape[0], dtype=bool)
     read[in_fit[reads[0][in_fit]]] = True
     for to, reaches in zip(leave, reads[1:], strict=True):
         read[to[in_fit[reaches[in_fit]]]] = True
@@ -650,8 +697,8 @@ def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -
     # the fit's own cuts: each one's bounds, the sums of the junctions it leaves across, its shares and its sj
     own_sum, own_best = summed[in_fit], best[in_fit]
     sum_lo, sum_hi = (_across(summed, to)[in_fit] for to in leave)
-    parts = [part[in_fit] for part in (*leaving, law.cut_share[cuts])]
-    share, slope, sj = obj.cut_share[cuts][in_fit], slope[in_fit], sj[in_fit]
+    parts = [part[in_fit] for part in (*leaving, law_share)]
+    share, slope, sj = share[in_fit], slope[in_fit], sj[in_fit]
     W, m, D, n = spliced[fit], own_rna[fit], own_term[fit], users[fit]
     log_likelihood = np.empty(levels.shape[0])
     for i, level in enumerate(levels):
@@ -671,20 +718,88 @@ def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -
     return float(levels[int(np.argmax(log_likelihood))])
 
 
-def _sj_rows(sj: tuple, cut: tuple, n_regions: int) -> np.ndarray:
+def _region_terms(block: FrameBlock, c_region, synthetic, n_regions, cover, region_term) -> None:
+    """Adds one block's annotated transcripts to ``cover`` (the transcripts covering each region) and ``region_term``
+    (the largest of their terms there), a piece entering at its contained share times its region's efficiency as the
+    ruler carries it (:func:`_carried`). The mask can cut a transcript's piece of a region into parts, so a transcript
+    counts once per region and its term there is the sum over its parts; every transcript covering a region holds the
+    same observable parts of it, so they agree."""
+    obj, carry = block.rna, block.carry
+    annotated = ~synthetic[obj.t]
+    c_piece = c_region[obj.piece[annotated]]
+    if carry is not None:
+        c_piece = _carried(c_piece, carry[0].contained[annotated], carry[1].contained[annotated])
+    pair, part_of = np.unique(
+        obj.t[annotated] * n_regions + obj.piece[annotated], return_inverse=True
+    )
+    cover += np.bincount(pair % n_regions, minlength=n_regions)
+    np.maximum.at(
+        region_term,
+        pair % n_regions,
+        np.bincount(part_of, weights=obj.contained[annotated] * c_piece),
+    )
+
+
+def _junction_cuts(
+    block: FrameBlock, n_before: int, sj_keys, n_regions: int, strand, synthetic, prices
+) -> tuple:
+    """One block's junction cuts as the fit reads them, in order: ``(sj, counted, summed, best, leave_lo, leave_hi,
+    lo, hi, both, law_share, share, slope)`` — its row of the sj axis (:func:`_sj_rows`) and whether it counts there
+    (an annotated transcript's junction the axis holds), its own rule's two bounds (:func:`_junction_parts` on
+    ``prices``), the junction cuts its placements leave across (rows among every block's junction cuts, ``n_before``
+    before this block's; ``-1`` for none), the parts of its share that leave (:func:`_best_part`) and its share on the
+    law they are split on, its share, and the slope the ruler carries its excess at, ``share + slope·(p − 1)``
+    (:func:`_carried`)."""
+    obj, carry = block.rna, block.carry
+    law = obj if carry is None else carry[0]
+    cuts = np.flatnonzero(obj.is_junction)
+    at = np.full(obj.cut_row.shape[0], -1, dtype=np.int64)
+    at[cuts] = n_before + np.arange(cuts.shape[0])
+    below = obj.cut_row[cuts]
+    A, B, t = obj.piece[below], obj.piece[below + 1], obj.t[below]
+    sj = _sj_rows(sj_keys, (A, B, strand[t]), n_regions)
+    slope = obj.cut_share[cuts]
+    if carry is not None:
+        slope = slope * _carry_factor(carry[0].cut_share[cuts], carry[1].cut_share[cuts])
+    return (
+        sj,
+        ~synthetic[t] & (sj >= 0),
+        *_junction_parts(A, B, *prices),
+        *(
+            np.where(to[cuts] >= 0, at[np.maximum(to[cuts], 0)], -1)
+            for to in (law.leave_lo, law.leave_hi)
+        ),
+        law.leave_lo_share[cuts],
+        law.leave_hi_share[cuts],
+        law.leave_both_share[cuts],
+        law.cut_share[cuts],
+        obj.cut_share[cuts],
+        slope,
+    )
+
+
+def _sj_key(lo, hi, strand, n_regions: int) -> np.ndarray:
+    """One key per ``(low region, high region, strand)``."""
+    return (lo * (n_regions + 1) + hi) * len(Strand) + strand
+
+
+def _sj_keys(sj: tuple, n_regions: int) -> tuple[np.ndarray, np.ndarray]:
+    """``(keys, rows)``: the sj axis's keys (:func:`_sj_key` of its ``(low region, high region, strand)``) in
+    ascending order, and the row of each, for :func:`_sj_rows`."""
+    key = _sj_key(*sj, n_regions)
+    order = np.argsort(key, kind="stable")
+    return key[order], order
+
+
+def _sj_rows(sj_keys: tuple[np.ndarray, np.ndarray], cut: tuple, n_regions: int) -> np.ndarray:
     """The sj row of each cut, ``-1`` where it has none: the row with the cut's two regions and its transcript's
-    strand. ``sj`` and ``cut`` are ``(low region, high region, strand)``."""
-
-    def key(lo, hi, strand):
-        return (lo * (n_regions + 1) + hi) * len(Strand) + strand
-
-    sj_key = key(*sj)
-    if sj_key.shape[0] == 0:
+    strand. ``sj_keys`` is :func:`_sj_keys`'s and ``cut`` is ``(low region, high region, strand)``."""
+    keys, rows = sj_keys
+    if keys.shape[0] == 0:
         return np.full(cut[0].shape[0], -1, dtype=np.int64)
-    order = np.argsort(sj_key, kind="stable")
-    cut_key = key(*cut)
-    at = np.minimum(np.searchsorted(sj_key[order], cut_key), sj_key.shape[0] - 1)
-    return np.where(sj_key[order][at] == cut_key, order[at], -1)
+    cut_key = _sj_key(*cut, n_regions)
+    at = np.minimum(np.searchsorted(keys, cut_key), keys.shape[0] - 1)
+    return np.where(keys[at] == cut_key, rows[at], -1)
 
 
 def place_efficiencies(
@@ -841,30 +956,31 @@ def transcript_capture_eff_lengths(
     c_region = np.asarray(calibration.gdna_capture_efficiency_region, dtype=np.float64)
     c_boundary = np.asarray(calibration.gdna_capture_efficiency_boundary, dtype=np.float64)
     gdna_contained = np.asarray(calibration.gdna_region_eff_len, dtype=np.float64)
-    obj = frame.rna
-    c_piece = c_region[obj.piece]
-    carry = frame.carry
-    # a cut's placements are split on the law its efficiencies are read on, as its excess is carried from there
-    c_cut = cut_efficiencies(
-        obj,
-        frame.region_arrays,
-        c_region,
-        c_boundary,
-        gdna_contained,
-        junction_cap,
-        obj if carry is None else carry[0],
-    )
-    if carry is not None:
-        on_uncaptured, on_table = carry
-        c_piece = _carried(c_piece, on_uncaptured.contained, on_table.contained)
-        c_cut = _carried(c_cut, on_uncaptured.cut_share, on_table.cut_share)
     num = np.zeros(fl.shape[0])
     den = np.zeros(fl.shape[0])
-    np.add.at(num, obj.t, obj.contained * c_piece)
-    np.add.at(den, obj.t, obj.contained)
-    cut_t = obj.t[obj.cut_row]
-    np.add.at(num, cut_t, obj.cut_share * c_cut)
-    np.add.at(den, cut_t, obj.cut_share)
+    # a transcript's pieces and cuts are all in its block, so its sums add its pieces, then its cuts, in order
+    for block in frame.blocks:
+        obj, carry = block.rna, block.carry
+        c_piece = c_region[obj.piece]
+        # a cut's placements are split on the law its efficiencies are read on, as its excess is carried from there
+        c_cut = cut_efficiencies(
+            obj,
+            frame.region_arrays,
+            c_region,
+            c_boundary,
+            gdna_contained,
+            junction_cap,
+            obj if carry is None else carry[0],
+        )
+        if carry is not None:
+            on_uncaptured, on_table = carry
+            c_piece = _carried(c_piece, on_uncaptured.contained, on_table.contained)
+            c_cut = _carried(c_cut, on_uncaptured.cut_share, on_table.cut_share)
+        np.add.at(num, obj.t, obj.contained * c_piece)
+        np.add.at(den, obj.t, obj.contained)
+        cut_t = obj.t[obj.cut_row]
+        np.add.at(num, cut_t, obj.cut_share * c_cut)
+        np.add.at(den, cut_t, obj.cut_share)
     factor = np.divide(num, den, out=np.ones_like(num), where=den > 0.0)
     return fl * factor
 

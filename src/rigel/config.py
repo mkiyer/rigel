@@ -986,10 +986,13 @@ class ResourceConstants:
     #: sum runs along one object's own row.
     capture_tile_cell_bytes: int = 16
 
-    #: Cuts priced at once when the transcripts' shares are built (``capture_eff_length.object_shares``): each cut's
-    #: shares are its own, so the block sets only the size of the temporaries (about a dozen float64 arrays of this
-    #: many rows, about a hundred MB, where the whole genome's ten million cuts at once took 1.7 GB). A resource choice:
-    #: large enough that each block's native call spreads over the threads.
+    #: Rows of the transcripts' frame built and read at once (``capture_eff_length.TranscriptFrame``): a block of
+    #: transcripts holds about this many pieces, and its cuts are priced this many at a time
+    #: (``capture_eff_length.object_shares``). A transcript's rows are all in its block and every number the frame's
+    #: readers form reads one transcript's own rows, so the block sets only the size of the temporaries (about a dozen
+    #: float64 arrays of this many rows, about a hundred MB, where the whole genome's thirty million pieces at once
+    #: took 6 GB) and never a bit. A resource choice: large enough that each block's native call spreads over the
+    #: threads.
     share_block_rows: int = 1 << 20
 
     #: Held records the second pass scores, draws and drains at once (``second_pass.drain_held``). Each record's

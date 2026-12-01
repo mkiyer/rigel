@@ -672,7 +672,8 @@ def transcript_geometry(
 ) -> tuple[float, TranscriptGeometry]:
     """``(junction_cap, geometry)``: the cap on a junction's capture price and the transcripts' effective lengths, read
     from one frame of the index's pieces and cuts (``calibration.capture_eff_length.TranscriptFrame``). The frame is
-    ten million rows on a whole genome and is dropped on return, before a fragment is scored.
+    tens of millions of rows on a whole genome, built and read a block of transcripts at a time, and is dropped on
+    return, before a fragment is scored.
 
     The cap is the saturated level calibration publishes, raised as far as RNA's spliced fragments support
     (``fit_junction_cap``). ``effective_lengths_em`` are capture-contracted by the rule the gDNA component's length
