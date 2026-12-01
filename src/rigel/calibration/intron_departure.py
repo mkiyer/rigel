@@ -43,7 +43,7 @@ from scipy.stats import binom, nbinom, poisson
 
 from ..config import CONSTANTS
 from .gdna_density import BackgroundLaw
-from .numeric import beta_span, bisect_to_adjacent
+from .numeric import bisect_to_adjacent, log_beta_span
 
 __all__ = ["DepartureFit", "fit_departure_prior"]
 
@@ -84,11 +84,19 @@ def departure_evidence(sense, antisense, exposure, law: BackgroundLaw, kappa: fl
     log_a = binom.logpmf(a[:, None], c[:, None], p_gdna * f + p_rna * (1.0 - f))
     log_a = np.logaddexp.reduce(log_a, axis=1) - np.log(g.shape[1])
     # ∫ Binom(A; C, p) dp over [x1, x2] is (I_x2 − I_x1)(A + 1, C − A + 1)/(C + 1); over the span x2 − x1 it is the
-    # uniform f's average. The upper tail goes through the complements, which keep their digits where both I near 1.
+    # uniform f's average, evaluated in the log domain so deep strand counts never underflow.
     x1, x2 = min(p_rna, p_gdna), max(p_rna, p_gdna)
-    mass = beta_span(a + 1.0, c - a + 1.0, x1, x2)
-    with np.errstate(divide="ignore"):
-        log_b = np.log(mass) - np.log(c + 1.0) - np.log(x2 - x1)
+    log_b = (
+        log_beta_span(
+            a + 1.0,
+            c - a + 1.0,
+            x1,
+            x2,
+            nodes=int(CONSTANTS.calibration.departure_quadrature_nodes),
+        )
+        - np.log(c + 1.0)
+        - np.log(x2 - x1)
+    )
     return log_a, log_b
 
 

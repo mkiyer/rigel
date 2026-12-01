@@ -37,7 +37,7 @@ Its gDNA share is ``φ = w + (1 − w)·f̄``, ``f̄`` the departed posterior me
 transcribed, split between the strands by their posterior weights. The two parts of φ are different things. ``w`` is
 the part of the object that is still a lock: structurally pure gDNA, a count. ``(1 − w)·f̄`` is the departed reading's
 gDNA, an estimate with a width, as any single-strand slot's is. ``Var(log φ)`` is the spread of ``log f`` over the two groups, the
-departed one read at quantiles of its posterior: a lock whose strands share about one fragment, give or take one, is
+departed one integrated in the log domain over its posterior: a lock whose strands share about one fragment, give or take one, is
 wider than the landscape's location floor and does not train it.
 
 Four properties hold by construction. A lock whose own strands do not favour the departed reading is the lock, whatever
@@ -53,12 +53,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.special import betainc, betaincc, betainccinv, betaincinv
 from scipy.stats import binom
 
 from ..config import CONSTANTS
 from .intron_departure import mixture_score
-from .numeric import beta_span, bisect_to_adjacent
+from .numeric import beta_interval_moments, bisect_to_adjacent
 
 __all__ = ["LockFit", "fit_lock_departure"]
 
@@ -82,68 +81,43 @@ class LockFit:
     variance: np.ndarray
 
 
-def _quantiles(a, b, x1: float, x2: float, level):
-    """``(objects, nodes)``: the quantiles at ``level`` of a ``Beta(a, b)`` truncated to ``[x1, x2]``; through the
-    complements where the range sits in the upper tail, as :func:`~.numeric.beta_span` does."""
-    lo, hi = betainc(a, b, x1)[:, None], betainc(a, b, x2)[:, None]
-    c_lo, c_hi = betaincc(a, b, x1)[:, None], betaincc(a, b, x2)[:, None]
-    lower = betaincinv(a[:, None], b[:, None], lo + level[None, :] * (hi - lo))
-    upper = betainccinv(a[:, None], b[:, None], c_lo - level[None, :] * (c_lo - c_hi))
-    return np.clip(np.where(lo > 0.5, upper, lower), x1, x2)
-
-
 def _departed(plus, count, q: float):
-    """One strand's departed reading, its RNA on the plus column at rate ``q``: the marginal likelihood ``b_s``, the
-    posterior mean of the gDNA share ``f``, and the first two moments of ``log f``. With ``p = f/2 + (1 − f)·q`` uniform
-    on its range, ``p``'s posterior is a ``Beta(u + 1, n − u + 1)`` truncated to that range: the mass and the mean are
-    ratios of incomplete betas.
-
-    ``log f`` is read at quantiles of that posterior. It is unbounded where ``f → 0``, the end of the range at
-    ``p = q``, so the quantile level runs as ``s²`` from that end over midpoints ``s``, with weight ``2s``: the
-    integrand ``2s·logᵐ f`` is then bounded, and the midpoint rule is exact to a part in a thousand at 64 nodes where
-    even levels are five parts in a hundred low."""
-    x1, x2 = min(q, 0.5), max(q, 0.5)
+    """One strand's departed reading, its RNA on the plus column at rate ``q``: the log marginal likelihood
+    ``log b_s``, the posterior mean of the gDNA share ``f``, and the mean and variance of ``log f``. With
+    ``p = f/2 + (1 − f)·q`` uniform on its range, ``p``'s posterior is a ``Beta(u + 1, n − u + 1)`` truncated to
+    ``[min(q, ½), max(q, ½)]``, integrated in the log domain so deep strand counts never underflow."""
     a, b = plus + 1.0, count - plus + 1.0
-    m0 = beta_span(a, b, x1, x2)
-    live = m0 > 0.0
-    mass = m0 / ((count + 1.0) * (x2 - x1))
-    p1 = a / (count + 2.0) * beta_span(a + 1.0, b, x1, x2) / np.where(live, m0, 1.0)
-    mean = np.where(live, np.clip((p1 - q) / (0.5 - q), 0.0, 1.0), 0.0)
     nodes = int(CONSTANTS.calibration.departure_quadrature_nodes)
-    s = (np.arange(nodes) + 0.5) / nodes
-    level = s * s if q < 0.5 else 1.0 - s * s  # from the end where f = 0
-    f = (_quantiles(a, b, x1, x2, level) - q) / (0.5 - q)
-    with np.errstate(divide="ignore"):
-        log_f = np.log(np.clip(f, 0.0, 1.0))
-    weight = 2.0 * s / nodes
-    first, second = (log_f * weight).sum(axis=1), (log_f**2 * weight).sum(axis=1)
-    return mass, mean, np.where(live, first, 0.0), np.where(live, second, 0.0)
+    log_span, mean, log_mean, log_var = beta_interval_moments(a, b, q, 0.5, nodes=nodes)
+    log_mass = log_span - np.log(count + 1.0) - np.log(abs(0.5 - q))
+    return log_mass, mean, log_mean, log_var
 
 
-def _slope(d, eps: float) -> float:
-    """``d/dε Σ log L_j`` from each object's ``d = log b − log a``, the introns' score summed; ``±∞`` at an end where a
-    term's likelihood vanishes."""
+def _slope(d, eps: float, mult=None) -> float:
+    """``d/dε Σ log L_j`` from each object's ``d = log b − log a``, the introns' score summed (weighted by pair
+    multiplicity ``mult`` when deduplicated); ``±∞`` at an end where a term's likelihood vanishes."""
     with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
-        return float(mixture_score(d, eps).sum())
+        score = mixture_score(d, eps)
+        return float((score * mult).sum() if mult is not None else score.sum())
 
 
-def _departure(d) -> float:
+def _departure(d, mult=None) -> float:
     """ε̂: the root of the log-likelihood's slope on ``(0, 1)``, or the end it rises or falls to."""
-    if not _slope(d, float(np.finfo(np.float64).tiny)) > 0.0:
+    if not _slope(d, float(np.finfo(np.float64).tiny), mult) > 0.0:
         return 0.0
-    if _slope(d, 1.0) >= 0.0:
+    if _slope(d, 1.0, mult) >= 0.0:
         return 1.0
-    lo, hi = bisect_to_adjacent(lambda eps: _slope(d, eps) > 0.0, 0.0, 1.0)
+    lo, hi = bisect_to_adjacent(lambda eps: _slope(d, eps, mult) > 0.0, 0.0, 1.0)
     return 0.5 * (lo + hi)
 
 
-def _gain(d, eps: float) -> float:
+def _gain(d, eps: float, mult=None) -> float:
     """``Σ log(L_j(ε)/a_j)``, the strands' log-likelihood at ε over the lock: ``log((1 − ε) + ε·e^d)`` per object,
     written so that neither sign of ``d`` overflows."""
     e = np.exp(-np.abs(d))
     with np.errstate(divide="ignore"):
         term = np.where(d > 0.0, d + np.log(eps + (1.0 - eps) * e), np.log1p(eps * (e - 1.0)))
-    return float(term.sum())
+    return float((term * mult).sum() if mult is not None else term.sum())
 
 
 def fit_lock_departure(plus, minus, kappa: float) -> LockFit:
@@ -164,23 +138,33 @@ def fit_lock_departure(plus, minus, kappa: float) -> LockFit:
     n_objects = int(held.sum())
     if n_objects == 0 or kappa == 0.5:  # no fragment or no strand: the lock stands
         return LockFit(0.0, n_objects, 0.0, share, kept, rna_pos, rna_neg, variance)
-    plus_held, count = u[held], (u + v)[held]
-    log_a = binom.logpmf(plus_held, count, 0.5)
-    b_pos, f_pos, l1_pos, l2_pos = _departed(plus_held, count, float(kappa))
-    b_neg, f_neg, l1_neg, l2_neg = _departed(plus_held, count, 1.0 - float(kappa))
-    total = b_pos + b_neg
-    with np.errstate(divide="ignore"):
-        # −∞ where the departed reading is impossible: the lock stands there
-        d = np.log(0.5 * total) - log_a
-    eps = _departure(d)
+    plus_held, count_held = u[held], (u + v)[held]
+    # Deduplicate (plus, count) pairs: genome-scale lock tables repeat shallow counts heavily, so evaluating the
+    # quadrature and bisection on unique pairs gives identical per-object values at a small fraction of the work.
+    keys = np.empty(n_objects, dtype=[("u", np.float64), ("n", np.float64)])
+    keys["u"] = plus_held
+    keys["n"] = count_held
+    uniq, inv, mult_int = np.unique(keys, return_inverse=True, return_counts=True)
+    u_uniq, count = uniq["u"], uniq["n"]
+    mult = mult_int.astype(np.float64)
+
+    log_a = binom.logpmf(u_uniq, count, 0.5)
+    log_b_pos, f_pos, l1_pos, v_pos = _departed(u_uniq, count, float(kappa))
+    log_b_neg, f_neg, l1_neg, v_neg = _departed(u_uniq, count, 1.0 - float(kappa))
+    log_total = np.logaddexp(log_b_pos, log_b_neg)
+    # A single fragment has p₊(f) + p₋(f) = 1 identically, so b = a = ½; set d = 0 directly so roundoff cannot nudge it.
+    d = np.where(count == 1.0, 0.0, log_total - np.log(2.0) - log_a)
+    eps = _departure(d, mult)
     if eps == 0.0:
         return LockFit(0.0, n_objects, 0.0, share, kept, rna_pos, rna_neg, variance)
     with np.errstate(over="ignore"):
         # gDNA until proven otherwise: the lock's posterior over its prior, min(1, a/L), so the library's rate tempers
         # a lock its own strands move and never moves one by itself
         w = 1.0 / (1.0 + eps * np.expm1(np.maximum(d, 0.0)))
-    safe = np.where(total > 0.0, total, 1.0)
-    s_pos, s_neg = b_pos / safe, b_neg / safe  # the departed reading's strand, given the counts
+    finite_tot = np.isfinite(log_total)
+    safe_tot = np.where(finite_tot, log_total, 0.0)
+    s_pos = np.where(finite_tot, np.exp(log_b_pos - safe_tot), 0.0)
+    s_neg = np.where(finite_tot, np.exp(log_b_neg - safe_tot), 0.0)
     mean = s_pos * f_pos + s_neg * f_neg
 
     def over_strands(pos, neg):
@@ -188,16 +172,30 @@ def fit_lock_departure(plus, minus, kappa: float) -> LockFit:
         return np.where(s_pos > 0.0, s_pos * pos, 0.0) + np.where(s_neg > 0.0, s_neg * neg, 0.0)
 
     with np.errstate(invalid="ignore"):
-        # log f over the two groups: 0 where the object is all gDNA, the departed posterior's own log f otherwise
+        # log f over the two groups: 0 where the object is all gDNA, the departed posterior's own log f otherwise;
+        # decomposed by the law of total variance so tight posteriors never lose digits to cancellation
         first = (1.0 - w) * over_strands(l1_pos, l1_neg)
-        second = (1.0 - w) * over_strands(l2_pos, l2_neg)
-        var = np.where(w < 1.0, np.maximum(second - first * first, 0.0), 0.0)
+        within = (1.0 - w) * over_strands(v_pos, v_neg)
+        between = (1.0 - w) * over_strands(
+            (l1_pos - first) ** 2, (l1_neg - first) ** 2
+        ) + w * first * first
+        var = np.where(w < 1.0, within + between, 0.0)
         var = np.where(np.isfinite(var), var, np.inf)
-    share[held] = w + (1.0 - w) * mean
-    kept[held] = w
-    rna_pos[held] = (1.0 - w) * s_pos * (1.0 - f_pos)
-    rna_neg[held] = (1.0 - w) * s_neg * (1.0 - f_neg)
-    variance[held] = var
+    share_u = w + (1.0 - w) * mean
+    rna_pos_u = (1.0 - w) * s_pos * (1.0 - f_pos)
+    rna_neg_u = (1.0 - w) * s_neg * (1.0 - f_neg)
+    share[held] = share_u[inv]
+    kept[held] = w[inv]
+    rna_pos[held] = rna_pos_u[inv]
+    rna_neg[held] = rna_neg_u[inv]
+    variance[held] = var[inv]
     return LockFit(
-        float(eps), n_objects, max(_gain(d, eps), 0.0), share, kept, rna_pos, rna_neg, variance
+        float(eps),
+        n_objects,
+        max(_gain(d, eps, mult), 0.0),
+        share,
+        kept,
+        rna_pos,
+        rna_neg,
+        variance,
     )

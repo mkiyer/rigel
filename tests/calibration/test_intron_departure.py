@@ -297,3 +297,39 @@ def test_a_sparse_librarys_gdna_comes_back_once_its_strands_set_the_departure():
     at_setting = _gdna_share(parts, law)
     own = _gdna_share(parts, dataclasses.replace(law, departure=fit.departure))
     assert at_setting < 0.3 and own > at_setting + 0.15, (at_setting, own, fit)
+
+
+def test_deep_stranded_intron_evidence_stays_finite_and_accurate():
+    """A 75,000-fragment all-sense intron at κ = 0.99 must have finite log_b matching the exact integral rather than
+    underflowing to -inf, and must not corrupt a library's departure fit."""
+    from rigel.calibration.intron_departure import departure_evidence
+
+    n = 75_000
+    kappa = 0.99
+    law = _law()
+    # Background expects ~2 fragments (exposure = 200 at RATE = 0.01): log_a is finite (~ -755)
+    log_a, log_b = departure_evidence([float(n)], [0.0], [200.0], law, kappa)
+    assert np.isfinite(log_a[0])
+    assert np.isfinite(log_b[0])
+    # Exact log_b = log[(0.99^(n+1) - 0.5^(n+1)) / ((n+1) * 0.49)]
+    exact_log_b = (
+        (n + 1) * np.log(kappa)
+        + np.log1p(-np.exp((n + 1) * np.log(0.5 / kappa)))
+        - np.log(n + 1.0)
+        - np.log(kappa - 0.5)
+    )
+    assert log_b[0] == pytest.approx(exact_log_b, rel=1e-12, abs=1e-9)
+
+    # When the background expects a large gDNA count (e.g., exposure = 500_000 -> mu = 5_000 gDNA out of 75_000,
+    # predicting ~2500 antisense fragments) but the intron actually holds 75_000 sense and 0 antisense, the departed
+    # model fits far better than the background (log_b >> log_a). Underflowing log_b to -inf flipped this evidence!
+    sense = np.full(200, float(n))
+    antisense = np.zeros(200)
+    exposure = np.full(200, 500_000.0)
+    la, lb = departure_evidence(sense, antisense, exposure, law, kappa)
+    assert np.all(np.isfinite(la)) and np.all(np.isfinite(lb))
+    assert np.all(lb > la + 100.0)
+    fit = fit_departure_prior(sense, antisense, exposure, law, kappa, M0)
+    # With Beta(2, 1/M0) prior and 200 unanimously departing introns, the exact posterior mode is (1 + 200) / (200 + 1/M0).
+    expected_mode = 201.0 / (200.0 + 1.0 / M0)
+    assert fit.departure == pytest.approx(expected_mode, rel=1e-6) and fit.evidence > 100.0

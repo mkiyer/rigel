@@ -273,3 +273,110 @@ def test_the_closed_forms_match_direct_integration(kappa):
         w, share, var = _brute(u[j], u[j] + v[j], kappa, fit.departure)
         assert fit.share[j] == pytest.approx(share, rel=1e-9, abs=1e-12), (j, u[j], v[j])
         assert fit.variance[j] == pytest.approx(var, rel=0.05, abs=2e-4), (j, u[j], v[j], w)
+
+
+# --- deep stranded counts (log-domain numerical stability) ------------------------------------------------------------
+
+
+def _one_sided_analytic(n: int, q: float):
+    """Exact departed log Bayes factor and departed posterior mean gDNA share for all-sense counts ``(n, 0)`` at
+    specificity ``q > 0.5``."""
+    # b = [q^(n+1) - (1-q)^(n+1)] / [(2q-1)(n+1)] averaged over both strands; null a = 2^(-n)
+    log_b = (
+        (n + 1) * np.log(q)
+        + np.log1p(-np.exp((n + 1) * np.log((1.0 - q) / q)))
+        - np.log((2.0 * q - 1.0) * (n + 1))
+    )
+    log_a = -n * np.log(2.0)
+    # E[p | plus strand] = (n+1)/(n+2) * (q^(n+2) - 0.5^(n+2)) / (q^(n+1) - 0.5^(n+1))
+    log_num = (n + 2) * np.log(q) + np.log1p(-np.exp((n + 2) * np.log(0.5 / q)))
+    log_den = (n + 1) * np.log(q) + np.log1p(-np.exp((n + 1) * np.log(0.5 / q)))
+    ep = ((n + 1) / (n + 2)) * np.exp(log_num - log_den)
+    mean_f = (q - ep) / (q - 0.5)
+    return float(log_b - log_a), float(mean_f)
+
+
+@pytest.mark.parametrize(
+    ("kappa", "n", "expected_share"),
+    [
+        (0.95, 10_000, 0.00021107),
+        (0.95, 15_000, 0.00014072),
+        (0.99, 50_000, 0.00004041),
+        (0.99, 75_000, 0.00002694),
+        (0.99927, 1_020_000, 0.00000196),
+    ],
+)
+def test_deep_one_sided_lock_does_not_underflow_to_gdna(kappa, n, expected_share):
+    """A single deep one-sided locked object must stay departed and match the analytic share and log Bayes factor
+    rather than underflowing to share = 1."""
+    log_bf, exact_share = _one_sided_analytic(n, kappa)
+    assert exact_share == pytest.approx(expected_share, abs=1e-8)
+
+    fit_pos = fit_lock_departure([float(n)], [0.0], kappa)
+    assert fit_pos.departure == 1.0
+    assert fit_pos.evidence == pytest.approx(log_bf, rel=1e-9)
+    assert fit_pos.share[0] == pytest.approx(exact_share, rel=1e-9, abs=1e-12)
+    assert fit_pos.kept[0] == pytest.approx(0.0, abs=1e-12)
+    assert fit_pos.rna_pos[0] == pytest.approx(1.0 - exact_share, rel=1e-9)
+    assert fit_pos.rna_neg[0] == pytest.approx(0.0, abs=1e-12)
+    assert fit_pos.share[0] + fit_pos.rna_pos[0] + fit_pos.rna_neg[0] == pytest.approx(
+        1.0, rel=0, abs=1e-12
+    )
+    assert np.isfinite(fit_pos.variance[0]) and fit_pos.variance[0] == pytest.approx(
+        np.pi**2 / 6.0, rel=1e-3
+    )
+
+    # Reflected counts (0, n) must agree identically with strands swapped
+    fit_neg = fit_lock_departure([0.0], [float(n)], kappa)
+    assert fit_neg.departure == fit_pos.departure
+    assert fit_neg.evidence == pytest.approx(fit_pos.evidence, rel=1e-12)
+    assert fit_neg.share[0] == pytest.approx(fit_pos.share[0], rel=1e-12)
+    assert fit_neg.rna_neg[0] == pytest.approx(fit_pos.rna_pos[0], rel=1e-12)
+    assert fit_neg.rna_pos[0] == pytest.approx(0.0, abs=1e-12)
+    assert fit_neg.variance[0] == pytest.approx(fit_pos.variance[0], rel=1e-9)
+
+
+def test_deep_partial_imbalance_balanced_and_unstranded():
+    """Deep locks with partial strand imbalance, exact balance, and reflected counts obey conservation, symmetry,
+    nonnegative finite variance, and q = 0.5 invariance."""
+    u = np.array([75_000, 0, 74_500, 500, 73_000, 2_000, 50_000, 40, 20], dtype=float)
+    v = np.array([0, 75_000, 500, 74_500, 2_000, 73_000, 50_000, 0, 20], dtype=float)
+    fit = fit_lock_departure(u, v, KAPPA)
+    reflected = fit_lock_departure(v, u, KAPPA)
+
+    # Conservation and finite nonnegative variance everywhere
+    np.testing.assert_allclose(fit.share + fit.rna_pos + fit.rna_neg, 1.0, rtol=0, atol=1e-12)
+    assert np.all(np.isfinite(fit.share)) and np.all((fit.share >= 0.0) & (fit.share <= 1.0))
+    assert np.all(np.isfinite(fit.variance)) and np.all(fit.variance >= 0.0)
+
+    # Exact symmetry under strand swap
+    assert fit.departure == pytest.approx(reflected.departure, rel=1e-12)
+    assert fit.evidence == pytest.approx(reflected.evidence, rel=1e-12)
+    np.testing.assert_allclose(fit.share, reflected.share, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(fit.rna_pos, reflected.rna_neg, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(fit.variance, reflected.variance, rtol=1e-9, atol=1e-12)
+
+    # Deep balanced lock keeps the lock completely
+    assert fit.share[6] == 1.0 and fit.kept[6] == 1.0 and fit.variance[6] == 0.0
+    assert fit.rna_pos[6] == 0.0 and fit.rna_neg[6] == 0.0
+
+    # Deep one-sided locks inside a mixed batch still depart accurately
+    assert fit.share[0] == pytest.approx(0.00002694, abs=1e-8)
+    assert fit.share[1] == pytest.approx(0.00002694, abs=1e-8)
+    assert fit.rna_pos[0] > 0.9999 and fit.rna_neg[1] > 0.9999
+
+    # Deep partial imbalance (74500, 500) has p_hat = 0.9933 > 0.99: tiny gDNA share on + strand
+    assert (
+        fit.share[2] < 0.005
+        and fit.rna_pos[2] > 0.995
+        and fit.rna_neg[2] == pytest.approx(0.0, abs=1e-12)
+    )
+    # (73000, 2000) has p_hat = 73/75 = 0.97333 < 0.99: share near (0.99 - 73/75) / 0.49 = 0.03401
+    expected_partial = (KAPPA - 73_000.0 / 75_000.0) / (KAPPA - 0.5)
+    assert fit.share[4] == pytest.approx(expected_partial, rel=1e-2)
+    assert fit.rna_pos[4] == pytest.approx(1.0 - fit.share[4], rel=1e-9)
+
+    # Unstranded q = 0.5 keeps the lock even at 75,000 fragments
+    unstranded = fit_lock_departure(u, v, 0.5)
+    assert unstranded.departure == 0.0 and unstranded.evidence == 0.0
+    assert np.all(unstranded.share == 1.0) and np.all(unstranded.variance == 0.0)

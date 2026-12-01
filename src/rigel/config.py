@@ -708,8 +708,33 @@ class CalibrationConstants:
     #: The introns' departure prior (``intron_departure``) takes each intron's background expectation at this many
     #: midpoint quantiles of the background's count. A discretization, not a model choice: at 64 the estimate is within
     #: 0.4 % of the exact sum over every count, where its own spread on a 2,000-intron library is about 6 %. The locks'
-    #: departure (``lock_departure``) reads a departed lock's ``Var(log f)`` at as many quantiles of its share.
+    #: and introns' departed Beta-interval integrals (``numeric.log_beta_span``, ``numeric.beta_interval_moments``) use
+    #: as many mode-anchored Gauss–Legendre nodes across the active support.
     departure_quadrature_nodes: int = 64
+
+    #: Log-density drop (in nats) relative to the constrained Beta mode defining the active integration window in
+    #: ``numeric.log_beta_span`` and ``numeric.beta_interval_moments``. At −55 nats the discarded tail carries relative
+    #: weight below ``2e-24``, well under float64 precision even when weighted by ``(log f)²``.
+    beta_quadrature_tail_cutoff: float = -55.0
+
+    #: Safeguarded Newton–bisection iterations locating each side's active-support cutoff in ``numeric``. Quadratic
+    #: convergence reaches float64 precision in 4–6 steps on smooth tails, while the bracketed bisection fallback
+    #: guarantees convergence even on extreme skew.
+    beta_cutoff_newton_steps: int = 16
+
+    #: Sub-interval ratio ``f_lo / f_hi`` below which ``numeric.beta_interval_moments`` clusters quadrature nodes toward
+    #: ``f_lo`` so the ``log f`` singularity near ``f = 0`` integrates smoothly without losing digits.
+    beta_cluster_ratio: float = 0.1
+
+    #: Power exponent ``k`` of the node-clustering map ``t^k`` on sub-intervals near ``f = 0`` in
+    #: ``numeric.beta_interval_moments``. At 4, the transformed integrand ``4·t³·(log t)²`` has continuous derivatives
+    #: through second order at ``t = 0``, giving ``O(N⁻⁸ log N)`` Gauss–Legendre accuracy.
+    beta_cluster_power: int = 4
+
+    #: Maximum number of entries integrated per vectorized batch in ``numeric.log_beta_span`` and
+    #: ``numeric.beta_interval_moments``: memory only, bounding scratch RAM to tens of megabytes at genome scale
+    #: without changing any result.
+    beta_quadrature_block: int = 4096
 
     #: Pseudo-slots on each side of a class's share of objects that hold RNA (``rna_presence.fit_presence``): one that
     #: holds RNA and one that does not, the prior ``Beta(2, 2)``. Any positive count keeps the share off 0 and 1, so
@@ -732,6 +757,11 @@ class CalibrationConstants:
             background_rate_shape=self.background_rate_shape > 0.0,
             background_fit_tolerance=0.0 < self.background_fit_tolerance < 1.0,
             departure_quadrature_nodes=self.departure_quadrature_nodes >= 1,
+            beta_quadrature_tail_cutoff=self.beta_quadrature_tail_cutoff < 0.0,
+            beta_cutoff_newton_steps=self.beta_cutoff_newton_steps >= 1,
+            beta_cluster_ratio=0.0 < self.beta_cluster_ratio < 1.0,
+            beta_cluster_power=self.beta_cluster_power >= 1,
+            beta_quadrature_block=self.beta_quadrature_block >= 1,
             presence_pseudo_slots=self.presence_pseudo_slots > 0.0,
         )
 
