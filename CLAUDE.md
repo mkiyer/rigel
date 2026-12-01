@@ -38,14 +38,15 @@ for robustness, so a number measured at the panel's nascent share is a stress re
 0.8.2, the same day, fixed the conda build only.
 
 Main holds, unreleased, **a deep library's memory** (issue #39, 2026-12-01). On an 81 M-pair K562 total RNA library,
-0.8.2 peaks at 60 GiB, and its sampled run does not finish. Main runs it in 40 min at 32 GiB. No number moves except
+0.8.2 peaks at 60 GiB, and its sampled run does not finish. Main runs it in 34 min at 33 GiB. No number moves except
 which fragments the sampled repair moves.
 - The held fragments are moved and drained in slices.
 - A locus reads its candidates off the partition.
 - The sampled repair searches in phases.
+- A deep locus's EM runs on all its threads, its E-step two or four columns at a time.
 
 Bar 1's stranded capture-ON 5 % row ships stated, at 9.29 % (0.8.0: 9.17 %). Next, in order: what is left of a deep
-library's memory and run time, starting with the giant locus's EM; then the capture model, developed with the owner. The
+library's memory and run time, in `docs/ROADMAP.md`'s order; then the capture model, developed with the owner. The
 assessment and the order of work are in `docs/ROADMAP.md`, at its top and under Next.
 
 ### 0.8.0 development history
@@ -184,7 +185,7 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-**The working-tree baseline is 4,213 passed, 0 failed, 0 skipped, 4,213 collected** (full suite, 2026-12-01).
+**The working-tree baseline is 4,365 passed, 0 failed, 0 skipped, 4,365 collected** (full suite, 2026-12-01).
 The adaptive quadrature comparison emits one SciPy roundoff warning, and the simulator's sharded test can add a
 fork DeprecationWarning when a thread is alive. Any failure is a regression.
 - Re-derive the count; never edit it by hand. Only adding or removing a test moves it.

@@ -930,7 +930,9 @@ component is reachable from `c_0`, the reachable set `R`'s fragments have all th
 from every over-target component at once, layered to the nearest under-target one, then every path through the layers
 in turn, each component reading its fragments' candidates once through an arc. A phase is `O(n)` and moves at least
 one fragment, and the repair ends at the first phase that finds no path. A search per stranded fragment instead
-costs `O(n)` each, and a deep locus grows in both `n` and its stranded fragments.
+costs `O(n)` each, and a deep locus grows in both `n` and its stranded fragments. A component's layer is its distance
+from the over-target components, whatever order the search reads a layer's edges in, so the layers can be read on
+many threads and the paths, read in component order through the arcs, are the same.
 
 **13.4 The fallback reaches 13.1's rounding.** On unreachable targets each component relaxes to `[⌊n_c⌋, ⌈n_c⌉]`: counts
 above their ceiling shed along paths, then counts below their floor fill along paths from counts above theirs. A path

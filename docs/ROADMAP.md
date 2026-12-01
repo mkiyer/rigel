@@ -190,14 +190,15 @@ fixed the conda build only. What is left, in order:
 
 1. **A deep library's memory** (issue #39, the owner's release blocker for what follows 0.8.1). Main holds the fix,
    unreleased (2026-12-01). On an ENCODE K562 total RNA library of 81 M read pairs, 0.8.2 peaks at 59.7 GiB
-   fractional, and its sampled run, the CLI's default, does not finish in four hours. Main runs it in 34.4 min at
-   30.3 GiB fractional and 40.4 min at 32.4 GiB sampled. Every number is bit-identical except which fragments the
+   fractional, and its sampled run, the CLI's default, does not finish in four hours. Main runs it in 33.0 min at
+   30.9 GiB fractional and 33.6 min at 32.6 GiB sampled. Every number is bit-identical except which fragments the
    sampled repair moves. The giant locus is not the rDNA's and 7SL's doing: it survives their removal. The receipts
    are in `/scratch/mkiyer_root/mkiyer0/shared_data/rigel_manuscript/pilots/rigel_memory/` (`next/ASSESSMENT.md`).
-   Three changes make the difference:
+   Four changes make the difference:
    - the second pass's held fragments are moved and drained in slices, not copied;
    - a locus reads its candidates off the partition;
-   - the sampled repair searches in phases, not once per stranded fragment.
+   - the sampled repair searches in phases, not once per stranded fragment;
+   - the giant locus's solve runs on all its threads (2026-12-01): 440 s instead of 882 at 81 M pairs.
 
    What is left, measured at 8 threads, in order:
    - **The transcript frame itself** (2.5 GB on the K562 index). The junction-cap fit's frame is now built and read a
@@ -205,8 +206,11 @@ fixed the conda build only. What is left, in order:
      12.9 → 9.3 GiB at 10 M, and at 20 M the locus EM sets it. The geometry stage is still the 2 M peak. Its row
      indices could be int32 and each block's transcripts derived, about 0.8 GB, and glibc keeps the frame's freed heap
      resident after it (about 1.8 GB at 2 M), which the later stages reuse.
-   - **The giant locus's run time at 81 M pairs.** SQUAREM takes 536 s, and the assignment 319 s on one thread. The
-     fractional-count and scatter passes can run in parallel; only the draw is sequential.
+   - **The giant locus's class build and its draw.** The locus's E-step, weights, posteriors and repair search now
+     run on all its threads, bit-identical (2026-12-01): at 81 M pairs SQUAREM takes 253 s and the assignment 114 s.
+     What still runs on one thread is the class build (68 s) and the draw and the repair's paths. A class build on
+     the locus's threads must keep its classes out of the workers' glibc arenas (TRAPS: freed-is-not-returned): built
+     that way it took 3 s instead of 16 at 20 M, but held 0.77 GiB more and SQUAREM ran 4 % slower.
    - **The partition's scatter.** Reading the scored arrays in place saves its 42 s and its one-column transient,
      which sets the 81 M fractional peak.
    - **The coverage column** (5.4 GiB at 81 M). The warm start's shares would be accumulated while scoring. That

@@ -13,8 +13,8 @@ an ENCODE K562 total RNA library of 81 million read pairs, at 8 threads:
 
 | | 0.8.2 | now |
 |---|---|---|
-| fractional assignment | 59.7 GiB, 47.7 min | 30.3 GiB, 34.4 min |
-| sampled assignment (the default) | 60.4 GiB, unfinished after 4 h | 32.4 GiB, 40.4 min |
+| fractional assignment | 59.7 GiB, 47.7 min | 30.9 GiB, 33.0 min |
+| sampled assignment (the default) | 60.4 GiB, unfinished after 4 h | 32.6 GiB, 33.6 min |
 
 ### Fixed
 
@@ -45,6 +45,17 @@ an ENCODE K562 total RNA library of 81 million read pairs, at 8 threads:
   what its readers read, and every reader reads it a block at a time. A transcript's rows are all in its block, so
   every number is the same to the bit. On K562 at 8 threads the run's peak falls 9.6 → 6.1 GiB at 2 M read pairs and
   12.9 → 9.3 GiB at 10 M; at 20 M the locus EM sets it, 12.6 GiB. The stage takes 17 s instead of 35 s.
+- **A deep locus's EM runs on all its threads.** At 81 M read pairs one locus holds 58 million of the EM's fragments,
+  and its solve took 15 minutes, most of it on one thread. Its E-step ran on every thread, but between steps one
+  thread added the classes' sums into the components and computed every component's VBEM weight, and the assignment
+  computed every fragment's posterior and searched the repair's layers on one thread. These now run on all of the
+  locus's threads, and no sum changes order: each component adds its classes' sums in class order, the posteriors are
+  read in fragment order, and a layer of the repair is a distance however it is read. The E-step computes a row two
+  columns at a time, or four on a processor with AVX2, each column with the scalar code's operations, and holds the
+  classes' log-likelihoods as the scorer's float32. Every number is the same to the bit at every thread count. On
+  K562 at 8 threads the giant locus takes 440 s instead of 882 at 81 M read pairs (SQUAREM 253 s instead of 509, the
+  assignment 114 s instead of 303), and the run 33.6 min instead of 42.0; at 2, 10 and 20 M the run takes 3:21, 6:56
+  and 10:39 instead of 3:42, 8:27 and 13:31.
 
 ### Changed
 

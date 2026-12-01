@@ -145,6 +145,12 @@ per-fragment quantity at once, so a copy per candidate, or a search per stranded
 2 M-pair run. 0.8.2's sampled repair took 52 s at 2 M pairs and did not finish at 81 M, and the EM's per-locus copy
 of its candidates set that library's 60 GiB peak.
 
+**freed-is-not-returned.** glibc keeps freed memory resident. An array below its mmap threshold stays in the heap, and
+what a worker thread allocates stays in that thread's arena after it is freed, where no other thread reuses it. So a
+change to where or when a structure is allocated is judged by the run's peak RSS, never by the bytes it holds.
+Concatenating the transcript frame's blocks kept half the frame's saving resident, and building the EM's equivalence
+classes on the locus's threads held 0.77 GiB more at 20 M pairs while its SQUAREM ran 4 % slower.
+
 **panel-before-src.** Run the panel arm before writing a mechanism into `src/`, and name the substrate of every claim:
 a toy can invert a ranking, since its objects lack their own evidence and a message is nearly free there.
 

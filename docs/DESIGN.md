@@ -857,6 +857,13 @@ contiguous alternative clips what it cannot place, and a free clip would read it
   7.9 %, at nine times the solve time. VBEM has no objective, so no stop can be a certificate. On a capped locus a
   near-tie's split is where the solve stopped; genes and pools are stable. The repair is a certified MAP solve
   (issue #86).
+- **A locus is solved the same at every thread count and lane width.** A locus holding a thread's fair share of the
+  work runs its E-step, its weights, its assignment's posteriors and its repair's layering on every thread, and the
+  E-step's lane kernel computes two columns at once, or four where the processor has AVX2. No sum changes order: a
+  class's column sums go to its own slot and each component adds its slots in class order; posteriors computed in
+  parallel are read in unit order; a layer is a distance; each lane runs the scalar code's operations with no fused
+  multiply-add. So on a portable build neither the thread count nor the processor moves a bit
+  (`tests/test_em_thread_count.py`, `tests/test_em_lanes.py`).
 
 > **Whole counts are the default (`assignment_mode = "sample"`), fractional an option; there is no argmax mode and no
 > cutoff on one fragment's posterior.** `sample` rounds each component's fractional count within its locus by largest
