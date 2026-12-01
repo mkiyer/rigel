@@ -530,6 +530,57 @@ void AnnotationPass::write_placed(const TemplateJudgment& judgment) {
     for (const UnmatchedChoice& c : unmatched)
         if (!c.info->primary) apply_unmatched(c);
 
+    // Step 3: if a usable hit resolved to the winning transcript yet no record received ZH=1 (e.g. when the winning
+    // transcript is reachable only by a cross pair whose R1 and R2 were each paired with higher-scoring physical
+    // non-winning partners), stamp the winning hit's best physical record pair with ZH=1 and its ZS.
+    const bool any_primary_hit = std::any_of(usable_hits.begin(), usable_hits.end(),
+                                             [](const UsableHitInfo& info) { return info.primary; });
+    const bool any_primary_stamp = std::any_of(stamps.begin(), stamps.end(),
+                                               [](const RecordStamp& s) { return s.assigned && s.primary == 1; });
+    if (any_primary_hit && !any_primary_stamp) {
+        const UsableHitInfo* best_win = nullptr;
+        size_t best_r1 = 0, best_r2 = 0;
+        bool best_has_r1 = false, best_has_r2 = false;
+        int best_score = -1;
+        for (const UsableHitInfo& info : usable_hits) {
+            if (!info.primary) continue;
+            const bool has_r1 = info.hit->r1 != nullptr;
+            const bool has_r2 = info.hit->r2 != nullptr;
+            if (has_r1 && has_r2) {
+                const size_t rep1 = static_cast<size_t>(info.hit->r1 - records_.data());
+                const size_t rep2 = static_cast<size_t>(info.hit->r2 - records_.data());
+                for (size_t x1 : pool[rep1]) {
+                    for (size_t x2 : pool[rep2]) {
+                        const int sc = pair_match_score(raw_[x1].get(), raw_[x2].get());
+                        if (!best_win || sc > best_score) {
+                            best_win = &info;
+                            best_r1 = x1;
+                            best_r2 = x2;
+                            best_has_r1 = true;
+                            best_has_r2 = true;
+                            best_score = sc;
+                        }
+                    }
+                }
+            } else if (has_r1 || has_r2) {
+                const size_t rep = static_cast<size_t>((has_r1 ? info.hit->r1 : info.hit->r2) - records_.data());
+                if (!pool[rep].empty() && (!best_win || 0 > best_score)) {
+                    best_win = &info;
+                    best_r1 = has_r1 ? pool[rep].front() : 0;
+                    best_r2 = has_r2 ? pool[rep].front() : 0;
+                    best_has_r1 = has_r1;
+                    best_has_r2 = has_r2;
+                    best_score = 0;
+                }
+            }
+        }
+        if (best_win) {
+            const RecordStamp win_stamp{true, 1, best_win->splice_label};
+            if (best_has_r1) stamps[best_r1] = win_stamp;
+            if (best_has_r2) stamps[best_r2] = win_stamp;
+        }
+    }
+
     FragmentTags unused_tags = tags;
     unused_tags.frag_class = "unused_alignment";
     for (size_t i = 0; i < records_.size(); ++i) {

@@ -1783,3 +1783,46 @@ def test_unique_complete_pairing_with_partial_hit_indices(tmp_path, winner_first
     assert [(r.get_tag("ZH"), r.get_tag("ZS"), r.get_tag("ZC")) for r in out] == (
         (exp_w + exp_l if winner_first else exp_l + exp_w) + exp_w * (n_pairs - 2)
     )
+
+
+@pytest.mark.parametrize("with_hi", [True, False], ids=["with_hi_conflict", "reciprocal_only"])
+def test_cross_pair_winning_transcript_marks_winning_mates_with_zh1(tmp_path, with_hi):
+    """When two physical aligner pairs (r1_A, r2_A) and (r1_B, r2_B) are both non-winners (each
+    carrying a transcript-specific splice junction) and the EM's winning transcript T_w is reachable
+    only via the cross pair (r1_A, r2_B), the writer must still mark r1_A and r2_B with ZH=1 and the
+    cross pair's ZS (``spliced_implicit``) while leaving r2_A and r1_B at ZH=0 and ``spliced_annot``."""
+    from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
+    from _index_builder import build_index
+
+    gtf = (
+        'chr1\tt\texon\t1001\t1400\t.\t+\t.\tgene_id "g_a"; transcript_id "T_a";\n'
+        'chr1\tt\texon\t1601\t1800\t.\t+\t.\tgene_id "g_a"; transcript_id "T_a";\n'
+        'chr1\tt\texon\t1001\t1200\t.\t+\t.\tgene_id "g_b"; transcript_id "T_b";\n'
+        'chr1\tt\texon\t1401\t1800\t.\t+\t.\tgene_id "g_b"; transcript_id "T_b";\n'
+        'chr1\tt\texon\t1001\t1800\t.\t+\t.\tgene_id "g_w"; transcript_id "T_w";\n'
+    )
+    idx_dir = tmp_path / "idx_cross"
+    idx_dir.mkdir()
+    index = build_index(idx_dir, gtf, {"chr1": 5000})
+
+    hi1 = 1 if with_hi else None
+    hi2 = 2 if with_hi else None
+    records = [
+        record("pair", R1_FWD, 1050, "50M", 1375, nh=2, hi=hi1, nm=0),
+        record("pair", R2_REV, 1375, "25M200N25M", 1050, nh=2, hi=hi1, nm=0, xs="+"),
+        record("pair", R1_FWD | SECONDARY, 1175, "25M200N25M", 1650, nh=2, hi=hi2, nm=0, xs="+"),
+        record("pair", R2_REV | SECONDARY, 1650, "50M", 1175, nh=2, hi=hi2, nm=0),
+    ]
+    out = _write_shared_mate_annotated(tmp_path, index, records, winner_tid_name="T_w")
+
+    assert len(out) == 4
+    assert [(r.flag, r.reference_start) for r in out] == [
+        (r.flag, r.reference_start) for r in records
+    ]
+    assert [(r.get_tag("ZH"), r.get_tag("ZS")) for r in out] == [
+        (1, "spliced_implicit"),
+        (0, "spliced_annot"),
+        (0, "spliced_annot"),
+        (1, "spliced_implicit"),
+    ]
+    assert all(r.get_tag("ZT") == "T_w" for r in out)

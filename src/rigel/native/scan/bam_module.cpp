@@ -106,8 +106,8 @@ void bind_accumulator_banks(nb::class_<Accumulator>& c) {
     const auto acc = [](nb::handle h) -> const Accumulator& { return nb::cast<const Accumulator&>(h); };
     c.def_prop_ro("region_contained_count", [acc](nb::handle h) {
          const Accumulator& a = acc(h);
-         return table_view(h, &a.regions_data()[0].contained_count[0], a.n_regions(), kNStrandColumns,
-                           stride_of<Region, uint32_t>());
+         const uint32_t* ptr = a.n_regions() ? &a.regions_data()[0].contained_count[0] : nullptr;
+         return table_view(h, ptr, a.n_regions(), kNStrandColumns, stride_of<Region, uint32_t>());
      })
         .def_prop_ro("region_start_count", [acc](nb::handle h) {
             const Accumulator& a = acc(h);
@@ -116,44 +116,45 @@ void bind_accumulator_banks(nb::class_<Accumulator>& c) {
         })
         .def_prop_ro("boundary_unspliced_count", [acc](nb::handle h) {
             const Accumulator& a = acc(h);
-            return table_view(h, &a.boundaries_data()[0].unspliced_count[0], a.n_boundaries(), kNStrandColumns,
-                              stride_of<Boundary, uint32_t>());
+            const uint32_t* ptr = a.n_boundaries() ? &a.boundaries_data()[0].unspliced_count[0] : nullptr;
+            return table_view(h, ptr, a.n_boundaries(), kNStrandColumns, stride_of<Boundary, uint32_t>());
         })
         .def_prop_ro("boundary_spliced_count", [acc](nb::handle h) {
             const Accumulator& a = acc(h);
-            return table_view(h, &a.boundaries_data()[0].spliced_count[0], a.n_boundaries(), kNStrandColumns,
-                              stride_of<Boundary, uint32_t>());
+            const uint32_t* ptr = a.n_boundaries() ? &a.boundaries_data()[0].spliced_count[0] : nullptr;
+            return table_view(h, ptr, a.n_boundaries(), kNStrandColumns, stride_of<Boundary, uint32_t>());
         })
         .def_prop_ro("boundary_unspliced_inv_length_sum", [acc](nb::handle h) {
             const Accumulator& a = acc(h);
-            return column_view(h, &a.boundaries_data()[0].unspliced_inv_length_sum, a.n_boundaries(),
-                               stride_of<Boundary, double>());
+            const double* ptr = a.n_boundaries() ? &a.boundaries_data()[0].unspliced_inv_length_sum : nullptr;
+            return column_view(h, ptr, a.n_boundaries(), stride_of<Boundary, double>());
         })
         // The conserved masses: one value per boundary rather than per strand
         .def_prop_ro("boundary_unspliced_mass", [acc](nb::handle h) {
             const Accumulator& a = acc(h);
-            return column_view(h, &a.boundaries_data()[0].unspliced_mass, a.n_boundaries(),
-                               stride_of<Boundary, double>());
+            const double* ptr = a.n_boundaries() ? &a.boundaries_data()[0].unspliced_mass : nullptr;
+            return column_view(h, ptr, a.n_boundaries(), stride_of<Boundary, double>());
         })
         .def_prop_ro("boundary_spliced_mass", [acc](nb::handle h) {
             const Accumulator& a = acc(h);
-            return column_view(h, &a.boundaries_data()[0].spliced_mass, a.n_boundaries(),
-                               stride_of<Boundary, double>());
+            const double* ptr = a.n_boundaries() ? &a.boundaries_data()[0].spliced_mass : nullptr;
+            return column_view(h, ptr, a.n_boundaries(), stride_of<Boundary, double>());
         })
         .def_prop_ro("sj_count", [acc](nb::handle h) {
             const Accumulator& a = acc(h);
-            return table_view(h, &a.sj_data()[0].count[0], a.n_sj(), kNStrandColumns,
-                              stride_of<SpliceJunction, uint32_t>());
+            const uint32_t* ptr = a.n_sj() ? &a.sj_data()[0].count[0] : nullptr;
+            return table_view(h, ptr, a.n_sj(), kNStrandColumns, stride_of<SpliceJunction, uint32_t>());
         })
         .def_prop_ro("sj_inv_length_sum", [acc](nb::handle h) {
             const Accumulator& a = acc(h);
-            return column_view(h, &a.sj_data()[0].inv_length_sum, a.n_sj(), stride_of<SpliceJunction, double>());
+            const double* ptr = a.n_sj() ? &a.sj_data()[0].inv_length_sum : nullptr;
+            return column_view(h, ptr, a.n_sj(), stride_of<SpliceJunction, double>());
         })
         // Two columns, unlike every other mass: the junction mass carries a strand, in `sj_count`'s columns
         .def_prop_ro("sj_mass", [acc](nb::handle h) {
             const Accumulator& a = acc(h);
-            return table_view(h, &a.sj_data()[0].mass[0], a.n_sj(), kNStrandColumns,
-                              stride_of<SpliceJunction, double>());
+            const double* ptr = a.n_sj() ? &a.sj_data()[0].mass[0] : nullptr;
+            return table_view(h, ptr, a.n_sj(), kNStrandColumns, stride_of<SpliceJunction, double>());
         })
         .def_prop_ro("pool_lengths", [acc](nb::handle h) {
             const Accumulator& a = acc(h);

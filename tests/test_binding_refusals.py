@@ -175,3 +175,48 @@ def test_add_nascent_spans_guards_missing_exon_index():
     frag = SimpleNamespace(exons=[("chr1", 10, 50, 1)], introns=[])
     res = resolve_fragment(r, frag, 1000, 0)
     assert res.t_inds == frozenset({0})
+
+
+def test_accumulator_empty_banks_expose_zero_length_views():
+    """Accessing Accumulator bank properties on empty regions, boundaries, or SJs (e.g. a 0-SJ contig like chrM)
+    must return zero-length read-only views without dereferencing a null bank pointer."""
+    from rigel._bam_impl import Accumulator
+
+    # Case 1: 1 region, 0 interior boundaries, 0 SJs (e.g. single-contig / chrM with no splice junctions)
+    acc_no_sj = Accumulator(
+        np.array([0, 1000], dtype=np.int64),
+        np.array([0], dtype=np.uint8),
+        500,
+        0,
+    )
+    acc_no_sj.set_sj(
+        np.array([0, 0, 0], dtype=np.int32),
+        np.empty(0, dtype=np.int32),
+        np.empty(0, dtype=np.int8),
+    )
+    assert acc_no_sj.region_contained_count.shape == (1, 2)
+    assert acc_no_sj.region_start_count.shape == (1, 2)
+    assert acc_no_sj.boundary_unspliced_count.shape == (0, 2)
+    assert acc_no_sj.boundary_spliced_count.shape == (0, 2)
+    assert acc_no_sj.boundary_unspliced_inv_length_sum.shape == (0,)
+    assert acc_no_sj.boundary_unspliced_mass.shape == (0,)
+    assert acc_no_sj.boundary_spliced_mass.shape == (0,)
+    assert acc_no_sj.sj_count.shape == (0, 2)
+    assert acc_no_sj.sj_inv_length_sum.shape == (0,)
+    assert acc_no_sj.sj_mass.shape == (0, 2)
+    assert acc_no_sj.sj_count.dtype == np.uint32
+    assert acc_no_sj.sj_mass.dtype == np.float64
+
+    # Case 2: 0 regions, 0 boundaries, 0 SJs
+    acc_empty = Accumulator(
+        np.empty(0, dtype=np.int64),
+        np.empty(0, dtype=np.uint8),
+        500,
+        0,
+    )
+    assert acc_empty.region_contained_count.shape == (0, 2)
+    assert acc_empty.region_start_count.shape == (0, 2)
+    assert acc_empty.boundary_unspliced_count.shape == (0, 2)
+    assert acc_empty.sj_count.shape == (0, 2)
+    assert acc_empty.sj_inv_length_sum.shape == (0,)
+    assert acc_empty.sj_mass.shape == (0, 2)

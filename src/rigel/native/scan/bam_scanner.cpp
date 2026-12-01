@@ -696,8 +696,8 @@ nb::dict BamScanner::scan(const std::string& bam_path, nb::callable chunk_callba
             } catch (...) {
                 reader_error = std::current_exception();
                 input.abort();
-                join_workers();
                 output.abort();
+                join_workers();
             }
         });
     } catch (...) {
