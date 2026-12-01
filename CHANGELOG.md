@@ -5,6 +5,51 @@ All notable changes to Rigel will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+A deep library now fits in memory, and the default sampled assignment finishes on it. Every number is unchanged, except
+which fragments the sampled assignment's repair moves (below). Indexes built by 0.8.x are read unchanged. Measured on
+an ENCODE K562 total RNA library of 81 million read pairs, at 8 threads:
+
+| | 0.8.2 | now |
+|---|---|---|
+| fractional assignment | 59.7 GiB, 47.7 min | 30.3 GiB, 34.4 min |
+| sampled assignment (the default) | 60.4 GiB, unfinished after 4 h | 32.4 GiB, 40.4 min |
+
+### Fixed
+
+- **The held fragments are moved, not copied.** The second pass's bank of held fragments (multimappers and
+  gap-ambiguous fragments: 26.9 million records and 144 million placements at this depth) was copied about three times
+  at the end of the scan, then scored whole. The scan's workers now hand over their banks, an index orders them in the
+  canonical order, and the second pass drains them 2^18 records at a time. The draw carries its running sum across
+  slices, so a sliced drain gives the same answer as one pass over the whole bank. Peak memory at the end of the scan
+  falls 55.7 → 19.1 GiB, and in the second pass 48.0 → 19.6 GiB.
+- **A locus reads its candidates in place.** The EM copied every candidate of a locus into a sub-problem in double
+  precision. At this depth one locus holds 64–74 % of the EM's units, and that copy set the run's peak. The EM now
+  reads each fragment's candidates directly from the partition, and frees the equivalence classes before the
+  assignment. The EM's peak falls 60.2 → 29.5 GiB.
+- **A sampled locus recomputes each posterior when it needs it.** The sampled assignment held a posterior, a component
+  and a count column for every candidate of the locus: 13 bytes a candidate, about 12.4 GiB for the giant locus. A
+  posterior depends only on its fragment's row and the converged weights, so it is now recomputed when needed. The
+  classes' coverage shares are freed after the warm start.
+- **The sampled assignment's repair runs in phases.** A fragment that the draw leaves with every candidate full is
+  moved, with a chain of others, until every count is on target. The repair ran one search over the locus per such
+  fragment, so its cost was the stranded fragments times the locus. Both grow with depth. On K562 the giant locus's
+  assignment took 52 s at 2 M read pairs and 1,219 s at 10 M, and at 81 M it ran for hours. It now searches in phases
+  (Dinic's method): each phase is one search from every over-full transcript at once. The same assignment takes 4.0 s
+  at 2 M, 33 s at 10 M and 319 s at 81 M.
+
+### Changed
+
+- **Which fragments the sampled repair moves.** The draw is unchanged, and so are the counts: they are still the
+  fractional counts rounded within each locus. Where no assignment reaches those counts exactly, both repairs end
+  within one of every fractional count, but not always at the same point. On K562 at 2 M read pairs this affects 20
+  of 11,111 loci, where 39 transcripts land one count apart. Wherever the repair runs, the fragments it moves can
+  differ. So `count_spliced`, `posterior_mean` and the annotated BAM's records can move. Fractional assignment does
+  not run the repair.
+- **A scanner scans once.** A second `scan()` on one `BamScanner` raises an error. Its payload takes the held fragments
+  whole, so a second scan's tallies and bank would disagree. No caller scans twice.
+
 ## [0.8.2] - 2026-11-30
 
 A build fix only: no number changes.
@@ -1182,7 +1227,7 @@ Initial development release.
 [0.6.4]: https://github.com/mkiyer/rigel/compare/v0.6.3...v0.6.4
 [0.7.0]: https://github.com/mkiyer/rigel/compare/v0.6.4...v0.7.0
 [0.7.1]: https://github.com/mkiyer/rigel/compare/v0.7.0...v0.7.1
-[Unreleased]: https://github.com/mkiyer/rigel/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/mkiyer/rigel/compare/v0.8.2...HEAD
 [0.8.0]: https://github.com/mkiyer/rigel/compare/v0.7.1...v0.8.0
 [0.8.1]: https://github.com/mkiyer/rigel/compare/v0.8.0...v0.8.1
 [0.8.2]: https://github.com/mkiyer/rigel/compare/v0.8.1...v0.8.2

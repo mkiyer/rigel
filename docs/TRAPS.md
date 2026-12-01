@@ -139,6 +139,12 @@ ratios inside a locus, so a length closer to truth per transcript can still spli
 **a-profile-share-is-a-ranking.** Use a profiler's share to choose what to open and an interleaved A/B pair to price
 it: cProfile inflates many-call functions, and a toy ranks hotspots backwards, so profile on a deep real library.
 
+**a-locus-cost-shows-at-depth.** Measure the time and memory of anything that works per locus on a deep real library
+at two depths or more, never on the panels alone. The largest locus grows with depth in its fragments and in every
+per-fragment quantity at once, so a copy per candidate, or a search per stranded fragment, passes every panel and the
+2 M-pair run. 0.8.2's sampled repair took 52 s at 2 M pairs and did not finish at 81 M, and the EM's per-locus copy
+of its candidates set that library's 60 GiB peak.
+
 **panel-before-src.** Run the panel arm before writing a mechanism into `src/`, and name the substrate of every claim:
 a toy can invert a ranking, since its objects lack their own evidence and a message is nearly free there.
 

@@ -239,7 +239,7 @@ Every flag is also documented by `rigel <subcommand> --help`.
 | `--seed N` | `0` | Seed of the `sample` assignment's draw; another seed is another draw from the same posterior. |
 | `--em-iterations N` | `1000` | EM budget in EM steps, at least 1. The EM runs accelerated (SQUAREM) steps of three EM updates each, up to a third of this budget and at least one, until it converges. The default is a measured early stop: against truth the answer improves until about 200–333 accelerated steps and declines slowly after. |
 | `--em-mode {vbem,map}` | `vbem` | EM variant. `vbem` = Variational Bayes EM (digamma soft updates); `map` = MAP-EM: each step adds the calibration's gDNA and RNA pseudocounts to the components' fragment counts and normalises. |
-| `--assignment-mode {sample,fractional}` | `sample` | Post-EM fragment assignment. `sample` gives every fragment to one transcript (or gDNA), count first: each transcript's fractional count is rounded within its EM locus, then each fragment is drawn from its own posterior toward the transcripts still short of their count, so whole counts equal the rounded fractional counts. `fractional` keeps each fragment's posterior weights. |
+| `--assignment-mode {sample,fractional}` | `sample` | Post-EM fragment assignment. `sample` gives every fragment to one transcript (or gDNA), count first: each transcript's fractional count is rounded within its EM locus, then each fragment is drawn from its own posterior toward the transcripts still short of their count, so whole counts equal the rounded fractional counts (within one of each where that rounding cannot be reached). `fractional` keeps each fragment's posterior weights. |
 
 **Performance**
 
@@ -1257,7 +1257,9 @@ option bounds that buffer only. Beside it each scan worker holds up to three
 chunks of `--scan-fragments-per-chunk` fragments (one it is filling, two finished
 in the scanner's queue), and the spill writer up to two until they are written;
 the index, the fragments the second pass holds, calibration and the EM take their
-own memory.
+own memory. Measured on an ENCODE K562 total RNA library at 8 threads, a whole
+`rigel quant` run peaks at about 10 GiB at 2 million read pairs, 13 GiB at 20
+million and 32 GiB at 81 million, and takes about 5, 15 and 40 minutes.
 
 **Can I run Rigel on a cluster?**
 Yes. Each `rigel quant` is independent. Parallelise at the sample level via
@@ -1276,7 +1278,8 @@ Each EM locus rounds its transcripts' fractional counts (the expected number of 
 produced) so that they still sum to the locus's fragments; a transcript expecting under about half a
 fragment gets none. Then each fragment is drawn from its own posterior, favouring the transcripts still
 short of their count, and a fragment left with every candidate full is moved along a short chain of
-swaps onto the counts. The whole counts therefore equal the fractional counts rounded, whatever the seed;
+swaps onto the counts. The whole counts therefore equal the fractional counts rounded, whatever the seed
+(where no assignment can reach that rounding exactly, every count ends within one of its fractional count);
 the seed decides only which fragment goes where, and `--annotated-bam` records that choice read by read.
 There is deliberately no cutoff on one fragment's posterior: a minor isoform can hold 0.5 % of every
 fragment it shares and still have produced dozens of them, and only its total says it is real.

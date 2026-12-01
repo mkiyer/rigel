@@ -926,13 +926,17 @@ fractional counts satisfy it; rounding several of a small set up can break it (o
 moves every `u_i` one step: `e_{c_0}` falls by one, `e_{c_r}` rises by one, nothing else moves. (1) It terminates: each
 path lowers `Σ_c max(e_c, 0)` by one. (2) It succeeds exactly when the targets are reachable: if no under-target
 component is reachable from `c_0`, the reachable set `R`'s fragments have all their candidates in `R`, and
-`Σ_R N_c > Σ_R q_c` violates 13.2. (3) Each path is one breadth-first search, `O(n)`.
+`Σ_R N_c > Σ_R q_c` violates 13.2. (3) The paths are found in phases (Dinic): a phase is one breadth-first search
+from every over-target component at once, layered to the nearest under-target one, then every path through the layers
+in turn, each component reading its fragments' candidates once through an arc. A phase is `O(n)` and moves at least
+one fragment, and the repair ends at the first phase that finds no path. A search per stranded fragment instead
+costs `O(n)` each, and a deep locus grows in both `n` and its stranded fragments.
 
 **13.4 The fallback reaches 13.1's rounding.** On unreachable targets each component relaxes to `[⌊n_c⌋, ⌈n_c⌉]`: counts
-above their ceiling shed along paths, then counts below their floor draw along backward paths. A path exists: else the
-fragments on the reachable set `R` would number `Σ_R N_c > Σ_R ⌈n_c⌉ ≥ |{u : C_u ⊆ R}|`; the fill is the same with
-`⌊n_c⌋`. Whole counts end within one of every fractional count, total exact, and ARE the largest-remainder rounding
-whenever it is reachable.
+above their ceiling shed along paths, then counts below their floor fill along paths from counts above theirs. A path
+exists: else the fragments on the reachable set `R` would number `Σ_R N_c > Σ_R ⌈n_c⌉ ≥ |{u : C_u ⊆ R}|`; the fill is
+the same with `⌊n_c⌋`. Whole counts end within one of every fractional count, total exact, and ARE the
+largest-remainder rounding whenever it is reachable.
 
 **13.6 For identical fragments the draw is an urn.** The draw weights `c` by `p_c · owed_c / to_come_c`. Fragments
 sharing a candidate set and posterior have `to_come_c = (left) · p_c`, so the weight is `owed_c/(left)`: an urn

@@ -10,8 +10,8 @@ Rigel is a Bayesian RNA-seq transcript quantifier that separates RNA from genomi
 2. A **calibration** stage splits each region's unspliced count into gDNA and RNA.
 3. A per-locus EM assigns RNA to transcripts.
 
-The PyPI package is `rigel-rnaseq`. The import and CLI are `rigel`. The version on disk is 0.8.1
-(`pyproject.toml`), released 2026-11-30 (tag `v0.8.1`).
+The PyPI package is `rigel-rnaseq`. The import and CLI are `rigel`. The version on disk is 0.8.2
+(`pyproject.toml`), released 2026-11-30 (tag `v0.8.2`). Main holds unreleased changes on top of it.
 
 ## Axiom 0: RNA is RNA
 
@@ -35,8 +35,18 @@ for robustness, so a number measured at the panel's nascent share is a stress re
   every unspliced fragment gDNA, at a prior fitted per annotation class from the library;
 - the simulator's **uneven gDNA background** (`gdna.level_size`).
 
-Bar 1's stranded capture-ON 5 % row ships stated, at 9.29 % (0.8.0: 9.17 %). The capture model is the next program,
-developed with the owner. The assessment and the order of work are in `docs/ROADMAP.md`, at its top and under Next.
+0.8.2, the same day, fixed the conda build only.
+
+Main holds, unreleased, **a deep library's memory** (issue #39, 2026-12-01). On an 81 M-pair K562 total RNA library,
+0.8.2 peaks at 60 GiB, and its sampled run does not finish. Main runs it in 40 min at 32 GiB. No number moves except
+which fragments the sampled repair moves.
+- The held fragments are moved and drained in slices.
+- A locus reads its candidates off the partition.
+- The sampled repair searches in phases.
+
+Bar 1's stranded capture-ON 5 % row ships stated, at 9.29 % (0.8.0: 9.17 %). Next, in order: what is left of a deep
+library's memory, starting with the junction-cap fit; then the capture model, developed with the owner. The
+assessment and the order of work are in `docs/ROADMAP.md`, at its top and under Next.
 
 ### 0.8.0 development history
 
@@ -174,7 +184,7 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-**The working-tree baseline is 4,007 passed, 0 failed, 0 skipped, 4,007 collected** (full suite, 2026-11-30).
+**The working-tree baseline is 4,017 passed, 0 failed, 0 skipped, 4,017 collected** (full suite, 2026-12-01).
 The adaptive quadrature comparison emits one SciPy roundoff warning, and the simulator's sharded test can add a
 fork DeprecationWarning when a thread is alive. Any failure is a regression.
 - Re-derive the count; never edit it by hand. Only adding or removing a test moves it.

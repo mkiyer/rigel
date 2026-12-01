@@ -185,12 +185,30 @@ Next. The validation's receipts are in `$RIGEL_RUNS/prototypes/2026-11-02_previe
 0.8.1, released 2026-11-30 (tag `v0.8.1`), ships the no-RNA hypothesis and the simulator's uneven gDNA background,
 with bar 1's stranded capture-ON 5 % row stated as 0.8.0 stated it (the owner, 2026-11-30). The release tree's scores
 are the review's: 44 pinned end-to-end rows beside same-build controls without the hypothesis, and calibration on
-every ladder and side-panel row (`$RIGEL_RUNS/prototypes/2026-11-30_no_rna_landing/review/`). What is left, in order:
+every ladder and side-panel row (`$RIGEL_RUNS/prototypes/2026-11-30_no_rna_landing/review/`). 0.8.2, the same day,
+fixed the conda build only. What is left, in order:
 
-1. **A deep library's memory** (issue #39, the owner's release blocker for what follows 0.8.1). Full-depth total RNA
-   is killed at 47 GB: rRNA and 7SL multimappers fuse thousands of genes into one locus (issue #78's shape). A
-   separate session diagnoses it on branch `memory-deep-libraries`. Until it lands, a deep library cannot be read
-   without screening its rRNA first.
+1. **A deep library's memory** (issue #39, the owner's release blocker for what follows 0.8.1). Main holds the fix,
+   unreleased (2026-12-01). On an ENCODE K562 total RNA library of 81 M read pairs, 0.8.2 peaks at 59.7 GiB
+   fractional, and its sampled run, the CLI's default, does not finish in four hours. Main runs it in 34.4 min at
+   30.3 GiB fractional and 40.4 min at 32.4 GiB sampled. Every number is bit-identical except which fragments the
+   sampled repair moves. The giant locus is not the rDNA's and 7SL's doing: it survives their removal. The receipts
+   are in `/scratch/mkiyer_root/mkiyer0/shared_data/rigel_manuscript/pilots/rigel_memory/` (`next/ASSESSMENT.md`).
+   Three changes make the difference:
+   - the second pass's held fragments are moved and drained in slices, not copied;
+   - a locus reads its candidates off the partition;
+   - the sampled repair searches in phases, not once per stranded fragment.
+
+   What is left, measured at 8 threads, in order:
+   - **The junction-cap fit's temporaries** (`fit_junction_cap`). This sets the peak for every library up to about
+     20 M pairs: 9.7 GiB at 2 M, where every other stage stays at or below 4.3 GiB, and 12.6 GiB at 20 M. The fit
+     makes about two dozen numpy temporaries, each the size of the frame of every transcript's pieces.
+   - **The giant locus's run time at 81 M pairs.** SQUAREM takes 536 s, and the assignment 319 s on one thread. The
+     fractional-count and scatter passes can run in parallel; only the draw is sequential.
+   - **The partition's scatter.** Reading the scored arrays in place saves its 42 s and its one-column transient,
+     which sets the 81 M fractional peak.
+   - **The coverage column** (5.4 GiB at 81 M). The warm start's shares would be accumulated while scoring. That
+     changes their addition order, so it is judged on the ladder, not by bit-identity.
 2. **The capture model** (issue #91), developed with the owner. It is a local DNA rate at each object's placements,
    with its uncertainty carried into calibration and into the capture-contracted lengths. Its target is the donor
    substitution's 4.85 % on bar 1's row. Its single-library test is the review's split-half experiment, which every

@@ -273,8 +273,9 @@ included, since gDNA sits anywhere. The strand check and the length clip exclude
 (placement, hypothesis) deposits; two or more hold the fragment WHOLE in the side buffer
 (`deferred_undetermined_gap`, `deferred_multiple_placements`), and `deposited + deferred_* + dropped_* == offered`
 counts fragments. A held record keeps each placement's extent, strands, introns, NM, clipped bases and hypotheses, in
-one bank sorted on content. The scan also reads the library's mismatch rate ε — NM over the read bases its unique
-unspliced hits align — onto the payload, so a cached scan drains at its own rate.
+one bank in its canonical order on content. The workers' banks are moved, never copied, and an index over them holds
+that order. The scan also reads the library's mismatch rate ε — NM over the read bases its unique unspliced hits align
+— onto the payload, so a cached scan drains at its own rate.
 
 ---
 
@@ -287,6 +288,9 @@ unspliced hits align — onto the payload, so a cached scan drains at its own ra
   and feeding the drained fit back would prefer shorter, more-spliced paths in a loop that can run away.
 - **One tally path**: the drain re-enters `deposit` with the chosen placement and hypothesis alone; `drain` is pure,
   so a cached scan drains at any seed. Afterwards nothing is held; pass one's numbers live in `DrainQC`.
+- **The bank drains a slice at a time** (`CONSTANTS.resources.held_records_per_slice`): the draw reads one stream and
+  carries its running sum across slices, so a sliced drain is the whole drain, bit for bit
+  (`tests/native/test_accumulator_drain.py`).
 
 > **The score**: a held record's candidates are scored by the EM's own emission, with pass one's traffic as the prior,
 > `score(p, h) = A_p · ρ(h) · f(L) · s · e(p)`, formed in logs and normalised within the record
