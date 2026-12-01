@@ -1,11 +1,11 @@
 """rigel.junction_fit — the genuine junctions' strand rate κ, fitted over the per-junction strand table.
 
 In a stranded library an annotated junction is genuine RNA, whose reads fall on the minority strand at rate κ; a splice
-artifact (gDNA the aligner wrote as spliced), at ½; or reversed, at 1 − κ. The fit orients genuine vs reversed RNA
-from independent junction support, maximises that three-class binomial mixture over κ and the class shares together,
-compares the oriented mixture against the unstranded null (½), and reads κ as the ``Beta(1, 1)`` posterior mean over
-the reads the maximum credits to RNA (:func:`fit_junction_strand`, :func:`genuine_sense_fraction`). Every setting of
-the search is ``rigel.config.CONSTANTS.junction_fit``.
+artifact (gDNA the aligner wrote as spliced), at ½; or reversed, at 1 − κ. The fit maximises that three-class binomial
+mixture over κ and the class shares together, orients genuine vs reversed RNA by fitted junction support, compares the
+oriented mixture against both the unstranded null (½) and the symmetric (unoriented) mixture, and reads κ as the
+``Beta(1, 1)`` posterior mean over the reads the maximum credits to RNA (:func:`fit_junction_strand`,
+:func:`genuine_sense_fraction`). Every setting of the search is ``rigel.config.CONSTANTS.junction_fit``.
 
 Read by :attr:`rigel.strand_model.StrandModel.genuine_n_same` and by ``summary.json``'s strand block
 (:func:`junction_classes`). Gate: ``tests/test_strand_model.py``'s ``TestGenuineKappa`` and ``tests/test_junction_fit.py``.
@@ -21,16 +21,14 @@ from .config import CONSTANTS
 @dataclass(frozen=True, slots=True)
 class JunctionStrandFit:
     """The oriented three-class junction fit: the genuine junctions' sense fraction κ, whether the oriented mixture
-    identifies a live strand channel over the unstranded null (½), each class's share — genuine RNA, splice artifact,
-    reversed — of the junctions and of their fragments (``None`` when no live oriented channel is found), and the
-    effective RNA sense/total read counts ``(n_sense, n_total)`` backing κ and its posterior uncertainty."""
+    identifies a live strand channel over the unstranded null (½) and symmetric mixture, and each class's share —
+    genuine RNA, splice artifact, reversed — of the junctions and of their fragments (``None`` when no live oriented
+    channel is found)."""
 
     kappa: float
     live: bool
     by_junction: tuple[float, float, float] | None
     by_fragment: tuple[float, float, float] | None
-    n_sense: float = 0.0
-    n_total: float = 0.0
 
 
 def _binom_ll(k: float, n: float, p: float) -> float:
@@ -43,267 +41,83 @@ def _binom_ll(k: float, n: float, p: float) -> float:
     return ll
 
 
-def _fit_binomial(s: np.ndarray, n: np.ndarray, c: np.ndarray) -> JunctionStrandFit:
-    """One-class binomial fit over the supplied junctions."""
-    from .calibration.strand_balance import strand_discriminability
-
-    n_tot = float(c @ n)
-    if not n_tot > 0.0:
-        return JunctionStrandFit(0.5, False, None, None, 0.0, 0.0)
-    s_tot = float(c @ s)
-    kappa = (s_tot + 1.0) / (n_tot + 2.0)
-    if strand_discriminability(kappa, n_tot) <= 0.0:
-        return JunctionStrandFit(0.5, False, None, None, 0.0, 0.0)
-    return JunctionStrandFit(
-        kappa=kappa,
-        live=True,
-        by_junction=(1.0, 0.0, 0.0),
-        by_fragment=(1.0, 0.0, 0.0),
-        n_sense=s_tot,
-        n_total=n_tot,
-    )
-
-
-def _fit_unstranded_deep(
-    s: np.ndarray, n: np.ndarray, c: np.ndarray, deep: np.ndarray
-) -> JunctionStrandFit:
-    """Compare a shared sense rate with singleton RNA and unstranded deeper junctions."""
-    pooled = _fit_binomial(s, n, c)
-    shallow = ~deep
-    if not np.any(shallow):
-        return pooled
-    singletons = _fit_binomial(s[shallow], n[shallow], c[shallow])
-    if not singletons.live:
-        return pooled
-
-    s1, n1 = singletons.n_sense, singletons.n_total
-    s2, n2 = float(c[deep] @ s[deep]), float(c[deep] @ n[deep])
-    total = n1 + n2
-    ll_pool = _binom_ll(s1 + s2, total, (s1 + s2) / total)
-    ll1 = _binom_ll(s1, n1, s1 / n1)
-    ll2 = _binom_ll(s2, n2, s2 / n2)
-    # Separate fitted rates add one parameter. Then check that fixing the deeper rate
-    # at 1/2 also explains the counts better than the shared rate.
-    if ll1 + ll2 - ll_pool <= 0.5 * float(np.log(total)) or ll1 + n2 * np.log(0.5) <= ll_pool:
-        return pooled
-
-    sites = float(c.sum())
-    return JunctionStrandFit(
-        kappa=singletons.kappa,
-        live=True,
-        by_junction=(float(c[shallow].sum()) / sites, float(c[deep].sum()) / sites, 0.0),
-        by_fragment=(n1 / total, n2 / total, 0.0),
-        n_sense=s1,
-        n_total=n1,
-    )
-
-
 def fit_junction_strand(n_sense, n_total) -> JunctionStrandFit:
-    """Fit and orient the three-class junction mixture, and decide whether it beats the unstranded null (½).
+    """Fit and orient the three-class junction mixture over the full per-junction table, and decide whether the
+    oriented mixture identifies a live strand channel over both the unstranded null (½) and the unoriented symmetric
+    mixture (``w_0 == w_2``).
 
-    Only junctions with depth ``n >= 2`` can identify the three-class mixture ``(κ, w_0, w_1, w_2)`` without the
-    depth-1 degeneracy ``½·Bern(κ) + ½·Bern(1 − κ) ≡ Bern(½)``. When ``n >= 2`` junctions exist, the symmetric
-    three-class mixture (:func:`genuine_mixture`) is fitted on ``n >= 2`` and oriented by fitted junction count
-    ``M_0 = Σ c·r_0`` vs ``M_2 = Σ c·r_2`` so ``shares[0] >= shares[2]`` always holds. Singletons alone use a
-    one-class binomial fit. When deeper junctions are consistent with an unstranded rate, a two-rate likelihood
-    comparison determines whether they share the singleton rate (:func:`_fit_unstranded_deep`).
-
-    When ``n >= 2`` departs from ``Binomial(n, ½)``, orientation and liveness are decided jointly across both strata
-    (``n >= 2`` and ``n == 1``) using each stratum's oriented log-likelihood gain over the symmetric/unstranded null
-    (``Δ_{n≥2}`` vs ``Δ_{d1,agree}`` and ``Δ_{d1,oppose}``). Once ``n >= 2``'s orientation is confirmed, a single
-    nested model comparison (shared rate ``H_pool`` vs artifact ``H_art`` and two-rate ``H_het``, guarded by
-    ``strand_discriminability``) decides uniformly for all ``M_{n≥2} >= 1`` whether agreeing depth-1 singletons are
-    homogeneous enough to enter the effective RNA counts ``(n_sense, n_total)`` backing κ and its uncertainty.
-    """
+    When every junction has depth 1, the three-class mixture is unidentifiable (``w_0·κ + w_1·½ + w_2·(1 − κ)`` fixes
+    only one scalar rate), so the one-class binomial fit is used directly. Otherwise :func:`genuine_mixture` fits all
+    junctions together, classes 0 and 2 are swapped if fitted reversed junction support exceeds genuine support, and
+    the channel is live only when the oriented fit beats both ``Binomial(n, ½)`` and the symmetric mixture and clears
+    :func:`~rigel.calibration.strand_balance.strand_discriminability`."""
     from .calibration.strand_balance import strand_discriminability
 
-    s, n, c = _junction_groups(n_sense, n_total)
+    s = np.asarray(n_sense, dtype=np.float64)
+    n = np.asarray(n_total, dtype=np.float64)
+    keep = n > 0
+    s, n = s[keep], n[keep]
     if n.size == 0:
-        return JunctionStrandFit(0.5, False, None, None, 0.0, 0.0)
+        return JunctionStrandFit(0.5, False, None, None)
 
-    deep = n >= 2.0
-    if not np.any(deep):
-        return _fit_binomial(s, n, c)
+    n_reads = float(n.sum())
+    s_tot = float(s.sum())
+    if not np.any(n >= 2.0):
+        kappa = (s_tot + 1.0) / (n_reads + 2.0)
+        if strand_discriminability(kappa, n_reads) <= 0.0:
+            return JunctionStrandFit(0.5, False, None, None)
+        return JunctionStrandFit(kappa, True, (1.0, 0.0, 0.0), (1.0, 0.0, 0.0))
 
-    m_tot = float(c.sum())
-    s2, n2, c2 = s[deep], n[deep], c[deep]
-    m_n2 = float(c2.sum())
-    constants = CONSTANTS.junction_fit
-    fit = genuine_mixture(s2, n2, c2)
-    shallow = ~deep
-    n1_tot = 0.0
-    d1_sense = 0.0
-    if np.any(shallow):
-        s1, n1, c1 = s[shallow], n[shallow], c[shallow]
-        n1_tot = float(c1 @ n1)
-        d1_sense = float(c1 @ s1)
+    flip_init = s_tot > 0.5 * n_reads
+    k = n - s if flip_init else s
+    kn, cnt = np.unique(np.stack([k, n], axis=1), axis=0, return_counts=True)
+    k_u, n_u, c_u = kn[:, 0], kn[:, 1], cnt.astype(np.float64)
+    m_tot = float(c_u.sum())
+    fit = genuine_mixture(k_u, n_u, c_u)
 
-    m0 = float(c2 @ fit.responsibilities[0])
-    m2 = float(c2 @ fit.responsibilities[2])
-
-    if abs(m2 - m0) <= constants.kkt_slack and n1_tot > 0.0:
-        flip = d1_sense > (n1_tot - d1_sense)
+    m0 = float(c_u @ fit.responsibilities[0])
+    m2 = float(c_u @ fit.responsibilities[2])
+    if m2 > m0:
+        flip = not flip_init
+        shares = fit.shares[[2, 1, 0]]
+        resp = fit.responsibilities[[2, 1, 0]]
+        m_gen, m_rev = m2, m0
     else:
-        flip = m2 > m0
-    if flip:
-        k_oriented = n2 - s2
-        order = np.lexsort((n2, k_oriented))
-        k_oriented, n2, c2 = k_oriented[order], n2[order], c2[order]
-        fit = genuine_mixture(k_oriented, n2, c2)
-        m_gen = float(c2 @ fit.responsibilities[0])
-        m_rev = float(c2 @ fit.responsibilities[2])
-    else:
-        k_oriented = s2
+        flip = flip_init
+        shares = fit.shares
+        resp = fit.responsibilities
         m_gen, m_rev = m0, m2
 
-    shares = fit.shares
-    resp = fit.responsibilities
-    null_loglik = float(c2 @ (n2 * np.log(0.5)))
-    n_reads_n2 = float(c2 @ n2)
-    n_share_params = max(int(np.count_nonzero(shares > constants.kkt_slack)) - 1, 0)
-    occam = 0.5 * float(np.log(n_reads_n2)) + 0.5 * n_share_params * float(np.log(max(m_n2, 1.0)))
-    if not (fit.loglik - null_loglik) > occam:
-        return _fit_unstranded_deep(s, n, c, deep)
-
-    gen_reads = float(c2 @ (resp[0] * n2))
-    gen_minor = float(c2 @ (resp[0] * k_oriented))
-    gen_kappa = (gen_minor + 1.0) / (gen_reads + 2.0)
-    p_maj = max(gen_kappa, 1.0 - gen_kappa)
-
-    # Compute exact oriented gains of both strata relative to ``flip``.
-    s1_agree = 0.0
-    s1_oppose = 0.0
-    delta_d1_agree = 0.0
-    delta_d1_oppose = 0.0
-    delta_d1_agree_cap = 0.0
-    delta_d1_oppose_cap = 0.0
-    if n1_tot > 0.0:
-        # Class 0's majority side is sense when flip is True, antisense when flip is False.
-        s1_agree = d1_sense if flip else (n1_tot - d1_sense)
-        s1_oppose = n1_tot - s1_agree
-        null_d1 = n1_tot * float(np.log(0.5))
-        if s1_agree > s1_oppose:
-            p_emp = s1_agree / n1_tot
-            delta_d1_agree = _binom_ll(s1_agree, n1_tot, p_emp) - null_d1
-            delta_d1_agree_cap = _binom_ll(s1_agree, n1_tot, min(p_emp, p_maj)) - null_d1
-        elif s1_oppose > s1_agree:
-            p_emp = s1_oppose / n1_tot
-            delta_d1_oppose = _binom_ll(s1_oppose, n1_tot, p_emp) - null_d1
-            delta_d1_oppose_cap = _binom_ll(s1_oppose, n1_tot, min(p_emp, p_maj)) - null_d1
-
-    delta_n2 = 0.0
-    sym_gain = 0.0
-    if m_tot > 1.0:
-        sym_loglik = _symmetric_mixture_loglik(k_oriented, n2, c2)
-        delta_n2 = max(fit.loglik - sym_loglik, 0.0)
-        sym_gain = max(sym_loglik - null_loglik, 0.0)
-
-    # Decision 1a: depth-1 strictly outweighs n >= 2 in the opposite direction.
-    if m_tot > 1.0 and delta_d1_oppose > delta_n2:
-        if not (
-            (shares[2] <= constants.kkt_slack or (delta_d1_oppose_cap - delta_n2) > sym_gain)
-            and (delta_d1_oppose - delta_n2) > 0.5 * float(np.log(m_tot))
-            and s1_oppose + m_rev > s1_agree + m_gen
-            and _log_bf_split(s1_oppose + m_rev, s1_agree + m_gen) > 0.0
-        ):
-            return JunctionStrandFit(0.5, False, None, None, 0.0, 0.0)
-        d1_kappa = (d1_sense + 1.0) / (n1_tot + 2.0)
-        if strand_discriminability(d1_kappa, n1_tot) <= 0.0:
-            return JunctionStrandFit(0.5, False, None, None, 0.0, 0.0)
-        f0, f1, f2 = (float(x) for x in (resp @ (c2 * n2)))
-        total_f = n1_tot + f0 + f1 + f2
-        m_art = max(m_n2 - m_gen - m_rev, 0.0)
-        return JunctionStrandFit(
-            kappa=d1_kappa,
-            live=True,
-            by_junction=((n1_tot + m_rev) / m_tot, m_art / m_tot, m_gen / m_tot),
-            by_fragment=((n1_tot + f2) / total_f, f1 / total_f, f0 / total_f),
-            n_sense=d1_sense,
-            n_total=n1_tot,
-        )
-
-    # Decision 1b: n >= 2's orientation is not outweighed.
-    if not (m_gen > 0.0 and shares[0] > constants.kkt_slack):
-        return JunctionStrandFit(0.5, False, None, None, 0.0, 0.0)
-
-    if strand_discriminability(gen_kappa, gen_reads) <= 0.0:
-        return JunctionStrandFit(0.5, False, None, None, 0.0, 0.0)
+    null_loglik = float(c_u @ (n_u * np.log(0.5)))
+    n_share_params = max(int(np.count_nonzero(shares > CONSTANTS.junction_fit.kkt_slack)) - 1, 0)
+    occam = 0.5 * float(np.log(n_reads)) + 0.5 * n_share_params * float(np.log(max(m_tot, 1.0)))
+    binom_loglik = _binom_ll(s_tot, n_reads, s_tot / n_reads)
+    if not (
+        (fit.loglik - null_loglik) > occam
+        or (binom_loglik - null_loglik) > 0.5 * float(np.log(n_reads))
+    ):
+        return JunctionStrandFit(0.5, False, None, None)
 
     if m_tot > 1.0:
-        n2_confirmed = (
-            m_n2 >= 2.0
-            and _log_bf_split(m_gen, m_rev) > 0.0
-            and (delta_n2 - delta_d1_oppose) > 0.5 * float(np.log(m_n2))
-        )
-        if not n2_confirmed:
-            if not (
-                (shares[2] <= constants.kkt_slack or delta_d1_agree_cap > sym_gain)
-                and n1_tot > 0.0
-                and s1_agree > s1_oppose
-                and _log_bf_split(m_gen + s1_agree, m_rev + s1_oppose) > 0.0
-                and (delta_n2 + delta_d1_agree) > 0.5 * float(np.log(m_tot))
-            ):
-                return JunctionStrandFit(0.5, False, None, None, 0.0, 0.0)
+        sym_loglik = _symmetric_mixture_loglik(k_u, n_u, c_u)
+        if not (fit.loglik - sym_loglik) > 0.5 * float(np.log(m_tot)):
+            return JunctionStrandFit(0.5, False, None, None)
+        if not _log_bf_split(m_gen, m_rev) > 0.0:
+            return JunctionStrandFit(0.5, False, None, None)
 
-    # Decision 2: uniform nested homogeneity check for crediting agreeing depth-1 singletons.
-    include_d1 = False
-    if n1_tot > 0.0 and s1_agree > s1_oppose:
-        gen_maj = gen_reads - gen_minor
-        p_n2 = gen_maj / gen_reads
-        p_d1 = s1_agree / n1_tot
-        p_pool = (gen_maj + s1_agree) / (gen_reads + n1_tot)
-        ll_n2 = _binom_ll(gen_maj, gen_reads, p_n2)
-        ll_pool = _binom_ll(gen_maj + s1_agree, gen_reads + n1_tot, p_pool)
-        ll_art = ll_n2 + n1_tot * float(np.log(0.5))
-        if ll_pool > ll_art:
-            if p_d1 >= p_n2:
-                homog = True
-            else:
-                delta_het = ll_n2 + _binom_ll(s1_agree, n1_tot, p_d1) - ll_pool
-                homog = delta_het <= 0.5 * float(np.log(gen_reads + n1_tot))
-            if homog:
-                pool_kappa = (gen_minor + s1_oppose + 1.0) / (gen_reads + n1_tot + 2.0)
-                include_d1 = strand_discriminability(pool_kappa, gen_reads + n1_tot) > 0.0
+    kappa = _sense_fraction(fit.minority, fit.reads, flip)
+    if (
+        strand_discriminability(kappa, fit.reads) <= 0.0
+        or strand_discriminability(kappa, n_reads) <= 0.0
+    ):
+        return JunctionStrandFit(0.5, False, None, None)
 
-    fragments = resp @ (c2 * n2)
-    if include_d1:
-        n_total_eff = fit.reads + n1_tot
-        n_minor_eff = fit.minority + s1_oppose
-        m_art = max(m_n2 - m_gen - m_rev, 0.0)
-        by_junction = ((n1_tot + m_gen) / m_tot, m_art / m_tot, m_rev / m_tot)
-        f0, f1, f2 = (float(x) for x in fragments)
-        total_f = n1_tot + f0 + f1 + f2
-        by_fragment = ((n1_tot + f0) / total_f, f1 / total_f, f2 / total_f)
-    elif m_gen <= m_rev + constants.kkt_slack and n1_tot > 0.0:
-        # Depth >= 2 is tied and depth-1 is heterogeneous: depth-1 carries the only orientation.
-        d1_kappa = (d1_sense + 1.0) / (n1_tot + 2.0)
-        if strand_discriminability(d1_kappa, n1_tot) <= 0.0:
-            return JunctionStrandFit(0.5, False, None, None, 0.0, 0.0)
-        f0, f1, f2 = (float(x) for x in fragments)
-        total_f = n1_tot + f0 + f1 + f2
-        m_art = max(m_n2 - m_gen - m_rev, 0.0)
-        return JunctionStrandFit(
-            kappa=d1_kappa,
-            live=True,
-            by_junction=((n1_tot + m_gen) / m_tot, m_art / m_tot, m_rev / m_tot),
-            by_fragment=((n1_tot + f0) / total_f, f1 / total_f, f2 / total_f),
-            n_sense=d1_sense,
-            n_total=n1_tot,
-        )
-    else:
-        n_total_eff = fit.reads
-        n_minor_eff = fit.minority
-        by_junction = tuple(float(x) for x in shares)
-        by_fragment = tuple(float(x) for x in fragments / fragments.sum())
-    n_sense_eff = n_total_eff - n_minor_eff if flip else n_minor_eff
-    kappa = _sense_fraction(n_minor_eff, n_total_eff, flip)
+    fragments = resp @ (c_u * n_u)
     return JunctionStrandFit(
         kappa=kappa,
         live=True,
-        by_junction=by_junction,
-        by_fragment=by_fragment,
-        n_sense=n_sense_eff,
-        n_total=n_total_eff,
+        by_junction=tuple(float(x) for x in shares),
+        by_fragment=tuple(float(x) for x in fragments / fragments.sum()),
     )
 
 
@@ -338,20 +152,6 @@ def _sense_fraction(minority: float, reads: float, flip: bool) -> float:
     the sense side when the table was oriented by flipping it."""
     kappa = (minority + 1.0) / (reads + 2.0)
     return 1.0 - kappa if flip else kappa
-
-
-def _junction_groups(n_sense, n_total) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The table as the fit reads it: junctions with no read dropped, and identical ``(sense, total)`` rows collapsed
-    with their multiplicity. Returns ``(s, n, c)``."""
-    s = np.asarray(n_sense, dtype=np.float64)
-    n = np.asarray(n_total, dtype=np.float64)
-    keep = n > 0
-    s, n = s[keep], n[keep]
-    if n.size == 0:
-        empty = np.empty(0, dtype=np.float64)
-        return empty, empty, empty
-    sn, cnt = np.unique(np.stack([s, n], axis=1), axis=0, return_counts=True)
-    return sn[:, 0], sn[:, 1], cnt.astype(np.float64)
 
 
 def _log_bf_split(pos: float, neg: float) -> float:
