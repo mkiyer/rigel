@@ -15,7 +15,14 @@ import dataclasses
 import numpy as np
 import pytest
 
-from rigel.scan_payload import N_STRAND_COLUMNS, AccumulatorPayload, GapCensus, ScanQC
+from rigel._bam_impl.testing import deferred_bank_of_parts
+from rigel.scan_payload import (
+    N_STRAND_COLUMNS,
+    AccumulatorPayload,
+    DeferredFragments,
+    GapCensus,
+    ScanQC,
+)
 from rigel.types import Strand
 
 from native._accumulator_reference import (
@@ -347,6 +354,25 @@ def test_a_deferred_bank_that_disagrees_with_its_own_counter_is_rejected():
     with pytest.raises(ValueError, match="partition that does not close"):
         _payload(gap_resolution=_gap_census(deferred=3))
     assert _payload().deferred.n_fragments == 4  # the self-consistent one is accepted
+
+
+def test_a_native_bank_holding_nothing_is_adopted_as_the_empty_arrays():
+    """A library that holds nothing skips the drain, so its payload keeps the bank the scan handed over, and the
+    readers of an undrained payload (the scan cache, the identity digest, the oracle) read arrays. The scan's native
+    bank, empty, is adopted as :meth:`DeferredFragments.empty`: every offset array ``[0]``."""
+    qc = dict(_calibration_dict()["calibration"]["qc"], deferred_undetermined_gap=0)
+    payload = _payload(
+        deferred=deferred_bank_of_parts(0), qc=qc, gap_resolution=_gap_census(deferred=0)
+    )
+    assert type(payload.deferred) is DeferredFragments
+    assert payload.deferred.n_fragments == 0
+    for name in (
+        "placement_offsets",
+        "observed_intron_offsets",
+        "hypothesis_offsets",
+        "hypothesis_intron_offsets",
+    ):
+        assert np.array_equal(getattr(payload.deferred, name), [0]), name
 
 
 def test_a_truncated_deferred_csr_is_rejected_rather_than_indexed_off_the_end():

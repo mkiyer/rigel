@@ -260,8 +260,9 @@ public:
     /// order, which depends on the worker count.
     const DeferredFragments& deferred_canonical();
     /// The deferred queue in its append order, moved out and left empty: the set's merge takes a worker's bank whole
-    /// rather than copying it, and `DeferredBank` orders it.
-    DeferredFragments take_deferred() noexcept { return std::exchange(deferred_, DeferredFragments{}); }
+    /// rather than copying it, and `DeferredBank` orders it. The empty bank is built before the queue moves, so a
+    /// failed allocation throws with the queue untouched.
+    DeferredFragments take_deferred() { return std::exchange(deferred_, DeferredFragments{}); }
 
     /// Index of the region containing `position`, clamped into [0, n_regions - 1]. `deposit` has already clipped
     /// the path to this reference; the clamp matches the spec's

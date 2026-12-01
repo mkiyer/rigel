@@ -369,7 +369,22 @@ def _drain_gtf() -> str:
 
 
 @pytest.fixture(scope="module")
-def scanned_two_contigs(tmp_path_factory):
+def two_contig_inputs(tmp_path_factory):
+    """The two-contig fixture's BAM and index."""
+    base = tmp_path_factory.mktemp("drain_two_contigs")
+    index = build_index(base, _drain_gtf(), {"chr1": DRAIN_GENOME, "chr2": DRAIN_GENOME})
+    # depth on both sj, so neither reads zero and the draw has something to weigh; three ambiguous fragments per
+    # contig, so both banks are non-empty; and four multimappers
+    bam = write_bam(
+        base / "drain.bam",
+        _drain_reads(n_spliced=12, n_ambiguous=3, n_multi=4),
+        {"chr1": DRAIN_GENOME, "chr2": DRAIN_GENOME},
+    )
+    return bam, index
+
+
+@pytest.fixture(scope="module")
+def scanned_two_contigs(two_contig_inputs):
     """Scan a two-contig fixture; return everything the payload-path gates read."""
     from rigel.calibration.region_arrays import RegionArrays
     from rigel.calibration.splice_graph import (
@@ -379,17 +394,7 @@ def scanned_two_contigs(tmp_path_factory):
     from rigel.config import BamScanConfig
     from rigel.pipeline import scan_and_buffer
 
-    base = tmp_path_factory.mktemp("drain_two_contigs")
-    index = build_index(base, _drain_gtf(), {"chr1": DRAIN_GENOME, "chr2": DRAIN_GENOME})
-
-    # depth on both sj, so neither reads zero and the draw has something to weigh; three ambiguous fragments per
-    # contig, so both banks are non-empty; and four multimappers
-    bam = write_bam(
-        base / "drain.bam",
-        _drain_reads(n_spliced=12, n_ambiguous=3, n_multi=4),
-        {"chr1": DRAIN_GENOME, "chr2": DRAIN_GENOME},
-    )
-
+    bam, index = two_contig_inputs
     _s, strand_model, _b, payload = scan_and_buffer(
         bam, index, BamScanConfig(sj_strand_tag="XS", total_threads=1)
     )
@@ -601,6 +606,32 @@ def test_the_generator_draws_one_stream_however_it_is_sliced():
     rng = np.random.default_rng(11)
     sliced = np.concatenate([rng.random(m) for m in (1, 2, 997, 4000, 4999, 1)])
     assert np.array_equal(whole.view(np.uint64), sliced.view(np.uint64))
+
+
+def test_a_scanner_scans_once_and_its_first_payload_stays_whole(two_contig_inputs):
+    """The payload takes the scan's held fragments whole, so a second scan with the same scanner would report
+    tallies of both BAMs over a bank of the second alone. It is refused, and the first payload, whose bank is its own,
+    still agrees with its counters."""
+    from rigel.config import BamScanConfig
+    from rigel.pipeline import _native_scanner
+    from rigel.scan_payload import AccumulatorPayload
+
+    bam, index = two_contig_inputs
+    scan = BamScanConfig(sj_strand_tag="XS", total_threads=1)
+    scanner = _native_scanner(index, scan)
+    kwargs = {
+        "chunk_callback": lambda raw: None,
+        "chunk_size": scan.fragments_per_chunk,
+        "n_workers": 1,
+        "n_decomp_threads": 0,
+        "qname_batch_size": scan.read_name_batch_size,
+    }
+    first = scanner.scan(str(bam), **kwargs)
+    with pytest.raises(RuntimeError, match="already scanned"):
+        scanner.scan(str(bam), **kwargs)
+    payload = AccumulatorPayload.from_scan_result(first, graph_hash=index.graph_hash)
+    held = payload.qc.deferred_undetermined_gap + payload.qc.deferred_multiple_placements
+    assert payload.deferred.n_fragments == held > 0
 
 
 def test_a_payload_cannot_be_drained_twice(scanned_two_contigs):

@@ -768,9 +768,16 @@ def _held_fragments(
 ) -> tuple[DeferredFragments | NativeDeferred, GapCensus]:
     """The side buffer and the gap census. The bank must hold exactly the fragments the held counters count (a
     truncated cache would arrive short), and the census's deferred classes must sum to its counter. The scan hands its
-    bank over native (:class:`NativeDeferred`); a dict of the bank's arrays is adopted as they are."""
+    bank over native (:class:`NativeDeferred`), and an empty one is adopted as :meth:`DeferredFragments.empty`; a dict
+    of the bank's arrays is adopted as they are."""
     bank = cal["deferred"]
-    deferred = DeferredFragments.from_dict(bank) if isinstance(bank, dict) else NativeDeferred(bank)
+    if isinstance(bank, dict):
+        deferred = DeferredFragments.from_dict(bank)
+    elif bank.n_records == 0:
+        # nothing held: the drain is skipped and the payload keeps its bank, so it is the arrays' one empty bank
+        deferred = DeferredFragments.empty()
+    else:
+        deferred = NativeDeferred(bank)
     held = qc.deferred_undetermined_gap + qc.deferred_multiple_placements
     if deferred.n_fragments != held:
         raise ValueError(

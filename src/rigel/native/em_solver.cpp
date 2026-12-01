@@ -277,6 +277,8 @@ struct BatchEM {
         std::vector<double> init_counts(sub.n_components);
         compute_grouped_warm_start(ec_data, sub.unambig_totals.data(), prior, init_counts.data(), sub.n_components,
                                    ig.idx);
+        // The coverage shares serve the warm start alone; SQUAREM reads the likelihoods
+        for (EmEquivClass& ec : ec_data) std::vector<double>().swap(ec.wt_flat);
         const auto t_warm = now();
         const EMResult em = run_squarem(ec_data, sub.log_eff_len.data(), sub.unambig_totals.data(), prior,
                                         init_counts.data(), sub.n_components, max_iterations, convergence_delta,
@@ -292,6 +294,7 @@ struct BatchEM {
             prof->final_data_loglik = marginal_data_loglik(ec_data, lw.data());
         }
         std::vector<EmEquivClass>().swap(ec_data);
+        const auto t_profiled = now();
         SplitMix64 rng = SplitMix64::stream(rng_seed, static_cast<uint64_t>(li));
         const LocusAssignment assigned = assign_posteriors(sub, rows, em.theta.data(), ig, em.data_count,
                                                            assignment_mode, rng, sinks, unit_offsets[li]);
@@ -315,7 +318,7 @@ struct BatchEM {
         prof->build_ec_us = us(t_extract, t_classes);
         prof->warm_start_us = us(t_classes, t_warm);
         prof->squarem_us = us(t_warm, t_em);
-        prof->assign_us = us(t_em, t_assign);
+        prof->assign_us = us(t_profiled, t_assign);
         prof->total_us = us(t0, t_assign);
     }
 

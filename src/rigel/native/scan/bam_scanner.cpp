@@ -637,7 +637,13 @@ nb::dict BamScanner::scan(const std::string& bam_path, nb::callable chunk_callba
                                     std::to_string(n_workers) + ", " + std::to_string(chunk_size) + " and " +
                                     std::to_string(qname_batch_size));
     }
+    if (scanned_) {
+        throw std::runtime_error(
+            "scan: this scanner has already scanned. Its payload took the held fragments whole, so a second scan's "
+            "tallies and bank would not agree; scan each BAM with a new scanner.");
+    }
     require_partition();
+    scanned_ = true;
 
     BoundedQueue<QnameBatch> input(static_cast<size_t>(n_workers * INPUT_BATCHES_PER_WORKER));
     BoundedQueue<FragmentChunk> output(static_cast<size_t>(n_workers * OUTPUT_CHUNKS_PER_WORKER));

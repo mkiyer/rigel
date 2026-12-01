@@ -90,12 +90,6 @@ struct LocusSubProblem {
     int n_units_with_candidates = 0;  // the units with any candidate, gDNA and intergenic included
     bool has_gdna_candidate = false;
 
-    // The units' candidates as local components and count columns, CSR over the units: gathered only for SAMPLE's
-    // whole-count draw, which needs every unit's candidates at once (`gather_candidate_ids`).
-    std::vector<int64_t>  offsets;      // [n_local_units + 1]
-    std::vector<int32_t>  t_indices;    // local component indices
-    std::vector<uint8_t>  count_cols;
-
     // Per-component
     std::vector<double>   unambig_totals;   // [n_components]
     std::vector<double>   log_eff_len;      // [n_components] log L̃ per component
@@ -167,24 +161,6 @@ private:
     std::vector<int32_t>& local_map_;
 };
 
-// Every unit's candidates' components and count columns into the sub-problem's CSR: SAMPLE's draw reads them all at
-// once. Their likelihoods stay on the partition.
-inline void gather_candidate_ids(LocusSubProblem& sub, const LocusRows& rows) {
-    const int n_u = rows.n_units();
-    sub.offsets.assign(static_cast<size_t>(n_u) + 1, 0);
-    sub.t_indices.clear();
-    sub.count_cols.clear();
-    std::vector<LocalCandidate> buf;
-    for (int ui = 0; ui < n_u; ++ui) {
-        const int k = rows(ui, buf);
-        for (int i = 0; i < k; ++i) {
-            sub.t_indices.push_back(buf[i].local_comp);
-            sub.count_cols.push_back(buf[i].count_col);
-        }
-        sub.offsets[ui + 1] = static_cast<int64_t>(sub.t_indices.size());
-    }
-}
-
 // The per-component arrays: each transcript's global index, unambiguous total, RNA prior weight (empty when the caller
 // supplies none; the gDNA component is no recipient and keeps 0) and log effective length. A component's yield enters
 // unfloored: a yield of 0 is a component with no start position, which cannot emit, so +inf here is -inf in every
@@ -234,9 +210,6 @@ inline void extract_locus_sub_problem(LocusSubProblem& sub, const PartitionView&
         sub.has_gdna_candidate = sub.has_gdna_candidate || terms.gdna;
         if (pv.offsets[ui + 1] > pv.offsets[ui] || terms.gdna || terms.intergenic) ++sub.n_units_with_candidates;
     }
-    sub.offsets.clear();
-    sub.t_indices.clear();
-    sub.count_cols.clear();
     fill_components(sub, pv, gdna_eff_len, all_unambig_row_sums, all_t_eff_lens, all_t_rna_prior_weight);
 }
 

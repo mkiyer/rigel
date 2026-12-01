@@ -167,7 +167,9 @@ public:
     void set_sj(Array1<int64_t> offsets, Array1<int64_t> boundary_right, Array1<int8_t> sj_strand);
 
     /// Read the BAM at ``bam_path``, streaming each chunk of ``chunk_size`` fragments to ``chunk_callback``; the
-    /// stats, the strand observations and the calibration payload when the whole BAM is read.
+    /// stats, the strand observations and the calibration payload when the whole BAM is read. A scanner scans once:
+    /// the payload takes its held fragments whole, so a second scan's tallies and bank could not agree; a second call
+    /// raises.
     nanobind::dict scan(const std::string& bam_path, nanobind::callable chunk_callback, int64_t chunk_size,
                         int n_workers, int n_decomp_threads, int qname_batch_size);
 
@@ -194,6 +196,7 @@ private:
     std::unique_ptr<accumulator::AccumulatorSet> acc_set_;  // the workers' sets merge here
     BamScanStats stats_;
     StrandObservations strand_obs_;
+    bool scanned_ = false;  // scan() was called, whether or not it finished
 };
 
 }  // namespace rigel
