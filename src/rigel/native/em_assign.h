@@ -212,11 +212,10 @@ private:
             slot_[ui] = static_cast<int>(members_[c].size());
             members_[c].push_back(ui);
         }
-        seen_.assign(nc_, -1);
-        via_unit_.assign(nc_, -1);
-        via_pos_.assign(nc_, -1);
-        from_comp_.assign(nc_, -1);
-        shed_to(quota_);
+        layer_.assign(nc_, -1);
+        arc_unit_.assign(nc_, 0);
+        arc_pos_.assign(nc_, 0);
+        balance(quota_);
         for (int c = 0; c < nc_; ++c) unrepaired += static_cast<int>(std::max<int64_t>(count(c) - quota_[c], 0));
         if (unrepaired == 0) return;
         std::vector<int64_t> lo(nc_), hi(nc_);
@@ -224,8 +223,8 @@ private:
             lo[c] = static_cast<int64_t>(std::floor(n_frac_[c]));
             hi[c] = static_cast<int64_t>(std::ceil(n_frac_[c]));
         }
-        shed_to(hi);
-        fill_to(lo);
+        balance(hi);
+        balance(lo);
     }
 
     // The repair's view of every unit: each candidate's component and whether its posterior is above zero, read off
@@ -262,87 +261,96 @@ private:
         chosen_[ui] = to;
     }
 
-    // While a component holds more than its target, a breadth-first search links it to one below its target through
-    // units that can move (each only to another of its own candidates with a posterior above zero), and moving the
-    // chain puts one unit back.
-    void shed_to(const std::vector<int64_t>& target) {
-        for (int c0 = 0; c0 < nc_; ++c0) {
-            while (count(c0) > target[c0]) {
-                const int found = forward_path(c0, target);
-                if (found < 0) break;   // no component under its target is reachable from c0
-                for (int y = found; y != c0;) {
-                    const int x = from_comp_[y];
-                    move(via_unit_[y], via_pos_[y], y);
-                    y = x;
-                }
+    // Moves units from the components above `target` to the components below it until none below it can be reached
+    // from one above: Dinic's method on the graph whose nodes are the components and whose edges are the units, a unit
+    // at x with a positive posterior at y an edge x -> y (a unit can move only to another of its own candidates). Each
+    // phase layers the components by their distance from those above target (`layer`), then moves units along the
+    // shortest paths until the layers hold none (`augment`). A phase reads each candidate a bounded number of times and
+    // the phases are few, where a search per moved unit read the reachable locus once for every unit it moved.
+    void balance(const std::vector<int64_t>& target) {
+        while (layer(target)) {
+            std::fill(arc_unit_.begin(), arc_unit_.end(), 0);
+            std::fill(arc_pos_.begin(), arc_pos_.end(), 0);
+            for (int s = 0; s < nc_; ++s) {
+                while (layer_[s] == 0 && count(s) > target[s] && augment(s, target)) {}
             }
         }
     }
 
-    int forward_path(int c0, const std::vector<int64_t>& target) {
-        ++search_;
-        queue_.assign(1, c0);
-        seen_[c0] = search_;
+    // A breadth-first search from every component above its target at once, layer by layer, until a layer holds a
+    // component below its target (`last_`); false when none is reachable. Components it does not reach keep -1.
+    bool layer(const std::vector<int64_t>& target) {
+        std::fill(layer_.begin(), layer_.end(), -1);
+        queue_.clear();
+        for (int c = 0; c < nc_; ++c) {
+            if (count(c) > target[c]) {
+                layer_[c] = 0;
+                queue_.push_back(c);
+            }
+        }
+        last_ = -1;
         for (size_t qi = 0; qi < queue_.size(); ++qi) {
             const int x = queue_[qi];
+            if (layer_[x] == last_) break;   // the last layer is reached, not searched from
             for (int v : members_[x]) {
-                const int64_t s = support_offsets_[v], e = support_offsets_[v + 1];
-                for (int64_t i = s; i < e; ++i) {
+                for (int64_t i = support_offsets_[v]; i < support_offsets_[v + 1]; ++i) {
                     const int y = support_comps_[i];
-                    if (!support_positive_[i] || seen_[y] == search_) continue;
-                    seen_[y] = search_;
-                    from_comp_[y] = x;
-                    via_unit_[y] = v;
-                    via_pos_[y] = static_cast<int>(i - s);
-                    if (count(y) < target[y]) return y;
+                    if (!support_positive_[i] || layer_[y] >= 0) continue;
+                    layer_[y] = layer_[x] + 1;
+                    if (count(y) < target[y]) last_ = layer_[y];
                     queue_.push_back(y);
                 }
             }
         }
-        return -1;
+        return last_ >= 0;
     }
 
-    // While a component holds fewer than its floor, a backward search through the units that could move into it finds
-    // a component above its floor, and moving the chain brings one unit in.
-    void fill_to(const std::vector<int64_t>& lo) {
-        std::vector<std::vector<std::pair<int, int>>> into(nc_);   // component -> (unit, candidate position)
-        for (int ui = 0; ui < units_.n_units(); ++ui) {
-            const int64_t s = support_offsets_[ui];
-            for (int64_t i = s; i < support_offsets_[ui + 1]; ++i)
-                if (support_positive_[i]) into[support_comps_[i]].emplace_back(ui, static_cast<int>(i - s));
-        }
-        for (int c0 = 0; c0 < nc_; ++c0) {
-            while (count(c0) < lo[c0]) {
-                const int found = backward_path(c0, lo, into);
-                if (found < 0) break;
-                for (int x = found; x != c0;) {
-                    const int y = from_comp_[x];
-                    move(via_unit_[x], via_pos_[x], y);
-                    x = y;
-                }
-            }
-        }
-    }
-
-    int backward_path(int c0, const std::vector<int64_t>& lo, const std::vector<std::vector<std::pair<int, int>>>& into) {
-        ++search_;
-        queue_.assign(1, c0);
-        seen_[c0] = search_;
-        for (size_t qi = 0; qi < queue_.size(); ++qi) {
-            const int y = queue_[qi];
-            for (const auto& [v, pos] : into[y]) {
-                if (choice_[v] < 0) continue;
-                const int x = chosen_[v];
-                if (seen_[x] == search_) continue;
-                seen_[x] = search_;
-                from_comp_[x] = y;        // v moves x -> y
-                via_unit_[x] = v;
-                via_pos_[x] = pos;
-                if (count(x) > lo[x]) return x;
-                queue_.push_back(x);
+    // Component x's next edge into the layer after its own, from its arc on (a member and a candidate position), or -1
+    // once its members are spent. The arc stays on the edge it returns, so the phase reads each edge once.
+    int next_edge(int x) {
+        const std::vector<int>& members = members_[x];
+        const int next = layer_[x] + 1;
+        for (; arc_unit_[x] < static_cast<int>(members.size()); ++arc_unit_[x], arc_pos_[x] = 0) {
+            const int64_t s = support_offsets_[members[arc_unit_[x]]];
+            const int k = static_cast<int>(support_offsets_[members[arc_unit_[x]] + 1] - s);
+            for (; arc_pos_[x] < k; ++arc_pos_[x]) {
+                const int64_t i = s + arc_pos_[x];
+                if (support_positive_[i] && layer_[support_comps_[i]] == next) return support_comps_[i];
             }
         }
         return -1;
+    }
+
+    // One path from component s down the layers to a component below its target, its units moved; false when s
+    // reaches none. A component that leads to none is closed for the phase (layer -1). Each component on the path
+    // gives up the unit at its arc, and the member that takes that unit's place is read from the same arc.
+    bool augment(int s, const std::vector<int64_t>& target) {
+        path_.assign(1, s);
+        while (!path_.empty()) {
+            const int x = path_.back();
+            const int y = next_edge(x);
+            if (y < 0) {
+                layer_[x] = -1;
+                path_.pop_back();
+                continue;
+            }
+            if (layer_[y] < last_) {
+                path_.push_back(y);
+                continue;
+            }
+            if (count(y) >= target[y]) {   // in the last layer and already full
+                layer_[y] = -1;
+                continue;
+            }
+            path_.push_back(y);
+            for (size_t i = path_.size() - 1; i-- > 0;) {
+                const int from = path_[i];
+                move(members_[from][arc_unit_[from]], arc_pos_[from], path_[i + 1]);
+                arc_pos_[from] = 0;
+            }
+            return true;
+        }
+        return false;
     }
 
     UnitPosteriors& units_;
@@ -358,10 +366,11 @@ private:
     std::vector<int64_t> support_offsets_;
     std::vector<int32_t> support_comps_;
     std::vector<bool> support_positive_;
-    // the repair's state: each component's units, each unit's place among them, and the searches' marks
+    // the repair's state: each component's units and each unit's place among them; a phase's layers (`last_` the
+    // layer holding a component below target), each component's arc (a member and a candidate position) and a path
     std::vector<std::vector<int>> members_;
-    std::vector<int> slot_, seen_, via_unit_, via_pos_, from_comp_, queue_;
-    int search_ = 0;
+    std::vector<int> slot_, layer_, arc_unit_, arc_pos_, queue_, path_;
+    int last_ = -1;
 };
 
 // The accumulators every locus's assignment adds into: the per-transcript count matrix (n_transcripts, n_cols), the
