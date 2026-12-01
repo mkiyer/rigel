@@ -53,7 +53,7 @@ void read_soft_clips(const bam1_t* b, int32_t& lead, int32_t& trail) {
     if (first < last && bam_cigar_op(cigar[first]) == BAM_CHARD_CLIP) ++first;
     if (last > first && bam_cigar_op(cigar[last]) == BAM_CHARD_CLIP) --last;
     if (bam_cigar_op(cigar[first]) == BAM_CSOFT_CLIP) lead = bam_cigar_oplen(cigar[first]);
-    if (bam_cigar_op(cigar[last]) == BAM_CSOFT_CLIP) trail = bam_cigar_oplen(cigar[last]);
+    if (last > first && bam_cigar_op(cigar[last]) == BAM_CSOFT_CLIP) trail = bam_cigar_oplen(cigar[last]);
 }
 
 /// The CIGAR's aligned blocks and junctions. A deletion lies inside a block, since it occupies reference positions;

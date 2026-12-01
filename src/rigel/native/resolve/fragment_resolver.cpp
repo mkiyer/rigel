@@ -3,6 +3,9 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <limits>
+#include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
 
@@ -33,38 +36,123 @@ int32_t FragmentResolver::installed_ref_id(const std::string& ref, const char* b
     return it->second;
 }
 
+namespace {
+
+void validate_csr(const char* builder, size_t n_rows, const std::vector<int32_t>& offsets, size_t data_size) {
+    if (offsets.size() != n_rows + 1)
+        throw std::invalid_argument(std::string(builder) + ": offsets length (" + std::to_string(offsets.size()) +
+                                    ") must be n + 1 (" + std::to_string(n_rows + 1) + ")");
+    if (offsets[0] != 0)
+        throw std::invalid_argument(std::string(builder) + ": offsets must start at 0, got " +
+                                    std::to_string(offsets[0]));
+    for (size_t i = 0; i < n_rows; ++i) {
+        if (offsets[i + 1] < offsets[i])
+            throw std::invalid_argument(std::string(builder) + ": offsets are not non-decreasing at index " +
+                                        std::to_string(i));
+    }
+    if (static_cast<size_t>(offsets.back()) > data_size)
+        throw std::invalid_argument(std::string(builder) + ": final offset (" + std::to_string(offsets.back()) +
+                                    ") exceeds data length (" + std::to_string(data_size) + ")");
+}
+
+}  // namespace
+
 void FragmentResolver::build_overlap_index(const std::vector<std::string>& refs, const std::vector<int32_t>& starts,
                                            const std::vector<int32_t>& ends, const std::vector<int32_t>& iv_types,
                                            const std::vector<int32_t>& tset_data,
                                            const std::vector<int32_t>& tset_offsets) {
     const size_t n = refs.size();
-    for (const auto& ref : refs) installed_ref_id(ref, "build_overlap_index");
+    if (starts.size() != n || ends.size() != n || iv_types.size() != n)
+        throw std::invalid_argument("build_overlap_index: refs, starts, ends and iv_types must have equal length");
+    if (n > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+        throw std::invalid_argument("build_overlap_index: too many intervals");
+    validate_csr("build_overlap_index", n, tset_offsets, tset_data.size());
+    for (size_t i = 0; i < n; ++i) {
+        installed_ref_id(refs[i], "build_overlap_index");
+        if (starts[i] < 0)
+            throw std::invalid_argument("build_overlap_index: negative interval start at index " + std::to_string(i));
+        if (starts[i] > ends[i])
+            throw std::invalid_argument("build_overlap_index: interval start exceeds end at index " +
+                                        std::to_string(i));
+    }
+    for (int32_t t : tset_data) {
+        if (t < 0)
+            throw std::invalid_argument("build_overlap_index: negative transcript index " + std::to_string(t));
+    }
 
-    cr_ = cr_init();
-    for (size_t i = 0; i < n; i++) cr_add(cr_, refs[i].c_str(), starts[i], ends[i], static_cast<int32_t>(i));
-    cr_index(cr_);
+    std::vector<int8_t> new_iv_type(n);
+    for (size_t i = 0; i < n; ++i) new_iv_type[i] = static_cast<int8_t>(iv_types[i]);
+    std::vector<int32_t> new_t_set_data = tset_data;
+    std::vector<int32_t> new_t_set_offsets = tset_offsets;
 
-    iv_type_.resize(n);
-    for (size_t i = 0; i < n; i++) iv_type_[i] = static_cast<int8_t>(iv_types[i]);
-    t_set_data_ = tset_data;
-    t_set_offsets_ = tset_offsets;
+    std::unique_ptr<cgranges_t, decltype(&cr_destroy)> new_cr(cr_init(), &cr_destroy);
+    if (!new_cr) throw std::bad_alloc();
+    for (size_t i = 0; i < n; ++i)
+        cr_add(new_cr.get(), refs[i].c_str(), starts[i], ends[i], static_cast<int32_t>(i));
+    cr_index(new_cr.get());
+
+    if (cr_) cr_destroy(cr_);
+    cr_ = new_cr.release();
+    iv_type_.swap(new_iv_type);
+    t_set_data_.swap(new_t_set_data);
+    t_set_offsets_.swap(new_t_set_offsets);
 }
 
 void FragmentResolver::build_sj_map(const std::vector<std::string>& refs, const std::vector<int32_t>& starts,
                                     const std::vector<int32_t>& ends, const std::vector<int32_t>& strands,
                                     const std::vector<int32_t>& tset_data, const std::vector<int32_t>& tset_offsets) {
-    sj_map_data_ = tset_data;
-    for (size_t i = 0; i < refs.size(); i++) {
-        const SJKey key{installed_ref_id(refs[i], "build_sj_map"), starts[i], ends[i], strands[i]};
-        sj_map_[key] = {tset_offsets[i], tset_offsets[i + 1] - tset_offsets[i]};
+    const size_t n = refs.size();
+    if (starts.size() != n || ends.size() != n || strands.size() != n)
+        throw std::invalid_argument("build_sj_map: refs, starts, ends and strands must have equal length");
+    validate_csr("build_sj_map", n, tset_offsets, tset_data.size());
+    std::vector<int32_t> ref_ids(n);
+    for (size_t i = 0; i < n; ++i) {
+        ref_ids[i] = installed_ref_id(refs[i], "build_sj_map");
+        if (starts[i] < 0)
+            throw std::invalid_argument("build_sj_map: negative junction start at index " + std::to_string(i));
+        if (starts[i] > ends[i])
+            throw std::invalid_argument("build_sj_map: junction start exceeds end at index " + std::to_string(i));
     }
+    for (int32_t t : tset_data) {
+        if (t < 0) throw std::invalid_argument("build_sj_map: negative transcript index " + std::to_string(t));
+    }
+
+    std::unordered_map<SJKey, std::pair<int32_t, int32_t>, SJKeyHash> new_sj_map;
+    new_sj_map.reserve(n);
+    std::vector<int32_t> new_sj_map_data = tset_data;
+    for (size_t i = 0; i < n; ++i) {
+        const SJKey key{ref_ids[i], starts[i], ends[i], strands[i]};
+        new_sj_map[key] = {tset_offsets[i], tset_offsets[i + 1] - tset_offsets[i]};
+    }
+    sj_map_.swap(new_sj_map);
+    sj_map_data_.swap(new_sj_map_data);
 }
 
 void FragmentResolver::build_exon_index(const std::vector<int32_t>& offsets, const std::vector<int32_t>& starts,
                                         const std::vector<int32_t>& ends) {
-    exon_offsets_ = offsets;
-    exon_starts_ = starts;
-    exon_ends_ = ends;
+    if (starts.size() != ends.size())
+        throw std::invalid_argument("build_exon_index: starts and ends must have equal length");
+    if (offsets.empty()) {
+        if (!starts.empty())
+            throw std::invalid_argument("build_exon_index: offsets cannot be empty when exons are present");
+        exon_offsets_.clear();
+        exon_starts_.clear();
+        exon_ends_.clear();
+        return;
+    }
+    validate_csr("build_exon_index", offsets.size() - 1, offsets, starts.size());
+    for (size_t i = 0; i < starts.size(); ++i) {
+        if (starts[i] < 0)
+            throw std::invalid_argument("build_exon_index: negative exon start at index " + std::to_string(i));
+        if (starts[i] > ends[i])
+            throw std::invalid_argument("build_exon_index: exon start exceeds end at index " + std::to_string(i));
+    }
+    std::vector<int32_t> new_offsets = offsets;
+    std::vector<int32_t> new_starts = starts;
+    std::vector<int32_t> new_ends = ends;
+    exon_offsets_.swap(new_offsets);
+    exon_starts_.swap(new_starts);
+    exon_ends_.swap(new_ends);
 }
 
 int32_t FragmentResolver::ref_id(const char* name) const {
@@ -263,16 +351,33 @@ void uncovered_stretches(int32_t ref_id, int32_t lo, int32_t hi, const std::vect
     if (cur < hi) out.push_back({ref_id, cur, hi});
 }
 
-/// The total length of the distinct introns in ``cut``, which it sorts.
-int64_t distinct_intron_length(std::vector<IntronBlock>& cut) {
-    std::sort(cut.begin(), cut.end(), [](const IntronBlock& x, const IntronBlock& y) {
-        return x.start != y.start ? x.start < y.start : x.end < y.end;
-    });
-    int64_t total = 0;
-    for (size_t i = 0; i < cut.size(); ++i)
-        if (i == 0 || cut[i].start != cut[i - 1].start || cut[i].end != cut[i - 1].end)
-            total += cut[i].end - cut[i].start;
-    return total;
+/// The length of [lo, hi) less the union of ``skips`` and ``cut`` clipped to [lo, hi), matching `path_length`.
+int64_t length_less_introns(int32_t lo, int32_t hi, const std::vector<std::pair<int32_t, int32_t>>& skips,
+                            const std::vector<IntronBlock>& cut,
+                            std::vector<std::pair<int64_t, int64_t>>& intervals) {
+    intervals.clear();
+    intervals.reserve(skips.size() + cut.size());
+    for (const auto& [s, e] : skips) intervals.emplace_back(s, e);
+    for (const auto& x : cut) intervals.emplace_back(x.start, x.end);
+    std::sort(intervals.begin(), intervals.end());
+    int64_t removed = 0;
+    int64_t run_s = 0, run_e = 0;
+    bool open = false;
+    for (const auto& [raw_s, raw_e] : intervals) {
+        const int64_t s = std::max<int64_t>(raw_s, lo);
+        const int64_t e = std::min<int64_t>(raw_e, hi);
+        if (e <= s) continue;
+        if (open && s <= run_e) {
+            run_e = std::max(run_e, e);
+        } else {
+            if (open) removed += run_e - run_s;
+            run_s = s;
+            run_e = e;
+            open = true;
+        }
+    }
+    if (open) removed += run_e - run_s;
+    return static_cast<int64_t>(hi) - lo - removed;
 }
 
 }  // namespace
@@ -326,7 +431,7 @@ int32_t FragmentResolver::validate_pair(int32_t ref_id, const PairMate& f, const
         auto& cut = scratch.pair_cut;
         cut.clear();
         for (const GapBlock& g : stretches) collect_transcript_introns_in_gap(t, g, K, STRAND_NONE, cut);
-        if (in_range(length - distinct_intron_length(cut))) return HIT_USABLE;
+        if (in_range(length_less_introns(lo, hi, skips, cut, scratch.path_introns))) return HIT_USABLE;
     }
     return HIT_LENGTH;
 }
@@ -372,7 +477,7 @@ void FragmentResolver::query_blocks(const std::vector<ExonBlock>& exons, Resolve
         const ExonBlock& eb = exons[bi];
         out.align_strand |= eb.strand;
         out.read_length += eb.end - eb.start;
-        if (eb.ref_id < 0 || eb.ref_id >= static_cast<int32_t>(id_to_ref_.size())) continue;
+        if (!cr_ || eb.ref_id < 0 || eb.ref_id >= static_cast<int32_t>(id_to_ref_.size())) continue;
 
         auto& block_exon_t = scratch.exon_t_sets[bi];
         auto& block_transcript_t = scratch.transcript_t_sets[bi];
@@ -414,9 +519,12 @@ void FragmentResolver::add_nascent_spans(const std::vector<ExonBlock>& exons, Re
     sort_unique(scratch.nascent_t);
 
     for (int32_t span : scratch.nascent_t) {
+        if (!in_exon_index(span)) continue;
+        const int32_t first = exon_offsets_[span];
+        if (first >= exon_offsets_[span + 1]) continue;
         // A synthetic span has one exon by construction.
-        const int32_t ns = exon_starts_[exon_offsets_[span]];
-        const int32_t ne = exon_ends_[exon_offsets_[span]];
+        const int32_t ns = exon_starts_[first];
+        const int32_t ne = exon_ends_[first];
         int32_t bp = 0;
         for (const auto& eb : exons) {
             const int32_t lo = std::max(eb.start, ns), hi = std::min(eb.end, ne);

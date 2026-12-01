@@ -190,9 +190,9 @@ def spill_chunk(chunk: FinalizedChunk, path: Path) -> None:
     for column, (name, _dtype) in _CANDIDATE_ARRAYS.items():
         columns[column] = pa.ListArray.from_arrays(chunk.t_offsets, getattr(chunk, name))
     if chunk.place_offsets is not None:
-        place_offsets = chunk.place_offsets.astype(np.int32)
+        place_offsets = np.asarray(chunk.place_offsets, dtype=np.int64)
         for name in _PLACE_ARRAYS:
-            columns[name] = pa.ListArray.from_arrays(place_offsets, getattr(chunk, name))
+            columns[name] = pa.LargeListArray.from_arrays(place_offsets, getattr(chunk, name))
     pf.write_feather(pa.table(columns), str(path), compression="lz4")
 
 
@@ -469,7 +469,7 @@ class FragmentBuffer:
 
     # -- Cleanup --------------------------------------------------------------
 
-    def cleanup(self) -> None:
+    def cleanup(self, *, raise_errors: bool = True) -> None:
         """Wait for pending spills, then stop the writer, which removes the spill directory."""
         error: RuntimeError | None = None
         try:
@@ -479,10 +479,12 @@ class FragmentBuffer:
         finally:
             self._stop_spill_writer()
         if error is not None:
-            raise error
+            if raise_errors:
+                raise error
+            logger.error("Spill error during cleanup while unwinding an exception: %s", error)
 
     def __enter__(self):
         return self
 
-    def __exit__(self, *exc):
-        self.cleanup()
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.cleanup(raise_errors=exc_type is None)

@@ -335,13 +335,9 @@ def _fill_locus_ids(annotations: AnnotationTable, locus_id_per_transcript: np.nd
     gDNA stays -1."""
     n = annotations.size
     best_tid = annotations.best_tid[:n]
-    from_tid = np.where(
-        best_tid >= 0,
-        locus_id_per_transcript[np.clip(best_tid, 0, None)],
-        -1,
-    )
-    current = annotations.locus_id[:n]
-    annotations.locus_id[:n] = np.where(current >= 0, current, from_tid)
+    need = (annotations.locus_id[:n] < 0) & (best_tid >= 0)
+    if need.any():
+        annotations.locus_id[:n][need] = locus_id_per_transcript[best_tid[need]]
 
 
 def _check_against_the_scan(summary: dict, stats, output_path: str) -> None:

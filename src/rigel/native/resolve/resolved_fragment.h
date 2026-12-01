@@ -107,6 +107,10 @@ public:
     }
 
     void append(const ResolvedFragment& r, int64_t frag_id) {
+        if (r.t_inds.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()) - t_indices_.size()) {
+            throw std::runtime_error("Fragment buffer column 't_offsets' cannot store " +
+                                     std::to_string(t_indices_.size() + r.t_inds.size()) + " entries as int32");
+        }
         splice_type_.push_back(static_cast<uint8_t>(r.splice_type));
         align_strand_.push_back(static_cast<uint8_t>(r.align_strand));
         ambig_strand_.push_back(static_cast<uint8_t>(r.ambig_strand));

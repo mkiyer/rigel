@@ -1147,3 +1147,639 @@ def test_a_pass_built_with_other_settings_inside_a_run_leaves_the_run_alone(tmp_
         ),
     )
     assert tagged.exists()
+
+
+def test_fill_locus_ids_handles_empty_transcript_index_and_masks_assigned():
+    """``_fill_locus_ids`` must never eagerly gather on masked or empty transcript tables."""
+    from rigel.annotate import _fill_locus_ids
+
+    tbl = AnnotationTable.create(4)
+    tbl.add_batch(
+        frag_ids=np.array([0, 1, 2], dtype=np.int64),
+        best_tids=np.array([-1, -1, -1], dtype=np.int32),
+        best_gids=np.array([-1, -1, -1], dtype=np.int32),
+        tx_flags=np.full(3, AF_GDNA_INTERGENIC, dtype=np.uint8),
+        posteriors=np.ones(3, dtype=np.float32),
+        frag_classes=np.full(3, -1, dtype=np.int8),
+        n_candidates=np.zeros(3, dtype=np.int32),
+    )
+    _fill_locus_ids(tbl, np.zeros(0, dtype=np.int32))
+    np.testing.assert_array_equal(tbl.locus_id[:3], [-1, -1, -1])
+
+    tbl2 = AnnotationTable.create(4)
+    tbl2.add_batch(
+        frag_ids=np.array([0, 1, 2], dtype=np.int64),
+        best_tids=np.array([1, 0, -1], dtype=np.int32),
+        best_gids=np.array([0, 0, -1], dtype=np.int32),
+        tx_flags=np.array([AF_ANNOTATED, AF_ANNOTATED, AF_GDNA_INTERGENIC], dtype=np.uint8),
+        posteriors=np.ones(3, dtype=np.float32),
+        frag_classes=np.zeros(3, dtype=np.int8),
+        n_candidates=np.ones(3, dtype=np.int32),
+        locus_ids=np.array([7, -1, -1], dtype=np.int32),
+    )
+    _fill_locus_ids(tbl2, np.array([3, 9], dtype=np.int32))
+    np.testing.assert_array_equal(tbl2.locus_id[:3], [7, 3, -1])
+
+
+def _shared_mate_index(tmp_path):
+    """Two transcripts sharing [1000, 1200): T_spliced has intron [1200, 1400), T_unspliced spans [1000, 1350)."""
+    from _index_builder import build_index
+
+    gtf = (
+        'chr1\tt\texon\t1001\t1200\t.\t+\t.\tgene_id "g_spl"; transcript_id "T_spliced";\n'
+        'chr1\tt\texon\t1401\t1600\t.\t+\t.\tgene_id "g_spl"; transcript_id "T_spliced";\n'
+        'chr1\tt\texon\t1001\t1350\t.\t+\t.\tgene_id "g_unspl"; transcript_id "T_unspliced";\n'
+    )
+    idx_dir = tmp_path / "idx"
+    idx_dir.mkdir()
+    return build_index(idx_dir, gtf, {"chr1": 5000})
+
+
+def _write_shared_mate_annotated(tmp_path, index, records, winner_tid_name="T_unspliced"):
+    import pysam
+    from rigel.annotate import _tag_strings
+    from rigel.buffer import FRAG_MULTIMAPPER
+    from rigel.native import BamAnnotationWriter
+
+    in_bam = tmp_path / "in.bam"
+    header = {
+        "HD": {"VN": "1.6", "SO": "queryname"},
+        "SQ": [{"SN": "chr1", "LN": 5000}],
+    }
+    with pysam.AlignmentFile(str(in_bam), "wb", header=header) as f:
+        for r in records:
+            f.write(r)
+    out_bam = tmp_path / "out.bam"
+    row = index.t_df.loc[index.t_df["t_id"] == winner_tid_name].iloc[0]
+    best_tid = int(row["t_index"])
+    best_gid = int(row["g_index"])
+
+    writer = BamAnnotationWriter(index.resolver, "auto", True, True, 1000, 0)
+    writer.write(
+        str(in_bam),
+        str(out_bam),
+        np.array([0], dtype=np.int64),
+        np.array([best_tid], dtype=np.int32),
+        np.array([best_gid], dtype=np.int32),
+        np.array([AF_ANNOTATED], dtype=np.uint8),
+        np.array([0.9], dtype=np.float32),
+        np.array([FRAG_MULTIMAPPER], dtype=np.int8),
+        np.array([2], dtype=np.int32),
+        np.array([0], dtype=np.int32),
+        _tag_strings(index.t_df["t_id"].values),
+        _tag_strings(index.g_df["g_id"].values),
+        _tag_strings(index.g_df["g_name"].values),
+    )
+    with pysam.AlignmentFile(str(out_bam), "rb") as f:
+        return list(f.fetch(until_eof=True))
+
+
+def test_shared_mate_multimapper_two_physical_r1_copies_preserve_winner_tags_and_order(tmp_path):
+    """A spliced nonwinner followed by an unspliced winner sharing R1 (two physical R1 records with
+    reciprocal mate coordinates): each physical R1 is matched to its own partner so the losing pair
+    carries ZH=(0, 0) / spliced_annot and the winning pair carries ZH=(1, 1) / unspliced, in exact
+    input record order."""
+    from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
+
+    index = _shared_mate_index(tmp_path)
+    records = [
+        record("frag0", R1_FWD, 1050, "50M", 1175, nh=2, nm=0),
+        record("frag0", R2_REV, 1175, "25M200N25M", 1050, nh=2, nm=0, xs="+"),
+        record("frag0", R1_FWD | SECONDARY, 1050, "50M", 1250, nh=2, nm=0),
+        record("frag0", R2_REV | SECONDARY, 1250, "50M", 1050, nh=2, nm=0),
+    ]
+    out = _write_shared_mate_annotated(tmp_path, index, records)
+
+    assert len(out) == 4
+    assert [(r.flag, r.reference_start) for r in out] == [
+        (r.flag, r.reference_start) for r in records
+    ]
+    assert [(r.get_tag("ZH"), r.get_tag("ZS"), r.get_tag("ZC")) for r in out] == [
+        (0, "spliced_annot", "multimapper"),
+        (0, "spliced_annot", "multimapper"),
+        (1, "unspliced", "multimapper"),
+        (1, "unspliced", "multimapper"),
+    ]
+
+
+@pytest.mark.parametrize("winner_first", [False, True], ids=["loser_first", "winner_first"])
+def test_shared_mate_multimapper_two_physical_r1_with_hi_both_orders(tmp_path, winner_first):
+    """With distinct HI tags and reciprocal mate coordinates, both input orders stamp ZH=(0, 0) on
+    the losing pair and ZH=(1, 1) on the winning pair."""
+    from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
+
+    index = _shared_mate_index(tmp_path)
+    loser = [
+        record(
+            "frag0",
+            R1_FWD | (SECONDARY if winner_first else 0),
+            1050,
+            "50M",
+            1175,
+            nh=2,
+            hi=1,
+            nm=0,
+        ),
+        record(
+            "frag0",
+            R2_REV | (SECONDARY if winner_first else 0),
+            1175,
+            "25M200N25M",
+            1050,
+            nh=2,
+            hi=1,
+            nm=0,
+            xs="+",
+        ),
+    ]
+    winner = [
+        record(
+            "frag0",
+            R1_FWD | (0 if winner_first else SECONDARY),
+            1050,
+            "50M",
+            1250,
+            nh=2,
+            hi=2,
+            nm=0,
+        ),
+        record(
+            "frag0",
+            R2_REV | (0 if winner_first else SECONDARY),
+            1250,
+            "50M",
+            1050,
+            nh=2,
+            hi=2,
+            nm=0,
+        ),
+    ]
+    records = winner + loser if winner_first else loser + winner
+    out = _write_shared_mate_annotated(tmp_path, index, records)
+
+    assert len(out) == 4
+    assert [(r.flag, r.reference_start) for r in out] == [
+        (r.flag, r.reference_start) for r in records
+    ]
+    expected_loser = [(0, "spliced_annot", "multimapper"), (0, "spliced_annot", "multimapper")]
+    expected_winner = [(1, "unspliced", "multimapper"), (1, "unspliced", "multimapper")]
+    assert [(r.get_tag("ZH"), r.get_tag("ZS"), r.get_tag("ZC")) for r in out] == (
+        expected_winner + expected_loser if winner_first else expected_loser + expected_winner
+    )
+
+
+def test_shared_mate_multimapper_identical_mate_coords_disambiguated_by_hi(tmp_path):
+    """When two R2 alignments share the exact same genomic start (different CIGARs) so both R1
+    records carry identical mpos, HI tags disambiguate physical mate ownership."""
+    from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
+
+    index = _shared_mate_index(tmp_path)
+    records = [
+        record("frag0", R1_FWD, 1050, "50M", 1175, nh=2, hi=1, nm=0),
+        record("frag0", R2_REV, 1175, "25M200N25M", 1050, nh=2, hi=1, nm=0, xs="+"),
+        record("frag0", R1_FWD | SECONDARY, 1050, "50M", 1175, nh=2, hi=2, nm=0),
+        record("frag0", R2_REV | SECONDARY, 1175, "50M", 1050, nh=2, hi=2, nm=0),
+    ]
+    out = _write_shared_mate_annotated(tmp_path, index, records)
+
+    assert len(out) == 4
+    assert [(r.flag, r.reference_start) for r in out] == [
+        (r.flag, r.reference_start) for r in records
+    ]
+    assert [(r.get_tag("ZH"), r.get_tag("ZS"), r.get_tag("ZC")) for r in out] == [
+        (0, "spliced_annot", "multimapper"),
+        (0, "spliced_annot", "multimapper"),
+        (1, "unspliced", "multimapper"),
+        (1, "unspliced", "multimapper"),
+    ]
+
+
+def test_shared_mate_multimapper_single_physical_r1_gets_winner_tags(tmp_path):
+    """When only one physical R1 record is shared by a spliced nonwinner and an unspliced winner,
+    the single R1 record receives the winning hit's ZH=1/unspliced tags, exact input order is
+    preserved, and exactly three output records are written."""
+    from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
+
+    index = _shared_mate_index(tmp_path)
+    records = [
+        record("frag0", R1_FWD, 1050, "50M", 1175, nh=2, nm=0),
+        record("frag0", R2_REV, 1175, "25M200N25M", 1050, nh=2, nm=0, xs="+"),
+        record("frag0", R2_REV | SECONDARY, 1250, "50M", 1050, nh=2, nm=0),
+    ]
+    out = _write_shared_mate_annotated(tmp_path, index, records)
+
+    assert len(out) == 3
+    assert [(r.flag, r.reference_start) for r in out] == [
+        (r.flag, r.reference_start) for r in records
+    ]
+    assert [(r.get_tag("ZH"), r.get_tag("ZS"), r.get_tag("ZC")) for r in out] == [
+        (1, "unspliced", "multimapper"),
+        (0, "spliced_annot", "multimapper"),
+        (1, "unspliced", "multimapper"),
+    ]
+
+
+def test_shared_mate_multimapper_extra_r1_alias_stays_used_and_unused_r2_is_marked(tmp_path):
+    """Three physical R1 aliases with two usable hits and one rejected R2 (too long): each usable
+    pair's mates match, the third R1 alias stays used (winner fallback on tie), the rejected R2 is
+    marked unused_alignment, and exact input record order is preserved."""
+    from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
+
+    index = _shared_mate_index(tmp_path)
+    records = [
+        record("frag0", R1_FWD, 1050, "50M", 1175, nh=3, nm=0),
+        record("frag0", R2_REV, 1175, "25M200N25M", 1050, nh=3, nm=0, xs="+"),
+        record("frag0", R1_FWD | SECONDARY, 1050, "50M", 1250, nh=3, nm=0),
+        record("frag0", R2_REV | SECONDARY, 1250, "50M", 1050, nh=3, nm=0),
+        record("frag0", R1_FWD | SECONDARY, 1050, "50M", 3500, nh=3, nm=0),
+        record("frag0", R2_REV | SECONDARY, 3500, "50M", 1050, nh=3, nm=0),
+    ]
+    out = _write_shared_mate_annotated(tmp_path, index, records)
+
+    assert len(out) == 6
+    assert [(r.flag, r.reference_start) for r in out] == [
+        (r.flag, r.reference_start) for r in records
+    ]
+    assert [(r.get_tag("ZH"), r.get_tag("ZS"), r.get_tag("ZC")) for r in out] == [
+        (0, "spliced_annot", "multimapper"),
+        (0, "spliced_annot", "multimapper"),
+        (1, "unspliced", "multimapper"),
+        (1, "unspliced", "multimapper"),
+        (1, "unspliced", "multimapper"),
+        (0, "unknown", "unused_alignment"),
+    ]
+
+
+def test_shared_mate_multimapper_leftover_primary_rep_does_not_leak_unused(tmp_path):
+    """When the primary R1 representative itself points to a rejected R2 while two secondary R1
+    aliases match the two usable hits, the unclaimed primary R1 still resolves to a used stamp
+    instead of leaking to unused_alignment."""
+    from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
+
+    index = _shared_mate_index(tmp_path)
+    records = [
+        record("frag0", R1_FWD, 1050, "50M", 3500, nh=3, nm=0),
+        record("frag0", R2_REV, 3500, "50M", 1050, nh=3, nm=0),
+        record("frag0", R1_FWD | SECONDARY, 1050, "50M", 1175, nh=3, nm=0),
+        record("frag0", R2_REV | SECONDARY, 1175, "25M200N25M", 1050, nh=3, nm=0, xs="+"),
+        record("frag0", R1_FWD | SECONDARY, 1050, "50M", 1250, nh=3, nm=0),
+        record("frag0", R2_REV | SECONDARY, 1250, "50M", 1050, nh=3, nm=0),
+    ]
+    out = _write_shared_mate_annotated(tmp_path, index, records)
+
+    assert len(out) == 6
+    assert [(r.flag, r.reference_start) for r in out] == [
+        (r.flag, r.reference_start) for r in records
+    ]
+    assert [(r.get_tag("ZH"), r.get_tag("ZS"), r.get_tag("ZC")) for r in out] == [
+        (1, "unspliced", "multimapper"),
+        (0, "unknown", "unused_alignment"),
+        (0, "spliced_annot", "multimapper"),
+        (0, "spliced_annot", "multimapper"),
+        (1, "unspliced", "multimapper"),
+        (1, "unspliced", "multimapper"),
+    ]
+
+
+@pytest.mark.parametrize("shift", [0, 1], ids=["same_r1", "shifted_r1"])
+@pytest.mark.parametrize("winner_first", [False, True], ids=["loser_first", "winner_first"])
+@pytest.mark.parametrize("with_hi", [True, False], ids=["with_hi", "without_hi"])
+def test_physical_pairs_reserved_before_inferred_cross_combinations(
+    tmp_path, shift, winner_first, with_hi
+):
+    """Observed physical pairs (reciprocal mate coordinates or matching HI) are reserved before
+    inferred Cartesian cross-combinations: when R1@1050 and R1@1051 both pair with R2@1250
+    (winning) and R2@1175 (losing), the inferred cross-combination (1050, 1250) must never steal
+    R1@1050 from its observed physical pair (1050, 1175)."""
+    from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
+
+    index = _shared_mate_index(tmp_path)
+    hi_loser = 1 if with_hi else None
+    hi_winner = 2 if with_hi else None
+    loser = [
+        record(
+            "pair",
+            R1_FWD | (SECONDARY if winner_first else 0),
+            1050,
+            "50M",
+            1175,
+            nh=2,
+            hi=hi_loser,
+            nm=0,
+        ),
+        record(
+            "pair",
+            R2_REV | (SECONDARY if winner_first else 0),
+            1175,
+            "25M200N25M",
+            1050,
+            nh=2,
+            hi=hi_loser,
+            nm=0,
+            xs="+",
+        ),
+    ]
+    winner = [
+        record(
+            "pair",
+            R1_FWD | (0 if winner_first else SECONDARY),
+            1050 + shift,
+            "50M",
+            1250,
+            nh=2,
+            hi=hi_winner,
+            nm=0,
+        ),
+        record(
+            "pair",
+            R2_REV | (0 if winner_first else SECONDARY),
+            1250,
+            "50M",
+            1050 + shift,
+            nh=2,
+            hi=hi_winner,
+            nm=0,
+        ),
+    ]
+    records = winner + loser if winner_first else loser + winner
+    out = _write_shared_mate_annotated(tmp_path, index, records)
+
+    assert len(out) == 4
+    assert [(r.flag, r.reference_start) for r in out] == [
+        (r.flag, r.reference_start) for r in records
+    ]
+    expected_loser = [(0, "spliced_annot", "multimapper"), (0, "spliced_annot", "multimapper")]
+    expected_winner = [(1, "unspliced", "multimapper"), (1, "unspliced", "multimapper")]
+    assert [(r.get_tag("ZH"), r.get_tag("ZS"), r.get_tag("ZC")) for r in out] == (
+        expected_winner + expected_loser if winner_first else expected_loser + expected_winner
+    )
+
+
+def test_extra_alias_on_winning_r2_does_not_upgrade_losing_physical_pair(tmp_path):
+    """In a shifted-R1 multimapper with an extra alias at the winning R2 location (hi=3), Phase 2
+    must not treat that extra alias as a genuinely shared-mate hit and upgrade R1@1050 (hi=1)
+    from the losing physical pair."""
+    from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
+
+    index = _shared_mate_index(tmp_path)
+    records = [
+        record("pair", R1_FWD, 1050, "50M", 1175, nh=3, hi=1, nm=0),
+        record("pair", R2_REV, 1175, "25M200N25M", 1050, nh=3, hi=1, nm=0, xs="+"),
+        record("pair", R1_FWD | SECONDARY, 1051, "50M", 1250, nh=3, hi=2, nm=0),
+        record("pair", R2_REV | SECONDARY, 1250, "50M", 1051, nh=3, hi=2, nm=0),
+        record("pair", R2_REV | SECONDARY, 1250, "50M", 1400, nh=3, hi=3, nm=0),
+    ]
+    out = _write_shared_mate_annotated(tmp_path, index, records)
+
+    assert len(out) == 5
+    assert [(r.flag, r.reference_start) for r in out] == [
+        (r.flag, r.reference_start) for r in records
+    ]
+    assert [(r.get_tag("ZH"), r.get_tag("ZS"), r.get_tag("ZC")) for r in out] == [
+        (0, "spliced_annot", "multimapper"),
+        (0, "spliced_annot", "multimapper"),
+        (1, "unspliced", "multimapper"),
+        (1, "unspliced", "multimapper"),
+        (1, "unspliced", "multimapper"),
+    ]
+
+
+def test_shared_mate_multimapper_single_physical_r1_with_distinct_hi_upgrades(tmp_path):
+    """When only one physical R1 record exists and carries HI=1 (matching the losing R2) while
+    the winning R2 carries HI=2, winner precedence still upgrades the single shared R1 to ZH=1."""
+    from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
+
+    index = _shared_mate_index(tmp_path)
+    records = [
+        record("frag0", R1_FWD, 1050, "50M", 1175, nh=2, hi=1, nm=0),
+        record("frag0", R2_REV, 1175, "25M200N25M", 1050, nh=2, hi=1, nm=0, xs="+"),
+        record("frag0", R2_REV | SECONDARY, 1250, "50M", 1050, nh=2, hi=2, nm=0),
+    ]
+    out = _write_shared_mate_annotated(tmp_path, index, records)
+
+    assert len(out) == 3
+    assert [(r.flag, r.reference_start) for r in out] == [
+        (r.flag, r.reference_start) for r in records
+    ]
+    assert [(r.get_tag("ZH"), r.get_tag("ZS"), r.get_tag("ZC")) for r in out] == [
+        (1, "unspliced", "multimapper"),
+        (0, "spliced_annot", "multimapper"),
+        (1, "unspliced", "multimapper"),
+    ]
+
+
+@pytest.mark.parametrize("unpaired_mpos", [1051, 1400], ids=["points_to_winner_r1", "stray_mpos"])
+def test_unpaired_winning_r2_does_not_clobber_losing_physical_pair(tmp_path, unpaired_mpos):
+    """With two observed physical pairs (losing R1@1050/R2@1175 and winning R1@1051/R2@1250, no HI)
+    plus an extra unpaired winning R2@1260, the template already has a winning R1 (R1@1051), so
+    Phase 2 must not upgrade R1@1050 from the losing physical pair."""
+    from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
+
+    index = _shared_mate_index(tmp_path)
+    records = [
+        record("pair", R1_FWD, 1050, "50M", 1175, nh=3, nm=0),
+        record("pair", R2_REV, 1175, "25M200N25M", 1050, nh=3, nm=0, xs="+"),
+        record("pair", R1_FWD | SECONDARY, 1051, "50M", 1250, nh=3, nm=0),
+        record("pair", R2_REV | SECONDARY, 1250, "50M", 1051, nh=3, nm=0),
+        record("pair", R2_REV | SECONDARY, 1260, "50M", unpaired_mpos, nh=3, nm=0),
+    ]
+    out = _write_shared_mate_annotated(tmp_path, index, records)
+
+    assert len(out) == 5
+    assert [(r.flag, r.reference_start) for r in out] == [
+        (r.flag, r.reference_start) for r in records
+    ]
+    assert [(r.get_tag("ZH"), r.get_tag("ZS"), r.get_tag("ZC")) for r in out] == [
+        (0, "spliced_annot", "multimapper"),
+        (0, "spliced_annot", "multimapper"),
+        (1, "unspliced", "multimapper"),
+        (1, "unspliced", "multimapper"),
+        (1, "unspliced", "multimapper"),
+    ]
+
+
+def test_one_way_mpos_physical_pairs_reserved_before_cross_combinations(tmp_path):
+    """When R1 records point to their R2 partners (mpos=1175 / 1250) and R2 records carry no mpos
+    (-1) and no HI, one-way mate pointers (score=2) still reserve both observed physical pairs in
+    Phase 1 before unbacked Cartesian cross-combinations (score=1)."""
+    from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
+
+    index = _shared_mate_index(tmp_path)
+    records = [
+        record("pair", R1_FWD, 1050, "50M", 1175, nh=2, nm=0),
+        record("pair", R2_REV, 1175, "25M200N25M", -1, nh=2, nm=0, xs="+"),
+        record("pair", R1_FWD | SECONDARY, 1051, "50M", 1250, nh=2, nm=0),
+        record("pair", R2_REV | SECONDARY, 1250, "50M", -1, nh=2, nm=0),
+    ]
+    for r in (records[1], records[3]):
+        r.next_reference_id = -1
+    out = _write_shared_mate_annotated(tmp_path, index, records)
+
+    assert len(out) == 4
+    assert [(r.flag, r.reference_start) for r in out] == [
+        (r.flag, r.reference_start) for r in records
+    ]
+    assert [(r.get_tag("ZH"), r.get_tag("ZS"), r.get_tag("ZC")) for r in out] == [
+        (0, "spliced_annot", "multimapper"),
+        (0, "spliced_annot", "multimapper"),
+        (1, "unspliced", "multimapper"),
+        (1, "unspliced", "multimapper"),
+    ]
+
+
+@pytest.mark.parametrize("winner_first", [False, True], ids=["loser_first", "winner_first"])
+def test_reserve_both_observed_pairs_at_the_same_geometry(tmp_path, winner_first):
+    """Two distinct observed physical pairs at the same geometry (1050, 1175) with HI=1 and HI=3
+    (both losing) plus one winning pair at (1051, 1250) with HI=2: global maximum-weight matching
+    must reserve BOTH observed losing pairs rather than letting the Cartesian cross-combination
+    (1050, 1250) steal HI=3."""
+    from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
+
+    index = _shared_mate_index(tmp_path)
+    losing1 = [
+        record(
+            "pair",
+            R1_FWD | (SECONDARY if winner_first else 0),
+            1050,
+            "50M",
+            1175,
+            nh=3,
+            hi=1,
+            nm=0,
+        ),
+        record(
+            "pair",
+            R2_REV | (SECONDARY if winner_first else 0),
+            1175,
+            "25M200N25M",
+            1050,
+            nh=3,
+            hi=1,
+            nm=0,
+            xs="+",
+        ),
+    ]
+    losing2 = [
+        record("pair", R1_FWD | SECONDARY, 1050, "50M", 1175, nh=3, hi=3, nm=0),
+        record(
+            "pair",
+            R2_REV | SECONDARY,
+            1175,
+            "25M200N25M",
+            1050,
+            nh=3,
+            hi=3,
+            nm=0,
+            xs="+",
+        ),
+    ]
+    winning = [
+        record(
+            "pair",
+            R1_FWD | (0 if winner_first else SECONDARY),
+            1051,
+            "50M",
+            1250,
+            nh=3,
+            hi=2,
+            nm=0,
+        ),
+        record(
+            "pair",
+            R2_REV | (0 if winner_first else SECONDARY),
+            1250,
+            "50M",
+            1051,
+            nh=3,
+            hi=2,
+            nm=0,
+        ),
+    ]
+    records = winning + losing1 + losing2 if winner_first else losing1 + winning + losing2
+    out = _write_shared_mate_annotated(tmp_path, index, records)
+
+    assert len(out) == 6
+    assert [(r.flag, r.reference_start) for r in out] == [
+        (r.flag, r.reference_start) for r in records
+    ]
+    exp_l = [(0, "spliced_annot", "multimapper"), (0, "spliced_annot", "multimapper")]
+    exp_w = [(1, "unspliced", "multimapper"), (1, "unspliced", "multimapper")]
+    assert [(r.get_tag("ZH"), r.get_tag("ZS"), r.get_tag("ZC")) for r in out] == (
+        exp_w + exp_l + exp_l if winner_first else exp_l + exp_w + exp_l
+    )
+
+
+@pytest.mark.parametrize("winner_first", [False, True], ids=["loser_first", "winner_first"])
+@pytest.mark.parametrize("n_pairs", [2, 256, 257])
+def test_unique_complete_pairing_with_partial_hit_indices(tmp_path, winner_first, n_pairs):
+    """When HI tags appear on only one mate of each pair (u0 HI=None / v0 HI=2 losing; u1 HI=1 /
+    v1 HI=None winning) with identical mate coordinates, there is a unique conflict-free complete
+    matching {(u0, v0), (u1, v1)}. Global matching must select it regardless of input order."""
+    from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
+
+    index = _shared_mate_index(tmp_path)
+    losing = [
+        record(
+            "pair",
+            R1_FWD | (SECONDARY if winner_first else 0),
+            1050,
+            "25M1I24M",
+            1175,
+            nh=n_pairs,
+            hi=None,
+            nm=0,
+        ),
+        record(
+            "pair",
+            R2_REV | (SECONDARY if winner_first else 0),
+            1175,
+            "25M200N25M",
+            1050,
+            nh=n_pairs,
+            hi=2,
+            nm=0,
+            xs="+",
+        ),
+    ]
+    winning = [
+        record(
+            "pair",
+            R1_FWD | (0 if winner_first else SECONDARY),
+            1050,
+            "50M",
+            1175,
+            nh=n_pairs,
+            hi=1,
+            nm=0,
+        ),
+        record(
+            "pair",
+            R2_REV | (0 if winner_first else SECONDARY),
+            1175,
+            "50M",
+            1050,
+            nh=n_pairs,
+            hi=None,
+            nm=0,
+        ),
+    ]
+    records = winning + losing if winner_first else losing + winning
+    # These additional pairs have known partners and cannot change the original four tags.
+    for hi in range(3, n_pairs + 1):
+        records.extend(
+            [
+                record("pair", R1_FWD | SECONDARY, 1080, "50M", 1250, nh=n_pairs, hi=hi, nm=0),
+                record("pair", R2_REV | SECONDARY, 1250, "50M", 1080, nh=n_pairs, hi=hi, nm=0),
+            ]
+        )
+    out = _write_shared_mate_annotated(tmp_path, index, records)
+
+    assert len(out) == 2 * n_pairs
+    assert [(r.flag, r.reference_start) for r in out] == [
+        (r.flag, r.reference_start) for r in records
+    ]
+    exp_l = [(0, "spliced_annot", "multimapper"), (0, "spliced_annot", "multimapper")]
+    exp_w = [(1, "unspliced", "multimapper"), (1, "unspliced", "multimapper")]
+    assert [(r.get_tag("ZH"), r.get_tag("ZS"), r.get_tag("ZC")) for r in out] == (
+        (exp_w + exp_l if winner_first else exp_l + exp_w) + exp_w * (n_pairs - 2)
+    )

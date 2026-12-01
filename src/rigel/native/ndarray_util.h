@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -28,9 +29,11 @@ nb::object owned_ndarray(std::vector<T>&& v, std::initializer_list<size_t> shape
     size_t n = 1;
     for (size_t d : shape) n *= d;
     if (n != v.size()) throw std::logic_error("owned_ndarray: the shape does not hold the vector");
-    auto* heap = new std::vector<T>(std::move(v));
-    nb::capsule owner(heap, [](void* p) noexcept { delete static_cast<std::vector<T>*>(p); });
-    return nb::ndarray<nb::numpy, Elem>(reinterpret_cast<Elem*>(heap->data()), shape, owner).cast();
+    auto heap = std::make_unique<std::vector<T>>(std::move(v));
+    auto* raw = heap.get();
+    nb::capsule owner(raw, [](void* p) noexcept { delete static_cast<std::vector<T>*>(p); });
+    heap.release();
+    return nb::ndarray<nb::numpy, Elem>(reinterpret_cast<Elem*>(raw->data()), shape, owner).cast();
 }
 
 // A vector as a numpy array of `shape`.

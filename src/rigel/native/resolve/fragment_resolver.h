@@ -115,7 +115,7 @@ private:
 
     /// The id `set_ref_names` gave a reference a builder names; throws for one it did not install.
     int32_t installed_ref_id(const std::string& ref, const char* builder) const;
-    bool in_exon_index(int32_t t) const { return t >= 0 && t + 1 < static_cast<int32_t>(exon_offsets_.size()); }
+    bool in_exon_index(int32_t t) const { return t >= 0 && static_cast<size_t>(t) + 1 < exon_offsets_.size(); }
     TranscriptIntrons introns_of(int32_t t) const;
 
     /// Does transcript ``t`` contradict the alignment? True when one of its introns overlaps the interior of an aligned

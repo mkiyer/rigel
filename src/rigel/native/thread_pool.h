@@ -10,6 +10,8 @@
 #include <exception>
 #include <functional>
 #include <mutex>
+#include <stdexcept>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -27,8 +29,11 @@ class ThreadPool {
 public:
     // A worker that fails to start stops and joins the ones already running before the failure propagates: a
     // joinable thread destroyed in the unwinding would end the process.
-    explicit ThreadPool(int n_threads) : n_workers_(n_threads - 1) {
-        workers_.reserve(n_workers_);
+    explicit ThreadPool(int n_threads) : n_workers_(n_threads > 0 ? n_threads - 1 : 0) {
+        if (n_threads < 1) {
+            throw std::invalid_argument("ThreadPool: n_threads must be >= 1, got " + std::to_string(n_threads));
+        }
+        workers_.reserve(static_cast<size_t>(n_workers_));
         try {
             for (int t = 0; t < n_workers_; ++t) workers_.emplace_back(&ThreadPool::worker_loop, this, t + 1);
         } catch (...) {
@@ -60,6 +65,7 @@ public:
         run_task(0);
         std::unique_lock<std::mutex> lk(mtx_);
         cv_done_.wait(lk, [&] { return active_workers_ == 0; });
+        task_ = nullptr;
         if (error_) std::rethrow_exception(std::exchange(error_, nullptr));
     }
 

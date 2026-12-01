@@ -1006,3 +1006,44 @@ def test_the_annotated_bam_labels_an_unannotated_splice(index, tmp_path):
     with pysam.AlignmentFile(str(out), "rb") as bam:
         tags = {(r.query_name, r.is_read1): (r.get_tag("ZF"), r.get_tag("ZC")) for r in bam}
     assert tags[("intergenic", True)] == tags[("intergenic", False)] == (0, "unannotated_splice")
+
+
+def test_witness_clips_overhanging_introns_to_fragment_bounds(tmp_path):
+    """A 5' soft-clipped mate opens an uncovered stretch at [lo, aligned_start); with K > 0 an intron
+    starting up to K bases before lo (or ending up to K bases past hi) enters the witness's cut set.
+    Only the portion inside [lo, hi) may be subtracted from the fragment length."""
+    rows = [
+        ("gC", "tLead", [(500, 1188), (1198, 1300), (2400, 2500)]),
+        ("gT", "tTrail", [(5000, 5100), (6200, 6300), (6310, 7000)]),
+    ]
+    idx_dir = tmp_path / "idx"
+    idx_dir.mkdir()
+    idx = _index(idx_dir, rows)
+
+    # Leading 5' soft-clip: lo = 1190, hi = 2470 (span 1280).
+    # Intron 1 [1188, 1198) clipped to [1190, 2470) removes 8 bp (not 10); intron 2 [1300, 2400) removes 1100.
+    # True path length = 1280 - 8 - 1100 = 172.
+    lead_pair = _pair("lead_clip", 1200, "10S50M", 2420, "50M")
+    for sub in ("lead_rej", "lead_acc", "trail_rej", "trail_acc"):
+        (tmp_path / sub).mkdir()
+    rejected = _scan(
+        tmp_path / "lead_rej", idx, lead_pair, max_frag_length=171, intron_overhang_tolerance=3
+    )
+    assert rejected.n_fragments == 0 and _rejected(rejected)["length"] == 1
+    accepted = _scan(
+        tmp_path / "lead_acc", idx, lead_pair, max_frag_length=172, intron_overhang_tolerance=3
+    )
+    assert accepted.n_fragments == 1 and sum(_rejected(accepted).values()) == 0
+
+    # Trailing 5' soft-clip on R: F at [5050, 5100), R is 50M10S at 6248 -> aligned [6248, 6298), hi = 6308.
+    # Span [5050, 6308) = 1258. Intron 1 [5100, 6200) = 1100; intron 2 [6300, 6310) clipped to [5050, 6308) = 8 (not 10).
+    # True path length = 1258 - 1100 - 8 = 150.
+    trail_pair = _pair("trail_clip", 5050, "50M", 6248, "50M10S")
+    rejected_t = _scan(
+        tmp_path / "trail_rej", idx, trail_pair, max_frag_length=149, intron_overhang_tolerance=3
+    )
+    assert rejected_t.n_fragments == 0 and _rejected(rejected_t)["length"] == 1
+    accepted_t = _scan(
+        tmp_path / "trail_acc", idx, trail_pair, max_frag_length=150, intron_overhang_tolerance=3
+    )
+    assert accepted_t.n_fragments == 1 and sum(_rejected(accepted_t).values()) == 0

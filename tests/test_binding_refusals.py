@@ -63,3 +63,115 @@ def test_the_writer_refuses_annotation_arrays_of_unequal_length(tmp_path):
     ]
     with pytest.raises(ValueError, match="not one length"):
         writer.write(str(tmp_path / "in.bam"), str(tmp_path / "out.bam"), *arrays, [], [], [])
+
+
+def test_resolver_pre_build_query_blocks_does_not_crash():
+    """Resolving a fragment on a FragmentResolver before build_overlap_index must not dereference a null tree."""
+    from types import SimpleNamespace
+    from rigel._resolve_impl.testing import resolve_fragment
+
+    resolver = FragmentResolver()
+    resolver.set_ref_names(["chr1"])
+    resolver.set_metadata(0)
+    frag = SimpleNamespace(exons=[("chr1", 100, 150, 1)], introns=[])
+    res = resolve_fragment(resolver, frag, 1000, 0)
+    assert res is not None
+    assert res.t_inds == frozenset()
+    assert res.read_length == 50
+
+
+def test_resolver_builders_refuse_malformed_csr_and_rebuild_cleanly():
+    """build_overlap_index, build_sj_map and build_exon_index validate lengths and CSR invariants, and
+    rebuilding build_overlap_index or build_sj_map replaces prior state cleanly."""
+    from types import SimpleNamespace
+    from rigel._resolve_impl.testing import resolve_fragment
+
+    r = FragmentResolver()
+    r.set_ref_names(["chr1"])
+
+    # build_overlap_index refusals
+    with pytest.raises(ValueError):
+        r.build_overlap_index(["chr1"], [0, 10], [20], [0], [0], [0, 1])
+    with pytest.raises(ValueError):
+        r.build_overlap_index(["chr1"], [0], [20], [0], [0], [0])  # offsets len != n + 1
+    with pytest.raises(ValueError):
+        r.build_overlap_index(["chr1"], [0], [20], [0], [0], [1, 1])  # non-zero start offset
+    with pytest.raises(ValueError):
+        r.build_overlap_index(
+            ["chr1", "chr1"], [0, 10], [20, 30], [0, 0], [0, 1], [0, 2, 1]
+        )  # decreasing
+    with pytest.raises(ValueError):
+        r.build_overlap_index(["chr1"], [0], [20], [0], [0], [0, 2])  # offset past data
+    with pytest.raises(ValueError):
+        r.build_overlap_index(["chr1"], [-1], [20], [0], [0], [0, 1])  # negative start
+    with pytest.raises(ValueError):
+        r.build_overlap_index(["chr1"], [20], [10], [0], [0], [0, 1])  # start > end
+    with pytest.raises(ValueError):
+        r.build_overlap_index(["chr1"], [0], [20], [0], [-1], [0, 1])  # negative t_idx
+
+    # build_sj_map refusals
+    with pytest.raises(ValueError):
+        r.build_sj_map(["chr1"], [10, 20], [30], [1], [0], [0, 1])
+    with pytest.raises(ValueError):
+        r.build_sj_map(["chr1"], [10], [30], [1], [0], [0])
+    with pytest.raises(ValueError):
+        r.build_sj_map(["chr1", "chr1"], [10, 20], [30, 40], [1, 1], [0, 1], [0, 2, 1])
+    with pytest.raises(ValueError):
+        r.build_sj_map(["chr1"], [10], [30], [1], [0], [0, 5])
+    with pytest.raises(ValueError):
+        r.build_sj_map(["chr1"], [-1], [10], [1], [0], [0, 1])  # negative start
+    with pytest.raises(ValueError):
+        r.build_sj_map(["chr1"], [30], [10], [1], [0], [0, 1])
+    with pytest.raises(ValueError):
+        r.build_sj_map(["chr1"], [10], [30], [1], [-1], [0, 1])  # negative t_idx
+
+    # build_exon_index refusals
+    with pytest.raises(ValueError):
+        r.build_exon_index([0, 1], [10, 20], [30])
+    with pytest.raises(ValueError):
+        r.build_exon_index([], [10], [30])
+    with pytest.raises(ValueError):
+        r.build_exon_index([1, 1], [10], [30])
+    with pytest.raises(ValueError):
+        r.build_exon_index([0, 2, 1], [10, 20], [30, 40])
+    with pytest.raises(ValueError):
+        r.build_exon_index([0, 3], [10], [30])
+    with pytest.raises(ValueError):
+        r.build_exon_index([0, 1], [-1], [10])  # negative start
+    with pytest.raises(ValueError):
+        r.build_exon_index([0, 1], [30], [10])
+
+    # Rebuilding build_overlap_index and build_sj_map clears old state
+    r.set_metadata(2)
+    r.build_overlap_index(["chr1"], [0], [100], [0], [0], [0, 1])
+    r.build_overlap_index(["chr1"], [200], [300], [0], [1], [0, 1])
+    frag_old = SimpleNamespace(exons=[("chr1", 10, 50, 1)], introns=[])
+    assert resolve_fragment(r, frag_old, 1000, 0).t_inds == frozenset()
+    frag_new = SimpleNamespace(exons=[("chr1", 210, 250, 1)], introns=[])
+    assert resolve_fragment(r, frag_new, 1000, 0).t_inds == frozenset({1})
+
+    r.build_sj_map(["chr1"], [50], [150], [1], [0], [0, 1])
+    r.build_sj_map(["chr1"], [250], [350], [1], [1], [0, 1])
+    frag_old_sj = SimpleNamespace(
+        exons=[("chr1", 10, 50, 1), ("chr1", 150, 190, 1)],
+        introns=[("chr1", 50, 150, 1)],
+    )
+    with pytest.raises(ValueError, match="annotated transcript"):
+        resolve_fragment(r, frag_old_sj, 1000, 0)
+
+
+def test_add_nascent_spans_guards_missing_exon_index():
+    """If nascent_parent references a span outside the exon index, resolve skips it safely."""
+    from types import SimpleNamespace
+    from rigel._resolve_impl.testing import resolve_fragment
+
+    r = FragmentResolver()
+    r.set_ref_names(["chr1"])
+    r.set_metadata(3)
+    r.build_overlap_index(["chr1"], [0], [100], [0], [0], [0, 1])
+    r.build_exon_index([0, 1], [0], [100])  # only transcript 0 is in exon index; span 2 is absent
+    r.set_nascent_parent_index([2, -1, -1])
+
+    frag = SimpleNamespace(exons=[("chr1", 10, 50, 1)], introns=[])
+    res = resolve_fragment(r, frag, 1000, 0)
+    assert res.t_inds == frozenset({0})

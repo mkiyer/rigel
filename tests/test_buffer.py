@@ -855,6 +855,58 @@ class TestFinalizer:
         assert not thread.is_alive()
         assert _spill_dirs(tmp_path) == []
 
+    def test_context_manager_preserves_body_exception_when_spill_fails(
+        self, mini_index, tmp_path, monkeypatch
+    ):
+        """If the context body raises while a background spill also failed, __exit__ must clean up
+        the writer and temp dir without masking the active body exception."""
+        failed = threading.Event()
+
+        def fail_spill(chunk, path):
+            failed.set()
+            raise OSError("simulated disk full")
+
+        monkeypatch.setattr(buffer_mod, "spill_chunk", fail_spill)
+        r = _resolve(mini_index, [_exon("chr1", 120, 180)])
+
+        with pytest.raises(ValueError, match="body failed"):
+            with FragmentBuffer(max_memory_bytes=1, spill_dir=tmp_path) as buf:
+                _inject(buf, [r] * 10, chunk_size=10)
+                assert failed.wait(timeout=5)
+                # Ensure the background thread has recorded pending.error before exiting
+                buf._chunks[0].done.wait(timeout=5)
+                raise ValueError("body failed")
+
+        assert _spill_dirs(tmp_path) == []
+
+    def test_spill_and_load_preserves_64bit_place_offsets(self, mini_index, tmp_path):
+        """Place-mass CSR columns spill as 64-bit LargeListArray and round-trip without narrowing."""
+        import pyarrow as pa
+        import pyarrow.feather as pf
+
+        acc = FragmentChunk()
+        r = _resolve(mini_index, [_exon("chr1", 120, 180)])
+        acc.append(r, 0)
+        acc.append(r, 1)
+        raw = acc.finalize()
+        raw["place_offsets"] = np.array([0, 2, 3], dtype=np.int64)
+        raw["place_kind"] = np.array([0, 1, 2], dtype=np.int8)
+        raw["place_index"] = np.array([10, 20, 30], dtype=np.int64)
+        raw["place_mass"] = np.array([0.25, 0.75, 1.0], dtype=np.float32)
+        chunk = FinalizedChunk.from_raw(raw)
+
+        spill_path = tmp_path / "chunk_places.arrow"
+        buffer_mod.spill_chunk(chunk, spill_path)
+
+        table = pf.read_table(str(spill_path))
+        assert pa.types.is_large_list(table.schema.field("place_kind").type)
+        loaded = buffer_mod.load_chunk(spill_path)
+        assert loaded.place_offsets.dtype == np.int64
+        np.testing.assert_array_equal(loaded.place_offsets, chunk.place_offsets)
+        np.testing.assert_array_equal(loaded.place_kind, chunk.place_kind)
+        np.testing.assert_array_equal(loaded.place_index, chunk.place_index)
+        np.testing.assert_array_equal(loaded.place_mass, chunk.place_mass)
+
 
 # =====================================================================
 # ResolvedFragment -- C++ object properties
