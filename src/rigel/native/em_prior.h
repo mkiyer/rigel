@@ -30,12 +30,17 @@ inline double nonnegative_finite(double x) {
     return (std::isfinite(x) && x > 0.0) ? x : 0.0;
 }
 
-// The sum of nonnegative_finite(v[i]) over the RNA components (every i but the gDNA index).
-inline double rna_sum(const double* v, int gdna_index, int n_components) {
+// Finite values strictly above `floor` (and > 0); everything at or below the floor reads as 0.
+inline double above_floor(double x, double floor) {
+    return (std::isfinite(x) && x > 0.0 && x > floor) ? x : 0.0;
+}
+
+// The sum of above_floor(v[i], floor) over the RNA components (every i but the gDNA index).
+inline double rna_sum(const double* v, int gdna_index, int n_components, double floor = 0.0) {
     double s = 0.0;
     for (int i = 0; i < n_components; ++i) {
         if (i == gdna_index) continue;
-        s += nonnegative_finite(v[i]);
+        s += above_floor(v[i], floor);
     }
     return s;
 }
@@ -52,14 +57,19 @@ inline void apply_grouped_prior_update(
     const double* carried_state,
     const AggregatePrior& aggregate_prior,
     double* out_counts,
-    int n_components)
+    int n_components,
+    double carried_floor = 0.0)
 {
     const int gdna_index = aggregate_prior.gdna_index;
     const bool has_gdna = aggregate_prior.has_gdna_candidate && gdna_index >= 0 && gdna_index < n_components;
 
-    // The RNA pool's evidence and carried totals, and its allocation weight when the caller supplies one.
+    // The RNA pool's evidence and live carried totals, and its allocation weight when the caller supplies one.
+    // Carried entries at or below `carried_floor` are dead (under VBEM, `VBEM_SQUAREM_PRIOR_FLOOR` stands in for
+    // alpha = 0) and are excluded from both the fallback total and its allocation numerator.
+    const double floor = (std::isnan(carried_floor) || carried_floor < 0.0) ? 0.0 : carried_floor;
     const double rna_count = rna_sum(raw_counts, gdna_index, n_components);
-    const double rna_carried = carried_state != nullptr ? rna_sum(carried_state, gdna_index, n_components) : 0.0;
+    const double rna_carried =
+        carried_state != nullptr ? rna_sum(carried_state, gdna_index, n_components, floor) : 0.0;
     const double* rna_prior_weight = aggregate_prior.component_rna_prior_weight;
     const double rna_weight = rna_prior_weight != nullptr ? rna_sum(rna_prior_weight, gdna_index, n_components) : 0.0;
     const bool weighted = rna_weight > EM_LOG_EPSILON;
@@ -68,7 +78,7 @@ inline void apply_grouped_prior_update(
     const double gdna_prior = has_gdna ? aggregate_prior.gdna_prior_fragments : 0.0;
     // The RNA pseudocount lands on the RNA components, so it is not gated on a gDNA component (an all-spliced locus
     // has none). It is dropped only when nothing can receive it, tested on the denominator the chosen branch divides
-    // by (the weight total, else the count, else the carried state): any other total could keep a live prior at a
+    // by (the weight total, else the count, else the live carried state): any other total could keep a live prior at a
     // locus with zero count but carried alpha (VBEM), multiply it by zero and move the gDNA:RNA split.
     double rna_prior = aggregate_prior.rna_prior_fragments;
     const double prior_recipients = weighted ? rna_weight : ((rna_count > EM_LOG_EPSILON) ? rna_count : rna_carried);
@@ -92,15 +102,16 @@ inline void apply_grouped_prior_update(
     }
 
     // Evidence weights: each RNA component's evidence scaled by rna_total / rna_count. With zero evidence, reachable
-    // under VBEM (which passes `alpha` as the carried state), the prior-only pool is shared in proportion to the
-    // carried alpha; the warm start passes nullptr and never reaches that.
+    // under VBEM (which passes `alpha` as the carried state), the prior-only pool is shared in proportion to the live
+    // carried alpha above `carried_floor`; the warm start passes nullptr and never reaches that.
     const bool by_evidence = rna_count > EM_LOG_EPSILON;
     if (!by_evidence && !(rna_carried > EM_LOG_EPSILON && carried_state != nullptr)) return;
     const double* share = by_evidence ? raw_counts : carried_state;
+    const double share_floor = by_evidence ? 0.0 : floor;
     const double inv = 1.0 / (by_evidence ? rna_count : rna_carried);
     for (int i = 0; i < n_components; ++i) {
         if (i == gdna_index) continue;
-        out_counts[i] = rna_total * nonnegative_finite(share[i]) * inv;
+        out_counts[i] = rna_total * (above_floor(share[i], share_floor) * inv);
     }
 }
 

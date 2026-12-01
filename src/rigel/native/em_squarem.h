@@ -141,9 +141,13 @@ struct LocusEM {
             return;
         }
         double alpha_sum = 0.0;
-        for (int i = 0; i < n; ++i) alpha_sum += state[i];
+        for (int i = 0; i < n; ++i) {
+            if (state[i] > VBEM_SQUAREM_PRIOR_FLOOR) alpha_sum += state[i];
+        }
         double dg_sum = digamma(std::max(alpha_sum, EM_LOG_EPSILON));
-        for (int i = 0; i < n; ++i) out[i] = digamma(std::max(state[i], EM_LOG_EPSILON)) - dg_sum - log_eff_len[i];
+        for (int i = 0; i < n; ++i) {
+            out[i] = state[i] > VBEM_SQUAREM_PRIOR_FLOOR ? digamma(state[i]) - dg_sum - log_eff_len[i] : NEG_INF;
+        }
         if (ig.idx >= 0) out[ig.idx] = intergenic_log_weight(ig, state[ig.idx]);
     }
 
@@ -160,8 +164,14 @@ struct LocusEM {
         double data = 0.0;
         for (int i = 0; i < n_components; ++i) raw_counts[i] = unambig_totals[i] + em_totals[i];
         for (int i = 0; i < n; ++i) data += raw_counts[i];
-        apply_grouped_prior_update(raw_counts.data(), state, prior, next, n);
-        if (!vbem) {
+        apply_grouped_prior_update(raw_counts.data(), state, prior, next, n, floor());
+        if (vbem) {
+            // Keep dead components on the VBEM floor so SQUAREM sees r = v = 0 on them instead of extrapolating
+            // floor * (step - 1)^2 > floor when step > 2; leave NaN untouched so clamp_to_floor counts it.
+            for (int i = 0; i < n; ++i) {
+                if (next[i] < VBEM_SQUAREM_PRIOR_FLOOR) next[i] = VBEM_SQUAREM_PRIOR_FLOOR;
+            }
+        } else {
             double total = 0.0;
             for (int i = 0; i < n; ++i) total += next[i];
             if (total > 0.0) {
@@ -240,10 +250,14 @@ struct LocusEM {
         out.theta.assign(state.begin(), state.end());
         if (vbem) {
             double total = 0.0;
-            for (int i = 0; i < n; ++i) total += state[i];
+            for (int i = 0; i < n; ++i) {
+                if (state[i] > VBEM_SQUAREM_PRIOR_FLOOR) total += state[i];
+            }
             if (total > 0.0) {
                 double inv = 1.0 / total;
                 for (int i = 0; i < n; ++i) out.theta[i] = state[i] > VBEM_SQUAREM_PRIOR_FLOOR ? state[i] * inv : 0.0;
+            } else {
+                std::fill(out.theta.begin(), out.theta.begin() + n, 0.0);
             }
         }
         if (ig.idx >= 0) {
@@ -302,6 +316,54 @@ inline void extrapolate(const LocusEM& em, const std::vector<double>& state0, co
     em.normalise(extrap, state2);
 }
 
+// Initial counts with uncovered-row seeding: when an equivalence-class row has no live starting mass on any candidate
+// that can emit it, split the row's units equally across its viable candidates so fragments are conserved even when
+// coverage weights and priors are zero, without waking unrelated transcripts.
+inline std::vector<double> seed_uncovered_viable_rows(
+    const std::vector<EmEquivClass>& ec_data,
+    const double* log_eff_len,
+    const IntergenicTerm& ig,
+    const double* init_counts,
+    int           n_components,
+    double        floor)
+{
+    const int n_locus = ig.idx >= 0 ? ig.idx : n_components;
+    std::vector<double> seeded(static_cast<size_t>(n_components), 0.0);
+    for (int c = 0; c < n_locus; ++c) {
+        seeded[c] = nonnegative_finite(init_counts[c]);
+    }
+    for (const auto& ec : ec_data) {
+        const int k = ec.k;
+        const int32_t* cidx = ec.comp_idx.data();
+        const double* ll = ec.ll_flat.data();
+        for (int i = 0; i < ec.n; ++i) {
+            bool row_has_mass = false;
+            int n_viable = 0;
+            const double* row_ll = ll + static_cast<size_t>(i) * static_cast<size_t>(k);
+            for (int j = 0; j < k; ++j) {
+                const int c = cidx[j];
+                const bool can_emit = std::isfinite(row_ll[j]) &&
+                    (c == ig.idx ? std::isfinite(ig.log_rate) : std::isfinite(log_eff_len[c]));
+                if (!can_emit) continue;
+                ++n_viable;
+                if (c == ig.idx || above_floor(init_counts[c], floor) > 0.0) {
+                    row_has_mass = true;
+                }
+            }
+            if (!row_has_mass && n_viable > 0) {
+                const double share = ec.row_units[i] / static_cast<double>(n_viable);
+                for (int j = 0; j < k; ++j) {
+                    const int c = cidx[j];
+                    if (c != ig.idx && std::isfinite(row_ll[j]) && std::isfinite(log_eff_len[c])) {
+                        seeded[c] += share;
+                    }
+                }
+            }
+        }
+    }
+    return seeded;
+}
+
 // The EM from the warm start's counts to convergence under SQUAREM: two plain steps, the extrapolation, and a
 // stabilising step per iteration, until the state changes by less than convergence_delta.
 inline EMResult run_squarem(
@@ -320,7 +382,9 @@ inline EMResult run_squarem(
     EStep estep(ec_data, pool);
     const LocusEM em{estep, log_eff_len, unambig_totals, aggregate_prior, ig, n_components, use_vbem};
     const size_t nc = static_cast<size_t>(n_components);
-    std::vector<double> state0 = em.seed(init_counts);
+    const std::vector<double> seeded =
+        seed_uncovered_viable_rows(ec_data, log_eff_len, ig, init_counts, n_components, em.floor());
+    std::vector<double> state0 = em.seed(seeded.data());
     std::vector<double> state1(nc), state2(nc), extrap(nc), next(nc), r_vec(nc), v_vec(nc), em_totals(nc, 0.0);
     EMResult out;
     SquaremStats& stats = out.stats;

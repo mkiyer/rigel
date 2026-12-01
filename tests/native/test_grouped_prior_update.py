@@ -24,7 +24,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from rigel._em_impl.testing import EM_LOG_EPSILON, apply_grouped_prior_update
+from rigel._em_impl.testing import (
+    EM_LOG_EPSILON,
+    VBEM_SQUAREM_PRIOR_FLOOR,
+    apply_grouped_prior_update,
+)
 
 _EMPTY_F64 = np.zeros(0, dtype=np.float64)
 
@@ -38,6 +42,7 @@ def _update(
     rna_prior=0.0,
     gdna_index=0,
     has_gdna=True,
+    carried_floor=0.0,
 ):
     return apply_grouped_prior_update(
         raw_counts=np.ascontiguousarray(raw, dtype=np.float64),
@@ -49,6 +54,7 @@ def _update(
         rna_prior_fragments=float(rna_prior),
         gdna_index=int(gdna_index),
         has_gdna_candidate=bool(has_gdna),
+        carried_floor=float(carried_floor),
     )
 
 
@@ -319,3 +325,176 @@ def test_the_weighted_branch_needs_no_carried_state_to_place_a_prior_only_pool()
     assert out[1] == pytest.approx(30.0, rel=1e-12)
     assert out[2] == pytest.approx(10.0, rel=1e-12)
     assert out[3] == 0.0
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# The carried-state floor: dead VBEM components never revive the RNA pool
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("n_dead", [1, 2, 5])
+def test_dead_carried_components_at_the_vbem_floor_never_revive_the_rna_pool(n_dead):
+    """Under VBEM, dead RNA components sit at ``VBEM_SQUAREM_PRIOR_FLOOR``. Summing them unfiltered made
+    2+ dead components cross ``EM_LOG_EPSILON`` while 1 dead component stayed below it; filtering carried
+    values at the solver's floor drops ``rna_prior`` for every dead-only pool regardless of size."""
+    raw = np.zeros(1 + n_dead, dtype=np.float64)
+    raw[0] = 30.0
+    carried = np.full(1 + n_dead, VBEM_SQUAREM_PRIOR_FLOOR, dtype=np.float64)
+    carried[0] = 30.0
+
+    out = _update(
+        raw,
+        carried=carried,
+        gdna_prior=30.0,
+        rna_prior=10.0,
+        carried_floor=VBEM_SQUAREM_PRIOR_FLOOR,
+    )
+    g_out, r_out = _split(out, 0)
+    assert g_out == pytest.approx(60.0, rel=1e-12)
+    assert r_out == 0.0
+    assert np.all(out[1:] == 0.0)
+
+
+@pytest.mark.parametrize(
+    "live_alpha",
+    [1.5 * VBEM_SQUAREM_PRIOR_FLOOR, 2.0 * VBEM_SQUAREM_PRIOR_FLOOR, 5.0],
+)
+def test_mixed_one_live_and_four_dead_carried_components_conserve_prior_on_the_live_one(live_alpha):
+    """When one RNA component is live above the floor and four sit at the floor, both the fallback sum and
+    the allocation numerator exclude the four dead entries: the live component receives the entire RNA prior,
+    every dead component receives exactly 0.0, and the pool sums to ``rna_count + rna_prior``."""
+    floor = VBEM_SQUAREM_PRIOR_FLOOR
+    raw = np.array([30.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    carried = np.array([30.0, live_alpha, floor, floor, floor, floor], dtype=np.float64)
+
+    out = _update(
+        raw,
+        carried=carried,
+        gdna_prior=30.0,
+        rna_prior=10.0,
+        carried_floor=floor,
+    )
+    g_out, r_out = _split(out, 0)
+    assert g_out == pytest.approx(60.0, rel=1e-12)
+    assert r_out == pytest.approx(10.0, rel=1e-12)
+    assert out[1] == pytest.approx(10.0, rel=1e-12)
+    assert np.all(out[2:] == 0.0)
+
+
+def test_mixed_multiple_live_and_dead_carried_components_preserve_live_proportions():
+    """Live carried components keep their exact proportions while dead components at the floor receive 0.0."""
+    floor = VBEM_SQUAREM_PRIOR_FLOOR
+    raw = np.array([30.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    carried = np.array([30.0, 2.0, 6.0, floor, floor, floor], dtype=np.float64)
+
+    out = _update(
+        raw,
+        carried=carried,
+        gdna_prior=30.0,
+        rna_prior=10.0,
+        carried_floor=floor,
+    )
+    g_out, r_out = _split(out, 0)
+    assert g_out == pytest.approx(60.0, rel=1e-12)
+    assert r_out == pytest.approx(10.0, rel=1e-12)
+    assert out[1] == pytest.approx(2.5, rel=1e-12)
+    assert out[2] == pytest.approx(7.5, rel=1e-12)
+    assert out[1] / out[2] == pytest.approx(2.0 / 6.0, rel=1e-12)
+    assert np.all(out[3:] == 0.0)
+
+
+def test_carried_floor_preserves_explicit_weights_live_evidence_and_map_default():
+    """Explicit ``rna_prior_weight``, positive ``raw_counts`` evidence, and MAP's zero floor are untouched."""
+    floor = VBEM_SQUAREM_PRIOR_FLOOR
+    raw_zero = np.array([30.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    carried_dead = np.array([30.0, floor, floor, floor], dtype=np.float64)
+
+    # Explicit prior weights still allocate even when every carried state sits at the floor
+    weighted = _update(
+        raw_zero,
+        carried=carried_dead,
+        weight=[0.0, 3.0, 1.0, 0.0],
+        gdna_prior=30.0,
+        rna_prior=10.0,
+        carried_floor=floor,
+    )
+    assert weighted[0] == pytest.approx(60.0, rel=1e-12)
+    assert weighted[1] == pytest.approx(7.5, rel=1e-12)
+    assert weighted[2] == pytest.approx(2.5, rel=1e-12)
+    assert weighted[3] == 0.0
+
+    # Live raw_counts evidence ignores carried_floor
+    raw_live = np.array([30.0, 2.0, 6.0, 0.0], dtype=np.float64)
+    by_ev_floored = _update(
+        raw_live, carried=carried_dead, gdna_prior=30.0, rna_prior=10.0, carried_floor=floor
+    )
+    by_ev_default = _update(
+        raw_live, carried=carried_dead, gdna_prior=30.0, rna_prior=10.0, carried_floor=0.0
+    )
+    np.testing.assert_array_equal(by_ev_floored, by_ev_default)
+
+    # Default carried_floor=0.0 (MAP): positive carried states allocate, zero stays zero
+    carried_map = np.array([30.0, 2.0, 6.0, 0.0], dtype=np.float64)
+    map_out = _update(raw_zero, carried=carried_map, gdna_prior=30.0, rna_prior=10.0)
+    assert map_out[0] == pytest.approx(60.0, rel=1e-12)
+    assert map_out[1] == pytest.approx(2.5, rel=1e-12)
+    assert map_out[2] == pytest.approx(7.5, rel=1e-12)
+    assert map_out[3] == 0.0
+
+
+def test_carried_state_nonfinite_and_negative_entries_are_ignored_with_carried_floor():
+    """``NaN``, ``+inf``, ``-inf`` and negative entries in ``carried_state`` read as 0 and neither pollute the
+    fallback sum nor receive prior mass."""
+    floor = VBEM_SQUAREM_PRIOR_FLOOR
+    raw = np.array([30.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+
+    all_invalid = np.array([30.0, np.nan, np.inf, -np.inf, -5.0, floor], dtype=np.float64)
+    out_none = _update(
+        raw, carried=all_invalid, gdna_prior=30.0, rna_prior=10.0, carried_floor=floor
+    )
+    assert np.all(np.isfinite(out_none))
+    assert out_none[0] == pytest.approx(60.0, rel=1e-12)
+    assert np.all(out_none[1:] == 0.0)
+
+    mixed = np.array([30.0, np.nan, np.inf, -np.inf, -5.0, 4.0], dtype=np.float64)
+    out_live = _update(raw, carried=mixed, gdna_prior=30.0, rna_prior=10.0, carried_floor=floor)
+    assert np.all(np.isfinite(out_live))
+    assert out_live[0] == pytest.approx(60.0, rel=1e-12)
+    assert np.all(out_live[1:5] == 0.0)
+    assert out_live[5] == pytest.approx(10.0, rel=1e-12)
+
+
+def test_carried_floor_edge_values_negative_nan_and_pos_inf():
+    """Negative and ``NaN`` floors sanitize to 0.0 (preserving ``x > 0``); ``+inf`` filters out every finite
+    carried state rather than silently sanitizing to 0.0."""
+    raw = np.array([30.0, 0.0, 0.0, 0.0], dtype=np.float64)
+    carried = np.array([30.0, 2.0, 6.0, -3.0], dtype=np.float64)
+
+    for bad_floor in (-1.0, np.nan):
+        out = _update(
+            raw, carried=carried, gdna_prior=30.0, rna_prior=10.0, carried_floor=bad_floor
+        )
+        assert out[0] == pytest.approx(60.0, rel=1e-12)
+        assert out[1] == pytest.approx(2.5, rel=1e-12)
+        assert out[2] == pytest.approx(7.5, rel=1e-12)
+        assert out[3] == 0.0
+
+    # +inf floor excludes every carried component (including large finite values and +inf itself)
+    carried_inf = np.array([30.0, 100.0, np.inf, 1e200], dtype=np.float64)
+    out_inf = _update(
+        raw, carried=carried_inf, gdna_prior=30.0, rna_prior=10.0, carried_floor=np.inf
+    )
+    assert out_inf[0] == pytest.approx(60.0, rel=1e-12)
+    assert np.all(out_inf[1:] == 0.0)
+
+
+def test_tiny_rna_prior_near_carried_floor_does_not_underflow():
+    """When a live carried component sits just above ``VBEM_SQUAREM_PRIOR_FLOOR`` and ``rna_prior`` is tiny,
+    multiplying ``share * inv`` before ``rna_total`` preserves the full prior instead of underflowing
+    ``rna_total * share`` to 0."""
+    floor = VBEM_SQUAREM_PRIOR_FLOOR
+    raw = np.array([30.0, 0.0, 0.0], dtype=np.float64)
+    carried = np.array([30.0, 1.5 * floor, floor], dtype=np.float64)
+    out = _update(raw, carried=carried, gdna_prior=30.0, rna_prior=1e-30, carried_floor=floor)
+    assert out[1] == pytest.approx(1e-30, rel=1e-12)
+    assert out[2] == 0.0
