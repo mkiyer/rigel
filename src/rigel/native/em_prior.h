@@ -103,15 +103,25 @@ inline void apply_grouped_prior_update(
 
     // Evidence weights: each RNA component's evidence scaled by rna_total / rna_count. With zero evidence, reachable
     // under VBEM (which passes `alpha` as the carried state), the prior-only pool is shared in proportion to the live
-    // carried alpha above `carried_floor`; the warm start passes nullptr and never reaches that.
+    // carried alpha above `carried_floor`; the warm start passes nullptr and never reaches that. Keep the production
+    // `x * scale` order whenever `scale = rna_total / denom` is finite, falling back to `rna_total * (x / denom)` only
+    // when a tiny carried denominator overflows `scale`.
     const bool by_evidence = rna_count > EM_LOG_EPSILON;
     if (!by_evidence && !(rna_carried > EM_LOG_EPSILON && carried_state != nullptr)) return;
     const double* share = by_evidence ? raw_counts : carried_state;
     const double share_floor = by_evidence ? 0.0 : floor;
-    const double inv = 1.0 / (by_evidence ? rna_count : rna_carried);
-    for (int i = 0; i < n_components; ++i) {
-        if (i == gdna_index) continue;
-        out_counts[i] = rna_total * (above_floor(share[i], share_floor) * inv);
+    const double denom = by_evidence ? rna_count : rna_carried;
+    const double scale = rna_total / denom;
+    if (std::isfinite(scale)) {
+        for (int i = 0; i < n_components; ++i) {
+            if (i == gdna_index) continue;
+            out_counts[i] = above_floor(share[i], share_floor) * scale;
+        }
+    } else {
+        for (int i = 0; i < n_components; ++i) {
+            if (i == gdna_index) continue;
+            out_counts[i] = rna_total * (above_floor(share[i], share_floor) / denom);
+        }
     }
 }
 

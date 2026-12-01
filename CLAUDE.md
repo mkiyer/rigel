@@ -184,7 +184,7 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-**The working-tree baseline is 4,021 passed, 0 failed, 0 skipped, 4,021 collected** (full suite, 2026-12-01).
+**The working-tree baseline is 4,213 passed, 0 failed, 0 skipped, 4,213 collected** (full suite, 2026-12-01).
 The adaptive quadrature comparison emits one SciPy roundoff warning, and the simulator's sharded test can add a
 fork DeprecationWarning when a thread is alive. Any failure is a regression.
 - Re-derive the count; never edit it by hand. Only adding or removing a test moves it.

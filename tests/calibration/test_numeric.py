@@ -71,8 +71,9 @@ def test_log_beta_span_edge_cases_and_shapes():
     np.testing.assert_allclose(res, np.log(beta_span(a, b, 0.5, 0.95)), rtol=1e-10, atol=1e-10)
     assert log_beta_span(np.empty(0), np.empty(0), 0.5, 0.95).shape == (0,)
 
-    # Singular parameters (a < 1 or b < 1) match beta_span
-    assert log_beta_span(0.5, 0.5, 0.0, 0.5) == pytest.approx(np.log(0.5), rel=1e-12)
+    # Singular parameters (a < 1 or b < 1) are rejected consistently with beta_interval_moments
+    with pytest.raises(ValueError, match="a >= 1"):
+        log_beta_span(0.5, 0.5, 0.0, 0.5)
 
 
 def test_beta_interval_moments_matches_direct_quadrature():

@@ -54,8 +54,10 @@ def _unit_leggauss(n: int, power: int) -> tuple[np.ndarray, np.ndarray, np.ndarr
 
 def _log1p_minus_x(x: np.ndarray) -> np.ndarray:
     """``log(1 + x) − x`` without cancellation for small ``|x|``."""
-    # float64 precision boundary where the 6th-order series matches log1p(x) - x to full mantissa (|x|^7 / 7 < 2e-29)
-    small = np.abs(x) < 1e-4
+    # Machine-epsilon boundary eps^(1/4) ≈ 1.22e-4 where the 6th-order series matches log1p(x) - x to full float64
+    # mantissa (|x|^7 / 7 < 6e-29).
+    cutoff = float(np.finfo(np.float64).eps) ** 0.25
+    small = np.abs(x) < cutoff
     xs = np.where(small, x, 0.0)
     poly = -xs * xs * (0.5 - xs * (1.0 / 3.0 - xs * (0.25 - xs * (0.2 - xs / 6.0))))
     return np.where(small, poly, np.log1p(np.where(small, 0.0, x)) - x)
@@ -175,8 +177,8 @@ def _beta_mode_and_window(
 
 
 def log_beta_span(a, b, x1, x2, *, nodes: int | None = None) -> np.ndarray:
-    """``log(I_x2(a, b) − I_x1(a, b))``, the log mass ``Beta(a, b)`` puts on ``[x1, x2]``, evaluated in the log domain
-    around the constrained mode so deep tails never underflow to ``−∞``."""
+    """``log(I_x2(a, b) − I_x1(a, b))``, the log mass ``Beta(a, b)`` (``a ≥ 1, b ≥ 1``) puts on ``[x1, x2]``,
+    evaluated in the log domain around the constrained mode so deep tails never underflow to ``−∞``."""
     a_arr, b_arr, x1_arr, x2_arr = np.broadcast_arrays(
         np.asarray(a, np.float64),
         np.asarray(b, np.float64),
@@ -191,39 +193,31 @@ def log_beta_span(a, b, x1, x2, *, nodes: int | None = None) -> np.ndarray:
     out = np.full(a_flat.shape, -np.inf, dtype=np.float64)
     if a_flat.size == 0:
         return out.reshape(shape)
+    if not (np.all(a_flat >= 1.0) and np.all(b_flat >= 1.0)):
+        raise ValueError("log_beta_span requires finite a >= 1 and b >= 1")
 
     full = (x1_flat <= 0.0) & (x2_flat >= 1.0)
     out[full] = 0.0
-    active = (x1_flat < x2_flat) & ~full
-    if not np.any(active):
+    active_idx = np.flatnonzero((x1_flat < x2_flat) & ~full)
+    if active_idx.size == 0:
         return out.reshape(shape)
 
-    concave = active & (a_flat >= 1.0) & (b_flat >= 1.0)
-    concave_idx = np.flatnonzero(concave)
-    if concave_idx.size > 0:
-        cal = CONSTANTS.calibration
-        n_total = int(cal.departure_quadrature_nodes if nodes is None else nodes)
-        t, wt, _, _ = _unit_leggauss(max(n_total // 2, 1), int(cal.beta_cluster_power))
-        block = int(cal.beta_quadrature_block)
-        for start in range(0, concave_idx.size, block):
-            idx = concave_idx[start : start + block]
-            ac, bc = a_flat[idx], b_flat[idx]
-            x1c, x2c = x1_flat[idx], x2_flat[idx]
-            p_star, phi_star, d_lo, d_hi = _beta_mode_and_window(ac, bc, x1c, x2c)
-            d_all = np.concatenate([d_lo[:, None] * t[None, :], d_hi[:, None] * t[None, :]], axis=1)
-            w_all = np.concatenate(
-                [(-d_lo)[:, None] * wt[None, :], d_hi[:, None] * wt[None, :]], axis=1
-            )
-            dp = _beta_delta_logpdf(ac[:, None], bc[:, None], p_star[:, None], d_all)
-            integral = np.sum(w_all * np.exp(dp), axis=1)
-            out[idx] = np.minimum(phi_star + np.log(integral), 0.0)
-
-    singular = active & ~concave
-    if np.any(singular):
-        with np.errstate(divide="ignore"):
-            out[singular] = np.log(
-                beta_span(a_flat[singular], b_flat[singular], x1_flat[singular], x2_flat[singular])
-            )
+    cal = CONSTANTS.calibration
+    n_total = int(cal.departure_quadrature_nodes if nodes is None else nodes)
+    t, wt, _, _ = _unit_leggauss(max(n_total // 2, 1), int(cal.beta_cluster_power))
+    block = int(cal.beta_quadrature_block)
+    for start in range(0, active_idx.size, block):
+        idx = active_idx[start : start + block]
+        ac, bc = a_flat[idx], b_flat[idx]
+        x1c, x2c = x1_flat[idx], x2_flat[idx]
+        p_star, phi_star, d_lo, d_hi = _beta_mode_and_window(ac, bc, x1c, x2c)
+        d_all = np.concatenate([d_lo[:, None] * t[None, :], d_hi[:, None] * t[None, :]], axis=1)
+        w_all = np.concatenate(
+            [(-d_lo)[:, None] * wt[None, :], d_hi[:, None] * wt[None, :]], axis=1
+        )
+        dp = _beta_delta_logpdf(ac[:, None], bc[:, None], p_star[:, None], d_all)
+        integral = np.sum(w_all * np.exp(dp), axis=1)
+        out[idx] = np.minimum(phi_star + np.log(integral), 0.0)
     return out.reshape(shape)
 
 
