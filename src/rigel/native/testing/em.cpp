@@ -6,10 +6,15 @@
 //   normalise_map_counts         MAP probability-share normalisation (`em_squarem.h`)
 //   state_change                 convergence L1 state change (`em_squarem.h`)
 //   fast_exp                     the E-step's exponential (`fast_exp.h`) over an array, its NEON lanes and scalar tail
+//   estep_lane_widths            the E-step lane widths this build runs on this processor (`em_estep.h`)
+//   estep_class_sums             one equivalence class's E-step column sums at one of those widths
 //   EM_LOG_EPSILON               the EM's log floor
 //   VBEM_SQUAREM_PRIOR_FLOOR     VBEM's alpha support floor
+//   POSTERIOR_BLOCK_UNITS        the units a mega-locus's assignment computes posteriors for at a time
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <vector>
 
@@ -17,6 +22,7 @@
 #include <nanobind/ndarray.h>
 
 #include "constants.h"
+#include "em_estep.h"
 #include "em_prior.h"
 #include "em_squarem.h"
 #include "fast_exp.h"
@@ -33,6 +39,56 @@ nb::object fast_exp(f64_1d inputs) {
     std::vector<double> out(inputs.data(), inputs.data() + inputs.shape(0));
     rigel::fast_exp_inplace(out.data(), out.size());
     return rigel::vec_to_ndarray(std::move(out));
+}
+
+// The lane widths the E-step runs at here: 1, the scalar code (NEON's on AArch64), always; 2 and 4 where the build
+// has the lane kernel, 4 only on a processor with AVX2.
+std::vector<int> estep_lane_widths() {
+    std::vector<int> widths{1};
+#if !RIGEL_HAS_NEON
+    widths.push_back(2);
+#if defined(__AVX2__)
+    widths.push_back(4);
+#elif defined(__x86_64__)
+    if (rigel::estep_has_avx2()) widths.push_back(4);
+#endif
+#endif
+    return widths;
+}
+
+nb::object estep_class_sums(nb::ndarray<const float, nb::ndim<2>, nb::c_contig> log_liks,
+                            rigel::Array1<int32_t> comp_idx, f64_1d row_units, f64_1d log_weights, int lanes) {
+    const std::vector<int> widths = estep_lane_widths();
+    if (std::find(widths.begin(), widths.end(), lanes) == widths.end())
+        throw std::invalid_argument("estep_class_sums: this build or processor has no E-step at that lane width");
+    rigel::EmEquivClass ec;
+    ec.n = static_cast<int>(log_liks.shape(0));
+    ec.k = static_cast<int>(log_liks.shape(1));
+    if (comp_idx.shape(0) != static_cast<size_t>(ec.k) || row_units.shape(0) != static_cast<size_t>(ec.n))
+        throw std::invalid_argument("estep_class_sums: comp_idx must be k long and row_units n long");
+    for (int j = 0; j < ec.k; ++j)
+        if (comp_idx.data()[j] < 0 || static_cast<size_t>(comp_idx.data()[j]) >= log_weights.shape(0))
+            throw std::invalid_argument("estep_class_sums: a component outside log_weights");
+    ec.comp_idx.assign(comp_idx.data(), comp_idx.data() + ec.k);
+    ec.ll_flat.assign(log_liks.data(), log_liks.data() + static_cast<size_t>(ec.n) * ec.k);
+    ec.row_units.assign(row_units.data(), row_units.data() + ec.n);
+    rigel::EStepScratch scratch(ec.k);
+    std::vector<double> sums(static_cast<size_t>(ec.k));
+    if (lanes == 1) {
+        rigel::em_step_rows<1>(ec, log_weights.data(), sums.data(), scratch);
+    }
+#if !RIGEL_HAS_NEON
+    else if (lanes == 2) {
+        rigel::em_step_rows<2>(ec, log_weights.data(), sums.data(), scratch);
+    } else {
+#if defined(__AVX2__)
+        rigel::em_step_rows<4>(ec, log_weights.data(), sums.data(), scratch);
+#elif defined(__x86_64__)
+        rigel::em_step_rows_avx2(ec, log_weights.data(), sums.data(), scratch);
+#endif
+    }
+#endif
+    return rigel::vec_to_ndarray(std::move(sums));
 }
 
 }  // namespace
@@ -121,6 +177,19 @@ void rigel::bind_testing(nb::module_ m) {
           nb::arg("before"), nb::arg("after"), nb::arg("n_locus"), nb::arg("ig_idx") = -1, nb::arg("ig_n_all") = 0.0,
           nb::arg("vbem") = true,
           "Compute L1 state change; returns +inf if a VBEM locus sum is non-finite.");
+    m.def(
+        "estep_lane_widths",
+        [] {
+            nb::list widths;
+            for (int w : estep_lane_widths()) widths.append(w);
+            return nb::tuple(widths);
+        },
+        "The E-step lane widths this build runs on this processor.");
+    m.def("estep_class_sums", &estep_class_sums, nb::arg("log_liks"), nb::arg("comp_idx"), nb::arg("row_units"),
+          nb::arg("log_weights"), nb::arg("lanes"),
+          "One class's E-step column sums at a lane width: log_liks (n, k) float32, its k components, the units each "
+          "row stands for and every component's log-weight.");
     m.attr("EM_LOG_EPSILON") = rigel::EM_LOG_EPSILON;
     m.attr("VBEM_SQUAREM_PRIOR_FLOOR") = rigel::VBEM_SQUAREM_PRIOR_FLOOR;
+    m.attr("POSTERIOR_BLOCK_UNITS") = rigel::POSTERIOR_BLOCK_UNITS;
 }

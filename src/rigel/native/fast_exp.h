@@ -73,7 +73,16 @@ inline constexpr double C11 = 2.5052108385441720e-08;     // 1/11!
 inline double fast_exp_scalar(double x) {
     if (x < detail::EXP_CUTOFF) return 0.0;
 
-    double n = std::round(x * detail::EXP_LOG2E);
+#if RIGEL_HAS_NEON
+    const double n = std::round(x * detail::EXP_LOG2E);   // one instruction on AArch64
+#else
+    // std::round's half-away-from-zero without the libm call an SSE2 build makes for it: the truncation of a
+    // non-positive argument past the cutoff (|x·log2e| < 1022) is exact, and so is the fraction it leaves
+    const double t = x * detail::EXP_LOG2E;
+    const double whole = static_cast<double>(static_cast<int32_t>(t));
+    const double frac = t - whole;
+    const double n = frac <= -0.5 ? whole - 1.0 : (frac >= 0.5 ? whole + 1.0 : whole);
+#endif
     double r = x - n * detail::EXP_LN2_HI - n * detail::EXP_LN2_LO;
 
     // Horner evaluation of exp(r) = 1 + r*(1 + r*(C2 + ...))

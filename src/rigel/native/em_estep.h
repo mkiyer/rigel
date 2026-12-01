@@ -3,9 +3,11 @@
 // The units sharing one candidate component set form an equivalence class, held as dense (n, k) matrices. Units whose
 // log-likelihood rows are identical have identical posteriors at every step, so a class holds each distinct row once,
 // with the number of units it stands for: every unit and every candidate stays in the likelihood, and the E-step's
-// arithmetic shrinks to the distinct rows. The E-step turns the components' log-weights into every row's posterior
-// and adds the weighted posteriors' column sums into the components' totals, in an order that is the same at every
-// thread count.
+// arithmetic shrinks to the distinct rows. A row is held as the scorer's floats, which every step widens exactly. The
+// E-step turns the components' log-weights into every row's posterior and adds the weighted posteriors' column sums
+// into the components' totals, in an order that is the same at every thread count. A mega-locus runs every step on
+// all its threads; the lane kernel computes a row two or four columns at a time, each lane with the scalar code's
+// operations in their order, so neither the thread count nor the lane width moves a bit.
 #pragma once
 
 #include <algorithm>
@@ -27,7 +29,7 @@ namespace rigel {
 
 struct EmEquivClass {
     std::vector<int32_t> comp_idx;   // k component indices
-    std::vector<double>  ll_flat;    // n*k log-likelihoods (row-major), each distinct row once
+    std::vector<float>   ll_flat;    // n*k log-likelihoods (row-major), each distinct row once, as the scorer's floats
     std::vector<double>  wt_flat;    // n*k coverage shares: each unit's coverage weights normalised over its
                                      // candidates (the intergenic slot excluded), summed over the units a row holds
     std::vector<double>  row_units;  // n: the units each row stands for
@@ -49,11 +51,11 @@ struct VecHash {
     }
 };
 
-// FNV-1a hash of a row of doubles, by their bit patterns.
-inline uint64_t row_hash(const double* row, int k) {
+// FNV-1a hash of a row of floats, by their bit patterns.
+inline uint64_t row_hash(const float* row, int k) {
     uint64_t h = FNV1A_OFFSET_BASIS;
     for (int j = 0; j < k; ++j) {
-        uint64_t bits;
+        uint32_t bits;
         std::memcpy(&bits, row + j, sizeof bits);
         h = fnv1a_step(h, bits);
     }
@@ -84,7 +86,8 @@ inline std::vector<EmEquivClass> build_equiv_classes(const Rows& rows, int ig_id
     std::vector<EmEquivClass> result;
     result.reserve(class_map.size());
     std::unordered_map<uint64_t, std::vector<int>> rows_by_hash;
-    std::vector<double> share, ll_row;
+    std::vector<double> share;
+    std::vector<float> ll_row;
     for (auto& [key, unit_list] : class_map) {
         const int k = static_cast<int>(key.size());
         EmEquivClass ec;
@@ -98,8 +101,8 @@ inline std::vector<EmEquivClass> build_equiv_classes(const Rows& rows, int ig_id
         int n = 0;
         for (int u : unit_list) {
             rows(u, buf);
-            for (int j = 0; j < k; ++j) ll_row[j] = buf[j].log_lik;
-            const double* ll = ll_row.data();
+            for (int j = 0; j < k; ++j) ll_row[j] = static_cast<float>(buf[j].log_lik);
+            const float* ll = ll_row.data();
             // the unit's coverage weights normalised over its candidates, the intergenic slot excluded
             double row_sum = 0.0;
             for (int j = 0; j < k; ++j)
@@ -111,7 +114,7 @@ inline std::vector<EmEquivClass> build_equiv_classes(const Rows& rows, int ig_id
             auto& bucket = rows_by_hash[row_hash(ll, k)];
             int row = -1;
             for (int r : bucket) {
-                if (std::memcmp(ec.ll_flat.data() + static_cast<size_t>(r) * k, ll, sizeof(double) * k) == 0) {
+                if (std::memcmp(ec.ll_flat.data() + static_cast<size_t>(r) * k, ll, sizeof(float) * k) == 0) {
                     row = r;
                     break;
                 }
@@ -140,19 +143,6 @@ inline std::vector<EmEquivClass> build_equiv_classes(const Rows& rows, int ig_id
               [](const EmEquivClass& a, const EmEquivClass& b) { return a.comp_idx < b.comp_idx; });
     return result;
 }
-
-// Kahan summation: O(eps) error rather than O(n·eps), for the E-step's column sums over large classes.
-struct KahanAccumulator {
-    double sum = 0.0;
-    double c = 0.0;
-
-    inline void add(double val) {
-        double y = val - c;
-        double t = sum + y;
-        c = (t - sum) - y;
-        sum = t;
-    }
-};
 
 // row[j] ← exp(row[j] − max_val) for j < k, and their sum. A whole NEON block below fast_exp's cutoff is written as
 // zeros without evaluating it.
@@ -188,52 +178,238 @@ inline double exp_shifted_sum(double* row, int k, double max_val) {
     return row_sum;
 }
 
+#if !RIGEL_HAS_NEON
+// The row's arithmetic W lanes at a time. Each lane does fast_exp_scalar's and the Kahan step's operations in their
+// order, with no contraction (no FMA is enabled for either width), and the row's maximum is exact in any order, so a
+// lane's bits are the scalar code's at either width; only the row's sum is added one column at a time, as
+// exp_shifted_sum adds it. Two lanes are the portable build's SSE2; four are AVX2's, chosen at run time.
+namespace estep_lanes {
+template <int W> struct Lanes;
+template <> struct Lanes<2> {
+    typedef double  d __attribute__((vector_size(16)));
+    typedef int64_t l __attribute__((vector_size(16)));
+    typedef float   f __attribute__((vector_size(8)));
+    typedef int32_t i __attribute__((vector_size(8)));
+};
+template <> struct Lanes<4> {
+    typedef double  d __attribute__((vector_size(32)));
+    typedef int64_t l __attribute__((vector_size(32)));
+    typedef float   f __attribute__((vector_size(16)));
+    typedef int32_t i __attribute__((vector_size(16)));
+};
+
+#define RIGEL_LANES_INLINE inline __attribute__((always_inline))
+
+template <int W>
+struct Ops {
+    using d = typename Lanes<W>::d;
+    using l = typename Lanes<W>::l;
+    using f = typename Lanes<W>::f;
+    using i = typename Lanes<W>::i;
+    static RIGEL_LANES_INLINE d load(const double* p) { d v; std::memcpy(&v, p, sizeof v); return v; }
+    static RIGEL_LANES_INLINE d load(const float* p) {
+        f v;
+        std::memcpy(&v, p, sizeof v);
+        return __builtin_convertvector(v, d);
+    }
+    static RIGEL_LANES_INLINE void store(double* p, d v) { std::memcpy(p, &v, sizeof v); }
+    static RIGEL_LANES_INLINE d splat(double x) { return d{} + x; }
+    static RIGEL_LANES_INLINE bool all(l mask) {
+        bool every = true;
+        for (int lane = 0; lane < W; ++lane) every = every && mask[lane] != 0;
+        return every;
+    }
+
+    // fast_exp_scalar on W lanes: a lane below the cutoff is computed at the cutoff and returned as 0
+    static RIGEL_LANES_INLINE d fast_exp(d x) {
+        const l under = x < splat(detail::EXP_CUTOFF);
+        const d xc = under ? splat(detail::EXP_CUTOFF) : x;
+        const d t = xc * splat(detail::EXP_LOG2E);
+        const d whole = __builtin_convertvector(__builtin_convertvector(t, i), d);
+        const d frac = t - whole;
+        const l one = (l)splat(1.0);
+        const d n = whole - (d)((frac <= splat(-0.5)) & one) + (d)((frac >= splat(0.5)) & one);
+        d r = xc - n * splat(detail::EXP_LN2_HI);
+        r = r - n * splat(detail::EXP_LN2_LO);
+        d p = splat(detail::C11);
+        p = p * r + splat(detail::C10);
+        p = p * r + splat(detail::C9);
+        p = p * r + splat(detail::C8);
+        p = p * r + splat(detail::C7);
+        p = p * r + splat(detail::C6);
+        p = p * r + splat(detail::C5);
+        p = p * r + splat(detail::C4);
+        p = p * r + splat(detail::C3);
+        p = p * r + splat(detail::C2);
+        p = p * r + splat(1.0);
+        p = p * r + splat(1.0);
+        // 2^n: n + 1.5·2^52 holds n in its low bits, and shifting those to the exponent field adds n to p's exponent
+        const l scale = (l)(n + splat(0x1.8p52)) << 52;
+        return (d)(((l)p + scale) & ~under);
+    }
+};
+}  // namespace estep_lanes
+#endif
+
+// One thread's E-step scratch, sized to the widest class: a group of rows, the class's weights, and its columns'
+// Kahan sums.
+struct EStepScratch {
+    std::vector<double> row, weight, sum, carry;
+    explicit EStepScratch(int k_max = 0)
+        : row(static_cast<size_t>(k_max) * ESTEP_ROW_GROUP), weight(static_cast<size_t>(k_max)),
+          sum(weight.size()), carry(weight.size()) {}
+};
+
 // For every row of one equivalence class: the posteriors from log_weights, normalised by log-sum-exp, times the units
-// the row stands for, with the k column sums Kahan-summed in row order into col_sums. Thread-safe: the class is read-only, each row's posteriors
-// live in a stack-local buffer, and col_sums is the caller's slot. A row no component can emit (every weight -inf)
-// is outside the model and skipped.
-inline void em_step_kernel(
-    const EmEquivClass& ec,
-    const double*     log_weights,   // [n_components]
-    double*           col_sums)      // [k], overwritten
-{
+// the row stands for, with the k column sums Kahan-summed (O(eps) error rather than O(n·eps)) in row order into
+// col_sums. Thread-safe: the class is read-only, and the scratch and col_sums are the caller's own. A row no component
+// can emit (every weight -inf) is outside the model and skipped. W lanes at a time: W = 1 is the scalar code (NEON's
+// own on AArch64); the lane kernel takes ESTEP_ROW_GROUP rows at a time, each row's sum still added in column order
+// and the rows' Kahan steps in row order.
+template <int W>
+#if !RIGEL_HAS_NEON
+inline __attribute__((always_inline))
+#else
+inline
+#endif
+void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col_sums, EStepScratch& scratch) {
+    static_assert(W == 1 || !RIGEL_HAS_NEON, "NEON builds run the E-step's NEON code, at W = 1");
     const int k = ec.k;
-    const double* ll = ec.ll_flat.data();
+    const float* ll = ec.ll_flat.data();
     const int32_t* cidx = ec.comp_idx.data();
-
-    // Row buffer: on the stack for k <= ESTEP_STACK_ROW, on the heap above it.
-    double stack_row[ESTEP_STACK_ROW];
-    std::vector<double> heap_row;
-    double* row = stack_row;
-    if (k > ESTEP_STACK_ROW) {
-        heap_row.resize(k);
-        row = heap_row.data();
+    double* w = scratch.weight.data();
+    double* sum = scratch.sum.data();
+    double* carry = scratch.carry.data();
+    for (int j = 0; j < k; ++j) {
+        w[j] = log_weights[cidx[j]];
+        sum[j] = 0.0;
+        carry[j] = 0.0;
     }
-
-    // One Kahan accumulator per column, fed in row order.
-    std::vector<KahanAccumulator> col_acc(k);
-    for (int i = 0; i < ec.n; ++i) {
-        double max_val = ll[i * k] + log_weights[cidx[0]];
-        row[0] = max_val;
-        for (int j = 1; j < k; ++j) {
-            double val = ll[i * k + j] + log_weights[cidx[j]];
-            row[j] = val;
-            if (val > max_val) max_val = val;
+    // row i's Kahan step into every column
+    const auto kahan = [&](const double* row, double scale) {
+        int j = 0;
+#if !RIGEL_HAS_NEON
+        if constexpr (W > 1) {
+            using V = estep_lanes::Ops<W>;
+            for (; j + W <= k; j += W) {
+                const typename V::d s = V::load(sum + j);
+                const typename V::d y = V::load(row + j) * V::splat(scale) - V::load(carry + j);
+                const typename V::d t = s + y;
+                V::store(carry + j, (t - s) - y);
+                V::store(sum + j, t);
+            }
         }
-        if (max_val == NEG_INF) continue;
-        const double row_sum = exp_shifted_sum(row, k, max_val);
-        if (row_sum > 0.0 && std::isfinite(row_sum)) {
-            const double scale = ec.row_units[i] / row_sum;
-            for (int c = 0; c < k; ++c) col_acc[c].add(row[c] * scale);
+#endif
+        for (; j < k; ++j) {
+            const double y = row[j] * scale - carry[j];
+            const double t = sum[j] + y;
+            carry[j] = (t - sum[j]) - y;
+            sum[j] = t;
         }
+    };
+    if constexpr (W == 1) {
+        double* row = scratch.row.data();
+        for (int i = 0; i < ec.n; ++i, ll += k) {
+            double max_val = NEG_INF;
+            for (int j = 0; j < k; ++j) {
+                const double val = static_cast<double>(ll[j]) + w[j];
+                row[j] = val;
+                if (val > max_val) max_val = val;
+            }
+            if (max_val == NEG_INF) continue;
+            const double row_sum = exp_shifted_sum(row, k, max_val);
+            if (row_sum > 0.0 && std::isfinite(row_sum)) kahan(row, ec.row_units[i] / row_sum);
+        }
+    } else {
+#if !RIGEL_HAS_NEON
+        using V = estep_lanes::Ops<W>;
+        constexpr int R = ESTEP_ROW_GROUP;
+        const int kw = k - k % W;
+        double* rows[R];
+        for (int r = 0; r < R; ++r) rows[r] = scratch.row.data() + static_cast<size_t>(r) * k;
+        for (int i0 = 0; i0 < ec.n; i0 += R) {
+            const int nr = std::min(R, ec.n - i0);
+            double max_val[R];
+            for (int r = 0; r < nr; ++r) {
+                const float* lr = ll + static_cast<size_t>(i0 + r) * k;
+                double* row = rows[r];
+                double mx = NEG_INF;
+                int j = 0;
+                if (kw > 0) {
+                    typename V::d m = V::splat(NEG_INF);
+                    for (; j < kw; j += W) {
+                        const typename V::d v = V::load(lr + j) + V::load(w + j);
+                        V::store(row + j, v);
+                        m = v > m ? v : m;
+                    }
+                    for (int lane = 0; lane < W; ++lane) mx = std::max(mx, m[lane]);
+                }
+                for (; j < k; ++j) {
+                    const double val = static_cast<double>(lr[j]) + w[j];
+                    row[j] = val;
+                    if (val > mx) mx = val;
+                }
+                max_val[r] = mx;
+                if (mx == NEG_INF) continue;
+                // the exponentials W at a time; a block wholly below the cutoff is zeros, as fast_exp gives it
+                for (j = 0; j < kw; j += W) {
+                    const typename V::d x = V::load(row + j) - V::splat(mx);
+                    if (V::all(x < V::splat(detail::EXP_CUTOFF))) V::store(row + j, V::splat(0.0));
+                    else V::store(row + j, V::fast_exp(x));
+                }
+                for (; j < k; ++j) row[j] = fast_exp_scalar(row[j] - mx);
+            }
+            // the group's sums side by side, each in column order as exp_shifted_sum adds it (a group short of R rows
+            // sums its first row again in the unused places)
+            const double* in[R];
+            for (int r = 0; r < R; ++r) in[r] = rows[r < nr ? r : 0];
+            double row_sum[R] = {};
+            for (int j = 0; j < k; ++j)
+                for (int r = 0; r < R; ++r) row_sum[r] += in[r][j];
+            for (int r = 0; r < nr; ++r) {
+                if (max_val[r] == NEG_INF) continue;
+                if (row_sum[r] > 0.0 && std::isfinite(row_sum[r]))
+                    kahan(rows[r], ec.row_units[i0 + r] / row_sum[r]);
+            }
+        }
+#endif
     }
-    for (int j = 0; j < k; ++j) col_sums[j] = col_acc[j].sum;
+    for (int j = 0; j < k; ++j) col_sums[j] = sum[j];
+}
+
+#if !RIGEL_HAS_NEON && defined(__x86_64__) && !defined(__AVX2__)
+// AVX2's four lanes where the processor has them (a portable build is compiled for SSE2's two): the same arithmetic,
+// so the same bits.
+__attribute__((target("avx2"))) inline void em_step_rows_avx2(const EmEquivClass& ec, const double* log_weights,
+                                                              double* col_sums, EStepScratch& scratch) {
+    em_step_rows<4>(ec, log_weights, col_sums, scratch);
+}
+inline bool estep_has_avx2() {
+    static const bool has = __builtin_cpu_supports("avx2");
+    return has;
+}
+#endif
+
+// One class's column sums at the widest lanes the processor has.
+inline void em_step_kernel(const EmEquivClass& ec, const double* log_weights, double* col_sums,
+                           EStepScratch& scratch) {
+#if RIGEL_HAS_NEON
+    em_step_rows<1>(ec, log_weights, col_sums, scratch);
+#elif defined(__AVX2__)
+    em_step_rows<4>(ec, log_weights, col_sums, scratch);
+#elif defined(__x86_64__)
+    if (estep_has_avx2()) em_step_rows_avx2(ec, log_weights, col_sums, scratch);
+    else em_step_rows<2>(ec, log_weights, col_sums, scratch);
+#else
+    em_step_rows<2>(ec, log_weights, col_sums, scratch);
+#endif
 }
 
 // The E-step: per-class column sums, added in class order. Each equivalence class writes its column sums to its own
 // slot, and the slots are added into em_totals in class order, so the totals are bit-identical for any thread count.
-// A class is never split across threads, since a split would re-associate its row sums. Built once per locus and
-// reused by every step.
+// A class is never split across threads, since a split would re-associate its row sums. Threaded, the classes are dealt
+// to the threads, then each thread adds a range of components' slots, each component's in class order. Built once per
+// locus and reused by every step.
 class EStep {
 public:
     // pool: the locus's threads, or nullptr to run on the caller's thread alone.
@@ -243,13 +419,21 @@ public:
         const int n_ec = static_cast<int>(ec_data.size());
         for (int i = 0; i < n_ec; ++i) slot_[i + 1] = slot_[i] + static_cast<size_t>(ec_data[i].k);
         sums_.resize(slot_[n_ec]);
-        if (pool_) deal_classes();
+        int k_max = 0;
+        for (const auto& ec : ec_data) k_max = std::max(k_max, ec.k);
+        scratch_.assign(static_cast<size_t>(pool_ ? pool_->n_threads() : 1), EStepScratch(k_max));
+        if (pool_) {
+            deal_classes();
+            index_components();
+        }
     }
 
     // Adds the posteriors' column sums into em_totals [n_components], zeroed by the caller.
     void run(const double* log_weights, double* em_totals) {
         const int n_ec = static_cast<int>(ec_data_.size());
-        auto run_class = [&](int i) { em_step_kernel(ec_data_[i], log_weights, sums_.data() + slot_[i]); };
+        auto run_class = [&](int i, int tid) {
+            em_step_kernel(ec_data_[i], log_weights, sums_.data() + slot_[i], scratch_[tid]);
+        };
         auto add_class = [&](int i) {
             const int32_t* cidx = ec_data_[i].comp_idx.data();
             const double* s = sums_.data() + slot_[i];
@@ -257,13 +441,21 @@ public:
         };
         if (pool_) {
             pool_->run_parallel([&](int tid) {
-                for (int c = thread_start_[tid]; c < thread_start_[tid + 1]; ++c) run_class(thread_classes_[c]);
+                for (int c = thread_start_[tid]; c < thread_start_[tid + 1]; ++c) run_class(thread_classes_[c], tid);
             });
-            for (int i = 0; i < n_ec; ++i) add_class(i);
+            // each component's slots in class order, its total formed as add_class forms it, a range of components to
+            // a thread
+            pool_->run_parallel([&](int tid) {
+                for (int c = comp_start_[tid]; c < comp_start_[tid + 1]; ++c) {
+                    double total = em_totals[c];
+                    for (int64_t i = comp_offsets_[c]; i < comp_offsets_[c + 1]; ++i) total += sums_[comp_slots_[i]];
+                    em_totals[c] = total;
+                }
+            });
         } else {
             // The same additions in the same order, each class's while its slot is still in cache.
             for (int i = 0; i < n_ec; ++i) {
-                run_class(i);
+                run_class(i, 0);
                 add_class(i);
             }
         }
@@ -293,11 +485,41 @@ private:
         }
     }
 
+    // Each component's slots in sums_, in class order (CSR), and each thread's range of components, about an equal
+    // share of the slots.
+    void index_components() {
+        int n_comp = 0;
+        for (const auto& ec : ec_data_)
+            for (int32_t c : ec.comp_idx) n_comp = std::max(n_comp, c + 1);
+        comp_offsets_.assign(static_cast<size_t>(n_comp) + 1, 0);
+        for (const auto& ec : ec_data_)
+            for (int32_t c : ec.comp_idx) ++comp_offsets_[c + 1];
+        for (int c = 0; c < n_comp; ++c) comp_offsets_[c + 1] += comp_offsets_[c];
+        comp_slots_.resize(static_cast<size_t>(comp_offsets_[n_comp]));
+        std::vector<int64_t> at(comp_offsets_.begin(), comp_offsets_.end() - 1);
+        for (size_t i = 0; i < ec_data_.size(); ++i)
+            for (int j = 0; j < ec_data_[i].k; ++j)
+                comp_slots_[at[ec_data_[i].comp_idx[j]]++] = static_cast<int64_t>(slot_[i]) + j;
+        const int n_threads = pool_->n_threads();
+        const int64_t total = comp_offsets_[n_comp];
+        comp_start_.assign(static_cast<size_t>(n_threads) + 1, n_comp);
+        comp_start_[0] = 0;
+        for (int t = 1; t < n_threads; ++t)
+            comp_start_[t] = static_cast<int>(
+                std::lower_bound(comp_offsets_.begin(), comp_offsets_.end(), total * t / n_threads) -
+                comp_offsets_.begin());
+    }
+
     const std::vector<EmEquivClass>& ec_data_;
     ThreadPool* pool_;
+    // threaded only: each component's slots (CSR), and thread t's components [comp_start_[t], comp_start_[t + 1])
+    std::vector<int64_t> comp_offsets_, comp_slots_;
+    std::vector<int> comp_start_;
     std::vector<size_t> slot_;   // [n_ec + 1]: class i's k sums are sums_[slot_[i], slot_[i + 1])
     std::vector<double> sums_;
-    std::vector<int> thread_start_;    // threaded only: thread t runs thread_classes_[thread_start_[t], thread_start_[t + 1])
+    std::vector<EStepScratch> scratch_;   // one per thread
+    // threaded only: thread t runs thread_classes_[thread_start_[t], thread_start_[t + 1])
+    std::vector<int> thread_start_;
     std::vector<int> thread_classes_;
 };
 
@@ -307,17 +529,18 @@ inline double marginal_data_loglik(const std::vector<EmEquivClass>& ec_data, con
     double total = 0.0;
     for (const auto& ec : ec_data) {
         const int k = ec.k;
-        const double* ll = ec.ll_flat.data();
+        const float* ll = ec.ll_flat.data();
         const int32_t* cidx = ec.comp_idx.data();
         for (int i = 0; i < ec.n; ++i) {
-            double mx = ll[i * k] + log_weights[cidx[0]];
+            double mx = static_cast<double>(ll[i * k]) + log_weights[cidx[0]];
             for (int j = 1; j < k; ++j) {
-                double v = ll[i * k + j] + log_weights[cidx[j]];
+                double v = static_cast<double>(ll[i * k + j]) + log_weights[cidx[j]];
                 if (v > mx) mx = v;
             }
             if (!(mx > NEG_INF)) continue;  // no component can emit it
             double s = 0.0;
-            for (int j = 0; j < k; ++j) s += std::exp((ll[i * k + j] + log_weights[cidx[j]]) - mx);
+            for (int j = 0; j < k; ++j)
+                s += std::exp((static_cast<double>(ll[i * k + j]) + log_weights[cidx[j]]) - mx);
             total += ec.row_units[i] * (mx + std::log(s));
         }
     }

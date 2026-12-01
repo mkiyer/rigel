@@ -118,8 +118,12 @@ static constexpr int SQUAREM_BUDGET_DIVISOR = 3;
 static constexpr double SQUAREM_BACKTRACK_SHRINK = 0.5;
 // VBEM's digamma shifts x up by ψ(x) = ψ(x + 1) − 1/x until x reaches this, where its asymptotic series is accurate.
 static constexpr double DIGAMMA_SERIES_FROM = 6.0;
-// The E-step holds a row of up to this many candidates on the stack, a longer one on the heap.
-static constexpr int ESTEP_STACK_ROW = 512;
+// The E-step's lane kernel exponentiates this many rows of a class, then adds their sums side by side: each sum is a
+// chain of dependent additions in column order, and four chains keep the adder busy where one waits on each addition.
+static constexpr int ESTEP_ROW_GROUP = 4;
+// A mega-locus's assignment computes this many units' posteriors on its threads, then reads them in order: about a
+// million candidates, 13 MB of components, columns and posteriors, a block.
+static constexpr int POSTERIOR_BLOCK_UNITS = 65536;
 // VBEM's floor: the smallest alpha a component keeps. digamma(1e-300) ≈ −1e300, so after max-subtraction the E-step
 // gives a component at the floor exactly zero responsibility and the evidence-proportional prior gives it nothing: it
 // stays dead unless it holds deterministic fragments. Only the EM's own step may put a component there, never

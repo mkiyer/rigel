@@ -297,7 +297,7 @@ struct BatchEM {
         const auto t_profiled = now();
         SplitMix64 rng = SplitMix64::stream(rng_seed, static_cast<uint64_t>(li));
         const LocusAssignment assigned = assign_posteriors(sub, rows, em.theta.data(), ig, em.data_count,
-                                                           assignment_mode, rng, sinks, unit_offsets[li]);
+                                                           assignment_mode, rng, sinks, unit_offsets[li], pool);
         const auto t_assign = now();
         locus_rna[li] = assigned.rna;
         locus_gdna[li] = assigned.gdna;

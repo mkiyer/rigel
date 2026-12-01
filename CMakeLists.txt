@@ -77,6 +77,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   endif()
   set(RIGEL_FAST_MATH -ffast-math -fno-finite-math-only)
   set(RIGEL_FMA_ONLY -ffp-contract=fast)
+  set(RIGEL_NO_PSABI -Wno-psabi)
 endif()
 
 include(CheckIPOSupported)
@@ -173,9 +174,10 @@ rigel_extension(_scoring_impl src/rigel/native/scoring.cpp src/rigel/native/test
 target_compile_options(_scoring_impl PRIVATE ${RIGEL_FAST_MATH})
 
 # _em_impl: the locus EM. FMA contraction only: fast-math would let the compiler reassociate the E-step's Kahan
-# compensated sums away.
+# compensated sums away. Its lane kernel handles AVX2's 32-byte vectors in a module built for SSE2; every function that
+# does is inlined into the kernel compiled for AVX2, so the ABI notice GCC gives for them (-Wpsabi) is silenced.
 rigel_extension(_em_impl src/rigel/native/em_solver.cpp src/rigel/native/testing/em.cpp)
-target_compile_options(_em_impl PRIVATE ${RIGEL_FMA_ONLY})
+target_compile_options(_em_impl PRIVATE ${RIGEL_FMA_ONLY} ${RIGEL_NO_PSABI})
 
 # _solve_impl: the calibration solve, the sweep's block pipeline in one call per sweep
 rigel_extension(_solve_impl src/rigel/native/solve_kernel.cpp src/rigel/native/testing/solve.cpp

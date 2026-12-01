@@ -236,6 +236,7 @@ struct LocusEM {
     const IntergenicTerm& ig;
     int n_components;
     bool vbem;
+    ThreadPool* pool;   // the locus's threads, or nullptr
 
     int n_locus() const { return ig.idx >= 0 ? ig.idx : n_components; }
     double floor() const { return vbem ? VBEM_SQUAREM_PRIOR_FLOOR : 0.0; }
@@ -253,9 +254,20 @@ struct LocusEM {
         for (int i = 0; i < n; ++i) {
             if (state[i] > VBEM_SQUAREM_PRIOR_FLOOR) alpha_sum += state[i];
         }
-        double dg_sum = digamma(std::max(alpha_sum, EM_LOG_EPSILON));
-        for (int i = 0; i < n; ++i) {
-            out[i] = state[i] > VBEM_SQUAREM_PRIOR_FLOOR ? digamma(state[i]) - dg_sum - log_eff_len[i] : NEG_INF;
+        const double dg_sum = digamma(std::max(alpha_sum, EM_LOG_EPSILON));
+        // each component's weight is its own, so the pool's threads take contiguous ranges of them
+        auto weights = [&](int lo, int hi) {
+            for (int i = lo; i < hi; ++i)
+                out[i] = state[i] > VBEM_SQUAREM_PRIOR_FLOOR ? digamma(state[i]) - dg_sum - log_eff_len[i] : NEG_INF;
+        };
+        if (pool == nullptr) {
+            weights(0, n);
+        } else {
+            const int t = pool->n_threads();
+            pool->run_parallel([&](int tid) {
+                weights(static_cast<int>(static_cast<int64_t>(n) * tid / t),
+                        static_cast<int>(static_cast<int64_t>(n) * (tid + 1) / t));
+            });
         }
         if (ig.idx >= 0) out[ig.idx] = intergenic_log_weight(ig, state[ig.idx]);
     }
@@ -460,11 +472,11 @@ inline std::vector<double> seed_uncovered_viable_rows(
     for (const auto& ec : ec_data) {
         const int k = ec.k;
         const int32_t* cidx = ec.comp_idx.data();
-        const double* ll = ec.ll_flat.data();
+        const float* ll = ec.ll_flat.data();
         for (int i = 0; i < ec.n; ++i) {
             bool row_has_mass = false;
             int n_viable = 0;
-            const double* row_ll = ll + static_cast<size_t>(i) * static_cast<size_t>(k);
+            const float* row_ll = ll + static_cast<size_t>(i) * static_cast<size_t>(k);
             for (int j = 0; j < k; ++j) {
                 const int c = cidx[j];
                 const bool can_emit = std::isfinite(row_ll[j]) &&
@@ -505,7 +517,7 @@ inline EMResult run_squarem(
     const IntergenicTerm& ig)
 {
     EStep estep(ec_data, pool);
-    const LocusEM em{estep, log_eff_len, unambig_totals, aggregate_prior, ig, n_components, use_vbem};
+    const LocusEM em{estep, log_eff_len, unambig_totals, aggregate_prior, ig, n_components, use_vbem, pool};
     const size_t nc = static_cast<size_t>(n_components);
     const std::vector<double> seeded =
         seed_uncovered_viable_rows(ec_data, log_eff_len, ig, init_counts, n_components, em.floor());

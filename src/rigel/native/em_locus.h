@@ -150,6 +150,12 @@ public:
     LocusRows& operator=(const LocusRows&) = delete;
 
     int n_units() const noexcept { return pv_.n_units; }
+    /// How many candidates unit `ui` has, as `operator()` would give them.
+    int count(int ui) const {
+        const UnitTerms terms = unit_terms(sub_, pv_, ui);
+        const int n_transcripts = static_cast<int>(pv_.offsets[ui + 1] - pv_.offsets[ui]);
+        return n_transcripts + (terms.gdna ? 1 : 0) + (terms.intergenic ? 1 : 0);
+    }
     /// Unit `ui`'s candidates into `buf`, sorted by component; returns how many.
     int operator()(int ui, std::vector<LocalCandidate>& buf) const {
         return unit_candidates(sub_, pv_, ui, local_map_, buf);
