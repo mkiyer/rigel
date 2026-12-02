@@ -70,20 +70,31 @@ def window_law(
             )
         return np.array([point]), np.array([1.0])
     lengths = np.arange(frag_min, frag_max + 1)
+    if lengths.size == 0:
+        raise ValueError(
+            f"The fragment-length window [{frag_min}, {frag_max}] holds no length: no fragment can be drawn."
+        )
     lo, hi = (lengths - 0.5 - mean) / std, (lengths + 0.5 - mean) / std
-    if frag_min > mean:
-        # the upper tail: Q(lo) − Q(hi), Q the survival function, read as Φ of the negated edges
-        log_near, log_far = log_ndtr(-lo), log_ndtr(-hi)
-    else:
-        log_near, log_far = log_ndtr(hi), log_ndtr(lo)
-    with np.errstate(divide="ignore"):
-        log_mass = log_near + np.log1p(-np.exp(log_far - log_near))
-    if not np.isfinite(log_mass).any():
+    # Read each bin from its near tail: survival Q(z) = Φ(-z) strictly above the mean, CDF Φ(z) otherwise.
+    upper = lo > 0.0
+    log_near = np.where(upper, log_ndtr(-lo), log_ndtr(hi))
+    log_far = np.where(upper, log_ndtr(-hi), log_ndtr(lo))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        delta = log_far - log_near
+        log_diff = np.where(
+            delta < -np.log(2.0),
+            np.log1p(-np.exp(delta)),
+            np.log(-np.expm1(delta)),
+        )
+        log_mass = log_near + log_diff
+    finite = np.isfinite(log_mass)
+    if not finite.any():
         raise ValueError(
             f"The fragment-length law Normal({mean}, {std}) holds no mass in the window [{frag_min}, {frag_max}] at "
             "double precision: no fragment can be drawn."
         )
-    mass = np.exp(log_mass - log_mass[np.isfinite(log_mass)].max())
+    mass = np.zeros_like(log_mass)
+    mass[finite] = np.exp(log_mass[finite] - log_mass[finite].max())
     return lengths, mass / mass.sum()
 
 

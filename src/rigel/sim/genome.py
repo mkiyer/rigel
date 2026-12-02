@@ -9,16 +9,35 @@ import pysam
 
 from ..config import CONSTANTS
 
-__all__ = ["MutableGenome", "reverse_complement", "random_dna_array", "write_fasta_file"]
+__all__ = ["MutableGenome", "random_dna_array", "reverse_complement", "write_fasta_file"]
 
-_DNA_COMPLEMENT = str.maketrans("ACGTNacgtn", "TGCANtgcan")
+_IUPAC_BASES = "ACGTRYSWKMBDHVNacgtryswkmbdhvn"
+_IUPAC_COMPLEMENTS = "TGCAYRSWMKVHDBNtgcayrswmkvhdbn"
+_NORMAL_BASE = bytes(i if chr(i) in _IUPAC_BASES else ord("N") for i in range(256))
+
+
+def _build_byte_complement() -> np.ndarray:
+    """Byte-indexed IUPAC complement lookup table; unmapped bytes default to ``N``."""
+    table = np.full(256, ord("N"), dtype=np.uint8)
+    for base, comp in zip(_IUPAC_BASES.encode("ascii"), _IUPAC_COMPLEMENTS.encode("ascii")):
+        table[base] = comp
+    return table
+
+
+_BYTE_COMPLEMENT = _build_byte_complement()
+_DNA_COMPLEMENT = _BYTE_COMPLEMENT.tobytes()
+
+
+def reference_bases(seq: str) -> bytes:
+    """Map reference characters outside the DNA ambiguity alphabet to an unknown base."""
+    return seq.encode("ascii", errors="replace").translate(_NORMAL_BASE)
 
 _DNA_BASES = np.array(list("ACGT"), dtype="<U1")
 
 
 def reverse_complement(seq: str) -> str:
     """Return the reverse complement of a DNA sequence."""
-    return seq.translate(_DNA_COMPLEMENT)[::-1]
+    return seq.encode("ascii", errors="replace").translate(_DNA_COMPLEMENT)[::-1].decode("ascii")
 
 
 def random_dna_array(length: int, rng: np.random.Generator) -> np.ndarray:

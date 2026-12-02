@@ -16,8 +16,9 @@ import logging
 import multiprocessing
 import shutil
 from collections import defaultdict
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Callable, NamedTuple, Sequence
+from typing import NamedTuple
 
 import numpy as np
 import pysam
@@ -29,8 +30,6 @@ except ImportError:
 
 from rigel import __version__ as rigel_version
 from rigel.config import CONSTANTS
-from rigel.transcript import Transcript
-from rigel.types import Strand
 from rigel.sim.bam import (
     BASE_QUALITY,
     BASE_R1_FLAG,
@@ -42,7 +41,7 @@ from rigel.sim.bam import (
     transcript_to_genomic_blocks,
 )
 from rigel.sim.capture import CaptureConfig, CaptureSampler
-from rigel.sim.genome import reverse_complement
+from rigel.sim.genome import _BYTE_COMPLEMENT, reference_bases, reverse_complement
 from rigel.sim.read_name import (
     GDNA_PREFIX,
     NASCENT_PREFIX,
@@ -54,13 +53,11 @@ from rigel.sim.read_name import (
 )
 from rigel.sim.sampling import truncated_normal_frag_lengths, window_law
 from rigel.sim.wgs_config import GDNASimConfig, SimulationParams
+from rigel.transcript import Transcript
+from rigel.types import Strand
 
 logger = logging.getLogger(__name__)
 
-
-_BYTE_COMPLEMENT = np.zeros(256, dtype=np.uint8)
-for _c, _rc in zip(b"ACGTNacgtn", b"TGCANtgcan"):
-    _BYTE_COMPLEMENT[_c] = _rc
 
 #: The four bases in byte order, so ``searchsorted`` reads a base's index off its byte.
 _BASES = np.frombuffer(b"ACGT", dtype=np.uint8)
@@ -68,7 +65,7 @@ _BASES = np.frombuffer(b"ACGT", dtype=np.uint8)
 
 def _seq_to_bytes(seq: str) -> np.ndarray:
     """Convert a DNA string to a numpy uint8 array (writable copy)."""
-    return np.frombuffer(seq.encode("ascii"), dtype=np.uint8).copy()
+    return np.frombuffer(reference_bases(seq), dtype=np.uint8).copy()
 
 
 def _mate_flags(r1_is_rev: bool, r2_is_rev: bool) -> tuple[int, int]:
@@ -137,7 +134,7 @@ class _FastqPair:
     """One writer's two FASTQ files, buffered: ``fastq_buffer_records`` records are joined into one gzip write per
     file."""
 
-    __slots__ = ("_handles", "_parts", "_count")
+    __slots__ = ("_count", "_handles", "_parts")
 
     def __init__(self, r1_fh, r2_fh):
         self._handles = (r1_fh, r2_fh)
@@ -176,13 +173,17 @@ class _Mate(NamedTuple):
 
 
 class _LevelField(NamedTuple):
-    """One genomic reference's gDNA level field, as the thinning of its starts reads it: the segment length, each
-    segment's level over the reference's highest (the chance a start drawn there is kept), and the mean of those,
-    about the share of evenly drawn starts a pass keeps."""
+    """One genomic reference's gDNA level field: the segment length and each segment's Gamma(size, mean 1) level."""
 
     segment: int
-    keep: np.ndarray
-    acceptance: float
+    levels: np.ndarray
+
+    @property
+    def keep(self) -> np.ndarray:
+        peak = float(self.levels.max()) if self.levels.size else 0.0
+        if peak <= 0.0:
+            return np.zeros_like(self.levels)
+        return self.levels / peak
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -194,7 +195,7 @@ class GenomeCache:
     """Whole chromosomes as uppercase uint8 arrays, loaded on first access, so gDNA fragments need no per-fragment
     ``fetch``."""
 
-    __slots__ = ("_fasta", "_cache")
+    __slots__ = ("_cache", "_fasta")
 
     def __init__(self, fasta: pysam.FastaFile):
         self._fasta = fasta
@@ -204,7 +205,7 @@ class GenomeCache:
         arr = self._cache.get(ref)
         if arr is None:
             seq = self._fasta.fetch(ref).upper()
-            arr = np.frombuffer(seq.encode("ascii"), dtype=np.uint8).copy()
+            arr = _seq_to_bytes(seq)
             self._cache[ref] = arr
         return arr
 
@@ -245,9 +246,10 @@ class WholeGenomeSimulator:
         strand_specificity: float = 1.0,
         r1_sense: bool = False,
         capture_config: CaptureConfig | None = None,
-        capture_sampler: "CaptureSampler | None" = None,
+        capture_sampler: CaptureSampler | None = None,
     ):
-        self.fasta = pysam.FastaFile(str(fasta_path))
+        self._fasta_path = Path(fasta_path)
+        self.fasta = pysam.FastaFile(str(self._fasta_path))
         self.transcripts = transcripts
         self.sim_params = sim_params
         self.gdna_config = gdna_config
@@ -414,26 +416,28 @@ class WholeGenomeSimulator:
     def _init_gdna_level_field(self, size: float, segment: int) -> None:
         """Cut each gDNA reference into consecutive segments of ``segment`` bases, the last one shorter, and draw each
         segment's level from Gamma(shape ``size``, mean 1). A gDNA start's weight is the capture sampler's times its
-        segment's level, so a region's gDNA count is a Poisson draw at a gamma rate, a negative binomial of size
-        ``size`` where the region sits in one segment: the over-dispersion a real library's intergenic gDNA shows,
-        which one exact level everywhere cannot.
+        segment's level conditional on the allocated reference and fragment length. Only relative levels within
+        that reference affect the draw. A selected slice with zero admissible weight is refused.
 
-        The field redistributes gDNA within a reference only. Each reference's count at each fragment length is
-        drawn before any start is placed (`_accumulate_gdna_counts`) and stays as drawn, so only the ratios of a
-        reference's levels are read, each kept over the highest (`_gdna_starts`). A level of 0, which a gamma of a
-        very small shape underflows to, is refused: its segment could hold no gDNA, and a reference of such
-        segments could not hold the count already drawn for it.
+        Individual segments that underflow to 0 at small ``level_size`` simply receive zero weight; only an all-zero
+        or non-finite draw across every genomic reference is refused.
         """
+        total_level = 0.0
         for ref, length in zip(self.genomic_refs, self._gdna_ref_lengths):
             n_segments = max(-(-int(length) // segment), 1)
             levels = self._rng.gamma(size, 1.0 / size, size=n_segments)
-            if not float(levels.min()) > 0.0:
+            if not np.isfinite(levels).all():
                 raise ValueError(
-                    f"the gDNA level field drew a level of 0 on {ref} at level_size={size!r}: a gamma of so small "
-                    "a shape leaves segments that can hold no gDNA. Use a larger level_size."
+                    f"the gDNA level field drew non-finite levels on {ref} at level_size={size!r}; "
+                    "use a larger level_size."
                 )
-            keep = levels / levels.max()
-            self._gdna_level_field[ref] = _LevelField(segment, keep, float(keep.mean()))
+            total_level += float(levels.sum())
+            self._gdna_level_field[ref] = _LevelField(segment, levels)
+        if self._gdna_level_field and not (total_level > 0.0):
+            raise ValueError(
+                f"the gDNA level field drew all-zero levels across every genomic reference at "
+                f"level_size={size!r}; use a larger level_size."
+            )
 
     def _sample_gdna_frag_lengths(self, n: int) -> np.ndarray:
         g = self.gdna_config
@@ -773,28 +777,37 @@ class WholeGenomeSimulator:
         return self._rng.random(count) >= p_plus[reg_idx]
 
     def _gdna_starts(self, ref: str, chrom_len: int, fl: int, count: int) -> np.ndarray:
-        """``count`` gDNA starts of length ``fl`` on ``ref``: the capture sampler's, thinned by the reference's level
-        field where it has one.
-
-        The thinning is by rejection, exact within the reference: each pass asks the sampler for candidates at its
-        own weight and keeps each with probability its segment's level over the reference's highest, so a kept
-        start's weight is the sampler's times its level. A pass is sized as the fragment-length sampler sizes its
-        own, over the share an even draw keeps, and passes repeat until ``count`` are kept. With no field this is
-        the sampler's one call and draws nothing more.
+        """``count`` gDNA starts of length ``fl`` on ``ref``: the capture sampler's, weighted directly by the
+        reference's segment level field where it has one. With no field this is the sampler's one call and draws
+        nothing more.
         """
         field = self._gdna_level_field.get(ref)
         if field is None:
             return self.capture.sample_starts("gdna", ref, chrom_len, fl, count, self._rng)
+        if isinstance(self.capture, CaptureSampler):
+            return self.capture.sample_starts(
+                "gdna",
+                ref,
+                chrom_len,
+                fl,
+                count,
+                self._rng,
+                segment_weights=(field.segment, field.levels),
+            )
+        keep = field.keep
+        acceptance = float(keep.mean())
+        if not (acceptance > 0.0):
+            raise ValueError(f"gDNA level field on {ref} has zero total weight")
         starts = np.empty(count, dtype=np.int64)
         filled = 0
         while filled < count:
             needed = count - filled
             size = (
-                int(needed / field.acceptance * CONSTANTS.simulator.oversample_ratio)
+                int(needed / acceptance * CONSTANTS.simulator.oversample_ratio)
                 + CONSTANTS.simulator.oversample_extra
             )
             drawn = self.capture.sample_starts("gdna", ref, chrom_len, fl, size, self._rng)
-            kept = drawn[self._rng.random(size) < field.keep[drawn // field.segment]]
+            kept = drawn[self._rng.random(size) < keep[drawn // field.segment]]
             n_keep = min(len(kept), needed)
             starts[filled : filled + n_keep] = kept[:n_keep]
             filled += n_keep
@@ -864,10 +877,16 @@ class WholeGenomeSimulator:
     def _rna_weight(self) -> float:
         """Σ over every RNA row of abundance × capture-aware effective length, the length averaged over the RNA length
         law the sampler draws: a template shorter than the mean still holds the shorter fragments that fit it."""
-        p = self.sim_params
-        lengths, pmf = window_law(p.frag_mean, p.frag_std, p.frag_min, self._frag_max)
         n = len(self.transcripts)
+        if n == 0:
+            return 0.0
         abundance = self._annotated_abund + self._nascent_abund
+        if not np.any(abundance > 0.0):
+            return 0.0
+        p = self.sim_params
+        if self._frag_max < p.frag_min:
+            return 0.0
+        lengths, pmf = window_law(p.frag_mean, p.frag_std, p.frag_min, self._frag_max)
         return float(
             sum(
                 prob
@@ -881,15 +900,18 @@ class WholeGenomeSimulator:
         )
 
     def _gdna_weight(self, gdna_abundance: float) -> float:
-        """``gdna_abundance`` × the genomic references' capture-aware effective length, averaged over gDNA's length
-        law."""
+        """``gdna_abundance`` × the genomic references' capture-weighted effective length, averaged over
+        gDNA's length law."""
+        if gdna_abundance <= 0.0 or not self.genomic_refs:
+            return 0.0
         g = self.gdna_config
         lengths, pmf = window_law(g.frag_mean, g.frag_std, g.frag_min, g.frag_max)
+        ref_lengths = np.asarray(self._gdna_ref_lengths, dtype=np.int64)
+        gdna_refs = list(self.genomic_refs)
         genome_eff = sum(
-            prob * self.capture.partition("gdna", ref, length, int(w))
+            prob * float(self.capture.partition_array("gdna", gdna_refs, ref_lengths, int(w)).sum())
             for w, prob in zip(lengths, pmf)
             if prob > 0.0
-            for ref, length in zip(self.genomic_refs, self._gdna_ref_lengths)
         )
         return float(gdna_abundance) * genome_eff
 
@@ -907,7 +929,7 @@ class WholeGenomeSimulator:
                 f"{n_total} fragments requested but no template can hold one: no transcript has an abundance with a "
                 "fragment length that fits it, and no genomic reference carries gDNA."
             )
-        n_gdna = int(round(n_total * gdna_w / total))
+        n_gdna = round(n_total * gdna_w / total)
         return n_total - n_gdna, n_gdna
 
     # -- Main entry point ---------------------------------------------------
@@ -1048,35 +1070,50 @@ class WholeGenomeSimulator:
 
         shard_dir = output_dir / f".{prefix}_shards"
         shard_dir.mkdir(parents=True, exist_ok=True)
-        base_seed = int(self._rng.integers(0, 2**31 - 1))
-        oracle_bam = bam_path is not None
-        tasks = [
-            (
-                k,
-                annotated_shards[k],
-                nascent_shards[k],
-                gdna_shards[k],
-                str(shard_dir),
-                prefix,
-                oracle_bam,
-                base_seed + k,
-            )
-            for k in range(n_workers)
-        ]
-
-        # Forked children inherit self through a module global: it cannot be pickled (pysam handles).
-        global _WORKER_SIM
-        _WORKER_SIM = self
-        ctx = multiprocessing.get_context("fork")
         try:
-            with ctx.Pool(n_workers) as pool:
-                results: list[tuple[str, str, str | None]] = pool.map(_shard_task, tasks)
-        finally:
-            _WORKER_SIM = None
+            base_seed = int(self._rng.integers(0, 2**31 - 1))
+            oracle_bam = bam_path is not None
+            tasks = [
+                (
+                    k,
+                    annotated_shards[k],
+                    nascent_shards[k],
+                    gdna_shards[k],
+                    str(shard_dir),
+                    prefix,
+                    oracle_bam,
+                    base_seed + k,
+                )
+                for k in range(n_workers)
+            ]
 
-        _concat_shards(results, r1_path, r2_path, bam_path)
-        with contextlib.suppress(OSError):
-            shard_dir.rmdir()
+            # Ensure all needed gDNA sequences sit in the copy-on-write cache, then close the FASTA handle before
+            # forking so workers never inherit a live htslib file descriptor.
+            needed_refs = [self.genomic_refs[ref_idx] for ref_idx, _ in gdna_counts]
+            if needed_refs:
+                self._genome.preload(needed_refs)
+            had_fasta = self.fasta is not None and not self.fasta.closed
+            global _WORKER_SIM
+            try:
+                if had_fasta:
+                    self.fasta.close()
+                    self.fasta = None
+                    self._genome._fasta = None
+
+                # Forked children inherit self through a module global: it cannot be pickled (pysam handles).
+                _WORKER_SIM = self
+                ctx = multiprocessing.get_context("fork")
+                with ctx.Pool(n_workers) as pool:
+                    results: list[tuple[str, str, str | None]] = pool.map(_shard_task, tasks)
+            finally:
+                _WORKER_SIM = None
+                if had_fasta:
+                    self.fasta = pysam.FastaFile(str(self._fasta_path))
+                    self._genome._fasta = self.fasta
+
+            _concat_shards(results, r1_path, r2_path, bam_path)
+        finally:
+            shutil.rmtree(shard_dir, ignore_errors=True)
 
     def _run_shard(
         self,
@@ -1104,7 +1141,8 @@ class WholeGenomeSimulator:
     def close(self) -> None:
         """Release the sequence cache and the FASTA handle."""
         self._genome.clear()
-        self.fasta.close()
+        if self.fasta is not None and not self.fasta.closed:
+            self.fasta.close()
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -1113,7 +1151,7 @@ class WholeGenomeSimulator:
 
 
 # Set in the parent before the Pool forks, so children share the sequence cache copy-on-write.
-_WORKER_SIM: "WholeGenomeSimulator | None" = None
+_WORKER_SIM: WholeGenomeSimulator | None = None
 
 
 def _shard_task(args):

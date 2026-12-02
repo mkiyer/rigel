@@ -28,9 +28,9 @@ import gzip
 import logging
 import math
 from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Mapping, Sequence
 
 import numpy as np
 
@@ -38,6 +38,7 @@ from ...observable import true_runs, unknown_bases
 from ...transcript import Transcript
 from ...types import Strand
 from ..bam import transcript_to_genomic_blocks
+from ..genome import reference_bases
 from ..intervals import clip_blocks_to_transcript, merge_intervals
 from .config import CaptureConfig
 
@@ -189,7 +190,7 @@ class CaptureSampler:
             rows = self._tx_by_ref.get(ref, ())
             if ref not in gdna_refs and not rows:
                 continue
-            isn = unknown_bases(fasta.fetch(ref))
+            isn = unknown_bases(reference_bases(fasta.fetch(ref)))
             runs = true_runs(isn)
             if ref in gdna_refs:
                 self.mask_unknown("gdna", ref, runs)
@@ -279,6 +280,38 @@ class CaptureSampler:
         seg = np.searchsorted(before, k, side="right") - 1
         return free[seg, 0] + (k - before[seg])
 
+    def _free_segment_slices(
+        self, space: str, key: int | str, eff_len: int, width: int, segment: int
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Maximal contiguous admissible start slices within single ``segment``-bp bins of ``[0, eff_len)``.
+
+        Returns ``(sub_lo, sub_hi, sub_seg)`` where every slice satisfies ``sub_lo < sub_hi`` and lies inside
+        segment ``sub_seg`` with no overlap of any masked unknown run.
+        """
+        empty = np.empty(0, dtype=np.int64)
+        if eff_len <= 0:
+            return empty, empty, empty
+        blocked = self.blocked_starts(space, key, eff_len, width)
+        if blocked is None:
+            sub_lo = np.arange(0, eff_len, segment, dtype=np.int64)
+            sub_hi = np.minimum(sub_lo + segment, eff_len)
+            sub_seg = np.arange(len(sub_lo), dtype=np.int64)
+            return sub_lo, sub_hi, sub_seg
+        free = np.concatenate(([0], blocked.ravel(), [eff_len])).reshape(-1, 2)
+        free = free[free[:, 1] > free[:, 0]]
+        if free.size == 0:
+            return empty, empty, empty
+        seg_lo = free[:, 0] // segment
+        seg_hi = (free[:, 1] - 1) // segment
+        n_per = seg_hi - seg_lo + 1
+        total = int(n_per.sum())
+        parent = np.repeat(np.arange(len(free), dtype=np.int64), n_per)
+        within = np.arange(total, dtype=np.int64) - np.repeat(np.cumsum(n_per) - n_per, n_per)
+        sub_seg = seg_lo[parent] + within
+        sub_lo = np.maximum(free[parent, 0], sub_seg * segment)
+        sub_hi = np.minimum(free[parent, 1], (sub_seg + 1) * segment)
+        return sub_lo, sub_hi, sub_seg
+
     def _transcripts_overlapping(self, ref: str, lo: int, hi: int) -> np.ndarray:
         """Indices of the transcripts on ``ref`` whose span intersects ``[lo, hi)``."""
         idx = self._tx_index.get(ref)
@@ -297,7 +330,7 @@ class CaptureSampler:
         cls,
         transcripts: Sequence[Transcript] = (),
         ref_lengths: Mapping[str, int] | None = None,
-    ) -> "CaptureSampler":
+    ) -> CaptureSampler:
         """Return a disabled sampler with uniform sampling semantics."""
         return cls(
             CaptureConfig(),
@@ -313,7 +346,7 @@ class CaptureSampler:
         transcripts: Sequence[Transcript],
         ref_lengths: Mapping[str, int],
         fasta=None,
-    ) -> "CaptureSampler":
+    ) -> CaptureSampler:
         """Build a sampler from a probe file, or return disabled if absent. ``fasta`` (a ``pysam.FastaFile``) is the
         reference each probe's sequence, and so its binding strength, is read from; it is required unless the
         config has no GC effect (``gc_half_distance = inf``)."""
@@ -397,37 +430,72 @@ class CaptureSampler:
         keys: Iterable[int | str],
         lengths: np.ndarray,
         frag_len: int,
+        *,
+        segment_weights: Mapping[int | str, tuple[int, np.ndarray]] | None = None,
     ) -> np.ndarray:
         """Capture-aware effective lengths of a pool of templates at one fragment width, every key at once.
 
         The caller loops over every distinct width, so the work is batched per width, not per template. Results are
-        memoised per width within one template population (``_partition_memo``).
+        memoised per width within one template population (``_partition_memo``) when ``segment_weights`` is unset.
+        When ``segment_weights`` maps a key to ``(segment, levels)``, every start ``s`` on that key is additionally
+        weighted by ``levels[s // segment]``.
         """
         keys = list(keys)
         lengths = np.asarray(lengths, dtype=np.int64)
         width = int(frag_len)
         eff = np.maximum(0, lengths - width + 1)
-        result = (
-            self.admissible_counts(space, keys, lengths, width).astype(np.float64)
-            * self.config.off_target_weight
-        )
+        if segment_weights is None:
+            result = (
+                self.admissible_counts(space, keys, lengths, width).astype(np.float64)
+                * self.config.off_target_weight
+            )
+        else:
+            result = np.zeros(len(keys), dtype=np.float64)
+            if self.config.off_target_weight > 0.0:
+                for kp, key in enumerate(keys):
+                    eff_len = int(eff[kp])
+                    if eff_len <= 0:
+                        continue
+                    sw = segment_weights.get(key)
+                    if sw is None:
+                        adm = int(
+                            self.admissible_counts(
+                                space, [key], np.array([int(lengths[kp])], dtype=np.int64), width
+                            )[0]
+                        )
+                        result[kp] = adm * self.config.off_target_weight
+                    else:
+                        seg_size, levels = sw
+                        sub_lo, sub_hi, sub_seg = self._free_segment_slices(
+                            space, key, eff_len, width, seg_size
+                        )
+                        if sub_lo.size:
+                            result[kp] = (
+                                float(np.dot(levels[sub_seg], sub_hi - sub_lo))
+                                * self.config.off_target_weight
+                            )
+
         if not self.enabled or self.config.binding_per_base <= 0:
             return result
-        population = (space, tuple(keys), lengths.tobytes())
-        if population != self._partition_memo_population:
-            # a different template population: the stored vectors can never be read again
-            self._partition_memo.clear()
-            self._partition_memo_population = population
+
         memo_key = width
-        cached = self._partition_memo.get(memo_key)
-        if cached is not None:
-            return cached.copy()
+        if segment_weights is None:
+            population = (space, tuple(keys), lengths.tobytes())
+            if population != self._partition_memo_population:
+                # a different template population: the stored vectors can never be read again
+                self._partition_memo.clear()
+                self._partition_memo_population = population
+            cached = self._partition_memo.get(memo_key)
+            if cached is not None:
+                return cached.copy()
 
         flat = self._flat_probes(space)
         flat_keys, starts, ends, strengths = flat
         if not flat_keys:
-            self._partition_memo[memo_key] = result
-            return result.copy()
+            if segment_weights is None:
+                self._partition_memo[memo_key] = result
+                return result.copy()
+            return result
 
         key_to_pos = {key: pos for pos, key in enumerate(keys)}
         positions = np.fromiter(
@@ -435,18 +503,40 @@ class CaptureSampler:
         )
         landscape = self._run_landscape(positions, starts, ends, strengths, eff, int(frag_len))
         if landscape is None:
-            self._partition_memo[memo_key] = result
-            return result.copy()
+            if segment_weights is None:
+                self._partition_memo[memo_key] = result
+                return result.copy()
+            return result
         buffer, run_offset, run_start, run_first, kept_positions = landscape
-        self._zero_blocked(
-            buffer, run_offset, run_start, kept_positions[run_first], eff, keys, space, width
-        )
+        run_keys = kept_positions[run_first]
+        self._zero_blocked(buffer, run_offset, run_start, run_keys, eff, keys, space, width)
+
+        if segment_weights is not None:
+            run_len = np.diff(run_offset)
+            for kp, key in enumerate(keys):
+                sw = segment_weights.get(key)
+                if sw is None:
+                    continue
+                sel = np.flatnonzero(run_keys == kp)
+                if not sel.size:
+                    continue
+                seg_size, levels = sw
+                r_len = run_len[sel]
+                n_entries = int(r_len.sum())
+                within = np.arange(n_entries, dtype=np.int64) - np.repeat(
+                    np.cumsum(r_len) - r_len, r_len
+                )
+                pos = np.repeat(run_start[sel], r_len) + within
+                buf_idx = np.repeat(run_offset[sel], r_len) + within
+                buffer[buf_idx] *= levels[pos // seg_size]
 
         run_sums = np.add.reduceat(buffer, run_offset[:-1])
-        sums = np.bincount(kept_positions[run_first], weights=run_sums, minlength=len(keys))
+        sums = np.bincount(run_keys, weights=run_sums, minlength=len(keys))
         result = result + self.config.binding_per_base * sums
-        self._partition_memo[memo_key] = result
-        return result.copy()
+        if segment_weights is None:
+            self._partition_memo[memo_key] = result
+            return result.copy()
+        return result
 
     def _run_landscape(self, positions, starts, ends, strengths, eff, width):
         """The capture landscape over merged probe runs: `partition_array` sums it per key and `binding_landscape` reads
@@ -493,8 +583,11 @@ class CaptureSampler:
         base = run_offset[run_id] - run_start[run_id]
 
         # Slots: a part's rank within its run. Two parts sharing a slot are always in different runs, whose buffer
-        # ranges are disjoint, so each slot's scatter is duplicate-free.
-        slot = np.arange(len(lo)) - run_first[run_id]
+        # ranges are disjoint, so each slot's scatter is duplicate-free. Grouping indices by slot visits every part
+        # once overall rather than scanning every part once per slot rank.
+        n_parts = len(lo)
+        slot = np.arange(n_parts, dtype=np.int64) - run_first[run_id]
+        n_slots = int(slot.max()) + 1
 
         def scatter(selection):
             """Buffer indices and capture weights for one slot's parts."""
@@ -514,9 +607,19 @@ class CaptureSampler:
 
         # A fragment binds through one part, the one with the largest strength times overlap: the max across parts,
         # never their sum.
-        for rank in range(int(slot.max()) + 1):
-            index, weights = scatter(slot == rank)
-            buffer[index] = np.maximum(buffer[index], weights)
+        if n_slots == 1:
+            index, weights = scatter(np.arange(n_parts, dtype=np.int64))
+            buffer[index] = weights
+        else:
+            order = np.argsort(slot, kind="stable")
+            slot_counts = np.bincount(slot, minlength=n_slots)
+            slot_offsets = np.empty(n_slots + 1, dtype=np.int64)
+            slot_offsets[0] = 0
+            np.cumsum(slot_counts, out=slot_offsets[1:])
+            for rank in range(n_slots):
+                sel = order[slot_offsets[rank] : slot_offsets[rank + 1]]
+                index, weights = scatter(sel)
+                buffer[index] = np.maximum(buffer[index], weights)
 
         return buffer, run_offset, run_start, run_first, positions
 
@@ -528,6 +631,8 @@ class CaptureSampler:
         frag_len: int,
         count: int,
         rng: np.random.Generator,
+        *,
+        segment_weights: tuple[int, np.ndarray] | None = None,
     ) -> np.ndarray:
         """Sample fragment starts from the sparse capture landscape."""
         eff_len = int(seq_len) - int(frag_len) + 1
@@ -536,6 +641,12 @@ class CaptureSampler:
         if eff_len <= 0:
             return np.empty(0, dtype=np.int64)
 
+        if segment_weights is not None:
+            seg_size, levels = segment_weights
+            return self._sample_starts_weighted(
+                space, key, seq_len, eff_len, frag_len, count, rng, seg_size, levels
+            )
+
         n_free = int(self.admissible_counts(space, [key], np.array([int(seq_len)]), frag_len)[0])
         if n_free <= 0:
             raise ValueError(
@@ -543,6 +654,11 @@ class CaptureSampler:
                 "unknown base: its opportunity is 0, so it can be allocated none"
             )
         if not self.enabled or self.config.binding_per_base <= 0:
+            if self.config.off_target_weight <= 0.0:
+                raise ValueError(
+                    f"{count} fragments of {frag_len} bp asked of {space} template {key!r}, whose capture weight is "
+                    "0 at every admissible start: its opportunity is 0, so it can be allocated none"
+                )
             return self._uniform_starts(space, key, eff_len, frag_len, count, rng)
 
         extra_starts, raw_weights = self.binding_landscape(space, key, seq_len, frag_len)
@@ -550,8 +666,15 @@ class CaptureSampler:
         baseline_mass = self.config.off_target_weight * n_free
         extra_mass = self.config.binding_per_base * raw_total
         total_mass = baseline_mass + extra_mass
-        if raw_total <= 0 or total_mass <= 0:
+        if total_mass <= 0.0:
+            raise ValueError(
+                f"{count} fragments of {frag_len} bp asked of {space} template {key!r}, whose capture mass is 0 at "
+                "every admissible start: its opportunity is 0, so it can be allocated none"
+            )
+        if raw_total <= 0.0:
             return self._uniform_starts(space, key, eff_len, frag_len, count, rng)
+        if baseline_mass <= 0.0:
+            return rng.choice(extra_starts, size=count, p=raw_weights / raw_total)
 
         starts = np.empty(count, dtype=np.int64)
         baseline_mask = rng.random(count) < (baseline_mass / total_mass)
@@ -571,6 +694,78 @@ class CaptureSampler:
             p=raw_weights / raw_total,
         )
 
+        return starts
+
+    def _sample_starts_weighted(
+        self,
+        space: str,
+        key: int | str,
+        seq_len: int,
+        eff_len: int,
+        frag_len: int,
+        count: int,
+        rng: np.random.Generator,
+        segment: int,
+        levels: np.ndarray,
+    ) -> np.ndarray:
+        """Direct segment-weighted start sampling: draw from ``levels[s // segment] * w_cap(s)`` in one pass."""
+        sub_lo, sub_hi, sub_seg = self._free_segment_slices(space, key, eff_len, frag_len, segment)
+        if sub_lo.size == 0:
+            raise ValueError(
+                f"{count} fragments of {frag_len} bp asked of {space} template {key!r}, where every start covers an "
+                "unknown base: its opportunity is 0, so it can be allocated none"
+            )
+
+        if self.config.off_target_weight > 0.0:
+            slice_weights = levels[sub_seg] * (sub_hi - sub_lo) * self.config.off_target_weight
+        else:
+            slice_weights = np.zeros(len(sub_lo), dtype=np.float64)
+        baseline_mass = float(slice_weights.sum())
+
+        extra_starts = np.empty(0, dtype=np.int64)
+        extra_weights = np.empty(0, dtype=np.float64)
+        extra_mass = 0.0
+        if self.enabled and self.config.binding_per_base > 0.0:
+            extra_starts, raw_weights = self.binding_landscape(space, key, seq_len, frag_len)
+            if extra_starts.size:
+                extra_weights = (
+                    raw_weights * levels[extra_starts // segment] * self.config.binding_per_base
+                )
+                extra_mass = float(extra_weights.sum())
+
+        total_mass = baseline_mass + extra_mass
+        if not (total_mass > 0.0):
+            raise ValueError(
+                f"{count} fragments of {frag_len} bp asked of {space} template {key!r}, whose weighted capture "
+                "opportunity is 0 at every admissible start: it can be allocated none"
+            )
+
+        def draw_baseline(n: int) -> np.ndarray:
+            pos = slice_weights > 0.0
+            pos_lo = sub_lo[pos]
+            pos_hi = sub_hi[pos]
+            idx = _sample_cdf(slice_weights[pos], n, rng)
+            return rng.integers(pos_lo[idx], pos_hi[idx], dtype=np.int64)
+
+        def draw_extra(n: int) -> np.ndarray:
+            pos = extra_weights > 0.0
+            pos_starts = extra_starts[pos]
+            idx = _sample_cdf(extra_weights[pos], n, rng)
+            return pos_starts[idx]
+
+        if extra_mass <= 0.0:
+            return draw_baseline(count)
+        if baseline_mass <= 0.0:
+            return draw_extra(count)
+
+        starts = np.empty(count, dtype=np.int64)
+        baseline_mask = rng.random(count) < (baseline_mass / total_mass)
+        n_baseline = int(baseline_mask.sum())
+        if n_baseline > 0:
+            starts[baseline_mask] = draw_baseline(n_baseline)
+        n_extra = count - n_baseline
+        if n_extra > 0:
+            starts[~baseline_mask] = draw_extra(n_extra)
         return starts
 
     def fragment_weight(
@@ -657,6 +852,8 @@ class CaptureSampler:
             block_count = int(fields[9])
             block_sizes = _parse_bed_list(fields[10])
             block_starts = _parse_bed_list(fields[11])
+            if block_count < 1:
+                raise ValueError(f"{path}:{row_number}: BED12 blockCount must be >= 1")
             if block_count != len(block_sizes) or block_count != len(block_starts):
                 raise ValueError(f"{path}:{row_number}: BED12 blockCount mismatch")
             if min(block_sizes) < 1:
@@ -739,10 +936,7 @@ class CaptureSampler:
         hi = max(b[1] for b in blocks)
         for t_idx in self._transcripts_overlapping(ref, lo, hi):
             transcript = self.transcripts[int(t_idx)]
-            landed = clip_blocks_to_transcript(transcript, blocks)
-            if not landed:
-                continue
-            for start, end in merge_intervals(landed):
+            for start, end in clip_blocks_to_transcript(transcript, blocks):
                 self._transcript_intervals[int(t_idx)].append(ProbeInterval(start, end, strength))
 
     def _add_gdna_blocks(
@@ -936,3 +1130,12 @@ def _clip_interval(start: int, end: int, length: int, strength: float) -> ProbeI
     if end <= start:
         return None
     return ProbeInterval(start, end, strength)
+
+
+def _sample_cdf(weights: np.ndarray, count: int, rng: np.random.Generator) -> np.ndarray:
+    """Draw ``count`` indices with probabilities proportional to positive ``weights``."""
+    cdf = np.cumsum(weights, dtype=np.float64)
+    cdf /= cdf[-1]
+    cdf[-1] = 1.0
+    idx = np.searchsorted(cdf, rng.random(count), side="right")
+    return np.minimum(idx, len(weights) - 1)
