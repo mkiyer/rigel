@@ -10,7 +10,7 @@ packages include, or are built from, the components below, each under its own li
 - zlib (zlib License): HTSlib's compression library, bundled in the wheels. https://zlib.net
 - libbz2 (bzip2) (bzip2 License): HTSlib's compression library, bundled in the wheels. https://sourceware.org/bzip2/
 - liblzma (XZ Utils) (BSD Zero Clause License): HTSlib's compression library, bundled in the wheels. https://tukaani.org/xz/
-- libdeflate (MIT License): HTSlib's compression library, bundled in the macOS wheels. https://github.com/ebiggers/libdeflate
+- libdeflate (MIT License): HTSlib's compression library, bundled in the wheels. https://github.com/ebiggers/libdeflate
 
 ====================================================================================================
 nanobind — BSD 3-Clause License

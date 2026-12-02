@@ -50,9 +50,9 @@ fi
 info "Building rigel ${VERSION}"
 
 # ── Build ───────────────────────────────────────────────────────────────
-OUTPUT_DIR="${PWD}/conda-build-artifacts"
-mkdir -p "$OUTPUT_DIR"
-
+ARTIFACT_ROOT="${PWD}/conda-build-artifacts"
+mkdir -p "$ARTIFACT_ROOT"
+OUTPUT_DIR=$(mktemp -d "${ARTIFACT_ROOT}/run-XXXXXXXX")
 echo ""
 echo "Building conda package from conda/meta.yaml…"
 echo "────────────────────────────────────────────"
@@ -67,9 +67,19 @@ conda-build conda/ \
     --output-folder "$OUTPUT_DIR" \
     --no-anaconda-upload
 
-PKG_PATH=$(find "$OUTPUT_DIR" -type f \
-    \( -name "rigel-${VERSION}-*.conda" -o -name "rigel-${VERSION}-*.tar.bz2" \) \
-    | head -n 1)
+PKG_PATHS=()
+while IFS= read -r -d '' f; do
+    PKG_PATHS+=("$f")
+done < <(find "$OUTPUT_DIR" -type f \
+    \( -name "rigel-${VERSION}-*.conda" -o -name "rigel-${VERSION}-*.tar.bz2" \) -print0)
+
+if [[ ${#PKG_PATHS[@]} -eq 0 ]]; then
+    die "Built package for rigel-${VERSION} not found in $OUTPUT_DIR"
+elif [[ ${#PKG_PATHS[@]} -gt 1 ]]; then
+    printf '  %s\n' "${PKG_PATHS[@]}" >&2
+    die "Expected exactly 1 built package for rigel-${VERSION} in $OUTPUT_DIR, found ${#PKG_PATHS[@]}"
+fi
+PKG_PATH="${PKG_PATHS[0]}"
 
 [[ -f "$PKG_PATH" ]] || die "Built package not found in $OUTPUT_DIR"
 info "Built: ${PKG_PATH}"

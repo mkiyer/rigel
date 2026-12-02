@@ -10,7 +10,7 @@
 #        - replaces `## [Unreleased]` with `## [X.Y.Z] - YYYY-MM-DD` (if present)
 #        - verifies a `## [X.Y.Z]` section exists
 #        - appends the `[X.Y.Z]: ...compare/vPREV...vX.Y.Z` link at the bottom
-#   3. Bumps the version string in pyproject.toml and conda/meta.yaml.
+#   3. Bumps the version string in pyproject.toml and conda/meta.yaml (and resets sha256 placeholder).
 #   4. Shows a diff and asks for confirmation.
 #   5. Commits ("Release vX.Y.Z"), tags `vX.Y.Z`, and pushes both to origin in one atomic push; --force
 #      replaces an existing tag only after the confirmation, and PyPI must answer "not found" for the version.
@@ -100,7 +100,7 @@ Re-run with --force to replace it (PyPI has no ${VERSION}, checked above)."
 fi
 
 # Previous version = latest v-tag that isn't the one we're about to (re)create.
-PREV_TAG=$(git tag -l 'v*' | grep -v "^${TAG}$" | sort -V | tail -1)
+PREV_TAG=$(git tag -l 'v*' | { grep -v "^${TAG}$" || true; } | sort -V | tail -1)
 PREV_VERSION="${PREV_TAG#v}"
 
 # Current version in pyproject.toml (source of truth).
@@ -165,6 +165,17 @@ if [[ "$META_OLD" != "$VERSION" ]]; then
     info "Bumped conda/meta.yaml: ${META_OLD} → ${VERSION}"
 fi
 grep -q "{% set version = \"${VERSION}\" %}" conda/meta.yaml || die "conda/meta.yaml version is not ${VERSION}"
+
+if grep -Eq '^[[:space:]]*#?[[:space:]]*sha256:' conda/meta.yaml; then
+    if ! grep -Eq '^[[:space:]]*sha256:[[:space:]]*UPDATE_WITH_ACTUAL_HASH[[:space:]]*$' conda/meta.yaml; then
+        sed_inplace -E "s|^([[:space:]]*)#?[[:space:]]*sha256:.*|\1sha256: UPDATE_WITH_ACTUAL_HASH|" conda/meta.yaml
+        info "Reset conda/meta.yaml sha256 → UPDATE_WITH_ACTUAL_HASH"
+    fi
+else
+    die "Could not locate a sha256 line in conda/meta.yaml"
+fi
+grep -Eq '^[[:space:]]*sha256:[[:space:]]*UPDATE_WITH_ACTUAL_HASH[[:space:]]*$' conda/meta.yaml || \
+    die "conda/meta.yaml sha256 is not UPDATE_WITH_ACTUAL_HASH"
 
 # ── Show & confirm ───────────────────────────────────────────────────────
 echo ""

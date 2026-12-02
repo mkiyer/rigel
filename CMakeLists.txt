@@ -48,6 +48,11 @@ execute_process(
   OUTPUT_STRIP_TRAILING_WHITESPACE OUTPUT_VARIABLE nanobind_ROOT)
 find_package(nanobind CONFIG REQUIRED)
 
+# Native extensions use std::thread; link platform threading support explicitly
+# (required on Linux glibc < 2.34 such as manylinux_2_28 / RHEL 8 / Ubuntu 20.04).
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+
 # --- Build options ------------------------------------------------------------
 
 # RIGEL_PORTABLE (default ON): omit -march=native, so a build runs on every machine of its architecture. A native
@@ -59,24 +64,21 @@ option(RIGEL_PORTABLE "Build for every machine of the architecture (no -march=na
 option(RIGEL_PROFILE_NATIVE "Build with debug symbols and frame pointers, and without LTO, for a profiler" OFF)
 
 # The flags are GCC's and Clang's; another compiler builds with its defaults. A Debug build keeps its own flags: no
-# optimisation, assertions on, no link-time optimisation.
-set(RIGEL_DEBUG_BUILD OFF)
-if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-  set(RIGEL_DEBUG_BUILD ON)
-endif()
+# optimisation, assertions on, no link-time optimisation, and no fast-math or FMA contraction.
+set(RIGEL_OPT_FLAGS "")
+set(RIGEL_FAST_MATH "")
+set(RIGEL_FMA_ONLY "")
+set(RIGEL_NO_PSABI "")
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-  set(RIGEL_OPT_FLAGS "")
-  if(NOT RIGEL_DEBUG_BUILD)
-    list(APPEND RIGEL_OPT_FLAGS -O3 -DNDEBUG)
-  endif()
+  list(APPEND RIGEL_OPT_FLAGS "$<$<CONFIG:Release>:-O3;-DNDEBUG>")
+  set(RIGEL_FAST_MATH "$<$<CONFIG:Release>:-fno-math-errno;-fno-trapping-math;-ffp-contract=fast>")
+  set(RIGEL_FMA_ONLY "$<$<CONFIG:Release>:-ffp-contract=fast>")
   if(NOT RIGEL_PORTABLE)
     list(APPEND RIGEL_OPT_FLAGS -march=native)
   endif()
   if(RIGEL_PROFILE_NATIVE)
     list(APPEND RIGEL_OPT_FLAGS -g -fno-omit-frame-pointer)
   endif()
-  set(RIGEL_FAST_MATH -ffast-math -fno-finite-math-only)
-  set(RIGEL_FMA_ONLY -ffp-contract=fast)
   set(RIGEL_NO_PSABI -Wno-psabi)
 endif()
 
@@ -96,31 +98,24 @@ function(rigel_extension name)
     ${CMAKE_CURRENT_SOURCE_DIR}/src/rigel/native
     ${CMAKE_CURRENT_SOURCE_DIR}/src/rigel/cgranges)
   target_compile_options(${name} PRIVATE ${RIGEL_OPT_FLAGS})
-  if(RIGEL_IPO_SUPPORTED AND NOT RIGEL_PROFILE_NATIVE AND NOT RIGEL_DEBUG_BUILD)
-    set_property(TARGET ${name} PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+  target_link_libraries(${name} PRIVATE Threads::Threads)
+  if(RIGEL_IPO_SUPPORTED AND NOT RIGEL_PROFILE_NATIVE)
+    set_property(TARGET ${name} PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
   endif()
   install(TARGETS ${name} LIBRARY DESTINATION rigel)
 endfunction()
 
 # --- htslib, which the BAM scanner links ----------------------------------------
 
-# pkg-config first, without IMPORTED_TARGET: that resolves htslib's own dependencies through their .pc files (bzip2.pc),
-# which a conda cross-compilation build may lack. The shared libhts is linked directly, so its dependencies need no
-# link flags.
-find_package(PkgConfig)
-if(PkgConfig_FOUND)
-  pkg_check_modules(HTSLIB htslib)
-endif()
-
-# Otherwise an htslib installed under a prefix
+# Prefer a shared htslib installed under an active conda environment ($PREFIX during conda-build, then $CONDA_PREFIX).
 macro(_find_htslib_in_prefix _prefix _label)
   if(NOT HTSLIB_FOUND AND EXISTS "${_prefix}/include/htslib/hts.h")
-    foreach(_lib libhts.dylib libhts.so libhts.a)
+    foreach(_lib libhts.dylib libhts.so)
       if(EXISTS "${_prefix}/lib/${_lib}")
         set(HTSLIB_FOUND TRUE)
         set(HTSLIB_INCLUDE_DIRS "${_prefix}/include")
         set(HTSLIB_LIBRARY_DIRS "${_prefix}/lib")
-        set(HTSLIB_LIBRARIES "hts")
+        set(HTSLIB_LIBRARIES "${_prefix}/lib/${_lib}")
         message(STATUS "htslib found via ${_label}: ${_prefix}")
         break()
       endif()
@@ -129,16 +124,61 @@ macro(_find_htslib_in_prefix _prefix _label)
 endmacro()
 
 # conda-build's host environment ($PREFIX), then the active environment ($CONDA_PREFIX)
-if(DEFINED ENV{PREFIX})
+if(DEFINED ENV{PREFIX} AND NOT "$ENV{PREFIX}" STREQUAL "")
   _find_htslib_in_prefix("$ENV{PREFIX}" "conda PREFIX")
 endif()
-if(DEFINED ENV{CONDA_PREFIX})
+if(DEFINED ENV{CONDA_PREFIX} AND NOT "$ENV{CONDA_PREFIX}" STREQUAL "")
   _find_htslib_in_prefix("$ENV{CONDA_PREFIX}" "CONDA_PREFIX")
+endif()
+
+# pkg-config supplies the version-matched headers and resolved link paths. Its ordinary flags omit the
+# private dependencies of a static libhts, so link only an actual shared htslib from that result.
+if(NOT HTSLIB_FOUND)
+  find_package(PkgConfig)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(PC_HTSLIB QUIET htslib)
+    foreach(_hts_candidate IN LISTS PC_HTSLIB_LINK_LIBRARIES)
+      if(IS_ABSOLUTE "${_hts_candidate}" AND _hts_candidate MATCHES "/libhts(\\.[0-9]+)*\\.dylib$|/libhts\\.so(\\.[0-9]+)*$")
+        set(HTSLIB_FOUND TRUE)
+        set(HTSLIB_INCLUDE_DIRS ${PC_HTSLIB_INCLUDE_DIRS})
+        set(HTSLIB_LIBRARIES "${_hts_candidate}")
+        break()
+      elseif(_hts_candidate MATCHES "/libhts\\.a$")
+        message(FATAL_ERROR "htslib.pc selected static ${_hts_candidate}. Install a shared htslib.")
+      endif()
+    endforeach()
+  endif()
+endif()
+
+# Final fallback: standard CMake search across CMAKE_PREFIX_PATH, system directories, and Homebrew/local prefixes.
+if(NOT HTSLIB_FOUND)
+  find_path(HTSLIB_INCLUDE_DIR
+    NAMES htslib/hts.h
+    PATHS /opt/homebrew /usr/local
+    PATH_SUFFIXES include)
+  find_library(HTSLIB_LIBRARY
+    NAMES ${CMAKE_SHARED_LIBRARY_PREFIX}hts${CMAKE_SHARED_LIBRARY_SUFFIX}
+    PATHS /opt/homebrew /usr/local
+    PATH_SUFFIXES lib lib64)
+  if(HTSLIB_INCLUDE_DIR AND HTSLIB_LIBRARY)
+    if(HTSLIB_LIBRARY MATCHES "\\.a$")
+      message(FATAL_ERROR
+        "Only static htslib archive found (${HTSLIB_LIBRARY}) without pkg-config. "
+        "Linking static libhts.a requires its transitive dependencies (zlib, bzip2, lzma, libdeflate, etc.): "
+        "install a shared libhts library and re-run.")
+    endif()
+    set(HTSLIB_FOUND TRUE)
+    set(HTSLIB_INCLUDE_DIRS "${HTSLIB_INCLUDE_DIR}")
+    set(HTSLIB_LIBRARY_DIRS "")
+    set(HTSLIB_LIBRARIES "${HTSLIB_LIBRARY}")
+    message(STATUS "htslib found via find_path/find_library: ${HTSLIB_LIBRARY}")
+  endif()
 endif()
 
 if(NOT HTSLIB_FOUND)
   message(FATAL_ERROR
-    "htslib NOT found. The BAM scanner needs it: install htslib (conda install -c conda-forge htslib) and re-run.")
+    "Shared htslib not found. The BAM scanner needs it: install htslib (e.g. conda install -c conda-forge htslib, "
+    "brew install htslib, or apt install libhts-dev) and re-run.")
 endif()
 
 # --- The native modules ---------------------------------------------------------
@@ -158,7 +198,9 @@ rigel_extension(_bam_impl
   src/rigel/native/testing/bam.cpp
   src/rigel/cgranges/cgranges.c)
 target_include_directories(_bam_impl PRIVATE ${HTSLIB_INCLUDE_DIRS})
-target_link_directories(_bam_impl PRIVATE ${HTSLIB_LIBRARY_DIRS})
+if(HTSLIB_LIBRARY_DIRS)
+  target_link_directories(_bam_impl PRIVATE ${HTSLIB_LIBRARY_DIRS})
+endif()
 target_link_libraries(_bam_impl PRIVATE ${HTSLIB_LIBRARIES})
 
 # _resolve_impl: a fragment's overlap resolution against the index
@@ -168,8 +210,8 @@ rigel_extension(_resolve_impl
   src/rigel/native/testing/resolve.cpp
   src/rigel/cgranges/cgranges.c)
 
-# _scoring_impl: per-fragment likelihoods. Full fast-math, since nothing there is compensated, but with infinities,
-# since the scorer's sentinels are -inf.
+# _scoring_impl: per-fragment likelihoods. Targeted floating-point flags in Release builds (no math errno, no FP
+# traps, FMA contraction) without -ffast-math, preserving exact -inf sentinels and IEEE division/transcendentals.
 rigel_extension(_scoring_impl src/rigel/native/scoring.cpp src/rigel/native/testing/scoring.cpp)
 target_compile_options(_scoring_impl PRIVATE ${RIGEL_FAST_MATH})
 
