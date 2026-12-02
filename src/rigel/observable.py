@@ -22,6 +22,7 @@ Gate: ``tests/test_index_observable.py``.
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Mapping
 
@@ -139,6 +140,46 @@ def _store_runs(store, ref: str, length: int, read_length: int, window: int) -> 
     return np.asarray(out, dtype=np.int64).reshape(-1, 2)
 
 
+def _close_store(store) -> None:
+    """Release any open handles held by an alignable store."""
+    close = getattr(store, "close", None)
+    if callable(close):
+        close()
+        return
+    root = getattr(store, "_root", None)
+    underlying = getattr(root, "store", None)
+    underlying_close = getattr(underlying, "close", None)
+    if callable(underlying_close):
+        underlying_close()
+
+
+@contextmanager
+def _managed_store(store_path: str | Path):
+    """Open an alignable store and ensure its resources are closed on exit."""
+    store = open_alignable_store(store_path)
+    if hasattr(store, "__enter__") and hasattr(store, "__exit__"):
+        with store as entered:
+            yield entered
+        return
+    exc_active = False
+    try:
+        yield store
+    except BaseException:
+        exc_active = True
+        raise
+    finally:
+        try:
+            _close_store(store)
+        except Exception:
+            if not exc_active:
+                raise
+            logger.warning(
+                "Failed to close alignable store %s during error cleanup",
+                store_path,
+                exc_info=True,
+            )
+
+
 def mask_from_store(
     store_path: str | Path,
     ref_lengths: Mapping[str, int],
@@ -154,62 +195,64 @@ def mask_from_store(
     everywhere it lies), one that holds a reference at another length (another assembly) and one that holds none of
     the FASTA's references (another genome, or other names).
     """
-    store = open_alignable_store(store_path)
-    status = str(store.status)
-    if status != "complete":
-        raise ValueError(
-            f"The alignable store {store_path} is {status!r}, not 'complete': a chunk it never computed reads as "
-            "unmappable, so its mask would hide sequence an aligner can place. Finish the store "
-            "(alignable finalize) or rebuild the index with --no-mappability."
-        )
-    chroms = {str(k): int(v) for k, v in store.chromosomes.items()}
-    differ = [r for r, n in ref_lengths.items() if r in chroms and chroms[r] != int(n)]
-    if differ:
-        shown = ", ".join(
-            f"{r} ({ref_lengths[r]:,} against {chroms[r]:,})"
-            for r in differ[: CONSTANTS.qc.report_examples]
-        )
-        raise ValueError(
-            f"The alignable store {store_path} holds {len(differ):,} of the FASTA's references at another length "
-            f"({shown}): it was built for another assembly."
-        )
-    absent = [r for r in ref_lengths if r not in chroms]
-    if len(absent) == len(ref_lengths):
-        raise ValueError(
-            f"None of the FASTA's {len(ref_lengths):,} references is in the alignable store {store_path} "
-            f"({CONSTANTS.qc.examples(list(ref_lengths))}, against {CONSTANTS.qc.examples(list(chroms))}): the store "
-            "was built for another genome or names its references differently."
-        )
-    if absent:
-        logger.warning(
-            "%s of the FASTA's %s references are not in the alignable store (%s): their unobservable runs are "
-            "their N runs.",
-            f"{len(absent):,}",
-            f"{len(ref_lengths):,}",
-            CONSTANTS.qc.examples(absent),
-        )
-    read_length = int(max(store.read_length_bins))
-    from_fasta = _fasta_runs(fasta_file, absent) if absent else {}
-    runs = {
-        ref: (
-            _store_runs(store, ref, int(n), read_length, window)
-            if ref in chroms
-            else from_fasta[ref]
-        )
-        for ref, n in ref_lengths.items()
-    }
-    record = {
-        "rule": "alignable store: no covering read pair placed back, at the store's longest read-length bin",
-        "read_length": read_length,
-        "read_length_bins": [int(b) for b in store.read_length_bins],
-        "aligner": str(store.aligner),
-        "aligner_version": None if store.aligner_version is None else str(store.aligner_version),
-        "frag_len_mean": int(store.frag_len_mean),
-        "frag_len_sd": int(store.frag_len_sd),
-        "error_rate": float(store.error_rate),
-        "references_from_fasta": absent,
-    }
-    return _frame(runs), record
+    with _managed_store(store_path) as store:
+        status = str(store.status)
+        if status != "complete":
+            raise ValueError(
+                f"The alignable store {store_path} is {status!r}, not 'complete': a chunk it never computed reads as "
+                "unmappable, so its mask would hide sequence an aligner can place. Finish the store "
+                "(alignable finalize) or rebuild the index with --no-mappability."
+            )
+        chroms = {str(k): int(v) for k, v in store.chromosomes.items()}
+        differ = [r for r, n in ref_lengths.items() if r in chroms and chroms[r] != int(n)]
+        if differ:
+            shown = ", ".join(
+                f"{r} ({ref_lengths[r]:,} against {chroms[r]:,})"
+                for r in differ[: CONSTANTS.qc.report_examples]
+            )
+            raise ValueError(
+                f"The alignable store {store_path} holds {len(differ):,} of the FASTA's references at another length "
+                f"({shown}): it was built for another assembly."
+            )
+        absent = [r for r in ref_lengths if r not in chroms]
+        if len(absent) == len(ref_lengths):
+            raise ValueError(
+                f"None of the FASTA's {len(ref_lengths):,} references is in the alignable store {store_path} "
+                f"({CONSTANTS.qc.examples(list(ref_lengths))}, against {CONSTANTS.qc.examples(list(chroms))}): the store "
+                "was built for another genome or names its references differently."
+            )
+        if absent:
+            logger.warning(
+                "%s of the FASTA's %s references are not in the alignable store (%s): their unobservable runs are "
+                "their N runs.",
+                f"{len(absent):,}",
+                f"{len(ref_lengths):,}",
+                CONSTANTS.qc.examples(absent),
+            )
+        read_length = int(max(store.read_length_bins))
+        from_fasta = _fasta_runs(fasta_file, absent) if absent else {}
+        runs = {
+            ref: (
+                _store_runs(store, ref, int(n), read_length, window)
+                if ref in chroms
+                else from_fasta[ref]
+            )
+            for ref, n in ref_lengths.items()
+        }
+        record = {
+            "rule": "alignable store: no covering read pair placed back, at the store's longest read-length bin",
+            "read_length": read_length,
+            "read_length_bins": [int(b) for b in store.read_length_bins],
+            "aligner": str(store.aligner),
+            "aligner_version": None
+            if store.aligner_version is None
+            else str(store.aligner_version),
+            "frag_len_mean": int(store.frag_len_mean),
+            "frag_len_sd": int(store.frag_len_sd),
+            "error_rate": float(store.error_rate),
+            "references_from_fasta": absent,
+        }
+        return _frame(runs), record
 
 
 def check_mask(mask: pd.DataFrame, ref_lengths: Mapping[str, int]) -> pd.DataFrame:

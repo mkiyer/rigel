@@ -94,7 +94,8 @@ class Transcript:
             abundance=feature.score,
             t_id=_first_attr(attrs.get("transcript_id")),
             g_id=_first_attr(attrs.get("gene_id")),
-            g_name=_first_attr(attrs.get("gene_name")),
+            # GENCODE/Ensembl write gene_name, NCBI RefSeq writes gene
+            g_name=_first_attr(attrs.get("gene_name")) or _first_attr(attrs.get("gene")),
             # GENCODE writes gene_type, Ensembl gene_biotype
             g_type=_first_attr(attrs.get("gene_type")) or _first_attr(attrs.get("gene_biotype")),
             # GENCODE tags
@@ -163,11 +164,12 @@ class Transcript:
                 continue
             t_id = _first_attr(f.attrs.get("transcript_id"))
             where = f"exon {f.seqname}:{f.start + 1}-{f.end}({f.strand})"
-            if t_id is None:
+            if not t_id or not t_id.strip():
                 _malformed_exon(parse_mode, f"{where} has no transcript_id")
                 continue
             # genes are keyed by gene_id: every transcript without one would join one gene, whatever its reference
-            if _first_attr(f.attrs.get("gene_id")) is None:
+            g_id = _first_attr(f.attrs.get("gene_id"))
+            if not g_id or not g_id.strip():
                 _malformed_exon(parse_mode, f"{where} of transcript {t_id} has no gene_id")
                 continue
             # The scorer reads a stranded fragment against its transcript's strand, and calibration's partition holds
@@ -192,7 +194,6 @@ class Transcript:
                     )
                     continue
                 # and its gene: two genes sharing a transcript ID would merge behind a fake intron
-                g_id = _first_attr(f.attrs.get("gene_id"))
                 if g_id != t.g_id:
                     _malformed_exon(
                         parse_mode,

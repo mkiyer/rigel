@@ -21,10 +21,12 @@ optional TSV mirrors, to an output directory:
 
 import bisect
 import collections
+import fcntl
 import itertools
 import json
 import logging
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
@@ -136,6 +138,17 @@ class IndexLoadError(RuntimeError):
     """An index :meth:`TranscriptIndex.load` refuses: no manifest, another format version, a missing file, or a
     transcript table whose ``t_index`` is not its row order or whose ``g_index`` does not number the genes 0..n−1. The
     message names the rebuild."""
+
+
+@contextmanager
+def _index_lock(index_dir: str | Path, operation: int):
+    """Lock the existing directory so readers need only read permission and legacy indexes work."""
+    fd = os.open(index_dir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, operation)
+        yield
+    finally:
+        os.close(fd)
 
 
 def load_manifest(index_dir: str | Path) -> dict | None:
@@ -291,15 +304,21 @@ def _collapse_duplicate_transcripts(transcripts: list[Transcript]) -> list[Trans
 def _on_the_fasta(
     transcripts: list[Transcript], ref_lengths: dict[str, int], gtf_parse_mode: str
 ) -> list[Transcript]:
-    """The transcripts that lie on the FASTA. One on a reference it lacks, or past a reference's end, is refused by
-    name under strict parsing and dropped with a warning under warn-and-skip."""
-    off = [t for t in transcripts if t.ref not in ref_lengths or t.end > ref_lengths[t.ref]]
+    """The transcripts that lie on the FASTA. One on a reference it lacks, before 0, or past a reference's end, is
+    refused by name under strict parsing and dropped with a warning under warn-and-skip."""
+    off = [
+        t
+        for t in transcripts
+        if t.ref not in ref_lengths or t.start < 0 or t.end > ref_lengths[t.ref]
+    ]
     if not off:
         return transcripts
 
     def where(t):
         if t.ref not in ref_lengths:
             return f"{t.t_id} on {t.ref}, which the FASTA lacks"
+        if t.start < 0:
+            return f"{t.t_id} starting at {t.ref}:{t.start:,}, before 0"
         return f"{t.t_id} ending at {t.ref}:{t.end:,}, past its end at {ref_lengths[t.ref]:,}"
 
     names = CONSTANTS.qc.examples((where(t) for t in off), sep="; ")
@@ -499,7 +518,7 @@ def _merged_spans(
             key = (ref, strand, min(t.start for t in multi), max(t.end for t in multi))
             for t in multi:
                 t_to_span_key[t.t_index] = key
-            contributors[key] = len(multi)
+            contributors[key] = contributors.get(key, 0) + len(multi)
             singles = [
                 t
                 for t in entity
@@ -507,6 +526,8 @@ def _merged_spans(
                 and max(abs(t.start - key[2]), abs(t.end - key[3])) <= tolerance
             ]
             if singles:
+                if key in single_exon:
+                    singles.append(single_exon[key])
                 single_exon[key] = min(
                     singles, key=lambda t: (max(abs(t.start - key[2]), abs(t.end - key[3])), t.t_id)
                 )
@@ -867,16 +888,25 @@ def build_index_artifacts(
 
 @dataclass(frozen=True, slots=True)
 class _TableWriter:
-    """Writes each index table as Feather, with its TSV mirror when the build writes them."""
+    """Publishes each index table atomically as Feather, with its TSV mirror when enabled (removing stale mirrors
+    when disabled)."""
 
     output_dir: Path
     compression: str
     write_tsv: bool
 
     def __call__(self, df: pd.DataFrame, feather_name: str, tsv_name: str) -> None:
-        df.to_feather(self.output_dir / feather_name, compression=self.compression)
+        from .outputs import publish
+
+        publish(
+            self.output_dir / feather_name,
+            lambda tmp: df.to_feather(tmp, compression=self.compression),
+        )
+        tsv_path = self.output_dir / tsv_name
         if self.write_tsv:
-            df.to_csv(self.output_dir / tsv_name, sep="\t", index=False)
+            publish(tsv_path, lambda tmp: df.to_csv(tmp, sep="\t", index=False))
+        else:
+            tsv_path.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -921,48 +951,14 @@ def _read_genome(fasta_file: str | Path, alignable_zarr_path: str | Path | None)
     return genome
 
 
-def _write_annotation_tables(
-    write: _TableWriter, transcripts: list[Transcript], ref_lengths: dict[str, int]
-) -> None:
-    """The transcript table and its alias map, the annotated splice junctions, the genomic intervals and the splice
-    graph's regions and boundaries."""
-    write(transcripts_to_dataframe(transcripts), TRANSCRIPTS_FEATHER, TRANSCRIPTS_TSV)
-    aliases_df = pd.DataFrame(
-        [(alias, t.t_id) for t in transcripts for alias in t.aliases],
-        columns=["dropped_t_id", "kept_t_id"],
-        dtype=object,
-    )
-    write(aliases_df, TRANSCRIPT_ALIASES_FEATHER, TRANSCRIPT_ALIASES_TSV)
-
-    logger.info("[START] Building splice junctions")
-    sj_df = build_splice_sj([t for t in transcripts if not t.is_synthetic])
-    logger.info(f"[DONE] Found {len(sj_df)} splice junctions")
-    write(sj_df, SJ_FEATHER, SJ_TSV)
-
-    logger.info("[START] Building genomic intervals + the splice graph")
-    iv_df, regions_df, edges_df = build_index_artifacts(transcripts, ref_lengths)
-    logger.info(
-        f"[DONE] {len(iv_df)} genomic intervals, {len(regions_df)} regions, {len(edges_df)} boundaries"
-    )
-    write(iv_df, INTERVALS_FEATHER, INTERVALS_TSV)
-    write(regions_df, REGIONS_FEATHER, REGIONS_TSV)
-    write(edges_df, EDGES_FEATHER, EDGES_TSV)
-
-
-def _write_genome_tables(write: _TableWriter, genome: _GenomeInputs) -> None:
-    """The unobservable mask."""
-    write(genome.mask, UNOBSERVABLE_FEATHER, UNOBSERVABLE_TSV)
-
-
-def _write_manifest(
-    output_dir: Path,
+def _build_manifest(
     sources: dict[str, str | Path | None],
     build_flags: dict,
     genome: _GenomeInputs,
-) -> None:
-    """``manifest.json``: everything needed to rebuild this index — each source's path, size and digest (``null`` for
-    an alignable store not supplied), every flag with its default written out, so a rebuild need not know this
-    version's defaults, and what the mask is and how much of the reference it holds."""
+) -> dict:
+    """Build ``manifest.json``'s payload: everything needed to rebuild this index — each source's path, size and
+    digest (``null`` for an alignable store not supplied), every flag with its default written out, so a rebuild need
+    not know this version's defaults, and what the mask is and how much of the reference it holds."""
     logger.info("[START] Digesting build sources for the manifest")
     manifest = {
         "format_version": INDEX_FORMAT_VERSION,
@@ -980,8 +976,18 @@ def _write_manifest(
         },
     }
     logger.info("[DONE] Sources digested")
-    with open(output_dir / MANIFEST_JSON, "w") as fh:
-        json.dump(manifest, fh, indent=2, sort_keys=True)
+    return manifest
+
+
+def _publish_manifest(output_dir: Path, manifest: dict) -> None:
+    """Publish ``manifest.json`` atomically via a temporary sibling rename."""
+    from .outputs import publish
+
+    def _dump(tmp: Path) -> None:
+        with open(tmp, "w") as fh:
+            json.dump(manifest, fh, indent=2, sort_keys=True)
+
+    publish(output_dir / MANIFEST_JSON, _dump)
 
 
 # ---------------------------------------------------------------------------
@@ -1010,6 +1016,17 @@ _TRANSCRIPT_INT_DTYPES = {
 }
 
 
+def _load_aliases(index_dir: Path) -> dict[str, list[str]]:
+    """``{kept t_id: [dropped t_ids]}``: the duplicates the index folded into each transcript it kept."""
+    aliases: dict[str, list[str]] = {}
+    alias_path = index_dir / TRANSCRIPT_ALIASES_FEATHER
+    if alias_path.exists():
+        columns = pd.read_feather(alias_path)[["dropped_t_id", "kept_t_id"]]
+        for dropped, kept in columns.itertuples(index=False):
+            aliases.setdefault(str(kept), []).append(str(dropped))
+    return aliases
+
+
 def _checked_manifest(index_dir: str) -> dict:
     """The index's manifest, refused when absent or of another format version, and every required file present."""
     manifest = load_manifest(index_dir)
@@ -1019,7 +1036,13 @@ def _checked_manifest(index_dir: str) -> dict:
             f"Rebuild the index (rigel index --fasta ... --gtf ...). "
             f"Older indexes are not supported."
         )
-    on_disk_version = int(manifest.get("format_version", -1))
+    raw_version = manifest.get("format_version", -1)
+    if isinstance(raw_version, bool) or not isinstance(raw_version, int):
+        raise IndexLoadError(
+            f"Index at {index_dir} has invalid format_version={raw_version!r}. "
+            f"Rebuild: rigel index --fasta ... --gtf ... -o {index_dir}"
+        )
+    on_disk_version = raw_version
     if on_disk_version != INDEX_FORMAT_VERSION:
         built_by = manifest.get("rigel_version")
         built_str = f" (built by rigel {built_by})" if built_by else ""
@@ -1205,6 +1228,9 @@ class TranscriptIndex:
 
     def __init__(self):
         self.index_dir: str | None = None
+        #: the index's parsed ``manifest.json``, stored once at :meth:`load`.
+        self.manifest: dict | None = None
+        self.aliases_by_transcript: dict[str, list[str]] = {}
         #: the splice graph's region partition; :meth:`load` requires it (older formats are refused).
         self.regions_df = None
         #: the unobservable mask, ``ref, start, end`` runs (`rigel.observable.check_mask`); :meth:`load` requires it.
@@ -1347,8 +1373,6 @@ class TranscriptIndex:
             collapse_duplicate_transcripts=collapse_duplicate_transcripts,
             end_tolerance=end_tolerance,
         )
-        output_dir = Path(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
 
         genome = _read_genome(fasta_file, alignable_zarr_path)
         logger.info(f"[START] Reading transcripts from {gtf_file}")
@@ -1362,21 +1386,27 @@ class TranscriptIndex:
             raise ValueError(f"GTF {gtf_file} yields no transcripts; an index needs at least one")
         logger.info(f"[DONE] Read {len(transcripts)} transcripts")
 
-        # The manifest is written last, so removing an old one before the first write leaves an
-        # interrupted rebuild with none, which `load` refuses, rather than an old manifest over a
-        # mix of old and new files.
-        (output_dir / MANIFEST_JSON).unlink(missing_ok=True)
-        write = _TableWriter(output_dir, feather_compression, write_tsv)
-        write(
-            pd.DataFrame(list(genome.ref_lengths.items()), columns=["ref", "length"]),
-            REF_LENGTHS_FEATHER,
-            REF_LENGTHS_TSV,
-        )
+        # Build and validate every table and digest every input before creating/mutating output_dir
+        # or unlinking an existing manifest.json.
         _add_nascent_spans(transcripts, end_tolerance)
-        _write_annotation_tables(write, transcripts, genome.ref_lengths)
-        _write_genome_tables(write, genome)
-        _write_manifest(
-            output_dir,
+        t_df = transcripts_to_dataframe(transcripts)
+        TranscriptIndex._build_gene_table(t_df)
+        aliases_df = pd.DataFrame(
+            [(alias, t.t_id) for t in transcripts for alias in t.aliases],
+            columns=["dropped_t_id", "kept_t_id"],
+            dtype=object,
+        )
+        logger.info("[START] Building splice junctions")
+        sj_df = build_splice_sj([t for t in transcripts if not t.is_synthetic])
+        logger.info(f"[DONE] Found {len(sj_df)} splice junctions")
+
+        logger.info("[START] Building genomic intervals + the splice graph")
+        iv_df, regions_df, edges_df = build_index_artifacts(transcripts, genome.ref_lengths)
+        logger.info(
+            f"[DONE] {len(iv_df)} genomic intervals, {len(regions_df)} regions, {len(edges_df)} boundaries"
+        )
+        ref_lengths_df = pd.DataFrame(list(genome.ref_lengths.items()), columns=["ref", "length"])
+        manifest = _build_manifest(
             {"fasta": fasta_file, "gtf": gtf_file, "alignable_zarr": alignable_zarr_path},
             # Every parameter of `build` must appear here; a test checks this set against build's signature
             {
@@ -1388,6 +1418,24 @@ class TranscriptIndex:
             },
             genome,
         )
+
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        with _index_lock(output_dir, fcntl.LOCK_EX):
+            # The manifest is published last, so removing an old one before the first write leaves an
+            # interrupted rebuild with none, which `load` refuses, rather than an old manifest over a
+            # mix of old and new files.
+            (output_dir / MANIFEST_JSON).unlink(missing_ok=True)
+            write = _TableWriter(output_dir, feather_compression, write_tsv)
+            write(ref_lengths_df, REF_LENGTHS_FEATHER, REF_LENGTHS_TSV)
+            write(t_df, TRANSCRIPTS_FEATHER, TRANSCRIPTS_TSV)
+            write(aliases_df, TRANSCRIPT_ALIASES_FEATHER, TRANSCRIPT_ALIASES_TSV)
+            write(sj_df, SJ_FEATHER, SJ_TSV)
+            write(iv_df, INTERVALS_FEATHER, INTERVALS_TSV)
+            write(regions_df, REGIONS_FEATHER, REGIONS_TSV)
+            write(edges_df, EDGES_FEATHER, EDGES_TSV)
+            write(genome.mask, UNOBSERVABLE_FEATHER, UNOBSERVABLE_TSV)
+            _publish_manifest(output_dir, manifest)
         logger.info(f"Index written to {output_dir}")
 
     # -- load (classmethod) ---------------------------------------------------
@@ -1398,6 +1446,7 @@ class TranscriptIndex:
 
         Every ``g_index`` gets one row, including each synthetic transcript's gene-neutral placeholder, flagged
         ``is_synthetic`` for callers to filter; keeping them preserves ``g_df.index == g_df["g_index"]``.
+        Every gene's transcripts must share one strand.
         """
         g_df = (
             t_df.groupby("g_index", sort=True)
@@ -1406,6 +1455,8 @@ class TranscriptIndex:
                 start=("start", "min"),
                 end=("end", "max"),
                 strand=("strand", "first"),
+                _strand_min=("strand", "min"),
+                _strand_max=("strand", "max"),
                 g_id=("g_id", "first"),
                 g_name=("g_name", "first"),
                 num_transcripts=("t_index", "count"),
@@ -1413,22 +1464,34 @@ class TranscriptIndex:
             )
             .reset_index()
         )
+        mixed = g_df["_strand_min"] != g_df["_strand_max"]
+        if mixed.any():
+            bad_ids = [str(gid) for gid in g_df.loc[mixed, "g_id"].tolist()]
+            raise ValueError(
+                f"{int(mixed.sum()):,} gene(s) have transcripts on more than one strand: "
+                f"{CONSTANTS.qc.examples(bad_ids, sep=', ')}"
+            )
+        g_df = g_df.drop(columns=["_strand_min", "_strand_max"])
         # Re-apply categorical encoding (groupby first() returns plain strings).
         for col in ("ref", "g_id", "g_name"):
             g_df[col] = g_df[col].astype("category")
         return g_df
 
     @classmethod
-    def load(cls, index_dir: str | Path) -> "TranscriptIndex":
+    def load(cls, index_dir: str | Path, *, include_aliases: bool = False) -> "TranscriptIndex":
         """Load an index from the Feather files in *index_dir*: the version gate, the references and the mask, the
         transcript and gene tables, the splice graph, and the native resolver built from the intervals and junctions.
         A file that cannot be read or decoded is refused as an :class:`IndexLoadError` naming the index and its
         rebuild, never a raw parser error."""
         try:
-            return cls._load(str(index_dir))
+            with _index_lock(index_dir, fcntl.LOCK_SH):
+                index = cls._load(str(index_dir))
+                if include_aliases:
+                    index.aliases_by_transcript = _load_aliases(Path(index_dir))
+                return index
         except IndexLoadError:
             raise
-        except (OSError, ValueError, KeyError) as exc:
+        except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
             raise IndexLoadError(
                 f"Index at {index_dir} could not be read: {exc}. Rebuild the index "
                 f"(rigel index --fasta ... --gtf ... -o {index_dir})."
@@ -1438,7 +1501,7 @@ class TranscriptIndex:
     def _load(cls, index_dir: str) -> "TranscriptIndex":
         self = cls()
         self.index_dir = index_dir
-        _checked_manifest(index_dir)
+        self.manifest = _checked_manifest(index_dir)
 
         self.ref_lengths = load_ref_lengths(os.path.join(index_dir, REF_LENGTHS_FEATHER))
         self.ref_names = list(self.ref_lengths.keys())

@@ -13,26 +13,14 @@ import logging
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 
-from ..index import TRANSCRIPT_ALIASES_FEATHER, TranscriptIndex
+from ..index import TranscriptIndex
 from ..transcript import Transcript
 from ..types import Interval, Strand
 
 logger = logging.getLogger(__name__)
 
 __all__ = ["assign_nascent_to_entities", "load_transcripts_from_index"]
-
-
-def _aliases(index_dir: Path) -> dict[str, list[str]]:
-    """``{kept t_id: [dropped t_ids]}``: the duplicates the index folded into each transcript it kept."""
-    aliases: dict[str, list[str]] = {}
-    alias_path = index_dir / TRANSCRIPT_ALIASES_FEATHER
-    if alias_path.exists():
-        columns = pd.read_feather(alias_path)[["dropped_t_id", "kept_t_id"]]
-        for dropped, kept in columns.itertuples(index=False):
-            aliases.setdefault(str(kept), []).append(str(dropped))
-    return aliases
 
 
 def load_transcripts_from_index(index_dir: str | Path) -> list[Transcript]:
@@ -43,8 +31,8 @@ def load_transcripts_from_index(index_dir: str | Path) -> list[Transcript]:
     transcript carries the ids of the duplicates folded into it (``aliases``), so a probe panel designed on the raw
     annotation still binds. Raises if the rows are not contiguous ``t_index`` 0..n-1 or a row has no exons.
     """
-    index = TranscriptIndex.load(index_dir)
-    aliases = _aliases(Path(index_dir))
+    index = TranscriptIndex.load(index_dir, include_aliases=True)
+    aliases = index.aliases_by_transcript
     transcripts: list[Transcript] = []
     for row in index.t_df.itertuples(index=False):
         exons = index.get_exon_intervals(int(row.t_index))

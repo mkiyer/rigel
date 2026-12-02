@@ -611,7 +611,7 @@ def test_build_refuses_a_gtf_without_transcripts_before_writing(tmp_path: Path):
 
     with pytest.raises(ValueError, match="no transcripts"):
         TranscriptIndex.build(fasta, gtf, idx_dir, write_tsv=False)
-    assert list(idx_dir.iterdir()) == []
+    assert not idx_dir.exists()
 
 
 def test_a_reference_longer_than_an_int32_coordinate_is_refused_by_name(tmp_path):
@@ -630,7 +630,7 @@ def test_a_reference_longer_than_an_int32_coordinate_is_refused_by_name(tmp_path
     idx_dir = tmp_path / "idx"
     with pytest.raises(ValueError, match=f"chrHuge \\({too_long:,} bp\\)"):
         TranscriptIndex.build(fasta, gtf, idx_dir, write_tsv=False)
-    assert list(idx_dir.iterdir()) == []
+    assert not idx_dir.exists()
 
 
 def test_an_empty_gtf_rebuild_leaves_the_existing_index_loadable(tmp_path: Path):

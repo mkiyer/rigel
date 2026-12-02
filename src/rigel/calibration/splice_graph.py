@@ -159,8 +159,10 @@ class _Exons:
             self.before = np.zeros(0, np.int64)
             self.total = np.zeros(0, np.int64)
             return
-        # exons of one transcript are contiguous in this array and already in genomic order
-        order = np.lexsort((self.start, self.tid))
+        # group contiguously by reference, then transcript, then coordinate so per-reference slices stay valid
+        # even when transcripts arrive unsorted across references
+        ref_code = pd.factorize(self.ref)[0]
+        order = np.lexsort((self.end, self.start, self.tid, ref_code))
         for a in ("ref", "start", "end", "strand", "tid"):
             setattr(self, a, getattr(self, a)[order])
         length = self.end - self.start
@@ -521,13 +523,13 @@ def validate_graph(regions_df, edges_df, ref_lengths: Mapping[str, int], transcr
     # The reference slices come once from the run boundaries; a per-reference string comparison over every row would
     # dominate the validation.
     slices = _ref_slices(ref)
-    _check_regions(regions_df, reflen, slices)
+    _check_regions(regions_df, reflen, ref, slices)
     _check_boundaries(regions_df, edges_df, ref, slices)
     if transcripts is not None:
         _validate_against_transcripts(transcripts, reflen, regions_df, edges_df)
 
 
-def _check_regions(regions_df, reflen: dict[str, int], slices: dict) -> None:
+def _check_regions(regions_df, reflen: dict[str, int], ref: np.ndarray, slices: dict) -> None:
     """I1 (the regions tile each reference exactly), I2 (ids are row order) and I3a (the signature's range)."""
     nid = regions_df["region_id"].to_numpy(np.int64)
     start = regions_df["start"].to_numpy(np.int64)
@@ -542,6 +544,10 @@ def _check_regions(regions_df, reflen: dict[str, int], slices: dict) -> None:
         raise ValueError("I1: stored region length != end - start. Rebuild the index.")
     if nid.size and int(length.min()) <= 0:
         raise ValueError("I1: a region has non-positive length. Rebuild the index.")
+    region_bound = np.flatnonzero(ref[1:] != ref[:-1]) + 1 if ref.size else EMPTY_I64
+    n_runs = (len(region_bound) + 1) if ref.size else 0
+    if n_runs != len(slices):
+        raise ValueError("I1: region rows are not grouped contiguously by reference.")
 
     for name, L in reflen.items():
         sl = slices.get(name)

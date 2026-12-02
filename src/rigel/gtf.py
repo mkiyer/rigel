@@ -33,14 +33,19 @@ class GTFRecord:
     tags: set[str] = field(default_factory=set)
 
     # `key "value";` or `key value;`, the last attribute's `;` optional, as many files omit it.
-    # Group 1: key; group 2: quoted value; group 3: unquoted value.
-    ATTR_TOKEN_PATTERN = re.compile(r'\s*([^";\s]+)\s+(?:"([^"]*)"|([^;]+))\s*(?:;|$)')
+    # Group 1: key (no quotes, whitespace, semicolons, or `=`);
+    # group 2: quoted value (supporting backslash-escaped quotes/backslashes);
+    # group 3: unquoted single-token value (no whitespace, quotes, or semicolons).
+    ATTR_TOKEN_PATTERN = re.compile(
+        r'\s*([^";=\s]+)\s+(?:"((?:\\.|[^"\\])*)"|([^\s";]+))\s*(?:;|$)'
+    )
+    _UNESCAPE_QUOTED_PATTERN = re.compile(r'\\(["\\])')
 
     @classmethod
     def from_str(cls, s: str) -> "GTFRecord":
         """Parse one GTF line."""
-        fields = s.rstrip("\n").split("\t")
-        if len(fields) < 9:
+        fields = s.rstrip("\r\n").split("\t")
+        if len(fields) != 9:
             raise ValueError(f"Malformed GTF line, expected 9 columns: {s}")
 
         # GTF is 1-based inclusive; convert to 0-based half-open
@@ -49,6 +54,8 @@ class GTFRecord:
             end_pos = int(fields[4])
         except ValueError:
             raise ValueError(f"Non-integer coordinates in line: {fields}")
+        if start_pos < 0:
+            raise ValueError(f"{fields[2]} has non-positive start coordinate ({fields[3]})")
         if end_pos <= start_pos:
             raise ValueError(f"{fields[2]} ends ({fields[4]}) before it starts ({fields[3]})")
 
@@ -84,15 +91,18 @@ class GTFRecord:
         """The record as a GTF line, 1-based."""
         score_str = "." if self.score is None else str(self.score)
 
+        def _escape(v: str) -> str:
+            return v.replace("\\", "\\\\").replace('"', '\\"')
+
         attr_parts = []
         for k, v in self.attrs.items():
             if isinstance(v, list):
                 for vv in v:
-                    attr_parts.append(f'{k} "{vv}";')
+                    attr_parts.append(f'{k} "{_escape(vv)}";')
             else:
-                attr_parts.append(f'{k} "{v}";')
+                attr_parts.append(f'{k} "{_escape(v)}";')
         for k in self.tags:
-            attr_parts.append(f'tag "{k}";')
+            attr_parts.append(f'tag "{_escape(k)}";')
         attr_field = " ".join(attr_parts)
 
         fields = [
@@ -128,8 +138,8 @@ class GTFRecord:
             raise ValueError(f"Invalid parse_mode {parse_mode!r}; expected 'strict' or 'warn-skip'")
 
         for line_num, line in enumerate(line_iter, 1):
-            line = line.strip()
-            if not line or line.startswith("#"):
+            line = line.rstrip("\r\n")
+            if not line.strip() or line.lstrip().startswith("#"):
                 continue
             try:
                 yield GTFRecord.from_str(line)
@@ -145,9 +155,27 @@ class GTFRecord:
         attrs: dict[str, AttrValue] = {}
         tags: set[str] = set()
 
-        for match in cls.ATTR_TOKEN_PATTERN.finditer(raw_attr_field):
+        text = raw_attr_field.strip()
+        if not text or text == ".":
+            return attrs, tags
+
+        pos = 0
+        end = len(text)
+        while pos < end:
+            match = cls.ATTR_TOKEN_PATTERN.match(text, pos)
+            if match is None:
+                raise ValueError(
+                    f"Malformed GTF attributes at {text[pos:]!r} in column 9: {raw_attr_field!r}"
+                )
+            pos = match.end()
             key = match.group(1)
-            value = match.group(2) if match.group(2) is not None else match.group(3).strip()
+            if match.group(2) is not None:
+                raw_val = match.group(2)
+                value = (
+                    cls._UNESCAPE_QUOTED_PATTERN.sub(r"\1", raw_val) if "\\" in raw_val else raw_val
+                )
+            else:
+                value = match.group(3)
 
             if key == "tag":
                 tags.add(value)
