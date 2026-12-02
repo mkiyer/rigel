@@ -512,27 +512,80 @@ def test_the_derived_node_count_is_converged():
 
 def test_a_delivered_row_is_evaluated_at_the_nodes_exactly():
     """The RNA level lanes deliver a row's ingredients (`CubeRows`: the held profiles, the slot's total and RNA
-    opportunity, the lanes' coordinates) and ψ evaluates them at its own nodes, with no lattice and no interpolation in
-    θ: ψ with the row minus ψ without it is the row's map (`_psi_reference.row_at`) on ψ's own tilt. A row with no
-    profile changes nothing."""
+    opportunity, the lanes' coordinates) and ψ adapts its θ quadrature to the joint integrand and evaluates the row
+    directly at those nodes: the θ-marginal matches adaptive quadrature of the joint integrand, the surviving atom
+    matches `_psi_reference.row_at`, the opposite atom is excluded, and a row with no profile changes nothing."""
+    from scipy.integrate import quad
+
     args, kw = _theta_case(50_000.0, 0.0, 0.5)
     u = kw["lam"]
+    fg = expit(u)
     floor = -0.5 * np.maximum(0.0, (0.0 - u) / 0.3) ** 2
     rows = cube_rows_of({0: (floor, None, 400.0, 100.0, 0.5)}, u)
-    bare, _fp, _fn, tau = psi_cube(*args, ambig=True, **kw)
+    bare, _fp, _fn, _tau = psi_cube(*args, ambig=True, **kw)
     with_row, _fp, _fn, tau2 = psi_cube(*args, ambig=True, cube_rows=rows, **kw)
-    assert np.array_equal(tau, tau2)
-    # to rounding: the row is added before the quadrature's log-weights, so the difference of two sums is not the row to
-    # the bit. The row's + profile also rules out the pure − atom (the last column), so that column is compared apart:
-    # −∞ with the row, finite without
+
+    # The surviving pure + atom (weight 1, column -2) carries the exact delivered row difference, while the + profile
+    # rules out the pure − atom (column -1: −∞ with the row, finite without).
+    row_ref = row_at(Row(rows, 0), fg, tau2[0])
     assert np.allclose(
-        (with_row - bare)[..., :-1],
-        row_at(Row(rows, 0), expit(u), tau[0])[:, :-1],
+        (with_row - bare)[0, :, -2],
+        row_ref[:, -2],
         atol=1e-9,
         rtol=0.0,
     )
     assert np.all(np.isneginf(with_row[0, :, -1])) and np.all(np.isfinite(bare[0, :, -1]))
     assert not np.array_equal(with_row, bare), "the row must do something"
+
+    # The θ-marginal over the joint continuum + surviving pure + atom matches adaptive quadrature of the joint
+    # integrand (strand + delivered row + Jeffreys) across every λ cell.
+    u_pos, u_neg, _ap, _an, fgr, fpr, fnr = args
+    n = float(u_pos[0] + u_neg[0])
+    d = float(u_pos[0]) / n - 0.5
+    scale = 400.0 / 100.0
+    log_rho = float(np.log(0.5))
+    ref = np.empty(u.shape[0])
+    for j in range(u.shape[0]):
+        f_act = 1.0 - fg[j]
+
+        def joint(theta, j=j, f_act=f_act):
+            tv = float(np.sin(theta))
+            s_val = strand_loglik_mixture(
+                float(u_pos[0]),
+                n,
+                fg[j],
+                f_act * (1.0 + tv) / 2.0,
+                f_act * (1.0 - tv) / 2.0,
+                _THETA_KAPPA,
+                float(fgr[0]),
+                float(fpr[0]),
+                float(fnr[0]),
+            )
+            uv = np.log(f_act * (1.0 + tv) / 2.0 * scale) - log_rho if tv > -1.0 else -np.inf
+            return float(s_val + np.interp(uv, u, floor, left=floor[0], right=floor[-1]))
+
+        a = f_act * (_THETA_KAPPA - 0.5)
+        th_strand = float(np.arcsin(np.clip(d / a, -1.0, 1.0)))
+        pts = [th_strand]
+        c_k = float(np.log(0.5 * f_act * scale) - log_rho)
+        z0 = 0.0 - c_k - float(np.log(2.0))
+        if z0 < 0.0:
+            pts.append(-0.5 * np.pi + 2.0 * float(np.arcsin(np.exp(0.5 * z0))))
+        peak = max(joint(t) for t in (*pts, -0.5 * np.pi, 0.5 * np.pi))
+        val, _err = quad(
+            lambda t, pk=peak: np.exp(joint(t) - pk),
+            -0.5 * np.pi,
+            0.5 * np.pi,
+            points=sorted(pts),
+            limit=400,
+            epsabs=0,
+            epsrel=1e-11,
+        )
+        ref[j] = np.logaddexp(peak + np.log(val / np.pi), joint(0.5 * np.pi))
+    ref += jeffreys_arms(u)
+    delta = lse(with_row, axis=2)[0] - ref
+    assert float(np.max(np.abs(delta - delta.mean()))) < 1e-5
+
     empty = cube_rows_of({0: (None, None, 400.0, 100.0, 0.5)}, u)
     nothing, *_ = psi_cube(*args, ambig=True, cube_rows=empty, **kw)
     assert np.array_equal(nothing, bare)
