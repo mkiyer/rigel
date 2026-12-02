@@ -31,8 +31,10 @@ struct SplitMix64 {
 
     explicit SplitMix64(uint64_t seed) : state(seed) {}
 
-    // Stream `index` of a run's seed: each locus draws from its own.
-    static SplitMix64 stream(uint64_t seed, uint64_t index) { return SplitMix64(seed ^ (index * GAMMA)); }
+    // Stream `index` of a run's seed: mix the derived state so loci never share shifted streams (even at seed == 0).
+    static SplitMix64 stream(uint64_t seed, uint64_t index) {
+        return SplitMix64(SplitMix64(seed + index * GAMMA).next());
+    }
 
     uint64_t next() {
         state += GAMMA;
@@ -51,8 +53,12 @@ struct SplitMix64 {
 inline void unit_posterior(const LocalCandidate* c, int k, const std::vector<double>& log_weights, double* post) {
     std::fill(post, post + k, 0.0);
     double max_val = NEG_INF;
-    for (int j = 0; j < k; ++j) max_val = std::max(max_val, c[j].log_lik + log_weights[c[j].local_comp]);
-    if (max_val == NEG_INF) return;
+    for (int j = 0; j < k; ++j) {
+        const double val = c[j].log_lik + log_weights[c[j].local_comp];
+        if (std::isnan(val)) return;
+        if (val > max_val) max_val = val;
+    }
+    if (!std::isfinite(max_val)) return;
     double sum_exp = 0.0;
     for (int j = 0; j < k; ++j) {
         post[j] = std::exp(c[j].log_lik + log_weights[c[j].local_comp] - max_val);
@@ -246,7 +252,7 @@ private:
                     if (target < acc) break;
                 }
             } else {
-                double best = -1.0;
+                double best = 0.0;
                 for (int j = 0; j < k; ++j) {
                     if (post[j] > best) { best = post[j]; pick = j; }
                 }
@@ -551,7 +557,8 @@ inline void annotate_unit(const LocusSubProblem& sub, const IntergenicTerm& ig, 
                           const int32_t* comps, int seg_len, int winner, bool fractional, const AssignmentSinks& out,
                           int64_t at) {
     if (fractional) {
-        double best_post = -1.0;
+        winner = -1;
+        double best_post = 0.0;
         for (int j = 0; j < seg_len; ++j) {
             if (posteriors[j] > best_post) {
                 best_post = posteriors[j];

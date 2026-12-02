@@ -520,6 +520,7 @@ class AbundanceEstimator:
             if emit_class_mass
             else np.zeros(0, dtype=np.uint8),
         )
+        self._gdna_em_total += float(total_gdna_em)
         self._gdna_intergenic_em_total += float(total_intergenic_em)
 
         if emit_locus_stats:

@@ -911,7 +911,6 @@ def run_locus_em_partitioned(
         gdna_eff_len=gdna_eff_len,
     )
 
-    estimator._gdna_em_total = total_gdna_em
     n_units = sum(len(loc.unit_indices) for loc in multi_loci)
     logger.info(
         "[DONE] Per-locus EM: %d loci, %d ambiguous fragments, gDNA EM=%.0f",

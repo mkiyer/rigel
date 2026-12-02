@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <nanobind/nanobind.h>
@@ -42,13 +43,24 @@ struct LogSumExp {
     bool has = false;
 
     void add(double x) {
+        if (std::isnan(x)) {
+            max = x;
+            sum = x;
+            has = true;
+            return;
+        }
+        if (x == NEG_INF) return;
         if (!has) {
             max = x;
             sum = 1.0;
             has = true;
+        } else if (std::isnan(max)) {
+            return;
         } else if (x > max) {
             sum = sum * std::exp(max - x) + 1.0;
             max = x;
+        } else if (std::isinf(max)) {
+            return;
         } else {
             sum += std::exp(x - max);
         }
@@ -62,10 +74,12 @@ using f64_1d  = Array1<double>;
 using u8_1d   = Array1<uint8_t>;
 using f64_2d_out = nb::ndarray<double, nb::ndim<2>, nb::c_contig>;
 
-// A chunk's array, by name. It must be of the exact dtype: its data is read after the cast that checked it.
+// A chunk's array view, by name. It must be present and of the exact dtype.
 template <typename T>
-static const T* chunk_array(nb::dict arrays, const char* name) {
-    return nb::cast<Array1<T>>(arrays[name], false).data();
+static Array1<T> chunk_array_view(nb::dict arrays, const char* name) {
+    if (!arrays.contains(name))
+        throw std::invalid_argument(std::string("StreamingScorer: chunk is missing array ") + name);
+    return nb::cast<Array1<T>>(arrays[name], false);
 }
 
 // An array's elements, copied.
@@ -196,7 +210,7 @@ class NativeFragmentScorer {
     /// footprint the gDNA length law cannot produce is pruned here, with no length rule of its own. The intergenic
     /// term is never pruned (`flush_mm_group`).
     inline bool gdna_competes(double gdna_ll, double best_rna_ll) const {
-        return best_rna_ll - gdna_ll <= max_ll_delta_;
+        return std::isfinite(gdna_ll) && best_rna_ll - gdna_ll <= max_ll_delta_;
     }
 
     /// The fragment's coverage weight on transcript ``t_idx`` (``compute_fragment_weight``), on the interval it
@@ -276,7 +290,25 @@ public:
         exon_offsets_(copy_of(exon_offsets_arr)),
         exon_starts_(copy_of(exon_starts_arr)),
         exon_ends_(copy_of(exon_ends_arr)),
-        exon_cumsum_(copy_of(exon_cumsum_arr)) {}
+        exon_cumsum_(copy_of(exon_cumsum_arr))
+    {
+        const size_t n_t = t_strand_.size();
+        if (t_length_.size() != n_t || t_is_synthetic_.size() != n_t || t_ref_.size() != n_t)
+            throw std::invalid_argument("NativeFragmentScorer: per-transcript arrays must have identical length");
+        if (exon_offsets_.size() != n_t + 1)
+            throw std::invalid_argument("NativeFragmentScorer: exon_offsets must have length n_transcripts + 1");
+        if (exon_offsets_[0] != 0)
+            throw std::invalid_argument("NativeFragmentScorer: exon_offsets must start at 0");
+        for (size_t t = 0; t < n_t; ++t) {
+            if (exon_offsets_[t + 1] < exon_offsets_[t])
+                throw std::invalid_argument("NativeFragmentScorer: exon_offsets must be non-decreasing");
+        }
+        const size_t n_exons = static_cast<size_t>(exon_offsets_[n_t]);
+        if (exon_starts_.size() != n_exons || exon_ends_.size() != n_exons || exon_cumsum_.size() != n_exons)
+            throw std::invalid_argument("NativeFragmentScorer: exon arrays must match exon_offsets[-1]");
+        if (std::isnan(max_ll_delta_) || max_ll_delta_ < 0.0)
+            throw std::invalid_argument("NativeFragmentScorer: pruning_max_ll_delta must be non-negative");
+    }
 
     friend class StreamingScorer;
 
@@ -518,7 +550,7 @@ private:
         if (gdna_can_explain(stype))
         {
             double hit_log_ll = gdna_term(gfp_val) + log_seq + log_w;
-            if (hit_log_ll > NEG_INF) {
+            if (std::isfinite(hit_log_ll)) {
                 if (n_cand > 0)
                     st.mm.gdna_terms.push_back({t_ref_[cp.t_ind[start]], hit_start, hit_end, hit_log_ll, 0, 0.0});
                 else
@@ -530,10 +562,12 @@ private:
         ++st.mm.n_members;
 
         Candidate c;
-        for (int64_t k = start; k < end; ++k)
-            if (candidate_term(cp, row, k, c))
-                st.mm.terms.push_back({c.key, hit_start, hit_end, c.log_lik + log_seq + log_w, c.count_col,
-                                       c.coverage_wt});
+        for (int64_t k = start; k < end; ++k) {
+            if (!candidate_term(cp, row, k, c)) continue;
+            const double ll = c.log_lik + log_seq + log_w;
+            if (std::isfinite(ll))
+                st.mm.terms.push_back({c.key, hit_start, hit_end, ll, c.count_col, c.coverage_wt});
+        }
     }
 
     // Writes one candidate to the CSR.
@@ -551,11 +585,13 @@ private:
         double annotated_best = NEG_INF;
         double synthetic_best = NEG_INF;
         for (int j = 0; j < n; ++j) {
+            if (!std::isfinite(c[j].log_lik)) continue;
             double& pool_best = t_is_synthetic_[c[j].key] ? synthetic_best : annotated_best;
             pool_best = std::max(pool_best, c[j].log_lik);
         }
         double best_ll = NEG_INF;
         for (int j = 0; j < n; ++j) {
+            if (!std::isfinite(c[j].log_lik)) continue;
             const double pool_best = t_is_synthetic_[c[j].key] ? synthetic_best : annotated_best;
             if (pool_best - c[j].log_lik <= max_ll_delta_) {
                 emit(c[j], st);
@@ -753,25 +789,78 @@ public:
     }
 
     // One chunk's arrays, by name (`FinalizedChunk.to_scoring_arrays`); `log_weight`, each row's place weight, is
-    // optional and reads 0.
+    // optional and reads 0. Lengths, CSR monotonicity, transcript indices and splice types are validated once here so
+    // the scoring loops run unguarded.
     void score_chunk(nb::dict arrays) {
         if (finished_) throw std::runtime_error("StreamingScorer: score_chunk called after finish");
+        const auto t_off_arr  = chunk_array_view<int32_t>(arrays, "t_offsets");
+        const auto t_ind_arr  = chunk_array_view<int32_t>(arrays, "t_indices");
+        const auto f_len_arr  = chunk_array_view<int32_t>(arrays, "frag_lengths");
+        const auto e_bp_arr   = chunk_array_view<uint16_t>(arrays, "exon_bp");
+        const auto s_type_arr = chunk_array_view<uint8_t>(arrays, "splice_type");
+        const auto e_str_arr  = chunk_array_view<uint8_t>(arrays, "align_strand");
+        const auto fc_arr     = chunk_array_view<uint8_t>(arrays, "fragment_classes");
+        const auto f_id_arr   = chunk_array_view<int64_t>(arrays, "frag_id");
+        const auto r_len_arr  = chunk_array_view<uint16_t>(arrays, "read_length");
+        const auto g_fp_arr   = chunk_array_view<int32_t>(arrays, "genomic_footprint");
+        const auto g_sta_arr  = chunk_array_view<int32_t>(arrays, "genomic_start");
+        const auto nm_arr     = chunk_array_view<uint16_t>(arrays, "nm");
+        const auto clip_arr   = chunk_array_view<uint16_t>(arrays, "clip");
+
+        const size_t n_rows = s_type_arr.shape(0);
+        if (n_rows > static_cast<size_t>(std::numeric_limits<int>::max()))
+            throw std::overflow_error("StreamingScorer: chunk row count exceeds int limit");
+        if (e_str_arr.shape(0) != n_rows || fc_arr.shape(0) != n_rows || f_id_arr.shape(0) != n_rows ||
+            r_len_arr.shape(0) != n_rows || g_fp_arr.shape(0) != n_rows || g_sta_arr.shape(0) != n_rows ||
+            nm_arr.shape(0) != n_rows || clip_arr.shape(0) != n_rows)
+            throw std::invalid_argument("StreamingScorer: per-row chunk arrays must share length");
+
+        Array1<float> lw_arr;
+        const float* lw_ptr = nullptr;
+        if (arrays.contains("log_weight") && !arrays["log_weight"].is_none()) {
+            lw_arr = chunk_array_view<float>(arrays, "log_weight");
+            if (lw_arr.shape(0) != n_rows)
+                throw std::invalid_argument("StreamingScorer: log_weight length must equal chunk row count");
+            lw_ptr = lw_arr.data();
+        }
+
+        if (t_off_arr.shape(0) != n_rows + 1)
+            throw std::invalid_argument("StreamingScorer: t_offsets must have length n_rows + 1");
+        const int32_t* t_off = t_off_arr.data();
+        if (t_off[0] != 0)
+            throw std::invalid_argument("StreamingScorer: t_offsets must start at 0");
+        for (size_t i = 0; i < n_rows; ++i) {
+            if (t_off[i + 1] < t_off[i])
+                throw std::invalid_argument("StreamingScorer: t_offsets must be non-decreasing");
+            if (s_type_arr.data()[i] >= rigel::NUM_SPLICE_TYPES)
+                throw std::invalid_argument("StreamingScorer: splice_type out of range");
+        }
+        const size_t n_cand = static_cast<size_t>(t_off[n_rows]);
+        if (t_ind_arr.shape(0) != n_cand || f_len_arr.shape(0) != n_cand || e_bp_arr.shape(0) != n_cand)
+            throw std::invalid_argument("StreamingScorer: candidate arrays must match t_offsets[-1]");
+        const size_t n_t = scorer_.t_strand_.size();
+        const int32_t* t_ind = t_ind_arr.data();
+        for (size_t k = 0; k < n_cand; ++k) {
+            if (t_ind[k] < 0 || static_cast<size_t>(t_ind[k]) >= n_t)
+                throw std::invalid_argument("StreamingScorer: candidate transcript index out of range");
+        }
+
         NativeFragmentScorer::ChunkPtrs cp{};
-        cp.t_off  = chunk_array<int32_t>(arrays, "t_offsets");
-        cp.t_ind  = chunk_array<int32_t>(arrays, "t_indices");
-        cp.f_len  = chunk_array<int32_t>(arrays, "frag_lengths");
-        cp.e_bp   = chunk_array<uint16_t>(arrays, "exon_bp");
-        cp.s_type = chunk_array<uint8_t>(arrays, "splice_type");
-        cp.e_str  = chunk_array<uint8_t>(arrays, "align_strand");
-        cp.fc     = chunk_array<uint8_t>(arrays, "fragment_classes");
-        cp.f_id   = chunk_array<int64_t>(arrays, "frag_id");
-        cp.r_len  = chunk_array<uint16_t>(arrays, "read_length");
-        cp.g_fp   = chunk_array<int32_t>(arrays, "genomic_footprint");
-        cp.g_sta  = chunk_array<int32_t>(arrays, "genomic_start");
-        cp.nm     = chunk_array<uint16_t>(arrays, "nm");
-        cp.clip   = chunk_array<uint16_t>(arrays, "clip");
-        cp.lw     = arrays.contains("log_weight") ? chunk_array<float>(arrays, "log_weight") : nullptr;
-        cp.N      = static_cast<int>(nb::cast<u8_1d>(arrays["splice_type"], false).shape(0));
+        cp.t_off  = t_off;
+        cp.t_ind  = t_ind;
+        cp.f_len  = f_len_arr.data();
+        cp.e_bp   = e_bp_arr.data();
+        cp.s_type = s_type_arr.data();
+        cp.e_str  = e_str_arr.data();
+        cp.fc     = fc_arr.data();
+        cp.f_id   = f_id_arr.data();
+        cp.r_len  = r_len_arr.data();
+        cp.g_fp   = g_fp_arr.data();
+        cp.g_sta  = g_sta_arr.data();
+        cp.nm     = nm_arr.data();
+        cp.clip   = clip_arr.data();
+        cp.lw     = lw_ptr;
+        cp.N      = static_cast<int>(n_rows);
         scorer_.score_chunk_impl(cp, st_);
     }
 

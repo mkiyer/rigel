@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <unordered_map>
 #include <utility>
@@ -191,16 +192,18 @@ inline double exp_shifted_sum(double* row, int k, double max_val) {
 namespace estep_lanes {
 template <int W> struct Lanes;
 template <> struct Lanes<2> {
-    typedef double  d __attribute__((vector_size(16)));
-    typedef int64_t l __attribute__((vector_size(16)));
-    typedef float   f __attribute__((vector_size(8)));
-    typedef int32_t i __attribute__((vector_size(8)));
+    typedef double   d __attribute__((vector_size(16)));
+    typedef int64_t  l __attribute__((vector_size(16)));
+    typedef uint64_t u __attribute__((vector_size(16)));
+    typedef float    f __attribute__((vector_size(8)));
+    typedef int32_t  i __attribute__((vector_size(8)));
 };
 template <> struct Lanes<4> {
-    typedef double  d __attribute__((vector_size(32)));
-    typedef int64_t l __attribute__((vector_size(32)));
-    typedef float   f __attribute__((vector_size(16)));
-    typedef int32_t i __attribute__((vector_size(16)));
+    typedef double   d __attribute__((vector_size(32)));
+    typedef int64_t  l __attribute__((vector_size(32)));
+    typedef uint64_t u __attribute__((vector_size(32)));
+    typedef float    f __attribute__((vector_size(16)));
+    typedef int32_t  i __attribute__((vector_size(16)));
 };
 
 #define RIGEL_LANES_INLINE inline __attribute__((always_inline))
@@ -209,6 +212,7 @@ template <int W>
 struct Ops {
     using d = typename Lanes<W>::d;
     using l = typename Lanes<W>::l;
+    using u = typename Lanes<W>::u;
     using f = typename Lanes<W>::f;
     using i = typename Lanes<W>::i;
     static RIGEL_LANES_INLINE d load(const double* p) { d v; std::memcpy(&v, p, sizeof v); return v; }
@@ -225,15 +229,18 @@ struct Ops {
         return every;
     }
 
-    // fast_exp_scalar on W lanes: a lane below the cutoff is computed at the cutoff and returned as 0
+    // fast_exp_scalar on W lanes: out-of-range and NaN lanes are computed at 0.0 and restored as 0 / +inf / NaN
     static RIGEL_LANES_INLINE d fast_exp(d x) {
-        const l under = x < splat(detail::EXP_CUTOFF);
-        const d xc = under ? splat(detail::EXP_CUTOFF) : x;
+        const d cutoff = splat(detail::EXP_CUTOFF);
+        const d max_x = splat(detail::EXP_MAX);
+        const l under = x < cutoff;
+        const l over = x > max_x;
+        const l in_range = (x >= cutoff) & (x <= max_x);
+        const d xc = in_range ? x : splat(0.0);
         const d t = xc * splat(detail::EXP_LOG2E);
-        const d whole = __builtin_convertvector(__builtin_convertvector(t, i), d);
-        const d frac = t - whole;
-        const l one = (l)splat(1.0);
-        const d n = whole - (d)((frac <= splat(-0.5)) & one) + (d)((frac >= splat(0.5)) & one);
+        const d bias = splat(detail::EXP_ROUND_BIAS);
+        const d n_biased = t + bias;
+        const d n = n_biased - bias;
         d r = xc - n * splat(detail::EXP_LN2_HI);
         r = r - n * splat(detail::EXP_LN2_LO);
         d p = splat(detail::C11);
@@ -248,9 +255,12 @@ struct Ops {
         p = p * r + splat(detail::C2);
         p = p * r + splat(1.0);
         p = p * r + splat(1.0);
-        // 2^n: n + 1.5·2^52 holds n in its low bits, and shifting those to the exponent field adds n to p's exponent
-        const l scale = (l)(n + splat(0x1.8p52)) << 52;
-        return (d)(((l)p + scale) & ~under);
+        // 2^n: n_biased = n + 1.5·2^52 holds n in its low bits; unsigned shift avoids signed-left-shift UB
+        const u scale = (u)n_biased << 52;
+        d res = (d)((u)p + scale);
+        res = in_range ? res : x;
+        res = over ? splat(std::numeric_limits<double>::infinity()) : res;
+        return under ? splat(0.0) : res;
     }
 };
 }  // namespace estep_lanes
@@ -329,7 +339,7 @@ void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col
                 row[j] = val;
                 if (val > max_val) max_val = val;
             }
-            if (max_val == NEG_INF) continue;
+            if (!std::isfinite(max_val)) continue;
             const double row_sum = exp_shifted_sum(row, k, max_val);
             if (row_sum > 0.0 && std::isfinite(row_sum))
                 kahan(row, ec.row_units[static_cast<size_t>(i)] / row_sum);
@@ -364,7 +374,7 @@ void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col
                     if (val > mx) mx = val;
                 }
                 max_val[r] = mx;
-                if (mx == NEG_INF) continue;
+                if (!std::isfinite(mx)) continue;
                 // the exponentials W at a time; a block wholly below the cutoff is zeros, as fast_exp gives it
                 for (j = 0; j < kw; j += W) {
                     const typename V::d x = V::load(row + j) - V::splat(mx);
@@ -381,7 +391,7 @@ void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col
             for (int j = 0; j < k; ++j)
                 for (int r = 0; r < R; ++r) row_sum[r] += in[r][j];
             for (int r = 0; r < nr; ++r) {
-                if (max_val[r] == NEG_INF) continue;
+                if (!std::isfinite(max_val[r])) continue;
                 if (row_sum[r] > 0.0 && std::isfinite(row_sum[r]))
                     kahan(rows[r], ec.row_units[static_cast<size_t>(i0 + r)] / row_sum[r]);
             }
@@ -563,11 +573,11 @@ inline double marginal_data_loglik(const std::vector<EmEquivClass>& ec_data, con
                 double v = static_cast<double>(row_ll[j]) + log_weights[cidx[j]];
                 if (v > mx) mx = v;
             }
-            if (!(mx > NEG_INF)) continue;  // no component can emit it
+            if (!std::isfinite(mx)) continue;  // no component can emit it
             double s = 0.0;
             for (int j = 0; j < k; ++j)
                 s += std::exp((static_cast<double>(row_ll[j]) + log_weights[cidx[j]]) - mx);
-            total += ec.row_units[static_cast<size_t>(i)] * (mx + std::log(s));
+            if (s > 0.0 && std::isfinite(s)) total += ec.row_units[static_cast<size_t>(i)] * (mx + std::log(s));
         }
     }
     return total;

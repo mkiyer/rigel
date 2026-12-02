@@ -27,8 +27,11 @@ struct Window {
     bool live;
 };
 inline int64_t table_row(double x, int64_t n) {
-    const int64_t i = static_cast<int64_t>(std::floor(x)) + 1;
-    return i < 0 ? 0 : (i > n ? n : i);
+    if (std::isnan(x) || x < 0.0) return 0;
+    const double fx = std::floor(x);
+    if (fx >= static_cast<double>(n)) return n;
+    const int64_t i = static_cast<int64_t>(fx) + 1;
+    return i > n ? n : i;
 }
 inline Window window(double lo, double hi, int64_t n) {
     const int64_t i0 = table_row(lo, n), i1 = table_row(hi, n);
@@ -41,18 +44,24 @@ inline double over(const double* cum, const Window& w) { return w.live ? cum[w.i
 // less those the far side's end rules out.
 inline double side_share(const double* cum0, const double* cum1, const double* cumr, int64_t n, double a, double near,
                          double far) {
+    if (a <= 0.0 || near <= 0.0 || far <= 0.0) return 0.0;
+    a = std::min(a, near);
     const double top = near + far;
     const double starts_inside = std::min(a + 1.0, top);
     const double runs_through = std::min(near + 1.0, top);
     const Window inside = window(-1.0, starts_inside, n);
+    const Window mid = window(starts_inside, runs_through, n);
+    const Window run_win = window(runs_through, top, n);
     const double kept = 0.5 * (over(cum1, inside) - over(cum0, inside)) +
-                        0.5 * a * over(cum0, window(starts_inside, runs_through, n)) +
-                        0.5 * a * (near + 1.0) * over(cumr, window(runs_through, top, n));
+                        (mid.live ? 0.5 * a * over(cum0, mid) : 0.0) +
+                        (run_win.live ? 0.5 * a * (near + 1.0) * over(cumr, run_win) : 0.0);
     const double hi = std::min(far + 1.0 + a, top);
     const Window near_far = window(far + 1.0, hi, n), beyond = window(hi, top, n);
-    const double removed = 0.5 * (over(cum1, near_far) - (2.0 * far + 1.0) * over(cum0, near_far) +
-                                  far * (far + 1.0) * over(cumr, near_far)) +
-                           0.5 * a * (over(cum0, beyond) - far * over(cumr, beyond));
+    const double removed =
+        (near_far.live ? 0.5 * (over(cum1, near_far) - (2.0 * far + 1.0) * over(cum0, near_far) +
+                                far * (far + 1.0) * over(cumr, near_far))
+                       : 0.0) +
+        (beyond.live ? 0.5 * a * (over(cum0, beyond) - far * over(cumr, beyond)) : 0.0);
     return std::max(kept - removed, 0.0);
 }
 
@@ -63,12 +72,16 @@ nb::object side_shares(Vec cum0, Vec cum1, Vec cumr, Vec a, Vec near, Vec far, i
     const size_t m = a.shape(0);
     if (near.shape(0) != m || far.shape(0) != m)
         throw std::invalid_argument("side_shares: a, near and far are aligned per cut");
+    const double *pa = a.data(), *pn = near.data(), *pf = far.data();
+    for (size_t i = 0; i < m; ++i) {
+        if (std::isnan(pa[i]) || std::isnan(pn[i]) || std::isnan(pf[i]))
+            throw std::invalid_argument("side_shares: a, near and far must not contain NaN");
+    }
     const int64_t n = static_cast<int64_t>(rows) - 1;
     std::vector<double> out(m);
     {
         nb::gil_scoped_release release;
         const double *c0 = cum0.data(), *c1 = cum1.data(), *cr = cumr.data();
-        const double *pa = a.data(), *pn = near.data(), *pf = far.data();
         // every cut is its own, so the cuts split into one contiguous range per thread
         const size_t threads = std::min<size_t>(rigel::thread_budget(n_threads), std::max<size_t>(m / kMinCutsPerThread, 1));
         const auto range = [&](size_t t) {

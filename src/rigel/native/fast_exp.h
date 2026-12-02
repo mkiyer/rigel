@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>  // memcpy for type-punning
+#include <limits>
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #define RIGEL_HAS_NEON 1
@@ -51,6 +52,12 @@ inline constexpr double EXP_LN2_LO =  1.90821492927058500170e-10;
 // Early-zero cutoff: inputs below it return 0.0, where std::exp is below exp(-708) ≈ 3.3e-308. The
 // exponent-bit scaling cannot produce a subnormal, and exp(x) is subnormal (or zero) below x ≈ -708.4.
 inline constexpr double EXP_CUTOFF = -708.0;
+// Upper finite guard: for x <= 709.0, n = round_even(x / ln2) <= 1023, so exponent-bit scaling stays strictly
+// below the IEEE-754 exponent ceiling (2047) regardless of r's sign; inputs above it return +inf.
+inline constexpr double EXP_MAX = 709.0;
+// 1.5 * 2^52: IEEE-754 double rounding bias whose ULP is 1.0 across [-2^51, 2^51), yielding ties-to-even rounding
+// without a libm call and matching NEON vrndnq_f64.
+inline constexpr double EXP_ROUND_BIAS = 0x1.8p52;
 
 // Horner polynomial coefficients: c_k = 1/k! for k = 2..11
 inline constexpr double C2  = 0.5;                        // 1/2!
@@ -71,17 +78,17 @@ inline constexpr double C11 = 2.5052108385441720e-08;     // 1/11!
 // ================================================================
 
 inline double fast_exp_scalar(double x) {
+    if (std::isnan(x)) return x;
     if (x < detail::EXP_CUTOFF) return 0.0;
+    if (x > detail::EXP_MAX) return std::numeric_limits<double>::infinity();
 
 #if RIGEL_HAS_NEON
-    const double n = std::round(x * detail::EXP_LOG2E);   // one instruction on AArch64
+    const double n = std::nearbyint(x * detail::EXP_LOG2E);   // ties-to-even, matching vrndnq_f64
 #else
-    // std::round's half-away-from-zero without the libm call an SSE2 build makes for it: the truncation of a
-    // non-positive argument past the cutoff (|x·log2e| < 1022) is exact, and so is the fraction it leaves
+    // Ties-to-even without a libm call on SSE2: adding and subtracting 1.5 * 2^52 rounds |t| <= 1023 to the
+    // nearest integer with ties-to-even, matching NEON vrndnq_f64 and the E-step's lane kernel.
     const double t = x * detail::EXP_LOG2E;
-    const double whole = static_cast<double>(static_cast<int32_t>(t));
-    const double frac = t - whole;
-    const double n = frac <= -0.5 ? whole - 1.0 : (frac >= 0.5 ? whole + 1.0 : whole);
+    const double n = (t + detail::EXP_ROUND_BIAS) - detail::EXP_ROUND_BIAS;
 #endif
     double r = x - n * detail::EXP_LN2_HI - n * detail::EXP_LN2_LO;
 
@@ -118,6 +125,8 @@ inline float64x2_t fast_exp_neon(float64x2_t x) {
     const float64x2_t ln2_hi = vdupq_n_f64(detail::EXP_LN2_HI);
     const float64x2_t ln2_lo = vdupq_n_f64(detail::EXP_LN2_LO);
     const float64x2_t cutoff = vdupq_n_f64(detail::EXP_CUTOFF);
+    const float64x2_t max_x  = vdupq_n_f64(detail::EXP_MAX);
+    const float64x2_t pos_inf = vdupq_n_f64(std::numeric_limits<double>::infinity());
 
     // Constant hoisting for Horner polynomial
     const float64x2_t c10 = vdupq_n_f64(detail::C10);
@@ -131,12 +140,15 @@ inline float64x2_t fast_exp_neon(float64x2_t x) {
     const float64x2_t c2  = vdupq_n_f64(detail::C2);
     const float64x2_t c1  = vdupq_n_f64(1.0);
 
-    // Underflow mask
-    uint64x2_t uf_mask = vcltq_f64(x, cutoff);
+    // Domain masks: out-of-range and NaN lanes are evaluated at 0.0 so integer scaling never sees inf/NaN
+    const uint64x2_t uf_mask = vcltq_f64(x, cutoff);
+    const uint64x2_t of_mask = vcgtq_f64(x, max_x);
+    const uint64x2_t in_range = vandq_u64(vcgeq_f64(x, cutoff), vcleq_f64(x, max_x));
+    const float64x2_t xc = vbslq_f64(in_range, x, vdupq_n_f64(0.0));
 
     // Range reduction
-    float64x2_t n = vrndnq_f64(vmulq_f64(x, log2e));
-    float64x2_t r = vfmsq_f64(x, n, ln2_hi);
+    float64x2_t n = vrndnq_f64(vmulq_f64(xc, log2e));
+    float64x2_t r = vfmsq_f64(xc, n, ln2_hi);
     r = vfmsq_f64(r, n, ln2_lo);
 
     // Horner polynomial evaluation (FMA chain)
@@ -161,7 +173,9 @@ inline float64x2_t fast_exp_neon(float64x2_t x) {
     p_bits = vaddq_s64(p_bits, vreinterpretq_s64_u64(nu));
     p = vreinterpretq_f64_s64(p_bits);
 
-    // Apply underflow mask (zeros out lanes where x < -708.0)
+    // Restore NaN lanes (neither in_range, of_mask, nor uf_mask), +inf above EXP_MAX, and 0.0 below EXP_CUTOFF
+    p = vbslq_f64(in_range, p, x);
+    p = vbslq_f64(of_mask, pos_inf, p);
     p = vreinterpretq_f64_u64(
         vbicq_u64(vreinterpretq_u64_f64(p), uf_mask));
 

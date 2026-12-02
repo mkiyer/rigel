@@ -285,7 +285,8 @@ struct BatchEM {
         const size_t l_idx = static_cast<size_t>(li);
         const PartitionView& pv = views[l_idx];
         LocusSubProblem& sub = scratch.sub;
-        extract_locus_sub_problem(sub, pv, gdna_eff_len[l_idx], t_unambig_totals.data(), t_eff_len, t_rna_prior_weight);
+        extract_locus_sub_problem(sub, pv, gdna_eff_len[l_idx], t_unambig_totals.data(), t_eff_len,
+                                  t_rna_prior_weight, std::isfinite(log_intergenic_rate));
         const LocusRows rows(sub, pv, scratch.local_map);
         const auto t_extract = now();
         const IntergenicTerm ig = intergenic_term(sub, log_intergenic_rate);
@@ -462,6 +463,8 @@ nb::tuple batch_locus_em_partitioned(
             if (!(std::isfinite(prior->data()[li]) && prior->data()[li] >= 0.0))
                 throw std::invalid_argument(
                     "batch_locus_em_partitioned: a locus prior count is negative or not finite");
+    if (!(std::isfinite(intergenic_rate) && intergenic_rate >= 0.0))
+        throw std::invalid_argument("batch_locus_em_partitioned: intergenic_rate must be finite and non-negative");
     // Checked against the transcript axis, not the locus one: a wrong-axis array would index out of bounds, so it is
     // refused rather than resized.
     if (t_rna_prior_weight_arr.size() != 0 && t_rna_prior_weight_arr.shape(0) != n_transcripts_sz) {

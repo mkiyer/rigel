@@ -359,22 +359,16 @@ struct LocusEM {
     }
 
     // theta at the converged state, the intergenic slot zeroed, and the locus's data count M beside it. A VBEM
-    // component at the floor is dead (the floor stands in for an alpha of 0), so its share is exactly 0, as a MAP
-    // component's at its floor is.
+    // component at the floor is dead (the floor stands in for an alpha of 0), so its share is exactly 0 and excluded
+    // from the normalising total, as a MAP component's at its floor is.
     void read_out(const std::vector<double>& state, EMResult& out) const {
         const int n = n_locus();
         out.theta.assign(state.begin(), state.end());
         if (vbem) {
-            double total = 0.0;
             for (int i = 0; i < n; ++i) {
-                if (state[i] > VBEM_SQUAREM_PRIOR_FLOOR) total += state[i];
+                out.theta[i] = state[i] > VBEM_SQUAREM_PRIOR_FLOOR ? state[i] : 0.0;
             }
-            if (total > 0.0) {
-                double inv = 1.0 / total;
-                for (int i = 0; i < n; ++i) out.theta[i] = state[i] > VBEM_SQUAREM_PRIOR_FLOOR ? state[i] * inv : 0.0;
-            } else {
-                std::fill(out.theta.begin(), out.theta.begin() + n, 0.0);
-            }
+            normalise_map_counts(out.theta.data(), n);
         }
         if (ig.idx >= 0) {
             out.data_count = vbem ? state[ig.idx] : state[ig.idx] * ig.n_all;

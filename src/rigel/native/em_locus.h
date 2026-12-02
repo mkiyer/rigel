@@ -204,14 +204,18 @@ inline void fill_components(LocusSubProblem& sub, const PartitionView& pv, doubl
 
 // Extract one locus's sub-problem from its partition: its components and what its candidates say of it as a whole.
 // `all_t_eff_lens` is the EM's capture-contracted effective length per transcript (computed in Python) and
-// `gdna_eff_len` the locus's gDNA counterpart. The candidates themselves stay on the partition (`LocusRows`).
+// `gdna_eff_len` the locus's gDNA counterpart. When `allow_intergenic` is false (e.g. intergenic rate 0), no
+// intergenic component is created even if units carry finite intergenic log-likelihoods. The candidates themselves
+// stay on the partition (`LocusRows`).
 inline void extract_locus_sub_problem(LocusSubProblem& sub, const PartitionView& pv, double gdna_eff_len,
                                       const double* all_unambig_row_sums, const double* all_t_eff_lens,
-                                      const double* all_t_rna_prior_weight) {
+                                      const double* all_t_rna_prior_weight, bool allow_intergenic = true) {
     const int n_t = pv.n_transcripts;
     bool any_intergenic = false;
-    for (int64_t ui = 0; ui < pv.n_units && !any_intergenic; ++ui)
-        any_intergenic = std::isfinite(static_cast<double>(pv.intergenic_log_liks[ui]));
+    if (allow_intergenic) {
+        for (int64_t ui = 0; ui < pv.n_units && !any_intergenic; ++ui)
+            any_intergenic = std::isfinite(static_cast<double>(pv.intergenic_log_liks[ui]));
+    }
     sub.n_t = n_t;
     sub.n_local_units = pv.n_units;
     sub.gdna_idx = n_t;

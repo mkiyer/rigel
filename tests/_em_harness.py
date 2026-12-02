@@ -167,7 +167,6 @@ def _run_and_assign(rc, em_data, loci=None, gdna_prior_count=None, *, em_iterati
     total_gdna, _locus_rna, _locus_gdna = rc.run_batch_locus_em_partitioned(
         [partitions[i] for i in range(len(loci))], locus_t_lists, gdna_prior_count
     )
-    rc._gdna_em_total += total_gdna
 
     return {
         "annotated": float(rc.em_counts.sum()),
