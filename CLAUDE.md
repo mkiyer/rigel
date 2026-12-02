@@ -185,10 +185,10 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-**The working-tree baseline is 4,454 passed, 0 failed, 0 skipped, 4,454 collected on x86-64, and 4,310 passed,
-72 skipped, 4,382 collected on Apple Silicon** (full suite, 2026-12-01). The E-step's lane kernel exists only on x86,
-so `tests/test_em_lanes.py` runs its width cases there and skips them on arm64. The adaptive quadrature comparison
-emits one SciPy roundoff warning, and the simulator's sharded test can add a fork DeprecationWarning when a thread is
+**The working-tree baseline is 4,588 passed, 0 failed, 0 skipped, 4,588 collected on x86-64, and 4,444 passed,
+72 skipped, 4,516 collected on Apple Silicon** (full suite, 2026-12-01). The E-step's lane kernel exists only on x86,
+so `tests/test_em_lanes.py` runs its width cases there and skips them on arm64. The adaptive quadrature comparisons
+emit three SciPy roundoff warnings, and the simulator's sharded tests can add fork DeprecationWarnings when a thread is
 alive. Any failure, or any other skip count, is a regression.
 - Re-derive the count; never edit it by hand. Only adding or removing a test moves it.
 - A golden update (`--update-golden`) is where a regression gets laundered into "intended". Read the diff and check the
