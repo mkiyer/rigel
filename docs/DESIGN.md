@@ -293,21 +293,30 @@ that order. The scan also reads the library's mismatch rate ε — NM over the r
   sliced drain is the whole drain, bit for bit, with full float64 precision at any record index
   (`tests/native/test_accumulator_drain.py`).
 
-> **The score**: a held record's candidates are scored by the EM's own emission, with pass one's traffic as the prior,
-> `score(p, h) = A_p · q(h | p) · f(L) · s · e(p)`, formed in logs and normalised once within the record
-> (`second_pass.combine_factors`; `EQUATIONS.md`, the second pass's score).
+> **The score**: a held record's candidates are scored by the EM's own emission, with pass one's traffic as a single
+> joint whole-path prior, `score(p, h) = π(p, h) · f(L) · s · e(p)`, formed in logs and normalised once within the
+> record (`second_pass.combine_factors`; `EQUATIONS.md`, the second pass's score).
 
-- `q(h | p)` is placement `p`'s conditional path prior over its eligible (surviving) hypotheses `E_p`, derived from
-  `ρ(h)` — the bottleneck (minimum) of pass-one inverse-length density over the junctions a spliced path uses, or the
-  interior boundaries the unspliced path crosses where the others jump. Where any eligible path of placement `p` has
-  positive `ρ`, `q(h | p) = ρ(h) / Σ_{h' ∈ E_p} ρ(h')` (keeping partial zeros within `p` decisive); where every
-  eligible path of `p` reads zero (including any singleton placement), `q(h | p) = 1 / |E_p|`, so each viable placement
-  carries one unit of conditional path mass regardless of its path count or raw traffic scale. `f(L)` is the RNA law on
-  a path the deposit books spliced and the unconditional anchor otherwise. `s` is κ or 1 − κ for RNA, ½ for the genomic
-  hypothesis; a placement whose observed intron is an annotated junction is certified RNA under every path.
-- On a multimapper's placements only (on one placement they are common factors): `A_p`, the pass-one unique traffic
-  at the objects the placement's path deposits on (`placement_abundance`), and `e(p)`, the hit's sequence at the EM's
-  prices (§9.5).
+- `π(p, h)` is the pass-one traffic prior (in starts per base) for candidate `(p, h)`, evaluated after emissions
+  (`f(L)`, `s`, `e(p)`) have excluded impossible candidates:
+  - On a one-placement record, `π(p, h) = ρ(h)` — the bottleneck (minimum) of `sj_inv_length_sum` over a spliced path's
+    implied junctions, or of `boundary_unspliced_inv_length_sum` over the interior boundaries the genomic path crosses
+    where competing paths jump.
+  - On a multi-placement record, every candidate competes on the same starts-per-base currency: an unspliced path reads
+    its own bare-path traffic (`placement_abundance`, floored at intergenic `bulk` on unspliced placements), an
+    implied-intron path reads its implied junctions' bottleneck `sj_inv_length_sum` (never floored at `bulk`), and any
+    multi-placement placement with two or more implied paths shares a single budget per implied annotated junction across
+    its surviving paths. A placement carrying both an observed annotated junction and implied gap hypotheses additionally
+    credits certified spliced crossings (`boundary_spliced_count`) via a conservative lower bound from the deposited
+    spliced length histogram on retained-gap paths, and caps its surviving gap paths collectively at its observed-junction
+    density `A_p` (preserving within-placement ratios; if `A_p = 0` and no competing candidate has measured traffic
+    beyond the imputed `bulk` floor, the measured gap traffic stands beside the floor). If no surviving candidate has a
+    positive joint prior, scoring falls back first to positive raw gap traffic `ρ(h)` if any exists, and only when all
+    surviving candidates still read zero does each surviving placement receive equal prior mass split uniformly over its
+    surviving paths (`1 / |E_p|`).
+- `f(L)` is the RNA law on a path the deposit books spliced and the unconditional anchor otherwise. `s` is κ or 1 − κ
+  for RNA, ½ for the genomic hypothesis; a placement whose observed intron is an annotated junction is certified RNA
+  under every path. On a multimapper's placements only, `e(p)` prices the hit's sequence at the EM's prices (§9.5).
 - **gDNA's floor**: a copy whose fragments all multimap reads no pass-one traffic. gDNA is one uniform template before
   capture and capture only enriches, so a placement gDNA can be at reads `max(A_p, bulk)`, the bulk being the unique
   contained fragments per observable start over intergenic regions (`pass_one_bulk`); a spliced placement keeps its own.

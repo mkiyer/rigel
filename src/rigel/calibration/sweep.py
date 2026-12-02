@@ -33,6 +33,7 @@ Gate: ``tests/calibration/test_sweep_backbone.py``.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 
 import numpy as np
 
@@ -57,6 +58,8 @@ from .region_chain import (
     locus_blocks,
     on_object_axis,
 )
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "AssertionCounts",
@@ -221,6 +224,12 @@ def solve_chain(
         n_threads=int(n_threads),
     )
     n_owned = np.array([b.stop - b.start for b in blocks], np.int64)
+    n_unconv = int(res["tilt_unconverged"])
+    if n_unconv > 0:
+        logger.warning(
+            "calibration sweep: %d tilt quadrature row(s) stopped before converging (split cap or panel width floor)",
+            n_unconv,
+        )
     delivered = {k: np.asarray(res[k], bool) for k in ("rows_delivered", "cube_delivered")}
     counts = AssertionCounts.of_blocks(res["assertions"], res["counts"], delivered, n_owned)
     if diagnostics is not None:

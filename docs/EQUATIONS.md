@@ -574,9 +574,9 @@ in would release the whole count precision at empty slots.
 
 ---
 
-## 9e. ψ's θ quadrature — the nodes follow the strand term's peak
+## 9e. ψ's θ quadrature — strand-only window and exact-knot delivered G3-K7
 
-`native/psi_kernel.h`'s `tilt_window`; `simplex_logodds.TILT_NODES`. At an AMBIG slot ψ is read on the θ-marginal
+`native/psi_kernel.h`'s `tilt_window`, `strand_tilt_row`, `dc_upper_bound`, `gk7_integrate`; `simplex_logodds.TILT_NODES`. At an AMBIG slot ψ is read on the θ-marginal
 `M(λ) = ∫ exp ψ(λ, sin θ) dθ`, `θ ∈ [−π/2, π/2]`; the tilt's arcsine measure `(1−τ²)^{−½}` is cancelled by
 `|dτ/dθ| = cos θ`, so θ carries no weight. With `a(λ) = (1 − f_g)(κ − ½)`, `p = ½ + a τ`, so at fixed λ the strand term
 is an exact Gaussian in τ:
@@ -585,24 +585,40 @@ is an exact Gaussian in τ:
 
 of θ-width `σ_θ ≈ 1/(2√n |κ−½| (1−f_g) cos θ̂)`; a fixed lattice coarser than `σ_θ` reads it as a comb.
 
-**The rule.** With `τ_m = clip(τ̂, −1, 1)` the maximum on the domain, the window within `T` nats of it is
+**Strand-only rows (`TILT_NODES`).** When no RNA level row is delivered, the window within `T` nats of the domain
+maximum `τ_m = clip(τ̂, −1, 1)` is
 
     ρ = √((τ_m − τ̂)² + 2σ_τ² T),     [τ_lo, τ_hi] = [τ̂ − ρ, τ̂ + ρ] ∩ [−1, 1]
 
-for a peak inside, on and beyond the boundary alike. `K_t` uniform θ nodes over `[arcsin τ_lo, arcsin τ_hi]` take
-trapezoid weights, written into ψ as `log h(slot, λ)` plus `log ½` at the ends. In θ the integrand is smooth and even
-about `±π/2`, so the trapezoid rule is spectrally accurate at an interior window end (`e^{−T}` of the peak) and at a
-domain end (the periodic rule's `½` on the reflected window). `log h` carries the marginal's own λ-dependence. No strand
-information (`κ = ½`, `n = 0`) gives the whole domain.
+for a peak inside, on and beyond the boundary alike (at `|τ̂| ≥ 1`, the inward reach `r = Δ/(hypot(c, √Δ) + |c|)` and
+angular span `2·arcsin(√(r/2))` avoid `1 − cos` cancellation). `K_t` uniform θ nodes over `[arcsin τ_lo, arcsin τ_hi]`
+take trapezoid weights, written into ψ as `log h(slot, λ)` plus `log ½` at the ends. In θ the integrand is smooth and
+even about `±π/2`, so the trapezoid rule is spectrally accurate at an interior window end (`e^{−T}` of the peak) and at
+a domain end (the periodic rule's `½` on the reflected window). `log h` carries the marginal's own λ-dependence. No
+strand information (`κ = ½`, `n = 0`) gives the whole domain. With `T = −log ε₆₄ ≈ 36` nats (`ε₆₄ = 2⁻⁵²`), the mass
+outside is `erfc(√T) < ε₆₄` and `K_t − 1 ≥ 2T/π` gives **`TILT_NODES = K_t = 24`**
+(`test_vertex_reference.test_the_theta_marginal_matches_adaptive_quadrature_at_every_depth`). `TILT_NODES` governs
+only strand-only rows (and the column count of `psi_cube`'s 2-node moment-preserving reduction).
 
-**The constants.** `T = −log ε₆₄ ≈ 36` nats (`ε₆₄ = 2⁻⁵²`): the mass outside is `erfc(√T) < ε₆₄`. The interior window
-is `2√(2T)σ_θ` wide and the trapezoid error on a Gaussian is `2e^{−2π²(σ_θ/h)²}`, below `e^{−T}` once
-`h ≤ σ_θ π√2/√T`, so `K_t − 1 ≥ 2T/π`: **`K_t = 24`**
-(`test_vertex_reference.test_the_theta_marginal_matches_adaptive_quadrature_at_every_depth`).
+**Delivered RNA level rows (`gk7_integrate`).** A `CubeRows` row holds each strand's piecewise-linear profile over
+`u = log(ρ/ρ_ref)`, the slot's total `n`, and RNA opportunity `a_r`; at each cell strand `s`'s share
+`f_s = (1 − f_g)(1 ± τ)/2` implies `ρ_s = f_s n/a_r`, read at `log(ρ_s/ρ_ref)`. Because a delivered profile can shift
+the joint mode far from `τ̂` and introduces `C⁰` slope kinks at every mapped grid knot, delivered rows are integrated
+in singularity-cancelling half-domain coordinates `x = √(1 + τ)` on `[−1, 0]` and `x = √(1 − τ)` on `[0, +1]`, where
 
-**A delivered row is evaluated at the nodes** (`profile_of_level`; readable form `_psi_reference.row_at`). A
-`CubeRows` row holds each strand's profile over `u = log(ρ/ρ_ref)`, the slot's total `n` and RNA opportunity `a_r`; at
-each cell strand `s`'s share `f_s = (1 − f_g)(1 ± τ)/2` implies `ρ_s = f_s n/a_r`, read at `log(ρ_s/ρ_ref)`.
+    dθ/π = (2/π) dx / √(2 − x²),     x ∈ [0, 1]
+
+is analytic with no endpoint singularity. A linear-time two-pointer merge splits every active knot of `row.pos` and
+`row.neg` together with the strand mode `τ̂`, leaving `C^∞` knot-free segments. On each segment, decomposing the
+log-integrand into its concave part `C(τ)` (bounded by endpoint tangents) and convex part `V(τ)` (bounded by its chord)
+yields a closed-form `O(h²)`-tight Difference-of-Convex upper bound `U_DC(a, b)` (`dc_upper_bound`) that prunes segments
+more than `T` nats below `J_lb` and flags any live panel whose upper bound exceeds its sampled nodes by more than
+`PEAK_GAP_NATS = 2.0` nats. Surviving panels are integrated with an embedded 3/7-point Gauss–Kronrod rule (`G3-K7`)
+refined adaptively until all live peak gaps are resolved and the embedded `|K7 − G3|` error estimate on `(Z, M_+, M_-)`
+is within `GK_RTOL = 1e-7` (recording and warning if any row hits `GK_MAX_SPLITS` or the machine-epsilon panel width
+floor). Production `solve_slot` accumulates `(Z, M_+, M_-)` directly from `gk7_integrate` with exact
+`(1+τ) + (1−τ) = 2` dead-row pruning, while `psi_cube` reduces the exact same accepted panels into `TILT_NODES/2`
+moment-preserving node pairs.
 
 **A property of the exact marginal.** At an interior tilt `M(λ) ∝ σ_τ(λ) ∝ 1/(1 − f_g)` until the band fills the
 domain: an Occam factor of order `√n` toward gDNA at a balanced slot with no other evidence.
@@ -693,19 +709,17 @@ so against the refits' solve no slot moves away from gDNA, and a slot with no at
 `second_pass.py` (`score_held_fragments`, `combine_factors`, `placement_abundance`, `choose_hypotheses`). It ranks one
 held fragment's enumerated candidates; it claims no composition.
 
-    score(h) = q(h | p) × f(L_h) × s(h)
+    score(p, h) = π(p, h) × f(L_{p,h}) × s(p, h) × e(p)
 
-`ρ(h)` is §2's reciprocal deposit, the bottleneck (minimum) of `sj_inv_length_sum` over a spliced hypothesis's
+`ρ(h)` is §2's reciprocal deposit, the bottleneck (minimum) of `sj_inv_length_sum` over a spliced hypothesis's implied
 junctions or of `boundary_unspliced_inv_length_sum` over the interior boundaries the genomic hypothesis crosses where
-the others jump — one deposit rule, one scale. Over placement `p`'s eligible (surviving) hypotheses `E_p`, the
-conditional path prior is `q(h | p) = ρ(h) / Σ_{h' ∈ E_p} ρ(h')` when any `h' ∈ E_p` has `ρ(h') > 0`, and
-`q(h | p) = 1 / |E_p|` otherwise (so a singleton placement carries `1`, and unequal path counts or raw traffic scales
-do not distort placement weights). `f` is RNA's law for a hypothesis with an intron or annotated junction, else the
-all-fragment law; `s` the observed orientation's probability under the hypothesis. Record-wide factors are applied in
-order, skipped when flat-zero among survivors (`TRAPS: an-all-zero-factor-is-inert`), then `q(h | p)` is applied over
-each placement's survivors and the record is normalised once in logs with its maximum subtracted. One multinomial draw
-per fragment in the buffer's canonical order from one RNG stream, evaluated on each record's own local `[0, 1]` prefix
-with the last strictly positive candidate as upper-endpoint fallback; never keyed on content, which would draw identical
+the others jump — one deposit rule, one scale. On a one-placement record, `π(p, h) = ρ(h)` and `e(p) = 1`. `f` is RNA's
+law for a hypothesis with an intron or annotated junction, else the all-fragment law; `s` the observed orientation's
+probability under the hypothesis. Emissions (`f`, `s`, `e`) are applied in order, each skipped when flat-zero among
+survivors (`TRAPS: an-all-zero-factor-is-inert`), then the joint path prior `π(p, h)` is evaluated over surviving
+candidates `E_p` and the record is normalised once in logs with its maximum subtracted. One multinomial draw per
+fragment in the buffer's canonical order from one RNG stream, evaluated on each record's own local `[0, 1]` prefix with
+the last strictly positive candidate as upper-endpoint fallback; never keyed on content, which would draw identical
 fragments identically and collapse a 60/40 posterior to 100/0.
 
 **Certified RNA.** A placement whose observed intron resolves to an annotated junction (`Accumulator::sj_edge_id`, the
@@ -713,15 +727,26 @@ motif not ambiguous) is booked spliced, so every path takes the RNA law and RNA'
 aligner wrote one, else by its junctions' transcripts' strand (½ when both). `ρ`'s hard zero is the large-exposure limit
 of `P(0 | λ, E) = e^{−λE}`.
 
-**On a multi-placement record (§1.8)**, `score(p, h) = e(p) × A_p × q(h | p) × f(L_{p,h}) × s(p, h)`: `e(p)` the hit's
-sequence at the EM's prices (§16), at the library's own `ε`; `A_p` the pass-one unique traffic where the placement's
-observed path deposits — the bottleneck of `sj_inv_length_sum` over the annotated junctions its introns resolve to,
-else of `boundary_unspliced_inv_length_sum` over the boundaries it crosses, else
-`region_contained_count / contained_eff_length(ℓ, global_pmf)` in its one region, 0 in no object. Each is a start
-density per base, and neither placement factor is applied on a one-placement record. All placements at `A = 0` make the
-factor uninformative; a zero beside a positive stays hard. Because `Σ_{h ∈ E_p} q(h | p) = 1`, summing over paths at
-equal emissions recovers the placement's own prior weight `A_p` while preserving real length and strand differences
-across placements.
+**On a multi-placement record (§1.8)**, `e(p)` is the hit's sequence at the EM's prices (§16) at the library's own `ε`,
+and `π(p, h)` places every path on one starts-per-base scale:
+- **Unspliced path** (no observed annotated junction and no implied intron): `A_p`, the pass-one unique traffic where
+  the placement's bare path deposits — the bottleneck of `boundary_unspliced_inv_length_sum` over crossed interior
+  boundaries (tightened by any non-empty distinguishing range when the placement also has implied gap hypotheses), else
+  `region_contained_count / contained_eff_length(ℓ, global_pmf)` in its one region, else 0 — floored at gDNA's `bulk`
+  `ρ̂_b`.
+- **Implied-intron path without observed annotated junction**: `ρ(h)` directly (never floored at `bulk`), scaled down
+  within each placement whenever surviving paths sharing an implied junction `j` collectively exceed `sj_inv_length_sum[j]`,
+  each path taking its tightest incident constraint.
+- **Placement with observed annotated junction** (`A_p` = bottleneck of `sj_inv_length_sum` over observed annotated
+  junctions, never floored at `bulk`): without implied gap hypotheses, `π(p, ∅) = A_p`; with implied gap hypotheses, a
+  retained-gap path adds a conservative lower bound on `Σ 1/(L − 1)` from `boundary_spliced_count` using the longest
+  available molecules in `POOL_RNA_SPLICED`, shared implied-junction budgets are applied, and the surviving gap paths
+  are collectively capped in logs by `min(1, A_p / Σ_{h' ∈ E_p} ρ̃(p, h'))` (preserving within-placement ratios). If
+  `A_p = 0` and no competing candidate carries measured traffic above the imputed `bulk` floor, the measured gap traffic
+  remains beside the floor.
+- **All-zero traffic fallback**: if every surviving candidate reads zero traffic (after falling back to raw gap traffic
+  when all placements were capped to zero), each surviving placement carries equal prior weight split uniformly across
+  its surviving hypotheses (`1 / |E_p|`), preventing path-count inflation.
 
 **gDNA's floor** (`pass_one_bulk`). gDNA is one template at a uniform rate before capture and capture only enriches.
 Pass one deposits a start only when its fragment is not held, a fraction `u_p`, so `A_p = k_p/S_p` estimates

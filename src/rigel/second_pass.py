@@ -8,10 +8,11 @@ them::
       the factors, apart       one draw per fragment   re-deposit the winner alone
 
 The prior is pass 1's own tally: a hypothesis is a path, a path is a set of accumulator objects, and pass 1 counted the
-molecules at each. So ``score(p, h) = A_p x e(p) x q(h | p) x f(L_{p,h}) x s(p, h)``, where ``q(h | p)`` normalises
-raw path traffic ``rho(h)`` conditionally over placement ``p``'s eligible paths (``1`` on a singleton placement, and
-uniform over eligible paths when all read zero), and ``A_p`` (:func:`placement_abundance`) and ``e(p)`` (the hit's
-sequence at the EM's prices) apply on multi-placement records. Every input comes from pass 1, so the second pass runs
+molecules at each. So ``score(p, h) = pi(p, h) x e(p) x f(L_{p,h}) x s(p, h)``, where ``pi(p, h)`` is the pass-1 start
+density per base along path ``(p, h)`` (implied junction traffic on a spliced gap path, bare placement abundance floored
+at intergenic gDNA bulk on an unspliced path, shared-junction budgets and observed-junction caps enforced within each
+placement, and uniform ``1 / |E_p|`` per surviving placement when all survivors read zero), and ``e(p)`` (the hit's
+sequence at the EM's prices) applies on multi-placement records. Every input comes from pass 1, so the second pass runs
 before calibration, and calibration runs once, on the complete tally. ``L`` comes from ``Accumulator.length_under``,
 the C++ the deposit itself uses, so the tool has one definition of fragment length. ``drain`` is pure: it rebuilds the
 accumulators from the payload, so a cached scan can be drained at any seed without re-reading the BAM.
@@ -30,13 +31,14 @@ from .native import PLACE_BOUNDARY, PLACE_REGION, PLACE_SJ
 from .native import Accumulator as NativeAccumulator
 from .native import HeldBank as NativeHeldBank
 from .native import draw_categorical as _draw_categorical
-from .scoring import sequence_log_penalties
 from .scan_payload import (
     ADDITIVE_AXES,
+    POOL_RNA_SPLICED,
     AccumulatorPayload,
     DrainQC,
     NativeDeferred,
 )
+from .scoring import sequence_log_penalties
 from .types import Strand
 
 if TYPE_CHECKING:
@@ -170,82 +172,163 @@ def _segment_min(values: np.ndarray, offsets: np.ndarray, empty: float) -> np.nd
     return out
 
 
-def _placement_log_prior(
-    density: np.ndarray, alive: np.ndarray, placement_offsets: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Conditional log path prior ``log q(h | p)`` over each placement's eligible (``alive``) paths.
-
-    Within each placement ``p`` with surviving hypotheses ``E_p``:
-    * if any ``h`` in ``E_p`` has positive ``density``, ``q(h | p) = density[h] / sum_{E_p} density``, keeping
-      zero-density rivals inside ``E_p`` excluded (partial zeros stay decisive within the placement);
-    * if every ``h`` in ``E_p`` has zero ``density`` (including any singleton placement), ``q(h | p) = 1 / |E_p|``
-      so each viable placement contributes one unit of conditional path prior mass regardless of its path count.
-    """
-    d = np.asarray(density, dtype=np.float64)
+def _log_density(values: np.ndarray) -> np.ndarray:
+    """Validate finite, non-negative start densities and return their natural logs."""
+    d = np.asarray(values, dtype=np.float64)
     if not bool(np.all(np.isfinite(d) & (d >= 0.0))):
         raise ValueError("density must be finite and non-negative")
-    p_starts = placement_offsets[:-1]
-    p_lengths = np.diff(placement_offsets)
     with np.errstate(divide="ignore"):
-        log_d = np.log(d)
-    eligible_log_d = np.where(alive, log_d, -np.inf)
-    peak = np.maximum.reduceat(eligible_log_d, p_starts)
-    has_traffic = np.isfinite(peak)
-    use_traffic = np.repeat(has_traffic, p_lengths)
-    shifted = np.where(
-        alive & use_traffic,
-        eligible_log_d - np.repeat(np.where(has_traffic, peak, 0.0), p_lengths),
-        -np.inf,
-    )
-    log_sum_exp = np.log(np.where(has_traffic, np.add.reduceat(np.exp(shifted), p_starts), 1.0))
-    n_eligible = np.add.reduceat(alive.astype(np.int64), p_starts)
-    uniform_log = -np.log(np.maximum(n_eligible, 1))
-    log_q = np.where(
-        use_traffic,
-        shifted - np.repeat(log_sum_exp, p_lengths),
-        np.repeat(uniform_log, p_lengths),
-    )
-    next_alive = alive & (np.isfinite(log_d) | ~use_traffic)
-    return np.where(next_alive, log_q, 0.0), next_alive
+        return np.log(d)
 
 
-def _combine_runs(
-    runs: np.ndarray,
-    factors: list[tuple[np.ndarray, np.ndarray | None]],
+def _crossing_lower_bound(counts: np.ndarray, spliced_lengths: np.ndarray) -> np.ndarray:
+    """Least sum of ``1 / (L - 1)`` possible for ``counts`` deposited spliced fragments.
+
+    A length-1 molecule cannot cross a boundary. Selecting the longest available deposited spliced fragments first
+    minimises their reciprocal-length sum, giving a conservative lower bound on the missing per-boundary reciprocal
+    moment for certified spliced crossings across a retained mate gap.
+    """
+    counts = np.asarray(counts, dtype=np.int64)
+    spliced_lengths = np.asarray(spliced_lengths, dtype=np.int64)
+    lengths = np.flatnonzero(spliced_lengths)[::-1]
+    lengths = lengths[lengths >= 2]
+    frequency = spliced_lengths[lengths]
+    cumulative = np.r_[0, np.cumsum(frequency)]
+    if np.any(counts < 0) or np.any(counts > cumulative[-1]):
+        raise ValueError("certified crossing count exceeds the deposited spliced length pool")
+    moment = np.r_[0.0, np.cumsum(frequency / (lengths - 1))]
+    return np.interp(counts, cumulative, moment)
+
+
+@dataclass(frozen=True, slots=True)
+class _SharedJunctions:
+    """Unique ``(placement, junction, hypothesis)`` incidences sorted by ``(placement, junction, hypothesis)``,
+    enforcing one traffic budget per shared implied junction within a placement."""
+
+    incidences: np.ndarray  # int64[:, 3]
+    traffic: np.ndarray  # float64[n_sj]
+
+    @classmethod
+    def from_edges(
+        cls,
+        owner: np.ndarray,
+        sj: np.ndarray,
+        hyp: np.ndarray,
+        traffic: np.ndarray,
+    ) -> "_SharedJunctions":
+        if owner.size == 0:
+            return cls(np.zeros((0, 3), dtype=np.int64), traffic)
+        order = np.lexsort((hyp, sj, owner))
+        p = owner[order]
+        j = sj[order]
+        h = hyp[order]
+        keep = np.empty(order.size, dtype=bool)
+        keep[0] = True
+        keep[1:] = (p[1:] != p[:-1]) | (j[1:] != j[:-1]) | (h[1:] != h[:-1])
+        return cls(np.column_stack((p[keep], j[keep], h[keep])), traffic)
+
+    def limit(self, log_gap: np.ndarray, alive: np.ndarray) -> np.ndarray:
+        """Scale down surviving paths within each placement whenever their combined claim exceeds a shared
+        junction's measured traffic, applying the tightest incident constraint once per path."""
+        if self.incidences.shape[0] == 0:
+            return log_gap
+        place, junction, path = self.incidences.T
+        edges = np.r_[
+            0,
+            np.flatnonzero((place[1:] != place[:-1]) | (junction[1:] != junction[:-1])) + 1,
+        ]
+        total = np.logaddexp.reduceat(np.where(alive[path], log_gap[path], -np.inf), edges)
+        log_budget = _log_density(self.traffic[junction[edges]])
+        log_ratio = np.zeros(edges.size, dtype=np.float64)
+        np.subtract(log_budget, total, out=log_ratio, where=np.isfinite(total))
+        correction = np.zeros(log_gap.size, dtype=np.float64)
+        np.minimum.at(correction, path, np.repeat(log_ratio, np.diff(np.r_[edges, path.size])))
+        return log_gap + correction
+
+
+def _combine_joint(
+    record_offsets: np.ndarray,
+    path_offsets: np.ndarray,
     *,
-    density: np.ndarray | None = None,
-    placement_offsets: np.ndarray | None = None,
+    density: np.ndarray,
+    length_likelihood: np.ndarray,
+    strand: np.ndarray,
+    placement_abundance: np.ndarray,
+    sequence: np.ndarray,
+    observed_spliced: np.ndarray,
+    implies: np.ndarray,
+    shared_junctions: _SharedJunctions | None = None,
+    measured_abundance: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """:func:`combine_factors` over every run of ``runs`` at once: ``factors`` is the list, in the order they are
-    applied, of ``(log factor, in_run)``, where ``in_run`` marks per run whether the factor belongs to its list (``None``
-    where it belongs to every run's). When ``density`` is given, it is normalised per placement (``placement_offsets``,
-    defaulting to ``runs``) over each placement's surviving hypotheses via :func:`_placement_log_prior`. Returns
-    ``(scores, undecided)``, scores flat over the runs and ``undecided`` per run."""
-    lengths, starts = np.diff(runs), runs[:-1]
-    n = int(runs[-1])
+    """Combine emission likelihoods and the unified joint whole-path prior over every record at once.
+
+    ``record_offsets`` indexes placements per record; ``path_offsets`` indexes hypotheses per placement. Emissions
+    (length, strand, sequence) run first in evidence order so impossible paths are excluded before shared-junction
+    budgets, observed-junction caps, and zero-traffic fallbacks are evaluated. Returns ``(scores, undecided)``.
+    """
+    per_record = np.diff(record_offsets)
+    per_place = np.diff(path_offsets)
+    r_starts = path_offsets[record_offsets[:-1]]
+    h_per_record = np.diff(path_offsets[record_offsets])
+    p_starts = path_offsets[:-1]
+    n = int(path_offsets[-1])
     if n == 0:
-        return np.zeros(0, dtype=np.float64), np.zeros(starts.shape[0], dtype=bool)
+        return np.zeros(0, dtype=np.float64), np.zeros(per_record.shape[0], dtype=bool)
+    multi = np.repeat(np.repeat(per_record > 1, per_record), per_place)
+
+    bare = _log_density(placement_abundance)
+    gap = _log_density(density)
+    with np.errstate(divide="ignore"):
+        emissions = (
+            np.log(np.asarray(length_likelihood, dtype=np.float64)),
+            np.log(np.asarray(strand, dtype=np.float64)),
+            np.asarray(sequence, dtype=np.float64),
+        )
     alive = np.ones(n, dtype=bool)
     total = np.zeros(n, dtype=np.float64)
-    for factor, in_run in factors:
-        live = np.isfinite(factor)
-        applies = np.logical_or.reduceat(
-            live & alive, starts
-        )  # zero for every survivor: uninformative
-        if in_run is not None:
-            applies &= in_run
-        applied = np.repeat(applies, lengths)
-        alive &= live | ~applied
-        total += np.where(applied & live, factor, 0.0)
-    if density is not None:
-        p_offsets = runs if placement_offsets is None else placement_offsets
-        log_q, alive = _placement_log_prior(density, alive, p_offsets)
-        total += log_q
-    lead = np.maximum.reduceat(np.where(alive, total, -np.inf), starts)
-    weight = np.where(alive, np.exp(total - np.repeat(lead, lengths)), 0.0)
-    scores = weight / np.repeat(np.add.reduceat(weight, starts), lengths)
-    top = scores == np.repeat(np.maximum.reduceat(scores, starts), lengths)
-    return scores, np.add.reduceat(top.astype(np.int64), starts) > 1
+    for factor in emissions:
+        finite = np.isfinite(factor)
+        applies = np.repeat(np.logical_or.reduceat(alive & finite, r_starts), h_per_record)
+        total += np.where(applies & finite, factor, 0.0)
+        alive &= finite | ~applies
+
+    if shared_junctions is not None:
+        gap = shared_junctions.limit(gap, alive)
+
+    has_implied = np.logical_or.reduceat(implies, p_starts)
+    capped = multi & np.repeat(observed_spliced & has_implied, per_place)
+    prior = np.where(multi & ~implies & ~capped, bare, gap)
+    if capped.any():
+        # Work in logs so extreme finite densities cannot overflow a sum or underflow a cap ratio.
+        log_sum = np.logaddexp.reduceat(np.where(alive, gap, -np.inf), p_starts)
+        adjustment = np.zeros(per_place.size, dtype=np.float64)
+        np.subtract(bare[p_starts], log_sum, out=adjustment, where=np.isfinite(log_sum))
+        prior = np.where(capped, gap + np.repeat(np.minimum(adjustment, 0.0), per_place), prior)
+
+    def supported(log_prior: np.ndarray) -> np.ndarray:
+        any_live = np.logical_or.reduceat(alive & np.isfinite(log_prior), r_starts)
+        return np.repeat(any_live, h_per_record)
+
+    if measured_abundance is not None:
+        genomic = multi & ~np.repeat(observed_spliced, per_place) & ~implies
+        measured = ~genomic | np.repeat(measured_abundance, per_place)
+        only_floor = ~supported(np.where(measured, prior, -np.inf))
+        # An imputed gDNA background alone cannot extinguish a measured downstream splice whose upstream observed
+        # junction had zero unique traffic; keep the measured gap beside the genomic floor.
+        prior = np.where(only_floor & capped & ~np.isfinite(bare), gap, prior)
+
+    prior = np.where(supported(prior), prior, gap)
+    n_live = np.add.reduceat(alive.astype(np.int64), p_starts)
+    uniform = -np.repeat(np.log(np.maximum(n_live, 1)), per_place)
+    # On a single-placement record a uniform constant cancels; skip it to keep all-zero arithmetic unchanged.
+    prior = np.where(supported(prior), prior, np.where(multi, uniform, 0.0))
+
+    total = np.where(alive, total + prior, -np.inf)
+    lead = np.maximum.reduceat(total, r_starts)
+    weights = np.exp(total - np.repeat(lead, h_per_record))
+    scores = weights / np.repeat(np.add.reduceat(weights, r_starts), h_per_record)
+    tied = scores == np.repeat(np.maximum.reduceat(scores, r_starts), h_per_record)
+    return scores, np.add.reduceat(tied.astype(np.int64), r_starts) > 1
 
 
 def combine_factors(
@@ -255,31 +338,36 @@ def combine_factors(
     placement_abundance: np.ndarray | None = None,
     sequence: np.ndarray | None = None,
     placement_offsets: np.ndarray | None = None,
+    *,
+    implies: np.ndarray | None = None,
+    observed_spliced: np.ndarray | None = None,
+    measured_abundance: np.ndarray | None = None,
 ) -> tuple[np.ndarray, bool]:
     """Combine one fragment's factors into a normalised posterior over its candidates.
 
     Returns ``(scores, undecided)``: the scores sum to 1, and ``undecided`` is true when more than one candidate ties
     for the lead::
 
-        score(p, h)  =  A_p  x  e(p)  x  q(h | p)  x  f(L_{p,h})  x  s(p, h),   normalised over the record
+        score(p, h)  =  pi(p, h)  x  e(p)  x  f(L_{p,h})  x  s(p, h),   normalised over the record
 
-    ``q(h | p)`` is each placement's conditional path prior derived from ``density`` over its surviving hypotheses
-    (proportional to ``density`` where any survivor has traffic, else uniform ``1 / |E_p|``, so a singleton placement
-    carries ``1`` and unequal path counts or raw traffic scales never distort placement weights). A fragment held on
-    its placements supplies ``e(p)`` (*sequence*, in logs), ``A_p`` (*placement_abundance*) and ``placement_offsets``;
-    on a one-placement record ``placement_abundance`` and ``sequence`` are ``None`` and ``placement_offsets`` defaults
-    to ``[0, n]``. The product is formed in logs with the maximum subtracted, so it cannot underflow.
+    ``pi(p, h)`` is the unified whole-path start density per base: on a single-placement record (or a multi-placement
+    record when ``placement_abundance`` is omitted) it reads ``density`` directly; on a multi-placement record with
+    ``placement_abundance``, unspliced paths (``~implies``) read ``placement_abundance``, implied-intron paths
+    (``implies``) read ``density``, and placements carrying both an observed annotated junction (``observed_spliced``)
+    and implied gap hypotheses cap their surviving gap paths collectively at ``placement_abundance`` without losing
+    within-placement ratios. When ``placement_abundance`` is supplied without ``implies``, every path is treated as
+    unspliced (``implies = False``) so ``density`` is ignored. When every surviving candidate reads zero traffic, each
+    surviving placement receives equal prior weight split uniformly over its surviving paths (``1 / |E_p|``).
 
-    A record-wide factor that is zero for every surviving candidate is uninformative and skipped, since zero would
-    destroy the product rather than cancel; a factor zero for only some candidates stays decisive, and nothing is
-    floored. Factors are applied from the most evidence behind them to the least (length pmf, strand fraction,
-    sequence price, ``A_p``, then conditional path prior ``q(h | p)``), so a record whose traffic is zero for every
-    candidate falls to its length term, not to a coin toss. One record of :func:`score_held_fragments`' combination,
-    which runs every record at once.
+    Emissions are applied in order (length pmf, strand fraction, sequence price) before the path prior, each skipped
+    when zero for every surviving candidate so a weaker factor never vetoes what a stronger one left standing. The
+    product is formed in logs with the maximum subtracted, so it cannot underflow. Single-record test helper over
+    :func:`_combine_joint`; unlike :func:`score_held_fragments`, it does not construct or apply multi-path shared
+    junction budgets (:class:`_SharedJunctions`).
     """
-    n = density.shape[0]
+    n = int(np.asarray(density).shape[0])
     if n == 0:
-        return np.zeros(0), False
+        return np.zeros(0, dtype=np.float64), False
     if placement_offsets is None:
         p_offsets = np.array([0, n], dtype=np.int64)
     else:
@@ -294,17 +382,50 @@ def combine_factors(
             raise ValueError(
                 f"placement_offsets must be strictly increasing from 0 to {n}; got {p_offsets.tolist()}"
             )
-    with np.errstate(divide="ignore"):
-        factors = [(np.log(length_likelihood), None), (np.log(strand), None)]
-        if sequence is not None:
-            factors.append((np.asarray(sequence, dtype=np.float64), None))
-        if placement_abundance is not None:
-            factors.append((np.log(placement_abundance), None))
-    scores, undecided = _combine_runs(
-        np.array([0, n], dtype=np.int64),
-        factors,
+    n_placements = int(p_offsets.shape[0]) - 1
+    if implies is None:
+        implies_arr = np.full(n, placement_abundance is None, dtype=bool)
+    else:
+        implies_arr = np.asarray(implies, dtype=bool)
+        if implies_arr.shape != (n,):
+            raise ValueError(f"implies must have shape ({n},); got {implies_arr.shape}")
+    if observed_spliced is None:
+        obs_arr = np.zeros(n_placements, dtype=bool)
+    else:
+        obs_arr = np.asarray(observed_spliced, dtype=bool)
+        if obs_arr.shape != (n_placements,):
+            raise ValueError(
+                f"observed_spliced must have shape ({n_placements},); got {obs_arr.shape}"
+            )
+    if measured_abundance is not None:
+        measured_arr: np.ndarray | None = np.asarray(measured_abundance, dtype=bool)
+        if measured_arr.shape != (n_placements,):
+            raise ValueError(
+                f"measured_abundance must have shape ({n_placements},); got {measured_arr.shape}"
+            )
+    else:
+        measured_arr = None
+    bare = (
+        np.ones(n, dtype=np.float64)
+        if placement_abundance is None
+        else np.asarray(placement_abundance, dtype=np.float64)
+    )
+    seq = (
+        np.zeros(n, dtype=np.float64)
+        if sequence is None
+        else np.asarray(sequence, dtype=np.float64)
+    )
+    scores, undecided = _combine_joint(
+        np.array([0, n_placements], dtype=np.int64),
+        p_offsets,
         density=density,
-        placement_offsets=p_offsets,
+        length_likelihood=length_likelihood,
+        strand=strand,
+        placement_abundance=bare,
+        sequence=seq,
+        observed_spliced=obs_arr,
+        implies=implies_arr,
+        measured_abundance=measured_arr,
     )
     return scores, bool(undecided[0])
 
@@ -647,21 +768,21 @@ class _HeldScorer:
     def score(self, d) -> HeldScores:
         """Every hypothesis of the bank slice ``d`` scored, combined over each record's whole run, every placement's
         hypotheses at once."""
-        terms = self.terms(d)
-        per_record = np.diff(d.placement_offsets)
-        multi = per_record > 1
-        with np.errstate(divide="ignore"):
-            factors = [
-                (np.log(terms.length_likelihood), None),
-                (np.log(terms.strand), None),
-                (terms.sequence, multi),
-                (np.log(terms.placement_abundance), multi),
-            ]
-        score, undecided = _combine_runs(
-            d.record_hypothesis_offsets,
-            factors,
+        terms, observed_spliced, implies, shared_junctions, measured_abundance = self._score_inputs(
+            d
+        )
+        score, undecided = _combine_joint(
+            d.placement_offsets,
+            d.hypothesis_offsets,
             density=terms.density,
-            placement_offsets=d.hypothesis_offsets,
+            length_likelihood=terms.length_likelihood,
+            strand=terms.strand,
+            placement_abundance=terms.placement_abundance,
+            sequence=terms.sequence,
+            observed_spliced=observed_spliced,
+            implies=implies,
+            shared_junctions=shared_junctions,
+            measured_abundance=measured_abundance,
         )
         return HeldScores(score=score, terms=terms, n_undecided=int(undecided.sum()))
 
@@ -696,9 +817,17 @@ class _HeldScorer:
             kinds[at], ids[at] = batch_kinds, batch_ids
         return length, _Paths.from_objects(payload, offsets, kinds, ids, self.junction_strands)
 
-    def terms(self, d) -> HypothesisTerms:
-        """Every hypothesis's factors; the placement's own terms (``A_p`` and the sequence price) only on a
-        multi-placement record."""
+    def _score_inputs(
+        self, d
+    ) -> tuple[
+        HypothesisTerms,
+        np.ndarray,
+        np.ndarray,
+        _SharedJunctions | None,
+        np.ndarray | None,
+    ]:
+        """Compute every hypothesis's terms together with the placement-level splice and shared-junction metadata
+        needed by :func:`_combine_joint`, reading the intron lookups once per slice."""
         payload = self.payload
         length, paths = self.reads(d)
         per_placement = np.diff(d.hypothesis_offsets)
@@ -727,20 +856,104 @@ class _HeldScorer:
         # the placement's own terms, on a multi-placement record
         per_record = np.diff(d.placement_offsets)
         multi = np.repeat(per_record > 1, per_record)
+        has_multi = bool(multi.any())
         nm, clip = d.nm.astype(np.float64), d.clip.astype(np.float64)
         with np.errstate(invalid="ignore"):  # a price of -inf at no edit is never read
             sequence = np.where(d.nm != 0, nm * self.mismatch_price, 0.0) + np.where(
                 d.clip != 0, clip * self.clip_price, 0.0
             )
-        abundance = _abundances(payload, paths, self.region_support, self.bulk)
-        return HypothesisTerms(
+        density, shared_junctions = self._gap_evidence(
+            d,
+            implies,
+            placement,
+            intron_offsets,
+            multi_placement=multi if has_multi else None,
+            observed_spliced=paths.spliced if has_multi else None,
+        )
+        raw_bare = _abundances(payload, paths, self.region_support, 0.0)
+        abundance = np.where(
+            paths.spliced, raw_bare, np.where(self.bulk > raw_bare, self.bulk, raw_bare)
+        )
+        measured_abundance: np.ndarray | None = raw_bare > 0.0 if has_multi else None
+        placement_abundance = np.where(multi, abundance, 1.0)[placement]
+        terms = HypothesisTerms(
             length=length,
-            density=self._density(d, implies, placement, intron_offsets),
+            density=density,
             length_likelihood=length_likelihood,
             strand=strand,
-            placement_abundance=np.where(multi, abundance, 1.0)[placement],
+            placement_abundance=placement_abundance,
             sequence=np.where(multi, sequence, 0.0)[placement],
         )
+        return terms, paths.spliced, implies, shared_junctions, measured_abundance
+
+    def terms(self, d) -> HypothesisTerms:
+        """Every hypothesis's factors; the placement's own terms (``A_p`` and the sequence price) only on a
+        multi-placement record."""
+        return self._score_inputs(d)[0]
+
+    def _gap_evidence(
+        self,
+        d,
+        implies: np.ndarray,
+        placement: np.ndarray,
+        offsets: np.ndarray,
+        *,
+        multi_placement: np.ndarray | None = None,
+        observed_spliced: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, _SharedJunctions | None]:
+        """Gap-level pass-1 traffic per hypothesis and shared implied-junction incidences for multi-placement
+        records."""
+        payload = self.payload
+        sj_of, first_of, last_of = resolve_intron_lookups(payload, self.accumulators, d)
+        sj_traffic = np.asarray(payload.sj_inv_length_sum, dtype=np.float64)
+        annotated = sj_of >= 0
+        junction = np.zeros(sj_of.shape[0], dtype=np.float64)
+        junction[annotated] = sj_traffic[sj_of[annotated]]
+        spliced = _segment_min(junction, offsets, 0.0)
+
+        shared_junctions: _SharedJunctions | None = None
+        num_implied: np.ndarray | None = None
+        if multi_placement is not None and d.n_hypotheses > 0:
+            num_implied = np.add.reduceat(implies.astype(np.int64), d.hypothesis_offsets[:-1])
+            hyp = np.repeat(np.arange(d.n_hypotheses, dtype=np.int64), np.diff(offsets))
+            owner = placement[hyp]
+            could_share = annotated & multi_placement[owner] & (num_implied[owner] > 1)
+            if could_share.any():
+                shared_junctions = _SharedJunctions.from_edges(
+                    owner[could_share], sj_of[could_share], hyp[could_share], sj_traffic
+                )
+
+        # ∅: every interior boundary in each implied intron's distinguishing range, over the placement's run
+        run = offsets[d.hypothesis_offsets]
+        n_boundaries = np.maximum(last_of - first_of, 0)
+        boundary = _expand(first_of, n_boundaries)
+        intron = np.repeat(np.arange(n_boundaries.shape[0], dtype=np.int64), n_boundaries)
+        intron_placement = np.repeat(np.arange(d.n_placements, dtype=np.int64), np.diff(run))
+        boundary_owner = intron_placement[intron]
+        base = np.asarray(payload.ref_boundary_offsets, dtype=np.int64)[d.ref]
+        boundary_ids = base[boundary_owner] + boundary - 1
+        crossing = np.asarray(payload.boundary_unspliced_inv_length_sum, dtype=np.float64)[
+            boundary_ids
+        ].copy()
+        if (
+            multi_placement is not None
+            and observed_spliced is not None
+            and num_implied is not None
+            and boundary_ids.size > 0
+        ):
+            per_placement = np.diff(d.hypothesis_offsets)
+            retained_place = multi_placement & observed_spliced & (num_implied < per_placement)
+            retained = retained_place[boundary_owner]
+            if retained.any():
+                ids = boundary_ids[retained]
+                counts = np.asarray(payload.boundary_spliced_count, dtype=np.int64)[ids].sum(axis=1)
+                crossing[retained] += _crossing_lower_bound(
+                    counts, payload.pool_lengths[POOL_RNA_SPLICED]
+                )
+        counts_per_place = np.bincount(boundary_owner, minlength=d.n_placements)
+        by_placement = np.r_[0, np.cumsum(counts_per_place)]
+        genomic = _segment_min(crossing, by_placement, 0.0)
+        return np.where(implies, spliced, genomic[placement]), shared_junctions
 
     def _density(
         self, d, implies: np.ndarray, placement: np.ndarray, offsets: np.ndarray
@@ -751,28 +964,7 @@ class _HeldScorer:
         contiguous and every spliced path jumps, so it is not penalised for touching more objects than they do; that
         union is the placement's contiguous run of the flat hypothesis-intron axis. Each is the bottleneck of its
         objects, 0 where it has none."""
-        payload = self.payload
-        sj_of, first_of, last_of = resolve_intron_lookups(payload, self.accumulators, d)
-        sj_traffic = np.asarray(payload.sj_inv_length_sum, dtype=np.float64)
-        annotated = sj_of >= 0
-        junction = np.zeros(sj_of.shape[0], dtype=np.float64)
-        junction[annotated] = sj_traffic[sj_of[annotated]]
-        spliced = _segment_min(junction, offsets, 0.0)
-        # ∅: every boundary in each intron's distinguishing range, over the placement's run of introns
-        run = offsets[d.hypothesis_offsets]
-        n_boundaries = np.maximum(last_of - first_of, 0)
-        boundary = _expand(first_of, n_boundaries)
-        intron = np.repeat(np.arange(n_boundaries.shape[0], dtype=np.int64), n_boundaries)
-        intron_placement = np.repeat(np.arange(d.n_placements, dtype=np.int64), np.diff(run))
-        base = np.asarray(payload.ref_boundary_offsets, dtype=np.int64)[d.ref][intron_placement]
-        crossing = np.asarray(payload.boundary_unspliced_inv_length_sum, dtype=np.float64)[
-            base[intron] + boundary - 1
-        ]
-        by_placement = np.r_[
-            0, np.cumsum(np.bincount(intron_placement[intron], minlength=d.n_placements))
-        ]
-        genomic = _segment_min(crossing, by_placement, 0.0)
-        return np.where(implies, spliced, genomic[placement])
+        return self._gap_evidence(d, implies, placement, offsets)[0]
 
 
 def score_held_fragments(

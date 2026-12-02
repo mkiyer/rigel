@@ -186,8 +186,8 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-**The working-tree baseline is 4,642 passed, 0 failed, 0 skipped, 4,642 collected on x86-64, and 4,498 passed,
-72 skipped, 4,570 collected on Apple Silicon** (full suite, 2026-12-01). The E-step's lane kernel exists only on x86,
+**The working-tree baseline is 4,673 passed, 0 failed, 0 skipped, 4,673 collected on x86-64, and 4,529 passed,
+72 skipped, 4,601 collected on Apple Silicon** (full suite, 2026-12-02). The E-step's lane kernel exists only on x86,
 so `tests/test_em_lanes.py` runs its width cases there and skips them on arm64. The adaptive quadrature comparisons
 emit three SciPy roundoff warnings, and the simulator's sharded tests can add fork DeprecationWarnings when a thread is
 alive. Any failure, or any other skip count, is a regression.

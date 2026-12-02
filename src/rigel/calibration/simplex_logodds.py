@@ -17,9 +17,13 @@ The facts that shape the solve:
 2. The tilt is gridded as ``θ = arcsin(τ)``. The reference's tilt conditional is ``(1−τ²)^{−½}`` (``f_g`` and ``τ``
    are information-orthogonal), and ``|dτ/dθ| = cos θ`` cancels it, so the reference is
    ``½·log f_g + ½·log(1−f_g)`` for every slot class, with no endpoint singularity.
-3. At fixed λ the strand term is Gaussian in τ with a θ peak narrowing as ``n^{−½}``, so ψ places its θ nodes across
-   each ``(slot, λ)``'s own peak and weights them by the trapezoid rule (``tilt_window`` in ``psi_kernel.h``). The
-   marginal is exact at every depth with the derived node count ``TILT_NODES``.
+3. At fixed λ the strand term is Gaussian in τ with a θ peak narrowing as ``n^{−½}``. When no RNA level row is
+   delivered, ψ places ``TILT_NODES`` uniform θ nodes across each ``(slot, λ)``'s own strand window and weights them
+   by the trapezoid rule (``tilt_window`` / ``strand_tilt_row`` in ``psi_kernel.h``). When a :class:`CubeRows`
+   delivered RNA level row is present, ψ integrates the joint strand + delivered integrand in singularity-cancelling
+   half-domain coordinates ``x = √(1 ± τ)`` via an exact-knot two-pointer merge, an exact Difference-of-Convex upper
+   bound (``dc_upper_bound``), and adaptive embedded 3/7-point Gauss–Kronrod quadrature (``gk7_integrate``);
+   ``TILT_NODES`` then governs only the column count of ``psi_cube``'s moment-preserving reduction.
 4. A both-strand slot's tilt hypotheses are {pure +, pure −, mixed} at equal reference weight (the tilt atom): ψ
    carries two columns at ``τ = ±1`` beside the continuum, whose weights carry ``−log π``. A held RNA level on one
    strand (a :class:`CubeRows` profile) witnesses that strand's RNA and rules out the other strand's atom.
@@ -148,9 +152,10 @@ class CubeRows:
 # ``erfc(√T) ≈ e^{−T}/√(πT) < ε₆₄`` at ``T = −log ε₆₄``: the kernel's own constant (``psi_kernel.h``).
 _T_NATS = float(transfer_rows.T_NATS)
 
-# The node count that resolves the peak inside its window: the interior window is ``2√(2T)·σ_θ`` wide and the
-# trapezoid rule's error on a Gaussian at spacing ``h`` is ``2·e^{−2π²(σ_θ/h)²}``, below ``e^{−T}`` once
-# ``h ≤ σ_θ·π√2/√T``, so ``K_t − 1 ≥ 2T/π``.
+# The node count that resolves the strand-only peak inside its window: the interior window is ``2√(2T)·σ_θ`` wide and
+# the trapezoid rule's error on a Gaussian at spacing ``h`` is ``2·e^{−2π²(σ_θ/h)²}``, below ``e^{−T}`` once
+# ``h ≤ σ_θ·π√2/√T``, so ``K_t − 1 ≥ 2T/π``. Governs strand-only rows (and ``psi_cube``'s column count); delivered
+# rows use exact-knot adaptive G3-K7 quadrature (`gk7_integrate` in `psi_kernel.h`).
 TILT_NODES = int(np.ceil(2.0 * _T_NATS / np.pi)) + 1
 
 

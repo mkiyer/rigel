@@ -200,6 +200,7 @@ struct Outputs {  // written in place, the owned slots of each block
 
 struct BlockResult {
     int64_t counts[N_ASSERT][2] = {};
+    int64_t tilt_unconverged = 0;
     bool rows_delivered = false, cube_delivered = false, captured = false;
     // the capture: the cube rows the solve delivered, in the block's local slots, and the two received tables on the
     // owned slots
@@ -482,7 +483,9 @@ void solve_one_block(const Sweep& W, int64_t start, int64_t stop, int64_t end, O
     for (int i = 0; i < b.n; ++i) A.row_ptr[i] = has_rows ? A.rows.data() + static_cast<size_t>(i) * K : nullptr;
     count_assertions(b, A, K, has_rows, d, delivered, res);
     if (W.want_capture) capture_slots(b, A, K, has_rows, out);
+    const int64_t unconv_before = A.psi.tilt.unconverged_rows;
     final_solve(W, b, A, delivered, out);
+    res.tilt_unconverged = A.psi.tilt.unconverged_rows - unconv_before;
 }
 
 // ---- the sweep's result ----
@@ -531,6 +534,7 @@ nb::dict sweep_result(std::vector<BlockResult>& results, const int64_t* blocks, 
     const size_t B = results.size();
     std::vector<int64_t> counts(B * N_ASSERT * 2);
     std::vector<uint8_t> rows_del(B), cube_del(B);
+    int64_t tilt_unconverged = 0;
     nb::list cubes, received;
     for (size_t b = 0; b < B; ++b) {
         BlockResult& r = results[b];
@@ -538,6 +542,7 @@ nb::dict sweep_result(std::vector<BlockResult>& results, const int64_t* blocks, 
             counts[(b * N_ASSERT + a) * 2] = r.counts[a][0];
             counts[(b * N_ASSERT + a) * 2 + 1] = r.counts[a][1];
         }
+        tilt_unconverged += r.tilt_unconverged;
         rows_del[b] = r.rows_delivered;
         cube_del[b] = r.cube_delivered;
         if (!r.captured) {
@@ -552,6 +557,7 @@ nb::dict sweep_result(std::vector<BlockResult>& results, const int64_t* blocks, 
     result["counts"] = vec_to_ndarray(std::move(counts), {B, static_cast<size_t>(N_ASSERT), 2});
     result["rows_delivered"] = bool_ndarray(std::move(rows_del));
     result["cube_delivered"] = bool_ndarray(std::move(cube_del));
+    result["tilt_unconverged"] = tilt_unconverged;
     result["cubes"] = cubes;
     result["received"] = received;
     nb::list names;

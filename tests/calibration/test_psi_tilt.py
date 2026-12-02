@@ -21,6 +21,7 @@ from _psi_reference import (
     cube_rows_of,
     jeffreys_arms,
     lse,
+    posterior_median_fg,
     psi_cube,
     psi_solve,
     strand_loglik_mixture,
@@ -28,6 +29,7 @@ from _psi_reference import (
 from scipy.integrate import quad
 from scipy.special import expit
 
+from rigel._solve_impl.testing import dc_upper_bound, psi_tilt_stats
 from rigel.calibration.simplex_logodds import TILT_NODES, CubeRows
 from rigel.native import psi_solve as psi_solve_native
 
@@ -1055,3 +1057,787 @@ def test_delivered_profile_is_invariant_to_rate_units():
         return result - result.max()
 
     np.testing.assert_allclose(marginal(3.125e-306, 1e308), marginal(312.5, 1.0), atol=2e-10)
+
+
+# ── 5. Exact-knot DC-bounded G3-K7: multi-knot accuracy, kinks, convergence, empty posterior, parity ──
+
+
+@pytest.mark.parametrize(
+    "name,u_pos,u_neg,kappa,prof_kind,opp,tol",
+    [
+        # Every active knot is split and refined under GK_RTOL = 1e-7; all five multi-knot profiles
+        # must match adaptive scipy.quad to < 1e-9 on both marginal shape and tilt moment.
+        ("gaussian_k99", 180.0, 220.0, 0.99, "gaussian_both", 1200.0, 1e-9),
+        ("gaussian_k05", 180.0, 220.0, 0.50, "gaussian_both", 1200.0, 1e-9),
+        ("bimodal_k05", 50.0, 50.0, 0.50, "bimodal_conflict", 120.0, 1e-9),
+        ("poisson_lower_side", 300.0, 180.0, 0.90, "poisson_lower", 800.0, 1e-9),
+        ("poisson_two_sided", 250.0, 250.0, 0.50, "poisson_both", 600.0, 1e-9),
+    ],
+)
+def test_smooth_multi_knot_profiles_match_adaptive_reference(
+    name: str,
+    u_pos: float,
+    u_neg: float,
+    kappa: float,
+    prof_kind: str,
+    opp: float,
+    tol: float,
+):
+    """Multi-knot smooth, bimodal, and Poisson/lower-side profiles (K=101) under exact-knot
+    DC-bounded G3-K7 must match adaptive quadrature to < 1e-9 on both marginal shape and tilt
+    moment."""
+    grid = np.linspace(-10.0, 10.0, 101)
+    if prof_kind == "gaussian_both":
+        p_pos = -0.5 * ((grid - 1.2) ** 2) / 0.8
+        p_neg = -0.5 * ((grid + 0.7) ** 2) / 1.4
+    elif prof_kind == "bimodal_conflict":
+        # Two smooth peaks shifted well below c_k create a genuine bimodal integrand at κ = 0.5.
+        p_pos = -0.5 * ((grid + 2.0) ** 2) / 0.4
+        p_neg = -0.5 * ((grid + 2.0) ** 2) / 0.4
+    elif prof_kind == "poisson_lower":
+        # Lower-side Poisson: flat plateau left of peak, smooth shoulder + exponential right cliff.
+        raw = 80.0 * grid - 80.0 * np.exp(grid)
+        raw -= raw.max()
+        peak_i = int(np.argmax(raw))
+        p_pos = raw.copy()
+        p_pos[:peak_i] = 0.0
+        p_neg = None
+    elif prof_kind == "poisson_both":
+        p_pos = 35.0 * grid - 35.0 * np.exp(grid - 0.5)
+        p_pos -= p_pos.max()
+        p_neg = 20.0 * grid - 20.0 * np.exp(grid + 0.5)
+        p_neg -= p_neg.max()
+    else:
+        raise AssertionError(prof_kind)
+
+    total = u_pos + u_neg
+    rho_ref = 0.05
+    rows = cube_rows_of({0: (p_pos, p_neg, total, opp, rho_ref)}, grid)
+    psi, _, _, tau = psi_cube(
+        [u_pos],
+        [u_neg],
+        [True],
+        [True],
+        [0.5],
+        [0.25],
+        [0.25],
+        kappa=kappa,
+        lam=grid,
+        cube_rows=rows,
+        ambig=True,
+    )
+    got = lse(psi[0], axis=1)
+    ref, ref_w = _joint_reference(
+        u_pos, u_neg, 0.5, 0.25, 0.25, kappa, grid, p_pos, p_neg, total, opp, rho_ref
+    )
+    g_n = got - got.max()
+    r_n = ref - ref.max()
+    live = r_n > -30.0
+    shape_err = float(np.max(np.abs(g_n[live] - r_n[live])))
+    assert shape_err < tol, (name, shape_err)
+
+    # Check continuous tilt moment w_pos at the MAP λ row.
+    k_peak = int(np.argmax(ref))
+    c_logs = psi[0, k_peak, :TILT_NODES]
+    c_w = np.exp(c_logs - float(lse(c_logs, axis=0)))
+    got_w = float(np.sum(c_w * 0.5 * (1.0 + tau[0, k_peak, :TILT_NODES])))
+    assert abs(got_w - float(ref_w[k_peak])) < 1e-9, (name, got_w, float(ref_w[k_peak]))
+
+
+def test_non_uniform_large_grid_delivered_profile_matches_adaptive_reference():
+    """A non-uniform K=101 lattice exercises the binary-search branch of the exact-knot merge."""
+    t = np.linspace(-1.0, 1.0, 101)
+    grid = 8.0 * (0.65 * t + 0.35 * (t**3))
+    p_pos = -0.5 * ((grid - 0.5) ** 2) / 0.6
+    p_neg = -0.5 * ((grid + 1.0) ** 2) / 1.1
+    u_pos, u_neg, opp, rho_ref = 140.0, 110.0, 600.0, 0.05
+    rows = cube_rows_of({0: (p_pos, p_neg, u_pos + u_neg, opp, rho_ref)}, grid)
+    psi, _, _, _ = psi_cube(
+        [u_pos],
+        [u_neg],
+        [True],
+        [True],
+        [0.5],
+        [0.25],
+        [0.25],
+        kappa=0.95,
+        lam=grid,
+        cube_rows=rows,
+        ambig=True,
+    )
+    got = lse(psi[0], axis=1)
+    ref, _ = _joint_reference(
+        u_pos, u_neg, 0.5, 0.25, 0.25, 0.95, grid, p_pos, p_neg, u_pos + u_neg, opp, rho_ref
+    )
+    g_n = got - got.max()
+    r_n = ref - ref.max()
+    live = r_n > -30.0
+    assert float(np.max(np.abs(g_n[live] - r_n[live]))) < 1e-9
+
+
+def test_sub_quarter_nat_kinks_are_split_and_exact():
+    """Profiles with > 16 active knots and subtle sub-0.25-nat slope kinks must still split at
+    every knot: neither psi_cube nor psi_solve may integrate across a kink."""
+    grid = np.linspace(-6.0, 6.0, 101)
+    # Build a concave profile with 25 interior kinks of 0.05..0.20 nats per grid step in the peak region.
+    slopes = np.empty(grid.size - 1, dtype=np.float64)
+    du = float(grid[1] - grid[0])
+    for j in range(grid.size - 1):
+        mid = 0.5 * (grid[j] + grid[j + 1])
+        # Smooth quadratic base plus alternating sub-0.25-nat piecewise slope bends.
+        bend = 0.12 / du if (j % 2 == 0 and -2.5 <= mid <= 2.5) else 0.0
+        slopes[j] = -1.2 * mid - bend * np.sign(mid + 0.05)
+    p_pos = np.concatenate([[0.0], np.cumsum(slopes * du)])
+    p_pos -= p_pos.max()
+    p_neg = p_pos[::-1].copy()
+
+    u_pos, u_neg, opp, rho_ref = 120.0, 140.0, 500.0, 0.05
+    total = u_pos + u_neg
+    rows = cube_rows_of({0: (p_pos, p_neg, total, opp, rho_ref)}, grid)
+    psi, fp_c, fn_c, _ = psi_cube(
+        [u_pos],
+        [u_neg],
+        [True],
+        [True],
+        [0.5],
+        [0.25],
+        [0.25],
+        kappa=0.50,
+        lam=grid,
+        cube_rows=rows,
+        ambig=True,
+    )
+    got = lse(psi[0], axis=1)
+    ref, _ = _joint_reference(
+        u_pos, u_neg, 0.5, 0.25, 0.25, 0.50, grid, p_pos, p_neg, total, opp, rho_ref
+    )
+    g_n = got - got.max()
+    r_n = ref - ref.max()
+    live = r_n > -30.0
+    assert float(np.max(np.abs(g_n[live] - r_n[live]))) < 1e-9
+
+    # Direct G3-K7 path in psi_solve must agree with psi_cube marginals to < 1e-10 relative.
+    out = [np.zeros(1) for _ in range(4)]
+    psi_solve_native(
+        slots=np.array([0], np.int64),
+        u_pos=np.array([u_pos]),
+        u_neg=np.array([u_neg]),
+        allow_pos=np.array([True]),
+        allow_neg=np.array([True]),
+        fg_ref=np.array([0.5]),
+        fpos_ref=np.array([0.25]),
+        fneg_ref=np.array([0.25]),
+        kappa=0.50,
+        lam=grid,
+        gdna=None,
+        row_logprior=None,
+        **rows.kernel_args(),
+        n_tilt=TILT_NODES,
+        out_fg=out[0],
+        out_fpos=out[1],
+        out_fneg=out[2],
+        out_var=out[3],
+        n_threads=1,
+    )
+    w = np.exp(psi[0] - float(np.max(psi[0])))
+    post_lam = np.sum(w, axis=1)
+    post_lam /= float(np.sum(post_lam))
+    fg_cube = float(posterior_median_fg(post_lam[None, :], grid)[0])
+    m_pos = float(np.sum(w * fp_c[0]))
+    m_neg = float(np.sum(w * fn_c[0]))
+    w_pos = m_pos / (m_pos + m_neg)
+    fp_cube = (1.0 - fg_cube) * w_pos
+    fn_cube = (1.0 - fg_cube) * (1.0 - w_pos)
+    log_fg = -np.logaddexp(0.0, -grid)
+    e1 = float(np.sum(post_lam * log_fg))
+    vg_cube = float(np.sum(post_lam * (log_fg**2)) - e1 * e1)
+    for got_v, exp_v in zip([float(a[0]) for a in out], [fg_cube, fp_cube, fn_cube, vg_cube]):
+        assert got_v == pytest.approx(exp_v, rel=1e-10, abs=1e-12)
+
+
+@pytest.mark.parametrize("kappa", [0.99, 0.50, 0.01])
+def test_psi_solve_direct_gk7_matches_psi_cube_marginals(kappa: float):
+    """psi_solve's dead-row pruning and direct G3-K7 integrator must match exact psi_cube
+    marginals to < 1e-9 relative across endpoint-steep, low-λ variance-tail, single-strand-atom,
+    bimodal, high-depth sub-split, and gDNA-arm + row-prior slots."""
+    grid = np.linspace(-8.0, 8.0, 101)
+    lam = grid
+    u_pos = np.array([6.13, 458.4, 4653.4, 50.0, 1890.0, 120.0], dtype=np.float64)
+    u_neg = np.array([23.91, 465.3, 2812.6, 50.0, 15.0, 180.0], dtype=np.float64)
+    m = u_pos.size
+    ap = np.ones(m, dtype=bool)
+    an = np.ones(m, dtype=bool)
+    fg_ref = np.array([0.4, 0.85, 0.70, 0.50, 0.05, 0.30], dtype=np.float64)
+    fpos_ref = (1.0 - fg_ref) * np.array([0.3, 0.5, 0.7, 0.5, 0.9, 0.4], dtype=np.float64)
+    fneg_ref = 1.0 - fg_ref - fpos_ref
+
+    pos = np.vstack(
+        [
+            -0.5 * ((grid - 3.60) / 0.15) ** 2,  # steep upward slope right to τ = +1 (x = 0)
+            -0.5 * ((grid - 0.50) / 1.10) ** 2,  # low-λ variance tail sensitivity
+            -0.5 * ((grid - 2.10) / 0.45) ** 2,  # single-strand delivered with live tilt atom
+            np.logaddexp(-0.5 * ((grid + 2.5) / 0.35) ** 2, -0.5 * ((grid - 2.5) / 0.35) ** 2),
+            -0.5 * ((grid - 1.50) / 0.25) ** 2,  # high-depth stranded steep sub-split
+            -0.5 * ((grid + 0.80) / 0.90) ** 2,  # with gDNA arm + row_logprior
+        ]
+    )
+    neg = np.vstack(
+        [
+            -0.5 * ((grid + 2.28) / 1.40) ** 2,
+            -0.5 * ((grid + 0.30) / 0.95) ** 2,
+            np.zeros_like(grid),
+            np.logaddexp(-0.5 * ((grid + 2.2) / 0.35) ** 2, -0.5 * ((grid - 2.2) / 0.35) ** 2),
+            -0.5 * ((grid + 1.00) / 0.80) ** 2,
+            -0.5 * ((grid - 0.40) / 0.75) ** 2,
+        ]
+    )
+    has_neg = np.array([True, True, False, True, True, True], dtype=bool)
+    tot = u_pos + u_neg + 1.0
+    opp = np.array([2429.5, 450.0, 900.0, 120.0, 600.0, 800.0], dtype=np.float64)
+    rho = np.full(m, 0.05)
+
+    # Also exercise non-null fitted gDNA arm and row_logprior on every slot.
+    arm_log_rho = np.linspace(-10.0, 2.0, 41)
+    arm_logp = -0.3 * ((arm_log_rho + 3.0) ** 2)
+    gdna = (arm_log_rho, arm_logp, tot.copy(), opp.copy())
+    row_logprior = np.ascontiguousarray(
+        -0.05 * ((lam[None, :] - np.linspace(-2.0, 2.0, m)[:, None]) ** 2),
+        dtype=np.float64,
+    )
+
+    slots = np.arange(m, dtype=np.int64)
+    rows = cube_rows_of(
+        {
+            i: (
+                pos[i],
+                neg[i] if bool(has_neg[i]) else None,
+                float(tot[i]),
+                float(opp[i]),
+                float(rho[i]),
+            )
+            for i in range(m)
+        },
+        grid,
+    )
+    out = [np.zeros(m) for _ in range(4)]
+    psi_solve_native(
+        slots=slots,
+        u_pos=u_pos,
+        u_neg=u_neg,
+        allow_pos=ap,
+        allow_neg=an,
+        fg_ref=fg_ref,
+        fpos_ref=fpos_ref,
+        fneg_ref=fneg_ref,
+        kappa=kappa,
+        lam=lam,
+        gdna=gdna,
+        row_logprior=row_logprior,
+        **rows.kernel_args(),
+        n_tilt=TILT_NODES,
+        out_fg=out[0],
+        out_fpos=out[1],
+        out_fneg=out[2],
+        out_var=out[3],
+        n_threads=1,
+    )
+    psi, fp_c, fn_c, _ = psi_cube(
+        u_pos,
+        u_neg,
+        ap,
+        an,
+        fg_ref,
+        fpos_ref,
+        fneg_ref,
+        kappa=kappa,
+        lam=lam,
+        gdna_prior=(arm_log_rho, arm_logp),
+        gdna_support=(tot.copy(), opp.copy()),
+        row_logprior=row_logprior,
+        cube_rows=rows,
+        ambig=True,
+    )
+    log_fg = -np.logaddexp(0.0, -lam)
+    for i in range(m):
+        w = np.exp(psi[i] - float(np.max(psi[i])))
+        post_lam = np.sum(w, axis=1)
+        post_lam /= float(np.sum(post_lam))
+        fg_c = float(posterior_median_fg(post_lam[None, :], lam)[0])
+        mp = float(np.sum(w * fp_c[i]))
+        mn = float(np.sum(w * fn_c[i]))
+        wp = mp / (mp + mn)
+        fp_exp = (1.0 - fg_c) * wp
+        fn_exp = (1.0 - fg_c) * (1.0 - wp)
+        e1 = float(np.sum(post_lam * log_fg))
+        vg_c = float(np.sum(post_lam * (log_fg**2)) - e1 * e1)
+        for name, got_v, exp_v in (
+            ("fg", float(out[0][i]), fg_c),
+            ("fp", float(out[1][i]), fp_exp),
+            ("fn", float(out[2][i]), fn_exp),
+            ("vg", float(out[3][i]), vg_c),
+        ):
+            assert got_v == pytest.approx(exp_v, rel=1e-9, abs=1e-12), (
+                kappa,
+                i,
+                name,
+                got_v,
+                exp_v,
+            )
+
+
+def test_single_strand_delivered_slot_does_not_reuse_prior_ambig_slopes():
+    """Solving a single-strand slot with a delivered profile immediately after an AMBIG slot on the
+    same u grid must not reuse the AMBIG slot's cached profile slopes in add_delivered_row."""
+    grid = np.linspace(-8.0, 8.0, 81)
+    prof_ambig = -2.0 * ((grid - 2.0) ** 2)
+    prof_single = -0.3 * ((grid + 3.0) ** 2)
+
+    def run_block(slots, ap, an, cube_pos, cube_has_pos, u_p, u_n):
+        m = len(slots)
+        out = [np.zeros(m) for _ in range(4)]
+        psi_solve_native(
+            slots=np.asarray(slots, dtype=np.int64),
+            u_pos=np.asarray(u_p, dtype=np.float64),
+            u_neg=np.asarray(u_n, dtype=np.float64),
+            allow_pos=np.asarray(ap, dtype=bool),
+            allow_neg=np.asarray(an, dtype=bool),
+            fg_ref=np.full(m, 0.5),
+            fpos_ref=np.full(m, 0.25),
+            fneg_ref=np.full(m, 0.25),
+            kappa=0.95,
+            lam=grid,
+            gdna=None,
+            row_logprior=None,
+            cube_slot=np.arange(m, dtype=np.int64),
+            cube_u=grid,
+            cube_pos=np.ascontiguousarray(cube_pos, dtype=np.float64),
+            cube_has_pos=np.asarray(cube_has_pos, dtype=bool),
+            cube_neg=np.zeros((m, grid.size), dtype=np.float64),
+            cube_has_neg=np.zeros(m, dtype=bool),
+            cube_total=np.asarray(u_p, dtype=np.float64) + np.asarray(u_n, dtype=np.float64),
+            cube_opportunity=np.full(m, 500.0),
+            cube_rho=np.full(m, 0.05),
+            n_tilt=TILT_NODES,
+            out_fg=out[0],
+            out_fpos=out[1],
+            out_fneg=out[2],
+            out_var=out[3],
+            n_threads=1,
+        )
+        return out
+
+    # Joint 2-slot block (slot 0 AMBIG, slot 1 single-strand) on 1 thread shares the same Scratch.
+    joint = run_block(
+        slots=[0, 1],
+        ap=[True, True],
+        an=[True, False],
+        cube_pos=np.vstack([prof_ambig, prof_single]),
+        cube_has_pos=[True, True],
+        u_p=[100.0, 80.0],
+        u_n=[100.0, 10.0],
+    )
+    isolated = run_block(
+        slots=[0],
+        ap=[True],
+        an=[False],
+        cube_pos=prof_single[None, :],
+        cube_has_pos=[True],
+        u_p=[80.0],
+        u_n=[10.0],
+    )
+    for arr_j, arr_i in zip(joint, isolated):
+        assert arr_j[1] == pytest.approx(arr_i[0], rel=0.0, abs=1e-13)
+
+
+def test_steep_slope_near_endpoint_has_no_error_floor():
+    """A steep slope (9,500 per nat) on a panel near x = 0 must match adaptive scipy.quad to < 1e-9
+    without any approximation floor."""
+    u_lo_seg = math.log(1.84)
+    grid = np.array([-4.0, 0.0, u_lo_seg, math.log(2.0), 4.0], dtype=np.float64)
+    p_pos = np.array(
+        [-1000.0, -1000.0, -9500.0 * (math.log(2.0) - u_lo_seg), 0.0, 0.0], dtype=np.float64
+    )
+    rows = cube_rows_of({0: (p_pos, None, 400.0, 100.0, 1.0)}, grid)
+    psi, _, _, _ = psi_cube(
+        [200.0],
+        [200.0],
+        [True],
+        [True],
+        [0.5],
+        [0.25],
+        [0.25],
+        kappa=0.50,
+        lam=grid,
+        cube_rows=rows,
+        ambig=True,
+    )
+    got = lse(psi[0], axis=1)
+    ref, _ = _joint_reference(
+        200.0, 200.0, 0.5, 0.25, 0.25, 0.50, grid, p_pos, None, 400.0, 100.0, 1.0
+    )
+    g_n = got - got.max()
+    r_n = ref - ref.max()
+    live = r_n > -30.0
+    assert float(np.max(np.abs(g_n[live] - r_n[live]))) < 1e-9
+
+
+def test_empty_posterior_reads_upper_lattice_endpoint():
+    """An all-zero posterior (or an AMBIG slot whose delivered profile is -inf everywhere) must
+    preserve the empty-CDF histogram readout at sigmoid(lam[-1]), not fall back to 0.5."""
+    grid = np.linspace(-6.0, 6.0, 25)
+    expected_fg = float(expit(grid[-1]))
+    med = posterior_median_fg(np.zeros((1, grid.size), dtype=np.float64), grid)
+    assert float(med[0]) == pytest.approx(expected_fg, rel=0.0, abs=1e-15)
+
+    prof_dead = np.full(grid.size, -np.inf, dtype=np.float64)
+    rows = cube_rows_of({0: (prof_dead, None, 200.0, 100.0, 1.0)}, grid)
+    out = psi_solve(
+        [100.0],
+        [100.0],
+        [True],
+        [True],
+        kappa=0.50,
+        n_grid=grid.size,
+        L=6.0,
+        fg_ref=[0.5],
+        fpos_ref=[0.25],
+        fneg_ref=[0.25],
+        cube_rows=rows,
+    )
+    assert float(out.gdna_frac[0]) == pytest.approx(expected_fg, rel=0.0, abs=1e-15)
+
+
+def test_gk7_convergence_tracking_records_split_cap_and_width_floor():
+    """gk7_integrate must converge (unconverged_rows == 0) on ultra-steep slope-1e9 cliffs and
+    cubic interior peaks under GK_MAX_SPLITS, and must explicitly record unconverged_rows > 0
+    both when the split cap is exhausted and when a hostile feature hits the machine-epsilon
+    panel width floor."""
+    # 1. Ultra-steep slope-1e9 tent peak (unstranded)
+    grid_cliff = np.array([-4.0, -0.5, 0.0, 0.5, 4.0], dtype=np.float64)
+    p_cliff = -1.0e9 * np.abs(grid_cliff)
+    rows_cliff = cube_rows_of({0: (p_cliff, None, 400.0, 100.0, 1.0)}, grid_cliff)
+    unconv_default, max_splits_default = psi_tilt_stats(
+        u_pos=np.array([200.0]),
+        u_neg=np.array([200.0]),
+        allow_pos=np.array([True]),
+        allow_neg=np.array([True]),
+        fg_ref=np.array([0.5]),
+        fpos_ref=np.array([0.25]),
+        fneg_ref=np.array([0.25]),
+        kappa=0.50,
+        lam=grid_cliff,
+        **rows_cliff.kernel_args(),
+        n_tilt=TILT_NODES,
+    )
+    assert unconv_default == 0
+    assert max_splits_default > 10
+
+    # Artificially tiny cap (max_splits = 2) on the same cliff must record non-convergence.
+    unconv_capped, max_splits_capped = psi_tilt_stats(
+        u_pos=np.array([200.0]),
+        u_neg=np.array([200.0]),
+        allow_pos=np.array([True]),
+        allow_neg=np.array([True]),
+        fg_ref=np.array([0.5]),
+        fpos_ref=np.array([0.25]),
+        fneg_ref=np.array([0.25]),
+        kappa=0.50,
+        lam=grid_cliff,
+        **rows_cliff.kernel_args(),
+        n_tilt=TILT_NODES,
+        max_splits=2,
+    )
+    assert unconv_capped > 0
+    assert max_splits_capped == 2
+
+    # 2. Sub-ULP hostile cliff (slope 1e18): hits the MIN_PANEL_ULP * eps width floor before
+    # converging and must also increment unconverged_rows rather than stopping silently.
+    p_hostile = -1.0e18 * np.abs(grid_cliff)
+    rows_hostile = cube_rows_of({0: (p_hostile, None, 400.0, 100.0, 1.0)}, grid_cliff)
+    unconv_floor, max_splits_floor = psi_tilt_stats(
+        u_pos=np.array([200.0]),
+        u_neg=np.array([200.0]),
+        allow_pos=np.array([True]),
+        allow_neg=np.array([True]),
+        fg_ref=np.array([0.5]),
+        fpos_ref=np.array([0.25]),
+        fneg_ref=np.array([0.25]),
+        kappa=0.50,
+        lam=grid_cliff,
+        **rows_hostile.kernel_args(),
+        n_tilt=TILT_NODES,
+        max_splits=256,
+    )
+    assert unconv_floor > 0
+    assert max_splits_floor < 256
+
+    # 3. Cubic interior maximum (bp = -10, bm = -2000, kappa = 1.0)
+    u_edge = math.log(0.15)
+    grid_cubic = np.array([-4.0, u_edge, 0.0, 2.0, 4.0], dtype=np.float64)
+    prof_pos = -10.0 * grid_cubic
+    prof_neg = np.array([-10_000.0, -2000.0 * u_edge, 0.0, -4000.0, -8000.0], dtype=np.float64)
+    rows_cubic = cube_rows_of({0: (prof_pos, prof_neg, 40_000.0, 10_000.0, 1.0)}, grid_cubic)
+    unconv_cubic, _ = psi_tilt_stats(
+        u_pos=np.array([20_000.0]),
+        u_neg=np.array([20_000.0]),
+        allow_pos=np.array([True]),
+        allow_neg=np.array([True]),
+        fg_ref=np.array([0.5]),
+        fpos_ref=np.array([0.25]),
+        fneg_ref=np.array([0.25]),
+        kappa=1.0,
+        lam=grid_cubic,
+        **rows_cubic.kernel_args(),
+        n_tilt=TILT_NODES,
+    )
+    assert unconv_cubic == 0
+
+
+def _build_seeded_fuzz_cases(seed: int = 106, n: int = 28) -> dict[str, dict]:
+    """Deterministic mixture/Poisson/plateau delivered profiles on the production K=101 lattice."""
+    rng = np.random.default_rng(seed)
+    g = np.linspace(-10.0, 10.0, 101)
+
+    def poisson_prof(count: float, shift: float) -> np.ndarray:
+        p = count * (g - shift) - count * np.exp(g - shift)
+        return p - p.max()
+
+    def draw_prof() -> np.ndarray:
+        kind = int(rng.integers(4))
+        if kind == 0:
+            p = poisson_prof(float(rng.uniform(0.5, 40.0)), float(rng.uniform(-4.0, 3.0)))
+        elif kind == 1:
+            p = np.maximum(
+                poisson_prof(float(rng.uniform(1.0, 60.0)), float(rng.uniform(-4.0, 3.0))),
+                -float(rng.uniform(2.0, 40.0)),
+            )
+        elif kind == 2:
+            a = poisson_prof(float(rng.uniform(1.0, 30.0)), float(rng.uniform(-5.0, 0.0)))
+            b = poisson_prof(float(rng.uniform(1.0, 30.0)), float(rng.uniform(0.0, 4.0))) - float(
+                rng.uniform(0.0, 8.0)
+            )
+            p = np.logaddexp(a, b)
+        else:
+            u0, u1 = sorted(float(x) for x in rng.uniform(-6.0, 4.0, 2))
+            p = -float(rng.uniform(0.2, 6.0)) * np.maximum(g - u1, 0.0) - float(
+                rng.uniform(0.2, 6.0)
+            ) * np.maximum(u0 - g, 0.0)
+        return p - p.max()
+
+    out: dict[str, dict] = {}
+    for i in range(n):
+        both = bool(rng.random() < 0.6)
+        pos = draw_prof()
+        neg = draw_prof() if both else None
+        if not both and rng.random() < 0.5:
+            pos, neg = None, pos
+        kap = float(rng.choice([0.5, 0.75, 0.95, 0.99]))
+        up, un = (float(x) for x in rng.uniform(3.0, 400.0, 2))
+        opp = float(np.exp(rng.uniform(np.log(20.0), np.log(5000.0))))
+        rho = float(np.exp(rng.uniform(np.log(0.005), np.log(0.5))))
+        out[f"fz{i:02d}"] = dict(
+            u_pos=up,
+            u_neg=un,
+            kappa=kap,
+            grid=g,
+            p_pos=pos,
+            p_neg=neg,
+            total=up + un,
+            opp=opp,
+            rho=rho,
+        )
+    return out
+
+
+# High-precision (1e-14) frozen continuous-tilt marginal references (k_map, {k: (logm[k] - logm[k_map], w_pos[k])})
+# for four seeded fuzz profiles sensitive to GK_RTOL degradation.
+_FROZEN_FUZZ_REFS: dict[str, tuple[int, dict[int, tuple[float, float]]]] = {
+    "fz06": (
+        0,
+        {
+            0: (0.0, 0.55226998580488174),
+            4: (-0.00049459976815313667, 0.55226906564371303),
+            8: (-0.0015954073403516844, 0.55226701662494859),
+            12: (-0.0040455743516769616, 0.55226245066526358),
+            16: (-0.0094998774445507195, 0.55225225998673633),
+            20: (-0.021645320444550364, 0.55222943357769305),
+            24: (-0.048708012057872452, 0.55217787087369918),
+            28: (-0.10909294002369663, 0.55205897079841826),
+            32: (-0.24420617602834938, 0.55177019686501128),
+            36: (-0.54813624142674477, 0.55098246900690429),
+            40: (-1.2375147046234733, 0.54854463592517388),
+            44: (-2.7878855807086769, 0.54128836482985265),
+            47: (-5.0019988182100956, 0.52600783248976624),
+            48: (-6.0166869427029557, 0.51696934794895166),
+            52: (-11.514093068749061, 0.43800344108599293),
+            56: (-17.954761386320257, 0.2007236144731899),
+            61: (-28.044678290827051, 0.037176007362531384),
+        },
+    ),
+    "fz11": (
+        61,
+        {
+            0: (-18.516311606605345, 0.52457774618881126),
+            6: (-18.51797833020667, 0.52461383193735833),
+            13: (-18.525228883679549, 0.5247718359593434),
+            20: (-18.554024340402261, 0.52541605502296695),
+            26: (-18.636624602696738, 0.52741962936774622),
+            33: (-18.899090283775568, 0.53554586969094065),
+            40: (-19.206473205650855, 0.54904162181957905),
+            46: (-19.071805797803723, 0.56726089406659208),
+            53: (-11.012103790972347, 0.39110669220294442),
+            60: (-0.41153010154353353, 0.80392227344260581),
+            61: (0.0, 0.89191237973941373),
+            66: (-8.5742014419545391, 0.9745520056493514),
+            73: (-17.883209581562792, 0.587581887168516),
+            80: (-17.903779965270157, 0.52218232510520113),
+            86: (-17.905031316611225, 0.50670056050847001),
+            93: (-17.905149133877966, 0.50165344860517591),
+            100: (-17.905156307502327, 0.50040779468434771),
+        },
+    ),
+    "fz20": (
+        50,
+        {
+            0: (-12.581375982145914, 0.25485423387727857),
+            6: (-12.581205806382204, 0.25482064262069681),
+            13: (-12.580459562164833, 0.25467321911976404),
+            20: (-12.577394288096894, 0.25406557192036539),
+            26: (-12.567489965153616, 0.25207875601054652),
+            32: (-12.525893516973476, 0.24338818773160154),
+            33: (-12.507874971926583, 0.23951427304316053),
+            40: (-10.59706998347702, 0.037087900045741917),
+            46: (-2.9661548674730049, 0.0011695460879746981),
+            50: (0.0, 0.0015897191860036199),
+            53: (-0.95339399411474979, 0.0022415543938999619),
+            60: (-8.2253571167350366, 0.0066575993585731661),
+            66: (-12.01407162585911, 0.020259291355901127),
+            73: (-13.100160195656596, 0.079766857104879851),
+            80: (-12.730496082481878, 0.32209625296660011),
+            86: (-11.889727864419928, 0.94872140764601709),
+            93: (-25.705228417374748, 0.49701910427354951),
+            100: (-25.705260732857326, 0.49926480554587749),
+        },
+    ),
+    "fz27": (
+        44,
+        {
+            0: (-3.2086585414637909, 0.002857517718515262),
+            6: (-3.2057594762296802, 0.0028542138092443876),
+            12: (-3.1961475733064191, 0.0028433118507778742),
+            18: (-3.1643815984460417, 0.0028078463734790581),
+            24: (-3.0605204804344268, 0.0026977034063676401),
+            30: (-2.7329754045695793, 0.0024019988213980358),
+            36: (-1.8207821431174551, 0.0018739498565957292),
+            42: (-0.24213971678506852, 0.0014979512960735545),
+            44: (0.0, 0.0014828336157875063),
+            48: (-1.7344713721794704, 0.0016599008945096846),
+            54: (-12.592861558340189, 0.0028215915570106694),
+            60: (-25.06091255397412, 0.0070389300708437142),
+            66: (-23.205173693014068, 0.98535021709780102),
+            69: (-20.067048124411706, 0.9743179018978273),
+            72: (-17.633660666834047, 0.9536231638641729),
+            78: (-13.61980366820147, 0.84633118295695942),
+            84: (-10.223739032233162, 0.49012827577376755),
+            91: (-25.070833684063665, 0.074570586507750475),
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize("case_name", ["fz06", "fz11", "fz20", "fz27"])
+def test_fuzz_profiles_match_frozen_reference_within_1e9(case_name: str):
+    """Four seeded random delivered profiles must match their frozen 1e-14 continuous-tilt
+    references to < 1e-9 on both MAP-relative log marginal and tilt moment (catches GK_RTOL
+    degradation)."""
+    c = _build_seeded_fuzz_cases(seed=106, n=28)[case_name]
+    lam = c["grid"]
+    rows = cube_rows_of({0: (c["p_pos"], c["p_neg"], c["total"], c["opp"], c["rho"])}, lam)
+    psi, _, _, tau = psi_cube(
+        [c["u_pos"]],
+        [c["u_neg"]],
+        [True],
+        [True],
+        [0.5],
+        [0.25],
+        [0.25],
+        kappa=c["kappa"],
+        lam=lam,
+        cube_rows=rows,
+        ambig=True,
+        n_tilt=TILT_NODES,
+    )
+    p = psi[0, :, :TILT_NODES]
+    t = tau[0, :, :TILT_NODES]
+    got_logm = lse(p, axis=1) - jeffreys_arms(lam)
+    w = np.exp(p - lse(p, axis=1)[:, None])
+    got_wpos = np.sum(w * 0.5 * (1.0 + t), axis=1)
+
+    kmap, ref_rows = _FROZEN_FUZZ_REFS[case_name]
+    for k, (ref_rel_logm, ref_wpos) in ref_rows.items():
+        got_rel_logm = float(got_logm[k] - got_logm[kmap])
+        assert abs(got_rel_logm - ref_rel_logm) < 1e-9, (case_name, k, got_rel_logm, ref_rel_logm)
+        assert abs(float(got_wpos[k]) - ref_wpos) < 1e-9, (
+            case_name,
+            k,
+            float(got_wpos[k]),
+            ref_wpos,
+        )
+
+
+def test_dc_upper_bound_dominates_interior_on_random_segments():
+    """Direct property check of native dc_upper_bound across 3,000 random knot-free segments:
+    U_DC must strictly dominate every interior evaluation J(x) (failing if dc_upper_bound
+    collapses to the endpoint max J_end) while never exceeding the componentwise bound."""
+    rng = np.random.default_rng(1060)
+    n_interior_peaks = 0
+    grid_t = np.linspace(0.0, 1.0, 33)
+
+    for _ in range(3000):
+        left_half = bool(rng.integers(2))
+        x1, x2 = sorted(float(v) for v in rng.uniform(0.02, 0.99, 2))
+        if x2 - x1 < 1e-3:
+            x2 = min(1.0, x1 + 0.05)
+        has_strand = bool(rng.integers(2))
+        sig_tau = float(10.0 ** rng.uniform(-2.0, 0.5))
+        sig_tau2 = sig_tau * sig_tau
+        # Place tau_hat outside [t_lo, t_hi] (as merge_half splits at x_hat), or anywhere for stress.
+        t_lo = (x1 * x1 - 1.0) if left_half else (1.0 - x2 * x2)
+        t_hi = (x2 * x2 - 1.0) if left_half else (1.0 - x1 * x1)
+        tau_hat = float(rng.uniform(-2.0, 2.0))
+        if has_strand and t_lo < tau_hat < t_hi:
+            # Mirror merge_half's invariant: strand term is monotone on each knot-free segment.
+            tau_hat = t_hi + 0.2 if rng.integers(2) else t_lo - 0.2
+        mp = float(rng.uniform(-200.0, 200.0))
+        mm = float(rng.uniform(-200.0, 200.0))
+        ss = 2.0 * mp if left_half else 2.0 * mm
+        sb = mm if left_half else mp
+
+        def eval_parts(x: float) -> tuple[float, float, float]:
+            x2v = x * x
+            tv = (x2v - 1.0) if left_half else (1.0 - x2v)
+            s_v = -0.5 * ((tv - tau_hat) ** 2) / sig_tau2 if has_strand else 0.0
+            ps_v = ss * math.log(x) if ss != 0.0 else 0.0
+            pb_v = sb * math.log(2.0 - x2v) if sb != 0.0 else 0.0
+            return s_v, ps_v, pb_v
+
+        Sa, psa, pba = eval_parts(x1)
+        Sb, psb, pbb = eval_parts(x2)
+        ub = float(
+            dc_upper_bound(
+                left_half, x1, x2, Sa, psa, pba, Sb, psb, pbb, ss, sb, has_strand, tau_hat, sig_tau2
+            )
+        )
+        comp_ub = max(Sa, Sb) + max(psa, psb) + max(pba, pbb)
+        j_end = max(Sa + psa + pba, Sb + psb + pbb)
+
+        xs = x1 + (x2 - x1) * grid_t
+        max_j = max(sum(eval_parts(float(xv))) for xv in xs)
+        tol = 1e-11 * max(1.0, abs(ub), abs(max_j))
+        assert ub >= max_j - tol, (ub, max_j, j_end, left_half, x1, x2, mp, mm, has_strand)
+        assert ub <= comp_ub + tol, (ub, comp_ub)
+        if max_j > j_end + 1e-6:
+            n_interior_peaks += 1
+
+    # Confirm the random sample actually exercised genuine interior maxima (so returning J_end fails).
+    assert n_interior_peaks > 100
