@@ -357,3 +357,202 @@ def test_a_frame_of_another_partition_is_refused(three_to_one):
             regions=other,
             sj=sj,
         )
+
+
+def test_a_singleton_placement_beside_a_multipath_placement_keeps_its_mass(tmp_path):
+    """A multimapper with two paths on chr1 (spliced + genomic across a contested gap) and one genomic path on chr2:
+    the per-placement conditional path prior gives the singleton placement conditional mass 1 instead of 0, so chr1's
+    nonzero gap-intron traffic cannot extinguish chr2, and real length/strand differences across placements stay intact.
+
+    Also gates bit-identical whole vs sliced drain on mixed-path-count multimappers.
+    """
+    from rigel.pipeline import library_fl_models
+    from rigel.second_pass import drain_held
+
+    refs = {"chr1": GENOME, "chr2": GENOME}
+    exons = {"chr1": [(1001, 1600), (2001, 2500)], "chr2": [(1001, 2500)]}
+    gtf = "".join(
+        f'{ref}\ts\texon\t{lo}\t{hi}\t.\t+\t.\tgene_id "{ref}"; transcript_id "{ref}";\n'
+        for ref, spans in exons.items()
+        for lo, hi in spans
+    )
+
+    def pair(name, ref, start1, cigar1, start2, cigar2, *, multi=False, secondary=False):
+        flags = SECONDARY if secondary else 0
+        tags = {"ref": ref, "nm": 0, "nh": 2 if multi else 1, "hi": ref + 1 if multi else 1}
+        return [
+            record(name, R1_FWD | flags, start1, cigar1, start2, **tags),
+            record(name, R2_REV | flags, start2, cigar2, start1, **tags),
+        ]
+
+    index = build_index(tmp_path, gtf, refs)
+    reads = []
+    for i in range(30):
+        reads.extend(pair(f"cross{i}", 0, 1450, "300M", 1750, "300M"))
+        reads.extend(pair(f"junction{i}", 0, 1500, "100M400N50M", 2050, "50M"))
+        reads.extend(pair(f"short{i}", 1, 1300, "100M", 1400, "100M"))
+        reads.extend(pair(f"long{i}", 1, 1300, "300M", 1600, "300M"))
+    reads.extend(pair("mixed", 0, 1500, "100M", 2000, "100M", multi=True))
+    reads.extend(pair("mixed", 1, 1300, "100M", 1400, "100M", multi=True, secondary=True))
+    bam = write_bam(tmp_path / "held.bam", reads, refs)
+    _, strand, buffer, payload = scan_and_buffer(bam, index, BamScanConfig(total_threads=1))
+    try:
+        regions = RegionArrays.from_index(index)
+        sj = build_sj_arrays(index)
+        fl = library_fl_models(payload, index, regions)
+        scored = score_held_fragments(
+            payload, fl_models=fl, rna_sense_frac=strand.p_r1_sense, regions=regions, sj=sj
+        )
+        d = payload.deferred.materialise()
+        assert d.hypothesis_offsets.tolist() == [0, 2, 3]
+        t = scored.terms
+        assert t.density[0] > 0.0 and t.density[1] > 0.0 and t.density[2] == 0.0
+        # Exact conditional path prior q(h | p) combined with A_p * f(L) * s and normalised once over the record.
+        q = np.array(
+            [
+                t.density[0] / (t.density[0] + t.density[1]),
+                t.density[1] / (t.density[0] + t.density[1]),
+                1.0,
+            ]
+        )
+        raw = t.placement_abundance * q * t.length_likelihood * t.strand
+        expected = raw / raw.sum()
+        np.testing.assert_allclose(scored.score, expected, rtol=1e-12, atol=0.0)
+        np.testing.assert_allclose(scored.score, [0.52883, 0.08785, 0.38332], rtol=0.0, atol=5e-6)
+        assert scored.score[2] > 0.3, (
+            "singleton placement must not be extinguished by sibling traffic"
+        )
+
+        _, _, region_types = build_region_partition_arrays(index)
+        choices = choose_hypotheses(scored, payload, seed=13)
+        whole = drain(payload, choices, region_types=region_types, sj=sj)
+        sliced = drain_held(
+            payload,
+            fl_models=fl,
+            rna_sense_frac=strand.p_r1_sense,
+            regions=regions,
+            sj=sj,
+            region_types=region_types,
+            seed=13,
+            records_per_slice=1,
+            keep_choices=True,
+        )
+        assert np.array_equal(sliced.choices, choices)
+        assert sliced.payload.drain == whole.drain
+    finally:
+        buffer.cleanup()
+
+
+def test_equal_emissions_with_unequal_path_counts_give_equal_placement_mass():
+    """Three placements with 1, 2, and 3 paths, identical emissions (``A_p``, ``e(p)``, ``f``, ``s``), and wildly
+    different raw traffic scales (or all-zero traffic): each placement must receive exactly 1/3 of the posterior mass.
+
+    Perturbation: normalising raw ``density`` record-wide zeroes the singleton and lets the 1000x-deeper placement
+    dominate; giving unnormalised weight 1 per path gives the 3-path placement 3x the singleton's mass.
+    """
+    from rigel.second_pass import combine_factors
+
+    offsets = np.array([0, 1, 3, 6], dtype=np.int64)
+    ones = np.ones(6, dtype=np.float64)
+    half = np.full(6, 0.5, dtype=np.float64)
+    zeros = np.zeros(6, dtype=np.float64)
+
+    # Positive traffic at unrelated scales across placements (singleton reads 0).
+    scores, undecided = combine_factors(
+        density=np.array([0.0, 0.3, 0.1, 500.0, 300.0, 200.0]),
+        length_likelihood=half,
+        strand=half,
+        placement_abundance=ones,
+        sequence=zeros,
+        placement_offsets=offsets,
+    )
+    assert not undecided
+    np.testing.assert_allclose(
+        scores, [1 / 3, 1 / 4, 1 / 12, 1 / 6, 1 / 10, 1 / 15], rtol=1e-12, atol=0.0
+    )
+    placement_mass = np.add.reduceat(scores, offsets[:-1])
+    np.testing.assert_allclose(placement_mass, [1 / 3, 1 / 3, 1 / 3], rtol=1e-12, atol=0.0)
+
+    # All-zero traffic across all placements: each placement splits its 1 unit uniformly over its own paths.
+    scores_zero, undecided_zero = combine_factors(
+        density=zeros,
+        length_likelihood=half,
+        strand=half,
+        placement_abundance=ones,
+        sequence=zeros,
+        placement_offsets=offsets,
+    )
+    assert not undecided_zero
+    np.testing.assert_allclose(
+        scores_zero, [1 / 3, 1 / 6, 1 / 6, 1 / 9, 1 / 9, 1 / 9], rtol=1e-12, atol=0.0
+    )
+    np.testing.assert_allclose(
+        np.add.reduceat(scores_zero, offsets[:-1]), [1 / 3, 1 / 3, 1 / 3], rtol=1e-12, atol=0.0
+    )
+
+
+def test_all_zero_traffic_in_a_multipath_placement_splits_uniformly_beside_positive_siblings():
+    """A multi-path placement with all-zero traffic beside a sibling placement with positive traffic must distribute
+    one unit of conditional prior uniformly over its paths, never collapse to zero."""
+    from rigel.second_pass import combine_factors
+
+    offsets = np.array([0, 2, 4], dtype=np.int64)
+    scores, undecided = combine_factors(
+        density=np.array([0.0, 0.0, 3.0, 1.0]),
+        length_likelihood=np.full(4, 0.5),
+        strand=np.full(4, 0.5),
+        placement_abundance=np.array([2.0, 2.0, 2.0, 2.0]),
+        sequence=np.zeros(4),
+        placement_offsets=offsets,
+    )
+    assert not undecided
+    np.testing.assert_allclose(scores, [0.25, 0.25, 0.375, 0.125], rtol=1e-12, atol=0.0)
+
+
+def test_impossible_paths_do_not_extinguish_or_dilute_a_placements_viable_paths():
+    """Conditional path normalisation runs over each placement's *eligible* (surviving) paths only.
+
+    Case 1: placement 0 has an impossible path (``f = 0``) carrying heavy traffic beside a viable zero-traffic path;
+    normalising over all paths before filtering would give the viable path conditional prior 0 and extinguish it.
+    Case 2: placement 0 has an impossible path (``s = 0``) carrying 100 of traffic beside two viable paths carrying
+    2 and 6; the dead path must not steal 100/108 of placement 0's prior mass relative to a viable sibling placement.
+    """
+    from rigel.second_pass import combine_factors
+
+    # Case 1: impossible length with heavy traffic beside a viable zero-traffic path on placement 0.
+    scores1, undecided1 = combine_factors(
+        density=np.array([100.0, 0.0, 0.0]),
+        length_likelihood=np.array([0.0, 0.5, 0.5]),
+        strand=np.array([0.5, 0.5, 0.5]),
+        placement_abundance=np.array([1.0, 1.0, 1.0]),
+        sequence=np.zeros(3),
+        placement_offsets=np.array([0, 2, 3], dtype=np.int64),
+    )
+    assert undecided1
+    np.testing.assert_allclose(scores1, [0.0, 0.5, 0.5], rtol=1e-12, atol=0.0)
+
+    # Case 2: impossible strand with heavy traffic beside two viable positive-traffic paths on placement 0.
+    scores2, undecided2 = combine_factors(
+        density=np.array([100.0, 2.0, 6.0, 0.0]),
+        length_likelihood=np.full(4, 0.5),
+        strand=np.array([0.0, 0.5, 0.5, 0.5]),
+        placement_abundance=np.ones(4),
+        sequence=np.zeros(4),
+        placement_offsets=np.array([0, 3, 4], dtype=np.int64),
+    )
+    assert not undecided2
+    np.testing.assert_allclose(scores2, [0.0, 0.125, 0.375, 0.5], rtol=1e-12, atol=0.0)
+    assert scores2[:3].sum() == pytest.approx(0.5, rel=1e-12)
+
+
+@pytest.mark.parametrize("bad_density", [-0.1, np.nan, np.inf])
+def test_combine_factors_refuses_negative_or_nonfinite_density(bad_density):
+    """Negative, NaN, or infinite path traffic must be refused rather than silently falling back to uniform."""
+    from rigel.second_pass import combine_factors
+
+    with pytest.raises(ValueError, match="density"):
+        combine_factors(
+            density=np.array([bad_density, 1.0]),
+            length_likelihood=np.array([0.5, 0.5]),
+            strand=np.array([0.5, 0.5]),
+        )

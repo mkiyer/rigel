@@ -8,12 +8,13 @@ them::
       the factors, apart       one draw per fragment   re-deposit the winner alone
 
 The prior is pass 1's own tally: a hypothesis is a path, a path is a set of accumulator objects, and pass 1 counted the
-molecules at each. So ``score(h) = rho(h) x f(L_h) x s(h)``, and on a multi-placement record also ``A_p``
-(:func:`placement_abundance`) and ``e(p)``, the hit's sequence at the EM's prices. Every input comes from pass 1, so the
-second pass runs before calibration, and calibration runs once, on the complete tally. ``L`` comes from
-``Accumulator.length_under``, the C++ the deposit itself uses, so the tool has one definition of fragment length.
-``drain`` is pure: it rebuilds the accumulators from the payload, so a cached scan can be drained at any seed without
-re-reading the BAM.
+molecules at each. So ``score(p, h) = A_p x e(p) x q(h | p) x f(L_{p,h}) x s(p, h)``, where ``q(h | p)`` normalises
+raw path traffic ``rho(h)`` conditionally over placement ``p``'s eligible paths (``1`` on a singleton placement, and
+uniform over eligible paths when all read zero), and ``A_p`` (:func:`placement_abundance`) and ``e(p)`` (the hit's
+sequence at the EM's prices) apply on multi-placement records. Every input comes from pass 1, so the second pass runs
+before calibration, and calibration runs once, on the complete tally. ``L`` comes from ``Accumulator.length_under``,
+the C++ the deposit itself uses, so the tool has one definition of fragment length. ``drain`` is pure: it rebuilds the
+accumulators from the payload, so a cached scan can be drained at any seed without re-reading the BAM.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from .calibration.signature import RegionType, coarse_type_array
 from .native import PLACE_BOUNDARY, PLACE_REGION, PLACE_SJ
 from .native import Accumulator as NativeAccumulator
 from .native import HeldBank as NativeHeldBank
+from .native import draw_categorical as _draw_categorical
 from .scoring import sequence_log_penalties
 from .scan_payload import (
     ADDITIVE_AXES,
@@ -88,18 +90,20 @@ class HeldScores:
 def _distinguishing_boundaries(
     region_bounds: np.ndarray, starts: np.ndarray, ends: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """The local boundary range that separates ∅ from a path splicing ``[start, end)``, endpoints included.
+    """The local interior-boundary range that separates ∅ from a path splicing ``[start, end)``, endpoints included.
 
     By the deposit rule (``tests/native/_accumulator_reference.py``) a boundary is crossed iff it lies strictly inside
-    a contiguous segment. Over a fragment ``[s, e)``, ∅ crosses every boundary in ``(s, e)`` and the spliced path those
-    in ``(s, start)`` and ``(end, e)``, so the two differ at the region bounds ``start <= c <= end``. Both endpoints of
-    an annotated intron are region bounds, so the range is never empty.
+    a contiguous segment. Only interior region bounds (indices ``1 .. len(region_bounds) - 2``) are boundaries between
+    adjacent regions; the two contig endpoints ``0`` and ``len(region_bounds) - 1`` have no traffic slot. Over a
+    fragment ``[s, e)``, ∅ crosses every interior boundary in ``(s, e)`` and the spliced path those in ``(s, start)``
+    and ``(end, e)``, so the two differ at the interior region bounds ``start <= c <= end``.
 
-    The endpoints must stay included: ``start < c < end`` drops the two guaranteed discriminators and returns an empty
-    range whenever the intron spans one region, giving the unspliced path a ``rho`` of 0.
+    The interior endpoints must stay included: ``start < c < end`` drops the two guaranteed discriminators and returns
+    an empty range whenever the intron spans one region, giving the unspliced path a ``rho`` of 0.
     """
-    first = np.searchsorted(region_bounds, starts, side="left")
-    last = np.searchsorted(region_bounds, ends, side="right")
+    upper = max(int(region_bounds.shape[0]) - 1, 1)
+    first = np.clip(np.searchsorted(region_bounds, starts, side="left"), 1, upper)
+    last = np.clip(np.searchsorted(region_bounds, ends, side="right"), first, upper)
     return first, last
 
 
@@ -166,15 +170,61 @@ def _segment_min(values: np.ndarray, offsets: np.ndarray, empty: float) -> np.nd
     return out
 
 
+def _placement_log_prior(
+    density: np.ndarray, alive: np.ndarray, placement_offsets: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Conditional log path prior ``log q(h | p)`` over each placement's eligible (``alive``) paths.
+
+    Within each placement ``p`` with surviving hypotheses ``E_p``:
+    * if any ``h`` in ``E_p`` has positive ``density``, ``q(h | p) = density[h] / sum_{E_p} density``, keeping
+      zero-density rivals inside ``E_p`` excluded (partial zeros stay decisive within the placement);
+    * if every ``h`` in ``E_p`` has zero ``density`` (including any singleton placement), ``q(h | p) = 1 / |E_p|``
+      so each viable placement contributes one unit of conditional path prior mass regardless of its path count.
+    """
+    d = np.asarray(density, dtype=np.float64)
+    if not bool(np.all(np.isfinite(d) & (d >= 0.0))):
+        raise ValueError("density must be finite and non-negative")
+    p_starts = placement_offsets[:-1]
+    p_lengths = np.diff(placement_offsets)
+    with np.errstate(divide="ignore"):
+        log_d = np.log(d)
+    eligible_log_d = np.where(alive, log_d, -np.inf)
+    peak = np.maximum.reduceat(eligible_log_d, p_starts)
+    has_traffic = np.isfinite(peak)
+    use_traffic = np.repeat(has_traffic, p_lengths)
+    shifted = np.where(
+        alive & use_traffic,
+        eligible_log_d - np.repeat(np.where(has_traffic, peak, 0.0), p_lengths),
+        -np.inf,
+    )
+    log_sum_exp = np.log(np.where(has_traffic, np.add.reduceat(np.exp(shifted), p_starts), 1.0))
+    n_eligible = np.add.reduceat(alive.astype(np.int64), p_starts)
+    uniform_log = -np.log(np.maximum(n_eligible, 1))
+    log_q = np.where(
+        use_traffic,
+        shifted - np.repeat(log_sum_exp, p_lengths),
+        np.repeat(uniform_log, p_lengths),
+    )
+    next_alive = alive & (np.isfinite(log_d) | ~use_traffic)
+    return np.where(next_alive, log_q, 0.0), next_alive
+
+
 def _combine_runs(
-    runs: np.ndarray, factors: list[tuple[np.ndarray, np.ndarray | None]]
+    runs: np.ndarray,
+    factors: list[tuple[np.ndarray, np.ndarray | None]],
+    *,
+    density: np.ndarray | None = None,
+    placement_offsets: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """:func:`combine_factors` over every run of ``runs`` at once: ``factors`` is the list, in the order they are
     applied, of ``(log factor, in_run)``, where ``in_run`` marks per run whether the factor belongs to its list (``None``
-    where it belongs to every run's). Returns ``(scores, undecided)``, scores flat over the runs and ``undecided`` per
-    run."""
+    where it belongs to every run's). When ``density`` is given, it is normalised per placement (``placement_offsets``,
+    defaulting to ``runs``) over each placement's surviving hypotheses via :func:`_placement_log_prior`. Returns
+    ``(scores, undecided)``, scores flat over the runs and ``undecided`` per run."""
     lengths, starts = np.diff(runs), runs[:-1]
     n = int(runs[-1])
+    if n == 0:
+        return np.zeros(0, dtype=np.float64), np.zeros(starts.shape[0], dtype=bool)
     alive = np.ones(n, dtype=bool)
     total = np.zeros(n, dtype=np.float64)
     for factor, in_run in factors:
@@ -187,6 +237,10 @@ def _combine_runs(
         applied = np.repeat(applies, lengths)
         alive &= live | ~applied
         total += np.where(applied & live, factor, 0.0)
+    if density is not None:
+        p_offsets = runs if placement_offsets is None else placement_offsets
+        log_q, alive = _placement_log_prior(density, alive, p_offsets)
+        total += log_q
     lead = np.maximum.reduceat(np.where(alive, total, -np.inf), starts)
     weight = np.where(alive, np.exp(total - np.repeat(lead, lengths)), 0.0)
     scores = weight / np.repeat(np.add.reduceat(weight, starts), lengths)
@@ -200,36 +254,58 @@ def combine_factors(
     strand: np.ndarray,
     placement_abundance: np.ndarray | None = None,
     sequence: np.ndarray | None = None,
+    placement_offsets: np.ndarray | None = None,
 ) -> tuple[np.ndarray, bool]:
     """Combine one fragment's factors into a normalised posterior over its candidates.
 
     Returns ``(scores, undecided)``: the scores sum to 1, and ``undecided`` is true when more than one candidate ties
     for the lead::
 
-        score(h)  =  rho(h)  x  f(L_h)  x  s(h),   normalised over the candidate set
+        score(p, h)  =  A_p  x  e(p)  x  q(h | p)  x  f(L_{p,h})  x  s(p, h),   normalised over the record
 
-    A fragment held on its placements adds ``e(p)`` (*sequence*, in logs) and ``A_p`` (*placement_abundance*); both
-    are ``None`` on a one-placement record, where they would be common factors. The product is compared only within
-    one fragment, so it needs no common scale, and it is formed in logs with the maximum subtracted, so it cannot
-    underflow.
+    ``q(h | p)`` is each placement's conditional path prior derived from ``density`` over its surviving hypotheses
+    (proportional to ``density`` where any survivor has traffic, else uniform ``1 / |E_p|``, so a singleton placement
+    carries ``1`` and unequal path counts or raw traffic scales never distort placement weights). A fragment held on
+    its placements supplies ``e(p)`` (*sequence*, in logs), ``A_p`` (*placement_abundance*) and ``placement_offsets``;
+    on a one-placement record ``placement_abundance`` and ``sequence`` are ``None`` and ``placement_offsets`` defaults
+    to ``[0, n]``. The product is formed in logs with the maximum subtracted, so it cannot underflow.
 
-    A factor that is zero for every surviving candidate is uninformative and skipped, since zero would destroy the
-    product rather than cancel; a factor zero for only some candidates stays decisive, and nothing is floored. Factors
-    are applied from the most evidence behind them to the least (length pmf, strand fraction, sequence price, then
-    ``A_p`` and ``rho``), so a record whose traffic is zero for every candidate falls to its length term, not to a
-    coin toss. One record of :func:`score_held_fragments`' combination, which runs every record at once.
+    A record-wide factor that is zero for every surviving candidate is uninformative and skipped, since zero would
+    destroy the product rather than cancel; a factor zero for only some candidates stays decisive, and nothing is
+    floored. Factors are applied from the most evidence behind them to the least (length pmf, strand fraction,
+    sequence price, ``A_p``, then conditional path prior ``q(h | p)``), so a record whose traffic is zero for every
+    candidate falls to its length term, not to a coin toss. One record of :func:`score_held_fragments`' combination,
+    which runs every record at once.
     """
     n = density.shape[0]
     if n == 0:
         return np.zeros(0), False
+    if placement_offsets is None:
+        p_offsets = np.array([0, n], dtype=np.int64)
+    else:
+        p_offsets = np.asarray(placement_offsets, dtype=np.int64)
+        if (
+            p_offsets.ndim != 1
+            or p_offsets.shape[0] < 2
+            or int(p_offsets[0]) != 0
+            or int(p_offsets[-1]) != n
+            or bool(np.any(np.diff(p_offsets) <= 0))
+        ):
+            raise ValueError(
+                f"placement_offsets must be strictly increasing from 0 to {n}; got {p_offsets.tolist()}"
+            )
     with np.errstate(divide="ignore"):
         factors = [(np.log(length_likelihood), None), (np.log(strand), None)]
         if sequence is not None:
             factors.append((np.asarray(sequence, dtype=np.float64), None))
         if placement_abundance is not None:
             factors.append((np.log(placement_abundance), None))
-        factors.append((np.log(density), None))
-    scores, undecided = _combine_runs(np.array([0, n], dtype=np.int64), factors)
+    scores, undecided = _combine_runs(
+        np.array([0, n], dtype=np.int64),
+        factors,
+        density=density,
+        placement_offsets=p_offsets,
+    )
     return scores, bool(undecided[0])
 
 
@@ -580,9 +656,13 @@ class _HeldScorer:
                 (np.log(terms.strand), None),
                 (terms.sequence, multi),
                 (np.log(terms.placement_abundance), multi),
-                (np.log(terms.density), None),
             ]
-        score, undecided = _combine_runs(d.record_hypothesis_offsets, factors)
+        score, undecided = _combine_runs(
+            d.record_hypothesis_offsets,
+            factors,
+            density=terms.density,
+            placement_offsets=d.hypothesis_offsets,
+        )
         return HeldScores(score=score, terms=terms, n_undecided=int(undecided.sum()))
 
     def reads(self, d) -> tuple[np.ndarray, _Paths]:
@@ -723,45 +803,31 @@ def score_held_fragments(
     return scorer.score(_whole(payload.deferred))
 
 
-def _draw(
-    score: np.ndarray, runs: np.ndarray, draws: np.ndarray, carry: float
-) -> tuple[np.ndarray, float]:
-    """One pick per record from its run of ``score`` at the uniform ``draws``; returns the local picks and the
-    running total to carry into the next slice.
+def _draw(score: np.ndarray, runs: np.ndarray, draws: np.ndarray) -> np.ndarray:
+    """One pick per record from its run of ``score`` at the uniform ``draws`` in ``[0, 1)``.
 
-    The picks read a running sum of every score before them in canonical order, ``carry`` being the sum of the slices
-    already drawn, so the slices sum exactly as the whole bank would: ``np.cumsum`` adds left to right, and a cumulative
-    sum restarted at 0 would round differently and could move a pick that falls on a boundary.
+    Each record accumulates its own prefix from 0 in canonical order so float64 precision does not degrade with record
+    index and sliced draws match whole-bank draws without carrying a running sum across slices. Any draw that meets or
+    overshoots the run's total (rounding at the upper endpoint, or an undersummed caller input) lands on the run's last
+    strictly positive candidate.
     """
-    starts, ends = runs[:-1], runs[1:]
-    n = starts.shape[0]
-    # Scores are normalised within each run, so a run's cumulative sum spans [base, base + 1].
-    cumulative = np.cumsum(np.concatenate(([carry], score)))[1:]
-    base = cumulative[starts] - score[starts]
-    picked = np.searchsorted(cumulative, base + draws, side="right")
-    # Clamp onto the run's last positive slot: a uniform near 1 can overshoot the run's final cumulative value by one
-    # rounding and land on the next record's hypothesis, or on a trailing hypothesis the score excluded.
-    record = np.repeat(np.arange(n, dtype=np.int64), ends - starts)
-    slot = np.arange(score.shape[0], dtype=np.int64)
-    positive = score > 0.0
-    last = np.full(n, -1, dtype=np.int64)
-    np.maximum.at(last, record[positive], slot[positive])
-    carry_out = float(cumulative[-1]) if cumulative.size else carry
-    return np.clip(picked, starts, last) - starts, carry_out
+    return _draw_categorical(
+        np.ascontiguousarray(score, dtype=np.float64),
+        np.ascontiguousarray(runs, dtype=np.int64),
+        np.ascontiguousarray(draws, dtype=np.float64),
+    )
 
 
 class _Draw:
     """One multinomial stream over the bank in canonical order, drawn a slice at a time: the generator's uniforms in
-    order, one per record, and the running sum of every score before the slice (:func:`_draw`). Called on every slice
-    in turn, it picks exactly as one call on the whole bank."""
+    order, one per record, each evaluated on its own record-local ``[0, 1]`` prefix (:func:`_draw`). Called on every
+    slice in turn, it picks identically to one call on the whole bank."""
 
     def __init__(self, rng) -> None:
         self.rng = rng
-        self.carry = 0.0
 
     def __call__(self, score: np.ndarray, runs: np.ndarray) -> np.ndarray:
-        choices, self.carry = _draw(score, runs, self.rng.random(runs.shape[0] - 1), self.carry)
-        return choices
+        return _draw(score, runs, self.rng.random(runs.shape[0] - 1))
 
 
 def choose_hypotheses(scores: HeldScores, payload: AccumulatorPayload, *, seed: int) -> np.ndarray:
@@ -900,8 +966,9 @@ def drain_held(
 
     Exactly :func:`drain` of :func:`choose_hypotheses` of :func:`score_held_fragments`, with the bank never read whole:
     a record's score reads only pass one and the record itself; the draw is one ``rng.random`` stream in canonical
-    order, continued slice to slice, over one running sum (:class:`_Draw`); and each reference's records deposit in
-    canonical order. The temporaries are then one slice's, however deep the library.
+    order, continued slice to slice, with each record evaluated on its own local ``[0, 1]`` prefix (:class:`_Draw`);
+    and each reference's records deposit in canonical order. The temporaries are then one slice's, however deep the
+    library.
     """
     if records_per_slice < 1:
         raise ValueError(f"records_per_slice must be >= 1; got {records_per_slice}")

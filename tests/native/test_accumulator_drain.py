@@ -565,38 +565,101 @@ class _Uniforms:
         return self.values[self.at - m : self.at]
 
 
-def test_the_draw_carries_the_running_sum_across_slices():
-    """A pick reads the running sum of every score before it in canonical order. Restarted at 0 in each slice, the sum
-    rounds differently, and a uniform that falls on a boundary moves to the next hypothesis; carried, the slices pick
-    exactly as the whole bank. The uniforms are put on the whole bank's boundaries, where the rounding decides, and a
-    fresh stream per slice (which restarts the sum) is shown to move at least one pick, so the carry is what this
-    test holds."""
-    from rigel.second_pass import _Draw
+def test_record_local_draw_is_invariant_to_slicing_and_preceding_records():
+    """Each record accumulates its own prefix from 0 in ``[0, 1]``, so:
+
+    1. Sliced drawing matches whole-bank drawing bit-for-bit even on exact boundary uniforms, without carrying any
+       running sum across slices.
+    2. Precision does not degrade with record index: a ``1e-12`` posterior placed after 200,000 preceding records
+       (where ``ulp(200_000) ≈ 2.9e-11 > 1e-12``, so a global ``np.cumsum`` collapses the candidate to 0) draws
+       identically to record 0.
+    3. Upper-endpoint roundoff (``u = 1 - eps`` or ``u = 1.0``) lands on the run's last strictly positive candidate,
+       never on a trailing zero or the next record.
+    """
+    from rigel.native import draw_categorical
+    from rigel.second_pass import _Draw, _draw
 
     rng = np.random.default_rng(3)
     n, k, size = 20_000, 3, 997
     runs = np.arange(n + 1, dtype=np.int64) * k
     raw = rng.random(n * k)
     score = raw / np.repeat(np.add.reduceat(raw, runs[:-1]), k)
-    cumulative = np.cumsum(score)
-    base = cumulative[runs[:-1]] - score[runs[:-1]]
-    uniforms = np.clip(
-        cumulative[runs[:-1]] - base, 0.0, np.nextafter(1.0, 0.0)
-    )  # on each first boundary
+    # Put uniforms directly on each record's local first boundary.
+    uniforms = np.clip(score[runs[:-1]], 0.0, np.nextafter(1.0, 0.0))
 
     whole = _Draw(_Uniforms(uniforms))(score, runs)
     stream = _Draw(_Uniforms(uniforms))
-    carried, restarted = [], []
+    sliced, independent = [], []
     for r0 in range(0, n, size):
         r1 = min(r0 + size, n)
         local, part = runs[r0 : r1 + 1] - runs[r0], score[runs[r0] : runs[r1]]
-        carried.append(stream(part, local))
-        restarted.append(_Draw(_Uniforms(uniforms[r0:r1]))(part, local))
-    assert np.array_equal(np.concatenate(carried), whole)
-    assert not np.array_equal(np.concatenate(restarted), whole), (
-        "restarting the running sum moved no pick: the uniforms do not sit on the boundaries, so this test no "
-        "longer holds the carry"
+        sliced.append(stream(part, local))
+        independent.append(_Draw(_Uniforms(uniforms[r0:r1]))(part, local))
+    assert np.array_equal(np.concatenate(sliced), whole)
+    assert np.array_equal(np.concatenate(independent), whole), (
+        "record-local selection must not depend on preceding slices or carry state"
     )
+
+    # High record index precision: 200,000 unit-weight records precede a [1e-12, 1 - 1e-12] target record.
+    n_prefix = 200_000
+    assert np.spacing(float(n_prefix)) > 1e-12, (
+        "prefix must exceed 1e-12 in ULP to falsify global cumsum"
+    )
+    tiny = 1e-12
+    tail_runs = np.arange(n_prefix + 3, dtype=np.int64) * 2
+    tail_scores = np.tile([0.5, 0.5], n_prefix + 2)
+    tail_scores[2 * n_prefix : 2 * n_prefix + 2] = [tiny, 1.0 - tiny]
+    tail_scores[2 * (n_prefix + 1) : 2 * (n_prefix + 1) + 2] = [tiny, 1.0 - tiny]
+    tail_u = np.full(n_prefix + 2, 0.25, dtype=np.float64)
+    tail_u[n_prefix] = 0.5 * tiny  # strictly below tiny -> must pick 0
+    tail_u[n_prefix + 1] = tiny  # at exact boundary -> side="right" semantics picks 1
+    picked = _draw(tail_scores, tail_runs, tail_u)
+    assert int(picked[n_prefix]) == 0, (
+        "tiny 1e-12 posterior must not be rounded away at high record index"
+    )
+    assert int(picked[n_prefix + 1]) == 1
+
+    # Upper-endpoint roundoff with a trailing zero-weight candidate: always lands on the last positive slot (index 2).
+    edge_runs = np.array([0, 4, 8], dtype=np.int64)
+    edge_scores = np.array([0.3, 0.3, 0.4, 0.0, 0.33, 0.33, 0.33, 0.0], dtype=np.float64)
+    edge_u = np.array([np.nextafter(1.0, 0.0), 1.0], dtype=np.float64)
+    assert _draw(edge_scores, edge_runs, edge_u).tolist() == [2, 2]
+
+    # Sole positive entry surrounded by zeros: picked at both u = 0.0 and u = 1.0 - eps.
+    sole_runs = np.array([0, 3, 6], dtype=np.int64)
+    sole_scores = np.array([0.0, 1.0, 0.0, 0.0, 1.0, 0.0], dtype=np.float64)
+    sole_u = np.array([0.0, np.nextafter(1.0, 0.0)], dtype=np.float64)
+    assert _draw(sole_scores, sole_runs, sole_u).tolist() == [1, 1]
+
+    # Invalid inputs are refused: malformed runs, all-zero runs, non-finite/negative scores (including trailing NaN
+    # after an already-winning prefix), and out-of-range/non-finite draws.
+    with pytest.raises(ValueError, match="runs"):
+        draw_categorical(np.zeros(0, np.float64), np.zeros(0, np.int64), np.zeros(0, np.float64))
+    with pytest.raises(ValueError, match="draws"):
+        draw_categorical(
+            np.ones(2, np.float64), np.array([0, 2], np.int64), np.zeros(2, np.float64)
+        )
+    with pytest.raises(ValueError, match="non-empty"):
+        draw_categorical(
+            np.ones(2, np.float64), np.array([0, 0, 2], np.int64), np.zeros(2, np.float64)
+        )
+    with pytest.raises(ValueError, match="positive"):
+        draw_categorical(
+            np.array([0.0, 0.0], np.float64), np.array([0, 2], np.int64), np.array([0.5])
+        )
+    for bad_scores in (
+        np.array([np.nan, 1.0], np.float64),
+        np.array([0.8, np.nan], np.float64),  # trailing NaN after winning prefix
+        np.array([-0.1, 1.0], np.float64),
+        np.array([np.inf, 0.5], np.float64),
+    ):
+        with pytest.raises(ValueError, match="scores"):
+            draw_categorical(bad_scores, np.array([0, 2], np.int64), np.array([0.1]))
+    for bad_draw in (np.nan, -1e-12, 1.0 + 1e-12, np.inf):
+        with pytest.raises(ValueError, match="draws"):
+            draw_categorical(
+                np.array([0.5, 0.5], np.float64), np.array([0, 2], np.int64), np.array([bad_draw])
+            )
 
 
 def test_the_generator_draws_one_stream_however_it_is_sliced():

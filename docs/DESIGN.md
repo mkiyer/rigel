@@ -288,18 +288,23 @@ that order. The scan also reads the library's mismatch rate ε — NM over the r
   and feeding the drained fit back would prefer shorter, more-spliced paths in a loop that can run away.
 - **One tally path**: the drain re-enters `deposit` with the chosen placement and hypothesis alone; `drain` is pure,
   so a cached scan drains at any seed. Afterwards nothing is held; pass one's numbers live in `DrainQC`.
-- **The bank drains a slice at a time** (`CONSTANTS.resources.held_records_per_slice`): the draw reads one stream and
-  carries its running sum across slices, so a sliced drain is the whole drain, bit for bit
+- **The bank drains a slice at a time** (`CONSTANTS.resources.held_records_per_slice`): the draw reads one uniform
+  stream in canonical order and evaluates each record on its own local `[0, 1]` prefix (`draw_categorical`), so a
+  sliced drain is the whole drain, bit for bit, with full float64 precision at any record index
   (`tests/native/test_accumulator_drain.py`).
 
 > **The score**: a held record's candidates are scored by the EM's own emission, with pass one's traffic as the prior,
-> `score(p, h) = A_p · ρ(h) · f(L) · s · e(p)`, formed in logs and normalised within the record
+> `score(p, h) = A_p · q(h | p) · f(L) · s · e(p)`, formed in logs and normalised once within the record
 > (`second_pass.combine_factors`; `EQUATIONS.md`, the second pass's score).
 
-- `ρ(h)` is the bottleneck (minimum) of pass-one inverse-length density over the junctions a spliced path uses, or the
-  boundaries the unspliced path crosses where the others jump. `f(L)` is the RNA law on a path the deposit books
-  spliced and the unconditional anchor otherwise. `s` is κ or 1 − κ for RNA, ½ for the genomic hypothesis; a placement
-  whose observed intron is an annotated junction is certified RNA under every path.
+- `q(h | p)` is placement `p`'s conditional path prior over its eligible (surviving) hypotheses `E_p`, derived from
+  `ρ(h)` — the bottleneck (minimum) of pass-one inverse-length density over the junctions a spliced path uses, or the
+  interior boundaries the unspliced path crosses where the others jump. Where any eligible path of placement `p` has
+  positive `ρ`, `q(h | p) = ρ(h) / Σ_{h' ∈ E_p} ρ(h')` (keeping partial zeros within `p` decisive); where every
+  eligible path of `p` reads zero (including any singleton placement), `q(h | p) = 1 / |E_p|`, so each viable placement
+  carries one unit of conditional path mass regardless of its path count or raw traffic scale. `f(L)` is the RNA law on
+  a path the deposit books spliced and the unconditional anchor otherwise. `s` is κ or 1 − κ for RNA, ½ for the genomic
+  hypothesis; a placement whose observed intron is an annotated junction is certified RNA under every path.
 - On a multimapper's placements only (on one placement they are common factors): `A_p`, the pass-one unique traffic
   at the objects the placement's path deposits on (`placement_abundance`), and `e(p)`, the hit's sequence at the EM's
   prices (§9.5).

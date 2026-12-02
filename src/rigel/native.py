@@ -32,6 +32,9 @@ from ._bam_impl import DeferredBank
 # the kinds of object a placement's mass lands on, which the place weight reads
 from ._bam_impl import PLACE_REGION, PLACE_BOUNDARY, PLACE_SJ
 
+# record-local categorical draw for the second pass
+from ._bam_impl import draw_categorical
+
 # -- Fragment resolution ----------------------------------------------------
 from ._resolve_impl import FragmentResolver
 
@@ -92,6 +95,7 @@ __all__ = [
     "PLACE_REGION",
     "PLACE_BOUNDARY",
     "PLACE_SJ",
+    "draw_categorical",
     # Resolution
     "FragmentResolver",
     # Scoring

@@ -302,8 +302,9 @@ def test_the_sj_ids_the_scorer_reads_are_the_payload_axis_on_every_reference():
         "reference 1's junction is payload slot 1, not its ref-local 0, and the third fragment's "
         "observed + motif must not match a − junction"
     )
-    # the distinguishing range comes back local to each reference, as the loop consumes it
-    assert first_of.tolist() == [0, 0, 2] and last_of.tolist() == [2, 2, 4]
+    # the distinguishing range comes back local to each reference, clamped to interior boundaries
+    # ``1 .. len(region_bounds) - 2`` (the outer contig endpoints have no boundary traffic slot)
+    assert first_of.tolist() == [1, 1, 2] and last_of.tolist() == [2, 2, 3]
     # not vacuous: the second reference's base is what makes the first two ids differ at all, and the
     # third fragment's junction is annotated: it is the motif that rejects it
     assert int(payload.ref_sj_offsets[1]) > 0
@@ -524,3 +525,93 @@ def test_the_length_term_has_support_at_every_hypothesis_length(scored):
         "every hypothesis in this fixture must have positive length likelihood, or the gates above are "
         "measuring the length term's support rather than the density"
     )
+
+
+def test_distinguishing_boundaries_clamps_to_interior_boundaries_and_never_reads_across_contigs():
+    """``_distinguishing_boundaries`` must return only interior region-bound indices ``1 .. B - 2`` (as a half-open
+    slice ``[first, last)`` inside ``[1, max(B - 1, 1)]``).
+
+    ``boundary_unspliced_inv_length_sum`` stores only interior boundaries, indexed as ``base + b - 1``. Returning ``0``
+    reads ``base - 1`` (the previous contig's last boundary, or index ``-1`` on contig 0); returning ``B - 1`` reads
+    ``base + B - 2`` (the next contig's first boundary, or out-of-bounds ``IndexError`` on the last contig).
+    """
+    from types import SimpleNamespace
+
+    from rigel.native import Accumulator as NativeAccumulator
+    from rigel.second_pass import _distinguishing_boundaries, _HeldScorer
+    from rigel.types import Strand
+
+    # Direct boundary-helper edge cases: left edge, right edge, full contig, interior, single-region (0 interior).
+    bounds = np.array([0, 100, 200, 300], dtype=np.int64)
+    first, last = _distinguishing_boundaries(
+        bounds,
+        np.array([0, 200, 0, 100], dtype=np.int64),
+        np.array([100, 300, 300, 200], dtype=np.int64),
+    )
+    assert first.tolist() == [1, 2, 1, 1]
+    assert last.tolist() == [2, 3, 3, 3]
+
+    # Single-region contig [0, 500]: no interior boundaries exist, so every distinguishing range must be empty.
+    f_empty, l_empty = _distinguishing_boundaries(
+        np.array([0, 500], dtype=np.int64),
+        np.array([0], dtype=np.int64),
+        np.array([500], dtype=np.int64),
+    )
+    assert f_empty.tolist() == [1] and l_empty.tolist() == [1]
+
+    # End-to-end `_HeldScorer._density` across two contigs with implied introns touching every outer contig endpoint:
+    #   ref 0 bounds [0, 100, 200]       -> 1 interior boundary (pos 100), traffic 0.25
+    #   ref 1 bounds [0, 100, 200, 300]  -> 2 interior boundaries (pos 100, 200), traffic [0.80, 0.90]
+    def _acc(ref: int, b: list[int]) -> NativeAccumulator:
+        a = NativeAccumulator(
+            region_bounds=np.asarray(b, np.int64),
+            region_types=np.zeros(len(b) - 1, np.uint8),
+            max_length=1000,
+            ref=ref,
+        )
+        a.set_sj(np.zeros(len(b) + 1, np.int32), np.zeros(0, np.int32), np.zeros(0, np.int8))
+        return a
+
+    # Four placements, each with 2 hypotheses (1 implied intron touching a contig edge, plus genomic ∅):
+    #   p0: ref 0, implied (0, 100)   -> left edge of ref 0; must read 0.25 (NOT wrap to index -1 = 0.90)
+    #   p1: ref 0, implied (100, 200) -> right edge of ref 0; must read 0.25 (NOT bleed into ref 1's 0.80)
+    #   p2: ref 1, implied (0, 100)   -> left edge of ref 1; must read 0.80 (NOT bleed into ref 0's 0.25)
+    #   p3: ref 1, implied (200, 300) -> right edge of ref 1; must read 0.90 (NOT raise IndexError)
+    d = SimpleNamespace(
+        ref=np.array([0, 0, 1, 1], dtype=np.int64),
+        sj_strand=np.full(4, int(Strand.NONE), dtype=np.int64),
+        hypothesis_offsets=np.array([0, 2, 4, 6, 8], dtype=np.int64),
+        hypothesis_sj_strand=np.array([int(Strand.POS), int(Strand.NONE)] * 4, dtype=np.int64),
+        hypothesis_intron_offsets=np.array([0, 1, 1, 2, 2, 3, 3, 4, 4], dtype=np.int64),
+        hypothesis_introns=np.array([0, 100, 100, 200, 0, 100, 200, 300], dtype=np.int64),
+        n_fragments=4,
+        n_placements=4,
+        n_hypotheses=8,
+    )
+    payload = SimpleNamespace(
+        deferred=d,
+        region_bounds=np.array([0, 100, 200, 0, 100, 200, 300], dtype=np.int64),
+        ref_region_bound_offsets=np.array([0, 3, 7], dtype=np.int64),
+        ref_boundary_offsets=np.array([0, 1, 3], dtype=np.int64),
+        ref_sj_offsets=np.array([0, 0, 0], dtype=np.int64),
+        sj_inv_length_sum=np.zeros(0, dtype=np.float64),
+        boundary_unspliced_inv_length_sum=np.array([0.25, 0.80, 0.90], dtype=np.float64),
+    )
+    scorer = _HeldScorer(
+        payload=payload,
+        rna_pmf=np.ones(1, dtype=np.float64),
+        global_pmf=np.ones(1, dtype=np.float64),
+        max_size=0,
+        rna_sense_frac=0.5,
+        region_support=np.zeros(0, dtype=np.float64),
+        bulk=0.0,
+        mismatch_price=0.0,
+        clip_price=0.0,
+        junction_strands=np.zeros(0, dtype=np.int64),
+        accumulators={0: _acc(0, [0, 100, 200]), 1: _acc(1, [0, 100, 200, 300])},
+    )
+    implies = np.diff(d.hypothesis_intron_offsets) > 0
+    placement = np.repeat(np.arange(4, dtype=np.int64), 2)
+    density = scorer._density(d, implies, placement, d.hypothesis_intron_offsets)
+    # Odd indices are the genomic ∅ hypotheses for p0..p3.
+    np.testing.assert_allclose(density[1::2], [0.25, 0.25, 0.80, 0.90], rtol=0.0, atol=0.0)

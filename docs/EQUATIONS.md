@@ -693,15 +693,19 @@ so against the refits' solve no slot moves away from gDNA, and a slot with no at
 `second_pass.py` (`score_held_fragments`, `combine_factors`, `placement_abundance`, `choose_hypotheses`). It ranks one
 held fragment's enumerated candidates; it claims no composition.
 
-    score(h) = ρ(h) × f(L_h) × s(h)
+    score(h) = q(h | p) × f(L_h) × s(h)
 
 `ρ(h)` is §2's reciprocal deposit, the bottleneck (minimum) of `sj_inv_length_sum` over a spliced hypothesis's
-junctions or of `boundary_unspliced_inv_length_sum` over the boundaries the genomic hypothesis crosses where the
-others jump — one deposit rule, one scale. `f` is RNA's law for a hypothesis with an intron or annotated junction,
-else the all-fragment law; `s` the observed orientation's probability under the hypothesis. Factors are normalised in
-the fragment, applied in order, skipped when flat-zero among survivors (`TRAPS: an-all-zero-factor-is-inert`), and
-formed in logs with the record's maximum subtracted. One multinomial draw per fragment in the buffer's canonical order
-from one RNG stream, clamped onto the last candidate with mass; never keyed on content, which would draw identical
+junctions or of `boundary_unspliced_inv_length_sum` over the interior boundaries the genomic hypothesis crosses where
+the others jump — one deposit rule, one scale. Over placement `p`'s eligible (surviving) hypotheses `E_p`, the
+conditional path prior is `q(h | p) = ρ(h) / Σ_{h' ∈ E_p} ρ(h')` when any `h' ∈ E_p` has `ρ(h') > 0`, and
+`q(h | p) = 1 / |E_p|` otherwise (so a singleton placement carries `1`, and unequal path counts or raw traffic scales
+do not distort placement weights). `f` is RNA's law for a hypothesis with an intron or annotated junction, else the
+all-fragment law; `s` the observed orientation's probability under the hypothesis. Record-wide factors are applied in
+order, skipped when flat-zero among survivors (`TRAPS: an-all-zero-factor-is-inert`), then `q(h | p)` is applied over
+each placement's survivors and the record is normalised once in logs with its maximum subtracted. One multinomial draw
+per fragment in the buffer's canonical order from one RNG stream, evaluated on each record's own local `[0, 1]` prefix
+with the last strictly positive candidate as upper-endpoint fallback; never keyed on content, which would draw identical
 fragments identically and collapse a 60/40 posterior to 100/0.
 
 **Certified RNA.** A placement whose observed intron resolves to an annotated junction (`Accumulator::sj_edge_id`, the
@@ -709,13 +713,15 @@ motif not ambiguous) is booked spliced, so every path takes the RNA law and RNA'
 aligner wrote one, else by its junctions' transcripts' strand (½ when both). `ρ`'s hard zero is the large-exposure limit
 of `P(0 | λ, E) = e^{−λE}`.
 
-**On a multi-placement record (§1.8)**, `score(p, h) = e(p) × A_p × ρ(h) × f(L_{p,h}) × s(p, h)`: `e(p)` the hit's
+**On a multi-placement record (§1.8)**, `score(p, h) = e(p) × A_p × q(h | p) × f(L_{p,h}) × s(p, h)`: `e(p)` the hit's
 sequence at the EM's prices (§16), at the library's own `ε`; `A_p` the pass-one unique traffic where the placement's
 observed path deposits — the bottleneck of `sj_inv_length_sum` over the annotated junctions its introns resolve to,
 else of `boundary_unspliced_inv_length_sum` over the boundaries it crosses, else
 `region_contained_count / contained_eff_length(ℓ, global_pmf)` in its one region, 0 in no object. Each is a start
-density per base, and neither factor is applied on a one-placement record. All placements at `A = 0` make the factor
-uninformative; a zero beside a positive stays hard.
+density per base, and neither placement factor is applied on a one-placement record. All placements at `A = 0` make the
+factor uninformative; a zero beside a positive stays hard. Because `Σ_{h ∈ E_p} q(h | p) = 1`, summing over paths at
+equal emissions recovers the placement's own prior weight `A_p` while preserving real length and strand differences
+across placements.
 
 **gDNA's floor** (`pass_one_bulk`). gDNA is one template at a uniform rate before capture and capture only enriches.
 Pass one deposits a start only when its fragment is not held, a fraction `u_p`, so `A_p = k_p/S_p` estimates

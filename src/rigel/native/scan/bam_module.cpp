@@ -1,5 +1,6 @@
 // bam_module.cpp — the rigel._bam_impl module (built against htslib): the scan, the annotated-BAM pass, and the
 // per-reference accumulator the second pass and the scan cache rebuild.
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -481,6 +482,58 @@ void bind_annotation_writer(nb::module_& m) {
              "    digest of its read pairs, and the records written.\n");
 }
 
+/// Record-local categorical selection: one pick per record ``i`` from ``scores[runs[i]:runs[i + 1]]`` using uniform
+/// ``draws[i]`` in ``[0, 1)``, returning the local index in ``[0, runs[i + 1] - runs[i])``.
+///
+/// Each record accumulates its own prefix from 0 so precision does not degrade with record index and sliced draws match
+/// whole-bank draws without carrying a running sum. Any draw that reaches or overshoots the run's total (rounding at
+/// the upper endpoint, or an undersummed input) lands on the run's last strictly positive entry.
+nb::object draw_categorical(Array1<double> scores, Array1<int64_t> runs, Array1<double> draws) {
+    if (runs.shape(0) == 0) throw std::invalid_argument("draw_categorical: runs must have at least one offset");
+    const size_t n = runs.shape(0) - 1;
+    if (draws.shape(0) != n) throw std::invalid_argument("draw_categorical: draws length must match runs.size - 1");
+    const int64_t total = static_cast<int64_t>(scores.shape(0));
+    const int64_t* off = runs.data();
+    const double* s = scores.data();
+    const double* u = draws.data();
+    if (off[0] != 0 || off[n] != total) {
+        throw std::invalid_argument("draw_categorical: runs must span [0, scores.size]");
+    }
+    std::vector<int64_t> out(n);
+    for (size_t i = 0; i < n; ++i) {
+        const int64_t r0 = off[i];
+        const int64_t r1 = off[i + 1];
+        if (r1 <= r0 || r1 > total) {
+            throw std::invalid_argument("draw_categorical: each record run must be non-empty and monotonic");
+        }
+        const double target = u[i];
+        if (!std::isfinite(target) || target < 0.0 || target > 1.0) {
+            throw std::invalid_argument("draw_categorical: draws must be finite and in [0, 1]");
+        }
+        double acc = 0.0;
+        int64_t chosen = -1;
+        int64_t last_pos = -1;
+        for (int64_t j = r0; j < r1; ++j) {
+            const double w = s[j];
+            if (!std::isfinite(w) || w < 0.0) {
+                throw std::invalid_argument("draw_categorical: scores must be finite and non-negative");
+            }
+            if (w > 0.0) {
+                last_pos = j;
+                acc += w;
+                if (chosen < 0 && acc > target) {
+                    chosen = j;
+                }
+            }
+        }
+        if (last_pos < 0) {
+            throw std::invalid_argument("draw_categorical: each record run must contain a strictly positive score");
+        }
+        out[i] = (chosen >= 0 ? chosen : last_pos) - r0;
+    }
+    return vec_to_ndarray(std::move(out));
+}
+
 }  // namespace
 
 NB_MODULE(_bam_impl, m) {
@@ -492,6 +545,9 @@ NB_MODULE(_bam_impl, m) {
     m.attr("PLACE_REGION") = static_cast<int>(accumulator::kPlaceRegion);
     m.attr("PLACE_BOUNDARY") = static_cast<int>(accumulator::kPlaceBoundary);
     m.attr("PLACE_SJ") = static_cast<int>(accumulator::kPlaceSj);
+
+    m.def("draw_categorical", &draw_categorical, nb::arg("scores"), nb::arg("runs"), nb::arg("draws"),
+          "Record-local categorical draw: pick one local index per record run from scores using uniforms in [0, 1).");
 
     bind_held_bank(m);
     bind_deferred_bank(m);
