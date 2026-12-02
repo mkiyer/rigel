@@ -191,7 +191,7 @@ fixed the conda build only. What is left, in order:
 1. **A deep library's memory** (issue #39, the owner's release blocker for what follows 0.8.1). Main holds the fix,
    unreleased (2026-12-01). On an ENCODE K562 total RNA library of 81 M read pairs, 0.8.2 peaks at 59.7 GiB
    fractional, and its sampled run, the CLI's default, does not finish in four hours. Main runs it in 33.0 min at
-   30.9 GiB fractional and 33.6 min at 32.6 GiB sampled. Every number is bit-identical except which fragments the
+   30.9 GiB fractional and 34.1 min at 30.9 GiB sampled. Every number is bit-identical except which fragments the
    sampled repair moves. The giant locus is not the rDNA's and 7SL's doing: it survives their removal. The receipts
    are in `/scratch/mkiyer_root/mkiyer0/shared_data/rigel_manuscript/pilots/rigel_memory/` (`next/ASSESSMENT.md`).
    Four changes make the difference:
@@ -207,12 +207,12 @@ fixed the conda build only. What is left, in order:
      indices could be int32 and each block's transcripts derived, about 0.8 GB, and glibc keeps the frame's freed heap
      resident after it (about 1.8 GB at 2 M), which the later stages reuse.
    - **The giant locus's class build and its draw.** The locus's E-step, weights, posteriors and repair search now
-     run on all its threads, bit-identical (2026-12-01): at 81 M pairs SQUAREM takes 253 s and the assignment 114 s.
-     What still runs on one thread is the class build (68 s) and the draw and the repair's paths. A class build on
+     run on all its threads, bit-identical (2026-12-01): at 81 M pairs SQUAREM takes 250 s and the assignment 130 s.
+     What still runs on one thread is the class build (59 s) and the draw and the repair's paths. A class build on
      the locus's threads must keep its classes out of the workers' glibc arenas (TRAPS: freed-is-not-returned): built
      that way it took 3 s instead of 16 at 20 M, but held 0.77 GiB more and SQUAREM ran 4 % slower.
    - **The partition's scatter.** Reading the scored arrays in place saves its 42 s and its one-column transient,
-     which sets the 81 M fractional peak.
+     which sets the 81 M peak in both modes (30.9 GiB sampled, since the repair holds a bit a candidate).
    - **The coverage column** (5.4 GiB at 81 M). The warm start's shares would be accumulated while scoring. That
      changes their addition order, so it is judged on the ladder, not by bit-identity.
 2. **The capture model** (issue #91), developed with the owner. It is a local DNA rate at each object's placements,

@@ -14,7 +14,7 @@ an ENCODE K562 total RNA library of 81 million read pairs, at 8 threads:
 | | 0.8.2 | now |
 |---|---|---|
 | fractional assignment | 59.7 GiB, 47.7 min | 30.9 GiB, 33.0 min |
-| sampled assignment (the default) | 60.4 GiB, unfinished after 4 h | 32.6 GiB, 33.6 min |
+| sampled assignment (the default) | 60.4 GiB, unfinished after 4 h | 30.9 GiB, 34.1 min |
 
 ### Fixed
 
@@ -56,6 +56,14 @@ an ENCODE K562 total RNA library of 81 million read pairs, at 8 threads:
   K562 at 8 threads the giant locus takes 440 s instead of 882 at 81 M read pairs (SQUAREM 253 s instead of 509, the
   assignment 114 s instead of 303), and the run 33.6 min instead of 42.0; at 2, 10 and 20 M the run takes 3:21, 6:56
   and 10:39 instead of 3:42, 8:27 and 13:31.
+- **The sampled repair holds a bit a candidate.** The repair's view of a locus kept each candidate's component, 4
+  bytes a candidate: 4.1 GB for the giant locus's 1.03 billion candidates at 81 M read pairs, built at the moment the
+  default sampled run peaked. A unit's candidates already stand in component order on the partition, so the repair now
+  keeps one bit a candidate, whether its posterior is above zero, and reads each component off the partition. The EM
+  refuses a partition whose units or loci list their transcripts out of ascending order, which the scorer never emits.
+  Every number is the same to the bit. On K562 at 81 M the run's peak is now the partition's, 30.9 GiB, where main's
+  EM peaked at 31.5–33.1 GiB across runs; the EM stage's own peak is 29.2 GiB, and the giant locus's assignment takes
+  18–27 s longer.
 
 ### Changed
 
