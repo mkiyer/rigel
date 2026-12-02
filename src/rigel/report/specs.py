@@ -227,10 +227,13 @@ def genome_track_spec(track: pd.DataFrame) -> dict | None:
     if not rows:
         return None
     n_shown = len({r["ref"] for r in rows})
+    columns = 1 if n_shown <= 3 else 2
+    # Vega-Lite v5 does not support width="container" inside a faceted spec (it warns and falls back to 200px).
+    facet_width = 720 if columns == 1 else 340
     return {
         "$schema": _SCHEMA,
         "data": {"values": rows},
-        "columns": 1 if n_shown <= 3 else 2,
+        "columns": columns,
         "facet": {
             "field": "ref",
             "type": "nominal",
@@ -239,7 +242,7 @@ def genome_track_spec(track: pd.DataFrame) -> dict | None:
             "header": {"labelAnchor": "start", "labelFontWeight": "bold"},
         },
         "spec": {
-            "width": "container",
+            "width": facet_width,
             "height": 58,
             "mark": {
                 "type": "line",

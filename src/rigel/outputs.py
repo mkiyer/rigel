@@ -13,15 +13,18 @@ schema version, and the rules that keep a directory one run's.
 from __future__ import annotations
 
 import os
+import secrets
+import stat
 from collections.abc import Callable
 from pathlib import Path
 
 #: summary.json's layout version, which a consumer reads before parsing; ``rigel report`` reads this one only.
 SUMMARY_SCHEMA_VERSION = 11
 
-#: The completion marker and the run's own configuration.
+#: The completion marker, the run's own configuration, and the report built from it.
 SUMMARY = "summary.json"
 CONFIG = "config.yaml"
+REPORT = "report.html"
 
 #: The quantification tables every run writes, in the order written.
 QUANT_TABLES = ("quant", "gene_quant", "nascent_quant", "loci")
@@ -46,9 +49,10 @@ def table_path(output_dir, name: str) -> Path:
 
 
 def managed_paths(output_dir) -> list[Path]:
-    """Every file ``rigel quant`` writes or ``rigel export`` derives in *output_dir*, the completion marker first."""
+    """Every file ``rigel quant`` writes, ``rigel export`` derives, or ``rigel report`` writes in *output_dir*,
+    the completion marker first."""
     d = Path(output_dir)
-    paths = [d / SUMMARY, d / CONFIG, d / BEDGRAPH]
+    paths = [d / SUMMARY, d / CONFIG, d / BEDGRAPH, d / REPORT]
     for name in TABLES:
         paths.append(table_path(d, name))
         paths += [d / f"{name}{suffix}" for suffix in DERIVED_SUFFIXES]
@@ -58,7 +62,7 @@ def managed_paths(output_dir) -> list[Path]:
 def begin_run(output_dir) -> None:
     """Retire the previous run before anything of this one is written: its completion marker first, so a reader never
     takes a half-rewritten directory for a run, then every product and derivative it may have left, so nothing of
-    another run survives beside this one's (a mirror, an export, a profile this run does not collect)."""
+    another run survives beside this one's (a mirror, an export, a report, a profile this run does not collect)."""
     for path in managed_paths(output_dir):
         path.unlink(missing_ok=True)
 
@@ -67,9 +71,25 @@ def publish(path, write: Callable[[Path], None]) -> None:
     """Write *path* by ``write(temporary sibling)``, then move the sibling into place: a reader sees no file or the
     whole one, never a partial write, and a failed write leaves no sibling behind."""
     path = Path(path)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        old = path.lstat().st_mode
+    except FileNotFoundError:
+        old = None
+    prior_permissions = old & 0o777 if old is not None and stat.S_ISREG(old) else None
+    # The callback opens the sibling by name. Only its owner needs temporary write access.
+    create_mode = 0o666 if prior_permissions is None else prior_permissions | stat.S_IWUSR
+    while True:
+        temporary = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
+        try:
+            fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, create_mode)
+            os.close(fd)
+            break
+        except FileExistsError:
+            continue
     try:
         write(temporary)
+        if prior_permissions is not None:
+            temporary.chmod(temporary.stat().st_mode & prior_permissions)
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)

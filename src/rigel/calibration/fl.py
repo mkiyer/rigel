@@ -328,6 +328,27 @@ def _walk_hessian(mu: np.ndarray, step: float) -> np.ndarray:
     return ab
 
 
+def _factor_hessian(mu: np.ndarray, step: float) -> np.ndarray:
+    """Upper banded Cholesky factor of ``diag(mu) + K / step``, adding the smallest diagonal ridge needed when
+    ``mu`` underflows or is negligible relative to ``1 / step``."""
+    from scipy.linalg import LinAlgError, cholesky_banded
+
+    ab = _walk_hessian(mu, step)
+    try:
+        return cholesky_banded(ab)
+    except LinAlgError:
+        pass
+    scale = max(float(ab[1].max()), 1.0)
+    jitter = float(np.finfo(np.float64).eps) * scale
+    while True:
+        reg = ab.copy()
+        reg[1] += jitter
+        try:
+            return cholesky_banded(reg)
+        except LinAlgError:
+            jitter *= 10.0
+
+
 def own_count_law(
     raw: np.ndarray, selection: np.ndarray | None, anchor: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, float]:
@@ -370,8 +391,14 @@ def own_count_law(
         return m.copy(), np.zeros(size, dtype=np.float64), 0.0
     lo, hi = int(held[0]), int(held[-1]) + 1
     live = (reach[lo:hi] > 0.0) & (m[lo:hi] > 0.0)
+    live_total = float(counts[lo:hi][live].sum()) if np.any(live) else 0.0
+    if not np.any(live) or live_total <= 0.0:
+        return m.copy(), np.zeros(size, dtype=np.float64), 0.0
+    log_exposure = np.log(reach[lo:hi][live]) + np.log(m[lo:hi][live])
+    log_norm = float(log_exposure.max())
+    log_sum = log_norm + float(np.log(np.exp(log_exposure - log_norm).sum()))
     offset = np.zeros(hi - lo)
-    offset[live] = np.log(total * reach[lo:hi][live] * m[lo:hi][live])
+    offset[live] = np.log(live_total) + log_exposure - log_sum
     step, d, factor = _fit_step(_Deviation(counts[lo:hi], live, offset))
     law = np.zeros(size, dtype=np.float64)
     var = np.zeros(size, dtype=np.float64)
@@ -402,7 +429,7 @@ class _Deviation:
 
     def mode(self, step: float, d: np.ndarray):
         """The deviation's mode at one step variance: Newton with step halving on a convex objective."""
-        from scipy.linalg import cho_solve_banded, cholesky_banded
+        from scipy.linalg import cho_solve_banded
 
         k = CONSTANTS.fragment_length
         f, mu = self.objective(d, step)
@@ -412,7 +439,7 @@ class _Deviation:
             walk[:-1] -= diff
             walk[1:] += diff
             grad = (mu - np.where(self.live, self.c, 0.0)) + walk / step
-            direction = cho_solve_banded((cholesky_banded(_walk_hessian(mu, step)), False), -grad)
+            direction = cho_solve_banded((_factor_hessian(mu, step), False), -grad)
             scale = 1.0
             while True:
                 trial = d + scale * direction
@@ -433,11 +460,9 @@ class _Deviation:
 
     def evidence(self, log_step: float, d0: np.ndarray):
         """``(log evidence, mode, Hessian factor)`` at step variance ``exp(log_step)``, Newton started from ``d0``."""
-        from scipy.linalg import cholesky_banded
-
         step = float(np.exp(log_step))
         d, f, mu = self.mode(step, d0)
-        factor = cholesky_banded(_walk_hessian(mu, step))
+        factor = _factor_hessian(mu, step)
         width = d.size
         log_det = 2.0 * float(np.log(factor[1]).sum())
         # the path's first-difference precision has pseudo-determinant `width`; its constant mode is the likelihood's
@@ -474,7 +499,8 @@ def _law_and_variance(m: np.ndarray, d: np.ndarray, factor: np.ndarray):
     """The normalised law ``m · e^d / Z`` and its per-length delta-method variance through the Hessian's factor."""
     from scipy.linalg import solve_banded
 
-    w = m * np.exp(np.clip(d - d.max(), -_LOG_MAX, 0.0))
+    held_max = float(d[m > 0.0].max())
+    w = m * np.exp(np.clip(d - held_max, -_LOG_MAX, 0.0))
     f = w / w.sum()
     width = f.size
     if width == 1:

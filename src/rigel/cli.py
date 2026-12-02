@@ -44,26 +44,38 @@ def get_version() -> str:
 def index_command(args: argparse.Namespace) -> int:
     """Run the ``rigel index`` subcommand: the arguments resolved (CLI flags over the ``--config`` YAML over
     :class:`~rigel.config.IndexConfig`'s defaults), checked, then :meth:`TranscriptIndex.build`."""
+    from .config import IndexConfig
     from .index import TranscriptIndex
 
     try:
         resolve_index_args(args)
-    except (ValueError, OSError) as exc:
+        for key in ("fasta", "gtf", "output_dir"):
+            if getattr(args, key) is None:
+                raise ValueError(
+                    f"--{key.replace('_', '-')} is required (via CLI or --config YAML)"
+                )
+        fasta = Path(args.fasta)
+        gtf = Path(args.gtf)
+        output_dir = Path(args.output_dir)
+        alignable_zarr = Path(args.alignable_zarr) if args.alignable_zarr is not None else None
+        index_config = IndexConfig(
+            feather_compression=args.feather_compression,
+            write_tsv=not args.no_tsv,
+            gtf_parse_mode=args.gtf_parse_mode,
+            collapse_duplicate_transcripts=args.collapse_duplicate_transcripts,
+            end_tolerance=args.end_tolerance,
+        )
+    except (ValueError, TypeError, OSError) as exc:
         sys.exit(f"Error: {exc}")
-    for key in ("fasta", "gtf", "output_dir"):
-        if getattr(args, key) is None:
-            sys.exit(f"Error: --{key.replace('_', '-')} is required (via CLI or --config YAML)")
-    fasta = Path(args.fasta)
-    gtf = Path(args.gtf)
 
     if not fasta.exists():
         sys.exit(f"Error: FASTA file not found: {fasta}")
     if not gtf.exists():
         sys.exit(f"Error: GTF file not found: {gtf}")
 
-    if args.no_mappability and args.alignable_zarr is not None:
+    if args.no_mappability and alignable_zarr is not None:
         sys.exit("Error: --no-mappability and --alignable-zarr are mutually exclusive.")
-    if not args.no_mappability and args.alignable_zarr is None:
+    if not args.no_mappability and alignable_zarr is None:
         sys.exit(
             "Error: --alignable-zarr PATH is required (use --no-mappability to opt out "
             "explicitly, e.g. on a synthetic genome)."
@@ -73,13 +85,13 @@ def index_command(args: argparse.Namespace) -> int:
         TranscriptIndex.build(
             fasta_file=fasta,
             gtf_file=gtf,
-            output_dir=args.output_dir,
-            feather_compression=args.feather_compression,
-            write_tsv=not args.no_tsv,
-            gtf_parse_mode=args.gtf_parse_mode,
-            collapse_duplicate_transcripts=args.collapse_duplicate_transcripts,
-            end_tolerance=args.end_tolerance,
-            alignable_zarr_path=(Path(args.alignable_zarr) if args.alignable_zarr else None),
+            output_dir=output_dir,
+            feather_compression=index_config.feather_compression,
+            write_tsv=index_config.write_tsv,
+            gtf_parse_mode=index_config.gtf_parse_mode,
+            collapse_duplicate_transcripts=index_config.collapse_duplicate_transcripts,
+            end_tolerance=index_config.end_tolerance,
+            alignable_zarr_path=alignable_zarr if args.alignable_zarr else None,
         )
     # a malformed annotation, an unreadable store, references that disagree
     except (ValueError, OSError) as exc:
@@ -102,13 +114,12 @@ def quant_command(args: argparse.Namespace) -> int:
     try:
         resolve_quant_args(args)
         bam_path, index_dir, output_dir = _quant_paths(args)
-        output_dir.mkdir(parents=True, exist_ok=True)
         # YAML may deliver a bare string; the CLI always delivers a list
         if isinstance(args.sj_strand_tag, str):
             args.sj_strand_tag = [args.sj_strand_tag]
         pipeline_config = build_pipeline_config(args)
     # a TypeError is a setting of the wrong type, as YAML's string `1e3` for an integer; an OSError a --config this
-    # run cannot read or an output directory it cannot make
+    # run cannot read
     except (ValueError, TypeError, OSError) as exc:
         sys.exit(f"Error: {exc}")
     _check_annotated_bam_target(pipeline_config.annotated_bam_path, bam_path, index_dir, output_dir)
@@ -122,6 +133,11 @@ def quant_command(args: argparse.Namespace) -> int:
         f"[DONE] Loaded index: {index.num_transcripts} transcripts, "
         f"{index.num_annotated_genes} genes"
     )
+
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        sys.exit(f"Error: {exc}")
 
     # The tables are written before the optional annotated-BAM pass, so a failure there loses nothing
     try:
@@ -172,6 +188,8 @@ def _check_annotated_bam_target(
     except BamInputError as exc:
         sys.exit(f"Error: {exc}")
     target = Path(annotated)
+    if target.is_dir() or output_dir.resolve().is_relative_to(target.resolve()):
+        sys.exit(f"Error: --annotated-bam {annotated} is a directory: name a file path")
     for path in (*outputs.managed_paths(output_dir), *sorted(Path(index_dir).iterdir())):
         if target.resolve() == path.resolve() or (
             target.exists() and path.exists() and target.samefile(path)
@@ -179,7 +197,16 @@ def _check_annotated_bam_target(
             sys.exit(
                 f"Error: --annotated-bam {annotated} is {path}, a file this run reads or writes: name another path"
             )
-    target_dir = Path(annotated).resolve().parent
+    target_dir = target.resolve().parent
+    if target_dir == output_dir.resolve() and not target_dir.exists():
+        ancestor = target_dir.parent
+        while not ancestor.exists() and ancestor != ancestor.parent:
+            ancestor = ancestor.parent
+        if not ancestor.is_dir() or not os.access(ancestor, os.W_OK):
+            sys.exit(
+                f"Error: --annotated-bam {annotated}: {target_dir} is not a directory this run can write to"
+            )
+        return
     if not target_dir.is_dir() or not os.access(target_dir, os.W_OK):
         sys.exit(
             f"Error: --annotated-bam {annotated}: {target_dir} is not a directory this run can write to"
@@ -318,14 +345,17 @@ def _read_sim_scenario(path) -> dict:
     from .sim.annotation import check_transcript_keys
 
     with open(path) as f:
-        cfg = yaml.safe_load(f)
+        try:
+            cfg = yaml.safe_load(f)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"{path} is not valid YAML: {exc}") from exc
     if not isinstance(cfg, dict):
         raise ValueError(f"{path} must hold a mapping of scenario keys")
     unknown = sorted(set(cfg) - _SIM_KEYS)
     if unknown:
         raise ValueError(f"unknown scenario key(s): {unknown}; known: {sorted(_SIM_KEYS)}")
     genes = cfg.get("genes") or []
-    if not genes:
+    if not isinstance(genes, list) or not genes:
         raise ValueError("a scenario needs at least one gene under `genes:`")
     for gene in genes:
         if not isinstance(gene, dict):
@@ -338,7 +368,12 @@ def _read_sim_scenario(path) -> dict:
                 + (f"unknown key(s) {unknown}" if unknown else f"missing {missing}")
                 + f"; a gene takes {sorted(_SIM_GENE_KEYS)}"
             )
-        for tdef in gene["transcripts"] or []:
+        transcripts = gene["transcripts"] or []
+        if not isinstance(transcripts, list):
+            raise TypeError(
+                f"gene {gene.get('gene_id')!r}: `transcripts` must be a list, not {transcripts!r}"
+            )
+        for tdef in transcripts:
             check_transcript_keys(gene["gene_id"], tdef)
     cfg["genes"] = genes
     return cfg
@@ -351,7 +386,7 @@ def sim_command(args: argparse.Namespace) -> int:
 
     try:
         cfg = _read_sim_scenario(args.config)
-    except ValueError as exc:
+    except (ValueError, TypeError, OSError) as exc:
         sys.exit(f"Error: {exc}")
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -520,10 +555,30 @@ def _cli_to_config(val: object, transform: str) -> object:
         return not val
     if transform == "sj_tag":
         if isinstance(val, str):
+            if not val:
+                raise ValueError(
+                    "sj_strand_tag must not be empty; use 'none' to read no splice-junction strand tag."
+                )
             return val
+        if not isinstance(val, (list, tuple)):
+            raise TypeError(f"sj_strand_tag must be a tag name or list of tag names; got {val!r}")
+        if not val:
+            raise ValueError(
+                "sj_strand_tag must not be empty; use 'none' to read no splice-junction strand tag."
+            )
+        if not all(isinstance(t, str) for t in val):
+            raise TypeError(f"sj_strand_tag entries must be strings; got {val!r}")
+        if any(not t for t in val):
+            raise ValueError(
+                "sj_strand_tag must not contain empty entries; use 'none' to read no splice-junction strand tag."
+            )
         return val[0] if len(val) == 1 else tuple(val)
     if transform == "path_or_none":
-        return Path(val) if val else None
+        if val is None or val == "":
+            return None
+        if not isinstance(val, (str, os.PathLike)):
+            raise TypeError(f"a path must be a string; got {val!r}")
+        return Path(val)
     if transform == "gib_to_bytes":
         if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
             raise TypeError(f"a size in GiB must be a finite number; got {val!r}")
@@ -569,10 +624,11 @@ def resolve_quant_args(args: argparse.Namespace) -> None:
     defaults = build_quant_defaults()
     yaml_config = _read_config_file(args.config, defaults) if args.config else {}
     for key, default_val in {**_CONFIG_FILE_KEYS, **defaults}.items():
-        if getattr(args, key) is not None:
-            continue  # CLI wins
-        yaml_val = yaml_config.get(key)
-        setattr(args, key, default_val if yaml_val is None else yaml_val)
+        if getattr(args, key) is None:
+            yaml_val = yaml_config.get(key)
+            setattr(args, key, default_val if yaml_val is None else yaml_val)
+        if isinstance(default_val, bool) and not isinstance(getattr(args, key), bool):
+            raise TypeError(f"{key} must be true or false; got {getattr(args, key)!r}")
 
 
 def build_index_defaults() -> dict:
@@ -601,10 +657,11 @@ def resolve_index_args(args: argparse.Namespace) -> None:
     defaults = build_index_defaults()
     yaml_config = _read_config_file(args.config, defaults, block="index") if args.config else {}
     for key, default_val in defaults.items():
-        if getattr(args, key) is not None:
-            continue  # CLI wins
-        yaml_val = yaml_config.get(key)
-        setattr(args, key, default_val if yaml_val is None else yaml_val)
+        if getattr(args, key) is None:
+            yaml_val = yaml_config.get(key)
+            setattr(args, key, default_val if yaml_val is None else yaml_val)
+        if isinstance(default_val, bool) and not isinstance(getattr(args, key), bool):
+            raise TypeError(f"{key} must be true or false; got {getattr(args, key)!r}")
 
 
 def _read_config_file(config_path, defaults: dict, block: str = "quant") -> dict:

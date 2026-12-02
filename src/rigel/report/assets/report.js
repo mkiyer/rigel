@@ -22,7 +22,7 @@
       case "int": return grp(v);
       case "float3": return v.toFixed(3);
       case "g4": return g4(v);         // 4 significant figures
-      case "times": return grp(v) + "×";  // a multiple: "852×"
+      case "times": return (v >= 10 ? grp(v) : String(parseFloat(v.toFixed(1)))) + "×";  // a multiple: "1.4×", "852×"
       case "pm4": return "±" + v.toFixed(4);  // a half-width: "±0.0050"
       default: return String(v);
     }
@@ -32,8 +32,8 @@
   // A string a user or an annotation chose (a sample, a path, a gene, a reference) is text: escaped before
   // it joins markup that innerHTML parses.
   const esc = (s) => s == null ? "" : String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-  // A note is text and values: each text part escaped, each value formatted by its tag.
-  const noteHtml = (parts) => parts.map((p) => typeof p === "string" ? esc(p) : fmtValue(p.v, p.fmt)).join("");
+  // A note is text and values: each part escaped before joining markup.
+  const noteHtml = (parts) => parts.map((p) => typeof p === "string" ? esc(p) : esc(fmtValue(p.v, p.fmt))).join("");
   function H(tag, cls, html) { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
   function el(tag, attrs, kids) { const e = document.createElementNS(SVGNS, tag); for (const k in (attrs || {})) e.setAttribute(k, attrs[k]); (kids || []).forEach((c) => e.appendChild(c)); return e; }
   function txt(t) { const e = document.createElementNS(SVGNS, "tspan"); e.textContent = t; return e; }
@@ -54,8 +54,10 @@
     if (!node) return; node.innerHTML = "";
     (items || []).forEach((d) => {
       const k = H("div", "kpi");
-      k.appendChild(H("div", "l", d.l));
-      k.appendChild(H("div", "v", fmtValue(d.v, d.fmt)));
+      const l = H("div", "l"); l.textContent = d.l == null ? "" : String(d.l);
+      const v = H("div", "v"); v.textContent = fmtValue(d.v, d.fmt);
+      k.appendChild(l);
+      k.appendChild(v);
       node.appendChild(k);
     });
   }
@@ -84,7 +86,8 @@
     items.forEach((d) => {
       const li = H("span", "li");
       const sw = H("span", "swatch"); sw.style.background = slotColor(d.cls);
-      li.appendChild(sw); li.appendChild(H("span", null, d.label));
+      const lab = H("span"); lab.textContent = d.label == null ? "" : String(d.label);
+      li.appendChild(sw); li.appendChild(lab);
       if (withCounts) li.appendChild(H("span", "num", ` ${grp(d.value)}`));
       node.appendChild(li);
     });
@@ -135,15 +138,29 @@
   function donut(node, items, centerFrac) {
     if (!node) return;
     const W = 210, Hh = 210, cx = 105, cy = 105, r = 88, rin = 52, s = svg(W, Hh);
-    const tot = items.reduce((a, d) => a + d.value, 0) || 1; let a = -Math.PI / 2;
-    items.forEach((d) => {
-      const frac = d.value / tot; if (frac <= 0) return;
-      const a2 = a + frac * 2 * Math.PI, large = frac > 0.5 ? 1 : 0;
-      const x0 = cx + r * Math.cos(a), y0 = cy + r * Math.sin(a), x1 = cx + r * Math.cos(a2), y1 = cy + r * Math.sin(a2);
-      const xi0 = cx + rin * Math.cos(a2), yi0 = cy + rin * Math.sin(a2), xi1 = cx + rin * Math.cos(a), yi1 = cy + rin * Math.sin(a);
-      s.appendChild(el("path", { d: `M ${x0} ${y0} A ${r} ${r} 0 ${large} 1 ${x1} ${y1} L ${xi0} ${yi0} A ${rin} ${rin} 0 ${large} 0 ${xi1} ${yi1} Z`, fill: slotColor(d.cls), stroke: "var(--surface)", "stroke-width": 2 }));
-      a = a2;
+    const fullRing = (fill) => el("path", {
+      d: `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx} ${cy + r} A ${r} ${r} 0 1 1 ${cx} ${cy - r} Z ` +
+         `M ${cx} ${cy - rin} A ${rin} ${rin} 0 1 0 ${cx} ${cy + rin} A ${rin} ${rin} 0 1 0 ${cx} ${cy - rin} Z`,
+      fill, "fill-rule": "evenodd", stroke: "var(--surface)", "stroke-width": 2,
     });
+    const tot = (items || []).reduce((a, d) => a + d.value, 0);
+    if (tot <= 0) {
+      s.appendChild(fullRing("var(--surface-3)"));
+    } else {
+      let a = -Math.PI / 2;
+      items.forEach((d) => {
+        const frac = d.value / tot; if (frac <= 0) return;
+        if (frac >= 1 - 1e-9) {
+          s.appendChild(fullRing(slotColor(d.cls)));
+          return;
+        }
+        const a2 = a + frac * 2 * Math.PI, large = frac > 0.5 ? 1 : 0;
+        const x0 = cx + r * Math.cos(a), y0 = cy + r * Math.sin(a), x1 = cx + r * Math.cos(a2), y1 = cy + r * Math.sin(a2);
+        const xi0 = cx + rin * Math.cos(a2), yi0 = cy + rin * Math.sin(a2), xi1 = cx + rin * Math.cos(a), yi1 = cy + rin * Math.sin(a);
+        s.appendChild(el("path", { d: `M ${x0} ${y0} A ${r} ${r} 0 ${large} 1 ${x1} ${y1} L ${xi0} ${yi0} A ${rin} ${rin} 0 ${large} 0 ${xi1} ${yi1} Z`, fill: slotColor(d.cls), stroke: "var(--surface)", "stroke-width": 2 }));
+        a = a2;
+      });
+    }
     s.appendChild(el("text", { x: cx, y: cy - 4, "text-anchor": "middle", class: "dl", style: "font-size:24px" }, [txt(pc(centerFrac))]));
     s.appendChild(el("text", { x: cx, y: cy + 15, "text-anchor": "middle", class: "tklab" }, [txt("RNA")]));
     node.innerHTML = ""; node.appendChild(s);
@@ -158,7 +175,7 @@
   function alignTable() {
     const rows = (M.alignment.table || []).map(([k, v, f]) => {
       const tr = H("tr");
-      tr.appendChild(H("td", null, k));
+      const td = H("td"); td.textContent = k == null ? "" : String(k); tr.appendChild(td);
       tr.appendChild(H("td", "n num", grp(v)));
       const c = H("td", "n barcell");
       c.innerHTML = `<div class="fill" style="width:${(f * 100).toFixed(0)}%"></div><span class="num">${pc(f)}</span>`;
@@ -172,8 +189,8 @@
       const color = r[0] === "rna" ? "var(--s1)" : r[0] === "gdna" ? "var(--s8)" : "var(--ink)";
       tr.appendChild(H("td", null, `<span class="num" style="color:${color}">${esc(r[7])}</span>`));
       tr.appendChild(H("td", "n num", si(r[1])));
-      [r[2], r[3], r[4], r[5]].forEach((v) => tr.appendChild(H("td", "n num", v)));
-      tr.appendChild(H("td", "n num", r[6] + "%"));
+      [r[2], r[3], r[4], r[5]].forEach((v) => tr.appendChild(H("td", "n num", esc(v))));
+      tr.appendChild(H("td", "n num", esc(r[6]) + "%"));
       return tr;
     });
     fillTable($("fl-table"), `<th>Category</th><th class="n">N</th><th class="n">mean</th><th class="n">sd</th><th class="n">med</th><th class="n">mode</th><th class="n">ovf</th>`, rows);
@@ -181,10 +198,10 @@
   function poolTable() {
     const rows = (M.quant.table || []).map(([k, v, f, d]) => {
       const tr = H("tr");
-      tr.appendChild(H("td", null, `<b>${k}</b>`));
+      tr.appendChild(H("td", null, `<b>${esc(k)}</b>`));
       tr.appendChild(H("td", "n num", grp(v)));
       tr.appendChild(H("td", "n num", pc(f)));
-      tr.appendChild(H("td", null, `<span style="color:var(--ink-2);font-size:12px">${d}</span>`));
+      tr.appendChild(H("td", null, `<span style="color:var(--ink-2);font-size:12px">${esc(d)}</span>`));
       return tr;
     });
     fillTable($("pool-table"), `<th>Pool</th><th class="n">Fragments</th><th class="n">Share</th><th>Origin</th>`, rows);
@@ -313,8 +330,8 @@
     const v = $("verdicts"); if (v) {
       v.innerHTML = "";
       (M.verdicts || []).forEach((d) => {
-        const t = H("div", `vt s-${d.s}`);
-        t.innerHTML = `<div class="k">${icon(d.icon)}${d.k}</div><div class="v">${fmtValue(d.v, d.fmt)}</div><div class="n">${noteHtml(d.n)}</div>`;
+        const t = H("div", `vt s-${esc(d.s)}`);
+        t.innerHTML = `<div class="k">${icon(d.icon)}${esc(d.k)}</div><div class="v">${esc(fmtValue(d.v, d.fmt))}</div><div class="n">${noteHtml(d.n)}</div>`;
         v.appendChild(t);
       });
     }
@@ -366,7 +383,12 @@
       }
       const spec = CHARTS[key];
       if (!spec) { node.innerHTML = `<div class="chart-note">No data for this chart in the run.</div>`; return; }
-      window.vegaEmbed(node, spec, opts).catch((e) => { node.innerHTML = `<div class="chart-note">chart error: ${e}</div>`; });
+      window.vegaEmbed(node, spec, opts).catch((e) => {
+        node.innerHTML = "";
+        const err = H("div", "chart-note");
+        err.textContent = `chart error: ${e}`;
+        node.appendChild(err);
+      });
     });
   }
   function initCharts() {
@@ -396,12 +418,12 @@
       n.innerHTML = `<b>No gDNA landscape was fitted</b>, so every capture efficiency is 1 and every ` +
         `<span class="num">em_effective_length</span> equals <span class="num">effective_length</span>.`;
     } else if (c.saturation > 1) {
-      n.innerHTML = `<b>The gDNA landscape holds levels above its bulk</b> of <span class="num">${fmtValue(c.bulk_density, "g4")}</span> ` +
-        `gDNA fragments/bp, saturating at <span class="num">${fmtValue(c.saturation, "g4")}×</span> the bulk. Each region's capture ` +
+      n.innerHTML = `<b>The gDNA landscape holds levels above its bulk</b> of <span class="num">${esc(fmtValue(c.bulk_density, "g4"))}</span> ` +
+        `gDNA fragments/bp, saturating at <span class="num">${esc(fmtValue(c.saturation, "g4"))}×</span> the bulk. Each region's capture ` +
         `efficiency is its own gDNA density read against the bulk, and every <span class="num">em_effective_length</span> ` +
         `the EM reads is scaled by those efficiencies.`;
     } else {
-      n.innerHTML = `<b>The gDNA landscape is one level</b>, its bulk at <span class="num">${fmtValue(c.bulk_density, "g4")}</span> ` +
+      n.innerHTML = `<b>The gDNA landscape is one level</b>, its bulk at <span class="num">${esc(fmtValue(c.bulk_density, "g4"))}</span> ` +
         `gDNA fragments/bp, with nothing enriched above it: every capture efficiency is 1, so every ` +
         `<span class="num">em_effective_length</span> equals <span class="num">effective_length</span>.`;
     }
@@ -450,7 +472,7 @@
     else if ($("orient")) $("orient").textContent = "No read orientation: the library reads as unstranded.";
     if ($("strand-note")) {
       const g = M.strand.contamination_gap, ex = M.strand.exonic_all_spec;
-      $("strand-note").innerHTML = `<b>Protocol: ${M.strand.protocol}.</b> ` +
+      $("strand-note").innerHTML = `<b>Protocol: ${esc(M.strand.protocol)}.</b> ` +
         `The all-exonic model reads <span class="num">${ex.toFixed(3)}</span> vs the spliced model’s <span class="num">${M.strand.spec.toFixed(3)}</span> — a contamination gap of <span class="num">${g.toFixed(4)}</span> (larger ⇒ more unstranded gDNA drag).`;
     }
     flTable();

@@ -37,7 +37,14 @@ def vega_bundle() -> str | None:
 
 def _json_for_script(obj) -> str:
     """JSON-encode for safe embedding inside an inline <script> element."""
-    return json.dumps(obj, allow_nan=False).replace("</", "<\\/")
+    return (
+        json.dumps(obj, allow_nan=False)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
 
 
 SECTIONS = """
@@ -210,10 +217,11 @@ def render_html(model: dict, charts: dict, title: str) -> str:
 
     payload = _json_for_script({"model": model, "charts": charts})
     # Token replace (not str.format) so literal { } in the section HTML/CSS/JS are safe.
-    schema = f"report/{meta.get('schema_version')}" if meta.get("schema_version") else "report"
-    sections = SECTIONS.replace("__VERSION__", str(meta.get("version") or "?")).replace(
-        "__SCHEMA__", schema
+    version = escape(str(meta.get("version") or "?"))
+    schema = escape(
+        f"report/{meta.get('schema_version')}" if meta.get("schema_version") else "report"
     )
+    sections = SECTIONS.replace("__VERSION__", version).replace("__SCHEMA__", schema)
 
     vega_tag = f"<script>{bundle}</script>" if bundle else ""
 

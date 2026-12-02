@@ -16,13 +16,13 @@ from rigel.sim import ReadSimConfig, Scenario
 
 
 @pytest.mark.parametrize(
-    "spec", ["auto", "none", "XS", "ts", "XS,ts", "ts,XS", ("XS",), ("XS", "ts"), ()]
+    "spec", ["auto", "none", "XS", "ts", "XS,ts", "ts,XS", ("XS",), ("XS", "ts")]
 )
 def test_every_documented_tag_spec_is_accepted(spec):
     assert BamScanConfig(sj_strand_tag=spec).sj_strand_tag == spec
 
 
-@pytest.mark.parametrize("spec", ["XZ", "xs", "XS;ts", ("XS", "XZ"), ("auto", "XS")])
+@pytest.mark.parametrize("spec", ["XZ", "xs", "XS;ts", ("XS", "XZ"), ("auto", "XS"), ()])
 def test_an_unknown_tag_spec_is_refused(spec):
     with pytest.raises(ValueError, match="sj_strand_tag"):
         BamScanConfig(sj_strand_tag=spec)

@@ -95,7 +95,10 @@ def hellinger_sq(a: np.ndarray, b: np.ndarray) -> float:
 def size_biased(g: np.ndarray, c: float) -> np.ndarray:
     """``(1 − c) g + c g l / mu_g``, normalised: ``g`` with a fraction ``c`` of its fragments size-biased."""
     L = np.arange(g.size, dtype=np.float64)
-    out = (1.0 - c) * g + c * g * L / float(g @ L)
+    mu = float(g @ L)
+    if c <= 0.0 or mu <= 0.0:
+        return g.copy()
+    out = (1.0 - c) * g + c * g * L / mu
     return out / out.sum()
 
 
@@ -157,12 +160,17 @@ def trust(contrast_sq: float, bound_sq: float) -> float:
 def geometric_path(r: np.ndarray, G: np.ndarray, w: float) -> np.ndarray:
     """``normalize(r^(1−w) G^w)``: exactly ``r`` at ``w = 0`` and exactly ``G`` at ``w = 1``, no logarithm at either
     end. Between them, a length only one law holds keeps the smallest positive double, so no length either law admits
-    becomes impossible."""
+    becomes impossible; when the two supports are disjoint, falls back to the linear mixture ``(1 − w) r + w G`` so
+    both endpoints remain continuous and every supported length stays positive."""
     if w <= 0.0:
         return r.copy()
     if w >= 1.0:
         return G.copy()
     both = (r > 0.0) & (G > 0.0)
+    if not np.any(both):
+        t = (1.0 - w) * r + w * G
+        s = float(t.sum())
+        return t / s if s > 0.0 else np.zeros(r.size, dtype=np.float64)
     log_t = np.full(r.size, -np.inf)
     log_t[both] = (1.0 - w) * np.log(r[both]) + w * np.log(G[both])
     t = np.zeros(r.size)

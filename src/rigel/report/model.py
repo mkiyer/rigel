@@ -8,6 +8,8 @@ table cells are rounded here to bound the page. Every tile cut, table cap and ro
 
 from __future__ import annotations
 
+import pandas as pd
+
 from ..config import CONSTANTS
 from .specs import fl_label
 from .substrate import ReportSubstrate, SubstrateError, SummaryReader
@@ -323,6 +325,11 @@ def _quant(summary: SummaryReader) -> dict:
     return {"pools": pools, "table": table, "rna_share": rna_share, "kpis": kpis}
 
 
+def _text_cell(v) -> str:
+    """A table text cell: missing values render blank rather than literal ``nan`` or ``None``."""
+    return "" if pd.isna(v) else str(v)
+
+
 def _genes(sub: ReportSubstrate) -> dict:
     """The gene table's rows: a gene's RNA is its annotated ``count``, since a nascent span belongs to no gene."""
     qc = CONSTANTS.qc
@@ -343,7 +350,7 @@ def _genes(sub: ReportSubstrate) -> dict:
         "count": lambda v: round(float(v), qc.count_decimals),
         "n_transcripts": int,
     }
-    cols = [[cast.get(name, str)(v) for v in df[name].to_numpy()] for name in GENE_COLUMNS]
+    cols = [[cast.get(name, _text_cell)(v) for v in df[name].to_numpy()] for name in GENE_COLUMNS]
     rows = [list(r) for r in zip(*cols)]
     return {"rows": rows, "total": total, "shown": len(rows), "truncated": truncated}
 

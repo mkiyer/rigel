@@ -85,7 +85,7 @@ def write_quant_outputs(
 
     def _dump(path: Path) -> None:
         with open(path, "w") as f:
-            json.dump(summary, f, indent=2)
+            json.dump(summary, f, indent=2, allow_nan=False)
 
     outputs.publish(summary_path, _dump)
     logging.info(f"[DONE] Summary written to {summary_path}")
@@ -176,7 +176,12 @@ def observable_genome_summary(index) -> dict:
     mask is the reference's unknown bases)."""
     from .index import load_manifest
 
-    record = (load_manifest(index.index_dir) or {}).get("observable") or {}
+    manifest = getattr(index, "manifest", None)
+    if manifest is None:
+        index_dir = getattr(index, "index_dir", None)
+        if index_dir is not None:
+            manifest = load_manifest(index_dir)
+    record = (manifest or {}).get("observable") or {}
     df = index.unobservable_df
     masked = {ref: 0 for ref in index.ref_lengths}
     if df is not None and len(df):

@@ -283,7 +283,7 @@ _AFTER_THE_SCAN = {
     ),
     "a string convergence delta": (
         lambda: EMConfig(convergence_delta="1e-6"),
-        ValueError,
+        TypeError,
         "EMConfig.convergence_delta",
     ),
     # read as all cores, as 0 is, which is not what a negative count asks for
@@ -375,7 +375,7 @@ def test_quant_refuses_an_annotated_bam_that_is_the_input_before_loading_the_ind
     message = str(exited.value.code)
     assert message.startswith(f"Error: The annotated BAM {target} is the input BAM {bam}"), message
     assert bam.read_bytes() == b"the input"
-    assert not any((tmp_path / "out").iterdir())
+    assert not (tmp_path / "out").exists()
 
 
 def test_quant_reports_an_index_it_cannot_load_as_an_error(tmp_path):

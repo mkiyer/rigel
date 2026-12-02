@@ -10,10 +10,11 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from .. import outputs
 from .html import render_html, vega_bundle
 from .model import build_view_model
 from .specs import build_charts
-from .substrate import load_substrate
+from .substrate import SubstrateError, load_substrate
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,16 @@ def build_report(
     Path
         The written HTML file.
     """
+    out_path = Path(out_path) if out_path is not None else Path(output_dir) / outputs.REPORT
+    destination = out_path.resolve()
+    for product in outputs.managed_paths(output_dir):
+        if product.name != outputs.REPORT and (
+            product.resolve() == destination
+            or (out_path.exists() and product.exists() and out_path.samefile(product))
+        ):
+            raise SubstrateError(
+                f"Report destination {out_path} is a quantification product; choose another path."
+            )
     sub = load_substrate(output_dir)
 
     model = build_view_model(sub)
@@ -46,7 +57,6 @@ def build_report(
 
     if title is None:
         title = f"Rigel QC · {model['meta']['sample']}"
-    out_path = Path(out_path) if out_path is not None else Path(output_dir) / "report.html"
 
     if vega_bundle() is None:
         logger.warning(
@@ -56,6 +66,6 @@ def build_report(
 
     html = render_html(model, charts, title)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(html, encoding="utf-8")
+    outputs.publish(out_path, lambda p: p.write_text(html, encoding="utf-8"))
     logger.info("[report] wrote %s (%.0f KB)", out_path, out_path.stat().st_size / 1024)
     return out_path

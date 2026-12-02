@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 def _check_integer(where: str, value, least: int) -> None:
     """Refuse on construction an integer setting the run would otherwise refuse only after the scan, or read as another
     value: one that is not an integer (YAML reads ``1e3`` as a string), or one below ``least``."""
+    if isinstance(value, bool):
+        raise TypeError(f"{where} must be an integer; got {value!r}.")
     try:
         operator.index(value)
     except TypeError:
@@ -90,6 +92,7 @@ class EMConfig:
     n_threads: int = 0
 
     def __post_init__(self):
+        _check_field_types(self)
         if self.mode not in get_args(EMMode):
             raise ValueError(f"Unknown EM mode: {self.mode!r}")
         if self.assignment_mode not in get_args(AssignmentMode):
@@ -104,16 +107,10 @@ class EMConfig:
         # 0 runs the whole budget, as no change falls below it; NaN or a negative threshold would too, silently, and
         # infinity would stop at the first step
         delta = self.convergence_delta
-        if (
-            isinstance(delta, bool)
-            or not isinstance(delta, (int, float))
-            or not 0.0 <= delta < math.inf
-        ):
+        if not 0.0 <= delta < math.inf:
             raise ValueError(
                 f"EMConfig.convergence_delta must be a finite number >= 0; got {delta!r}."
             )
-        # the backstop: a setting of the wrong kind none of the checks above reads
-        _check_field_types(self)
 
 
 # ======================================================================
@@ -156,6 +153,7 @@ class FragmentScoringConfig:
         value = self.pruning_min_posterior
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.0 <= value < 1.0:
             raise ValueError(f"--pruning-min-posterior must be a number in [0, 1), got {value!r}")
+        _check_field_types(self)
 
     @property
     def overhang_log_penalty(self) -> float:
@@ -246,6 +244,11 @@ class BamScanConfig:
     """
 
     def __post_init__(self) -> None:
+        _check_field_types(self)
+        if self.spill_dir is not None and not isinstance(self.spill_dir, (str, os.PathLike)):
+            raise TypeError(
+                f"BamScanConfig.spill_dir must be a path or None; got {self.spill_dir!r}."
+            )
         if self.total_threads < 0:
             raise ValueError(f"BamScanConfig.total_threads must be >= 0; got {self.total_threads}.")
         if self.bgzf_threads is not None and self.bgzf_threads < 0:
@@ -275,20 +278,26 @@ class BamScanConfig:
         _check_integer("BamScanConfig.max_frag_length", self.max_frag_length, 1)
         # the scanner's tag modes; anything else is refused here rather than reinterpreted by the scanner
         tags = self.sj_strand_tag
-        if not isinstance(tags, (str, list, tuple)) or self.sj_tag_spec not in (
-            "auto",
-            "none",
-            "XS",
-            "ts",
-            "XS,ts",
-            "ts,XS",
+        if isinstance(tags, (list, tuple)) and not all(isinstance(t, str) for t in tags):
+            raise TypeError(f"BamScanConfig.sj_strand_tag entries must be strings; got {tags!r}.")
+        if (
+            not isinstance(tags, (str, list, tuple))
+            or tags == ""
+            or (isinstance(tags, (list, tuple)) and (not tags or any(not t for t in tags)))
+            or self.sj_tag_spec
+            not in (
+                "auto",
+                "none",
+                "XS",
+                "ts",
+                "XS,ts",
+                "ts,XS",
+            )
         ):
             raise ValueError(
                 "BamScanConfig.sj_strand_tag must be auto, none, XS, ts, or XS and ts in either order; "
                 f"got {tags!r}."
             )
-        # the backstop: a setting of the wrong kind none of the checks above reads
-        _check_field_types(self)
 
     @property
     def sj_tag_spec(self) -> str:
@@ -387,6 +396,7 @@ class CalibrationConfig:
     intron_departure_prior: float = 0.01
 
     def __post_init__(self) -> None:
+        _check_field_types(self)
         if self.message_policy not in get_args(MessagePolicy):
             raise ValueError(
                 f"unknown message_policy {self.message_policy!r} — expected one of {get_args(MessagePolicy)}"
@@ -416,8 +426,6 @@ class CalibrationConfig:
                 "CalibrationConfig.sweep_logodds_step must be > 0 and no wider than the window "
                 f"(2L = {2.0 * float(self.sweep_logodds_window)}); got {self.sweep_logodds_step}."
             )
-        # the backstop: a setting of the wrong kind none of the checks above reads
-        _check_field_types(self)
 
 
 # ======================================================================
@@ -454,14 +462,13 @@ class IndexConfig:
     end_tolerance: int = 20
 
     def __post_init__(self) -> None:
+        _check_field_types(self)
         if self.feather_compression not in get_args(FeatherCompression):
             raise ValueError(f"Unknown Feather compression: {self.feather_compression!r}")
         if self.gtf_parse_mode not in get_args(GtfParseMode):
             raise ValueError(f"Unknown GTF parse mode: {self.gtf_parse_mode!r}")
         if self.end_tolerance < 0:
             raise ValueError(f"IndexConfig.end_tolerance must be >= 0; got {self.end_tolerance}.")
-        # the backstop: a setting of the wrong kind none of the checks above reads
-        _check_field_types(self)
 
 
 # ======================================================================
@@ -488,6 +495,13 @@ class PipelineConfig:
     emit_locus_stats: bool = False
 
     def __post_init__(self) -> None:
+        _check_field_types(self)
+        if self.annotated_bam_path is not None and not isinstance(
+            self.annotated_bam_path, (str, os.PathLike)
+        ):
+            raise TypeError(
+                f"PipelineConfig.annotated_bam_path must be a path or None; got {self.annotated_bam_path!r}."
+            )
         # the second pass's generator refuses a negative seed
         _check_integer("PipelineConfig.second_pass_seed", self.second_pass_seed, 0)
 
