@@ -173,18 +173,43 @@ struct ReceivedStore {
         return R;
     }
 
-    // The table's first n nodes, as the diagnostics capture keeps them.
+    // The table's first n nodes, as the diagnostics capture keeps them. Absent slots are initialised to canonical
+    // values so reused per-thread arenas never leak prior-block floats into diagnostics.
     ReceivedStore prefix(int n, int K) const {
-        auto head = [](const auto& v, size_t m) { return std::decay_t<decltype(v)>(v.begin(), v.begin() + m); };
-        const size_t nk = static_cast<size_t>(n) * K;
+        const size_t sn = static_cast<size_t>(n);
+        const size_t sk = static_cast<size_t>(K);
+        const size_t nk = sn * sk;
+        const double nan = std::numeric_limits<double>::quiet_NaN();
         ReceivedStore out;
-        out.has_neighbour = head(has_neighbour, n);
-        out.has_composition = head(has_composition, n);
-        out.composition = head(composition, nk);
+        out.has_neighbour.assign(has_neighbour.begin(), has_neighbour.begin() + sn);
+        out.has_composition.assign(has_composition.begin(), has_composition.begin() + sn);
+        out.composition.assign(nk, 0.0);
+        for (size_t i = 0; i < sn; ++i) {
+            if (out.has_composition[i]) {
+                std::copy_n(composition.data() + i * sk, sk, out.composition.data() + i * sk);
+            }
+        }
         for (int l = 0; l < 3; ++l) {
             const Lane& L = lanes[l];
-            out.lanes[l] = Lane{head(L.present, n), head(L.has_witness, n), head(L.profile, nk), head(L.count, n),
-                                head(L.opportunity, n), head(L.rna_count, n), head(L.rna_count_var, n)};
+            Lane& D = out.lanes[l];
+            D.present.assign(L.present.begin(), L.present.begin() + sn);
+            D.has_witness.assign(sn, 0);
+            D.profile.assign(nk, 0.0);
+            D.count.assign(sn, 0.0);
+            D.opportunity.assign(sn, 0.0);
+            D.rna_count.assign(sn, nan);
+            D.rna_count_var.assign(sn, nan);
+            for (size_t i = 0; i < sn; ++i) {
+                if (!D.present[i]) continue;
+                std::copy_n(L.profile.data() + i * sk, sk, D.profile.data() + i * sk);
+                D.count[i] = L.count[i];
+                D.opportunity[i] = L.opportunity[i];
+                D.has_witness[i] = L.has_witness[i];
+                if (D.has_witness[i]) {
+                    D.rna_count[i] = L.rna_count[i];
+                    D.rna_count_var[i] = L.rna_count_var[i];
+                }
+            }
         }
         return out;
     }
@@ -204,12 +229,25 @@ struct CubeStore {
                        opportunity.data(), rho.data(), n};
     }
 
-    // The first d rows.
+    // The first d rows, with absent strand profiles zeroed so reused per-thread arenas stay deterministic.
     CubeStore prefix(int d, int K) const {
-        auto head = [](const auto& v, size_t m) { return std::decay_t<decltype(v)>(v.begin(), v.begin() + m); };
-        const size_t dk = static_cast<size_t>(d) * K;
-        return CubeStore{head(slot, d), head(pos, dk), head(neg, dk), head(total, d), head(opportunity, d),
-                         head(rho, d), head(has_pos, d), head(has_neg, d)};
+        const size_t sd = static_cast<size_t>(d);
+        const size_t sk = static_cast<size_t>(K);
+        const size_t dk = sd * sk;
+        CubeStore out;
+        out.slot.assign(slot.begin(), slot.begin() + sd);
+        out.total.assign(total.begin(), total.begin() + sd);
+        out.opportunity.assign(opportunity.begin(), opportunity.begin() + sd);
+        out.rho.assign(rho.begin(), rho.begin() + sd);
+        out.has_pos.assign(has_pos.begin(), has_pos.begin() + sd);
+        out.has_neg.assign(has_neg.begin(), has_neg.begin() + sd);
+        out.pos.assign(dk, 0.0);
+        out.neg.assign(dk, 0.0);
+        for (size_t r = 0; r < sd; ++r) {
+            if (out.has_pos[r]) std::copy_n(pos.data() + r * sk, sk, out.pos.data() + r * sk);
+            if (out.has_neg[r]) std::copy_n(neg.data() + r * sk, sk, out.neg.data() + r * sk);
+        }
+        return out;
     }
 };
 

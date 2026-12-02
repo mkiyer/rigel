@@ -49,9 +49,16 @@ void psi_cube(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, Vec fg
     const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, fg_ref, fpos_ref, fneg_ref, kappa, lam, gdna, row_logprior,
                        cube_slot, cube_pos, cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total,
                        cube_opportunity, cube_rho, n_tilt);
-    const int K = in.K(), C = in.grid.columns(ambig);
-    if (static_cast<int>(out_psi.shape(1)) != K || static_cast<int>(out_psi.shape(2)) != C)
-        throw std::invalid_argument("psi_cube: the output is not (m, K, columns)");
+    const int m = in.slots(), K = in.K(), C = in.grid.columns(ambig);
+    auto check_cube = [m, K, C](const Cube& a, const char* name) {
+        if (static_cast<int64_t>(a.shape(0)) != m || static_cast<int64_t>(a.shape(1)) != K ||
+            static_cast<int64_t>(a.shape(2)) != C)
+            throw std::invalid_argument(std::string("psi_cube: ") + name + " is not (m, K, columns)");
+    };
+    check_cube(out_psi, "out_psi");
+    check_cube(out_fpos, "out_fpos");
+    check_cube(out_fneg, "out_fneg");
+    check_cube(out_tau, "out_tau");
     std::vector<double> scratch;
     for (int i = 0; i < in.slots(); ++i) {
         const size_t off = sz(i) * K * C;
@@ -314,6 +321,10 @@ nb::object row_of(int K, Fill&& fill) {
 }
 
 void bind_rows(nb::module_& t) {
+    t.def("log_negbinom", &log_negbinom, nb::arg("g"), nb::arg("mu"), nb::arg("size"),
+          "log NegBinom(g; mean mu, size) at continuous g >= 0, cancellation-free through the Poisson limit.");
+    t.def("total_tail", &total_tail, nb::arg("c"), nb::arg("n"),
+          "The Poisson upper tail n * log(c / n) - (c - n) where c >= n, safe for n = 0 and overflowing c.");
     t.def("trigamma", &trigamma, nb::arg("x"), "zeta(2, x), the counting variance's one home.");
     t.def("count_logvar", &count_logvar, nb::arg("n"));
     t.def("row_precision", [](Vec row, Vec lam) { return row_precision(row.data(), lam.data(), K_of(lam)); },

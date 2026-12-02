@@ -95,7 +95,22 @@ void psi_solve(IdxVec slots, Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec al
     const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, fg_ref, fpos_ref, fneg_ref, kappa, lam, gdna, row_logprior,
                        cube_slot, cube_pos, cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total,
                        cube_opportunity, cube_rho, n_tilt);
+    const int64_t m = in.slots();
+    if (static_cast<int64_t>(out_fg.shape(0)) != m || static_cast<int64_t>(out_fpos.shape(0)) != m ||
+        static_cast<int64_t>(out_fneg.shape(0)) != m || static_cast<int64_t>(out_var.shape(0)) != m)
+        throw std::invalid_argument("psi_solve: output arrays must have one entry per slot");
     const int64_t n_sel = static_cast<int64_t>(slots.shape(0));
+    const int64_t* sp = slots.data();
+    std::vector<uint8_t> seen(static_cast<size_t>(m), 0);
+    for (int64_t q = 0; q < n_sel; ++q) {
+        const int64_t i = sp[q];
+        if (i < 0 || i >= m)
+            throw std::invalid_argument("psi_solve: slot index " + std::to_string(i) + " outside [0, " +
+                                        std::to_string(m) + ")");
+        if (seen[static_cast<size_t>(i)])
+            throw std::invalid_argument("psi_solve: duplicate slot index " + std::to_string(i));
+        seen[static_cast<size_t>(i)] = 1;
+    }
     const int T = pool_threads(n_threads, n_sel);
     std::vector<P::Scratch> scratch(T);
     run_tasks(T, n_sel, [&](int64_t q, int tid) {
@@ -121,17 +136,6 @@ struct Background {
     double size;       // the negative binomial size an intron's gDNA is drawn with, finite and positive
     double departure;  // ε, the prior probability that the intron's gDNA is not at the background
 };
-
-// log NegBinom(g; mean μ, size r) at a continuous g ≥ 0
-double log_negbinom(double g, double mu, double size) {
-    mu = std::max(mu, P::ARM_EPS);
-    const double lg_g1 = std::lgamma(g + 1.0);
-    const double r = std::max(size, P::ARM_EPS);
-    const double rpm = r + mu;
-    const double t_r = r * (std::log(r) - std::log(rpm));
-    const double t_g = g * (std::log(mu) - std::log(rpm));
-    return std::lgamma(g + r) - std::lgamma(r) - lg_g1 + t_r + t_g;
-}
 
 // one intron's row over the uniform λ lattice: its gDNA count f_g·C against the background at its opportunity, at each
 // node, and at the background's mode for the node whose cell holds it
@@ -572,12 +576,82 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
                       nb::object background, Vec out_fpos, Vec out_fneg, Vec out_fg, Vec out_var, BoolVec out_has_composition,
                       nb::object atom, nb::object out_atom, nb::object diagnostics, int n_threads) {
     const int64_t n = static_cast<int64_t>(free_pos.shape(0));
-    const int K = static_cast<int>(lam.shape(0)), B = static_cast<int>(blocks.shape(0));
+    check_grid(lam, "solve_blocks");
+    const int K = static_cast<int>(lam.shape(0));
+    if (blocks.shape(1) != 3)
+        throw std::invalid_argument("solve_blocks: blocks must have shape (B, 3)");
+    const int64_t B64 = static_cast<int64_t>(blocks.shape(0));
+    if (B64 > std::numeric_limits<int>::max())
+        throw std::invalid_argument("solve_blocks: block count exceeds int capacity");
+    const int B = static_cast<int>(B64);
     if (n_tilt < 2) throw std::invalid_argument("solve_blocks: the tilt needs at least two nodes");
+    if (!std::isfinite(kappa) || !std::isfinite(disc))
+        throw std::invalid_argument("solve_blocks: kappa and disc must be finite");
     if (policy != rigel::POLICY_SILENT && policy != rigel::POLICY_TRANSFER)
         throw std::invalid_argument("solve_blocks: unknown policy code " + std::to_string(policy));
-    if (static_cast<int>(cnt.shape(1)) != 2 || static_cast<int64_t>(cnt.shape(0)) != n)
-        throw std::invalid_argument("solve_blocks: the counts are (n, 2)");
+    auto check_len = [n](size_t got, const char* name) {
+        if (static_cast<int64_t>(got) != n)
+            throw std::invalid_argument(std::string("solve_blocks: ") + name + " must have length n");
+    };
+    auto check_n2 = [n](const Mat& a, const char* name) {
+        if (static_cast<int64_t>(a.shape(0)) != n || a.shape(1) != 2)
+            throw std::invalid_argument(std::string("solve_blocks: ") + name + " must have shape (n, 2)");
+    };
+    check_len(is_boundary.shape(0), "is_boundary");
+    check_len(is_exon.shape(0), "is_exon");
+    check_len(free_neg.shape(0), "free_neg");
+    check_len(exon_pos.shape(0), "exon_pos");
+    check_len(exon_neg.shape(0), "exon_neg");
+    check_len(terminal.shape(0), "terminal");
+    check_len(left.shape(0), "left");
+    check_len(right.shape(0), "right");
+    check_len(flags.shape(0), "flags");
+    check_len(eff_gdna.shape(0), "eff_gdna");
+    check_len(eff_rna.shape(0), "eff_rna");
+    check_len(belief_fpos.shape(0), "belief_fpos");
+    check_len(belief_fneg.shape(0), "belief_fneg");
+    check_len(belief_fg.shape(0), "belief_fg");
+    check_len(out_fpos.shape(0), "out_fpos");
+    check_len(out_fneg.shape(0), "out_fneg");
+    check_len(out_fg.shape(0), "out_fg");
+    check_len(out_var.shape(0), "out_var");
+    check_len(out_has_composition.shape(0), "out_has_composition");
+    check_n2(cnt, "cnt");
+    check_n2(spliced, "spliced");
+    check_n2(sj_count, "sj_count");
+    check_n2(sj_count_lo, "sj_count_lo");
+    check_n2(sj_count_hi, "sj_count_hi");
+    check_n2(route_rate_lo, "route_rate_lo");
+    check_n2(route_rate_hi, "route_rate_hi");
+    const int64_t* lp = left.data();
+    const int64_t* rp = right.data();
+    for (int64_t i = 0; i < n; ++i) {
+        if (lp[i] < -1 || lp[i] >= n || rp[i] < -1 || rp[i] >= n)
+            throw std::invalid_argument("solve_blocks: neighbour index outside [-1, n) at slot " + std::to_string(i));
+        if (lp[i] == i || rp[i] == i)
+            throw std::invalid_argument("solve_blocks: self-loop neighbour at slot " + std::to_string(i));
+    }
+    const int64_t* bl = blocks.data();
+    std::vector<std::pair<int64_t, int64_t>> owned;
+    owned.reserve(static_cast<size_t>(B));
+    for (int q = 0; q < B; ++q) {
+        const int64_t start = bl[3 * q], stop = bl[3 * q + 1], end = bl[3 * q + 2];
+        if (start < 0 || start > stop || stop > end || end > n)
+            throw std::invalid_argument("solve_blocks: invalid block bounds [" + std::to_string(start) + ", " +
+                                        std::to_string(stop) + ", " + std::to_string(end) + ") for n=" +
+                                        std::to_string(n));
+        if (end - start > std::numeric_limits<int>::max())
+            throw std::invalid_argument("solve_blocks: block length exceeds int capacity");
+        if (start < stop) owned.emplace_back(start, stop);
+    }
+    std::sort(owned.begin(), owned.end());
+    for (size_t i = 1; i < owned.size(); ++i) {
+        if (owned[i].first < owned[i - 1].second)
+            throw std::invalid_argument("solve_blocks: overlapping block write ranges [" +
+                                        std::to_string(owned[i - 1].first) + ", " +
+                                        std::to_string(owned[i - 1].second) + ") and [" +
+                                        std::to_string(owned[i].first) + ", " + std::to_string(owned[i].second) + ")");
+    }
     P::Arm curve;  // the fitted gDNA arm's curve, or none
     const std::vector<Vec> arm = arm_tuple(gdna, 2, "solve_blocks");
     if (!arm.empty()) {
@@ -591,6 +665,8 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
         if (nb::len(t) != 3)
             throw std::invalid_argument("solve_blocks: the background is None or (log_rate, size, departure)");
         bg = Background{nb::cast<double>(t[0]), nb::cast<double>(t[1]), nb::cast<double>(t[2])};
+        if (!std::isfinite(bg.log_rate))
+            throw std::invalid_argument("solve_blocks: the background's log_rate must be finite");
         if (!(bg.departure > 0.0 && bg.departure < 1.0))
             throw std::invalid_argument("solve_blocks: the background's departure prior is in (0, 1)");
         if (!(std::isfinite(bg.size) && bg.size > 0.0))
@@ -601,9 +677,18 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
     const bool want_capture = !diagnostics.is_none();
     if (want_capture) {
         nb::dict cd = nb::cast<nb::dict>(diagnostics);
-        out.fg_loc = exact<Vec>(cd["fg_loc"]).data();
-        out.tau_lam = exact<Vec>(cd["tau_lam"]).data();
-        out.lam_rows = cd["lam_rows"].is_none() ? nullptr : exact<Mat>(cd["lam_rows"]).data();
+        Vec fg_loc_arr = exact<Vec>(cd["fg_loc"]);
+        Vec tau_lam_arr = exact<Vec>(cd["tau_lam"]);
+        check_len(fg_loc_arr.shape(0), "diagnostics['fg_loc']");
+        check_len(tau_lam_arr.shape(0), "diagnostics['tau_lam']");
+        out.fg_loc = fg_loc_arr.data();
+        out.tau_lam = tau_lam_arr.data();
+        if (!cd["lam_rows"].is_none()) {
+            Mat lam_rows_arr = exact<Mat>(cd["lam_rows"]);
+            if (static_cast<int64_t>(lam_rows_arr.shape(0)) != n || static_cast<int64_t>(lam_rows_arr.shape(1)) != K)
+                throw std::invalid_argument("solve_blocks: diagnostics['lam_rows'] must have shape (n, K)");
+            out.lam_rows = lam_rows_arr.data();
+        }
     }
     // the atom's two arrays are the caller's own, one value per slot: the kernel keeps the one's data and writes into
     // the other
@@ -622,7 +707,6 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
                   left.data(), right.data(), Belief{belief_fpos.data(), belief_fneg.data(), belief_fg.data()},
                   kappa, disc, lam.data(), K, policy, rho_gdna, rho_rna, split_live, &grid, want_capture, bg_ptr,
                   per_slot(atom), per_slot(out_atom)};
-    const int64_t* bl = blocks.data();
     std::vector<BlockResult> results(B);
     const int T = pool_threads(n_threads, B);
     std::vector<Arena> arenas(T);

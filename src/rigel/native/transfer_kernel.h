@@ -318,14 +318,14 @@ inline void terminus_rules(const Chain& c, FacesOut& F, Scratch& S) {
         const double density_b = c.n_u[b] / c.a_g[b];
         const double total_b = c.n_u[b] + c.n_s[b];
         const double total_i = total_b + (ex_side == i ? flux_b : 0.0);
-        const double r = (c.n_u[i] / c.a_g[i]) / (total_i / c.a_g[b]);
-        const double lr = std::log(r);
+        const double log_dens_i = std::log(c.n_u[i]) - std::log(c.a_g[i]);
+        const double lr = log_dens_i - (std::log(total_i) - std::log(c.a_g[b]));
         double v_pair = std::max(0.0, lr * lr - (1.0 / c.n_u[i] + 1.0 / total_i));
-        const double r_mode = (c.n_u[i] / c.a_g[i]) / (total_b / c.a_g[b]);
+        const double log_r_mode = log_dens_i - (std::log(total_b) - std::log(c.a_g[b]));
         if (c.has_own[b] && c.has_own[i]) {
             double f_b, v_b, f_i, v_i;
             if (c.strand_mode(b, f_b, v_b) && c.strand_mode(i, f_i, v_i)) {
-                const double f_pred = std::min(f_b / r_mode, 1.0 - FRACTION_EDGE);
+                const double f_pred = std::clamp(f_b * std::exp(-log_r_mode), FRACTION_EDGE, 1.0 - FRACTION_EDGE);
                 const double d = std::log(f_i / (1.0 - f_i)) - std::log(f_pred / (1.0 - f_pred));
                 v_pair += std::max(0.0, d * d - (v_b + v_i + 1.0 / c.n_u[i] + 1.0 / total_b));
             }
