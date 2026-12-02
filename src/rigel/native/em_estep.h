@@ -33,8 +33,8 @@ struct EmEquivClass {
     std::vector<double>  wt_flat;    // n*k coverage shares: each unit's coverage weights normalised over its
                                      // candidates (the intergenic slot excluded), summed over the units a row holds
     std::vector<double>  row_units;  // n: the units each row stands for
-    int n;  // number of distinct rows in this class
-    int k;  // number of components per unit
+    int64_t n;  // number of distinct rows in this class
+    int k;      // number of components per unit
 };
 
 // The 64-bit FNV-1a hash (Fowler–Noll–Vo): it starts at the offset basis and folds in one word per step.
@@ -69,66 +69,70 @@ inline uint64_t row_hash(const float* row, int k) {
 // classes' distinct rows are held.
 template <class Rows>
 inline std::vector<EmEquivClass> build_equiv_classes(const Rows& rows, int ig_idx) {
-    const int n_units = rows.n_units();
+    const int64_t n_units = rows.n_units();
     if (n_units == 0) return {};
 
     std::vector<LocalCandidate> buf;
-    std::unordered_map<std::vector<int32_t>, std::vector<int>, VecHash> class_map;
+    std::unordered_map<std::vector<int32_t>, std::vector<int32_t>, VecHash> class_map;
     class_map.reserve(static_cast<size_t>(n_units));
-    for (int u = 0; u < n_units; ++u) {
+    for (int64_t u = 0; u < n_units; ++u) {
         const int k = rows(u, buf);
         if (k == 0) continue;
         std::vector<int32_t> key(static_cast<size_t>(k));
-        for (int j = 0; j < k; ++j) key[j] = buf[j].local_comp;
-        class_map[std::move(key)].push_back(u);
+        for (int j = 0; j < k; ++j) key[static_cast<size_t>(j)] = buf[static_cast<size_t>(j)].local_comp;
+        class_map[std::move(key)].push_back(static_cast<int32_t>(u));
     }
 
     std::vector<EmEquivClass> result;
     result.reserve(class_map.size());
-    std::unordered_map<uint64_t, std::vector<int>> rows_by_hash;
+    std::unordered_map<uint64_t, std::vector<int32_t>> rows_by_hash;
     std::vector<double> share;
     std::vector<float> ll_row;
     for (auto& [key, unit_list] : class_map) {
         const int k = static_cast<int>(key.size());
+        const size_t stride = static_cast<size_t>(k);
         EmEquivClass ec;
         ec.comp_idx = key;
         ec.k = k;
-        ec.ll_flat.reserve(unit_list.size() * static_cast<size_t>(k));
-        ec.wt_flat.reserve(unit_list.size() * static_cast<size_t>(k));
+        ec.ll_flat.reserve(unit_list.size() * stride);
+        ec.wt_flat.reserve(unit_list.size() * stride);
         rows_by_hash.clear();
-        share.assign(static_cast<size_t>(k), 0.0);
-        ll_row.resize(static_cast<size_t>(k));
-        int n = 0;
-        for (int u : unit_list) {
-            rows(u, buf);
-            for (int j = 0; j < k; ++j) ll_row[j] = static_cast<float>(buf[j].log_lik);
+        share.assign(stride, 0.0);
+        ll_row.resize(stride);
+        int64_t n = 0;
+        for (int32_t u : unit_list) {
+            rows(static_cast<int64_t>(u), buf);
+            for (int j = 0; j < k; ++j)
+                ll_row[static_cast<size_t>(j)] = static_cast<float>(buf[static_cast<size_t>(j)].log_lik);
             const float* ll = ll_row.data();
             // the unit's coverage weights normalised over its candidates, the intergenic slot excluded
             double row_sum = 0.0;
             for (int j = 0; j < k; ++j)
-                if (key[j] != ig_idx) row_sum += buf[j].cov_wt;
+                if (key[static_cast<size_t>(j)] != ig_idx) row_sum += buf[static_cast<size_t>(j)].cov_wt;
             const double inv_row_sum = 1.0 / (row_sum == 0.0 ? 1.0 : row_sum);
             for (int j = 0; j < k; ++j)
-                share[j] = key[j] == ig_idx ? 0.0 : buf[j].cov_wt * inv_row_sum;
+                share[static_cast<size_t>(j)] =
+                    key[static_cast<size_t>(j)] == ig_idx ? 0.0 : buf[static_cast<size_t>(j)].cov_wt * inv_row_sum;
 
             auto& bucket = rows_by_hash[row_hash(ll, k)];
-            int row = -1;
-            for (int r : bucket) {
-                if (std::memcmp(ec.ll_flat.data() + static_cast<size_t>(r) * k, ll, sizeof(float) * k) == 0) {
+            int64_t row = -1;
+            for (int32_t r : bucket) {
+                if (std::memcmp(ec.ll_flat.data() + static_cast<size_t>(r) * stride, ll,
+                                sizeof(float) * stride) == 0) {
                     row = r;
                     break;
                 }
             }
             if (row < 0) {
                 row = n++;
-                bucket.push_back(row);
+                bucket.push_back(static_cast<int32_t>(row));
                 ec.ll_flat.insert(ec.ll_flat.end(), ll, ll + k);
                 ec.wt_flat.insert(ec.wt_flat.end(), share.begin(), share.end());
                 ec.row_units.push_back(1.0);
             } else {
-                double* wt = ec.wt_flat.data() + static_cast<size_t>(row) * k;
-                for (int j = 0; j < k; ++j) wt[j] += share[j];
-                ec.row_units[row] += 1.0;
+                double* wt = ec.wt_flat.data() + static_cast<size_t>(row) * stride;
+                for (int j = 0; j < k; ++j) wt[j] += share[static_cast<size_t>(j)];
+                ec.row_units[static_cast<size_t>(row)] += 1.0;
             }
         }
         ec.n = n;
@@ -155,7 +159,8 @@ inline double exp_shifted_sum(double* row, int k, double max_val) {
         const float64x2_t max_v = vdupq_n_f64(max_val);
         const float64x2_t cutoff_v = vdupq_n_f64(rigel::detail::EXP_CUTOFF);
         const float64x2_t zero_v = vdupq_n_f64(0.0);
-        for (; j + 2 <= k; j += 2) {
+        const int neon_end = k - 1;
+        for (; j < neon_end; j += 2) {
             float64x2_t v = vld1q_f64(row + j);
             v = vsubq_f64(v, max_v);
             uint64x2_t mask = vcltq_f64(v, cutoff_v);
@@ -256,7 +261,8 @@ struct Ops {
 struct EStepScratch {
     std::vector<double> row, weight, sum, carry;
     explicit EStepScratch(int k_max = 0)
-        : row(static_cast<size_t>(k_max) * ESTEP_ROW_GROUP), weight(static_cast<size_t>(k_max)),
+        : row(static_cast<size_t>(k_max) * static_cast<size_t>(ESTEP_ROW_GROUP)),
+          weight(static_cast<size_t>(k_max)),
           sum(weight.size()), carry(weight.size()) {}
 };
 
@@ -275,6 +281,12 @@ inline
 void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col_sums, EStepScratch& scratch) {
     static_assert(W == 1 || !RIGEL_HAS_NEON, "NEON builds run the E-step's NEON code, at W = 1");
     const int k = ec.k;
+    if (k <= 0) return;
+    if (ec.n <= 0) {
+        std::fill(col_sums, col_sums + k, 0.0);
+        return;
+    }
+    const size_t stride = static_cast<size_t>(k);
     const float* ll = ec.ll_flat.data();
     const int32_t* cidx = ec.comp_idx.data();
     double* w = scratch.weight.data();
@@ -291,7 +303,8 @@ void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col
 #if !RIGEL_HAS_NEON
         if constexpr (W > 1) {
             using V = estep_lanes::Ops<W>;
-            for (; j + W <= k; j += W) {
+            const int k_vec = k - (k % W);
+            for (; j < k_vec; j += W) {
                 const typename V::d s = V::load(sum + j);
                 const typename V::d y = V::load(row + j) * V::splat(scale) - V::load(carry + j);
                 const typename V::d t = s + y;
@@ -309,7 +322,7 @@ void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col
     };
     if constexpr (W == 1) {
         double* row = scratch.row.data();
-        for (int i = 0; i < ec.n; ++i, ll += k) {
+        for (int64_t i = 0; i < ec.n; ++i, ll += stride) {
             double max_val = NEG_INF;
             for (int j = 0; j < k; ++j) {
                 const double val = static_cast<double>(ll[j]) + w[j];
@@ -318,7 +331,8 @@ void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col
             }
             if (max_val == NEG_INF) continue;
             const double row_sum = exp_shifted_sum(row, k, max_val);
-            if (row_sum > 0.0 && std::isfinite(row_sum)) kahan(row, ec.row_units[i] / row_sum);
+            if (row_sum > 0.0 && std::isfinite(row_sum))
+                kahan(row, ec.row_units[static_cast<size_t>(i)] / row_sum);
         }
     } else {
 #if !RIGEL_HAS_NEON
@@ -326,12 +340,12 @@ void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col
         constexpr int R = ESTEP_ROW_GROUP;
         const int kw = k - k % W;
         double* rows[R];
-        for (int r = 0; r < R; ++r) rows[r] = scratch.row.data() + static_cast<size_t>(r) * k;
-        for (int i0 = 0; i0 < ec.n; i0 += R) {
-            const int nr = std::min(R, ec.n - i0);
+        for (int r = 0; r < R; ++r) rows[r] = scratch.row.data() + static_cast<size_t>(r) * stride;
+        for (int64_t i0 = 0; i0 < ec.n; i0 += R) {
+            const int nr = static_cast<int>(std::min<int64_t>(R, ec.n - i0));
             double max_val[R];
             for (int r = 0; r < nr; ++r) {
-                const float* lr = ll + static_cast<size_t>(i0 + r) * k;
+                const float* lr = ll + static_cast<size_t>(i0 + r) * stride;
                 double* row = rows[r];
                 double mx = NEG_INF;
                 int j = 0;
@@ -369,7 +383,7 @@ void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col
             for (int r = 0; r < nr; ++r) {
                 if (max_val[r] == NEG_INF) continue;
                 if (row_sum[r] > 0.0 && std::isfinite(row_sum[r]))
-                    kahan(rows[r], ec.row_units[i0 + r] / row_sum[r]);
+                    kahan(rows[r], ec.row_units[static_cast<size_t>(i0 + r)] / row_sum[r]);
             }
         }
 #endif
@@ -416,8 +430,8 @@ public:
     EStep(const std::vector<EmEquivClass>& ec_data, ThreadPool* pool)
         : ec_data_(ec_data), pool_(pool), slot_(ec_data.size() + 1, 0)
     {
-        const int n_ec = static_cast<int>(ec_data.size());
-        for (int i = 0; i < n_ec; ++i) slot_[i + 1] = slot_[i] + static_cast<size_t>(ec_data[i].k);
+        const size_t n_ec = ec_data.size();
+        for (size_t i = 0; i < n_ec; ++i) slot_[i + 1] = slot_[i] + static_cast<size_t>(ec_data[i].k);
         sums_.resize(slot_[n_ec]);
         int k_max = 0;
         for (const auto& ec : ec_data) k_max = std::max(k_max, ec.k);
@@ -430,31 +444,36 @@ public:
 
     // Adds the posteriors' column sums into em_totals [n_components], zeroed by the caller.
     void run(const double* log_weights, double* em_totals) {
-        const int n_ec = static_cast<int>(ec_data_.size());
-        auto run_class = [&](int i, int tid) {
-            em_step_kernel(ec_data_[i], log_weights, sums_.data() + slot_[i], scratch_[tid]);
+        const size_t n_ec = ec_data_.size();
+        auto run_class = [&](size_t i, int tid) {
+            em_step_kernel(ec_data_[i], log_weights, sums_.data() + slot_[i], scratch_[static_cast<size_t>(tid)]);
         };
-        auto add_class = [&](int i) {
+        auto add_class = [&](size_t i) {
             const int32_t* cidx = ec_data_[i].comp_idx.data();
             const double* s = sums_.data() + slot_[i];
             for (int j = 0; j < ec_data_[i].k; ++j) em_totals[cidx[j]] += s[j];
         };
         if (pool_) {
             pool_->run_parallel([&](int tid) {
-                for (int c = thread_start_[tid]; c < thread_start_[tid + 1]; ++c) run_class(thread_classes_[c], tid);
+                const size_t t = static_cast<size_t>(tid);
+                for (size_t c = thread_start_[t]; c < thread_start_[t + 1]; ++c)
+                    run_class(thread_classes_[c], tid);
             });
             // each component's slots in class order, its total formed as add_class forms it, a range of components to
             // a thread
             pool_->run_parallel([&](int tid) {
-                for (int c = comp_start_[tid]; c < comp_start_[tid + 1]; ++c) {
+                const size_t t = static_cast<size_t>(tid);
+                for (int c = comp_start_[t]; c < comp_start_[t + 1]; ++c) {
+                    const size_t c_idx = static_cast<size_t>(c);
                     double total = em_totals[c];
-                    for (int64_t i = comp_offsets_[c]; i < comp_offsets_[c + 1]; ++i) total += sums_[comp_slots_[i]];
+                    for (int64_t i = comp_offsets_[c_idx]; i < comp_offsets_[c_idx + 1]; ++i)
+                        total += sums_[static_cast<size_t>(comp_slots_[static_cast<size_t>(i)])];
                     em_totals[c] = total;
                 }
             });
         } else {
             // The same additions in the same order, each class's while its slot is still in cache.
-            for (int i = 0; i < n_ec; ++i) {
+            for (size_t i = 0; i < n_ec; ++i) {
                 run_class(i, 0);
                 add_class(i);
             }
@@ -464,23 +483,23 @@ public:
 private:
     // The classes dealt heaviest first, each to the thread with the least work so far.
     void deal_classes() {
-        const int n_ec = static_cast<int>(ec_data_.size());
-        auto work = [&](int i) { return static_cast<int64_t>(ec_data_[i].n) * ec_data_[i].k; };
-        std::vector<int> order(static_cast<size_t>(n_ec));
-        std::iota(order.begin(), order.end(), 0);
+        const size_t n_ec = ec_data_.size();
+        auto work = [&](size_t i) { return ec_data_[i].n * static_cast<int64_t>(ec_data_[i].k); };
+        std::vector<size_t> order(n_ec);
+        std::iota(order.begin(), order.end(), static_cast<size_t>(0));
         std::sort(order.begin(), order.end(),
-                  [&](int a, int b) { return work(a) != work(b) ? work(a) > work(b) : a < b; });
+                  [&](size_t a, size_t b) { return work(a) != work(b) ? work(a) > work(b) : a < b; });
         const int n_threads = pool_->n_threads();
         std::vector<int64_t> load(static_cast<size_t>(n_threads), 0);
-        std::vector<std::vector<int>> dealt(static_cast<size_t>(n_threads));
-        for (int i : order) {
-            const int t = static_cast<int>(std::min_element(load.begin(), load.end()) - load.begin());
+        std::vector<std::vector<size_t>> dealt(static_cast<size_t>(n_threads));
+        for (size_t i : order) {
+            const size_t t = static_cast<size_t>(std::min_element(load.begin(), load.end()) - load.begin());
             dealt[t].push_back(i);
             load[t] += work(i);
         }
         thread_start_.assign(static_cast<size_t>(n_threads) + 1, 0);
-        for (int t = 0; t < n_threads; ++t) {
-            thread_start_[t + 1] = thread_start_[t] + static_cast<int>(dealt[t].size());
+        for (size_t t = 0; t < static_cast<size_t>(n_threads); ++t) {
+            thread_start_[t + 1] = thread_start_[t] + dealt[t].size();
             thread_classes_.insert(thread_classes_.end(), dealt[t].begin(), dealt[t].end());
         }
     }
@@ -493,21 +512,25 @@ private:
             for (int32_t c : ec.comp_idx) n_comp = std::max(n_comp, c + 1);
         comp_offsets_.assign(static_cast<size_t>(n_comp) + 1, 0);
         for (const auto& ec : ec_data_)
-            for (int32_t c : ec.comp_idx) ++comp_offsets_[c + 1];
-        for (int c = 0; c < n_comp; ++c) comp_offsets_[c + 1] += comp_offsets_[c];
-        comp_slots_.resize(static_cast<size_t>(comp_offsets_[n_comp]));
+            for (int32_t c : ec.comp_idx) ++comp_offsets_[static_cast<size_t>(c) + 1];
+        for (int c = 0; c < n_comp; ++c)
+            comp_offsets_[static_cast<size_t>(c) + 1] += comp_offsets_[static_cast<size_t>(c)];
+        comp_slots_.resize(static_cast<size_t>(comp_offsets_[static_cast<size_t>(n_comp)]));
         std::vector<int64_t> at(comp_offsets_.begin(), comp_offsets_.end() - 1);
         for (size_t i = 0; i < ec_data_.size(); ++i)
             for (int j = 0; j < ec_data_[i].k; ++j)
-                comp_slots_[at[ec_data_[i].comp_idx[j]]++] = static_cast<int64_t>(slot_[i]) + j;
+                comp_slots_[static_cast<size_t>(
+                    at[static_cast<size_t>(ec_data_[i].comp_idx[static_cast<size_t>(j)])]++)] =
+                    static_cast<int64_t>(slot_[i]) + static_cast<int64_t>(j);
         const int n_threads = pool_->n_threads();
-        const int64_t total = comp_offsets_[n_comp];
+        const int64_t total = comp_offsets_[static_cast<size_t>(n_comp)];
         comp_start_.assign(static_cast<size_t>(n_threads) + 1, n_comp);
         comp_start_[0] = 0;
-        for (int t = 1; t < n_threads; ++t)
-            comp_start_[t] = static_cast<int>(
-                std::lower_bound(comp_offsets_.begin(), comp_offsets_.end(), total * t / n_threads) -
-                comp_offsets_.begin());
+        for (int t = 1; t < n_threads; ++t) {
+            const int64_t share = (total / n_threads) * t + (total % n_threads) * static_cast<int64_t>(t) / n_threads;
+            comp_start_[static_cast<size_t>(t)] = static_cast<int>(
+                std::lower_bound(comp_offsets_.begin(), comp_offsets_.end(), share) - comp_offsets_.begin());
+        }
     }
 
     const std::vector<EmEquivClass>& ec_data_;
@@ -519,8 +542,8 @@ private:
     std::vector<double> sums_;
     std::vector<EStepScratch> scratch_;   // one per thread
     // threaded only: thread t runs thread_classes_[thread_start_[t], thread_start_[t + 1])
-    std::vector<int> thread_start_;
-    std::vector<int> thread_classes_;
+    std::vector<size_t> thread_start_;
+    std::vector<size_t> thread_classes_;
 };
 
 // Σ_units logsumexp_c(log_weights[c] + log_lik_{u,c}): the EM objective's data term, which ranks two converged
@@ -529,19 +552,22 @@ inline double marginal_data_loglik(const std::vector<EmEquivClass>& ec_data, con
     double total = 0.0;
     for (const auto& ec : ec_data) {
         const int k = ec.k;
+        if (k <= 0 || ec.n <= 0) continue;
+        const size_t stride = static_cast<size_t>(k);
         const float* ll = ec.ll_flat.data();
         const int32_t* cidx = ec.comp_idx.data();
-        for (int i = 0; i < ec.n; ++i) {
-            double mx = static_cast<double>(ll[i * k]) + log_weights[cidx[0]];
+        for (int64_t i = 0; i < ec.n; ++i) {
+            const float* row_ll = ll + static_cast<size_t>(i) * stride;
+            double mx = static_cast<double>(row_ll[0]) + log_weights[cidx[0]];
             for (int j = 1; j < k; ++j) {
-                double v = static_cast<double>(ll[i * k + j]) + log_weights[cidx[j]];
+                double v = static_cast<double>(row_ll[j]) + log_weights[cidx[j]];
                 if (v > mx) mx = v;
             }
             if (!(mx > NEG_INF)) continue;  // no component can emit it
             double s = 0.0;
             for (int j = 0; j < k; ++j)
-                s += std::exp((static_cast<double>(ll[i * k + j]) + log_weights[cidx[j]]) - mx);
-            total += ec.row_units[i] * (mx + std::log(s));
+                s += std::exp((static_cast<double>(row_ll[j]) + log_weights[cidx[j]]) - mx);
+            total += ec.row_units[static_cast<size_t>(i)] * (mx + std::log(s));
         }
     }
     return total;

@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <ratio>
@@ -51,12 +52,12 @@ using hrclock = std::chrono::steady_clock;
 struct LocusProfile {
     int locus_idx = -1;
     int n_transcripts = 0;
-    int n_units = 0;
+    int64_t n_units = 0;
     int n_components = 0;        // n_t + 1, or n_t + 2 with the intergenic term
-    int n_equiv_classes = 0;
+    int64_t n_equiv_classes = 0;
     int64_t ec_total_elements = 0; // sum of n*k across all ECs: the E-step's entries, each distinct row once
     int max_ec_width = 0;        // max k across ECs
-    int max_ec_depth = 0;        // max n (distinct rows) across ECs
+    int64_t max_ec_depth = 0;    // max n (distinct rows) across ECs
     int estep_threads_used = 0;
     bool is_mega_locus = false;
     SquaremStats squarem;
@@ -69,9 +70,9 @@ struct LocusProfile {
     double extract_us = 0.0, build_ec_us = 0.0, warm_start_us = 0.0, squarem_us = 0.0, assign_us = 0.0, total_us = 0.0;
 
     void describe_classes(const std::vector<EmEquivClass>& ec_data) {
-        n_equiv_classes = static_cast<int>(ec_data.size());
+        n_equiv_classes = static_cast<int64_t>(ec_data.size());
         for (const auto& ec : ec_data) {
-            ec_total_elements += static_cast<int64_t>(ec.n) * ec.k;
+            ec_total_elements += ec.n * static_cast<int64_t>(ec.k);
             max_ec_width = std::max(max_ec_width, ec.k);
             max_ec_depth = std::max(max_ec_depth, ec.n);
         }
@@ -153,17 +154,22 @@ std::vector<PartitionView> read_partitions(nb::list partitions, nb::list locus_t
         const auto gdna_log_liks = nb::cast<f32>(field("gdna_log_liks"), false);
         const auto intergenic_log_liks = nb::cast<f32>(field("intergenic_log_liks"), false);
         const auto transcripts = nb::cast<i32>(locus_transcript_indices[i], false);
-        const int64_t n_units = static_cast<int64_t>(offsets.shape(0)) - 1;
-        if (n_units < 1) refuse("holds no unit");
+        if (offsets.shape(0) < 2) refuse("holds no unit");
+        const size_t units = offsets.shape(0) - 1;
+        if (units > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+            refuse("holds more units than the int32 per-locus index limit");
+        const int64_t n_units = static_cast<int64_t>(units);
         const int64_t* off = offsets.data();
         if (off[0] != 0) refuse("has offsets that do not start at 0");
-        for (int64_t u = 0; u < n_units; ++u)
+        constexpr int64_t max_unit_candidates = static_cast<int64_t>(std::numeric_limits<int>::max()) - 2;
+        for (int64_t u = 0; u < n_units; ++u) {
             if (off[u + 1] < off[u]) refuse("has offsets that fall");
+            if (off[u + 1] - off[u] > max_unit_candidates) refuse("has a unit with too many candidates");
+        }
         const size_t n_candidates = static_cast<size_t>(off[n_units]);
         if (t_indices.shape(0) != n_candidates || log_liks.shape(0) != n_candidates ||
             coverage_wts.shape(0) != n_candidates || count_cols.shape(0) != n_candidates)
             refuse("has a candidate array whose length is not its offsets' last");
-        const size_t units = static_cast<size_t>(n_units);
         if (gdna_excluded.shape(0) != units || gdna_log_liks.shape(0) != units || intergenic_log_liks.shape(0) != units)
             refuse("has a unit array whose length is not its unit count");
         for (size_t k = 0; k < transcripts.shape(0); ++k) {
@@ -193,7 +199,7 @@ std::vector<PartitionView> read_partitions(nb::list partitions, nb::list locus_t
         v.gdna_excluded = gdna_excluded.data();
         v.gdna_log_liks = gdna_log_liks.data();
         v.intergenic_log_liks = intergenic_log_liks.data();
-        v.n_units = static_cast<int>(n_units);
+        v.n_units = n_units;
         v.n_candidates = off[n_units];
         v.transcript_indices = transcripts.data();
         v.n_transcripts = static_cast<int>(transcripts.shape(0));
@@ -222,15 +228,23 @@ std::vector<int> schedule_loci(const std::vector<PartitionView>& views, int n_th
     std::vector<int64_t> work(static_cast<size_t>(n_loci));
     int64_t total_work = 0;
     for (int li = 0; li < n_loci; ++li) {
-        work[li] = static_cast<int64_t>(views[li].n_transcripts) * static_cast<int64_t>(views[li].n_units);
-        total_work += work[li];
+        const size_t idx = static_cast<size_t>(li);
+        work[idx] = static_cast<int64_t>(views[idx].n_transcripts) * views[idx].n_units;
+        if (work[idx] > std::numeric_limits<int64_t>::max() - total_work) {
+            total_work = std::numeric_limits<int64_t>::max();
+        } else {
+            total_work += work[idx];
+        }
     }
     std::vector<int> order(static_cast<size_t>(n_loci));
     std::iota(order.begin(), order.end(), 0);
-    std::sort(order.begin(), order.end(), [&](int a, int b) { return work[a] > work[b]; });
-    const int64_t fair_share = (n_threads > 1 && total_work > 0) ? total_work / n_threads : total_work + 1;
+    std::sort(order.begin(), order.end(),
+              [&](int a, int b) { return work[static_cast<size_t>(a)] > work[static_cast<size_t>(b)]; });
     mega_end = 0;
-    while (mega_end < n_loci && work[order[mega_end]] >= fair_share) ++mega_end;
+    if (n_threads <= 1 || total_work <= 0) return order;
+    const int64_t fair_share = total_work / n_threads;
+    while (mega_end < n_loci && work[static_cast<size_t>(order[static_cast<size_t>(mega_end)])] >= fair_share)
+        ++mega_end;
     return order;
 }
 
@@ -250,7 +264,7 @@ struct BatchEM {
     double log_intergenic_rate;
     bool emit_locus_stats;
     AssignmentSinks sinks;
-    std::vector<int> unit_offsets;   // each locus's first unit in the per-unit annotation
+    std::vector<int64_t> unit_offsets;   // each locus's first unit in the per-unit annotation
     std::vector<double> locus_rna, locus_gdna, locus_ig;
     std::vector<LocusProfile> profiles;
 
@@ -261,20 +275,21 @@ struct BatchEM {
     void solve(int li, LocusScratch& scratch, ThreadPool* pool, bool mega) {
         auto now = [&] { return emit_locus_stats ? hrclock::now() : hrclock::time_point{}; };
         const auto t0 = now();
-        const PartitionView& pv = views[li];
+        const size_t l_idx = static_cast<size_t>(li);
+        const PartitionView& pv = views[l_idx];
         LocusSubProblem& sub = scratch.sub;
-        extract_locus_sub_problem(sub, pv, gdna_eff_len[li], t_unambig_totals.data(), t_eff_len, t_rna_prior_weight);
+        extract_locus_sub_problem(sub, pv, gdna_eff_len[l_idx], t_unambig_totals.data(), t_eff_len, t_rna_prior_weight);
         const LocusRows rows(sub, pv, scratch.local_map);
         const auto t_extract = now();
         const IntergenicTerm ig = intergenic_term(sub, log_intergenic_rate);
         std::vector<EmEquivClass> ec_data = build_equiv_classes(rows, ig.idx);
         const auto t_classes = now();
 
-        const AggregatePrior prior{gdna_prior[li], rna_prior[li], sub.gdna_idx,
+        const AggregatePrior prior{gdna_prior[l_idx], rna_prior[l_idx], sub.gdna_idx,
                                    sub.has_gdna_candidate,
                                    sub.component_rna_prior_weight.empty() ? nullptr
                                                                           : sub.component_rna_prior_weight.data()};
-        std::vector<double> init_counts(sub.n_components);
+        std::vector<double> init_counts(static_cast<size_t>(sub.n_components));
         compute_grouped_warm_start(ec_data, sub.unambig_totals.data(), prior, init_counts.data(), sub.n_components,
                                    ig.idx);
         // The coverage shares serve the warm start alone; SQUAREM reads the likelihoods
@@ -284,7 +299,7 @@ struct BatchEM {
                                         init_counts.data(), sub.n_components, max_iterations, convergence_delta,
                                         use_vbem, pool, ig);
         const auto t_em = now();
-        LocusProfile* prof = emit_locus_stats ? &profiles[li] : nullptr;
+        LocusProfile* prof = emit_locus_stats ? &profiles[l_idx] : nullptr;
         if (prof != nullptr) {
             // what the profile reads of the classes, before they go
             prof->describe_classes(ec_data);
@@ -297,11 +312,11 @@ struct BatchEM {
         const auto t_profiled = now();
         SplitMix64 rng = SplitMix64::stream(rng_seed, static_cast<uint64_t>(li));
         const LocusAssignment assigned = assign_posteriors(sub, rows, em.theta.data(), ig, em.data_count,
-                                                           assignment_mode, rng, sinks, unit_offsets[li], pool);
+                                                           assignment_mode, rng, sinks, unit_offsets[l_idx], pool);
         const auto t_assign = now();
-        locus_rna[li] = assigned.rna;
-        locus_gdna[li] = assigned.gdna;
-        locus_ig[li] = assigned.intergenic;
+        locus_rna[l_idx] = assigned.rna;
+        locus_gdna[l_idx] = assigned.gdna;
+        locus_ig[l_idx] = assigned.intergenic;
         if (prof == nullptr) return;
 
         auto us = [](auto a, auto b) { return std::chrono::duration<double, std::micro>(b - a).count(); };
@@ -313,7 +328,7 @@ struct BatchEM {
         prof->is_mega_locus = mega;
         prof->squarem = em.stats;
         prof->assignment = assigned;
-        prof->gdna_eff_len = gdna_eff_len[li];
+        prof->gdna_eff_len = gdna_eff_len[l_idx];
         prof->extract_us = us(t0, t_extract);
         prof->build_ec_us = us(t_extract, t_classes);
         prof->warm_start_us = us(t_classes, t_warm);
@@ -328,17 +343,17 @@ struct BatchEM {
     void solve_all(int n_threads) {
         int mega_end = 0;
         const std::vector<int> order = schedule_loci(views, n_threads, mega_end);
-        const int n_loci = static_cast<int>(order.size());
+        const size_t n_loci = order.size();
         const int n_transcripts = sinks.n_transcripts;
         std::unique_ptr<ThreadPool> pool = n_threads > 1 ? std::make_unique<ThreadPool>(n_threads) : nullptr;
         {
             LocusScratch scratch(n_transcripts);
-            for (int i = 0; i < mega_end; ++i) solve(order[i], scratch, pool.get(), true);
+            for (int i = 0; i < mega_end; ++i) solve(order[static_cast<size_t>(i)], scratch, pool.get(), true);
         }
-        std::atomic<int> next{mega_end};
+        std::atomic<size_t> next{static_cast<size_t>(mega_end)};
         auto worker = [&](int) {
             LocusScratch scratch(n_transcripts);
-            for (int i; (i = next.fetch_add(1, std::memory_order_relaxed)) < n_loci;)
+            for (size_t i; (i = next.fetch_add(1, std::memory_order_relaxed)) < n_loci;)
                 solve(order[i], scratch, nullptr, false);
         };
         if (pool) pool->run_parallel(worker);
@@ -348,21 +363,27 @@ struct BatchEM {
 
 // Each transcript's unambiguous total over its count columns.
 std::vector<double> unambig_totals(const f64_2d& unambig_counts, int n_transcripts, int n_cols) {
-    std::vector<double> sums(n_transcripts, 0.0);
+    std::vector<double> sums(static_cast<size_t>(n_transcripts), 0.0);
+    const size_t stride = static_cast<size_t>(n_cols);
+    const double* data = unambig_counts.data();
     for (int t = 0; t < n_transcripts; ++t) {
+        const double* row = data + static_cast<size_t>(t) * stride;
         double s = 0.0;
-        for (int c = 0; c < n_cols; ++c) s += unambig_counts.data()[t * n_cols + c];
-        sums[t] = s;
+        for (int c = 0; c < n_cols; ++c) s += row[c];
+        sums[static_cast<size_t>(t)] = s;
     }
     return sums;
 }
 
 // Each locus's first unit in the per-unit annotation, and the total.
-std::vector<int> first_units(const std::vector<PartitionView>& views, int& total_units) {
-    std::vector<int> first(views.size(), 0);
+std::vector<int64_t> first_units(const std::vector<PartitionView>& views, int64_t& total_units) {
+    std::vector<int64_t> first(views.size(), 0);
     total_units = 0;
     for (size_t li = 0; li < views.size(); ++li) {
         first[li] = total_units;
+        if (views[li].n_units > std::numeric_limits<int64_t>::max() - total_units) {
+            throw std::overflow_error("batch_locus_em_partitioned: total unit count overflows int64");
+        }
         total_units += views[li].n_units;
     }
     return first;
@@ -401,10 +422,16 @@ nb::tuple batch_locus_em_partitioned(
     check_assignment_mode(assignment_mode);
     // The count matrix is the transcript axis and the column axis; every per-transcript array is checked against it
     // here, once, so the EM reads and writes every one unguarded.
-    const int n_transcripts_total = static_cast<int>(unambig_counts.shape(0));
-    const int n_cols = static_cast<int>(unambig_counts.shape(1));
+    const size_t n_transcripts_sz = unambig_counts.shape(0);
+    const size_t n_cols_sz = unambig_counts.shape(1);
+    if (n_transcripts_sz > static_cast<size_t>(std::numeric_limits<int32_t>::max() - 2))
+        throw std::overflow_error("batch_locus_em_partitioned: n_transcripts_total exceeds int32 component limit");
+    if (n_cols_sz > static_cast<size_t>(std::numeric_limits<int>::max()))
+        throw std::overflow_error("batch_locus_em_partitioned: n_cols exceeds int limit");
+    const int n_transcripts_total = static_cast<int>(n_transcripts_sz);
+    const int n_cols = static_cast<int>(n_cols_sz);
     const auto per_transcript = [&](size_t len, const char* name) {
-        if (static_cast<int>(len) != n_transcripts_total)
+        if (len != n_transcripts_sz)
             throw std::invalid_argument(std::string("batch_locus_em_partitioned: ") + name +
                                         " is not one per transcript");
     };
@@ -412,11 +439,13 @@ nb::tuple batch_locus_em_partitioned(
     per_transcript(posterior_sq_sum_out.shape(0), "posterior_sq_sum_out");
     per_transcript(posterior_mass_out.shape(0), "posterior_mass_out");
     per_transcript(em_counts_out.shape(0), "em_counts_out");
-    if (static_cast<int>(em_counts_out.shape(1)) != n_cols)
+    if (em_counts_out.shape(1) != n_cols_sz)
         throw std::invalid_argument("batch_locus_em_partitioned: em_counts_out's columns are not unambig_counts'");
     const std::vector<PartitionView> views =
         read_partitions(partitions, locus_transcript_indices, n_transcripts_total, n_cols);
     const size_t n_loci = views.size();
+    if (n_loci > static_cast<size_t>(std::numeric_limits<int>::max()))
+        throw std::overflow_error("batch_locus_em_partitioned: n_loci exceeds int limit");
     check_length(locus_gdna_eff_lens, n_loci, "locus_gdna_eff_lens");
     check_length(locus_gdna_prior_count, n_loci, "locus_gdna_prior_count");
     check_length(locus_rna_prior_count, n_loci, "locus_rna_prior_count");
@@ -428,25 +457,32 @@ nb::tuple batch_locus_em_partitioned(
                     "batch_locus_em_partitioned: a locus prior count is negative or not finite");
     // Checked against the transcript axis, not the locus one: a wrong-axis array would index out of bounds, so it is
     // refused rather than resized.
-    if (t_rna_prior_weight_arr.size() != 0 &&
-        static_cast<int>(t_rna_prior_weight_arr.shape(0)) != n_transcripts_total) {
+    if (t_rna_prior_weight_arr.size() != 0 && t_rna_prior_weight_arr.shape(0) != n_transcripts_sz) {
         throw std::runtime_error(
             "batch_locus_em_partitioned: t_rna_prior_weight must be empty or of length n_transcripts_total");
     }
-    if (t_is_synthetic_arr.size() != 0 && static_cast<int>(t_is_synthetic_arr.shape(0)) != n_transcripts_total) {
+    if (t_is_synthetic_arr.size() != 0 && t_is_synthetic_arr.shape(0) != n_transcripts_sz) {
         throw std::runtime_error(
             "batch_locus_em_partitioned: t_is_synthetic must be empty or of length n_transcripts_total");
     }
 
-    int total_units = 0;
-    std::vector<int> unit_offsets = first_units(views, total_units);
+    int64_t total_units = 0;
+    std::vector<int64_t> unit_offsets = first_units(views, total_units);
     const bool annotate = emit_assignments && total_units > 0;
-    std::vector<int32_t> winner_tid(annotate ? total_units : 0, EM_WINNER_NONE);
-    std::vector<float> winner_post(annotate ? total_units : 0, 0.0f);
-    std::vector<int32_t> n_candidates(annotate ? total_units : 0, 0);
-    // Every unit's class masses, in the per-unit annotation's row order, when the caller sorts the transcripts.
     const bool classes = t_is_synthetic_arr.size() != 0 && total_units > 0;
-    std::vector<double> class_mass(classes ? static_cast<size_t>(N_EM_CLASSES) * total_units : 0, 0.0);
+    if ((annotate || classes) &&
+        static_cast<uint64_t>(total_units) > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
+        throw std::overflow_error("batch_locus_em_partitioned: total unit count exceeds size_t");
+    }
+    const size_t total_units_sz = (annotate || classes) ? static_cast<size_t>(total_units) : 0;
+    if (classes && total_units_sz > std::numeric_limits<size_t>::max() / static_cast<size_t>(N_EM_CLASSES)) {
+        throw std::overflow_error("batch_locus_em_partitioned: class_mass allocation size overflows size_t");
+    }
+    std::vector<int32_t> winner_tid(annotate ? total_units_sz : 0, EM_WINNER_NONE);
+    std::vector<float> winner_post(annotate ? total_units_sz : 0, 0.0f);
+    std::vector<int32_t> n_candidates(annotate ? total_units_sz : 0, 0);
+    // Every unit's class masses, in the per-unit annotation's row order, when the caller sorts the transcripts.
+    std::vector<double> class_mass(classes ? static_cast<size_t>(N_EM_CLASSES) * total_units_sz : 0, 0.0);
 
     BatchEM batch{views,
                   locus_gdna_prior_count.data(),
@@ -489,7 +525,7 @@ nb::tuple batch_locus_em_partitioned(
     nb::object class_masses = nb::none();
     if (classes) {
         class_masses = vec_to_ndarray(std::move(class_mass),
-                                      {static_cast<size_t>(total_units), static_cast<size_t>(N_EM_CLASSES)});
+                                      {total_units_sz, static_cast<size_t>(N_EM_CLASSES)});
     }
     return nb::make_tuple(total_gdna, vec_to_ndarray(std::move(batch.locus_rna)),
                           vec_to_ndarray(std::move(batch.locus_gdna)), stats, annotation(winner_tid),

@@ -57,11 +57,15 @@ inline void compute_grouped_warm_start(
     // the coverage shares, each unit's weights already normalised within its candidate set (`build_equiv_classes`)
     for (const auto& ec : ec_data) {
         const int k = ec.k;
+        if (k <= 0 || ec.n <= 0) continue;
+        const size_t stride = static_cast<size_t>(k);
         const int32_t* cidx = ec.comp_idx.data();
         const double* wt = ec.wt_flat.data();
-        for (int i = 0; i < ec.n; ++i)
+        for (int64_t i = 0; i < ec.n; ++i) {
+            const double* row_wt = wt + static_cast<size_t>(i) * stride;
             for (int j = 0; j < k; ++j)
-                if (cidx[j] != ig_idx) warm_raw[cidx[j]] += wt[i * k + j];
+                if (cidx[j] != ig_idx) warm_raw[static_cast<size_t>(cidx[j])] += row_wt[j];
+        }
     }
     apply_grouped_prior_update(warm_raw.data(), nullptr, aggregate_prior, warm_counts_out, n_components);
 }
@@ -105,7 +109,7 @@ inline double backtracked_squarem_step(
                 feasible = false;
                 break;
             }
-            if (static_cast<int>(i) == ig_idx) {
+            if (ig_idx >= 0 && i == static_cast<size_t>(ig_idx)) {
                 if (!(e >= 0.0 && e <= ig_upper)) {
                     feasible = false;
                     break;
@@ -471,12 +475,14 @@ inline std::vector<double> seed_uncovered_viable_rows(
     }
     for (const auto& ec : ec_data) {
         const int k = ec.k;
+        if (k <= 0 || ec.n <= 0) continue;
+        const size_t stride = static_cast<size_t>(k);
         const int32_t* cidx = ec.comp_idx.data();
         const float* ll = ec.ll_flat.data();
-        for (int i = 0; i < ec.n; ++i) {
+        for (int64_t i = 0; i < ec.n; ++i) {
             bool row_has_mass = false;
             int n_viable = 0;
-            const float* row_ll = ll + static_cast<size_t>(i) * static_cast<size_t>(k);
+            const float* row_ll = ll + static_cast<size_t>(i) * stride;
             for (int j = 0; j < k; ++j) {
                 const int c = cidx[j];
                 const bool can_emit = std::isfinite(row_ll[j]) &&
@@ -488,11 +494,11 @@ inline std::vector<double> seed_uncovered_viable_rows(
                 }
             }
             if (!row_has_mass && n_viable > 0) {
-                const double share = ec.row_units[i] / static_cast<double>(n_viable);
+                const double share = ec.row_units[static_cast<size_t>(i)] / static_cast<double>(n_viable);
                 for (int j = 0; j < k; ++j) {
                     const int c = cidx[j];
                     if (c != ig.idx && std::isfinite(row_ll[j]) && std::isfinite(log_eff_len[c])) {
-                        seeded[c] += share;
+                        seeded[static_cast<size_t>(c)] += share;
                     }
                 }
             }

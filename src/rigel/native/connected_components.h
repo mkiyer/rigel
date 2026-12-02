@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 #include <string>
 #include <unordered_map>
@@ -83,18 +84,26 @@ inline std::vector<int32_t> unit_components(const int64_t* offsets, const int32_
 }
 
 // The indices grouped by label as a CSR, ascending within each group; a negative label is in no group. Returns the
-// offsets (int64, n_groups + 1) and the flat indices (int32).
+// offsets (int64, n_groups + 1) and the flat indices in the width of the source axis.
+template <class Index>
 inline std::pair<nb::object, nb::object> group_by_label(const std::vector<int32_t>& labels, int32_t n_groups) {
     std::vector<int64_t> offsets(static_cast<size_t>(n_groups) + 1, 0);
     for (const int32_t c : labels)
-        if (c >= 0) ++offsets[c + 1];
-    for (int32_t c = 0; c < n_groups; ++c) offsets[c + 1] += offsets[c];
-    std::vector<int32_t> flat(static_cast<size_t>(offsets[n_groups]));
+        if (c >= 0) ++offsets[static_cast<size_t>(c) + 1];
+    for (int32_t c = 0; c < n_groups; ++c) offsets[static_cast<size_t>(c) + 1] += offsets[static_cast<size_t>(c)];
+    std::vector<Index> flat(static_cast<size_t>(offsets[static_cast<size_t>(n_groups)]));
     std::vector<int64_t> cursor(offsets.begin(), offsets.end() - 1);
     for (size_t i = 0; i < labels.size(); ++i)
-        if (labels[i] >= 0) flat[cursor[labels[i]]++] = static_cast<int32_t>(i);
+        if (labels[i] >= 0) flat[static_cast<size_t>(cursor[static_cast<size_t>(labels[i])]++)] = static_cast<Index>(i);
     return {vec_to_ndarray(std::move(offsets)), vec_to_ndarray(std::move(flat))};
 }
+
+// The highest source row is n_units-1, even when most rows belong to other loci.
+inline constexpr bool needs_wide_unit_index(int64_t n_units) {
+    return n_units > static_cast<int64_t>(std::numeric_limits<int32_t>::max()) + 1;
+}
+static_assert(!needs_wide_unit_index(int64_t{1} << 31));
+static_assert(needs_wide_unit_index((int64_t{1} << 31) + 1));
 
 // The loci of the global CSR (offsets int64[n_units + 1], t_indices int32[n_candidates]): (n_components,
 // comp_t_offsets, comp_t_flat, comp_u_offsets, comp_u_flat), each component's transcript and unit indices as a sorted
@@ -117,8 +126,10 @@ inline nb::tuple connected_components(Array1<int64_t> offsets_arr, Array1<int32_
                                         " is outside the " + std::to_string(n_transcripts));
     int32_t n_comp = 0;
     const std::vector<int32_t> t_labels = transcript_components(offsets, t_idx, n_units, n_transcripts, n_comp);
-    const auto [t_offsets, t_flat] = group_by_label(t_labels, n_comp);
-    const auto [u_offsets, u_flat] = group_by_label(unit_components(offsets, t_idx, n_units, t_labels), n_comp);
+    const auto [t_offsets, t_flat] = group_by_label<int32_t>(t_labels, n_comp);
+    const auto u_labels = unit_components(offsets, t_idx, n_units, t_labels);
+    const auto [u_offsets, u_flat] = needs_wide_unit_index(n_units) ? group_by_label<int64_t>(u_labels, n_comp)
+                                                                    : group_by_label<int32_t>(u_labels, n_comp);
     return nb::make_tuple(n_comp, t_offsets, t_flat, u_offsets, u_flat);
 }
 

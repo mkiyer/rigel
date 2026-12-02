@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -62,18 +63,23 @@ nb::object estep_class_sums(nb::ndarray<const float, nb::ndim<2>, nb::c_contig> 
     if (std::find(widths.begin(), widths.end(), lanes) == widths.end())
         throw std::invalid_argument("estep_class_sums: this build or processor has no E-step at that lane width");
     rigel::EmEquivClass ec;
-    ec.n = static_cast<int>(log_liks.shape(0));
-    ec.k = static_cast<int>(log_liks.shape(1));
-    if (comp_idx.shape(0) != static_cast<size_t>(ec.k) || row_units.shape(0) != static_cast<size_t>(ec.n))
+    const size_t n_sz = log_liks.shape(0);
+    const size_t k_sz = log_liks.shape(1);
+    if (n_sz > static_cast<size_t>(std::numeric_limits<int64_t>::max()) ||
+        k_sz > static_cast<size_t>(std::numeric_limits<int>::max()))
+        throw std::overflow_error("estep_class_sums: matrix dimension exceeds index limit");
+    ec.n = static_cast<int64_t>(n_sz);
+    ec.k = static_cast<int>(k_sz);
+    if (comp_idx.shape(0) != k_sz || row_units.shape(0) != n_sz)
         throw std::invalid_argument("estep_class_sums: comp_idx must be k long and row_units n long");
     for (int j = 0; j < ec.k; ++j)
         if (comp_idx.data()[j] < 0 || static_cast<size_t>(comp_idx.data()[j]) >= log_weights.shape(0))
             throw std::invalid_argument("estep_class_sums: a component outside log_weights");
-    ec.comp_idx.assign(comp_idx.data(), comp_idx.data() + ec.k);
-    ec.ll_flat.assign(log_liks.data(), log_liks.data() + static_cast<size_t>(ec.n) * ec.k);
-    ec.row_units.assign(row_units.data(), row_units.data() + ec.n);
+    ec.comp_idx.assign(comp_idx.data(), comp_idx.data() + k_sz);
+    ec.ll_flat.assign(log_liks.data(), log_liks.data() + n_sz * k_sz);
+    ec.row_units.assign(row_units.data(), row_units.data() + n_sz);
     rigel::EStepScratch scratch(ec.k);
-    std::vector<double> sums(static_cast<size_t>(ec.k));
+    std::vector<double> sums(k_sz);
     if (lanes == 1) {
         rigel::em_step_rows<1>(ec, log_weights.data(), sums.data(), scratch);
     }
@@ -168,7 +174,7 @@ void rigel::bind_testing(nb::module_ m) {
                   throw std::invalid_argument("state_change: before and after must share length");
               if (n_locus < 0 || static_cast<size_t>(n_locus) > n)
                   throw std::invalid_argument("state_change: n_locus must be in [0, len(before)]");
-              if (ig_idx >= static_cast<int>(n))
+              if (ig_idx >= 0 && static_cast<size_t>(ig_idx) >= n)
                   throw std::invalid_argument("state_change: ig_idx out of range");
               std::vector<double> b(before.data(), before.data() + n);
               std::vector<double> a(after.data(), after.data() + n);

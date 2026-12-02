@@ -76,16 +76,16 @@ public:
     UnitPosteriors(const LocusRows& rows, const std::vector<double>& log_weights, ThreadPool* pool)
         : rows_(rows), log_weights_(log_weights), pool_(pool) {}
 
-    int n_units() const noexcept { return rows_.n_units(); }
+    int64_t n_units() const noexcept { return rows_.n_units(); }
     ThreadPool* pool() const noexcept { return pool_; }
 
     /// fn(ui, k, comps, cols, post) for every unit in order: its k candidates' components, count columns and posterior.
     template <class Fn>
     void for_each(Fn&& fn) {
-        const int n = n_units();
+        const int64_t n = n_units();
         if (pool_ == nullptr) {
             Unit u;
-            for (int ui = 0; ui < n; ++ui) {
+            for (int64_t ui = 0; ui < n; ++ui) {
                 const int k = u.load(rows_, log_weights_, ui);
                 fn(ui, k, u.comps.data(), u.cols.data(), u.post.data());
             }
@@ -93,36 +93,36 @@ public:
         }
         const int n_threads = pool_->n_threads();
         threads_.resize(static_cast<size_t>(n_threads));
-        for (int first = 0; first < n; first += POSTERIOR_BLOCK_UNITS) {
-            const int last = std::min(n, first + POSTERIOR_BLOCK_UNITS);
+        for (int64_t first = 0; first < n; first += POSTERIOR_BLOCK_UNITS) {
+            const int64_t last = std::min<int64_t>(n, first + POSTERIOR_BLOCK_UNITS);
             offsets_.assign(1, 0);
-            for (int ui = first; ui < last; ++ui) offsets_.push_back(offsets_.back() + rows_.count(ui));
+            for (int64_t ui = first; ui < last; ++ui) offsets_.push_back(offsets_.back() + rows_.count(ui));
             const int64_t total = offsets_.back();
             comps_.resize(static_cast<size_t>(total));
             cols_.resize(static_cast<size_t>(total));
             post_.resize(static_cast<size_t>(total));
             // each thread a run of units holding about its share of the block's candidates
-            const int size = last - first;
+            const int size = static_cast<int>(last - first);
             const auto start = [&](int t) {
                 if (t == n_threads) return size;
-                const int64_t share = total * t / n_threads;
+                const int64_t share = (total / n_threads) * t + (total % n_threads) * static_cast<int64_t>(t) / n_threads;
                 return static_cast<int>(std::lower_bound(offsets_.begin(), offsets_.begin() + size, share) -
                                         offsets_.begin());
             };
             pool_->run_parallel([&](int tid) {
                 const int lo = start(tid), hi = start(tid + 1);
-                Unit& u = threads_[tid];
+                Unit& u = threads_[static_cast<size_t>(tid)];
                 for (int b = lo; b < hi; ++b) {
                     const int k = u.load(rows_, log_weights_, first + b);
-                    const int64_t o = offsets_[b];
+                    const int64_t o = offsets_[static_cast<size_t>(b)];
                     std::copy(u.comps.begin(), u.comps.begin() + k, comps_.begin() + o);
                     std::copy(u.cols.begin(), u.cols.begin() + k, cols_.begin() + o);
                     std::copy(u.post.begin(), u.post.begin() + k, post_.begin() + o);
                 }
             });
             for (int b = 0; b < size; ++b) {
-                const int64_t o = offsets_[b];
-                const int k = static_cast<int>(offsets_[b + 1] - o);
+                const int64_t o = offsets_[static_cast<size_t>(b)];
+                const int k = static_cast<int>(offsets_[static_cast<size_t>(b) + 1] - o);
                 fn(first + b, k, comps_.data() + o, cols_.data() + o, post_.data() + o);
             }
         }
@@ -135,14 +135,14 @@ private:
         std::vector<int32_t> comps;
         std::vector<uint8_t> cols;
         std::vector<double> post;
-        int load(const LocusRows& rows, const std::vector<double>& log_weights, int ui) {
+        int load(const LocusRows& rows, const std::vector<double>& log_weights, int64_t ui) {
             const int k = rows(ui, buf);
             comps.resize(static_cast<size_t>(k));
             cols.resize(static_cast<size_t>(k));
             post.resize(static_cast<size_t>(k));
             for (int j = 0; j < k; ++j) {
-                comps[j] = buf[j].local_comp;
-                cols[j] = buf[j].count_col;
+                comps[static_cast<size_t>(j)] = buf[static_cast<size_t>(j)].local_comp;
+                cols[static_cast<size_t>(j)] = buf[static_cast<size_t>(j)].count_col;
             }
             unit_posterior(buf.data(), k, log_weights, post.data());
             return k;
@@ -164,17 +164,18 @@ private:
 class WholeCountDraw {
 public:
     WholeCountDraw(UnitPosteriors& units, int n_components)
-        : units_(units), nc_(n_components), to_come_(nc_, 0.0), quota_(nc_, 0) {}
+        : units_(units), nc_(n_components), to_come_(static_cast<size_t>(nc_), 0.0),
+          quota_(static_cast<size_t>(nc_), 0) {}
 
     // A unit's `k` candidates' posterior mass toward each component's fractional count; every unit, in order, before
     // `run`.
     void add_unit(int k, const int32_t* comps, const double* post) {
-        for (int j = 0; j < k; ++j) to_come_[comps[j]] += post[j];
+        for (int j = 0; j < k; ++j) to_come_[static_cast<size_t>(comps[j])] += post[j];
         n_candidates_ += k;
     }
 
     // The counts rounded, the draw, then the repair of any count the stranded units leave off target.
-    std::vector<int> run(SplitMix64& rng, int& stranded, int& unrepaired) {
+    std::vector<int> run(SplitMix64& rng, int64_t& stranded, int64_t& unrepaired) {
         n_frac_ = to_come_;
         round_counts();
         draw(rng, stranded);
@@ -184,7 +185,7 @@ public:
     }
 
 private:
-    int64_t count(int c) const { return static_cast<int64_t>(members_[c].size()); }
+    int64_t count(int c) const { return static_cast<int64_t>(members_[static_cast<size_t>(c)].size()); }
 
     // Each component's fractional count, rounded within the locus by largest remainder: the fractional counts sum to
     // the number of units with a posterior, an integer up to rounding.
@@ -192,35 +193,41 @@ private:
         double total = 0.0;
         int64_t floors = 0;
         for (int c = 0; c < nc_; ++c) {
-            total += to_come_[c];
-            quota_[c] = static_cast<int64_t>(std::floor(to_come_[c]));
-            floors += quota_[c];
+            const size_t idx = static_cast<size_t>(c);
+            total += to_come_[idx];
+            quota_[idx] = static_cast<int64_t>(std::floor(to_come_[idx]));
+            floors += quota_[idx];
         }
         const int64_t short_by = std::llround(total) - floors;
         if (short_by <= 0) return;
-        std::vector<int> order(nc_);
+        std::vector<int> order(static_cast<size_t>(nc_));
         std::iota(order.begin(), order.end(), 0);
         std::sort(order.begin(), order.end(), [&](int a, int b) {
-            double ra = to_come_[a] - std::floor(to_come_[a]);
-            double rb = to_come_[b] - std::floor(to_come_[b]);
+            double ra = to_come_[static_cast<size_t>(a)] - std::floor(to_come_[static_cast<size_t>(a)]);
+            double rb = to_come_[static_cast<size_t>(b)] - std::floor(to_come_[static_cast<size_t>(b)]);
             if (ra != rb) return ra > rb;                                        // the largest remainder first
-            if (to_come_[a] != to_come_[b]) return to_come_[a] > to_come_[b];    // a tie to the larger count
+            if (to_come_[static_cast<size_t>(a)] != to_come_[static_cast<size_t>(b)])
+                return to_come_[static_cast<size_t>(a)] > to_come_[static_cast<size_t>(b)];  // a tie to the larger count
             return a < b;
         });
-        for (int64_t i = 0; i < short_by && i < nc_; ++i) quota_[order[i]] += 1;
+        for (int64_t i = 0; i < short_by && i < nc_; ++i)
+            quota_[static_cast<size_t>(order[static_cast<size_t>(i)])] += 1;
     }
 
     // Units in order, each from its own posterior re-weighted by (count owed / mass to come). A unit whose candidates
     // all hold their counts keeps its most probable one, for now, and is stranded.
-    void draw(SplitMix64& rng, int& stranded) {
+    void draw(SplitMix64& rng, int64_t& stranded) {
         std::vector<int64_t> owed(quota_);
-        auto pull = [&](int32_t c) { return static_cast<double>(owed[c]) / std::max(to_come_[c], EM_LOG_EPSILON); };
-        const int n_units = units_.n_units();
+        auto pull = [&](int32_t c) {
+            const size_t idx = static_cast<size_t>(c);
+            return static_cast<double>(owed[idx]) / std::max(to_come_[idx], EM_LOG_EPSILON);
+        };
+        const int64_t n_units = units_.n_units();
         stranded = 0;
-        choice_.assign(n_units, -1);
-        chosen_.assign(n_units, -1);
-        units_.for_each([&](int ui, int k, const int32_t* comp, const uint8_t*, const double* post) {
-            auto drawable_at = [&](int j) { return owed[comp[j]] > 0 && post[j] > 0.0; };
+        choice_.assign(static_cast<size_t>(n_units), -1);
+        chosen_.assign(static_cast<size_t>(n_units), -1);
+        units_.for_each([&](int64_t ui, int k, const int32_t* comp, const uint8_t*, const double* post) {
+            auto drawable_at = [&](int j) { return owed[static_cast<size_t>(comp[j])] > 0 && post[j] > 0.0; };
             bool has_posterior = false;
             double drawable = 0.0;
             for (int j = 0; j < k; ++j) {
@@ -244,10 +251,11 @@ private:
                 }
                 ++stranded;
             }
-            choice_[ui] = pick;
-            chosen_[ui] = comp[pick];
-            owed[comp[pick]] -= 1;
-            for (int j = 0; j < k; ++j) to_come_[comp[j]] -= post[j];
+            const size_t u_idx = static_cast<size_t>(ui);
+            choice_[u_idx] = pick;
+            chosen_[u_idx] = comp[pick];
+            owed[static_cast<size_t>(comp[pick])] -= 1;
+            for (int j = 0; j < k; ++j) to_come_[static_cast<size_t>(comp[j])] -= post[j];
         });
     }
 
@@ -256,27 +264,29 @@ private:
     // count are always reachable: the posterior is a fractional assignment inside [floor(n_c), ceil(n_c)], so by flow
     // integrality an integral one exists, and the same paths find it: counts above their ceiling shed, then counts
     // below their floor draw; each path fixes one unit of violation and creates none.
-    void repair(int& unrepaired) {
-        const int n_units = units_.n_units();
+    void repair(int64_t& unrepaired) {
+        const int64_t n_units = units_.n_units();
         read_support();
-        members_.assign(nc_, {});
-        slot_.assign(n_units, -1);
-        for (int ui = 0; ui < n_units; ++ui) {
-            if (choice_[ui] < 0) continue;
-            const int c = chosen_[ui];
-            slot_[ui] = static_cast<int>(members_[c].size());
-            members_[c].push_back(ui);
+        members_.assign(static_cast<size_t>(nc_), {});
+        slot_.assign(static_cast<size_t>(n_units), -1);
+        for (int64_t ui = 0; ui < n_units; ++ui) {
+            const size_t u_idx = static_cast<size_t>(ui);
+            if (choice_[u_idx] < 0) continue;
+            const size_t c = static_cast<size_t>(chosen_[u_idx]);
+            slot_[u_idx] = static_cast<int32_t>(members_[c].size());
+            members_[c].push_back(static_cast<int32_t>(ui));
         }
-        layer_.assign(nc_, -1);
-        arc_unit_.assign(nc_, 0);
-        arc_pos_.assign(nc_, 0);
+        layer_.assign(static_cast<size_t>(nc_), -1);
+        arc_unit_.assign(static_cast<size_t>(nc_), 0);
+        arc_pos_.assign(static_cast<size_t>(nc_), 0);
         balance(quota_);
-        for (int c = 0; c < nc_; ++c) unrepaired += static_cast<int>(std::max<int64_t>(count(c) - quota_[c], 0));
+        for (int c = 0; c < nc_; ++c) unrepaired += std::max<int64_t>(count(c) - quota_[static_cast<size_t>(c)], 0);
         if (unrepaired == 0) return;
-        std::vector<int64_t> lo(nc_), hi(nc_);
+        std::vector<int64_t> lo(static_cast<size_t>(nc_)), hi(static_cast<size_t>(nc_));
         for (int c = 0; c < nc_; ++c) {
-            lo[c] = static_cast<int64_t>(std::floor(n_frac_[c]));
-            hi[c] = static_cast<int64_t>(std::ceil(n_frac_[c]));
+            const size_t idx = static_cast<size_t>(c);
+            lo[idx] = static_cast<int64_t>(std::floor(n_frac_[idx]));
+            hi[idx] = static_cast<int64_t>(std::ceil(n_frac_[idx]));
         }
         balance(hi);
         balance(lo);
@@ -286,28 +296,30 @@ private:
     // the units once, when the locus needs a repair. Its searches walk this at a component and a bit a candidate, as
     // fast as they walked the posteriors, where reading each unit afresh would recompute its posterior at every visit.
     void read_support() {
-        const int n_units = units_.n_units();
+        const int64_t n_units = units_.n_units();
         support_offsets_.assign(static_cast<size_t>(n_units) + 1, 0);
         support_.clear();
         support_.reserve(static_cast<size_t>(n_candidates_));
-        units_.for_each([&](int ui, int k, const int32_t* comps, const uint8_t*, const double* post) {
+        units_.for_each([&](int64_t ui, int k, const int32_t* comps, const uint8_t*, const double* post) {
             for (int j = 0; j < k; ++j) support_.push_back(post[j] > 0.0 ? comps[j] : ~comps[j]);
-            support_offsets_[ui + 1] = static_cast<int64_t>(support_.size());
+            support_offsets_[static_cast<size_t>(ui) + 1] = static_cast<int64_t>(support_.size());
         });
     }
 
     // Unit ui moves to its candidate at position to_pos, which is component `to` (the search that found the move
     // knows it).
-    void move(int ui, int to_pos, int to) {
-        const int from = chosen_[ui];
-        const int last = members_[from].back();
-        members_[from][slot_[ui]] = last;
-        slot_[last] = slot_[ui];
+    void move(int32_t ui, int to_pos, int to) {
+        const size_t u_idx = static_cast<size_t>(ui);
+        const size_t from = static_cast<size_t>(chosen_[u_idx]);
+        const size_t to_idx = static_cast<size_t>(to);
+        const int32_t last = members_[from].back();
+        members_[from][static_cast<size_t>(slot_[u_idx])] = last;
+        slot_[static_cast<size_t>(last)] = slot_[u_idx];
         members_[from].pop_back();
-        slot_[ui] = static_cast<int>(members_[to].size());
-        members_[to].push_back(ui);
-        choice_[ui] = to_pos;
-        chosen_[ui] = to;
+        slot_[u_idx] = static_cast<int32_t>(members_[to_idx].size());
+        members_[to_idx].push_back(ui);
+        choice_[u_idx] = to_pos;
+        chosen_[u_idx] = to;
     }
 
     // Moves units from the components above `target` to the components below it until none below it can be reached
@@ -321,7 +333,8 @@ private:
             std::fill(arc_unit_.begin(), arc_unit_.end(), 0);
             std::fill(arc_pos_.begin(), arc_pos_.end(), 0);
             for (int s = 0; s < nc_; ++s) {
-                while (layer_[s] == 0 && count(s) > target[s] && augment(s, target)) {}
+                while (layer_[static_cast<size_t>(s)] == 0 && count(s) > target[static_cast<size_t>(s)] &&
+                       augment(s, target)) {}
             }
         }
     }
@@ -334,8 +347,9 @@ private:
         std::fill(layer_.begin(), layer_.end(), -1);
         queue_.clear();
         for (int c = 0; c < nc_; ++c) {
-            if (count(c) > target[c]) {
-                layer_[c] = 0;
+            const size_t idx = static_cast<size_t>(c);
+            if (count(c) > target[idx]) {
+                layer_[idx] = 0;
                 queue_.push_back(c);
             }
         }
@@ -346,27 +360,35 @@ private:
         for (int depth = 0; !queue_.empty(); ++depth) {
             // the layer's members, end to end: each thread reads an equal run of them
             member_ends_.assign(1, 0);
-            for (int x : queue_) member_ends_.push_back(member_ends_.back() + static_cast<int64_t>(members_[x].size()));
+            for (int x : queue_)
+                member_ends_.push_back(member_ends_.back() +
+                                       static_cast<int64_t>(members_[static_cast<size_t>(x)].size()));
             const int64_t total = member_ends_.back();
             std::atomic<bool> below{false};
             auto read = [&](int tid) {
-                std::vector<int>& out = reached_[tid];
+                std::vector<int>& out = reached_[static_cast<size_t>(tid)];
                 out.clear();
-                const int64_t lo = total * tid / n_threads, hi = total * (tid + 1) / n_threads;
+                const int64_t lo = (total / n_threads) * tid + (total % n_threads) * static_cast<int64_t>(tid) / n_threads;
+                const int64_t hi =
+                    (total / n_threads) * (tid + 1) + (total % n_threads) * static_cast<int64_t>(tid + 1) / n_threads;
+                if (lo >= hi) return;
                 size_t q = static_cast<size_t>(
                     std::upper_bound(member_ends_.begin(), member_ends_.end(), lo) - member_ends_.begin() - 1);
                 for (int64_t m = lo; m < hi; ++m) {
                     while (m >= member_ends_[q + 1]) ++q;
-                    const int v = members_[queue_[q]][static_cast<size_t>(m - member_ends_[q])];
+                    const size_t v = static_cast<size_t>(
+                        members_[static_cast<size_t>(queue_[q])][static_cast<size_t>(m - member_ends_[q])]);
                     for (int64_t i = support_offsets_[v]; i < support_offsets_[v + 1]; ++i) {
-                        const int y = support_[i];
-                        if (y < 0 || __atomic_load_n(&layer_[y], __ATOMIC_RELAXED) >= 0) continue;
+                        const int y = support_[static_cast<size_t>(i)];
+                        if (y < 0) continue;
+                        const size_t y_idx = static_cast<size_t>(y);
+                        if (__atomic_load_n(&layer_[y_idx], __ATOMIC_RELAXED) >= 0) continue;
                         int unclaimed = -1;
-                        if (!__atomic_compare_exchange_n(&layer_[y], &unclaimed, depth + 1, false, __ATOMIC_RELAXED,
-                                                         __ATOMIC_RELAXED))
+                        if (!__atomic_compare_exchange_n(&layer_[y_idx], &unclaimed, depth + 1, false,
+                                                         __ATOMIC_RELAXED, __ATOMIC_RELAXED))
                             continue;
                         out.push_back(y);
-                        if (count(y) < target[y]) below.store(true, std::memory_order_relaxed);
+                        if (count(y) < target[y_idx]) below.store(true, std::memory_order_relaxed);
                     }
                 }
             };
@@ -385,14 +407,16 @@ private:
     // Component x's next edge into the layer after its own, from its arc on (a member and a candidate position), or -1
     // once its members are spent. The arc stays on the edge it returns, so the phase reads each edge once.
     int next_edge(int x) {
-        const std::vector<int>& members = members_[x];
-        const int next = layer_[x] + 1;
-        for (; arc_unit_[x] < static_cast<int>(members.size()); ++arc_unit_[x], arc_pos_[x] = 0) {
-            const int64_t s = support_offsets_[members[arc_unit_[x]]];
-            const int k = static_cast<int>(support_offsets_[members[arc_unit_[x]] + 1] - s);
-            for (; arc_pos_[x] < k; ++arc_pos_[x]) {
-                const int y = support_[s + arc_pos_[x]];
-                if (y >= 0 && layer_[y] == next) return y;
+        const size_t x_idx = static_cast<size_t>(x);
+        const std::vector<int32_t>& members = members_[x_idx];
+        const int next = layer_[x_idx] + 1;
+        for (; arc_unit_[x_idx] < members.size(); ++arc_unit_[x_idx], arc_pos_[x_idx] = 0) {
+            const size_t u = static_cast<size_t>(members[arc_unit_[x_idx]]);
+            const int64_t s = support_offsets_[u];
+            const int k = static_cast<int>(support_offsets_[u + 1] - s);
+            for (; arc_pos_[x_idx] < k; ++arc_pos_[x_idx]) {
+                const int y = support_[static_cast<size_t>(s) + static_cast<size_t>(arc_pos_[x_idx])];
+                if (y >= 0 && layer_[static_cast<size_t>(y)] == next) return y;
             }
         }
         return -1;
@@ -407,21 +431,22 @@ private:
             const int x = path_.back();
             const int y = next_edge(x);
             if (y < 0) {
-                layer_[x] = -1;
+                layer_[static_cast<size_t>(x)] = -1;
                 path_.pop_back();
                 continue;
             }
-            if (layer_[y] < last_) {
+            const size_t y_idx = static_cast<size_t>(y);
+            if (layer_[y_idx] < last_) {
                 path_.push_back(y);
                 continue;
             }
-            if (count(y) >= target[y]) {   // in the last layer and already full
-                layer_[y] = -1;
+            if (count(y) >= target[y_idx]) {   // in the last layer and already full
+                layer_[y_idx] = -1;
                 continue;
             }
             path_.push_back(y);
             for (size_t i = path_.size() - 1; i-- > 0;) {
-                const int from = path_[i];
+                const size_t from = static_cast<size_t>(path_[i]);
                 move(members_[from][arc_unit_[from]], arc_pos_[from], path_[i + 1]);
                 arc_pos_[from] = 0;
             }
@@ -444,8 +469,10 @@ private:
     std::vector<int32_t> support_;   // a candidate's component where its posterior is above zero, ~component where not
     // the repair's state: each component's units and each unit's place among them; a phase's layers (`last_` the
     // layer holding a component below target), each component's arc (a member and a candidate position) and a path
-    std::vector<std::vector<int>> members_;
-    std::vector<int> slot_, layer_, arc_unit_, arc_pos_, queue_, path_;
+    std::vector<std::vector<int32_t>> members_;
+    std::vector<int32_t> slot_;
+    std::vector<size_t> arc_unit_;
+    std::vector<int> layer_, arc_pos_, queue_, path_;
     std::vector<int64_t> member_ends_;
     std::vector<std::vector<int>> reached_;   // each thread's components a layer reaches
     int last_ = -1;
@@ -472,13 +499,15 @@ struct AssignmentSinks {
 // (SAMPLE), into its row: a transcript component is annotated or nascent by its transcript's flag, then the locus's
 // gDNA and the intergenic term. Under FRACTIONAL the class columns add up to the pools.
 inline void add_class_mass(const LocusSubProblem& sub, const IntergenicTerm& ig, const int32_t* comps,
-                           const double* post, int k, const AssignmentSinks& out, int at) {
+                           const double* post, int k, const AssignmentSinks& out, int64_t at) {
     double* row = out.class_mass + static_cast<size_t>(N_EM_CLASSES) * static_cast<size_t>(at);
     for (int j = 0; j < k; ++j) {
         const int32_t comp = comps[j];
         int cls = comp == ig.idx ? EM_CLASS_INTERGENIC : EM_CLASS_GDNA;
         if (comp < sub.n_t) {
-            cls = out.t_is_synthetic[sub.local_to_global_t[comp]] ? EM_CLASS_NASCENT : EM_CLASS_ANNOTATED;
+            cls = out.t_is_synthetic[static_cast<size_t>(sub.local_to_global_t[static_cast<size_t>(comp)])]
+                      ? EM_CLASS_NASCENT
+                      : EM_CLASS_ANNOTATED;
         }
         row[cls] += post[j];
     }
@@ -489,14 +518,14 @@ inline void add_class_mass(const LocusSubProblem& sub, const IntergenicTerm& ig,
 // the repair could not place.
 struct LocusAssignment {
     double rna = 0.0, gdna = 0.0, intergenic = 0.0;
-    int stranded = 0, unrepaired = 0;
+    int64_t stranded = 0, unrepaired = 0;
 };
 
 // A unit's annotation: its candidate count, and its winner (SAMPLE's draw; FRACTIONAL's most probable candidate) as a
 // transcript or an EM_WINNER_* code with the winner's posterior.
 inline void annotate_unit(const LocusSubProblem& sub, const IntergenicTerm& ig, const double* posteriors,
                           const int32_t* comps, int seg_len, int winner, bool fractional, const AssignmentSinks& out,
-                          int at) {
+                          int64_t at) {
     if (fractional) {
         double best_post = -1.0;
         for (int j = 0; j < seg_len; ++j) {
@@ -506,17 +535,18 @@ inline void annotate_unit(const LocusSubProblem& sub, const IntergenicTerm& ig, 
             }
         }
     }
-    out.n_candidates[at] = seg_len;
+    const size_t idx = static_cast<size_t>(at);
+    out.n_candidates[idx] = seg_len;
     if (winner < 0) {
-        out.winner_tid[at] = EM_WINNER_NONE;
-        out.winner_post[at] = 0.0f;
+        out.winner_tid[idx] = EM_WINNER_NONE;
+        out.winner_post[idx] = 0.0f;
         return;
     }
     const int32_t comp = comps[winner];
-    out.winner_tid[at] = comp < sub.n_t ? sub.local_to_global_t[comp]
-                       : comp == ig.idx ? EM_WINNER_INTERGENIC
-                       : EM_WINNER_GDNA;
-    out.winner_post[at] = static_cast<float>(posteriors[winner]);
+    out.winner_tid[idx] = comp < sub.n_t ? sub.local_to_global_t[static_cast<size_t>(comp)]
+                        : comp == ig.idx ? EM_WINNER_INTERGENIC
+                        : EM_WINNER_GDNA;
+    out.winner_post[idx] = static_cast<float>(posteriors[winner]);
 }
 
 // A unit's posterior (FRACTIONAL) or its drawn candidate (SAMPLE) scattered into the accumulators and the locus's
@@ -524,14 +554,15 @@ inline void annotate_unit(const LocusSubProblem& sub, const IntergenicTerm& ig, 
 inline void scatter_unit(const LocusSubProblem& sub, const IntergenicTerm& ig, const int32_t* comps,
                          const uint8_t* count_cols, const double* posteriors, int seg_len, int winner, bool fractional,
                          const AssignmentSinks& out, LocusAssignment& res) {
+    const size_t n_cols = static_cast<size_t>(out.n_cols);
     for (int j = 0; j < seg_len; ++j) {
         const double p = fractional ? posteriors[j] : (j == winner ? 1.0 : 0.0);
         if (p == 0.0) continue;
         const int32_t comp = comps[j];
         if (comp < sub.n_t) {
-            const int32_t global_t = sub.local_to_global_t[comp];
-            const uint8_t col = count_cols[j];
-            out.em_counts[global_t * out.n_cols + col] += p;
+            const size_t global_t = static_cast<size_t>(sub.local_to_global_t[static_cast<size_t>(comp)]);
+            const size_t col = static_cast<size_t>(count_cols[j]);
+            out.em_counts[global_t * n_cols + col] += p;
             res.rna += p;
             out.posterior_sq_sum[global_t] += posteriors[j] * posteriors[j];
             out.posterior_mass[global_t] += posteriors[j];
@@ -552,16 +583,16 @@ inline void scatter_unit(const LocusSubProblem& sub, const IntergenicTerm& ig, c
 // for the scatter, and a fourth for a repair (`read_support`), and never holds a posterior per candidate.
 inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const LocusRows& rows, const double* theta,
                                          const IntergenicTerm& ig, double data_count, int assignment_mode,
-                                         SplitMix64& rng, const AssignmentSinks& out, int unit_offset,
+                                         SplitMix64& rng, const AssignmentSinks& out, int64_t unit_offset,
                                          ThreadPool* pool) {
-    std::vector<double> log_weights(sub.n_components);
+    std::vector<double> log_weights(static_cast<size_t>(sub.n_components));
     converged_log_weights(theta, sub.log_eff_len.data(), sub.n_components, ig, data_count, log_weights.data());
     const bool fractional = assignment_mode == ASSIGN_FRACTIONAL;
     LocusAssignment res;
     UnitPosteriors units(rows, log_weights, pool);
 
     if (fractional) {
-        units.for_each([&](int ui, int k, const int32_t* comps, const uint8_t* cols, const double* post) {
+        units.for_each([&](int64_t ui, int k, const int32_t* comps, const uint8_t* cols, const double* post) {
             if (out.class_mass != nullptr) add_class_mass(sub, ig, comps, post, k, out, unit_offset + ui);
             if (k == 0) return;
             if (out.winner_tid != nullptr) annotate_unit(sub, ig, post, comps, k, -1, true, out, unit_offset + ui);
@@ -571,14 +602,14 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
     }
 
     WholeCountDraw draw(units, sub.n_components);
-    units.for_each([&](int ui, int k, const int32_t* comps, const uint8_t*, const double* post) {
+    units.for_each([&](int64_t ui, int k, const int32_t* comps, const uint8_t*, const double* post) {
         if (out.class_mass != nullptr) add_class_mass(sub, ig, comps, post, k, out, unit_offset + ui);
         draw.add_unit(k, comps, post);
     });
     const std::vector<int> choice = draw.run(rng, res.stranded, res.unrepaired);
-    units.for_each([&](int ui, int k, const int32_t* comps, const uint8_t* cols, const double* post) {
+    units.for_each([&](int64_t ui, int k, const int32_t* comps, const uint8_t* cols, const double* post) {
         if (k == 0) return;
-        const int winner = choice[ui];   // SAMPLE's candidate position within the unit
+        const int winner = choice[static_cast<size_t>(ui)];   // SAMPLE's candidate position within the unit
         if (out.winner_tid != nullptr) annotate_unit(sub, ig, post, comps, k, winner, false, out, unit_offset + ui);
         scatter_unit(sub, ig, comps, cols, post, k, winner, false, out, res);
     });

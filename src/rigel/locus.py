@@ -60,7 +60,7 @@ class MultiLocus:
     transcript_indices : np.ndarray
         int32 — global transcript indices in this multi-locus.
     unit_indices : np.ndarray
-        int32 — EM unit indices (rows in the global CSR) in this multi-locus, in BAM order.
+        Global CSR row indices in BAM order, int32 when they fit and int64 on larger libraries.
     span_bp : int
         Total merged genomic footprint (bp), ``sum(l.span for l in loci)``: the loci table's ``locus_span_bp``.
     loci : tuple[Locus, ...]
