@@ -615,7 +615,7 @@ yields a closed-form `O(h²)`-tight Difference-of-Convex upper bound `U_DC(a, b)
 more than `T` nats below `J_lb` and flags any live panel whose upper bound exceeds its sampled nodes by more than
 `PEAK_GAP_NATS = 2.0` nats. Surviving panels are integrated with an embedded 3/7-point Gauss–Kronrod rule (`G3-K7`)
 refined adaptively until all live peak gaps are resolved and the embedded `|K7 − G3|` error estimate on `(Z, M_+, M_-)`
-is within `GK_RTOL = 1e-7` (recording and warning if any row hits `GK_MAX_SPLITS` or the machine-epsilon panel width
+is within `GK_RTOL = 1e-5` (recording and warning if any row hits `GK_MAX_SPLITS` or the machine-epsilon panel width
 floor). Production `solve_slot` accumulates `(Z, M_+, M_-)` directly from `gk7_integrate` with exact
 `(1+τ) + (1−τ) = 2` dead-row pruning, while `psi_cube` reduces the exact same accepted panels into `TILT_NODES/2`
 moment-preserving node pairs.

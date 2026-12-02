@@ -60,7 +60,9 @@ const double T_NATS = -std::log(std::numeric_limits<double>::epsilon());
 
 // Exact-knot adaptive Gauss-Kronrod (G3-K7) quadrature controls (all named with explicit rationale):
 // - GK_RTOL: target relative tolerance on the embedded |K7 − G3| error estimate for (Z, M_+, M_-); empirically
-//   yields ~1e-14 median on crafted profiles, ~4e-13 median on random fuzz profiles, and < 1e-9 worst-case error.
+//   yields ~1e-12 median on crafted profiles, ~5e-11 median on random fuzz profiles, and < 1e-8 worst-case error
+//   in a row's log-mass. Tightening it to 1e-7 moves gdna_frac by at most 1.5e-8 and costs ~20 % more sweep time on
+//   a deep library.
 // - GK_MAX_SPLITS: per-row adaptive bisection cap; an ultra-steep slope-10^9 cliff needs ~30 splits per side (~60
 //   total), leaving >2x headroom while bounding worst-case per-row work. Any row reaching the cap is recorded.
 // - PEAK_GAP_NATS: maximum allowed excess U_DC(a, b) − node_max on a live panel before refinement; caps unresolved
@@ -73,7 +75,7 @@ const double T_NATS = -std::log(std::numeric_limits<double>::epsilon());
 // - KNOT_DEDUP_ULP / MIN_PANEL_ULP: ULP guards for coinciding small/big knots and minimum bisectable panel width
 //   (32 * (1 - GK7_X[0]) > 1 ULP so all 7 interior Kronrod nodes stay distinct in float64).
 // - HINT_TAU_CLIP: interior probe clamp for row-ordering hints in `solve_slot` (affects visit order only, not values).
-constexpr double GK_RTOL = 1.0e-7;
+constexpr double GK_RTOL = 1.0e-5;
 constexpr int GK_MAX_SPLITS = 128;
 constexpr double PEAK_GAP_NATS = 2.0;
 constexpr double DEAD_ROW_NATS = 50.0;
