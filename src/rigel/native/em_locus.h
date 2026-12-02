@@ -114,9 +114,11 @@ inline UnitTerms unit_terms(const LocusSubProblem& sub, const PartitionView& pv,
 }
 
 // Unit ui's candidates in buf, as local components: its transcripts that belong to the locus, then the gDNA component
-// (n_t) and the intergenic term (n_t + 1) as `unit_terms` admits them, sorted by component as the equivalence-class
-// builder requires. The scorer supplies log h_G(ell_f) and the non-length terms for gDNA; the EM applies the locus's
-// -log L̃_gDNA. Returns how many there are.
+// (n_t) and the intergenic term (n_t + 1) as `unit_terms` admits them. They are in component order, as the
+// equivalence-class builder requires: the partition holds a unit's transcripts and the locus's in ascending order
+// (`read_partitions` refuses any other), so their local components ascend, and the two terms are numbered after them.
+// The scorer supplies log h_G(ell_f) and the non-length terms for gDNA; the EM applies the locus's -log L̃_gDNA.
+// Returns how many there are.
 inline int unit_candidates(const LocusSubProblem& sub, const PartitionView& pv, int64_t ui,
                            const std::vector<int32_t>& local_map, std::vector<LocalCandidate>& buf) {
     const int64_t p_start = pv.offsets[ui], p_end = pv.offsets[ui + 1];
@@ -130,10 +132,6 @@ inline int unit_candidates(const LocusSubProblem& sub, const PartitionView& pv, 
     if (terms.gdna) buf[static_cast<size_t>(k++)] = {sub.gdna_idx, static_cast<double>(pv.gdna_log_liks[ui]), 1.0, 0};
     if (terms.intergenic)
         buf[static_cast<size_t>(k++)] = {sub.ig_idx, static_cast<double>(pv.intergenic_log_liks[ui]), 1.0, 0};
-    if (k > 1) {
-        std::sort(buf.begin(), buf.begin() + k,
-                  [](const LocalCandidate& a, const LocalCandidate& b) { return a.local_comp < b.local_comp; });
-    }
     return k;
 }
 
@@ -158,10 +156,18 @@ public:
         const int n_transcripts = static_cast<int>(pv_.offsets[ui + 1] - pv_.offsets[ui]);
         return n_transcripts + (terms.gdna ? 1 : 0) + (terms.intergenic ? 1 : 0);
     }
-    /// Unit `ui`'s candidates into `buf`, sorted by component; returns how many.
+    /// Unit `ui`'s candidates into `buf`, in component order; returns how many.
     int operator()(int64_t ui, std::vector<LocalCandidate>& buf) const {
         return unit_candidates(sub_, pv_, ui, local_map_, buf);
     }
+    /// Unit `ui`'s candidate at position j, of `operator()`'s order, as a local component: read off the partition,
+    /// with `n_transcripts` the unit's transcripts and `terms` its `unit_terms`.
+    int32_t component(int64_t ui, int j, int n_transcripts, UnitTerms terms) const {
+        if (j < n_transcripts) return local_map_[static_cast<size_t>(pv_.t_indices[pv_.offsets[ui] + j])];
+        return j == n_transcripts && terms.gdna ? sub_.gdna_idx : sub_.ig_idx;
+    }
+    int n_transcripts(int64_t ui) const { return static_cast<int>(pv_.offsets[ui + 1] - pv_.offsets[ui]); }
+    UnitTerms terms(int64_t ui) const { return unit_terms(sub_, pv_, ui); }
 
 private:
     const LocusSubProblem& sub_;

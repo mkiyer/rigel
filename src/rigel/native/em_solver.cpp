@@ -118,10 +118,11 @@ struct LocusScratch {
 };
 
 // The loci's partitions (each a `LocusPartition`, its arrays read by name) and transcript lists, as views, each
-// checked here once so the
-// EM reads every candidate unguarded: it holds a unit; its offsets start at 0 and never fall; its candidate and unit
-// arrays are as long as its offsets say; its transcripts are among the `n_transcripts_total`; every candidate is one
-// of its transcripts; and every count column is one of the `n_cols`. Every array must be of its exact dtype: the views
+// checked here once so the EM reads every candidate unguarded: it holds a unit; its offsets start at 0 and never
+// fall; its candidate and unit arrays are as long as its offsets say; its transcripts are among the
+// `n_transcripts_total`, in ascending order; every candidate is one of its transcripts, a unit's in ascending order
+// (the scorer emits them so), so a unit's candidates are in component order as they stand; and every count column is
+// one of the `n_cols`. Every array must be of its exact dtype: the views
 // outlive the casts that checked them.
 std::vector<PartitionView> read_partitions(nb::list partitions, nb::list locus_transcript_indices,
                                            int n_transcripts_total, int n_cols) {
@@ -181,14 +182,20 @@ std::vector<PartitionView> read_partitions(nb::list partitions, nb::list locus_t
             if (owner >= 0)
                 refuse("names transcript " + std::to_string(t) + ", which locus " + std::to_string(owner) + " holds");
             named_by[static_cast<size_t>(t)] = static_cast<int64_t>(i);
+            if (k > 0 && t < transcripts.data()[k - 1]) refuse("names its transcripts out of ascending order");
         }
-        for (size_t j = 0; j < n_candidates; ++j) {
-            const int32_t t = t_indices.data()[j];
-            if (t < 0 || t >= n_transcripts_total || named_by[static_cast<size_t>(t)] != static_cast<int64_t>(i))
-                refuse("has candidate transcript " + std::to_string(t) + ", which is not one of its transcripts");
-            if (count_cols.data()[j] >= n_cols)
-                refuse("has count column " + std::to_string(count_cols.data()[j]) + ", past its " +
-                       std::to_string(n_cols) + " columns");
+        for (int64_t u = 0, j = 0; u < n_units; ++u) {
+            for (; j < off[u + 1]; ++j) {
+                const int32_t t = t_indices.data()[j];
+                if (t < 0 || t >= n_transcripts_total || named_by[static_cast<size_t>(t)] != static_cast<int64_t>(i))
+                    refuse("has candidate transcript " + std::to_string(t) + ", which is not one of its transcripts");
+                // the EM reads a unit's candidates in component order straight off the partition
+                if (j > off[u] && t <= t_indices.data()[j - 1])
+                    refuse("has a unit whose candidates are not in ascending transcript order");
+                if (count_cols.data()[j] >= n_cols)
+                    refuse("has count column " + std::to_string(count_cols.data()[j]) + ", past its " +
+                           std::to_string(n_cols) + " columns");
+            }
         }
         PartitionView& v = views[i];
         v.offsets = off;

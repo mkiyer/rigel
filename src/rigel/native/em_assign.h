@@ -78,6 +78,7 @@ public:
 
     int64_t n_units() const noexcept { return rows_.n_units(); }
     ThreadPool* pool() const noexcept { return pool_; }
+    const LocusRows& rows() const noexcept { return rows_; }
 
     /// fn(ui, k, comps, cols, post) for every unit in order: its k candidates' components, count columns and posterior.
     template <class Fn>
@@ -292,18 +293,39 @@ private:
         balance(lo);
     }
 
-    // The repair's view of every unit: each candidate's component and whether its posterior is above zero, read off
-    // the units once, when the locus needs a repair. Its searches walk this at a component and a bit a candidate, as
-    // fast as they walked the posteriors, where reading each unit afresh would recompute its posterior at every visit.
+    // The repair's view of every unit: whether each candidate's posterior is above zero, a bit a candidate, read off
+    // the units once, when the locus needs a repair. A candidate's component is read off the partition (`for_support`),
+    // so the searches walk the locus as fast as they walked the posteriors, where reading each unit afresh would
+    // recompute its posterior at every visit, and the view holds a bit where a component would take 32.
     void read_support() {
         const int64_t n_units = units_.n_units();
         support_offsets_.assign(static_cast<size_t>(n_units) + 1, 0);
-        support_.clear();
-        support_.reserve(static_cast<size_t>(n_candidates_));
-        units_.for_each([&](int64_t ui, int k, const int32_t* comps, const uint8_t*, const double* post) {
-            for (int j = 0; j < k; ++j) support_.push_back(post[j] > 0.0 ? comps[j] : ~comps[j]);
-            support_offsets_[static_cast<size_t>(ui) + 1] = static_cast<int64_t>(support_.size());
+        support_positive_.assign(static_cast<size_t>((n_candidates_ + 63) / 64), 0);
+        units_.for_each([&](int64_t ui, int k, const int32_t*, const uint8_t*, const double* post) {
+            const int64_t at = support_offsets_[static_cast<size_t>(ui)];
+            for (int j = 0; j < k; ++j) {
+                const int64_t i = at + j;
+                if (post[j] > 0.0) support_positive_[static_cast<size_t>(i >> 6)] |= uint64_t{1} << (i & 63);
+            }
+            support_offsets_[static_cast<size_t>(ui) + 1] = at + k;
         });
+    }
+
+    // Unit v's candidates in the repair's view: fn(j, y) for each whose posterior is above zero, j its position and y
+    // its component, from position `from` on; stops at the first fn that returns true and returns its position, or -1.
+    template <class Fn>
+    int for_support(int64_t v, int from, Fn&& fn) const {
+        const LocusRows& rows = units_.rows();
+        const int64_t at = support_offsets_[static_cast<size_t>(v)];
+        const int k = static_cast<int>(support_offsets_[static_cast<size_t>(v) + 1] - at);
+        const int n_transcripts = rows.n_transcripts(v);
+        const UnitTerms terms = k > n_transcripts ? rows.terms(v) : UnitTerms{false, false};
+        for (int j = from; j < k; ++j) {
+            const int64_t i = at + j;
+            if (!((support_positive_[static_cast<size_t>(i >> 6)] >> (i & 63)) & 1)) continue;
+            if (fn(j, rows.component(v, j, n_transcripts, terms))) return j;
+        }
+        return -1;
     }
 
     // Unit ui moves to its candidate at position to_pos, which is component `to` (the search that found the move
@@ -376,20 +398,19 @@ private:
                     std::upper_bound(member_ends_.begin(), member_ends_.end(), lo) - member_ends_.begin() - 1);
                 for (int64_t m = lo; m < hi; ++m) {
                     while (m >= member_ends_[q + 1]) ++q;
-                    const size_t v = static_cast<size_t>(
-                        members_[static_cast<size_t>(queue_[q])][static_cast<size_t>(m - member_ends_[q])]);
-                    for (int64_t i = support_offsets_[v]; i < support_offsets_[v + 1]; ++i) {
-                        const int y = support_[static_cast<size_t>(i)];
-                        if (y < 0) continue;
+                    const int32_t v =
+                        members_[static_cast<size_t>(queue_[q])][static_cast<size_t>(m - member_ends_[q])];
+                    for_support(v, 0, [&](int, int y) {
                         const size_t y_idx = static_cast<size_t>(y);
-                        if (__atomic_load_n(&layer_[y_idx], __ATOMIC_RELAXED) >= 0) continue;
+                        if (__atomic_load_n(&layer_[y_idx], __ATOMIC_RELAXED) >= 0) return false;
                         int unclaimed = -1;
                         if (!__atomic_compare_exchange_n(&layer_[y_idx], &unclaimed, depth + 1, false,
                                                          __ATOMIC_RELAXED, __ATOMIC_RELAXED))
-                            continue;
+                            return false;
                         out.push_back(y);
                         if (count(y) < target[y_idx]) below.store(true, std::memory_order_relaxed);
-                    }
+                        return false;
+                    });
                 }
             };
             if (pool == nullptr) read(0);
@@ -411,12 +432,15 @@ private:
         const std::vector<int32_t>& members = members_[x_idx];
         const int next = layer_[x_idx] + 1;
         for (; arc_unit_[x_idx] < members.size(); ++arc_unit_[x_idx], arc_pos_[x_idx] = 0) {
-            const size_t u = static_cast<size_t>(members[arc_unit_[x_idx]]);
-            const int64_t s = support_offsets_[u];
-            const int k = static_cast<int>(support_offsets_[u + 1] - s);
-            for (; arc_pos_[x_idx] < k; ++arc_pos_[x_idx]) {
-                const int y = support_[static_cast<size_t>(s) + static_cast<size_t>(arc_pos_[x_idx])];
-                if (y >= 0 && layer_[static_cast<size_t>(y)] == next) return y;
+            int found = -1;
+            const int j = for_support(members[arc_unit_[x_idx]], arc_pos_[x_idx], [&](int, int y) {
+                if (layer_[static_cast<size_t>(y)] != next) return false;
+                found = y;
+                return true;
+            });
+            if (j >= 0) {
+                arc_pos_[x_idx] = j;
+                return found;
             }
         }
         return -1;
@@ -463,10 +487,10 @@ private:
     std::vector<int> choice_;
     std::vector<int> chosen_;       // the component each unit's choice names, -1 where it has none
     int64_t n_candidates_ = 0;      // the locus's candidates, every unit's
-    // the repair's view of the units (`read_support`): CSR over the units of each candidate's component, and whether
-    // its posterior is above zero
+    // the repair's view of the units (`read_support`): each unit's first candidate, and whether each candidate's
+    // posterior is above zero
     std::vector<int64_t> support_offsets_;
-    std::vector<int32_t> support_;   // a candidate's component where its posterior is above zero, ~component where not
+    std::vector<uint64_t> support_positive_;   // bit i: candidate i's posterior is above zero
     // the repair's state: each component's units and each unit's place among them; a phase's layers (`last_` the
     // layer holding a component below target), each component's arc (a member and a candidate position) and a path
     std::vector<std::vector<int32_t>> members_;

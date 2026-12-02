@@ -1,6 +1,8 @@
 """The EM's input is checked once, at its bindings: a locus partition or a candidate CSR the EM could not read is
 refused there (``batch_locus_em_partitioned``, ``connected_components``), so the EM's loops read every candidate
-without a guard. Each refusal here was a silent skip or an out-of-range read before."""
+without a guard. Each refusal here was a silent skip or an out-of-range read before. A unit's candidates and a locus's
+transcripts must be in ascending order, as the scorer and the loci emit them: the EM reads a unit's candidates in
+component order straight off the partition."""
 
 from __future__ import annotations
 
@@ -68,6 +70,17 @@ def test_a_partition_the_em_can_read_runs():
         (_with(2, np.zeros(5, np.float32)), [0, 1], "candidate array whose length"),
         (_with(6, np.zeros(2, np.float32)), [0, 1], "unit array whose length"),
         (_with(0, np.array([0, 2, 1, 6], np.int64)), [0, 1], "offsets that fall"),
+        (
+            _locus([[0, 1], [1, 0], [0, 1]]),
+            [0, 1],
+            "candidates are not in ascending transcript order",
+        ),
+        (
+            _locus([[0, 1], [1, 1], [0, 1]]),
+            [0, 1],
+            "candidates are not in ascending transcript order",
+        ),
+        (_locus([[0, 1]] * 3), [1, 0], "names its transcripts out of ascending order"),
     ],
 )
 def test_a_partition_the_em_cannot_read_is_refused(part, transcripts, said):
