@@ -2,6 +2,7 @@
 // accumulator set the multimapper offer is held to, and the scan's splice labels.
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -11,6 +12,7 @@
 #include <nanobind/stl/string.h>
 
 #include "scan/accumulator_python.h"
+#include "scan/annotation_writer.h"
 #include "scan/labels.h"
 #include "testing/bind_testing.h"
 
@@ -142,6 +144,17 @@ void bind_testing(nb::module_ m) {
     m.def("deferred_bank_of_parts", &deferred_bank_of_parts, nb::arg("n_parts"));
     // The label a `SpliceType` code takes in the census keys and the ZS tag
     m.def("splice_type_label", [](int32_t code) { return std::string(splice_type_label(code)); }, nb::arg("code"));
+    // FragIdIndex lookup seam: returns (mode_name, row_indices) for testing dense32/dense64/sparse paths.
+    m.def(
+        "frag_id_index_lookup",
+        [](Array1<int64_t> frag_ids, Array1<int64_t> queries, int64_t max_dense32_rows) {
+            auto [mode, rows] = frag_id_index_lookup(frag_ids.data(), static_cast<int64_t>(frag_ids.shape(0)),
+                                                     queries.data(), static_cast<int64_t>(queries.shape(0)),
+                                                     max_dense32_rows);
+            return nb::make_tuple(std::move(mode), vec_to_ndarray(std::move(rows)));
+        },
+        nb::arg("frag_ids"), nb::arg("queries"),
+        nb::arg("max_dense32_rows") = static_cast<int64_t>(std::numeric_limits<int32_t>::max()));
 }
 
 }  // namespace rigel

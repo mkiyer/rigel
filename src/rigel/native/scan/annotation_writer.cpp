@@ -3,6 +3,7 @@
 #include "scan/annotation_writer.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -13,6 +14,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "constants.h"
 #include "scan/labels.h"
@@ -193,6 +195,113 @@ struct FragmentTags {
     int32_t locus = -1;
 };
 
+/// Compact lookup table mapping ``frag_id`` to its annotation row index (last row wins on duplicate ids).
+///
+/// Normal scans emit dense non-negative fragment ids, which take a flat array (4 bytes/slot up to INT32_MAX rows,
+/// 8 bytes/slot above) with O(1) lookup and a single allocation. Negative or sparse ids fall back to a sorted
+/// ``(frag_id, row)`` vector (16 bytes/entry, O(log N) lookup).
+class FragIdIndex {
+public:
+    enum class Mode : uint8_t { Empty, Dense32, Dense64, Sparse };
+
+    FragIdIndex() = default;
+
+    FragIdIndex(const int64_t* frag_ids, int64_t n,
+                int64_t max_dense32_rows = std::numeric_limits<int32_t>::max()) {
+        if (n <= 0) return;
+
+        bool all_nonneg = true;
+        int64_t max_fid = 0;
+        for (int64_t i = 0; i < n; ++i) {
+            const int64_t fid = frag_ids[i];
+            if (fid < 0) {
+                all_nonneg = false;
+                break;
+            }
+            if (fid > max_fid) max_fid = fid;
+        }
+
+        // Break-even vs. sparse: dense32 uses 4 B/slot, so 4 * n slots matches the 16 B/entry sorted (id, row) vector.
+        constexpr uint64_t kDenseFactor = 4;
+        // 4 KiB slack keeps small tables with moderate gaps on the O(1) dense path.
+        constexpr uint64_t kDenseSlack = 1024;
+        const uint64_t un = static_cast<uint64_t>(n);
+        const uint64_t dense_limit =
+            (un <= (std::numeric_limits<uint64_t>::max() - kDenseSlack) / kDenseFactor)
+                ? (kDenseFactor * un + kDenseSlack)
+                : std::numeric_limits<uint64_t>::max();
+
+        const bool use_dense = all_nonneg && max_fid < std::numeric_limits<int64_t>::max() &&
+                               static_cast<uint64_t>(max_fid) <= dense_limit &&
+                               static_cast<uint64_t>(max_fid) < std::numeric_limits<size_t>::max();
+        if (use_dense) {
+            const size_t table_size = static_cast<size_t>(max_fid) + 1;
+            if (n <= max_dense32_rows && n <= static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
+                mode_ = Mode::Dense32;
+                dense32_.assign(table_size, int32_t{-1});
+                for (int64_t i = 0; i < n; ++i)
+                    dense32_[static_cast<size_t>(frag_ids[i])] = static_cast<int32_t>(i);
+            } else {
+                mode_ = Mode::Dense64;
+                dense64_.assign(table_size, int64_t{-1});
+                for (int64_t i = 0; i < n; ++i) dense64_[static_cast<size_t>(frag_ids[i])] = i;
+            }
+            return;
+        }
+
+        mode_ = Mode::Sparse;
+        sparse_.reserve(static_cast<size_t>(n));
+        for (int64_t i = 0; i < n; ++i) sparse_.emplace_back(frag_ids[i], i);
+        std::sort(sparse_.begin(), sparse_.end());
+        size_t out = 0;
+        for (size_t i = 0; i < sparse_.size(); ++i) {
+            if (out > 0 && sparse_[out - 1].first == sparse_[i].first) {
+                sparse_[out - 1].second = sparse_[i].second;
+            } else {
+                sparse_[out++] = sparse_[i];
+            }
+        }
+        sparse_.resize(out);
+    }
+
+    int64_t find(int64_t frag_id) const noexcept {
+        switch (mode_) {
+            case Mode::Dense32:
+                if (frag_id < 0 || static_cast<uint64_t>(frag_id) >= dense32_.size()) return -1;
+                return static_cast<int64_t>(dense32_[static_cast<size_t>(frag_id)]);
+            case Mode::Dense64:
+                if (frag_id < 0 || static_cast<uint64_t>(frag_id) >= dense64_.size()) return -1;
+                return dense64_[static_cast<size_t>(frag_id)];
+            case Mode::Sparse: {
+                const auto it = std::lower_bound(
+                    sparse_.begin(), sparse_.end(), frag_id,
+                    [](const std::pair<int64_t, int64_t>& entry, int64_t key) { return entry.first < key; });
+                if (it != sparse_.end() && it->first == frag_id) return it->second;
+                return -1;
+            }
+            case Mode::Empty:
+                return -1;
+        }
+        return -1;
+    }
+
+    const char* mode_name() const noexcept {
+        switch (mode_) {
+            case Mode::Empty:   return "empty";
+            case Mode::Dense32: return "dense32";
+            case Mode::Dense64: return "dense64";
+            case Mode::Sparse:  return "sparse";
+        }
+        return "empty";
+    }
+
+private:
+    Mode mode_ = Mode::Empty;
+    std::vector<int32_t> dense32_;
+    std::vector<int64_t> dense64_;
+    std::vector<std::pair<int64_t, int64_t>> sparse_;
+};
+
 /// One write() call: the files, the read-pair walk, the current read pair's records, and what the pass has counted.
 class AnnotationPass {
 public:
@@ -223,7 +332,6 @@ private:
     const FragmentResolver& resolver_;
     const bool skip_duplicates_;
     const bool include_multimap_;
-    std::unordered_map<int64_t, int64_t> row_of_;  // frag_id -> annotation row
 
     HtsFile in_;
     BamHeader hdr_;
@@ -237,6 +345,7 @@ private:
     int64_t frag_id_ = 0;
 
     ResolverScratch scratch_;
+    FragIdIndex row_of_;  // frag_id -> annotation row
     JudgeScratch judge_;
     PairLedger ledger_;
     int64_t n_records_written_ = 0;
@@ -280,10 +389,8 @@ AnnotationPass::AnnotationPass(const std::string& bam_path, const std::string& o
       hdr_(read_header(in_.get(), bam_path)),
       out_(open_output(output_path, hdr_.get())),
       parser_(hdr_.get(), resolver, sj_tag_mode),
-      scratch_(resolver.n_transcripts(), policy) {
-    row_of_.reserve(static_cast<size_t>(ann_.size));
-    for (int64_t i = 0; i < ann_.size; i++) row_of_[ann_.frag_ids.data()[i]] = i;
-}
+      scratch_(resolver.n_transcripts(), policy),
+      row_of_(ann_.frag_ids.data(), ann_.size) {}
 
 nb::dict AnnotationPass::run() {
     BamRecord b = new_bam_record();
@@ -593,10 +700,9 @@ void AnnotationPass::write_placed(const TemplateJudgment& judgment) {
 
 FragmentTags AnnotationPass::tags_of(int64_t frag_id, bool& annotated) const {
     FragmentTags tags;
-    const auto it = row_of_.find(frag_id);
-    annotated = it != row_of_.end();
+    const int64_t row = row_of_.find(frag_id);
+    annotated = row >= 0;
     if (!annotated) return tags;
-    const int64_t row = it->second;
     tags.transcript_index = ann_.best_tid.data()[row];
     tags.gene_index = ann_.best_gid.data()[row];
     tags.flags = ann_.tx_flags.data()[row];
@@ -647,6 +753,18 @@ nb::dict BamAnnotationWriter::write(const std::string& bam_path, const std::stri
     AnnotationPass pass(bam_path, output_path, annotations, t_ids, g_ids, g_names, *resolver_, policy_,
                         sj_tag_mode_, skip_duplicates_, include_multimap_);
     return pass.run();
+}
+
+/// Test seam for ``rigel._bam_impl.testing``: build a ``FragIdIndex`` over ``frag_ids`` and look up ``queries``.
+std::pair<std::string, std::vector<int64_t>> frag_id_index_lookup(const int64_t* frag_ids, int64_t n_frag_ids,
+                                                                  const int64_t* queries, int64_t n_queries,
+                                                                  int64_t max_dense32_rows) {
+    if (n_frag_ids < 0 || n_queries < 0 || max_dense32_rows < 0)
+        throw std::invalid_argument("frag_id_index_lookup: counts and max_dense32_rows must be non-negative");
+    const FragIdIndex index(frag_ids, n_frag_ids, max_dense32_rows);
+    std::vector<int64_t> rows(static_cast<size_t>(n_queries));
+    for (int64_t i = 0; i < n_queries; ++i) rows[static_cast<size_t>(i)] = index.find(queries[i]);
+    return {std::string(index.mode_name()), std::move(rows)};
 }
 
 }  // namespace rigel

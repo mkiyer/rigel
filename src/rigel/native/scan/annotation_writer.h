@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <nanobind/nanobind.h>
@@ -49,5 +50,11 @@ private:
     bool include_multimap_;
     ResolverPolicy policy_;  // the scan's own settings, never the shared resolver's
 };
+
+/// Test seam for ``rigel._bam_impl.testing``: build a ``FragIdIndex`` over ``frag_ids`` and look up ``queries``.
+/// Returns ``(mode_name, row_indices)``. Refuses negative counts or a negative ``max_dense32_rows``.
+std::pair<std::string, std::vector<int64_t>> frag_id_index_lookup(const int64_t* frag_ids, int64_t n_frag_ids,
+                                                                  const int64_t* queries, int64_t n_queries,
+                                                                  int64_t max_dense32_rows);
 
 }  // namespace rigel
