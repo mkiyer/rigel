@@ -180,7 +180,6 @@ def _toy_locus(ss: float, junction_len: int):
         gdna_log_liks=np.array(gdna_ll, np.float32),
         frag_ids=np.arange(n_units, dtype=np.int64),
         frag_class=np.zeros(n_units, np.int8),
-        splice_type=np.zeros(n_units, np.uint8),
         n_units=n_units,
         n_candidates=n_cand,
     )

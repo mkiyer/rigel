@@ -34,7 +34,6 @@ class _Routed(NamedTuple):
     gdna_log_liks: np.ndarray
     frag_ids: np.ndarray
     frag_classes: np.ndarray
-    splice_types: np.ndarray
     #: the deterministic-unique fragments' transcripts and fragment ids
     det_tids: np.ndarray
     det_fids: np.ndarray
@@ -47,6 +46,7 @@ class _Routed(NamedTuple):
     n_em_ambig_opp_strand: int
     n_gated: int
     n_em_multimapper: int
+    n_intergenic: int
     intergenic_log_liks: np.ndarray
     #: the multimappers whose only places left after the gates are intergenic
     intergenic_fids: np.ndarray
@@ -98,7 +98,10 @@ class FragmentRouter:
         """
         from .native import StreamingScorer
 
-        scorer = StreamingScorer(self.scorer, self.estimator.unambig_counts)
+        emit_annotations = self.annotations is not None
+        scorer = StreamingScorer(
+            self.scorer, self.estimator.unambig_counts, emit_annotations=emit_annotations
+        )
         n_processed = 0
         n_total = buffer.total_fragments
         for chunk in buffer.iter_chunks_consuming():
@@ -110,7 +113,7 @@ class FragmentRouter:
 
         routed = _Routed(**scorer.finish())
         self._count(routed)
-        if self.annotations is not None:
+        if emit_annotations:
             self._annotate(routed)
         return ScoredFragments(
             offsets=routed.offsets,
@@ -118,12 +121,11 @@ class FragmentRouter:
             log_liks=routed.log_liks,
             count_cols=routed.count_cols,
             coverage_weights=routed.coverage_weights,
-            gdna_excluded=np.asarray(routed.gdna_excluded, dtype=np.int8).astype(bool),
+            gdna_excluded=routed.gdna_excluded.view(np.bool_),
             gdna_log_liks=routed.gdna_log_liks,
             intergenic_log_liks=routed.intergenic_log_liks,
             frag_ids=routed.frag_ids,
-            frag_class=routed.frag_classes,
-            splice_type=routed.splice_types,
+            frag_class=routed.frag_classes if emit_annotations else None,
             n_units=int(len(routed.offsets) - 1),
             n_candidates=int(len(routed.t_indices)),
         )
@@ -165,7 +167,7 @@ class FragmentRouter:
         stats.n_gated_out += int(routed.n_gated)
         stats.em_routed_multimapper_units += int(routed.n_em_multimapper)
         # A multimapper whose only places left after the gates are intergenic counts as intergenic
-        stats.n_intergenic += len(routed.intergenic_fids)
+        stats.n_intergenic += int(routed.n_intergenic)
 
     def _annotate(self, routed: _Routed) -> None:
         """Annotate the fragments routing decides on its own: a deterministic-unique fragment is its transcript's with

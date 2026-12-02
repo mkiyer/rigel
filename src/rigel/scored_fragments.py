@@ -42,12 +42,10 @@ class ScoredFragments:
         float32[n_units] — the sum of the gDNA terms at a multimapper's places with no transcript candidate,
         which no locus carries: the EM reads it at the intergenic rate, and it is never pruned. -inf where no
         intergenic place survived its gates.
-    frag_ids : np.ndarray
-        int64[n_units] — buffer frag_id for each EM unit.
-    frag_class : np.ndarray
-        int8[n_units] — fragment class code per unit.
-    splice_type : np.ndarray
-        uint8[n_units] — SpliceType enum value per unit.
+    frag_ids : np.ndarray or None
+        int64[n_units] — buffer frag_id for each EM unit, or None once freed after locus building.
+    frag_class : np.ndarray or None
+        int8[n_units] — fragment class code per unit, or None when not annotating.
     n_units : int
         Number of units the EM resolves.
     n_candidates : int
@@ -61,9 +59,8 @@ class ScoredFragments:
     coverage_weights: np.ndarray
     gdna_excluded: np.ndarray
     gdna_log_liks: np.ndarray
-    frag_ids: np.ndarray
-    frag_class: np.ndarray
-    splice_type: np.ndarray
+    frag_ids: np.ndarray | None = None
+    frag_class: np.ndarray | None = None
     n_units: int = 0
     n_candidates: int = 0
     intergenic_log_liks: np.ndarray | None = None
@@ -92,9 +89,8 @@ class LocusPartition:
     gdna_excluded: np.ndarray  # uint8 (bool viewed as uint8 for C++)
     gdna_log_liks: np.ndarray  # float32
 
-    # Per-unit annotation metadata (not passed to C++ EM)
-    frag_ids: np.ndarray  # int64[n_units] — buffer frag_id per unit
-    frag_class: np.ndarray  # uint8[n_units] — fragment class code
-    splice_type: np.ndarray  # uint8[n_units] — SpliceType enum value
+    # Per-unit annotation metadata (not passed to C++ EM; None when not annotating)
+    frag_ids: np.ndarray | None = None  # int64[n_units] — buffer frag_id per unit
+    frag_class: np.ndarray | None = None  # uint8[n_units] — fragment class code
 
     intergenic_log_liks: np.ndarray | None = None  # float32[n_units]

@@ -33,6 +33,7 @@ using rigel::FRAG_UNAMBIG;
 using rigel::FRAG_AMBIG_SAME_STRAND;
 using rigel::FRAG_MULTIMAPPER;
 using rigel::SCORED_STACK_CAPACITY;
+using rigel::SCORER_COMPACT_SLACK_SHIFT;
 using rigel::Array1;
 
 using rigel::NEG_INF;
@@ -86,6 +87,21 @@ static Array1<T> chunk_array_view(nb::dict arrays, const char* name) {
 template <typename T>
 static std::vector<T> copy_of(const Array1<T>& a) {
     return std::vector<T>(a.data(), a.data() + a.shape(0));
+}
+
+// Reallocates a vector to exact length when growth slack exceeds 1/8 of its size, releasing unused capacity
+// before ownership transfers to numpy.
+template <typename T>
+static void compact_vector(std::vector<T>& v) {
+    if (v.capacity() - v.size() > (v.size() >> SCORER_COMPACT_SLACK_SHIFT)) {
+        std::vector<T>(v.begin(), v.end()).swap(v);
+    }
+}
+
+template <typename T>
+static nb::object compact_to_ndarray(std::vector<T>& v) {
+    compact_vector(v);
+    return vec_to_ndarray(std::move(v));
 }
 
 // Inverse coverage-capacity weight of a fragment on a transcript, under the trapezoid coverage model: with uniform
@@ -398,6 +414,7 @@ private:
         int64_t em_unambig = 0, em_ambig_same = 0, em_ambig_opp = 0;   // EM units, by fragment class
         int64_t gated = 0;                               // no candidate survived a gate
         int64_t multimapper = 0;                         // multimapper EM units
+        int64_t intergenic = 0;                          // multimappers left only intergenic places
     };
 
     // A multimapper's place: the group's hits whose extents overlap on one reference, chained by extent as
@@ -419,7 +436,6 @@ private:
     struct MultimapperGroup {
         int64_t fid = -1;
         int     n_members = 0;
-        int     best_stype = SPLICE_UNSPLICED;
         std::vector<PlaceTerm> terms;
         std::vector<Candidate> merged;
         // gDNA's terms at the places it can explain. A place with a transcript candidate adds to the locus's term,
@@ -441,7 +457,6 @@ private:
             gdna_merged.clear();
             fid = -1;
             n_members = 0;
-            best_stype = SPLICE_UNSPLICED;
             intergenic = LogSumExp{};
         }
     };
@@ -456,22 +471,22 @@ private:
         std::vector<int64_t> offsets{0};
         int64_t cand_cur = 0;
         // Per unit
-        std::vector<int8_t>  gdna_excluded;
+        std::vector<uint8_t> gdna_excluded;
         std::vector<float>   gdna_ll, ig_ll;
         std::vector<int64_t> fid;
         std::vector<int8_t>  fclass;
-        std::vector<uint8_t> stype;
-        // Deterministic unambiguous assignments
+        // Deterministic unambiguous assignments (populated only when emit_annotations is true)
         std::vector<int32_t> det_ti;
         std::vector<int64_t> det_fid;
-        // The fragments a hard gate dropped, and their classes: no pool holds them, and the annotated BAM says so
+        // The fragments a hard gate dropped, and their classes (populated only when emit_annotations is true)
         std::vector<int64_t> gated_fid;
         std::vector<int8_t>  gated_fclass;
-        // Multimappers whose only places left by the gates are intergenic: intergenic gDNA, in no locus
+        // Multimappers whose only places left by the gates are intergenic (populated only when emit_annotations is true)
         std::vector<int64_t> intergenic_fid;
         // Unambiguous counts, [n_transcripts, ua_ncols], the caller's array
         double* ua_counts = nullptr;
         int ua_ncols = 0;
+        bool emit_annotations = true;
         ScoreStats stats;
         MultimapperGroup mm;
     };
@@ -521,7 +536,7 @@ private:
     }
 
     // Scores one multimapper alignment from the current chunk: appends its candidates to st.mm.terms and updates the
-    // group's splice type and gDNA terms.
+    // group's gDNA terms.
     void score_mm_alignment(
         const ChunkPtrs& cp, int row,
         FillState& st) const
@@ -539,9 +554,6 @@ private:
         int32_t gfp_val = cp.g_fp[row];
         const int32_t hit_start = cp.g_sta[row];
         const int32_t hit_end = hit_start + std::max(gfp_val, 1);
-
-        // The group's reported splice type
-        if (stype == SPLICE_SPLICED_ANNOT) st.mm.best_stype = SPLICE_SPLICED_ANNOT;
 
         // gDNA's term is summed over every place it can explain, since the molecule came from one of them. A place
         // with a transcript candidate is the locus's, on the candidates' reference; a place with none is intergenic.
@@ -646,16 +658,14 @@ private:
                 mm.gdna_kept.push_back(mm.gdna_terms[i]);
     }
 
-    // Closes the unit whose candidates were just written: its CSR offset, identity, class and splice type, and its two
-    // gDNA terms, -inf where gDNA is no candidate. A unit gDNA is no candidate of anywhere is excluded from gDNA: a
-    // spliced unit, or an unspliced one whose gDNA terms the pruning bound dropped; its splice type stays its own.
-    static void close_unit(FillState& st, int64_t fid, int fclass, int stype, bool has_gdna, double gdna_ll,
-                           double ig_ll) {
+    // Closes the unit whose candidates were just written: its CSR offset, identity (and class when annotating), and
+    // its two gDNA terms, -inf where gDNA is no candidate. A unit gDNA is no candidate of anywhere is excluded from
+    // gDNA: a spliced unit, or an unspliced one whose gDNA terms the pruning bound dropped.
+    static void close_unit(FillState& st, int64_t fid, int fclass, bool has_gdna, double gdna_ll, double ig_ll) {
         st.offsets.push_back(st.cand_cur);
         st.fid.push_back(fid);
-        st.fclass.push_back(static_cast<int8_t>(fclass));
-        st.stype.push_back(static_cast<uint8_t>(stype));
-        st.gdna_excluded.push_back((has_gdna || ig_ll > NEG_INF) ? 0 : 1);
+        if (st.emit_annotations) st.fclass.push_back(static_cast<int8_t>(fclass));
+        st.gdna_excluded.push_back(static_cast<uint8_t>((has_gdna || ig_ll > NEG_INF) ? 0 : 1));
         st.gdna_ll.push_back(static_cast<float>(has_gdna ? gdna_ll : NEG_INF));
         st.ig_ll.push_back(static_cast<float>(ig_ll));
     }
@@ -663,8 +673,10 @@ private:
     // A fragment no pool holds: a hard gate dropped every candidate.
     static void gate(FillState& st, int64_t fid, int fclass) {
         ++st.stats.gated;
-        st.gated_fid.push_back(fid);
-        st.gated_fclass.push_back(static_cast<int8_t>(fclass));
+        if (st.emit_annotations) {
+            st.gated_fid.push_back(fid);
+            st.gated_fclass.push_back(static_cast<int8_t>(fclass));
+        }
     }
 
     // Closes the open multimapper group: prunes its terms within each place (`keep_within_places`), merges each
@@ -687,10 +699,11 @@ private:
         if (st.cand_cur > emit_start) {
             // The intergenic term is kept whenever a place survived: its rate and the locus's rates and lengths are not
             // in these scores, so no difference of scores bounds its posterior.
-            close_unit(st, mm.fid, FRAG_MULTIMAPPER, mm.best_stype, gdna_ll > NEG_INF, gdna_ll, ig_ll);
+            close_unit(st, mm.fid, FRAG_MULTIMAPPER, gdna_ll > NEG_INF, gdna_ll, ig_ll);
             ++st.stats.multimapper;
         } else if (ig_ll > NEG_INF) {
-            st.intergenic_fid.push_back(mm.fid);
+            ++st.stats.intergenic;
+            if (st.emit_annotations) st.intergenic_fid.push_back(mm.fid);
         } else {
             gate(st, mm.fid, FRAG_MULTIMAPPER);
         }
@@ -707,8 +720,10 @@ private:
             return;
         }
         st.ua_counts[t_idx * st.ua_ncols + count_col(cp.s_type[i], cp.e_str[i], t_idx)] += 1.0;
-        st.det_ti.push_back(t_idx);
-        st.det_fid.push_back(cp.f_id[i]);
+        if (st.emit_annotations) {
+            st.det_ti.push_back(t_idx);
+            st.det_fid.push_back(cp.f_id[i]);
+        }
         ++st.stats.deterministic;
     }
 
@@ -743,7 +758,7 @@ private:
             has_gdna = gdna_competes(gdna_ll, best_ll);
         }
         // One place: no intergenic reading beside a resolved hit.
-        close_unit(st, cp.f_id[i], fclass, stype, has_gdna, gdna_ll, NEG_INF);
+        close_unit(st, cp.f_id[i], fclass, has_gdna, gdna_ll, NEG_INF);
         if (fclass == FRAG_UNAMBIG) ++st.stats.em_unambig;
         else if (fclass == FRAG_AMBIG_SAME_STRAND) ++st.stats.em_ambig_same;
         else ++st.stats.em_ambig_opp;
@@ -780,12 +795,14 @@ class StreamingScorer {
 public:
     // The count matrix is checked here, once: one row per transcript and one column per (splice type, strand), so a
     // deterministic count lands in it unguarded.
-    StreamingScorer(NativeFragmentScorer& scorer, f64_2d_out unambig_counts) : scorer_(scorer) {
+    StreamingScorer(NativeFragmentScorer& scorer, f64_2d_out unambig_counts, bool emit_annotations = true)
+        : scorer_(scorer) {
         if (unambig_counts.shape(0) != scorer.t_strand_.size() ||
             unambig_counts.shape(1) != 2 * rigel::NUM_SPLICE_TYPES)
             throw std::invalid_argument("StreamingScorer: unambig_counts is not (n_transcripts, 2 x splice types)");
         st_.ua_counts = unambig_counts.data();
         st_.ua_ncols = static_cast<int>(unambig_counts.shape(1));
+        st_.emit_annotations = emit_annotations;
     }
 
     // One chunk's arrays, by name (`FinalizedChunk.to_scoring_arrays`); `log_weight`, each row's place weight, is
@@ -864,32 +881,32 @@ public:
         scorer_.score_chunk_impl(cp, st_);
     }
 
-    // Everything the pass produced, each by its name (`routing._Routed`'s fields), handed to numpy without a copy.
+    // Everything the pass produced, each by its name (`routing._Routed`'s fields), compacted and handed to numpy.
     nb::dict finish() {
         if (finished_) throw std::runtime_error("StreamingScorer: finish called twice");
         finished_ = true;
         scorer_.flush_mm_group(st_);
+        st_.mm = NativeFragmentScorer::MultimapperGroup{};
         NativeFragmentScorer::FillState& s = st_;
         const auto& n = s.stats;
         nb::dict out;
         // the EM units: their candidates (CSR), then one entry per unit
-        out["offsets"] = vec_to_ndarray(std::move(s.offsets));
-        out["t_indices"] = vec_to_ndarray(std::move(s.ti));
-        out["log_liks"] = vec_to_ndarray(std::move(s.ll));
-        out["count_cols"] = vec_to_ndarray(std::move(s.ct));
-        out["coverage_weights"] = vec_to_ndarray(std::move(s.cw));
-        out["gdna_excluded"] = vec_to_ndarray(std::move(s.gdna_excluded));
-        out["gdna_log_liks"] = vec_to_ndarray(std::move(s.gdna_ll));
-        out["intergenic_log_liks"] = vec_to_ndarray(std::move(s.ig_ll));
-        out["frag_ids"] = vec_to_ndarray(std::move(s.fid));
-        out["frag_classes"] = vec_to_ndarray(std::move(s.fclass));
-        out["splice_types"] = vec_to_ndarray(std::move(s.stype));
+        out["offsets"] = compact_to_ndarray(s.offsets);
+        out["t_indices"] = compact_to_ndarray(s.ti);
+        out["log_liks"] = compact_to_ndarray(s.ll);
+        out["count_cols"] = compact_to_ndarray(s.ct);
+        out["coverage_weights"] = compact_to_ndarray(s.cw);
+        out["gdna_excluded"] = compact_to_ndarray(s.gdna_excluded);
+        out["gdna_log_liks"] = compact_to_ndarray(s.gdna_ll);
+        out["intergenic_log_liks"] = compact_to_ndarray(s.ig_ll);
+        out["frag_ids"] = compact_to_ndarray(s.fid);
+        out["frag_classes"] = compact_to_ndarray(s.fclass);
         // the fragments routed without the EM: deterministic, gated, and the multimappers left only intergenic places
-        out["det_tids"] = vec_to_ndarray(std::move(s.det_ti));
-        out["det_fids"] = vec_to_ndarray(std::move(s.det_fid));
-        out["gated_fids"] = vec_to_ndarray(std::move(s.gated_fid));
-        out["gated_classes"] = vec_to_ndarray(std::move(s.gated_fclass));
-        out["intergenic_fids"] = vec_to_ndarray(std::move(s.intergenic_fid));
+        out["det_tids"] = compact_to_ndarray(s.det_ti);
+        out["det_fids"] = compact_to_ndarray(s.det_fid);
+        out["gated_fids"] = compact_to_ndarray(s.gated_fid);
+        out["gated_classes"] = compact_to_ndarray(s.gated_fclass);
+        out["intergenic_fids"] = compact_to_ndarray(s.intergenic_fid);
         // the routing counts
         out["n_deterministic"] = n.deterministic;
         out["n_em_unambig"] = n.em_unambig;
@@ -897,6 +914,7 @@ public:
         out["n_em_ambig_opp_strand"] = n.em_ambig_opp;
         out["n_gated"] = n.gated;
         out["n_em_multimapper"] = n.multimapper;
+        out["n_intergenic"] = n.intergenic;
         return out;
     }
 };
@@ -930,7 +948,9 @@ NB_MODULE(_scoring_impl, m) {
              nb::arg("pruning_max_ll_delta"));
 
     nb::class_<StreamingScorer>(m, "StreamingScorer")
-        .def(nb::init<NativeFragmentScorer&, f64_2d_out>(), nb::arg("scorer"), nb::arg("unambig_counts").noconvert(),
+        .def(nb::init<NativeFragmentScorer&, f64_2d_out, bool>(),
+             nb::arg("scorer"), nb::arg("unambig_counts").noconvert(),
+             nb::arg("emit_annotations") = true,
              nb::keep_alive<1, 2>(), nb::keep_alive<1, 3>())
         .def("score_chunk", &StreamingScorer::score_chunk, nb::arg("arrays"))
         .def("finish", &StreamingScorer::finish);

@@ -1023,6 +1023,11 @@ def quant_from_buffer(
     if em_data.n_units == 0 or not multi_loci:
         return estimator
 
+    # Global frag_ids are needed only for build_multi_loci's BAM-order sort unless annotating;
+    # free them before scatter so neither global nor per-locus copies stay live.
+    if annotations is None:
+        em_data.frag_ids = None
+
     priors = assemble_priors(calibration, region_arrays, multi_loci)
     partitions = partition_and_free(em_data, multi_loci)
     run_locus_em_partitioned(
@@ -1099,6 +1104,7 @@ def run_pipeline(
         calibration, fl_models = _calibrate(
             calibration_payload, index, region_arrays, strand_models, config.calibration
         )
+        del calibration_payload
         # The EM's two length tables: one shared law unless the data show a difference capture cannot make
         tables = length_tables(fl_models, calibration, region_arrays)
         _log_length_tables(tables)
@@ -1134,6 +1140,8 @@ def run_pipeline(
     # The genome-wide gDNA track for the QC report and the bedGraph: the per-region calibration solution
     from .calibration.track import build_gdna_track
 
+    calibration_track = build_gdna_track(calibration, region_arrays, index.ref_names)
+    del region_arrays
     result = PipelineResult(
         stats=stats,
         strand_models=strand_models,
@@ -1143,7 +1151,7 @@ def run_pipeline(
         fl_models=fl_models,
         length_tables=tables,
         junction_cap=junction_cap,
-        calibration_track=build_gdna_track(calibration, region_arrays, index.ref_names),
+        calibration_track=calibration_track,
     )
     if before_annotated_bam is not None:
         before_annotated_bam(result)

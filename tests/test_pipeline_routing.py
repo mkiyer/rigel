@@ -863,7 +863,8 @@ def test_a_multimappers_gdna_term_excludes_its_spliced_hit_and_keeps_its_type():
         fl=fl,
     )
     assert float(em.gdna_log_liks[0]) == pytest.approx(_unspliced_term(250, nm=1, fl=fl), abs=1e-5)
-    assert em.splice_type[0] == SpliceType.SPLICED_ANNOT
+    assert int(em.count_cols[0] // 2) == int(SpliceType.SPLICED_ANNOT)
+    assert int(em.count_cols[1] // 2) == int(SpliceType.UNSPLICED)
 
 
 def test_a_multimappers_gdna_term_is_the_sum_of_its_eligible_hits_terms():
@@ -911,7 +912,7 @@ def test_gdna_is_pruned_exactly_as_an_rna_candidate_is(splice_type):
             pruned += 1
             assert em.gdna_log_liks[0] == -np.inf
             # excluded from gDNA and still its own splice type: the exclusion is not a splice
-            assert int(em.splice_type[0]) == int(splice_type)
+            assert int(em.count_cols[0] // 2) == int(splice_type)
     assert kept and pruned
 
 

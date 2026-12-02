@@ -90,7 +90,6 @@ def test_build_multi_loci_span_bp_matches_sum_of_loci(mini_index):
         gdna_log_liks=np.zeros(1, dtype=np.float32),
         frag_ids=np.array([0], dtype=np.int64),
         frag_class=np.zeros(1, dtype=np.int8),
-        splice_type=np.zeros(1, dtype=np.uint8),
         n_units=1,
         n_candidates=2,
     )
@@ -173,7 +172,6 @@ def test_locus_ref_id_is_canonical_not_categorical(two_ref_index):
         gdna_log_liks=np.zeros(2, dtype=np.float32),
         frag_ids=np.array([0, 1], dtype=np.int64),
         frag_class=np.zeros(2, dtype=np.int8),
-        splice_type=np.zeros(2, dtype=np.uint8),
         n_units=2,
         n_candidates=2,
     )

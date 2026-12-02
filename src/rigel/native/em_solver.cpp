@@ -228,15 +228,15 @@ void check_length(const f64_1d& a, size_t n, const char* what) {
         throw std::runtime_error(std::string("batch_locus_em_partitioned: ") + what + " length must equal n_loci");
 }
 
-// The loci heaviest first (work = transcripts × units), and how many lead the order as mega-loci: those with at least
-// a thread's fair share of the work, solved one at a time with the E-step on every thread.
+// The loci heaviest first (work = max(candidates, units)), and how many lead the order as mega-loci: those with at
+// least a thread's fair share of the work, solved one at a time with the E-step on every thread.
 std::vector<int> schedule_loci(const std::vector<PartitionView>& views, int n_threads, int& mega_end) {
     const int n_loci = static_cast<int>(views.size());
     std::vector<int64_t> work(static_cast<size_t>(n_loci));
     int64_t total_work = 0;
     for (int li = 0; li < n_loci; ++li) {
         const size_t idx = static_cast<size_t>(li);
-        work[idx] = static_cast<int64_t>(views[idx].n_transcripts) * views[idx].n_units;
+        work[idx] = std::max(views[idx].n_candidates, views[idx].n_units);
         if (work[idx] > std::numeric_limits<int64_t>::max() - total_work) {
             total_work = std::numeric_limits<int64_t>::max();
         } else {
@@ -245,8 +245,11 @@ std::vector<int> schedule_loci(const std::vector<PartitionView>& views, int n_th
     }
     std::vector<int> order(static_cast<size_t>(n_loci));
     std::iota(order.begin(), order.end(), 0);
-    std::sort(order.begin(), order.end(),
-              [&](int a, int b) { return work[static_cast<size_t>(a)] > work[static_cast<size_t>(b)]; });
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+        const int64_t wa = work[static_cast<size_t>(a)];
+        const int64_t wb = work[static_cast<size_t>(b)];
+        return wa != wb ? wa > wb : a < b;
+    });
     mega_end = 0;
     if (n_threads <= 1 || total_work <= 0) return order;
     const int64_t fair_share = total_work / n_threads;

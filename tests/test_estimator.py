@@ -138,7 +138,6 @@ def _make_em_data(t_indices_per_unit):
         gdna_log_liks=np.full(n_units, -np.inf, dtype=np.float32),
         frag_ids=np.arange(n_units, dtype=np.int64),
         frag_class=np.zeros(n_units, dtype=np.int8),
-        splice_type=np.zeros(n_units, dtype=np.uint8),
         n_units=n_units,
         n_candidates=n_candidates,
     )

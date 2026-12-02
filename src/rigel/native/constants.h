@@ -103,6 +103,9 @@ static constexpr double LOG_HALF       = -0.6931471805599453;       // log(0.5):
 static constexpr double TAIL_DECAY_LP  = -0.01005033585350145;
 // Candidates scored in a stack buffer before falling back to the heap, so the common fragment needs no malloc.
 static constexpr int SCORED_STACK_CAPACITY = 64;
+// Compact FillState output vectors whenever growth slack exceeds 1/8 (12.5%) of live size so unused std::vector
+// capacity does not carry into partition_and_free.
+static constexpr unsigned SCORER_COMPACT_SLACK_SHIFT = 3;
 
 // ================================================================
 // The locus EM (_em_impl)

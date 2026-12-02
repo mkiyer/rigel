@@ -123,7 +123,6 @@ def _make_locus_em_data(
         gdna_log_liks=gdna_log_liks,
         frag_ids=np.arange(n_units, dtype=np.int64),
         frag_class=np.zeros(n_units, dtype=np.int8),
-        splice_type=np.zeros(n_units, dtype=np.uint8),
         n_units=n_units,
         n_candidates=n_candidates,
     )

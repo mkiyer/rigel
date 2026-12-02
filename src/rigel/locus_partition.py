@@ -71,11 +71,13 @@ def partition_and_free(
         ("gdna_excluded", scatter_units_u8),
         ("frag_ids", scatter_units_i64),
         ("frag_class", scatter_units_u8),
-        ("splice_type", scatter_units_u8),
     ]
     unit_results = {}
     for attr, scatter_fn in UNIT_ARRAYS:
         global_arr = getattr(em_data, attr)
+        if global_arr is None:
+            unit_results[attr] = None
+            continue
         if global_arr.dtype in (np.bool_, np.int8):
             global_arr = global_arr.view(np.uint8)
         unit_results[attr] = scatter_fn(global_arr, locus_units, n_loci)
@@ -83,6 +85,8 @@ def partition_and_free(
         del global_arr
 
     # ---- Assemble LocusPartition objects ----
+    frag_ids_list = unit_results["frag_ids"]
+    frag_class_list = unit_results["frag_class"]
     partitions = {}
     for li in range(n_loci):
         partitions[li] = LocusPartition(
@@ -97,9 +101,8 @@ def partition_and_free(
             gdna_excluded=unit_results["gdna_excluded"][li],
             gdna_log_liks=unit_results["gdna_log_liks"][li],
             intergenic_log_liks=unit_results["intergenic_log_liks"][li],
-            frag_ids=unit_results["frag_ids"][li],
-            frag_class=unit_results["frag_class"][li],
-            splice_type=unit_results["splice_type"][li],
+            frag_ids=None if frag_ids_list is None else frag_ids_list[li],
+            frag_class=None if frag_class_list is None else frag_class_list[li],
         )
 
     return partitions
