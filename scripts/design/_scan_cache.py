@@ -39,6 +39,7 @@ import json
 import logging
 import os
 import typing
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -53,6 +54,7 @@ from rigel.calibration.splice_graph import (
 from rigel.config import PipelineConfig
 from rigel.index import TranscriptIndex
 from rigel.native import Accumulator
+from rigel.outputs import publish
 from rigel.pipeline import drain_side_buffer, library_fl_models
 from rigel.scan_payload import AccumulatorPayload, NativeDeferred
 
@@ -231,9 +233,9 @@ def payload_schema_digest() -> str:
     payload field would fail in ``_payload_from_parts`` with a bare ``KeyError``, and one written before a new
     strand-model field would load it at its default.
 
-    The column count is hashed as well as the name because :func:`_payload_from_parts` applies none of
-    ``from_scan_result``'s shape checks, so a bank collapsed from ``[n, 2]`` to ``[n]`` would otherwise be accepted.
-    It is read from the axis tables, so the digest needs no payload in hand.
+    The column count is hashed as well as the name so :func:`check_scan_cache` refuses a cache whose bank shape moved
+    from the manifest alone, before reading any ``.npz`` arrays. It is read from the axis tables, so the digest needs
+    no payload in hand.
     """
     return _digest(
         *(name.encode() for name in _schema_names()),
@@ -407,12 +409,62 @@ def _strand_from_arrays(data) -> object:
     submodels, counters, columns = _strand_layout()
     built = {}
     for name in submodels:
-        counts = data[f"{name}__counts"]
+        counts_key = f"{name}__counts"
+        has_table_key = f"{name}__has_table"
+        if counts_key not in data or has_table_key not in data:
+            raise ScanCacheKeyError(
+                f"cached strand model is missing {counts_key!r} or {has_table_key!r}"
+            )
+        counts = np.asarray(data[counts_key])
+        if counts.shape != (len(counters),) or counts.dtype != np.int64:
+            raise ScanCacheKeyError(
+                f"cached strand model {counts_key!r} has shape {counts.shape} and dtype {counts.dtype}, "
+                f"expected ({len(counters)},) int64"
+            )
+        has_table = np.asarray(data[has_table_key])
+        if has_table.shape != (1,) or has_table.dtype != np.bool_:
+            raise ScanCacheKeyError(
+                f"cached strand model {has_table_key!r} has shape {has_table.shape} and dtype {has_table.dtype}, "
+                f"expected (1,) bool"
+            )
         table = None
-        if bool(data[f"{name}__has_table"][0]):
-            table = SJStrandTable(**{c: data[f"{name}__sj_{c}"] for c in columns})
+        if bool(has_table[0]):
+            missing = [c for c in columns if f"{name}__sj_{c}" not in data]
+            if missing:
+                raise ScanCacheKeyError(
+                    f"cached strand model {name!r} is missing sj_table columns {missing}"
+                )
+            table_cols: dict[str, np.ndarray] = {}
+            expected_len: int | None = None
+            for col in columns:
+                arr = np.asarray(data[f"{name}__sj_{col}"])
+                if arr.ndim != 1:
+                    raise ScanCacheKeyError(
+                        f"cached strand model {name!r} sj_table column {col!r} has shape {arr.shape}, expected 1D"
+                    )
+                if expected_len is None:
+                    expected_len = int(arr.shape[0])
+                elif int(arr.shape[0]) != expected_len:
+                    raise ScanCacheKeyError(
+                        f"cached strand model {name!r} sj_table column {col!r} has length {arr.shape[0]}, "
+                        f"expected {expected_len}"
+                    )
+                table_cols[col] = arr
+            table = SJStrandTable(**table_cols)
         built[name] = StrandModel(**dict(zip(counters, (int(v) for v in counts))), sj_table=table)
     return StrandModels(**built)
+
+
+def _savez_atomic(path: Path, arrays: dict[str, np.ndarray]) -> None:
+    """Write *arrays* to *path* atomically via an open binary file handle on a temporary sibling so
+    ``np.savez_compressed`` never appends ``.npz`` to the temporary name and a failed write leaves any prior file
+    untouched."""
+
+    def _write(tmp: Path) -> None:
+        with open(tmp, "wb") as handle:
+            np.savez_compressed(handle, **arrays)
+
+    publish(path, _write)
 
 
 def write_scan_cache(
@@ -426,7 +478,6 @@ def write_scan_cache(
 ) -> Path:
     """Persist one scan's calibration inputs under *cache_dir*, keyed to this index and config."""
     cache_dir = Path(cache_dir)
-    cache_dir.mkdir(parents=True, exist_ok=True)
 
     # The cache holds pass one, so the drain can re-run at any seed after loading.
     if payload.drain is not None:
@@ -456,9 +507,8 @@ def write_scan_cache(
             scalars[field.name] = nested
         else:
             scalars[field.name] = value
-    np.savez_compressed(cache_dir / PAYLOAD_NPZ, **arrays)
-    np.savez_compressed(cache_dir / STRAND_NPZ, **_strand_arrays(strand_model))
 
+    strand_arrays = _strand_arrays(strand_model)
     manifest = {
         # ── the key ──────────────────────────────────────────────────────────────────────────────
         "graph_hash": payload.graph_hash,
@@ -473,10 +523,29 @@ def write_scan_cache(
         "bam": bam_identity(bam),
         "payload_scalars": scalars,
     }
-    (cache_dir / MANIFEST_JSON).write_text(
-        json.dumps(manifest, indent=2, sort_keys=True, default=str)
-    )
+    manifest_text = json.dumps(manifest, indent=2, sort_keys=True, default=str)
+
+    # Retire any prior manifest before rewriting the array archives so an interrupted overwrite never leaves an old
+    # manifest beside new arrays; then publish the array archives and finally the new manifest as completion marker.
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / MANIFEST_JSON).unlink(missing_ok=True)
+    _savez_atomic(cache_dir / PAYLOAD_NPZ, arrays)
+    _savez_atomic(cache_dir / STRAND_NPZ, strand_arrays)
+    publish(cache_dir / MANIFEST_JSON, lambda tmp: tmp.write_text(manifest_text))
     return cache_dir
+
+
+def _read_manifest(cache_dir: Path) -> dict:
+    """Read and parse ``manifest.json``; a missing file raises FileNotFoundError and corrupt JSON raises
+    ScanCacheKeyError."""
+    manifest_text = (cache_dir / MANIFEST_JSON).read_text()
+    try:
+        manifest = json.loads(manifest_text)
+    except json.JSONDecodeError as exc:
+        raise ScanCacheKeyError(f"corrupt {MANIFEST_JSON} in {cache_dir}: {exc}") from exc
+    if not isinstance(manifest, dict):
+        raise ScanCacheKeyError(f"corrupt {MANIFEST_JSON} in {cache_dir}: expected JSON object")
+    return manifest
 
 
 def check_scan_cache(
@@ -493,7 +562,7 @@ def check_scan_cache(
     the BAM at the recorded path is compared, if it is still there. A caller that holds settings should pass them,
     or a cache scanned under other settings reads as valid.
     """
-    manifest = json.loads((Path(cache_dir) / MANIFEST_JSON).read_text())
+    manifest = _read_manifest(Path(cache_dir))
     _check_manifest(manifest, index, bam, scan_config)
 
 
@@ -583,14 +652,19 @@ def read_scan_cache(
     Pass *scan_config* whenever you have one: without it a cache scanned under other settings loads silently.
     """
     cache_dir = Path(cache_dir)
-    manifest = json.loads((cache_dir / MANIFEST_JSON).read_text())
+    manifest = _read_manifest(cache_dir)
     _check_manifest(manifest, index, bam, scan_config)
     payload_scalars = manifest["payload_scalars"]
+    if not isinstance(payload_scalars, dict):
+        raise ScanCacheKeyError("cached payload 'payload_scalars' must be a dict")
 
-    with np.load(cache_dir / PAYLOAD_NPZ) as data:
-        arrays = {name: data[name] for name in data.files}
-    with np.load(cache_dir / STRAND_NPZ) as data:
-        strand = {name: data[name] for name in data.files}
+    try:
+        with np.load(cache_dir / PAYLOAD_NPZ) as data:
+            arrays = {name: data[name] for name in data.files}
+        with np.load(cache_dir / STRAND_NPZ) as data:
+            strand = {name: data[name] for name in data.files}
+    except (zipfile.BadZipFile, EOFError, ValueError) as exc:
+        raise ScanCacheKeyError(f"corrupt cache archive in {cache_dir}: {exc}") from exc
     payload = _payload_from_parts(arrays, payload_scalars)
     if payload.graph_hash != manifest["graph_hash"]:
         raise ScanCacheKeyError(
@@ -604,31 +678,136 @@ def read_scan_cache(
     )
 
 
-def _payload_from_parts(arrays: dict, scalars: dict) -> AccumulatorPayload:
-    """Rebuild the payload from the ``.npz`` arrays and the manifest's scalars.
+_PARTITION_OFFSET_FIELDS = (
+    "ref_region_bound_offsets",
+    "ref_region_offsets",
+    "ref_boundary_offsets",
+    "ref_sj_offsets",
+)
 
-    Generic over the nested banks: a sub-field comes from the ``.npz`` when it is an array and from the manifest
-    otherwise, so a bank that grows an array needs no edit here.
+
+def _require_int_scalar(scalars: dict, name: str, *, where: str = "cached payload") -> int:
+    if name not in scalars:
+        raise ScanCacheKeyError(f"{where} is missing scalar {name!r}")
+    value = scalars[name]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ScanCacheKeyError(f"{where} scalar {name!r} must be an int, got {value!r}")
+    if value < 0:
+        raise ScanCacheKeyError(f"{where} scalar {name!r} must be non-negative, got {value!r}")
+    return value
+
+
+def _require_array(arrays: dict, name: str) -> np.ndarray:
+    if name not in arrays:
+        raise ScanCacheKeyError(f"cached payload is missing array {name!r}")
+    return np.ascontiguousarray(arrays[name])
+
+
+def _payload_from_parts(arrays: dict, scalars: dict) -> AccumulatorPayload:
+    """Rebuild and validate the payload from the ``.npz`` arrays and the manifest's scalars.
+
+    Enforces every shape, dtype, CSR and ledger invariant that :meth:`AccumulatorPayload.from_scan_result` checks,
+    plus strict 2D bank shapes so a flattened or transposed ``.npz`` array is refused instead of reshaped silently.
+    Raises :class:`ScanCacheKeyError` on any corrupt or incompatible cached content so callers' rebuild/explain
+    handlers treat it uniformly with stale caches.
     """
-    types = _payload_field_types()
-    kwargs: dict[str, object] = {}
-    for field in dataclasses.fields(AccumulatorPayload):
-        nested = _nested_dataclass(types.get(field.name))
-        if field.name in arrays:
-            kwargs[field.name] = arrays[field.name]
-        elif nested is not None and scalars.get(field.name) is not None:  # a bank, not an absent optional one
-            recorded = scalars[field.name]
-            kwargs[field.name] = nested(
-                **{
-                    sub.name: arrays[f"{field.name}__{sub.name}"]
-                    if f"{field.name}__{sub.name}" in arrays
-                    else recorded[sub.name]
-                    for sub in dataclasses.fields(nested)
-                }
+    from rigel.scan_payload import (
+        BANK_AXES,
+        N_FRAGMENT_POOLS,
+        N_STRAND_COLUMNS,
+        SINGLE_COLUMN_AXES,
+        DeferredFragments,
+        GapCensus,
+        ScanQC,
+    )
+
+    if scalars.get("drain") is not None:
+        raise ScanCacheKeyError(
+            "cached payload cannot carry a non-None drain; the scan cache holds pass one"
+        )
+    if "graph_hash" not in scalars:
+        raise ScanCacheKeyError("cached payload is missing scalar 'graph_hash'")
+    graph_hash = scalars["graph_hash"]
+    if graph_hash is not None and not isinstance(graph_hash, str):
+        raise ScanCacheKeyError(
+            f"cached payload 'graph_hash' must be a str or None, got {graph_hash!r}"
+        )
+
+    n_refs = _require_int_scalar(scalars, "n_refs")
+    max_length = _require_int_scalar(scalars, "max_length")
+    mismatches = _require_int_scalar(scalars, "mismatches")
+    aligned_bases = _require_int_scalar(scalars, "aligned_bases")
+
+    validated_blocks: dict[str, dict[str, int]] = {}
+    for name, block_cls in (("qc", ScanQC), ("gap_resolution", GapCensus)):
+        if name not in scalars or not isinstance(scalars[name], dict):
+            raise ScanCacheKeyError(f"cached payload is missing dict block {name!r}")
+        block = scalars[name]
+        validated_blocks[name] = {
+            f.name: _require_int_scalar(block, f.name, where=f"cached payload {name!r}")
+            for f in dataclasses.fields(block_cls)
+        }
+
+    cal: dict[str, object] = {
+        "n_refs": n_refs,
+        "n_strand_columns": N_STRAND_COLUMNS,
+        "max_length": max_length,
+        "qc": validated_blocks["qc"],
+        "gap_resolution": validated_blocks["gap_resolution"],
+        "unique_unspliced_mismatches": mismatches,
+        "unique_unspliced_bases": aligned_bases,
+    }
+
+    region_bounds = _require_array(arrays, "region_bounds")
+    if region_bounds.ndim != 1 or region_bounds.dtype != np.int64:
+        raise ScanCacheKeyError(
+            f"cached payload 'region_bounds' has shape {region_bounds.shape} and dtype {region_bounds.dtype}, "
+            f"expected 1D int64"
+        )
+    cal["region_bounds"] = region_bounds
+
+    for name in _PARTITION_OFFSET_FIELDS:
+        arr = _require_array(arrays, name)
+        if arr.ndim != 1 or arr.dtype != np.int64:
+            raise ScanCacheKeyError(
+                f"cached payload {name!r} has shape {arr.shape} and dtype {arr.dtype}, expected 1D int64"
             )
-        else:
-            kwargs[field.name] = scalars[field.name]
-    return AccumulatorPayload(**kwargs)
+        if arr.shape[0] == 0 or int(arr[0]) != 0 or np.any(np.diff(arr) < 0):
+            raise ScanCacheKeyError(
+                f"cached payload {name!r} must be a non-decreasing CSR offset array starting at 0"
+            )
+        cal[name] = arr
+
+    for name, _axis, _dtype in BANK_AXES:
+        arr = _require_array(arrays, name)
+        if arr.ndim != 2 or arr.shape[1] != N_STRAND_COLUMNS:
+            raise ScanCacheKeyError(
+                f"cached payload {name!r} has shape {arr.shape}, expected 2D with {N_STRAND_COLUMNS} strand columns"
+            )
+        cal[name] = arr
+
+    for name, _axis, _dtype in SINGLE_COLUMN_AXES:
+        cal[name] = _require_array(arrays, name)
+
+    pool_lengths = _require_array(arrays, "pool_lengths")
+    if pool_lengths.ndim != 2 or pool_lengths.shape[0] != N_FRAGMENT_POOLS:
+        raise ScanCacheKeyError(
+            f"cached payload 'pool_lengths' has shape {pool_lengths.shape}, "
+            f"expected ({N_FRAGMENT_POOLS}, {max_length + 1})"
+        )
+    cal["pool_lengths"] = pool_lengths
+    cal["deposited_lengths"] = _require_array(arrays, "deposited_lengths")
+
+    cal["deferred"] = {
+        sub.name: arrays[f"deferred__{sub.name}"]
+        for sub in dataclasses.fields(DeferredFragments)
+        if f"deferred__{sub.name}" in arrays
+    }
+
+    try:
+        return AccumulatorPayload.from_scan_result({"calibration": cal}, graph_hash=graph_hash)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ScanCacheKeyError(str(exc)) from exc
 
 
 def index_derived_inputs(index: TranscriptIndex) -> dict:

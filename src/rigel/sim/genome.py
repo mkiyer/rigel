@@ -32,6 +32,7 @@ def reference_bases(seq: str) -> bytes:
     """Map reference characters outside the DNA ambiguity alphabet to an unknown base."""
     return seq.encode("ascii", errors="replace").translate(_NORMAL_BASE)
 
+
 _DNA_BASES = np.array(list("ACGT"), dtype="<U1")
 
 

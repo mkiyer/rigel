@@ -272,25 +272,39 @@ def _capture_config(
     defaults: dict | None = None,
     *,
     label: str = "capture",
-    require_probes_when_enabled: bool = False,
 ) -> CaptureConfig:
     """A CaptureConfig from one YAML mapping over *defaults*. An unknown key is refused, since ignored it would read
-    as applied. With *require_probes_when_enabled*, a mapping that says ``enabled: true`` must name its probes."""
+    as applied, and any enabled mapping must name its probes (disable explicitly with ``enabled: false``)."""
     merged = {**(defaults or {}), **raw}
     unknown = sorted(set(merged) - _CAPTURE_KEYS)
     if unknown:
         raise ValueError(
             f"capture config '{label}': unknown key(s) {unknown}; known: {sorted(_CAPTURE_KEYS)}"
         )
-    if not bool(merged.get("enabled", True)):
+    for source in (defaults, raw):
+        if source and "enabled" in source and not isinstance(source["enabled"], bool):
+            raise ValueError(
+                f"capture config '{label}': 'enabled' must be a boolean, got {source['enabled']!r}"
+            )
+    if not merged.get("enabled", True):
         return CaptureConfig()
     probes = merged.get("probes")
-    if not probes:
-        if require_probes_when_enabled and raw.get("enabled") is True:
-            raise ValueError(f"capture config '{label}' is enabled but has no probes")
-        return CaptureConfig()
+    if probes is None:
+        raise ValueError(
+            f"capture config '{label}' is enabled but has no probes "
+            f"(set 'enabled: false' to disable capture)"
+        )
+    if not isinstance(probes, str):
+        raise ValueError(
+            f"capture config '{label}': 'probes' must be a path string, got {probes!r}"
+        )
+    if not probes.strip():
+        raise ValueError(
+            f"capture config '{label}' is enabled but has no probes "
+            f"(set 'enabled: false' to disable capture)"
+        )
     return CaptureConfig(
-        probes=expand_config_path(str(probes), f"capture config '{label}': probes"),
+        probes=expand_config_path(probes, f"capture config '{label}': probes"),
         probe_format=str(merged.get("probe_format", CaptureConfig.probe_format)),
         off_target_weight=float(merged.get("off_target_weight", CaptureConfig.off_target_weight)),
         binding_per_base=float(merged.get("binding_per_base", CaptureConfig.binding_per_base)),
@@ -309,9 +323,9 @@ def _capture_label(value: object) -> str:
 
 def _capture_scenarios(raw: dict) -> list[CaptureScenario]:
     """``capture.configs``, each entry over the section's other keys as its defaults."""
-    entries = raw.get("configs")
-    if entries is None:
+    if "configs" not in raw:
         return []
+    entries = raw["configs"]
     if not isinstance(entries, list) or not entries:
         raise ValueError("capture.configs must be a non-empty list")
     defaults = {key: value for key, value in raw.items() if key != "configs"}
@@ -326,15 +340,20 @@ def _capture_scenarios(raw: dict) -> list[CaptureScenario]:
         if label in seen:
             raise ValueError(f"duplicate capture config label: {label}")
         seen.add(label)
-        config = _capture_config(entry, defaults, label=label, require_probes_when_enabled=True)
+        config = _capture_config(entry, defaults, label=label)
         scenarios.append(CaptureScenario(label=label, config=config))
     return scenarios
 
 
 def _read_capture(raw, cfg: WholeGenomeSimConfig) -> None:
-    raw = raw or {}
+    if raw is None:
+        raw = {}
     if not isinstance(raw, dict):
         raise ValueError("capture must be a YAML mapping")
+    if not raw:
+        cfg.capture_configs = []
+        cfg.capture = CaptureConfig()
+        return
     cfg.capture_configs = _capture_scenarios(raw)
     cfg.capture = cfg.capture_configs[0].config if cfg.capture_configs else _capture_config(raw)
 
