@@ -170,7 +170,7 @@ a terminus at a junction is still a terminus.
 opportunity (§3.2b), and a face's total adds its flank's flux (§3.6c;
 `TRAPS: a-face-total-is-not-a-total-without-its-flux`).
 
-**3.5h The premise variance** (`hop_price`; the level rule's pair term; `alternative_splice_site` on two strand-mode
+**3.5h The premise variance** (`step_price`; the level rule's pair term; `alternative_splice_site` on two strand-mode
 log-odds). "My neighbour's values apply here" does not shrink with depth, and it is estimable from the pair:
 
     Var_obs(log r) = premise + counting   ⇒   premise = max(0, (log r)² − (1/n_s + 1/n_x))
@@ -315,17 +315,27 @@ the marginals are equal and `κ = ½`. gDNA's strand mean is ½ by symmetry and 
 
 **5.3 gDNA's strand term is ½** — double-stranded, no sense direction.
 
-**5.4 κ, the genuine junctions' rate** (`junction_fit.genuine_sense_fraction`). Junction `j` has `k_j` of `n_j` reads
-on the minority side, oriented so the genuine rate is below ½:
+**5.4 κ, the genuine junctions' rate** (`junction_fit.fit_junction_strand`, `junction_fit.genuine_sense_fraction`).
+Junction `j` has `k_j` of `n_j` reads on the R1-same side. When every junction has depth 1 the three-class mixture is
+not identified, so the fit falls back to a one-class binomial; otherwise it maximises the three-class mixture:
 
-    ℓ(κ, w) = Σ_j log[ w_g Bin(k_j; n_j, κ) + w_a Bin(k_j; n_j, ½) + w_r Bin(k_j; n_j, 1−κ) ]
-    κ = (m + 1)/(R + 2),   m = Σ_j [r_gj k_j + r_rj (n_j − k_j)],   R = Σ_j (r_gj + r_rj) n_j
+    ℓ(κ, w) = Σ_j log[ w_0 Bin(k_j; n_j, κ) + w_1 Bin(k_j; n_j, ½) + w_2 Bin(k_j; n_j, 1−κ) ]
+    m_c = Σ_j r_{cj},   R = Σ_j (r_{0j} + r_{2j}) n_j
 
-at the maximum, `r_gj`, `r_rj` the genuine and reversed responsibilities: the Beta(1, 1) mean over the reads credited
-to RNA. For fixed κ the objective is concave in `w`, so KKT finds the maximum at a vertex, an edge or by a log-barrier
-ascent; `max_w ℓ` is scanned in `log(κ/(½ − κ))` and refined by Brent's method (`CONSTANTS.junction_fit`). All
-junctions genuine gives `(n_same + 1)/(n_obs + 2)`. Consumers see `n_same' = κ(n_obs + 2) − 1` clipped to
-`[0, n_obs]`, and the raw `n_same` where the raw split reads no protocol (`StrandModel.genuine_n_same`).
+For fixed κ ∈ (0, ½) the objective is concave in `w`, so KKT finds the maximum at a vertex, an edge or by a
+log-barrier ascent; `max_w ℓ` is scanned in `log(κ/(½ − κ))` and refined by Brent's method (`CONSTANTS.junction_fit`).
+The two non-artifact components are oriented by fitted junction support (`m_2 > m_0` flips the minority-side rate
+`κ → 1 − κ`, swapping genuine and reversed responsibilities), and the genuine sense rate is the `Beta(1, 1)` posterior
+mean `(m + 1)/(R + 2)` over the reads credited to RNA. The channel is declared live (`fit.live`) only when:
+1. the mixture beats `Binom(n, ½)` by the Occam penalty `½ log(n_reads) + ½ n_share_params log(m_tot)` (or the depth-1
+   binomial beats the null by `½ log(n_reads)`);
+2. for `m_tot > 1`, it also beats the symmetric mixture (`w_0 = w_2`) by `½ log(m_tot)` and the genuine-vs-reversed
+   junction-support split has positive log Bayes factor (`_log_bf_split(m_gen, m_rev) > 0`);
+3. `strand_discriminability` is positive on both the RNA-credited reads `fit.reads` and total `n_reads`.
+
+Consumers see `n_same' = κ(n_obs + 2) − 1` clipped to `[0, n_obs]` when `fit.live`. When `not fit.live`,
+`StrandModel.genuine_n_same` returns the raw `n_same` if the pooled split already reads dead (`strand_discriminability <= 0`),
+and `0.5 · n_obs` otherwise so an unequal-depth tie or outlier cannot read as live.
 
 ---
 
@@ -411,7 +421,11 @@ intron's strands have the likelihood
     a_i = E[Binom(A_i; C_i, p(g/C_i)) | g ≤ C_i]                     g from the background, at 64 midpoint quantiles
     b_i = ∫₀¹ Binom(A_i; C_i, p(f)) df = [I_{x₂} − I_{x₁}](A_i + 1, C_i − A_i + 1) / ((C_i + 1)(x₂ − x₁))
 
-`x₁` and `x₂` are the ends of `p`'s range, `1 − κ` and ½, and `I` is the regularised incomplete beta. Both terms are
+`x₁` and `x₂` are the ends of `p`'s range, `1 − κ` and ½, and `I` is the regularised incomplete beta; to prevent
+catastrophic cancellation in the tails at deep counts, `log(I_{x₂} − I_{x₁})` is evaluated directly in the log domain
+(`numeric.log_beta_span`) by mode-anchored Gauss–Legendre quadrature around the constrained Beta mode `p* ∈ [x₁, x₂]`,
+truncated at `beta_quadrature_tail_cutoff = −55` nats via safeguarded Newton–bisection (`departure_quadrature_nodes // 2 = 32`
+nodes on each side of `p*`, with a `t⁴` power-cluster map when `f_a < 0.1 f_b`). Both terms are
 conditioned on `C`, so a count far above the background, as RNA makes it, is no evidence; at κ = ½, `a_i = b_i` and
 the likelihood is flat.
 
@@ -465,14 +479,14 @@ part of the posterior they added to the prior, `(P(departed | u) − ε̂)/(1 �
 share is
 
     φ = w + (1 − w)·f̄,        f̄ = Σ_s b_s·f̄_s / Σ_s b_s,        f̄_s = (E[p | s] − q_s) / (½ − q_s)
-    E[p | s] = (u + 1)/(n + 2) · [I_{x₂} − I_{x₁}](u + 2, n − u + 1) / [I_{x₂} − I_{x₁}](u + 1, n − u + 1)
 
 the mean of a `Beta(u + 1, n − u + 1)` truncated to `p`'s range. The remainder is transcribed,
 `(1 − w)·(b_s/Σb)·(1 − f̄_s)` on strand `s`, so the simplex closes. `Var(log φ)` is the spread of `log f` over the two
-groups: 0 with weight `w`, the departed posterior's `log f` otherwise. That is unbounded at `f → 0`, so its two moments
-are read at quantiles whose level runs as `t²` from that end over 64 midpoints `t`, with weight `2t`, which bounds the
-integrand. A one-sided lock shares a fragment or two, give or take as much: `Var(log f) ≈ 1.6`, above the landscape's
-location floor.
+groups: 0 with weight `w`, and the departed posterior's `log f` otherwise, combined by the law of total variance
+(`within + between`). Both `f̄_s` and the conditional moments of `log f` are evaluated in the log domain by
+`numeric.beta_interval_moments` on the same mode-anchored 32+32 Gauss–Legendre grid (`t⁴` clustering when `f_a < 0.1 f_b`,
+tail cutoff `−55` nats), deduplicated over unique `(u, n)` pairs in `lock_departure`. A one-sided lock shares a
+fragment or two, give or take as much: `Var(log f) ≈ 1.6`, above the landscape's location floor.
 
 The lock's booking is `φ·n`. Its belief is `(f₊, f₋, φ)` at `Var(log φ)`, and a locked slot is never solved, so every
 reader of `f_g × count` follows it, the landscape among them, and §7.1's law is handed the count at `φ·n`. The two parts
@@ -921,7 +935,7 @@ transcript coordinates on cDNA (issue #33).
 
 `transfer_kernel.h`'s `rna_lane`, `lane_receive`. A certified flux at an exon's junction — count `c_J` at route rate
 `r_J`, in whole-strand units since `sj_count` and `route_rate` are keyed by the junction's strand — is priced by
-`hop_price` (§3.5h) against the exon's witness: the unspliced count on the column strand `s`'s RNA reads on. Under
+`step_price` (§3.5h) against the exon's witness: the unspliced count on the column strand `s`'s RNA reads on. Under
 read rate `κ_read = max(κ, 1−κ)`,
 
     E[c_s] = κ_read R_s + (1 − κ_read) R_o + g/2
@@ -1073,7 +1087,7 @@ best part: each boundary it crosses and each junction it uses reads the larger o
 level of the nearest junction the place uses on each side of it, which is §11's best part one placement at a time, so
 the sum is still the template's (`_place_best_part`). An implicit place is weighed on its observed path. On `g`, gDNA's
 sum is calibration's supports and a transcript's at one table is §14.8's
-(`test_a_templates_place_weights_sum_to_its_length_on_the_uncaptured_law`). Where a unit's hypotheses imply one length
+(`test_a_templates_place_weights_carry_its_lengths_excess_on_the_uncaptured_law`). Where a unit's hypotheses imply one length
 the scorer's table factor cancels; where they differ the ratio is the shared law's per-fragment one.
 
 **15.3 The intergenic background: a fixed rate in absolute units.** An intergenic place lies in no locus, so its gDNA

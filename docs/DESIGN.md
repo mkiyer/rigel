@@ -51,12 +51,13 @@ the direction. `deconvolve` is a different verb: gDNA is deconvolved off, RNA is
 
 ---
 
-## 0b. The 0.8.0 scope
+## 0b. The 0.8.x scope
 
-The version on disk is `0.7.1` (`pyproject.toml`). 0.8.0 is a release of the TOOL: validation
-sets its supported uses and limitations, its known failures are reported beside its gains, and a claim of robustness
-across inputs stays unsupported while a known instability persists (issue #1).
-No preview ships: 0.8.0 waits for every `release-blocker` issue (`ROADMAP.md`, Next).
+The version on disk is `0.8.2` (`pyproject.toml`, with unreleased changes on `main`). 0.8.x is a release line of the
+TOOL: validation sets its supported uses and limitations, its known failures are reported beside its gains, and a claim
+of robustness across inputs stays unsupported while a known instability persists (issue #1).
+Every open `release-blocker` issue is fixed before a release tag, and remaining limits ship stated in `MANUAL.md`
+(`ROADMAP.md`, Next).
 
 | the question | the number | the instrument |
 |---|---|---|
@@ -89,12 +90,12 @@ at κ = ½ the gDNA fraction cancels from the strand mean. Every score is read p
   likelihood's, never the prior's (§9.3). A number at the panel's nascent share is a stress reading, never a design
   driver; state its unit, since a span covers a gene while a mature transcript is spliced. A background pooled over
   intergenic and intron slots is safe on real data, not on the panel.
-- **The release holds for the annotated pool.** At 5 % gDNA and above, 0.8.0 does not ship while an in-scope row's
+- **The release holds for the annotated pool.** At 5 % gDNA and above, a release does not ship while an in-scope row's
   annotated error, summed per transcript and per gene, exceeds 0.7.1's on the same reads (`SUCCESS.md`, bar 5). This
   bar has no stated-limitation fallback.
-- **The last sessions before 0.8.0 have no pass bar** (the owner, 2026-11-20): what is achievable is not known. Each
-  improves the tool's current state toward a simple, robust tool that performs well across many kinds of data, and
-  what is left ships stated.
+- **Sessions have no fixed pass bar** (the owner, 2026-11-20): what is achievable is not known. Each improves the
+  tool's current state toward a simple, robust tool that performs well across many kinds of data, and what is left ships
+  stated.
 - **One message policy.** `transfer` ships on every stratum. A row where it loses to `silent` is a defect in the
   messages, repaired there, never a reason to switch policy by stratum (issue #26, issue #77).
 - **The splice blacklist is retired** (issue #49, issue #63, issue #64). The recommended STAR settings report a
@@ -122,8 +123,8 @@ Three stages, in `pipeline.run_pipeline`:
 
 An optional pass re-reads the BAM and stamps every record (§10). The native modules (`native.py`) are `_bam_impl`
 (`native/scan/`, `native/calibration/`), `_resolve_impl` (`native/resolve/`), `_scoring_impl`, `_em_impl` (`em_solver.cpp` with `em_*.h`
-and `connected_components.h`) and `_solve_impl` (`solve_kernel.cpp` with `psi_kernel.h`, `transfer_kernel.h`,
-`transfer_rows.h`, `transfer_store.h`). Each carries a `testing` submodule (`native/testing/`), its seams bound for
+and `connected_components.h`) and `_solve_impl` (`solve_kernel.cpp` with `cut_shares.cpp`, `solve_bindings.h`,
+`psi_kernel.h`, `transfer_kernel.h`, `transfer_rows.h`, `transfer_store.h`). Each carries a `testing` submodule (`native/testing/`), its seams bound for
 the tests. The resolver's overlap index is the vendored `cgranges`, compiled into `_resolve_impl` and `_bam_impl`.
 
 **Where a number lives.** `config` holds what a run may set (`PipelineConfig`; `IndexConfig` for `rigel index`) and
@@ -136,7 +137,7 @@ to the gates `_solve_impl.testing`'s `JEFFREYS_REF` and `OWN_EVIDENCE_EPS`); `te
 
 ## 2. The index
 
-`rigel index` writes format 11 (`INDEX_FORMAT_VERSION`; a load refuses any other): the splice graph
+`rigel index` writes format 13 (`INDEX_FORMAT_VERSION`; a load refuses any other): the splice graph
 (`regions.feather`, `edges.feather`; `calibration/splice_graph.py`), the transcript table and the unobservable mask, with `manifest.json` recording the sources. The build is deterministic.
 
 > The genome is a graph. Regions are intervals; boundaries connect them. A fragment is a path. A region counts the
@@ -353,7 +354,7 @@ placed (`tests/calibration/test_layering.py`).
 
 | layer | modules | a change about … |
 |---|---|---|
-| 0 · vocabulary | `errors` `signature` `region_chain` | the region bitmask, the N E N … chain |
+| 0 · vocabulary | `errors` `signature` `region_chain` `numeric` | the region bitmask, the N E N … chain, numerical helpers |
 | 1 · payload view | `splice_graph` `substrate` `region_arrays` | what a fragment tally MEANS |
 | 2 · opportunity | `effective_length` `capture_eff_length` `sj_opportunity` `gdna_opportunity` `gdna_density` `fl` `shared_length_law` | how many places a fragment COULD have sat |
 | 3 · geometry + per-slot solve | `region_geometry` `simplex_logodds` | one slot's own numbers, and ψ |
@@ -393,17 +394,19 @@ abundance is a pre-solve instrument only. The initial belief is the signature cl
 the gDNA share its own strands leave it; G2 one strand and resolved by it; G3 both strands (AMBIG).
 
 - **κ, the RNA sense fraction, is the genuine junctions' rate.** A stranded library's annotated junction is genuine
-  RNA (at the library's minority-strand rate), a splice artifact (misaligned gDNA, ½) or reversed; the three-class
-  likelihood over the per-junction strand table is maximised jointly, and κ is the `Beta(1, 1)` posterior mean over the
-  reads its maximum credits to RNA (`junction_fit.genuine_sense_fraction`, `strand_balance`). Every κ consumer reads
-  this one count.
+  RNA (at the library's minority-strand rate), a splice artifact (misaligned gDNA, ½) or reversed; when junctions exceed
+  depth 1 the three-class likelihood over the per-junction strand table is maximised jointly and oriented by fitted
+  junction support (`m₂ > m₀`), and κ is the `Beta(1, 1)` posterior mean over the reads its maximum credits to RNA
+  (`junction_fit.fit_junction_strand`, `strand_balance`). Every κ consumer reads this one count.
 - **The strand overdispersion is 0 for both components — binomial — by policy** (`calibrate._sweep_inputs`): no
   population measures one cleanly, and an od set too high mutes the channel. It returns only when proven needed, first
   as an RNA-only value from the deepest junctions, developed on real data across libraries.
-- **The strand channel is live iff the protocol preserves strand** (`strand_balance.strand_discriminability`): the Bayes
-  factor of a free κ against κ = ½ on the spliced 2×2, `ln BF = N·ln 2 + ln B(κ̂(N + 2), (1 − κ̂)(N + 2)) > 0`, with no
-  multiple of σ chosen and no gDNA term. A library with no spliced read is unstranded, never an error. gDNA's strand
-  term is ½.
+- **The strand channel is live iff the junction fit clears both Occam and symmetry gates** (`junction_fit.fit_junction_strand`,
+  `strand_balance.strand_discriminability`): the mixture must beat `Binom(n, ½)` by its Occam penalty, beat the
+  symmetric mixture (`w₀ = w₂`) with positive genuine-vs-reversed Bayes factor when `m_tot > 1`, and have positive
+  `strand_discriminability` (`ln BF = N·ln 2 + ln B(κ̂(N + 2), (1 − κ̂)(N + 2)) > 0`) on both the RNA-credited and total
+  spliced reads. When dead, `StrandModel.genuine_n_same` prevents unequal-depth ties or single outliers from reading as
+  live. A library with no spliced read is unstranded, never an error. gDNA's strand term is ½.
 - **A locked object reads its strands** (`lock_departure`, EQUATIONS §7.3). A G1 object was booked as gDNA whole, the
   one place the strand likelihood was not read. gDNA lands on either strand evenly, so what one strand of a locked
   object holds beyond the other is not gDNA: a read placed at the wrong copy of a duplicated sequence, hanging over an
@@ -451,8 +454,11 @@ alone) and the delivered message rows. It never reads the spliced mass.
   returns as a flag or constant.
 - **One λ lattice for every consumer** at `CalibrationConfig.sweep_logodds_step` over `[−L, L]`, `L` the larger of
   `sweep_logodds_window` and the landscape's derived demand (`DensityLandscape.required_logodds_window`); the step is
-  fixed, so a wider bracket never coarsens it. **The θ nodes follow the strand term's peak** (`tilt_window`: a window
-  within `T = −log ε₆₄` nats of the maximum, `⌈2T/π⌉ + 1 = 24` trapezoid nodes), so the marginal is exact at any depth.
+  fixed, so a wider bracket never coarsens it. **The θ integral adapts to the integrand**: strand-only rows integrate
+  on a peak-following window (`tilt_window`: within `T = −log ε₆₄` nats of the maximum, `⌈2T/π⌉ + 1 = 24` trapezoid
+  nodes), while rows with a delivered RNA level profile integrate in half-domain coordinates `x = √(1 ± τ)` with an
+  exact-knot two-pointer merge and adaptive 3/7-point Gauss–Kronrod quadrature (`EQUATIONS.md` §9d), so the marginal is
+  exact at any depth.
 - **The tilt atom**: an AMBIG slot's tilt is {pure +, pure −, mixed} at equal reference weight, two columns at τ = ±1
   beside the continuum (`slot_cube`); a held RNA level on a strand rules the other strand's atom out
   (issue #42).
@@ -559,7 +565,7 @@ tails, and an exactly-zero window stays zero.
 `u = log(ρ/ρ_ref)`, `ρ_ref` the library's structurally pure gDNA density, so it needs no map and crosses a node with no
 total. It is the default rule of every face without a composition rule, so a stop by omission is impossible. An empty
 node forwards it; a full node emits the INTERSECTION of its own lower side and the held level (never the product, which
-ratchets); the recipient prices the step (`hop_price`) and takes the level as a lower bound only — darkness under
+ratchets); the recipient prices the step (`step_price`) and takes the level as a lower bound only — darkness under
 capture is not absence. A held composition is never re-issued as a level. A two-sided bound needs a witness that the
 library's gDNA is enriched, which no message has (issue #43).
 
@@ -895,8 +901,9 @@ total. The counts are the rounded fractional counts whatever the seed (`EMConfig
 ## 10. Outputs
 
 `rigel quant` writes `quant.feather` (annotated transcripts), `gene_quant.feather`, `nascent_quant.feather` (synthetic
-spans), `loci.feather`, `fragment_lengths.feather`, `calibration_track.feather`, `summary.json` and `config.yaml`;
-`--tsv` mirrors the tables.
+spans), `loci.feather`, `fragment_lengths.feather`, `calibration_track.feather`, `calibration_track.bedgraph`,
+`summary.json`, `config.yaml`, and optionally `locus_stats.feather`; `--tsv` mirrors `quant`, `gene_quant`,
+`nascent_quant`, `loci`, and `fragment_lengths`.
 
 - **RNA is reported as annotated or nascent**, never as a solver population: annotated is every reference transcript,
   single-exon included (it does not splice, so its nascent and mature sequence are one); nascent is the gene-neutral

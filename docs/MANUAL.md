@@ -2,7 +2,7 @@
 
 This is the user's reference for Rigel: how to install it, what it needs as input, the five CLI
 subcommands (`index`, `quant`, `sim`, `export`, `report`) flag by flag, every output file and its
-columns, what the calibration stage produces and its one user-facing knob, and recipes for common
+columns, what the calibration stage produces and its user-facing knobs, and recipes for common
 runs. It does not explain the statistical model or why the design is the way it is: the derivations
 live in `docs/EQUATIONS.md` and the design and its rulings in `docs/DESIGN.md`. `rigel <subcommand>
 --help` is always the authoritative flag list.
@@ -176,9 +176,9 @@ rigel index --fasta genome.fa --gtf annotation.gtf --alignable-zarr map.zarr -o 
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--fasta` | required | Genome FASTA (must have a `.fai` index) |
-| `--gtf` | required | Annotation GTF (GENCODE recommended; `exon` records required) |
-| `-o`, `--output-dir` | required | Output directory for index files |
+| `--fasta` | required (CLI or `--config`) | Genome FASTA (must have a `.fai` index) |
+| `--gtf` | required (CLI or `--config`) | Annotation GTF (GENCODE recommended; `exon` records required) |
+| `-o`, `--output-dir` | required (CLI or `--config`) | Output directory for index files |
 | `--alignable-zarr PATH` | — | Alignable Zarr store built for the same genome + aligner. Provides the unobservable genome: the bases at which no read pair the store tiled was placed back, at its longest read length, N runs included (see Mappability below). Required unless `--no-mappability` is set. Read before anything is written, so a store that cannot be read, that is unfinished, that holds a reference at another length than the FASTA's, or that holds none of the FASTA's references, refuses the build and leaves an existing index in place. |
 | `--no-mappability` | off | Explicitly opt out of the alignable store (synthetic genomes, stranded-only benchmarks); the unobservable genome is then the FASTA's N runs. Mutually exclusive with `--alignable-zarr`. |
 | `--end-tolerance N` | `20` | Multi-exon transcripts whose start and end sites each lie within N bp of another's share one synthetic span, the nascent RNA they model, transitively; no span is made equal to a single-exon transcript within N bp of it (a single-exon transcript is its own nascent RNA) |
@@ -217,7 +217,7 @@ Every flag is also documented by `rigel <subcommand> --help`.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--bam PATH` | — | Name-sorted or collated paired-end BAM. STAR (with the [recommended settings](#bam)) and minimap2 are supported. A read pair's multiplicity is its usable alignments; `NH` is read only to find a truncated output. |
+| `--bam PATH` | — | Name-sorted or collated paired-end BAM. STAR (with the [recommended settings](#bam)), HISAT2, and minimap2 are supported. A read pair's multiplicity is its usable alignments; `NH` is read only to find a truncated output. |
 | `--index DIR` | — | Directory of `rigel index` files |
 | `-o`, `--output-dir DIR` | — | Output directory for results |
 | `--config FILE` | — | YAML config (same keys as CLI options, underscored). CLI flags override it. See [YAML configuration](#yaml-configuration). |
@@ -245,7 +245,7 @@ Every flag is also documented by `rigel <subcommand> --help`.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--threads N` | 0 (all cores) | Total thread budget. During scan it splits between scan workers and `--scan-bgzf-threads`; locus EM reuses the same budget (stages run serially). |
+| `--threads N` | 0 (all cores) | Total thread budget. During scan it splits between scan workers and `--scan-bgzf-threads`; calibration and locus EM reuse the same budget (stages run serially). |
 | `--scan-bgzf-threads N` | derived | BGZF decompression threads reserved from `--threads` during scan. The default divides the budget by the measured ratio — one decompression thread keeps about eight scan workers fed — so 4 threads spend none on it, 8 spend one and 16 spend two. `0` disables htslib threaded decompression. |
 | `--scan-buffer-size GiB` | `2` | Memory for the scanned fragments held for quantification before the oldest chunks spill to disk; `0` disables spilling and holds every chunk in memory. It bounds that buffer only: beside it each scan worker holds up to three chunks (one it is filling, two finished in the scanner's queue), the spill writer up to two until they are written, and the index, the fragments the second pass holds, calibration and the EM take their own |
 | `--tmpdir DIR` | system temp | Directory for buffer spill files |
@@ -389,9 +389,10 @@ the EM, which weigh them on the whole likelihood.
 ## YAML configuration
 
 Any `rigel quant` flag can be set in a YAML file via `--config`. Keys are the
-flag names with underscores (hyphens are also accepted), plus `bam_file`,
-`index_dir`, `output_dir` and `tsv` for the I/O arguments; a key that is not a
-`quant` flag is an error that lists the keys this version knows. Explicit CLI flags always override the
+flag names with underscores (hyphens are also accepted), using `bam_file`,
+`index_dir`, `output_dir` and `tsv` for the I/O arguments (rather than `bam` or `index`); a key that is not a
+`quant` flag is an error that lists the keys this version knows. Top-level keys override keys inside a `quant:`
+or `index:` block if both are present, and explicit CLI flags always override the
 YAML. A resolved `config.yaml` is written to the output directory after each
 run for reproducibility.
 
@@ -462,7 +463,7 @@ BAM, an index file, or one of these products), directly or through a link.
 | `locus_stats.feather` | Per-locus EM convergence profiling — only with `--emit-locus-stats` |
 | `config.yaml` | Resolved run configuration (reproducibility) |
 
-The `calibration_*` files are written only when calibration runs. Build the HTML
+Build the HTML
 report from all of the above with `rigel report`.
 A `config.yaml` is always written, recording all resolved parameters and I/O
 paths; rerun the exact analysis with `rigel quant --config results/config.yaml`
@@ -523,7 +524,7 @@ so they are reported per span in `nascent_quant` and never attributed to a gene 
 | `gene_type` | Biotype from GTF |
 | `ref`, `strand`, `start`, `end` | Gene genomic coordinates |
 | `n_transcripts` | Number of annotated transcripts |
-| `locus_id` | Primary locus assigned to the gene |
+| `locus_id` | Primary locus assigned to the gene (highest-count transcript's locus, or `-1` if none) |
 | `effective_length` | Abundance-weighted effective length, Σc / Σ(c/L) over the gene's transcripts (count c, effective length L); their unweighted mean for a gene with no count |
 | `count` | Fragment count, the sum of the gene's annotated transcripts' counts |
 | `count_unambig` | Deterministic fragment count |
@@ -584,6 +585,34 @@ transcript and nascent span, plus a gDNA component where `has_gdna`.
 | `has_gdna` | True if the locus has a gDNA component: some unspliced fragment in it can be gDNA |
 | `gdna_em_effective_length` | Exposure-adjusted EM effective length of the locus gDNA component |
 
+### locus_stats.feather
+
+Optional per-locus EM convergence and timing profile, emitted only with `--emit-locus-stats` (one row per EM locus):
+
+| Column | Description |
+|--------|-------------|
+| `locus_idx` | Locus index |
+| `n_rna_components` | Number of RNA components (annotated transcripts + nascent spans) in the locus |
+| `n_em_fragments` | Number of EM fragment units in the locus |
+| `n_components` | Total EM components in the locus (RNA components plus gDNA if present) |
+| `n_equiv_classes` | Number of deduplicated likelihood equivalence classes |
+| `ec_total_elements` | Total candidate entries across all equivalence classes (`Σ n_c · k_c`) |
+| `max_ec_width` | Maximum candidate count `k` of any equivalence class in the locus |
+| `max_ec_depth` | Maximum unit multiplicity `n` of any equivalence class in the locus |
+| `squarem_iterations` | SQUAREM iterations executed (capped at `max(1, em_iterations // 3)`) |
+| `estep_threads_used` | Worker threads used for the locus E-step and assignment |
+| `is_mega_locus` | True if scheduled on the multi-threaded mega-locus path |
+| `squarem_step_scale_mean` | Mean SQUAREM acceleration step length `α` |
+| `squarem_step_scale_max` | Maximum SQUAREM acceleration step length `α` |
+| `squarem_backtrack_count` | Number of SQUAREM backtracking fallbacks |
+| `squarem_nonfinite_count` | Number of non-finite SQUAREM extrapolation rollbacks |
+| `squarem_grouped_stabilization_fail_count` | Number of grouped-prior stabilization retries |
+| `assignment_stranded` | Fragments stranded during initial sampled draw before Dinic repair |
+| `assignment_unrepaired` | Stranded fragments remaining after Dinic repair |
+| `gdna_em_effective_length` | Exposure-adjusted EM effective length of the locus gDNA component |
+| `final_data_loglik` | Final data log-likelihood at EM termination |
+| `extract_us`, `build_ec_us`, `warm_start_us`, `squarem_us`, `assign_us`, `total_us` | Wall-clock microseconds spent in each EM sub-stage and total |
+
 ### fragment_lengths.feather / fragment_lengths.tsv
 
 Raw fragment-length histograms in tidy long form — one row per 1-bp bin from the
@@ -617,8 +646,8 @@ the current version is **11**. Top-level keys:
 | `observable_genome` | The observable genome the run read: what the index's unobservable mask is and where it came from, and the bases a fragment can and cannot be observed on, over the genome and per reference (see below) |
 | `alignment_stats` | The alignment records: `total_reads`; `mapped_reads`, `unmapped_reads`, `secondary_reads`, `supplementary_reads`, `duplicate_reads`, `qc_fail_reads`, each the records carrying its flag; and `proper_pairs`, the primary records flagged as a proper pair. A `records` sub-block gives each record one status, summing to `total_reads`: `filtered` (unmapped, QC-failed, or a duplicate when duplicates are skipped), `used` (an alignment of a read pair's placement), `unused` (in a placed read pair but in none of its usable alignments: one the pair rule rejected, one that pairs with nothing, a supplementary record) and `unplaced` (in a read pair withheld or excluded by `--no-include-multimap`). An `sj_strand_tag` sub-block counts the spliced records the scan read (secondary and supplementary included) by what their junction-strand tags gave: `tagged` (a strand), `untagged` (none) and `conflicting` (XS and ts disagree, read as ambiguous), with `invalid` the tag values that were neither `+` nor `-`, each read as absent. `nm_tag` and `nh_tag` count the records without the tag (`missing`) and with it held as anything but an integer (`invalid`), each read as absent (`NM` 0, `NH` 1); `nm_tag.conflicting` counts the alignments whose records disagree on `NM`, each read with the largest |
 | `read_pairs` | One outcome per read pair (a read name's records), summing to `total`, decided in this order: `excluded` (every record filtered, as a pair whose mates are both unmapped is); `withheld`, with no usable alignment, by reason: `off_index` when one of its alignments lies on a reference the index does not hold, else `chimeric` when one of its alignments has a mate aligned in pieces, else `unannotated_splice` when one of its alignments is a molecule whose junctions no one annotated transcript holds, else `unpaired`, which `unpaired_by_reason` splits by the furthest check of the pair rule any of its alignments reached (`missing_mate`, `reference`, `strand`, `outward`, `length`); `excluded_by_option` (`--no-include-multimap`: more than one usable alignment); and `placed`, `unique` (one usable alignment) or `multimapping` (more). The report's read-fate bar shows every read pair by outcome |
-| `fragment_stats` | The fragments (the placed read pairs): total, genic and intergenic counts; the annotated SJ count; a `splice` sub-block with the splice-type breakdown, one count per fragment, a multimapper as its first alignment with an annotated transcript, else its first (`unspliced`, `spliced_annotated`, `spliced_implicit`; a spliced fragment's junctions are always annotated, and `spliced_annotated` equals the annotated SJ count); `hits_rejected`, the pairings of an R1 alignment with an R2 alignment tried and dropped, by reason (`missing_mate`, `reference`, `strand`, `outward`, `length`: the two mates are not one molecule; `contradictory`, `novel_junction`, `unsupported`: no one annotated transcript overlapping both mates holds the junctions it observes; `off_index`: both mates on one reference the index does not hold; `chimeric`: a mate aligned in pieces); `nh_above_reported`, the read pairs whose `NH` exceeds the records reported for a mate (a truncated output, whose multiplicity is read from the alignments present); and `mismatch_rate`, the library's mismatch rate read on its unique unspliced alignments (`rate`, `null` with none; `mismatches`, their summed `NM`; `bases`, the read bases they align), at which a multimapper's alignments are priced against each other |
-| `strand_model` | `read1_sense` (read 1 on the RNA's own strand: an R1-sense protocol, else R1-antisense), strand specificity, `p_r1_sense`, training count, the per-junction strand table's QC (`sj`: `n_sj`, `n_observations` and the junctions' depth, `depth_median`, `depth_p90`, `depth_p99`, `depth_max`), posterior variance, 95% CI; the junction fit behind κ — `kappa` (the spliced reads' sense fraction, `pooled` over every junction and `genuine` over the junctions the three-class fit credits to RNA), `junction_classes` (each class's share — `genuine`, `artifact`, `reversed` — `by_junction` and `by_fragment`; shallow splice artifacts are most of the junctions and few of the fragments; `null` where the strand channel is dead, since the classes are not identified at κ = ½ and `genuine` then equals `pooled`, the κ calibration reads), `strand_live` (whether the protocol preserves strand, the decision calibration's strand channel reads) and `strand_overdispersion` (0, `binomial`, for gDNA and RNA alike); and a `diagnostics` sub-block comparing the all-exonic model to the spliced-only model (`contamination_gap` — a positive value flags unstranded gDNA contamination) |
+| `fragment_stats` | The fragments (the placed read pairs): `total`, `genic` and `intergenic` counts; `with_annotated_sj` (the annotated SJ count); a `splice` sub-block with the splice-type breakdown, one count per fragment, a multimapper as its first alignment with an annotated transcript, else its first (`unspliced`, `spliced_annotated`, `spliced_implicit`; a spliced fragment's junctions are always annotated, and `spliced_annotated` equals `with_annotated_sj`); `hits_rejected`, the pairings of an R1 alignment with an R2 alignment tried and dropped, by reason (`missing_mate`, `reference`, `strand`, `outward`, `length`: the two mates are not one molecule; `contradictory`, `novel_junction`, `unsupported`: no one annotated transcript overlapping both mates holds the junctions it observes; `off_index`: both mates on one reference the index does not hold; `chimeric`: a mate aligned in pieces); `nh_above_reported`, the read pairs whose `NH` exceeds the records reported for a mate (a truncated output, whose multiplicity is read from the alignments present); and `mismatch_rate`, the library's mismatch rate read on its unique unspliced alignments (`rate`, `null` with none; `mismatches`, their summed `NM`; `bases`, the read bases they align), at which a multimapper's alignments are priced against each other |
+| `strand_model` | `read1_sense` (read 1 on the RNA's own strand: an R1-sense protocol, else R1-antisense), `strand_specificity`, `p_r1_sense`, `n_training_fragments`, the per-junction strand table's QC (`sj`: `n_sj`, `n_observations` and the junctions' depth, `depth_median`, `depth_p90`, `depth_p99`, `depth_max`), `posterior_variance`, `ci_95`; the junction fit behind κ — `kappa` (the spliced reads' sense fraction, `pooled` over every junction and `genuine` over the junctions the three-class fit credits to RNA), `junction_classes` (each class's share — `genuine`, `artifact`, `reversed` — `by_junction` and `by_fragment`; shallow splice artifacts are most of the junctions and few of the fragments; `null` where the strand channel is dead, since the classes are not identified at κ = ½ and `genuine` then equals `pooled`, the κ calibration reads), `strand_live` (whether the protocol preserves strand, the decision calibration's strand channel reads) and `strand_overdispersion` (0, `binomial`, for gDNA and RNA alike); and a `diagnostics` sub-block comparing the all-exonic model (`exonic_all_specificity`, `exonic_all_p_r1_sense`, `exonic_all_n_fragments`) to the spliced-only model (`contamination_gap` — a positive value flags unstranded gDNA contamination) |
 | `calibration` | Library-scalar calibration outputs (see below) |
 | `gdna_em_effective_length` | Summary of the loci table's column of that name: its `min`, `median`, `p95`, `max` |
 | `fragment_length` | Per-category FL **summary statistics only** (`n_observations`, `mean`, `std`, `median`, `mode`, `max_size`, `overflow_count`, `overflow_fraction`) for `global`, `gdna`, `rna` and the five pools. The raw per-bin histograms are in `fragment_lengths.feather` |
@@ -1006,7 +1035,7 @@ rigel quant --bam sample.bam --index index/ -o results/ --emit-locus-stats  # ->
 
 ## Known limitations
 
-Rigel 0.8.0 ships with the limitations below. Unless one says otherwise, each was measured on simulated libraries
+Rigel 0.8.x ships with the limitations below. Unless one says otherwise, each was measured on simulated libraries
 with known truth:
 - a ladder of gDNA levels from none to 98 %;
 - stranded and unstranded;
@@ -1166,7 +1195,7 @@ thin, the isoform split pays. When this pricing was introduced, it raised transc
 unstranded library without capture at 5 % gDNA, and by 7.7 % on a stranded captured library at 0.1 % gDNA.
 
 **Two stranded captured libraries at 50 % gDNA over-call annotated RNA**
-([issue #76](https://github.com/mkiyer/rigel/issues/76)). Summed over loci, Rigel calls more DNA or nascent RNA
+(residual after [issue #76](https://github.com/mkiyer/rigel/issues/76)). Summed over loci, Rigel calls more DNA or nascent RNA
 annotated than 0.7.1 did in two tested libraries, although its total error on both is lower than 0.7.1's:
 - on STAR's alignments, 16,878 fragments against 0.7.1's 9,564;
 - where the RNA's fragments are longer than the gDNA's, 5,520 against 2,567.

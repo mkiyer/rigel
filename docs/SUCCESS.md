@@ -1,7 +1,7 @@
 # SUCCESS — how performance is judged
 
 How Rigel's performance is measured: how every number is read, the two primary numbers and the instruments behind
-them, the bars 0.8.0 is held to, and the instruments in the order you run them. Not here: the scope and its rulings
+them, the release bars 0.8.x is held to, and the instruments in the order you run them. Not here: the scope and its rulings
 (`DESIGN.md` §0b), the panels and gates (`TESTING.md`), where the tool stands now (`ROADMAP.md`; run the instrument
 for a current number), and lessons (`TRAPS.md`).
 
@@ -110,7 +110,7 @@ alignments and on the STAR rung; the low-gDNA side panel and the fl-gap side pan
 chromosome's three probe designs at stranded capture-ON (`test_reference.yaml` and its two probe panels,
 `TESTING.md` §0a). Every capture-ON row is read beside `no_capture`.
 
-## 0.8.0 is done when
+## Release accuracy bars (0.8.x)
 
 Each bar names its quantity, its strata and its truth. The thresholds are the owner's rulings.
 

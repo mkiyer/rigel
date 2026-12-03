@@ -7,74 +7,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-A deep library now fits in memory, and the default sampled assignment finishes on it. Every number is unchanged, except
-which fragments the sampled assignment's repair moves (below). Indexes built by 0.8.x are read unchanged. Measured on
-an ENCODE K562 total RNA library of 81 million read pairs, at 8 threads:
+### Performance & deep-library memory
+
+A deep library now fits in memory, and the default sampled assignment finishes on it. Indexes built by 0.8.x are read
+unchanged. Measured on an ENCODE K562 total RNA library of 81 million read pairs, at 8 threads:
 
 | | 0.8.2 | now |
 |---|---|---|
 | fractional assignment | 59.7 GiB, 47.7 min | 30.9 GiB, 33.0 min |
 | sampled assignment (the default) | 60.4 GiB, unfinished after 4 h | 30.9 GiB, 34.1 min |
 
+- **The held fragments are moved, not copied.** The scan's workers hand over their deferred banks, an index orders them
+  in canonical order, and the second pass drains them `2^18` records at a time using record-local `[0, 1]` draws so
+  slices are independent. Peak memory at the end of the scan falls 55.7 → 19.1 GiB, and in the second pass
+  48.0 → 19.6 GiB.
+- **A locus reads its candidates in place.** The EM reads each fragment's candidates directly from the partition and
+  frees the equivalence classes before assignment (EM peak 60.2 → 29.5 GiB).
+- **A sampled locus recomputes posteriors on demand and stores 1 bit per candidate for repair.** The repair searches in
+  phases (Dinic's method) across all over-full transcripts at once (giant locus assignment 4+ h → 319 s at 81 M pairs)
+  and reads each candidate's component off the partition instead of holding a 4-byte index per candidate.
+- **The transcript frame is built and read a block at a time** (bit-identical; K562 peak 9.6 → 6.1 GiB at 2 M pairs and
+  12.9 → 9.3 GiB at 10 M; stage time 35 → 17 s). `observable_fl_eff_lengths` short-circuits on empty masks and
+  `transcript_capture_eff_lengths` hoists `region_right_boundary` out of the block loop.
+- **A deep locus's EM runs on all its threads** (bit-identical across thread counts; SSE2/AVX2 2/4-wide E-step with
+  float32 class log-likelihoods; giant locus solve 882 → 440 s at 81 M pairs).
+- **Compact annotation index and scorer/partition trimming:** `AnnotationPass` replaces its per-pair hash map with a
+  compact `FragIdIndex`, `LocusPartition` drops dead `splice_type` and skips annotation arrays when `--annotated-bam`
+  is off, `StreamingScorer` trims slack capacity, and `schedule_loci` weights loci by candidate count.
+
 ### Fixed
 
-- **The held fragments are moved, not copied.** The second pass's bank of held fragments (multimappers and
-  gap-ambiguous fragments: 26.9 million records and 144 million placements at this depth) was copied about three times
-  at the end of the scan, then scored whole. The scan's workers now hand over their banks, an index orders them in the
-  canonical order, and the second pass drains them 2^18 records at a time. The draw carries its running sum across
-  slices, so a sliced drain gives the same answer as one pass over the whole bank. Peak memory at the end of the scan
-  falls 55.7 → 19.1 GiB, and in the second pass 48.0 → 19.6 GiB.
-- **A locus reads its candidates in place.** The EM copied every candidate of a locus into a sub-problem in double
-  precision. At this depth one locus holds 64–74 % of the EM's units, and that copy set the run's peak. The EM now
-  reads each fragment's candidates directly from the partition, and frees the equivalence classes before the
-  assignment. The EM's peak falls 60.2 → 29.5 GiB.
-- **A sampled locus recomputes each posterior when it needs it.** The sampled assignment held a posterior, a component
-  and a count column for every candidate of the locus: 13 bytes a candidate, about 12.4 GiB for the giant locus. A
-  posterior depends only on its fragment's row and the converged weights, so it is now recomputed when needed. The
-  classes' coverage shares are freed after the warm start.
-- **The sampled assignment's repair runs in phases.** A fragment that the draw leaves with every candidate full is
-  moved, with a chain of others, until every count is on target. The repair ran one search over the locus per such
-  fragment, so its cost was the stranded fragments times the locus. Both grow with depth. On K562 the giant locus's
-  assignment took 52 s at 2 M read pairs and 1,219 s at 10 M, and at 81 M it ran for hours. It now searches in phases
-  (Dinic's method): each phase is one search from every over-full transcript at once. The same assignment takes 4.0 s
-  at 2 M, 33 s at 10 M and 319 s at 81 M.
-- **The transcript frame is built and read a block at a time.** Every template's pieces and cuts with their shares,
-  about 31 million rows of each on a whole genome with its nascent spans, were built whole. The junction cap's fit
-  and the capture-contracted lengths then made frame-sized temporaries over them. That stage set the peak of every
-  library up to about 10 million read pairs. The frame is now built a block of transcripts at a time and keeps only
-  what its readers read, and every reader reads it a block at a time. A transcript's rows are all in its block, so
-  every number is the same to the bit. On K562 at 8 threads the run's peak falls 9.6 → 6.1 GiB at 2 M read pairs and
-  12.9 → 9.3 GiB at 10 M; at 20 M the locus EM sets it, 12.6 GiB. The stage takes 17 s instead of 35 s.
-- **A deep locus's EM runs on all its threads.** At 81 M read pairs one locus holds 58 million of the EM's fragments,
-  and its solve took 15 minutes, most of it on one thread. Its E-step ran on every thread, but between steps one
-  thread added the classes' sums into the components and computed every component's VBEM weight, and the assignment
-  computed every fragment's posterior and searched the repair's layers on one thread. These now run on all of the
-  locus's threads, and no sum changes order: each component adds its classes' sums in class order, the posteriors are
-  read in fragment order, and a layer of the repair is a distance however it is read. The E-step computes a row two
-  columns at a time, or four on a processor with AVX2, each column with the scalar code's operations, and holds the
-  classes' log-likelihoods as the scorer's float32. Every number is the same to the bit at every thread count. On
-  K562 at 8 threads the giant locus takes 440 s instead of 882 at 81 M read pairs (SQUAREM 253 s instead of 509, the
-  assignment 114 s instead of 303), and the run 33.6 min instead of 42.0; at 2, 10 and 20 M the run takes 3:21, 6:56
-  and 10:39 instead of 3:42, 8:27 and 13:31.
-- **The sampled repair holds a bit a candidate.** The repair's view of a locus kept each candidate's component, 4
-  bytes a candidate: 4.1 GB for the giant locus's 1.03 billion candidates at 81 M read pairs, built at the moment the
-  default sampled run peaked. A unit's candidates already stand in component order on the partition, so the repair now
-  keeps one bit a candidate, whether its posterior is above zero, and reads each component off the partition. The EM
-  refuses a partition whose units or loci list their transcripts out of ascending order, which the scorer never emits.
-  Every number is the same to the bit. On K562 at 81 M the run's peak is now the partition's, 30.9 GiB, where main's
-  EM peaked at 31.5–33.1 GiB across runs; the EM stage's own peak is 29.2 GiB, and the giant locus's assignment takes
-  18–27 s longer.
+- **Second-pass shared-junction path prior and record-local draw (#93):** Replaced the hardcoded second-pass density
+  scaling with a shared-junction path prior and switched `draw_categorical` to record-local `[0, 1]` prefixes.
+- **Calibration numerical stability (#94, #98, #99, #106, #107, #108):**
+  - Exact-knot 3/7-point adaptive Gauss–Kronrod tilt quadrature (`GK_RTOL = 1e-5`) and endpoint stability for delivered
+    RNA profiles (#106).
+  - Mode-anchored log-domain Gauss–Legendre Beta quadrature (`log_beta_span`, `beta_interval_moments`) for
+    `intron_departure` and `lock_departure` (#94).
+  - Log-space splice transfer (`#98`), centered Stirling saddlepoint `log_negbinom` (`#107`), and native calibration
+    contract/bounds guards (`#108`).
+  - Oriented 3-class junction-strand fit with Occam and symmetry liveness gates (`#99`).
+  - Safe `xlogy` binomial log-likelihood in `fit_junction_cap` and bounded Newton/Cholesky loops in `fl.py`.
+- **EM & scoring correctness (#95, #96, #97, #100):**
+  - Widened EM row strides, unit offsets, and global CSR indices to 64-bit (`#97`).
+  - Excluded floor-dead components from VBEM grouped priors and fixed uncovered seeding (`#95`).
+  - Bounded SQUAREM step scaling and support/rollback guards (`#96`).
+  - Hardened zero-posterior winners, dead intergenic slots, `fast_exp` domain/NaN guards, and scoring bounds (`#100`).
+- **Scan, index, CLI, report, packaging & simulator hardening (#101–#105, #80, #112):**
+  - Physical mate matching and tag hardening in the native scan/annotation writer (`#101`).
+  - GTF parsing, atomic locked index rebuilds, manifest validation, and single-exon-only index loading (`#102`).
+  - CLI config type validation, empty-path checks (`--alignable-zarr ""`), safe YAML serialization, preflight output
+    paths, private publish permissions, and report directory/UTF-8/escaping guards (`#103`).
+  - CMake multi-config flags, shared-htslib checks, wheel build, CI `ninja`/`ruff` gates, tag-vs-version verification,
+    sdist test compatibility, and `release.sh`/`post_release.sh`/`conda_publish.sh` hardening (`#104`, `#112`).
+  - Simulator segment-weighted gDNA sampling, IUPAC/unknown-base handling, probe clipping, empty-`keys` guard, sharded
+    cleanup, and atomic scan-cache writes with `ScanCacheKeyError` validation (`#105`, `#80`).
 
 ### Changed
 
-- **Which fragments the sampled repair moves.** The draw is unchanged, and so are the counts: they are still the
-  fractional counts rounded within each locus. Where no assignment reaches those counts exactly, both repairs end
-  within one of every fractional count, but not always at the same point. On K562 at 2 M read pairs this affects 20
-  of 11,111 loci, where 39 transcripts land one count apart. Wherever the repair runs, the fragments it moves can
-  differ. So `count_spliced`, `posterior_mean` and the annotated BAM's records can move. Fractional assignment does
-  not run the repair.
-- **A scanner scans once.** A second `scan()` on one `BamScanner` raises an error. Its payload takes the held fragments
-  whole, so a second scan's tallies and bank would disagree. No caller scans twice.
+- **Which fragments the sampled repair moves.** The draw and per-transcript rounded fractional counts follow the new
+  Dinic repair; where exact rounding cannot be reached, two repairs can land one count apart on tied transcripts and
+  move different fragments (`count_spliced`, `posterior_mean`, annotated BAM). Fractional assignment does not run the
+  repair.
+- **A scanner scans once.** A second `scan()` on one `BamScanner` raises an error because its payload takes the held
+  fragments whole.
 
 ## [0.8.2] - 2026-11-30
 
@@ -398,10 +394,10 @@ leaves undone is stated, with its measured size, under Known limitations in `doc
   pairs per 10 M are now kept. `NH` is read only to count a truncated output.
 - `--overhang-alpha 0`, documented as a hard gate, gave every candidate without overhang a NaN score, and every
   EM-routed fragment was dropped silently. It is now a hard gate: a candidate with overhang is skipped and the rest
-  are scored. At either alpha's 0 an unambiguous spliced fragment, assigned without scoring, now meets the gate too,
+  are scored. At `--overhang-alpha 0` an unambiguous spliced fragment, assigned without scoring, now meets the gate too,
   and `summary.json` counts the fragments a gate drops (`n_gated_out`).
-- `--overhang-alpha` and `--mismatch-alpha` outside [0, 1], or NaN, are refused before the index loads; NaN gated
-  almost every fragment and wrote NaN into `summary.json`. Its `configuration` block records the alphas, so a hard
+- `--overhang-alpha` outside [0, 1], or NaN, is refused before the index loads; NaN gated
+  almost every fragment and wrote NaN into `summary.json`. Its `configuration` block records the alpha, so a hard
   gate no longer writes `-Infinity`.
 - GTF: a last attribute without its `;` is read. An exon with no `transcript_id`, on another chromosome, strand or gene
   than its transcript, ending before it starts, or overlapping another exon of its transcript follows

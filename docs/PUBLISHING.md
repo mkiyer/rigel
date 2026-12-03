@@ -34,14 +34,17 @@ what a release contains (the changelog and git). Cutting a release is two comman
 
 ### `release.sh X.Y.Z` — stage 1 (fast)
 
-1. Validates version format, no uncommitted changes to tracked files, branch is `main`, tag free.
+1. Validates version format, no uncommitted changes to tracked files, branch is `main`, tag free, and confirms the
+   version is not yet live on PyPI (HTTP 404).
 2. Auto-finishes the CHANGELOG:
    - renames `## [Unreleased]` → `## [X.Y.Z] - YYYY-MM-DD` (or verifies an
      explicit `## [X.Y.Z]` section already exists);
    - appends the `[X.Y.Z]: …compare/vPREV…vX.Y.Z` link at the bottom.
-3. Bumps the version string in `pyproject.toml` **and** `conda/meta.yaml`.
+3. Bumps the version string in `pyproject.toml` **and** `conda/meta.yaml` (resetting `conda/meta.yaml`'s `sha256` to
+   `UPDATE_WITH_ACTUAL_HASH` until `post_release.sh` fills in the published sdist digest).
 4. Shows the diff and asks for confirmation.
-5. `git commit`, an annotated `git tag vX.Y.Z`, then `git push origin main` and `git push origin vX.Y.Z`.
+5. `git commit`, an annotated `git tag vX.Y.Z`, then an atomic push `git push --atomic origin main refs/tags/vX.Y.Z`
+   (with `--force`, updates an existing remote tag via `--force-with-lease` only after confirmation).
 
 **Pushing the tag is the trigger.** `.github/workflows/publish.yml` runs on
 any `v*` tag push (and on manual dispatch, never on a GitHub Release, which
@@ -143,8 +146,8 @@ manual PR.
   add a `## [Unreleased]` section with the fix and release the next patch version.
 - **`release.sh` says the tag already exists.** Stage 1 already ran: continue with
   `./scripts/publishing/post_release.sh <same-version>`, or fix, commit and re-run
-  `./scripts/publishing/release.sh X.Y.Z --force`, which deletes and re-creates the tag — safe only if
-  nothing reached PyPI.
+  `./scripts/publishing/release.sh X.Y.Z --force`, which replaces the local tag and pushes with `--force-with-lease`
+  after confirmation — safe only if nothing reached PyPI.
 
 ---
 

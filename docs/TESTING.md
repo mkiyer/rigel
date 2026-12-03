@@ -303,7 +303,7 @@ untouched stages drift between sittings, so alternate the arms in one sitting an
 (`scripts/design/rename_identity.py`): `--freeze` a reference once from the tree a stage starts on, then `--check` each
 step against it, on a ladder condition and on a real library (`--bam`). A speed-up runs `--check --rtol 1e-9`, which
 holds the payload, the calibration result and the tables' lengths and priors to the frozen values and reports the EM's
-outputs (its counts, and the gene's count-weighted length); those are judged against truth on the ladder (`panel.py
+outputs (its counts, and the gene's abundance-weighted length); those are judged against truth on the ladder (`panel.py
 score` on both trees, `RIGEL_ARMS` apart, per stratum), since the EM's split of near-tied isoforms moves with any
 last-bit change. The default `--reference` does not exist and prints ⛔ rather than failing, so pass it and read the log.
 The current references, frozen with the full digest (all four output tables, every payload and calibration value) on the

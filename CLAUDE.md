@@ -50,52 +50,18 @@ Bar 1's stranded capture-ON 5 % row ships stated, at 9.29 % (0.8.0: 9.17 %). Nex
 library's memory and run time, in `docs/ROADMAP.md`'s order; then the capture model, developed with the owner. The
 assessment and the order of work are in `docs/ROADMAP.md`, at its top and under Next.
 
-### 0.8.0 development history
+### 0.8.0 history & working pointers
 
-- `src/`'s numbers are 1f97ff96's (the junction cap and the share over one tally) plus the **capture weight**, landed
-  2026-11-15: the capture reading is raised to the share of the library's reads whose own gDNA would show. At 5 % gDNA
-  and above no in-scope whole-genome row rises by more than about 1 %; the 0.1 % hole closes on genes; STAR's zero-gDNA
-  rows fall, the switch row then about four times the no-capture line (`docs/ROADMAP.md`).
-- The **scan phase** landed 2026-11-18: the splice blacklist is retired, and a multimapper's candidates are pruned
-  within each place. The simulator's rows are bit-identical; on the STAR rung the stranded capture-ON rows move,
-  through the one locus that holds most of the row (issue #78).
-- The **intron abundance model** landed 2026-11-19: every intron's count is read against the library's own intergenic
-  gDNA law, with a departure prior a stranded library measures from its strands. Transfer now beats silent on
-  unstranded capture OFF; the stranded strata hold; VCaP is unchanged; sparse unstranded libraries book about 1 % of
-  their gDNA as nascent (issue #82).
-- The **unclamped capture reader** landed 2026-11-20: an object reads its own level, not its enriched basin's peak.
-  Transcripts rise 4.6 % on the simulator and 9.7 % on STAR, between the isoforms of genes with many (issue #83).
-- The simulator's **probes bind by their own GC** (2026-11-21), and the capture panels are regenerated with them.
-- **A locked object reads its strands** (2026-11-21, issue #1): a stranded library's one-stranded fragments on an
-  object the annotation admits no RNA at are no longer booked gDNA whole. Only stranded STAR rows move: transcript
-  error falls on all six, most at no gDNA (431,143 → 287,469).
-- **The cuts' prices** landed 2026-11-22 (issue #76): an RNA placement that leaves an exon across a junction is
-  priced at the junction's crossing level, read from gDNA beside it, not by the half-intron gDNA object at the cut.
-  Under stranded capture at 5 % gDNA and above the annotated over-call per locus falls 13–41 % on five of six rows;
-  isoforms pay on rows whose capture reading is false or thin (STAR unstranded capture OFF 5 %, transcripts +9.8 %).
-- **The index's one rule** landed 2026-11-23: nascent entities whose ends lie within `--end-tolerance` are one, and a
-  single-exon transcript is its own nascent RNA (`docs/DESIGN.md` §2.2). The ladder's in-scope transcript error moves
-  −4,117 fragments on the same reads. With it the E-step holds each distinct likelihood row once (issue #84). This
-  tree is the baseline.
-- The **design phase on fused loci and the EM's cap** (issues #79, #34, #78) closed for 0.8.0 on 2026-11-24: VBEM
-  ships. MAP with removal by evidence is issue #86, annotated aliases issue #87; the receipts and their map are in
-  `$RIGEL_RUNS/perf/2026-11-23_em_cap/`.
+The full 0.8.0 development and validation history lives in `docs/ROADMAP.md` (and release notes in `CHANGELOG.md`).
 - **Every error is read per object** (the owner, 2026-11-21): Σ|estimate − truth| over objects, never a library net
-  (`docs/SUCCESS.md`). On the panels rebuilt 2026-11-25 from 2ad72b98, bar 5 holds on every row it covers,
-  transcripts at most 0.71 of 0.7.1's and genes 0.64. Bar 1 holds on every row but one: stranded capture ON at 5 %
-  gDNA, 9.2 % of the library's gDNA above chance.
-- The validation of ec996bba beat 0.7.1 in every in-scope stratum and stated eight failures, mostly about capture
-  (`docs/ROADMAP.md`).
-- **No preview ships.** 0.8.0 waits for every `release-blocker` issue in the milestone; the milestone's other issues
-  ship stated in the MANUAL.
-- **The order of work** (`docs/ROADMAP.md`, Next): performance and the code review are done (issues #84, #85), and
-  CI passes on Linux and macOS. Left: the Slurm cluster build, then the release (issue #11). Issues #1 and #23 ship
-  stated. No session has a pass bar: each improves the current state, and what is left ships stated. One `src/` writer
-  at a time, in the main checkout.
+  (`docs/SUCCESS.md`). Bar 5 holds on every in-scope row; bar 1 holds on every row except stranded capture ON at 5 %
+  gDNA (`9.29 %`, issue #91), which ships stated.
+- **No session has a pass bar:** each improves the current state, and what is left ships stated in `docs/MANUAL.md`.
+  One `src/` writer at a time, in the main checkout.
 - The **capture reader** is developed together with the owner. Its working memory is `docs/dev/CAPTURE_IDEAS.md`.
 - Everything retired at the 2026-11-03 reset is in `$RIGEL_RUNS/archive/cleanup_2026-11-03/`.
 
-## The 0.8.0 scope
+## The 0.8.x scope
 
 The ruling is in `docs/DESIGN.md` §0b.
 - **Two primary numbers.** Neither stands in for the other:
@@ -123,8 +89,8 @@ The ruling is in `docs/DESIGN.md` §0b.
 | `docs/TESTING.md` | The panels, the test chromosome (§0a), and the gates |
 | `docs/MANUAL.md`, `docs/PUBLISHING.md` | The user's manual and the release procedure |
 
-Every open problem is a GitHub issue (https://github.com/mkiyer/rigel/issues). The `0.8.0` milestone
-(https://github.com/mkiyer/rigel/milestone/1) is what the release must fix or state.
+Every open problem is a GitHub issue (https://github.com/mkiyer/rigel/issues). Open `release-blocker` issues block
+the next release; other limits ship stated in `docs/MANUAL.md`.
 
 - **One home per finding.** When a finding settles, move it to its home and delete it where it was: an open problem to
   a GitHub issue, a lesson to TRAPS, a ruling to DESIGN, a derivation to EQUATIONS.
@@ -140,11 +106,12 @@ An import may point down a layer or sideways, never up. `src/rigel/calibration/_
 
 | if the change is about… | it goes in |
 |---|---|
+| shared vocabulary, region bitmask, chain, bisection | **0 · vocabulary**: `errors` `signature` `region_chain` `numeric` |
 | what a fragment tally means | **1 · payload view**: `splice_graph` `substrate` `region_arrays` |
-| how many places a fragment could have sat | **2 · opportunity**: `effective_length` `capture_eff_length` `sj_opportunity` `gdna_opportunity` `gdna_density` `fl` |
+| how many places a fragment could have sat | **2 · opportunity**: `effective_length` `capture_eff_length` `sj_opportunity` `gdna_opportunity` `gdna_density` `fl` `shared_length_law` |
 | one slot's own numbers and ψ | **3 · geometry + the per-slot solve**: `region_geometry` `simplex_logodds` |
 | which strand a fragment came from | **4 · strand**: `strand_balance` |
-| how dense a component is, and the priors | **5 · density and prior**: `landscape` `capture_efficiency` `rna_presence` |
+| how dense a component is, and the priors | **5 · density and prior**: `landscape` `capture_efficiency` `intron_departure` `lock_departure` `rna_presence` |
 | what one neighbour tells another | **6 · the solve**: `sweep` + `diagnostics` + `messages/` |
 | turning the solve into a result | **7 · assemble**: `calibrate` `priors` `result` `track` |
 
@@ -223,7 +190,7 @@ Each instrument's module docstring and `--help` are its manual. `docs/SUCCESS.md
 ## CLI
 
 ```bash
-rigel index --fasta genome.fa --gtf annotation.gtf -o index/
+rigel index --fasta genome.fa --gtf annotation.gtf --no-mappability -o index/
 rigel quant --bam sample.bam --index index/ -o results/
 rigel sim --config scenario.yaml -o out/
 rigel export results/ -f tsv

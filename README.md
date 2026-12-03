@@ -44,7 +44,7 @@ end at about the same coordinates do not multiply nascent states.
 - Calibrated per-locus gDNA priors feeding the EM
 - MAP-EM and Variational Bayes EM (VBEM, default) solver modes with SQUAREM acceleration
 - Post-EM assignment: `sample` (default: whole counts, each fragment to one transcript or gDNA) or `fractional` (posterior weights)
-- Parallel BAM scanning and parallel locus EM controlled through one `--threads` setting
+- Parallel BAM scanning, calibration, and locus EM controlled through one `--threads` setting
 - Feather and TSV outputs plus optional annotated BAM output with per-fragment assignment tags
 
 ---
@@ -204,7 +204,7 @@ BAM ──▶ 1. scan       C++ single pass: resolve fragments, train the strand
     ──▶ 2. calibrate  split each region's unspliced mass into sense RNA / antisense RNA / gDNA
                       (strand tilt + neighbour messages + a gDNA-density prior fitted from the
                       library) ──▶ two Dirichlet scalars per locus
-    ──▶ 3. quantify   per-locus EM (VBEM or MAP-EM, SQUAREM, OpenMP across loci) with one
+    ──▶ 3. quantify   per-locus EM (VBEM or MAP-EM, SQUAREM, C++ thread pool across and within loci) with one
                       component per transcript row plus one gDNA component ──▶ counts, TPM
 ```
 
@@ -224,8 +224,8 @@ its rulings are in [docs/DESIGN.md](https://github.com/mkiyer/rigel/blob/main/do
 | [docs/EQUATIONS.md](https://github.com/mkiyer/rigel/blob/main/docs/EQUATIONS.md) | The derivations the implementation depends on |
 | [docs/SUCCESS.md](https://github.com/mkiyer/rigel/blob/main/docs/SUCCESS.md) | How performance is measured: the accumulator, then calibration against an oracle |
 | [docs/TESTING.md](https://github.com/mkiyer/rigel/blob/main/docs/TESTING.md) | The benchmark panels, how to build them, and what the test suite can judge |
-| [docs/ROADMAP.md](https://github.com/mkiyer/rigel/blob/main/docs/ROADMAP.md) | The ranked view of what is next for the 0.8.0 release |
-| [Issues](https://github.com/mkiyer/rigel/issues) | Open problems, and what was refused (closed as not planned); the [0.8.0 milestone](https://github.com/mkiyer/rigel/milestone/1) is what the release must fix or state |
+| [docs/ROADMAP.md](https://github.com/mkiyer/rigel/blob/main/docs/ROADMAP.md) | The current state and ranked view of what is next |
+| [Issues](https://github.com/mkiyer/rigel/issues) | Open problems, and what was refused (closed as not planned) |
 | [docs/TRAPS.md](https://github.com/mkiyer/rigel/blob/main/docs/TRAPS.md) | Mistakes already made, as named rules |
 | [docs/PUBLISHING.md](https://github.com/mkiyer/rigel/blob/main/docs/PUBLISHING.md) | Release workflow for PyPI and Bioconda |
 
