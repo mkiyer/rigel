@@ -51,6 +51,7 @@ from _shared import (  # noqa: E402
     configured,
     oracle_cache_dir,
     panel_conditions,
+    refuse_unconsumed,
     run_json_shards,
     set_args,
     stratum,
@@ -467,6 +468,7 @@ def main() -> int:
     add_set_option(ap, "override one PipelineConfig field, typed from the field; repeatable "
                        "(e.g. --set scan.total_threads=1 for a reproducible run)")
     args = ap.parse_args()
+    refuse_unconsumed(args.settings, {"scan", "scoring", "calibration"}, "prior_vs_oracle.py (stops before the EM)")
 
     names = panel_conditions(args.suite, args.conditions)
     if not names:
@@ -496,6 +498,7 @@ def main() -> int:
             ))
         payload = to_json(results)
     if args.json is not None:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(payload, indent=1))
     report(payload, args.settings)
     return 0

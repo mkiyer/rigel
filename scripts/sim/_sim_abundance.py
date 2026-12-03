@@ -48,6 +48,10 @@ def assign_random_abundances(transcripts: list[Transcript], config: AbundanceCon
     """
     if config.min <= 0:
         raise ValueError(f"abundance min must be > 0 for log-uniform, got {config.min}")
+    if config.max < config.min:
+        raise ValueError(f"abundance max ({config.max}) must be >= min ({config.min})")
+    if not (0.0 <= config.frac_expressed <= 1.0):
+        raise ValueError(f"abundance frac_expressed must be in [0, 1], got {config.frac_expressed}")
 
     rng = np.random.default_rng(config.seed)
     n = len(transcripts)
@@ -152,6 +156,7 @@ def assign_file_abundances(transcripts: list[Transcript], tsv_path: str | Path) 
     per_contributor = np.zeros(len(transcripts))
 
     for i, t in enumerate(transcripts):
+        t.nascent_abundance = 0.0
         if t.t_id in abund_map:
             total_or_annotated, nascent = abund_map[t.t_id]
             t.abundance = total_or_annotated

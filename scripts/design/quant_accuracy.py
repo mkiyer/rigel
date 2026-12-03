@@ -957,8 +957,10 @@ def _md_rollup(primary: dict, conds: list[str]) -> list[str]:
         nt = sum(primary[(c, "library")]["nascent_true"] for c in rows)
         ge = sum(gdna_estimate(primary[(c, "library")]) for c in rows)
         gt = sum(primary[(c, "library")]["gdna_true"] for c in rows)
-        lines.append(f"| {_stratum_name(st, ' ')} | {tt:,.0f} | {tx:,.0f} | {100 * tx / tt:.2f} % | {gn:,.0f} | "
-                     f"{100 * gn / tt:.2f} % | {ne:,.0f} | {nt:,.0f} | {ge:,.0f} | {gt:,.0f} |")
+        tx_pct = f"{100 * tx / tt:.2f} %" if tt > 0 else "—"
+        gn_pct = f"{100 * gn / tt:.2f} %" if tt > 0 else "—"
+        lines.append(f"| {_stratum_name(st, ' ')} | {tt:,.0f} | {tx:,.0f} | {tx_pct} | {gn:,.0f} | "
+                     f"{gn_pct} | {ne:,.0f} | {nt:,.0f} | {ge:,.0f} | {gt:,.0f} |")
     return lines + [""]
 
 
@@ -1268,17 +1270,25 @@ def _build_capture_truth(suite: Path, index_dir: Path, names: list[str]) -> None
 
 
 def _run_sharded(args, names: list[str], cache: Path | None) -> int:
-    outs = run_shards(
-        Path(__file__).resolve(), names, args.jobs, args.out.parent / f".{args.out.stem}_shards",
-        lambda out, shard: ["--arm", args.arm, "--suite", str(args.suite), "--index", str(args.index),
-                            "--out", str(out), "--bam", args.bam, "--conditions", *shard,
-                            *([] if cache is None else ["--oracle-cache", str(cache)]),
-                            *set_args(args.settings)],
-    )
-    with args.out.open("w") as fh:
-        for o in outs:
-            fh.write(o.read_text())
-    print(f"  ⭐ {args.arm}: {sum(1 for _ in args.out.open())} rows -> {args.out}")
+    shard_dir = args.out.parent / f".{args.out.stem}_shards"
+    try:
+        outs = run_shards(
+            Path(__file__).resolve(), names, args.jobs, shard_dir,
+            lambda out, shard: ["--arm", args.arm, "--suite", str(args.suite), "--index", str(args.index),
+                                "--out", str(out), "--bam", args.bam, "--conditions", *shard,
+                                *([] if cache is None else ["--oracle-cache", str(cache)]),
+                                *set_args(args.settings)],
+        )
+        n_rows = 0
+        with args.out.open("w") as fh:
+            for o in outs:
+                text = o.read_text()
+                fh.write(text)
+                n_rows += text.count("\n")
+    finally:
+        import shutil
+        shutil.rmtree(shard_dir, ignore_errors=True)
+    print(f"  ⭐ {args.arm}: {n_rows} rows -> {args.out}")
     return 0
 
 

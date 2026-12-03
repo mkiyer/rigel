@@ -579,9 +579,9 @@ def _check_manifest(
 def _check_index_key(manifest: dict, index: TranscriptIndex) -> None:
     """The reach, the payload schema, the transcript models and the graph hash the cache was keyed by."""
     expected_reach = reach_digest(index)
-    if manifest["reach_digest"] != expected_reach:
+    if manifest.get("reach_digest") != expected_reach:
         raise ScanCacheKeyError(
-            f"cache reach digest {manifest['reach_digest']} != index reach digest {expected_reach}. "
+            f"cache reach digest {manifest.get('reach_digest')!r} != index reach digest {expected_reach}. "
             f"The boundary reaches moved. Neither partition_hash nor graph_hash covers reach, so this is "
             f"the only check that notices: a rebuild can move the splice-junction reaches "
             f"with both of those byte-identical. Re-scan against this index."
@@ -606,7 +606,10 @@ def _check_index_key(manifest: dict, index: TranscriptIndex) -> None:
             f"index."
         )
 
-    if manifest["payload_scalars"]["graph_hash"] != manifest["graph_hash"]:
+    scalars = manifest.get("payload_scalars")
+    if not isinstance(scalars, dict) or "graph_hash" not in scalars or "graph_hash" not in manifest:
+        raise ScanCacheKeyError("cache manifest is missing graph_hash or payload_scalars.graph_hash")
+    if scalars["graph_hash"] != manifest["graph_hash"]:
         raise ScanCacheKeyError(
             "cache manifest graph_hash disagrees with its own payload's graph_hash"
         )
@@ -620,7 +623,10 @@ def _check_index_key(manifest: dict, index: TranscriptIndex) -> None:
 def _check_scan_settings(manifest: dict, scan_config) -> None:
     """The tally settings the cache was scanned under. Both digests are computed here, from the recorded settings and
     the caller's, so a thread count on either side decides nothing (`_WORK_ONLY_FIELDS`)."""
-    recorded_settings = _scan_config_digest(manifest["scan_config"])
+    recorded = manifest.get("scan_config")
+    if not isinstance(recorded, dict):
+        raise ScanCacheKeyError("cache manifest is missing scan_config")
+    recorded_settings = _scan_config_digest(recorded)
     expected_settings = _scan_config_digest(scan_config)
     if recorded_settings != expected_settings:
         raise ScanCacheKeyError(
@@ -634,13 +640,16 @@ def _check_recorded_bam(manifest: dict, bam: str | Path | None) -> None:
     compared when it is still there."""
     recorded = manifest.get("bam")
     if bam is None and isinstance(recorded, dict):
-        if not os.path.exists(recorded["path"]):
+        rec_path = recorded.get("path")
+        if not isinstance(rec_path, str):
+            raise ScanCacheKeyError("cache manifest bam record is missing a string 'path'")
+        if not os.path.exists(rec_path):
             logger.info(
                 "the BAM this cache was scanned from is not at %s, so its identity is not checked",
-                recorded["path"],
+                rec_path,
             )
             return
-        bam = recorded["path"]
+        bam = rec_path
     check_bam_identity(recorded, bam)
 
 

@@ -162,7 +162,7 @@ def spec_from_dict(cfg: dict) -> Spec:
                     continue
                 txs.append(_tx(tid, gid, ref, strand, exons, td.get("abundance", 0.0),
                                td.get("nascent_abundance", 0.0)))
-            if not txs and not problems:
+            if not txs:
                 problems.append(f"{gid}: a gene needs at least one transcript")
             out.append(Gene(gid, strand, probed, txs))
         return out
@@ -219,7 +219,8 @@ def inject_motifs(genome: MutableGenome, introns: list[tuple[int, int, Strand]])
 
 
 def check_transcripts(transcripts: list[Transcript], abundances: dict, shadows: list[Transcript] | None = None,
-                      *, genome_length: int = GENOME_LENGTH, blank_length: int = BLANK_GENOME_LENGTH) -> list[str]:
+                      *, genome_length: int = GENOME_LENGTH, blank_length: int = BLANK_GENOME_LENGTH,
+                      ref_name: str = REF_NAME, blank_ref_name: str = BLANK_REF_NAME) -> list[str]:
     """Everything that would make a transcript unusable, reported together rather than one per run.
 
     ``transcripts`` must live on ``test_chr`` (the annotated chromosome the index is built from) and
@@ -229,8 +230,8 @@ def check_transcripts(transcripts: list[Transcript], abundances: dict, shadows: 
     problems: list[str] = []
     seen: dict[str, Transcript] = {}
     shadows = shadows or []
-    for t, expected_ref, length in [(t, REF_NAME, genome_length) for t in transcripts] + [
-        (t, BLANK_REF_NAME, blank_length) for t in shadows
+    for t, expected_ref, length in [(t, ref_name, genome_length) for t in transcripts] + [
+        (t, blank_ref_name, blank_length) for t in shadows
     ]:
         if t.ref != expected_ref:
             problems.append(f"{t.t_id}: reference {t.ref!r}, expected {expected_ref!r}")
@@ -274,6 +275,7 @@ def check_spec(spec: Spec) -> list[str]:
     return list(spec.problems) + check_transcripts(
         spec.transcripts, spec.abundances, spec.shadows,
         genome_length=spec.genome_length, blank_length=spec.blank_length,
+        ref_name=spec.ref_name, blank_ref_name=spec.blank_ref_name,
     ) + check_strand_balance(spec.genes)
 
 

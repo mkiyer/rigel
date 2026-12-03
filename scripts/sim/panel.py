@@ -253,7 +253,16 @@ def cmd_build(p: Panel, args) -> int:
 def cmd_simulate(p: Panel, args) -> int:
     need(p.index.is_dir(), f"the index ({p.index})", "panel.py build")
     run(
-        [sys.executable, SIM / "simulate_reads.py", "--config", p.config, "-j", str(args.jobs)],
+        [
+            sys.executable,
+            SIM / "simulate_reads.py",
+            "--config",
+            p.config,
+            "--index",
+            p.index,
+            "-j",
+            str(args.jobs),
+        ],
         what=f"simulate -> {p.dir}",
     )
     return 0

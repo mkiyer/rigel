@@ -456,6 +456,7 @@ def self_test() -> int:
         wall = time.perf_counter() - t0
         timeline.stop()
         remove_probes(undo)
+        sys.modules.pop(mod.__name__, None)
     rows = {tuple(r["path"]): r for r in recorder.summarise(timeline, wall)}
 
     checks.append(("a missing target is reported, not dropped", missing and "ghost" in missing[0]))
@@ -504,7 +505,8 @@ def main() -> int:
         return 0
     if not (args.bam and args.index):
         ap.error("--bam and --index are required (or --compare / --self-test)")
-    label = args.label or Path(args.bam).resolve().parent.parent.name
+    resolved_bam = Path(args.bam).resolve()
+    label = args.label or resolved_bam.parent.parent.name or resolved_bam.parent.name or resolved_bam.stem
     rep = profile_run(args.bam, args.index, threads=args.threads, knobs=args.settings, label=label,
                       cprofile_path=args.cprofile, scan_only=args.scan_only)
     print(format_report(rep))

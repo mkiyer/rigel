@@ -484,15 +484,17 @@ def _simulate_condition(
         capture_config=entry["capture_config"],
         capture_sampler=sampler,
     )
-    _, _, bam_path = simulator.simulate_and_write(
-        cond_dir,
-        entry["n_rna"],
-        entry["n_gdna"],
-        oracle_bam=cfg.oracle_bam,
-        prefix="sim",
-        n_workers=cfg.simulation.n_workers,
-    )
-    simulator.close()
+    try:
+        _, _, bam_path = simulator.simulate_and_write(
+            cond_dir,
+            entry["n_rna"],
+            entry["n_gdna"],
+            oracle_bam=cfg.oracle_bam,
+            prefix="sim",
+            n_workers=cfg.simulation.n_workers,
+        )
+    finally:
+        simulator.close()
     print(f" done ({time.monotonic() - t0:.1f}s)", flush=True)
     return bam if bam_path else None
 

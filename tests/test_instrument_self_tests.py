@@ -37,3 +37,26 @@ def test_every_self_test_perturbation_fires(stem, gates, fired):
         f"below and change it here only with a perturbation added or removed on purpose:\n{out}"
     )
     assert "⛔" not in out, f"a {stem} self-test gate did not fire:\n{out}"
+
+
+def test_profiler_probes_all_resolve():
+    """Every dotted target in scripts/profiling/profiler.py:PROBES resolves in rigel."""
+    import importlib.util
+    import pathlib
+
+    profiler_path = (
+        pathlib.Path(__file__).resolve().parents[1] / "scripts" / "profiling" / "profiler.py"
+    )
+    spec = importlib.util.spec_from_file_location("_gate_profiler_probes", profiler_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    missing = []
+    for _label, mod_name, attr_path in mod.PROBES:
+        target = importlib.import_module(mod_name)
+        for part in attr_path.split("."):
+            if not hasattr(target, part):
+                missing.append(f"{mod_name}.{attr_path}")
+                break
+            target = getattr(target, part)
+    assert not missing, f"profiler.py:PROBES targets that no longer resolve: {missing}"

@@ -32,6 +32,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Worker processes for parallel read generation (overrides YAML)",
     )
     p.add_argument("--no-oracle", action="store_true", help="Skip oracle BAM generation")
+    p.add_argument("--index", default=None, help="Rigel index directory (overrides YAML)")
     return p
 
 
@@ -48,6 +49,8 @@ def main() -> int:
         cfg.simulation.n_workers = args.n_workers
     if args.no_oracle:
         cfg.oracle_bam = False
+    if args.index is not None:
+        cfg.index = args.index
 
     level = logging.DEBUG if cfg.verbose else logging.INFO
     logging.basicConfig(
@@ -67,7 +70,10 @@ def main() -> int:
     print(f"  Genome:           {cfg.genome}", flush=True)
     print(f"  GTF:              {cfg.gtf}", flush=True)
     print(f"  Output:           {cfg.outdir}", flush=True)
-    print(f"  RNA fragments:    {cfg.simulation.n_rna_fragments:,}", flush=True)
+    if cfg.simulation.n_total_fragments is not None:
+        print(f"  Total fragments:  {cfg.simulation.n_total_fragments:,}", flush=True)
+    else:
+        print(f"  RNA fragments:    {cfg.simulation.n_rna_fragments:,}", flush=True)
     print(f"  Workers:          {cfg.simulation.n_workers}", flush=True)
     print(f"  gDNA rates:       {cfg.gdna.rates}", flush=True)
     print(f"  Strand specs:     {cfg.strand_specificities}", flush=True)

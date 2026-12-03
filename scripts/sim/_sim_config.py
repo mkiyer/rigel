@@ -403,29 +403,49 @@ def refuse_a_run_that_keeps_no_reads(cfg: WholeGenomeSimConfig) -> None:
         )
 
 
+def _require_bool(raw: dict, key: str, default: bool) -> bool:
+    val = raw.get(key, default)
+    if not isinstance(val, bool):
+        raise ValueError(f"sim config: {key!r} must be a boolean (true/false), got {val!r}")
+    return val
+
+
+def _section_dict(raw: dict, section: str) -> dict:
+    val = raw.get(section)
+    if val is None:
+        return {}
+    if not isinstance(val, dict):
+        raise ValueError(f"sim config: section {section!r} must be a mapping, got {type(val).__name__}")
+    return val
+
+
 def parse_yaml_config(path: str | Path) -> WholeGenomeSimConfig:
     """Parse a YAML config file into a WholeGenomeSimConfig."""
     with open(path) as f:
         raw = yaml.safe_load(f)
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"sim config: top level must be a mapping, got {type(raw).__name__}")
     _refuse_unknown_keys(raw, _TOP_KEYS, "sim config")
     for section, known in _SECTION_KEYS.items():
-        _refuse_unknown_keys(raw.get(section, {}), known, section)
+        _refuse_unknown_keys(_section_dict(raw, section), known, section)
 
     cfg = WholeGenomeSimConfig()
     for key in _PATH_KEYS:
         setattr(cfg, key, expand_config_path(raw.get(key, getattr(cfg, key)), key))
-    _read_fields(raw.get("simulation", {}), cfg.simulation, _SIMULATION_FIELDS)
-    _read_fields(raw.get("abundance", {}), cfg.abundance, _ABUNDANCE_FIELDS)
-    _read_nascent(raw.get("nascent", {}), cfg.nascent)
-    _read_fields(raw.get("gdna", {}), cfg.gdna, _GDNA_FIELDS)
+    _read_fields(_section_dict(raw, "simulation"), cfg.simulation, _SIMULATION_FIELDS)
+    _read_fields(_section_dict(raw, "abundance"), cfg.abundance, _ABUNDANCE_FIELDS)
+    _read_nascent(_section_dict(raw, "nascent"), cfg.nascent)
+    _read_fields(_section_dict(raw, "gdna"), cfg.gdna, _GDNA_FIELDS)
     # the fields were set past the dataclass's own check, so it runs here, on what the YAML gave
     cfg.gdna.__post_init__()
     _read_capture(raw.get("capture", {}), cfg)
     cfg.strand_specificities = [float(s) for s in raw.get("strand_specificities", [1.0])]
-    cfg.oracle_bam = bool(raw.get("oracle_bam", True))
+    cfg.oracle_bam = _require_bool(raw, "oracle_bam", True)
     # False drops each condition's FASTQs once its truth is written, saving most of a panel's disk; a panel
     # without FASTQs cannot be re-aligned or given to another quantifier without re-simulating.
-    cfg.emit_fastq = bool(raw.get("emit_fastq", True))
+    cfg.emit_fastq = _require_bool(raw, "emit_fastq", True)
     refuse_a_run_that_keeps_no_reads(cfg)
-    cfg.verbose = bool(raw.get("verbose", True))
+    cfg.verbose = _require_bool(raw, "verbose", True)
     return cfg
