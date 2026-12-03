@@ -157,6 +157,8 @@ inline double log_negbinom(double g, double mu, double size) {
 // trigamma(x) = zeta(2, x): the recurrence up to x >= 12, then the asymptotic series through
 // B_14 / x^15, whose truncation there is below 1e-17 relative.
 inline double trigamma(double x) {
+    if (!(x > 0.0))  // the recurrence below never ends at x <= 0
+        return x == 0.0 ? std::numeric_limits<double>::infinity() : std::numeric_limits<double>::quiet_NaN();
     double acc = 0.0;
     while (x < 12.0) {
         acc += 1.0 / (x * x);
@@ -243,14 +245,20 @@ constexpr double ROW_VARIANCE_FLOOR = 1.0e-12;
 inline double row_precision(const double* row, const double* lam, int K) {
     if (is_flat(row, K)) return 0.0;
     const double m = vmax(row, K);
-    double z = 0.0, s1 = 0.0, s2 = 0.0;
+    // two passes: the variance about the mean, so a lattice far from 0 loses no precision to cancellation
+    double z = 0.0, s1 = 0.0;
     for (int k = 0; k < K; ++k) {
         const double w = std::exp(row[k] - m);
         z += w;
         s1 += w * lam[k];
-        s2 += w * lam[k] * lam[k];
     }
-    const double mean = s1 / z, var = s2 / z - mean * mean;
+    const double mean = s1 / z;
+    double s2 = 0.0;
+    for (int k = 0; k < K; ++k) {
+        const double d = lam[k] - mean;
+        s2 += std::exp(row[k] - m) * d * d;
+    }
+    const double var = s2 / z;
     return var > ROW_VARIANCE_FLOOR ? 1.0 / var : 0.0;
 }
 inline bool all_neginf(const double* r, int K) {

@@ -21,6 +21,7 @@ namespace rigel {
 
 // digamma by its asymptotic series, after shifting x up to DIGAMMA_SERIES_FROM where the series is accurate.
 inline double digamma(double x) {
+    if (!(x > 0.0)) return std::numeric_limits<double>::quiet_NaN();  // the shift below never ends at x <= 0
     double result = 0.0;
     while (x < DIGAMMA_SERIES_FROM) {
         result -= 1.0 / x;

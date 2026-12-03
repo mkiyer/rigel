@@ -145,8 +145,14 @@ def _read(prior: _TwoGroups, k: np.ndarray, S: np.ndarray, n_threads: int) -> np
         mean_level = (w_null * xb + (w_alt * x).sum(1)) / den
         out[sl] = np.where(S[sl] > 0.0, np.exp(mean_level - xb), 1.0)
 
-    with ThreadPoolExecutor(max_workers=int(n_threads) or os.cpu_count() or 1) as pool:
-        list(pool.map(tile, range(0, n, rows)))
+    starts = range(0, n, rows)
+    workers = min(int(n_threads) or os.cpu_count() or 1, len(starts))
+    if workers <= 1:
+        for r0 in starts:
+            tile(r0)
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(tile, starts))
     return out
 
 
@@ -210,9 +216,11 @@ def visible_share(gdna: np.ndarray, mass: np.ndarray, one_strand: np.ndarray) ->
         or m.shape != k.shape
         or one.shape != k.shape
         or not (np.all(np.isfinite(k)) and np.all(np.isfinite(m)))
+        or np.any(k < 0.0)
+        or np.any(m < 0.0)
     ):
         raise ValueError(
-            "visible_share: the gDNA, the mass and the strand mask must be finite 1-D arrays on one axis."
+            "visible_share: the gDNA, the mass and the strand mask must be finite, nonnegative 1-D arrays on one axis."
         )
     m = np.where(one, m, 0.0)
     total = m.sum()

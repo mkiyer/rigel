@@ -193,8 +193,12 @@ def log_beta_span(a, b, x1, x2, *, nodes: int | None = None) -> np.ndarray:
     out = np.full(a_flat.shape, -np.inf, dtype=np.float64)
     if a_flat.size == 0:
         return out.reshape(shape)
-    if not (np.all(a_flat >= 1.0) and np.all(b_flat >= 1.0)):
+    if not (
+        np.all((a_flat >= 1.0) & (a_flat < np.inf)) and np.all((b_flat >= 1.0) & (b_flat < np.inf))
+    ):
         raise ValueError("log_beta_span requires finite a >= 1 and b >= 1")
+    if np.isnan(x1_flat).any() or np.isnan(x2_flat).any():
+        raise ValueError("log_beta_span requires bounds that are not NaN")
 
     full = (x1_flat <= 0.0) & (x2_flat >= 1.0)
     out[full] = 0.0
@@ -244,7 +248,9 @@ def beta_interval_moments(
     if a_arr.size == 0:
         empty = np.empty(0, dtype=np.float64)
         return empty, empty.copy(), empty.copy(), empty.copy()
-    if not (np.all(a_arr >= 1.0) and np.all(b_arr >= 1.0)):
+    if not (
+        np.all((a_arr >= 1.0) & (a_arr < np.inf)) and np.all((b_arr >= 1.0) & (b_arr < np.inf))
+    ):
         raise ValueError("beta_interval_moments requires finite a >= 1 and b >= 1")
 
     cal = CONSTANTS.calibration

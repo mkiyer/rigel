@@ -108,10 +108,12 @@ def capture_mixture(g: np.ndarray, r: np.ndarray, kappa: float) -> tuple[np.ndar
     ``c`` maximises ``Σ_l r(l) log(1 + c (l / mu_g − 1))`` over ``[0, kappa]``. The objective is concave (the mixture is
     normalised for every ``c``), so its slope falls through ``c`` and bisection to machine precision finds the root; at
     ``c = 0`` the slope is ``mu_r / mu_g − 1``, so ``c = 0`` and ``G_c`` is ``g`` itself wherever RNA's census is no
-    longer than ``g``. ``kappa < 1`` always (it is a mean of ``1 − 1/c_region``), so the mixture stays positive.
+    longer than ``g``. ``kappa ≤ 1`` (it is a mean of ``1 − 1/c_region``), so the mixture is never negative.
     """
     L = np.arange(g.size, dtype=np.float64)
     mu = float(g @ L)
+    if not np.isfinite(kappa) or kappa > 1.0:
+        raise ValueError(f"capture_mixture: kappa must be finite and <= 1.0, got {kappa!r}")
     if kappa <= 0.0 or mu <= 0.0:
         return g.copy(), 0.0
     both = (r > 0.0) & (g > 0.0)
@@ -119,7 +121,9 @@ def capture_mixture(g: np.ndarray, r: np.ndarray, kappa: float) -> tuple[np.ndar
     weight, base = r[both], g[both]
 
     def slope(c: float) -> float:
-        return float((weight * rise / (base + c * rise)).sum())
+        # at c = 1 the mixture is 0 at length 0, and the slope is -inf
+        with np.errstate(divide="ignore"):
+            return float((weight * rise / (base + c * rise)).sum())
 
     if slope(0.0) <= 0.0:
         return g.copy(), 0.0

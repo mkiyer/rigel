@@ -77,7 +77,8 @@ def contained_eff_length(region_len_bp: np.ndarray, fl_pmf: np.ndarray) -> np.nd
     cum_len = np.cumsum(lengths * p)  # S(w)
 
     region = np.asarray(region_len_bp, dtype=np.float64)
-    idx = np.clip(np.floor(region).astype(np.int64), 0, n - 1)
+    # clipped before the cast, so an infinite region is cast safely
+    idx = np.clip(region, 0.0, float(n - 1)).astype(np.int64)
     return np.maximum((region + 1.0) * cdf[idx] - cum_len[idx], 0.0)
 
 
@@ -104,6 +105,8 @@ def crossing_eff_length(
     lo = np.asarray(reach_lo, dtype=np.float64)
     hi = np.asarray(reach_hi, dtype=np.float64)
     lo, hi = np.broadcast_arrays(lo, hi)
+    # a reach of n or more already admits every length the law holds: capped there, an infinite one forms no inf · 0
+    lo, hi = np.minimum(lo, float(n)), np.minimum(hi, float(n))
     # The four-way min is piecewise linear in w, with the two reaches ordered a ≤ b:
     #   w ≤ a + 1:            w − 1              (both sides have room)
     #   a + 1 < w ≤ b + 1:    a                  (the short side alone binds)

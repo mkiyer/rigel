@@ -53,6 +53,7 @@ BROKEN = {
         "background_rate_shape": 0.0,
         "background_fit_tolerance": 1.0,
         "departure_quadrature_nodes": 0,
+        "departure_log_quantile_below": 0.0,
         "beta_quadrature_tail_cutoff": 0.0,
         "beta_cutoff_newton_steps": 0,
         "beta_cluster_ratio": 1.0,

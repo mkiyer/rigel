@@ -725,6 +725,12 @@ class CalibrationConstants:
     #: as many mode-anchored Gauss–Legendre nodes across the active support.
     departure_quadrature_nodes: int = 64
 
+    #: Below this ``P(X ≤ count)`` an intron's truncated background (``intron_departure._background_quantiles``) is read
+    #: from the law's exact log mass at ``0…count`` instead of SciPy's quantile function, which returns −1 once the
+    #: product underflows to 0 and is off by a count or two at the lowest quantiles below about 1e-278. A numerical
+    #: switch, not a model choice: above it the two readings agree.
+    departure_log_quantile_below: float = 1e-250
+
     #: Log-density drop (in nats) relative to the constrained Beta mode defining the active integration window in
     #: ``numeric.log_beta_span`` and ``numeric.beta_interval_moments``. At −55 nats the discarded tail carries relative
     #: weight below ``2e-24``, well under float64 precision even when weighted by ``(log f)²``.
@@ -770,6 +776,7 @@ class CalibrationConstants:
             background_rate_shape=self.background_rate_shape > 0.0,
             background_fit_tolerance=0.0 < self.background_fit_tolerance < 1.0,
             departure_quadrature_nodes=self.departure_quadrature_nodes >= 1,
+            departure_log_quantile_below=0.0 < self.departure_log_quantile_below < 1.0,
             beta_quadrature_tail_cutoff=self.beta_quadrature_tail_cutoff < 0.0,
             beta_cutoff_newton_steps=self.beta_cutoff_newton_steps >= 1,
             beta_cluster_ratio=0.0 < self.beta_cluster_ratio < 1.0,

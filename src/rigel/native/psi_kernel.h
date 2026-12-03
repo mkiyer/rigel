@@ -282,9 +282,9 @@ inline bool is_uniform_grid(const double* u, int K, double& inv_du) {
 
 inline int find_u_interval(double x, const double* u, int K, bool uniform, double inv_du) {
     if (uniform) {
-        int j = static_cast<int>((x - u[0]) * inv_du);
-        if (j < 0) j = 0;
-        else if (j > K - 2) j = K - 2;
+        const double raw = (x - u[0]) * inv_du;
+        const double hi = static_cast<double>(K - 2);
+        int j = !(raw >= 0.0) ? 0 : (raw >= hi ? K - 2 : static_cast<int>(raw));
         while (j + 1 < K - 1 && u[j + 1] <= x) ++j;
         while (j > 0 && u[j] > x) --j;
         return j;
@@ -1357,7 +1357,7 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
                     }
                     S.row_base[k] = base;
                     S.row_ub[k] = ub;
-                    S.row_hint[k] = hint;
+                    S.row_hint[k] = std::isnan(hint) ? NEG_INF : hint;  // std::sort needs a strict weak order
                     S.row_ord[k] = k;
                 }
 

@@ -47,7 +47,7 @@ unchanged. Measured on an ENCODE K562 total RNA library of 81 million read pairs
 
 - **Second-pass shared-junction path prior and record-local draw (#93):** Replaced the hardcoded second-pass density
   scaling with a shared-junction path prior and switched `draw_categorical` to record-local `[0, 1]` prefixes.
-- **Calibration numerical stability (#94, #98, #99, #106, #107, #108):**
+- **Calibration numerical stability (#94, #98, #99, #106, #107, #108, #109):**
   - Exact-knot 3/7-point adaptive Gauss–Kronrod tilt quadrature (`GK_RTOL = 1e-5`) and endpoint stability for delivered
     RNA profiles (#106).
   - Mode-anchored log-domain Gauss–Legendre Beta quadrature (`log_beta_span`, `beta_interval_moments`) for
@@ -56,6 +56,12 @@ unchanged. Measured on an ENCODE K562 total RNA library of 81 million read pairs
     contract/bounds guards (`#108`).
   - Oriented 3-class junction-strand fit with Occam and symmetry liveness gates (`#99`).
   - Safe `xlogy` binomial log-likelihood in `fit_junction_cap` and bounded Newton/Cholesky loops in `fl.py`.
+  - The introns' departure prior reads an intron far below its background in log space instead of reading it as a
+    negative gDNA share, and its mode never rounds to 1; an intron row's precision is taken about its mean, which the
+    one-pass variance lost up to a few percent of on a narrow row near the lattice's edge; trigamma and digamma return
+    instead of looping at `x ≤ 0`; `solve_blocks` refuses non-finite rates and outputs that overlap its inputs; NaN no
+    longer reaches the ψ kernel's sort; and the Beta, effective-length and capture-mixture helpers take or refuse
+    infinite inputs cleanly (`#109`).
 - **EM & scoring correctness (#95, #96, #97, #100):**
   - Widened EM row strides, unit offsets, and global CSR indices to 64-bit (`#97`).
   - Excluded floor-dead components from VBEM grouped priors and fixed uncovered seeding (`#95`).

@@ -42,7 +42,7 @@ import numpy as np
 from scipy.stats import binom, nbinom, poisson
 
 from ..config import CONSTANTS
-from .gdna_density import BackgroundLaw
+from .gdna_density import BackgroundLaw, log_negbinom
 from .numeric import bisect_to_adjacent, log_beta_span
 
 __all__ = ["DepartureFit", "fit_departure_prior"]
@@ -62,12 +62,24 @@ class DepartureFit:
     evidence: float
 
 
+def _log_truncated_quantiles(mu: float, size: float, count: int, u: np.ndarray) -> np.ndarray:
+    """One row of :func:`_background_quantiles` read in log space: the midpoint quantiles of ``X | X ≤ count`` from the
+    law's exact log mass at ``0…count``, for a row whose ``P(X ≤ count)`` is too small for SciPy's quantile function."""
+    k = np.arange(count + 1, dtype=np.float64)
+    log_p = log_negbinom(k, mu, size)
+    cdf = np.cumsum(np.exp(log_p - log_p.max()))
+    return k[np.searchsorted(cdf / cdf[-1], u)]
+
+
 def _background_quantiles(mu, size, count, nodes: int):
     """``(introns, nodes)``: midpoint quantiles of each intron's background count, truncated to ``0…count``."""
     u = (np.arange(nodes) + 0.5) / nodes
     dist = nbinom(size, size / (size + mu[:, None])) if np.isfinite(size) else poisson(mu[:, None])
     top = dist.cdf(count[:, None])
-    return np.minimum(dist.ppf(u[None, :] * top), count[:, None])
+    out = np.minimum(dist.ppf(u[None, :] * top), count[:, None])
+    for i in np.flatnonzero(top[:, 0] < CONSTANTS.calibration.departure_log_quantile_below):
+        out[i] = _log_truncated_quantiles(float(mu[i]), float(size), int(count[i]), u)
+    return out
 
 
 def departure_evidence(sense, antisense, exposure, law: BackgroundLaw, kappa: float):
@@ -155,7 +167,8 @@ def fit_departure_prior(
         return float(mixture_score(d, eps).sum()) + 1.0 / eps - (n0 - 1.0) / (1.0 - eps)
 
     lo, hi = bisect_to_adjacent(lambda eps: slope(eps) > 0.0, 0.0, 1.0)
-    eps = 0.5 * (lo + hi)
+    # the mode stays inside (0, 1): the sweep needs a departure below 1, and a midpoint of adjacent floats can round to it
+    eps = float(np.clip(0.5 * (lo + hi), np.nextafter(0.0, 1.0), np.nextafter(1.0, 0.0)))
     # The mode gains at least the likelihood the prior gives up by leaving m0, so the data's gain is not negative; a
     # rounding below 0 is 0.
     evidence = float((_log_mix(d, eps) - _log_mix(d, m0)).sum())

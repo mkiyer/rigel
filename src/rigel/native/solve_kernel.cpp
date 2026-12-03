@@ -18,6 +18,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <functional>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -599,6 +601,8 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
     if (n_tilt < 2) throw std::invalid_argument("solve_blocks: the tilt needs at least two nodes");
     if (!std::isfinite(kappa) || !std::isfinite(disc))
         throw std::invalid_argument("solve_blocks: kappa and disc must be finite");
+    if (!std::isfinite(rho_gdna) || rho_gdna < 0.0 || !std::isfinite(rho_rna) || rho_rna < 0.0)
+        throw std::invalid_argument("solve_blocks: rho_gdna and rho_rna must be finite and non-negative");
     if (policy != rigel::POLICY_SILENT && policy != rigel::POLICY_TRANSFER)
         throw std::invalid_argument("solve_blocks: unknown policy code " + std::to_string(policy));
     auto check_len = [n](size_t got, const char* name) {
@@ -711,6 +715,19 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
             throw std::invalid_argument("solve_blocks: the no-RNA atom and its posterior odds are one value per slot");
         return values.data();
     };
+    double* atom_ptr = per_slot(atom);
+    double* out_atom_ptr = per_slot(out_atom);
+    // a block reads belief and the atom on its halo while its neighbours write out: an output that overlaps an input
+    // is a race
+    const auto overlap = [n](const double* a, const double* b) {
+        const std::less<const double*> lt;
+        return a != nullptr && b != nullptr && lt(a, b + n) && lt(b, a + n);
+    };
+    using Ptrs = std::initializer_list<const double*>;
+    for (const double* w : Ptrs{out_fpos.data(), out_fneg.data(), out_fg.data(), out_var.data(), out_atom_ptr})
+        for (const double* r : Ptrs{belief_fpos.data(), belief_fneg.data(), belief_fg.data(), atom_ptr})
+            if (overlap(w, r))
+                throw std::invalid_argument("solve_blocks: an output array overlaps a belief or atom input array");
     const P::Grid grid(lam.data(), K, kappa, n_tilt, &curve);
     const Sweep W{ChainArrays{is_boundary.data(), is_exon.data(), free_pos.data(), free_neg.data(), exon_pos.data(),
                               exon_neg.data(), terminal.data(), flags.data(), cnt.data(), spliced.data(),
@@ -718,8 +735,7 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
                               route_rate_hi.data(), eff_gdna.data(), eff_rna.data()},
                   left.data(), right.data(), Belief{belief_fpos.data(), belief_fneg.data(), belief_fg.data()},
                   kappa, disc, lam.data(), K, policy, rho_gdna, rho_rna, split_live, &grid, want_capture, bg_ptr,
-                  per_slot(atom), per_slot(out_atom),
-                  kept.is_none() ? nullptr : nb::cast<tilt_cache::TiltCache*>(kept)};
+                  atom_ptr, out_atom_ptr, kept.is_none() ? nullptr : nb::cast<tilt_cache::TiltCache*>(kept)};
     std::vector<BlockResult> results(B);
     const int T = pool_threads(n_threads, B);
     std::vector<Arena> arenas(T);

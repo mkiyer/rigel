@@ -91,17 +91,17 @@ def poisson_lower_mean(lam: np.ndarray) -> np.ndarray:
 def log_negbinom(n, lam, size: float) -> np.ndarray:
     """``log P(X = n)`` for ``X ~ NegBinom(mean lam, size)`` at real ``n >= 0``; ``size = inf`` is the Poisson.
 
-    Stable at any size: ``log Γ(n + size) − log Γ(size)`` is taken as ``log Γ(n) − log B(n, size)`` (0 at ``n = 0``),
-    since the direct difference of two log-gammas loses every digit once ``size`` dwarfs ``n``, and ``log(size/(size +
-    lam))`` as ``−log1p(lam/size)``."""
+    Stable at any size: ``log Γ(n + size) − log Γ(size) − log Γ(n + 1)`` is taken as ``−log n − log B(n, size)`` (0 at
+    ``n = 0``), since the direct difference of two log-gammas loses every digit once ``size`` dwarfs ``n``, and
+    ``log(size/(size + lam))`` as ``−log1p(lam/size)``."""
     n = np.asarray(n, dtype=np.float64)
     lam = np.maximum(np.asarray(lam, dtype=np.float64), CONSTANTS.calibration.rate_log_floor)
     if not np.isfinite(size):
         return n * np.log(lam) - lam - gammaln(n + 1.0)
     safe = np.where(n > 0.0, n, 1.0)
-    rising = np.where(n > 0.0, gammaln(safe) - betaln(safe, size), 0.0)
+    coeff = np.where(n > 0.0, -np.log(safe) - betaln(safe, size), 0.0)
     shrink = np.log1p(lam / size)
-    return rising - gammaln(n + 1.0) - size * shrink + n * (np.log(lam) - np.log(size) - shrink)
+    return coeff - size * shrink + n * (np.log(lam) - np.log(size) - shrink)
 
 
 def nb_lower_mean(lam: np.ndarray, size: float) -> np.ndarray:
@@ -240,6 +240,8 @@ def background_law(counts, exposure, departure: float) -> BackgroundLaw:
     e = np.asarray(exposure, dtype=np.float64).ravel()
     if n.shape != e.shape:
         raise ValueError(f"counts {n.shape} and exposure {e.shape} must be aligned per object")
+    live = e > 0.0  # an object with no exposure says nothing about the rate
+    n, e = n[live], e[live]
     c = CONSTANTS.calibration
     total_n, total_e = float(n.sum()), float(e.sum())
     pooled = total_n / total_e if total_e > 0.0 else 0.0
@@ -265,21 +267,22 @@ def background_law(counts, exposure, departure: float) -> BackgroundLaw:
         at_bg = keep + log_negbinom(n, rate * e, size)
         return float(np.logaddexp(at_bg, floor).sum()), rate, at_bg
 
-    _, rate, _ = law_at(0.0)
-    lam = rate * e
+    ll0, rate0, at_bg0 = law_at(0.0)
+    lam = rate0 * e
     sum_lam2 = float((lam * lam).sum())
     phi_hi = (
         (float(((n - lam) ** 2).sum()) - float(lam.sum())) / sum_lam2
         if sum_lam2 > c.mass_floor
         else 0.0
     )
-    phi = 0.0
+    phi, rate, at_bg = 0.0, rate0, at_bg0
     if phi_hi > 0.0:
         found = _golden_max(
             lambda p: law_at(p)[0], 0.0, phi_hi, c.background_fit_tolerance * phi_hi
         )
-        phi = found if law_at(found)[0] > law_at(0.0)[0] else 0.0
-    _, rate, at_bg = law_at(phi)
+        ll_f, rate_f, at_bg_f = law_at(found)
+        if ll_f > ll0:
+            phi, rate, at_bg = found, rate_f, at_bg_f
     w = np.exp(at_bg - np.logaddexp(at_bg, floor))
     inv = phi + 1.0 / (float((w * n).sum()) + shape)
     return BackgroundLaw(
