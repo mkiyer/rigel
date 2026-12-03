@@ -89,7 +89,7 @@ struct AssembledFragment {
     std::vector<IntronBlock> introns;
     int32_t nm = 0;
     int32_t clip = 0;
-    int32_t aligned = 0;  // M, =, X and I
+    int64_t aligned = 0;  // M, =, X and I
 };
 
 /// One usable hit's fragment and its resolution, as both passes resolve it: the fragment assembled and resolved

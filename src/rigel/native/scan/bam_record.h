@@ -42,9 +42,29 @@ BamRecord new_bam_record();
 /// error, with no sign of it; each read loop keeps the return and throws this instead.
 std::runtime_error read_error(const std::string& path, int ret, int64_t n_records);
 
+/// A record the scan cannot read as paired-end input. Python receives it as `UnpairedRecordError`, a ValueError.
+struct UnpairedRecordError : std::invalid_argument {
+    using std::invalid_argument::invalid_argument;
+};
+
 /// Whether both passes drop a record: unmapped, QC-failed, or a duplicate when duplicates are skipped.
 inline bool is_filtered(uint16_t flag, bool skip_duplicates) {
     return (flag & (BAM_FQCFAIL | BAM_FUNMAP)) || ((flag & BAM_FDUP) && skip_duplicates);
+}
+
+/// Refuse any eligible record whose FLAG does not identify it as one mate of a paired-end read.
+inline void require_paired_record(const bam1_t* b) {
+    const uint16_t flag = b->core.flag;
+    if (!(flag & BAM_FPAIRED)) {
+        throw UnpairedRecordError("record " + std::string(bam_get_qname(b)) +
+                                  " is not paired (its FLAG lacks 0x1): Rigel reads paired-end libraries only");
+    }
+    const uint16_t mate_bits = flag & (BAM_FREAD1 | BAM_FREAD2);
+    if (mate_bits == 0 || mate_bits == (BAM_FREAD1 | BAM_FREAD2)) {
+        throw UnpairedRecordError("record " + std::string(bam_get_qname(b)) +
+                                  " has invalid paired mate flags (FLAG must set exactly one of 0x40/READ1 or "
+                                  "0x80/READ2): Rigel reads paired-end libraries only");
+    }
 }
 
 // ================================================================
@@ -142,6 +162,7 @@ struct ParsedAlignment {
     bool chimeric = false;
 
     bool is_read1()         const { return flag & BAM_FREAD1; }
+    bool is_read2()         const { return flag & BAM_FREAD2; }
     bool is_secondary()     const { return flag & BAM_FSECONDARY; }
     bool is_supplementary() const { return flag & BAM_FSUPPLEMENTARY; }
     bool is_reverse()       const { return flag & BAM_FREVERSE; }

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include <stdexcept>
 
 namespace rigel {
 
@@ -17,7 +18,7 @@ namespace rigel {
 template <typename T>
 class BoundedQueue {
     std::deque<T> items_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::condition_variable not_empty_;
     std::condition_variable not_full_;
     size_t capacity_;
@@ -25,7 +26,11 @@ class BoundedQueue {
     bool aborted_ = false;
 
 public:
-    explicit BoundedQueue(size_t capacity) : capacity_(capacity) {}
+    explicit BoundedQueue(size_t capacity) : capacity_(capacity) {
+        if (capacity_ == 0) {
+            throw std::invalid_argument("BoundedQueue: capacity must be >= 1");
+        }
+    }
 
     /// Producer: push an item, blocking if queue is full.
     /// Returns false if the queue has been aborted.
@@ -69,6 +74,11 @@ public:
         aborted_ = true;
         not_empty_.notify_all();
         not_full_.notify_all();
+    }
+
+    bool is_aborted() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return aborted_;
     }
 };
 

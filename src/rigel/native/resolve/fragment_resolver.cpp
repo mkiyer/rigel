@@ -78,6 +78,9 @@ void FragmentResolver::build_overlap_index(const std::vector<std::string>& refs,
     for (int32_t t : tset_data) {
         if (t < 0)
             throw std::invalid_argument("build_overlap_index: negative transcript index " + std::to_string(t));
+        if (metadata_set_ && t >= n_transcripts_)
+            throw std::invalid_argument("build_overlap_index: transcript index " + std::to_string(t) +
+                                        " >= n_transcripts (" + std::to_string(n_transcripts_) + ")");
     }
 
     std::vector<int8_t> new_iv_type(n);
@@ -115,6 +118,9 @@ void FragmentResolver::build_sj_map(const std::vector<std::string>& refs, const 
     }
     for (int32_t t : tset_data) {
         if (t < 0) throw std::invalid_argument("build_sj_map: negative transcript index " + std::to_string(t));
+        if (metadata_set_ && t >= n_transcripts_)
+            throw std::invalid_argument("build_sj_map: transcript index " + std::to_string(t) +
+                                        " >= n_transcripts (" + std::to_string(n_transcripts_) + ")");
     }
 
     std::unordered_map<SJKey, std::pair<int32_t, int32_t>, SJKeyHash> new_sj_map;
@@ -153,6 +159,46 @@ void FragmentResolver::build_exon_index(const std::vector<int32_t>& offsets, con
     exon_offsets_.swap(new_offsets);
     exon_starts_.swap(new_starts);
     exon_ends_.swap(new_ends);
+}
+
+void FragmentResolver::set_metadata(int32_t n_transcripts) {
+    if (n_transcripts < 0) {
+        throw std::invalid_argument("set_metadata: n_transcripts must be non-negative, got " +
+                                    std::to_string(n_transcripts));
+    }
+    for (int32_t t : t_set_data_) {
+        if (t >= n_transcripts) {
+            throw std::invalid_argument("set_metadata: n_transcripts (" + std::to_string(n_transcripts) +
+                                        ") is smaller than overlap index transcript " + std::to_string(t));
+        }
+    }
+    for (int32_t t : sj_map_data_) {
+        if (t >= n_transcripts) {
+            throw std::invalid_argument("set_metadata: n_transcripts (" + std::to_string(n_transcripts) +
+                                        ") is smaller than sj_map transcript " + std::to_string(t));
+        }
+    }
+    for (int32_t p : nascent_parent_) {
+        if (p >= n_transcripts) {
+            throw std::invalid_argument("set_metadata: n_transcripts (" + std::to_string(n_transcripts) +
+                                        ") is smaller than nascent parent transcript " + std::to_string(p));
+        }
+    }
+    n_transcripts_ = n_transcripts;
+    metadata_set_ = true;
+}
+
+void FragmentResolver::set_nascent_parent_index(const std::vector<int32_t>& nascent_parent) {
+    for (int32_t p : nascent_parent) {
+        if (p < -1) {
+            throw std::invalid_argument("set_nascent_parent_index: invalid parent index " + std::to_string(p));
+        }
+        if (metadata_set_ && p >= n_transcripts_) {
+            throw std::invalid_argument("set_nascent_parent_index: parent index " + std::to_string(p) +
+                                        " >= n_transcripts (" + std::to_string(n_transcripts_) + ")");
+        }
+    }
+    nascent_parent_ = nascent_parent;
 }
 
 int32_t FragmentResolver::ref_id(const char* name) const {
@@ -318,13 +364,13 @@ int32_t FragmentResolver::pair_holders(const std::vector<IntronBlock>& junctions
 namespace {
 
 /// The length of [lo, hi) less the union of the ``skips`` inside it.
-int64_t length_less_skips(int32_t lo, int32_t hi, const std::vector<std::pair<int32_t, int32_t>>& skips) {
+int64_t length_less_skips(int64_t lo, int64_t hi, const std::vector<std::pair<int32_t, int32_t>>& skips) {
     int64_t removed = 0;
-    int32_t run_s = 0, run_e = 0;
+    int64_t run_s = 0, run_e = 0;
     bool open = false;
-    for (auto [s, e] : skips) {
-        s = std::max(s, lo);
-        e = std::min(e, hi);
+    for (const auto& [raw_s, raw_e] : skips) {
+        const int64_t s = std::max<int64_t>(raw_s, lo);
+        const int64_t e = std::min<int64_t>(raw_e, hi);
         if (e <= s) continue;
         if (open && s <= run_e) {
             run_e = std::max(run_e, e);
@@ -336,23 +382,30 @@ int64_t length_less_skips(int32_t lo, int32_t hi, const std::vector<std::pair<in
         }
     }
     if (open) removed += run_e - run_s;
-    return static_cast<int64_t>(hi) - lo - removed;
+    return hi - lo - removed;
 }
 
 /// The stretches of [lo, hi) on ``ref_id`` that no interval of ``covered`` (sorted) covers.
-void uncovered_stretches(int32_t ref_id, int32_t lo, int32_t hi, const std::vector<std::pair<int32_t, int32_t>>& covered,
-                         std::vector<GapBlock>& out) {
+void uncovered_stretches(int32_t ref_id, int64_t lo, int64_t hi,
+                         const std::vector<std::pair<int32_t, int32_t>>& covered, std::vector<GapBlock>& out) {
     out.clear();
-    int32_t cur = lo;
+    constexpr int64_t kMinCoord = std::numeric_limits<int32_t>::min();
+    constexpr int64_t kMaxCoord = std::numeric_limits<int32_t>::max();
+    const int64_t clamped_lo = std::clamp(lo, kMinCoord, kMaxCoord);
+    const int64_t clamped_hi = std::clamp(hi, kMinCoord, kMaxCoord);
+    int64_t cur = clamped_lo;
     for (const auto& [s, e] : covered) {
-        if (s > cur) out.push_back({ref_id, cur, std::min(s, hi)});
-        cur = std::max(cur, e);
+        if (cur >= clamped_hi) break;
+        if (s > cur) {
+            out.push_back({ref_id, static_cast<int32_t>(cur), static_cast<int32_t>(std::min<int64_t>(s, clamped_hi))});
+        }
+        cur = std::max<int64_t>(cur, e);
     }
-    if (cur < hi) out.push_back({ref_id, cur, hi});
+    if (cur < clamped_hi) out.push_back({ref_id, static_cast<int32_t>(cur), static_cast<int32_t>(clamped_hi)});
 }
 
 /// The length of [lo, hi) less the union of ``skips`` and ``cut`` clipped to [lo, hi), matching `path_length`.
-int64_t length_less_introns(int32_t lo, int32_t hi, const std::vector<std::pair<int32_t, int32_t>>& skips,
+int64_t length_less_introns(int64_t lo, int64_t hi, const std::vector<std::pair<int32_t, int32_t>>& skips,
                             const std::vector<IntronBlock>& cut,
                             std::vector<std::pair<int64_t, int64_t>>& intervals) {
     intervals.clear();
@@ -377,7 +430,7 @@ int64_t length_less_introns(int32_t lo, int32_t hi, const std::vector<std::pair<
         }
     }
     if (open) removed += run_e - run_s;
-    return static_cast<int64_t>(hi) - lo - removed;
+    return hi - lo - removed;
 }
 
 }  // namespace
@@ -387,11 +440,11 @@ int32_t FragmentResolver::validate_pair(int32_t ref_id, const PairMate& f, const
     const int32_t K = scratch.policy.intron_overhang_tolerance;
     const int64_t max_len = scratch.policy.max_fragment_length;
     const auto in_range = [max_len](int64_t length) { return length >= 1 && length <= max_len; };
-    const int32_t a = f.blocks->front().first - f.clip_lead;
-    const int32_t b = r.blocks->back().second + r.clip_trail;
+    const int64_t a = static_cast<int64_t>(f.blocks->front().first) - f.clip_lead;
+    const int64_t b = static_cast<int64_t>(r.blocks->back().second) + r.clip_trail;
     if (a >= b) return HIT_OUTWARD;
-    const int32_t lo = std::min(a, r.blocks->front().first);
-    const int32_t hi = std::max(b, f.blocks->back().second);
+    const int64_t lo = std::min<int64_t>(a, r.blocks->front().first);
+    const int64_t hi = std::max<int64_t>(b, f.blocks->back().second);
 
     auto& skips = scratch.pair_skips;  // each mate's holes between consecutive blocks, the two merged
     skips.clear();
@@ -590,7 +643,7 @@ void FragmentResolver::candidate_exon_bp(ResolvedFragment& out, ResolverScratch&
         if (!any_overlap)
             out.exon_bp.push_back(0);
         else if (std::binary_search(all_overlap_t.begin(), all_overlap_t.end(), t))
-            out.exon_bp.push_back(scratch.t_exon_bp[t]);
+            out.exon_bp.push_back(scratch.exon_bp_of(t));
         else
             out.exon_bp.push_back(out.read_length);
     }

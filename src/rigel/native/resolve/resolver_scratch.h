@@ -108,7 +108,9 @@ struct ResolverScratch {
     ResolverPolicy policy;  // the pass's settings, which every resolution under this scratch reads
 
     ResolverScratch(int32_t n_transcripts, ResolverPolicy policy_)
-        : t_exon_bp(n_transcripts, 0), t_touched(n_transcripts, 0), policy(policy_) {
+        : t_exon_bp(checked_transcript_count(n_transcripts), 0),
+          t_touched(checked_transcript_count(n_transcripts), 0),
+          policy(policy_) {
         touched.reserve(TOUCHED_TRANSCRIPTS_RESERVE);
     }
 
@@ -119,11 +121,23 @@ struct ResolverScratch {
     ResolverScratch& operator=(ResolverScratch&&) = default;
 
     void add_exon_bp(int32_t t, int32_t bp) {
+        if (t < 0 || static_cast<size_t>(t) >= t_exon_bp.size()) {
+            throw std::out_of_range("ResolverScratch: transcript index " + std::to_string(t) +
+                                    " out of range for n_transcripts=" + std::to_string(t_exon_bp.size()));
+        }
         if (!t_touched[t]) {
             t_touched[t] = 1;
             touched.push_back(t);
         }
         t_exon_bp[t] += bp;
+    }
+
+    int32_t exon_bp_of(int32_t t) const {
+        if (t < 0 || static_cast<size_t>(t) >= t_exon_bp.size()) {
+            throw std::out_of_range("ResolverScratch: transcript index " + std::to_string(t) +
+                                    " out of range for n_transcripts=" + std::to_string(t_exon_bp.size()));
+        }
+        return t_exon_bp[t];
     }
 
     void reset_per_fragment() noexcept {
@@ -139,6 +153,15 @@ struct ResolverScratch {
         nascent_t.clear();
         implicit_blocks.clear();
         implicit_gaps.clear();
+    }
+
+private:
+    static size_t checked_transcript_count(int32_t n_transcripts) {
+        if (n_transcripts < 0) {
+            throw std::invalid_argument("ResolverScratch: n_transcripts must be non-negative, got " +
+                                        std::to_string(n_transcripts));
+        }
+        return static_cast<size_t>(n_transcripts);
     }
 };
 

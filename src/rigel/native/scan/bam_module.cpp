@@ -65,6 +65,25 @@ struct HeldBank {
             observed_intron_offsets.shape(0) != n + 1 || hypothesis_offsets.shape(0) != n + 1 ||
             hypothesis_intron_offsets.shape(0) != hypothesis_sj_strand.shape(0) + 1)
             throw std::invalid_argument("HeldBank: the arrays do not describe one bank");
+        if (observed_introns.shape(0) % 2 != 0 || hypothesis_introns.shape(0) % 2 != 0)
+            throw std::invalid_argument("HeldBank: intron arrays must have even length (start, end pairs)");
+        const auto check_offsets = [](const Array1<int64_t>& offsets, int64_t target_size, const char* name) {
+            const size_t m = offsets.shape(0);
+            const int64_t* ptr = offsets.data();
+            if (ptr[0] != 0)
+                throw std::invalid_argument(std::string("HeldBank: ") + name + " must start at 0");
+            for (size_t i = 0; i + 1 < m; ++i) {
+                if (ptr[i + 1] < ptr[i])
+                    throw std::invalid_argument(std::string("HeldBank: ") + name + " must be non-decreasing");
+            }
+            if (ptr[m - 1] > target_size)
+                throw std::invalid_argument(std::string("HeldBank: ") + name + " exceeds target length");
+        };
+        check_offsets(observed_intron_offsets, static_cast<int64_t>(observed_introns.shape(0) / 2),
+                      "observed_intron_offsets");
+        check_offsets(hypothesis_offsets, static_cast<int64_t>(hypothesis_sj_strand.shape(0)), "hypothesis_offsets");
+        check_offsets(hypothesis_intron_offsets, static_cast<int64_t>(hypothesis_introns.shape(0) / 2),
+                      "hypothesis_intron_offsets");
         // every coordinate as the per-record bindings cast it, refused where it would not fit
         for (const Array1<int64_t>* introns : {&observed_introns, &hypothesis_introns})
             for (size_t i = 0; i < introns->shape(0); ++i)

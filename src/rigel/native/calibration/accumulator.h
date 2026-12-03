@@ -231,9 +231,10 @@ public:
                 std::vector<std::int32_t> boundary_right,  // the high end's region_bound index, not a coordinate
                 std::vector<std::int8_t>  sj_strand);      // the sj's annotated strand
 
-    std::size_t n_regions()    const noexcept { return regions_.size(); }
-    std::size_t n_boundaries() const noexcept { return boundaries_.size(); }
-    std::size_t n_sj()         const noexcept { return sj_.size(); }
+    std::size_t n_region_bounds() const noexcept { return region_bounds_.size(); }
+    std::size_t n_regions()       const noexcept { return regions_.size(); }
+    std::size_t n_boundaries()    const noexcept { return boundaries_.size(); }
+    std::size_t n_sj()            const noexcept { return sj_.size(); }
 
     const Region*         regions_data()    const noexcept { return regions_.data(); }
     const Boundary*       boundaries_data() const noexcept { return boundaries_.data(); }
@@ -309,6 +310,9 @@ public:
     void sj_edge_ids(const std::int64_t* starts, const std::int64_t* ends, const std::int32_t* sj_strand,
                      std::size_t n, std::int64_t* out) const noexcept;
 
+    /// Throws unless `other` can merge into this accumulator (`merge_from`).
+    void check_mergeable(const Accumulator& other) const;
+
     /// Element-wise sum of `other` into this accumulator. Requires a different accumulator with the same
     /// `max_length`, reference, region_bound positions and sj count, all checked before anything is merged: a
     /// refusal throws and leaves this accumulator unchanged.
@@ -376,9 +380,6 @@ private:
 
     /// The flat region_bound index of `position`, or -1 if it is not a region_bound on this reference.
     std::int64_t exact_region_bound(std::int64_t position) const noexcept;
-
-    /// Throws unless `other` can merge into this accumulator (`merge_from`).
-    void check_mergeable(const Accumulator& other) const;
 
     std::vector<std::int64_t>   region_bounds_;       // n_region_bounds, strictly increasing
     std::vector<Region>         regions_;             // n_region_bounds - 1

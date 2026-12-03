@@ -64,6 +64,10 @@ void bind_accumulator_set(nb::module_& m) {
         .def("__init__",
              [](AccumulatorSet* self, Array1<int64_t> region_bounds, Array1<int64_t> ref_region_bound_offsets,
                 Array1<uint8_t> region_types, int max_length) {
+                 if (ref_region_bound_offsets.shape(0) == 0) {
+                     throw std::invalid_argument(
+                         "AccumulatorSet: ref_region_bound_offsets must have at least one element");
+                 }
                  new (self) AccumulatorSet(region_bounds.data(), region_bounds.shape(0),
                                            ref_region_bound_offsets.data(), ref_region_bound_offsets.shape(0) - 1,
                                            region_types.data(), region_types.shape(0), max_length);
@@ -73,6 +77,14 @@ void bind_accumulator_set(nb::module_& m) {
         .def("set_sj",
              [](AccumulatorSet& s, Array1<int64_t> offsets, Array1<int64_t> boundary_right,
                 Array1<int8_t> sj_strand, Array1<int64_t> ref_region_bound_offsets) {
+                 if (boundary_right.shape(0) != sj_strand.shape(0)) {
+                     throw std::invalid_argument(
+                         "AccumulatorSet.set_sj: boundary_right and sj_strand must have equal length");
+                 }
+                 if (ref_region_bound_offsets.shape(0) != static_cast<size_t>(s.n_refs()) + 1) {
+                     throw std::invalid_argument(
+                         "AccumulatorSet.set_sj: ref_region_bound_offsets must have length n_refs + 1");
+                 }
                  s.set_sj(offsets.data(), offsets.shape(0), boundary_right.data(), sj_strand.data(),
                           sj_strand.shape(0), ref_region_bound_offsets.data());
              },
@@ -85,7 +97,7 @@ void bind_accumulator_set(nb::module_& m) {
         // gate passes the specification's own `Placement` objects. Returns the QC key the offer incremented.
         .def("offer",
              [](AccumulatorSet& s, nb::iterable placements) {
-                 static accumulator::OfferScratch offer_scratch;
+                 static thread_local accumulator::OfferScratch offer_scratch;
                  // One pass over `placements`, as over each placement's hypotheses, so a one-shot iterable offers the
                  // same fragment as a list. The `Placement`s are taken after the loop, once `marshalled` has stopped
                  // growing; a move keeps each storage's fragment valid.
@@ -115,6 +127,9 @@ void bind_accumulator_set(nb::module_& m) {
 /// holds a fragment held on its gap, one placement at `100 * (n_parts - i)` read as contiguous or as spliced over one
 /// implied intron, so the canonical order reverses the parts.
 DeferredBank deferred_bank_of_parts(int64_t n_parts) {
+    if (n_parts < 0) {
+        throw std::invalid_argument("deferred_bank_of_parts: n_parts must be non-negative");
+    }
     std::vector<DeferredFragments> parts(static_cast<size_t>(n_parts));
     for (int64_t i = 0; i < n_parts; ++i) {
         DeferredFragments& part = parts[static_cast<size_t>(i)];

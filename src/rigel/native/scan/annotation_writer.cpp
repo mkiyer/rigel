@@ -50,7 +50,7 @@ const char* frag_class_label(int code) {
 // replaced, never kept (htslib will not update a tag in place across types), and a failed write throws.
 template <class Update>
 void replace_tag(bam1_t* r, const char* tag, Update update) {
-    if (uint8_t* old = bam_aux_get(r, tag)) bam_aux_del(r, old);
+    while (uint8_t* old = bam_aux_get(r, tag)) bam_aux_del(r, old);
     if (update() < 0) throw std::runtime_error(std::string("Failed to write the ") + tag + " tag");
 }
 void set_tag_int(bam1_t* r, const char* tag, int64_t v) {
@@ -348,6 +348,7 @@ private:
     FragIdIndex row_of_;  // frag_id -> annotation row
     JudgeScratch judge_;
     PairLedger ledger_;
+    int64_t n_records_read_ = 0;
     int64_t n_records_written_ = 0;
 };
 
@@ -397,6 +398,7 @@ nb::dict AnnotationPass::run() {
     ReadPairRuns runs;
     int read_ret = 0;
     while ((read_ret = sam_read1(in_.get(), hdr_.get(), b.get())) >= 0) {
+        ++n_records_read_;
         const bool pair_open = runs.open();
         if (runs.opens(b.get())) {
             if (pair_open) close_pair();
@@ -411,6 +413,7 @@ nb::dict AnnotationPass::run() {
             n_records_written_++;
             continue;
         }
+        require_paired_record(b.get());
         if (records_.empty()) name_hash_ = runs.name_hash();
         BamRecord dup(bam_dup1(b.get()));
         if (!dup) throw std::bad_alloc();
@@ -418,7 +421,7 @@ nb::dict AnnotationPass::run() {
         // The scan's own parser, so the annotated BAM sees the evidence the scan saw
         records_.push_back(parser_.parse(b.get(), nullptr));
     }
-    if (read_ret < -1) throw read_error(bam_path_, read_ret, n_records_written_);
+    if (read_ret < -1) throw read_error(bam_path_, read_ret, n_records_read_);
     if (runs.open()) close_pair();
     if (hts_close(out_.release()) < 0) throw std::runtime_error("Failed to close output: " + output_path_);
 

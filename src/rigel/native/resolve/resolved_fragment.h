@@ -107,10 +107,22 @@ public:
     }
 
     void append(const ResolvedFragment& r, int64_t frag_id) {
+        if (size_ == std::numeric_limits<int32_t>::max()) {
+            throw std::runtime_error("FragmentChunk cannot store more than INT32_MAX fragments");
+        }
+        if (r.t_inds.size() != r.frag_lengths.size() || r.t_inds.size() != r.exon_bp.size()) {
+            throw std::invalid_argument("FragmentChunk::append: candidate columns must have equal length");
+        }
         if (r.t_inds.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()) - t_indices_.size()) {
             throw std::runtime_error("Fragment buffer column 't_offsets' cannot store " +
                                      std::to_string(t_indices_.size() + r.t_inds.size()) + " entries as int32");
         }
+        // Validate every uint16-narrowed field before mutating any column vector so a throw never leaves ragged rows.
+        for (int32_t bp : r.exon_bp) (void)checked_u16(bp, "exon_bp");
+        const uint16_t rl_u16 = checked_u16(r.read_length, "read_length");
+        const uint16_t nm_u16 = checked_u16(r.nm, "nm");
+        const uint16_t clip_u16 = checked_u16(r.clip, "clip");
+
         splice_type_.push_back(static_cast<uint8_t>(r.splice_type));
         align_strand_.push_back(static_cast<uint8_t>(r.align_strand));
         ambig_strand_.push_back(static_cast<uint8_t>(r.ambig_strand));
@@ -118,15 +130,15 @@ public:
 
         t_indices_.insert(t_indices_.end(), r.t_inds.begin(), r.t_inds.end());
         frag_lengths_.insert(frag_lengths_.end(), r.frag_lengths.begin(), r.frag_lengths.end());
-        for (int32_t bp : r.exon_bp) exon_bp_.push_back(checked_u16(bp, "exon_bp"));
+        for (int32_t bp : r.exon_bp) exon_bp_.push_back(static_cast<uint16_t>(bp));
         t_offsets_.push_back(static_cast<int32_t>(t_indices_.size()));
 
         frag_id_.push_back(frag_id);
-        read_length_.push_back(checked_u16(r.read_length, "read_length"));
+        read_length_.push_back(rl_u16);
         genomic_footprint_.push_back(r.genomic_footprint);
         genomic_start_.push_back(r.genomic_start);
-        nm_.push_back(checked_u16(r.nm, "nm"));
-        clip_.push_back(checked_u16(r.clip, "clip"));
+        nm_.push_back(nm_u16);
+        clip_.push_back(clip_u16);
         place_offsets_.push_back(static_cast<int64_t>(place_kind_.size()));
         size_++;
     }

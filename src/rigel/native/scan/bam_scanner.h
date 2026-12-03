@@ -144,11 +144,6 @@ struct ScanPartition {
     std::unique_ptr<accumulator::AccumulatorSet> make_set() const;
 };
 
-/// A record the scan cannot read as paired-end input. Python receives it as `UnpairedRecordError`, a ValueError.
-struct UnpairedRecordError : std::invalid_argument {
-    using std::invalid_argument::invalid_argument;
-};
-
 class BamScanner {
 public:
     BamScanner(const FragmentResolver& resolver, const std::string& sj_tag_spec, bool skip_duplicates,

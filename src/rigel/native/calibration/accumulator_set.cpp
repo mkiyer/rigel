@@ -29,8 +29,30 @@ std::int32_t to_int32(std::int64_t value, const char* what) {
 AccumulatorSet::AccumulatorSet(const std::int64_t* region_bounds, std::size_t n_positions,
                                const std::int64_t* ref_region_bound_offsets, std::size_t n_refs,
                                const std::uint8_t* region_types, std::size_t n_region_types, int max_length) {
-    if (ref_region_bound_offsets == nullptr ||
-        static_cast<std::size_t>(ref_region_bound_offsets[n_refs]) != n_positions) {
+    if (ref_region_bound_offsets == nullptr) {
+        throw std::invalid_argument("accumulator set: ref_region_bound_offsets must not be null");
+    }
+    if (n_positions > 0 && region_bounds == nullptr) {
+        throw std::invalid_argument("accumulator set: region_bounds must not be null when n_positions > 0");
+    }
+    if (ref_region_bound_offsets[0] != 0) {
+        throw std::invalid_argument("accumulator set: ref_region_bound_offsets must start at 0, got " +
+                                    std::to_string(ref_region_bound_offsets[0]));
+    }
+    for (std::size_t f = 0; f < n_refs; ++f) {
+        const std::int64_t lo = ref_region_bound_offsets[f];
+        const std::int64_t hi = ref_region_bound_offsets[f + 1];
+        if (hi < lo) {
+            throw std::invalid_argument("accumulator set: ref_region_bound_offsets must be non-decreasing at ref " +
+                                        std::to_string(f));
+        }
+        if (static_cast<std::size_t>(hi) > n_positions) {
+            throw std::invalid_argument("accumulator set: ref_region_bound_offsets[" + std::to_string(f + 1) +
+                                        "] = " + std::to_string(hi) + " exceeds n_positions = " +
+                                        std::to_string(n_positions));
+        }
+    }
+    if (static_cast<std::size_t>(ref_region_bound_offsets[n_refs]) != n_positions) {
         throw std::invalid_argument(
             "accumulator set: ref_region_bound_offsets must end at n_positions = " + std::to_string(n_positions));
     }
@@ -71,11 +93,38 @@ void AccumulatorSet::set_sj(const std::int64_t* offsets, std::size_t n_offsets, 
         throw std::invalid_argument(
             "accumulator set: set_sj needs both the CSR offsets and ref_region_bound_offsets");
     }
+    if (n_sj > 0 && (boundary_right == nullptr || sj_strand == nullptr)) {
+        throw std::invalid_argument(
+            "accumulator set: set_sj needs boundary_right and sj_strand when n_sj > 0");
+    }
+    if (ref_region_bound_offsets[0] != 0) {
+        throw std::invalid_argument("accumulator set: set_sj ref_region_bound_offsets must start at 0, got " +
+                                    std::to_string(ref_region_bound_offsets[0]));
+    }
+    for (std::size_t f = 0; f < accs_.size(); ++f) {
+        const std::int64_t c0 = ref_region_bound_offsets[f];
+        const std::int64_t c1 = ref_region_bound_offsets[f + 1];
+        if (c1 < c0 || static_cast<std::size_t>(c1 - c0) != accs_[f].n_region_bounds()) {
+            throw std::invalid_argument(
+                "accumulator set: set_sj ref_region_bound_offsets does not match partition at ref " +
+                std::to_string(f));
+        }
+    }
     const std::size_t n_region_bounds = static_cast<std::size_t>(ref_region_bound_offsets[accs_.size()]);
     if (n_offsets != n_region_bounds + 1) {
         throw std::invalid_argument(
             "accumulator set: sj CSR offsets must have length n_region_bounds + 1 = " +
             std::to_string(n_region_bounds + 1) + ", got " + std::to_string(n_offsets));
+    }
+    if (offsets[0] != 0) {
+        throw std::invalid_argument("accumulator set: sj CSR offsets must start at 0, got " +
+                                    std::to_string(offsets[0]));
+    }
+    for (std::size_t i = 0; i < n_region_bounds; ++i) {
+        if (offsets[i + 1] < offsets[i]) {
+            throw std::invalid_argument("accumulator set: sj CSR offsets must be non-decreasing at index " +
+                                        std::to_string(i));
+        }
     }
     if (static_cast<std::size_t>(offsets[n_region_bounds]) != n_sj) {
         throw std::invalid_argument(
@@ -83,28 +132,38 @@ void AccumulatorSet::set_sj(const std::int64_t* offsets, std::size_t n_offsets, 
             " but " + std::to_string(n_sj) + " sj were given");
     }
 
-    std::vector<std::int32_t> ref_offsets, ref_boundary_right;
-    std::vector<std::int8_t>  ref_strand;
+    // Build and validate all per-reference CSR slices before mutating any accumulator.
+    struct RefSjSlice {
+        std::int64_t base = 0;
+        std::vector<std::int32_t> offsets;
+        std::vector<std::int32_t> boundary_right;
+        std::vector<std::int8_t> strand;
+        bool active = false;
+    };
+    std::vector<RefSjSlice> slices(accs_.size());
     for (std::size_t f = 0; f < accs_.size(); ++f) {
         const std::int64_t c0 = ref_region_bound_offsets[f];
         const std::int64_t c1 = ref_region_bound_offsets[f + 1];
         if (c1 <= c0) continue;  // a reference with no region_bounds owns no regions and no sj
         const std::int64_t j0 = offsets[c0];
         const std::int64_t j1 = offsets[c1];
-        sj_base_[f] = j0;
-
-        ref_offsets.clear();
-        ref_offsets.reserve(static_cast<std::size_t>(c1 - c0) + 1);
-        for (std::int64_t c = c0; c <= c1; ++c) ref_offsets.push_back(to_int32(offsets[c] - j0, "sj offset"));
-        ref_boundary_right.clear();
-        ref_strand.clear();
-        ref_boundary_right.reserve(static_cast<std::size_t>(j1 - j0));
-        ref_strand.reserve(static_cast<std::size_t>(j1 - j0));
+        RefSjSlice& sl = slices[f];
+        sl.active = true;
+        sl.base = j0;
+        sl.offsets.reserve(static_cast<std::size_t>(c1 - c0) + 1);
+        for (std::int64_t c = c0; c <= c1; ++c) sl.offsets.push_back(to_int32(offsets[c] - j0, "sj offset"));
+        sl.boundary_right.reserve(static_cast<std::size_t>(j1 - j0));
+        sl.strand.reserve(static_cast<std::size_t>(j1 - j0));
         for (std::int64_t k = j0; k < j1; ++k) {
-            ref_boundary_right.push_back(to_int32(boundary_right[k] - c0, "high-end region_bound"));
-            ref_strand.push_back(sj_strand[k]);
+            sl.boundary_right.push_back(to_int32(boundary_right[k] - c0, "high-end region_bound"));
+            sl.strand.push_back(sj_strand[k]);
         }
-        accs_[f].set_sj(ref_offsets, ref_boundary_right, ref_strand);
+    }
+    for (std::size_t f = 0; f < accs_.size(); ++f) {
+        if (!slices[f].active) continue;
+        sj_base_[f] = slices[f].base;
+        accs_[f].set_sj(std::move(slices[f].offsets), std::move(slices[f].boundary_right),
+                        std::move(slices[f].strand));
     }
 }
 
@@ -130,11 +189,15 @@ void AccumulatorSet::placement_masses(std::int32_t ref_id, const OfferedFragment
 }
 
 void AccumulatorSet::merge_from(const AccumulatorSet& other) {
+    if (&other == this) {
+        throw std::invalid_argument("accumulator set: an accumulator set cannot merge itself");
+    }
     if (accs_.size() != other.accs_.size()) {
         throw std::invalid_argument(
             "accumulator set: merge_from requires the same reference count (this has " +
             std::to_string(accs_.size()) + ", other has " + std::to_string(other.accs_.size()) + ")");
     }
+    for (std::size_t f = 0; f < accs_.size(); ++f) accs_[f].check_mergeable(other.accs_[f]);
     for (std::size_t f = 0; f < accs_.size(); ++f) accs_[f].merge_from(other.accs_[f]);
     deferred_.merge_from(other.deferred_);
     for (const DeferredFragments& taken : other.taken_) deferred_.merge_from(taken);
@@ -142,11 +205,16 @@ void AccumulatorSet::merge_from(const AccumulatorSet& other) {
 }
 
 void AccumulatorSet::merge_from(AccumulatorSet&& other) {
+    if (&other == this) {
+        throw std::invalid_argument("accumulator set: an accumulator set cannot merge itself");
+    }
     if (accs_.size() != other.accs_.size()) {
         throw std::invalid_argument(
             "accumulator set: merge_from requires the same reference count (this has " +
             std::to_string(accs_.size()) + ", other has " + std::to_string(other.accs_.size()) + ")");
     }
+    // Validate every reference up front so a refusal leaves both `this` and `other` untouched.
+    for (std::size_t f = 0; f < accs_.size(); ++f) accs_[f].check_mergeable(other.accs_[f]);
     // The banks first, so the tally merge below copies none
     for (std::size_t f = 0; f < accs_.size(); ++f) taken_.push_back(other.accs_[f].take_deferred());
     taken_.push_back(std::exchange(other.deferred_, DeferredFragments{}));

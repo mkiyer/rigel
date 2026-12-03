@@ -182,6 +182,9 @@ void DeferredFragments::clear() {
 }
 
 void DeferredFragments::merge_from(const DeferredFragments& other) {
+    if (&other == this) {
+        throw std::invalid_argument("deferred fragments: cannot merge a bank into itself");
+    }
     // CSR concatenation: offsets append shifted by this bank's extent, skipping `other`'s leading 0.
     const auto into_offsets = offset_arrays(*this);
     const auto from_offsets = offset_arrays(other);

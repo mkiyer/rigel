@@ -87,24 +87,42 @@ Accumulator::Accumulator(std::vector<std::int64_t> region_bounds, std::vector<st
 
 void Accumulator::set_sj(std::vector<std::int32_t> offsets, std::vector<std::int32_t> boundary_right,
                          std::vector<std::int8_t> sj_strand) {
-    if (!offsets.empty() && offsets.size() != region_bounds_.size() + 1) {
-        throw std::invalid_argument(
-            "accumulator: sj CSR offsets must have length n_region_bounds + 1 = " +
-            std::to_string(region_bounds_.size() + 1) + ", got " + std::to_string(offsets.size()));
-    }
     if (boundary_right.size() != sj_strand.size()) {
         throw std::invalid_argument(
             "accumulator: sj boundary_right has " + std::to_string(boundary_right.size()) +
             " entries but sj_strand has " + std::to_string(sj_strand.size()));
     }
-    if (!offsets.empty() && static_cast<std::size_t>(offsets.back()) != boundary_right.size()) {
-        throw std::invalid_argument(
-            "accumulator: sj CSR ends at " + std::to_string(offsets.back()) +
-            " but there are " + std::to_string(boundary_right.size()) + " sj");
+    if (offsets.empty()) {
+        if (!boundary_right.empty()) {
+            throw std::invalid_argument(
+                "accumulator: sj CSR offsets cannot be empty when " + std::to_string(boundary_right.size()) +
+                " sj were given");
+        }
+    } else {
+        if (offsets.size() != region_bounds_.size() + 1) {
+            throw std::invalid_argument(
+                "accumulator: sj CSR offsets must have length n_region_bounds + 1 = " +
+                std::to_string(region_bounds_.size() + 1) + ", got " + std::to_string(offsets.size()));
+        }
+        if (offsets[0] != 0) {
+            throw std::invalid_argument(
+                "accumulator: sj CSR offsets must start at 0, got " + std::to_string(offsets[0]));
+        }
+        for (std::size_t i = 0; i + 1 < offsets.size(); ++i) {
+            if (offsets[i + 1] < offsets[i]) {
+                throw std::invalid_argument(
+                    "accumulator: sj CSR offsets must be non-decreasing at index " + std::to_string(i));
+            }
+        }
+        if (static_cast<std::size_t>(offsets.back()) != boundary_right.size()) {
+            throw std::invalid_argument(
+                "accumulator: sj CSR ends at " + std::to_string(offsets.back()) +
+                " but there are " + std::to_string(boundary_right.size()) + " sj");
+        }
     }
-    sj_offsets_      = std::move(offsets);
+    sj_offsets_        = std::move(offsets);
     sj_boundary_right_ = std::move(boundary_right);
-    sj_strand_       = std::move(sj_strand);
+    sj_strand_         = std::move(sj_strand);
     sj_.assign(sj_boundary_right_.size(), SpliceJunction{});
 }
 

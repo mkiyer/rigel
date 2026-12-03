@@ -54,14 +54,14 @@ public:
                           const std::vector<int32_t>& ends);
 
     /// The transcript count, which sizes each scan worker's scratch.
-    void set_metadata(int32_t n_transcripts) { n_transcripts_ = n_transcripts; }
+    void set_metadata(int32_t n_transcripts);
 
     /// Each transcript's strand, looked up directly.
     void set_transcript_strands(const std::vector<int32_t>& t_strand) { t_strand_arr_ = t_strand; }
 
     /// Each transcript's synthetic nascent span (-1 = none). The spans stay out of the overlap index: `resolve` adds
     /// each annotated candidate's span to the fragment's candidates.
-    void set_nascent_parent_index(const std::vector<int32_t>& nascent_parent) { nascent_parent_ = nascent_parent; }
+    void set_nascent_parent_index(const std::vector<int32_t>& nascent_parent);
 
     // ── what the scan reads ────────────────────────────────────────────────────────────────────────────────────
 
@@ -163,6 +163,7 @@ private:
     std::vector<int32_t> sj_map_data_;
 
     int32_t n_transcripts_ = 0;
+    bool metadata_set_ = false;
     std::vector<int32_t> t_strand_arr_;
     std::vector<int32_t> nascent_parent_;
 

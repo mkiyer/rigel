@@ -2,6 +2,7 @@
 #include "scan/template_hits.h"
 
 #include <algorithm>
+#include <limits>
 #include <string>
 #include <tuple>
 
@@ -115,6 +116,9 @@ std::array<MateRecords, 2> sort_by_mate(const std::vector<ParsedAlignment>& reco
     std::array<MateRecords, 2> mates;
     for (int32_t k = 0; k < static_cast<int32_t>(records.size()); ++k) {
         const ParsedAlignment& r = records[k];
+        if (r.is_read1() == r.is_read2()) {
+            throw UnpairedRecordError("record has invalid paired mate flags (must set exactly one of READ1 or READ2)");
+        }
         MateRecords& mate = mates[r.is_read1() ? 0 : 1];
         if (r.is_supplementary()) {
             mate.supplementary.push_back(k);
@@ -306,13 +310,19 @@ void records_used(const std::vector<ParsedAlignment>& records, const TemplateHit
 }
 
 /// The read bases a record aligns: its M operations (`canonical_cigar` merges = and X into them) and its insertions.
-int32_t aligned_bases(const std::vector<uint32_t>& cigar) {
-    int32_t n = 0;
+int64_t aligned_bases(const std::vector<uint32_t>& cigar) {
+    int64_t n = 0;
     for (const uint32_t c : cigar) {
         const int op = bam_cigar_op(c);
-        if (op == BAM_CMATCH || op == BAM_CINS) n += static_cast<int32_t>(bam_cigar_oplen(c));
+        if (op == BAM_CMATCH || op == BAM_CINS) n += static_cast<int64_t>(bam_cigar_oplen(c));
     }
     return n;
+}
+
+/// Saturating non-negative sum into int32: avoids signed overflow UB while keeping out-of-range totals above uint16.
+int32_t saturating_add_i32(int32_t a, int64_t b) {
+    const int64_t sum = static_cast<int64_t>(a) + b;
+    return static_cast<int32_t>(std::min<int64_t>(sum, std::numeric_limits<int32_t>::max()));
 }
 
 AssembledFragment build_fragment(const Hit& hit) {
@@ -323,8 +333,8 @@ AssembledFragment build_fragment(const Hit& hit) {
         if (!rec) continue;
         const int32_t strand = (rec->is_reverse() != r2) ? STRAND_NEG : STRAND_POS;
         for (const auto& [start, end] : rec->exons) blocks.push_back({rec->ref_id, start, end, strand});
-        frag.nm += rec->nm;
-        frag.clip += rec->clip_lead + rec->clip_trail;
+        frag.nm = saturating_add_i32(frag.nm, rec->nm);
+        frag.clip = saturating_add_i32(frag.clip, static_cast<int64_t>(rec->clip_lead) + rec->clip_trail);
         frag.aligned += aligned_bases(rec->cigar);
     }
     // Overlapping and abutting blocks merge within each reference and strand

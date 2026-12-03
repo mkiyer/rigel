@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -116,11 +117,15 @@ void BamScanner::set_regions(Array1<int64_t> region_bounds, Array1<int64_t> ref_
             ". It is the fragment-length limit applied to L as well as the pool-histogram width, so "
             "at 0 every real fragment is dropped as too long and the tally is silently empty.");
     }
-    partition_.region_bounds.assign(region_bounds.data(), region_bounds.data() + region_bounds.shape(0));
-    partition_.ref_region_bound_offsets.assign(ref_region_bound_offsets.data(), ref_region_bound_offsets.data() + n_off);
-    partition_.region_types.assign(region_types.data(), region_types.data() + region_types.shape(0));
-    partition_.max_length = max_length;
-    acc_set_ = partition_.make_set();
+    ScanPartition next_partition;
+    next_partition.region_bounds.assign(region_bounds.data(), region_bounds.data() + region_bounds.shape(0));
+    next_partition.ref_region_bound_offsets.assign(ref_region_bound_offsets.data(),
+                                                   ref_region_bound_offsets.data() + n_off);
+    next_partition.region_types.assign(region_types.data(), region_types.data() + region_types.shape(0));
+    next_partition.max_length = max_length;
+    auto next_set = next_partition.make_set();
+    partition_ = std::move(next_partition);
+    acc_set_ = std::move(next_set);
 }
 
 void BamScanner::set_sj(Array1<int64_t> offsets, Array1<int64_t> boundary_right, Array1<int8_t> sj_strand) {
@@ -133,13 +138,15 @@ void BamScanner::set_sj(Array1<int64_t> offsets, Array1<int64_t> boundary_right,
         throw std::invalid_argument("set_sj: boundary_right has " + std::to_string(boundary_right.shape(0)) +
                                     " entries but sj_strand has " + std::to_string(sj_strand.shape(0)));
     }
-    partition_.sj_offsets.assign(offsets.data(), offsets.data() + offsets.shape(0));
-    partition_.sj_boundary_right.assign(boundary_right.data(), boundary_right.data() + boundary_right.shape(0));
-    partition_.sj_strand.assign(sj_strand.data(), sj_strand.data() + sj_strand.shape(0));
+    std::vector<int64_t> new_offsets(offsets.data(), offsets.data() + offsets.shape(0));
+    std::vector<int64_t> new_boundary_right(boundary_right.data(), boundary_right.data() + boundary_right.shape(0));
+    std::vector<int8_t> new_sj_strand(sj_strand.data(), sj_strand.data() + sj_strand.shape(0));
+    acc_set_->set_sj(new_offsets.data(), new_offsets.size(), new_boundary_right.data(), new_sj_strand.data(),
+                     new_boundary_right.size(), partition_.ref_region_bound_offsets.data());
+    partition_.sj_offsets = std::move(new_offsets);
+    partition_.sj_boundary_right = std::move(new_boundary_right);
+    partition_.sj_strand = std::move(new_sj_strand);
     partition_.has_sj = true;
-    acc_set_->set_sj(partition_.sj_offsets.data(), partition_.sj_offsets.size(), partition_.sj_boundary_right.data(),
-                     partition_.sj_strand.data(), partition_.sj_boundary_right.size(),
-                     partition_.ref_region_bound_offsets.data());
 }
 
 // ================================================================
@@ -158,7 +165,7 @@ struct QnameGroup {
 
 /// Pre-size a worker's chunk: chunk_size fragment rows and 3/2 candidate-transcript rows per fragment. A capacity hint
 /// only; the columns grow past it.
-void reserve_chunk(FragmentChunk& chunk, int64_t chunk_size) { chunk.reserve(chunk_size, chunk_size * 3 / 2); }
+void reserve_chunk(FragmentChunk& chunk, int64_t chunk_size) { chunk.reserve(chunk_size, chunk_size + chunk_size / 2); }
 
 /// The introns a hit's reads stated, appended to ``out`` each once: a pair where only one mate carries the strand tag
 /// yields the same intron twice under the junctions' (ref, start, end, strand) key, and the accumulator's held records
@@ -481,7 +488,8 @@ namespace {
 class MateCheck {
 public:
     void add(uint16_t flag) {
-        const uint8_t segment = (flag & BAM_FREAD1) ? kRead1 : (flag & BAM_FREAD2) ? kRead2 : 0;
+        const uint16_t mate_bits = flag & (BAM_FREAD1 | BAM_FREAD2);
+        const uint8_t segment = (mate_bits == BAM_FREAD1) ? kRead1 : (mate_bits == BAM_FREAD2) ? kRead2 : 0;
         seen_ |= segment;
         if (segment != 0 && (flag & BAM_FPAIRED) && !(flag & BAM_FMUNMAP)) expected_ |= segment ^ (kRead1 | kRead2);
     }
@@ -504,10 +512,13 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (!error_) error_ = e;
     }
-    std::exception_ptr get() const { return error_; }
+    std::exception_ptr get() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return error_;
+    }
 
 private:
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::exception_ptr error_;
 };
 
@@ -517,7 +528,10 @@ void BamScanner::read_bam(const std::string& bam_path, int n_decomp_threads, int
                           BoundedQueue<QnameBatch>& input) {
     HtsFile fp(hts_open(bam_path.c_str(), "rb"));
     if (!fp) throw std::runtime_error("Failed to open BAM file: " + bam_path);
-    if (n_decomp_threads > 0) hts_set_threads(fp.get(), n_decomp_threads);
+    if (n_decomp_threads > 0 && hts_set_threads(fp.get(), n_decomp_threads) != 0) {
+        throw std::runtime_error("Failed to configure " + std::to_string(n_decomp_threads) +
+                                 " decompression threads for BAM file: " + bam_path);
+    }
     BamHeader hdr(sam_hdr_read(fp.get()));
     if (!hdr) throw std::runtime_error("Failed to read BAM header: " + bam_path);
     const RecordParser parser(hdr.get(), *resolver_, sj_tag_mode_);
@@ -567,10 +581,7 @@ void BamScanner::read_bam(const std::string& bam_path, int n_decomp_threads, int
             stats_.pairs.filtered++;
             continue;
         }
-        if (!(flag & BAM_FPAIRED)) {
-            throw UnpairedRecordError("record " + std::string(bam_get_qname(b.get())) +
-                                      " is not paired (its FLAG lacks 0x1): Rigel reads paired-end libraries only");
-        }
+        require_paired_record(b.get());
         if (group.records.empty()) group.name_hash = runs.name_hash();
         group.records.push_back(parser.parse(b.get(), &stats_.records));
     }
@@ -637,6 +648,14 @@ nb::dict BamScanner::scan(const std::string& bam_path, nb::callable chunk_callba
                                     std::to_string(n_workers) + ", " + std::to_string(chunk_size) + " and " +
                                     std::to_string(qname_batch_size));
     }
+    if (chunk_size > std::numeric_limits<int32_t>::max()) {
+        throw std::invalid_argument("scan: chunk_size must be <= " +
+                                    std::to_string(std::numeric_limits<int32_t>::max()) + ", got " +
+                                    std::to_string(chunk_size));
+    }
+    if (n_decomp_threads < 0) {
+        throw std::invalid_argument("scan: n_decomp_threads must be >= 0; got " + std::to_string(n_decomp_threads));
+    }
     if (scanned_) {
         throw std::runtime_error(
             "scan: this scanner has already scanned. Its payload took the held fragments whole, so a second scan's "
@@ -645,8 +664,8 @@ nb::dict BamScanner::scan(const std::string& bam_path, nb::callable chunk_callba
     require_partition();
     scanned_ = true;
 
-    BoundedQueue<QnameBatch> input(static_cast<size_t>(n_workers * INPUT_BATCHES_PER_WORKER));
-    BoundedQueue<FragmentChunk> output(static_cast<size_t>(n_workers * OUTPUT_CHUNKS_PER_WORKER));
+    BoundedQueue<QnameBatch> input(static_cast<size_t>(n_workers) * static_cast<size_t>(INPUT_BATCHES_PER_WORKER));
+    BoundedQueue<FragmentChunk> output(static_cast<size_t>(n_workers) * static_cast<size_t>(OUTPUT_CHUNKS_PER_WORKER));
     std::vector<std::unique_ptr<Worker>> workers;
     for (int i = 0; i < n_workers; i++)
         workers.push_back(std::make_unique<Worker>(*resolver_, policy_, partition_, include_multimap_, chunk_size));
@@ -691,8 +710,10 @@ nb::dict BamScanner::scan(const std::string& bam_path, nb::callable chunk_callba
                 read_bam(bam_path, n_decomp_threads, qname_batch_size, input);
                 input.close();
                 join_workers();
-                merge_workers(workers);
-                output.close();
+                if (!input.is_aborted() && !output.is_aborted()) {
+                    merge_workers(workers);
+                    output.close();
+                }
             } catch (...) {
                 reader_error = std::current_exception();
                 input.abort();
