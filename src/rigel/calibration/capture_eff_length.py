@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
+from scipy.special import xlogy
 
 from ..config import CONSTANTS
 from ..types import Strand
@@ -403,6 +404,8 @@ def observable_fl_eff_lengths(frame: TranscriptFrame, rna_fl) -> np.ndarray:
     closed form's floor of one base, as one shorter than every fragment does."""
     lengths = frame.index.t_df["length"].to_numpy(np.int64)
     eff = rna_fl.compute_all_transcript_eff_lens(lengths)
+    if frame.region_arrays.unobservable.shape[0] == 0:
+        return eff
     pieces = frame.runs
     touched = pieces.masked > 0.0
     if not touched.any():
@@ -472,13 +475,15 @@ def cut_efficiencies(
     gdna_contained: np.ndarray,
     junction_cap: float,
     law: TranscriptObjects | None = None,
+    right_of: np.ndarray | None = None,
 ) -> np.ndarray:
     """Every cut's efficiency. Its own is a contiguous cut's boundary's, a junction's from :func:`_junction_prices` at
     ``junction_cap``; the part of its share from placements that leave its home across a junction is priced at that
     junction's crossing level where it is higher (:func:`_best_part`), the split taken on ``law``, the objects on the
     law the efficiencies are read on (``objects`` by default). ``A`` is the piece below the cut and ``B`` the piece
     above it, in genomic order."""
-    right_of = region_right_boundary(np.asarray(region_arrays.ref_id))
+    if right_of is None:
+        right_of = region_right_boundary(np.asarray(region_arrays.ref_id))
     A = objects.piece[objects.cut_row]
     B = objects.piece[objects.cut_row + 1]
     # a cut's lower piece has its upper piece above it on its reference, so a boundary to its right
@@ -712,9 +717,8 @@ def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -
         )
         term = np.where(price > 1.0, share + slope * (price - 1.0), share * price)
         a = np.bincount(sj, weights=term, minlength=n_sj)[fit] / n
-        log_likelihood[i] = (
-            W * (np.log(a) - np.log(a + D)) + m * (np.log(D) - np.log(a + D))
-        ).sum()
+        total = a + D
+        log_likelihood[i] = (xlogy(W, a) - xlogy(W, total) + xlogy(m, D) - xlogy(m, total)).sum()
     return float(levels[int(np.argmax(log_likelihood))])
 
 
@@ -958,6 +962,7 @@ def transcript_capture_eff_lengths(
     gdna_contained = np.asarray(calibration.gdna_region_eff_len, dtype=np.float64)
     num = np.zeros(fl.shape[0])
     den = np.zeros(fl.shape[0])
+    right_of = region_right_boundary(np.asarray(frame.region_arrays.ref_id))
     # a transcript's pieces and cuts are all in its block, so its sums add its pieces, then its cuts, in order
     for block in frame.blocks:
         obj, carry = block.rna, block.carry
@@ -971,6 +976,7 @@ def transcript_capture_eff_lengths(
             gdna_contained,
             junction_cap,
             obj if carry is None else carry[0],
+            right_of=right_of,
         )
         if carry is not None:
             on_uncaptured, on_table = carry

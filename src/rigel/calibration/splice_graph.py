@@ -563,7 +563,10 @@ def _check_regions(regions_df, reflen: dict[str, int], ref: np.ndarray, slices: 
         if hi - lo > 1 and not np.array_equal(end[lo : hi - 1], start[lo + 1 : hi]):
             raise ValueError(f"I1: reference {name!r} has a gap or overlap between regions.")
     if len(slices) != sum(1 for _n, L in reflen.items() if L > 0):
-        raise ValueError("I1: region rows are not grouped contiguously by reference.")
+        extra = sorted(r for r in slices if reflen.get(r, 0) <= 0)
+        raise ValueError(
+            f"I1: regions_df holds references absent from or empty in reflen: {extra}."
+        )
 
 
 def _check_boundaries(regions_df, edges_df, ref, slices: dict) -> None:
@@ -582,6 +585,10 @@ def _check_boundaries(regions_df, edges_df, ref, slices: dict) -> None:
         raise ValueError("I5: a boundary crosses references.")
     if not np.array_equal(edges_df["edge_id"].to_numpy(np.int64), np.arange(src.size)):
         raise ValueError("I12: edge_id is not the row index.")
+    if src.size and not np.all(np.isin(kind, [EDGE_KIND_CONTIGUOUS, EDGE_KIND_SJ])):
+        raise ValueError("I7: a boundary has an invalid kind.")
+    if src.size and not np.all((estrand >= 0) & (estrand < len(Strand))):
+        raise ValueError("I6: a boundary has an out-of-range strand code.")
     if src.size > 1:
         # (src, kind, dst, strand) packed into one int64 key that must strictly increase. Strand is in it because it is
         # in the order; without it two strand-coincident sj would read as a duplicate.
@@ -881,14 +888,17 @@ def build_sj_arrays(index) -> SpliceJunctionArrays:
         right bound = region_bound_base + (dst - region_base)          # and ends where dst begins
     """
     regions_df, edges_df = index.regions_df, index.edges_df
-    _, region_bound_offsets, _ = build_region_partition_arrays(index)
-    n_region_bounds = int(region_bound_offsets[-1])
 
-    # per-reference region_base, in the same reference order the region_bound axis uses
+    # per-reference region_base and region_bound_offsets in one pass, avoiding a full region-partition build
     counts = regions_df.groupby("ref_name", sort=False).size()
-    region_base = np.zeros(len(index.ref_names) + 1, dtype=np.int64)
+    n_refs = len(index.ref_names)
+    region_base = np.zeros(n_refs + 1, dtype=np.int64)
+    region_bound_offsets = np.zeros(n_refs + 1, dtype=np.int64)
     for i, ref in enumerate(index.ref_names):
-        region_base[i + 1] = region_base[i] + int(counts.get(ref, 0))
+        c = int(counts.get(ref, 0))
+        region_base[i + 1] = region_base[i] + c
+        region_bound_offsets[i + 1] = region_bound_offsets[i] + (c + 1 if c > 0 else 0)
+    n_region_bounds = int(region_bound_offsets[-1])
 
     is_sj = edges_df["kind"].to_numpy(np.uint8) == EDGE_KIND_SJ
     src = edges_df["src"].to_numpy(np.int64)[is_sj]
@@ -934,7 +944,7 @@ def build_boundary_flags_array(index) -> np.ndarray:
         grp = by_ref.get(ref)
         if grp is None or len(grp) == 0:
             continue
-        ids = grp.index.to_numpy(np.int64)  # == region_id (I2), and contiguous within a reference
+        ids = grp["region_id"].to_numpy(np.int64)
         out.append(
             by_region[ids[:-1]]
         )  # the k-1 interior boundaries; a 1-region reference contributes none

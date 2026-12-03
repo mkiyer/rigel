@@ -173,7 +173,14 @@ def _reliability(count: np.ndarray, var: np.ndarray, anchor: np.ndarray) -> np.n
     return np.where(anchor, 1.0, ref / (v + ref))
 
 
-def estep_kernels(kernels: np.ndarray, count: np.ndarray, grid: np.ndarray, prev) -> np.ndarray:
+def estep_kernels(
+    kernels: np.ndarray,
+    count: np.ndarray,
+    grid: np.ndarray,
+    prev,
+    *,
+    p_prev: np.ndarray | None = None,
+) -> np.ndarray:
     """The E-step on the kernels that have no location.
 
     A region trained at less than one fragment is centred at its resolution wall, and its Poisson kernel is flat
@@ -183,14 +190,15 @@ def estep_kernels(kernels: np.ndarray, count: np.ndarray, grid: np.ndarray, prev
     keeps its own location, so an enriched minority cannot be competed away by the bulk. ``prev`` is ``None`` at the
     first fit, where nothing changes. No constant enters: the one-fragment floor is the estimator's own.
     """
-    if prev is None:
+    if prev is None and p_prev is None:
         return kernels
-    p_prev = np.exp(
-        np.interp(grid * _LN10, prev.log_rho, prev.logP, left=prev.logP[0], right=prev.logP[-1])
-    )
     m = count < 1.0
     if not m.any():
         return kernels
+    if p_prev is None:
+        p_prev = np.exp(
+            np.interp(grid * _LN10, prev.log_rho, prev.logP, left=prev.logP[0], right=prev.logP[-1])
+        )
     k = kernels[m] * p_prev[None, :]
     kernels[m] = k / np.maximum(k.sum(1, keepdims=True), _EPS)
     return kernels
@@ -211,9 +219,18 @@ def _render(count, eff, grid, prev, weights, widths) -> np.ndarray:
     bin_of = np.clip(np.searchsorted(boundaries, widths, side="right") - 1, 0, n_bins - 1)
     sums = np.zeros((n_bins, grid.size))
     rows = block_rows(grid.size, sums.itemsize)
+    p_prev = (
+        None
+        if prev is None
+        else np.exp(
+            np.interp(grid * _LN10, prev.log_rho, prev.logP, left=prev.logP[0], right=prev.logP[-1])
+        )
+    )
     for r0 in range(0, count.size, rows):
         sl = slice(r0, r0 + rows)
-        kernels = estep_kernels(poisson_kernels(count[sl], eff[sl], grid), count[sl], grid, prev)
+        kernels = estep_kernels(
+            poisson_kernels(count[sl], eff[sl], grid), count[sl], grid, prev, p_prev=p_prev
+        )
         contrib = weights[sl, None] * kernels
         for b in np.unique(bin_of[sl]):
             part = contrib[bin_of[sl] == b]

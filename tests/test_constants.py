@@ -168,7 +168,7 @@ DEFINITIONS = {
         "UNBOUNDED_REACH",
     ),  # the finite stand-in for an unbounded reach
     (
-        "sim/wgs_engine.py",
+        "sim/genome.py",
         "_BYTE_COMPLEMENT",
     ),  # a byte-indexed lookup table: one entry per byte value
 }

@@ -54,11 +54,16 @@ def write_bedgraph(track: pd.DataFrame, path) -> None:
     """
     with open(path, "w") as fh:
         fh.write(
-            'track type=bedGraph name="rigel_gdna_density" description="Rigel per-region gDNA gdna_density"\n'
+            'track type=bedGraph name="rigel_gdna_density" description="Rigel per-region gDNA density"\n'
         )
         refs = track["ref"].astype(str).to_numpy()
         starts = track["start"].to_numpy()
         ends = track["end"].to_numpy()
         vals = track["gdna_density"].to_numpy()
-        for r, s, e, v in zip(refs, starts, ends, vals):
-            fh.write(f"{r}\t{int(s)}\t{int(e)}\t{v:.6g}\n")
+        chunk = 65_536
+        for lo in range(0, len(refs), chunk):
+            hi = lo + chunk
+            fh.writelines(
+                f"{r}\t{int(s)}\t{int(e)}\t{v:.6g}\n"
+                for r, s, e, v in zip(refs[lo:hi], starts[lo:hi], ends[lo:hi], vals[lo:hi])
+            )

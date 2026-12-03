@@ -27,13 +27,13 @@ SEED = 42
 PIPELINE_SEED = 42
 N_FRAGS = 1000  # enough to exercise EM meaningfully
 
-# Tolerance for golden comparison, applied to every numeric column. The native EM (_em_impl) is compiled
-# with -ffp-contract=fast and a SIMD exp (fast_exp.h), and the scoring kernels (_scoring_impl) with
-# -ffast-math, so one EM thread makes a run deterministic on one machine but not bit-identical across
-# machines (FMA contraction, SIMD lane width and library versions differ), and the iterative solve
-# amplifies those ULP-level differences to about 1e-8 relative. rtol=1e-6 absorbs that noise and stays
-# far below what an algorithmic change moves (>= 1e-3 on meaningful values); atol=1e-10 absorbs noise on
-# effectively-zero quantities such as gDNA with no contamination.
+# Tolerance for golden comparison, applied to every numeric column. The native EM (_em_impl) and scoring
+# kernels (_scoring_impl) are compiled in Release with -ffp-contract=fast and a SIMD exp (fast_exp.h), so
+# one EM thread makes a run deterministic on one machine but not bit-identical across machines (FMA
+# contraction, SIMD lane width and library versions differ), and the iterative solve amplifies those ULP-level
+# differences to about 1e-8 relative. rtol=1e-6 absorbs that noise and stays far below what an algorithmic
+# change moves (>= 1e-3 on meaningful values); atol=1e-10 absorbs noise on effectively-zero quantities such
+# as gDNA with no contamination.
 RTOL = 1e-6
 ATOL = 1e-10
 

@@ -66,11 +66,13 @@ class TransferPolicy:
         # the gDNA lane's coordinate: the structurally pure gDNA density over the intergenic regions
         # (``ChainView.terminal``). It is only the reference of a log axis, so any positive density serves; with no
         # intergenic reads the library-wide density stands in, because a zero coordinate would build no gDNA lane.
-        pure = view.terminal & (a_g > 0.0)
-        rho = float(n_u[pure].sum() / a_g[pure].sum()) if a_g[pure].sum() > 0.0 else 0.0
+        pos_g = a_g > 0.0
+        pure = view.terminal & pos_g
+        pure_den = float(a_g[pure].sum())
+        rho = float(n_u[pure].sum()) / pure_den if pure_den > 0.0 else 0.0
         if not rho > 0.0:
-            den = float(a_g[a_g > 0.0].sum())
-            rho = float(n_u[a_g > 0.0].sum()) / den if den > 0.0 else 0.0
+            den = float(a_g[pos_g].sum())
+            rho = float(n_u[pos_g].sum()) / den if den > 0.0 else 0.0
         kappa = self.kappa
         # the split is a witness of a strand's RNA only where the library's strand channel is live
         # (``ChainView.strand_live``); each step reads its own observations.

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -369,7 +369,7 @@ def scan_and_buffer(
     try:
         stats, strand_models, payload = _scan(bam_path, index, scan, buffer)
     except BaseException:
-        buffer.cleanup()
+        buffer.cleanup(raise_errors=False)
         raise
     return stats, strand_models, buffer, payload
 
@@ -899,6 +899,10 @@ def run_locus_em_partitioned(
     total_gdna_em, rna_arr, gdna_arr = em_result[0], em_result[1], em_result[2]
     if annotations is not None:
         populate_em_annotations(parts, em_result[3], em_result[4], em_result[5], annotations, index)
+    n_em_fragments = [
+        getattr(partitions[loc.multi_locus_id], "n_units", len(loc.unit_indices))
+        for loc in multi_loci
+    ]
     _record_locus_results(
         estimator,
         multi_loci,
@@ -907,11 +911,12 @@ def run_locus_em_partitioned(
         gdna_arr,
         gdna_prior,
         rna_prior,
+        n_em_fragments=n_em_fragments,
         has_gdna=n_gdna_eligible > 0,
         gdna_eff_len=gdna_eff_len,
     )
 
-    n_units = sum(len(loc.unit_indices) for loc in multi_loci)
+    n_units = sum(n_em_fragments)
     logger.info(
         "[DONE] Per-locus EM: %d loci, %d ambiguous fragments, gDNA EM=%.0f",
         len(multi_loci),
@@ -929,6 +934,7 @@ def _record_locus_results(
     gdna_prior: np.ndarray,
     rna_prior: np.ndarray,
     *,
+    n_em_fragments: list[int],
     has_gdna: np.ndarray,
     gdna_eff_len: np.ndarray,
 ) -> None:
@@ -948,7 +954,7 @@ def _record_locus_results(
                 "locus_id": lid,
                 "locus_span_bp": loc.span_bp,
                 "n_genes": len(gene_set),
-                "n_em_fragments": len(loc.unit_indices),
+                "n_em_fragments": int(n_em_fragments[i]),
                 "rna_total": float(rna_arr[i]),
                 "count_gdna": float(gdna_arr[i]),
                 "count_gdna_prior": float(gdna_prior[i]),
@@ -1030,6 +1036,9 @@ def quant_from_buffer(
 
     priors = assemble_priors(calibration, region_arrays, multi_loci)
     partitions = partition_and_free(em_data, multi_loci)
+    # Scatter has consumed every locus's global unit_indices; drop them before peak EM memory.
+    empty_units = np.empty(0, dtype=np.int32)
+    multi_loci = [replace(loc, unit_indices=empty_units) for loc in multi_loci]
     run_locus_em_partitioned(
         estimator,
         partitions,
