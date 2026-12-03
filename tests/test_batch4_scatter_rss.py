@@ -1,5 +1,5 @@
-"""Tests for Batch 4 Worktree 1: partition-scatter RSS reductions, scorer compaction,
-pipeline buffer lifetimes, and candidate-weighted EM locus scheduling."""
+"""Tests for Batch 4 Worktree 1: partition-scatter RSS reductions, pipeline buffer lifetimes, and candidate-weighted
+EM locus scheduling."""
 
 from __future__ import annotations
 
@@ -226,8 +226,9 @@ def test_streaming_scorer_emit_annotations_false_skips_annotation_arrays_and_kee
     assert set(out_without["gdna_excluded"].tolist()) <= {0, 1}
 
 
-def test_streaming_scorer_compaction_preserves_contents_across_vector_growth():
-    """Feed 1025 units (crossing power-of-two capacity 1024 -> 2048) so compact_vector reallocates."""
+def test_streaming_scorer_finish_preserves_contents_across_vector_growth():
+    """Feed 1025 units (crossing power-of-two capacity 1024 -> 2048) so the output vectors reallocate while they grow;
+    finish hands numpy every row."""
     scorer = _make_native_scorer()
     n_rows = 1025
     chunk = {

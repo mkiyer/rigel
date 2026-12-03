@@ -33,7 +33,9 @@ unchanged. Measured on an ENCODE K562 total RNA library of 81 million read pairs
   float32 class log-likelihoods; giant locus solve 882 → 440 s at 81 M pairs).
 - **Compact annotation index and scorer/partition trimming:** `AnnotationPass` replaces its per-pair hash map with a
   compact `FragIdIndex`, `LocusPartition` drops dead `splice_type` and skips annotation arrays when `--annotated-bam`
-  is off, `StreamingScorer` trims slack capacity, and `schedule_loci` weights loci by candidate count.
+  is off, and `schedule_loci` weights loci by candidate count. The scorer hands its columns to numpy without a copy:
+  an exact-size copy of each column, meant to drop growth slack that is never resident, had set the 81 M run's peak at
+  the end of scoring (peak 30.63 → 29.85 GiB, now in the partition, at the same run time).
 - **Calibration reads its tilt integrals back across its refits** (bit-identical). A λ row's exact tilt integral reads
   only the slot's counts and reference composition, κ, the lattice and the delivered RNA level row, none of which the
   refits change, so one cache per calibration keeps each slot's inputs and its rows and the later sweeps read them

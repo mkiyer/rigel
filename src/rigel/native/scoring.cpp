@@ -33,7 +33,6 @@ using rigel::FRAG_UNAMBIG;
 using rigel::FRAG_AMBIG_SAME_STRAND;
 using rigel::FRAG_MULTIMAPPER;
 using rigel::SCORED_STACK_CAPACITY;
-using rigel::SCORER_COMPACT_SLACK_SHIFT;
 using rigel::Array1;
 
 using rigel::NEG_INF;
@@ -87,21 +86,6 @@ static Array1<T> chunk_array_view(nb::dict arrays, const char* name) {
 template <typename T>
 static std::vector<T> copy_of(const Array1<T>& a) {
     return std::vector<T>(a.data(), a.data() + a.shape(0));
-}
-
-// Reallocates a vector to exact length when growth slack exceeds 1/8 of its size, releasing unused capacity
-// before ownership transfers to numpy.
-template <typename T>
-static void compact_vector(std::vector<T>& v) {
-    if (v.capacity() - v.size() > (v.size() >> SCORER_COMPACT_SLACK_SHIFT)) {
-        std::vector<T>(v.begin(), v.end()).swap(v);
-    }
-}
-
-template <typename T>
-static nb::object compact_to_ndarray(std::vector<T>& v) {
-    compact_vector(v);
-    return vec_to_ndarray(std::move(v));
 }
 
 // Inverse coverage-capacity weight of a fragment on a transcript, under the trapezoid coverage model: with uniform
@@ -881,7 +865,7 @@ public:
         scorer_.score_chunk_impl(cp, st_);
     }
 
-    // Everything the pass produced, each by its name (`routing._Routed`'s fields), compacted and handed to numpy.
+    // Everything the pass produced, each by its name (`routing._Routed`'s fields), handed to numpy without a copy.
     nb::dict finish() {
         if (finished_) throw std::runtime_error("StreamingScorer: finish called twice");
         finished_ = true;
@@ -891,22 +875,22 @@ public:
         const auto& n = s.stats;
         nb::dict out;
         // the EM units: their candidates (CSR), then one entry per unit
-        out["offsets"] = compact_to_ndarray(s.offsets);
-        out["t_indices"] = compact_to_ndarray(s.ti);
-        out["log_liks"] = compact_to_ndarray(s.ll);
-        out["count_cols"] = compact_to_ndarray(s.ct);
-        out["coverage_weights"] = compact_to_ndarray(s.cw);
-        out["gdna_excluded"] = compact_to_ndarray(s.gdna_excluded);
-        out["gdna_log_liks"] = compact_to_ndarray(s.gdna_ll);
-        out["intergenic_log_liks"] = compact_to_ndarray(s.ig_ll);
-        out["frag_ids"] = compact_to_ndarray(s.fid);
-        out["frag_classes"] = compact_to_ndarray(s.fclass);
+        out["offsets"] = vec_to_ndarray(std::move(s.offsets));
+        out["t_indices"] = vec_to_ndarray(std::move(s.ti));
+        out["log_liks"] = vec_to_ndarray(std::move(s.ll));
+        out["count_cols"] = vec_to_ndarray(std::move(s.ct));
+        out["coverage_weights"] = vec_to_ndarray(std::move(s.cw));
+        out["gdna_excluded"] = vec_to_ndarray(std::move(s.gdna_excluded));
+        out["gdna_log_liks"] = vec_to_ndarray(std::move(s.gdna_ll));
+        out["intergenic_log_liks"] = vec_to_ndarray(std::move(s.ig_ll));
+        out["frag_ids"] = vec_to_ndarray(std::move(s.fid));
+        out["frag_classes"] = vec_to_ndarray(std::move(s.fclass));
         // the fragments routed without the EM: deterministic, gated, and the multimappers left only intergenic places
-        out["det_tids"] = compact_to_ndarray(s.det_ti);
-        out["det_fids"] = compact_to_ndarray(s.det_fid);
-        out["gated_fids"] = compact_to_ndarray(s.gated_fid);
-        out["gated_classes"] = compact_to_ndarray(s.gated_fclass);
-        out["intergenic_fids"] = compact_to_ndarray(s.intergenic_fid);
+        out["det_tids"] = vec_to_ndarray(std::move(s.det_ti));
+        out["det_fids"] = vec_to_ndarray(std::move(s.det_fid));
+        out["gated_fids"] = vec_to_ndarray(std::move(s.gated_fid));
+        out["gated_classes"] = vec_to_ndarray(std::move(s.gated_fclass));
+        out["intergenic_fids"] = vec_to_ndarray(std::move(s.intergenic_fid));
         // the routing counts
         out["n_deterministic"] = n.deterministic;
         out["n_em_unambig"] = n.em_unambig;
