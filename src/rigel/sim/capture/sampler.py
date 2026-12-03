@@ -497,6 +497,11 @@ class CaptureSampler:
                 return result.copy()
             return result
 
+        if not len(keys):
+            if segment_weights is None:
+                self._partition_memo[memo_key] = result
+                return result.copy()
+            return result
         key_to_pos = {key: pos for pos, key in enumerate(keys)}
         positions = np.fromiter(
             (key_to_pos.get(key, -1) for key in flat_keys), dtype=np.int64, count=len(flat_keys)
@@ -823,6 +828,11 @@ class CaptureSampler:
                     raise ValueError(f"{path}:{row_number}: expected transcript_id start end")
                 transcript_id, start_text, end_text = fields[:3]
             else:
+                needed = max(header.values()) + 1
+                if len(fields) < needed:
+                    raise ValueError(
+                        f"{path}:{row_number}: expected at least {needed} columns, got {len(fields)}"
+                    )
                 transcript_id = fields[header["transcript_id"]]
                 start_text = fields[header["start"]]
                 end_text = fields[header["end"]]
@@ -858,10 +868,24 @@ class CaptureSampler:
                 raise ValueError(f"{path}:{row_number}: BED12 blockCount mismatch")
             if min(block_sizes) < 1:
                 raise ValueError(f"{path}:{row_number}: a BED12 block holds no base")
+            if chrom_start < 0 or min(block_starts) < 0:
+                raise ValueError(f"{path}:{row_number}: negative BED12 coordinate")
             blocks = [
                 (chrom_start + rel_start, chrom_start + rel_start + size)
                 for size, rel_start in zip(block_sizes, block_starts)
             ]
+            if fasta is not None:
+                if ref not in fasta.references:
+                    raise ValueError(
+                        f"{path}:{row_number}: a probe on {ref}, which the reference does not hold"
+                    )
+                ref_len = int(fasta.get_reference_length(ref))
+                for lo, hi in blocks:
+                    if lo < 0 or hi > ref_len:
+                        raise ValueError(
+                            f"{path}:{row_number}: BED12 probe block [{lo}, {hi}) outside "
+                            f"{ref} length {ref_len}"
+                        )
             self._add_genomic_probe(
                 ref, blocks, self._probe_strength(ref, blocks, fasta, f"{path}:{row_number}")
             )
@@ -910,14 +934,14 @@ class CaptureSampler:
         else:
             if ref not in fasta.references:
                 raise ValueError(f"{where}: a probe on {ref}, which the reference does not hold")
-            sequence = "".join(fasta.fetch(ref, int(lo), int(hi)) for lo, hi in blocks).upper()
-            known = len(sequence) - sequence.count("N")
+            raw = reference_bases("".join(fasta.fetch(ref, int(lo), int(hi)) for lo, hi in blocks))
+            known = int((~unknown_bases(raw)).sum())
             if known == 0:
                 raise ValueError(
                     f"{where}: a probe on {ref} {list(blocks)} lies wholly on unknown bases (N), where no fragment "
                     "can be drawn: the panel was designed on another reference"
                 )
-            strength = gc_strength((sequence.count("G") + sequence.count("C")) / known, self.config)
+            strength = gc_strength((raw.count(b"G") + raw.count(b"C")) / known, self.config)
         self._probe_strengths.append(strength)
         return strength
 
@@ -1090,6 +1114,10 @@ def _detect_probe_format(lines: list[str], configured: str) -> str:
         return "transcript"
     if len(fields) >= 12 and _is_int(fields[1]) and _is_int(fields[2]) and _is_int(fields[9]):
         return "bed12"
+    if len(lines) >= 2:
+        nxt = _split_fields(lines[1])
+        if len(nxt) >= 12 and _is_int(nxt[1]) and _is_int(nxt[2]) and _is_int(nxt[9]):
+            return "bed12"
     return "transcript"
 
 

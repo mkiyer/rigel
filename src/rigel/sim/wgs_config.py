@@ -27,6 +27,13 @@ class SimulationParams:
     error_rate: float = ReadSimConfig.error_rate
     n_workers: int = 1
 
+    def __post_init__(self) -> None:
+        if isinstance(self.read_length, bool) or self.read_length < 1:
+            raise ValueError(f"read_length must be an integer >= 1; got {self.read_length!r}")
+        err = float(self.error_rate)
+        if not (err == err and 0.0 <= err <= 1.0):
+            raise ValueError(f"error_rate must be finite in [0, 1]; got {self.error_rate!r}")
+
 
 @dataclass
 class GDNASimConfig:

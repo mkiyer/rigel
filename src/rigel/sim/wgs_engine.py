@@ -457,9 +457,16 @@ class WholeGenomeSimulator:
         mask = self._rng.random((count, read_len)) < self.sim_params.error_rate
         n_errors = int(mask.sum())
         if n_errors > 0:
-            own = np.searchsorted(_BASES, seqs[mask]) % len(_BASES)
+            orig = seqs[mask]
+            own = np.searchsorted(_BASES, orig) % len(_BASES)
             shift = self._rng.integers(1, len(_BASES), size=n_errors)
-            seqs[mask] = _BASES[(own + shift) % len(_BASES)]
+            replaced = _BASES[(own + shift) % len(_BASES)]
+            non_canon = _BASES[own] != orig
+            if non_canon.any():
+                replaced[non_canon] = _BASES[
+                    self._rng.integers(0, len(_BASES), size=int(non_canon.sum()))
+                ]
+            seqs[mask] = replaced
         return mask.sum(axis=1)
 
     # -- Post-capture length marginal ---------------------------------------
@@ -744,7 +751,7 @@ class WholeGenomeSimulator:
             if not r2_blocks or not r1_blocks:
                 continue
 
-            r2_is_rev, r1_is_rev = (False, True) if t.strand == Strand.POS else (True, False)
+            r2_is_rev, r1_is_rev = (True, False) if t.strand == Strand.NEG else (False, True)
             if flips is not None and flips[i]:
                 r2_is_rev, r1_is_rev = not r2_is_rev, not r1_is_rev
                 r1_blocks, r2_blocks = r2_blocks, r1_blocks

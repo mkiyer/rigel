@@ -671,3 +671,83 @@ def test_unrecognised_reference_bases_agree_across_fastq_and_oracle_bam(tmp_path
                     assert read == record.get_forward_sequence()
                     matched += 1
             assert matched == len(sequences) == 80
+
+
+def test_capture_sampler_empty_keys_and_probe_validation(tmp_path):
+    fasta_path = _write_fasta(tmp_path / "g.fa", {"chr1": "ACGT" * 200 + "-" * 100 + "ACGT" * 100})
+    tx = _make_transcript("T1", [(0, 400)], abundance=1.0)
+    bed_headered = tmp_path / "headered.bed"
+    bed_headered.write_text(
+        "chrom\tstart\tend\tname\tscore\tstrand\tthickStart\tthickEnd\trgb\tblockCount\tblockSizes\tblockStarts\n"
+        "chr1\t10\t110\tp1\t0\t+\t10\t110\t0\t1\t100\t0\n"
+    )
+    with pysam.FastaFile(str(fasta_path)) as fa:
+        sampler = CaptureSampler.from_config(
+            CaptureConfig(probes=bed_headered, probe_format="auto", binding_per_base=1.0),
+            [tx],
+            {"chr1": 1200},
+            fasta=fa,
+        )
+        # Empty keys must not raise IndexError.
+        out = sampler.partition_array("gdna", [], np.array([], dtype=np.int64), 100)
+        assert out.shape == (0,)
+
+        # Non-IUPAC probe sequence ("---...") must be refused as wholly unknown.
+        bed_unknown = tmp_path / "unknown.bed"
+        bed_unknown.write_text("chr1\t800\t880\tp2\t0\t+\t800\t880\t0\t1\t80\t0\n")
+        with pytest.raises(ValueError, match="wholly on unknown bases"):
+            CaptureSampler.from_config(
+                CaptureConfig(probes=bed_unknown, probe_format="bed12", binding_per_base=1.0),
+                [tx],
+                {"chr1": 1200},
+                fasta=fa,
+            )
+
+        # Out-of-bounds BED12 probe must be refused cleanly.
+        bed_oob = tmp_path / "oob.bed"
+        bed_oob.write_text("chr1\t1250\t1350\tp3\t0\t+\t1250\t1350\t0\t1\t100\t0\n")
+        with pytest.raises(ValueError, match="outside chr1 length"):
+            CaptureSampler.from_config(
+                CaptureConfig(probes=bed_oob, probe_format="bed12", binding_per_base=1.0),
+                [tx],
+                {"chr1": 1300},
+                fasta=fa,
+            )
+
+        # Truncated transcript-probe row with header must raise ValueError (not IndexError).
+        tx_trunc = tmp_path / "trunc.tsv"
+        tx_trunc.write_text("transcript_id\tstart\tend\nT1\t10\n")
+        with pytest.raises(ValueError, match="expected at least 3 columns"):
+            CaptureSampler.from_config(
+                CaptureConfig(probes=tx_trunc, probe_format="transcript", binding_per_base=1.0),
+                [tx],
+                {"chr1": 1200},
+                fasta=fa,
+            )
+
+
+def test_sim_config_and_gene_builder_validation():
+    from rigel.sim import ReadSimConfig
+    from rigel.sim.annotation import GeneBuilder
+    from rigel.sim.genome import MutableGenome
+    from rigel.sim.reads import check_gdna_level_field
+
+    with pytest.raises(ValueError, match="level_segment"):
+        check_gdna_level_field(None, True)
+    with pytest.raises(ValueError, match="read_length"):
+        ReadSimConfig(read_length=0)
+    with pytest.raises(ValueError, match="error_rate"):
+        ReadSimConfig(error_rate=float("nan"))
+    with pytest.raises(ValueError, match="strand_specificity"):
+        ReadSimConfig(strand_specificity=1.5)
+    with pytest.raises(ValueError, match="error_rate"):
+        SimulationParams(error_rate=-0.1)
+
+    gb = GeneBuilder(MutableGenome(1000))
+    with pytest.raises(ValueError, match="at least one exon"):
+        gb.add_gene("G1", "+", [{"t_id": "T1", "exons": []}])
+    with pytest.raises(ValueError, match="abundance"):
+        gb.add_gene("G1", "+", [{"t_id": "T1", "exons": [(10, 50)], "abundance": -1.0}])
+    gb.add_gene("G1", "+", [{"t_id": "T1", "exons": [(10, 50)]}])
+    with pytest.raises(ValueError, match="Duplicate transcript_id"):
+        gb.add_gene("G2", "+", [{"t_id": "T1", "exons": [(100, 150)]}])

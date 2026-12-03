@@ -17,7 +17,9 @@ def check_gdna_level_field(level_size: float | None, level_segment: int) -> None
         raise ValueError(
             f"gdna level_size must be positive and finite, or None for one even level; got {level_size!r}"
         )
-    if not (isinstance(level_segment, (int, np.integer)) and level_segment >= 1):
+    if isinstance(level_segment, bool) or not (
+        isinstance(level_segment, (int, np.integer)) and level_segment >= 1
+    ):
         raise ValueError(
             f"gdna level_segment must be a whole number of bases, 1 or more; got {level_segment!r}"
         )
@@ -50,6 +52,21 @@ class ReadSimConfig:
     strand_specificity: float = 1.0
     r1_sense: bool = False
     seed: int = CONSTANTS.simulator.seed
+
+    def __post_init__(self) -> None:
+        if isinstance(self.read_length, bool) or not (
+            isinstance(self.read_length, (int, np.integer)) and self.read_length >= 1
+        ):
+            raise ValueError(f"read_length must be an integer >= 1; got {self.read_length!r}")
+        if not (np.isfinite(float(self.error_rate)) and 0.0 <= float(self.error_rate) <= 1.0):
+            raise ValueError(f"error_rate must be finite in [0, 1]; got {self.error_rate!r}")
+        if not (
+            np.isfinite(float(self.strand_specificity))
+            and 0.0 <= float(self.strand_specificity) <= 1.0
+        ):
+            raise ValueError(
+                f"strand_specificity must be finite in [0, 1]; got {self.strand_specificity!r}"
+            )
 
 
 @dataclass

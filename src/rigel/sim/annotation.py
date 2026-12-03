@@ -130,9 +130,25 @@ class GeneBuilder:
         for tdef in transcripts:
             check_transcript_keys(gene_id, tdef)
             t_id = tdef["t_id"]
+            if any(spec.t_id == t_id for spec in self._specs):
+                raise ValueError(f"Duplicate transcript_id {t_id!r}")
             raw_exons = tdef["exons"]
-            abundance = tdef.get("abundance", _TranscriptSpec.abundance)
-            nascent_abundance = tdef.get("nascent_abundance", _TranscriptSpec.nascent_abundance)
+            abundance = float(tdef.get("abundance", _TranscriptSpec.abundance))
+            nascent_abundance = float(
+                tdef.get("nascent_abundance", _TranscriptSpec.nascent_abundance)
+            )
+            if not (abundance == abundance and abundance >= 0.0 and abundance != float("inf")):
+                raise ValueError(
+                    f"Transcript {t_id} abundance must be finite >= 0; got {abundance!r}"
+                )
+            if not (
+                nascent_abundance == nascent_abundance
+                and nascent_abundance >= 0.0
+                and nascent_abundance != float("inf")
+            ):
+                raise ValueError(
+                    f"Transcript {t_id} nascent_abundance must be finite >= 0; got {nascent_abundance!r}"
+                )
 
             exons = sorted(Interval(s, e) for s, e in raw_exons)
             self._validate_exons(t_id, exons)
@@ -157,7 +173,9 @@ class GeneBuilder:
     # -- Validation -----------------------------------------------------------
 
     def _validate_exons(self, t_id: str, exons: list[Interval]) -> None:
-        """Check exons are non-overlapping and within genome bounds."""
+        """Check exons are non-empty, non-overlapping and within genome bounds."""
+        if not exons:
+            raise ValueError(f"Transcript {t_id} must have at least one exon")
         genome_len = len(self.genome)
         for i, e in enumerate(exons):
             if e.start < 0 or e.end > genome_len:
