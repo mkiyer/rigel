@@ -119,10 +119,7 @@ def _write_tables(estimator, index, output_dir: Path, tsv: bool) -> dict:
     if estimator.locus_stats:
         locus_stats_path = outputs.table_path(output_dir, outputs.LOCUS_STATS)
         locus_stats_df = pd.DataFrame(estimator.locus_stats)
-        outputs.publish(
-            locus_stats_path,
-            lambda p: locus_stats_df.to_feather(str(p), compression=outputs.TABLE_COMPRESSION),
-        )
+        _write_table(locus_stats_df, locus_stats_path, tsv)
         logging.info(f"[DONE] Wrote {locus_stats_path} ({len(locus_stats_df)} loci)")
     return tables
 
@@ -381,7 +378,9 @@ def strand_fit_summary(strand_models) -> dict:
     balance = fit_strand_balance(strand_models)
     live = balance.live
     if live:
-        classes = junction_classes(table.n_sense, table.depth)
+        classes = strand_models.exonic_spliced.junction_fit
+        if classes is None:
+            classes = junction_classes(table.n_sense, table.depth)
         genuine = round(classes.kappa, SUMMARY_DECIMALS)
         by_junction, by_fragment = shares(classes.by_junction), shares(classes.by_fragment)
     else:

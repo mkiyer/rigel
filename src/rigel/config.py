@@ -20,10 +20,7 @@ import operator
 import os
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, get_args
-
-if TYPE_CHECKING:
-    pass
+from typing import Literal, get_args
 
 
 def _check_integer(where: str, value, least: int) -> None:
@@ -515,6 +512,8 @@ class PipelineConfig:
             d["annotated_bam_path"] = str(d["annotated_bam_path"])
         if d.get("scan", {}).get("spill_dir") is not None:
             d["scan"]["spill_dir"] = str(d["scan"]["spill_dir"])
+        if isinstance(d.get("scan", {}).get("sj_strand_tag"), tuple):
+            d["scan"]["sj_strand_tag"] = list(d["scan"]["sj_strand_tag"])
         return d
 
 
@@ -1040,7 +1039,7 @@ class ResourceConstants:
     share_block_rows: int = 1 << 20
 
     #: Held records the second pass scores, draws and drains at once (``second_pass.drain_held``). Each record's
-    #: score reads only pass one and itself, the draw is one stream with one running sum and each reference deposits
+    #: score reads only pass one and itself, the draw uses record-local ``[0, 1]`` prefixes and each reference deposits
     #: in canonical order, so the slice sets memory only, never a bit. A record is a few placements and hypotheses, and
     #: scoring holds about two dozen arrays over them, about 2 kB a record, so a slice of this many records holds about
     #: half a GB however deep the library: a deep library's side buffer can run to tens of millions of records, most of

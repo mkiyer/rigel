@@ -50,10 +50,13 @@ def index_command(args: argparse.Namespace) -> int:
     try:
         resolve_index_args(args)
         for key in ("fasta", "gtf", "output_dir"):
-            if getattr(args, key) is None:
+            val = getattr(args, key)
+            if val is None or (isinstance(val, str) and not val.strip()):
                 raise ValueError(
                     f"--{key.replace('_', '-')} is required (via CLI or --config YAML)"
                 )
+        if args.alignable_zarr is not None and not str(args.alignable_zarr).strip():
+            raise ValueError("--alignable-zarr must be a non-empty path")
         fasta = Path(args.fasta)
         gtf = Path(args.gtf)
         output_dir = Path(args.output_dir)
@@ -68,9 +71,9 @@ def index_command(args: argparse.Namespace) -> int:
     except (ValueError, TypeError, OSError) as exc:
         sys.exit(f"Error: {exc}")
 
-    if not fasta.exists():
+    if not fasta.is_file():
         sys.exit(f"Error: FASTA file not found: {fasta}")
-    if not gtf.exists():
+    if not gtf.is_file():
         sys.exit(f"Error: GTF file not found: {gtf}")
 
     if args.no_mappability and alignable_zarr is not None:
@@ -123,6 +126,8 @@ def quant_command(args: argparse.Namespace) -> int:
     except (ValueError, TypeError, OSError) as exc:
         sys.exit(f"Error: {exc}")
     _check_annotated_bam_target(pipeline_config.annotated_bam_path, bam_path, index_dir, output_dir)
+    if output_dir.exists() and not output_dir.is_dir():
+        sys.exit(f"Error: Output path exists and is not a directory: {output_dir}")
 
     logging.info(f"[START] Loading index from {index_dir}")
     try:
@@ -162,10 +167,11 @@ def _quant_paths(args: argparse.Namespace) -> tuple[Path, Path, Path]:
         ("index_dir", "--index"),
         ("output_dir", "-o/--output-dir"),
     ):
-        if getattr(args, attr) is None:
+        val = getattr(args, attr)
+        if val is None or (isinstance(val, str) and not val.strip()):
             raise ValueError(f"{flag} is required (via CLI or --config YAML)")
     bam_path, index_dir = Path(args.bam_file), Path(args.index_dir)
-    if not bam_path.exists():
+    if not bam_path.is_file():
         raise ValueError(f"BAM file not found: {bam_path}")
     if not index_dir.is_dir():
         raise ValueError(f"Index directory not found: {index_dir}")
@@ -299,8 +305,8 @@ def write_config_yaml(config_yaml_path: Path, args: argparse.Namespace) -> None:
     quant: dict = {}
     for dest in _OPTION_DESTS:
         val = getattr(args, dest)
-        if dest in ("annotated_bam", "tmpdir") and val is not None:
-            val = str(Path(val).resolve())
+        if dest in ("annotated_bam", "tmpdir"):
+            val = str(Path(val).resolve()) if val else None
         elif dest == "sj_strand_tag":
             tags = _cli_to_config(val, "sj_tag")
             val = list(tags) if isinstance(tags, tuple) else tags.split(",")
@@ -318,7 +324,7 @@ def write_config_yaml(config_yaml_path: Path, args: argparse.Namespace) -> None:
     )
     with open(config_yaml_path, "w") as f:
         f.write(header)
-        yaml.dump(data, f, default_flow_style=False, sort_keys=False, allow_unicode=True)
+        yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False, allow_unicode=True)
     logging.info(f"[DONE] Config written to {config_yaml_path}")
 
 
@@ -386,29 +392,29 @@ def sim_command(args: argparse.Namespace) -> int:
 
     try:
         cfg = _read_sim_scenario(args.config)
+        output_dir = Path(args.output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        seed = cfg.get("seed", args.seed)
+        sim_config = ReadSimConfig(**{k: cfg[k] for k in _SIM_READ_KEYS if k in cfg}, seed=seed)
+        sc = Scenario(
+            name=cfg.get("name", "scenario"),
+            genome_length=cfg.get("genome_length", args.genome_length),
+            seed=seed,
+            work_dir=output_dir,
+            ref_name=cfg.get("ref_name", CONSTANTS.simulator.ref_name),
+        )
+        for gene in cfg["genes"]:
+            # a gene's optional keys are passed only when given, so the simulator's own defaults stand
+            sc.add_gene(
+                gene_id=gene["gene_id"],
+                strand=gene["strand"],
+                transcripts=gene["transcripts"],
+                **{key: gene[key] for key in ("gene_name", "gene_type") if key in gene},
+            )
+        result = sc.build(n_fragments=cfg.get("n_fragments", args.num_reads), sim_config=sim_config)
     except (ValueError, TypeError, OSError) as exc:
         sys.exit(f"Error: {exc}")
-    output_dir = Path(args.output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    seed = cfg.get("seed", args.seed)
-    sim_config = ReadSimConfig(**{k: cfg[k] for k in _SIM_READ_KEYS if k in cfg}, seed=seed)
-    sc = Scenario(
-        name=cfg.get("name", "scenario"),
-        genome_length=cfg.get("genome_length", args.genome_length),
-        seed=seed,
-        work_dir=output_dir,
-        ref_name=cfg.get("ref_name", CONSTANTS.simulator.ref_name),
-    )
-    for gene in cfg["genes"]:
-        # a gene's optional keys are passed only when given, so the simulator's own defaults stand
-        sc.add_gene(
-            gene_id=gene["gene_id"],
-            strand=gene["strand"],
-            transcripts=gene["transcripts"],
-            **{key: gene[key] for key in ("gene_name", "gene_type") if key in gene},
-        )
-    result = sc.build(n_fragments=cfg.get("n_fragments", args.num_reads), sim_config=sim_config)
 
     logging.info(f"Scenario artifacts written to {output_dir}")
     logging.info(f"  FASTA: {result.fasta_path}")
@@ -770,6 +776,13 @@ def _add_index_parser(subparsers) -> None:
         help="Skip writing human-readable TSV mirror files",
     )
     idx.add_argument(
+        "--tsv",
+        dest="no_tsv",
+        action="store_false",
+        default=None,
+        help="Write human-readable TSV mirror files (overrides no_tsv: true in --config)",
+    )
+    idx.add_argument(
         "--gtf-parse-mode",
         choices=list(get_args(GtfParseMode)),
         help=(
@@ -779,7 +792,7 @@ def _add_index_parser(subparsers) -> None:
     )
     idx.add_argument(
         "--collapse-duplicate-transcripts",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=None,
         help=(
             "Collapse transcripts sharing identical exon coordinates (same ref, "
@@ -819,6 +832,13 @@ def _add_index_parser(subparsers) -> None:
             "genomes or any setting where running "
             "'alignable' is unnecessary. Mutually exclusive with --alignable-zarr."
         ),
+    )
+    idx.add_argument(
+        "--mappability",
+        dest="no_mappability",
+        action="store_false",
+        default=None,
+        help="Require --alignable-zarr (overrides no_mappability: true in --config)",
     )
     idx.set_defaults(func=index_command)
 

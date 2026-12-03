@@ -324,7 +324,10 @@
       if (m.sample) bits.push(`Sample <b>${esc(m.sample)}</b>`);
       if (m.created) bits.push(`Generated <b>${esc(m.created)}</b>`);
       if (m.version) bits.push(`Rigel <b>${esc(m.version)}</b>`);
-      if (m.index) bits.push(`Index <b>${esc(m.index.split("/").pop())}</b>`);
+      if (m.index) {
+        const idxName = m.index.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || m.index;
+        bits.push(`Index <b>${esc(idxName)}</b>`);
+      }
       meta.innerHTML = bits.join("");
     }
     const v = $("verdicts"); if (v) {
@@ -435,7 +438,8 @@
     const rt = cal.ref_table || [];  // [ref, n_regions, count_gdna, gdna/bp, fraction_gdna]
     const cap = $("genome-cap");
     // the genome track's reference cap is the view model's, never restated here
-    if (cap) cap.textContent = `gDNA density across the genome — top ${Math.min(cal.genome_track_refs, rt.length)} of ${grp(rt.length)} references by gDNA count`;
+    const nonzeroRefs = rt.filter((r) => r[2] > 0).length;
+    if (cap) cap.textContent = `gDNA density across the genome — top ${Math.min(cal.genome_track_refs, nonzeroRefs)} of ${grp(rt.length)} references by gDNA count`;
     dataTable({
       table: "ref-table", search: "rsearch", count: "rcount", pager: "ref-pager",
       noun: "references", rows: rt, sort: 2, dir: -1,

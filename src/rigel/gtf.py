@@ -5,6 +5,7 @@ Reads GENCODE-style GTF files, plain or gzipped, into ``GTFRecord`` dataclasses 
 
 import gzip
 import logging
+import math
 import re
 from collections.abc import Generator, Iterable
 from dataclasses import dataclass, field
@@ -66,6 +67,8 @@ class GTFRecord:
                 score_val = float(fields[5])
             except ValueError as exc:
                 raise ValueError(f"Non-numeric score in line: {fields[5]}") from exc
+            if not math.isfinite(score_val):
+                raise ValueError(f"Non-finite score in line: {fields[5]}")
 
         # phase: 0, 1, 2 or '.'
         phase_val = fields[7]
@@ -203,6 +206,6 @@ class GTFRecord:
         if not filepath.exists():
             raise FileNotFoundError(f"GTF file not found: {filepath}")
 
-        open_func = gzip.open if filepath.suffix == ".gz" else open
-        with open_func(filepath, "rt") as f:
+        open_func = gzip.open if filepath.suffix.lower() == ".gz" else open
+        with open_func(filepath, "rt", encoding="utf-8") as f:
             yield from GTFRecord.parse(f, parse_mode=parse_mode)

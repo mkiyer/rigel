@@ -147,14 +147,30 @@ def build_region_chain(
 
 
 def _check_offsets(region_offsets: np.ndarray, boundary_offsets: np.ndarray) -> None:
-    """Refuse offsets in which a reference's boundary count is not its region count less one."""
+    """Refuse malformed CSR offsets or offsets in which a reference's boundary count is not its region count less one."""
+    if region_offsets.ndim != 1 or boundary_offsets.ndim != 1 or region_offsets.size < 1:
+        raise ValueError(
+            f"ref_region_offsets (shape {region_offsets.shape}) and ref_boundary_offsets "
+            f"(shape {boundary_offsets.shape}) must be 1D CSR arrays of length n_refs + 1 >= 1."
+        )
     if region_offsets.shape != boundary_offsets.shape:
         raise ValueError(
             f"ref_region_offsets has shape {region_offsets.shape} and ref_boundary_offsets "
             f"{boundary_offsets.shape}; both are per-reference CSR arrays of length n_refs + 1."
         )
+    if int(region_offsets[0]) != 0 or int(boundary_offsets[0]) != 0:
+        raise ValueError(
+            f"CSR offset arrays must start at 0 (got region_offsets[0]={int(region_offsets[0])}, "
+            f"boundary_offsets[0]={int(boundary_offsets[0])})."
+        )
     regions_per_ref = np.diff(region_offsets)
     boundaries_per_ref = np.diff(boundary_offsets)
+    if np.any(regions_per_ref < 0):
+        bad = int(np.argmax(regions_per_ref < 0))
+        raise ValueError(
+            f"reference {bad}: ref_region_offsets is decreasing ({int(region_offsets[bad])} -> "
+            f"{int(region_offsets[bad + 1])})."
+        )
     expected = np.maximum(regions_per_ref - 1, 0)
     if not np.array_equal(boundaries_per_ref, expected):
         bad = int(np.argmax(boundaries_per_ref != expected))

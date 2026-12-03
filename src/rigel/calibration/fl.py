@@ -339,14 +339,17 @@ def _factor_hessian(mu: np.ndarray, step: float) -> np.ndarray:
     except LinAlgError:
         pass
     scale = max(float(ab[1].max()), 1.0)
+    if not np.isfinite(scale):
+        raise LinAlgError("Hessian contains non-finite entries")
     jitter = float(np.finfo(np.float64).eps) * scale
-    while True:
+    while np.isfinite(jitter):
         reg = ab.copy()
         reg[1] += jitter
         try:
             return cholesky_banded(reg)
         except LinAlgError:
             jitter *= 10.0
+    raise LinAlgError("Hessian remained non-positive-definite under finite jitter")
 
 
 def own_count_law(
@@ -440,13 +443,18 @@ class _Deviation:
             walk[1:] += diff
             grad = (mu - np.where(self.live, self.c, 0.0)) + walk / step
             direction = cho_solve_banded((_factor_hessian(mu, step), False), -grad)
+            if not np.all(np.isfinite(direction)):
+                break
             scale = 1.0
             while True:
                 trial = d + scale * direction
                 f_trial, mu_trial = self.objective(trial, step)
                 # halve until the objective falls, or until the step no longer moves the iterate at all
-                if f_trial <= f or scale * np.abs(direction).max() <= np.finfo(np.float64).eps * (
-                    1.0 + np.abs(d).max()
+                if (
+                    f_trial <= f
+                    or scale <= 0.0
+                    or scale * np.abs(direction).max()
+                    <= np.finfo(np.float64).eps * (1.0 + np.abs(d).max())
                 ):
                     break
                 scale *= 0.5

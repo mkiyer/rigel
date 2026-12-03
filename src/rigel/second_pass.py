@@ -886,11 +886,6 @@ class _HeldScorer:
         )
         return terms, paths.spliced, implies, shared_junctions, measured_abundance
 
-    def terms(self, d) -> HypothesisTerms:
-        """Every hypothesis's factors; the placement's own terms (``A_p`` and the sequence price) only on a
-        multi-placement record."""
-        return self._score_inputs(d)[0]
-
     def _gap_evidence(
         self,
         d,

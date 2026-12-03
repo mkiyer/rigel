@@ -180,13 +180,13 @@ def _alignment(summary: SummaryReader) -> dict:
     ]
     # The table shows both units, read pairs and alignment records, each labelled.
     rows = [
-        ["Read pairs", n_pairs, 1.0],
+        ["Read pairs", n_pairs, 1.0 if n_pairs else 0.0],
         ["  placed, unique", unique, _pct(unique, n_pairs)],
         ["  placed, multimapping", multi, _pct(multi, n_pairs)],
         ["  withheld", withheld, _pct(withheld, n_pairs)],
         ["  unmapped or filtered", excluded, _pct(excluded, n_pairs)],
         ["  excluded: multimapping", by_option, _pct(by_option, n_pairs)],
-        ["Alignment records", total, 1.0],
+        ["Alignment records", total, 1.0 if total else 0.0],
         ["  mapped", mapped, _pct(mapped, total)],
         ["  secondary", a["secondary_reads"], _pct(a["secondary_reads"], total)],
         ["  supplementary", a["supplementary_reads"], _pct(a["supplementary_reads"], total)],

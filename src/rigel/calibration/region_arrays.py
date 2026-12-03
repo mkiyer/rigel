@@ -68,6 +68,10 @@ class RegionArrays:
     def n_regions(self) -> int:
         return int(self.start.shape[0])
 
+    @property
+    def n_boundaries(self) -> int:
+        return int(np.maximum(np.diff(self.ref_offsets) - 1, 0).sum())
+
     @classmethod
     def from_index(cls, index) -> "RegionArrays":
         """Build the geometry for the partition the scanner deposits into.
@@ -149,7 +153,20 @@ def _mask_from_frame(
         ],
         axis=1,
     )
-    return mask[np.lexsort((mask[:, 1], mask[:, 0]))]
+    mask = mask[np.lexsort((mask[:, 1], mask[:, 0]))]
+    if np.any(mask[:, 1] < 0) or np.any(mask[:, 1] >= mask[:, 2]):
+        raise ValueError(
+            "RegionArrays.from_frame: unobservable mask contains empty or negative interval. "
+            "Rebuild the index."
+        )
+    if mask.shape[0] > 1:
+        same_ref = mask[1:, 0] == mask[:-1, 0]
+        if np.any(same_ref & (mask[1:, 1] < mask[:-1, 2])):
+            raise ValueError(
+                "RegionArrays.from_frame: unobservable mask contains overlapping runs. "
+                "Rebuild the index."
+            )
+    return mask
 
 
 # ---------------------------------------------------------------------------
@@ -322,6 +339,11 @@ def observable_stretches(region_arrays: RegionArrays) -> np.ndarray:
             continue
         ref_start, ref_end = int(ra.start[lo]), int(ra.end[hi - 1])
         ms, me = _mask_runs(ra.unobservable, r)
+        if ms.size:
+            ms = np.clip(ms, ref_start, ref_end)
+            me = np.clip(me, ref_start, ref_end)
+            keep = me > ms
+            ms, me = ms[keep], me[keep]
         # a stretch runs from the reference's start, or a masked run's end, to the next masked run's start, or the
         # reference's end; a masked run at either end leaves an empty one there
         starts = np.concatenate([[ref_start], me])

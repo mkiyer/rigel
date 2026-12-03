@@ -70,7 +70,7 @@ UNOBSERVABLE_FEATHER = "unobservable.feather"
 UNOBSERVABLE_TSV = "unobservable.tsv"
 
 #: ``dropped_t_id → kept_t_id`` for every transcript ``--collapse-duplicate-transcripts`` folded into an
-#: identical one; written for the user, never read.
+#: identical one; written for the user and loaded only when ``include_aliases=True``.
 TRANSCRIPT_ALIASES_FEATHER = "transcript_aliases.feather"
 TRANSCRIPT_ALIASES_TSV = "transcript_aliases.tsv"
 
@@ -666,6 +666,16 @@ def build_splice_sj(transcripts: list[Transcript]) -> pd.DataFrame:
         (t.ref, start, end, t.strand, t.t_index) for t in transcripts for start, end in t.introns()
     ]
     rows.sort(key=lambda sj: (sj[0], sj[1], sj[2], sj[3]))
+    if not rows:
+        return pd.DataFrame(
+            {
+                "ref": pd.Series(dtype=object),
+                "start": pd.Series(dtype=np.int64),
+                "end": pd.Series(dtype=np.int64),
+                "strand": pd.Series(dtype=np.int64),
+                "t_index": pd.Series(dtype=np.int64),
+            }
+        )
     return pd.DataFrame(rows, columns=["ref", "start", "end", "strand", "t_index"])
 
 
@@ -994,7 +1004,7 @@ def _publish_manifest(output_dir: Path, manifest: dict) -> None:
 # Load steps
 # ---------------------------------------------------------------------------
 
-#: The files every index has, checked before any is read. The alias table is never read.
+#: The files every index has, checked before any is read. The alias table is optional and read only on demand.
 _REQUIRED_FILES = (
     REF_LENGTHS_FEATHER,
     TRANSCRIPTS_FEATHER,
@@ -1011,7 +1021,7 @@ _TRANSCRIPT_INT_DTYPES = {
     "t_index": np.int32,
     "g_index": np.int32,
     "span_t_index": np.int32,
-    "span_n_contributors": np.int16,
+    "span_n_contributors": np.int32,
     "length": np.int32,
 }
 
@@ -1090,7 +1100,8 @@ def _key_runs(*keys: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     if n > 1:
         changed[1:] = np.logical_or.reduce([np.diff(key[order]) != 0 for key in keys])
     first = np.where(changed)[0]
-    return order, first, np.append(first[1:], n)
+    last = np.append(first[1:], n) if n > 0 else first
+    return order, first, last
 
 
 def _ref_codes(refs) -> np.ndarray:

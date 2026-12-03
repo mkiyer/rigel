@@ -149,7 +149,7 @@ class FinalizedChunk:
         )
         classes[(self.ambig_strand > 0) & (self.num_hits == 1)] = FRAG_AMBIG_OPP_STRAND
         classes[self.num_hits > 1] = FRAG_MULTIMAPPER
-        object.__setattr__(self, "_fragment_classes", classes)
+        self._fragment_classes = classes
         return classes
 
     def to_scoring_arrays(self) -> dict:
@@ -330,10 +330,10 @@ class FragmentBuffer:
     def __init__(
         self,
         max_memory_bytes: int = BamScanConfig.buffer_size_bytes,
-        spill_dir: Path | None = None,
+        spill_dir: Path | str | None = None,
     ):
         self.max_memory_bytes = max_memory_bytes
-        self._spill_dir = spill_dir
+        self._spill_dir = None if spill_dir is None else Path(spill_dir)
 
         # The chunks in order: the spilled ones first, then the ones in memory. A spill takes the oldest chunk in
         # memory and a new one joins at the end, so the spilled chunks are always the front `_n_queued` entries.

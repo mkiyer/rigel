@@ -10,7 +10,7 @@ strand)``.
 The primary record is per junction (:class:`SJStrandTable`), which keeps how the sense split varies across junctions.
 The spliced model's 2×2 (:class:`StrandModel`) is that table's marginal and is built from it, never accumulated
 separately. Models are immutable: built once from the scanner's observations, then read. ``summary.json``'s
-``strand_model`` block is built in :mod:`rigel.cli`.
+``strand_model`` block is built in :mod:`rigel.quant_writer`.
 """
 
 import logging
@@ -188,6 +188,13 @@ class StrandModel:
     # ------------------------------------------------------------------
 
     @cached_property
+    def junction_fit(self):
+        """Cached :func:`rigel.junction_fit.fit_junction_strand` result for this model's ``sj_table``."""
+        if self.sj_table is None or self.n_observations == 0:
+            return None
+        return fit_junction_strand(self.sj_table.n_sense, self.sj_table.depth)
+
+    @cached_property
     def genuine_n_same(self) -> float:
         """The sense count of the genuine junctions: ``n_same`` without the splice artifacts and reversed junctions,
         scaled so that ``(genuine_n_same + 1) / (n_obs + 2)`` is :func:`rigel.junction_fit.fit_junction_strand`'s ``κ``.
@@ -197,11 +204,11 @@ class StrandModel:
         oriented channel is found, the pooled count is kept if it already reads dead, or ``½·n`` is returned so an
         unequal-depth tie or single deep outlier never reads as a live protocol."""
         n = self.n_observations
-        if self.sj_table is None or n == 0:
+        fit = self.junction_fit
+        if fit is None:
             return float(self.n_same)
         from .calibration.strand_balance import strand_discriminability
 
-        fit = fit_junction_strand(self.sj_table.n_sense, self.sj_table.depth)
         if not fit.live:
             if strand_discriminability((self.n_same + 1.0) / (n + 2.0), n) <= 0.0:
                 return float(self.n_same)

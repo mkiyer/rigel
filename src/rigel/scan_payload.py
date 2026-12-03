@@ -345,7 +345,13 @@ class DeferredFragments:
                 f"{arrays['hypothesis_intron_offsets'].shape[0]} entries but there are "
                 f"{n_hypotheses} hypotheses, so it must have {n_hypotheses + 1}"
             )
-        # A record is held because two or more (placement, hypothesis) pairs survived; fewer means the bank lost some.
+        # Every placement must hold at least one hypothesis, and every deferred record at least two total.
+        h_per_place = np.diff(arrays["hypothesis_offsets"])
+        if h_per_place.size and int(h_per_place.min()) < 1:
+            bad_p = int(np.argmin(h_per_place))
+            raise ValueError(
+                f"deferred placement {bad_p} carries 0 hypotheses; every placement must carry at least one."
+            )
         runs = np.diff(arrays["hypothesis_offsets"][arrays["placement_offsets"]])
         if n and int(runs.min()) < 2:
             bad = int(np.argmin(runs))

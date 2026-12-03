@@ -229,6 +229,10 @@ def mask_from_store(
                 f"{len(ref_lengths):,}",
                 CONSTANTS.qc.examples(absent),
             )
+        if not store.read_length_bins:
+            raise ValueError(
+                f"alignable store {store_path} has no read_length_bins; rebuild the alignable store."
+            )
         read_length = int(max(store.read_length_bins))
         from_fasta = _fasta_runs(fasta_file, absent) if absent else {}
         runs = {

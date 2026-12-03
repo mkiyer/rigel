@@ -41,6 +41,8 @@ def build_report(
         The written HTML file.
     """
     out_path = Path(out_path) if out_path is not None else Path(output_dir) / outputs.REPORT
+    if out_path.is_dir():
+        raise SubstrateError(f"Report destination {out_path} is a directory; pass a file path.")
     destination = out_path.resolve()
     for product in outputs.managed_paths(output_dir):
         if product.name != outputs.REPORT and (

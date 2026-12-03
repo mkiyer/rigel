@@ -220,6 +220,11 @@ def assemble_priors(
             f"calibration has {calibration.n_regions} regions but region_arrays has "
             f"{region_arrays.n_regions}; they must address the same partition."
         )
+    if calibration.n_boundaries != region_arrays.n_boundaries:
+        raise ValueError(
+            f"calibration has {calibration.n_boundaries} boundaries but region_arrays has "
+            f"{region_arrays.n_boundaries}; they must address the same partition."
+        )
     n_loci = len(multi_loci)
     r_idx, r_lid, r_w = region_locus_shares(region_arrays, multi_loci, n_loci)
     e_idx, e_lid, e_w = boundary_locus_shares(region_arrays, (r_idx, r_lid, r_w), n_loci)

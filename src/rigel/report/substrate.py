@@ -170,8 +170,8 @@ def load_substrate(output_dir: str | Path) -> ReportSubstrate:
             "last). Point `rigel report` at a completed `rigel quant` output directory."
         )
     try:
-        summary = json.loads(summary_path.read_text())
-    except (OSError, json.JSONDecodeError) as exc:
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise SubstrateError(f"Could not parse {summary_path}: {exc}") from exc
     if not isinstance(summary, dict):
         raise SubstrateError(f"{summary_path} is not a summary: it holds no mapping")
@@ -186,7 +186,7 @@ def load_substrate(output_dir: str | Path) -> ReportSubstrate:
     reader = SummaryReader(summary)
     for name in SUMMARY_KEYS:
         reader[name]
-    missing = [name for name in REPORT_TABLES if not (output_dir / name).exists()]
+    missing = [name for name in REPORT_TABLES if not (output_dir / name).is_file()]
     if missing:
         raise SubstrateError(f"{output_dir} lacks {missing}, which every `rigel quant` run writes")
     return ReportSubstrate(output_dir=output_dir, summary=summary)

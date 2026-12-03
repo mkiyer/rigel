@@ -648,6 +648,8 @@ class AbundanceEstimator:
         )
         # Drop the synthetic spans (they are the nascent table's rows)
         df = df[~is_synthetic].reset_index(drop=True)
+        for col in df.select_dtypes(include="category").columns:
+            df[col] = df[col].cat.remove_unused_categories()
         # Sort by transcript_id for deterministic output
         df = df.sort_values("transcript_id").reset_index(drop=True)
         return df
@@ -721,6 +723,8 @@ class AbundanceEstimator:
                 "tpm": _tpm(columns["count"], columns["effective_length"]),
             }
         )
+        for col in df.select_dtypes(include="category").columns:
+            df[col] = df[col].cat.remove_unused_categories()
         # Sort by gene_id for deterministic output
         return df.sort_values("gene_id").reset_index(drop=True)
 
@@ -753,7 +757,19 @@ class AbundanceEstimator:
         is_synthetic = t_df["is_synthetic"].values
 
         if not is_synthetic.any():
-            return pd.DataFrame(columns=list(_NASCENT_COLUMNS))
+            return pd.DataFrame(
+                {
+                    "nascent_id": pd.Series(dtype="object"),
+                    "effective_length": pd.Series(dtype=np.float64),
+                    "em_effective_length": pd.Series(dtype=np.float64),
+                    "locus_id": pd.Series(dtype=np.int32),
+                    "count": pd.Series(dtype=np.float64),
+                    "n_annotated": pd.Series(dtype=np.int64),
+                    "count_annotated": pd.Series(dtype=np.float64),
+                    "tpm_total_rna": pd.Series(dtype=np.float64),
+                },
+                columns=list(_NASCENT_COLUMNS),
+            )
 
         t_total = self.t_counts.sum(axis=1)
         # The span → named-by aggregation once (span_t_index is in the index schema)
@@ -789,6 +805,8 @@ class AbundanceEstimator:
             },
             columns=list(_NASCENT_COLUMNS),
         )
+        for col in df.select_dtypes(include="category").columns:
+            df[col] = df[col].cat.remove_unused_categories()
         return df.sort_values("nascent_id").reset_index(drop=True)
 
     # ------------------------------------------------------------------
@@ -822,7 +840,27 @@ class AbundanceEstimator:
             Exposure-adjusted EM effective length for the locus gDNA component.
         """
         if not self.locus_results:
-            return pd.DataFrame(columns=list(_LOCI_COLUMNS))
+            return pd.DataFrame(
+                {
+                    "locus_id": pd.Series(dtype=np.int64),
+                    "locus_span_bp": pd.Series(dtype=np.int64),
+                    "n_transcripts": pd.Series(dtype=np.int64),
+                    "n_nascent": pd.Series(dtype=np.int64),
+                    "n_genes": pd.Series(dtype=np.int64),
+                    "n_em_fragments": pd.Series(dtype=np.int64),
+                    "count_unambig": pd.Series(dtype=np.float64),
+                    "count_annotated": pd.Series(dtype=np.float64),
+                    "count_nascent": pd.Series(dtype=np.float64),
+                    "count_gdna": pd.Series(dtype=np.float64),
+                    "count": pd.Series(dtype=np.float64),
+                    "fraction_gdna": pd.Series(dtype=np.float64),
+                    "count_gdna_prior": pd.Series(dtype=np.float64),
+                    "count_rna_prior": pd.Series(dtype=np.float64),
+                    "has_gdna": pd.Series(dtype=bool),
+                    "gdna_em_effective_length": pd.Series(dtype=np.float64),
+                },
+                columns=list(_LOCI_COLUMNS),
+            )
 
         t_total = self.t_counts.sum(axis=1)
         t_unambig = self.unambig_counts.sum(axis=1)
