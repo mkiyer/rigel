@@ -3,7 +3,7 @@ channels:
   - conda-forge
   - bioconda
 dependencies:
-  # - python>=3.13
+  - python>=3.12
   - pyyaml>=6.0
   - numpy>=2.4
   - pandas>=3.0
@@ -11,7 +11,7 @@ dependencies:
   - pyarrow>=23
   # bioconda dependencies
   - htslib>=1.23
-  - pysam=0.23.2
+  - pysam>=0.22
   - samtools>=1.23
   - minimap2>=2.30
   - salmon
@@ -22,7 +22,8 @@ dependencies:
   - cxx-compiler
   - pkg-config
   - cmake>=3.15
-  - scikit-build-core
+  - ninja
+  - scikit-build-core>=0.12,<2
   - nanobind>=2.1
   # Optional: 'alignable' powers --alignable-zarr at index time. It is
   # not yet on PyPI / bioconda; install from a local checkout when you

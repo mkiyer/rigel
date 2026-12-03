@@ -47,6 +47,7 @@ for arg in "$@"; do
         --skip-conda-publish) AUTO_CONDA_PUBLISH=-1 ;;
         -h|--help)
             sed -n '2,20p' "$0"; exit 0 ;;
+        -*) die "Unknown option: $arg" ;;
         *) POSITIONAL+=("$arg") ;;
     esac
 done
@@ -58,6 +59,9 @@ TAG="v${VERSION}"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Version must be X.Y.Z (got: $VERSION)"
 
 cd "$(git rev-parse --show-toplevel)" || die "Not in a git repository"
+
+BRANCH=$(git rev-parse --abbrev-ref HEAD)
+[[ "$BRANCH" == "main" ]] || die "Must be on 'main' branch (currently on '${BRANCH}')"
 
 git tag -l "$TAG" | grep -q . || warn "Tag $TAG does not exist locally — did release.sh run?"
 
@@ -121,14 +125,22 @@ git --no-pager diff "$META"
 echo ""
 
 # ── Commit + push ────────────────────────────────────────────────────────
-read -rp "Commit and push conda recipe update to origin/main? (y/N) " answer
-if ! [[ "$answer" =~ ^[Yy]$ ]]; then
-    warn "Skipping git commit. Recipe is patched but uncommitted."
+if git diff --quiet "$META"; then
+    info "$META already carries sha256 ${SHA256}; nothing to commit"
 else
-    git add "$META"
-    git commit -m "Release ${TAG}: update conda sha256"
-    git push origin main
-    info "Pushed recipe update"
+    read -rp "Commit and push conda recipe update to origin/main? (y/N) " answer
+    if ! [[ "$answer" =~ ^[Yy]$ ]]; then
+        warn "Skipping git commit. Recipe is patched but uncommitted."
+    else
+        git add "$META"
+        if git diff --cached --quiet; then
+            info "No staged changes to commit"
+        else
+            git commit -m "Release ${TAG}: update conda sha256"
+            git push origin main
+            info "Pushed recipe update"
+        fi
+    fi
 fi
 
 # ── Optional: personal anaconda.org upload ───────────────────────────────

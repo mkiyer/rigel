@@ -11,17 +11,27 @@ import shutil
 import stat
 import subprocess
 import sys
+import tomllib
 
 import pytest
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+PYPROJECT = ROOT / "pyproject.toml"
 CMAKE_FILE = ROOT / "CMakeLists.txt"
 CONDA_META = ROOT / "conda" / "meta.yaml"
+CONDA_BUILD_SH = ROOT / "conda" / "build.sh"
 THIRD_PARTY_NOTICES = ROOT / "THIRD_PARTY_NOTICES.txt"
+CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 PUBLISH_WORKFLOW = ROOT / ".github" / "workflows" / "publish.yml"
 RELEASE_SH = ROOT / "scripts" / "publishing" / "release.sh"
+POST_RELEASE_SH = ROOT / "scripts" / "publishing" / "post_release.sh"
 CONDA_PUBLISH_SH = ROOT / "scripts" / "publishing" / "conda_publish.sh"
+
+_checkout_only = pytest.mark.skipif(
+    not PUBLISH_WORKFLOW.exists(),
+    reason="checkout-only: .github/ is excluded from the source distribution",
+)
 
 HTSLIB_1_21_SHA256 = "84b510e735f4963641f26fd88c8abdee81ff4cb62168310ae716636aac0f1823"
 
@@ -163,11 +173,60 @@ def test_conda_meta_includes_third_party_notices_license_file():
     assert "macOS wheels" not in libdeflate_line
 
 
+def test_conda_meta_matches_pyproject_version_and_runtime_deps():
+    pyproject = tomllib.loads(PYPROJECT.read_text())
+    meta_text = CONDA_META.read_text()
+    meta = _load_conda_meta()
+
+    version_match = re.search(r'\{%\s*set\s+version\s*=\s*"([^"]+)"\s*%\}', meta_text)
+    assert version_match is not None
+    assert version_match.group(1) == pyproject["project"]["version"]
+
+    def _norm(spec: str) -> str:
+        return re.sub(r"\s+", "", spec).lower()
+
+    pyproject_deps = {_norm(d) for d in pyproject["project"]["dependencies"]}
+    conda_run = {_norm(d) for d in meta["requirements"]["run"]}
+    assert pyproject_deps <= conda_run, (
+        f"conda/meta.yaml missing runtime deps from pyproject.toml: {sorted(pyproject_deps - conda_run)}"
+    )
+    assert _norm(f"python{pyproject['project']['requires-python']}") in conda_run
+    assert {"rigel", "rigel.native", "rigel.calibration"} <= set(meta["test"]["imports"])
+    assert "rigel --version" in meta["test"]["commands"]
+
+
 # ---------------------------------------------------------------------------
-# .github/workflows/publish.yml
+# .github/workflows/ci.yml & publish.yml
 # ---------------------------------------------------------------------------
 
 
+@_checkout_only
+def test_ci_workflow_installs_ninja_and_runs_ruff():
+    workflow = yaml.safe_load(CI_WORKFLOW.read_text())
+    steps = workflow["jobs"]["test"]["steps"]
+    runs = "\n".join(s.get("run", "") for s in steps)
+    assert "ninja" in runs
+    assert "ruff check" in runs
+    assert "ruff format --check" in runs
+
+
+@_checkout_only
+def test_publish_workflow_verifies_tag_matches_pyproject_version():
+    workflow = yaml.safe_load(PUBLISH_WORKFLOW.read_text())
+    steps = workflow["jobs"]["sdist"]["steps"]
+    verify = next(
+        (
+            s
+            for s in steps
+            if "pyproject.toml" in s.get("run", "") and "GITHUB_REF_NAME" in s.get("run", "")
+        ),
+        None,
+    )
+    assert verify is not None
+    assert "refs/tags/v" in verify.get("if", "")
+
+
+@_checkout_only
 def test_publish_workflow_linux_htslib_verifies_sha256_and_enables_libdeflate():
     workflow = yaml.safe_load(PUBLISH_WORKFLOW.read_text())
     steps = workflow["jobs"]["wheels"]["steps"]
@@ -199,11 +258,38 @@ def test_publish_workflow_linux_htslib_verifies_sha256_and_enables_libdeflate():
 
 
 def test_publishing_scripts_pass_bash_syntax_check():
-    for script in (RELEASE_SH, CONDA_PUBLISH_SH):
+    for script in (RELEASE_SH, POST_RELEASE_SH, CONDA_PUBLISH_SH, CONDA_BUILD_SH):
         res = subprocess.run(
             ["bash", "-n", str(script)], check=False, capture_output=True, text=True
         )
         assert res.returncode == 0, f"{script.name} failed bash -n:\n{res.stderr}"
+
+
+def test_post_release_refuses_unknown_flag_and_non_main_branch(tmp_path):
+    res = subprocess.run(
+        ["bash", str(POST_RELEASE_SH), "--bogus", "0.8.2"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode != 0
+    assert "Unknown option" in res.stderr
+
+    repo = tmp_path / "repo"
+    _init_git_repo(repo, branch="feature")
+    (repo / "README.md").write_text("hi\n")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-m", "init")
+    res = subprocess.run(
+        ["bash", str(POST_RELEASE_SH), "0.8.2"],
+        cwd=repo,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode != 0
+    assert "main" in res.stderr
 
 
 def _setup_conda_publish_repo(

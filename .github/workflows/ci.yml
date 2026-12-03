@@ -34,12 +34,17 @@ jobs:
 
       - name: Install system dependencies
         run: |
-          conda install -y htslib samtools minimap2 scikit-build-core nanobind cmake
+          conda install -y htslib samtools minimap2 scikit-build-core nanobind cmake ninja
 
       - name: Install package with dev extras
         run: |
           pip install --no-build-isolation -ve ".[dev]"
 
+      - name: Lint and format check
+        run: |
+          ruff check src/ tests/ scripts/
+          ruff format --check src/ tests/
+
       - name: Run tests
         run: |
-          pytest tests/ -x -q --tb=short
+          pytest tests/ -q --tb=short

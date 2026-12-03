@@ -14,10 +14,17 @@ import pathlib
 import re
 import sys
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CLAUDE = ROOT / "CLAUDE.md"
 SCRIPTS = ROOT / "scripts"
 DESIGN_DIR = SCRIPTS / "design"
+
+_checkout_only = pytest.mark.skipif(
+    not CLAUDE.exists(),
+    reason="checkout-only: CLAUDE.md is excluded from the source distribution",
+)
 
 #: rows look like ``| `design/policy_benchmark.py` | … |``
 _ROW = re.compile(r"`design/([a-z0-9_]+\.py)`")
@@ -29,7 +36,11 @@ ON_DISK = frozenset(
     for p in DESIGN_DIR.glob("*.py")
     if p.name != "__init__.py" and not p.name.startswith("_")
 )
-IN_TABLE = frozenset(_ROW.findall(CLAUDE.read_text()))
+
+
+def _in_table() -> frozenset[str]:
+    return frozenset(_ROW.findall(CLAUDE.read_text()))
+
 
 SIM_DIR = SCRIPTS / "sim"
 
@@ -91,18 +102,20 @@ def test_every_instrument_imports():
     )
 
 
+@_checkout_only
 def test_every_instrument_is_in_the_index():
     """Every instrument on disk has a row in `CLAUDE.md`'s table."""
-    missing = sorted(ON_DISK - IN_TABLE)
+    missing = sorted(ON_DISK - _in_table())
     assert not missing, (
         f"{len(missing)} instruments are not in CLAUDE.md's table: {missing}. Add a row describing WHAT "
         f"QUESTION IT ANSWERS, or delete the file."
     )
 
 
+@_checkout_only
 def test_the_index_does_not_point_at_ghosts():
     """Every row in `CLAUDE.md`'s table names a file that exists."""
-    ghosts = sorted(IN_TABLE - ON_DISK)
+    ghosts = sorted(_in_table() - ON_DISK)
     assert not ghosts, (
         f"CLAUDE.md's table has rows for files that do not exist: {ghosts}. A reader who trusts the table "
         f"goes looking for an instrument that was deleted."
@@ -160,7 +173,8 @@ def test_every_instrument_says_what_it_is_for():
     )
 
 
+@_checkout_only
 def test_the_index_is_not_vacuous():
     """If the row regex matched nothing, every test above would pass while checking nothing."""
-    assert IN_TABLE, "no rows parsed from CLAUDE.md — the table format moved"
+    assert _in_table(), "no rows parsed from CLAUDE.md — the table format moved"
     assert ON_DISK, "no instruments found — DESIGN_DIR moved"
