@@ -34,6 +34,12 @@ unchanged. Measured on an ENCODE K562 total RNA library of 81 million read pairs
 - **Compact annotation index and scorer/partition trimming:** `AnnotationPass` replaces its per-pair hash map with a
   compact `FragIdIndex`, `LocusPartition` drops dead `splice_type` and skips annotation arrays when `--annotated-bam`
   is off, `StreamingScorer` trims slack capacity, and `schedule_loci` weights loci by candidate count.
+- **Calibration reads its tilt integrals back across its refits** (bit-identical). A λ row's exact tilt integral reads
+  only the slot's counts and reference composition, κ, the lattice and the delivered RNA level row, none of which the
+  refits change, so one cache per calibration keeps each slot's inputs and its rows and the later sweeps read them
+  back where the inputs are the kept ones bit for bit. On K562 at 81 M pairs the sweep takes 282 s instead of 510 and
+  the run 35:02 instead of 38:41; at 10 M with the scan on one thread, 150 s instead of 259. The kept rows (896 MiB at
+  81 M) are mapped apart from the heap and unmapped when calibration ends; no run's peak moves.
 
 ### Fixed
 

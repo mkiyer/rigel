@@ -506,6 +506,14 @@ alone) and the delivered message rows. It never reads the spliced mass.
   (`_solve_impl.testing`'s `transfer_prepare`, `transfer_pass`, `transfer_solve`; `tests/calibration/_transfer_harness.py`).
 - **Every sweep runs the whole layer**, which reads observations, geometry and the library, never a belief or the
   landscape; a refit's messages equal the last refit's and are recomputed, never cached.
+- **The final solve's tilt integrals are kept across the refits** (`native/tilt_cache.h`, one `TiltCache` per
+  `calibrate._solve`). A λ row's integral (`gk7_integrate`) reads the slot's counts and reference composition, κ, the
+  lattice and the delivered RNA level row; the gDNA arm, the composition and intron rows and the no-RNA atom join the
+  row after it. So the refits on one lattice integrate the same rows again, which was three of the five sweeps'
+  integration. The cache keeps each slot's inputs and its rows, and the final solve reads a row back only where the
+  slot's inputs are the kept ones bit for bit; a sweep on another lattice or κ empties it. Its storage is mapped per
+  worker and unmapped whole when calibration ends (`TRAPS: freed-is-not-returned`). The answer is the same bits with
+  or without it (`tests/calibration/test_tilt_cache.py`).
 - **The one contract**: a message may use the destination's constants and observations, never its belief
   (`TRAPS: a-message-from-the-destinations-belief`); a recipient may only widen an arriving claim by its own counts. The
   kernel builds each row from the source's claim and what the source holds, so this holds by construction.

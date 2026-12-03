@@ -426,6 +426,17 @@ struct Scratch {
     double atom_logodds = rigel::NEG_INF;  // the last solve's log posterior odds of the atom against the lattice
 };
 
+// A slot's λ rows' tilt integrals kept from an earlier solve of the same inputs (`tilt_cache.h`): per row, whether it is
+// kept, and if so `gk7_integrate`'s result. `solve_slot` reads a kept row back and keeps each row it integrates.
+struct RowStore {
+    double* val = nullptr;       // (K, 4): peak, mass, m_pos, m_neg
+    uint8_t* state = nullptr;    // (K,): KEPT | FINITE | CONVERGED
+    uint8_t* splits = nullptr;   // (K,): the bisections the row took
+    int64_t* tally = nullptr;    // rows read back, this sweep, this worker
+    int64_t* fresh = nullptr;    // rows integrated and kept, this sweep, this worker
+    static constexpr uint8_t KEPT = 1, FINITE = 2, CONVERGED = 4;
+};
+
 inline double delivered_log_scale(const Delivered& row) {
     if (!(row.total > 0.0 && row.opportunity > 0.0 && row.rho_ref > 0.0)) return NEG_INF;
     return (std::log(row.total) - std::log(row.opportunity)) - std::log(row.rho_ref);
@@ -1253,7 +1264,7 @@ inline void compose(double f_g, double w_pos, bool ap, bool an, double& f_pos, d
 
 // one slot, solved: the cube, one posterior over it, the read-out
 inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& fg_out, double& fp_out, double& fn_out,
-                       double& vg_out) {
+                       double& vg_out, RowStore* kept = nullptr) {
     const bool ambig = s.ap && s.an;
     const int K = g.K, C = g.columns(ambig);
     const bool has_delivered = s.row != nullptr && (s.row->pos != nullptr || s.row->neg != nullptr);
@@ -1368,7 +1379,34 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
 
                         double r_peak = NEG_INF, r_z = 0.0, r_mp = 0.0, r_mn = 0.0;
                         if (std::isfinite(c_k)) {
-                            const GKResult gk = gk7_integrate(g, s, n, var, half_log_var, k, log_sr, S.tilt);
+                            GKResult gk;
+                            if (kept != nullptr && (kept->state[k] & RowStore::KEPT)) {
+                                const uint8_t st = kept->state[k];
+                                const double* v = kept->val + 4 * static_cast<size_t>(k);
+                                gk.finite = st & RowStore::FINITE;
+                                gk.converged = st & RowStore::CONVERGED;
+                                gk.splits_used = kept->splits[k];
+                                gk.peak = v[0];
+                                gk.mass = v[1];
+                                gk.m_pos = v[2];
+                                gk.m_neg = v[3];
+                                // the count a fresh integral would make (`gk7_integrate`)
+                                if (gk.finite && !gk.converged) ++S.tilt.unconverged_rows;
+                                ++*kept->tally;
+                            } else {
+                                gk = gk7_integrate(g, s, n, var, half_log_var, k, log_sr, S.tilt);
+                                if (kept != nullptr) {
+                                    double* v = kept->val + 4 * static_cast<size_t>(k);
+                                    v[0] = gk.peak;
+                                    v[1] = gk.mass;
+                                    v[2] = gk.m_pos;
+                                    v[3] = gk.m_neg;
+                                    kept->splits[k] = static_cast<uint8_t>(gk.splits_used);
+                                    kept->state[k] = RowStore::KEPT | (gk.finite ? RowStore::FINITE : 0) |
+                                                     (gk.converged ? RowStore::CONVERGED : 0);
+                                    ++*kept->fresh;
+                                }
+                            }
                             if (gk.finite) {
                                 r_peak = gk.peak + base;
                                 r_z = gk.mass;

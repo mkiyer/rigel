@@ -68,6 +68,7 @@ from .strand_balance import StrandBalance, fit_strand_balance
 from .substrate import CalibrationSubstrate
 from .sweep import chain_boundary_deconv, chain_region_deconv, solve_chain
 from ..config import CONSTANTS
+from ..native import TiltCache
 from ..types import Strand
 
 if TYPE_CHECKING:
@@ -393,6 +394,7 @@ def _sweep(
     *,
     presence: np.ndarray | None = None,
     atom_out: np.ndarray | None = None,
+    tilt_cache=None,
 ):
     """One sweep of the chain from ``belief`` under the composition prior ``prior`` (``None``: the prior-free pass).
 
@@ -442,10 +444,13 @@ def _sweep(
         diagnostics=diagnostics,
         atom=atom,
         atom_out=atom_out,
+        tilt_cache=tilt_cache,
     )
 
 
-def _solve_with_no_rna(s: _SweepInputs, initial, landscape, diagnostics: SweepDiagnostics | None):
+def _solve_with_no_rna(
+    s: _SweepInputs, initial, landscape, diagnostics: SweepDiagnostics | None, tilt_cache
+):
     """The final solve, under the no-RNA hypothesis (:mod:`.rna_presence`): an object holds RNA with its annotation
     class's probability ε, and otherwise every unspliced fragment it holds is gDNA.
 
@@ -463,7 +468,7 @@ def _solve_with_no_rna(s: _SweepInputs, initial, landscape, diagnostics: SweepDi
     )
     eligible = solved & ~certified(s.chain, s.statics, s.geometry)
     if not eligible.any():
-        return _sweep(s, initial, landscape, diagnostics)
+        return _sweep(s, initial, landscape, diagnostics, tilt_cache=tilt_cache)
     log_odds = np.full(int(s.chain.n_slots), np.nan)
     _sweep(
         s,
@@ -472,6 +477,7 @@ def _solve_with_no_rna(s: _SweepInputs, initial, landscape, diagnostics: SweepDi
         None,
         presence=np.where(eligible, 0.5, 1.0),
         atom_out=log_odds,
+        tilt_cache=tilt_cache,
     )
     presence = fit_presence(presence_class(s.chain, s.statics), eligible, log_odds)
     held = presence[presence < 1.0]
@@ -484,7 +490,7 @@ def _solve_with_no_rna(s: _SweepInputs, initial, landscape, diagnostics: SweepDi
         float(held.min()) if held.size else 1.0,
         float(held.max()) if held.size else 1.0,
     )
-    return _sweep(s, initial, landscape, diagnostics, presence=presence)
+    return _sweep(s, initial, landscape, diagnostics, presence=presence, tilt_cache=tilt_cache)
 
 
 def _solve(s: _SweepInputs, diagnostics: SweepDiagnostics | None):
@@ -497,15 +503,18 @@ def _solve(s: _SweepInputs, diagnostics: SweepDiagnostics | None):
     over-confident region cannot resist the prior, and solve again with the landscape as ψ's gDNA arm. Each refit's
     landscape starts the next one's E-step. The messages never read the prior, so on the same grid every refit
     recomputes the same messages; caching them would hold memory through calibration behind a key that must name
-    every input the layer reads. Phase 3 solves once more under the last landscape with the no-RNA hypothesis
-    (:func:`_solve_with_no_rna`), and its belief is the answer.
+    every input the layer reads. The final solve's tilt integrals are kept instead: a λ row's integral reads none of
+    what a refit changes, and one :class:`~rigel.native.TiltCache` for the whole calibration reads a slot's rows back
+    where its inputs are the kept ones bit for bit. Phase 3 solves once more under the last landscape with the no-RNA
+    hypothesis (:func:`_solve_with_no_rna`), and its belief is the answer.
 
     The landscape is ``None`` if no refit fitted one. The even-odds sweep uses the last fitted landscape directly.
     Each sweep reads the same initial belief and returns new arrays. Only the answer fills ``diagnostics``."""
     initial = _init_belief(s)
+    tilt_cache = TiltCache()
     landscape: DensityLandscape | None = None
     for it in range(int(s.config.calib_refit_iters)):
-        belief = _sweep(s, initial, landscape, None)
+        belief = _sweep(s, initial, landscape, None, tilt_cache=tilt_cache)
         fitted = _fit_gdna_hyperprior(
             s.chain,
             belief,
@@ -524,7 +533,7 @@ def _solve(s: _SweepInputs, diagnostics: SweepDiagnostics | None):
             s.config.calib_refit_iters,
             landscape.n_train,
         )
-    return _solve_with_no_rna(s, initial, landscape, diagnostics), landscape
+    return _solve_with_no_rna(s, initial, landscape, diagnostics, tilt_cache), landscape
 
 
 def _result(

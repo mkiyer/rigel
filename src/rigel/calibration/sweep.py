@@ -138,6 +138,7 @@ def solve_chain(
     diagnostics: SweepDiagnostics | None = None,
     atom: np.ndarray | None = None,
     atom_out: np.ndarray | None = None,
+    tilt_cache=None,
 ) -> RegionBelief:
     """One forward-backward sweep over the chain; returns the resolved :class:`RegionBelief`.
 
@@ -178,6 +179,11 @@ def solve_chain(
     array of the caller's, is written at every solved slot with the atom's log posterior odds against the lattice
     (``−inf`` where the slot has none): the prior odds times the slot's Bayes factor for "no RNA". A slot the sweep
     does not solve is left as it was.
+
+    ``tilt_cache`` is the calibration's :class:`~rigel.native.TiltCache`, or ``None``. A λ row's tilt integral reads the
+    slot's counts, its reference composition, κ, the lattice and its delivered RNA level row, and none of what the refits
+    change, so a slot whose inputs a previous sweep on this lattice kept bit for bit reads its rows back instead of
+    integrating them again. The answer is the same bits with or without it.
     """
     kappa = float(strand.rna_sense_frac)
     disc = strand_discriminability(kappa, float(strand.n_observations))
@@ -221,8 +227,16 @@ def solve_chain(
         atom=None if atom is None else np.ascontiguousarray(atom, np.float64),
         out_atom=atom_out,
         diagnostics=buffers,
+        tilt_cache=tilt_cache,
         n_threads=int(n_threads),
     )
+    if tilt_cache is not None:
+        logger.debug(
+            "calibration sweep: %d tilt rows read back, %d integrated and kept (%.0f MiB)",
+            tilt_cache.rows_reused,
+            tilt_cache.rows_computed,
+            tilt_cache.nbytes / 2**20,
+        )
     n_owned = np.array([b.stop - b.start for b in blocks], np.int64)
     n_unconv = int(res["tilt_unconverged"])
     if n_unconv > 0:

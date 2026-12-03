@@ -200,6 +200,11 @@ fixed the conda build only. What is left, in order:
    - the sampled repair searches in phases, not once per stranded fragment;
    - the giant locus's solve runs on all its threads (2026-12-01): 440 s instead of 882 at 81 M pairs.
 
+   The exact tilt integral (issue #106, 2026-12-02) made calibration's sweep the run's largest single stage: 510 s of
+   main's 38:41 sampled run at 81 M pairs. Its refits integrated each slot's tilt rows again on inputs they do not
+   change, and now read them back (2026-12-02, bit-identical): the sweep 282 s, the run 35:02, the kept rows
+   896 MiB, unmapped when calibration ends.
+
    What is left, measured at 8 threads, in order:
    - **The transcript frame itself** (2.5 GB on the K562 index). The junction-cap fit's frame is now built and read a
      block of transcripts at a time (2026-12-01, bit-identical): the run's peak falls 9.6 → 6.1 GiB at 2 M pairs and

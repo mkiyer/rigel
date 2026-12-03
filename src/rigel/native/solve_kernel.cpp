@@ -32,6 +32,7 @@
 #include "constants.h"
 #include "ndarray_util.h"
 #include "psi_kernel.h"
+#include "tilt_cache.h"
 #include "solve_bindings.h"
 #include "thread_pool.h"
 #include "transfer_kernel.h"
@@ -190,6 +191,7 @@ struct Sweep {  // the whole chain and the call's settings, read-only
     // final solve reads it; the self-solve and the messages are the same with and without.
     const double* atom = nullptr;
     double* atom_out = nullptr;  // per solved slot, the atom's log posterior odds against the lattice, or nullptr
+    tilt_cache::TiltCache* tilt = nullptr;  // the calibration's kept tilt integrals, or nullptr: none kept
 };
 
 struct Outputs {  // written in place, the owned slots of each block
@@ -223,6 +225,7 @@ struct Arena {
     ReceivedStore received[2];
     CubeStore cube;
     std::unique_ptr<Scratch> S;  // transfer_rows' scratch, built for K
+    int tid = 0;  // the worker this arena belongs to
     P::Scratch psi;
 
     void size(int n, int K_) {
@@ -442,7 +445,9 @@ void final_solve(const Sweep& W, const Block& b, Arena& A, const P::Rows& delive
         P::SlotInputs in = slot_inputs(W, b, A, i, A.row_ptr[i], row);
         in.intron_at_one = A.intron_at_one[i];
         if (W.atom) in.atom = W.atom[at];
-        P::solve_slot(*W.grid, in, A.psi, f_g, f_p, f_n, v_g);
+        P::RowStore* kept = W.tilt != nullptr && row != nullptr && in.ap && in.an ? W.tilt->rows_for(at, in, A.tid)
+                                                                                 : nullptr;
+        P::solve_slot(*W.grid, in, A.psi, f_g, f_p, f_n, v_g, kept);
         if (W.atom_out) W.atom_out[at] = A.psi.atom_logodds;
         out.fpos[at] = std::clamp(f_p, 0.0, 1.0);
         out.fneg[at] = std::clamp(f_n, 0.0, 1.0);
@@ -580,7 +585,8 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
                       nb::ndarray<int64_t, nb::ndim<2>, nb::c_contig> blocks, double kappa, double disc, Vec lam,
                       int n_tilt, int policy, double rho_gdna, double rho_rna, bool split_live, nb::object gdna,
                       nb::object background, Vec out_fpos, Vec out_fneg, Vec out_fg, Vec out_var, BoolVec out_has_composition,
-                      nb::object atom, nb::object out_atom, nb::object diagnostics, int n_threads) {
+                      nb::object atom, nb::object out_atom, nb::object diagnostics, int n_threads,
+                      nb::object kept) {
     const int64_t n = static_cast<int64_t>(free_pos.shape(0));
     check_grid(lam, "solve_blocks");
     const int K = static_cast<int>(lam.shape(0));
@@ -712,10 +718,13 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
                               route_rate_hi.data(), eff_gdna.data(), eff_rna.data()},
                   left.data(), right.data(), Belief{belief_fpos.data(), belief_fneg.data(), belief_fg.data()},
                   kappa, disc, lam.data(), K, policy, rho_gdna, rho_rna, split_live, &grid, want_capture, bg_ptr,
-                  per_slot(atom), per_slot(out_atom)};
+                  per_slot(atom), per_slot(out_atom),
+                  kept.is_none() ? nullptr : nb::cast<tilt_cache::TiltCache*>(kept)};
     std::vector<BlockResult> results(B);
     const int T = pool_threads(n_threads, B);
     std::vector<Arena> arenas(T);
+    for (int t = 0; t < T; ++t) arenas[t].tid = t;
+    if (W.tilt != nullptr) W.tilt->begin(lam.data(), K, kappa, n, T);
     run_tasks(T, B, [&](int64_t q, int tid) {
         solve_one_block(W, bl[3 * q], bl[3 * q + 1], bl[3 * q + 2], out, arenas[tid], results[q]);
     });
@@ -742,13 +751,25 @@ NB_MODULE(_solve_impl, m) {
           nb::arg("gdna").none(), nb::arg("background").none(), nb::arg("out_fpos").noconvert(),
           nb::arg("out_fneg").noconvert(), nb::arg("out_fg").noconvert(), nb::arg("out_var").noconvert(),
           nb::arg("out_has_composition").noconvert(), nb::arg("atom").none(), nb::arg("out_atom").none(),
-          nb::arg("diagnostics").none(), nb::arg("n_threads"),
+          nb::arg("diagnostics").none(), nb::arg("n_threads"), nb::arg("tilt_cache").none() = nb::none(),
           "Solve every locus block of the chain — the introns' abundance rows, the self-solve, the own evidence, the "
           "message layer, the final solve, the write-back, the assertions' counts — on a pool of threads, one block at "
           "a time; the belief and `has_composition` written in place on the owned slots; the counts and the capture "
           "returned. `atom` is None or each slot's no-RNA atom, the log prior odds of gDNA whole against the lattice's "
           "reference mass (-inf: none), read by the final solve; `out_atom` is None or the array each solved slot's "
-          "log posterior odds of its atom are written to. Bit-identical at every thread count.");
+          "log posterior odds of its atom are written to. `tilt_cache` is None or the calibration's TiltCache, from which "
+          "the final solve reads back the tilt integrals of a slot whose inputs it has kept. Bit-identical at every "
+          "thread count, and with or without the cache.");
+    nb::class_<tilt_cache::TiltCache>(m, "TiltCache",
+                                      "One calibration's tilt integrals, kept across its sweeps on one lattice: each "
+                                      "slot's inputs and the λ rows it has integrated. Emptied by a sweep on another "
+                                      "lattice or κ; its memory returns to the system when it is dropped.")
+        .def(nb::init<>())
+        .def("clear", &tilt_cache::TiltCache::clear, "Empty the cache and return its memory.")
+        .def_prop_ro("rows_reused", &tilt_cache::TiltCache::rows_reused, "The last sweep's rows read back.")
+        .def_prop_ro("rows_computed", &tilt_cache::TiltCache::rows_computed,
+                     "The last sweep's rows integrated and kept.")
+        .def_prop_ro("nbytes", &tilt_cache::TiltCache::bytes, "The memory the cache has mapped.");
     m.def("psi_solve", &psi_solve, nb::arg("slots"), nb::arg("u_pos"), nb::arg("u_neg"), nb::arg("allow_pos"),
           nb::arg("allow_neg"), nb::arg("fg_ref"), nb::arg("fpos_ref"), nb::arg("fneg_ref"), nb::arg("kappa"),
           nb::arg("lam"), nb::arg("gdna").none(), nb::arg("row_logprior").none(), nb::arg("cube_slot"),

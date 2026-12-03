@@ -45,6 +45,7 @@ which fragments the sampled repair moves.
 - The sampled repair searches in phases.
 - A deep locus's EM runs on all its threads, its E-step two or four columns at a time.
 - The sampled repair holds a bit a candidate.
+- Calibration reads its tilt integrals back across its refits.
 
 Bar 1's stranded capture-ON 5 % row ships stated, at 9.29 % (0.8.0: 9.17 %). Next, in order: what is left of a deep
 library's memory and run time, in `docs/ROADMAP.md`'s order; then the capture model, developed with the owner. The
@@ -153,8 +154,8 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-**The working-tree baseline is 4,809 passed, 0 failed, 0 skipped, 4,809 collected on x86-64, and 4,665 passed,
-72 skipped, 4,737 collected on Apple Silicon** (full suite, 2026-12-02). The E-step's lane kernel exists only on x86,
+**The working-tree baseline is 4,841 passed, 0 failed, 0 skipped, 4,841 collected on x86-64, and 4,697 passed,
+72 skipped, 4,769 collected on Apple Silicon** (full suite, 2026-12-03). The E-step's lane kernel exists only on x86,
 so `tests/test_em_lanes.py` runs its width cases there and skips them on arm64. The adaptive quadrature comparisons
 emit three SciPy roundoff warnings, and the simulator's sharded tests can add fork DeprecationWarnings when a thread is
 alive. Any failure, or any other skip count, is a regression.

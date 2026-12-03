@@ -72,6 +72,7 @@ from ._em_impl import EM_CLASSES
 # -- The calibration solve: the sweep's block pipeline and ψ --------------------------------------
 from ._solve_impl import solve_blocks
 from ._solve_impl import psi_solve
+from ._solve_impl import TiltCache
 
 # one side's conserved cut share per cut (`effective_length._side_share`)
 from ._solve_impl import side_shares
@@ -127,5 +128,6 @@ __all__ = [
     "transfer_rows",
     # ψ
     "psi_solve",
+    "TiltCache",
     "side_shares",
 ]

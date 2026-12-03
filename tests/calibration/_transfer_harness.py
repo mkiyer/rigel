@@ -483,7 +483,7 @@ def capture_sweep_inputs(tmp_path_factory):
         calibrate_mod.solve_chain = orig
     assert grabbed, "the spy never fired"
     chain, statics, geometry, belief, region_arrays, kw = grabbed[0]
-    kw = {k: v for k, v in kw.items() if k not in ("policy", "diagnostics")}
+    kw = {k: v for k, v in kw.items() if k not in ("policy", "diagnostics", "tilt_cache")}
     return dict(
         args=(chain, statics, geometry, belief, region_arrays),
         kw=kw,
