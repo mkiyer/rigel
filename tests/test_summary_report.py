@@ -236,16 +236,16 @@ def test_the_schema_version_is_one_constant_the_writer_and_the_report_share(quan
     from rigel.report.substrate import SubstrateError, load_substrate
 
     pr, result, args, out, summary = quant_run
-    assert summary["schema_version"] == outputs.SUMMARY_SCHEMA_VERSION == 11
+    assert summary["schema_version"] == outputs.SUMMARY_SCHEMA_VERSION == 12
     load_substrate(out)
     bumped = tmp_path / "bumped"
     bumped.mkdir()
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(outputs, "SUMMARY_SCHEMA_VERSION", outputs.SUMMARY_SCHEMA_VERSION + 1)
         cli.write_quant_outputs(pr, result.index, bumped, args)
-        assert json.loads((bumped / "summary.json").read_text())["schema_version"] == 12
+        assert json.loads((bumped / "summary.json").read_text())["schema_version"] == 13
         load_substrate(bumped)
-        with pytest.raises(SubstrateError, match="schema 11"):
+        with pytest.raises(SubstrateError, match="schema 12"):
             load_substrate(out)
 
 
@@ -354,6 +354,7 @@ def test_the_calibration_block_is_the_library_scalars_the_manual_lists(quant_run
         "gdna_density_global",
         "gdna_bulk_density",
         "gdna_capture_weight",
+        "gdna_capture_baseline",
         "gdna_capture_saturation",
         "junction_capture_cap",
         "fraction_rna_sense",

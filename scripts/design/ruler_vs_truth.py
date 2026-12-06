@@ -76,11 +76,10 @@ from rigel.calibration.capture_eff_length import (  # noqa: E402
     fit_junction_cap,
     transcript_capture_eff_lengths,
 )
-from rigel.calibration.capture_efficiency import capture_efficiencies, visible_share, weighted  # noqa: E402
+from rigel.calibration.capture_efficiency import fit_capture_reading  # noqa: E402
 from rigel.calibration.diagnostics import CalibrationDiagnostics  # noqa: E402
-from rigel.calibration.landscape import fit_landscape  # noqa: E402
 from rigel.calibration.region_arrays import RegionArrays  # noqa: E402
-from rigel.calibration.region_chain import REGION  # noqa: E402
+from rigel.calibration.region_chain import BOUNDARY, REGION, on_object_axis  # noqa: E402
 from rigel.calibration.region_geometry import region_gdna_geometry  # noqa: E402
 from rigel.calibration.signature import RegionType, coarse_type_array  # noqa: E402
 from rigel.index import TranscriptIndex  # noqa: E402
@@ -287,58 +286,48 @@ def calibrate_condition(index, region_arrays, panel_dir: Path, condition: str, c
 
 def oracle_gdna_result(cal, region_arrays, panel_dir: Path, condition: str, inputs: dict):
     """The same result with the ruler's gDNA masses replaced by the certified truth per object, read by the
-    shipped reader under a landscape fitted on the truth and raised to the weight the truth gives (the visible share
-    of the true counts over the solve's chain, ``inputs`` being ``calibrate_condition``'s bundle): the ideal witness,
-    with no estimator noise."""
+    shipped reader on exact zero-variance truth counts: the ideal witness, with no estimator noise."""
+    from rigel.config import CONSTANTS
+
     truth = sibling("_oracle_arms.py").certified_gdna(panel_dir / "oracle_cache" / condition, inputs["scan_provenance"])
     m_reg, m_bnd = truth["region"], truth["boundary"]
-    chain, statics = inputs["chain"], inputs["statics"]
-    at = np.asarray(chain.kind) == REGION
-    idx = np.asarray(chain.obj_idx, dtype=np.int64)
-    booked = np.empty(at.shape[0])
-    booked[at] = m_reg[idx[at]]
-    booked[~at] = m_bnd[idx[~at]]
-    both = np.asarray(statics.free_pos, dtype=bool) & np.asarray(statics.free_neg, dtype=bool)
-    weight = visible_share(booked, region_gdna_geometry(inputs["geometry"])[0], ~both)
-    S = np.maximum(np.asarray(cal.gdna_region_eff_len, float), 1e-9)
+    chain = inputs["chain"]
+    mass_global = region_gdna_geometry(inputs["geometry"])[0]
+    obs_reg = on_object_axis(chain, mass_global, REGION, m_reg.shape[0])
+    obs_bnd = on_object_axis(chain, mass_global, BOUNDARY, m_bnd.shape[0])
+    S = np.asarray(cal.gdna_region_eff_len, float)
+    S_bnd = np.asarray(cal.gdna_boundary_eff_len, float)
     rtype = coarse_type_array(np.asarray(region_arrays.signature))
-    live = S > 1e-9
-    anchor = live & (m_reg <= 1e-12) & (rtype != RegionType.EXON)
-    ls = fit_landscape(
-        m_reg[live],
-        np.maximum(m_reg[live], 1.0),
-        S[live],
-        np.zeros(int(live.sum())),
-        anchor=anchor[live],
+    ig = (rtype == RegionType.INTERGENIC) & (S > CONSTANTS.calibration.opportunity_floor)
+    ig_support = float(S[ig].sum())
+    ig_count = float(m_reg[ig].sum())
+    bulk = (
+        (ig_count + CONSTANTS.calibration.background_rate_shape) / ig_support
+        if ig_support > 0.0 and ig_count >= CONSTANTS.calibration.background_rate_shape
+        else None
     )
-    # the reader takes the true supports, as calibrate does: a region with none reads 1
-    reading = (
-        None
-        if ls is None
-        else weighted(
-            capture_efficiencies(
-                ls,
-                m_reg,
-                np.asarray(cal.gdna_region_eff_len, float),
-                m_bnd,
-                np.asarray(cal.gdna_boundary_eff_len, float),
-            ),
-            weight,
-        )
+    reading, _ = fit_capture_reading(
+        region_arrays.signature,
+        m_reg,
+        S,
+        obs_reg,
+        np.zeros_like(m_reg, dtype=np.float64),
+        m_bnd,
+        S_bnd,
+        obs_bnd,
+        np.zeros_like(m_bnd, dtype=np.float64),
     )
     return dataclasses.replace(
         cal,
         count_gdna_region=m_reg,
         count_gdna_boundary=m_bnd,
-        gdna_bulk_density=None if reading is None else reading.bulk_density,
-        gdna_capture_weight=weight,
-        gdna_capture_saturation=1.0 if reading is None else reading.saturation,
-        gdna_capture_efficiency_region=(
-            np.ones(m_reg.shape[0]) if reading is None else reading.efficiency_region
-        ),
-        gdna_capture_efficiency_boundary=(
-            np.ones(m_bnd.shape[0]) if reading is None else reading.efficiency_boundary
-        ),
+        gdna_bulk_density=bulk,
+        gdna_capture_weight=reading.weight,
+        gdna_capture_baseline=reading.baseline,
+        gdna_capture_saturation=reading.saturation,
+        gdna_capture_efficiency_region=reading.efficiency_region,
+        gdna_capture_efficiency_boundary=reading.efficiency_boundary,
+        gdna_capture_resolved_region=reading.resolved_region,
     )
 
 
@@ -425,9 +414,11 @@ def headline(d, measured, truth: Truth) -> dict:
 
 
 def _fmt_capture(cal) -> str:
-    if cal.gdna_bulk_density is None:
+    if cal.gdna_capture_weight <= 0.0:
         return "None (factor 1 everywhere)"
-    return f"bulk {cal.gdna_bulk_density:.3e}/bp, saturation {cal.gdna_capture_saturation:.4g}× the bulk"
+    enr = cal.gdna_capture_saturation / cal.gdna_capture_baseline
+    bulk = "none" if cal.gdna_bulk_density is None else f"{cal.gdna_bulk_density:.3e}/bp"
+    return f"weight {cal.gdna_capture_weight:.3f}, enrichment {enr:.4g}× (bulk {bulk})"
 
 
 def run_condition(index, region_arrays, index_dir, panel_dir, condition, config, arms, min_frags):
@@ -566,8 +557,8 @@ def run_sweep(args, index, region_arrays, index_dir, panel_dir, config, arms) ->
         cal = factors["shipped"][1]
         ref = (
             "None"
-            if cal.gdna_bulk_density is None
-            else f"10^{np.log10(cal.gdna_bulk_density):+.2f}"
+            if cal.gdna_capture_weight <= 0.0
+            else f"{cal.gdna_capture_saturation / cal.gdna_capture_baseline:.3g}×"
         )
         cells = []
         for n in names:
@@ -742,8 +733,9 @@ def footprint_gdna_length(region_arrays, block: tuple, gdna_fl_pmf) -> float:
         gdna_frac_region=z, rna_pos_frac_region=z,
         rna_neg_frac_region=z, gdna_frac_boundary=ez, rna_pos_frac_boundary=ez, rna_neg_frac_boundary=ez,
         gdna_density_global=0.0, gdna_bulk_density=None, gdna_capture_weight=1.0,
-        gdna_capture_saturation=1.0,
+        gdna_capture_baseline=1.0, gdna_capture_saturation=1.0,
         gdna_capture_efficiency_region=np.ones(n), gdna_capture_efficiency_boundary=np.ones(ne),
+        gdna_capture_resolved_region=np.ones(n, dtype=bool),
         rna_sense_frac=0.5,
         n_regions=n, n_boundaries=ne, n_sj=0,
     )

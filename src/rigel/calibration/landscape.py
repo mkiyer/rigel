@@ -1,9 +1,9 @@
 """The landscape: the population hyperprior on one component's density, ``P(log ρ_c)``.
 
 It is fitted from a previous solve's deconvolved mass for one component and fed to that component's ψ arm on the
-re-solve. The census (:func:`census`, :func:`split_basins`) splits the fitted density into basins; the capture reader
-(``capture_efficiency``) takes the gDNA landscape's largest basin as the bulk and every basin above it as the
-enriched spectrum. Layer 5.
+re-solve. The capture reader (``capture_efficiency``) reads the post-solve Poisson-mixture NPMLE
+(:func:`fit_npmle_landscape`) with continuous EM atom refinement and tests it against the converged negative-binomial
+null (:func:`negbin_profile_ll_rows`). Layer 5.
 
 The estimator is component-agnostic arithmetic on ``(count, mass, eff)``; which objects train it and what an anchor
 means are the caller's. A component's density is typically a sharp mass plus a broad bump decades away (for gDNA, the
@@ -15,18 +15,30 @@ a measurement one (:func:`knn_widths`). Its constants are ``CONSTANTS.landscape`
 
 from __future__ import annotations
 
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import logging
+import math
+import os
+import time
 
 import numpy as np
-from scipy.special import gammaln
+from scipy.optimize import minimize_scalar, nnls
+from scipy.special import gammaln, xlogy
 
 from ..config import CONSTANTS
 from ..native import transfer_rows as _rows
 from .simplex_logodds import block_rows
 
+logger = logging.getLogger(__name__)
+
 #: the arm's clips, shared with the kernel arm that evaluates this prior (``psi_kernel.h``)
 _EPS = float(_rows.ARM_EPS)
 _LN10 = np.log(10.0)
+_TINY = float(np.finfo(np.float64).tiny)
+_MIX_FLOOR = math.sqrt(math.sqrt(_TINY))
+_FINFO = np.finfo(np.float64)
 
 
 @dataclass(frozen=True)
@@ -44,8 +56,7 @@ class DensityLandscape:
     logP: np.ndarray
     n_train: int
     #: the population's own rendered density on the same grid, without the pseudo-region of ignorance
-    #: (:func:`fit_landscape`); ``-inf`` where no kernel puts mass. ψ reads ``logP``; the capture reader reads this,
-    #: because the pseudo-region's uniform mass is not a level any object was measured at.
+    #: (:func:`fit_landscape`); ``-inf`` where no kernel puts mass. ψ reads ``logP``.
     logP_free: np.ndarray
 
     def required_logodds_window(self, mass, eff) -> float:
@@ -323,64 +334,855 @@ def fit_landscape(
     )
 
 
-# ── The census: the bulk and the enriched basins ─────────────────────────────────────────────────────────
+# ── The Poisson-mixture NPMLE for the capture reader ─────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True, slots=True)
-class LandscapeMode:
-    """One mode of a fitted density: the peak ``log_rho`` (natural log) and its basin ``[lo, hi]``, the
-    minima flanking it, with ``basin_mass`` the share of the density inside. Adjacent basins share a bound,
-    so the modes partition the grid."""
+class NpmleLandscape:
+    """A Poisson-mixture NPMLE: fixed-grid CNM solution with continuous EM atom refinement."""
 
-    log_rho: float
-    basin_mass: float
-    lo: float
-    hi: float
+    #: float64[K] — positive training log-grid rates (fragments per bp), strictly ascending.
+    rho_grid: np.ndarray
+    #: float64[M] — continuously refined active support rates, strictly ascending.
+    rho_atoms: np.ndarray
+    #: float64[M] — continuously refined active support weights on the simplex.
+    g_atoms: np.ndarray
+    #: float64[K] — unregularised fixed-grid CNM weights on the simplex.
+    g_mle: np.ndarray
+    #: float64[U] — exact sufficient-statistic deduplicated training counts.
+    k_u: np.ndarray
+    #: float64[U] — exact deduplicated training effective lengths.
+    e_u: np.ndarray
+    #: float64[U] — exact deduplicated row weights.
+    w_u: np.ndarray
+    #: float64[U] — per-row Poisson log-likelihood centering shift ``max_m (k log ρ_m − E ρ_m)`` on ``rho_grid``.
+    shift_u: np.ndarray
+    #: float64[U] — per-deduplicated-row centered refined-mixture log-likelihood ``ℓ_cnm − shift_u``.
+    ll_row: np.ndarray
+    #: Total weight of the training rows.
+    w_train: float
+    #: Count of live training regions (before de-duplication).
+    n_train: int
+    #: Whether the KKT directional-derivative gap reached ``CONSTANTS.landscape.npmle_kkt_tolerance``.
+    converged: bool
+    #: Outer active-set iterations executed.
+    n_outer: int
+    #: Final maximum KKT directional-derivative gap across ``rho_grid``.
+    kkt_gap: float
+    #: Count of positive refined support atoms (``rho_atoms.size``).
+    n_atoms: int
+    #: Unregularised grid mass placed on the lowest cell ``rho_grid[0]`` (the ``1 / ΣE`` floor diagnostic).
+    floor_mass: float
+    #: Wall-clock solve time in seconds.
+    seconds: float
 
 
-def census(landscape: DensityLandscape) -> tuple[LandscapeMode, ...]:
-    """Every local maximum of ``logP`` with its basin, in grid order. Basins split at the minimum between
-    adjacent maxima, so they partition the grid and their masses sum to one.
+def exact_npmle_rows(
+    count: np.ndarray, eff: np.ndarray, weight: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Exact sufficient-statistic de-duplication: empty rows by ``E``, positive rows by exact ``(k, E)``, weights summed."""
+    count = np.asarray(count, dtype=np.float64)
+    eff = np.asarray(eff, dtype=np.float64)
+    weight = np.asarray(weight, dtype=np.float64)
+    zero = count <= 0.0
+    parts_k, parts_e, parts_w = [], [], []
+    if np.any(zero):
+        ez = eff[zero]
+        wz = weight[zero]
+        order = np.argsort(ez, kind="mergesort")
+        ez_s = ez[order]
+        starts = np.empty(ez_s.size, dtype=bool)
+        starts[0] = True
+        starts[1:] = ez_s[1:] != ez_s[:-1]
+        idx = np.flatnonzero(starts)
+        parts_k.append(np.zeros(idx.size, dtype=np.float64))
+        parts_e.append(ez_s[idx])
+        parts_w.append(np.add.reduceat(wz[order], idx))
+    pos = ~zero
+    if np.any(pos):
+        kp = count[pos]
+        ep = eff[pos]
+        wp = weight[pos]
+        order = np.lexsort((ep, kp))
+        kp_s = kp[order]
+        ep_s = ep[order]
+        starts = np.empty(kp_s.size, dtype=bool)
+        starts[0] = True
+        starts[1:] = (kp_s[1:] != kp_s[:-1]) | (ep_s[1:] != ep_s[:-1])
+        idx = np.flatnonzero(starts)
+        parts_k.append(kp_s[idx])
+        parts_e.append(ep_s[idx])
+        parts_w.append(np.add.reduceat(wp[order], idx))
+    if not parts_k:
+        empty = np.zeros(0, dtype=np.float64)
+        return empty, empty, empty
+    k = np.concatenate(parts_k)
+    e = np.concatenate(parts_e)
+    w = np.concatenate(parts_w)
+    keep = w > 0.0
+    return k[keep], e[keep], w[keep]
 
-    A maximum is an interior cell above its left neighbour and at least its right one (a plateau peaks at
-    its left end), or an edge cell strictly above its one neighbour: a density that is highest at the edge
-    of the grid peaks there, whatever else it holds. A flat edge is no peak. A density with no maximum at
-    all peaks at its arg-max."""
-    x = np.asarray(landscape.log_rho, dtype=np.float64)
-    p = np.exp(np.asarray(landscape.logP, dtype=np.float64))
-    p = p / max(float(p.sum()), _EPS)
-    peaks = list(np.where((p[1:-1] > p[:-2]) & (p[1:-1] >= p[2:]))[0] + 1)
-    if p.size > 1 and p[0] > p[1]:
-        peaks.insert(0, 0)
-    if p.size > 1 and p[-1] > p[-2]:
-        peaks.append(p.size - 1)
-    if not peaks:
-        peaks = [int(np.argmax(p))]
-    cuts = [0]
-    for a, b in zip(peaks[:-1], peaks[1:], strict=False):
-        cuts.append(int(a + np.argmin(p[a : b + 1])))
-    cuts.append(p.size - 1)
-    modes = []
-    for i, pk in enumerate(peaks):
-        s, e = cuts[i], cuts[i + 1]
-        # half-open segments, so a shared cut bin is counted once; the last basin takes the final point
-        hi_idx = e + 1 if i == len(peaks) - 1 else e
-        modes.append(
-            LandscapeMode(
-                log_rho=float(x[pk]),
-                basin_mass=float(p[s:hi_idx].sum()),
-                lo=float(x[s]),
-                hi=float(x[e]),
-            )
+
+def npmle_rate_grid(count: np.ndarray, eff: np.ndarray) -> np.ndarray:
+    """The training-only natural-rate grid for :func:`fit_npmle_landscape`: bounded above by Lindsay's positive-count
+    MLE ceiling ``max_{k > 0} (k / E)`` over the training rows, and floored below at one fragment over the training
+    support ``1 / ΣE`` (or the deepest training opportunity ``1 / E``).
+
+    Zero-count rows have monotone likelihood ``exp(−E·ρ)`` maximised at ``0``, so they never push the upper grid
+    bound upward — preventing tiny empty slivers from wasting decades of log-rate resolution."""
+    count = np.asarray(count, dtype=np.float64)
+    eff = np.asarray(eff, dtype=np.float64)
+    e_ok = np.isfinite(eff) & (eff > _EPS)
+    pos_t = np.isfinite(count) & e_ok & (count > 0.0)
+    dom_lo = float(np.min(-np.log10(eff[e_ok]))) if np.any(e_ok) else 0.0
+    lib_lo = -math.log10(float(eff[e_ok].sum())) if np.any(e_ok) else dom_lo
+    bot_lo = min(dom_lo, lib_lo)
+    top_hi = (
+        float(np.max(np.log10(count[pos_t]) - np.log10(eff[pos_t]))) if np.any(pos_t) else bot_lo
+    )
+    bot_lo = min(bot_lo, top_hi)
+
+    half = 0.5 * CONSTANTS.landscape.degenerate_span_decades
+    lo_cap = math.ceil(math.log10(_TINY)) + half
+    hi_cap = math.floor(math.log10(float(_FINFO.max))) - half
+    if not (math.isfinite(bot_lo) and math.isfinite(top_hi)):
+        bot_lo, top_hi = -half, half
+    else:
+        bot_lo = max(lo_cap, min(hi_cap, bot_lo))
+        top_hi = max(lo_cap, min(hi_cap, top_hi))
+    n_pts = CONSTANTS.landscape.grid_points
+    if top_hi - bot_lo < _EPS:
+        mid = max(lo_cap, min(hi_cap, 0.5 * (bot_lo + top_hi)))
+        bot_lo, top_hi = mid - half, mid + half
+    rho = np.exp(np.linspace(bot_lo, top_hi, n_pts) * _LN10)
+    if not (
+        np.all(np.isfinite(rho))
+        and np.all(rho > 0.0)
+        and (rho.size < 2 or np.all(np.diff(rho) > 0.0))
+    ):
+        mid = max(lo_cap, min(hi_cap, 0.5 * (bot_lo + top_hi)))
+        rho = np.exp(np.linspace(mid - half, mid + half, n_pts) * _LN10)
+    return rho
+
+
+def _concave_shift(
+    k: np.ndarray, e: np.ndarray, rho: np.ndarray, log_rho: np.ndarray
+) -> np.ndarray:
+    """Exact ``max_m (k_i log ρ_m − e_i ρ_m)`` in ``O(n log K)`` via unimodality of the Poisson log-likelihood."""
+    with np.errstate(over="ignore"):
+        rate = k / e
+    j_hi = np.clip(np.searchsorted(rho, rate), 0, rho.size - 1)
+    j_lo = np.maximum(j_hi - 1, 0)
+    return np.maximum(k * log_rho[j_lo] - e * rho[j_lo], k * log_rho[j_hi] - e * rho[j_hi])
+
+
+class _NpmleRows:
+    """Exact de-duplicated rows evaluated against ``rho`` in bounded row tiles, bit-identical across thread counts."""
+
+    def __init__(
+        self,
+        k: np.ndarray,
+        e: np.ndarray,
+        w: np.ndarray,
+        rho: np.ndarray,
+        *,
+        tile_rows: int,
+        n_threads: int = 1,
+        pool: ThreadPoolExecutor | None = None,
+    ) -> None:
+        self.k = np.ascontiguousarray(k, dtype=np.float64)
+        self.e = np.ascontiguousarray(e, dtype=np.float64)
+        self.w = np.ascontiguousarray(w, dtype=np.float64)
+        self.sqrt_w = np.sqrt(self.w)
+        self.rho = np.ascontiguousarray(rho, dtype=np.float64)
+        self.log_rho = np.log(self.rho)
+        self.w_total = float(self.w.sum())
+        self.tile_rows = max(1, int(tile_rows))
+        self.slices = [
+            slice(r0, min(r0 + self.tile_rows, self.k.size))
+            for r0 in range(0, self.k.size, self.tile_rows)
+        ]
+        self.workers = min(int(n_threads) or os.cpu_count() or 1, max(1, len(self.slices)))
+        self._pool = pool
+        self.shift = _concave_shift(self.k, self.e, self.rho, self.log_rho)
+        # Pre-packed rank-3 factors so full-grid log-likelihood tiles run as one GEMM with one tile allocation.
+        self._lhs = np.ascontiguousarray(np.column_stack([self.k, -self.e, -self.shift]))
+        self._rhs = np.ascontiguousarray(
+            np.vstack([self.log_rho, self.rho, np.ones(self.rho.size, dtype=np.float64)])
         )
-    return tuple(modes)
+        self._col_cache: dict[int, np.ndarray] = {}
+        self._vtx_buf1 = np.empty(self.k.size, dtype=np.float64)
+        self._vtx_buf2 = np.empty(self.k.size, dtype=np.float64)
+
+    def _for_each(self, fn, slices: list[slice] | None = None) -> None:
+        items = self.slices if slices is None else slices
+        if self.workers <= 1 or len(items) <= 1:
+            for sl in items:
+                fn(sl)
+        elif self._pool is not None:
+            list(self._pool.map(fn, items))
+        else:
+            with ThreadPoolExecutor(max_workers=self.workers) as pool:
+                list(pool.map(fn, items))
+
+    def _batched_map(self, fn, slices: list[slice] | None = None):
+        items = self.slices if slices is None else slices
+        if self.workers <= 1 or len(items) <= 1:
+            for sl in items:
+                yield fn(sl)
+            return
+
+        limit = self.workers
+
+        def _stream(pool: ThreadPoolExecutor):
+            pending: deque = deque()
+            it = iter(items)
+            for _ in range(min(limit, len(items))):
+                pending.append(pool.submit(fn, next(it)))
+            while pending:
+                fut = pending.popleft()
+                nxt = next(it, None)
+                if nxt is not None:
+                    pending.append(pool.submit(fn, nxt))
+                yield fut.result()
+
+        if self._pool is not None:
+            yield from _stream(self._pool)
+        else:
+            with ThreadPoolExecutor(max_workers=self.workers) as pool:
+                yield from _stream(pool)
+
+    def column(self, m: int) -> np.ndarray:
+        col = self._col_cache.get(m)
+        if col is None:
+            col = np.exp(self.k * self.log_rho[m] - self.e * self.rho[m] - self.shift)
+            self._col_cache[m] = col
+        return col
+
+    def prune_cache(self, supp: np.ndarray) -> None:
+        keep_set = set(supp.tolist())
+        for m in list(self._col_cache):
+            if m not in keep_set:
+                del self._col_cache[m]
+
+    def mix(self, supp: np.ndarray, g: np.ndarray) -> np.ndarray:
+        out = np.zeros(self.k.size, dtype=np.float64)
+        for m, gm in zip(supp, g, strict=True):
+            if gm != 0.0:
+                out += float(gm) * self.column(int(m))
+        return np.maximum(out, _MIX_FLOOR)
+
+    def loglik(self, supp: np.ndarray, g: np.ndarray) -> float:
+        return float(np.dot(self.w, np.log(self.mix(supp, g)) + self.shift))
+
+    def gradient(self, mix: np.ndarray, cols=slice(None)) -> np.ndarray:
+        """``d_m = (1/W) Σ_i w_i L_im / mix_i − 1`` across ``cols``, reduced per tile in canonical slice order."""
+        wm = self.w / mix
+        if not isinstance(cols, slice):
+            idx = np.asarray(cols)
+            out = np.empty(idx.size, dtype=np.float64)
+            for j, m in enumerate(idx):
+                out[j] = float(np.dot(wm, self.column(int(m)))) / self.w_total - 1.0
+            return out
+        rhs = np.ascontiguousarray(self._rhs[:, cols])
+        acc = np.zeros(rhs.shape[1], dtype=np.float64)
+        lhs = self._lhs
+
+        def _grad_tile(sl: slice) -> np.ndarray:
+            buf = lhs[sl] @ rhs
+            np.exp(buf, out=buf)
+            return wm[sl] @ buf
+
+        for tile_sum in self._batched_map(_grad_tile):
+            acc += tile_sum
+        return acc / self.w_total - 1.0
+
+    def _newton_qr_fallback(
+        self,
+        cols: list[np.ndarray],
+        sw_inv: np.ndarray,
+        sw2: np.ndarray,
+        slices: list[slice],
+    ) -> np.ndarray | None:
+        m = len(cols)
+        if not np.all(np.isfinite(sw_inv)):
+            return None
+
+        def _qr_tile(sl: slice) -> np.ndarray:
+            a = np.empty((sl.stop - sl.start, m + 1), dtype=np.float64)
+            s_sl = sw_inv[sl]
+            for j, col in enumerate(cols):
+                a[:, j] = col[sl] * s_sl
+            a[:, m] = sw2[sl]
+            return np.linalg.qr(a, mode="r")
+
+        r_acc: np.ndarray | None = None
+        try:
+            for r_tile in self._batched_map(_qr_tile, slices):
+                r_acc = (
+                    r_tile if r_acc is None else np.linalg.qr(np.vstack([r_acc, r_tile]), mode="r")
+                )
+            if r_acc is None or not np.all(np.isfinite(r_acc)):
+                return None
+            zeta = CONSTANTS.landscape.npmle_simplex_weight * math.sqrt(self.w_total)
+            eq_row = np.full(m + 1, zeta, dtype=np.float64)
+            r_acc = np.linalg.qr(np.vstack([r_acc, eq_row]), mode="r")
+            if not np.all(np.isfinite(r_acc)):
+                return None
+            pi, _ = nnls(r_acc[:m, :m], r_acc[:m, m])
+        except (RuntimeError, ValueError, np.linalg.LinAlgError):
+            return None
+        return pi if np.all(np.isfinite(pi)) else None
+
+    def _newton_target_with_grad(
+        self, supp: np.ndarray, mix: np.ndarray
+    ) -> tuple[np.ndarray | None, np.ndarray]:
+        """Restricted Newton target on ``supp`` and active-support gradient ``d_supp`` in one tiled pass.
+
+        Accumulates the Gram matrix ``S'S`` and RHS ``2 S'√w`` via BLAS3 per tile in canonical order and solves
+        Lawson & Hanson's simplex-constrained NNLS via Cholesky when well-conditioned, falling back to tall-skinny
+        Householder QR otherwise."""
+        m = supp.size
+        cols = [self.column(int(c)) for c in supp]
+        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+            sw_inv = self.sqrt_w / mix
+        if not np.all(np.isfinite(sw_inv)):
+            return None, np.zeros(m, dtype=np.float64)
+        sw2 = self.sqrt_w + self.sqrt_w
+        qr_step = block_rows(m + 1, self.k.itemsize)
+        qr_slices = [
+            slice(r0, min(r0 + qr_step, self.k.size)) for r0 in range(0, self.k.size, qr_step)
+        ]
+
+        def _gram_tile(sl: slice) -> tuple[np.ndarray, np.ndarray]:
+            s_sl = sw_inv[sl]
+            st = np.empty((m, sl.stop - sl.start), dtype=np.float64)
+            for j, col in enumerate(cols):
+                np.multiply(col[sl], s_sl, out=st[j])
+            return st @ st.T, st @ sw2[sl]
+
+        gram = np.zeros((m, m), dtype=np.float64)
+        rhs = np.zeros(m, dtype=np.float64)
+        with np.errstate(over="ignore", invalid="ignore"):
+            for g_tile, b_tile in self._batched_map(_gram_tile, qr_slices):
+                gram += g_tile
+                rhs += b_tile
+        d_supp = (0.5 * rhs) / self.w_total - 1.0
+        if not (np.all(np.isfinite(gram)) and np.all(np.isfinite(rhs))):
+            return self._newton_qr_fallback(cols, sw_inv, sw2, qr_slices), d_supp
+
+        zeta2 = (CONSTANTS.landscape.npmle_simplex_weight**2) * self.w_total
+        g_eq = gram + zeta2
+        b_eq = rhs + zeta2
+        chol_tol = math.sqrt(float(_FINFO.eps))
+        pi: np.ndarray | None = None
+        try:
+            chol = np.linalg.cholesky(g_eq)
+            diag = np.diag(chol)
+            if float(diag.min()) > chol_tol * float(diag.max()):
+                y = np.linalg.solve(chol, b_eq)
+                if np.all(np.isfinite(y)):
+                    pi, _ = nnls(chol.T, y)
+        except (RuntimeError, ValueError, np.linalg.LinAlgError):
+            pi = None
+        if pi is None or not np.all(np.isfinite(pi)):
+            pi = self._newton_qr_fallback(cols, sw_inv, sw2, qr_slices)
+        return pi, d_supp
+
+    def newton_target(self, supp: np.ndarray, mix: np.ndarray) -> np.ndarray | None:
+        """Restricted Newton target on ``supp``: ``min_{π ≥ 0} Σ_i w_i (S_i π − 2)²`` with ``S_im = L_im / mix_i`` and
+        Lawson & Hanson's simplex equality row ``ζ 1'π = ζ``."""
+        pi, _ = self._newton_target_with_grad(supp, mix)
+        return pi
 
 
-def split_basins(
-    modes: tuple[LandscapeMode, ...],
-) -> tuple[LandscapeMode, tuple[LandscapeMode, ...]]:
-    """The bulk basin, the largest by rendered mass, and the basins wholly above it, in grid order (empty
-    when nothing lies above the bulk)."""
-    bulk = max(modes, key=lambda m: m.basin_mass)
-    above = tuple(m for m in modes if m.lo >= bulk.hi - _EPS and m is not bulk)
-    return bulk, above
+def _local_maxima(d: np.ndarray) -> np.ndarray:
+    left = np.r_[-np.inf, d[:-1]]
+    right = np.r_[d[1:], -np.inf]
+    idx = np.flatnonzero((d > left) & (d >= right) & (d > 0.0))
+    if idx.size:
+        return idx
+    return (
+        np.array([int(np.argmax(d))], dtype=np.int64)
+        if float(d.max()) > 0.0
+        else np.zeros(0, dtype=np.int64)
+    )
+
+
+def _vertex_step(rows: _NpmleRows, mix: np.ndarray, m: int) -> tuple[float, np.ndarray]:
+    """Bounded 1-D concave line search ``argmax_{a ∈ [0, 1)} Σ_i w_i log((1 − a) mix_i + a L_im)`` via
+    zero-allocation safeguarded Newton-bisection, stopping at ``eps**0.75`` to avoid subnormal bisection."""
+    lm = rows.column(m)
+    diff = rows._vtx_buf1
+    r = rows._vtx_buf2
+    np.subtract(lm, mix, out=diff)
+    w = rows.w
+
+    def derivs(a: float) -> tuple[float, float]:
+        np.multiply(diff, a, out=r)
+        np.add(r, mix, out=r)
+        np.maximum(r, _MIX_FLOOR, out=r)
+        np.divide(diff, r, out=r)
+        g1 = float(np.dot(w, r))
+        np.square(r, out=r)
+        g2 = -float(np.dot(w, r))
+        return g1, g2
+
+    g1_0, g2_0 = derivs(0.0)
+    if g1_0 <= 0.0:
+        return 0.0, lm
+    hi = 1.0 - float(_FINFO.eps)
+    if derivs(hi)[0] >= 0.0:
+        return hi, lm
+
+    lo = 0.0
+    tol = float(_FINFO.eps) ** 0.75
+    prev_step = hi - lo
+    step = prev_step
+    a = -g1_0 / g2_0 if g2_0 < 0.0 else 0.5 * hi
+    if not (lo < a < hi):
+        a = 0.5 * (lo + hi)
+
+    while hi - lo > tol * max(hi, 1.0):
+        g1, g2 = derivs(a)
+        if g1 > 0.0:
+            lo = a
+        elif g1 < 0.0:
+            hi = a
+        else:
+            lo = hi = a
+            break
+        if hi - lo <= tol * max(hi, 1.0):
+            break
+        use_newton = False
+        if g2 < 0.0:
+            a_new = a - g1 / g2
+            if lo < a_new < hi and abs(2.0 * g1) < abs(prev_step * g2):
+                prev_step = step
+                step = abs(a_new - a)
+                a = a_new
+                use_newton = True
+        if not use_newton:
+            prev_step = step
+            a = 0.5 * (lo + hi)
+            step = 0.5 * (hi - lo)
+            if a == lo or a == hi:
+                break
+    return lo, lm
+
+
+def npmle_kkt_gap(
+    count: np.ndarray,
+    eff: np.ndarray,
+    weight: np.ndarray,
+    rho_grid: np.ndarray,
+    g: np.ndarray,
+) -> float:
+    """Independent KKT optimality certificate ``max_m (1/W) Σ_i w_i L_im / Σ_{m'} g_{m'} L_{im'} − 1`` evaluated directly
+    on the caller's unbinned ``(count, eff, weight)`` rows."""
+    count = np.asarray(count, dtype=np.float64)
+    eff = np.asarray(eff, dtype=np.float64)
+    weight = np.asarray(weight, dtype=np.float64)
+    rho = np.asarray(rho_grid, dtype=np.float64)
+    log_rho = np.log(rho)
+    g = np.asarray(g, dtype=np.float64)
+    supp = np.flatnonzero(g > 0.0)
+    g_s = g[supp]
+    w_tot = float(weight.sum())
+    rows = block_rows(rho.size, CONSTANTS.resources.capture_tile_cell_bytes)
+    acc = np.zeros(rho.size, dtype=np.float64)
+    for r0 in range(0, count.size, rows):
+        sl = slice(r0, min(r0 + rows, count.size))
+        ll = count[sl, None] * log_rho[None, :] - eff[sl, None] * rho[None, :]
+        sh = ll.max(axis=1, keepdims=True)
+        l_tile = np.exp(ll - sh)
+        mix = np.maximum((l_tile[:, supp] * g_s[None, :]).sum(axis=1), _MIX_FLOOR)
+        part = l_tile * (weight[sl] / mix)[:, None]
+        part[0] += acc
+        acc = part.sum(axis=0)
+    return float(acc.max() / w_tot - 1.0)
+
+
+def _solve_cnm(
+    rows: _NpmleRows,
+    *,
+    tol: float,
+    max_outer: int,
+    use_vertex_safeguard: bool = True,
+) -> tuple[np.ndarray, bool, int, float, float]:
+    """Wang's constrained Newton method on ``rows`` from a 1-atom pooled-rate warm start with vertex-direction
+    safeguard."""
+    t0 = time.perf_counter()
+    n = rows.rho.size
+    rate_bar = float(np.dot(rows.w, rows.k)) / max(float(np.dot(rows.w, rows.e)), _TINY)
+    idx0 = int(np.argmin(np.abs(rows.log_rho - math.log(max(rate_bar, _TINY)))))
+    supp = np.array([idx0], dtype=np.int64)
+    g = np.array([1.0], dtype=np.float64)
+    mix = rows.mix(supp, g)
+    ll = float(np.dot(rows.w, np.log(mix) + rows.shift))
+    kkt = math.inf
+    n_outer = 0
+    c_land = CONSTANTS.landscape
+
+    for n_outer in range(1, max_outer + 1):
+        d = rows.gradient(mix)
+        kkt = float(d.max())
+        if kkt <= tol:
+            break
+        new = _local_maxima(d)
+        vertex_moved = False
+        if use_vertex_safeguard:
+            for m in new[np.argsort(-d[new])]:
+                a, lm = _vertex_step(rows, mix, int(m))
+                if a <= 0.0:
+                    continue
+                vertex_moved = True
+                g = g * (1.0 - a)
+                hit = np.flatnonzero(supp == m)
+                if hit.size:
+                    g[hit[0]] += a
+                else:
+                    order = np.argsort(np.r_[supp, m])
+                    supp = np.r_[supp, m][order]
+                    g = np.r_[g, a][order]
+                mix = np.maximum((1.0 - a) * mix + a * lm, _MIX_FLOOR)
+        else:
+            missing = np.setdiff1d(new, supp)
+            if missing.size:
+                order = np.argsort(np.r_[supp, missing])
+                supp = np.r_[supp, missing][order]
+                g = np.r_[g, np.zeros(missing.size, dtype=np.float64)][order]
+        if vertex_moved:
+            g /= float(g.sum())
+            ll = float(np.dot(rows.w, np.log(mix) + rows.shift))
+        target, d_supp = rows._newton_target_with_grad(supp, mix)
+        fresh_mix = False
+        if target is not None and np.all(np.isfinite(target)) and float(target.sum()) > 0.0:
+            target = target / float(target.sum())
+            direction = target - g
+            slope = float(np.dot(d_supp, direction)) * rows.w_total
+            if slope > 0.0:
+                alpha = 1.0
+                while alpha >= c_land.npmle_line_search_floor:
+                    g_try = np.maximum(g + alpha * direction, 0.0)
+                    s_try = float(g_try.sum())
+                    if s_try > 0.0:
+                        g_try /= s_try
+                        mix_try = rows.mix(supp, g_try)
+                        ll_try = float(np.dot(rows.w, np.log(mix_try) + rows.shift))
+                        if ll_try >= ll + c_land.npmle_armijo_slope * alpha * slope:
+                            g = g_try
+                            mix = mix_try
+                            ll = ll_try
+                            fresh_mix = True
+                            break
+                    alpha *= c_land.npmle_line_search_shrink
+        keep = g > 0.0
+        if keep.any() and not keep.all():
+            supp, g = supp[keep], g[keep] / float(g[keep].sum())
+            rows.prune_cache(supp)
+            mix = rows.mix(supp, g)
+            ll = float(np.dot(rows.w, np.log(mix) + rows.shift))
+        elif vertex_moved and not fresh_mix:
+            mix = rows.mix(supp, g)
+            ll = float(np.dot(rows.w, np.log(mix) + rows.shift))
+    else:
+        kkt = float(rows.gradient(mix).max())
+
+    out = np.zeros(n, dtype=np.float64)
+    g_sum = float(g.sum())
+    out[supp] = g / g_sum if g_sum > 0.0 else g
+    converged = bool(kkt <= tol)
+    seconds = time.perf_counter() - t0
+    return out, converged, n_outer, kkt, seconds
+
+
+def _refine_atoms_em(
+    rows: _NpmleRows,
+    rho_a: np.ndarray,
+    p_a: np.ndarray,
+    n_steps: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Closed-form continuous EM atom refinement on the active CNM support, returning
+    ``(rho_atoms, g_atoms, ll_row_centered)`` bit-identically across thread counts."""
+    rho_a = np.asarray(rho_a, dtype=np.float64).copy()
+    p_a = np.asarray(p_a, dtype=np.float64).copy()
+    p_a /= float(p_a.sum())
+    rho_lo = float(rows.rho[0])
+    rho_hi = float(rows.rho[-1])
+    w_tot = rows.w_total
+    drop_floor = CONSTANTS.landscape.npmle_degenerate_rel_tol * w_tot
+    n = rows.k.size
+
+    def _slices_for(m_cols: int) -> list[slice]:
+        step = block_rows(max(m_cols, 1), CONSTANTS.resources.capture_tile_cell_bytes)
+        return [slice(r0, min(r0 + step, n)) for r0 in range(0, n, step)]
+
+    for _ in range(int(n_steps)):
+        log_r = np.log(rho_a)
+        log_p = np.log(p_a)
+        m = rho_a.size
+        em_slices = _slices_for(m)
+
+        def _em_tile(sl: slice) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            ks, es, ws = rows.k[sl], rows.e[sl], rows.w[sl]
+            a = ks[:, None] * log_r[None, :]
+            a += log_p[None, :]
+            a -= es[:, None] * rho_a[None, :]
+            a -= rows.shift[sl, None]
+            a -= a.max(axis=1, keepdims=True)
+            np.exp(a, out=a)
+            a /= np.maximum(a.sum(axis=1, keepdims=True), _TINY)
+            a *= ws[:, None]
+            return a.sum(axis=0), ks @ a, es @ a
+
+        sum_w = np.zeros(m, dtype=np.float64)
+        sum_wk = np.zeros(m, dtype=np.float64)
+        sum_we = np.zeros(m, dtype=np.float64)
+        for sw, swk, swe in rows._batched_map(_em_tile, em_slices):
+            sum_w += sw
+            sum_wk += swk
+            sum_we += swe
+
+        keep = (sum_w > drop_floor) & (sum_we > 0.0)
+        if not np.any(keep):
+            break
+        p_new = sum_w[keep] / float(sum_w[keep].sum())
+        rho_new = np.clip(sum_wk[keep] / sum_we[keep], rho_lo, rho_hi)
+        order = np.argsort(rho_new, kind="mergesort")
+        rho_new = rho_new[order]
+        p_new = p_new[order]
+        # Merge atoms that collapsed onto identical continuous rates so rho_atoms stays strictly ascending.
+        if rho_new.size > 1:
+            starts = np.empty(rho_new.size, dtype=bool)
+            starts[0] = True
+            starts[1:] = rho_new[1:] != rho_new[:-1]
+            if not np.all(starts):
+                idx = np.flatnonzero(starts)
+                rho_new = rho_new[idx]
+                p_new = np.add.reduceat(p_new, idx)
+                p_new /= float(p_new.sum())
+        rho_a, p_a = rho_new, p_new
+
+    log_r = np.log(rho_a)
+    log_p = np.log(p_a)
+    ll_row = np.empty(n, dtype=np.float64)
+    ll_slices = _slices_for(rho_a.size)
+
+    def _ll_tile(sl: slice) -> None:
+        a = rows.k[sl, None] * log_r[None, :]
+        a += log_p[None, :]
+        a -= rows.e[sl, None] * rho_a[None, :]
+        a -= rows.shift[sl, None]
+        mx = a.max(axis=1)
+        a -= mx[:, None]
+        np.exp(a, out=a)
+        ll_row[sl] = mx + np.log(np.maximum(a.sum(axis=1), _TINY))
+
+    rows._for_each(_ll_tile, ll_slices)
+    return rho_a, p_a, ll_row
+
+
+def fit_npmle_landscape(
+    count,
+    eff,
+    *,
+    n_threads: int = 1,
+) -> NpmleLandscape | None:
+    """Fit the Poisson-mixture NPMLE on a training-only log-rate grid with continuous EM atom refinement; returns
+    ``None`` if fewer than two live rows, zero total count, or all empirical rates are equal."""
+    count = np.asarray(count, dtype=np.float64)
+    eff = np.asarray(eff, dtype=np.float64)
+    live = np.isfinite(count) & np.isfinite(eff) & (count >= 0.0) & (eff > _EPS)
+    n_live = int(live.sum())
+    if n_live < 2:
+        return None
+    count = count[live]
+    eff = eff[live]
+    k_tot = float(count.sum())
+    e_tot = float(eff.sum())
+    if not (k_tot > 0.0 and e_tot > 0.0):
+        return None
+    c_land = CONSTANTS.landscape
+    with np.errstate(over="ignore"):
+        rates = count / eff
+    if not np.all(np.isfinite(rates)):
+        return None
+    r_max = float(rates.max())
+    if r_max - float(rates.min()) <= c_land.npmle_degenerate_rel_tol * max(r_max, 1.0):
+        return None
+
+    rho_grid = npmle_rate_grid(count, eff)
+    weights = np.ones(n_live, dtype=np.float64)
+    k_u, e_u, w_u = exact_npmle_rows(count, eff, weights)
+    if k_u.size == 0:
+        return None
+    w_sum = float(w_u.sum())
+    # Fused GEMM gradient allocates one tile buffer per worker, so sizing by float32 cells (~1k rows at K=260)
+    # keeps working sets cache-resident while avoiding tiny-tile thread dispatch overhead.
+    tile_rows = block_rows(rho_grid.size, np.dtype(np.float32).itemsize)
+    n_tiles = (k_u.size + tile_rows - 1) // tile_rows
+    workers = min(int(n_threads) or os.cpu_count() or 1, max(1, n_tiles))
+
+    def _fit_on(pool: ThreadPoolExecutor | None):
+        rows = _NpmleRows(
+            k_u, e_u, w_u, rho_grid, tile_rows=tile_rows, n_threads=workers, pool=pool
+        )
+        g_mle, converged, n_outer, kkt, seconds = _solve_cnm(
+            rows,
+            tol=c_land.npmle_kkt_tolerance,
+            max_outer=c_land.npmle_max_outer_steps,
+        )
+        active = g_mle > 0.0
+        rho_atoms, g_atoms, ll_row = _refine_atoms_em(
+            rows, rho_grid[active], g_mle[active], c_land.npmle_em_refine_steps
+        )
+        return g_mle, rho_atoms, g_atoms, rows.shift, ll_row, converged, n_outer, kkt, seconds
+
+    if workers > 1 and n_tiles > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            g_mle, rho_atoms, g_atoms, shift_u, ll_row, converged, n_outer, kkt, seconds = _fit_on(
+                pool
+            )
+    else:
+        g_mle, rho_atoms, g_atoms, shift_u, ll_row, converged, n_outer, kkt, seconds = _fit_on(None)
+
+    if not converged:
+        logger.warning(
+            "calibration: capture NPMLE stopped at %d outer steps with KKT gap %.3e (target %.3e); publishing the "
+            "current mixture iterate",
+            n_outer,
+            kkt,
+            c_land.npmle_kkt_tolerance,
+        )
+    return NpmleLandscape(
+        rho_grid=rho_grid,
+        rho_atoms=rho_atoms,
+        g_atoms=g_atoms,
+        g_mle=g_mle,
+        k_u=k_u,
+        e_u=e_u,
+        w_u=w_u,
+        shift_u=shift_u,
+        ll_row=ll_row,
+        w_train=w_sum,
+        n_train=n_live,
+        converged=converged,
+        n_outer=n_outer,
+        kkt_gap=kkt,
+        n_atoms=int(rho_atoms.size),
+        floor_mass=float(g_mle[0]),
+        seconds=seconds,
+    )
+
+
+def negbin_profile_ll_rows(
+    k_u: np.ndarray,
+    e_u: np.ndarray,
+    w_u: np.ndarray,
+    shift_u: np.ndarray,
+    *,
+    r_min: float | None = None,
+) -> tuple[np.ndarray, float]:
+    """Per-row centered negative-binomial (Gamma-Poisson) profile marginal log-likelihood ``ℓ_nb − shift_u`` and
+    fitted shape ``r >= r_min`` (``inf`` when Poisson wins).
+
+    Splits zero-count and positive-count rows (skipping ``gammaln`` on zeros), uses the cancellation-free
+    ``−r log1p(E μ / r)`` form, solves the concave profile ``log μ`` MLE via damped Newton, and evaluates the exact
+    ``r_min`` boundary alongside the bounded Brent search."""
+    c_land = CONSTANTS.landscape
+    r_lo = float(c_land.npmle_negbin_min_shape if r_min is None else r_min)
+    k_u = np.asarray(k_u, dtype=np.float64)
+    e_u = np.asarray(e_u, dtype=np.float64)
+    w_u = np.asarray(w_u, dtype=np.float64)
+    shift_u = np.asarray(shift_u, dtype=np.float64)
+    if k_u.size == 0:
+        return np.zeros(0, dtype=np.float64), math.inf
+    k_tot = float(np.dot(w_u, k_u))
+    e_tot = float(np.dot(w_u, e_u))
+    if not (k_tot > 0.0 and e_tot > 0.0):
+        return np.zeros(k_u.size, dtype=np.float64), math.inf
+
+    mu0 = k_tot / e_tot
+    ll_pois_c = xlogy(k_u, mu0) - e_u * mu0 - shift_u
+    pos = k_u > 0.0
+    zero = ~pos
+    kp, ep, wp = k_u[pos], e_u[pos], w_u[pos]
+    ez, wz = e_u[zero], w_u[zero]
+    has_pos = kp.size > 0
+    has_zero = ez.size > 0
+    log_mu0 = math.log(mu0)
+    max_steps = int(c_land.npmle_negbin_newton_steps)
+    newton_tol = float(c_land.npmle_negbin_newton_tol)
+    max_log_r = float(c_land.npmle_negbin_max_log_shape)
+    step_cap = 0.5 * max_log_r
+
+    def _fit_mu(r: float) -> float:
+        log_mu = log_mu0
+        kpr = kp + r
+        for _ in range(max_steps):
+            mu = math.exp(log_mu)
+            g1 = k_tot
+            g2 = 0.0
+            if has_pos:
+                em = ep * mu
+                inv_d = 1.0 / (r + em)
+                wp_kpr_p = wp * kpr * (em * inv_d)
+                g1 -= float(wp_kpr_p.sum())
+                g2 -= float(r * np.dot(wp_kpr_p, inv_d))
+            if has_zero:
+                em0 = ez * mu
+                inv_d0 = 1.0 / (r + em0)
+                wz_r_p0 = wz * (r * em0 * inv_d0)
+                g1 -= float(wz_r_p0.sum())
+                g2 -= float(r * np.dot(wz_r_p0, inv_d0))
+            if g2 >= 0.0 or not math.isfinite(g2):
+                break
+            step = max(-step_cap, min(step_cap, g1 / g2))
+            log_mu -= step
+            if abs(step) <= newton_tol:
+                break
+        return math.exp(log_mu)
+
+    def _row_ll_centered(r: float, mu: float) -> np.ndarray:
+        out = np.empty(k_u.size, dtype=np.float64)
+        if has_zero:
+            out[zero] = -r * np.log1p((ez * mu) / r) - shift_u[zero]
+        if has_pos:
+            em = ep * mu
+            out[pos] = (
+                gammaln(kp + r)
+                - math.lgamma(r)
+                + kp * (math.log(mu) - np.log(r + em))
+                - r * np.log1p(em / r)
+                - shift_u[pos]
+            )
+        return out
+
+    def _neg_dll(log_r: float) -> float:
+        r = math.exp(log_r)
+        mu = _fit_mu(r)
+        return -float(np.dot(w_u, _row_ll_centered(r, mu) - ll_pois_c))
+
+    lo_log_r = math.log(r_lo)
+    best_dll = 0.0
+    best_ll = ll_pois_c
+    best_r = math.inf
+
+    # Check exact left boundary r_lo (bounded Brent never evaluates endpoints).
+    mu_lo = _fit_mu(r_lo)
+    ll_lo = _row_ll_centered(r_lo, mu_lo)
+    dll_lo = float(np.dot(w_u, ll_lo - ll_pois_c))
+    if dll_lo > best_dll:
+        best_dll = dll_lo
+        best_ll = ll_lo
+        best_r = r_lo
+
+    if max_log_r > lo_log_r:
+        res = minimize_scalar(_neg_dll, bounds=(lo_log_r, max_log_r), method="bounded")
+        dll_opt = -float(res.fun)
+        if dll_opt > best_dll:
+            r_opt = math.exp(float(res.x))
+            best_ll = _row_ll_centered(r_opt, _fit_mu(r_opt))
+            best_r = r_opt
+    return best_ll, best_r

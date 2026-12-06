@@ -15,9 +15,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
+    from .capture_efficiency import CaptureReading
     from .gdna_density import BackgroundLaw
     from .intron_departure import DepartureFit
-    from .landscape import DensityLandscape
+    from .landscape import DensityLandscape, NpmleLandscape
     from .lock_departure import LockFit
     from .region_arrays import RegionArrays
     from .region_chain import RegionChain
@@ -64,7 +65,8 @@ class SweepDiagnostics:
 class CalibrationDiagnostics:
     """The solve's intermediates, filled by ``calibrate``: the chain, its geometry and statics, the substrate, the sj
     axis and region frame it ran on, the final belief (after the refits), the last refit's landscape (``None`` when no
-    refit fitted one), the library's RNA sense fraction, the intergenic background's law as the sweep read it (its
+    refit fitted one), the post-solve capture NPMLE (``None`` when no capture reading was published), the library's
+    RNA sense fraction, the intergenic background's law as the sweep read it (its
     departure prior the introns'), the fit of that departure prior, the locks' departure on the slot axis, and the last
     sweep's :class:`SweepDiagnostics`, whose counts are the sweep's own: a locked slot's at the part of it still a
     lock (``lock.kept``)."""
@@ -77,6 +79,8 @@ class CalibrationDiagnostics:
     region_arrays: RegionArrays | None = None
     belief: RegionBelief | None = None
     landscape: DensityLandscape | None = None
+    capture_npmle: NpmleLandscape | None = None
+    capture_reading: CaptureReading | None = None
     rna_sense_frac: float | None = None
     background: BackgroundLaw | None = None
     departure: DepartureFit | None = None

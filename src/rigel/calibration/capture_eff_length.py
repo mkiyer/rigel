@@ -12,10 +12,11 @@ a boundary or a junction. With ``S_p`` its contained share of piece ``p`` and ``
 A piece prices at its region's efficiency, a contiguous cut at its boundary's, a junction by conservation of bases
 (:func:`_junction_prices`), up to a cap RNA's own spliced fragments set (:func:`fit_junction_cap`). A placement that
 leaves a cut's exons across a junction is priced there at that junction's crossing level where it is higher
-(:func:`_best_part`): gDNA has no such placement to read it by. With no landscape,
-or every efficiency exactly 1, ``fl_eff_lengths`` comes back bit-identically, whatever the length tables. Efficiencies are yields against the bulk, so a captured transcript's length exceeds ``fl``, and a
-factor common to every component cancels in the EM. Pieces are cut at the index's unobservable mask; a template the
-mask does not touch is unchanged to the bit.
+(:func:`_best_part`): gDNA has no such placement to read it by. With no capture (``gdna_capture_weight == 0``), or
+every efficiency equal to the baseline ``1``, ``fl_eff_lengths`` comes back bit-identically, whatever the length
+tables. Efficiencies share the capture field's coordinate scale with uncaptured baseline ``gdna_capture_baseline``,
+and a factor common to every component cancels in the EM. Pieces are cut at the index's unobservable mask; a template
+the mask does not touch is unchanged to the bit.
 
 Gate: ``tests/calibration/test_capture_eff_length.py``.
 """
@@ -151,10 +152,11 @@ class TranscriptFrame:
     @cached_property
     def _built(self) -> tuple[list[FrameBlock], TranscriptRuns]:
         spans = _spans(self.index, self.region_arrays)
+        has_carry = not np.array_equal(self.tables.gdna, self.tables.gdna_uncaptured)
         blocks, runs = [], []
         for first, end in _blocks(spans):
             pieces = transcript_pieces(self.index, self.region_arrays, (first, end), spans)
-            rna = object_shares(pieces, self.tables.rna, self.n_threads)
+            rna = object_shares(pieces, self.tables.rna, self.n_threads, not has_carry)
             blocks.append(FrameBlock(rna, _carry_shares(pieces, rna, self.tables, self.n_threads)))
             runs.append((pieces.run_t, pieces.run_length, pieces.masked))
         return blocks, TranscriptRuns(*(np.concatenate(part) for part in zip(*runs, strict=True)))
@@ -424,15 +426,24 @@ def observable_fl_eff_lengths(frame: TranscriptFrame, rna_fl) -> np.ndarray:
 
 
 def object_shares(
-    pieces: TranscriptPieces, pmf: np.ndarray, n_threads: int = 1
+    pieces: TranscriptPieces,
+    pmf: np.ndarray,
+    n_threads: int = 1,
+    need_leaves: bool = True,
 ) -> TranscriptObjects:
     """The pieces' contained shares and the cuts' conserved shares on one pmf, which partition the fl-marginal length
     the pipeline builds: neither counts a zero-length fragment, which places nowhere. Every cut's shares are its own,
     so the cuts are priced a block at a time (``CONSTANTS.resources.share_block_rows``) and the temporaries stay a
-    block's size."""
+    block's size. When ``need_leaves`` is ``False`` (for tables whose home-leaving split is never read), the three
+    extra leaving-share passes are skipped."""
     cut = pieces.cut_row
     n = cut.shape[0]
-    whole, low, high, both = (np.empty(n, dtype=np.float64) for _ in range(4))
+    whole = np.empty(n, dtype=np.float64)
+    if need_leaves:
+        low, high, both = (np.empty(n, dtype=np.float64) for _ in range(3))
+    else:
+        empty = np.zeros(0, dtype=np.float64)
+        low = high = both = empty
     rows = CONSTANTS.resources.share_block_rows
     for lo in range(0, n, rows):
         hi = min(lo + rows, n)
@@ -448,10 +459,11 @@ def object_shares(
         # a placement leaves the cut's home where it holds more bases on a side than the home does: the share at the
         # template's reach less the share at the home's is the part that leaves
         whole[lo:hi] = share(pieces.through, pieces.rest)
-        inside = share(pieces.home_lo, pieces.home_hi)
-        low[lo:hi] = np.maximum(share(pieces.through, pieces.home_hi) - inside, 0.0)
-        high[lo:hi] = np.maximum(share(pieces.home_lo, pieces.rest) - inside, 0.0)
-        both[lo:hi] = np.maximum(whole[lo:hi] - inside - low[lo:hi] - high[lo:hi], 0.0)
+        if need_leaves:
+            inside = share(pieces.home_lo, pieces.home_hi)
+            low[lo:hi] = np.maximum(share(pieces.through, pieces.home_hi) - inside, 0.0)
+            high[lo:hi] = np.maximum(share(pieces.home_lo, pieces.rest) - inside, 0.0)
+            both[lo:hi] = np.maximum(whole[lo:hi] - inside - low[lo:hi] - high[lo:hi], 0.0)
     return TranscriptObjects(
         t=pieces.t,
         piece=pieces.piece,
@@ -598,38 +610,39 @@ def _junction_parts(
 
 def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -> float:
     """The level a junction's price is capped at (:func:`_junction_prices`): the saturated level calibration publishes
-    (the landscape's, at the capture weight), raised as far as RNA's own spliced fragments support.
+    (the capture reader's, at the capture weight), raised as far as RNA's own spliced fragments support.
 
     The saturated level is gDNA's, and gDNA never deposits on a junction; RNA does. In an exon region RNA and gDNA are
     the same placements under the same probes, so a transcript's fragments split between a junction and an exon region
     beside it as the ruler's own terms say: its conserved share at the junction times the junction's price, against its
-    contained share of the region times the region's efficiency, each as the ruler carries it (:func:`_carried`). With
-    ``W`` a junction's conserved spliced mass and ``m`` the unspliced RNA calibration booked in the exon regions beside
-    it::
+    contained share of the region times the region's efficiency, each as the ruler carries excess above the uncaptured
+    baseline ``u = calibration.gdna_capture_baseline`` (:func:`_carried`). With ``W`` a junction's conserved spliced
+    mass and ``m`` the unspliced RNA calibration booked in the exon regions beside it::
 
-        W | W + m  ~  Binomial( a(C) / (a(C) + D) ),      a(C) = mean_t [ X_t + X'_t·(p_t(C) − 1) ]
+        W | W + m  ~  Binomial( a(C) / (a(C) + D) ),      a(C) = mean_t [ u·X_t + X'_t·(p_t(C) − u) ]
 
-    over the annotated transcripts ``t`` using the junction: ``X_t`` is the transcript's share there and ``X'_t`` that
-    share times the carry factor (``X' = X`` where nothing is carried, so the term is ``X·p``); ``p_t(C)`` is the price
-    the ruler gives the transcript's cut at cap ``C``, the junction rule ``min(summed, max(C, best))`` with the
-    placements that leave across the next junction at its crossing level ``min(summed, C)`` where that is higher
-    (:func:`_best_part`); ``D`` is the ruler's term of those regions at their efficiencies. The cap is the ``C`` that
-    maximises the junctions' joint likelihood on a geometric grid from the saturated level to the largest uncapped
-    price the fit reads, the first maximum taken. The counts can raise the cap and never lower it, so where they ask
-    for no more the rule is the saturated level's, bit for bit.
+    over the annotated transcripts ``t`` using the junction (and ``X_t · p_t(C)`` where ``p_t(C) <= u``): ``X_t`` is
+    the transcript's share there and ``X'_t`` that share times the carry factor (``X' = X`` where nothing is carried,
+    so the term is ``X·p``); ``p_t(C)`` is the price the ruler gives the transcript's cut at cap ``C``, the junction
+    rule ``min(summed, max(C, best))`` with the placements that leave across the next junction at its crossing level
+    ``min(summed, C)`` where that is higher (:func:`_best_part`); ``D`` is the ruler's term of those regions at their
+    efficiencies. The cap is the ``C`` that maximises the junctions' joint likelihood on a geometric grid from the
+    saturated level to the largest uncapped price the fit reads, the first maximum taken. The counts can raise the cap
+    and never lower it, so where they ask for no more the rule is the saturated level's, bit for bit.
 
     A junction's evidence is its own footprint. An exon region beside it enters only when every annotated transcript
     covering the region uses the junction, so no other junction's and no other isoform's fragments are read; a
     junction is a row of the sj axis, its two regions and its strand. A junction with no such region, with no fragment
     in its footprint, or whose term the cap cannot move (neither its own price nor the crossing level of a junction
-    its placements leave across) is not in the fit, and with none in it the cap is the saturated level. So it is at a
-    saturated level of exactly 1 (no level above the bulk, or a capture weight of 0): no capture is read, and there is
-    none for a junction to exceed.
+    its placements leave across) is not in the fit, and with none in it the cap is the saturated level. So it is when
+    ``gdna_capture_weight == 0`` or ``saturation <= baseline``: no capture is read, and there is none for a junction to
+    exceed.
     """
     from .splice_graph import build_sj_geometry_arrays
 
+    baseline = float(calibration.gdna_capture_baseline)
     saturation = float(calibration.gdna_capture_saturation)
-    if saturation == 1.0:
+    if calibration.gdna_capture_weight == 0.0 or saturation <= baseline:
         return saturation
     index, region_arrays = frame.index, frame.region_arrays
     c_region = np.asarray(calibration.gdna_capture_efficiency_region, dtype=np.float64)
@@ -654,7 +667,7 @@ def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -
     junction = []
     n_junctions = 0
     for block in frame.blocks:
-        _region_terms(block, c_region, synthetic, n_regions, cover, region_term)
+        _region_terms(block, c_region, synthetic, n_regions, cover, region_term, baseline)
         junction.append(
             _junction_cuts(block, n_junctions, sj_keys, n_regions, strand, synthetic, prices)
         )
@@ -698,50 +711,196 @@ def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -
     levels = np.geomspace(
         saturation, float(summed[read].max()), CONSTANTS.calibration.junction_cap_grid_points
     )
+    n_levels = levels.shape[0]
 
-    # the fit's own cuts: each one's bounds, the sums of the junctions it leaves across, its shares and its sj
+    # Exact piecewise-linear sweep over the cap grid: for every cut with own_sum >= baseline (or slope == share),
+    # price(L) >= own(L) >= baseline for every grid level L >= saturation > baseline, so term(L) = baseline*(share -
+    # slope) + slope*price(L) decomposes into at most four linear ramps in L whose knots are placed on the grid once.
+    fit_idx = np.flatnonzero(fit)
+    n_fit = fit_idx.size
+    sj_remap = np.full(n_sj, -1, dtype=np.int32)
+    sj_remap[fit_idx] = np.arange(n_fit, dtype=np.int32)
+    sj_c = sj_remap[sj[in_fit]]
+
     own_sum, own_best = summed[in_fit], best[in_fit]
     sum_lo, sum_hi = (_across(summed, to)[in_fit] for to in leave)
-    parts = [part[in_fit] for part in (*leaving, law_share)]
-    share, slope, sj = share[in_fit], slope[in_fit], sj[in_fit]
+    lo_s, hi_s, both_s, l_sh = (part[in_fit] for part in (*leaving, law_share))
+    share_c, slope_c = share[in_fit], slope[in_fit]
+
+    sub_unit = (own_sum < baseline) & (slope_c != share_c)
+    linear = ~sub_unit
+
+    cur_const = np.zeros(n_fit, dtype=np.float64)
+    cur_slope = np.zeros(n_fit, dtype=np.float64)
+    cur_active = np.zeros(n_fit, dtype=np.int32)
+    ev_k_parts, ev_sj_parts, ev_dc_parts, ev_ds_parts, ev_da_parts = [], [], [], [], []
+
+    def _add_ramps(sj_sub: np.ndarray, w_sub: np.ndarray, x0: np.ndarray, x1: np.ndarray) -> None:
+        act = (w_sub != 0.0) & (x1 > x0)
+        if not np.any(act):
+            return
+        sja, wa, lo_a, hi_a = sj_sub[act], w_sub[act], x0[act], x1[act]
+        k0 = np.searchsorted(levels, lo_a, side="right").astype(np.int32)
+        k1 = np.searchsorted(levels, hi_a, side="right").astype(np.int32)
+        m0 = k0 == 0
+        if np.any(m0):
+            cur_const[:] += np.bincount(sja[m0], weights=-wa[m0] * lo_a[m0], minlength=n_fit)
+            cur_slope[:] += np.bincount(sja[m0], weights=wa[m0], minlength=n_fit)
+            cur_active[:] += np.bincount(sja[m0], minlength=n_fit)
+        m1 = k1 == 0
+        if np.any(m1):
+            cur_const[:] += np.bincount(sja[m1], weights=wa[m1] * hi_a[m1], minlength=n_fit)
+            cur_slope[:] += np.bincount(sja[m1], weights=-wa[m1], minlength=n_fit)
+            cur_active[:] -= np.bincount(sja[m1], minlength=n_fit)
+        g0 = (k0 > 0) & (k0 < n_levels)
+        if np.any(g0):
+            ev_k_parts.append(k0[g0])
+            ev_sj_parts.append(sja[g0])
+            ev_dc_parts.append(-wa[g0] * lo_a[g0])
+            ev_ds_parts.append(wa[g0])
+            ev_da_parts.append(np.ones(int(g0.sum()), dtype=np.int8))
+        g1 = (k1 > 0) & (k1 < n_levels)
+        if np.any(g1):
+            ev_k_parts.append(k1[g1])
+            ev_sj_parts.append(sja[g1])
+            ev_dc_parts.append(wa[g1] * hi_a[g1])
+            ev_ds_parts.append(-wa[g1])
+            ev_da_parts.append(np.full(int(g1.sum()), -1, dtype=np.int8))
+
+    if np.any(linear):
+        sj_l = sj_c[linear]
+        s_l = own_sum[linear]
+        b_eff = np.minimum(own_best[linear], s_l)
+        sh_l = share_c[linear]
+        sl_l = slope_c[linear]
+        base_c = baseline * (sh_l - sl_l) + sl_l * b_eff
+        cur_const[:] += np.bincount(sj_l, weights=base_c, minlength=n_fit)
+        _add_ramps(sj_l, sl_l, b_eff, s_l)
+        lsh_l = l_sh[linear]
+        inv_lsh = np.divide(1.0, lsh_l, out=np.zeros_like(lsh_l), where=lsh_l > 0.0)
+        w_scale = sl_l * inv_lsh
+        sl_lo = sum_lo[linear]
+        sl_hi = sum_hi[linear]
+        _add_ramps(sj_l, w_scale * lo_s[linear], s_l, sl_lo)
+        _add_ramps(sj_l, w_scale * hi_s[linear], s_l, sl_hi)
+        _add_ramps(sj_l, w_scale * both_s[linear], s_l, np.maximum(sl_lo, sl_hi))
+    cur_slope[cur_active == 0] = 0.0
+
+    if ev_k_parts:
+        ev_k = np.concatenate(ev_k_parts)
+        ev_sj = np.concatenate(ev_sj_parts)
+        ev_dc = np.concatenate(ev_dc_parts)
+        ev_ds = np.concatenate(ev_ds_parts)
+        ev_da = np.concatenate(ev_da_parts)
+        del ev_k_parts, ev_sj_parts, ev_dc_parts, ev_ds_parts, ev_da_parts
+        order = np.argsort(ev_k, kind="mergesort")
+        ev_k = ev_k[order]
+        ev_sj = ev_sj[order]
+        ev_dc = ev_dc[order]
+        ev_ds = ev_ds[order]
+        ev_da = ev_da[order]
+        del order
+        k_counts = np.bincount(ev_k, minlength=n_levels)
+        k_offs = np.empty(n_levels + 1, dtype=np.int64)
+        k_offs[0] = 0
+        np.cumsum(k_counts, out=k_offs[1:])
+        del ev_k
+    else:
+        ev_sj = ev_dc = ev_ds = ev_da = np.zeros(0)
+        k_offs = np.zeros(n_levels + 1, dtype=np.int64)
+
+    has_sub = bool(np.any(sub_unit))
+    if has_sub:
+        su_sum, su_best = own_sum[sub_unit], own_best[sub_unit]
+        su_lo, su_hi = sum_lo[sub_unit], sum_hi[sub_unit]
+        su_parts = (lo_s[sub_unit], hi_s[sub_unit], both_s[sub_unit], l_sh[sub_unit])
+        su_sh, su_sl, su_sj = share_c[sub_unit], slope_c[sub_unit], sj_c[sub_unit]
+
     W, m, D, n = spliced[fit], own_rna[fit], own_term[fit], users[fit]
-    log_likelihood = np.empty(levels.shape[0])
-    for i, level in enumerate(levels):
-        # the ruler's term at each cut with the cap at this level, the excess over 1 carried, and its mean over the
-        # annotated transcripts using the junction
-        price = _best_part(
-            np.minimum(own_sum, np.maximum(level, own_best)),
-            np.minimum(sum_lo, level),
-            np.minimum(sum_hi, level),
-            *parts,
-        )
-        term = np.where(price > 1.0, share + slope * (price - 1.0), share * price)
-        a = np.bincount(sj, weights=term, minlength=n_sj)[fit] / n
-        total = a + D
-        log_likelihood[i] = (xlogy(W, a) - xlogy(W, total) + xlogy(m, D) - xlogy(m, total)).sum()
+    Wm = W + m
+    W_pos = W > 0.0
+    Wp = W[W_pos]
+    const_mD = float(xlogy(m, D).sum())
+    inv_n = 1.0 / n
+    log_likelihood = np.empty(n_levels, dtype=np.float64)
+    a_buf = np.empty(n_fit, dtype=np.float64)
+    tot_buf = np.empty(n_fit, dtype=np.float64)
+    with np.errstate(divide="ignore"):
+        for k in range(n_levels):
+            s0, s1 = int(k_offs[k]), int(k_offs[k + 1])
+            if s1 > s0:
+                sjk = ev_sj[s0:s1]
+                np.add.at(cur_const, sjk, ev_dc[s0:s1])
+                np.add.at(cur_slope, sjk, ev_ds[s0:s1])
+                np.add.at(cur_active, sjk, ev_da[s0:s1])
+                # Exact zero slope on closed plateaus prevents rounding drift from moving the first argmax.
+                cur_slope[cur_active == 0] = 0.0
+            level = float(levels[k])
+            np.multiply(cur_slope, level, out=a_buf)
+            a_buf += cur_const
+            if has_sub:
+                price = _best_part(
+                    np.minimum(su_sum, np.maximum(level, su_best)),
+                    np.minimum(su_lo, level),
+                    np.minimum(su_hi, level),
+                    *su_parts,
+                )
+                term = np.where(
+                    price > baseline,
+                    baseline * su_sh + su_sl * (price - baseline),
+                    su_sh * price,
+                )
+                a_buf += np.bincount(su_sj, weights=term, minlength=n_fit)
+            np.maximum(a_buf, 0.0, out=a_buf)
+            a_buf *= inv_n
+            np.add(a_buf, D, out=tot_buf)
+            np.log(tot_buf, out=tot_buf)
+            ll = const_mD - float(np.dot(Wm, tot_buf))
+            if Wp.size:
+                ll += float(np.dot(Wp, np.log(a_buf[W_pos])))
+            log_likelihood[k] = ll
     return float(levels[int(np.argmax(log_likelihood))])
 
 
-def _region_terms(block: FrameBlock, c_region, synthetic, n_regions, cover, region_term) -> None:
+def _region_terms(
+    block: FrameBlock,
+    c_region,
+    synthetic,
+    n_regions,
+    cover,
+    region_term,
+    baseline: float = 1.0,
+) -> None:
     """Adds one block's annotated transcripts to ``cover`` (the transcripts covering each region) and ``region_term``
     (the largest of their terms there), a piece entering at its contained share times its region's efficiency as the
-    ruler carries it (:func:`_carried`). The mask can cut a transcript's piece of a region into parts, so a transcript
-    counts once per region and its term there is the sum over its parts; every transcript covering a region holds the
-    same observable parts of it, so they agree."""
+    ruler carries excess above ``baseline`` (:func:`_carried`). The mask can cut a transcript's piece of a region into
+    parts, so a transcript counts once per region and its term there is the sum over its parts; every transcript
+    covering a region holds the same observable parts of it, so they agree."""
     obj, carry = block.rna, block.carry
     annotated = ~synthetic[obj.t]
-    c_piece = c_region[obj.piece[annotated]]
+    t_a = obj.t[annotated]
+    if t_a.size == 0:
+        return
+    p_a = obj.piece[annotated]
+    c_piece = c_region[p_a]
     if carry is not None:
-        c_piece = _carried(c_piece, carry[0].contained[annotated], carry[1].contained[annotated])
-    pair, part_of = np.unique(
-        obj.t[annotated] * n_regions + obj.piece[annotated], return_inverse=True
-    )
-    cover += np.bincount(pair % n_regions, minlength=n_regions)
-    np.maximum.at(
-        region_term,
-        pair % n_regions,
-        np.bincount(part_of, weights=obj.contained[annotated] * c_piece),
-    )
+        c_piece = _carried(
+            c_piece, carry[0].contained[annotated], carry[1].contained[annotated], baseline
+        )
+    w_a = obj.contained[annotated] * c_piece
+    # Pieces are in (transcript, genomic) order, so masked parts of one (t, piece) are always adjacent.
+    diff = (t_a[1:] != t_a[:-1]) | (p_a[1:] != p_a[:-1])
+    if diff.all():
+        cover += np.bincount(p_a, minlength=n_regions)
+        np.maximum.at(region_term, p_a, w_a)
+    else:
+        starts = np.empty(t_a.size, dtype=bool)
+        starts[0] = True
+        starts[1:] = diff
+        idx = np.flatnonzero(starts)
+        p_u = p_a[idx]
+        cover += np.bincount(p_u, minlength=n_regions)
+        np.maximum.at(region_term, p_u, np.add.reduceat(w_a, idx))
 
 
 def _junction_cuts(
@@ -817,8 +976,8 @@ def place_efficiencies(
     own at a region and a boundary, and at an annotated junction the price its own rule gives it
     (``_junction_prices`` at the same ``junction_cap``), from its two exon regions, with its crossing level, the part
     of that price a place across it passes on (:func:`_best_part`); and the boundary at each junction's low and high
-    splice site, which orders a place's junctions among the boundaries it crosses. A junction reads 1 with no
-    landscape, as every object does."""
+    splice site, which orders a place's junctions among the boundaries it crosses. A junction reads 1 when
+    ``gdna_capture_weight == 0``, as every object does."""
     from .splice_graph import build_sj_geometry_arrays
 
     c_region = np.asarray(calibration.gdna_capture_efficiency_region, dtype=np.float64)
@@ -829,7 +988,7 @@ def place_efficiencies(
     right_of = region_right_boundary(np.asarray(region_arrays.ref_id))
     # every boundary's src lies below its dst (the graph's I8, checked on load), so dst - 1 is a region
     low, high = right_of[src], right_of[dst - 1]
-    if calibration.gdna_bulk_density is None or src.size == 0:
+    if calibration.gdna_capture_weight == 0.0 or src.size == 0:
         one = np.ones(src.size, dtype=np.float64)
         return c_region, c_boundary, one, one, low, high
     c_sj, c_sj_crossing = _junction_prices(
@@ -946,17 +1105,20 @@ def transcript_capture_eff_lengths(
 
     The efficiencies ``c_o`` are the result's (a piece's region's, a contiguous cut's boundary's, a junction's from the
     objects beside it, capped at ``junction_cap``, :func:`fit_junction_cap`; a cut's placements that leave its exons
-    across a junction at that junction's crossing level where it is higher, :func:`_best_part`): gDNA's yields, read on gDNA's
-    uncaptured law ``g`` (``tables.gdna_uncaptured``). Capture adds to the uncaptured yield, and the uncaptured part is RNA's own share on
-    its own table, so only the excess is carried to the scorer's gDNA table ``T_G`` (``tables.gdna``):
-    ``ĉ_o = 1 + (c_o − 1)·share_o(g)/share_o(T_G)`` where ``c_o > 1``, and ``c_o`` as read elsewhere and where ``T_G``
-    cannot reach (:func:`_carried`). Every efficiency exactly 1 gives ``fl`` to the bit, whatever the tables; where
-    ``T_G`` is ``g`` the efficiencies are used as read. With no landscape ``fl`` is returned unchanged, and a transcript
-    with no share on any object (shorter than every fragment) keeps ``fl``.
+    across a junction at that junction's crossing level where it is higher, :func:`_best_part`): gDNA's yields, read on
+    gDNA's uncaptured law ``g`` (``tables.gdna_uncaptured``). Capture adds to the uncaptured baseline
+    ``u = calibration.gdna_capture_baseline``, and the uncaptured part is RNA's own share on its own table, so only the
+    excess above ``u`` is carried to the scorer's gDNA table ``T_G`` (``tables.gdna``):
+    ``ĉ_o = u + (c_o − u)·share_o(g)/share_o(T_G)`` where ``c_o > u``, and ``c_o`` as read elsewhere and where ``T_G``
+    cannot reach (:func:`_carried`). Every efficiency equal to ``1`` at baseline ``1`` gives ``fl`` to the bit,
+    whatever the tables; where ``T_G`` is ``g`` the efficiencies are used as read. With ``gdna_capture_weight == 0``,
+    ``fl`` is returned unchanged, and a transcript with no share on any object (shorter than every fragment) scales by
+    ``u`` so the ruler stays coordinate-invariant across all transcripts.
     """
     fl = np.asarray(fl_eff_lengths, dtype=np.float64)
-    if calibration.gdna_bulk_density is None:
+    if calibration.gdna_capture_weight == 0.0:
         return fl.copy()
+    baseline = float(calibration.gdna_capture_baseline)
     c_region = np.asarray(calibration.gdna_capture_efficiency_region, dtype=np.float64)
     c_boundary = np.asarray(calibration.gdna_capture_efficiency_boundary, dtype=np.float64)
     gdna_contained = np.asarray(calibration.gdna_region_eff_len, dtype=np.float64)
@@ -980,14 +1142,14 @@ def transcript_capture_eff_lengths(
         )
         if carry is not None:
             on_uncaptured, on_table = carry
-            c_piece = _carried(c_piece, on_uncaptured.contained, on_table.contained)
-            c_cut = _carried(c_cut, on_uncaptured.cut_share, on_table.cut_share)
+            c_piece = _carried(c_piece, on_uncaptured.contained, on_table.contained, baseline)
+            c_cut = _carried(c_cut, on_uncaptured.cut_share, on_table.cut_share, baseline)
         np.add.at(num, obj.t, obj.contained * c_piece)
         np.add.at(den, obj.t, obj.contained)
         cut_t = obj.t[obj.cut_row]
         np.add.at(num, cut_t, obj.cut_share * c_cut)
         np.add.at(den, cut_t, obj.cut_share)
-    factor = np.divide(num, den, out=np.ones_like(num), where=den > 0.0)
+    factor = np.divide(num, den, out=np.full_like(num, baseline), where=den > 0.0)
     return fl * factor
 
 
@@ -1002,9 +1164,9 @@ def _carry_shares(
     on_table = (
         obj
         if np.array_equal(tables.gdna, tables.rna)
-        else object_shares(pieces, tables.gdna, n_threads)
+        else object_shares(pieces, tables.gdna, n_threads, False)
     )
-    return object_shares(pieces, tables.gdna_uncaptured, n_threads), on_table
+    return object_shares(pieces, tables.gdna_uncaptured, n_threads, True), on_table
 
 
 def _carry_factor(share_uncaptured: np.ndarray, share_table: np.ndarray) -> np.ndarray:
@@ -1014,28 +1176,42 @@ def _carry_factor(share_uncaptured: np.ndarray, share_table: np.ndarray) -> np.n
     return np.where(reach, share_uncaptured / np.where(reach, share_table, 1.0), 1.0)
 
 
-def _carried(c: np.ndarray, share_uncaptured: np.ndarray, share_table: np.ndarray) -> np.ndarray:
-    """``ĉ`` per object. Capture adds to the uncaptured yield, and the uncaptured part is RNA's own share on its own
-    table, so only an excess over 1 is carried: ``1 + (c − 1)·share(g)/share(T_G)``. A reading of 1 or below carries
-    nothing and enters as read, and so does an object ``T_G`` has no share of."""
-    carry = (c > 1.0) & (share_table > 0.0)
-    return np.where(carry, 1.0 + (c - 1.0) * _carry_factor(share_uncaptured, share_table), c)
+def _carried(
+    c: np.ndarray,
+    share_uncaptured: np.ndarray,
+    share_table: np.ndarray,
+    baseline: float = 1.0,
+) -> np.ndarray:
+    """``ĉ`` per object. Capture adds to the uncaptured baseline ``u``, and the uncaptured part is RNA's own share on
+    its own table, so only an excess over ``u`` is carried: ``u + (c − u)·share(g)/share(T_G)``. A reading at or below
+    ``u`` carries nothing and enters as read, and so does an object ``T_G`` has no share of."""
+    carry = (c > baseline) & (share_table > 0.0)
+    return np.where(
+        carry, baseline + (c - baseline) * _carry_factor(share_uncaptured, share_table), c
+    )
 
 
 def rna_captured_fraction(calibration: "CalibrationResult", region_arrays: "RegionArrays") -> float:
-    """``kappa``: the fraction of RNA's fragments that capture added, ``Σ_exons n_RNA (1 − 1/c)₊ / Σ_exons n_RNA``.
+    """``kappa``: the fraction of RNA's fragments that capture added,
+    ``Σ_{resolved exons} n_RNA (1 − u / c)₊ / Σ_{resolved exons} n_RNA``.
 
-    ``c`` is each exon region's gDNA capture efficiency against the bulk: of an object's fragments at yield ``c`` the
-    uncaptured background accounts for ``1/c`` and capture for the rest. RNA's count weights the exons, because the
-    question is what capture did to RNA's census. 0 with no landscape, or with no RNA at an exon.
+    ``c`` is each exon region's gDNA capture efficiency and ``u`` the uncaptured baseline
+    (``calibration.gdna_capture_baseline``): at a resolved exon with ``c > u`` the uncaptured background accounts for
+    ``u / c`` and capture for the rest. Unresolved exons (``~calibration.gdna_capture_resolved_region``) carry neutral
+    ``1`` and are excluded so they neither hallucinate captured RNA when ``u < 1`` nor depress ``kappa``. RNA's count
+    weights the exons, because the question is what capture did to RNA's census. 0 when ``gdna_capture_weight == 0``,
+    or with no RNA at any resolved exon.
     """
-    if calibration.gdna_bulk_density is None:
+    if calibration.gdna_capture_weight == 0.0:
         return 0.0
     c = np.asarray(calibration.gdna_capture_efficiency_region, dtype=np.float64)
+    resolved = np.asarray(calibration.gdna_capture_resolved_region, dtype=bool)
+    u = float(calibration.gdna_capture_baseline)
     n = np.asarray(calibration.count_rna_region, dtype=np.float64)
-    exon = coarse_type_array(region_arrays.signature) == int(RegionType.EXON)
+    exon = (coarse_type_array(region_arrays.signature) == int(RegionType.EXON)) & resolved
     n = np.where(exon, n, 0.0)
-    if n.sum() <= 0.0:
+    total = float(n.sum())
+    if total <= 0.0:
         return 0.0
-    gain = np.where(c > 1.0, 1.0 - 1.0 / np.where(c > 1.0, c, 1.0), 0.0)
-    return float((n * gain).sum() / n.sum())
+    gain = np.where(c > u, 1.0 - u / np.where(c > u, c, 1.0), 0.0)
+    return float((n * gain).sum() / total)

@@ -10,7 +10,7 @@ import pytest
 
 from rigel._solve_impl import POLICY_SILENT, solve_blocks
 from rigel._solve_impl.testing import row_precision, trigamma
-from rigel.calibration.capture_efficiency import visible_share
+from rigel.calibration.capture_efficiency import effective_counts, fit_capture_reading
 from rigel.calibration.effective_length import (
     UNBOUNDED_REACH,
     contained_eff_length,
@@ -25,6 +25,7 @@ from rigel.calibration.intron_departure import (
 )
 from rigel.calibration.numeric import beta_interval_moments, log_beta_span
 from rigel.calibration.shared_length_law import capture_mixture
+from rigel.calibration.signature import BIT_EXON_POS
 
 
 # ---------------------------------------------------------------------------
@@ -284,8 +285,36 @@ def test_capture_mixture_at_kappa_one_with_mass_at_zero_and_rejects_gt_one():
         capture_mixture(g, r, kappa=1.5)
 
 
-def test_visible_share_rejects_negative_inputs():
-    with pytest.raises(ValueError, match="nonnegative"):
-        visible_share(np.array([-1.0, 2.0]), np.array([1.0, 1.0]), np.array([True, True]))
-    with pytest.raises(ValueError, match="nonnegative"):
-        visible_share(np.array([1.0, 2.0]), np.array([-1.0, 1.0]), np.array([True, True]))
+def test_capture_reader_sanitizes_negative_and_nonfinite_inputs():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        k_eff, s_eff = effective_counts(
+            np.array([-1.0, np.nan, np.inf, 2.0]),
+            np.array([10.0, 10.0, 10.0, -5.0]),
+            np.array([1.0, 1.0, 1.0, 1.0]),
+            np.array([0.0, 0.0, 0.0, 0.0]),
+        )
+    np.testing.assert_array_equal(k_eff, 0.0)
+    np.testing.assert_array_equal(s_eff, 0.0)
+
+    sig = np.full(6, BIT_EXON_POS, dtype=np.uint8)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        reading, _ = fit_capture_reading(
+            sig,
+            np.array([-1.0, np.nan, np.inf, 10.0, 10.0, 100.0]),
+            np.array([100.0, 100.0, 100.0, -10.0, 100.0, 100.0]),
+            np.array([1.0, -2.0, np.nan, 10.0, 10.0, 100.0]),
+            np.array([0.0, np.nan, np.inf, 0.0, 0.0, 0.0]),
+            np.array([-1.0, np.nan]),
+            np.array([10.0, np.inf]),
+            np.array([1.0, -1.0]),
+            np.array([0.0, np.inf]),
+        )
+    assert np.all(np.isfinite(reading.efficiency_region)) and np.all(reading.efficiency_region > 0)
+    assert np.all(np.isfinite(reading.efficiency_boundary)) and np.all(
+        reading.efficiency_boundary > 0
+    )
+    assert 0.0 <= reading.weight <= 1.0
+    assert math.isfinite(reading.baseline) and reading.baseline > 0.0
+    assert math.isfinite(reading.saturation) and reading.saturation >= reading.baseline

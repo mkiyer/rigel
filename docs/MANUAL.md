@@ -456,7 +456,7 @@ BAM, an index file, or one of these products), directly or through a link.
 | `gene_quant.feather` | Per-gene abundance, summed over each gene's annotated transcripts |
 | `nascent_quant.feather` | Nascent RNA: one row per synthetic span Rigel adds to model a multi-exon transcript's unspliced RNA |
 | `loci.feather` | Per-locus EM summary |
-| `summary.json` | Run-level QC manifest + calibration scalars (`schema_version` 11) |
+| `summary.json` | Run-level QC manifest + calibration scalars (`schema_version` 12) |
 | `fragment_lengths.feather` | Raw fragment-length histograms, tidy `(category, length, count)` |
 | `calibration_track.feather` | Per-region gDNA solution: `(ref, start, end, count_gdna, count_rna, gdna_density, fraction_gdna)` |
 | `calibration_track.bedgraph` | Per-region gDNA density as a genome-browser track (IGV / UCSC) |
@@ -496,7 +496,7 @@ synthetic nascent spans are rows of `nascent_quant`.
 | `start`, `end` | Genomic coordinates (0-based, half-open) |
 | `length` | Spliced exonic length (bp) |
 | `effective_length` | Length after fragment-length correction; the length `tpm` is normalised by, never contracted by capture |
-| `em_effective_length` | The yield the EM reads: `effective_length` scaled by the capture efficiency of every stretch the transcript's fragments land on (its exon pieces, the boundaries between them and its splice junctions), each read from the genomic DNA captured there or, for a junction, beside it; a fragment that runs out of an exon across a junction reads that junction's own level, up to `junction_capture_cap`, where it is the higher. An efficiency is relative to uncaptured gDNA (the bulk), so `em_effective_length` equals `effective_length` off the probes and in a library without capture, and rises above it where capture enriched the transcript — to about `gdna_capture_saturation` times for a fully captured one, a junction's own level being capped at `junction_capture_cap`. `count / em_effective_length` is the capture-corrected abundance, and a zero-count transcript's abundance is below about `3 / em_effective_length` |
+| `em_effective_length` | The yield the EM reads: `effective_length` scaled by the capture efficiency of every stretch the transcript's fragments land on (its exon pieces, the boundaries between them and its splice junctions), each read from the genomic DNA captured there or, for a junction, beside it; a fragment that runs out of an exon across a junction reads that junction's own level, up to `junction_capture_cap`, where it is the higher. An efficiency is relative to uncaptured intergenic gDNA (`gdna_bulk_density`), so `em_effective_length` equals `effective_length` off the probes and in a library without capture, and rises above it where capture enriched the transcript — to about `gdna_capture_saturation` times for a fully captured one, a junction's own level being capped at `junction_capture_cap`. `count / em_effective_length` is the capture-corrected abundance, and a zero-count transcript's abundance is below about `3 / em_effective_length` |
 | `locus_id` | Locus ID; `-1` if not placed in an EM locus |
 | `nascent_id` | The transcript's synthetic nascent span, a row of `nascent_quant`; `"."` when it has none: a single-exon transcript, or a transcript whose span an annotated single-exon transcript covers, which reports that RNA as annotated on its own row |
 | `is_basic` | True if the transcript has the GENCODE `basic` tag |
@@ -639,7 +639,7 @@ the current version is **11**. Top-level keys:
 
 | Key | Contents |
 |-----|----------|
-| `schema_version` | Manifest schema version (currently `11`) |
+| `schema_version` | Manifest schema version (currently `12`) |
 | `rigel_version`, `timestamp` | Version and run time |
 | `command` | Subcommand, resolved arguments (the BAM, index and output paths absolute), config-file path |
 | `configuration` | All resolved pipeline parameters |
@@ -661,10 +661,11 @@ scalars:
 {
   "calibration": {
     "gdna_density_global":        <float>,       // library-average gDNA density, per observable base of effective length (QC scalar)
-    "gdna_bulk_density":          <float|null>,  // the uncaptured gDNA level capture is read against, gDNA fragments/bp; null = no landscape
-    "gdna_capture_weight":        <float>,       // the weight the capture reading is raised to, 0 to 1: the share of the reads whose own gDNA would show
-    "gdna_capture_saturation":    <float>,       // the saturated gDNA level over that bulk, at that weight; 1 = nothing above it
-    "junction_capture_cap":       <float>,       // the cap on a splice junction's capture; the saturation unless spliced RNA raises it
+    "gdna_bulk_density":          <float|null>,  // physical intergenic gDNA density (K_ig + 0.5) / E_ig in fragments/bp; null without intergenic gDNA
+    "gdna_capture_weight":        <float>,       // continuous capture shrinkage weight in [0, 1] (evidence * visibility); 0 = flat capture
+    "gdna_capture_baseline":      <float>,       // uncaptured baseline u_base in canonical capture coordinates (0 < u_base <= 1; 1 when flat)
+    "gdna_capture_saturation":    <float>,       // saturated gDNA level in canonical capture coordinates (>= baseline; enrichment = saturation / baseline)
+    "junction_capture_cap":       <float>,       // the cap on a splice junction's capture in canonical coordinates; >= saturation
     "fraction_rna_sense":         <float>,       // kappa: sense-strand RNA fraction
     "n_regions":                  <int>,         // number of calibration regions
     "n_boundaries":               <int>,         // number of contiguous boundaries between adjacent regions
@@ -673,28 +674,24 @@ scalars:
 }
 ```
 
-`gdna_bulk_density`, `gdna_capture_weight` and `gdna_capture_saturation` are calibration's capture
-answer. Calibration fits a landscape of gDNA densities over the genome; its largest basin is the bulk,
-the gDNA off the probes, and each region's capture efficiency is its own gDNA density read against that
-bulk, so `em_effective_length` is scaled by those efficiencies and rises above `effective_length` where
-capture enriched the transcript. `gdna_capture_saturation` is the landscape's most massive enriched level
-over the bulk: the level of a typical captured region, not a limit on any one region's efficiency.
-Capture can only be read from genomic DNA, so every
-efficiency and the saturation are reported at `gdna_capture_weight`, between 0 and 1: the share of the
-library's reads that sit where their own region would show genomic DNA. Each is raised to that power, so
-where the reads sit on regions holding no DNA the reading fades toward no capture (a weight of 0 reads 1
-everywhere), and in our tests a captured library with 5 % DNA or more reads a weight of 0.98 or more. A
-library without capture has a landscape of one level: its saturation is 1, every efficiency is 1, and
-every `em_effective_length` equals `effective_length`. `gdna_bulk_density` is `null` only when
-calibration fitted no landscape at all. The report shows the bulk and the saturation, descriptively: no
-pass/fail verdict.
+`gdna_capture_weight`, `gdna_capture_baseline` and `gdna_capture_saturation` are calibration's capture answer,
+decoupled from the physical intergenic density `gdna_bulk_density`. Calibration fits a continuously refined
+Poisson-mixture NPMLE of gDNA rates on live genic regions, anchors every efficiency at the prior's geometric mean
+`A_geom`, and raises efficiencies, baseline and saturation to the continuous library weight `gdna_capture_weight`
+(the product of a Huberized Negative-Binomial evidence gate and unspliced-mass-weighted genic gDNA visibility).
+`gdna_capture_baseline` is the uncaptured baseline `u_base` in those canonical coordinates, `gdna_capture_saturation`
+is the excess-DNA-weighted saturated level, and `gdna_capture_saturation / gdna_capture_baseline` is the
+coordinate-invariant fold enrichment over the uncaptured baseline. Where capture is flat (`gdna_capture_weight = 0`),
+baseline, saturation, junction cap and every efficiency equal `1`. `gdna_bulk_density` is `null` only when the
+reference has no intergenic opportunity or fewer than half a deconvolved intergenic gDNA fragment, and does not
+suppress genic capture estimation. The report shows the intergenic bulk density, capture weight and fold enrichment
+descriptively: no pass/fail verdict.
 
-`junction_capture_cap` is the level a splice junction's capture is capped at in `em_effective_length`.
-Genomic DNA never crosses a junction, so the saturated level says only what gDNA shows. RNA crosses it:
-each junction's spliced fragments are read against the unspliced RNA of the exons beside it, and where
-the library's junctions together support a higher level the cap is raised to it. It is never lowered, so
-it equals `gdna_capture_saturation` wherever the spliced counts ask for no more, and in every library that
-reads no capture.
+`junction_capture_cap` is the level a splice junction's capture is capped at in `em_effective_length`, in the same
+canonical coordinates as `gdna_capture_baseline` and `gdna_capture_saturation`. Genomic DNA never crosses a junction,
+while RNA crosses it: each junction's spliced fragments are read against the unspliced RNA of the exons beside it,
+and where the library's junctions together support a level above `gdna_capture_saturation` the cap is raised to it.
+It equals `gdna_capture_saturation` wherever the spliced counts ask for no more, and `1` when capture is flat.
 
 A `gdna_capture_saturation` above 1 on a library that was not captured, and a capture reading that fades on
 a captured library whose off-target DNA is thin, are known limitations: see
@@ -830,10 +827,10 @@ theory is in `docs/EQUATIONS.md` and the design in `docs/DESIGN.md`.
 ### What calibration produces
 
 - **Library scalars**, in `summary.json` → `calibration`: `gdna_density_global`,
-  `fraction_rna_sense` (the sense fraction κ), the uncaptured gDNA level `gdna_bulk_density` that capture
-  is read against, the weight the capture reading is raised to, `gdna_capture_weight`, the saturated level
-  over the bulk at that weight, `gdna_capture_saturation`, and the cap on a splice junction's capture,
-  `junction_capture_cap`. The junction fit behind
+  `fraction_rna_sense` (the sense fraction κ), the uncaptured intergenic gDNA level `gdna_bulk_density`
+  that capture is read against, the weight the capture reading is raised to, `gdna_capture_weight`, the
+  saturated level over the bulk at that weight, `gdna_capture_saturation`, and the cap on a splice junction's
+  capture, `junction_capture_cap`. The junction fit behind
   κ and the strand overdispersion (0, binomial) are in `strand_model`.
 - **A per-locus Dirichlet prior** — `count_gdna_prior` and `count_rna_prior` in `loci.feather`
   — which sets the gDNA-vs-RNA split each locus's EM starts from, plus the gDNA component's
@@ -1113,24 +1110,18 @@ Where such fragments are dense, they stand above the bulk as a level of genomic 
 STAR's alignments make such places at exon boundaries: a multimapper's overhang past a transcript's end, or a spliced
 read run 1–3 bases into the intron. On simulated libraries aligned by STAR:
 
-- *A stranded library with no gDNA.* The bulk sits at the landscape's floor, so any such level stands far above it.
-  The library reads a landscape level of 44,509× and reports it, at a capture weight of 0.066, as a
-  `gdna_capture_saturation` of 2.0. Its `em_effective_length` is a little above `effective_length` for four
-  transcripts in five, more than 1.2 times it for one transcript in fifty, and at most 2.4 times it. Its transcript
-  error is 3.3 % of the annotated RNA fragments and its gene error 0.44 %. The same run with capture not read makes
-  2.6 % and 0.32 %.
+- *A stranded library with no gDNA.* Any misalignment booked as genomic DNA sits against a tiny intergenic pool,
+  while `gdna_capture_weight` stays small because few reads sit on regions holding booked gDNA. Its transcript
+  error stays close to the run with capture not read.
 - *An unstranded library with 5 % gDNA.* With no strand to say that the fragments past a transcript's end are RNA,
-  they are booked as genomic DNA, and so is part of the exon beside them. The library reports a weight of 0.87 and a
-  saturation of 114. Fewer than one transcript in 500 has an `em_effective_length` more than 1.08 times its
-  `effective_length`, and the largest is 94 times it. Its transcript error is 3.3 % of the annotated RNA fragments and
-  its gene error 0.92 %, against 2.5 % and 0.46 % with capture not read.
+  they are booked as genomic DNA, and so is part of the exon beside them, lifting `em_effective_length` on affected
+  transcripts.
 
-In both, the error moves under 0.1 % of the annotated RNA, mostly to nascent RNA. It does not turn genomic DNA into
-annotated RNA, and both libraries still read better than 0.7.1.
+In both, the error moves a small fraction of the annotated RNA, mostly to nascent RNA. It does not turn genomic DNA
+into annotated RNA, and both libraries still read better than 0.7.1.
 
 With every read placed where it came from, the same libraries read within 3 % of the run with capture not read,
-except at 0.1 % gDNA, where reading capture costs 12 % of the transcript error. A `gdna_capture_saturation` above 1 on
-a library that was not captured is this limitation, not capture.
+except at 0.1 % gDNA, where reading capture costs 12 % of the transcript error.
 
 **The sparse introns of an unstranded library** ([issue #82](https://github.com/mkiyer/rigel/issues/82)). Rigel reads
 an intron's gDNA against the library's own intergenic gDNA level. Where that level predicts under one fragment for the

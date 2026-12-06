@@ -654,6 +654,75 @@ class LandscapeConstants:
     #: regions than k, every kernel spans the whole sample.
     min_neighbours: int = 2
 
+    # --- The Poisson-mixture NPMLE and continuous capture reader (``landscape``, ``capture_efficiency``) ---
+
+    #: Maximum KKT directional-derivative gap ``max_m (1/W) Σ w_i L_im / mix_i − 1`` across the grid at convergence.
+    #: By mixture concavity this bounds the per-region log-likelihood gap to ``1e-6`` nats, far below any measurable
+    #: shift in a posterior reading.
+    npmle_kkt_tolerance: float = 1e-6
+
+    #: Outer active-set support-expansion iterations of Wang's constrained Newton method before stopping, logging the
+    #: KKT gap as a warning and publishing the valid mixture iterate as-is.
+    npmle_max_outer_steps: int = 40
+
+    #: Lawson & Hanson equality-row weight ``ζ / √W`` enforcing ``1'π = 1`` in the restricted non-negative least-squares
+    #: Newton target before exact simplex normalisation; without the equality row ``π = 2g`` gives zero residual and a
+    #: void step.
+    npmle_simplex_weight: float = 1e3
+
+    #: Armijo sufficient-ascent fraction on the mixture log-likelihood along the Newton search direction.
+    npmle_armijo_slope: float = 1e-4
+
+    #: Step-halving factor of the Armijo backtracking line search ...
+    npmle_line_search_shrink: float = 0.5
+
+    #: ... and the step floor below which backtracking stops and keeps the vertex-updated iterate.
+    npmle_line_search_floor: float = 1e-10
+
+    #: Relative empirical-rate spread below which all training regions share one rate and the NPMLE short-circuits to
+    #: a single degenerate atom (flat capture).
+    npmle_degenerate_rel_tol: float = 1e-15
+
+    #: Closed-form continuous EM atom-location refinement steps after the fixed-grid CNM solve so high-depth atoms
+    #: move off grid centres rather than paying fixed-mesh Poisson curvature loss against the continuous null.
+    npmle_em_refine_steps: int = 4
+
+    #: Lower bound on the negative-binomial null shape ``r`` (``landscape.negbin_profile_ll_rows``): absorbs unimodal
+    #: WGS/CNV dispersion down to ``Gamma(0.5)`` without absorbing genuine bimodal exome capture.
+    npmle_negbin_min_shape: float = 0.5
+
+    #: Upper log-shape bound ``log r`` for the negative-binomial null profile search (``exp(12) ≈ 1.6e5`` is
+    #: indistinguishable from Poisson).
+    npmle_negbin_max_log_shape: float = 12.0
+
+    #: Maximum damped Newton steps on ``log μ`` inside each negative-binomial profile evaluation ...
+    npmle_negbin_newton_steps: int = 15
+
+    #: ... stopping once ``|Δ log μ|`` falls below this tolerance.
+    npmle_negbin_newton_tol: float = 1e-10
+
+    #: Positive-side Huber cap (in nats per region) on per-region CNM-minus-NB log-likelihood differences
+    #: ``ψ_c(x) = c·x/(c + x)``, bounding the influence of isolated aligner-spike regions.
+    capture_llr_huber_cap: float = 10.0
+
+    #: Baseline half-saturation scale (in nats) of the smooth evidence weight ``dll² / (dll² + scale²)`` ...
+    capture_llr_scale_base: float = 25.0
+
+    #: ... plus this linear slope per informative region ``N_info = Σ w_u (1 − exp(−e_u · A_pool))``, preventing
+    #: subtle unimodal dispersion from firing at genome scale.
+    capture_llr_scale_per_info: float = 0.08
+
+    #: Excess ``Var(log f_g)`` threshold above which readout applies Fisher attenuation ``1 / (1 + max(k, 1) · v_ex)``;
+    #: leaves normal exons untouched while neutralising unidentifiable high-variance spikes.
+    capture_readout_var_threshold: float = 9.0
+
+    #: Minimum boundary-to-region empirical rate ratio ``ρ_max_bnd / ρ_max_reg`` above which the boundary readout prior
+    #: appends a uniform upper tail ...
+    capture_boundary_tail_ratio: float = 1.05
+
+    #: ... with this many log-spaced grid points spanning ``(ρ_max_reg, ρ_max_bnd]``.
+    capture_boundary_tail_points: int = 32
+
     def __post_init__(self) -> None:
         _check_ranges(
             self,
@@ -664,6 +733,30 @@ class LandscapeConstants:
             located_var=self.located_var > 0.0,
             degenerate_span_decades=self.degenerate_span_decades > 0.0,
             min_neighbours=self.min_neighbours >= 1,
+            npmle_kkt_tolerance=0.0 < self.npmle_kkt_tolerance < 1.0,
+            npmle_max_outer_steps=self.npmle_max_outer_steps >= 1,
+            npmle_simplex_weight=self.npmle_simplex_weight > 0.0,
+            npmle_armijo_slope=0.0 < self.npmle_armijo_slope < 1.0,
+            npmle_line_search_shrink=0.0 < self.npmle_line_search_shrink < 1.0,
+            npmle_line_search_floor=0.0 < self.npmle_line_search_floor < 1.0,
+            npmle_degenerate_rel_tol=0.0 < self.npmle_degenerate_rel_tol < 1.0,
+            npmle_em_refine_steps=self.npmle_em_refine_steps >= 0,
+            npmle_negbin_min_shape=self.npmle_negbin_min_shape > 0.0,
+            npmle_negbin_max_log_shape=(
+                self.npmle_negbin_max_log_shape > 0.0
+                and (
+                    self.npmle_negbin_min_shape <= 0.0
+                    or self.npmle_negbin_max_log_shape > math.log(self.npmle_negbin_min_shape)
+                )
+            ),
+            npmle_negbin_newton_steps=self.npmle_negbin_newton_steps >= 1,
+            npmle_negbin_newton_tol=0.0 < self.npmle_negbin_newton_tol < 1.0,
+            capture_llr_huber_cap=self.capture_llr_huber_cap > 0.0,
+            capture_llr_scale_base=self.capture_llr_scale_base > 0.0,
+            capture_llr_scale_per_info=self.capture_llr_scale_per_info >= 0.0,
+            capture_readout_var_threshold=self.capture_readout_var_threshold >= 0.0,
+            capture_boundary_tail_ratio=self.capture_boundary_tail_ratio > 1.0,
+            capture_boundary_tail_points=self.capture_boundary_tail_points >= 1,
         )
 
 
@@ -696,8 +789,8 @@ class CalibrationConstants:
     #: length, or a total — is at or below this.
     track_floor: float = 1e-9
 
-    #: The capture efficiency's Poisson log-likelihood reads ``log(max(λ, this))``, so an empty expectation scores
-    #: a finite floor rather than −∞ (``capture_efficiency``).
+    #: The background's Poisson/NegBin log-likelihood reads ``log(max(λ, this))``, so an empty expectation scores
+    #: a finite floor rather than −∞ (``gdna_density``).
     rate_log_floor: float = 1e-300
 
     #: Levels on the geometric grid the junction cap is searched on, from the saturated level at the capture weight to

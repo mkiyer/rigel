@@ -417,18 +417,21 @@
   function captureNote() {
     const n = $("capture-note"); if (!n) return;
     const c = M.calibration.capture;
-    if (c.bulk_density == null) {
-      n.innerHTML = `<b>No gDNA landscape was fitted</b>, so every capture efficiency is 1 and every ` +
-        `<span class="num">em_effective_length</span> equals <span class="num">effective_length</span>.`;
-    } else if (c.saturation > 1) {
-      n.innerHTML = `<b>The gDNA landscape holds levels above its bulk</b> of <span class="num">${esc(fmtValue(c.bulk_density, "g4"))}</span> ` +
-        `gDNA fragments/bp, saturating at <span class="num">${esc(fmtValue(c.saturation, "g4"))}×</span> the bulk. Each region's capture ` +
-        `efficiency is its own gDNA density read against the bulk, and every <span class="num">em_effective_length</span> ` +
-        `the EM reads is scaled by those efficiencies.`;
+    const bulkPhrase = c.bulk_density == null
+      ? "no intergenic bulk density was available"
+      : `intergenic bulk density <span class="num">${esc(fmtValue(c.bulk_density, "g4"))}</span> gDNA fragments/bp`;
+    if (c.weight <= 0) {
+      n.innerHTML = `<b>No capture field was applied</b> (capture weight 0; ${bulkPhrase}), so every capture efficiency ` +
+        `is 1 and every <span class="num">em_effective_length</span> equals <span class="num">effective_length</span>.`;
+    } else if (c.enrichment > 1) {
+      n.innerHTML = `<b>The genic gDNA landscape holds levels above its uncaptured baseline</b>, saturating at ` +
+        `<span class="num">${esc(fmtValue(c.enrichment, "g4"))}×</span> the baseline at capture weight ` +
+        `<span class="num">${esc(fmtValue(c.weight, "float3"))}</span> (${bulkPhrase}). Every ` +
+        `<span class="num">em_effective_length</span> the EM reads is scaled by each region's capture efficiency.`;
     } else {
-      n.innerHTML = `<b>The gDNA landscape is one level</b>, its bulk at <span class="num">${esc(fmtValue(c.bulk_density, "g4"))}</span> ` +
-        `gDNA fragments/bp, with nothing enriched above it: every capture efficiency is 1, so every ` +
-        `<span class="num">em_effective_length</span> equals <span class="num">effective_length</span>.`;
+      n.innerHTML = `<b>The genic gDNA landscape is one level</b> (${bulkPhrase}), with nothing enriched above the ` +
+        `uncaptured baseline: every capture efficiency is 1, so every <span class="num">em_effective_length</span> ` +
+        `equals <span class="num">effective_length</span>.`;
     }
   }
 

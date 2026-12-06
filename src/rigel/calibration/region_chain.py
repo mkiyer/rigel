@@ -59,11 +59,13 @@ class RegionChain:
         return int(self.kind.shape[0])
 
 
-def on_object_axis(chain: RegionChain, values: np.ndarray, kind: int, n: int) -> np.ndarray:
+def on_object_axis(
+    chain: RegionChain, values: np.ndarray, kind: int, n: int, fill: float = 0.0
+) -> np.ndarray:
     """``float64[n]`` — a per-slot array's values at the slots of ``kind`` (``REGION`` or ``BOUNDARY``), placed on that
-    kind's object axis of length ``n``."""
+    kind's object axis of length ``n``, with ``fill`` at any unaddressed index."""
     at = np.asarray(chain.kind) == kind
-    out = np.zeros(int(n), dtype=np.float64)
+    out = np.full(int(n), float(fill), dtype=np.float64)
     out[np.asarray(chain.obj_idx, dtype=np.int64)[at]] = np.asarray(values, dtype=np.float64)[at]
     return out
 

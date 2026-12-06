@@ -772,11 +772,10 @@ mappability split evenly and an expressed copy keeps its traffic. The exact `k_p
 
 ## 11. The conserved frame — every component's shares of its objects at their capture efficiencies
 
-`effective_length.conserved_cut_shares`, `capture_eff_length`, `capture_efficiency.capture_efficiencies`,
-`capture_efficiency.visible_share`, `capture_efficiency.weighted`, `priors.assemble_priors`,
-`effective_length.observable_cut_shares`. Under capture the EM divides each component — the locus gDNA, each
-synthetic span, each transcript — by the sum over the objects its fragments deposit on of its CONSERVED SHARE of the
-object times the object's capture efficiency:
+`effective_length.conserved_cut_shares`, `capture_eff_length`, `capture_efficiency.fit_capture_reading`,
+`priors.assemble_priors`, `effective_length.observable_cut_shares`. Under capture the EM divides each component — the
+locus gDNA, each synthetic span, each transcript — by the sum over the objects its fragments deposit on of its CONSERVED
+SHARE of the object times the object's capture efficiency:
 
     L_T = Σ_pieces S_T(p) · c_p + Σ_cuts M_T(k) · c_k
 
@@ -817,7 +816,8 @@ from the annotation and the RNA law; a cut is a junction where its pieces are di
 
     eff_em_t = fl_t · (Σ_p S_p c_p + Σ_k M_k c_k) / (Σ_p S_p + Σ_k M_k)
 
-which conservation makes the sum itself wherever `fl_t` is unfloored; a transcript with no share keeps `fl_t`.
+which conservation makes the sum itself wherever `fl_t` is unfloored; a transcript with no share (`den = 0`) scales
+by the uncaptured baseline `u` (`fl_t · u`), preserving exact coordinate invariance under `(c, S, u) → α(c, S, u)`.
 
 **The junction, by conservation of bases** (`_junction_prices`). gDNA never deposits on a junction. With `c_lo`, `c_hi`
 its low and high boundaries and `c_intron,lo`, `c_intron,hi` the intron pieces beside them, and capture additive over a
@@ -869,13 +869,14 @@ RNA and gDNA are the same placements under the same probes, so a transcript at r
 contained fragments in `A` and `ρ_t M_t(J) p_J` on a junction `J` priced `p_J`: the ratio is free of `ρ_t`. Over the
 transcripts using `J`, with `A` covered by them alone and each object entering as the ruler enters it (§14.8),
 
-    E[W_J] / E[m_J] = a_J / D_J,   a_J = mean_t [ M_t(J) + M'_t(J) (p_t,J − 1) ],   D_J = Σ_{A beside J, its own} S(A) ĉ_A
+    E[W_J] / E[m_J] = a_J / D_J,   a_J = mean_t [ M_t(J) u + M'_t(J) (p_t,J − u)_+ ],   D_J = Σ_{A beside J, its own} S(A) ĉ_A
 
-over those transcripts `t`: `p_t,J` is the price the ruler gives `t`'s cut at `J`, the junction rule with the
-placements that leave across the next junction at its crossing level where that is higher (the best part, above), and
-`M'_t(J) = M_t(J)·S_J(g)/S_J(T_G)` the carried excess (`a_J = M(J) p_J` where nothing is carried and nothing leaves);
-`W_J` is the junction's conserved spliced mass (`sj_conserved_mass`) and `m_J` calibration's unspliced RNA in those
-regions (`count_rna_region`). As counts, with `a_J(C)` the term at cap `C`:
+over those transcripts `t`: `u = gdna_capture_baseline` is the uncaptured baseline in the capture field's coordinates,
+`p_t,J` is the price the ruler gives `t`'s cut at `J` (entering at `M_t(J) p_t,J` where `p_t,J ≤ u`), the junction rule
+with the placements that leave across the next junction at its crossing level where that is higher (the best part,
+above), and `M'_t(J) = M_t(J)·S_J(g)/S_J(T_G)` the carried excess (`a_J = M(J) p_J` where nothing is carried and nothing
+leaves); `W_J` is the junction's conserved spliced mass (`sj_conserved_mass`) and `m_J` calibration's unspliced RNA in
+those regions (`count_rna_region`). As counts, with `a_J(C)` the term at cap `C`:
 
     W_J | W_J + m_J  ~  Binomial( q_J(C) ),        q_J(C) = a_J(C) / (a_J(C) + D_J)
 
@@ -884,44 +885,61 @@ regions (`count_rna_region`). As counts, with `a_J(C)` the term at cap `C`:
 over the junctions with a region of their own, a fragment in their footprint and a term the cap can move: their own
 price (conservation's sum above `max(S, the best object beside)`), or the crossing level of a junction their placements
 leave across (a sum above `S`). A junction's own price is constant in `C` below its best object and above its sum, and
-concave in `log C` between, so the sum is not concave: it is maximised by search on a geometric grid from `S` to the
-largest sum the fit reads (`CONSTANTS.calibration.junction_cap_grid_points`) and the first maximum is taken, so a cap
-the counts cannot tell from `S` is `S`. The cap is one-sided (`C ≥ S`), and with no level above the bulk (`S = 1`) it
-is 1. The shares are the ruler's own, carried to gDNA's table as an efficiency is (§14), so the fit and the lengths it
-feeds state one model. What it assumes without checking is issue #8.
+concave in `log C` between, so the sum is not concave: it is maximised by an event sweep over a geometric grid from `S`
+to the largest sum the fit reads (`CONSTANTS.calibration.junction_cap_grid_points`) and the first maximum is taken, so a
+cap the counts cannot tell from `S` is `S`. The cap is one-sided (`C ≥ S`), and with no enrichment above the baseline
+(`gdna_capture_weight = 0` or `S ≤ u`) it equals `S`. The shares are the ruler's own, carried to gDNA's table as an
+efficiency is (§14), so the fit and the lengths it feeds state one model. What it assumes without checking is issue #8.
 
-**The efficiency** (`capture_efficiencies`). Each object reads its gDNA count `k` on its support `S` (a region's
-contained, a boundary's crossing) as `ℓ(x) = k log(S eˣ) − S eˣ` over `x = log ρ`, against the fitted landscape as
-Efron's two groups — the bulk basin collapsed onto its peak `x_b` with its whole mass, elsewhere the unpadded density
-`DensityLandscape.logP_free`:
+**The efficiency** (`landscape.fit_npmle_landscape`, `capture_efficiency.fit_capture_reading`). After Phase 3's final
+sweep, calibration trains a Poisson-mixture NPMLE strictly on live genic regions (`RegionType.EXON | RegionType.INTRON`
+with `S_r > opportunity_floor`), attenuating each region's `(k, S)` for deconvolution uncertainty `v_r = Var(log f_g)`
+by Fisher total-variance scaling `r = 1 / (1 + max(k, 1) · v_r)` whenever `obs > 0` (exact zero-count anchors with
+`obs = 0` keep `r = 1`; unidentifiable `v_r = ∞` maps to `(0, 0)`). The training-only log-rate grid spans
+`[1 / Σ S_eff, max(k_eff / S_eff)]`, solved by Wang's constrained Newton method from a 1-atom pooled-rate warm start and
+polished by `CONSTANTS.landscape.npmle_em_refine_steps` closed-form continuous EM steps on the active atoms
+`ρ_m ← Σ w_u r_{um} k_u / Σ w_u r_{um} e_u` (clamped to `[ρ_min, ρ_max]`) so high-depth atoms pay no fixed-mesh
+curvature penalty. Mixing the continuously refined atoms with one pseudo-region of uniform ignorance
+(`ε = 1 / (W_train + 1)`) across the full training log-rate grid defines the prior `Ĝ` and canonical geometric anchor
+`A_geom = exp(E_Ĝ[log ρ])`, completely independent of intergenic regions.
 
-    log c_o = E[x | k_o, S_o] − x_b
+For readout, each region and boundary uses its raw count guarded only against extreme deconvolution variance above
+`v_0 = CONSTANTS.landscape.capture_readout_var_threshold` (`r_rd = 1 / (1 + max(k, 1) · max(v − v_0, 0))` when
+`obs > 0`), and boundaries whose empirical density exceeds `ρ_max · capture_boundary_tail_ratio` receive a
+boundary-only one-pseudo-region uniform upper tail (`capture_boundary_tail_points` log-spaced points) so region
+efficiencies are strictly invariant to boundary counts:
 
-A mean of the LOG density, so a lone level of mass `μ` at `Δ` nats above the bulk lifts an evidence-free object by
-`e^{μΔ}`, not `1 + μ(e^Δ − 1)`. `S = 0` reads 1; `k` is a deconvolved mass, the Poisson continued by the gamma function.
+    log c_o = w · (E_Ĝ[log ρ | k_{rd,o}, S_{rd,o}] − log A_geom)
 
-**The weight** (`visible_share`, `weighted`). The published reading is the reader's raised to one library-wide weight:
+An unsupported or unidentifiable object (`S_{rd,o} ≤ opportunity_floor`) reads neutral `c_o = 1`, and
+`CalibrationResult.gdna_capture_resolved_region` marks `S_{rd,r} > opportunity_floor` so `rna_captured_fraction`
+evaluates `1 − u / c_r` only over resolved exons.
 
-    w = Σ_o m_o (1 − e^{−k_o}) / Σ_o m_o,        c_o → c_o^w,   S → S^w
+**The weight** (`fit_capture_reading`). Every efficiency, the baseline `u`, and the saturation `S` are raised to one
+continuous library-wide shrinkage weight `w = s_ev · w_vis` in `[0, 1]`:
 
-over the chain's slots that admit at most one RNA strand, `m_o` a slot's unspliced count and `k_o = f_g,o m_o` the gDNA
-ψ booked there. `1 − e^{−k}` is the Poisson chance that an object at an expected gDNA count `k` holds at least one gDNA
-fragment, the chance that its own count can place it on the landscape at all. Weighted by the reads, `w` asks where
-the library's fragments sit, not how many objects capture enriched, so one probe keeps its reading where the gDNA
-around it shows. A both-strand slot is left out because its `f_g` is the landscape's resolution, not its own evidence,
-as in the landscape's training. In the log the power shrinks every level toward the bulk by one factor,
-`log c → w log c`: the bulk stays 1, the order of the levels is kept, `S^w ≥ 1`, and the junction cap is fitted from
-`S^w` upward. `w = 1` is the reader and `w = 0` the no-capture line. What it assumes without checking: that RNA on an
-object whose gDNA cannot show is evidence that the library's capture cannot be read there. Off-target RNA in a library
-whose off-target gDNA is thin breaks it (issue #2).
+    ψ_c(x) = c·x / (c + x)  (x > 0),  x  (x ≤ 0),      Δℓ_rob = max(0, Σ_u w_u ψ_c(ℓ_{CNM,u} − ℓ_{NB,u}))
+    N_info = Σ_u w_u (1 − e^{−e_u A_pool}),             s_ev = Δℓ_rob² / (Δℓ_rob² + (b + a · N_info)²)
+    w_vis  = Σ_{r ∈ genic} m_r (1 − e^{−k_{rd,r}}) / Σ_{r ∈ genic} m_r,      w = s_ev · w_vis
 
-**The bulk, the saturation, the unit** (`landscape.census`, `split_basins`). The grid splits into basins at the minima
-between maxima; the bulk is the most massive, since gDNA off the probes outnumbers gDNA on them, and every basin above
-it is an enriched level. `S = exp(x_sat − x_b)` with `x_sat` the most massive enriched peak, 1 if none; the result
-publishes it at the capture weight, `S^w` (`CalibrationResult.gdna_capture_saturation`). Efficiencies are relative
-yields against the bulk (`gdna_bulk_density`), so a factor common to every component cancels at convergence
-(issue #34). One basin makes every efficiency exactly 1; no landscape publishes no
-bulk, and `transcript_capture_eff_lengths` returns `fl` while `assemble_priors` reads `Σ S_r + Σ M_e`.
+where `ℓ_{NB,u}` is the converged per-row log-likelihood of the unimodal Negative Binomial null profiled over
+`r ≥ CONSTANTS.landscape.npmle_negbin_min_shape` (both `ℓ_{CNM,u}` and `ℓ_{NB,u}` centered against the exact per-row
+concave Poisson shift), `c = capture_llr_huber_cap`, `b = capture_llr_scale_base`, and `a = capture_llr_scale_per_info`.
+`s_ev` rejects unimodal WGS/CNV dispersion and isolated mapper spikes without limiting target fraction or panel
+sparsity; `w_vis` (strictly region-axis, preserving held-out boundary invariance) damps zero-gDNA and trace-gDNA
+libraries where most genic regions hold no gDNA of their own. `w = 1` keeps the full reading and `w = 0` gives flat `1`
+everywhere (`c = 1, u = 1, S = 1`).
+
+**The baseline, the saturation, and the physical intergenic bulk** (`gdna_capture_baseline`, `gdna_capture_saturation`,
+`gdna_bulk_density`). In canonical `A_geom` coordinates, the raw saturation rate `ρ_sat` is the excess-DNA-weighted
+geometric mean of training posterior rates above `A_pool = Σ w_u k_u / Σ w_u e_u` (weights `w_u e_u (ρ̂_u − A_pool)_+`),
+and the raw uncaptured baseline `ρ_bg` is the exposure-weighted geometric mean of training posterior rates at or below
+`A_geom` (`w_u e_u · 1[ρ̂_u ≤ A_geom]`). Raising to `w` publishes `S = max(1, (ρ_sat / A_geom)^w)` and
+`u = min(1, (ρ_bg / A_geom)^w)` (`0 < u ≤ 1 ≤ S`), with coordinate-invariant physical enrichment `S / u`. The physical
+intergenic density `B_ig = (K_ig + ½) / E_ig` (`gdna_bulk_density`, `None` when `E_ig = 0` or `K_ig < ½`) is completely
+decoupled from capture-field availability and serves strictly as the intergenic background rate for multimappers (§15.3).
+Under any global rescaling `(c_r, c_b, S, u) → α(c_r, c_b, S, u)` at fixed physical `B_ig`, every EM effective length
+and placement probability is exact-invariant (issue #34).
 
 **Where the rule is exact.** For gDNA under any capture physics; for another component on the objects where its
 fragments are gDNA's — contained pieces and cuts away from junctions, exon edges and template ends. Near an edge or end
@@ -1039,25 +1057,26 @@ gDNA's is its raw law's plug-in `law_l²/raw_l` (`_plugin_variance`) at the empi
 `Var = c₀² Var f₀ + c₁² Var f₁`; a clipped length carries no inverse variance
 (`test_the_contrasts_variance_is_its_own_estimators_through_the_clip`).
 
-**14.8 RNA's normaliser carries capture's excess to the EM's tables.** Capture adds to the uncaptured yield: a
-placement's weight is `1 + b`, `b ≥ 0` the probes' excess (§14.1's `w`), so an object's yield on a length law `f` is
-`Y_o(f) = S_o(f) + B_o(f)`. §11's efficiencies are read on `g`, `c_o = Y_o(g)/S_o(g)`, so `B_o(g) = (c_o − 1) S_o(g)`.
-In RNA's normaliser `Σ_o Y_o(T_R)` the first part, `Σ_o S_o(T_R) = fl_t`, is RNA's own length on its own table and
-needs no measurement; only the excess is gDNA's reading, carried to the scorer's gDNA table as `B_o(g)·S_o(T_R)/S_o(T_G)`
-(`B_o(g)` itself where `S_o(T_G) = 0`). A reading below 1 is no excess: nothing is carried, and the object enters as
-read. So each object enters at
+**14.8 RNA's normaliser carries capture's excess to the EM's tables.** Capture adds to the uncaptured yield at baseline
+`u = gdna_capture_baseline`: a placement's weight is `u + b`, `b ≥ 0` the probes' excess (§14.1's `w`), so an object's
+yield on a length law `f` is `Y_o(f) = u·S_o(f) + B_o(f)`. §11's efficiencies are read on `g`, `c_o = Y_o(g)/S_o(g)`, so
+`B_o(g) = (c_o − u) S_o(g)`. In RNA's normaliser `Σ_o Y_o(T_R)` the uncaptured part `u·Σ_o S_o(T_R) = u·fl_t` is RNA's
+own length on its own table and needs no measurement; only the excess above `u` is gDNA's reading, carried to the
+scorer's gDNA table as `B_o(g)·S_o(T_R)/S_o(T_G)` (`B_o(g)` itself where `S_o(T_G) = 0`). A reading at or below `u` has
+no excess: nothing is carried, and the object enters as read. So each object enters at
 
-    ĉ_o = 1 + (c_o − 1)₊ · S_o(g)/S_o(T_G) − (1 − c_o)₊,        eff_t = fl_t · Σ_o S_o(T_R) ĉ_o / Σ_o S_o(T_R)
+    ĉ_o = u + (c_o − u)₊ · S_o(g)/S_o(T_G) − (u − c_o)₊,        eff_t = fl_t · Σ_o S_o(T_R) ĉ_o / Σ_o S_o(T_R)
 
-- Every `c_o = 1` gives `eff_t = fl_t` to the bit, whatever the tables: no capture read is no capture (the owner's
-  ruling, 2026-11-17).
+- Every `c_o = 1` with `u = 1` gives `eff_t = fl_t` to the bit, whatever the tables: no capture read is no capture (the
+  owner's ruling, 2026-11-17).
+- Scaling `(c_o, u) → α(c_o, u)` scales `ĉ_o` and `eff_t` by exact `α` (including `den = 0` transcripts at `u·fl_t`).
 - At `T_G = g` the efficiencies are used as read.
-- At one table (`T_R = T_G = r`) it is `fl_t + Σ_o (c_o − 1) S_o(g)` where every `c_o ≥ 1`. Under the null (§14.1) the
-  normaliser is `Σ_o c_o S_o(g)`: the two differ by `fl_t` on `r` less `fl_t` on `g`, about `μ_g − μ_r` per transcript.
+- At one table (`T_R = T_G = r`) it is `u·fl_t + Σ_o (c_o − u) S_o(g)` where every `c_o ≥ u`. Under the null (§14.1) the
+  normaliser is `Σ_o c_o S_o(g)`: the two differ by `u·(fl_t(r) − fl_t(g))`, about `u·(μ_g − μ_r)` per transcript.
   It is zero where nothing biases RNA's census; in a captured library, whose census capture lengthens, it is a share
-  `1/c` of a captured transcript's length and the whole of an uncaptured one's departure from the null.
-- Carried below 1, the excess `(c_o − 1)·S_o(g)/S_o(T_G)` would go below −1, and `ĉ_o` below 0, wherever
-  `S_o(g)/S_o(T_G) > 1/(1 − c_o)`.
+  `u/c` of a captured transcript's length and the whole of an uncaptured one's departure from the null.
+- Carried below `u`, the excess `(c_o − u)·S_o(g)/S_o(T_G)` would go below `−u`, and `ĉ_o` below 0, wherever
+  `S_o(g)/S_o(T_G) > u/(u − c_o)`.
 
 ---
 

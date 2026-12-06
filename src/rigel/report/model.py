@@ -35,13 +35,20 @@ def _pct(numer: float, denom: float) -> float:
 
 
 def _capture(summary: SummaryReader) -> dict:
-    """Calibration's capture answer: the gDNA landscape's bulk density (fragments per bp, the level every capture
-    efficiency is read against) and its saturated level as a multiple of the bulk (1: nothing above it).
-    ``bulk_density`` is ``None`` when no landscape was fitted."""
+    """Calibration's capture answer: the physical intergenic bulk density (fragments per bp, or ``None`` when
+    unavailable), the capture weight in ``[0, 1]``, the uncaptured baseline and saturated level in the capture
+    field's coordinates, and the coordinate-invariant fold enrichment ``saturation / baseline``."""
     cal = summary["calibration"]
+    baseline = float(cal["gdna_capture_baseline"])
+    saturation = float(cal["gdna_capture_saturation"])
+    weight = float(cal["gdna_capture_weight"])
+    enrichment = (saturation / baseline) if baseline > 0.0 else 1.0
     return {
         "bulk_density": cal["gdna_bulk_density"],
-        "saturation": cal["gdna_capture_saturation"],
+        "weight": weight,
+        "baseline": baseline,
+        "saturation": saturation,
+        "enrichment": enrichment,
     }
 
 
@@ -132,19 +139,22 @@ def _usable_tile(summary: SummaryReader) -> dict:
 
 def _capture_tile(capture: dict) -> dict:
     """Capture is descriptive: an enriched level is neither good nor bad, so the tile is neutral ("info")."""
-    if capture["bulk_density"] is None:
+    if capture["weight"] <= 0.0:
         value, fmt = "None", "text"
-        note = ["no gDNA landscape: lengths not corrected for capture"]
-    elif capture["saturation"] > 1.0:
-        value, fmt = capture["saturation"], "times"
-        note = [
-            "saturated gDNA level over the bulk (",
-            {"v": capture["bulk_density"], "fmt": "g4"},
-            " fragments/bp)",
-        ]
+        note = ["no capture reading: lengths not corrected for capture"]
+    elif capture["enrichment"] > 1.0:
+        value, fmt = capture["enrichment"], "times"
+        if capture["bulk_density"] is not None:
+            note = [
+                "saturated gDNA enrichment over uncaptured baseline · bulk ",
+                {"v": capture["bulk_density"], "fmt": "g4"},
+                " fragments/bp",
+            ]
+        else:
+            note = ["saturated gDNA enrichment over uncaptured baseline (no intergenic bulk)"]
     else:
         value, fmt = 1.0, "times"
-        note = ["one gDNA level: nothing enriched above the bulk"]
+        note = ["one gDNA level: nothing enriched above the uncaptured baseline"]
     return _tile("Capture", "target", value, fmt, "info", note)
 
 
@@ -361,15 +371,20 @@ def _calibration(summary: SummaryReader, track) -> dict:
     cal = summary["calibration"]
     has_track = len(track) > 0
 
-    # Enrichment panel KPIs (capture).
+    # Enrichment panel KPIs (capture): intergenic bulk density is decoupled from capture field availability.
     capture = _capture(summary)
-    if capture["bulk_density"] is not None:
-        enrichment_kpis = [
-            {"l": "ρg bulk", "v": capture["bulk_density"], "fmt": "g4"},
-            {"l": "Saturation × bulk", "v": capture["saturation"], "fmt": "g4"},
-        ]
-    else:
-        enrichment_kpis = [{"l": "ρg bulk", "v": "None", "fmt": "text"}]
+    enrichment_kpis: list[dict] = [
+        {"l": "ρg bulk", "v": capture["bulk_density"], "fmt": "g4"}
+        if capture["bulk_density"] is not None
+        else {"l": "ρg bulk", "v": "None", "fmt": "text"}
+    ]
+    if capture["weight"] > 0.0:
+        enrichment_kpis.extend(
+            [
+                {"l": "Capture weight", "v": capture["weight"], "fmt": "float3"},
+                {"l": "Saturation × base", "v": capture["enrichment"], "fmt": "g4"},
+            ]
+        )
 
     # gDNA-density panel KPIs: calibration's library scalars, then the track's.
     density_kpis = [

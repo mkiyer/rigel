@@ -77,13 +77,17 @@ def _cal(
     saturation: float = 1.0,
     rna_region=None,
     sj_mass=None,
+    *,
+    weight: float | None = None,
+    baseline: float = 1.0,
+    resolved: np.ndarray | None = None,
 ) -> CalibrationResult:
     """A result whose capture efficiencies are stated outright (a region's, and a boundary's, its flanks' mean unless
     given), with counts that carry nothing unless given (``rna_region``, each region's unspliced RNA; ``sj_mass``, each
     junction's conserved spliced mass, on the sj axis); the supports are the geometry the ruler reads to find an intron
-    piece too short to contain a fragment. ``bulk`` ``None`` is a library with no landscape, where every efficiency
-    must be 1. ``saturation`` is the landscape's saturated level in the efficiencies' unit; at its default 1, with every
-    efficiency at most 1, the unit is the fully captured level and the junction's bound is 1."""
+    piece too short to contain a fragment. ``bulk`` ``None`` with default ``weight`` is a library with no capture
+    (``gdna_capture_weight == 0``), where baseline, saturation, and every efficiency are 1; passing ``weight > 0`` with
+    ``bulk=None`` exercises active capture on an intergenic-free reference."""
     n = int(ra.n_regions)
     lo, _hi = boundary_region_indices(np.asarray(ra.ref_id))
     ne = lo.shape[0]
@@ -91,6 +95,10 @@ def _cal(
     ez = np.zeros(ne)
     c = np.asarray(efficiency, dtype=np.float64)
     sj = np.zeros(0) if sj_mass is None else np.asarray(sj_mass, dtype=np.float64)
+    w = (0.0 if bulk is None else 1.0) if weight is None else float(weight)
+    base = 1.0 if w == 0.0 else float(baseline)
+    sat = 1.0 if w == 0.0 else float(saturation)
+    res = np.ones(n, dtype=bool) if resolved is None else np.asarray(resolved, dtype=bool)
     return CalibrationResult(
         count_gdna_region=z.copy(),
         count_rna_region=z.copy() if rna_region is None else np.asarray(rna_region, np.float64),
@@ -117,12 +125,14 @@ def _cal(
         rna_neg_frac_boundary=ez.copy(),
         gdna_density_global=0.01,
         gdna_bulk_density=bulk,
-        gdna_capture_weight=1.0,
-        gdna_capture_saturation=1.0 if bulk is None else saturation,
+        gdna_capture_weight=w,
+        gdna_capture_baseline=base,
+        gdna_capture_saturation=sat,
         gdna_capture_efficiency_region=c,
         gdna_capture_efficiency_boundary=(
             _flank_mean(ra, c) if boundary is None else np.asarray(boundary, dtype=np.float64)
         ),
+        gdna_capture_resolved_region=res,
         rna_sense_frac=0.9,
         n_regions=n,
         n_boundaries=ne,
@@ -1895,6 +1905,7 @@ def test_a_run_builds_each_transcripts_pieces_once_and_each_tables_shares_once_a
     from _prior_toy import build_toy
 
     import rigel.calibration.capture_eff_length as CEL
+    import rigel.pipeline as PL
     from rigel.config import CONSTANTS, PipelineConfig
     from rigel.pipeline import run_pipeline
 
@@ -1906,13 +1917,38 @@ def test_a_run_builds_each_transcripts_pieces_once_and_each_tables_shares_once_a
         blocks.append(transcripts)
         return pieces(index, region_arrays, transcripts, spans)
 
-    def count_shares(frame_pieces, pmf, *rest):
+    def count_shares(frame_pieces, pmf, *rest, **kwargs):
         priced.append((blocks[-1], np.asarray(pmf, dtype=np.float64).tobytes()))
-        return shares(frame_pieces, pmf, *rest)
+        return shares(frame_pieces, pmf, *rest, **kwargs)
+
+    # Active capture forces both fit_junction_cap and transcript_capture_eff_lengths to read the shared frame.
+    real_cal = PL._calibrate
+
+    def active_cal(*args, **kwargs):
+        res, fl_models = real_cal(*args, **kwargs)
+        c_r = np.full(res.n_regions, 10.0, dtype=np.float64)
+        c_b = np.full(res.n_boundaries, 10.0, dtype=np.float64)
+        return (
+            dataclasses.replace(
+                res,
+                gdna_capture_weight=1.0,
+                gdna_capture_baseline=1.0,
+                gdna_capture_saturation=10.0,
+                gdna_capture_efficiency_region=c_r,
+                gdna_capture_efficiency_boundary=c_b,
+            ),
+            fl_models,
+        )
 
     monkeypatch.setattr(CEL, "CONSTANTS", replaced(CONSTANTS, "resources.share_block_rows", 2))
     monkeypatch.setattr(CEL, "transcript_pieces", count_pieces)
     monkeypatch.setattr(CEL, "object_shares", count_shares)
+    # First confirm an uncaptured unmasked run skips frame materialization entirely.
+    run_pipeline(str(toy.bam_path), toy.index, PipelineConfig())
+    assert blocks == [] and priced == []
+
+    # Under active capture, both cap fit and effective lengths read one shared frame built once per block.
+    monkeypatch.setattr(PL, "_calibrate", active_cal)
     run_pipeline(str(toy.bam_path), toy.index, PipelineConfig())
     assert len(blocks) > 1, "the toy's frame is one block: a block rebuilt would go unseen"
     assert [first for first, _ in blocks] == [0] + [end for _, end in blocks[:-1]]
@@ -2039,3 +2075,316 @@ def test_the_pipeline_fits_the_cap_once_and_hands_it_to_both_readers(tmp_path_fa
     assert len(fitted) == 1
     assert handed == {"lengths": 7.25, "place weights": 7.25}
     assert result.junction_cap == 7.25
+
+
+# --- Coordinate invariance (general baseline u_base), decoupled B_ig=None, and unresolved-exon kappa ------------------
+
+_SHORT_AND_SPLICED_GTF = (
+    'chr1\ttest\texon\t1001\t1500\t.\t+\t.\tgene_id "gs"; transcript_id "spliced";\n'
+    'chr1\ttest\texon\t2501\t3000\t.\t+\t.\tgene_id "gs"; transcript_id "spliced";\n'
+    'chr1\ttest\texon\t4001\t4040\t.\t+\t.\tgene_id "gt"; transcript_id "short_tx";\n'
+)
+
+
+@pytest.mark.parametrize("alpha", [0.13, 7.25])
+@pytest.mark.parametrize("with_carry", [False, True])
+def test_coordinate_invariance_with_general_baseline_carry_and_short_transcript(
+    tmp_path_factory, block_index, alpha, with_carry
+):
+    """Scaling ``(c_region, c_boundary, saturation, baseline)`` by any positive ``alpha`` must scale ``fit_junction_cap``,
+    ``place_efficiencies``, and every transcript's ``transcript_capture_eff_lengths`` (including short transcripts with
+    zero fragment share ``den == 0``, with or without length-law carry) by exact ``alpha``, while leaving
+    ``rna_captured_fraction`` strictly invariant."""
+    from rigel.calibration.capture_eff_length import place_efficiencies
+
+    g = np.zeros(PMF.shape[0])
+    g[[120, 190, 260]] = [0.4, 0.35, 0.25]
+    t_g = normal_pmf(mean=195.0, sd=25.0, lo=100, hi=290)
+    tables = LengthTables(PMF, t_g, g, None) if with_carry else _one_law(PMF)
+
+    # 1. Multi-junction block fixture: fit_junction_cap, place_efficiencies, lengths, and kappa.
+    idx = block_index
+    ra = RegionArrays.from_index(idx)
+    base_cal = _block_library(idx, ra, tables)
+    u0 = 0.27
+    c0 = np.asarray(base_cal.gdna_capture_efficiency_region, dtype=np.float64) * u0
+    b0 = np.asarray(base_cal.gdna_capture_efficiency_boundary, dtype=np.float64) * u0
+    sat0 = float(base_cal.gdna_capture_saturation) * u0
+    # Push one boundary below u0 so both sub-baseline and above-baseline branches are exercised under carry.
+    b0 = b0.copy()
+    b0[0] = 0.5 * u0
+    rna0 = np.asarray(base_cal.count_rna_region, dtype=np.float64)
+    sj0 = np.asarray(base_cal.count_rna_sj, dtype=np.float64)
+
+    cal1 = _cal(
+        ra, c0, 1e-3, boundary=b0, saturation=sat0, rna_region=rna0, sj_mass=sj0, baseline=u0
+    )
+    cal2 = _cal(
+        ra,
+        alpha * c0,
+        1e-3,
+        boundary=alpha * b0,
+        saturation=alpha * sat0,
+        rna_region=rna0,
+        sj_mass=sj0,
+        baseline=alpha * u0,
+    )
+    frame = TranscriptFrame(idx, ra, tables)
+    cap1 = fit_junction_cap(cal1, frame)
+    cap2 = fit_junction_cap(cal2, frame)
+    assert cap1 > sat0
+    assert cap2 == pytest.approx(alpha * cap1, rel=1e-12)
+
+    fl = contained_support(idx.t_df["length"].to_numpy(), PMF)
+    eff1 = transcript_capture_eff_lengths(cal1, frame, fl, cap1)
+    eff2 = transcript_capture_eff_lengths(cal2, frame, fl, cap2)
+    np.testing.assert_allclose(eff2, alpha * eff1, rtol=1e-12)
+
+    pe1 = place_efficiencies(cal1, ra, idx, cap1)
+    pe2 = place_efficiencies(cal2, ra, idx, cap2)
+    for arr1, arr2 in zip(pe1[:4], pe2[:4], strict=True):
+        np.testing.assert_allclose(arr2, alpha * arr1, rtol=1e-12)
+    assert rna_captured_fraction(cal2, ra) == pytest.approx(
+        rna_captured_fraction(cal1, ra), rel=0.0, abs=1e-15
+    )
+
+    # 2. Short transcript (40 bp < min fragment 100 bp => den == 0) must also scale by alpha (baseline floor, not 1.0).
+    short_idx = build_test_index(
+        tmp_path_factory, _SHORT_AND_SPLICED_GTF, genome_size=6000, name="short_inv"
+    )
+    sra = RegionArrays.from_index(short_idx)
+    sc = np.full(sra.n_regions, 0.27)
+    sc[_exon_mask(sra, 1000, 1500)] = 2.7
+    fl_s = np.maximum(contained_support(short_idx.t_df["length"].to_numpy(), PMF), 1.0)
+    s_cal1 = _cal(sra, sc, 1e-3, saturation=2.7, baseline=u0)
+    s_cal2 = _cal(sra, alpha * sc, 1e-3, saturation=alpha * 2.7, baseline=alpha * u0)
+    s_frame = TranscriptFrame(short_idx, sra, tables)
+    se1 = transcript_capture_eff_lengths(s_cal1, s_frame, fl_s, s_cal1.gdna_capture_saturation)
+    se2 = transcript_capture_eff_lengths(s_cal2, s_frame, fl_s, s_cal2.gdna_capture_saturation)
+    short_row = _tidx(short_idx, "short_tx")
+    assert se1[short_row] == pytest.approx(fl_s[short_row] * u0, rel=1e-12)
+    np.testing.assert_allclose(se2, alpha * se1, rtol=1e-12)
+
+
+def test_active_capture_works_when_intergenic_bulk_density_is_none(cap_index):
+    """Intergenic-free references publish ``gdna_bulk_density=None`` alongside ``gdna_capture_weight > 0``. Every
+    downstream consumer must gate on ``gdna_capture_weight == 0.0`` rather than ``gdna_bulk_density is None``."""
+    from rigel.calibration.capture_eff_length import place_efficiencies
+
+    idx = cap_index
+    ra = RegionArrays.from_index(idx)
+    base_cal = _cap_library(idx, ra, 600.0)
+    cal = _cal(
+        ra,
+        base_cal.gdna_capture_efficiency_region,
+        None,
+        boundary=base_cal.gdna_capture_efficiency_boundary,
+        saturation=base_cal.gdna_capture_saturation,
+        rna_region=base_cal.count_rna_region,
+        sj_mass=base_cal.count_rna_sj,
+        weight=1.0,
+        baseline=1.0,
+    )
+    assert cal.gdna_bulk_density is None and cal.gdna_capture_weight == 1.0
+
+    frame = TranscriptFrame(idx, ra, _one_law(PMF))
+    cap = fit_junction_cap(cal, frame)
+    assert cap > cal.gdna_capture_saturation
+    assert cap == fit_junction_cap(base_cal, frame)
+
+    c_sj, c_cross = place_efficiencies(cal, ra, idx, cap)[2:4]
+    assert np.all(c_sj > 1.0) and np.all(c_cross > 1.0)
+
+    fl = contained_support(idx.t_df["length"].to_numpy(), PMF)
+    eff = transcript_capture_eff_lengths(cal, frame, fl, cap)
+    np.testing.assert_array_equal(eff, transcript_capture_eff_lengths(base_cal, frame, fl, cap))
+    assert not np.allclose(eff, fl)
+
+    assert rna_captured_fraction(cal, ra) > 0.9
+
+
+def test_rna_captured_fraction_excludes_unresolved_exons_when_baseline_below_one(multiexon_index):
+    """In canonical geometric-mean units where ``u < 1``, unresolved exons carry neutral ``c = 1.0`` and
+    ``gdna_capture_resolved_region == False``. ``rna_captured_fraction`` must exclude them so they neither hallucinate
+    captured RNA on uncaptured exons nor depress ``kappa`` on captured panels."""
+    idx = multiexon_index
+    ra = RegionArrays.from_index(idx)
+    exons = np.flatnonzero(coarse_type_array(ra.signature) == int(RegionType.EXON))
+    assert exons.size >= 3
+
+    u = 0.05
+    # Case 1: All resolved exons sit at baseline u; one unresolved exon sits at neutral 1.0 with huge RNA -> kappa == 0.
+    c = np.full(ra.n_regions, u)
+    resolved = np.ones(ra.n_regions, dtype=bool)
+    c[exons[0]] = 1.0
+    resolved[exons[0]] = False
+    rna = np.zeros(ra.n_regions)
+    rna[exons[0]] = 10_000.0
+    rna[exons[1]] = 50.0
+    cal_uncap = _cal(
+        ra, c, None, saturation=1.0, rna_region=rna, weight=1.0, baseline=u, resolved=resolved
+    )
+    assert rna_captured_fraction(cal_uncap, ra) == 0.0
+
+    # Case 2: One resolved exon captured at 10*u (gain = 0.9), one resolved uncaptured at u (gain = 0.0), equal RNA,
+    # plus unresolved exon with huge RNA -> kappa == 0.45 (unresolved excluded from both numerator and denominator).
+    c[exons[1]] = 10.0 * u
+    c[exons[2]] = u
+    rna[exons[1]] = 10.0
+    rna[exons[2]] = 10.0
+    cal_mix = _cal(
+        ra, c, None, saturation=10.0 * u, rna_region=rna, weight=1.0, baseline=u, resolved=resolved
+    )
+    assert rna_captured_fraction(cal_mix, ra) == pytest.approx(0.45, rel=1e-15)
+
+    # Case 3: No resolved exons -> 0.0 cleanly.
+    cal_none_res = _cal(
+        ra,
+        c,
+        None,
+        saturation=10.0 * u,
+        rna_region=rna,
+        weight=1.0,
+        baseline=u,
+        resolved=np.zeros(ra.n_regions, dtype=bool),
+    )
+    assert rna_captured_fraction(cal_none_res, ra) == 0.0
+
+
+def test_fit_junction_cap_event_sweep_matches_brute_force_and_is_thread_bit_identical(block_index):
+    """The piecewise-linear event sweep in ``fit_junction_cap`` agrees with direct grid evaluation (including under
+    non-unit baseline, carry with sub-baseline cuts, and flat plateaus) and is bit-identical across thread counts."""
+    from scipy.special import xlogy
+
+    import rigel.calibration.capture_eff_length as CEL
+    from rigel.calibration.region_arrays import region_right_boundary
+    from rigel.calibration.splice_graph import build_sj_geometry_arrays
+    from rigel.config import CONSTANTS
+
+    idx = block_index
+    ra = RegionArrays.from_index(idx)
+    g = np.zeros(PMF.shape[0])
+    g[[120, 190, 260]] = [0.4, 0.35, 0.25]
+    t_g = normal_pmf(mean=195.0, sd=25.0, lo=100, hi=290)
+    tables = LengthTables(PMF, t_g, g, None)
+    base_cal = _block_library(idx, ra, tables)
+    u = 0.35
+    c = np.asarray(base_cal.gdna_capture_efficiency_region, dtype=np.float64) * u
+    b = np.asarray(base_cal.gdna_capture_efficiency_boundary, dtype=np.float64) * u
+    # Force one junction's boundaries low enough that own_sum < u (triggers sub_unit branch with carry).
+    b = b.copy()
+    b[:2] = 0.2 * u
+    sat = 100.0 * u
+    cal = _cal(
+        ra,
+        c,
+        1e-3,
+        boundary=b,
+        saturation=sat,
+        rna_region=base_cal.count_rna_region,
+        sj_mass=base_cal.count_rna_sj,
+        baseline=u,
+    )
+
+    frame_t1 = TranscriptFrame(idx, ra, tables, n_threads=1)
+    frame_t4 = TranscriptFrame(idx, ra, tables, n_threads=4)
+    cap_t1 = fit_junction_cap(cal, frame_t1)
+    cap_t4 = fit_junction_cap(cal, frame_t4)
+    assert cap_t1 == cap_t4
+
+    # Independent brute-force grid evaluation.
+    geo = build_sj_geometry_arrays(idx)
+    src = np.asarray(geo.src_region, dtype=np.int64)
+    dst = np.asarray(geo.dst_region, dtype=np.int64)
+    n_regions, n_sj = int(ra.n_regions), src.shape[0]
+    synthetic = idx.t_df["is_synthetic"].to_numpy(dtype=bool)
+    strand = idx.t_df["strand"].to_numpy(dtype=np.int64)
+    cover = np.zeros(n_regions, dtype=np.int64)
+    region_term = np.zeros(n_regions)
+    sj_keys = CEL._sj_keys((src, dst, np.asarray(geo.strand, dtype=np.int64)), n_regions)
+    prices = (
+        region_right_boundary(np.asarray(ra.ref_id)),
+        c,
+        b,
+        np.asarray(cal.gdna_region_eff_len, dtype=np.float64),
+    )
+    jparts = []
+    n_j = 0
+    for block in frame_t1.blocks:
+        CEL._region_terms(block, c, synthetic, n_regions, cover, region_term, u)
+        jparts.append(CEL._junction_cuts(block, n_j, sj_keys, n_regions, strand, synthetic, prices))
+        n_j += jparts[-1][0].shape[0]
+    sj, counted, summed, best, leave_lo, leave_hi, low, high, both, law_share, share, slope = (
+        np.concatenate(part) for part in zip(*jparts, strict=True)
+    )
+    users = np.bincount(sj[counted], minlength=n_sj)
+    rna = np.asarray(cal.count_rna_region, dtype=np.float64)
+    own_rna = np.zeros(n_sj)
+    own_term = np.zeros(n_sj)
+    for side in (src, dst):
+        own = (users > 0) & (cover[side] == users) & (region_term[side] > 0.0)
+        own_rna += np.where(own, rna[side], 0.0)
+        own_term += np.where(own, region_term[side], 0.0)
+    spliced = np.asarray(cal.sj_conserved_mass, dtype=np.float64)
+    leave = [leave_lo, leave_hi]
+    leaving = (low, high, both)
+    moves = summed > np.maximum(sat, best)
+    reads = [moves] + [
+        (to >= 0) & (part + leaving[2] > 0.0) & (summed[np.maximum(to, 0)] > sat)
+        for to, part in zip(leave, leaving[:2], strict=True)
+    ]
+    moved = np.bincount(sj[counted], weights=np.logical_or.reduce(reads)[counted], minlength=n_sj)
+    held = np.bincount(sj[counted], weights=slope[counted], minlength=n_sj)
+    fit = (moved > 0) & (held > 0.0) & (own_term > 0.0) & (spliced + own_rna > 0.0)
+    in_fit = np.flatnonzero(counted & fit[np.maximum(sj, 0)])
+    read = np.zeros(summed.shape[0], dtype=bool)
+    read[in_fit[reads[0][in_fit]]] = True
+    for to, reaches in zip(leave, reads[1:], strict=True):
+        read[to[in_fit[reaches[in_fit]]]] = True
+    levels = np.geomspace(
+        sat, float(summed[read].max()), CONSTANTS.calibration.junction_cap_grid_points
+    )
+    own_sum, own_best = summed[in_fit], best[in_fit]
+    sum_lo, sum_hi = (CEL._across(summed, to)[in_fit] for to in leave)
+    parts = [part[in_fit] for part in (*leaving, law_share)]
+    sh_f, sl_f, sj_f = share[in_fit], slope[in_fit], sj[in_fit]
+    W, m, D, n = spliced[fit], own_rna[fit], own_term[fit], users[fit]
+    ll_ref = np.empty(levels.shape[0])
+    for i, level in enumerate(levels):
+        price = CEL._best_part(
+            np.minimum(own_sum, np.maximum(level, own_best)),
+            np.minimum(sum_lo, level),
+            np.minimum(sum_hi, level),
+            *parts,
+        )
+        term = np.where(price > u, u * sh_f + sl_f * (price - u), sh_f * price)
+        a = np.bincount(sj_f, weights=term, minlength=n_sj)[fit] / n
+        total = a + D
+        ll_ref[i] = (xlogy(W, a) - xlogy(W, total) + xlogy(m, D) - xlogy(m, total)).sum()
+    assert cap_t1 == float(levels[int(np.argmax(ll_ref))])
+
+
+def test_lean_transcript_frame_skips_unused_leaves_when_carrying(block_index):
+    """When carry is active (``gdna != gdna_uncaptured``), only ``carry[0]`` (``gdna_uncaptured``) needs the
+    home-leaving share split; ``rna`` and ``carry[1]`` (when distinct) skip those three passes and allocate zero-length
+    placeholders while preserving exact shares."""
+    idx = block_index
+    ra = RegionArrays.from_index(idx)
+    g = np.zeros(PMF.shape[0])
+    g[[120, 190, 260]] = [0.4, 0.35, 0.25]
+    t_g = normal_pmf(mean=230.0, sd=30.0, lo=150, hi=320)
+
+    frame_no_carry = TranscriptFrame(idx, ra, _one_law(PMF))
+    for blk in frame_no_carry.blocks:
+        assert blk.carry is None
+        assert blk.rna.leave_lo_share.shape == blk.rna.cut_row.shape
+
+    frame_carry = TranscriptFrame(idx, ra, LengthTables(PMF, t_g, g, None))
+    for blk in frame_carry.blocks:
+        assert blk.carry is not None
+        on_uncap, on_table = blk.carry
+        assert blk.rna.leave_lo_share.size == 0
+        assert on_table.leave_lo_share.size == 0
+        assert on_uncap.leave_lo_share.shape == on_uncap.cut_row.shape
+        assert on_uncap.leave_hi_share.shape == on_uncap.cut_row.shape
+        assert on_uncap.leave_both_share.shape == on_uncap.cut_row.shape

@@ -276,10 +276,9 @@ def intergenic_gdna_rate(calibration: "CalibrationResult", region_arrays: "Regio
     efficiency is read in, so it stands beside a locus's gDNA component, whose rate is its count over its
     capture-weighted length.
 
-    Intergenic sequence is uncaptured, so the rate is the bulk, ``gdna_bulk_density``: the uncaptured gDNA density, a
-    mode of the landscape. Under capture the pooled intergenic count over its support is not the bulk, because an
-    aligner places captured genic fragments on intergenic copies. With no landscape every efficiency is 1, the unit is
-    a start, and the rate is the intergenic regions' gDNA count over their contained support.
+    Intergenic sequence is uncaptured, so when capture is read the rate is ``gdna_bulk_density``: the pooled
+    intergenic rate ``(K_ig + ½) / E_ig``. With no capture reading every efficiency is 1, the unit is a start, and the
+    rate is the intergenic regions' gDNA count over their contained support.
     """
     if calibration.gdna_bulk_density is not None:
         return float(calibration.gdna_bulk_density)

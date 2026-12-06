@@ -544,7 +544,10 @@ def install_ruler_arm(arm: str, factor: np.ndarray, held: np.ndarray):
     def ruler_wrapper(calibration, frame, fl_eff_lengths, junction_cap):
         shipped = orig_ruler(calibration, frame, fl_eff_lengths, junction_cap)
         base = np.asarray(shipped, dtype=np.float64)
-        truth = np.where(held, base, np.asarray(fl_eff_lengths, dtype=np.float64) * factor)
+        # `factor` is anchored with the unprobed class at 1; scale by calibration's own uncaptured baseline
+        # so the substitute sits on the exact same coordinate scale as the shipped locus gDNA length.
+        scale = float(calibration.gdna_capture_baseline)
+        truth = np.where(held, base, np.asarray(fl_eff_lengths, dtype=np.float64) * (factor * scale))
         out = truth if substitute else shipped
         fired["n"] += 1
         fired["ruler"] += 1
@@ -604,9 +607,13 @@ def install_no_capture():
         return dict(
             fields,
             gdna_capture_weight=0.0,
+            gdna_capture_baseline=1.0,
             gdna_capture_saturation=1.0,
             gdna_capture_efficiency_region=np.ones_like(fields["gdna_capture_efficiency_region"]),
             gdna_capture_efficiency_boundary=np.ones_like(fields["gdna_capture_efficiency_boundary"]),
+            gdna_capture_resolved_region=np.zeros_like(
+                fields["gdna_capture_efficiency_region"], dtype=bool
+            ),
         )
 
     CALIBRATE._capture_fields = wrapper
@@ -623,7 +630,12 @@ def check_no_capture(condition: str, calibration) -> None:
         np.asarray(calibration.gdna_capture_efficiency_region),
         np.asarray(calibration.gdna_capture_efficiency_boundary),
     ]
-    if any(np.any(c != 1.0) for c in read) or calibration.gdna_capture_saturation != 1.0:
+    if (
+        any(np.any(c != 1.0) for c in read)
+        or calibration.gdna_capture_baseline != 1.0
+        or calibration.gdna_capture_saturation != 1.0
+        or calibration.gdna_capture_weight != 0.0
+    ):
         raise RuntimeError(
             f"{condition} [no_capture]: the run read a capture efficiency other than 1; the arm never reached the "
             "result. This is not a measurement of reading no capture."

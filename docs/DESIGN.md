@@ -637,53 +637,59 @@ junction, represented at the object resolution, never by reconstructing probes o
 annotation; it must not depend on a bait-sequence file, probe coordinates or panel-design metadata. Probe designs
 used to construct validation truth do not become inputs to the production estimator.
 
-> **The reader** (`capture_efficiency.capture_efficiencies`, after the last refit). Each object's efficiency is its own
-> gDNA density read against the BULK, the peak of the landscape's largest basin, since gDNA off the probes always
-> outnumbers gDNA on them. The prior is Efron's two groups — the bulk basin collapsed onto its peak, elsewhere the
-> population's own density; the likelihood is the object's own Poisson count, a region's contained, a boundary's
-> crossing; the read-out is the posterior mean of the log density.
+> **The reader** (`landscape.fit_npmle_landscape`, `capture_efficiency.fit_capture_reading`, after the final solve).
+> Calibration fits a continuously refined Poisson-mixture NPMLE of gDNA rates on live genic regions (exons and introns)
+> whose deconvolved bookings are attenuated for deconvolution uncertainty via Fisher total-variance scaling
+> `r = 1 / (1 + max(k, 1) · Var(log f_g))` whenever `obs > 0`, mixed with one pseudo-region of uniform ignorance across
+> the training log-rate grid so sparse inter-atom gaps never snap well-measured objects. Every efficiency is expressed
+> in the canonical geometric-mean coordinate `A_geom = exp(E[log ρ])` of that genic prior — completely independent of
+> intergenic sequence — with an explicit uncaptured baseline `u_base` (`gdna_capture_baseline <= 1`) and smooth
+> excess-DNA saturation level `S` (`gdna_capture_saturation >= 1`). Downstream consumers price uncaptured carrier mass
+> at `u_base` and captured excess above `u_base`, making the entire EM invariant to global rescaling of
+> `(c_region, c_boundary, saturation, baseline)`.
 
-No mode is located and nothing gated: a one-basin landscape, no landscape, and an object with no gDNA support read 1.
-The crossings are read once, by their boundary. The unit is the bulk (`gdna_bulk_density`), so an enriched object reads
-far above 1, and the fully captured level is the saturation.
+No library-level capture switch is used: degenerate or zero-weight libraries publish flat `1` everywhere, and an
+unsupported object (`S_rd = 0`) carries neutral `1` while `gdna_capture_resolved_region` marks which regions had
+guarded readout support so unresolved exons are never mistaken for captured ones when `u_base < 1`. Boundaries whose
+empirical rate exceeds the training grid receive a boundary-only one-pseudo-region upper tail so region efficiencies are
+strictly invariant to boundary counts. The physical intergenic density `gdna_bulk_density = (K_ig + ½) / E_ig` is
+decoupled from capture-field availability and retained strictly as the intergenic background rate for multimappers.
 
-The read-out clamps nothing (the owner's go, 2026-11-20): an object reads its own level on either side of its basin's
-peak. Read at the peak, a gene's captured exons come out alike and low together, an error that cancels between the
-gene's isoforms and stays in its total as DNA called annotated RNA. Read at its own level an object is unbiased and as
-noisy as its own gDNA count: the pools gain, and where gDNA is sparse the split between a gene's isoforms pays
-(issue #83).
+The read-out clamps nothing (the owner's go, 2026-11-20): an object reads its own posterior log-rate mean against
+`A_geom`, using raw counts guarded only against extreme deconvolution variance above
+`CONSTANTS.landscape.capture_readout_var_threshold`. Read at its own level an object is unbiased and as noisy as its
+own gDNA count: the pools gain, and where gDNA is sparse the split between a gene's isoforms pays (issue #83).
 
-> **The weight** (`capture_efficiency.visible_share`, `weighted`; the owner's go, 2026-11-15). The published reading is
-> the reader's raised to one library-wide weight `w` (`gdna_capture_weight`), every efficiency and the saturated level
-> alike: `c → c^w`. `w` is the share of the one-strand unspliced mass whose object would show a gDNA fragment of its
-> own (EQUATIONS §11). Where gDNA is dense enough to be seen where the library's reads sit, `w` is near 1 and the
-> reading stands; where the reads sit on objects holding none, the few objects whose gDNA shows cannot speak for them,
-> and the claim fades toward no capture anywhere (`w = 0`, the no-capture line).
+> **The weight** (`capture_efficiency.fit_capture_reading`). The published reading is raised to one continuous
+> library-wide weight `w = s_ev · w_vis` (`gdna_capture_weight`) in `[0, 1]`, applied in canonical coordinates
+> (`log c → w · log c`, `log u_base → w · log u_base`, `log S → w · log S`):
+> 1. `s_ev` compares the continuously refined NPMLE against a profiled unimodal Negative Binomial null
+>    (`r >= npmle_negbin_min_shape`) using a Huber-bounded per-region excess log-likelihood against a scale linear in
+>    the informative training region count `N_info`, suppressing both unimodal coverage dispersion (WGS/CNV) and rare
+>    aligner-spike outliers without restricting target fraction or panel sparsity.
+> 2. `w_vis` is the unspliced-mass-weighted fraction of genic regions showing observable gDNA of their own,
+>    `Σ m_r (1 − e^{−k_rd,r}) / Σ m_r` (strictly on the region axis, keeping held-out boundary invariance exact),
+>    preventing zero-gDNA and trace-gDNA libraries from injecting Poisson-lottery contrast into transcript lengths.
 
 The weight carries the release ruling of 2026-11-14: right wherever gDNA is easy to see, 5 % and above; where it is
-sparse the capture claim shrinks to 1, keeping genes and giving up transcripts. It is one weight because capture is a
-library pattern, and because the hole between 0 and 1 % gDNA is a transcript read inconsistently: some of its objects
-hold real gDNA evidence and read thousands-fold, its RNA-heavy neighbours read 1, and shrinking each object toward 1
-from its own evidence leaves that in place. It is continuous and has no constant: no detector, switch or threshold. Refused on the screen: a weight scaled by the landscape's spread (one probe
-reads as weak capture and fades), and one from ψ's own variance (an unstranded slot says nothing of its own gDNA, so
-unstranded capture ON fades). What it costs is issue #2.
+sparse the capture claim shrinks smoothly toward flat `1` (`w = 0`), keeping genes and giving up transcripts. It is one
+weight because capture is a library pattern, and because the hole between 0 and 1 % gDNA is a transcript read
+inconsistently if unshrunk. What it costs is issue #2.
 
 RNA the annotation does not explain is booked as gDNA and, where it is dense, read as capture: on a library with
-almost no gDNA, where the bulk sits at the landscape's floor and the weight fades the reading without removing it, and
-on an unstranded one. A stranded library's locks read their strands (§5.3), which takes the one-strand part out of the
-booking; what both strands share, and all of it on an unstranded library, stays. That ships stated, and the reader is
-not softened (the owner, 2026-11-20): a captured busy exon has
-no more gDNA evidence of its own than a busy exon in a library with none, so reading a booking with less trust costs
-true capture at 5 % gDNA wherever it helps a false one (issue #1). That off-target cDNA is depleted as gDNA is remains
-untested (issue #46).
+almost no gDNA, where `w_vis` fades the reading toward flat `1`, and on an unstranded one. A stranded library's locks
+read their strands (§5.3), which takes the one-strand part out of the booking; what both strands share, and all of it
+on an unstranded library, stays (issue #1). That off-target cDNA is depleted as gDNA is remains untested (issue #46).
 
 ### 7.3 The result
 
 `CalibrationResult` publishes per region and boundary the deconvolved gDNA and RNA masses (certified spliced crossings
 join RNA whole), the composition, the gDNA lengths, gDNA's conserved share at every boundary
-(`gdna_boundary_conserved_len`, unbounded where unmasked, since gDNA's template does not end), the efficiencies at the
-capture weight and the weight itself, κ and the QC density `gdna_density_global`, a ratio of sums. A zero-gDNA library
-and a pure-RNA object are valid outputs.
+(`gdna_boundary_conserved_len`, unbounded where unmasked, since gDNA's template does not end), the capture efficiencies,
+resolved-region mask (`gdna_capture_resolved_region`), uncaptured baseline (`gdna_capture_baseline`), saturated level
+(`gdna_capture_saturation`), and library weight (`gdna_capture_weight`), the decoupled intergenic bulk density
+(`gdna_bulk_density`), κ and the QC density `gdna_density_global`. A zero-gDNA library, an intergenic-free captured
+library, and a pure-RNA object are all valid outputs.
 
 ---
 

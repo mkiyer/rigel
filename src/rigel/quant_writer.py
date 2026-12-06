@@ -399,17 +399,17 @@ def _calibration_summary(cal, junction_cap: float) -> dict:
     return {
         # full precision: a density is a few fragments per Mb, which a fixed count of decimals rounds to 0
         "gdna_density_global": float(cal.gdna_density_global),
-        # calibration's capture answer, which the ruler reads: the gDNA bulk density the capture efficiencies are
-        # read against (None = no gDNA landscape, nothing contracted), the weight the reading is raised to (the share
-        # of the reads whose own gDNA would show; 1 keeps the reading, 0 claims no capture) and the landscape's
-        # saturated level against that bulk at that weight (1 = no level above it)
+        # physical intergenic gDNA bulk density (None when no intergenic opportunity or <0.5 intergenic gDNA
+        # fragments) and calibration's capture field: weight in [0, 1] (0 = flat 1 everywhere), uncaptured baseline
+        # u_base, and saturated level in the capture field's canonical coordinates (physical enrichment = sat / base)
         "gdna_bulk_density": (
             None if cal.gdna_bulk_density is None else float(cal.gdna_bulk_density)
         ),
         "gdna_capture_weight": round(float(cal.gdna_capture_weight), SUMMARY_DECIMALS),
+        "gdna_capture_baseline": float(cal.gdna_capture_baseline),
         "gdna_capture_saturation": float(cal.gdna_capture_saturation),
-        # the cap on a junction's capture price in the EM's lengths: the saturated level, raised as far as RNA's own
-        # spliced fragments support (equal to it where they raise nothing)
+        # the cap on a junction's capture price in the EM's lengths, in the same coordinates as baseline/saturation:
+        # starts at the saturated level and rises as far as RNA's own spliced fragments support
         "junction_capture_cap": float(junction_cap),
         "fraction_rna_sense": round(float(cal.rna_sense_frac), SUMMARY_DECIMALS),
         "n_regions": int(cal.n_regions),

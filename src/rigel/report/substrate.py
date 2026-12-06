@@ -41,6 +41,8 @@ SUMMARY_KEYS: dict[str, tuple[str, ...]] = {
     "calibration": (
         "gdna_density_global",
         "gdna_bulk_density",
+        "gdna_capture_weight",
+        "gdna_capture_baseline",
         "gdna_capture_saturation",
         "fraction_rna_sense",
         "n_regions",

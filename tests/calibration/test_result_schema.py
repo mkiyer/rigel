@@ -56,9 +56,11 @@ def _valid_kwargs() -> dict:
         gdna_density_global=1e-3,
         gdna_bulk_density=None,
         gdna_capture_weight=1.0,
+        gdna_capture_baseline=1.0,
         gdna_capture_saturation=1.0,
         gdna_capture_efficiency_region=np.ones(N_REGIONS),
         gdna_capture_efficiency_boundary=np.ones(N_BOUNDARIES),
+        gdna_capture_resolved_region=np.ones(N_REGIONS, dtype=bool),
         rna_sense_frac=0.9,
         n_regions=N_REGIONS,
         n_boundaries=N_BOUNDARIES,
@@ -336,27 +338,59 @@ def test_the_bulk_density_is_none_or_positive_and_finite():
             CalibrationResult(**kw)
 
 
-def test_without_a_bulk_every_efficiency_and_the_saturation_are_exactly_one():
-    """With no landscape nothing is read against anything: an efficiency or a saturation level other than 1 with no bulk
-    density is a half-published state and is refused."""
+def test_capture_is_decoupled_from_bulk_density_and_flat_when_weight_is_zero():
+    """Physical intergenic bulk density is decoupled from capture availability: an active capture field (with
+    ``gdna_capture_weight > 0``) is valid with ``gdna_bulk_density=None``, while ``gdna_capture_weight == 0`` requires
+    flat 1 everywhere."""
+    kw = _valid_kwargs()
+    kw["gdna_bulk_density"] = None
+    kw["gdna_capture_weight"] = 0.8
+    kw["gdna_capture_baseline"] = 0.1
+    kw["gdna_capture_saturation"] = 10.0
+    kw["gdna_capture_efficiency_region"] = np.full(N_REGIONS, 2.5)
+    kw["gdna_capture_efficiency_boundary"] = np.full(N_BOUNDARIES, 4.0)
+    res = CalibrationResult(**kw)
+    assert res.gdna_bulk_density is None and res.gdna_capture_baseline == 0.1
+
     for field, value in (
+        ("gdna_capture_baseline", 0.5),
+        ("gdna_capture_saturation", 3.0),
         ("gdna_capture_efficiency_region", np.full(N_REGIONS, 0.5)),
         ("gdna_capture_efficiency_boundary", np.full(N_BOUNDARIES, 2.0)),
-        ("gdna_capture_saturation", 3.0),
     ):
+        kw0 = _valid_kwargs()
+        kw0["gdna_capture_weight"] = 0.0
+        kw0[field] = value
+        with pytest.raises(ValueError, match="gdna_capture_weight == 0"):
+            CalibrationResult(**kw0)
+
+
+def test_the_baseline_and_resolved_region_mask_are_validated():
+    """``gdna_capture_baseline`` must be finite and strictly positive; ``gdna_capture_resolved_region`` must be a 1D
+    boolean numpy array on the region axis."""
+    for bad in (0.0, -0.1, float("nan"), float("inf")):
         kw = _valid_kwargs()
-        kw[field] = value
-        with pytest.raises(ValueError, match="no bulk density"):
+        kw["gdna_capture_baseline"] = bad
+        with pytest.raises(ValueError, match="gdna_capture_baseline"):
             CalibrationResult(**kw)
-        kw["gdna_bulk_density"] = 0.37
+
+    kw = _valid_kwargs()
+    kw["gdna_capture_resolved_region"] = np.ones(N_REGIONS, dtype=np.int64)
+    with pytest.raises(ValueError, match="gdna_capture_resolved_region"):
+        CalibrationResult(**kw)
+
+    kw = _valid_kwargs()
+    kw["gdna_capture_resolved_region"] = np.ones(N_BOUNDARIES, dtype=bool)
+    with pytest.raises(ValueError, match="gdna_capture_resolved_region"):
         CalibrationResult(**kw)
 
 
 def test_an_efficiency_is_a_relative_yield_with_no_upper_bound():
-    """Against the bulk an enriched object reads far above 1, so there is no ceiling; a negative or a
-    non-finite efficiency is still refused."""
+    """An enriched object reads far above 1, so there is no ceiling; a negative or a non-finite efficiency is still
+    refused."""
     kw = _valid_kwargs()
     kw["gdna_bulk_density"] = 1e-4
+    kw["gdna_capture_baseline"] = 0.05
     kw["gdna_capture_saturation"] = 850.0
     kw["gdna_capture_efficiency_region"] = np.full(N_REGIONS, 850.0)
     kw["gdna_capture_efficiency_boundary"] = np.full(N_BOUNDARIES, 1e4)
@@ -368,14 +402,15 @@ def test_an_efficiency_is_a_relative_yield_with_no_upper_bound():
             CalibrationResult(**kw2)
 
 
-def test_the_saturation_is_finite_and_at_least_the_bulk():
-    """The saturated level is the most massive enriched basin's peak over the bulk (at least 1), and a junction's price
-    is bounded by it, so a level below the bulk or a non-finite one is refused."""
+def test_the_saturation_is_finite_and_at_least_the_baseline():
+    """The saturated level must be finite and at least ``gdna_capture_baseline`` (invariant under global coordinate
+    rescaling); a level below the baseline or a non-finite one is refused."""
     kw = _valid_kwargs()
     kw["gdna_bulk_density"] = 0.37
-    kw["gdna_capture_saturation"] = 1.0
+    kw["gdna_capture_baseline"] = 0.25
+    kw["gdna_capture_saturation"] = 0.25
     CalibrationResult(**kw)
-    for bad in (0.5, 0.0, float("nan"), float("inf")):
+    for bad in (0.24, 0.0, float("nan"), float("inf")):
         kw["gdna_capture_saturation"] = bad
         with pytest.raises(ValueError, match="gdna_capture_saturation"):
             CalibrationResult(**kw)

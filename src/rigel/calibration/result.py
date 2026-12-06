@@ -169,30 +169,38 @@ class CalibrationResult:
 
     # --- library scalars ---
     gdna_density_global: float  # >= 0, global gDNA density (mass/bp); 0 in a zero-gDNA library
-    #: The unit the capture efficiencies are read in: the peak density of the last landscape's largest basin, the
-    #: bulk, in gDNA fragments per bp (`capture_efficiency`). ``None`` when no landscape was fitted, and then every
-    #: efficiency is exactly 1; otherwise positive and finite.
+    #: The physical intergenic gDNA density ``(K_ig + ½) / E_ig``, in gDNA fragments per bp (`calibrate`). Strictly the
+    #: intergenic background rate — decoupled from whether a capture field was fitted. ``None`` when the genome carries
+    #: no intergenic opportunity or fewer than half a deconvolved intergenic gDNA fragment; otherwise positive and finite.
     gdna_bulk_density: float | None
-    #: The weight the capture reading is raised to, in [0, 1]: the share of the one-strand unspliced mass whose object
-    #: would show a gDNA fragment of its own (`capture_efficiency.visible_share`), over the final solve's bookings. The
-    #: saturated level and every efficiency below are the reader's answer raised to it (`capture_efficiency.weighted`):
-    #: 1 keeps the reader's answer, 0 claims no capture anywhere. Published with or without a landscape.
+    #: The weight the capture reading is raised to, in [0, 1]: the product of the Huberized NB evidence gate and local
+    #: genic visibility (`capture_efficiency.fit_capture_reading`). 1 keeps the reader's answer, 0 claims no capture
+    #: anywhere (and then baseline, saturation, and every efficiency are exactly 1).
     gdna_capture_weight: float
-    #: The landscape's saturated level against the bulk at the capture weight: the most massive enriched basin's peak
-    #: over the bulk peak, raised to ``gdna_capture_weight``; at least 1, and exactly 1 when nothing lies above the bulk
-    #: or no landscape was fitted. The ruler's junction cap starts at it and RNA's spliced fragments can raise it
-    #: (`capture_eff_length.fit_junction_cap`).
+    #: The uncaptured capture-efficiency baseline ``u_base`` in the capture field's coordinate units (`calibrate`,
+    #: `capture_efficiency`). Positive and finite; at most ``gdna_capture_saturation``; ``1.0`` when capture is flat.
+    #: Downstream consumers price uncaptured carrier mass at ``u_base`` and captured excess above ``u_base``, so the
+    #: entire EM is invariant to global rescaling of ``(c_region, c_boundary, saturation, baseline)``.
+    gdna_capture_baseline: float
+    #: The capture reader's saturated level in the same coordinate units as ``gdna_capture_baseline`` and
+    #: ``gdna_capture_efficiency_*``: at least ``gdna_capture_baseline``, and ``1.0`` when capture is flat. The
+    #: physical fold enrichment over the uncaptured baseline is ``gdna_capture_saturation / gdna_capture_baseline``.
+    #: The ruler's junction cap starts here and RNA's spliced fragments can raise it (`capture_eff_length.fit_junction_cap`).
     gdna_capture_saturation: float
-    #: float64[n_regions]: each region's capture efficiency ``exp(w · (E[x] − x_b))``, its own gDNA density
-    #: against the bulk with the landscape as a two-group prior and its contained count as the likelihood
-    #: (`capture_efficiency.capture_efficiencies`), raised to the capture weight ``w``. A relative yield: 1 at the bulk,
-    #: above 1 under capture, and exactly 1 everywhere with no bulk density. The ruler and the locus prior price every
-    #: contained share at it.
+    #: float64[n_regions]: each region's capture efficiency ``exp(w · (E[log ρ | k, S] − log A))`` under the continuous
+    #: genic NPMLE prior (`capture_efficiency.fit_capture_reading`), raised to ``gdna_capture_weight``. Anchored at the
+    #: genic geometric mean ``A``, so unresolved regions carry neutral ``1.0`` while uncaptured regions sit near
+    #: ``gdna_capture_baseline`` and captured regions up to ``gdna_capture_saturation``. Exactly ``1.0`` everywhere when
+    #: ``gdna_capture_weight == 0``.
     gdna_capture_efficiency_region: np.ndarray
     #: float64[n_boundaries]: each boundary's capture efficiency, from its crossing count on its crossing support, in
-    #: the same unit and at the same weight. The ruler and the locus prior price every conserved boundary share at it,
-    #: and the ruler prices a junction from the efficiencies beside it (`capture_eff_length`).
+    #: the same coordinate units and at the same weight. The ruler and the locus prior price every conserved boundary
+    #: share at it, and the ruler prices a junction from the efficiencies beside it (`capture_eff_length`).
     gdna_capture_efficiency_boundary: np.ndarray
+    #: bool[n_regions]: whether each region had positive guarded readout opportunity when the capture field was read.
+    #: Unresolved regions carry neutral ``1.0`` in ``gdna_capture_efficiency_region``; ``rna_captured_fraction`` uses
+    #: this mask so unresolved exons are never mistaken for captured ones when ``gdna_capture_baseline < 1``.
+    gdna_capture_resolved_region: np.ndarray
     rna_sense_frac: float  # in [0, 1], the RNA sense fraction κ the solve read the strands by
 
     # --- provenance: the three axis lengths, independent of each other ---
@@ -215,7 +223,6 @@ class CalibrationResult:
                 _check_axis_array(getattr(self, name), name, axis)
         self._check_sj_regions()
         self._check_fractions()
-        self._check_capture()
         if not np.isfinite(self.gdna_density_global) or self.gdna_density_global < 0.0:
             raise ValueError(
                 "CalibrationResult.gdna_density_global must be finite and >= 0; "
@@ -223,6 +230,7 @@ class CalibrationResult:
             )
         _check_unit_interval(self.rna_sense_frac, "rna_sense_frac")
         _check_unit_interval(self.gdna_capture_weight, "gdna_capture_weight")
+        self._check_capture()
 
     def _check_sj_regions(self) -> None:
         """Each sj names two regions of this result's own region axis: integer ids, one per sj, below ``n_regions``."""
@@ -254,17 +262,23 @@ class CalibrationResult:
                 )
 
     def _check_capture(self) -> None:
-        """The capture reading: a relative yield against the bulk (finite, non-negative, no upper bound), exactly 1
-        everywhere when there is no bulk density, and a saturation level of at least the bulk itself."""
+        """The capture reading: decoupled from the physical intergenic bulk density, strictly ordered
+        ``0 < baseline <= saturation``, carrying a boolean resolved-region mask, and identically flat ``1.0`` when
+        ``gdna_capture_weight == 0``."""
         c = np.asarray(self.gdna_capture_efficiency_region, dtype=np.float64)
         cb = np.asarray(self.gdna_capture_efficiency_boundary, dtype=np.float64)
-        if self.gdna_bulk_density is None and (
-            np.any(c != 1.0) or np.any(cb != 1.0) or self.gdna_capture_saturation != 1.0
-        ):
+        resolved = self.gdna_capture_resolved_region
+        if not isinstance(resolved, np.ndarray) or resolved.dtype != np.bool_:
             raise ValueError(
-                "CalibrationResult.gdna_capture_efficiency_region and _boundary, and "
-                "gdna_capture_saturation, must be exactly 1 when there is no bulk density: with no landscape "
-                "nothing is read against anything."
+                "CalibrationResult.gdna_capture_resolved_region must be a boolean numpy array; "
+                f"got {type(resolved).__name__}"
+                + (f" ({resolved.dtype})" if isinstance(resolved, np.ndarray) else "")
+                + "."
+            )
+        if resolved.shape != (int(self.n_regions),):
+            raise ValueError(
+                f"CalibrationResult.gdna_capture_resolved_region has shape {resolved.shape}; "
+                f"expected ({int(self.n_regions)},)."
             )
         if self.gdna_bulk_density is not None and not (
             np.isfinite(self.gdna_bulk_density) and self.gdna_bulk_density > 0.0
@@ -273,10 +287,29 @@ class CalibrationResult:
                 "CalibrationResult.gdna_bulk_density must be None or finite and > 0; "
                 f"got {self.gdna_bulk_density}."
             )
-        if not (np.isfinite(self.gdna_capture_saturation) and self.gdna_capture_saturation >= 1.0):
+        if not (np.isfinite(self.gdna_capture_baseline) and self.gdna_capture_baseline > 0.0):
             raise ValueError(
-                "CalibrationResult.gdna_capture_saturation must be finite and >= 1 (the bulk itself); "
-                f"got {self.gdna_capture_saturation}."
+                "CalibrationResult.gdna_capture_baseline must be finite and > 0; "
+                f"got {self.gdna_capture_baseline}."
+            )
+        if not (
+            np.isfinite(self.gdna_capture_saturation)
+            and float(self.gdna_capture_saturation) >= float(self.gdna_capture_baseline)
+        ):
+            raise ValueError(
+                "CalibrationResult.gdna_capture_saturation must be finite and >= gdna_capture_baseline "
+                f"({self.gdna_capture_baseline}); got {self.gdna_capture_saturation}."
+            )
+        if float(self.gdna_capture_weight) == 0.0 and (
+            float(self.gdna_capture_baseline) != 1.0
+            or float(self.gdna_capture_saturation) != 1.0
+            or np.any(c != 1.0)
+            or np.any(cb != 1.0)
+        ):
+            raise ValueError(
+                "CalibrationResult capture fields (gdna_capture_baseline, gdna_capture_saturation, "
+                "gdna_capture_efficiency_region, gdna_capture_efficiency_boundary) must be exactly 1 "
+                "when gdna_capture_weight == 0."
             )
 
     # ── the conserved sj mass: the third axis in fragment units ──
