@@ -19,7 +19,7 @@ module below it. An object's composition has three sources: the binomial strand 
          each annotation class's share of objects that hold RNA is fitted, and the final sweep solves under it
       -> chain_region_deconv, chain_boundary_deconv: per-object gDNA / RNA mass
       -> gdna_density_global: the library-average gDNA density (QC)
-      -> fit_capture_reading: each object's relative capture efficiency in canonical A_geom coordinates under the
+      -> fit_capture_reading: each object's relative capture efficiency in canonical uncaptured-baseline units under the
          genic post-solve NPMLE, weighted by the library evidence and local gDNA visibility (1 everywhere when flat)
 
 Gate: ``tests/calibration/test_calibrate.py``.
@@ -657,12 +657,12 @@ def _capture_fields(
     *,
     info: dict | None = None,
 ) -> dict:
-    """Publish the decoupled physical intergenic bulk density and the genic capture reading.
+    """Publish the decoupled physical intergenic bulk density and the capture reading in uncaptured-baseline units.
 
     When no solve landscape was fitted (e.g. ``calib_refit_iters == 0``), capture correction is skipped and every
-    efficiency, baseline and saturation are published as exact 1 with ``gdna_bulk_density=None``. Otherwise the
-    intergenic bulk density and the intergenic-free genic capture reading are computed independently, so intergenic-free
-    references publish active capture with ``gdna_bulk_density=None``.
+    efficiency and saturation are published as exact 1 with ``gdna_bulk_density=None``. Otherwise the intergenic bulk
+    density and the capture reading are computed independently, so intergenic-free references publish active capture
+    with ``gdna_bulk_density=None``.
     """
     n_regions = int(region_eff.shape[0])
     n_boundaries = int(boundary_eff.shape[0])
@@ -672,7 +672,6 @@ def _capture_fields(
         return dict(
             gdna_bulk_density=None,
             gdna_capture_weight=0.0,
-            gdna_capture_baseline=1.0,
             gdna_capture_saturation=1.0,
             gdna_capture_efficiency_region=np.ones(n_regions, dtype=np.float64),
             gdna_capture_efficiency_boundary=np.ones(n_boundaries, dtype=np.float64),
@@ -697,6 +696,7 @@ def _capture_fields(
         boundary_eff,
         obs_boundary,
         var_gdna_boundary,
+        ref_id=s.region_arrays.ref_id,
         n_threads=n_threads,
     )
     if info is not None:
@@ -704,14 +704,13 @@ def _capture_fields(
         info["reading"] = reading
         if reading.weight == 0.0:
             info["reason"] = (
-                "insufficient deconvolved genic gDNA to fit the capture mixture"
+                "insufficient deconvolved gDNA to fit the capture mixture"
                 if npmle is None
                 else "no capture heterogeneity detected"
             )
     return dict(
         gdna_bulk_density=bulk,
         gdna_capture_weight=reading.weight,
-        gdna_capture_baseline=reading.baseline,
         gdna_capture_saturation=reading.saturation,
         gdna_capture_efficiency_region=reading.efficiency_region,
         gdna_capture_efficiency_boundary=reading.efficiency_boundary,
@@ -745,13 +744,10 @@ def _log_summary(
             if result.gdna_bulk_density is not None
             else "no intergenic bulk"
         )
-        enrichment = result.gdna_capture_saturation / result.gdna_capture_baseline
         logger.info(
-            "calibration: capture enrichment %.4g× (sat %.4g / base %.4g) at weight %.4f "
+            "calibration: capture enrichment %.4g× at weight %.4f "
             "(%s; NPMLE: %d atoms, %d outer steps, KKT %.2e, %.2fs)",
-            enrichment,
             result.gdna_capture_saturation,
-            result.gdna_capture_baseline,
             result.gdna_capture_weight,
             bulk_str,
             npmle.n_atoms,

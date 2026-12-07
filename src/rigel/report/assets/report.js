@@ -423,13 +423,13 @@
     if (c.weight <= 0) {
       n.innerHTML = `<b>No capture field was applied</b> (capture weight 0; ${bulkPhrase}), so every capture efficiency ` +
         `is 1 and every <span class="num">em_effective_length</span> equals <span class="num">effective_length</span>.`;
-    } else if (c.enrichment > 1) {
-      n.innerHTML = `<b>The genic gDNA landscape holds levels above its uncaptured baseline</b>, saturating at ` +
-        `<span class="num">${esc(fmtValue(c.enrichment, "g4"))}×</span> the baseline at capture weight ` +
+    } else if (c.saturation > 1) {
+      n.innerHTML = `<b>The gDNA landscape holds levels above its uncaptured baseline</b>, saturating at ` +
+        `<span class="num">${esc(fmtValue(c.saturation, "g4"))}×</span> the baseline at capture weight ` +
         `<span class="num">${esc(fmtValue(c.weight, "float3"))}</span> (${bulkPhrase}). Every ` +
         `<span class="num">em_effective_length</span> the EM reads is scaled by each region's capture efficiency.`;
     } else {
-      n.innerHTML = `<b>The genic gDNA landscape is one level</b> (${bulkPhrase}), with nothing enriched above the ` +
+      n.innerHTML = `<b>The gDNA landscape is one level</b> (${bulkPhrase}), with nothing enriched above the ` +
         `uncaptured baseline: every capture efficiency is 1, so every <span class="num">em_effective_length</span> ` +
         `equals <span class="num">effective_length</span>.`;
     }

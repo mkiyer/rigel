@@ -544,10 +544,8 @@ def install_ruler_arm(arm: str, factor: np.ndarray, held: np.ndarray):
     def ruler_wrapper(calibration, frame, fl_eff_lengths, junction_cap):
         shipped = orig_ruler(calibration, frame, fl_eff_lengths, junction_cap)
         base = np.asarray(shipped, dtype=np.float64)
-        # `factor` is anchored with the unprobed class at 1; scale by calibration's own uncaptured baseline
-        # so the substitute sits on the exact same coordinate scale as the shipped locus gDNA length.
-        scale = float(calibration.gdna_capture_baseline)
-        truth = np.where(held, base, np.asarray(fl_eff_lengths, dtype=np.float64) * (factor * scale))
+        # `factor` is anchored with the unprobed class at 1, matching calibration's canonical uncaptured-baseline unit.
+        truth = np.where(held, base, np.asarray(fl_eff_lengths, dtype=np.float64) * factor)
         out = truth if substitute else shipped
         fired["n"] += 1
         fired["ruler"] += 1
@@ -607,7 +605,6 @@ def install_no_capture():
         return dict(
             fields,
             gdna_capture_weight=0.0,
-            gdna_capture_baseline=1.0,
             gdna_capture_saturation=1.0,
             gdna_capture_efficiency_region=np.ones_like(fields["gdna_capture_efficiency_region"]),
             gdna_capture_efficiency_boundary=np.ones_like(fields["gdna_capture_efficiency_boundary"]),
@@ -632,7 +629,6 @@ def check_no_capture(condition: str, calibration) -> None:
     ]
     if (
         any(np.any(c != 1.0) for c in read)
-        or calibration.gdna_capture_baseline != 1.0
         or calibration.gdna_capture_saturation != 1.0
         or calibration.gdna_capture_weight != 0.0
     ):

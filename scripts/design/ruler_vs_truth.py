@@ -316,6 +316,7 @@ def oracle_gdna_result(cal, region_arrays, panel_dir: Path, condition: str, inpu
         S_bnd,
         obs_bnd,
         np.zeros_like(m_bnd, dtype=np.float64),
+        ref_id=region_arrays.ref_id,
     )
     return dataclasses.replace(
         cal,
@@ -323,7 +324,6 @@ def oracle_gdna_result(cal, region_arrays, panel_dir: Path, condition: str, inpu
         count_gdna_boundary=m_bnd,
         gdna_bulk_density=bulk,
         gdna_capture_weight=reading.weight,
-        gdna_capture_baseline=reading.baseline,
         gdna_capture_saturation=reading.saturation,
         gdna_capture_efficiency_region=reading.efficiency_region,
         gdna_capture_efficiency_boundary=reading.efficiency_boundary,
@@ -416,7 +416,7 @@ def headline(d, measured, truth: Truth) -> dict:
 def _fmt_capture(cal) -> str:
     if cal.gdna_capture_weight <= 0.0:
         return "None (factor 1 everywhere)"
-    enr = cal.gdna_capture_saturation / cal.gdna_capture_baseline
+    enr = cal.gdna_capture_saturation
     bulk = "none" if cal.gdna_bulk_density is None else f"{cal.gdna_bulk_density:.3e}/bp"
     return f"weight {cal.gdna_capture_weight:.3f}, enrichment {enr:.4g}× (bulk {bulk})"
 
@@ -558,7 +558,7 @@ def run_sweep(args, index, region_arrays, index_dir, panel_dir, config, arms) ->
         ref = (
             "None"
             if cal.gdna_capture_weight <= 0.0
-            else f"{cal.gdna_capture_saturation / cal.gdna_capture_baseline:.3g}×"
+            else f"{cal.gdna_capture_saturation:.3g}×"
         )
         cells = []
         for n in names:
@@ -733,7 +733,7 @@ def footprint_gdna_length(region_arrays, block: tuple, gdna_fl_pmf) -> float:
         gdna_frac_region=z, rna_pos_frac_region=z,
         rna_neg_frac_region=z, gdna_frac_boundary=ez, rna_pos_frac_boundary=ez, rna_neg_frac_boundary=ez,
         gdna_density_global=0.0, gdna_bulk_density=None, gdna_capture_weight=1.0,
-        gdna_capture_baseline=1.0, gdna_capture_saturation=1.0,
+        gdna_capture_saturation=1.0,
         gdna_capture_efficiency_region=np.ones(n), gdna_capture_efficiency_boundary=np.ones(ne),
         gdna_capture_resolved_region=np.ones(n, dtype=bool),
         rna_sense_frac=0.5,

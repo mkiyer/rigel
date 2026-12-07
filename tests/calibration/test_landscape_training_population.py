@@ -374,7 +374,6 @@ def test_the_result_publishes_the_capture_reading_decoupled_from_intergenic_bulk
     )
     assert res0.gdna_bulk_density is None
     assert res0.gdna_capture_weight == 0.0
-    assert res0.gdna_capture_baseline == 1.0
     assert res0.gdna_capture_saturation == 1.0
     np.testing.assert_array_equal(res0.gdna_capture_efficiency_region, 1.0)
     np.testing.assert_array_equal(res0.gdna_capture_efficiency_boundary, 1.0)
@@ -408,7 +407,6 @@ def test_the_result_publishes_the_capture_reading_decoupled_from_intergenic_bulk
     )
     assert res.gdna_bulk_density == pytest.approx(expected_bulk, rel=1e-12)
     assert res.gdna_capture_weight == reading.weight
-    assert res.gdna_capture_baseline == reading.baseline
     assert res.gdna_capture_saturation == reading.saturation
     np.testing.assert_array_equal(res.gdna_capture_efficiency_region, reading.efficiency_region)
     np.testing.assert_array_equal(res.gdna_capture_efficiency_boundary, reading.efficiency_boundary)
@@ -418,7 +416,6 @@ def test_the_result_publishes_the_capture_reading_decoupled_from_intergenic_bulk
         efficiency_region=np.full(res0.n_regions, 4.0),
         efficiency_boundary=np.full(res0.n_boundaries, 9.0),
         resolved_region=np.ones(res0.n_regions, dtype=bool),
-        baseline=0.25,
         saturation=16.0,
         weight=0.5,
         anchor=1e-3,
@@ -434,7 +431,6 @@ def test_the_result_publishes_the_capture_reading_decoupled_from_intergenic_bulk
         **sweep_inputs["calibrate_kw"],
     )
     assert res2.gdna_capture_weight == 0.5
-    assert res2.gdna_capture_baseline == 0.25
     assert res2.gdna_capture_saturation == 16.0
     np.testing.assert_array_equal(res2.gdna_capture_efficiency_region, 4.0)
     np.testing.assert_array_equal(res2.gdna_capture_efficiency_boundary, 9.0)
@@ -482,7 +478,6 @@ def test_calibrate_decouples_intergenic_absence_from_capture_and_logs_flat_npmle
         efficiency_region=np.ones(ra_orig.n_regions, dtype=np.float64),
         efficiency_boundary=np.ones(res_no_ig.n_boundaries, dtype=np.float64),
         resolved_region=np.zeros(ra_orig.n_regions, dtype=bool),
-        baseline=1.0,
         saturation=1.0,
         weight=0.0,
         anchor=0.0,
@@ -500,10 +495,9 @@ def test_calibrate_decouples_intergenic_absence_from_capture_and_logs_flat_npmle
             **sweep_inputs["calibrate_kw"],
         )
     assert res_no_npmle.gdna_capture_weight == 0.0
-    assert res_no_npmle.gdna_capture_baseline == 1.0
     assert res_no_npmle.gdna_capture_saturation == 1.0
     np.testing.assert_array_equal(res_no_npmle.gdna_capture_efficiency_region, 1.0)
-    assert "insufficient deconvolved genic gDNA to fit the capture mixture" in caplog.text
+    assert "insufficient deconvolved gDNA to fit the capture mixture" in caplog.text
 
 
 def test_intergenic_bulk_density_threshold_is_decoupled_from_exonic_bookings(

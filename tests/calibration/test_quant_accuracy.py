@@ -646,7 +646,6 @@ def test_the_no_capture_arm_replaces_the_readers_answer_and_nothing_else(monkeyp
     read = dict(
         gdna_bulk_density=2e-4,
         gdna_capture_weight=0.9,
-        gdna_capture_baseline=0.1,
         gdna_capture_saturation=50.0,
         gdna_capture_efficiency_region=np.array([7.0, 1.0, 0.2]),
         gdna_capture_efficiency_boundary=np.array([3.0, 0.5]),
@@ -661,7 +660,6 @@ def test_the_no_capture_arm_replaces_the_readers_answer_and_nothing_else(monkeyp
     assert fired["n"] == 1
     assert got["gdna_bulk_density"] == 2e-4
     assert got["gdna_capture_weight"] == 0.0
-    assert got["gdna_capture_baseline"] == 1.0
     assert got["gdna_capture_saturation"] == 1.0
     np.testing.assert_array_equal(got["gdna_capture_efficiency_region"], np.ones(3))
     np.testing.assert_array_equal(got["gdna_capture_efficiency_boundary"], np.ones(2))
@@ -696,11 +694,6 @@ def test_the_no_capture_arm_reaches_the_result_and_its_guard_refuses_one_it_did_
         qa.check_no_capture(
             "toy",
             dataclasses.replace(cal, gdna_capture_weight=1.0, gdna_capture_saturation=3.0),
-        )
-    with pytest.raises(RuntimeError, match="no_capture"):
-        qa.check_no_capture(
-            "toy",
-            dataclasses.replace(cal, gdna_capture_weight=1.0, gdna_capture_baseline=0.5),
         )
 
 

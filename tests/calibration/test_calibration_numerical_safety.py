@@ -316,5 +316,4 @@ def test_capture_reader_sanitizes_negative_and_nonfinite_inputs():
         reading.efficiency_boundary > 0
     )
     assert 0.0 <= reading.weight <= 1.0
-    assert math.isfinite(reading.baseline) and reading.baseline > 0.0
-    assert math.isfinite(reading.saturation) and reading.saturation >= reading.baseline
+    assert math.isfinite(reading.saturation) and reading.saturation >= 1.0

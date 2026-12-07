@@ -354,7 +354,6 @@ def test_the_calibration_block_is_the_library_scalars_the_manual_lists(quant_run
         "gdna_density_global",
         "gdna_bulk_density",
         "gdna_capture_weight",
-        "gdna_capture_baseline",
         "gdna_capture_saturation",
         "junction_capture_cap",
         "fraction_rna_sense",

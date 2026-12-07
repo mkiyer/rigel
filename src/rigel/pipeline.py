@@ -1270,13 +1270,14 @@ def _log_junction_cap(saturation: float, junction_cap: float) -> None:
     """Say where the junction cap sits, and whether RNA's spliced fragments raised it."""
     if junction_cap == saturation:
         logger.info(
-            "junction cap: the saturated level at the capture weight, %.4g× the bulk (the spliced counts raise nothing)",
+            "junction cap: the saturated level at the capture weight, %.4g× the uncaptured baseline "
+            "(the spliced counts raise nothing)",
             saturation,
         )
     else:
         logger.info(
-            "junction cap: %.4g× the bulk, raised by RNA's spliced fragments from the saturated level at the capture "
-            "weight, %.4g×",
+            "junction cap: %.4g× the uncaptured baseline, raised by RNA's spliced fragments from the saturated level "
+            "at the capture weight, %.4g×",
             junction_cap,
             saturation,
         )

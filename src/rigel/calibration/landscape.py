@@ -423,19 +423,27 @@ def exact_npmle_rows(
     return k[keep], e[keep], w[keep]
 
 
-def npmle_rate_grid(count: np.ndarray, eff: np.ndarray) -> np.ndarray:
+def npmle_rate_grid(
+    count: np.ndarray, eff: np.ndarray, *, weights: np.ndarray | None = None
+) -> np.ndarray:
     """The training-only natural-rate grid for :func:`fit_npmle_landscape`: bounded above by Lindsay's positive-count
     MLE ceiling ``max_{k > 0} (k / E)`` over the training rows, and floored below at one fragment over the training
-    support ``1 / ΣE`` (or the deepest training opportunity ``1 / E``).
+    support ``1 / Σ w E`` (or the deepest training opportunity ``1 / E``).
 
     Zero-count rows have monotone likelihood ``exp(−E·ρ)`` maximised at ``0``, so they never push the upper grid
     bound upward — preventing tiny empty slivers from wasting decades of log-rate resolution."""
     count = np.asarray(count, dtype=np.float64)
     eff = np.asarray(eff, dtype=np.float64)
     e_ok = np.isfinite(eff) & (eff > _EPS)
+    if weights is not None:
+        w_arr = np.asarray(weights, dtype=np.float64)
+        e_ok = e_ok & np.isfinite(w_arr) & (w_arr > 0.0)
+        e_sum = float(np.dot(w_arr[e_ok], eff[e_ok])) if np.any(e_ok) else 0.0
+    else:
+        e_sum = float(eff[e_ok].sum()) if np.any(e_ok) else 0.0
     pos_t = np.isfinite(count) & e_ok & (count > 0.0)
     dom_lo = float(np.min(-np.log10(eff[e_ok]))) if np.any(e_ok) else 0.0
-    lib_lo = -math.log10(float(eff[e_ok].sum())) if np.any(e_ok) else dom_lo
+    lib_lo = -math.log10(e_sum) if e_sum > 0.0 else dom_lo
     bot_lo = min(dom_lo, lib_lo)
     top_hi = (
         float(np.max(np.log10(count[pos_t]) - np.log10(eff[pos_t]))) if np.any(pos_t) else bot_lo
@@ -987,20 +995,37 @@ def fit_npmle_landscape(
     count,
     eff,
     *,
+    weights=None,
     n_threads: int = 1,
 ) -> NpmleLandscape | None:
     """Fit the Poisson-mixture NPMLE on a training-only log-rate grid with continuous EM atom refinement; returns
-    ``None`` if fewer than two live rows, zero total count, or all empirical rates are equal."""
+    ``None`` if fewer than two live rows, zero total weighted count, or all empirical rates are equal."""
     count = np.asarray(count, dtype=np.float64)
     eff = np.asarray(eff, dtype=np.float64)
-    live = np.isfinite(count) & np.isfinite(eff) & (count >= 0.0) & (eff > _EPS)
+    if weights is None:
+        w_in = np.ones(count.shape[0], dtype=np.float64)
+    else:
+        w_in = np.asarray(weights, dtype=np.float64)
+        if w_in.shape != count.shape:
+            raise ValueError(
+                f"fit_npmle_landscape: weights shape {w_in.shape} does not match count shape {count.shape}."
+            )
+    live = (
+        np.isfinite(count)
+        & np.isfinite(eff)
+        & np.isfinite(w_in)
+        & (count >= 0.0)
+        & (eff > _EPS)
+        & (w_in > 0.0)
+    )
     n_live = int(live.sum())
     if n_live < 2:
         return None
     count = count[live]
     eff = eff[live]
-    k_tot = float(count.sum())
-    e_tot = float(eff.sum())
+    w_live = w_in[live]
+    k_tot = float(np.dot(w_live, count))
+    e_tot = float(np.dot(w_live, eff))
     if not (k_tot > 0.0 and e_tot > 0.0):
         return None
     c_land = CONSTANTS.landscape
@@ -1012,9 +1037,8 @@ def fit_npmle_landscape(
     if r_max - float(rates.min()) <= c_land.npmle_degenerate_rel_tol * max(r_max, 1.0):
         return None
 
-    rho_grid = npmle_rate_grid(count, eff)
-    weights = np.ones(n_live, dtype=np.float64)
-    k_u, e_u, w_u = exact_npmle_rows(count, eff, weights)
+    rho_grid = npmle_rate_grid(count, eff, weights=w_live)
+    k_u, e_u, w_u = exact_npmle_rows(count, eff, w_live)
     if k_u.size == 0:
         return None
     w_sum = float(w_u.sum())
@@ -1085,13 +1109,20 @@ def negbin_profile_ll_rows(
     r_min: float | None = None,
 ) -> tuple[np.ndarray, float]:
     """Per-row centered negative-binomial (Gamma-Poisson) profile marginal log-likelihood ``ℓ_nb − shift_u`` and
-    fitted shape ``r >= r_min`` (``inf`` when Poisson wins).
+    fitted shape ``r >= r_min`` (``inf`` when Poisson wins; unconstrained symmetric ``[-max_log_r, max_log_r]``
+    bracket when ``r_min is None``).
 
     Splits zero-count and positive-count rows (skipping ``gammaln`` on zeros), uses the cancellation-free
     ``−r log1p(E μ / r)`` form, solves the concave profile ``log μ`` MLE via damped Newton, and evaluates the exact
-    ``r_min`` boundary alongside the bounded Brent search."""
+    left boundary alongside the bounded Brent search."""
     c_land = CONSTANTS.landscape
-    r_lo = float(c_land.npmle_negbin_min_shape if r_min is None else r_min)
+    max_log_r = float(c_land.npmle_negbin_max_log_shape)
+    if r_min is None:
+        lo_log_r = -max_log_r
+        r_lo = math.exp(lo_log_r)
+    else:
+        r_lo = float(r_min)
+        lo_log_r = math.log(r_lo)
     k_u = np.asarray(k_u, dtype=np.float64)
     e_u = np.asarray(e_u, dtype=np.float64)
     w_u = np.asarray(w_u, dtype=np.float64)
@@ -1114,7 +1145,6 @@ def negbin_profile_ll_rows(
     log_mu0 = math.log(mu0)
     max_steps = int(c_land.npmle_negbin_newton_steps)
     newton_tol = float(c_land.npmle_negbin_newton_tol)
-    max_log_r = float(c_land.npmle_negbin_max_log_shape)
     step_cap = 0.5 * max_log_r
 
     def _fit_mu(r: float) -> float:
@@ -1164,7 +1194,6 @@ def negbin_profile_ll_rows(
         mu = _fit_mu(r)
         return -float(np.dot(w_u, _row_ll_centered(r, mu) - ll_pois_c))
 
-    lo_log_r = math.log(r_lo)
     best_dll = 0.0
     best_ll = ll_pois_c
     best_r = math.inf

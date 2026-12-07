@@ -199,11 +199,11 @@ def assemble_priors(
     count's pooled ``q``, which is RNA's where RNA holds most of a boundary's crossings, and the length must keep the
     boundary objects whose masses the count keeps.
 
-    With no landscape, or a one-basin landscape, every efficiency is exactly 1 and ``gdna_eff_len == Σ S_r + Σ M_e``
-    bit-identically: an unenriched library contracts nothing. Under capture each share is weighted by its object's
-    yield against the bulk, the unit the transcripts' lengths share (``capture_eff_length``), so a common factor
-    cancels in the EM. There is no floor and no shrinkage: the efficiencies are posterior means under the landscape,
-    so a locus with little evidence reads the population's level.
+    With no capture reading (``gdna_capture_weight == 0``), or a flat landscape, every efficiency is exactly 1 and
+    ``gdna_eff_len == Σ S_r + Σ M_e`` bit-identically: an unenriched library contracts nothing. Under capture each share
+    is weighted by its object's yield relative to the uncaptured baseline (``1.0``), the unit the transcripts' lengths
+    share (``capture_eff_length``), so a common factor cancels in the EM. There is no floor and no shrinkage: the
+    efficiencies are posterior means under the landscape, so a locus with little evidence reads the population's level.
 
     ``fragment_count`` is what the gDNA count is a share of: every fragment calibration deposited on the locus's
     objects, each once (``CalibrationResult.region_conserved_mass``, ``boundary_conserved_mass``, ``sj_conserved_mass``),
@@ -266,19 +266,19 @@ def assemble_priors(
     return LocusPriors(
         gdna_count=gdna_locus,
         fragment_count=fragment_locus,
-        # in the efficiencies' unit, the bulk; no floor, because the EM reads a zero yield as "cannot emit"
+        # in canonical uncaptured-baseline units; no floor, because the EM reads a zero yield as "cannot emit"
         gdna_eff_len=eff_len,
     )
 
 
 def intergenic_gdna_rate(calibration: "CalibrationResult", region_arrays: "RegionArrays") -> float:
-    """``λ``, the gDNA rate at an intergenic place: fragments per start of the gDNA law, in the unit every capture
-    efficiency is read in, so it stands beside a locus's gDNA component, whose rate is its count over its
-    capture-weighted length.
+    """``λ``, the gDNA rate at an intergenic place: fragments per start of the gDNA law, in the uncaptured-baseline
+    unit every capture efficiency is read in, so it stands beside a locus's gDNA component, whose rate is its count over
+    its capture-weighted length.
 
-    Intergenic sequence is uncaptured, so when capture is read the rate is ``gdna_bulk_density``: the pooled
-    intergenic rate ``(K_ig + ½) / E_ig``. With no capture reading every efficiency is 1, the unit is a start, and the
-    rate is the intergenic regions' gDNA count over their contained support.
+    Intergenic sequence is uncaptured, so its background rate is ``gdna_bulk_density``: the pooled intergenic rate
+    ``(K_ig + ½) / E_ig``. When ``gdna_bulk_density`` is ``None``, falls back to the intergenic regions' gDNA count over
+    their contained support.
     """
     if calibration.gdna_bulk_density is not None:
         return float(calibration.gdna_bulk_density)

@@ -117,7 +117,6 @@ def _write_substrate(d: Path) -> Path:
             "gdna_density_global": 0.03,
             "gdna_bulk_density": None,
             "gdna_capture_weight": 0.0,
-            "gdna_capture_baseline": 1.0,
             "gdna_capture_saturation": 1.0,
             "fraction_rna_sense": 0.02,
             "n_regions": 1760,
@@ -444,8 +443,8 @@ def test_the_configuration_panel_escapes_every_group_key_and_value():
 
 
 def test_the_capture_answer_is_calibrations_bulk_and_enrichment(tmp_path):
-    """The capture tile, KPIs and note read calibration's capture weight, baseline, saturation (enrichment =
-    saturation / baseline) and decoupled intergenic bulk density: active capture renders enrichment even when
+    """The capture tile, KPIs and note read calibration's capture weight, saturation (in canonical uncaptured-baseline
+    units, where baseline is 1.0) and decoupled intergenic bulk density: active capture renders enrichment even when
     ``bulk_density`` is ``None`` (intergenic-free genome), a one-level landscape says nothing is enriched, and weight 0
     says no capture reading."""
 
@@ -458,15 +457,12 @@ def test_the_capture_answer_is_calibrations_bulk_and_enrichment(tmp_path):
         "on",
         gdna_bulk_density=1.2e-4,
         gdna_capture_weight=0.95,
-        gdna_capture_baseline=0.1,
-        gdna_capture_saturation=85.2,
+        gdna_capture_saturation=852.0,
     )
     assert enriched["calibration"]["capture"] == {
         "bulk_density": 1.2e-4,
         "weight": 0.95,
-        "baseline": 0.1,
-        "saturation": 85.2,
-        "enrichment": pytest.approx(852.0),
+        "saturation": 852.0,
     }
     tile = next(v for v in enriched["verdicts"] if v["k"] == "Capture")
     assert (tile["fmt"], tile["s"]) == ("times", "info")
@@ -482,8 +478,7 @@ def test_the_capture_answer_is_calibrations_bulk_and_enrichment(tmp_path):
         "on_no_ig",
         gdna_bulk_density=None,
         gdna_capture_weight=0.95,
-        gdna_capture_baseline=0.1,
-        gdna_capture_saturation=85.2,
+        gdna_capture_saturation=852.0,
     )
     tile = next(v for v in no_ig["verdicts"] if v["k"] == "Capture")
     assert (tile["fmt"], tile["s"]) == ("times", "info")
@@ -499,7 +494,6 @@ def test_the_capture_answer_is_calibrations_bulk_and_enrichment(tmp_path):
         "off",
         gdna_bulk_density=6e-3,
         gdna_capture_weight=1.0,
-        gdna_capture_baseline=1.0,
         gdna_capture_saturation=1.0,
     )
     tile = next(v for v in one["verdicts"] if v["k"] == "Capture")
@@ -510,15 +504,12 @@ def test_the_capture_answer_is_calibrations_bulk_and_enrichment(tmp_path):
         "none",
         gdna_bulk_density=None,
         gdna_capture_weight=0.0,
-        gdna_capture_baseline=1.0,
         gdna_capture_saturation=1.0,
     )
     assert none["calibration"]["capture"] == {
         "bulk_density": None,
         "weight": 0.0,
-        "baseline": 1.0,
         "saturation": 1.0,
-        "enrichment": 1.0,
     }
     tile = next(v for v in none["verdicts"] if v["k"] == "Capture")
     assert (tile["v"], tile["fmt"]) == ("None", "text")
@@ -539,8 +530,8 @@ def test_the_capture_note_never_says_a_mode_was_located(tmp_path):
         (lambda d: _set(d, "schema_version", 11), "schema 11"),
         (lambda d: _drop(d, "calibration", "gdna_bulk_density"), "lacks ['gdna_bulk_density']"),
         (
-            lambda d: _drop(d, "calibration", "gdna_capture_baseline"),
-            "lacks ['gdna_capture_baseline']",
+            lambda d: _drop(d, "calibration", "gdna_capture_saturation"),
+            "lacks ['gdna_capture_saturation']",
         ),
         (lambda d: _drop(d, "", "calibration"), "no `calibration` section"),
         (lambda d: (d / "calibration_track.feather").unlink(), "calibration_track.feather"),
@@ -562,8 +553,7 @@ def test_the_capture_note_reads_only_keys_the_view_model_writes(tmp_path):
         _write_substrate(tmp_path / "run"),
         gdna_bulk_density=1.2e-4,
         gdna_capture_weight=0.95,
-        gdna_capture_baseline=0.1,
-        gdna_capture_saturation=85.2,
+        gdna_capture_saturation=852.0,
     )
     written = set(build_view_model(load_substrate(d))["calibration"]["capture"])
     read = set(re.findall(r"\bc\.(\w+)", _js_function("captureNote")))
@@ -606,8 +596,7 @@ def test_the_report_shows_calibrations_rna_sense_fraction_whatever_capture_answe
         fraction_rna_sense=0.973,
         gdna_bulk_density=bulk_density,
         gdna_capture_weight=0.0 if bulk_density is None else 0.95,
-        gdna_capture_baseline=1.0 if bulk_density is None else 0.1,
-        gdna_capture_saturation=1.0 if bulk_density is None else 85.2,
+        gdna_capture_saturation=1.0 if bulk_density is None else 852.0,
     )
     kpis = build_view_model(load_substrate(d))["calibration"]["density_kpis"]
     assert {"l": "RNA sense", "v": 0.973, "fmt": "float3"} in kpis
@@ -620,8 +609,7 @@ def test_every_format_tag_the_view_model_emits_is_one_the_front_end_formats(tmp_
         _write_substrate(tmp_path / "run"),
         gdna_bulk_density=1.2e-4,
         gdna_capture_weight=0.95,
-        gdna_capture_baseline=0.1,
-        gdna_capture_saturation=85.2,
+        gdna_capture_saturation=852.0,
     )
     _enriched_track().to_feather(d / "calibration_track.feather")
     vm = build_view_model(load_substrate(d))

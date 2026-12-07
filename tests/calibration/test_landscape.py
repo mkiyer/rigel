@@ -630,15 +630,19 @@ def test_negbin_profile_ll_rows_covers_poisson_overdispersed_boundary_and_high_c
     # Check exact closed-form row formula on positive and zero rows.
     assert np.all(np.isfinite(ll_nb))
 
-    # 3. Extreme bimodal dispersion hits the exact r_min left boundary (which bounded Brent alone skips).
+    # 3. Extreme bimodal dispersion hits an explicit r_min boundary (which bounded Brent alone skips),
+    # while default r_min=None searches the unconstrained symmetric [-max_log_r, max_log_r] bracket.
     k_ex = np.r_[np.zeros(500), np.full(500, 5000.0)]
     e_ex = np.full(1000, 1000.0)
     w_ex = np.ones(1000)
     sh_ex = np.zeros(1000)
-    r_min = CONSTANTS.landscape.npmle_negbin_min_shape
-    ll_ex, r_ex = negbin_profile_ll_rows(k_ex, e_ex, w_ex, sh_ex, r_min=r_min)
-    assert r_ex == pytest.approx(r_min, rel=0.0, abs=1e-12)
+    ll_ex, r_ex = negbin_profile_ll_rows(k_ex, e_ex, w_ex, sh_ex, r_min=0.5)
+    assert r_ex == pytest.approx(0.5, rel=0.0, abs=1e-12)
     assert np.all(np.isfinite(ll_ex))
+    ll_unc, r_unc = negbin_profile_ll_rows(k_ex, e_ex, w_ex, sh_ex)
+    assert math.exp(-CONSTANTS.landscape.npmle_negbin_max_log_shape) <= r_unc < 0.5
+    assert float(np.dot(w_ex, ll_unc)) > float(np.dot(w_ex, ll_ex))
+    assert np.all(np.isfinite(ll_unc))
 
     # 4. High-count stability (k = 1e6): finite, accurate, and matches direct uncentered formula.
     k_big = np.array([0.0, 1e6, 2e6])
@@ -651,3 +655,27 @@ def test_negbin_profile_ll_rows_covers_poisson_overdispersed_boundary_and_high_c
     mu_big = float(np.dot(w_big, k_big) / np.dot(w_big, e_big))
     ll_check = gammaln(k_big[1] + r_big) - math.lgamma(r_big)
     assert math.isfinite(ll_check) and mu_big > 0.0
+
+
+def test_npmle_weighted_fit_matches_replicated_rows_and_validates_shape():
+    """Explicit row weights match integer row replication, ignore non-positive/non-finite weights,
+    and raise ``ValueError`` on shape mismatch."""
+    k_base = np.array([0.0, 2.0, 50.0, 200.0])
+    e_base = np.array([1000.0, 1000.0, 500.0, 500.0])
+    mult = np.array([10, 5, 3, 2])
+    k_rep = np.repeat(k_base, mult)
+    e_rep = np.repeat(e_base, mult)
+
+    ls_rep = fit_npmle_landscape(k_rep, e_rep)
+    ls_wt = fit_npmle_landscape(
+        np.r_[k_base, 999.0, 999.0],
+        np.r_[e_base, 100.0, 100.0],
+        weights=np.r_[mult.astype(np.float64), 0.0, np.nan],
+    )
+    assert ls_rep is not None and ls_wt is not None
+    assert ls_wt.w_train == pytest.approx(ls_rep.w_train, rel=1e-12)
+    np.testing.assert_allclose(ls_wt.rho_atoms, ls_rep.rho_atoms, rtol=1e-10)
+    np.testing.assert_allclose(ls_wt.g_atoms, ls_rep.g_atoms, rtol=1e-10)
+
+    with pytest.raises(ValueError, match="weights shape"):
+        fit_npmle_landscape(k_base, e_base, weights=np.ones(2))

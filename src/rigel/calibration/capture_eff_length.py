@@ -13,10 +13,10 @@ A piece prices at its region's efficiency, a contiguous cut at its boundary's, a
 (:func:`_junction_prices`), up to a cap RNA's own spliced fragments set (:func:`fit_junction_cap`). A placement that
 leaves a cut's exons across a junction is priced there at that junction's crossing level where it is higher
 (:func:`_best_part`): gDNA has no such placement to read it by. With no capture (``gdna_capture_weight == 0``), or
-every efficiency equal to the baseline ``1``, ``fl_eff_lengths`` comes back bit-identically, whatever the length
-tables. Efficiencies share the capture field's coordinate scale with uncaptured baseline ``gdna_capture_baseline``,
-and a factor common to every component cancels in the EM. Pieces are cut at the index's unobservable mask; a template
-the mask does not touch is unchanged to the bit.
+every efficiency equal to ``1``, ``fl_eff_lengths`` comes back bit-identically, whatever the length tables.
+Efficiencies are published in canonical uncaptured-baseline units (uncaptured background ``1.0``), and a factor common
+to every component cancels in the EM. Pieces are cut at the index's unobservable mask; a template the mask does not
+touch is unchanged to the bit.
 
 Gate: ``tests/calibration/test_capture_eff_length.py``.
 """
@@ -615,13 +615,13 @@ def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -
     The saturated level is gDNA's, and gDNA never deposits on a junction; RNA does. In an exon region RNA and gDNA are
     the same placements under the same probes, so a transcript's fragments split between a junction and an exon region
     beside it as the ruler's own terms say: its conserved share at the junction times the junction's price, against its
-    contained share of the region times the region's efficiency, each as the ruler carries excess above the uncaptured
-    baseline ``u = calibration.gdna_capture_baseline`` (:func:`_carried`). With ``W`` a junction's conserved spliced
-    mass and ``m`` the unspliced RNA calibration booked in the exon regions beside it::
+    contained share of the region times the region's efficiency, each as the ruler carries excess above ``1``
+    (:func:`_carried`). With ``W`` a junction's conserved spliced mass and ``m`` the unspliced RNA calibration booked
+    in the exon regions beside it::
 
-        W | W + m  ~  Binomial( a(C) / (a(C) + D) ),      a(C) = mean_t [ u·X_t + X'_t·(p_t(C) − u) ]
+        W | W + m  ~  Binomial( a(C) / (a(C) + D) ),      a(C) = mean_t [ X_t + X'_t·(p_t(C) − 1) ]
 
-    over the annotated transcripts ``t`` using the junction (and ``X_t · p_t(C)`` where ``p_t(C) <= u``): ``X_t`` is
+    over the annotated transcripts ``t`` using the junction (and ``X_t · p_t(C)`` where ``p_t(C) <= 1``): ``X_t`` is
     the transcript's share there and ``X'_t`` that share times the carry factor (``X' = X`` where nothing is carried,
     so the term is ``X·p``); ``p_t(C)`` is the price the ruler gives the transcript's cut at cap ``C``, the junction
     rule ``min(summed, max(C, best))`` with the placements that leave across the next junction at its crossing level
@@ -635,14 +635,13 @@ def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -
     junction is a row of the sj axis, its two regions and its strand. A junction with no such region, with no fragment
     in its footprint, or whose term the cap cannot move (neither its own price nor the crossing level of a junction
     its placements leave across) is not in the fit, and with none in it the cap is the saturated level. So it is when
-    ``gdna_capture_weight == 0`` or ``saturation <= baseline``: no capture is read, and there is none for a junction to
+    ``gdna_capture_weight == 0`` or ``saturation <= 1``: no capture is read, and there is none for a junction to
     exceed.
     """
     from .splice_graph import build_sj_geometry_arrays
 
-    baseline = float(calibration.gdna_capture_baseline)
     saturation = float(calibration.gdna_capture_saturation)
-    if calibration.gdna_capture_weight == 0.0 or saturation <= baseline:
+    if calibration.gdna_capture_weight == 0.0 or saturation <= 1.0:
         return saturation
     index, region_arrays = frame.index, frame.region_arrays
     c_region = np.asarray(calibration.gdna_capture_efficiency_region, dtype=np.float64)
@@ -667,7 +666,7 @@ def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -
     junction = []
     n_junctions = 0
     for block in frame.blocks:
-        _region_terms(block, c_region, synthetic, n_regions, cover, region_term, baseline)
+        _region_terms(block, c_region, synthetic, n_regions, cover, region_term)
         junction.append(
             _junction_cuts(block, n_junctions, sj_keys, n_regions, strand, synthetic, prices)
         )
@@ -713,9 +712,9 @@ def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -
     )
     n_levels = levels.shape[0]
 
-    # Exact piecewise-linear sweep over the cap grid: for every cut with own_sum >= baseline (or slope == share),
-    # price(L) >= own(L) >= baseline for every grid level L >= saturation > baseline, so term(L) = baseline*(share -
-    # slope) + slope*price(L) decomposes into at most four linear ramps in L whose knots are placed on the grid once.
+    # Exact piecewise-linear sweep over the cap grid: for every cut with own_sum >= 1 (or slope == share),
+    # price(L) >= own(L) >= 1 for every grid level L >= saturation > 1, so term(L) = (share - slope) +
+    # slope*price(L) decomposes into at most four linear ramps in L whose knots are placed on the grid once.
     fit_idx = np.flatnonzero(fit)
     n_fit = fit_idx.size
     sj_remap = np.full(n_sj, -1, dtype=np.int32)
@@ -727,7 +726,7 @@ def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -
     lo_s, hi_s, both_s, l_sh = (part[in_fit] for part in (*leaving, law_share))
     share_c, slope_c = share[in_fit], slope[in_fit]
 
-    sub_unit = (own_sum < baseline) & (slope_c != share_c)
+    sub_unit = (own_sum < 1.0) & (slope_c != share_c)
     linear = ~sub_unit
 
     cur_const = np.zeros(n_fit, dtype=np.float64)
@@ -773,7 +772,7 @@ def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -
         b_eff = np.minimum(own_best[linear], s_l)
         sh_l = share_c[linear]
         sl_l = slope_c[linear]
-        base_c = baseline * (sh_l - sl_l) + sl_l * b_eff
+        base_c = (sh_l - sl_l) + sl_l * b_eff
         cur_const[:] += np.bincount(sj_l, weights=base_c, minlength=n_fit)
         _add_ramps(sj_l, sl_l, b_eff, s_l)
         lsh_l = l_sh[linear]
@@ -846,8 +845,8 @@ def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -
                     *su_parts,
                 )
                 term = np.where(
-                    price > baseline,
-                    baseline * su_sh + su_sl * (price - baseline),
+                    price > 1.0,
+                    su_sh + su_sl * (price - 1.0),
                     su_sh * price,
                 )
                 a_buf += np.bincount(su_sj, weights=term, minlength=n_fit)
@@ -869,13 +868,12 @@ def _region_terms(
     n_regions,
     cover,
     region_term,
-    baseline: float = 1.0,
 ) -> None:
     """Adds one block's annotated transcripts to ``cover`` (the transcripts covering each region) and ``region_term``
     (the largest of their terms there), a piece entering at its contained share times its region's efficiency as the
-    ruler carries excess above ``baseline`` (:func:`_carried`). The mask can cut a transcript's piece of a region into
-    parts, so a transcript counts once per region and its term there is the sum over its parts; every transcript
-    covering a region holds the same observable parts of it, so they agree."""
+    ruler carries excess above ``1`` (:func:`_carried`). The mask can cut a transcript's piece of a region into parts,
+    so a transcript counts once per region and its term there is the sum over its parts; every transcript covering a
+    region holds the same observable parts of it, so they agree."""
     obj, carry = block.rna, block.carry
     annotated = ~synthetic[obj.t]
     t_a = obj.t[annotated]
@@ -884,9 +882,7 @@ def _region_terms(
     p_a = obj.piece[annotated]
     c_piece = c_region[p_a]
     if carry is not None:
-        c_piece = _carried(
-            c_piece, carry[0].contained[annotated], carry[1].contained[annotated], baseline
-        )
+        c_piece = _carried(c_piece, carry[0].contained[annotated], carry[1].contained[annotated])
     w_a = obj.contained[annotated] * c_piece
     # Pieces are in (transcript, genomic) order, so masked parts of one (t, piece) are always adjacent.
     diff = (t_a[1:] != t_a[:-1]) | (p_a[1:] != p_a[:-1])
@@ -1106,19 +1102,17 @@ def transcript_capture_eff_lengths(
     The efficiencies ``c_o`` are the result's (a piece's region's, a contiguous cut's boundary's, a junction's from the
     objects beside it, capped at ``junction_cap``, :func:`fit_junction_cap`; a cut's placements that leave its exons
     across a junction at that junction's crossing level where it is higher, :func:`_best_part`): gDNA's yields, read on
-    gDNA's uncaptured law ``g`` (``tables.gdna_uncaptured``). Capture adds to the uncaptured baseline
-    ``u = calibration.gdna_capture_baseline``, and the uncaptured part is RNA's own share on its own table, so only the
-    excess above ``u`` is carried to the scorer's gDNA table ``T_G`` (``tables.gdna``):
-    ``ĉ_o = u + (c_o − u)·share_o(g)/share_o(T_G)`` where ``c_o > u``, and ``c_o`` as read elsewhere and where ``T_G``
-    cannot reach (:func:`_carried`). Every efficiency equal to ``1`` at baseline ``1`` gives ``fl`` to the bit,
-    whatever the tables; where ``T_G`` is ``g`` the efficiencies are used as read. With ``gdna_capture_weight == 0``,
-    ``fl`` is returned unchanged, and a transcript with no share on any object (shorter than every fragment) scales by
-    ``u`` so the ruler stays coordinate-invariant across all transcripts.
+    gDNA's uncaptured law ``g`` (``tables.gdna_uncaptured``), in canonical uncaptured-baseline units (``1.0``
+    uncaptured). Capture adds to the uncaptured yield, and the uncaptured part is RNA's own share on its own table, so
+    only the excess above ``1`` is carried to the scorer's gDNA table ``T_G`` (``tables.gdna``):
+    ``ĉ_o = 1 + (c_o − 1)·share_o(g)/share_o(T_G)`` where ``c_o > 1``, and ``c_o`` as read elsewhere and where ``T_G``
+    cannot reach (:func:`_carried`). Every efficiency equal to ``1`` gives ``fl`` to the bit, whatever the tables;
+    where ``T_G`` is ``g`` the efficiencies are used as read. With ``gdna_capture_weight == 0``, ``fl`` is returned
+    unchanged, and a transcript with no share on any object (shorter than every fragment) keeps ``fl`` (factor ``1``).
     """
     fl = np.asarray(fl_eff_lengths, dtype=np.float64)
     if calibration.gdna_capture_weight == 0.0:
         return fl.copy()
-    baseline = float(calibration.gdna_capture_baseline)
     c_region = np.asarray(calibration.gdna_capture_efficiency_region, dtype=np.float64)
     c_boundary = np.asarray(calibration.gdna_capture_efficiency_boundary, dtype=np.float64)
     gdna_contained = np.asarray(calibration.gdna_region_eff_len, dtype=np.float64)
@@ -1142,14 +1136,14 @@ def transcript_capture_eff_lengths(
         )
         if carry is not None:
             on_uncaptured, on_table = carry
-            c_piece = _carried(c_piece, on_uncaptured.contained, on_table.contained, baseline)
-            c_cut = _carried(c_cut, on_uncaptured.cut_share, on_table.cut_share, baseline)
+            c_piece = _carried(c_piece, on_uncaptured.contained, on_table.contained)
+            c_cut = _carried(c_cut, on_uncaptured.cut_share, on_table.cut_share)
         np.add.at(num, obj.t, obj.contained * c_piece)
         np.add.at(den, obj.t, obj.contained)
         cut_t = obj.t[obj.cut_row]
         np.add.at(num, cut_t, obj.cut_share * c_cut)
         np.add.at(den, cut_t, obj.cut_share)
-    factor = np.divide(num, den, out=np.full_like(num, baseline), where=den > 0.0)
+    factor = np.divide(num, den, out=np.ones_like(num), where=den > 0.0)
     return fl * factor
 
 
@@ -1180,38 +1174,33 @@ def _carried(
     c: np.ndarray,
     share_uncaptured: np.ndarray,
     share_table: np.ndarray,
-    baseline: float = 1.0,
 ) -> np.ndarray:
-    """``ĉ`` per object. Capture adds to the uncaptured baseline ``u``, and the uncaptured part is RNA's own share on
-    its own table, so only an excess over ``u`` is carried: ``u + (c − u)·share(g)/share(T_G)``. A reading at or below
-    ``u`` carries nothing and enters as read, and so does an object ``T_G`` has no share of."""
-    carry = (c > baseline) & (share_table > 0.0)
-    return np.where(
-        carry, baseline + (c - baseline) * _carry_factor(share_uncaptured, share_table), c
-    )
+    """``ĉ`` per object. Capture adds to the canonical uncaptured baseline ``1``, and the uncaptured part is RNA's own
+    share on its own table, so only an excess over ``1`` is carried: ``1 + (c − 1)·share(g)/share(T_G)``. A reading at
+    or below ``1`` carries nothing and enters as read, and so does an object ``T_G`` has no share of."""
+    carry = (c > 1.0) & (share_table > 0.0)
+    return np.where(carry, 1.0 + (c - 1.0) * _carry_factor(share_uncaptured, share_table), c)
 
 
 def rna_captured_fraction(calibration: "CalibrationResult", region_arrays: "RegionArrays") -> float:
     """``kappa``: the fraction of RNA's fragments that capture added,
-    ``Σ_{resolved exons} n_RNA (1 − u / c)₊ / Σ_{resolved exons} n_RNA``.
+    ``Σ_{resolved exons} n_RNA (1 − 1 / c)₊ / Σ_{resolved exons} n_RNA``.
 
-    ``c`` is each exon region's gDNA capture efficiency and ``u`` the uncaptured baseline
-    (``calibration.gdna_capture_baseline``): at a resolved exon with ``c > u`` the uncaptured background accounts for
-    ``u / c`` and capture for the rest. Unresolved exons (``~calibration.gdna_capture_resolved_region``) carry neutral
-    ``1`` and are excluded so they neither hallucinate captured RNA when ``u < 1`` nor depress ``kappa``. RNA's count
-    weights the exons, because the question is what capture did to RNA's census. 0 when ``gdna_capture_weight == 0``,
-    or with no RNA at any resolved exon.
+    ``c`` is each exon region's gDNA capture efficiency in canonical uncaptured-baseline units (uncaptured background =
+    ``1``): at a resolved exon with ``c > 1`` the uncaptured background accounts for ``1 / c`` and capture for the rest.
+    Unresolved exons (``~calibration.gdna_capture_resolved_region``) publish exact canonical neutral ``1.0`` and are
+    excluded so unknown-status exons do not depress ``kappa``. RNA's count weights the exons, because the question is
+    what capture did to RNA's census. 0 when ``gdna_capture_weight == 0``, or with no RNA at any resolved exon.
     """
     if calibration.gdna_capture_weight == 0.0:
         return 0.0
     c = np.asarray(calibration.gdna_capture_efficiency_region, dtype=np.float64)
     resolved = np.asarray(calibration.gdna_capture_resolved_region, dtype=bool)
-    u = float(calibration.gdna_capture_baseline)
     n = np.asarray(calibration.count_rna_region, dtype=np.float64)
     exon = (coarse_type_array(region_arrays.signature) == int(RegionType.EXON)) & resolved
     n = np.where(exon, n, 0.0)
     total = float(n.sum())
     if total <= 0.0:
         return 0.0
-    gain = np.where(c > u, 1.0 - u / np.where(c > u, c, 1.0), 0.0)
+    gain = np.where(c > 1.0, 1.0 - 1.0 / np.where(c > 1.0, c, 1.0), 0.0)
     return float((n * gain).sum() / total)

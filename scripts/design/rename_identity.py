@@ -346,7 +346,7 @@ def _run_perturbations() -> list[tuple[str, bool]]:
     ])
     Calibration = dataclasses.make_dataclass("Calibration", [
         ("count_gdna_region", np.ndarray), ("gdna_bulk_density", object), ("gdna_capture_weight", float),
-        ("gdna_capture_baseline", float), ("gdna_capture_saturation", float), ("rna_sense_frac", float),
+        ("gdna_capture_saturation", float), ("rna_sense_frac", float),
         ("n_regions", int),
     ])
 
@@ -366,7 +366,7 @@ def _run_perturbations() -> list[tuple[str, bool]]:
         )
         calibration = Calibration(
             count_gdna_region=np.array([0.5, 1.5]), gdna_bulk_density=0.01, gdna_capture_weight=0.75,
-            gdna_capture_baseline=0.25, gdna_capture_saturation=4.0, rna_sense_frac=0.99, n_regions=2,
+            gdna_capture_saturation=4.0, rna_sense_frac=0.99, n_regions=2,
         )
         return tables, payload, calibration
 
@@ -395,7 +395,7 @@ def _run_perturbations() -> list[tuple[str, bool]]:
     out.append(("a nested bank appearing where there was None => caught",
                 moved(lambda t, p, c: setattr(p, "drain", None))))
     for field in (
-        "gdna_capture_weight", "gdna_capture_baseline", "gdna_capture_saturation", "gdna_bulk_density",
+        "gdna_capture_weight", "gdna_capture_saturation", "gdna_bulk_density",
         "rna_sense_frac",
     ):
         out.append((f"a planted calibration scalar ({field}) => caught",

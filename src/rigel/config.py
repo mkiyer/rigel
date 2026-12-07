@@ -687,12 +687,8 @@ class LandscapeConstants:
     #: move off grid centres rather than paying fixed-mesh Poisson curvature loss against the continuous null.
     npmle_em_refine_steps: int = 4
 
-    #: Lower bound on the negative-binomial null shape ``r`` (``landscape.negbin_profile_ll_rows``): absorbs unimodal
-    #: WGS/CNV dispersion down to ``Gamma(0.5)`` without absorbing genuine bimodal exome capture.
-    npmle_negbin_min_shape: float = 0.5
-
-    #: Upper log-shape bound ``log r`` for the negative-binomial null profile search (``exp(12) ≈ 1.6e5`` is
-    #: indistinguishable from Poisson).
+    #: Symmetric log-shape bound ``±log r`` for the negative-binomial null profile search (``exp(±12)`` spans extreme
+    #: unimodal dispersion to indistinguishable from Poisson).
     npmle_negbin_max_log_shape: float = 12.0
 
     #: Maximum damped Newton steps on ``log μ`` inside each negative-binomial profile evaluation ...
@@ -701,27 +697,11 @@ class LandscapeConstants:
     #: ... stopping once ``|Δ log μ|`` falls below this tolerance.
     npmle_negbin_newton_tol: float = 1e-10
 
-    #: Positive-side Huber cap (in nats per region) on per-region CNM-minus-NB log-likelihood differences
-    #: ``ψ_c(x) = c·x/(c + x)``, bounding the influence of isolated aligner-spike regions.
-    capture_llr_huber_cap: float = 10.0
-
-    #: Baseline half-saturation scale (in nats) of the smooth evidence weight ``dll² / (dll² + scale²)`` ...
-    capture_llr_scale_base: float = 25.0
-
-    #: ... plus this linear slope per informative region ``N_info = Σ w_u (1 − exp(−e_u · A_pool))``, preventing
-    #: subtle unimodal dispersion from firing at genome scale.
-    capture_llr_scale_per_info: float = 0.08
-
-    #: Excess ``Var(log f_g)`` threshold above which readout applies Fisher attenuation ``1 / (1 + max(k, 1) · v_ex)``;
-    #: leaves normal exons untouched while neutralising unidentifiable high-variance spikes.
-    capture_readout_var_threshold: float = 9.0
-
-    #: Minimum boundary-to-region empirical rate ratio ``ρ_max_bnd / ρ_max_reg`` above which the boundary readout prior
-    #: appends a uniform upper tail ...
-    capture_boundary_tail_ratio: float = 1.05
-
-    #: ... with this many log-spaced grid points spanning ``(ρ_max_reg, ρ_max_bnd]``.
-    capture_boundary_tail_points: int = 32
+    #: Uniform contrast grid points spanning ``(0, θ_max]`` (unioned with NPMLE contrast atoms) for the within-locus
+    #: 1-D profile-likelihood scan before bounded Brent refinement. Measured across a 224-cell genome-size, fold, and
+    #: fraction sweep: halving to 32, doubling to 128, and finer grids of 256 and 512 are all identical to 64 on all
+    #: 224 cells (max relative contrast difference ``< 1e-13``).
+    capture_profile_grid_points: int = 64
 
     def __post_init__(self) -> None:
         _check_ranges(
@@ -741,22 +721,10 @@ class LandscapeConstants:
             npmle_line_search_floor=0.0 < self.npmle_line_search_floor < 1.0,
             npmle_degenerate_rel_tol=0.0 < self.npmle_degenerate_rel_tol < 1.0,
             npmle_em_refine_steps=self.npmle_em_refine_steps >= 0,
-            npmle_negbin_min_shape=self.npmle_negbin_min_shape > 0.0,
-            npmle_negbin_max_log_shape=(
-                self.npmle_negbin_max_log_shape > 0.0
-                and (
-                    self.npmle_negbin_min_shape <= 0.0
-                    or self.npmle_negbin_max_log_shape > math.log(self.npmle_negbin_min_shape)
-                )
-            ),
+            npmle_negbin_max_log_shape=self.npmle_negbin_max_log_shape > 0.0,
             npmle_negbin_newton_steps=self.npmle_negbin_newton_steps >= 1,
             npmle_negbin_newton_tol=0.0 < self.npmle_negbin_newton_tol < 1.0,
-            capture_llr_huber_cap=self.capture_llr_huber_cap > 0.0,
-            capture_llr_scale_base=self.capture_llr_scale_base > 0.0,
-            capture_llr_scale_per_info=self.capture_llr_scale_per_info >= 0.0,
-            capture_readout_var_threshold=self.capture_readout_var_threshold >= 0.0,
-            capture_boundary_tail_ratio=self.capture_boundary_tail_ratio > 1.0,
-            capture_boundary_tail_points=self.capture_boundary_tail_points >= 1,
+            capture_profile_grid_points=self.capture_profile_grid_points >= 2,
         )
 
 

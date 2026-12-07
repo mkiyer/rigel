@@ -1,0 +1,50 @@
+# Matched uneven-gDNA control on the existing test chromosome. The block settings
+# describe the simulated library (1,500 bp sub-gene blocks applied to gDNA only,
+# unshared with RNA). The reader receives only the same BAM and index inputs.
+genome: $RIGEL_RUNS/test_reference/test_chr.fa
+gtf: $RIGEL_RUNS/test_reference/test_chr.gtf
+shadow_gtf: $RIGEL_RUNS/test_reference/test_shadow.gtf
+index: $RIGEL_RUNS/test_reference/idx
+outdir: $RIGEL_RUNS/test_reference/scenarios_cnv
+emit_fastq: false
+
+simulation:
+  n_total_fragments: 1170000
+  n_rna_fragments: 1170000
+  sim_seed: 42
+  frag_mean: 206
+  frag_std: 98
+  frag_min: 50
+  frag_max: 500
+  read_length: 100
+  error_rate: 0.0
+  n_workers: 8
+
+abundance:
+  mode: file
+  file: $RIGEL_RUNS/test_reference/test_abundances.tsv
+
+gdna:
+  rates: [0.052632, 0.333333]
+  rate_labels: [g05, g25]
+  level_segment: 1500
+  level_size: 0.25
+  genomic_refs: [test_chr, test_blank]
+  frag_mean: 206
+  frag_std: 98
+  frag_min: 50
+  frag_max: 500
+
+strand_specificities: [0.99]
+
+capture:
+  probe_format: bed12
+  off_target_weight: 1.0
+  binding_per_base: 10.0
+  min_overlap: 1
+  configs:
+    - {label: "off", enabled: false}
+    - {label: "on", probes: $RIGEL_RUNS/test_reference/test_probes.bed}
+
+oracle_bam: true
+verbose: true

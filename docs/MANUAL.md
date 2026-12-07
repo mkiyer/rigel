@@ -496,7 +496,7 @@ synthetic nascent spans are rows of `nascent_quant`.
 | `start`, `end` | Genomic coordinates (0-based, half-open) |
 | `length` | Spliced exonic length (bp) |
 | `effective_length` | Length after fragment-length correction; the length `tpm` is normalised by, never contracted by capture |
-| `em_effective_length` | The yield the EM reads: `effective_length` scaled by the capture efficiency of every stretch the transcript's fragments land on (its exon pieces, the boundaries between them and its splice junctions), each read from the genomic DNA captured there or, for a junction, beside it; a fragment that runs out of an exon across a junction reads that junction's own level, up to `junction_capture_cap`, where it is the higher. An efficiency is relative to uncaptured intergenic gDNA (`gdna_bulk_density`), so `em_effective_length` equals `effective_length` off the probes and in a library without capture, and rises above it where capture enriched the transcript — to about `gdna_capture_saturation` times for a fully captured one, a junction's own level being capped at `junction_capture_cap`. `count / em_effective_length` is the capture-corrected abundance, and a zero-count transcript's abundance is below about `3 / em_effective_length` |
+| `em_effective_length` | The yield the EM reads: `effective_length` scaled by the capture efficiency of every stretch the transcript's fragments land on (its exon pieces, the boundaries between them and its splice junctions), each read from the genomic DNA captured there or, for a junction, beside it; a fragment that runs out of an exon across a junction reads that junction's own level, up to `junction_capture_cap`, where it is the higher. Efficiencies are published relative to the library's uncaptured gDNA baseline (`1.0`), so `em_effective_length` equals `effective_length` off the probes and in a library without capture, and rises above it where capture enriched the transcript — to about `gdna_capture_saturation` times for a fully captured one, a junction's own level being capped at `junction_capture_cap`. `count / em_effective_length` is the capture-corrected abundance, and a zero-count transcript's abundance is below about `3 / em_effective_length` |
 | `locus_id` | Locus ID; `-1` if not placed in an EM locus |
 | `nascent_id` | The transcript's synthetic nascent span, a row of `nascent_quant`; `"."` when it has none: a single-exon transcript, or a transcript whose span an annotated single-exon transcript covers, which reports that RNA as annotated on its own row |
 | `is_basic` | True if the transcript has the GENCODE `basic` tag |
@@ -635,7 +635,7 @@ histograms they are built from.
 Run-level QC manifest. It is a small, human-readable index — the bulky raw
 fragment-length histograms live in the `fragment_lengths.feather` companion
 (see above), not in the JSON. `schema_version` (integer) identifies the layout;
-the current version is **11**. Top-level keys:
+the current version is **12**. Top-level keys:
 
 | Key | Contents |
 |-----|----------|
@@ -663,9 +663,8 @@ scalars:
     "gdna_density_global":        <float>,       // library-average gDNA density, per observable base of effective length (QC scalar)
     "gdna_bulk_density":          <float|null>,  // physical intergenic gDNA density (K_ig + 0.5) / E_ig in fragments/bp; null without intergenic gDNA
     "gdna_capture_weight":        <float>,       // continuous capture shrinkage weight in [0, 1] (evidence * visibility); 0 = flat capture
-    "gdna_capture_baseline":      <float>,       // uncaptured baseline u_base in canonical capture coordinates (0 < u_base <= 1; 1 when flat)
-    "gdna_capture_saturation":    <float>,       // saturated gDNA level in canonical capture coordinates (>= baseline; enrichment = saturation / baseline)
-    "junction_capture_cap":       <float>,       // the cap on a splice junction's capture in canonical coordinates; >= saturation
+    "gdna_capture_saturation":    <float>,       // saturated gDNA enrichment over the uncaptured baseline (>= 1; 1 when flat)
+    "junction_capture_cap":       <float>,       // the cap on a splice junction's capture over the uncaptured baseline; >= saturation
     "fraction_rna_sense":         <float>,       // kappa: sense-strand RNA fraction
     "n_regions":                  <int>,         // number of calibration regions
     "n_boundaries":               <int>,         // number of contiguous boundaries between adjacent regions
@@ -674,24 +673,25 @@ scalars:
 }
 ```
 
-`gdna_capture_weight`, `gdna_capture_baseline` and `gdna_capture_saturation` are calibration's capture answer,
-decoupled from the physical intergenic density `gdna_bulk_density`. Calibration fits a continuously refined
-Poisson-mixture NPMLE of gDNA rates on live genic regions, anchors every efficiency at the prior's geometric mean
-`A_geom`, and raises efficiencies, baseline and saturation to the continuous library weight `gdna_capture_weight`
-(the product of a Huberized Negative-Binomial evidence gate and unspliced-mass-weighted genic gDNA visibility).
-`gdna_capture_baseline` is the uncaptured baseline `u_base` in those canonical coordinates, `gdna_capture_saturation`
-is the excess-DNA-weighted saturated level, and `gdna_capture_saturation / gdna_capture_baseline` is the
-coordinate-invariant fold enrichment over the uncaptured baseline. Where capture is flat (`gdna_capture_weight = 0`),
-baseline, saturation, junction cap and every efficiency equal `1`. `gdna_bulk_density` is `null` only when the
-reference has no intergenic opportunity or fewer than half a deconvolved intergenic gDNA fragment, and does not
-suppress genic capture estimation. The report shows the intergenic bulk density, capture weight and fold enrichment
-descriptively: no pass/fail verdict.
+`gdna_capture_weight` and `gdna_capture_saturation` are calibration's capture answer, decoupled from the physical
+intergenic density `gdna_bulk_density`. Calibration estimates gDNA rates strictly from live genic regions (exons and
+introns, independent of intergenic sequence, with an exposure-balanced region-plus-boundary prior for boundary readout),
+anchors the uncaptured baseline at the exposure-weighted intronic rate (falling back to the below-anchor genic rate when
+introns are absent), and publishes every efficiency and `gdna_capture_saturation` relative to that baseline
+(`baseline = 1.0`). The library weight `gdna_capture_weight` in `[0, 1]` combines a library-level exon-against-intron
+capture test (falling back to a dispersion test only on single-locus or intronless references) with typical per-exon
+gDNA depth visibility. Thus `gdna_capture_saturation` (`>= 1`) is directly the saturated fold enrichment over the
+uncaptured baseline, unresolved footprints carry neutral `1`, and where capture is flat (`gdna_capture_weight = 0`),
+saturation, junction cap and every efficiency equal `1`. `gdna_bulk_density` is `null` only when the reference has no
+intergenic opportunity or fewer than half a deconvolved intergenic gDNA fragment, and does not affect genic capture
+estimation. The report shows the intergenic bulk density, capture weight and saturated enrichment descriptively: no
+pass/fail verdict.
 
 `junction_capture_cap` is the level a splice junction's capture is capped at in `em_effective_length`, in the same
-canonical coordinates as `gdna_capture_baseline` and `gdna_capture_saturation`. Genomic DNA never crosses a junction,
-while RNA crosses it: each junction's spliced fragments are read against the unspliced RNA of the exons beside it,
-and where the library's junctions together support a level above `gdna_capture_saturation` the cap is raised to it.
-It equals `gdna_capture_saturation` wherever the spliced counts ask for no more, and `1` when capture is flat.
+uncaptured-baseline units as `gdna_capture_saturation`. Genomic DNA never crosses a junction, while RNA crosses it: each
+junction's spliced fragments are read against the unspliced RNA of the exons beside it, and where the library's
+junctions together support a level above `gdna_capture_saturation` the cap is raised to it. It equals
+`gdna_capture_saturation` wherever the spliced counts ask for no more, and `1` when capture is flat.
 
 A `gdna_capture_saturation` above 1 on a library that was not captured, and a capture reading that fades on
 a captured library whose off-target DNA is thin, are known limitations: see
@@ -827,10 +827,10 @@ theory is in `docs/EQUATIONS.md` and the design in `docs/DESIGN.md`.
 ### What calibration produces
 
 - **Library scalars**, in `summary.json` → `calibration`: `gdna_density_global`,
-  `fraction_rna_sense` (the sense fraction κ), the uncaptured intergenic gDNA level `gdna_bulk_density`
-  that capture is read against, the weight the capture reading is raised to, `gdna_capture_weight`, the
-  saturated level over the bulk at that weight, `gdna_capture_saturation`, and the cap on a splice junction's
-  capture, `junction_capture_cap`. The junction fit behind
+  `fraction_rna_sense` (the sense fraction κ), the physical intergenic gDNA density `gdna_bulk_density`
+  (used as the intergenic background rate for multimappers), the library capture weight `gdna_capture_weight`, the
+  saturated enrichment over the uncaptured intronic baseline `gdna_capture_saturation`, and the cap on a splice
+  junction's capture, `junction_capture_cap`. The junction fit behind
   κ and the strand overdispersion (0, binomial) are in `strand_model`.
 - **A per-locus Dirichlet prior** — `count_gdna_prior` and `count_rna_prior` in `loci.feather`
   — which sets the gDNA-vs-RNA split each locus's EM starts from, plus the gDNA component's
@@ -1111,8 +1111,7 @@ STAR's alignments make such places at exon boundaries: a multimapper's overhang 
 read run 1–3 bases into the intron. On simulated libraries aligned by STAR:
 
 - *A stranded library with no gDNA.* Any misalignment booked as genomic DNA sits against a tiny intergenic pool,
-  while `gdna_capture_weight` stays small because few reads sit on regions holding booked gDNA. Its transcript
-  error stays close to the run with capture not read.
+  while `gdna_capture_weight` reads `0` so the library stays flat and matches the run with capture not read.
 - *An unstranded library with 5 % gDNA.* With no strand to say that the fragments past a transcript's end are RNA,
   they are booked as genomic DNA, and so is part of the exon beside them, lifting `em_effective_length` on affected
   transcripts.
@@ -1120,8 +1119,9 @@ read run 1–3 bases into the intron. On simulated libraries aligned by STAR:
 In both, the error moves a small fraction of the annotated RNA, mostly to nascent RNA. It does not turn genomic DNA
 into annotated RNA, and both libraries still read better than 0.7.1.
 
-With every read placed where it came from, the same libraries read within 3 % of the run with capture not read,
-except at 0.1 % gDNA, where reading capture costs 12 % of the transcript error.
+With every read placed where it came from, all simulated libraries without capture — including 0 % and 0.1 % gDNA,
+the fragment-length panels, and the uneven-gDNA copy-number controls — read exact flat (`gdna_capture_weight = 0`,
+matching the run with capture not read to the fragment).
 
 **The sparse introns of an unstranded library** ([issue #82](https://github.com/mkiyer/rigel/issues/82)). Rigel reads
 an intron's gDNA against the library's own intergenic gDNA level. Where that level predicts under one fragment for the
@@ -1139,11 +1139,22 @@ one row. None moved to annotated RNA.
 truth, calibration assigns too much to gDNA. Aggregate library totals can conceal errors in both directions.
 
 **Capture is read from gDNA alone** ([issue #89](https://github.com/mkiyer/rigel/issues/89)). Rigel reads hybrid-capture
-enrichment from the gDNA the probes pulled down. A captured library with no gDNA, or very little, gives it nothing to
-read, and Rigel then treats the library as uncaptured. It books part of the nascent RNA as annotated RNA: about a
-third of it in simulated stranded captured libraries with no gDNA or 0.1 % gDNA, about 0.8 % of the library. At 1 %
-gDNA most of this error goes. At 0.1 % gDNA the gene error is 1.16 times 0.7.1's, the one place in these tests where
-this release's gene error is above 0.7.1's.
+enrichment from the gDNA the probes pulled down. A captured library with no gDNA, or too little per probed footprint to
+resolve enrichment reliably, causes Rigel to stand down smoothly toward a flat capture field and book part of the
+nascent RNA as annotated RNA: 37 % of nascent RNA (0.84 % of the library) at 0 % gDNA and 35 % (0.86 % of the library)
+at 0.1 % gDNA in the simulated stranded captured panel. At 0.1 % gDNA (`gdna_capture_weight = 0.034`), transcript error
+is 782,825 against 802,838 without capture and 1,216,105 in 0.7.1, while gene error is 203,193 — 1.15 times 0.7.1's
+176,340, the one condition across all 44 tested where this release's gene error is above 0.7.1's. By 1 % gDNA most of
+the nascent error goes (10 % of nascent RNA; gene error 75,478, 0.43 times 0.7.1's).
+
+**Uneven gDNA and copy-number variation under capture.** Without capture, uneven gDNA and copy-number variation stay
+flat because exons and their introns share the local DNA level. Under hybrid capture, however, local deconvolved gDNA
+density measures the product of genomic copy number and capture efficiency, which cannot be separated from gDNA alone
+without external probe metadata. Both sub-gene gDNA unevenness and gene-scale copy-number segments interact
+non-linearly with the empirical-Bayes readout and global junction cap, shifting exon prices unequally. With uneven or
+CNV gDNA, capture-ON transcript allocation can therefore be worse than reading no capture, even though gene totals and
+the three library pools (`annotated`, `nascent`, and `gDNA`) remain reliable and improve substantially over reading no
+capture.
 
 **Shallow captured libraries lose gDNA to RNA** ([issue #23](https://github.com/mkiyer/rigel/issues/23)). In a
 shallow library most genomic DNA sits in regions that hold one or two fragments, and a region that small says almost
@@ -1155,23 +1166,18 @@ release reads worse than 0.7.1 did.
 
 The real mix combined exome-captured DNA and stranded RNA libraries. About a quarter of its pairs came from the
 DNA preparation. A pair's name identifies its source library. These sources can produce identical unspliced
-alignments, and the RNA preparation can contain gDNA. On name-based subsamples, the following counts use each
-assigned on-index pair once, in the region containing its leftmost aligned base.
+alignments, and the RNA preparation can contain gDNA. On name-based subsamples (fractional EM), counting each read pair
+by its source library and annotated-BAM class:
 
-| Depth | Scored pairs | DNA source called annotated RNA | DNA source called nascent RNA | RNA source called gDNA | Sum of absolute gDNA count errors across regions |
-|---|---:|---:|---:|---:|---:|
-| 1% | 183,486 | 6,225 | 13,803 | 2,062 | 21,758 |
-| 10% | 1,835,051 | 29,472 | 84,591 | 41,140 | 126,723 |
-| Full | 18,354,836 | 217,631 | 152,872 | 543,948 | 444,583 |
+| Depth | Scored pairs | Estimated gDNA fraction (truth ~0.25) | DNA called gDNA | DNA called nascent RNA | DNA called annotated RNA | RNA called gDNA |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 % | 186,984 | 0.158 | 25,529 (54.6 %) | 14,958 (32.0 %) | 6,015 (12.9 %) | 2,612 (1.9 %) |
+| 10 % | 1,870,319 | 0.215 | 360,970 (76.7 %) | 78,824 (16.7 %) | 28,864 (6.1 %) | 34,024 (2.4 %) |
+| Full | 18,703,564 | 0.263 | 4,431,936 (94.1 %) | 41,854 (0.9 %) | 212,958 (4.5 %) | 485,429 (3.5 %) |
 
-At 10% depth, opposing assignments in the same region cancel for the count Rigel estimates. Across regions,
-the final gDNA count has 99,823 missing and 26,900 excess, for a net deficit of 72,923. Calibration's own
-upstream tally assigns 691,482 gDNA counts against 884,241 DNA-source counts. Their ratio of 78.2% describes
-the total gDNA level in that tally. A pair can contribute to several calibration boundaries.
-
-Simulated stranded captured libraries show the same collapse at 11,700 fragments: 44 % of the gDNA is read at 5 %
-gDNA, and 32 % at 1 %. At 117,000 fragments they hold. Simulated libraries without capture hold at both depths, and no
-real library without capture has been measured shallow.
+Simulated stranded captured libraries show the same collapse at 11,700 fragments: 40 % of the gDNA is read at 5 %
+gDNA, and 32 % at 1 %. At 117,000 fragments they hold (102 % and 111 %). Simulated libraries without capture hold at
+both depths, and no real library without capture has been measured shallow.
 
 **Where gDNA is sparse under capture, the isoform split is noisy**
 ([issue #83](https://github.com/mkiyer/rigel/issues/83)). Rigel reads each region's capture from its own gDNA. At 5 %
@@ -1180,16 +1186,29 @@ isoforms that share most of their exons follows that noise. Gene totals barely m
 captured library at low gDNA with care: `count_unambig` shows how much of a transcript's count rests on its own
 fragments.
 
+**Between 0.1 % and 1 % gDNA under capture, transcript error can exceed reading no capture.** Across the transition
+between trace gDNA (where capture stands down) and 1 % gDNA (where probed exons hold enough gDNA to resolve reliably),
+per-exon efficiencies are read from a fragment or two of gDNA apiece. In the simulated stranded captured library,
+transcript error rises to 2.26 times the no-capture reading at 0.3 % gDNA (1,798,638 against 795,096) and 1.24 times
+at 0.5 % gDNA (984,812 against 794,704), before falling below no-capture by 1 % gDNA (576,852 against 790,974). Gene
+totals and all three library pools improve throughout this band: gene error drops to 187,489 against 209,870 at 0.3 %
+gDNA and 95,971 against 218,679 at 0.5 % gDNA, and annotated-pool error falls from +94,888 and +100,143 without capture
+to −29,019 and +11,105.
+
 **A splice junction's price follows the gDNA beside it.** An RNA fragment that leaves an exon across a splice junction
 is priced at the junction's own capture level, which is read from the gDNA beside it. Where that reading is false or
 thin, the isoform split pays. When this pricing was introduced, it raised transcript error by 9.8 % on a STAR-aligned
 unstranded library without capture at 5 % gDNA, and by 7.7 % on a stranded captured library at 0.1 % gDNA.
 
 **Two stranded captured libraries at 50 % gDNA over-call annotated RNA**
-(residual after [issue #76](https://github.com/mkiyer/rigel/issues/76)). Summed over loci, Rigel calls more DNA or nascent RNA
-annotated than 0.7.1 did in two tested libraries, although its total error on both is lower than 0.7.1's:
-- on STAR's alignments, 16,878 fragments against 0.7.1's 9,564;
-- where the RNA's fragments are longer than the gDNA's, 5,520 against 2,567.
+(residual after [issue #76](https://github.com/mkiyer/rigel/issues/76)). Summed over loci, Rigel calls more DNA or
+nascent RNA annotated than 0.7.1 did in two tested libraries, although its total per-locus, gene and transcript errors
+on both are lower than 0.7.1's:
+- on STAR's alignments, +17,396 over and −3,650 under across loci (net +13,746, L1 21,045) against 0.7.1's +9,564
+  over and −19,883 under (net −10,319, L1 29,448), with total gene error 86,306 against 0.7.1's 293,623;
+- where the RNA's fragments are longer than the gDNA's, +5,778 over and −4,803 under across loci (net +974, L1 10,581)
+  against 0.7.1's +2,567 over and −29,994 under (net −27,427, L1 32,561), with total gene error 25,680 against 0.7.1's
+  80,538.
 
 On the other stranded captured libraries tested at 5 % gDNA and above, it over-calls less than 0.7.1.
 
@@ -1205,6 +1224,13 @@ weight for the whole library, even where the panel itself reads cleanly. The pan
 some genomic DNA on the probed genes is called RNA. On one real captured cfRNA library at about 93 % DNA, the weight
 was 0.95, and a few hundred DNA fragments moved to RNA on genes whose reads are strand-balanced.
 
+**Exome and broad exon-capture scope.** Because the probe-free capture reader detects enrichment by testing whether
+exons systematically exceed the introns of their own loci and weights visibility across the library's unspliced reads,
+it targets exome and broad exon-capture panels. On ultra-sparse panels (fewer than about 50 captured genes out of
+20,000), scarce targeted transcripts whose reads make up only 1–2 % of the library's unspliced reads (where library-wide
+visibility drops to 0.006–0.176 even on well-covered targets), or intronic-only and whole-gene capture panels, the
+reader can stand down toward neutral `1.0`.
+
 **Capture is assumed to deplete RNA as it depletes DNA** ([issue #46](https://github.com/mkiyer/rigel/issues/46)). The
 capture-aware length reads the panel from gDNA and applies the same enrichment to RNA, so it assumes that off-target
 RNA is depleted as off-target DNA is. Cross-hybridisation could make the depletion milder for RNA. This is untested,
@@ -1214,12 +1240,12 @@ settle it.
 **An unstranded captured library** ([issue #4](https://github.com/mkiyer/rigel/issues/4),
 [issue #5](https://github.com/mkiyer/rigel/issues/5)). Without a strand channel, gDNA on the captured exons is told
 from RNA only through the neighbouring regions and the fragment counts. Some of it is read as RNA, most of it as
-nascent RNA, so the gDNA fraction is underestimated. In simulated unstranded captured libraries, 27 % of the gDNA was
-read as RNA at 5 % gDNA, and 16 % at 50 % and 98 %.
+nascent RNA, so the gDNA fraction is underestimated. In simulated unstranded captured libraries, 26 % of the gDNA was
+read as RNA at 5 % gDNA, and 9 % at 50 % and 98 %.
 
-The same holds inside a mixed library. In a mix of an exome-captured DNA library with a stranded RNA library, 447,000
-of the DNA library's fragments were called RNA, 1.48 times 0.7.1's count, about half of them as nascent RNA. Stranded
-captured libraries, and unstranded libraries without capture, do not share this.
+The same holds inside a mixed library. In the full-depth mix of an exome-captured DNA library with a stranded RNA
+library tabulated above, 254,812 of the DNA library's pairs were called RNA (41,854 as nascent RNA and 212,958 as
+annotated RNA). Stranded captured libraries, and unstranded libraries without capture, do not share this.
 
 ---
 

@@ -1,5 +1,5 @@
 # ════════════════════════════════════════════════════════════════════════════════════════════════
-#  THE LOW-gDNA SIDE PANEL — two rungs between the ladder's 0 % and 5 %, where a library with little gDNA lives
+#  THE LOW-gDNA SIDE PANEL — four rungs between the ladder's 0 % and 5 %, where a library with little gDNA lives
 # ════════════════════════════════════════════════════════════════════════════════════════════════
 #
 # A side panel, never a ladder rung: the same reference, index, probes, seeds, abundances, fragment lengths and
@@ -9,12 +9,13 @@
 # What it exercises: the ladder steps from no gDNA to 5 %, and a capture reader can fail between them. With a few
 # thousand gDNA fragments in the library the gDNA landscape is fitted from almost nothing, an object's booked gDNA
 # is mostly calibration's uncertainty, and a reader that takes those bookings as a level reads capture that is not
-# there. The ladder's `g00` and `g05` rows are both blind to that.
+# there; across the 0.3–0.5 % transition band, probed exons hold a fragment or two of gDNA apiece and per-exon noise
+# can raise transcript error even as genes and pools improve. The ladder's `g00` and `g05` rows are both blind to that.
 #
-#     label   g001        g01
-#     rate    0.001001    0.010101        (f_gdna = rate / (1 + rate))
-#     f_gdna  0.1 %       1 %
-#     n_gdna  10,000      100,000         of 10 M fragments
+#     label   g001        g003        g005        g01
+#     rate    0.001001    0.003009    0.005025    0.010101   (f_gdna = rate / (1 + rate))
+#     f_gdna  0.1 %       0.3 %       0.5 %       1 %
+#     n_gdna  10,000      30,000      50,000      100,000    of 10 M fragments
 #
 # Read each row per stratum beside the ladder's `g00` and `g05` rows, with the `no_capture` arm beside every
 # capture-ON row: a row where `base` is worse than `no_capture` is a row where reading capture cost more than it gave.
@@ -47,8 +48,8 @@ abundance:
   frac_expressed: 0.5
 
 gdna:
-  rates:       [0.001001001, 0.01010101]
-  rate_labels: [g001,        g01]
+  rates:       [0.001001001, 0.003009027, 0.005025126, 0.01010101]
+  rate_labels: [g001,        g003,        g005,        g01]
   genomic_refs: [chr21, chr22]
   frag_mean: 206
   frag_std: 98

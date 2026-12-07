@@ -48,15 +48,16 @@ Read the realised gap count-weighted off each condition's `truth_fragment_length
 (`TRAPS: configured-lengths-are-not-realised`). A calibration mechanism is ranked here only on what stops before the
 EM, because a length gap hands the EM part of the answer (`TRAPS: a-length-gap-bypasses-calibration`).
 
-**The low-gDNA side panel** (`scripts/sim/configs/gdna_ladder_lowg.yaml`, `suite/ladder_lowg/`) is the ladder with two
+**The low-gDNA side panel** (`scripts/sim/configs/gdna_ladder_lowg.yaml`, `suite/ladder_lowg/`) is the ladder with four
 gDNA rates between its `g00` and `g05` rungs, stranded only, everything else the ladder's own. The ladder steps from no
-gDNA to 5 %, and a capture reader can fail between them (issue #1).
+gDNA to 5 %, and a capture reader can fail between them (issue #1) or inflate isoform noise across the 0.3–0.5 %
+transition band where probed exons hold a fragment or two of gDNA apiece (issue #83).
 
-| rung | g001 | g01 |
-|---|---|---|
-| rate | 0.001001 | 0.010101 |
-| f_gdna | 0.1 % | 1 % |
-| gDNA fragments of 10 M | 10,000 | 100,000 |
+| rung | g001 | g003 | g005 | g01 |
+|---|---|---|---|---|
+| rate | 0.001001 | 0.003009 | 0.005025 | 0.010101 |
+| f_gdna | 0.1 % | 0.3 % | 0.5 % | 1 % |
+| gDNA fragments of 10 M | 10,000 | 30,000 | 50,000 | 100,000 |
 
 Read each row beside the ladder's `g00` and `g05` rows, and each capture-ON row beside `quant_accuracy.py --arm
 no_capture`.
@@ -93,6 +94,15 @@ seconds, so a policy change is scored on every condition between edits; the ladd
 Depth is 1.17 M fragments per condition. Five more configs differ from `test_reference.yaml` in one thing each: two
 adversarial probe panels (`test_reference_probes_{junction,sparse}.yaml`) and the three fl arms (§0); three more are the
 gDNA-depth ladder (§0c).
+
+**The uneven-gDNA control** (`scripts/sim/configs/test_reference_cnv.yaml`) uses the same index, transcripts, fragment
+laws and standard probes as `test_reference.yaml`, adding a Gamma-distributed gDNA level (shape 0.25) per 1,500 bp
+block applied exclusively to gDNA. The four rows cross 5 % and 25 % gDNA with capture OFF and ON at strand specificity
+0.99. Simulate with the panel command below using this config, score each row with `base` and `no_capture` on the same
+BAM, and compare transcript L1, gene L1 and all three pools against the uniform-background counterparts in
+`test_reference.yaml`. On OFF, any excess error measures the cost of mistaking spatial gDNA variation for capture. On
+ON, uneven gDNA (both these 1,500 bp blocks and gene-scale copy-number segments) stresses the regime where gene totals
+and the three pools improve markedly over `no_capture` while transcript allocation can be worse than `no_capture`.
 
 ```bash
 source "$(conda info --base)/etc/profile.d/conda.sh" && conda activate rigel

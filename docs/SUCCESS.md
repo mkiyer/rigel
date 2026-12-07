@@ -108,7 +108,9 @@ the ladder's STAR rung (`TESTING.md` §0d).
 **The screen a change is read on** is every row there is, per stratum: the ladder's 16 conditions on the simulator's
 alignments and on the STAR rung; the low-gDNA side panel and the fl-gap side panels (`TESTING.md` §0); and the test
 chromosome's three probe designs at stranded capture-ON (`test_reference.yaml` and its two probe panels,
-`TESTING.md` §0a). Every capture-ON row is read beside `no_capture`.
+`TESTING.md` §0a). Read every capture-ON row beside `no_capture`. Include both capture states of the matched
+uneven-gDNA control (`test_reference_cnv.yaml`) at 5 % and 25 % gDNA: verify that capture-OFF stays flat, and on
+capture-ON record gene/pool gains and transcript-level cost against `no_capture` separately for each rung.
 
 ## Release accuracy bars (0.8.x)
 
@@ -172,7 +174,7 @@ python scripts/sim/panel.py report --config $CFG --arms base no_capture oracle o
 #    ...and on STAR alignments of the same reads (aligned once with `panel.py align`).
 python scripts/sim/panel.py score  --config $CFG --arms base no_capture --bam rustar_recommended --jobs 2
 #    ...and the rest of the screen: the same two arms on each side panel and probe design.
-for C in gdna_ladder_lowg flgap_rna_long flgap_rna_short test_reference test_reference_probes_junction test_reference_probes_sparse; do
+for C in gdna_ladder_lowg flgap_rna_long flgap_rna_short test_reference test_reference_probes_junction test_reference_probes_sparse test_reference_cnv; do
   python scripts/sim/panel.py score --config scripts/sim/configs/$C.yaml --arms base no_capture --jobs 2
 done
 

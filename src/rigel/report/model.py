@@ -36,19 +36,15 @@ def _pct(numer: float, denom: float) -> float:
 
 def _capture(summary: SummaryReader) -> dict:
     """Calibration's capture answer: the physical intergenic bulk density (fragments per bp, or ``None`` when
-    unavailable), the capture weight in ``[0, 1]``, the uncaptured baseline and saturated level in the capture
-    field's coordinates, and the coordinate-invariant fold enrichment ``saturation / baseline``."""
+    unavailable), the capture weight in ``[0, 1]``, and the saturated level in canonical uncaptured-baseline units
+    (uncaptured background = ``1.0``, so ``saturation`` is directly the physical fold enrichment)."""
     cal = summary["calibration"]
-    baseline = float(cal["gdna_capture_baseline"])
     saturation = float(cal["gdna_capture_saturation"])
     weight = float(cal["gdna_capture_weight"])
-    enrichment = (saturation / baseline) if baseline > 0.0 else 1.0
     return {
         "bulk_density": cal["gdna_bulk_density"],
         "weight": weight,
-        "baseline": baseline,
         "saturation": saturation,
-        "enrichment": enrichment,
     }
 
 
@@ -142,8 +138,8 @@ def _capture_tile(capture: dict) -> dict:
     if capture["weight"] <= 0.0:
         value, fmt = "None", "text"
         note = ["no capture reading: lengths not corrected for capture"]
-    elif capture["enrichment"] > 1.0:
-        value, fmt = capture["enrichment"], "times"
+    elif capture["saturation"] > 1.0:
+        value, fmt = capture["saturation"], "times"
         if capture["bulk_density"] is not None:
             note = [
                 "saturated gDNA enrichment over uncaptured baseline · bulk ",
@@ -382,7 +378,7 @@ def _calibration(summary: SummaryReader, track) -> dict:
         enrichment_kpis.extend(
             [
                 {"l": "Capture weight", "v": capture["weight"], "fmt": "float3"},
-                {"l": "Saturation × base", "v": capture["enrichment"], "fmt": "g4"},
+                {"l": "Saturation × base", "v": capture["saturation"], "fmt": "g4"},
             ]
         )
 
