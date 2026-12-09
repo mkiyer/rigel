@@ -498,3 +498,11 @@ def test_tiny_rna_prior_near_carried_floor_does_not_underflow():
     out = _update(raw, carried=carried, gdna_prior=30.0, rna_prior=1e-30, carried_floor=floor)
     assert out[1] == pytest.approx(1e-30, rel=1e-12)
     assert out[2] == 0.0
+
+
+def test_a_weight_total_too_small_to_divide_by_still_shares_the_prior():
+    """``rna_prior / Σw`` overflows when the weights are tiny and the prior large, and ``0 · inf`` then made a
+    zero-weight component NaN. The share is then taken as ``rna_prior · (w_i / Σw)``, as the evidence rule does."""
+    out = _update([5.0, 2.0, 3.0], weight=[0.0, 1e-299, 0.0], gdna_prior=1.0, rna_prior=1e10)
+    assert np.all(np.isfinite(out))
+    assert out[0] == 6.0 and out[1] == pytest.approx(2.0 + 1e10, rel=1e-15) and out[2] == 3.0

@@ -73,10 +73,22 @@ def test_no_mismatch_makes_one_impossible_and_no_unique_unspliced_hit_prices_not
     assert sequence_log_penalties(None) == (0.0, 0.0)
 
 
-@pytest.mark.parametrize("eps", [-1e-9, 0.75, 0.9, math.nan])
-def test_a_rate_no_library_has_is_refused(eps):
-    with pytest.raises(ValueError, match="no library's"):
+@pytest.mark.parametrize("eps", [-1e-9, math.nan])
+def test_a_rate_no_count_gives_is_refused(eps):
+    with pytest.raises(ValueError, match="no count gives"):
         sequence_log_penalties(eps)
+
+
+@pytest.mark.parametrize("eps", [0.75, 0.9, 1.5])
+def test_at_or_past_three_quarters_the_sequence_prices_nothing(eps):
+    """At ε = 3/4 a mismatch is as likely as a match and a clipped base as an aligned one: both prices are 0, the limit
+    they reach from below. Past it NM says no more, so the sequence is priced at nothing rather than refused."""
+    assert sequence_log_penalties(eps) == (0.0, 0.0)
+
+
+def test_the_prices_reach_nothing_continuously_at_three_quarters():
+    mismatch, clip = sequence_log_penalties(0.75 - 1e-12)
+    assert abs(mismatch) < 1e-9 and abs(clip) < 1e-9
 
 
 # ── the scan: a hit's clips, and the library's rate ────────────────────────────────────────────────────────────────
@@ -177,3 +189,38 @@ def test_the_pipeline_prices_a_hit_at_the_librarys_own_rate(index, tmp_path, mon
     mismatch, clip = sequence_log_penalties(eps)
     assert seen["mismatch_log_penalty"] == pytest.approx(mismatch, rel=1e-12)
     assert seen["clip_log_penalty"] == pytest.approx(clip, rel=1e-12)
+
+
+def test_a_library_whose_nm_outruns_its_bases_runs_with_its_sequence_unpriced(
+    index, tmp_path, monkeypatch, caplog
+):
+    """NM counts deleted bases, which no read base aligns, so a library's NM per aligned base can reach 3/4 and pass it.
+    The run then prices no sequence, says so and finishes; it used to end in a ValueError after the scan."""
+    import logging
+
+    import rigel.pipeline as PL
+    from rigel.config import BamScanConfig, PipelineConfig
+
+    records = [
+        r
+        for i in range(40)
+        for r in _template(f"u{i:03d}", (1010 + 3 * i, "100M", 1110 + 3 * i, "100M"), nm=(80,))
+    ]
+    records += _template("zz_multimapper", GENIC, INTERGENIC, nm=(1, 0))
+    seen = {}
+    shipped = PL.build_scorer
+
+    def spy(*args, **kw):
+        seen.update(kw)
+        return shipped(*args, **kw)
+
+    monkeypatch.setattr(PL, "build_scorer", spy)
+    with caplog.at_level(logging.WARNING):
+        result = PL.run_pipeline(
+            _write_bam(tmp_path, index, records),
+            index,
+            PipelineConfig(scan=BamScanConfig(total_threads=1)),
+        )
+    assert result.stats.mismatch_rate == pytest.approx(0.8, rel=1e-12)
+    assert (seen["mismatch_log_penalty"], seen["clip_log_penalty"]) == (0.0, 0.0)
+    assert any("prices no sequence" in r.getMessage() for r in caplog.records)

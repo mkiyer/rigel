@@ -123,6 +123,23 @@ def test_a_locus_prior_count_that_is_not_a_count_is_refused(gdna, rna):
         _run_loci([_locus([[0, 1]] * 3)], [[0, 1]], [gdna], [rna])
 
 
+@pytest.mark.parametrize("bad", [-1.0, float("nan"), float("inf")])
+def test_an_unambiguous_count_that_is_not_a_count_is_refused(bad):
+    """The unambiguous counts enter every locus's EM as data; one that is negative or not finite was carried into it."""
+    est = AbundanceEstimator(4, em_config=EMConfig(n_threads=1, seed=7))
+    est.unambig_counts[1, 0] = bad
+    with pytest.raises(
+        ValueError, match="unambig_counts holds a count that is negative or not finite"
+    ):
+        est.run_batch_locus_em_partitioned(
+            [em_partition(*_locus([[0, 1]] * 3))],
+            [np.array([0, 1], np.int32)],
+            np.array([5.0]),
+            rna_prior_count=np.array([3.0]),
+            intergenic_rate=20.0,
+        )
+
+
 def _named(part: list[np.ndarray], **drop_or_rename) -> SimpleNamespace:
     """``part`` as a named partition, with each ``old=new`` renaming a field (``new=None`` drops it)."""
     fields = dict(vars(em_partition(*part)))

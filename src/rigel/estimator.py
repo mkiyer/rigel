@@ -337,15 +337,21 @@ class AbundanceEstimator:
 
         # --- Effective lengths: from TranscriptGeometry, or 1 per transcript ---
         if geometry is not None:
-            self._t_eff_len_output = np.maximum(
-                np.asarray(geometry.effective_lengths, dtype=np.float64),
-                CONSTANTS.fragment_length.min_effective_length,
-            )
+            output = np.asarray(geometry.effective_lengths, dtype=np.float64)
             # The EM's yields, unfloored: a yield of 0 is a component that cannot emit (the C++ reads it
             # so) and every positive yield enters as it is — the E-step decides on ratios within a locus.
             em = np.asarray(geometry.effective_lengths_em, dtype=np.float64)
-            if not np.all(np.isfinite(em)) or np.any(em < 0.0):
-                raise ValueError("effective_lengths_em must be finite and non-negative")
+            # The output lengths are floored below, so only the EM's must be non-negative already.
+            for name, lengths in (("effective_lengths", output), ("effective_lengths_em", em)):
+                if lengths.shape != (num_transcripts,) or not np.all(np.isfinite(lengths)):
+                    raise ValueError(
+                        f"{name} must hold one finite length per transcript ({num_transcripts:,})"
+                    )
+            if np.any(em < 0.0):
+                raise ValueError("effective_lengths_em must be non-negative")
+            self._t_eff_len_output = np.maximum(
+                output, CONSTANTS.fragment_length.min_effective_length
+            )
             self._t_eff_len_em = em
         else:
             self._t_eff_len_output = np.ones(num_transcripts, dtype=np.float64)

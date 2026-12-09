@@ -39,7 +39,7 @@ from .native import EM_WINNER_GDNA, EM_WINNER_INTERGENIC
 from .native import BamScanner as _NativeBamScanner
 from .native import UnpairedRecordError
 from .routing import FragmentRouter
-from .scoring import build_scorer, sequence_log_penalties
+from .scoring import build_scorer, sequence_is_priced, sequence_log_penalties
 from .stats import PipelineStats
 from .strand_model import StrandModels
 
@@ -144,6 +144,14 @@ def _log_record_tags(stats: PipelineStats) -> None:
         logger.warning(
             "%d alignments are written in several records that disagree on NM; each is read with the largest.",
             stats.n_nm_conflicting,
+        )
+    rate = stats.mismatch_rate
+    if rate is not None and not sequence_is_priced(rate):
+        logger.warning(
+            "the library's NM per aligned read base is %.3g, at or past 3/4, where a mismatch is as likely as a match; "
+            "Rigel prices no sequence. NM counts deleted bases, so an aligner that writes long deletions, or an NM "
+            "that is not the edit distance, can make it so.",
+            rate,
         )
 
 

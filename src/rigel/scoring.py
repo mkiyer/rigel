@@ -24,17 +24,26 @@ def sequence_log_penalties(mismatch_rate: float | None) -> tuple[float, float]:
     three others with ε/3, while a soft-clipped base is placed nowhere and reads at the composition of the four bases,
     ¼. So a mismatch costs log[ε / (3(1 − ε))] and a clipped base log[1 / (4(1 − ε))]. A library with no mismatch
     makes one impossible (−inf); with no unique unspliced base to read ε on, a hit's sequence is not priced.
+
+    At ε = 3/4 a mismatch is as likely as a match and a clipped base as an aligned one, so both prices reach 0. NM
+    counts deleted bases, which no read base aligns, so a library's rate can reach 3/4 and pass it; its sequence then
+    tells no hit from another and is not priced (:func:`sequence_is_priced`).
     """
     if mismatch_rate is None:
         return 0.0, 0.0
     eps = float(mismatch_rate)
-    if not 0.0 <= eps < (_N_BASES - 1) / _N_BASES:
-        raise ValueError(
-            f"a mismatch rate of {eps:g} is no library's: at or past {(_N_BASES - 1) / _N_BASES:g} a mismatch is "
-            "at least as likely as a match"
-        )
+    if not eps >= 0.0:
+        raise ValueError(f"a mismatch rate of {eps:g} is one no count gives")
+    if not sequence_is_priced(eps):
+        return 0.0, 0.0
     mismatch = math.log(eps / ((_N_BASES - 1) * (1.0 - eps))) if eps > 0.0 else -math.inf
     return mismatch, -math.log(_N_BASES * (1.0 - eps))
+
+
+def sequence_is_priced(mismatch_rate: float | None) -> bool:
+    """Whether a library's mismatch rate prices a hit's sequence: it is read (not ``None``) and below 3/4, where a
+    mismatch is still less likely than a match."""
+    return mismatch_rate is not None and mismatch_rate < (_N_BASES - 1) / _N_BASES
 
 
 def build_scorer(

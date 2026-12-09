@@ -703,7 +703,7 @@ private:
             gate(st, cp.f_id[i], cp.fc[i]);
             return;
         }
-        st.ua_counts[t_idx * st.ua_ncols + count_col(cp.s_type[i], cp.e_str[i], t_idx)] += 1.0;
+        st.ua_counts[static_cast<size_t>(t_idx) * st.ua_ncols + count_col(cp.s_type[i], cp.e_str[i], t_idx)] += 1.0;
         if (st.emit_annotations) {
             st.det_ti.push_back(t_idx);
             st.det_fid.push_back(cp.f_id[i]);

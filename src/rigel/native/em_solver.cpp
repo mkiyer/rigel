@@ -468,6 +468,12 @@ nb::tuple batch_locus_em_partitioned(
                     "batch_locus_em_partitioned: a locus prior count is negative or not finite");
     if (!(std::isfinite(intergenic_rate) && intergenic_rate >= 0.0))
         throw std::invalid_argument("batch_locus_em_partitioned: intergenic_rate must be finite and non-negative");
+    // The unambiguous counts enter every locus's EM as data, so they are held to the prior counts' rule.
+    const double* unambig = unambig_counts.data();
+    for (size_t k = 0; k < n_transcripts_sz * n_cols_sz; ++k)
+        if (!(std::isfinite(unambig[k]) && unambig[k] >= 0.0))
+            throw std::invalid_argument(
+                "batch_locus_em_partitioned: unambig_counts holds a count that is negative or not finite");
     // Checked against the transcript axis, not the locus one: a wrong-axis array would index out of bounds, so it is
     // refused rather than resized.
     if (t_rna_prior_weight_arr.size() != 0 && t_rna_prior_weight_arr.shape(0) != n_transcripts_sz) {

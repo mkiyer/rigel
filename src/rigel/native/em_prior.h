@@ -91,12 +91,17 @@ inline void apply_grouped_prior_update(
     if (has_gdna) out_counts[gdna_index] = gdna_count + gdna_prior;
 
     // Weighted allocation: out[i] = raw[i] + rna_prior · w_i / Σw, so the pool sums to rna_count + rna_prior. A zero
-    // weight total is not `weighted` and takes the evidence rule below, which keeps the prior and the split.
+    // weight total is not `weighted` and takes the evidence rule below, which keeps the prior and the split. As there,
+    // `w_i · scale` is kept wherever `scale = rna_prior / Σw` is finite, and `rna_prior · (w_i / Σw)` taken where a
+    // tiny weight total overflows it (`0 · inf` would make a zero-weight component NaN).
     if (weighted) {
         const double scale = rna_prior / rna_weight;
+        const bool finite_scale = std::isfinite(scale);
         for (int i = 0; i < n_components; ++i) {
             if (i == gdna_index) continue;
-            out_counts[i] = nonnegative_finite(raw_counts[i]) + nonnegative_finite(rna_prior_weight[i]) * scale;
+            const double w = nonnegative_finite(rna_prior_weight[i]);
+            const double share = finite_scale ? w * scale : rna_prior * (w / rna_weight);
+            out_counts[i] = nonnegative_finite(raw_counts[i]) + share;
         }
         return;
     }

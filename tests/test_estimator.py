@@ -562,6 +562,25 @@ class TestCountsOutput:
         assert df.loc[0, "effective_length"] == pytest.approx(100.0)
         assert df.loc[0, "em_effective_length"] == pytest.approx(50.0)
 
+    @pytest.mark.parametrize(
+        "lengths, lengths_em",
+        [
+            ([100.0, np.nan, 300.0], [100.0, 100.0, 300.0]),
+            ([100.0, np.inf, 300.0], [100.0, 100.0, 300.0]),
+            ([100.0, 200.0], [100.0, 100.0, 300.0]),
+            ([100.0, 200.0, 300.0], [100.0, 100.0]),
+        ],
+    )
+    def test_effective_lengths_that_are_not_one_finite_length_per_transcript_are_refused(
+        self, lengths, lengths_em
+    ):
+        """A NaN output length survived the floor (``max(nan, 1)`` is NaN) and a short array was read as it was."""
+        geometry = TranscriptGeometry(
+            effective_lengths=np.array(lengths), effective_lengths_em=np.array(lengths_em)
+        )
+        with pytest.raises(ValueError, match="one finite"):
+            AbundanceEstimator(3, em_config=EMConfig(seed=42), geometry=geometry)
+
     def test_get_gene_counts_df_columns(self):
         index = _make_index()
         rc = AbundanceEstimator(3, em_config=EMConfig(seed=42))
