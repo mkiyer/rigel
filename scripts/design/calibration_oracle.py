@@ -541,7 +541,8 @@ def main() -> int:
     ap.add_argument("--index", type=Path, default=DEFAULT_INDEX)
     ap.add_argument("--condition", nargs="*", default=None, help="one or more conditions (default: every one with a scan cache)")
     ap.add_argument("--out", type=Path, default=None,
-                    help="write the certified per-slot table as .npz (default: <suite>/oracle_cache/<condition>/slot_truth.npz)")
+                    help="write the one --condition's certified per-slot table as .npz to this exact path "
+                         "(default: <suite>/oracle_cache/<condition>/slot_truth.npz)")
     ap.add_argument("--build", action="store_true", help="build the origin-split caches before certifying")
     ap.add_argument("--jobs", type=int, default=1, help="--build's worker processes, one condition each")
     ap.add_argument("--work-dir", type=Path, default=SCRATCH / "rigel_oracle_build",
@@ -553,6 +554,8 @@ def main() -> int:
     args = ap.parse_args()
     if args.self_test:
         return self_test()
+    if args.out is not None and (args.condition is None or len(args.condition) != 1):
+        ap.error("--out names one table: give exactly one --condition")
 
     index = TranscriptIndex.load(args.index)
     conds = args.condition or sorted(
@@ -574,7 +577,11 @@ def main() -> int:
         if comp_ok:
             out = args.out or (args.suite / "oracle_cache" / c / "slot_truth.npz")
             table["field_certified"] = bool(field_ok)
-            np.savez_compressed(out, **{k: v for k, v in table.items() if k != "condition"})
+            # through a handle on a sibling, then moved into place: no partial table, and no ``.npz`` appended
+            tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
+            with tmp.open("wb") as fh:
+                np.savez_compressed(fh, **{k: v for k, v in table.items() if k != "condition"})
+            tmp.replace(out)
             level = "COMPOSITION + FIELD" if field_ok else "COMPOSITION only (⛔ field gate failed — densities not certified)"
             print(f"   → table written [{level}]: {out}")
         if not comp_ok:

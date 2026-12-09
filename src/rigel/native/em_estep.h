@@ -186,9 +186,11 @@ inline double exp_shifted_sum(double* row, int k, double max_val) {
 
 #if !RIGEL_HAS_NEON
 // The row's arithmetic W lanes at a time. Each lane does fast_exp_scalar's and the Kahan step's operations in their
-// order, with no contraction (no FMA is enabled for either width), and the row's maximum is exact in any order, so a
-// lane's bits are the scalar code's at either width; only the row's sum is added one column at a time, as
-// exp_shifted_sum adds it. Two lanes are the portable build's SSE2; four are AVX2's, chosen at run time.
+// order, and the row's maximum is exact in any order, so a lane's bits are the scalar code's at either width; only the
+// row's sum is added one column at a time, as exp_shifted_sum adds it. The portable build enables no FMA at either
+// width (AVX2's target does not imply it), so the module's contraction flag fuses nothing; a native build on an FMA
+// processor may fuse, and its lanes then need not hold the scalar code's bits. Two lanes are the portable build's
+// SSE2; four are AVX2's, chosen at run time.
 namespace estep_lanes {
 template <int W> struct Lanes;
 template <> struct Lanes<2> {
@@ -196,14 +198,12 @@ template <> struct Lanes<2> {
     typedef int64_t  l __attribute__((vector_size(16)));
     typedef uint64_t u __attribute__((vector_size(16)));
     typedef float    f __attribute__((vector_size(8)));
-    typedef int32_t  i __attribute__((vector_size(8)));
 };
 template <> struct Lanes<4> {
     typedef double   d __attribute__((vector_size(32)));
     typedef int64_t  l __attribute__((vector_size(32)));
     typedef uint64_t u __attribute__((vector_size(32)));
     typedef float    f __attribute__((vector_size(16)));
-    typedef int32_t  i __attribute__((vector_size(16)));
 };
 
 #define RIGEL_LANES_INLINE inline __attribute__((always_inline))
@@ -214,7 +214,6 @@ struct Ops {
     using l = typename Lanes<W>::l;
     using u = typename Lanes<W>::u;
     using f = typename Lanes<W>::f;
-    using i = typename Lanes<W>::i;
     static RIGEL_LANES_INLINE d load(const double* p) { d v; std::memcpy(&v, p, sizeof v); return v; }
     static RIGEL_LANES_INLINE d load(const float* p) {
         f v;

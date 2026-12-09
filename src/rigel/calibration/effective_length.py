@@ -234,7 +234,8 @@ def observable_crossing_eff_length(region_arrays: "RegionArrays", fl_pmf: np.nda
     """``float64[E]`` — gDNA's crossing support at every contiguous boundary, its template the observable stretch the
     boundary lies in: :func:`crossing_eff_length` at the bases to the nearest masked base on each side, and at
     ``UNBOUNDED_REACH`` on a side with none, which with nothing masked is ``mean − 1`` everywhere, to the bit."""
-    reach_lo, reach_hi = boundary_reaches(region_arrays)
+    lo, _hi = boundary_region_indices(region_arrays.ref_id)
+    reach_lo, reach_hi = boundary_reaches(region_arrays, lo)
     return crossing_eff_length(fl_pmf, _reach(reach_lo), _reach(reach_hi))
 
 
@@ -244,7 +245,7 @@ def observable_cut_shares(region_arrays: "RegionArrays", fl_pmf: np.ndarray) -> 
     it (``UNBOUNDED_REACH`` on a side with none). With nothing masked it is :func:`conserved_cut_shares` of the two
     flanking regions at unbounded reach, to the bit."""
     lo, hi = boundary_region_indices(region_arrays.ref_id)
-    reach_lo, reach_hi = boundary_reaches(region_arrays)
+    reach_lo, reach_hi = boundary_reaches(region_arrays, lo)
     size = np.asarray(region_arrays.region_size_bp, dtype=np.float64)
     left, right = conserved_cut_shares(
         fl_pmf,

@@ -584,8 +584,9 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
                       BoolVec exon_neg, BoolVec terminal, IdxVec left, IdxVec right, FlagVec flags, Mat cnt,
                       Mat spliced, Mat sj_count, Mat sj_count_lo, Mat sj_count_hi, Mat route_rate_lo,
                       Mat route_rate_hi, Vec eff_gdna, Vec eff_rna, Vec belief_fpos, Vec belief_fneg, Vec belief_fg,
-                      nb::ndarray<int64_t, nb::ndim<2>, nb::c_contig> blocks, double kappa, double disc, Vec lam,
-                      int n_tilt, int policy, double rho_gdna, double rho_rna, bool split_live, nb::object gdna,
+                      nb::ndarray<int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> blocks, double kappa,
+                      double disc, Vec lam, int n_tilt, int policy, double rho_gdna, double rho_rna, bool split_live,
+                      nb::object gdna,
                       nb::object background, Vec out_fpos, Vec out_fneg, Vec out_fg, Vec out_var, BoolVec out_has_composition,
                       nb::object atom, nb::object out_atom, nb::object diagnostics, int n_threads,
                       nb::object kept) {

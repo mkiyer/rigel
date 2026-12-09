@@ -16,6 +16,7 @@ Writes `OUT/genome.fa` (+ `.fai`) and `OUT/genes.gtf`, and prints the census of 
 from __future__ import annotations
 
 import argparse
+import gzip
 from pathlib import Path
 
 import pysam
@@ -42,8 +43,7 @@ def selected_references(fai_path: Path, refs: list[str], ercc: bool) -> list[str
 
 
 def write_fasta(source: Path, names: list[str], out_path: Path, append: Path | None) -> None:
-    fasta = pysam.FastaFile(str(source))
-    with open(out_path, "w") as fh:
+    with pysam.FastaFile(str(source)) as fasta, open(out_path, "w") as fh:
         for name in names:
             sequence = fasta.fetch(name)
             fh.write(f">{name}\n")
@@ -55,9 +55,11 @@ def write_fasta(source: Path, names: list[str], out_path: Path, append: Path | N
 
 
 def write_gtf(source: Path, names: list[str], out_path: Path, append: Path | None) -> int:
+    """Copy the source annotation's lines on ``names`` (and its comments), plain or gzipped (``.gz``), then append."""
     keep = set(names)
     written = 0
-    with open(source) as src, open(out_path, "w") as dst:
+    opener = gzip.open if source.suffix.lower() == ".gz" else open
+    with opener(source, "rt") as src, open(out_path, "w") as dst:
         for line in src:
             if line.startswith("#"):
                 dst.write(line)
@@ -76,7 +78,7 @@ def write_gtf(source: Path, names: list[str], out_path: Path, append: Path | Non
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--fasta", type=Path, required=True, help="Source genome FASTA (faidx'd)")
-    ap.add_argument("--gtf", type=Path, required=True, help="Source annotation GTF")
+    ap.add_argument("--gtf", type=Path, required=True, help="Source annotation GTF, plain or gzipped (.gtf.gz)")
     ap.add_argument("-o", "--outdir", type=Path, required=True)
     ap.add_argument("--refs", nargs="*", default=[], help="Reference names to keep, e.g. chr22")
     ap.add_argument("--ercc", action="store_true", help="Also keep every ERCC-* spike-in reference")

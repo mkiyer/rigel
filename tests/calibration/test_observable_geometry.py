@@ -127,7 +127,7 @@ def test_the_pieces_are_the_regions_cut_at_the_mask():
 
 def test_the_reaches_are_the_bases_to_the_nearest_masked_base():
     ra = _arrays()
-    reach_lo, reach_hi = boundary_reaches(ra)
+    reach_lo, reach_hi = boundary_reaches(ra, boundary_region_indices(ra.ref_id)[0])
     expected_lo, expected_hi = [], []
     for ref, bounds in REFS.items():
         masked = _masked(ref)
@@ -151,7 +151,7 @@ def test_with_nothing_masked_the_geometry_is_the_partition():
     piece_region, piece_len = observable_pieces(ra)
     np.testing.assert_array_equal(piece_region, np.arange(ra.n_regions))
     np.testing.assert_array_equal(piece_len, ra.end - ra.start)
-    reach_lo, reach_hi = boundary_reaches(ra)
+    reach_lo, reach_hi = boundary_reaches(ra, boundary_region_indices(ra.ref_id)[0])
     assert np.all(np.isinf(reach_lo)) and np.all(np.isinf(reach_hi))
     assert observable_stretches(ra).tolist() == [b[-1] for b in REFS.values()]
 

@@ -9,12 +9,14 @@ from .config import CONSTANTS, GtfParseMode
 from .types import Interval, Strand
 from .gtf import GTFRecord
 
+logger = logging.getLogger(__name__)
+
 
 def _malformed_exon(parse_mode: str, message: str) -> None:
     """An exon record the annotation cannot place: strict raises, warn-and-skip logs and drops that exon."""
     if parse_mode == "strict":
         raise ValueError(f"Malformed GTF: {message}")
-    logging.warning("Skipping GTF %s", message)
+    logger.warning("Skipping GTF %s", message)
 
 
 def _disjoint_exons(t: "Transcript", parse_mode: str) -> list[Interval]:
@@ -157,7 +159,7 @@ class Transcript:
     ) -> list["Transcript"]:
         """Read a GTF's exon records into transcripts, sorted by ``(ref, start, end, strand)``."""
         transcripts: dict[str, Transcript] = {}
-        logging.debug("[Transcript] Reading GTF file: %s", gtf_file)
+        logger.debug("[Transcript] Reading GTF file: %s", gtf_file)
         n_exon_features = 0
         for f in GTFRecord.parse_file(gtf_file, parse_mode=parse_mode):
             if f.feature != "exon":
@@ -203,10 +205,10 @@ class Transcript:
             t.exons.append(Interval(f.start, f.end))
             n_exon_features += 1
             if n_exon_features % CONSTANTS.resources.gtf_log_interval == 0:
-                logging.debug("[Transcript] Read %d GTF exon features", n_exon_features)
-        logging.debug("[Transcript] Done reading GTF: %d exon features", n_exon_features)
+                logger.debug("[Transcript] Read %d GTF exon features", n_exon_features)
+        logger.debug("[Transcript] Done reading GTF: %d exon features", n_exon_features)
 
-        logging.debug("[Transcript] Processing transcripts")
+        logger.debug("[Transcript] Processing transcripts")
         for t in transcripts.values():
             t.exons = _disjoint_exons(t, parse_mode)
             t.compute_length()
@@ -216,5 +218,5 @@ class Transcript:
             transcripts.values(),
             key=lambda t: (t.ref, t.start, t.end, t.strand),
         )
-        logging.debug("[Transcript] Read %d transcripts", len(sorted_transcripts))
+        logger.debug("[Transcript] Read %d transcripts", len(sorted_transcripts))
         return sorted_transcripts

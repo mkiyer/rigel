@@ -300,12 +300,12 @@ def observable_length(region_arrays: RegionArrays) -> np.ndarray:
     )
 
 
-def boundary_reaches(region_arrays: RegionArrays) -> tuple[np.ndarray, np.ndarray]:
+def boundary_reaches(region_arrays: RegionArrays, lo: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """``(reach_lo, reach_hi)`` float64[E] — the bases from each contiguous boundary to the nearest masked base on its
     left and on its right, within its reference: 0 where the base beside the boundary is masked, ``inf`` where no
-    masked base lies on that side, so gDNA's template runs on as it does with nothing masked."""
+    masked base lies on that side, so gDNA's template runs on as it does with nothing masked. ``lo`` is each
+    boundary's left region, :func:`boundary_region_indices`'s first array."""
     ra = region_arrays
-    lo, _hi = boundary_region_indices(ra.ref_id)
     x = ra.end[lo]
     reach_lo = np.full(lo.shape[0], np.inf)
     reach_hi = np.full(lo.shape[0], np.inf)

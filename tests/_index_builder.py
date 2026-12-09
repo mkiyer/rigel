@@ -2,7 +2,8 @@
 
 `build_index` turns a GTF string into a loaded `TranscriptIndex` under a directory, writing a FASTA of known sequence
 for the requested references beside it (`write_fasta`, which every test that builds an index writes its genome with),
-and `build_test_index` does it in a fresh temporary directory; `StandInStore` is the alignable store's surface the
+and `build_test_index` does it in a fresh temporary directory; `write_fasta_sequences` writes a FASTA of given
+sequences, as the simulator's tests do; `StandInStore` is the alignable store's surface the
 index reads. It lives in its own module rather than in `conftest.py` because it is a plain builder, not a fixture: a
 test that needs a bespoke index imports and calls it, and importing a conftest by module name is ambiguous once a
 sub-directory has its own.
@@ -55,16 +56,23 @@ def write_fasta(
     *unknown* writes ``N`` over the given ``[start, end)`` runs of a reference, which an index built without a store
     then masks. Returns *path*.
     """
+    sequences = {}
+    for ref_name, ref_len in refs.items():
+        seq = list(("ACGT" * (ref_len // 4 + 1))[:ref_len])
+        for start, end in (unknown or {}).get(ref_name, []):
+            seq[start:end] = "N" * (end - start)
+        sequences[ref_name] = "".join(seq)
+    return write_fasta_sequences(path, sequences)
+
+
+def write_fasta_sequences(path: str | Path, sequences: Mapping[str, str]) -> Path:
+    """Write an indexed FASTA of *sequences* (reference name to sequence), 80 bases a line. Returns *path*."""
     import pysam
 
     path = Path(path)
     with open(path, "w") as f:
-        for ref_name, ref_len in refs.items():
+        for ref_name, seq in sequences.items():
             f.write(f">{ref_name}\n")
-            seq = list(("ACGT" * (ref_len // 4 + 1))[:ref_len])
-            for start, end in (unknown or {}).get(ref_name, []):
-                seq[start:end] = "N" * (end - start)
-            seq = "".join(seq)
             for i in range(0, len(seq), 80):
                 f.write(seq[i : i + 80] + "\n")
     pysam.faidx(str(path))

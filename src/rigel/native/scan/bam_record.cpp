@@ -26,7 +26,7 @@ SJTagMode parse_sj_tag_spec(const std::string& spec) {
     if (spec == "ts")    return SJTagMode::TS_ONLY;
     if (spec == "XS,ts") return SJTagMode::XS_TS;
     if (spec == "ts,XS") return SJTagMode::TS_XS;
-    if (spec == "none" || spec.empty()) return SJTagMode::NONE;
+    if (spec == "none")  return SJTagMode::NONE;
     throw std::invalid_argument(
         "sj_tag_spec must be 'auto', 'XS', 'ts', 'XS,ts', 'ts,XS' or 'none'; got '" + spec + "'");
 }

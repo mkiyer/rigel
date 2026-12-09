@@ -395,6 +395,16 @@ def test_the_invariant_validators_fire_when_violated(sample_graph, inv, mutate):
         validate_graph(n, e, REF)
 
 
+def test_a_reference_whose_rows_recur_out_of_order_is_refused():
+    """The per-reference slices are one run each: a reference that recurs after another is refused, never sliced to
+    its last run with its earlier rows dropped."""
+    from rigel.calibration.splice_graph import _ref_slices
+
+    ref = np.array(["chr1", "chr1", "chr2", "chr1"], dtype=object)
+    with pytest.raises(ValueError, match="'chr1' recurs at row 3"):
+        _ref_slices(ref)
+
+
 def test_i11_fires_when_a_sj_edge_is_missing(sample_graph):
     n, e, txs = sample_graph
     e = e[e["kind"] != EDGE_KIND_SJ].reset_index(drop=True)

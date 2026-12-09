@@ -590,7 +590,7 @@ in would release the whole count precision at empty slots.
 
 ## 9e. ψ's θ quadrature — strand-only window and exact-knot delivered G3-K7
 
-`native/psi_kernel.h`'s `tilt_window`, `strand_tilt_row`, `dc_upper_bound`, `gk7_integrate`; `simplex_logodds.TILT_NODES`. At an AMBIG slot ψ is read on the θ-marginal
+`native/psi_kernel.h`'s `compute_tilt_window`, `strand_tilt_row`, `dc_upper_bound`, `gk7_integrate`; `simplex_logodds.TILT_NODES`. At an AMBIG slot ψ is read on the θ-marginal
 `M(λ) = ∫ exp ψ(λ, sin θ) dθ`, `θ ∈ [−π/2, π/2]`; the tilt's arcsine measure `(1−τ²)^{−½}` is cancelled by
 `|dτ/dθ| = cos θ`, so θ carries no weight. With `a(λ) = (1 − f_g)(κ − ½)`, `p = ½ + a τ`, so at fixed λ the strand term
 is an exact Gaussian in τ:

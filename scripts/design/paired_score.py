@@ -102,6 +102,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import tempfile
 import time
 from array import array
 from pathlib import Path
@@ -1368,11 +1369,14 @@ def _record(args) -> int:
     label = args.label or args.out.name
     qa_arm = args.arm or "base"
     if args.jobs > 1 and len(names) > 1:
-        run_shards(Path(__file__).resolve(), names, args.jobs, args.work_dir / f".{label}_shards",
-                   lambda _out, shard: ["--record", "--arm", qa_arm, "--suite", str(args.suite),
-                                        "--index", str(args.index), "--bam", args.bam, "--out", str(args.out),
-                                        "--label", label, "--work-dir", str(args.work_dir), "--conditions", *shard,
-                                        *set_args(args.settings)])
+        # each shard writes its records to --out itself; the scratch directory run_shards asks for is this run's own
+        args.work_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=args.work_dir, prefix=f".{label}_shards_") as scratch:
+            run_shards(Path(__file__).resolve(), names, args.jobs, Path(scratch),
+                       lambda _out, shard: ["--record", "--arm", qa_arm, "--suite", str(args.suite),
+                                            "--index", str(args.index), "--bam", args.bam, "--out", str(args.out),
+                                            "--label", label, "--work-dir", str(args.work_dir),
+                                            "--conditions", *shard, *set_args(args.settings)])
         return 0
     index = TranscriptIndex.load(str(args.index))
     refused = []

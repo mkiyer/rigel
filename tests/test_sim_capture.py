@@ -29,6 +29,7 @@ from rigel.transcript import Transcript
 from rigel.types import Interval, Strand
 
 
+from _index_builder import write_fasta_sequences
 from _sim_config import parse_yaml_config
 from _sim_grid import capture_paired_condition_seed, condition_dir_name
 from design_suite_probes import design_capture_probe_intervals, write_random_capture_probes
@@ -69,7 +70,9 @@ def at_optimum(tmp_path):
     )
     unit = ("GC" * OPTIMUM_UNIT)[:n_gc] + ("AT" * OPTIMUM_UNIT)[: OPTIMUM_UNIT - n_gc]
     lengths = {"chr1": 4_000, "chrA": 20_000}
-    path = _write_fasta(tmp_path, {ref: unit * (n // OPTIMUM_UNIT) for ref, n in lengths.items()})
+    path = write_fasta_sequences(
+        tmp_path / "genome.fa", {ref: unit * (n // OPTIMUM_UNIT) for ref, n in lengths.items()}
+    )
     with pysam.FastaFile(str(path)) as fasta:
         yield fasta
 
@@ -891,17 +894,6 @@ RNA_LENGTH = dict(frag_mean=206.0, frag_std=98.0, frag_min=50, frag_max=800)
 GDNA_LENGTH = dict(frag_mean=157.0, frag_std=125.0, frag_min=40, frag_max=1000)
 
 
-def _write_fasta(tmp_path: Path, sequences: dict[str, str]) -> Path:
-    path = tmp_path / "genome.fa"
-    with open(path, "w") as handle:
-        for name, sequence in sequences.items():
-            handle.write(f">{name}\n")
-            for i in range(0, len(sequence), 60):
-                handle.write(sequence[i : i + 60] + "\n")
-    pysam.faidx(str(path))
-    return path
-
-
 def _panel_transcript(t_id, ref, exons, abundance) -> Transcript:
     transcript = Transcript(
         ref=ref,
@@ -927,7 +919,7 @@ def panel(tmp_path_factory):
     rng = np.random.default_rng(11)
     lengths = {"chrA": 200_000, "chrB": 200_000}
     sequences = {name: "".join(random_dna_array(n, rng)) for name, n in lengths.items()}
-    fasta = _write_fasta(tmp_path, sequences)
+    fasta = write_fasta_sequences(tmp_path / "genome.fa", sequences)
 
     transcripts = []
     for ref_index, ref in enumerate(GENOMIC_REFS):
@@ -1258,7 +1250,7 @@ def _bed12(path: Path, rows: list[tuple[str, list[tuple[int, int]]]]) -> Path:
 
 def _sampler_on(tmp_path, sequence: str, rows, transcripts=(), **config) -> CaptureSampler:
     """A BED12 panel on one ``chr1`` of ``sequence``, its probes weighed by their sequence."""
-    fasta_path = _write_fasta(tmp_path, {"chr1": sequence})
+    fasta_path = write_fasta_sequences(tmp_path / "genome.fa", {"chr1": sequence})
     bed = _bed12(tmp_path / "probes.bed", rows)
     cfg = CaptureConfig(
         probes=str(bed),

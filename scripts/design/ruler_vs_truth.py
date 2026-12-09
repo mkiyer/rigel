@@ -182,7 +182,7 @@ def load_sim(index: TranscriptIndex, index_dir: Path, panel_dir: Path, condition
     weighed by its sequence in the panel's genome, masked where that genome is unknown, and its RNA and gDNA
     fragment-length laws. A captured condition whose recorded capture config lacks a field of the simulator's, or
     carries one it does not know, was simulated under another weight model, and is refused."""
-    manifest = json.load(open(panel_dir / "manifest.json"))
+    manifest = json.loads((panel_dir / "manifest.json").read_text())
     cap_cfg = capture_config(manifest, condition)
     missing = sorted(set(_CAPTURE_KEYS) - set(cap_cfg))
     unknown = sorted(set(cap_cfg) - set(_CAPTURE_KEYS))
@@ -616,6 +616,9 @@ def em_loci(index: TranscriptIndex, panel_dir: Path, condition: str, config):
     import rigel.calibration.priors as PRIORS
     from rigel.pipeline import run_pipeline
 
+    class _StopAfterPriors(Exception):
+        """Everything the read-out needs exists: the prior hook stops the pipeline before the EM."""
+
     cap: dict = {}
     orig_ruler = CEL.transcript_capture_eff_lengths
     orig_priors = PRIORS.assemble_priors
@@ -637,14 +640,14 @@ def em_loci(index: TranscriptIndex, panel_dir: Path, condition: str, config):
     def priors_hook(calibration, region_arrays, multi_loci):
         pri = orig_priors(calibration, region_arrays, multi_loci)
         cap.update(calibration=calibration, region_arrays=region_arrays, multi_loci=multi_loci, priors=pri)
-        raise SystemExit(0)  # everything the read-out needs exists now; the EM is not run
+        raise _StopAfterPriors
 
     CEL.transcript_capture_eff_lengths = ruler_hook
     PRIORS.assemble_priors = priors_hook
     FL.build_fl_models = fl_hook
     try:
         run_pipeline(str(panel_dir / condition / ORACLE_BAM), index, config)
-    except SystemExit:
+    except _StopAfterPriors:
         pass
     finally:
         CEL.transcript_capture_eff_lengths = orig_ruler

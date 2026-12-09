@@ -10,7 +10,6 @@ branch is its own path through the scanner.
 
 from __future__ import annotations
 
-from pathlib import Path
 
 import numpy as np
 import pysam
@@ -23,23 +22,13 @@ from rigel.sim.wgs_engine import WholeGenomeSimulator
 from rigel.transcript import Transcript
 from rigel.types import Interval, Strand
 
+from _index_builder import write_fasta_sequences
 
 #: The RNA-only reference's name. Deliberately not "ERCC-*": nothing about the defect is
 #: ERCC-specific — any spike-in, decoy or synthetic-transcript reference hits the same boundary.
 SPIKE_REF = "SPIKE-1"
 
 GENOMIC_REFS = ["chrA", "chrB"]
-
-
-def _write_fasta(tmp_path: Path, sequences: dict[str, str]) -> Path:
-    path = tmp_path / "genome.fa"
-    with open(path, "w") as handle:
-        for name, sequence in sequences.items():
-            handle.write(f">{name}\n")
-            for i in range(0, len(sequence), 60):
-                handle.write(sequence[i : i + 60] + "\n")
-    pysam.faidx(str(path))
-    return path
 
 
 def _transcript(t_id: str, ref: str, exons: list[tuple[int, int]], abundance: float) -> Transcript:
@@ -62,7 +51,7 @@ def mixed_reference(tmp_path):
     rng = np.random.default_rng(7)
     lengths = {"chrA": 40_000, "chrB": 30_000, SPIKE_REF: 900}
     sequences = {name: "".join(random_dna_array(n, rng)) for name, n in lengths.items()}
-    fasta = _write_fasta(tmp_path, sequences)
+    fasta = write_fasta_sequences(tmp_path / "genome.fa", sequences)
     transcripts = [
         _transcript("A1", "chrA", [(2_000, 4_000), (6_000, 8_000)], 100.0),
         _transcript("A2", "chrA", [(20_000, 24_000)], 50.0),

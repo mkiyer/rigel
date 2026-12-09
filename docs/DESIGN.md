@@ -455,10 +455,10 @@ alone) and the delivered message rows. It never reads the spliced mass.
 - **One λ lattice for every consumer** at `CalibrationConfig.sweep_logodds_step` over `[−L, L]`, `L` the larger of
   `sweep_logodds_window` and the landscape's derived demand (`DensityLandscape.required_logodds_window`); the step is
   fixed, so a wider bracket never coarsens it. **The θ integral adapts to the integrand**: strand-only rows integrate
-  on a peak-following window (`tilt_window`: within `T = −log ε₆₄` nats of the maximum, `⌈2T/π⌉ + 1 = 24` trapezoid
-  nodes), while rows with a delivered RNA level profile integrate in half-domain coordinates `x = √(1 ± τ)` with an
-  exact-knot two-pointer merge and adaptive 3/7-point Gauss–Kronrod quadrature (`EQUATIONS.md` §9d), so the marginal is
-  exact at any depth.
+  on a peak-following window (`compute_tilt_window`: within `T = −log ε₆₄` nats of the maximum, `⌈2T/π⌉ + 1 = 24`
+  trapezoid nodes), while rows with a delivered RNA level profile integrate in half-domain coordinates `x = √(1 ± τ)`
+  with an exact-knot two-pointer merge and adaptive 3/7-point Gauss–Kronrod quadrature (`EQUATIONS.md` §9d), so the
+  marginal is exact at any depth.
 - **The tilt atom**: an AMBIG slot's tilt is {pure +, pure −, mixed} at equal reference weight, two columns at τ = ±1
   beside the continuum (`slot_cube`); a held RNA level on a strand rules the other strand's atom out
   (issue #42).

@@ -188,7 +188,7 @@ def observable_gdna_opportunity(region_arrays: "RegionArrays", max_width: int) -
     piece_region, piece_len = observable_pieces(region_arrays)
     piece_type = types[piece_region]
     lo, hi = boundary_region_indices(region_arrays.ref_id)
-    reach_lo, reach_hi = boundary_reaches(region_arrays)
+    reach_lo, reach_hi = boundary_reaches(region_arrays, lo)
     size = np.asarray(region_arrays.region_size_bp, dtype=np.float64)
     left = np.minimum(size[lo], reach_lo).astype(np.int64)
     right = np.minimum(size[hi], reach_hi).astype(np.int64)

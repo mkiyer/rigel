@@ -9,7 +9,6 @@
 #include <limits>
 #include <numeric>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -62,14 +61,14 @@ inline std::vector<int32_t> transcript_components(const int64_t* offsets, const 
             else uf.unite(first_t, t);
         }
     }
+    // A union joins only transcripts a unit names, so an active transcript's root is active: its slot holds the label.
     std::vector<int32_t> labels(n_transcripts, -1);
-    std::unordered_map<int32_t, int32_t> root_to_label;
     n_comp = 0;
     for (int32_t t = 0; t < n_transcripts; ++t) {
         if (!active[t]) continue;
-        const auto [it, added] = root_to_label.try_emplace(uf.find(t), n_comp);
-        if (added) ++n_comp;
-        labels[t] = it->second;
+        const int32_t root = uf.find(t);
+        if (labels[root] < 0) labels[root] = n_comp++;
+        labels[t] = labels[root];
     }
     return labels;
 }

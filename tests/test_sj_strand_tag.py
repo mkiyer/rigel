@@ -28,10 +28,10 @@ def test_an_unknown_tag_spec_is_refused(spec):
         BamScanConfig(sj_strand_tag=spec)
 
 
-@pytest.mark.parametrize("spec", ["XZ", "xs", "XS;ts", "ts,ts"])
+@pytest.mark.parametrize("spec", ["XZ", "xs", "XS;ts", "ts,ts", ""])
 def test_the_native_readers_refuse_a_spec_they_cannot_read(spec):
     """One layer down, the same rule: the scanner and the annotation writer refuse any spec but the ones
-    they read, rather than reading it as ``XS,ts``."""
+    they read, rather than reading it as ``XS,ts``, and an empty one rather than reading it as ``none``."""
     from rigel.native import BamAnnotationWriter, BamScanner, FragmentResolver
 
     for reader in (BamScanner, BamAnnotationWriter):
@@ -39,7 +39,7 @@ def test_the_native_readers_refuse_a_spec_they_cannot_read(spec):
             reader(FragmentResolver(), spec, True, True, 1000, 0)
 
 
-@pytest.mark.parametrize("spec", ["auto", "XS", "ts", "XS,ts", "ts,XS", "none", ""])
+@pytest.mark.parametrize("spec", ["auto", "XS", "ts", "XS,ts", "ts,XS", "none"])
 def test_the_native_readers_accept_every_spec_they_read(spec):
     from rigel.native import BamAnnotationWriter, BamScanner, FragmentResolver
 

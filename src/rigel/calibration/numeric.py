@@ -7,11 +7,11 @@ import functools
 from collections.abc import Callable
 
 import numpy as np
-from scipy.special import betainc, betaincc, betaln
+from scipy.special import betaln
 
 from ..config import CONSTANTS
 
-__all__ = ["beta_interval_moments", "beta_span", "bisect_to_adjacent", "log_beta_span"]
+__all__ = ["beta_interval_moments", "bisect_to_adjacent", "log_beta_span"]
 
 
 def bisect_to_adjacent(
@@ -27,14 +27,6 @@ def bisect_to_adjacent(
             lo = mid
         else:
             hi = mid
-
-
-def beta_span(a, b, x1, x2):
-    """``I_x2(a, b) − I_x1(a, b)``, the mass ``Beta(a, b)`` puts on ``[x1, x2]``, never negative. The upper tail goes
-    through the complements, which keep their digits where both are near 1."""
-    lower = betainc(a, b, x2) - betainc(a, b, x1)
-    upper = betaincc(a, b, x1) - betaincc(a, b, x2)
-    return np.maximum(np.where(betainc(a, b, x1) > 0.5, upper, lower), 0.0)
 
 
 @functools.lru_cache(maxsize=16)

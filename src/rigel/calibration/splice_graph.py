@@ -384,16 +384,21 @@ def _ref_slices(ref_arr):
     """reference name -> the row indices for that reference, in the flat per-exon/intron arrays.
 
     Rows are grouped contiguously by reference by construction, so this is one pass over the run
-    boundaries rather than a Python loop over every row.
+    boundaries rather than a Python loop over every row. A reference that recurs after another is refused.
     """
     n = ref_arr.shape[0]
     if n == 0:
         return {}
     region_bound = np.flatnonzero(ref_arr[1:] != ref_arr[:-1]) + 1
-    return {
-        str(ref_arr[a]): np.arange(a, b, dtype=np.int64)
-        for a, b in zip(np.r_[0, region_bound], np.r_[region_bound, n])
-    }
+    slices = {}
+    for a, b in zip(np.r_[0, region_bound], np.r_[region_bound, n]):
+        name = str(ref_arr[a])
+        if name in slices:
+            raise ValueError(
+                f"I1: rows are not grouped contiguously by reference: {name!r} recurs at row {int(a)}."
+            )
+        slices[name] = np.arange(a, b, dtype=np.int64)
+    return slices
 
 
 #: The 8 structural bits, as (strand, TSS, TES, DONOR, ACCEPTOR). One tuple, so the builder and the
@@ -523,13 +528,13 @@ def validate_graph(regions_df, edges_df, ref_lengths: Mapping[str, int], transcr
     # The reference slices come once from the run boundaries; a per-reference string comparison over every row would
     # dominate the validation.
     slices = _ref_slices(ref)
-    _check_regions(regions_df, reflen, ref, slices)
+    _check_regions(regions_df, reflen, slices)
     _check_boundaries(regions_df, edges_df, ref, slices)
     if transcripts is not None:
         _validate_against_transcripts(transcripts, reflen, regions_df, edges_df)
 
 
-def _check_regions(regions_df, reflen: dict[str, int], ref: np.ndarray, slices: dict) -> None:
+def _check_regions(regions_df, reflen: dict[str, int], slices: dict) -> None:
     """I1 (the regions tile each reference exactly), I2 (ids are row order) and I3a (the signature's range)."""
     nid = regions_df["region_id"].to_numpy(np.int64)
     start = regions_df["start"].to_numpy(np.int64)
@@ -544,11 +549,6 @@ def _check_regions(regions_df, reflen: dict[str, int], ref: np.ndarray, slices: 
         raise ValueError("I1: stored region length != end - start. Rebuild the index.")
     if nid.size and int(length.min()) <= 0:
         raise ValueError("I1: a region has non-positive length. Rebuild the index.")
-    region_bound = np.flatnonzero(ref[1:] != ref[:-1]) + 1 if ref.size else EMPTY_I64
-    n_runs = (len(region_bound) + 1) if ref.size else 0
-    if n_runs != len(slices):
-        raise ValueError("I1: region rows are not grouped contiguously by reference.")
-
     for name, L in reflen.items():
         sl = slices.get(name)
         if sl is None:

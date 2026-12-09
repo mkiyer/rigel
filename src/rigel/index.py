@@ -97,16 +97,16 @@ def _sha256_of_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _sha256_of_directory(path: Path) -> str:
-    """Digest a directory source — an unpackaged ``.zarr`` store — over its sorted relative paths.
+def _sha256_of_directory(path: Path, files: list[Path]) -> str:
+    """Digest a directory source — an unpackaged ``.zarr`` store — over its files, each by its path relative to it.
 
-    Traversal is ``sorted(rglob)``, so the digest is a property of the tree's contents and layout and
-    never of the filesystem's iteration order.
+    ``files`` is the tree's files in ``sorted(rglob)`` order, so the digest is a property of the tree's contents and
+    layout and never of the filesystem's iteration order.
     """
     import hashlib
 
     h = hashlib.sha256()
-    for entry in sorted(p for p in path.rglob("*") if p.is_file()):
+    for entry in files:
         h.update(str(entry.relative_to(path)).encode())
         h.update(_sha256_of_file(entry).encode())
     return h.hexdigest()
@@ -121,11 +121,11 @@ def source_record(path: str | Path) -> dict:
     """
     resolved = Path(path).resolve()
     if resolved.is_dir():
-        files = [p for p in resolved.rglob("*") if p.is_file()]
+        files = sorted(p for p in resolved.rglob("*") if p.is_file())
         return {
             "path": str(resolved),
             "bytes": sum(p.stat().st_size for p in files),
-            "sha256": _sha256_of_directory(resolved),
+            "sha256": _sha256_of_directory(resolved, files),
         }
     return {
         "path": str(resolved),

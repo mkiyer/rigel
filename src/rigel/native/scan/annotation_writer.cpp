@@ -320,8 +320,6 @@ private:
     void write_placed(const TemplateJudgment& judgment);
     FragmentTags tags_of(int64_t frag_id, bool& annotated) const;
     void write_record(size_t index, const FragmentTags& tags, int32_t primary, const char* splice_label);
-    void write_records(const std::vector<size_t>& indices, const FragmentTags& tags, int32_t primary,
-                       const char* splice_label);
 
     const std::string& bam_path_;
     const std::string& output_path_;
@@ -459,9 +457,7 @@ void AnnotationPass::write_unplaced(int32_t flags, const char* frag_class) {
     tags.flags = flags;
     tags.posterior = 0.0f;
     tags.frag_class = frag_class;
-    std::vector<size_t> all(records_.size());
-    for (size_t i = 0; i < all.size(); ++i) all[i] = i;
-    write_records(all, tags, 0, "unknown");
+    for (size_t i = 0; i < records_.size(); ++i) write_record(i, tags, 0, "unknown");
 }
 
 /// A placed read pair: every usable hit is resolved up front, then physical R1 and R2 records are paired by global
@@ -739,12 +735,6 @@ void AnnotationPass::write_record(size_t index, const FragmentTags& tags, int32_
     set_tag_int(r, "ZL", tags.locus);
     if (sam_write1(out_.get(), hdr_.get(), r) < 0) throw std::runtime_error("Failed to write BAM record");
     ++n_records_written_;
-}
-
-/// Stamp the records at ``indices`` (the fragment's tags, then the hit's ZH and ZS) and write them, in order.
-void AnnotationPass::write_records(const std::vector<size_t>& indices, const FragmentTags& tags, int32_t primary,
-                                   const char* splice_label) {
-    for (const size_t i : indices) write_record(i, tags, primary, splice_label);
 }
 
 }  // namespace

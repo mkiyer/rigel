@@ -1,14 +1,22 @@
 """Numerical primitives in ``rigel.calibration.numeric``: agreement between log-domain truncated Beta integration
-and linear ``beta_span`` on moderate counts, plus edge-case and deep-tail stability."""
+and the test's own linear ``beta_span`` on moderate counts, plus edge-case and deep-tail stability."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 from scipy.integrate import quad
-from scipy.special import betaln
+from scipy.special import betainc, betaincc, betaln
 
-from rigel.calibration.numeric import beta_interval_moments, beta_span, log_beta_span
+from rigel.calibration.numeric import beta_interval_moments, log_beta_span
+
+
+def beta_span(a, b, x1, x2):
+    """The oracle: ``I_x2(a, b) − I_x1(a, b)``, the mass ``Beta(a, b)`` puts on ``[x1, x2]``, never negative. The upper
+    tail goes through the complements, which keep their digits where both are near 1."""
+    lower = betainc(a, b, x2) - betainc(a, b, x1)
+    upper = betaincc(a, b, x1) - betaincc(a, b, x2)
+    return np.maximum(np.where(betainc(a, b, x1) > 0.5, upper, lower), 0.0)
 
 
 def test_log_beta_span_matches_beta_span_across_moderate_counts():

@@ -150,7 +150,7 @@ struct Arm {
 // slot has no strand information. At the boundaries |τ̂| ≥ 1 the inward reach r = √(c² + Δ) − |c| is formed
 // without cancellation as Δ / (hypot(c, √Δ) + |c|), and its angular span directly as 2·arcsin(√(r/2)).
 struct TiltWindow {
-    double th_lo, th_hi, span, sn0, cs0;
+    double span, sn0, cs0;  // the window's angular span and the sine and cosine of its lower edge
     double x_reach;  // √r when |τ̂| ≥ 1 (exact half-domain coordinate without 1 − cos cancellation), else −1
     int reach_side;  // +1 if τ̂ ≥ 1 (right half), −1 if τ̂ ≤ −1 (left half), 0 if interior
 };
@@ -159,27 +159,26 @@ inline TiltWindow compute_tilt_window(double u_pos, double n, double var, double
     const double half_pi = 0.5 * PI;
     const bool counted = n > 0.0;
     const double a = (1.0 - fg) * (kappa - 0.5);
-    if (!counted || a == 0.0) return TiltWindow{-half_pi, half_pi, PI, -1.0, 0.0, -1.0, 0};
+    if (!counted || a == 0.0) return TiltWindow{PI, -1.0, 0.0, -1.0, 0};
     const double d = u_pos / n - 0.5;
     const double sig_p = std::sqrt(var) / n;
     const double tau_hat = d / a;
     const double sig_tau = sig_p / std::fabs(a);
     const double delta = 2.0 * (sig_tau * sig_tau) * T_NATS;
-    if (!std::isfinite(tau_hat) || !std::isfinite(delta))
-        return TiltWindow{-half_pi, half_pi, PI, -1.0, 0.0, -1.0, 0};
+    if (!std::isfinite(tau_hat) || !std::isfinite(delta)) return TiltWindow{PI, -1.0, 0.0, -1.0, 0};
     if (tau_hat >= 1.0) {
         const double c = 1.0 - tau_hat;
         const double denom = std::hypot(c, std::sqrt(delta)) + std::fabs(c);
         const double r = denom > 0.0 ? std::min(2.0, delta / denom) : 0.0;
         const double phi = 2.0 * std::asin(std::sqrt(0.5 * r));
-        return TiltWindow{half_pi - phi, half_pi, phi, std::cos(phi), std::sin(phi), std::sqrt(r), 1};
+        return TiltWindow{phi, std::cos(phi), std::sin(phi), std::sqrt(r), 1};
     }
     if (tau_hat <= -1.0) {
         const double c = -1.0 - tau_hat;
         const double denom = std::hypot(c, std::sqrt(delta)) + c;
         const double r = denom > 0.0 ? std::min(2.0, delta / denom) : 0.0;
         const double phi = 2.0 * std::asin(std::sqrt(0.5 * r));
-        return TiltWindow{-half_pi, -half_pi + phi, phi, -1.0, 0.0, std::sqrt(r), -1};
+        return TiltWindow{phi, -1.0, 0.0, std::sqrt(r), -1};
     }
     const double rho = std::sqrt(delta);
     const double tau_lo = std::max(-1.0, tau_hat - rho);
@@ -199,13 +198,7 @@ inline TiltWindow compute_tilt_window(double u_pos, double n, double var, double
         sn0 = std::sin(th_lo);
         cs0 = std::cos(th_lo);
     }
-    return TiltWindow{th_lo, th_hi, span, sn0, cs0, -1.0, 0};
-}
-
-inline void tilt_window(double u_pos, double n, double var, double fg, double kappa, double& th_lo, double& th_hi) {
-    const TiltWindow w = compute_tilt_window(u_pos, n, var, fg, kappa);
-    th_lo = w.th_lo;
-    th_hi = w.th_hi;
+    return TiltWindow{span, sn0, cs0, -1.0, 0};
 }
 
 // ---- one slot's cube & per-grid precomputations ---------------------------------------------------------
@@ -595,7 +588,7 @@ inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, doub
     };
 
     const TiltWindow sw = has_strand ? compute_tilt_window(s.u_pos, n, var, fg, g.kappa)
-                                     : TiltWindow{-0.5 * PI, 0.5 * PI, PI, -1.0, 0.0, -1.0, 0};
+                                     : TiltWindow{PI, -1.0, 0.0, -1.0, 0};
 
     auto eval_strand = [&](bool left_half, double x2) -> double {
         if (!has_strand) return s_const;

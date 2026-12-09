@@ -1,32 +1,57 @@
 """The instruments that carry their own falsification, run inside the suite.
 
-A `scripts/design/` instrument's `--self-test` perturbs every one of its own comparators, with no I/O, and requires
-each to fire. A self-test nothing invokes goes stale silently, so this file runs each in-process on every suite run
-and asserts the count of gates as well as the pass: losing a perturbation fails. In-process, not a subprocess, so an
-import error surfaces as itself and the instruments' imports of their sibling helpers are proved to resolve.
+An instrument's `--self-test` perturbs every one of its own comparators, with no I/O, and requires each to fire. A
+self-test nothing invokes goes stale silently, so this file runs every one under `scripts/` in-process on every suite
+run, and asserts the count of gates as well as the pass: losing a perturbation fails. In-process, not a subprocess, so
+an import error surfaces as itself and the instruments' imports of their sibling helpers are proved to resolve. The
+profiler's is the exception: it checks that a 200 MB allocation raises the process's resident size, which a suite that
+has freed memory before it cannot promise. Run it in its own process: `python scripts/profiling/profiler.py
+--self-test`.
 """
 
 from __future__ import annotations
 
 import importlib
 import io
+import sys
 from contextlib import redirect_stdout
+from pathlib import Path
 
 import pytest
 
-#: ``(stem, gates, the line the instrument prints when they all fire)``. Re-derive a count from the
-#: instrument's own output rather than adjusting it here: a self-test that quietly lost a case reads
-#: exactly like one that never had it.
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+
+#: ``(the script under scripts/, gates, the line the instrument prints when they all fire)``. Re-derive a count from
+#: the instrument's own output rather than adjusting it here: a self-test that quietly lost a case reads exactly like
+#: one that never had it.
 INSTRUMENTS = [
-    ("calibration_vs_oracle", 31, "{n}/{n} self-test gates fired"),
-    ("ruler_vs_truth", 50, "{n}/{n} self-test gates fired"),
-    ("paired_score", 47, "{n}/{n} self-test gates fired"),
+    ("design/calibration_vs_oracle.py", 31, "{n}/{n} self-test gates fired"),
+    ("design/ruler_vs_truth.py", 50, "{n}/{n} self-test gates fired"),
+    ("design/paired_score.py", 47, "{n}/{n} self-test gates fired"),
+    ("design/calibration_oracle.py", 18, "self-test: {n} passed, 0 failed"),
+    ("design/rename_identity.py", 43, "{n}/{n} comparator perturbations fire"),
+    ("design/preflight.py", 14, "self-test: {n} passed, 0 failed"),
+    ("sim/build_test_reference.py", 51, "self-test: {n} passed, 0 failed"),
 ]
 
 
-@pytest.mark.parametrize("stem,gates,fired", INSTRUMENTS, ids=[i[0] for i in INSTRUMENTS])
-def test_every_self_test_perturbation_fires(stem, gates, fired):
-    module = importlib.import_module(stem)
+def _instrument(script: str):
+    """The instrument at ``scripts/<script>``, imported by name with its own directory first on the path, as it
+    runs."""
+    path = SCRIPTS / script
+    sys.path.insert(0, str(path.parent))
+    try:
+        return importlib.import_module(path.stem)
+    finally:
+        sys.path.remove(str(path.parent))
+
+
+@pytest.mark.parametrize(
+    "script,gates,fired", INSTRUMENTS, ids=[Path(i[0]).stem for i in INSTRUMENTS]
+)
+def test_every_self_test_perturbation_fires(script, gates, fired):
+    stem = Path(script).stem
+    module = _instrument(script)
     buf = io.StringIO()
     with redirect_stdout(buf):
         rc = module.self_test()

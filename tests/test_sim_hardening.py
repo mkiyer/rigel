@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import gzip
 import time
-from pathlib import Path
 
 import numpy as np
 import pysam
@@ -31,6 +30,8 @@ from rigel.sim.wgs_config import GDNASimConfig, SimulationParams
 from rigel.sim.wgs_engine import WholeGenomeSimulator, _LevelField
 from rigel.transcript import Transcript
 from rigel.types import Interval, Strand
+
+from _index_builder import write_fasta_sequences
 
 
 def _make_transcript(
@@ -52,13 +53,6 @@ def _make_transcript(
     )
     tx.length = tx.compute_length()
     return tx
-
-
-def _write_fasta(path: Path, seqs: dict[str, str]) -> Path:
-    with open(path, "w") as fh:
-        fh.writelines(f">{name}\n{seq}\n" for name, seq in seqs.items())
-    pysam.faidx(str(path))
-    return path
 
 
 # ── 1. gDNA level field: direct sampling, propagation, and small-shape underflow ────────────────
@@ -133,7 +127,7 @@ def test_gdna_level_field_small_level_size_sparse_capture_single_pass(tmp_path, 
     or repeatedly recompute ``binding_landscape``."""
     g = MutableGenome(200_000, seed=4, name="chr1")
     g.edit(50_000, "N" * 500)
-    fasta = _write_fasta(tmp_path / "genome.fa", {"chr1": g.seq})
+    fasta = write_fasta_sequences(tmp_path / "genome.fa", {"chr1": g.seq})
     # Sparse panel: a single 120-bp probe in a 200-kb chromosome
     bed = tmp_path / "panel.bed"
     bed.write_text("chr1\t10000\t10120\tp1\t0\t+\t10000\t10120\t0\t1\t120\t0\n")
@@ -227,7 +221,7 @@ def test_gdna_level_field_preserves_allocated_pool_chromosome_and_length(tmp_pat
     """A change in local start intensity preserves the draw that selected its reference and length."""
     g_a = MutableGenome(20_000, seed=1, name="chrA")
     g_b = MutableGenome(20_000, seed=2, name="chrB")
-    fasta = _write_fasta(tmp_path / "genome.fa", {"chrA": g_a.seq, "chrB": g_b.seq})
+    fasta = write_fasta_sequences(tmp_path / "genome.fa", {"chrA": g_a.seq, "chrB": g_b.seq})
     # Put one 120-bp probe well inside segment 2 ([2000, 3000)) of chrA so every overlapping
     # fragment start (up to frag_max=360) also lies in segment 2.
     bed = tmp_path / "panel.bed"
@@ -325,7 +319,7 @@ def test_ambiguity_reads_reproducer_zero_nul_and_valid_complements(tmp_path):
     bytes and valid IUPAC complements in R1/R2 FASTQ and oracle BAM across +/− transcripts and gDNA."""
     iupac_codes = "RYSWKMBDHV"
     seq = iupac_codes * 200
-    fasta = _write_fasta(tmp_path / "ambig.fa", {"chr1": seq})
+    fasta = write_fasta_sequences(tmp_path / "ambig.fa", {"chr1": seq})
     tx_pos = _make_transcript("T_pos", [(100, 900)], strand=Strand.POS, abundance=50.0)
     tx_neg = _make_transcript("T_neg", [(1000, 1800)], strand=Strand.NEG, abundance=50.0)
 
@@ -486,7 +480,7 @@ def test_pure_gdna_split_and_simulation_with_short_transcripts(tmp_path):
     """Pure-gDNA runs must not crash in ``_rna_weight`` / ``rna_gdna_split`` when every
     transcript is shorter than ``frag_min``."""
     g = MutableGenome(5_000, seed=9, name="chr1")
-    fasta = _write_fasta(tmp_path / "genome.fa", {"chr1": g.seq})
+    fasta = write_fasta_sequences(tmp_path / "genome.fa", {"chr1": g.seq})
     for abund in (0.0, 10.0):
         short_tx = _make_transcript("T_short", [(100, 150)], abundance=abund)
         sim = WholeGenomeSimulator(
@@ -595,7 +589,7 @@ def test_write_sharded_cleans_shards_on_worker_error_and_keeps_parent_fasta_vali
     """A sharded run closes the FASTA before fork, restores it in the parent afterward, and
     removes ``.{prefix}_shards`` even when a worker raises."""
     g = MutableGenome(10_000, seed=13, name="chr1")
-    fasta = _write_fasta(tmp_path / "genome.fa", {"chr1": g.seq})
+    fasta = write_fasta_sequences(tmp_path / "genome.fa", {"chr1": g.seq})
     tx = _make_transcript("T1", [(1_000, 3_000)], abundance=10.0)
     sim = WholeGenomeSimulator(
         fasta,
@@ -644,7 +638,7 @@ def test_unknown_symbol_has_the_same_complement_in_text_and_bytes():
 
 def test_unrecognised_reference_bases_agree_across_fastq_and_oracle_bam(tmp_path):
     seq = "ACGT" * 150 + "Z" * 250 + "ACGT" * 150
-    fasta = _write_fasta(tmp_path / "genome.fa", {"chr1": seq})
+    fasta = write_fasta_sequences(tmp_path / "genome.fa", {"chr1": seq})
     tx = _make_transcript("T1", [(0, len(seq))], abundance=1)
     simulator = WholeGenomeSimulator(
         fasta,
@@ -674,7 +668,9 @@ def test_unrecognised_reference_bases_agree_across_fastq_and_oracle_bam(tmp_path
 
 
 def test_capture_sampler_empty_keys_and_probe_validation(tmp_path):
-    fasta_path = _write_fasta(tmp_path / "g.fa", {"chr1": "ACGT" * 200 + "-" * 100 + "ACGT" * 100})
+    fasta_path = write_fasta_sequences(
+        tmp_path / "g.fa", {"chr1": "ACGT" * 200 + "-" * 100 + "ACGT" * 100}
+    )
     tx = _make_transcript("T1", [(0, 400)], abundance=1.0)
     bed_headered = tmp_path / "headered.bed"
     bed_headered.write_text(

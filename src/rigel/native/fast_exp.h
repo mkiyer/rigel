@@ -1,12 +1,11 @@
-// fast_exp.h — Vectorized exp() of a non-positive argument, for the hot loops that exponentiate a max-shifted log row
-// (the EM's E-step, the calibration sweep's cubes and blurs)
+// fast_exp.h — Vectorized exp() for the hot loops that exponentiate a max-shifted log row (the EM's E-step, the
+// calibration sweep's cubes and blurs)
 //
-// Exploits two properties of every call site:
-//   1. Input x is a number <= 0 (log-sum-exp normalization subtracts the row's max), or -inf
-//   2. Moderate accuracy suffices (the results are normalized or summed; ~25 ULP is fine)
-//
-// Inputs below EXP_CUTOFF return 0.0 (std::exp there is below 3.3e-308). Variants: scalar and NEON (2-wide, on
-// AArch64). The E-step kernel skips a whole vector block when every lane is below EXP_CUTOFF.
+// Every call site passes a number <= 0 (log-sum-exp normalization subtracts the row's max) or -inf, and needs only
+// moderate accuracy (the results are normalized or summed; ~25 ULP is fine). Every double is handled: inputs below
+// EXP_CUTOFF return 0.0 (std::exp there is below 3.3e-308), inputs above EXP_MAX return +inf, and NaN propagates.
+// Variants: scalar and NEON (2-wide, on AArch64). The E-step kernel skips a whole vector block when every lane is
+// below EXP_CUTOFF.
 //
 // Algorithm: Cody-Waite range reduction + degree-11 Horner polynomial (FMA)
 //   x = n*ln2 + r,  |r| <= ln2/2

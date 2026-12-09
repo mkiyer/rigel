@@ -51,7 +51,6 @@ from pathlib import Path
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 # the data root, as every instrument spells it
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "design"))
 
@@ -271,12 +270,26 @@ def check_strand_balance(genes: list[Gene]) -> list[str]:
     return []
 
 
+def check_probes(spec: Spec) -> list[str]:
+    """Every panel's probes lie on the chromosome, in ``[0, genome_length)``: a probe centred on an exon near an end,
+    or a junction probe's first block, can reach past it."""
+    problems: list[str] = []
+    genes = [g for g in spec.genes if g.transcripts]  # a gene with none is already a problem
+    for mode in _PROBE_HEADERS:
+        for line in probe_lines(genes, mode):
+            f = line.split("\t")
+            s, e = int(f[1]), int(f[2])
+            if s < 0 or e > spec.genome_length:
+                problems.append(f"{f[3]}: {mode} probe [{s}, {e}) outside [0, {spec.genome_length})")
+    return problems
+
+
 def check_spec(spec: Spec) -> list[str]:
     return list(spec.problems) + check_transcripts(
         spec.transcripts, spec.abundances, spec.shadows,
         genome_length=spec.genome_length, blank_length=spec.blank_length,
         ref_name=spec.ref_name, blank_ref_name=spec.blank_ref_name,
-    ) + check_strand_balance(spec.genes)
+    ) + check_strand_balance(spec.genes) + check_probes(spec)
 
 
 # ── the renders ──────────────────────────────────────────────────────────────────────────────────
@@ -568,6 +581,11 @@ def _check_spec(check) -> None:
     check("a malformed exon pair is caught", any("pairs" in p for p in bad.problems))
     bad = spec_from_dict({**cfg, "shadow_genes": [{**cfg["shadow_genes"][0], "probed": True}]})
     check("a probed shadow is caught", any("shadow gene cannot be probed" in p for p in bad.problems))
+    for name, exon, probe in (("before the chromosome's start", [0, 40], "[-42, 83)"),
+                              ("past the chromosome's end", [49_960, 50_000], "[49918, 50043)")):
+        edge = spec_from_dict({**cfg, "genes": [{"gene_id": "gE", "strand": "+", "probed": True, "transcripts": [
+            {"t_id": "E", "exons": [exon], "abundance": 1}]}]})
+        check(f"a probe {name} is caught", any(f"probe {probe} outside [0, 50000)" in p for p in check_spec(edge)))
 
 
 def _check_strand_balance(check) -> None:

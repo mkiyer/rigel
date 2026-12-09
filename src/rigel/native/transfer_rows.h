@@ -261,10 +261,6 @@ inline double row_precision(const double* row, const double* lam, int K) {
     const double var = s2 / z;
     return var > ROW_VARIANCE_FLOOR ? 1.0 / var : 0.0;
 }
-inline bool all_neginf(const double* r, int K) {
-    for (int j = 0; j < K; ++j) if (r[j] != rigel::NEG_INF) return false;
-    return K > 0;
-}
 
 // Copy src into dst shifted so its maximum is 0. An all-(-inf) row (every grid hypothesis impossible) has no finite
 // relative preference and maps to the flat 0 row rather than producing NaN from (-inf) - (-inf). NaN propagates.

@@ -19,7 +19,7 @@ The facts that shape the solve:
    ``½·log f_g + ½·log(1−f_g)`` for every slot class, with no endpoint singularity.
 3. At fixed λ the strand term is Gaussian in τ with a θ peak narrowing as ``n^{−½}``. When no RNA level row is
    delivered, ψ places ``TILT_NODES`` uniform θ nodes across each ``(slot, λ)``'s own strand window and weights them
-   by the trapezoid rule (``tilt_window`` / ``strand_tilt_row`` in ``psi_kernel.h``). When a :class:`CubeRows`
+   by the trapezoid rule (``compute_tilt_window`` / ``strand_tilt_row`` in ``psi_kernel.h``). When a :class:`CubeRows`
    delivered RNA level row is present, ψ integrates the joint strand + delivered integrand in singularity-cancelling
    half-domain coordinates ``x = √(1 ± τ)`` via an exact-knot two-pointer merge, an exact Difference-of-Convex upper
    bound (``dc_upper_bound``), and adaptive embedded 3/7-point Gauss–Kronrod quadrature (``gk7_integrate``);
