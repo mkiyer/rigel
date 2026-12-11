@@ -366,7 +366,8 @@ class TestLargerIndex:
     COMPLEX_GTF = ""
 
     @pytest.fixture(scope="class")
-    def complex_index(self, tmp_path_factory):
+    @classmethod
+    def complex_index(cls, tmp_path_factory):
         """Build an index with 10 genes, ~30 transcripts, overlapping exons."""
         from _index_builder import build_test_index
 
