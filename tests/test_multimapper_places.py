@@ -244,6 +244,8 @@ class Hit:
         None  # its genomic start; none given: a place of its own, apart from the group's others
     )
     exon_bp: int = 100  # each candidate's exonic bases, of 100: fewer is overhang
+    # each candidate's junction mismatches, parallel to ``t``; none given: 0 for every candidate
+    junction_mismatches: tuple[int, ...] = ()
 
 
 class _Chunk:
@@ -262,6 +264,10 @@ class _Chunk:
             "t_indices": np.asarray([t for h in hits for t in h.t], dtype=np.int32),
             "frag_lengths": np.full(n_cand, 200, dtype=np.int32),
             "exon_bp": np.asarray([h.exon_bp for h in hits for _ in h.t], dtype=np.uint16),
+            "junction_mismatches": np.asarray(
+                [d for h in hits for d in (h.junction_mismatches or (0,) * len(h.t))],
+                dtype=np.uint16,
+            ),
             "splice_type": np.asarray([int(h.splice_type) for h in hits], dtype=np.uint8),
             "align_strand": np.full(len(hits), int(Strand.POS), dtype=np.uint8),
             "fragment_classes": np.asarray(fclass, dtype=np.uint8),

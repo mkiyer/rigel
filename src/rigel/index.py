@@ -9,7 +9,7 @@ optional TSV mirrors, to an output directory:
     regions.feather            — the splice graph's regions (the calibration partition)
     edges.feather              — the splice graph's boundaries: contiguous and splice-junction
     sj.feather                 — annotated splice junctions from transcript introns, each with its
-                                 microhomology on either side (`junction_microhomology`)
+                                 microhomology and agreement on either side (`junction_microhomology`)
     unobservable.feather       — the unobservable mask: with the alignable store, its zero-
                                  mappability runs at its longest read length; without, the
                                  FASTA's N runs (`rigel.observable`)
@@ -680,39 +680,57 @@ def build_splice_sj(transcripts: list[Transcript]) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["ref", "start", "end", "strand", "t_index"])
 
 
-def junction_microhomology(
-    fasta_file: str | Path, sj_df: pd.DataFrame
-) -> tuple[np.ndarray, np.ndarray]:
-    """Each junction's microhomology, read from the genome: for an intron ``[s, e)``, ``left`` is the longest run with
-    ``genome[s - 1 - i] == genome[e - 1 - i]`` (exon 1's end against the intron's end) and ``right`` the longest with
-    ``genome[s + i] == genome[e + i]`` (the intron's start against exon 2's). A read's block beyond the junction within
-    it is, base for base, also the block read contiguously, so it proves no splice. Case is ignored, a base other than
-    A, C, G or T matches nothing, and a run is held at the column's largest value. Returns ``(left, right)``, uint8,
-    row by row."""
-    cap = int(np.iinfo(np.uint8).max)
+def junction_microhomology(fasta_file: str | Path, sj_df: pd.DataFrame) -> pd.DataFrame:
+    """Each junction's microhomology and agreement, read from the genome, row by row with ``sj_df``.
 
-    def shared(a: str, b: str) -> int:
-        n = 0
-        for x, y in zip(a.upper(), b.upper()):
-            if x != y or x not in "ACGT":
-                break
-            n += 1
-        return n
+    For an intron ``[s, e)``, base ``i`` into it from exon 1 is ``genome[s + i]``, and across the junction exon 2's
+    ``genome[e + i]`` (the right side); base ``i`` into it from exon 2 is ``genome[e - 1 - i]``, and across exon 1's
+    ``genome[s - 1 - i]`` (the left). A base is shared when the two are one of A, C, G or T alike, case ignored.
+
+    - ``microhomology_left``, ``microhomology_right`` (uint8): the run of shared bases from the junction, held at the
+      column's largest value. A read's block beyond the junction within it is, base for base, also the block read
+      contiguously, so it proves no splice.
+    - ``agreement_left``, ``agreement_right`` (uint32): bit ``i`` set when base ``i`` is shared, for as many bases as
+      the column holds bits; past the reference's end none is. A transcript whose molecule is spliced at the junction
+      reads a block's bases entering the intron as the exon's across, so each not shared is a mismatch of the read
+      against it.
+    """
+    cap = int(np.iinfo(np.uint8).max)
+    held = np.iinfo(np.uint32).bits
+
+    def shared(a: str, b: str) -> list[bool]:
+        return [x == y and x in "ACGT" for x, y in zip(a.upper(), b.upper())]
+
+    def run(flags: list[bool]) -> int:
+        return next((i for i, f in enumerate(flags) if not f), len(flags))
+
+    def bits(flags: list[bool]) -> int:
+        return sum(1 << i for i, f in enumerate(flags[:held]) if f)
 
     keys = sj_df[["ref", "start", "end"]].drop_duplicates()
-    left, right = {}, {}
+    found = {}
     with pysam.FastaFile(str(fasta_file)) as fh:
         for ref, s, e in zip(keys["ref"], keys["start"], keys["end"], strict=True):
             n = fh.get_reference_length(ref)
             around_s = fh.fetch(ref, max(s - cap, 0), min(s + cap, n))
             around_e = fh.fetch(ref, max(e - cap, 0), min(e + cap, n))
             ds, de = s - max(s - cap, 0), e - max(e - cap, 0)
-            left[(ref, s, e)] = shared(around_s[:ds][::-1], around_e[:de][::-1])
-            right[(ref, s, e)] = shared(around_s[ds:], around_e[de:])
-    rows = list(zip(sj_df["ref"], sj_df["start"], sj_df["end"], strict=True))
-    return (
-        np.array([left[k] for k in rows], dtype=np.uint8),
-        np.array([right[k] for k in rows], dtype=np.uint8),
+            left = shared(around_s[:ds][::-1], around_e[:de][::-1])
+            right = shared(around_s[ds:], around_e[de:])
+            found[(ref, s, e)] = (run(left), run(right), bits(left), bits(right))
+    rows = [found[k] for k in zip(sj_df["ref"], sj_df["start"], sj_df["end"], strict=True)]
+    columns = {
+        "microhomology_left": np.uint8,
+        "microhomology_right": np.uint8,
+        "agreement_left": np.uint32,
+        "agreement_right": np.uint32,
+    }
+    return pd.DataFrame(
+        {
+            name: np.array([r[j] for r in rows], dtype=dtype)
+            for j, (name, dtype) in enumerate(columns.items())
+        },
+        index=sj_df.index,
     )
 
 
@@ -1226,9 +1244,9 @@ def _exon_csr(
 
 
 def _sj_csr(sj_df: pd.DataFrame) -> tuple[list, ...]:
-    """Every annotated junction with the transcripts holding it, as the eight lists ``FragmentResolver.build_sj_map``
-    takes: refs, starts, ends, strands, in CSR each junction's sorted transcripts, and its microhomology on either
-    side; the junctions in ``(ref, start, end, strand)`` order."""
+    """Every annotated junction with the transcripts holding it, as the ten lists ``FragmentResolver.build_sj_map``
+    takes: refs, starts, ends, strands, in CSR each junction's sorted transcripts, and its microhomology and agreement
+    on either side; the junctions in ``(ref, start, end, strand)`` order."""
     refs = sj_df["ref"].values
     starts = sj_df["start"].values
     ends = sj_df["end"].values
@@ -1247,6 +1265,8 @@ def _sj_csr(sj_df: pd.DataFrame) -> tuple[list, ...]:
         t_offsets.tolist(),
         sj_df["microhomology_left"].values[order][first].astype(np.int32).tolist(),
         sj_df["microhomology_right"].values[order][first].astype(np.int32).tolist(),
+        sj_df["agreement_left"].values[order][first].astype(np.uint32).tolist(),
+        sj_df["agreement_right"].values[order][first].astype(np.uint32).tolist(),
     )
 
 
@@ -1448,9 +1468,7 @@ class TranscriptIndex:
         )
         logger.info("[START] Building splice junctions")
         sj_df = build_splice_sj([t for t in transcripts if not t.is_synthetic])
-        sj_df["microhomology_left"], sj_df["microhomology_right"] = junction_microhomology(
-            fasta_file, sj_df
-        )
+        sj_df = sj_df.join(junction_microhomology(fasta_file, sj_df))
         logger.info(f"[DONE] Found {len(sj_df)} splice junctions")
 
         logger.info("[START] Building genomic intervals + the splice graph")

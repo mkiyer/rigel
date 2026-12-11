@@ -1250,8 +1250,9 @@ no landscape, the intergenic regions' gDNA count over their contained support
 
 ## 16. A hit's sequence
 
-`scoring.sequence_log_penalties`, `scoring.cpp`'s `score_mm_alignment`; the scan's `n_unique_unspliced_mismatches` /
-`_bases`. Gate: `tests/test_hit_sequence.py`.
+`scoring.sequence_log_penalties`, `scoring.cpp`'s `score_mm_alignment` and `candidate_term`; the scan's
+`n_unique_unspliced_mismatches` / `_bases`; the resolver's `junction_mismatches`. Gates: `tests/test_hit_sequence.py`,
+`tests/test_junction_microhomology.py`.
 
 **16.1 Each base, aligned or clipped.** At mismatch rate `ε` an aligned base reads its reference with probability
 `1 − ε` and each other base with `ε/3`; a soft-clipped base is placed nowhere and reads `¼`. Against a hit whose every
@@ -1280,3 +1281,21 @@ hits (the aligner's own cut) and multimappers (the question being priced) stay o
   below `¼` for every `ε < 3/19`: `¼` can only favour `C`.
 - More than one junction: gDNA reads only a fully contiguous reading; a partial one is RNA's alone (an intron-retaining
   isoform). The aligner reports whole-fragment readings, so no per-junction rule is needed.
+
+**16.5 A candidate's own bases at its junctions.** A block that enters a candidate's intron `[s, e)` by `m` bases from
+one of its exons reads, under the candidate (spliced there), the exon's bases across the junction. Base `i` in from
+exon 1 has template `x_i = g[e + i]` where the genome has `y_i = g[s + i]`; in from exon 2, `x_i = g[s − 1 − i]` where
+`y_i = g[e − 1 − i]`. The hit's `NM` is against `y`, so reading its aligned base `r_i` as the genome's,
+
+    P(r_i | x_i) / P(r_i | y_i) = 1                    where x_i = y_i
+                                = ε/(3(1 − ε))         where x_i ≠ y_i
+
+The entered bases are the candidate's exon, and each the exon across does not share is one mismatch of the read
+against it: `log e_T = d_T · log[ε/(3(1 − ε))]`, `d_T` its junction mismatches. It is the candidate's own, so it is
+priced on every unit, unique or multimapper. Within the junction's microhomology `d = 0`, and the price has no step at
+`K` or at the microhomology's end. The index holds `x_i = y_i` for the first 32 bases on each side (the agreement) and
+the microhomology to 255; a base past both counts as not shared, by which point the read has paid a mismatch already.
+Reading `r_i = y_i` is exact for a hit whose `NM` is 0; a mismatch the aligner wrote inside the overhang errs against
+the candidate. Overhang no exon reads across (past a transcript's ends, an intron a block spans or lies inside) keeps
+`overhang_alpha`. At `ε = 0` a candidate with a junction mismatch is no candidate, as one with overhang is at
+`overhang_alpha = 0`.

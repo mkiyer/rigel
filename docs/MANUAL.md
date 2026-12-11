@@ -111,9 +111,11 @@ rigel -v quant ...       # -v / --verbose: DEBUG-level logging for any subcomman
 - **An `NM` tag on every record**, its edit distance (STAR writes it with `--outSAMattributes NH HI AS nM NM`). A
   multimapper's alignments are told apart by their sequence: each mismatch and each soft-clipped base priced at the
   library's own mismatch rate, which Rigel reads on its unique unspliced alignments (`summary.json`'s
-  `fragment_stats.mismatch_rate`). A record without `NM` reads as 0 edits, which can favor it over an alignment whose
-  mismatches are known, so such records are counted and warned of; records of one alignment that disagree on `NM` are
-  read with the largest
+  `fragment_stats.mismatch_rate`). The same rate prices a read that runs into an intron against the transcript that
+  splices it out. A record without `NM` reads as 0 edits, which can favor it over an alignment whose mismatches are
+  known, so such records are counted and warned of; a library with no `NM` at all reads as one with no mismatch, where
+  a transcript whose next exon disagrees with such a read is no candidate for it. Records of one alignment that
+  disagree on `NM` are read with the largest
 - **A splice-junction strand tag, for a stranded library** (`XS` from HISAT2, or from STAR with
   `--outSAMstrandField intronMotif`; `ts` from minimap2). Without one no junction trains the strand model
   and the library is quantified as unstranded; `--sj-strand-tag auto` reads whichever tag each spliced record
@@ -260,7 +262,7 @@ Every flag is also documented by `rigel <subcommand> --help`.
 | `--calib-refit-iters N` | `3` | Number of times calibration re-solves after refitting its population gDNA prior. `0` gives the prior-free first solve only, and with it no capture correction: no gDNA landscape is fitted, so every capture efficiency is 1. |
 | `--sweep-block-slots N` | `1000` | Calibration's working set: the chain is solved one locus block at a time, the pieces between intergenic regions merged up to this many slots per block. Performance only — the answer is the same for every value; smaller blocks use less memory per sweep. |
 | `--intron-departure-prior E` | `0.01` | The intron abundance model's departure prior, strictly between 0 and 1: the probability that a region's gDNA is not at the intergenic background. It caps how far the background can argue against an intron's own strand evidence, and keeps a region the background cannot explain from setting it. A stranded library measures its introns' own value, with `E` as the prior's centre; an unstranded library uses `E`. Raising it toward 1 turns the model off. |
-| `--overhang-alpha A` | `0.1` | Per-base overhang penalty in `[0,1]`. `0` = hard gate, `1` = no penalty. |
+| `--overhang-alpha A` | `0.1` | Per-base overhang penalty in `[0,1]` for a read's bases that no exon across a junction reads: past a transcript's ends, or in an intron the read spans or lies inside. `0` = hard gate, `1` = no penalty. A read that runs into an intron from an exon is priced at the library's own mismatch rate instead: each base the exon across the junction does not share costs the transcript one mismatch. |
 | `--pruning-min-posterior P` | `1e-4` | Minimum posterior for candidate pruning, in [0, 1), against the best candidate at the same alignment (a multimapper's alignments are pruned each on its own, so every one stays in the EM). Lower keeps more candidates; `0` disables pruning. |
 | `--intron-overhang-tolerance K` | `3` | Intron-overhang tolerance (bp) at annotated introns: how many bases an aligned read end may lie inside an intron, at the edge of a gap the reads did not sequence or at a fragment's outer end, as when an aligner runs a read a base or two across a splice site. An annotated intron in an unsequenced gap may overlap up to K aligned bases at either end and still count as lying in the gap, and a transcript is contradicted only by an intron holding more than K aligned bases. Along a witness transcript it decides whether two mates are one molecule; it also shapes the candidates' lengths and the gap hypotheses calibration arbitrates, so it changes calibration's tally. Junctions are matched exactly. |
 | `--emit-locus-stats` / `--no-emit-locus-stats` | off | Write per-locus EM convergence profiling (iteration counts, timing, equivalence-class stats) to `locus_stats.feather` |

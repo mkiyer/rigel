@@ -88,6 +88,8 @@ class _Chunk:
         self.t_indices = np.array(flat_t, dtype=np.int32)
         self.frag_lengths = np.array(flat_fl, dtype=np.int32)
         self.exon_bp = np.array(flat_exon, dtype=np.uint16)
+        # no mock fragment runs into an intron from an exon
+        self.junction_mismatches = np.zeros(len(flat_t), dtype=np.uint16)
 
     def to_scoring_arrays(self):
         dtypes = dict(
@@ -95,6 +97,7 @@ class _Chunk:
             t_indices=np.int32,
             frag_lengths=np.int32,
             exon_bp=np.uint16,
+            junction_mismatches=np.uint16,
             splice_type=np.uint8,
             align_strand=np.uint8,
             fragment_classes=np.uint8,

@@ -59,13 +59,14 @@ public:
                              const std::vector<int32_t>& tset_data, const std::vector<int32_t>& tset_offsets);
 
     /// The annotated junctions, keyed by (ref, start, end, strand), each with the transcripts holding it, CSR, and its
-    /// microhomology on either side (`rigel.index.junction_microhomology`). A junction on a reference `set_ref_names`
-    /// did not install is an index defect, and throws.
+    /// microhomology and agreement on either side (`rigel.index.junction_microhomology`). A junction on a reference
+    /// `set_ref_names` did not install is an index defect, and throws.
     void build_sj_map(const std::vector<std::string>& refs, const std::vector<int32_t>& starts,
                       const std::vector<int32_t>& ends, const std::vector<int32_t>& strands,
                       const std::vector<int32_t>& tset_data, const std::vector<int32_t>& tset_offsets,
                       const std::vector<int32_t>& microhomology_left,
-                      const std::vector<int32_t>& microhomology_right);
+                      const std::vector<int32_t>& microhomology_right,
+                      const std::vector<uint32_t>& agreement_left, const std::vector<uint32_t>& agreement_right);
 
     /// Each transcript's exons, CSR: its introns, for its path through a fragment's gaps and its length.
     void build_exon_index(const std::vector<int32_t>& offsets, const std::vector<int32_t>& starts,
@@ -147,13 +148,26 @@ private:
     bool in_exon_index(int32_t t) const { return t >= 0 && static_cast<size_t>(t) + 1 < exon_offsets_.size(); }
     TranscriptIntrons introns_of(int32_t t) const;
 
-    /// The bases of block [bs, be) inside transcript ``t``'s intron [s, e) that are exonic for ``t``: the block reaches
-    /// m bases in from one exon, within the junction's microhomology on that side, so they are the m bases across the
-    /// intron. 0 otherwise.
-    int32_t microhomology_credit(int32_t t, int32_t ref_id, int32_t s, int32_t e, int32_t bs, int32_t be) const;
+    /// How an aligned block enters one of a transcript's introns (`intron_entry`): ``depth``, the bases it reaches in
+    /// from one of the transcript's exons, 0 when it reaches in from neither (it spans the intron, or lies inside it);
+    /// and that side's microhomology and agreement. The transcript's molecule is spliced there, so for it the entered
+    /// bases are the exon's across the junction.
+    struct IntronEntry {
+        int32_t depth = 0;
+        int32_t microhomology = 0;
+        uint32_t agreement = 0;
+
+        /// Every entered base is, base for base, the exon's across: the block proves nothing about the splice.
+        bool within_microhomology() const { return depth > 0 && depth <= microhomology; }
+        /// The entered bases the exon across does not share, each a mismatch of the read against the transcript:
+        /// read off the agreement for the bases it holds, and past them each base the microhomology does not reach.
+        int32_t mismatches() const;
+    };
+    /// How block [bs, be) enters transcript ``t``'s intron [s, e) (`IntronEntry`).
+    IntronEntry intron_entry(int32_t t, int32_t ref_id, int32_t s, int32_t e, int32_t bs, int32_t be) const;
     /// Does transcript ``t`` contradict the alignment? True when one of its introns overlaps the interior of an aligned
-    /// block by more than K bases that are not exonic by its microhomology: the read has bases there, so the molecule
-    /// cannot have spliced them out. Without ``microhomology``, no base is exonic by it.
+    /// block by more than K bases, unless the block enters it within its microhomology: the read has bases there, so
+    /// the molecule cannot have spliced them out. Without ``microhomology``, by K bases alone.
     bool transcript_contradicts_blocks(int32_t t, int32_t ref_id,
                                        const std::vector<std::pair<int32_t, int32_t>>& blocks, int32_t K,
                                        bool microhomology = true) const;
@@ -198,14 +212,19 @@ private:
     std::vector<int32_t> t_set_data_;
     std::vector<int32_t> t_set_offsets_;
 
-    // The annotated junctions: each key's slice of sj_map_data_ and its microhomology
+    // The annotated junctions: each key's slice of sj_map_data_, and its microhomology and agreement on either side
     struct SJEntry {
         int32_t offset;
         int32_t count;
         int32_t microhomology_left;
         int32_t microhomology_right;
+        uint32_t agreement_left;
+        uint32_t agreement_right;
     };
     const SJEntry* sj_entry(int32_t ref_id, int32_t start, int32_t end, int32_t strand) const;
+    /// The junction as `sj_lookup_into` matches it: on its strand, or with no definite strand on either; null when
+    /// the index does not hold it.
+    const SJEntry* junction(int32_t ref_id, int32_t start, int32_t end, int32_t strand) const;
     std::unordered_map<SJKey, SJEntry, SJKeyHash> sj_map_;
     std::vector<int32_t> sj_map_data_;
 

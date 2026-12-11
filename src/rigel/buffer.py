@@ -59,6 +59,7 @@ _CANDIDATE_ARRAYS = {
     "t_inds": ("t_indices", np.int32),
     "frag_lengths": ("frag_lengths", np.int32),
     "exon_bp": ("exon_bp", np.uint16),
+    "junction_mismatches": ("junction_mismatches", np.uint16),
 }
 
 #: A multimapper's place masses, CSR over rows (``place_offsets``), by the column each is spilled as, with their
@@ -79,7 +80,7 @@ class FinalizedChunk:
 
     * ``frag_id`` is int64, for BAMs with more than 2 billion fragments;
     * ``t_offsets`` and ``t_indices`` are int32, so a chunk holds at most ~2.1 billion candidate entries;
-    * per-candidate exon overlap bases and ``read_length`` are uint16, guarded at native append;
+    * per-candidate exon overlap bases, junction mismatches and ``read_length`` are uint16, guarded at native append;
     * fragment lengths are int32: a transcript-space length on a long intron-spanning candidate can exceed 65535.
     """
 
@@ -90,6 +91,7 @@ class FinalizedChunk:
     t_indices: np.ndarray  # int32[M_t]
     frag_lengths: np.ndarray  # int32[M_t]  (parallel to t_indices, -1 = missing)
     exon_bp: np.ndarray  # uint16[M_t]  (parallel to t_indices)
+    junction_mismatches: np.ndarray  # uint16[M_t]  (parallel to t_indices)
     ambig_strand: np.ndarray  # uint8[N]
     frag_id: np.ndarray  # int64[N]
     read_length: np.ndarray  # uint16[N]
@@ -163,6 +165,7 @@ class FinalizedChunk:
             "t_indices": self.t_indices,
             "frag_lengths": self.frag_lengths,
             "exon_bp": self.exon_bp,
+            "junction_mismatches": self.junction_mismatches,
             "splice_type": self.splice_type,
             "align_strand": self.align_strand,
             "fragment_classes": self.fragment_classes,

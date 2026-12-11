@@ -5,10 +5,13 @@ through the C++ ``FragmentResolver`` on indexes built from GTF strings.
 """
 
 import textwrap
+from pathlib import Path
 
+import pandas as pd
 import pytest
 from _index_builder import build_test_index
 
+from rigel.index import SJ_FEATHER
 from rigel.types import Strand
 from rigel.splice import SpliceType
 from _resolution_reference import (
@@ -187,10 +190,16 @@ class TestOverlapProfileViaResolve:
         result = resolve_fragment(frag, overlap_index)
         assert result is not None
         assert result.read_length == 40
-        # t_two_exon: exon(100-200) covers 180-200=20bp
-        assert result.exon_bp[tm["t_two_exon"]] == 20
-        # t_one_left: exon(100-200) covers 180-200=20bp
+        # t_two_exon: exon(100-200) covers 180-200=20bp, and the block's 20 bases into its intron (200,350) are, for
+        # it, its next exon's. The structural genome's 150-base intron shares no base with the exon across (a length
+        # not divisible by 4 in ACGT repeated), so all 20 are its junction mismatches
+        sj = pd.read_feather(Path(overlap_index.index_dir) / SJ_FEATHER)
+        assert set(sj.loc[(sj["start"] == 200) & (sj["end"] == 350), "agreement_right"]) == {0}
+        assert result.exon_bp[tm["t_two_exon"]] == 40
+        assert result.junction_mismatches[tm["t_two_exon"]] == 20
+        # t_one_left: exon(100-200) covers 180-200=20bp, and has no intron: the rest is its overhang
         assert result.exon_bp[tm["t_one_left"]] == 20
+        assert result.junction_mismatches[tm["t_one_left"]] == 0
 
     def test_multi_block_overlap_sums(self, overlap_index):
         """Two exon blocks accumulate exon overlap: 50+50=100bp for t_two_exon."""
