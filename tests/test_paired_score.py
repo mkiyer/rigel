@@ -164,7 +164,7 @@ def _plant_capture(monkeypatch):
     inner = calibrate._capture_fields
 
     def planted(*args, **kwargs):
-        fields = inner(*args, **kwargs)
+        fields, reading = inner(*args, **kwargs)
         eff = np.array(fields["gdna_capture_efficiency_region"], dtype=np.float64)
         eff[: eff.size // 2] = 3.0
         return dict(
@@ -172,7 +172,7 @@ def _plant_capture(monkeypatch):
             gdna_capture_efficiency_region=eff,
             gdna_capture_saturation=3.0,
             gdna_capture_weight=1.0,
-        )
+        ), reading
 
     monkeypatch.setattr(calibrate, "_capture_fields", planted)
 

@@ -287,6 +287,7 @@ def calibrate_condition(index, region_arrays, panel_dir: Path, condition: str, c
 def oracle_gdna_result(cal, region_arrays, panel_dir: Path, condition: str, inputs: dict):
     """The same result with the ruler's gDNA masses replaced by the certified truth per object, read by the
     shipped reader on exact zero-variance truth counts: the ideal witness, with no estimator noise."""
+    from rigel.calibration.effective_length import observable_cut_shares
     from rigel.config import CONSTANTS
 
     truth = sibling("_oracle_arms.py").certified_gdna(panel_dir / "oracle_cache" / condition, inputs["scan_provenance"])
@@ -306,7 +307,7 @@ def oracle_gdna_result(cal, region_arrays, panel_dir: Path, condition: str, inpu
         if ig_support > 0.0 and ig_count >= CONSTANTS.calibration.background_rate_shape
         else None
     )
-    reading, _ = fit_capture_reading(
+    reading = fit_capture_reading(
         region_arrays.signature,
         m_reg,
         S,
@@ -317,6 +318,7 @@ def oracle_gdna_result(cal, region_arrays, panel_dir: Path, condition: str, inpu
         obs_bnd,
         np.zeros_like(m_bnd, dtype=np.float64),
         ref_id=region_arrays.ref_id,
+        boundary_conserved_share=observable_cut_shares(region_arrays, inputs["gdna_fl_pmf"]),
     )
     return dataclasses.replace(
         cal,

@@ -173,10 +173,10 @@ class CalibrationResult:
     #: intergenic background rate — decoupled from whether a capture field was fitted. ``None`` when the genome carries
     #: no intergenic opportunity or fewer than half a deconvolved intergenic gDNA fragment; otherwise positive and finite.
     gdna_bulk_density: float | None
-    #: The weight the capture reading is raised to, in [0, 1]: the product of the within-locus exon-vs-intron
-    #: evidence gate (with Satterthwaite Student-t Vuong-BIC fallback when fewer than two paired loci exist) and
-    #: shifted-geometric-mean non-singleton genic visibility (`capture_efficiency.fit_capture_reading`). 1 keeps the
-    #: reader's answer, 0 claims no capture anywhere (and then saturation and every efficiency are exactly 1).
+    #: The weight the capture reading is raised to, in [0, 1]: the chance that a read-carrying genic region shows two
+    #: gDNA fragments, times the odds, held at 1, that an RNA fragment in an exon is there because of the capture the
+    #: gDNA claims (`capture_efficiency.fit_capture_reading`). 1 keeps the reader's answer, 0 claims no capture
+    #: anywhere (and then saturation and every efficiency are exactly 1).
     gdna_capture_weight: float
     #: The capture reader's saturated level in canonical uncaptured-baseline units (uncaptured background = ``1.0``):
     #: finite and at least ``1.0``, and ``1.0`` when capture is flat. It directly equals the physical fold enrichment
@@ -184,15 +184,14 @@ class CalibrationResult:
     #: (`capture_eff_length.fit_junction_cap`).
     gdna_capture_saturation: float
     #: float64[n_regions]: each region's capture efficiency in canonical uncaptured-baseline units
-    #: (``exp(w · (E[log ρ | k, S] − log ρ_bg))`` under the continuous NPMLE prior,
-    #: `capture_efficiency.fit_capture_reading`), raised to ``gdna_capture_weight``. Uncaptured regions sit near ``1.0``
-    #: and captured regions up to ``gdna_capture_saturation``. Exactly ``1.0`` everywhere when
-    #: ``gdna_capture_weight == 0``.
+    #: (`capture_efficiency.fit_capture_reading`): its own captured level over the background, moved toward 1 by how
+    #: well the background explains its count, and raised to ``gdna_capture_weight``. A region whose count is inside
+    #: the background's own spread reads exactly ``1.0``. Exactly ``1.0`` everywhere when ``gdna_capture_weight == 0``.
     gdna_capture_efficiency_region: np.ndarray
     #: float64[n_boundaries]: each boundary's capture efficiency, from its crossing count on its crossing support under
-    #: the exposure-balanced region+boundary prior, in the same canonical uncaptured-baseline units and at the same
-    #: weight. The ruler and the locus prior price every conserved boundary share at it, and the ruler prices a junction
-    #: from the efficiencies beside it (`capture_eff_length`).
+    #: the same two regimes, in the same canonical uncaptured-baseline units and at the same weight. The ruler and the
+    #: locus prior price every conserved boundary share at it, and the ruler prices a junction from the efficiencies
+    #: beside it (`capture_eff_length`).
     gdna_capture_efficiency_boundary: np.ndarray
     #: bool[n_regions]: whether each region had positive readout opportunity when the capture field was read.
     #: Unresolved regions publish exact canonical neutral ``1.0``; ``rna_captured_fraction`` excludes them so

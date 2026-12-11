@@ -40,18 +40,12 @@ BROKEN = {
         "located_var": 0.0,
         "degenerate_span_decades": 0.0,
         "min_neighbours": 0,
-        "npmle_kkt_tolerance": 0.0,
-        "npmle_max_outer_steps": 0,
-        "npmle_simplex_weight": 0.0,
-        "npmle_armijo_slope": 1.0,
-        "npmle_line_search_shrink": 1.0,
-        "npmle_line_search_floor": 0.0,
-        "npmle_degenerate_rel_tol": 0.0,
-        "npmle_em_refine_steps": -1,
-        "npmle_negbin_max_log_shape": -10.0,
-        "npmle_negbin_newton_steps": 0,
-        "npmle_negbin_newton_tol": 0.0,
-        "capture_profile_grid_points": 1,
+        "capture_fit_tolerance": 0.0,
+        "capture_fit_max_steps": 1,
+        "capture_level_grid_points": 1,
+        "capture_background_max_log_dispersion": -10.0,
+        "capture_background_newton_steps": 0,
+        "capture_background_newton_tol": 0.0,
     },
     "calibration": {
         "min_training_regions": 0,
@@ -180,6 +174,10 @@ DEFINITIONS = {
         "calibration/effective_length.py",
         "UNBOUNDED_REACH",
     ),  # the finite stand-in for an unbounded reach
+    (
+        "calibration/capture_efficiency.py",
+        "_LOG_GAMMA_SIZE_LIMIT",
+    ),  # 1/√eps, float64's own: the size past which a difference of two log-gammas keeps no digit
     (
         "sim/genome.py",
         "_BYTE_COMPLEMENT",

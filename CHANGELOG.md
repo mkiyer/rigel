@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### The capture reader reads each object from its own gDNA (#118)
+
+The capture reader is replaced by a smaller one. The junction rule, the junction cap and the length tables are
+unchanged.
+
+- **What it is.** The library's gDNA is fitted as two regimes, an uncaptured background and captured levels above it.
+  If one dispersed background explains the library as well, no capture is read. Otherwise each region and boundary
+  keeps an efficiency of exactly 1 unless its own gDNA count favours capture, and moves toward its own captured level
+  continuously as that evidence grows. Every departure is then tempered by two library weights: whether gDNA is
+  measurable where the reads are, and whether the capture the gDNA claims accounts for the library's RNA.
+- **What goes.** The Poisson-mixture NPMLE solver, the within-locus exon-against-intron gate, the second boundary
+  fit and the intron-median baseline: 1,770 lines of `src/` out and 652 in. Seven solver constants are deleted and one
+  is added (the fit's step budget). No object borrows from its neighbours.
+- **`gdna_capture_weight` changes meaning** in `summary.json`: it is the product of the two library weights.
+- **Measured on 55 simulated libraries, in fragments.** On 53 the new reader and the old agree: no gDNA pool total
+  moves by more than 1,000 fragments. On the 10-gene and 50-gene panels, which the old gate read at a weight of 0 and
+  0.35, gDNA called RNA falls from 145,429 fragments to 24,372 of 1,000,000 and gene error falls 6,000, while
+  transcript error rises 280,000, all of it on the 10-gene panel. Over the 50 in-scope libraries gene absolute error
+  is 2,527,930 where it was 2,547,614, and transcript absolute error 18,340,735 where it was 17,926,175.
+- **Its costs,** to be stated in `docs/MANUAL.md` with the release: with no gDNA no capture is read, and transcripts
+  under capture are as wrong as without a capture model while genes hold; a panel whose targets hold under half of the
+  library's RNA is read at a reduced weight; at 5 % gDNA under capture transcript error is 22,000 to 35,000 fragments
+  higher than before (of 10 million), which is the junction cap's handling of short exon regions (#119); the fit runs
+  to convergence and takes one to two minutes on a 10-million-fragment library on one thread.
+
 ### Performance & deep-library memory
 
 A deep library now fits in memory, and the default sampled assignment finishes on it. Indexes built by 0.8.x are read

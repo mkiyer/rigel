@@ -311,7 +311,7 @@ def test_a_failed_later_refit_keeps_the_landscape_the_final_solve_ran_under(
     sweep_inputs, monkeypatch
 ):
     """When a later refit fits no landscape, the final belief was still solved under the previous one, so the result
-    carries that landscape: the capture reader reads it and the result publishes its bulk. Overwriting it with the
+    carries that landscape: the capture reader runs and the result publishes its bulk. Overwriting it with the
     failed fit's ``None`` would skip the reader and publish every efficiency 1 and no bulk for a belief solved under a
     landscape, silently losing the capture correction.
     """
@@ -327,9 +327,9 @@ def test_a_failed_later_refit_keeps_the_landscape_the_final_solve_ran_under(
         return out
 
     def read_spy(*a, **k):
-        reading, npmle = orig_read(*a, **k)
-        reads.append((reading, npmle))
-        return reading, npmle
+        reading = orig_read(*a, **k)
+        reads.append(reading)
+        return reading
 
     monkeypatch.setattr(CAL, "fit_landscape", first_fit_then_none)
     monkeypatch.setattr(CAL, "fit_capture_reading", read_spy)
@@ -346,10 +346,9 @@ def test_a_failed_later_refit_keeps_the_landscape_the_final_solve_ran_under(
     assert diagnostics.landscape is fits[0], (
         "the final solve kept the previous refit's landscape instead of overwriting with None"
     )
-    assert len(reads) == 1 and reads[0][1] is diagnostics.capture_npmle, (
-        "the capture reader ran on the post-solve NPMLE because the final solve's landscape survived"
+    assert len(reads) == 1 and diagnostics.capture_reading is reads[0], (
+        "the capture reader ran because the final solve's landscape survived"
     )
-    assert diagnostics.capture_reading is reads[0][0]
     assert res.gdna_bulk_density is not None
 
 
@@ -395,8 +394,7 @@ def test_the_result_publishes_the_capture_reading_decoupled_from_intergenic_bulk
         **sweep_inputs["calibrate_kw"],
     )
     assert len(reads) == 1, "the reader runs once"
-    reading, npmle = reads[0]
-    assert diagnostics.capture_npmle is npmle
+    reading = reads[0]
     assert diagnostics.capture_reading is reading
     ra = sweep_inputs["calibrate_kw"]["region_arrays"]
     ig = (coarse_type_array(ra.signature) == int(RegionType.INTERGENIC)) & (
@@ -419,12 +417,15 @@ def test_the_result_publishes_the_capture_reading_decoupled_from_intergenic_bulk
         saturation=16.0,
         weight=0.5,
         anchor=1e-3,
-        evidence_weight=0.8,
         visibility_weight=0.625,
-        robust_llr=100.0,
-        effective_info_regions=50.0,
+        rna_share=0.8,
+        captured_share=0.25,
+        background_size=2.0,
+        n_steps=50,
+        converged=True,
+        reason="",
     )
-    monkeypatch.setattr(CAL, "fit_capture_reading", lambda *a, **k: (forced, None))
+    monkeypatch.setattr(CAL, "fit_capture_reading", lambda *a, **k: forced)
     res2 = CAL.calibrate(
         payload=sweep_inputs["payload"],
         config=CalibrationConfig(calib_refit_iters=1),
@@ -437,12 +438,11 @@ def test_the_result_publishes_the_capture_reading_decoupled_from_intergenic_bulk
     np.testing.assert_array_equal(res2.gdna_capture_resolved_region, True)
 
 
-def test_calibrate_decouples_intergenic_absence_from_capture_and_logs_flat_npmle(
+def test_calibrate_decouples_intergenic_absence_from_capture_and_logs_the_flat_reason(
     sweep_inputs, monkeypatch, caplog
 ):
     """Without intergenic sequence ``gdna_bulk_density`` is ``None`` while the genic capture reader still runs;
-    when the reader returns weight 0 with no NPMLE, ``calibrate`` publishes flat 1 fields and logs the exact
-    diagnostic reason."""
+    when the reader returns weight 0, ``calibrate`` publishes flat 1 fields and logs the reader's own reason."""
     import dataclasses
     import logging
 
@@ -481,23 +481,26 @@ def test_calibrate_decouples_intergenic_absence_from_capture_and_logs_flat_npmle
         saturation=1.0,
         weight=0.0,
         anchor=0.0,
-        evidence_weight=0.0,
         visibility_weight=0.0,
-        robust_llr=0.0,
-        effective_info_regions=0.0,
+        rna_share=0.0,
+        captured_share=0.0,
+        background_size=np.inf,
+        n_steps=0,
+        converged=True,
+        reason="a reason only this reading gives",
     )
-    monkeypatch.setattr(CAL, "fit_capture_reading", lambda *a, **k: (flat, None))
+    monkeypatch.setattr(CAL, "fit_capture_reading", lambda *a, **k: flat)
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="rigel.calibration.calibrate"):
-        res_no_npmle = CAL.calibrate(
+        res_flat = CAL.calibrate(
             payload=sweep_inputs["payload"],
             config=CalibrationConfig(calib_refit_iters=1),
             **sweep_inputs["calibrate_kw"],
         )
-    assert res_no_npmle.gdna_capture_weight == 0.0
-    assert res_no_npmle.gdna_capture_saturation == 1.0
-    np.testing.assert_array_equal(res_no_npmle.gdna_capture_efficiency_region, 1.0)
-    assert "insufficient deconvolved gDNA to fit the capture mixture" in caplog.text
+    assert res_flat.gdna_capture_weight == 0.0
+    assert res_flat.gdna_capture_saturation == 1.0
+    np.testing.assert_array_equal(res_flat.gdna_capture_efficiency_region, 1.0)
+    assert "no capture reading (a reason only this reading gives)" in caplog.text
 
 
 def test_intergenic_bulk_density_threshold_is_decoupled_from_exonic_bookings(

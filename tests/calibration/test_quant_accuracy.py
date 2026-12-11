@@ -639,8 +639,11 @@ def test_the_no_capture_arm_replaces_the_readers_answer_and_nothing_else(monkeyp
     """The arm's wrapper sits on the one place the result takes its capture reading. A reading with capture in it (a
     saturated level of 50, efficiencies of 7 and 3) comes out as no capture at all: every efficiency exactly 1 and the
     saturated level 1, with calibration's bulk density kept, since the bulk is not the reader's answer about capture.
-    After ``restore`` the reading is the reader's again."""
+    The reading returned beside the fields, which the diagnostics and the log carry, is the same flat one and says the
+    arm made it. After ``restore`` the reading is the reader's again."""
     import importlib
+
+    from rigel.calibration.capture_efficiency import CaptureReading
 
     CALIBRATE = importlib.import_module("rigel.calibration.calibrate")
     read = dict(
@@ -651,10 +654,25 @@ def test_the_no_capture_arm_replaces_the_readers_answer_and_nothing_else(monkeyp
         gdna_capture_efficiency_boundary=np.array([3.0, 0.5]),
         gdna_capture_resolved_region=np.array([True, True, True]),
     )
-    monkeypatch.setattr(CALIBRATE, "_capture_fields", lambda *a, **k: dict(read))
+    reading = CaptureReading(
+        efficiency_region=read["gdna_capture_efficiency_region"],
+        efficiency_boundary=read["gdna_capture_efficiency_boundary"],
+        resolved_region=read["gdna_capture_resolved_region"],
+        saturation=50.0,
+        weight=0.9,
+        anchor=1e-4,
+        visibility_weight=0.9,
+        rna_share=0.75,
+        captured_share=0.25,
+        background_size=np.inf,
+        n_steps=10,
+        converged=True,
+        reason="",
+    )
+    monkeypatch.setattr(CALIBRATE, "_capture_fields", lambda *a, **k: (dict(read), reading))
     restore, fired = qa.install_no_capture()
     try:
-        got = CALIBRATE._capture_fields()
+        got, got_reading = CALIBRATE._capture_fields()
     finally:
         restore()
     assert fired["n"] == 1
@@ -664,9 +682,23 @@ def test_the_no_capture_arm_replaces_the_readers_answer_and_nothing_else(monkeyp
     np.testing.assert_array_equal(got["gdna_capture_efficiency_region"], np.ones(3))
     np.testing.assert_array_equal(got["gdna_capture_efficiency_boundary"], np.ones(2))
     np.testing.assert_array_equal(got["gdna_capture_resolved_region"], np.zeros(3, dtype=bool))
-    assert CALIBRATE._capture_fields()["gdna_capture_saturation"] == 50.0, (
+    assert got_reading.weight == 0.0 and got_reading.saturation == 1.0
+    assert got_reading.efficiency_region is got["gdna_capture_efficiency_region"]
+    assert got_reading.efficiency_boundary is got["gdna_capture_efficiency_boundary"]
+    assert got_reading.resolved_region is got["gdna_capture_resolved_region"]
+    assert "no_capture" in got_reading.reason and got_reading.anchor == 1e-4
+    assert CALIBRATE._capture_fields()[0]["gdna_capture_saturation"] == 50.0, (
         "restore left the wrapper installed"
     )
+
+    # a solve with no landscape has no reading, and the arm invents none
+    monkeypatch.setattr(CALIBRATE, "_capture_fields", lambda *a, **k: (dict(read), None))
+    restore, _ = qa.install_no_capture()
+    try:
+        got, got_reading = CALIBRATE._capture_fields()
+    finally:
+        restore()
+    assert got["gdna_capture_weight"] == 0.0 and got_reading is None
 
 
 def test_the_no_capture_arm_reaches_the_result_and_its_guard_refuses_one_it_did_not(toy):

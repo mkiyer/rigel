@@ -300,7 +300,7 @@ def test_capture_reader_sanitizes_negative_and_nonfinite_inputs():
     sig = np.full(6, BIT_EXON_POS, dtype=np.uint8)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        reading, _ = fit_capture_reading(
+        reading = fit_capture_reading(
             sig,
             np.array([-1.0, np.nan, np.inf, 10.0, 10.0, 100.0]),
             np.array([100.0, 100.0, 100.0, -10.0, 100.0, 100.0]),
@@ -310,6 +310,9 @@ def test_capture_reader_sanitizes_negative_and_nonfinite_inputs():
             np.array([10.0, np.inf]),
             np.array([1.0, -1.0]),
             np.array([0.0, np.inf]),
+            # three regions on one reference hold the two boundaries; the rest stand alone
+            ref_id=np.array([0, 0, 0, 1, 2, 3], dtype=np.int32),
+            boundary_conserved_share=np.array([10.0, 10.0]),
         )
     assert np.all(np.isfinite(reading.efficiency_region)) and np.all(reading.efficiency_region > 0)
     assert np.all(np.isfinite(reading.efficiency_boundary)) and np.all(

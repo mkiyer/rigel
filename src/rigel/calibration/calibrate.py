@@ -19,8 +19,8 @@ module below it. An object's composition has three sources: the binomial strand 
          each annotation class's share of objects that hold RNA is fitted, and the final sweep solves under it
       -> chain_region_deconv, chain_boundary_deconv: per-object gDNA / RNA mass
       -> gdna_density_global: the library-average gDNA density (QC)
-      -> fit_capture_reading: each object's relative capture efficiency in canonical uncaptured-baseline units under the
-         genic post-solve NPMLE, weighted by the library evidence and local gDNA visibility (1 everywhere when flat)
+      -> fit_capture_reading: each object's capture efficiency in canonical uncaptured-baseline units under the genic
+         objects' two regimes, tempered by the library's gDNA visibility and RNA share (1 everywhere when flat)
 
 Gate: ``tests/calibration/test_calibrate.py``.
 """
@@ -38,7 +38,7 @@ from .diagnostics import CalibrationDiagnostics, SweepDiagnostics
 from .effective_length import observable_cut_shares
 from .gdna_density import BackgroundLaw, background_law
 from .intron_departure import DepartureFit, fit_departure_prior
-from .landscape import DensityLandscape, NpmleLandscape, fit_landscape
+from .landscape import DensityLandscape, fit_landscape
 from .lock_departure import LockFit, fit_lock_departure
 from .messages.silent import SilentPolicy
 from .messages.transfer import TransferPolicy
@@ -543,16 +543,16 @@ def _result(
     belief,
     landscape,
     gdna_fl_pmf: np.ndarray,
-) -> tuple[CalibrationResult, NpmleLandscape | None, CaptureReading | None, str | None]:
+) -> tuple[CalibrationResult, CaptureReading | None]:
     """Project the solved chain onto the two payload axes and publish the :class:`CalibrationResult` alongside the
-    capture NPMLE, capture reading, and any reason no capture correction was published."""
+    capture reading (``None`` when no gDNA landscape was fitted)."""
     n_regions, n_boundaries = int(substrate.n_regions), int(substrate.n_boundaries)
     regions = chain_region_deconv(s.chain, belief, substrate)
     boundaries = chain_boundary_deconv(s.chain, belief, substrate)
     region_eff = on_object_axis(s.chain, s.geometry.eff_gdna, REGION, n_regions)
     boundary_eff = on_object_axis(s.chain, s.geometry.eff_gdna, BOUNDARY, n_boundaries)
-    cap_info: dict = {}
-    cap_fields = _capture_fields(
+    cut_shares = observable_cut_shares(s.region_arrays, gdna_fl_pmf)
+    cap_fields, reading = _capture_fields(
         s,
         substrate,
         belief,
@@ -561,8 +561,7 @@ def _result(
         boundaries,
         region_eff,
         boundary_eff,
-        int(s.config.n_threads),
-        info=cap_info,
+        cut_shares,
     )
     return (
         CalibrationResult(
@@ -579,7 +578,7 @@ def _result(
             sj_dst_region=np.asarray(sj.dst_region, dtype=np.int64),
             gdna_region_eff_len=region_eff,
             gdna_boundary_eff_len=boundary_eff,
-            gdna_boundary_conserved_len=observable_cut_shares(s.region_arrays, gdna_fl_pmf),
+            gdna_boundary_conserved_len=cut_shares,
             # the simplex ψ solved, published per object; the masses above are the same answer with the
             # two RNA strands added together
             gdna_frac_region=regions.gdna_frac,
@@ -595,9 +594,7 @@ def _result(
             n_boundaries=n_boundaries,
             n_sj=int(substrate.n_sj),
         ),
-        cap_info.get("npmle"),
-        cap_info.get("reading"),
-        cap_info.get("reason"),
+        reading,
     )
 
 
@@ -653,22 +650,19 @@ def _capture_fields(
     boundaries: RegionDeconv,
     region_eff: np.ndarray,
     boundary_eff: np.ndarray,
-    n_threads: int,
-    *,
-    info: dict | None = None,
-) -> dict:
+    cut_shares: np.ndarray,
+) -> tuple[dict, CaptureReading | None]:
     """Publish the decoupled physical intergenic bulk density and the capture reading in uncaptured-baseline units.
 
     When no solve landscape was fitted (e.g. ``calib_refit_iters == 0``), capture correction is skipped and every
     efficiency and saturation are published as exact 1 with ``gdna_bulk_density=None``. Otherwise the intergenic bulk
     density and the capture reading are computed independently, so intergenic-free references publish active capture
-    with ``gdna_bulk_density=None``.
+    with ``gdna_bulk_density=None``. ``cut_shares`` is each boundary's conserved gDNA share
+    (:func:`~.effective_length.observable_cut_shares`).
     """
     n_regions = int(region_eff.shape[0])
     n_boundaries = int(boundary_eff.shape[0])
     if landscape is None:
-        if info is not None:
-            info["reason"] = "no gDNA landscape fitted"
         return dict(
             gdna_bulk_density=None,
             gdna_capture_weight=0.0,
@@ -676,7 +670,7 @@ def _capture_fields(
             gdna_capture_efficiency_region=np.ones(n_regions, dtype=np.float64),
             gdna_capture_efficiency_boundary=np.ones(n_boundaries, dtype=np.float64),
             gdna_capture_resolved_region=np.zeros(n_regions, dtype=bool),
-        )
+        ), None
 
     bulk, _bulk_reason = _intergenic_bulk_density(s.region_arrays, regions, region_eff)
     var_gdna_region = on_object_axis(s.chain, belief.var_gdna, REGION, n_regions, fill=np.inf)
@@ -686,7 +680,7 @@ def _capture_fields(
     obs_region = np.asarray(substrate.region_contained.count, dtype=np.float64).sum(axis=1)
     obs_boundary = np.asarray(substrate.boundary_unspliced.count, dtype=np.float64).sum(axis=1)
 
-    reading, npmle = fit_capture_reading(
+    reading = fit_capture_reading(
         s.region_arrays.signature,
         regions.gdna_mass,
         region_eff,
@@ -697,17 +691,8 @@ def _capture_fields(
         obs_boundary,
         var_gdna_boundary,
         ref_id=s.region_arrays.ref_id,
-        n_threads=n_threads,
+        boundary_conserved_share=cut_shares,
     )
-    if info is not None:
-        info["npmle"] = npmle
-        info["reading"] = reading
-        if reading.weight == 0.0:
-            info["reason"] = (
-                "insufficient deconvolved gDNA to fit the capture mixture"
-                if npmle is None
-                else "no capture heterogeneity detected"
-            )
     return dict(
         gdna_bulk_density=bulk,
         gdna_capture_weight=reading.weight,
@@ -715,7 +700,7 @@ def _capture_fields(
         gdna_capture_efficiency_region=reading.efficiency_region,
         gdna_capture_efficiency_boundary=reading.efficiency_boundary,
         gdna_capture_resolved_region=reading.resolved_region,
-    )
+    ), reading
 
 
 def _log_summary(
@@ -723,8 +708,7 @@ def _log_summary(
     strand: StrandBalance,
     substrate,
     sj,
-    npmle: NpmleLandscape | None,
-    no_capture_reason: str | None,
+    reading: CaptureReading | None,
 ) -> None:
     """Log the sizes, the density scalar, the strand model and the capture reading."""
     flux = np.asarray(substrate.sj.count, dtype=np.float64)
@@ -736,24 +720,24 @@ def _log_summary(
         logger.info(
             "calibration: no capture reading (%s) — every capture efficiency is 1, and effective lengths are not "
             "corrected for capture",
-            no_capture_reason or "disabled",
+            reading.reason if reading is not None else "no gDNA landscape fitted",
         )
-    elif npmle is not None:
+    elif reading is not None:
         bulk_str = (
             f"intergenic bulk {result.gdna_bulk_density:.3e} fragments/bp"
             if result.gdna_bulk_density is not None
             else "no intergenic bulk"
         )
         logger.info(
-            "calibration: capture enrichment %.4g× at weight %.4f "
-            "(%s; NPMLE: %d atoms, %d outer steps, KKT %.2e, %.2fs)",
+            "calibration: capture enrichment %.4g× at weight %.4f (%s; gDNA visibility %.4f, RNA share %.4f, "
+            "captured share %.4f, %d steps)",
             result.gdna_capture_saturation,
             result.gdna_capture_weight,
             bulk_str,
-            npmle.n_atoms,
-            npmle.n_outer,
-            npmle.kkt_gap,
-            npmle.seconds,
+            reading.visibility_weight,
+            reading.rna_share,
+            reading.captured_share,
+            reading.n_steps,
         )
     # the pipeline logs the axes and the density; the junctions' own sense fraction is logged here, beside κ
     logger.debug(
@@ -813,9 +797,7 @@ def calibrate(
         config,
     )
     belief, landscape = _solve(inputs, None if diagnostics is None else diagnostics.sweep)
-    result, npmle, cap_reading, no_capture_reason = _result(
-        inputs, substrate, sj, belief, landscape, gdna_fl_pmf
-    )
+    result, cap_reading = _result(inputs, substrate, sj, belief, landscape, gdna_fl_pmf)
     if diagnostics is not None:
         diagnostics.chain = inputs.chain
         diagnostics.geometry = inputs.geometry
@@ -825,13 +807,12 @@ def calibrate(
         diagnostics.region_arrays = region_arrays
         diagnostics.belief = belief
         diagnostics.landscape = landscape
-        diagnostics.capture_npmle = npmle
         diagnostics.capture_reading = cap_reading
         diagnostics.rna_sense_frac = inputs.strand.rna_sense_frac
         diagnostics.background = inputs.background
         diagnostics.departure = inputs.departure
         diagnostics.lock = inputs.lock
-    _log_summary(result, inputs.strand, substrate, sj, npmle, no_capture_reason)
+    _log_summary(result, inputs.strand, substrate, sj, cap_reading)
     return result
 
 

@@ -77,8 +77,9 @@ LAYERS: tuple[tuple[int, str, tuple[str, ...]], ...] = (
         # How dense a component is, and every fitted population prior.
         (
             "landscape",
-            # `capture_efficiency` is every region's and boundary's capture efficiency: a posterior under the
-            # landscape prior from the object's own deconvolved gDNA count, read by the ruler and the locus prior.
+            # `capture_efficiency` is every region's and boundary's capture efficiency: the object's own deconvolved
+            # gDNA count read against the library's two regimes, an uncaptured background and the captured levels
+            # above it. The ruler and the locus prior read it.
             "capture_efficiency",
             # `intron_departure` is the introns' departure prior ε for the library, from single-strand introns'
             # antisense counts under the background law (2) and the library's sense fraction (4).

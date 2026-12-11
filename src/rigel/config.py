@@ -611,7 +611,8 @@ class JunctionFitConstants:
 @dataclass(frozen=True)
 class LandscapeConstants:
     """The population gDNA-density landscape (:mod:`rigel.calibration.landscape`): its grid and kernel grouping, and
-    the modelling constants its fit was selected with.
+    the modelling constants its fit was selected with. The fit of the capture reader's law
+    (:mod:`rigel.calibration.capture_efficiency`) keeps its constants here too.
 
     ``knn_scale`` and ``reliability_sd_decades`` are selected against gDNA-shaped data and validated on that component
     only; a second caller inherits them and must say so in its results.
@@ -654,54 +655,37 @@ class LandscapeConstants:
     #: regions than k, every kernel spans the whole sample.
     min_neighbours: int = 2
 
-    # --- The Poisson-mixture NPMLE and continuous capture reader (``landscape``, ``capture_efficiency``) ---
+    # --- The capture reader's two-regime law (``capture_efficiency``) ---
 
-    #: Maximum KKT directional-derivative gap ``max_m (1/W) Σ w_i L_im / mix_i − 1`` across the grid at convergence.
-    #: By mixture concavity this bounds the per-region log-likelihood gap to ``1e-6`` nats, far below any measurable
-    #: shift in a posterior reading.
-    npmle_kkt_tolerance: float = 1e-6
+    #: The capture law's EM stops when one step changes its log-likelihood by less than this fraction of its size (of
+    #: 1 when the size is below 1). At 1e-8 no object's reading on the simulated panels moved more than 8 % over a
+    #: further 1,200 to 2,700 steps, where at 1e-6 up to a thousand objects of a low-gDNA library still moved more than
+    #: 5 %.
+    capture_fit_tolerance: float = 1e-8
 
-    #: Outer active-set support-expansion iterations of Wang's constrained Newton method before stopping, logging the
-    #: KKT gap as a warning and publishing the valid mixture iterate as-is.
-    npmle_max_outer_steps: int = 40
+    #: EM steps the capture law may take before it stops short of ``capture_fit_tolerance``. A budget, never the stop:
+    #: the mixture over captured levels converges slowly where its levels overlap (135 to 2,853 steps on the simulated
+    #: panels at the tolerance above), and reaching the budget is logged as a warning. A step is one pass over the
+    #: merged training rows.
+    capture_fit_max_steps: int = 16384
 
-    #: Lawson & Hanson equality-row weight ``ζ / √W`` enforcing ``1'π = 1`` in the restricted non-negative least-squares
-    #: Newton target before exact simplex normalisation; without the equality row ``π = 2g`` gives zero residual and a
-    #: void step.
-    npmle_simplex_weight: float = 1e3
+    #: Captured levels on the law's log grid, which runs from just above the background's own spread to the largest
+    #: fold any counted object shows; one grid step is also the log-scale width of the Gamma kernel about each level.
+    #: 64 is the value the reader was measured at on the simulated panels. It has not been swept.
+    capture_level_grid_points: int = 64
 
-    #: Armijo sufficient-ascent fraction on the mixture log-likelihood along the Newton search direction.
-    npmle_armijo_slope: float = 1e-4
+    #: The largest log dispersion ``log(1 / size)`` a single freely dispersed background, the library test's rival to
+    #: the two regimes, may take: the search over its negative binomial's dispersion stops at ``exp`` of this, a size
+    #: near ``6e-6``, where nearly all of a background's mass is at zero. The two regimes' own background is held at a
+    #: dispersion of 1 or less (a unimodal Gamma) and never reaches it.
+    capture_background_max_log_dispersion: float = 12.0
 
-    #: Step-halving factor of the Armijo backtracking line search ...
-    npmle_line_search_shrink: float = 0.5
+    #: Newton steps on the log rate, each held to one unit of it, at every dispersion a background's negative-binomial
+    #: fit tries ...
+    capture_background_newton_steps: int = 15
 
-    #: ... and the step floor below which backtracking stops and keeps the vertex-updated iterate.
-    npmle_line_search_floor: float = 1e-10
-
-    #: Relative empirical-rate spread below which all training regions share one rate and the NPMLE short-circuits to
-    #: a single degenerate atom (flat capture).
-    npmle_degenerate_rel_tol: float = 1e-15
-
-    #: Closed-form continuous EM atom-location refinement steps after the fixed-grid CNM solve so high-depth atoms
-    #: move off grid centres rather than paying fixed-mesh Poisson curvature loss against the continuous null.
-    npmle_em_refine_steps: int = 4
-
-    #: Symmetric log-shape bound ``±log r`` for the negative-binomial null profile search (``exp(±12)`` spans extreme
-    #: unimodal dispersion to indistinguishable from Poisson).
-    npmle_negbin_max_log_shape: float = 12.0
-
-    #: Maximum damped Newton steps on ``log μ`` inside each negative-binomial profile evaluation ...
-    npmle_negbin_newton_steps: int = 15
-
-    #: ... stopping once ``|Δ log μ|`` falls below this tolerance.
-    npmle_negbin_newton_tol: float = 1e-10
-
-    #: Uniform contrast grid points spanning ``(0, θ_max]`` (unioned with NPMLE contrast atoms) for the within-locus
-    #: 1-D profile-likelihood scan before bounded Brent refinement. Measured across a 224-cell genome-size, fold, and
-    #: fraction sweep: halving to 32, doubling to 128, and finer grids of 256 and 512 are all identical to 64 on all
-    #: 224 cells (max relative contrast difference ``< 1e-13``).
-    capture_profile_grid_points: int = 64
+    #: ... which stop once a step moves the log rate by no more than this.
+    capture_background_newton_tol: float = 1e-10
 
     def __post_init__(self) -> None:
         _check_ranges(
@@ -713,18 +697,12 @@ class LandscapeConstants:
             located_var=self.located_var > 0.0,
             degenerate_span_decades=self.degenerate_span_decades > 0.0,
             min_neighbours=self.min_neighbours >= 1,
-            npmle_kkt_tolerance=0.0 < self.npmle_kkt_tolerance < 1.0,
-            npmle_max_outer_steps=self.npmle_max_outer_steps >= 1,
-            npmle_simplex_weight=self.npmle_simplex_weight > 0.0,
-            npmle_armijo_slope=0.0 < self.npmle_armijo_slope < 1.0,
-            npmle_line_search_shrink=0.0 < self.npmle_line_search_shrink < 1.0,
-            npmle_line_search_floor=0.0 < self.npmle_line_search_floor < 1.0,
-            npmle_degenerate_rel_tol=0.0 < self.npmle_degenerate_rel_tol < 1.0,
-            npmle_em_refine_steps=self.npmle_em_refine_steps >= 0,
-            npmle_negbin_max_log_shape=self.npmle_negbin_max_log_shape > 0.0,
-            npmle_negbin_newton_steps=self.npmle_negbin_newton_steps >= 1,
-            npmle_negbin_newton_tol=0.0 < self.npmle_negbin_newton_tol < 1.0,
-            capture_profile_grid_points=self.capture_profile_grid_points >= 2,
+            capture_fit_tolerance=0.0 < self.capture_fit_tolerance < 1.0,
+            capture_fit_max_steps=self.capture_fit_max_steps >= 2,
+            capture_level_grid_points=self.capture_level_grid_points >= 2,
+            capture_background_max_log_dispersion=self.capture_background_max_log_dispersion > 0.0,
+            capture_background_newton_steps=self.capture_background_newton_steps >= 1,
+            capture_background_newton_tol=0.0 < self.capture_background_newton_tol < 1.0,
         )
 
 

@@ -600,10 +600,9 @@ def install_no_capture():
     fired = {"n": 0}
 
     def wrapper(*args, **kwargs):
-        fields = inner(*args, **kwargs)
+        fields, reading = inner(*args, **kwargs)
         fired["n"] += 1
-        return dict(
-            fields,
+        flat = dict(
             gdna_capture_weight=0.0,
             gdna_capture_saturation=1.0,
             gdna_capture_efficiency_region=np.ones_like(fields["gdna_capture_efficiency_region"]),
@@ -612,6 +611,18 @@ def install_no_capture():
                 fields["gdna_capture_efficiency_region"], dtype=bool
             ),
         )
+        if reading is not None:
+            # the reading the diagnostics and the log carry is the one the result publishes
+            reading = dataclasses.replace(
+                reading,
+                efficiency_region=flat["gdna_capture_efficiency_region"],
+                efficiency_boundary=flat["gdna_capture_efficiency_boundary"],
+                resolved_region=flat["gdna_capture_resolved_region"],
+                saturation=1.0,
+                weight=0.0,
+                reason="the no_capture arm reads every capture efficiency as 1",
+            )
+        return dict(fields, **flat), reading
 
     CALIBRATE._capture_fields = wrapper
 
