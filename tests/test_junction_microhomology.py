@@ -1,0 +1,1000 @@
+"""When an alignment proves splicing: a junction's microhomology, read from the genome.
+
+Take an annotated intron [s, e). Its microhomology on the right, h_R, is the longest run with genome[s + i] ==
+genome[e + i]: the intron's first bases against exon 2's. On the left, h_L, the longest with genome[s - 1 - i] ==
+genome[e - 1 - i]: exon 1's last bases against the intron's last. A read whose block beyond the junction spans k <= h
+reference bases on that side is, base for base, also an unspliced read running k bases into the intron, so it proves
+no splice. Only the part of a microhomology inside its intron counts: a block that reaches the far exon is no longer
+the intron's.
+- the scan reads such a hit unspliced when the molecule allows it: one kept block per mate, every other a terminal
+  block within its junction's microhomology, the result one molecule along the genome (inward, no longer than the
+  longest fragment) that leaves some of each junction's intron unread. A fragment with any evidenced junction was
+  spliced, and stays so;
+- hits of one template that then read alike (the aligner's two readings) are one hit: a spliced hit over the
+  unspliced reading of it, the aligner's own reading over Rigel's, else the fewer mismatches and clipped bases;
+- a proven splice keeps out the aligner's twin stopped short of it when every molecule the twin can be splices that
+  junction too: the twin's other mate crosses it, or the pair rule joins the twin only through transcripts that hold
+  it; anywhere else both readings stay, for the EM to weigh;
+- any block reaching from an exon within a candidate's microhomology has those bases exonic for that candidate, at no
+  price, so both readings resolve alike.
+
+The genome is random but for planted runs, each checked against the definition. The transcripts, 0-based half-open:
+- tA (+): [1000,1300) [1500,1800); its intron [1300,1500) has h_L 3, h_R 4;
+- tI (+): [2000,2200) [2400,2600), and tI2 (+): [2000,2200) [2500,2700); one donor, two acceptors, h_R 5 at both;
+- tD (+): [4000,4300) [7000,7300); its long intron [4300,7000) has h_R 4. tD3 (+) adds [7500,7700) after it, and
+  tD4 (+): [3700,3800) [4250,4300) [7000,7300) reaches it through a 50-base exon;
+- tK1 (+): [8000,8100) [8300,8500), h_L 3; tK2 (+): [7800,7900) [8297,8500), its intron ending where a read
+  within tK1's h_L is read to start;
+- tN (+): [8520,8620) [9620,9700) [9800,9990); a 1,000-base intron with h_L 0, then a 100-base one with h_R 5;
+- tE (+): [10000,10300) [10500,10503) [13000,13300); a 3-base interior exon, both its junctions with h >= 3 toward it;
+- tG (+): [14000,14200) [14230,14430); a 30-base intron at the start of a tandem repeat: h_R 45, past the intron;
+- tH (+): [14600,14800) [14840,15040); a 40-base intron with h_L 20 and h_R 20, its two sides meeting;
+- tM1 (+): [15100,15200) [15400,15900), its intron h_L 50 and h_R 50; tM2 (+): [15300,15430) [15730,15900), its
+  intron h_R 10, starting 30 bases into tM1's exon 2;
+- tB (+): [16000,16200) [16202,16400); a 2-base intron at the start of a CA repeat: h_L 0, h_R 98;
+- tP (+): [16420,16520) [17600,17800), its 1,080-base intron with h_R 4; tP2 (+): [16420,16524) [17650,17800), its
+  donor 4 bases into tP's intron; tP3 (+): [16420,16520) [17610,17800), tP's donor to an acceptor 10 bases on, h_R 5;
+- tC (-): [18000,18200) [18400,18600); h_L 2, h_R 5, read on the genome whatever the strand;
+- tF (+): [19100,19300) [19302,19500); a 2-base intron inside a 600-base CA repeat: both sides past the storage cap.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pysam
+import pytest
+from _bam_builder import R1_FWD, R1_REV, R2_FWD, R2_REV, SECONDARY, record, write_bam
+
+from rigel.calibration.region_arrays import RegionArrays
+from rigel.config import BamScanConfig, EMConfig, PipelineConfig
+from rigel.index import SJ_FEATHER, TranscriptIndex
+from rigel.pipeline import drain_side_buffer, run_pipeline, scan_and_buffer
+from rigel.splice import SpliceType
+
+GENOME = 20_000
+REFS = {"chr1": GENOME}
+CAP = int(np.iinfo(np.uint8).max)
+
+TRANSCRIPTS = [
+    ("gA", "tA", "+", [(1000, 1300), (1500, 1800)]),
+    ("gI", "tI", "+", [(2000, 2200), (2400, 2600)]),
+    ("gI", "tI2", "+", [(2000, 2200), (2500, 2700)]),
+    ("gD", "tD", "+", [(4000, 4300), (7000, 7300)]),
+    ("gD", "tD3", "+", [(4000, 4300), (7000, 7300), (7500, 7700)]),
+    ("gD", "tD4", "+", [(3700, 3800), (4250, 4300), (7000, 7300)]),
+    ("gK", "tK1", "+", [(8000, 8100), (8300, 8500)]),
+    ("gK", "tK2", "+", [(7800, 7900), (8297, 8500)]),
+    ("gN", "tN", "+", [(8520, 8620), (9620, 9700), (9800, 9990)]),
+    ("gE", "tE", "+", [(10000, 10300), (10500, 10503), (13000, 13300)]),
+    ("gG", "tG", "+", [(14000, 14200), (14230, 14430)]),
+    ("gH", "tH", "+", [(14600, 14800), (14840, 15040)]),
+    ("gM", "tM1", "+", [(15100, 15200), (15400, 15900)]),
+    ("gM", "tM2", "+", [(15300, 15430), (15730, 15900)]),
+    ("gB", "tB", "+", [(16000, 16200), (16202, 16400)]),
+    ("gP", "tP", "+", [(16420, 16520), (17600, 17800)]),
+    ("gP", "tP2", "+", [(16420, 16524), (17650, 17800)]),
+    ("gP", "tP3", "+", [(16420, 16520), (17610, 17800)]),
+    ("gC", "tC", "-", [(18000, 18200), (18400, 18600)]),
+    ("gF", "tF", "+", [(19100, 19300), (19302, 19500)]),
+]
+#: (s, e) -> the planted (h_L, h_R); None where only one side is planted.
+PLANTED = {
+    (1300, 1500): (3, 4),
+    (2200, 2400): (None, 5),
+    (2200, 2500): (None, 5),
+    (4300, 7000): (0, 4),
+    (8100, 8300): (3, None),
+    (8620, 9620): (0, None),
+    (9700, 9800): (None, 5),
+    (14200, 14230): (0, 45),
+    (14800, 14840): (20, 20),
+    (15200, 15400): (50, 50),
+    (15430, 15730): (None, 10),
+    (16200, 16202): (0, 98),
+    (16520, 17600): (None, 4),
+    (16520, 17610): (None, 5),
+    (18200, 18400): (2, 5),
+    (19300, 19302): (CAP, CAP),
+}
+
+
+def _other(base: str) -> str:
+    return "C" if base != "C" else "G"
+
+
+def _plant_right(seq: list[str], s: int, e: int, h: int) -> None:
+    """genome[s + i] = genome[e + i] for i < h, and the next pair differs."""
+    seq[s : s + h] = seq[e : e + h]
+    seq[s + h] = _other(seq[e + h])
+
+
+def _plant_left(seq: list[str], s: int, e: int, h: int) -> None:
+    """genome[s - 1 - i] = genome[e - 1 - i] for i < h, and the next pair differs."""
+    seq[s - h : s] = seq[e - h : e]
+    seq[s - 1 - h] = _other(seq[e - 1 - h])
+
+
+def _genome() -> str:
+    seq = list(np.random.default_rng(117).choice(list("ACGT"), GENOME))
+    _plant_left(seq, 1300, 1500, 3)
+    _plant_right(seq, 1300, 1500, 4)
+    # one donor's first 5 bases at both acceptors, the 6th unlike either
+    for acceptor in (2400, 2500):
+        seq[acceptor : acceptor + 5] = seq[2200:2205]
+        seq[acceptor + 5] = _other(seq[2205])
+    seq[4299] = _other(seq[6999])
+    _plant_right(seq, 4300, 7000, 4)
+    _plant_left(seq, 8100, 8300, 3)
+    seq[8619] = _other(seq[9619])
+    _plant_right(seq, 9700, 9800, 5)
+    seq[10500:10503] = list("TAC")  # the interior exon, copied to both junctions' far sides
+    seq[10300:10303] = seq[10500:10503]
+    seq[12997:13000] = seq[10500:10503]
+    for i in range(45):  # a tandem repeat of the 30-base intron, read on into exon 2
+        seq[14230 + i] = seq[14200 + i]
+    seq[14275] = _other(seq[14245])
+    seq[14199] = _other(seq[14229])
+    # tH's intron: its first 20 bases exon 2's, its last 20 exon 1's
+    seq[14800:14820] = seq[14840:14860]
+    seq[14820:14840] = seq[14780:14800]
+    seq[14860] = _other(seq[14820])
+    seq[14779] = _other(seq[14819])
+    # tM2's intron first (h_R 10), then tM1's around it (h_L 50, h_R 50), which copies tM2's start unchanged
+    _plant_right(seq, 15430, 15730, 10)
+    _plant_right(seq, 15200, 15400, 50)
+    _plant_left(seq, 15200, 15400, 50)
+    seq[16200:16300] = list("CA" * 50)
+    seq[16199], seq[16300] = "G", "T"
+    _plant_right(seq, 16520, 17600, 4)
+    # tP3's acceptor shares tP's intron start one base further: its first 4 bases tP's, the 5th the intron's 5th
+    seq[17610:17614] = seq[16520:16524]
+    seq[17614] = seq[16524]
+    seq[17615] = _other(seq[16525])
+    _plant_left(seq, 18200, 18400, 2)
+    _plant_right(seq, 18200, 18400, 5)
+    seq[19000:19600] = list("CA" * 300)
+    return "".join(seq)
+
+
+def _definition(genome: str, s: int, e: int) -> tuple[int, int]:
+    """The microhomology by its definition, capped at the storage's largest value."""
+    left = right = 0
+    while left < CAP and genome[s - 1 - left] == genome[e - 1 - left]:
+        left += 1
+    while right < CAP and genome[s + right] == genome[e + right]:
+        right += 1
+    return left, right
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    base = tmp_path_factory.mktemp("microhomology")
+    genome = _genome()
+    fasta = base / "genome.fa"
+    fasta.write_text(">chr1\n" + "\n".join(genome[i : i + 80] for i in range(0, GENOME, 80)) + "\n")
+    pysam.faidx(str(fasta))
+    (base / "test.gtf").write_text(
+        "".join(
+            f'chr1\tt\texon\t{s + 1}\t{e}\t.\t{strand}\t.\tgene_id "{g}"; transcript_id "{t}";\n'
+            for g, t, strand, exons in TRANSCRIPTS
+            for s, e in exons
+        )
+    )
+    TranscriptIndex.build(fasta, base / "test.gtf", base / "index", write_tsv=False)
+    return genome, base / "index", TranscriptIndex.load(base / "index")
+
+
+@pytest.fixture(scope="module")
+def index(built):
+    return built[2]
+
+
+def _t(index, t_id):
+    return int(index.t_df.index[index.t_df["t_id"] == t_id][0])
+
+
+# ── 1. The index ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_the_index_stores_each_junctions_microhomology_as_the_genome_defines_it(built):
+    """Every junction's two sides by the definition, the planted ones by value: a micro-intron at the start of a
+    tandem repeat is long on one side only, a run may outlast its intron (the index stores the genome's fact), a
+    minus-strand junction is read on the genome, and a run past the storage is held at its cap."""
+    genome, index_dir, _ = built
+    sj = pd.read_feather(index_dir / SJ_FEATHER)
+    stored = {
+        (int(s), int(e)): (int(hl), int(hr))
+        for s, e, hl, hr in zip(
+            sj["start"], sj["end"], sj["microhomology_left"], sj["microhomology_right"], strict=True
+        )
+    }
+    for key, planted in PLANTED.items():
+        assert all(p is None or p == x for p, x in zip(planted, stored[key], strict=True)), key
+    assert stored == {(s, e): _definition(genome, s, e) for s, e in stored}
+
+
+def test_an_ambiguous_base_matches_nothing(tmp_path):
+    """Case is ignored, and a base that is not A, C, G or T ends the run, as an N does."""
+    from rigel.index import junction_microhomology
+
+    seq = ["T"] * 40
+    seq[6], seq[26] = "G", "C"
+    seq[7:10], seq[27:30] = list("RRR"), list("rrr")
+    seq[10:14], seq[30:34] = list("ACRY"), list("acry")
+    seq[14], seq[34] = "G", "C"
+    fasta = tmp_path / "iupac.fa"
+    fasta.write_text(">c\n" + "".join(seq) + "\n")
+    pysam.faidx(str(fasta))
+    left, right = junction_microhomology(
+        fasta, pd.DataFrame({"ref": ["c"], "start": [10], "end": [30]})
+    )
+    assert (int(left[0]), int(right[0])) == (0, 2)
+
+
+# ── 2. A genomic read within the microhomology ───────────────────────────────────────────────────────────────────
+
+
+def _pair(
+    qname,
+    f_pos,
+    f_cigar,
+    r_pos,
+    r_cigar="100M",
+    *,
+    nh=1,
+    hi=None,
+    secondary=False,
+    xs="+",
+    nm=0,
+    r1_forward=True,
+):
+    """A forward mate at ``f_pos`` and a reverse mate at ``r_pos``; R1 is the forward one unless ``r1_forward`` is
+    false. ``nm`` is the forward mate's."""
+    extra = SECONDARY if secondary else 0
+    f_flag, r_flag = (R1_FWD, R2_REV) if r1_forward else (R2_FWD, R1_REV)
+    f = record(qname, f_flag | extra, f_pos, f_cigar, r_pos, nh=nh, hi=hi, nm=nm, xs=xs)
+    r = record(qname, r_flag | extra, r_pos, r_cigar, f_pos, nh=nh, hi=hi, nm=0, xs=xs)
+    return [f, r] if r1_forward else [r, f]
+
+
+def _template(qname, r1s, r2s, *, xs="+"):
+    """A template's records: R1's alignments forward and R2's reverse, each (position, CIGAR, NM, secondary), in the
+    order given; NH the number of pairs."""
+    nh = len(r1s) * len(r2s)
+    records = []
+    for flag, mates, partner in ((R1_FWD, r1s, r2s[0][0]), (R2_REV, r2s, r1s[0][0])):
+        for pos, cigar, nm, secondary in mates:
+            records.append(
+                record(
+                    qname,
+                    flag | (SECONDARY if secondary else 0),
+                    pos,
+                    cigar,
+                    partner,
+                    nh=nh,
+                    nm=nm,
+                    xs=xs,
+                )
+            )
+    return records
+
+
+#: Every buffered row's columns but its fragment id, and the calibration payload's deposits.
+ROW_COLUMNS = (
+    "splice_type",
+    "align_strand",
+    "num_hits",
+    "ambig_strand",
+    "read_length",
+    "genomic_footprint",
+    "genomic_start",
+    "nm",
+    "clip",
+    "t_indices",
+    "frag_lengths",
+    "exon_bp",
+)
+DEPOSITS = (
+    "region_contained_count",
+    "region_start_count",
+    "boundary_unspliced_count",
+    "boundary_spliced_count",
+    "sj_count",
+)
+
+
+def _write_as_given(path, records):
+    """The records in the order given, as an aligner writes a template's hits: a collated BAM."""
+    header = {
+        "HD": {"VN": "1.6", "SO": "unsorted", "GO": "query"},
+        "SQ": [{"SN": name, "LN": length} for name, length in REFS.items()],
+    }
+    with pysam.AlignmentFile(str(path), "wb", header=header) as out:
+        for r in records:
+            out.write(r)
+    return str(path)
+
+
+def _scan(tmp_path, index, records, *, include_multimap=True, as_given=False):
+    """The scan's stats, its payload, and every buffered row's columns; the records sorted by name, or in the order
+    given."""
+    path = tmp_path / "reads.bam"
+    bam = _write_as_given(path, records) if as_given else write_bam(path, records, REFS)
+    stats, _strand, buffer, payload = scan_and_buffer(
+        bam, index, BamScanConfig(total_threads=1, include_multimap=include_multimap)
+    )
+    rows = {c: [] for c in ROW_COLUMNS}
+    for chunk in buffer.iter_chunks_consuming():
+        for c in rows:
+            rows[c].extend(int(x) for x in getattr(chunk, c))
+    return stats, payload, rows
+
+
+def _deposits(payload):
+    return {name: np.asarray(getattr(payload, name)).tolist() for name in DEPOSITS}
+
+
+#: (R1's CIGAR, its position, R2's position, the rewritten fragment's start and footprint): every terminal block
+#: within its side's microhomology (its reference span counted: a deletion inside it, and not an insertion), the
+#: molecule spanning tA's 200-base intron.
+UNEVIDENCED = {
+    "right_block": ("97M200N3M", 1203, 1600, 1203, 497),
+    "right_block_with_a_deletion": ("96M200N1M1D2M", 1204, 1600, 1204, 496),
+    "right_block_with_an_insertion": ("94M200N2M2I2M", 1206, 1600, 1206, 494),
+    "left_block": ("3M200N97M", 1297, 1650, 1497, 253),
+}
+#: One base past the microhomology on the same side: the unspliced reading needs a mismatch. A deletion counts in the
+#: reference span though the aligned bases do not reach past h.
+EVIDENCED = {
+    "right_block": ("95M200N5M", 1205, 1600),
+    "right_block_with_a_deletion": ("96M200N2M1D2M", 1204, 1600),
+    "left_block": ("4M200N96M", 1296, 1650),
+}
+
+
+@pytest.mark.parametrize("case", sorted(UNEVIDENCED))
+def test_a_read_within_the_microhomology_is_read_unspliced_and_certifies_nothing(
+    index, tmp_path, case
+):
+    """k <= h on either side, a deletion inside the block counted in its reference span: the hit is read unspliced,
+    its blocks rewritten, so it trains no strand, deposits on no junction, and gDNA may explain it."""
+    cigar, f_pos, r_pos, start, footprint = UNEVIDENCED[case]
+    stats, payload, rows = _scan(tmp_path, index, _pair(case, f_pos, cigar, r_pos))
+    assert stats.n_fragments == 1
+    assert rows["splice_type"] != [SpliceType.SPLICED_ANNOT]
+    assert (rows["genomic_start"], rows["genomic_footprint"]) == ([start], [footprint])
+    assert int(payload.sj_count.sum()) == 0 and stats.n_census_spliced_annot == 0
+    assert stats.n_strand_trained == 0
+
+
+@pytest.mark.parametrize("case", sorted(EVIDENCED))
+def test_one_base_past_the_microhomology_the_read_stays_spliced(index, tmp_path, case):
+    cigar, f_pos, r_pos = EVIDENCED[case]
+    stats, payload, rows = _scan(tmp_path, index, _pair(case, f_pos, cigar, r_pos))
+    assert rows["splice_type"] == [SpliceType.SPLICED_ANNOT]
+    assert int(payload.sj_count.sum()) == 1 and stats.n_strand_trained == 1
+
+
+@pytest.mark.parametrize(
+    ("cigar", "f_pos", "unspliced"),
+    [("95M200N5M", 18105, True), ("94M200N6M", 18106, False)],
+    ids=["within_h", "past_h"],
+)
+def test_a_minus_strand_junction_reads_its_microhomology_on_the_genome(
+    index, tmp_path, cigar, f_pos, unspliced
+):
+    """tC is on the minus strand, its h_R 5 read on the genome: 5 bases into its second exon are read unspliced, 6
+    stay spliced."""
+    rows = _scan(tmp_path, index, _pair("minus", f_pos, cigar, 18450, xs="-"))[2]
+    assert (rows["splice_type"] != [SpliceType.SPLICED_ANNOT]) == unspliced
+
+
+# ── 3. Geometry is evidence ─────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_the_partner_decides_whether_a_short_block_can_be_unspliced(index, tmp_path):
+    """R1 ends 3 bases into tD's second exon, within h_R. With R2 in the second exon, across the 2,700-base intron,
+    no unspliced molecule holds the pair, so the splice is proven; with R2 in the intron, the pair is one molecule."""
+    far = _scan(tmp_path, index, _pair("far", 4203, "97M2700N3M", 7150))[2]
+    near = _scan(tmp_path, index, _pair("near", 4203, "97M2700N3M", 4400))[2]
+    assert far["splice_type"] == [SpliceType.SPLICED_ANNOT]
+    assert near["splice_type"] != [SpliceType.SPLICED_ANNOT]
+
+
+def test_an_interior_short_block_stays_spliced(index, tmp_path):
+    """A 3-base block between a short and a long intron, within the microhomology on both: it is not terminal, so
+    no one kept block per mate reads the mate unspliced."""
+    rows = _scan(tmp_path, index, _pair("interior", 10250, "50M200N3M2497N47M", 13100))[2]
+    assert rows["splice_type"] == [SpliceType.SPLICED_ANNOT]
+
+
+@pytest.mark.parametrize(("k", "unspliced"), [(25, True), (30, False), (35, False)])
+def test_a_block_that_reaches_the_far_exon_is_not_within_the_microhomology(
+    index, tmp_path, k, unspliced
+):
+    """tG's 30-base intron repeats at the start of exon 2, h_R 45. A block of k <= 29 bases into exon 2 is read k
+    bases into the intron, and tG holds the fragment with every base exonic. A block of 30 or more, read unspliced,
+    would cover the whole intron and reach exon 2: no longer the intron's bases, so the read stays spliced."""
+    stats, payload, rows = _scan(tmp_path, index, _pair("tandem", 14105, f"95M30N{k}M", 14300))
+    if not unspliced:
+        assert rows["splice_type"] == [SpliceType.SPLICED_ANNOT]
+        assert int(payload.sj_count.sum()) == 1
+        return
+    assert rows["splice_type"] == [SpliceType.SPLICED_IMPLICIT]
+    t_g = rows["t_indices"].index(_t(index, "tG"))
+    assert rows["exon_bp"][t_g] == rows["read_length"][0] == 95 + k + 100
+    assert rows["frag_lengths"][t_g] == 14400 - 14105 - 30
+
+
+@pytest.mark.parametrize(("k", "unspliced"), [(15, True), (20, False)])
+def test_two_mates_read_unspliced_leave_some_of_the_intron_unread(index, tmp_path, k, unspliced):
+    """tH's 40-base intron has h_L 20 and h_R 20. R1 reaches k bases into exon 2 and R2 k bases back into exon 1,
+    both within. At k = 15 the two unspliced readings leave 10 intron bases between them, and tH holds the fragment
+    with every base exonic; at k = 20 they would meet across the whole intron, so the pair stays spliced."""
+    f_pos, r_pos = 14800 - (100 - k), 14800 - k
+    records = _pair("meet", f_pos, f"{100 - k}M40N{k}M", r_pos, f"{k}M40N{100 - k}M")
+    rows = _scan(tmp_path, index, records)[2]
+    if not unspliced:
+        assert rows["splice_type"] == [SpliceType.SPLICED_ANNOT]
+        return
+    assert rows["splice_type"] == [SpliceType.SPLICED_IMPLICIT]
+    t_h = rows["t_indices"].index(_t(index, "tH"))
+    assert rows["exon_bp"][t_h] == 200
+    assert rows["frag_lengths"][t_h] == (14840 + 100 - k) - f_pos - 40
+
+
+@pytest.mark.parametrize("with_twin", [False, True], ids=["alone", "with_twin"])
+def test_a_mate_that_reads_the_intron_itself_unsplices_the_pair(index, tmp_path, with_twin):
+    """R1 runs 15 bases into tH's exon 2, within h_R 20; R2 is written contiguous over the whole 40-base intron and on
+    into exon 2. R2 reads intron bases past the microhomology: the intron itself, so the pair is one unspliced
+    molecule (gDNA, or RNA that kept its intron), read unspliced, and with the aligner's contiguous R1 one hit."""
+    r1s = [(14715, "85M40N15M", 0, False)] + ([(14715, "100M", 0, True)] if with_twin else [])
+    stats, payload, rows = _scan(
+        tmp_path, index, _template("intron", r1s, [(14790, "100M", 0, False)]), as_given=True
+    )
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (1, 0)
+    assert rows["splice_type"] != [SpliceType.SPLICED_ANNOT]
+    assert (rows["genomic_start"], rows["genomic_footprint"]) == ([14715], [175])
+    assert int(payload.sj_count.sum()) == 0 and stats.n_strand_trained == 0
+
+
+@pytest.mark.parametrize(
+    ("block", "rows_expected"),
+    [
+        (("inside_left", 14203, "97S3M", 14300, "100M"), (14203, 197)),
+        (("inside_right", 14650, "100M", 14830, "3M97S"), (14650, 183)),
+    ],
+    ids=["left", "right"],
+)
+def test_a_block_inside_the_intron_borrows_no_microhomology(index, tmp_path, block, rows_expected):
+    """A mate's 3 aligned bases sit inside an intron, past K from the exon they would continue: R1's 3 to 6 bases into
+    tG's (its partner in exon 2), or R2's 7 to 10 bases before the end of tH's (its partner in exon 1, h_L 20). Only a
+    block reaching from the exon reads its intron bases as the next exon's: the intron is not cut from the mate gap,
+    and the fragment is unspliced, its length its blocks' extent along the genome."""
+    qname, f_pos, f_cigar, r_pos, r_cigar = block
+    rows = _scan(tmp_path, index, _pair(qname, f_pos, f_cigar, r_pos, r_cigar))[2]
+    assert rows["splice_type"] == [SpliceType.UNSPLICED]
+    start, length = rows_expected
+    assert rows["genomic_start"] == [start]
+    assert set(rows["frag_lengths"]) == {length}
+
+
+def test_a_long_block_inside_the_intron_cuts_nothing(index, tmp_path):
+    """R1's 40 bases sit 5 bases inside tM1's intron, which has h_R 50, R2 in exon 2. The mate gap begins 45 bases
+    into the intron, within h_R, but R1 does not reach from exon 1: the intron is not cut from the gap, and every
+    candidate's length is the blocks' extent along the genome."""
+    rows = _scan(tmp_path, index, _pair("inside_long", 15205, "40M", 15420, "100M"))[2]
+    assert rows["splice_type"] == [SpliceType.UNSPLICED]
+    assert set(rows["frag_lengths"]) == {15520 - 15205}
+
+
+@pytest.mark.parametrize(
+    ("r_pos", "unspliced"), [(5103, True), (5104, False)], ids=["1000", "1001"]
+)
+@pytest.mark.parametrize("cigar", ["97M2700N3M", "2S95M2700N3M"], ids=["unclipped", "clipped"])
+def test_the_unspliced_molecule_is_held_to_the_longest_fragment(
+    index, tmp_path, cigar, r_pos, unspliced
+):
+    """R1 runs 3 bases into tD's exon 2, its read starting at 4203 (a soft clip counted), R2 inside the intron. Read
+    unspliced, the molecule is 1,000 bases or 1,001: the first is the longest fragment and is read unspliced; the
+    second is no molecule along the genome, so only the splice holds it."""
+    f_pos = 4203 + (2 if cigar.startswith("2S") else 0)
+    rows = _scan(tmp_path, index, _pair("longest", f_pos, cigar, r_pos))[2]
+    assert (rows["splice_type"] != [SpliceType.SPLICED_ANNOT]) == unspliced
+
+
+# ── 4. The aligner's two readings are one hit ───────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("spliced_first", [True, False], ids=["spliced_first", "unspliced_first"])
+def test_the_aligners_two_readings_of_one_template_are_one_hit(index, tmp_path, spliced_first):
+    """The aligner reports the template spliced (3 bases into exon 2) and contiguous (3 bases into the intron), NH 2.
+    Read unspliced, the spliced hit is the contiguous one, so the template is unique: one row, NH 1, tallied as the
+    contiguous reading alone is."""
+    readings = [("97M200N3M", 1), ("100M", 2)]
+    if not spliced_first:
+        readings.reverse()
+    records = []
+    for k, (cigar, hi) in enumerate(readings):
+        records += _pair("twin", 1203, cigar, 1600, nh=2, hi=hi, secondary=k > 0)
+    stats, payload, rows = _scan(tmp_path, index, records, as_given=True)
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (1, 0)
+    assert rows["num_hits"] == [1] and rows["splice_type"] != [SpliceType.SPLICED_ANNOT]
+    alone = _scan(tmp_path, index, _pair("alone", 1203, "100M", 1600))
+    assert rows == alone[2] and payload.qc == alone[1].qc
+
+
+@pytest.mark.parametrize("include_multimap", [True, False], ids=["multimap", "no_multimap"])
+@pytest.mark.parametrize("spliced_first", [True, False], ids=["spliced_first", "unspliced_first"])
+def test_a_spliced_hit_its_partner_proves_keeps_its_unspliced_twin_out(
+    index, tmp_path, spliced_first, include_multimap
+):
+    """R1 runs 4 bases into tD's second exon, within h_R and past K, its partner across the 2,700-base intron: the
+    geometry proves the splice. The aligner also writes R1 contiguous, 4 bases into the intron, which only tD's path
+    makes short enough to pair. The two hits read alike: the spliced one is kept, unique, with or without
+    multimappers."""
+    readings = [("96M2700N4M", 1), ("100M", 2)]
+    if not spliced_first:
+        readings.reverse()
+    records = []
+    for k, (cigar, hi) in enumerate(readings):
+        records += _pair("proven", 4204, cigar, 7150, nh=2, hi=hi, secondary=k > 0)
+    stats, payload, rows = _scan(
+        tmp_path, index, records, include_multimap=include_multimap, as_given=True
+    )
+    placed = (stats.n_placed_unique, stats.n_placed_multimapping, stats.n_excluded_by_option)
+    assert placed == (1, 0, 0)
+    assert rows["splice_type"] == [SpliceType.SPLICED_ANNOT] and rows["num_hits"] == [1]
+    assert int(payload.sj_count.sum()) == 1 and stats.n_strand_trained == 1
+
+
+#: A spliced R1 its partner proves (across tD's 2,700-base intron) and the aligner's R1 stopped short of that
+#: junction, which only the microhomology lets an annotated path pair: (R1's two alignments, R2's, the junctions).
+STOPPED_SHORT = {
+    # the partner mate spliced too, at an evidenced junction
+    "spliced_partner": (
+        [(4204, "96M2700N4M", 0, False), (4204, "100M", 0, True)],
+        [(7250, "50M200N50M", 0, False)],
+        2,
+    ),
+    # R1 crosses an evidenced junction before the short block
+    "two_junctions": (
+        [(3754, "46M450N50M2700N4M", 0, False), (3754, "46M450N54M", 0, True)],
+        [(7150, "100M", 0, False)],
+        2,
+    ),
+    # R1's block is past h_R 4, and the aligner's other reading stops at h_R and clips the rest
+    "soft_clipped": (
+        [(4206, "94M2700N6M", 0, False), (4206, "98M2S", 0, True)],
+        [(7150, "100M", 0, False)],
+        1,
+    ),
+    # 3 bases, within K: tD pairs the stopped reading by K's slack alone, and tD holds the junction
+    "within_k": (
+        [(4203, "97M2700N3M", 0, False), (4203, "100M", 0, True)],
+        [(7150, "100M", 0, False)],
+        1,
+    ),
+}
+
+
+@pytest.mark.parametrize("twin_primary", [False, True], ids=["spliced_primary", "twin_primary"])
+@pytest.mark.parametrize("spliced_first", [True, False], ids=["spliced_first", "twin_first"])
+@pytest.mark.parametrize("case", sorted(STOPPED_SHORT))
+def test_a_proven_splice_keeps_out_its_twin_stopped_short(
+    index, tmp_path, case, spliced_first, twin_primary
+):
+    """The aligner writes R1 across tD's long intron, its partner past it, and again stopped short inside the intron,
+    within h_R 4. The twin as written is no molecule along the genome, and only transcripts holding tD's junction pair
+    it: the partner, 2,700 bases on, proves the splice. So the template is one spliced placement whichever reading the
+    aligner wrote first or made primary: unique, its junctions tallied and its strand trained."""
+    r1s, r2s, n_junctions = STOPPED_SHORT[case]
+    if twin_primary:
+        r1s = [(pos, cigar, nm, not secondary) for pos, cigar, nm, secondary in r1s]
+    if not spliced_first:
+        r1s = r1s[::-1]
+    stats, payload, rows = _scan(tmp_path, index, _template(case, r1s, r2s), as_given=True)
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (1, 0)
+    assert rows["splice_type"] == [SpliceType.SPLICED_ANNOT] and rows["num_hits"] == [1]
+    assert int(payload.sj_count.sum()) == n_junctions and stats.n_strand_trained == 1
+
+
+#: A spliced R1 and the aligner's R1 stopped short of its junction, with R2 nearby, so the stopped reading is one
+#: molecule along the genome: (R1's two alignments, R2's). The sequence may favour either reading (a mismatch, a
+#: clipped base), but no splice is proven where both readings are one molecule, so both stay and the EM weighs them.
+ONE_MOLECULE = {
+    # the read's 5th base past tA's junction matches exon 2, not the intron: a sequencing error at h_R + 1 in a
+    # genomic read reads exactly so, and the aligner's contiguous reading clips it
+    "clip_past_h": (
+        [(1205, "95M200N5M", 0, False), (1205, "99M1S", 0, True)],
+        [(1600, "100M", 0, False)],
+    ),
+    # two mismatches on the spliced reading against three clipped bases on the contiguous one
+    "mismatches_against_clips": (
+        [(1205, "95M200N5M", 2, False), (1205, "97M3S", 0, True)],
+        [(1600, "100M", 0, False)],
+    ),
+    # tC's left side: R2 starts 3 bases into exon 1, past h_L 2 and within K; contiguous, 3 bases before exon 2,
+    # with the mismatch on either reading
+    "past_h_spliced_mismatch": (
+        [(18050, "100M", 0, False)],
+        [(18197, "3M200N97M", 1, False), (18397, "100M", 0, True)],
+    ),
+    "past_h_stopped_mismatch": (
+        [(18050, "100M", 0, False)],
+        [(18197, "3M200N97M", 0, False), (18397, "100M", 1, True)],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(ONE_MOLECULE))
+def test_a_twin_that_is_one_molecule_stays(index, tmp_path, case):
+    """Where the aligner's stopped reading is one molecule along the genome, nothing but the read's own bases tells
+    the two readings apart, and weighing them is the EM's, not the scan's: both hits stay, as the aligner wrote
+    them."""
+    r1s, r2s = ONE_MOLECULE[case]
+    xs = "-" if r1s[0][0] > 18000 else "+"
+    stats, _payload, rows = _scan(tmp_path, index, _template(case, r1s, r2s, xs=xs), as_given=True)
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (0, 1)
+    assert rows["num_hits"] == [2, 2]
+
+
+@pytest.mark.parametrize("twin_first", [True, False], ids=["twin_first", "spliced_first"])
+def test_a_twin_that_claims_the_splice_through_its_other_mate_is_kept_out(
+    index, tmp_path, twin_first
+):
+    """R1 crosses tC's junction 50 bases each side; R2 starts 3 bases into exon 1 (past h_L 2, within K), and the
+    aligner also writes it contiguous, 3 bases before exon 2. That twin still claims the splice through R1, so it is
+    the same splice with an overhanging mate: one spliced placement."""
+    r2s = [(18197, "3M200N97M", 0, False), (18397, "100M", 0, True)]
+    if twin_first:
+        r2s = r2s[::-1]
+    stats, payload, rows = _scan(
+        tmp_path,
+        index,
+        _template("claim", [(18150, "50M200N50M", 0, False)], r2s, xs="-"),
+        as_given=True,
+    )
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (1, 0)
+    assert rows["splice_type"] == [SpliceType.SPLICED_ANNOT]
+    assert int(payload.sj_count.sum()) == 1
+
+
+def test_a_twin_reading_the_whole_intron_while_its_partner_splices_it_is_kept_out(index, tmp_path):
+    """tG's 30-base intron repeats into exon 2, so R1 reads alike across it (35 bases into exon 2, past h_R) and
+    contiguous over the whole of it. R2 crosses the junction too, 20 bases into exon 1, past h_L 0: the contiguous R1
+    with that R2 is no molecule, one mate holding the intron and the other splicing it out. One spliced placement."""
+    r1s = [(14135, "65M30N35M", 0, False), (14135, "100M", 0, True)]
+    stats, payload, rows = _scan(
+        tmp_path, index, _template("whole", r1s, [(14180, "20M30N80M", 0, False)]), as_given=True
+    )
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (1, 0)
+    assert rows["splice_type"] == [SpliceType.SPLICED_ANNOT]
+    assert int(payload.sj_count.sum()) == 1
+
+
+def test_a_twin_its_own_splice_makes_one_molecule_stays(index, tmp_path):
+    """R1 crosses tN's 1,000-base intron, then its 100-base one by 5 bases, within h_R 5; the aligner also writes R1
+    stopped 5 bases into the short intron, R2 in the last exon. The twin as written still skips the long intron, so
+    it is one molecule, 345 bases with the short intron kept: a reading of its own, and both hits stay."""
+    r1s = [(8605, "15M1000N80M100N5M", 0, False), (8605, "15M1000N85M", 0, True)]
+    stats, _payload, rows = _scan(
+        tmp_path, index, _template("own_skip", r1s, [(9850, "100M", 0, False)]), as_given=True
+    )
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (0, 1)
+    assert rows["num_hits"] == [2, 2]
+
+
+def test_a_twin_another_transcript_pairs_stays(index, tmp_path):
+    """R1 runs 4 bases into tP's exon 2, within h_R 4, its partner 1,080 bases on; the aligner also writes R1 stopped
+    4 bases into tP's intron, no molecule as written. tP2's donor is those 4 bases on, and tP2 pairs the stopped
+    reading across its own intron: a transcript of its own, so both hits stay."""
+    r1s = [(16424, "96M1080N4M", 0, False), (16424, "100M", 0, True)]
+    stats = _scan(
+        tmp_path, index, _template("alt_donor", r1s, [(17680, "100M", 0, False)]), as_given=True
+    )[0]
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (0, 1)
+
+
+def test_a_twin_read_unspliced_is_no_twin_of_the_splice(index, tmp_path):
+    """R1 runs 5 bases into tA's exon 2, past h_R 4, and the aligner also writes it clipped at the junction; R2
+    starts 3 bases into exon 1, within h_L 3. With the clipped R1 the pair reads unspliced, one molecule (tA holds it
+    across its mate gap): a reading of its own, which no longer claims its written junction, and only R1's 5 bases
+    tell it from the splice. Both stay, for the EM to weigh."""
+    r1s = [(1205, "95M200N5M", 0, False), (1205, "95M5S", 0, True)]
+    stats, _payload, rows = _scan(
+        tmp_path, index, _template("retracted", r1s, [(1297, "3M200N97M", 0, False)]), as_given=True
+    )
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (0, 1)
+    assert sorted(rows["splice_type"]) == [SpliceType.SPLICED_ANNOT, SpliceType.SPLICED_IMPLICIT]
+
+
+def test_a_twin_paired_only_through_a_microhomology_is_kept_out(index, tmp_path):
+    """The same reads, R2 now at [17612,17642), inside tP2's intron. tP3 pairs the stopped reading only through its
+    own acceptor's microhomology (4 bases, past K, within h_R 5): without a microhomology no transcript but tP pairs
+    it, so it is tP's splice read again, and one spliced placement stays."""
+    r1s = [(16424, "96M1080N4M", 0, False), (16424, "100M", 0, True)]
+    stats, _payload, rows = _scan(
+        tmp_path, index, _template("credit_only", r1s, [(17612, "30M", 0, False)]), as_given=True
+    )
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (1, 0)
+    assert rows["splice_type"] == [SpliceType.SPLICED_ANNOT]
+
+
+def test_two_proven_splices_to_two_acceptors_are_two_placements(index, tmp_path):
+    """R1 runs 6 bases past gI's donor into either acceptor, past h_R 5 at both, and the 6 bases match both: two
+    proven splices of two junctions, neither the other stopped short. Both stay."""
+    r1s = [(2106, "94M200N6M", 0, False), (2106, "94M300N6M", 0, True)]
+    stats = _scan(
+        tmp_path, index, _template("acceptors", r1s, [(2520, "50M", 0, False)]), as_given=True
+    )[0]
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (0, 1)
+
+
+def test_a_reading_past_the_microhomology_is_another_placement(index, tmp_path):
+    """R1 runs 5 bases into tA's exon 2, past h_R 4; the aligner also writes it contiguous, 5 bases into the intron,
+    past both h_R and K, with one mismatch. No transcript holds that reading: it is the intron's, another placement,
+    and both hits stay."""
+    r1s = [(1205, "95M200N5M", 0, False), (1205, "100M", 1, True)]
+    stats = _scan(
+        tmp_path, index, _template("past", r1s, [(1600, "100M", 0, False)]), as_given=True
+    )[0]
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (0, 1)
+
+
+@pytest.mark.parametrize("order", [0, 1, 2, 3], ids=["ss", "su", "us", "uu"])
+def test_two_spliced_mates_meeting_in_a_tandem_intron_are_one_hit(index, tmp_path, order):
+    """Both mates cross tH's 40-base intron by 20 bases, each within h 20, their readings meeting: the pair stays
+    spliced. The aligner writes each mate twice, across and contiguous, four hits in all: one spliced placement."""
+    r1s = [(14720, "80M40N20M", 0, False), (14720, "100M", 0, True)]
+    r2s = [(14780, "20M40N80M", 0, False), (14820, "100M", 0, True)]
+    if order & 1:
+        r1s = r1s[::-1]
+    if order & 2:
+        r2s = r2s[::-1]
+    stats, payload, rows = _scan(tmp_path, index, _template("tandem4", r1s, r2s), as_given=True)
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (1, 0)
+    assert rows["splice_type"] == [SpliceType.SPLICED_ANNOT]
+    assert int(payload.sj_count.sum()) == 1
+
+
+#: R1 three ways, R2 once at [15440,15520). A: contiguous [15160,15240). B: across tM1's intron, 40 bases each side,
+#: within h 50, so read unspliced as A's bases or as [15360,15440). C: across tM2's intron, 10 bases past it, within
+#: h_R 10, read unspliced as [15360,15440).
+CHAIN = {
+    "A": (15160, "80M"),
+    "B": (15160, "40M200N40M"),
+    "C": (15360, "70M300N10M"),
+}
+
+
+@pytest.mark.parametrize("c_nm", [1, 0], ids=["c_worse", "c_tied"])
+@pytest.mark.parametrize("order", ["ABC", "ACB", "BAC", "BCA", "CAB", "CBA"])
+def test_a_dropped_hit_drops_nothing_else(index, tmp_path, order, c_nm):
+    """B reads like A one way and like C the other, but A and C read nothing alike: two placements. A is the
+    aligner's own reading and is kept, so B goes; C stays, whatever B shares with it and in whatever order the aligner
+    wrote the three."""
+    nm = {"A": 0, "B": 0, "C": c_nm}
+    r1s = [(*CHAIN[x], nm[x], x != "A") for x in order]
+    stats, _payload, rows = _scan(
+        tmp_path, index, _template("chain", r1s, [(15440, "80M", 0, False)]), as_given=True
+    )
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (0, 1)
+    assert sorted(rows["genomic_start"]) == [15160, 15360]
+
+
+@pytest.mark.parametrize("order", ["BC", "CB"])
+def test_of_two_tied_readings_the_aligners_order_chooses_nothing(index, tmp_path, order):
+    """B and C read alike and tie on every count: one is kept, the same one whichever the aligner wrote first."""
+    r1s = [(*CHAIN[x], 0, True) for x in order]
+    stats, _payload, rows = _scan(
+        tmp_path, index, _template("tie", r1s, [(15440, "80M", 0, False)]), as_given=True
+    )
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (1, 0)
+    assert rows["genomic_start"] == [15160]
+
+
+def test_the_unspliced_reading_alone_is_the_spliced_transcripts(index, tmp_path):
+    """The same template written only contiguous, as an aligner that ties toward the unspliced reading does: tD's
+    path pairs it, every base exonic, at tD's length."""
+    rows = _scan(tmp_path, index, _pair("contiguous", 4204, "100M", 7150))[2]
+    assert rows["splice_type"] == [SpliceType.SPLICED_IMPLICIT]
+    t_d = rows["t_indices"].index(_t(index, "tD"))
+    assert rows["exon_bp"][t_d] == 200 and rows["frag_lengths"][t_d] == 7250 - 4204 - 2700
+
+
+@pytest.mark.parametrize("twin_first", [True, False], ids=["twin_first", "spliced_first"])
+def test_the_aligners_reading_is_kept_whichever_way_the_hit_is_read(index, tmp_path, twin_first):
+    """R1's two blocks are each within tH's microhomology on its side, so the mate reads unspliced two ways. The
+    aligner's contiguous reading is the second of them: the two hits read alike, and the aligner's is kept."""
+    spliced = _pair("both", 14785, "15M40N15M", 14900, nh=2, hi=1)
+    twin = _pair("both", 14825, "30M", 14900, nh=2, hi=2, secondary=True)
+    records = twin + spliced if twin_first else spliced + twin
+    stats, _payload, rows = _scan(tmp_path, index, records, as_given=True)
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (1, 0)
+    assert rows["genomic_start"] == [14825]
+
+
+def test_which_mate_is_r1_does_not_choose_the_reading(index, tmp_path):
+    """Both mates read unspliced two ways in tH's intron. The reading chosen is the same whether R1 is the forward
+    mate or the reverse one."""
+    rows = [
+        _scan(
+            tmp_path, index, _pair("order", 14790, "10M40N20M", 14780, "20M40N10M", r1_forward=r1f)
+        )[2]
+        for r1f in (True, False)
+    ]
+    assert rows[0]["splice_type"] != [SpliceType.SPLICED_ANNOT]
+    assert rows[0]["genomic_start"] == rows[1]["genomic_start"]
+
+
+#: Two hits read alike, the worse by one count (better R1, worse R1, the worse's NM): R1 runs 5 bases into either of
+#: gI's acceptors, within h_R at both, so both are read unspliced to the same blocks. The worse alignment is the one
+#: the alignments' own order would put first, so only the count keeps the better.
+WORSE = {
+    "mismatches": ("95M300N5M", "95M200N5M", 2),
+    "clipped": ("95M200N5M", "2S93M2D300N5M", 0),
+}
+
+
+@pytest.mark.parametrize("worse_first", [True, False], ids=["worse_first", "better_first"])
+@pytest.mark.parametrize("worse", sorted(WORSE))
+def test_of_two_hits_read_alike_the_better_alignment_is_kept(index, tmp_path, worse, worse_first):
+    """Two primaries, one with two mismatches or two clipped bases more: the other is kept, whichever the aligner
+    wrote first."""
+    better, cigar, nm = WORSE[worse]
+    r1s = [(2105, better, 0, False), (2105, cigar, nm, False)]
+    if worse_first:
+        r1s = r1s[::-1]
+    stats, _payload, rows = _scan(
+        tmp_path, index, _template("alike", r1s, [(2520, "50M", 0, False)]), as_given=True
+    )
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (1, 0)
+    assert (rows["nm"], rows["clip"]) == ([0], [0])
+
+
+@pytest.mark.parametrize("order", ["BC", "CB"])
+def test_of_two_hits_read_alike_the_primary_is_kept(index, tmp_path, order):
+    """B and C (above) read alike and tie but that C is the primary: C is kept, and its reading with it."""
+    r1s = [(*CHAIN[x], 0, x == "B") for x in order]
+    stats, _payload, rows = _scan(
+        tmp_path, index, _template("primary", r1s, [(15440, "80M", 0, False)]), as_given=True
+    )
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (1, 0)
+    assert rows["genomic_start"] == [15360]
+
+
+def test_a_mate_written_with_an_open_skip_reads_as_nothing_else(index, tmp_path):
+    """Hit 1's R1 is within tK1's h_L and reads unspliced as [8297,8397). Hit 2's R1 opens on tK2's annotated skip
+    and aligns [8297,8397): the same bases, but a mate whose CIGAR opens with an N is left as written. The template
+    keeps both hits."""
+    first = _pair("open", 8097, "3M200N97M", 8400, nh=2, hi=1)
+    second = _pair("open", 7900, "397N100M", 8400, nh=2, hi=2, secondary=True)
+    stats = _scan(tmp_path, index, first + second)[0]
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (0, 1)
+
+
+# ── 5. The overhang credit ──────────────────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("m", [3, 4], ids=["within_K", "past_K"])
+def test_both_readings_resolve_alike_and_the_bases_are_exonic(index, tmp_path, m):
+    """A read running m <= h_R = 4 bases into tA's intron, written contiguous and written spliced: the same row (so
+    the same candidates and likelihoods) and the same deposits, every base exonic on tA (no overhang to price), and
+    tA's path, which cuts its intron from the mate gap, one of the fragment's hypotheses. At m = 4, past K = 3, tA is
+    still compatible."""
+    f_pos = 1300 - (100 - m)
+    _, c_payload, contiguous = _scan(tmp_path, index, _pair("contiguous", f_pos, "100M", 1600))
+    _, s_payload, spliced = _scan(
+        tmp_path, index, _pair("spliced", f_pos, f"{100 - m}M200N{m}M", 1600)
+    )
+    assert spliced == contiguous and contiguous["splice_type"] == [SpliceType.SPLICED_IMPLICIT]
+    assert _deposits(s_payload) == _deposits(c_payload)
+    t_a = contiguous["t_indices"].index(_t(index, "tA"))
+    assert contiguous["exon_bp"][t_a] == contiguous["read_length"][0] == 200
+    assert contiguous["frag_lengths"][t_a] == 1700 - f_pos - 200
+
+
+def test_a_block_reaching_back_from_exon_2_is_credited_on_the_left(index, tmp_path):
+    """R2 starts 3 bases before tA's second exon, within h_L: written contiguous or spliced, the same row and
+    deposits, every base exonic on tA."""
+    _, c_payload, contiguous = _scan(tmp_path, index, _pair("contiguous", 1150, "100M", 1497))
+    _, s_payload, spliced = _scan(
+        tmp_path, index, _pair("spliced", 1150, "100M", 1297, "3M200N97M")
+    )
+    assert spliced == contiguous and _deposits(s_payload) == _deposits(c_payload)
+    t_a = contiguous["t_indices"].index(_t(index, "tA"))
+    assert contiguous["exon_bp"][t_a] == 200
+    assert contiguous["frag_lengths"][t_a] == 1597 - 1150 - 200
+
+
+@pytest.mark.parametrize(
+    ("m", "credited"), [(2, True), (3, False)], ids=["within_h", "past_h_within_K"]
+)
+def test_past_the_microhomology_the_overhang_is_priced_as_before(index, tmp_path, m, credited):
+    """R2 starts m bases before tC's second exon, whose h_L is 2. At m = 2 the bases are tC's exon; at m = 3, past h
+    and within K, tC still holds the read but all three bases are its overhang, priced as on f2ba9eaf."""
+    rows = _scan(tmp_path, index, _pair("left_m", 18050, "100M", 18400 - m, xs="-"))[2]
+    t_c = rows["t_indices"].index(_t(index, "tC"))
+    assert rows["exon_bp"][t_c] == 200 - (0 if credited else m)
+
+
+def test_one_base_past_the_microhomology_no_base_is_credited(index, tmp_path):
+    """R1 runs 5 bases into tA's intron, h_R 4: base 5 is the intron's and not exon 2's, so the four matched bases
+    earn nothing either, and all five are tA's overhang, as on f2ba9eaf."""
+    rows = _scan(tmp_path, index, _pair("past", 1205, "100M", 1600))[2]
+    t_a = rows["t_indices"].index(_t(index, "tA"))
+    assert rows["exon_bp"][t_a] == 195
+
+
+# ── 6. An expressed gene, and the pools ─────────────────────────────────────────────────────────────────────────
+
+
+def _pipeline(tmp_path, index, records):
+    bam = write_bam(tmp_path / "library.bam", records, REFS)
+    config = PipelineConfig(
+        em=EMConfig(seed=7, assignment_mode="fractional"), scan=BamScanConfig(total_threads=1)
+    )
+    pr = run_pipeline(bam, index, config)
+    _stats, strand, buffer, payload = scan_and_buffer(bam, index, config.scan)
+    with buffer:
+        payload = drain_side_buffer(
+            payload,
+            index,
+            strand,
+            regions=RegionArrays.from_index(index),
+            seed=config.second_pass_seed,
+        )
+    est, cal = pr.estimator, pr.calibration
+    pools = pr.stats.n_intergenic + est.gdna_em_count + est.gdna_intergenic_em_count
+    assert pools + est.t_counts.sum() == pytest.approx(pr.stats.n_fragments, abs=1e-6)
+    np.testing.assert_allclose(
+        cal.count_gdna_boundary + cal.count_rna_boundary,
+        payload.boundary_unspliced_count.sum(1) + payload.boundary_spliced_count.sum(1),
+        atol=1e-9,
+    )
+    return pr
+
+
+def _artifacts(n, k=3):
+    """``n`` pairs whose R1 runs k bases into tA's second exon, within h_R."""
+    return [
+        r
+        for i in range(n)
+        for r in _pair(f"artifact{i}", 1200 + k, f"{100 - k}M200N{k}M", 1600 + 5 * i)
+    ]
+
+
+def test_a_genomic_locus_is_not_certified_by_reads_within_the_microhomology(index, tmp_path):
+    """gDNA tiles tA's gene, and five reads cross its junction within h_R. They are read unspliced: none is counted
+    to tA, calibration books no RNA at the locus, and every fragment there is gDNA."""
+    background = [
+        r
+        for k, pos in enumerate(range(700, 2000, 13))
+        for r in _pair(f"gdna{k}", pos, "100M", pos + 150)
+    ]
+    pr = _pipeline(tmp_path, index, background + _artifacts(5))
+    est, cal = pr.estimator, pr.calibration
+    assert float(est.unambig_counts[_t(index, "tA")].sum()) == 0.0
+    assert float(est.t_counts[_t(index, "tA")].sum()) == pytest.approx(0.0, abs=1e-3)
+    assert float(np.asarray(cal.count_rna_sj).sum()) == 0.0
+    assert float(np.asarray(cal.count_rna_boundary).sum()) == pytest.approx(0.0, abs=1e-6)
+    assert float(est.gdna_em_count) == pytest.approx(
+        pr.stats.n_fragments - pr.stats.n_intergenic, abs=1e-3
+    )
+
+
+def test_an_expressed_gene_keeps_its_reads_within_the_microhomology(index, tmp_path):
+    """tA expressed through 40 well-anchored spliced pairs and no gDNA: its ten reads 4 bases into exon 2 (within
+    h_R, past K) are read unspliced, so none is counted outright, yet they are still its RNA, every base exonic and
+    nothing else at the locus to claim them."""
+    spliced = [
+        r
+        for k in range(40)
+        for r in _pair(f"rna{k}", 1280 - k, f"{20 + k}M200N{80 - k}M", 1580 + 2 * k)
+    ]
+    pr = _pipeline(tmp_path, index, spliced + _artifacts(10, k=4))
+    assert pr.stats.n_fragments == 50
+    assert float(pr.estimator.unambig_counts[_t(index, "tA")].sum()) == 40.0
+    assert float(pr.estimator.t_counts[_t(index, "tA")].sum()) == pytest.approx(50.0, abs=0.5)

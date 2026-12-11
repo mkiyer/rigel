@@ -24,8 +24,9 @@ NB_MODULE(_resolve_impl, m) {
              "Build the main overlap interval index from collapsed data.\n\n"
              "Raises ValueError for an interval on a reference set_ref_names did not install.")
         .def("build_sj_map", &FragmentResolver::build_sj_map, nb::arg("refs"), nb::arg("starts"), nb::arg("ends"),
-             nb::arg("strands"), nb::arg("tset_data"), nb::arg("tset_offsets"),
-             "Build the splice-junction exact-match lookup map.\n\n"
+             nb::arg("strands"), nb::arg("tset_data"), nb::arg("tset_offsets"), nb::arg("microhomology_left"),
+             nb::arg("microhomology_right"),
+             "Build the splice-junction exact-match lookup map, with each junction's microhomology.\n\n"
              "Raises ValueError for a junction on a reference set_ref_names did not install.")
         .def("set_metadata", &FragmentResolver::set_metadata, nb::arg("n_transcripts"),
              "Set the transcript count, which sizes each scan worker's scratch.")

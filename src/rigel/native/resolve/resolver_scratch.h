@@ -104,6 +104,7 @@ struct ResolverScratch {
     std::vector<IntronBlock> pair_cut;
     std::vector<int32_t> pair_candidates;
     std::vector<int32_t> pair_tmp;
+    std::vector<int32_t> pair_aside;  // the transcripts the rule is asked without
 
     ResolverPolicy policy;  // the pass's settings, which every resolution under this scratch reads
 

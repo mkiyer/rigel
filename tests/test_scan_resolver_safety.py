@@ -22,7 +22,7 @@ def _simple_resolver() -> FragmentResolver:
     r.set_ref_names(["chr1"])
     r.set_metadata(2)
     r.build_overlap_index(["chr1"], [0], [1000], [0], [0], [0, 1])
-    r.build_sj_map(["chr1"], [200], [400], [1], [0], [0, 1])
+    r.build_sj_map(["chr1"], [200], [400], [1], [0], [0, 1], [0], [0])
     r.build_exon_index([0, 2, 3], [0, 400, 0], [200, 1000, 1000])
     r.set_transcript_strands([1, 1])
     r.set_nascent_parent_index([1, -1])
@@ -278,7 +278,7 @@ def test_resolver_refuses_negative_and_out_of_range_transcript_indices():
     with pytest.raises(ValueError, match="n_transcripts"):
         r.build_overlap_index(["chr1"], [0], [100], [0], [2], [0, 1])
     with pytest.raises(ValueError, match="n_transcripts"):
-        r.build_sj_map(["chr1"], [10], [50], [1], [2], [0, 1])
+        r.build_sj_map(["chr1"], [10], [50], [1], [2], [0, 1], [0], [0])
     with pytest.raises(ValueError, match="invalid parent index"):
         r.set_nascent_parent_index([-2, -1])
     with pytest.raises(ValueError, match="n_transcripts"):
