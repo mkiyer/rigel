@@ -58,7 +58,9 @@ Main also holds, unreleased (origin/main `ca36f021`, 2026-12-10):
 Bar 1's stranded capture-ON 5 % row ships stated, at 9.29 % (0.8.0: 9.17 %). The next release is 0.8.3, and it depends
 on this reader (the owner, 2026-12-10). Before its tag:
 - issue #117 (artifact splice junctions, in progress, reviewed before it lands);
-- the reader's fit made faster: it runs on one thread and takes one to two minutes on a 10-million-fragment library;
+- the reader's fit: its row work is native and threaded, and calibration takes 6.0 s at 12 threads on a
+  10-million-fragment library under capture (1.7 s with the previous reader) and 75 s on the VCaP mix (47 s); what is
+  left is its EM step count, a change that moves the readings;
 - the x86 suite, deep K562 (uncaptured), VCaP by depth and a cfRNA panel on the Armis2 cluster: the reader is measured
   on simulated libraries only;
 - `docs/MANUAL.md`'s limitations measured again on the release tree, and the ladder report against 0.8.2.

@@ -30,7 +30,12 @@ unchanged.
   under capture are as wrong as without a capture model while genes hold; a panel whose targets hold under half of the
   library's RNA is read at a reduced weight; at 5 % gDNA under capture transcript error is 22,000 to 35,000 fragments
   higher than before (of 10 million), which is the junction cap's handling of short exon regions (#119); the fit runs
-  to convergence and takes one to two minutes on a 10-million-fragment library on one thread.
+  to convergence, so calibration takes longer than before: at 12 threads 6.0 s where it took 1.7 s on a
+  10-million-fragment simulated library, and 75 s where it took 47 s on the VCaP mix (whole genome).
+- **The fit runs natively on `--threads`.** Its work over the regions and boundaries is in C++ on calibration's threads,
+  with the same bits at every thread count and the same steps: calibration on the VCaP mix takes 75 s at 12 threads
+  where the reader in NumPy took 526 s (534 s against 781 s on one thread), and 6.0 s where it took 59 s on the
+  simulated library.
 
 ### Performance & deep-library memory
 

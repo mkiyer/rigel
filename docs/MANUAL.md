@@ -1100,11 +1100,12 @@ STAR's alignments, multimapping reads link loci into one that held 61–78 % of 
 gDNA rate per locus, so inside that locus calibration's local gDNA estimates enter only through their sum. That
 locus is also the one that most often reaches the iteration cap. What this costs has not been measured.
 
-**The capture fit runs on one thread** ([issue #118](https://github.com/mkiyer/rigel/issues/118)). Calibration fits
-the capture reader's law by an EM that runs to convergence, whatever `--threads` is: up to 2,853 steps on the
-simulated libraries. On the simulated libraries of 10 million fragments calibration takes 40 to 89 s where capture is
-read, against 24 s on one where the reader stands down. It has not been timed on a whole-genome index, which holds
-more regions.
+**The capture fit adds to calibration's time** ([issue #118](https://github.com/mkiyer/rigel/issues/118)).
+Calibration fits the capture reader's law by an EM that runs to convergence, up to 2,853 steps on the simulated
+libraries, each over every genic region and boundary, on `--threads` threads. At 12 threads calibration takes 6.0 s on
+a simulated library of 10 million fragments under capture, where the previous reader's took 1.7 s, and 75 s on a
+whole-genome library of 18 million fragments (a mix of exome DNA and RNA), where it took 47 s. On one thread: 31 s
+against 12 s, and 534 s against 315 s.
 
 ### Libraries without capture
 

@@ -229,12 +229,12 @@ fixed the conda build only.
 of library, genes held where gDNA is absent or scarce, simple and robust. Before 0.8.3 is tagged:
 - artifact splice junctions stop counting as certified RNA (issue #117, in progress), reviewed and A/B'd per stratum
   against truth before it lands, since it changes what Axiom 0 calls certified;
-- the reader's fit is made faster (issue #118). It runs on one thread to its tolerance: up to 2,853 EM steps on the
-  simulated libraries, and 1,308 at 43 ms a step on the ladder's stranded capture-ON 5 % row, so calibration takes 40
-  to 89 s on a 10-million-fragment library where it takes 24 s when the reader stands down. A whole-genome index has
-  more rows. Of a step, 68 % is the captured-likelihood table and 21 % the bisection for the captured share. Three
-  changes, none moving the fixed point: extrapolate the EM, thread the table over its row tiles, and replace the
-  bisection by the EM's own update of the share;
+- the reader's fit (issue #118). Its row work runs natively on calibration's threads with the same numbers and steps,
+  so calibration takes 6.0 s at 12 threads on the ladder's stranded capture-ON 5 % row (the fit in NumPy: 59 s; the
+  previous reader: 1.7 s) and 75 s on the VCaP mix (526 s; 47 s). What is left is the step count, up to 2,853 steps to
+  the tolerance, as the mixture over the captured levels converges linearly. An accelerated EM, or a direct solve of
+  the mixture's weights at each step, would stop at another point within the tolerance, so it moves the readings: it
+  is judged on the ladder against truth, and it is the owner's call. Neither is built or measured;
 - the reader is measured on real data on Armis2 (issue #118): whether deep K562, which is not captured, stands down;
   how VCaP reads at 1 %, 10 % and 100 % depth; and the RNA share on a cfRNA panel, since below one half the reader
   tempers a real captured library;
