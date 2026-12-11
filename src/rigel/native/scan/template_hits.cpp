@@ -219,10 +219,11 @@ TemplateHits template_hits(std::vector<ParsedAlignment>& records) {
 // The hit verdict: two mates that can be one molecule, explained by one annotated transcript when spliced
 // ================================================================
 
-/// Every junction a hit observes: the kept junctions of both mates' records, sorted and unique. The pair validator and
-/// the fragment the resolver reads take this one set.
+/// Every junction a hit observes: the kept junctions of both mates' records, sorted and unique, and none once the hit
+/// is read unspliced. The pair validator and the fragment the resolver reads take this one set.
 void observed_junctions(const Hit& hit, std::vector<IntronBlock>& out) {
     out.clear();
+    if (hit.unspliced) return;
     for (const ParsedAlignment* rec : {hit.r1, hit.r2})
         if (rec)
             for (const auto& sj : rec->sjs) out.push_back({rec->ref_id, sj.start, sj.end, sj.strand});
@@ -233,9 +234,11 @@ void observed_junctions(const Hit& hit, std::vector<IntronBlock>& out) {
 /// gives no fragment length (`HIT_MISSING_MATE`), a reference outside the index has no partition (`HIT_OFF_INDEX`), and
 /// a mate aligned in pieces is chimeric, which Rigel does not quantify (`HIT_CHIMERIC`). References are told apart by
 /// the BAM's ids, since every reference outside the index shares index id -1. ``f`` and ``r`` are set to the forward
-/// and reverse mates when the rule judged them.
+/// and reverse mates when the rule judged them. ``without`` asks the rule without the transcripts holding every one
+/// of those junctions.
 int32_t pair_verdict(const Hit& hit, const std::vector<IntronBlock>& junctions, const FragmentResolver& resolver,
-                     ResolverScratch& scratch, const ParsedAlignment*& f, const ParsedAlignment*& r) {
+                     ResolverScratch& scratch, const ParsedAlignment*& f, const ParsedAlignment*& r,
+                     const std::vector<IntronBlock>* without = nullptr) {
     f = r = nullptr;
     if (!hit.r1 || !hit.r2) return HIT_MISSING_MATE;
     const ParsedAlignment* m1 = hit.r1;
@@ -248,7 +251,7 @@ int32_t pair_verdict(const Hit& hit, const std::vector<IntronBlock>& junctions, 
     r = m1->is_reverse() ? m1 : m2;
     const PairMate pf{&f->exons, f->clip_lead, f->clip_trail};
     const PairMate pr{&r->exons, r->clip_lead, r->clip_trail};
-    return resolver.validate_pair(f->ref_id, pf, pr, junctions, scratch);
+    return resolver.validate_pair(f->ref_id, pf, pr, junctions, scratch, without);
 }
 
 /// Why a hit is not usable, or `HIT_USABLE`: its mates must be able to be one molecule (`pair_verdict`), and a spliced
@@ -264,6 +267,282 @@ int32_t hit_verdict(const Hit& hit, const FragmentResolver& resolver, ResolverSc
     if (pair != HIT_USABLE || junctions.empty()) return pair;
     return resolver.pair_holders(junctions, f->exons.front().first, f->exons.back().second, r->exons.front().first,
                                  r->exons.back().second, scratch, scratch.pair_candidates);
+}
+
+// ================================================================
+// A spliced hit that proves no splice, read unspliced
+// ================================================================
+
+/// Whether a mate's junctions are the holes between its blocks, one each. A CIGAR that opens, closes or doubles an N
+/// leaves the mate as written: it has no other reading.
+bool junctions_between_blocks(const ParsedAlignment& m) {
+    const size_t n = m.exons.size();
+    if (n == 0 || m.sjs.size() != n - 1) return false;
+    for (size_t j = 0; j + 1 < n; ++j)
+        if (m.sjs[j].start != m.exons[j].second || m.sjs[j].end != m.exons[j + 1].first) return false;
+    return true;
+}
+
+/// The ways one mate can be read unspliced, into ``out``, the longer kept block first: it keeps one block, and every
+/// other is a terminal block whose reference span (a deletion inside it counted) lies within its junction's
+/// microhomology on its side, so its bases are also the intron's, read contiguous with the kept block. A mate with no
+/// junction has one way, itself; an interior block beside the kept one, or three junctions or more, leave none.
+int32_t unspliced_readings(const ParsedAlignment& m, const FragmentResolver& resolver,
+                           std::array<std::pair<int32_t, int32_t>, 2>& out) {
+    const std::vector<std::pair<int32_t, int32_t>>& b = m.exons;
+    const int32_t n = static_cast<int32_t>(b.size());
+    if (n > 3 || !junctions_between_blocks(m)) return 0;
+    if (n == 1) {
+        out[0] = b[0];
+        return 1;
+    }
+    int32_t k = 0;
+    for (int32_t c = std::max(0, n - 2); c <= std::min(1, n - 1); ++c) {
+        std::pair<int32_t, int32_t> kept = b[c];
+        bool within = true;
+        if (c == 1) {  // the first block, read as the end of its intron
+            const SJCigarEntry& sj = m.sjs[0];
+            const int32_t span = b[0].second - b[0].first;
+            within = span <= resolver.microhomology(m.ref_id, sj.start, sj.end, sj.strand).first;
+            kept.first = sj.end - span;
+        }
+        if (within && c + 2 == n) {  // the last block, read as the start of its intron
+            const SJCigarEntry& sj = m.sjs[c];
+            const int32_t span = b[c + 1].second - b[c + 1].first;
+            within = span <= resolver.microhomology(m.ref_id, sj.start, sj.end, sj.strand).second;
+            kept.second = sj.start + span;
+        }
+        if (within) out[k++] = kept;
+    }
+    if (k == 2 && b[1].second - b[1].first > b[0].second - b[0].first) std::swap(out[0], out[1]);
+    return k;
+}
+
+/// Whether a forward mate read as the one block ``fb`` and a reverse mate read as ``rb`` are one molecule along the
+/// genome: the pair rule's first test (`molecule_as_written`) with no skip, and no transcript to witness a shorter
+/// path, since a molecule only a splice makes short enough was spliced.
+bool contiguous_molecule(const ParsedAlignment& f, std::pair<int32_t, int32_t> fb, const ParsedAlignment& r,
+                         std::pair<int32_t, int32_t> rb, int64_t max_len) {
+    static const std::vector<std::pair<int32_t, int32_t>> no_skips;
+    const int64_t length = molecule_as_written(static_cast<int64_t>(fb.first) - f.clip_lead, fb.second, rb.first,
+                                               static_cast<int64_t>(rb.second) + r.clip_trail, no_skips)
+                               .length;
+    return length >= 1 && length <= max_len;
+}
+
+/// Whether two blocks read the intron [s, e) only through its microhomology (left, right), from both sides: one enters
+/// it from exon 1 by at most the right side's run, the other from exon 2 by at most the left side's, and they meet.
+/// Every intron base is then read, yet each only as a copy of the exon base across from it: the splice reads the
+/// two blocks as well as the intron does, and the hit is left as written. A block reaching past the microhomology
+/// reads the intron itself.
+bool meet_within_microhomology(std::pair<int32_t, int32_t> x, std::pair<int32_t, int32_t> y, int32_t s, int32_t e,
+                               std::pair<int32_t, int32_t> microhomology) {
+    if (y.first < x.first) std::swap(x, y);
+    const auto [left, right] = microhomology;
+    return x.first < s && x.second <= static_cast<int64_t>(s) + right && y.second > e &&
+           y.first >= static_cast<int64_t>(e) - left && x.second >= y.first;
+}
+
+/// Read a usable spliced hit unspliced when it proves no splice: some reading of each mate (`unspliced_readings`)
+/// makes the pair one contiguous molecule, and no two of its blocks meet across a junction's intron within its
+/// microhomology (`meet_within_microhomology`). The forward mate's readings are tried first, so which mate is R1 does
+/// not choose. An evidenced junction, or a pair only a splice holds together, keeps it.
+void read_unspliced_if_unevidenced(Hit& hit, const FragmentResolver& resolver, int64_t max_len) {
+    if (!hit.r1 || !hit.r2 || (hit.r1->sjs.empty() && hit.r2->sjs.empty())) return;
+    const bool r1_forward = !hit.r1->is_reverse();
+    const ParsedAlignment& f = r1_forward ? *hit.r1 : *hit.r2;
+    const ParsedAlignment& r = r1_forward ? *hit.r2 : *hit.r1;
+    std::array<std::pair<int32_t, int32_t>, 2> ways_f, ways_r;
+    const int32_t nf = unspliced_readings(f, resolver, ways_f);
+    const int32_t nr = unspliced_readings(r, resolver, ways_r);
+    const auto meet_across_an_intron = [&](std::pair<int32_t, int32_t> fb, std::pair<int32_t, int32_t> rb) {
+        for (const ParsedAlignment* m : {&f, &r})
+            for (const SJCigarEntry& sj : m->sjs)
+                if (meet_within_microhomology(fb, rb, sj.start, sj.end,
+                                              resolver.microhomology(m->ref_id, sj.start, sj.end, sj.strand)))
+                    return true;
+        return false;
+    };
+    for (int32_t i = 0; i < nf; ++i) {
+        for (int32_t j = 0; j < nr; ++j) {
+            if (!contiguous_molecule(f, ways_f[i], r, ways_r[j], max_len)) continue;
+            if (meet_across_an_intron(ways_f[i], ways_r[j])) continue;
+            hit.unspliced = true;
+            hit.blocks[0] = r1_forward ? ways_f[i] : ways_r[j];
+            hit.blocks[1] = r1_forward ? ways_r[j] : ways_f[i];
+            return;
+        }
+    }
+}
+
+/// A junction one alignment of a mate crosses where another of the same mate stops short (`stops_short_of`).
+struct StoppedJunction {
+    int32_t start;
+    int32_t end;
+    int32_t strand;
+};
+
+/// The junctions a twin stopped short of: at most two a mate, one at each end.
+struct StoppedJunctions {
+    std::array<StoppedJunction, 4> at{};
+    size_t n = 0;
+};
+
+/// Whether ``b`` is ``a`` stopped short: two alignments of one mate on one reference and strand, block for block the
+/// same, but at an end where ``a`` crosses a junction into a terminal block, ``b`` runs on into that junction's intron
+/// instead, the read's bases past where it stops soft-clipped: an aligner's two readings of one block. The junctions
+/// ``a`` crosses there are appended to ``out``. Two alignments with the same blocks qualify with none.
+bool stops_short_of(const ParsedAlignment& a, const ParsedAlignment& b, StoppedJunctions& out) {
+    if (a.tid != b.tid || a.is_reverse() != b.is_reverse()) return false;
+    if (!junctions_between_blocks(a) || !junctions_between_blocks(b)) return false;
+    const std::vector<std::pair<int32_t, int32_t>>& A = a.exons;
+    const std::vector<std::pair<int32_t, int32_t>>& B = b.exons;
+    if (A == B) return true;
+    const size_t na = A.size(), nb = B.size();
+    for (size_t left = 0; left < 2; ++left) {
+        for (size_t right = 0; right < 2; ++right) {
+            if (left + right == 0 || na != nb + left + right) continue;
+            bool same = true;
+            for (size_t t = 0; t < nb && same; ++t) {
+                const std::pair<int32_t, int32_t>& x = A[left + t];
+                same = (left && t == 0 ? B[t].first <= x.first : B[t].first == x.first) &&
+                       (right && t + 1 == nb ? B[t].second >= x.second : B[t].second == x.second);
+            }
+            if (!same) continue;
+            if (left) out.at[out.n++] = {a.sjs.front().start, a.sjs.front().end, a.sjs.front().strand};
+            if (right) out.at[out.n++] = {a.sjs.back().start, a.sjs.back().end, a.sjs.back().strand};
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Whether ``g``, a spliced hit not read unspliced, keeps out ``twin``: the same read pair with a mate, or both,
+/// stopped short of a junction ``g`` crosses (`stops_short_of`). The twin claims such a junction when its other mate
+/// crosses it, or when its two mates meet across its intron within the microhomology, which reads as the splice
+/// (`meet_within_microhomology`). It is kept out when it claims every one, or else when no transcript pairs it as one
+/// molecule that splices the rest not, by the pair rule as it reads without any microhomology (`pair_verdict` without
+/// them): the twin is then ``g``'s splice, paired only by a transcript holding it or only through a microhomology,
+/// and no transcript the rule pairs without one loses the read. A twin that is one molecule as written, or that
+/// another transcript pairs, is a reading of its own: both hits stay as the aligner wrote them, for the EM to weigh
+/// by their sequence and their transcripts.
+bool keeps_twin_out(const Hit& g, const Hit& twin, const FragmentResolver& resolver, ResolverScratch& scratch,
+                    JudgeScratch& js) {
+    StoppedJunctions stopped;
+    if (!stops_short_of(*g.r1, *twin.r1, stopped) || !stops_short_of(*g.r2, *twin.r2, stopped) || stopped.n == 0)
+        return false;
+    const int32_t ref_id = twin.r1->ref_id;
+    std::vector<IntronBlock>& unclaimed = js.unclaimed;
+    unclaimed.clear();
+    for (size_t k = 0; k < stopped.n; ++k) {
+        const StoppedJunction& j = stopped.at[k];
+        bool claimed = false;
+        for (const ParsedAlignment* m : {twin.r1, twin.r2})
+            for (const SJCigarEntry& sj : m->sjs) claimed |= sj.start == j.start && sj.end == j.end;
+        const std::pair<int32_t, int32_t> mh = resolver.microhomology(ref_id, j.start, j.end, j.strand);
+        for (const auto& x : twin.r1->exons)
+            for (const auto& y : twin.r2->exons) claimed |= meet_within_microhomology(x, y, j.start, j.end, mh);
+        if (!claimed) unclaimed.push_back({ref_id, j.start, j.end, j.strand});
+    }
+    if (unclaimed.empty()) return true;
+    sort_unique_junctions(unclaimed);
+    observed_junctions(twin, js.junctions);
+    const ParsedAlignment* f = nullptr;
+    const ParsedAlignment* r = nullptr;
+    return pair_verdict(twin, js.junctions, resolver, scratch, f, r, &unclaimed) != HIT_USABLE;
+}
+
+/// Keep each reading of a template once. Two usable hits read alike when each mate lies on the same reference and
+/// strand in both and some way to read it unspliced (`unspliced_readings`; itself, for a mate with no junction) is the
+/// same in both, at least one written spliced and neither proven (a spliced hit not read unspliced). And a proven hit
+/// keeps out its twin, the same reads stopped short of a junction it crosses (`keeps_twin_out`). The hits are taken in
+/// order, each dropped when a hit already kept reads like it or keeps it out: proven hits first, more junctions
+/// crossed first among them; then the aligner's own readings before those read unspliced; then fewer mismatches,
+/// fewer clipped bases, a primary alignment; then the alignments themselves, so the BAM's order chooses nothing. Two
+/// proven splices of different junctions are two placements, and both stay. A template with no spliced hit has
+/// nothing to collapse.
+void keep_readings_once(TemplateHits& th, JudgeScratch& js, const FragmentResolver& resolver,
+                        ResolverScratch& scratch) {
+    std::vector<int32_t>& verdicts = js.verdicts;
+    const size_t n = th.hits.size();
+    const auto paired = [&](size_t h) { return verdicts[h] == HIT_USABLE && th.hits[h].r1 && th.hits[h].r2; };
+    size_t n_paired = 0;
+    bool any_spliced = false;
+    for (size_t h = 0; h < n; ++h) {
+        if (!paired(h)) continue;
+        ++n_paired;
+        any_spliced |= !th.hits[h].r1->sjs.empty() || !th.hits[h].r2->sjs.empty();
+    }
+    if (n_paired < 2 || !any_spliced) return;
+
+    std::vector<HitReadings>& rd = js.readings;
+    rd.assign(n, HitReadings{});
+    std::vector<size_t>& order = js.order;
+    order.clear();
+    for (size_t h = 0; h < n; ++h) {
+        if (!paired(h)) continue;
+        const Hit& x = th.hits[h];
+        HitReadings& y = rd[h];
+        for (int m = 0; m < 2; ++m) y.n_ways[m] = unspliced_readings(m ? *x.r2 : *x.r1, resolver, y.ways[m]);
+        const int64_t crossings = static_cast<int64_t>(x.r1->sjs.size() + x.r2->sjs.size());
+        y.spliced = crossings > 0;
+        y.proven = y.spliced && !x.unspliced;
+        y.rank = std::make_tuple(y.proven ? 0 : 1, x.unspliced ? 1 : 0, y.proven ? -crossings : 0,
+                                 static_cast<int64_t>(x.r1->nm) + x.r2->nm,
+                                 static_cast<int64_t>(x.r1->clip_lead) + x.r1->clip_trail + x.r2->clip_lead +
+                                     x.r2->clip_trail,
+                                 (x.r1->is_secondary() || x.r2->is_secondary()) ? 1 : 0);
+        order.push_back(h);
+    }
+    std::sort(order.begin(), order.end(), [&](size_t g, size_t h) {
+        if (rd[g].rank != rd[h].rank) return rd[g].rank < rd[h].rank;
+        for (int m = 0; m < 2; ++m) {
+            const ParsedAlignment& a = m ? *th.hits[g].r2 : *th.hits[g].r1;
+            const ParsedAlignment& b = m ? *th.hits[h].r2 : *th.hits[h].r1;
+            const auto pa = std::make_tuple(a.tid, a.ref_start, a.is_reverse());
+            const auto pb = std::make_tuple(b.tid, b.ref_start, b.is_reverse());
+            if (pa != pb) return pa < pb;
+            if (a.cigar != b.cigar) return a.cigar < b.cigar;
+        }
+        return false;
+    });
+    const auto alike = [&](size_t g, size_t h) {
+        if (!rd[g].spliced && !rd[h].spliced) return false;
+        if (rd[g].proven && rd[h].proven) return false;
+        for (int m = 0; m < 2; ++m) {
+            const ParsedAlignment* a = m ? th.hits[g].r2 : th.hits[g].r1;
+            const ParsedAlignment* b = m ? th.hits[h].r2 : th.hits[h].r1;
+            if (a->tid != b->tid || a->is_reverse() != b->is_reverse()) return false;
+            bool shared = false;
+            for (int32_t i = 0; i < rd[g].n_ways[m] && !shared; ++i)
+                for (int32_t j = 0; j < rd[h].n_ways[m] && !shared; ++j) shared = rd[g].ways[m][i] == rd[h].ways[m][j];
+            if (!shared) return false;
+        }
+        return true;
+    };
+    std::vector<char>& drop = js.dropped;
+    drop.assign(n, 0);
+    std::vector<size_t>& kept = js.kept;
+    kept.clear();
+    for (const size_t h : order) {
+        bool out = false;
+        for (size_t i = 0; i < kept.size() && !out; ++i) {
+            const size_t g = kept[i];
+            out = (!rd[g].proven && !rd[h].proven && alike(g, h)) ||
+                  (rd[g].proven && !th.hits[h].unspliced &&
+                   keeps_twin_out(th.hits[g], th.hits[h], resolver, scratch, js));
+        }
+        if (out) drop[h] = 1;
+        else kept.push_back(h);
+    }
+    size_t n_kept = 0;
+    for (size_t h = 0; h < n; ++h) {
+        if (drop[h]) continue;
+        th.hits[n_kept] = th.hits[h];
+        verdicts[n_kept++] = verdicts[h];
+    }
+    th.hits.resize(n_kept);
+    verdicts.resize(n_kept);
 }
 
 /// Why a template with no usable hit is withheld, by precedence: off the index, else chimeric, else an unannotated
@@ -332,7 +611,11 @@ AssembledFragment build_fragment(const Hit& hit) {
         const ParsedAlignment* rec = r2 ? hit.r2 : hit.r1;
         if (!rec) continue;
         const int32_t strand = (rec->is_reverse() != r2) ? STRAND_NEG : STRAND_POS;
-        for (const auto& [start, end] : rec->exons) blocks.push_back({rec->ref_id, start, end, strand});
+        if (hit.unspliced) {
+            blocks.push_back({rec->ref_id, hit.blocks[r2].first, hit.blocks[r2].second, strand});
+        } else {
+            for (const auto& [start, end] : rec->exons) blocks.push_back({rec->ref_id, start, end, strand});
+        }
         frag.nm = saturating_add_i32(frag.nm, rec->nm);
         frag.clip = saturating_add_i32(frag.clip, static_cast<int64_t>(rec->clip_lead) + rec->clip_trail);
         frag.aligned += aligned_bases(rec->cigar);
@@ -380,6 +663,11 @@ TemplateJudgment judge_template(std::vector<ParsedAlignment>& records, int64_t f
         j.outcome = withheld;
         return j;
     }
+    // A spliced hit that proves no splice is read unspliced, and each reading counted once, before the multiplicity
+    for (size_t h = 0; h < j.hits.hits.size(); ++h)
+        if (js.verdicts[h] == HIT_USABLE)
+            read_unspliced_if_unevidenced(j.hits.hits[h], resolver, scratch.policy.max_fragment_length);
+    keep_readings_once(j.hits, js, resolver, scratch);
     // The multimap option excludes a template with more than one usable hit, its multiplicity
     j.n_usable = static_cast<int32_t>(std::count(js.verdicts.begin(), js.verdicts.end(), HIT_USABLE));
     if (!include_multimap && j.n_usable > 1) {

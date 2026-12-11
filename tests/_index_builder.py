@@ -44,21 +44,59 @@ MINI_GTF = textwrap.dedent("""\
 #   t3: exons (999,1100), (1199,1300)
 
 
+def gtf_introns(gtf_text: str) -> dict[str, list[tuple[int, int]]]:
+    """Every transcript's introns in *gtf_text*, 0-based half-open, per reference."""
+    exons: dict[tuple[str, str], list[tuple[int, int]]] = {}
+    for line in gtf_text.splitlines():
+        fields = line.split("\t")
+        if len(fields) < 9 or fields[2] != "exon":
+            continue
+        t_id = fields[8].split('transcript_id "')[1].split('"')[0]
+        exons.setdefault((fields[0], t_id), []).append((int(fields[3]) - 1, int(fields[4])))
+    introns: dict[str, list[tuple[int, int]]] = {}
+    for (ref, _), blocks in exons.items():
+        blocks.sort()
+        introns.setdefault(ref, []).extend(
+            (a[1], b[0]) for a, b in zip(blocks, blocks[1:]) if b[0] > a[1]
+        )
+    return introns
+
+
 def write_fasta(
     path: str | Path,
     refs: Mapping[str, int],
     unknown: Mapping[str, list[tuple[int, int]]] | None = None,
+    introns: Mapping[str, list[tuple[int, int]]] | None = None,
 ) -> Path:
     """Write an indexed FASTA of known sequence: each reference is ``ACGT`` repeated to its length.
 
     A structural test's genome holds no unknown base, so an index built from it observes every base and its
     unobservable set is empty, as a real genome's is outside its gaps. An all-``N`` genome is unobservable end to end.
     *unknown* writes ``N`` over the given ``[start, end)`` runs of a reference, which an index built without a store
-    then masks. Returns *path*.
+    then masks. Each intron ``[s, e)`` of *introns* is given no microhomology (`rigel.index.junction_microhomology`):
+    its first base unlike exon 2's first, exon 1's last unlike its own last, so a read crossing it proves its splice,
+    as a structural test assumes. In ``ACGT`` repeated, an intron of a length divisible by 4 would otherwise share
+    every base with the exon across from it. Returns *path*.
     """
     sequences = {}
     for ref_name, ref_len in refs.items():
         seq = list(("ACGT" * (ref_len // 4 + 1))[:ref_len])
+        # Each pair compared across an intron made unlike: the most-compared positions first, each kept or changed to
+        # differ from every partner already settled, so every pair ends unlike
+        partners: dict[int, set[int]] = {}
+        for s, e in (introns or {}).get(ref_name, []):
+            for a, b in ((s, e), (s - 1, e - 1)):
+                if 0 <= a < ref_len and 0 <= b < ref_len:
+                    partners.setdefault(a, set()).add(b)
+                    partners.setdefault(b, set()).add(a)
+        settled: set[int] = set()
+        for a in sorted(partners, key=lambda x: (-len(partners[x]), x)):
+            taken = {seq[b] for b in partners[a] & settled}
+            if seq[a] in taken:
+                free = [x for x in "ACGT" if x not in taken]
+                assert free, f"{ref_name}:{a} is compared with all four bases across its introns"
+                seq[a] = free[0]
+            settled.add(a)
         for start, end in (unknown or {}).get(ref_name, []):
             seq[start:end] = "N" * (end - start)
         sequences[ref_name] = "".join(seq)
@@ -85,7 +123,7 @@ def build_index(base, gtf_text: str, refs: Mapping[str, int], unknown=None) -> T
     base = Path(base)
     gtf_path = base / "test.gtf"
     gtf_path.write_text(gtf_text)
-    fasta_path = write_fasta(base / "genome.fa", refs, unknown)
+    fasta_path = write_fasta(base / "genome.fa", refs, unknown, gtf_introns(gtf_text))
     idx_dir = base / "index"
     TranscriptIndex.build(fasta_path, gtf_path, idx_dir, write_tsv=False)
     return TranscriptIndex.load(idx_dir)

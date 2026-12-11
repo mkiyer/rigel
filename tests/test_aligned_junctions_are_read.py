@@ -21,7 +21,7 @@ import types
 import pyarrow as pa
 import pytest
 from _bam_builder import R1_FWD, R2_REV, SECONDARY, record, write_bam
-from _index_builder import StandInStore, write_fasta
+from _index_builder import StandInStore, gtf_introns, write_fasta
 
 from rigel.config import BamScanConfig
 from rigel.index import TranscriptIndex
@@ -74,7 +74,7 @@ def index(tmp_path_factory):
     whatever of it the code reads."""
     base = tmp_path_factory.mktemp("aligned_junctions")
     (base / "test.gtf").write_text(GTF)
-    fasta = write_fasta(base / "genome.fa", {"chr1": GENOME})
+    fasta = write_fasta(base / "genome.fa", {"chr1": GENOME}, introns=gtf_introns(GTF))
     store_dir = base / "store"
     store_dir.mkdir()
     store = StoreWithJunctions({"chr1": GENOME}, [("chr1", *INTRON), ("chrDecoy", *INTRON)])

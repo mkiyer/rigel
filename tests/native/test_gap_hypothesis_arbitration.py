@@ -14,7 +14,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from _bam_builder import R1_FWD, R2_REV, record, write_bam
-from _index_builder import write_fasta
+from _index_builder import gtf_introns, write_fasta
 
 from rigel.config import BamScanConfig
 from rigel.pipeline import scan_and_buffer
@@ -359,7 +359,7 @@ def scanned(tmp_path_factory):
 
     base = tmp_path_factory.mktemp("gap_strand")
     fasta, gtf = base / "g.fa", base / "a.gtf"
-    write_fasta(fasta, {"chr1": GENOME})
+    write_fasta(fasta, {"chr1": GENOME}, introns=gtf_introns(GTF))
     gtf.write_text(GTF)
     index_dir = base / "idx"
     with pytest.warns(RuntimeWarning, match="strand-coincident"):

@@ -6,19 +6,18 @@ from __future__ import annotations
 
 def two_gene_index(root):
     """Genes A and B, one two-exon transcript each, identical layouts 1,000 bases apart."""
-    import pysam
+    from _index_builder import gtf_introns, write_fasta
 
     from rigel.index import TranscriptIndex
 
     fasta, gtf = root / "genome.fa", root / "genes.gtf"
-    fasta.write_text(">chr1\n" + "ACGT" * 625 + "\n")
-    pysam.faidx(str(fasta))
     rows = [
         f'chr1\tfixture\texon\t{s + off}\t{e + off}\t.\t+\t.\tgene_id "{g}"; transcript_id "{g}";\n'
         for g, off in (("A", 0), ("B", 1000))
         for s, e in ((101, 300), (501, 700))
     ]
     gtf.write_text("".join(rows))
+    write_fasta(fasta, {"chr1": 2500}, introns=gtf_introns("".join(rows)))
     TranscriptIndex.build(fasta, gtf, root / "index", write_tsv=False)
     return TranscriptIndex.load(root / "index")
 

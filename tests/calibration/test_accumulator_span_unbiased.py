@@ -105,6 +105,11 @@ def test_implicit_splice_routes_to_spliced_channel(tmp_path):
     # Short intron (50 bp ≪ insert) → fragments spanning both exons place the
     # sj in the unsequenced mate gap = implicit splice (no CIGAR-N).
     sc.add_gene("g1", "+", [{"t_id": "t1", "exons": [(1000, 1150), (1200, 1500)], "abundance": 80}])
+    # No microhomology at the junction (exon 1's last base and exon 2's first unlike the motif's G), so every read
+    # across it proves its splice; a read within one is read unspliced (`tests/test_junction_microhomology.py`).
+    for pos in (1149, 1200):
+        if sc.genome[pos] == "G":
+            sc.genome.edit(pos, "C")
     res = sc.build_oracle(
         n_fragments=40000,
         sim_config=ReadSimConfig(

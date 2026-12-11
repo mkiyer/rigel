@@ -20,6 +20,21 @@ extern "C" {
 
 namespace rigel {
 
+/// A pair read as one molecule along the genome, as written: [lo, hi) and its length (`molecule_as_written`).
+struct MoleculeAsWritten {
+    int64_t lo = 0;
+    int64_t hi = 0;
+    int64_t length = -1;  // -1 when the mates face outward
+};
+
+/// The pair rule's first test (`FragmentResolver::validate_pair`): a forward mate starting at ``a`` (its 5' soft clip
+/// walked back) and ending at ``f_end``, and a reverse mate starting at ``r_start`` and ending at ``b`` (its 5' soft
+/// clip walked forward), read as one molecule along the genome. The molecule is [lo, hi), from the lower of a and
+/// r_start to the higher of b and f_end, and its length is that less the union of ``skips`` (sorted: each mate's
+/// holes between consecutive blocks) inside it; when a >= b the mates face outward and are no molecule.
+MoleculeAsWritten molecule_as_written(int64_t a, int64_t f_end, int64_t r_start, int64_t b,
+                                      const std::vector<std::pair<int32_t, int32_t>>& skips);
+
 class FragmentResolver {
 public:
     FragmentResolver() = default;
@@ -43,11 +58,14 @@ public:
                              const std::vector<int32_t>& ends, const std::vector<int32_t>& iv_types,
                              const std::vector<int32_t>& tset_data, const std::vector<int32_t>& tset_offsets);
 
-    /// The annotated junctions, keyed by (ref, start, end, strand), each with the transcripts holding it, CSR. A
-    /// junction on a reference `set_ref_names` did not install is an index defect, and throws.
+    /// The annotated junctions, keyed by (ref, start, end, strand), each with the transcripts holding it, CSR, and its
+    /// microhomology on either side (`rigel.index.junction_microhomology`). A junction on a reference `set_ref_names`
+    /// did not install is an index defect, and throws.
     void build_sj_map(const std::vector<std::string>& refs, const std::vector<int32_t>& starts,
                       const std::vector<int32_t>& ends, const std::vector<int32_t>& strands,
-                      const std::vector<int32_t>& tset_data, const std::vector<int32_t>& tset_offsets);
+                      const std::vector<int32_t>& tset_data, const std::vector<int32_t>& tset_offsets,
+                      const std::vector<int32_t>& microhomology_left,
+                      const std::vector<int32_t>& microhomology_right);
 
     /// Each transcript's exons, CSR: its introns, for its path through a fragment's gaps and its length.
     void build_exon_index(const std::vector<int32_t>& offsets, const std::vector<int32_t>& starts,
@@ -71,6 +89,12 @@ public:
     /// Transcript t's strand, STRAND_NONE for an index the strand table does not hold.
     int32_t transcript_strand(int32_t t) const;
 
+    /// An annotated intron's microhomology, (left, right): the bases exon 1's end shares with the intron's end, and the
+    /// intron's start with exon 2's start, each held below the intron's length. A block beyond the junction within it
+    /// is, base for base, also the block read contiguously, so it proves no splice. A junction with no definite strand
+    /// matches either; (0, 0) for one the index does not hold.
+    std::pair<int32_t, int32_t> microhomology(int32_t ref_id, int32_t start, int32_t end, int32_t strand) const;
+
     // ── the pair rule: two mates are one molecule, or why not ─────────────────────────────────────────────────
 
     /// Whether the forward mate ``f`` and the reverse mate ``r`` on ``ref_id`` can be one molecule: `HIT_USABLE`,
@@ -84,8 +108,13 @@ public:
     /// observed junction (`pair_holders`) may witness a shorter path: its other introns in the stretches neither mate
     /// aligned are cut by the K rule, and it offers none when it contradicts the blocks. One transcript supplies both
     /// the observed junctions and the implied introns, so introns from two transcripts never combine into one path.
+    ///
+    /// With ``without`` (junctions, sorted and unique), the rule is asked as it stood before any junction's
+    /// microhomology counted, and a transcript that holds every one of those junctions witnesses nothing: whether the
+    /// mates can be one molecule that splices them not.
     int32_t validate_pair(int32_t ref_id, const PairMate& f, const PairMate& r,
-                          const std::vector<IntronBlock>& junctions, ResolverScratch& scratch) const;
+                          const std::vector<IntronBlock>& junctions, ResolverScratch& scratch,
+                          const std::vector<IntronBlock>* without = nullptr) const;
 
     /// The transcripts that explain a pair, into ``holders``: each holds every junction in ``junctions``
     /// (`junction_holders`) and overlaps both mates' aligned spans, [f_lo, f_hi) and [r_lo, r_hi). `HIT_USABLE` when
@@ -118,13 +147,23 @@ private:
     bool in_exon_index(int32_t t) const { return t >= 0 && static_cast<size_t>(t) + 1 < exon_offsets_.size(); }
     TranscriptIntrons introns_of(int32_t t) const;
 
+    /// The bases of block [bs, be) inside transcript ``t``'s intron [s, e) that are exonic for ``t``: the block reaches
+    /// m bases in from one exon, within the junction's microhomology on that side, so they are the m bases across the
+    /// intron. 0 otherwise.
+    int32_t microhomology_credit(int32_t t, int32_t ref_id, int32_t s, int32_t e, int32_t bs, int32_t be) const;
     /// Does transcript ``t`` contradict the alignment? True when one of its introns overlaps the interior of an aligned
-    /// block by more than K bases: the read has bases there, so the molecule cannot have spliced them out.
-    bool transcript_contradicts_blocks(int32_t t, const std::vector<std::pair<int32_t, int32_t>>& blocks,
-                                       int32_t K) const;
-    /// Append every intron of ``t`` lying inside ``gap`` (±K), in genomic order, with ``strand``.
-    void collect_transcript_introns_in_gap(int32_t t, const GapBlock& gap, int32_t K, int32_t strand,
-                                           std::vector<IntronBlock>& out) const;
+    /// block by more than K bases that are not exonic by its microhomology: the read has bases there, so the molecule
+    /// cannot have spliced them out. Without ``microhomology``, no base is exonic by it.
+    bool transcript_contradicts_blocks(int32_t t, int32_t ref_id,
+                                       const std::vector<std::pair<int32_t, int32_t>>& blocks, int32_t K,
+                                       bool microhomology = true) const;
+    /// Append every intron of ``t`` lying inside ``gap``, in genomic order, with ``strand``: an intron may reach past
+    /// either end of the gap by K bases, or by its microhomology on that side when the aligned block there (one of
+    /// ``blocks``) reaches from the exon. Without ``microhomology``, by K bases only.
+    void collect_transcript_introns_in_gap(int32_t t, const GapBlock& gap,
+                                           const std::vector<std::pair<int32_t, int32_t>>& blocks, int32_t K,
+                                           int32_t strand, std::vector<IntronBlock>& out,
+                                           bool microhomology = true) const;
     /// Whether transcript ``t``'s span overlaps both [f_lo, f_hi) and [r_lo, r_hi).
     bool overlaps_both(int32_t t, int32_t f_lo, int32_t f_hi, int32_t r_lo, int32_t r_hi) const;
     void retain_overlapping_both(std::vector<int32_t>& ts, int32_t f_lo, int32_t f_hi, int32_t r_lo,
@@ -144,7 +183,8 @@ private:
     void read_junctions(const std::vector<IntronBlock>& introns, ResolvedFragment& out,
                         ResolverScratch& scratch) const;
     void choose_candidates(bool spliced, ResolvedFragment& out, ResolverScratch& scratch) const;
-    void candidate_exon_bp(ResolvedFragment& out, ResolverScratch& scratch) const;
+    void candidate_exon_bp(const std::vector<ExonBlock>& exons, ResolvedFragment& out,
+                           ResolverScratch& scratch) const;
     bool candidates_on_both_strands(const std::vector<int32_t>& candidates) const;
     void enumerate_gap_hypotheses(const std::vector<ExonBlock>& exons, std::pair<int32_t, int32_t> extent,
                                   const std::vector<IntronBlock>& observed_introns, bool certified_rna,
@@ -158,8 +198,15 @@ private:
     std::vector<int32_t> t_set_data_;
     std::vector<int32_t> t_set_offsets_;
 
-    // The annotated junctions: each key's slice (offset, count) of sj_map_data_
-    std::unordered_map<SJKey, std::pair<int32_t, int32_t>, SJKeyHash> sj_map_;
+    // The annotated junctions: each key's slice of sj_map_data_ and its microhomology
+    struct SJEntry {
+        int32_t offset;
+        int32_t count;
+        int32_t microhomology_left;
+        int32_t microhomology_right;
+    };
+    const SJEntry* sj_entry(int32_t ref_id, int32_t start, int32_t end, int32_t strand) const;
+    std::unordered_map<SJKey, SJEntry, SJKeyHash> sj_map_;
     std::vector<int32_t> sj_map_data_;
 
     int32_t n_transcripts_ = 0;
