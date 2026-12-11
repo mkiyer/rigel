@@ -47,9 +47,25 @@ which fragments the sampled repair moves.
 - The sampled repair holds a bit a candidate.
 - Calibration reads its tilt integrals back across its refits.
 
-Bar 1's stranded capture-ON 5 % row ships stated, at 9.29 % (0.8.0: 9.17 %). Next, in order: what is left of a deep
-library's memory and run time, in `docs/ROADMAP.md`'s order; then the capture model, developed with the owner. The
-assessment and the order of work are in `docs/ROADMAP.md`, at its top and under Next.
+Main also holds, unreleased (origin/main `ca36f021`, 2026-12-10):
+- **the capture reader of issue #118.** Each region and boundary is read from its own gDNA count against a two-regime
+  law of the library's genic gDNA: an uncaptured background and captured levels above it. No object borrows from a
+  neighbour, and two library weights temper every departure. The Poisson-mixture NPMLE solver, the within-locus
+  exon-against-intron gate, the second boundary fit and the intron-median baseline are deleted. The junction rule, the
+  junction cap fit and the length tables are unchanged (`docs/DESIGN.md` §7.2, `docs/EQUATIONS.md` §11);
+- the crash fix of issue #111, and a cleanup that moved no number (issues #116, #80, #81).
+
+Bar 1's stranded capture-ON 5 % row ships stated, at 9.29 % (0.8.0: 9.17 %). The next release is 0.8.3, and it depends
+on this reader (the owner, 2026-12-10). Before its tag:
+- issue #117 (artifact splice junctions, in progress, reviewed before it lands);
+- the reader's fit made faster: it runs on one thread and takes one to two minutes on a 10-million-fragment library;
+- the x86 suite, deep K562 (uncaptured), VCaP by depth and a cfRNA panel on the Armis2 cluster: the reader is measured
+  on simulated libraries only;
+- `docs/MANUAL.md`'s limitations measured again on the release tree, and the ladder report against 0.8.2.
+
+An accuracy number is reported in fragments, never as a percent of a previous version: each pool's signed error, then
+gene absolute error, then transcript absolute error (the owner, 2026-12-10; `docs/SUCCESS.md`). The assessment and the
+order of work are in `docs/ROADMAP.md`, at its top and under Next.
 
 ### 0.8.0 history & working pointers
 

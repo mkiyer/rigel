@@ -4,6 +4,42 @@ The tool's state in one paragraph, the claims that still hold with the instrumen
 next steps. Every open problem's substance is in its GitHub issue (https://github.com/mkiyer/rigel/issues); how
 performance is judged is `SUCCESS.md`; the changelog is git.
 
+## Main, 2026-12-10: toward 0.8.3
+
+Main (`ca36f021`) holds, unreleased on top of 0.8.2: a deep library's memory (issue #39), the fixes of a full code
+review (issues #93–#115), the crash fix of issue #111, a cleanup that moved no number (issues #116, #80, #81), and the
+capture reader of issue #118.
+
+The reader (2026-12-10; `DESIGN.md` §7.2, `EQUATIONS.md` §11) replaces the one of issue #92, which decided once for the
+whole library and missed small and scarce panels. It fits the library's genic gDNA as two regimes, an uncaptured
+background and captured levels above it, and reads each region and boundary from its own gDNA count against them. No
+object borrows from a neighbour. Two library weights temper every departure: whether gDNA is measurable where the reads
+are, and whether the capture the gDNA claims accounts for the library's RNA. The junction rule, the junction cap fit
+and the length tables are unchanged. The reader runs after calibration's last sweep, so calibration's counts do not
+move, and bar 1's stranded capture-ON 5 % row is as stated, 9.29 %.
+
+Measured on 55 simulated libraries, pinned and fractional, in fragments, against the reader it replaces:
+- On 53 libraries the two agree: no gDNA pool total moves by more than 1,000 fragments.
+- On the 10-gene and 50-gene panels, gDNA called RNA falls from 145,429 fragments to 24,372 of 1,000,000. Gene error
+  falls 6,000 and transcript error rises 280,000, all of it on the 10-gene panel, which is read at a weight of 0.58.
+- Over the 50 in-scope libraries, each pool's absolute error summed: gDNA 558,737 (was 679,811), nascent RNA 1,165,532
+  (was 1,132,108), annotated RNA 992,603 (was 896,620). Gene absolute error is 2,527,930 (was 2,547,614) and transcript
+  absolute error 18,340,735 (was 17,926,175).
+- At 5 % gDNA under stranded capture, transcript error is 21,810 fragments higher on the simulator's alignments and
+  34,805 higher on STAR's, of 10 million; gene error is 5,542 lower and 2,164 higher. The cost comes through the
+  junction cap fit, which prices a short exon region with no gDNA of its own as uncaptured (issue #119).
+- With no capture model the eight stranded capture-ON libraries of 10 million fragments carry 9,642,345 fragments of
+  gDNA pool error, 7,768,386 of gene error and 10,809,471 of transcript error. The reader brings those to 125,545,
+  462,751 and 2,771,839.
+
+Neither reader touches the largest errors on these libraries: the gDNA pool's deficit on unstranded capture ON, the
+deferred stratum (131,000 to 876,000 fragments a library); the gDNA pool's deficit on STAR's alignments without capture
+at 50 % and 98 % gDNA (80,000 and 144,000); annotated RNA called nascent on the 50-gene panel (370,000, one gene); and
+gene error under capture with no gDNA to read it by (201,000 to 294,000 a library).
+
+The reader is not measured on real data, and its fit runs on one thread (Next). What ships stated is in `MANUAL.md`,
+Known limitations.
+
 ## 0.8.1 release assessment, 2026-11-30
 
 The no-RNA hypothesis is implemented at exactly 100% gDNA. The full production calibration target remains open.
@@ -186,7 +222,39 @@ shipping (now released through 0.8.2). The validation's receipts are in `$RIGEL_
 with bar 1's stranded capture-ON 5 % row stated as 0.8.0 stated it (the owner, 2026-11-30). The release tree's scores
 are the review's: 44 pinned end-to-end rows beside same-build controls without the hypothesis, and calibration on
 every ladder and side-panel row (`$RIGEL_RUNS/prototypes/2026-11-30_no_rna_landing/review/`). 0.8.2, the same day,
-fixed the conda build only. What is left, in order:
+fixed the conda build only.
+
+0.8.3 is the next release (the owner, 2026-12-07), and it depends on the capture reader of issue #118 (the owner,
+2026-12-10), which main holds. The reader's bar is the owner's (`DESIGN.md` §7.2): no catastrophic failure on any kind
+of library, genes held where gDNA is absent or scarce, simple and robust. Before 0.8.3 is tagged:
+- artifact splice junctions stop counting as certified RNA (issue #117, in progress), reviewed and A/B'd per stratum
+  against truth before it lands, since it changes what Axiom 0 calls certified;
+- the reader's fit is made faster (issue #118). It runs on one thread to its tolerance: up to 2,853 EM steps on the
+  simulated libraries, and 1,308 at 43 ms a step on the ladder's stranded capture-ON 5 % row, so calibration takes 40
+  to 89 s on a 10-million-fragment library where it takes 24 s when the reader stands down. A whole-genome index has
+  more rows. Of a step, 68 % is the captured-likelihood table and 21 % the bisection for the captured share. Three
+  changes, none moving the fixed point: extrapolate the EM, thread the table over its row tiles, and replace the
+  bisection by the EM's own update of the share;
+- the reader is measured on real data on Armis2 (issue #118): whether deep K562, which is not captured, stands down;
+  how VCaP reads at 1 %, 10 % and 100 % depth; and the RNA share on a cfRNA panel, since below one half the reader
+  tempers a real captured library;
+- `MANUAL.md`'s known limitations are measured again on the release tree, after #117, and the changelog's numbers
+  with them;
+- the x86 suite on Armis2, `ci.yml` and `publish.yml` (`publish: no`) on the release commit, and the ladder report
+  against 0.8.2.
+
+Filed from the reader's work, with no place in the order yet:
+- the junction cap fit prices a short exon region with no gDNA of its own as uncaptured, which is the reader's
+  transcript cost at sparse gDNA (issue #119). Four forms of borrowing from the region's boundaries were measured and
+  refused (`DESIGN.md` §7.2), so the place to recover the cost is the cap fit;
+- the junction floors of issue #109 await a ruling. Measured with this reader they add 139,000 fragments of gene error
+  on the simulated 50-gene panel;
+- the second pass does not record its multimapper deposits per object (issue #1). With that record an uncaptured
+  STAR library would stop looking captured, and the reader's RNA weight could go. At that weight the simulated
+  10-gene panel carries 294,000 more fragments of transcript error than the reader this one replaces, which read no
+  capture there.
+
+After 0.8.3, in order:
 
 1. **A deep library's memory** (issue #39, the owner's release blocker for what follows 0.8.1). Main holds the fix,
    unreleased (2026-12-01). On an ENCODE K562 total RNA library of 81 M read pairs, 0.8.2 peaks at 59.7 GiB

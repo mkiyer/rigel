@@ -93,6 +93,9 @@ at κ = ½ the gDNA fraction cancels from the strand mean. Every score is read p
 - **The release holds for the annotated pool.** At 5 % gDNA and above, a release does not ship while an in-scope row's
   annotated error, summed per transcript and per gene, exceeds 0.7.1's on the same reads (`SUCCESS.md`, bar 5). This
   bar has no stated-limitation fallback.
+- **Accuracy is reported in fragments** (the owner, 2026-12-10), never as a percent of a previous version: each
+  pool's signed error (gDNA, nascent RNA, annotated RNA), then gene absolute error, then transcript absolute error.
+  The preferred solution lowers the pools' error first, then the genes', then the transcripts' (`SUCCESS.md`).
 - **Sessions have no fixed pass bar** (the owner, 2026-11-20): what is achievable is not known. Each improves the
   tool's current state toward a simple, robust tool that performs well across many kinds of data, and what is left ships
   stated.
@@ -627,105 +630,150 @@ prior's double entry into ψ is issue #21.
 
 ### 7.2 The capture efficiencies
 
-**Capture is a spectrum**: no capture detector, library-level test or on/off status is built, because a plasma panel
-enriches scarce transcripts that stay a tiny fraction of the library. Every capture weight is per object or placement
-and continuous, and no enrichment is the limit where every weight is 1. **Capture has a local footprint**: a probe
-binds any fragment overlapping it, so enrichment is shared with adjacent regions, boundaries and the connected
-junction, represented at the object resolution, never by reconstructing probes or by a fixed cutoff.
+**Capture is a spectrum, decided per object**: a plasma panel enriches scarce transcripts that stay a tiny fraction
+of the library, and a panel can hold ten genes, so that an object is captured is decided by that object's own gDNA
+count. Every reading belongs to one region or boundary and is continuous in its count, with no threshold constant,
+and no enrichment is the limit where every efficiency is 1. **Capture has a local footprint**: a probe binds any
+fragment overlapping it, so enrichment is shared with adjacent regions, boundaries and the connected junction,
+represented at the object resolution, never by reconstructing probes or by a fixed cutoff.
 
 **Capture inference is probe-free** (owner reaffirmed 2026-11-11): Rigel learns enrichment from the reads and
 annotation; it must not depend on a bait-sequence file, probe coordinates or panel-design metadata. Probe designs
 used to construct validation truth do not become inputs to the production estimator.
 
-Because uncaptured libraries still carry copy-number changes, local rate dispersion and sparse-count noise that a raw
-rate field would mistake for probes, the capture reader (`landscape.fit_npmle_landscape`,
-`capture_efficiency.fit_capture_reading`, run after calibration's final sweep) pairs per-object empirical-Bayes
-estimation with a library-level evidence gate and a depth visibility weight:
+gDNA is one physical template before capture, so an object's gDNA density after capture, over the density of the
+uncaptured background, is its capture efficiency. An object is a region (its contained fragments) or a boundary (its
+crossing fragments). An uncaptured library still carries copy-number changes, local rate dispersion and sparse-count
+noise that a raw density ratio would read as probes, so the capture reader (`capture_efficiency.fit_capture_reading`,
+run after calibration's final sweep, on its counts and never back into them) is four statements (`EQUATIONS.md` §11):
 
-1. **What question each stage answers**
-   - *Population rate distribution*: what gDNA capture rates exist across this library's genes (and across its
-     boundaries, which bridge captured exons and uncaptured introns)?
-   - *Library-level evidence gate*: do exons systematically carry more gDNA than the introns of their own loci, beyond
-     symmetric copy-number or local dispersion variation? On real-size libraries this gate behaves as a library-level
-     on/off test: its evidence weight reads effectively `0` on uncaptured libraries and `1` on captured ones. The owner
-     approved this gate as an interim release ruling departing from the "Capture is a spectrum" principle above (D1),
-     with three measured boundaries on 20,000-gene libraries: ultra-sparse panels (`< 50` captured genes, where bounded
-     locus votes fall below the library BIC floor), scarce targeted transcripts holding only `1 %–2 %` of total
-     unspliced reads (where library-wide `w_vis` collapses to `0.006–0.176` even at 20–100 gDNA fragments per probed
-     exon), and intronic-only or whole-gene capture (which read `0` by construction). Per-object, sparse-panel and
-     intronic-capable capture modeling is the follow-up target once Armis2 real-data benchmarks (including `K562`) are
-     running.
-   - *Depth visibility (`w_vis`)*: does a typical exon carry enough gDNA fragments to read per-exon enrichment reliably,
-     rather than Poisson sampling lotteries? It is a single library-wide scalar — the probability that an exon at the
-     library's typical gDNA depth holds two or more fragments — whose form was chosen so that the 0.1 % gDNA row reads
-     flat.
-   - *Per-object readout and baseline*: what is each region's and boundary's relative efficiency compared to uncaptured
-     background?
+1. **The law.** The library's genic regions and boundaries are two regimes: an uncaptured background, a negative
+   binomial of one rate whose Gamma is unimodal (size at least 1), and captured objects, whose levels above the
+   background are a mixture over a log grid of `CONSTANTS.landscape.capture_level_grid_points = 64` levels. Both are
+   fitted by EM.
+   - *Who trains.* Genic regions and the boundaries with a genic flank. Intergenic sequence does not train, so adding,
+     removing or perturbing intergenic regions changes no published capture number. Each `(count, opportunity)` pair
+     is attenuated by how well calibration identified its gDNA, `Var(log f_g)` (`effective_counts`): an exact
+     zero-count object keeps full weight, and a slot with non-finite variance is excluded. A boundary trains at its
+     conserved share of its crossing opportunity (`gdna_boundary_conserved_len` over its gDNA opportunity, §7.3).
+   - *Why the background is held unimodal.* A background free to pile up at zero would absorb the empty objects of a
+     sparse library and leave the captured regime everything that holds a fragment.
+   - *The fit runs to its tolerance.* The EM stops when one step changes the log-likelihood by less than
+     `capture_fit_tolerance = 1e-8` of its size; `capture_fit_max_steps = 16384` is a budget, and reaching it is
+     logged. The mixture's mass at levels near the background is what the data identify least and what the EM settles
+     last. At `1e-8` no object's reading on six large simulated libraries moved more than 8 % over a further 1,200 to
+     2,700 steps; at `1e-6`, 500 to 1,000 objects of a low-gDNA library still moved more than 5 %. The grid's 64 levels
+     are the value the reader was measured at and have not been swept.
+2. **The library test.** If one freely dispersed background, a negative binomial of free dispersion, explains the
+   training objects as well as the two regimes, no capture is read: every efficiency is exactly 1. The comparison is
+   BIC, the captured mixture costing one parameter for its share and one for each level it uses, counted as its
+   perplexity. This is the reader's one yes-or-no, and it acts on the whole library: it can stand the reader down and
+   cannot make any object read above 1. It asks whether the library's gDNA needs a captured regime at all, which a
+   wide spread of one background does not, and the simulated 10-gene panel passes it.
+3. **The object.** Each region and boundary keeps the uncaptured level with weight `1 / (1 + share·(b/a − 1)₊)` and
+   moves toward its own captured level with the rest: `a` is its count's likelihood under the background, `b` under
+   the captured mixture and `share` the captured regime's share.
+   - *No threshold constant.* The reading is exactly 1 while the background explains the count at least as well as
+     capture does, and rises continuously from 1 past that point. The point is where the two fitted likelihoods are
+     equal, so it moves with the library. For an object of opportunity 216 on the simulated ladder at 5 % gDNA, where
+     the background expects 0.043 fragments, counts of 0, 1 and 1.6 read 1.00, 1.7 reads 1.03, 2 reads 14 and 3 reads
+     122. On a simulated STAR-aligned library at 50 % gDNA, where the background expects 0.47, counts up to 4 read
+     1.00, 5 reads 6.2 and 10 reads 24.
+   - *Exactly 1.* An object with no opportunity reads exactly 1, and so does one whose count is inside the
+     background's own spread. The background's side of the comparison is the better of the fitted negative binomial
+     and a Poisson at the object's own level, held inside that spread, so an object the background's own scatter
+     reaches is never read as captured.
+   - *The readout is unattenuated.* It takes the raw count and opportunity of every region and boundary above
+     `opportunity_floor` with finite, non-negative `Var(log f_g)` (or an exact zero observation); only the training
+     pairs are attenuated. No variance cutoff is applied at readout. A cutoff at `Var(log f_g) > 9` was removed and
+     A/B-tested on its own under the reader this one replaced, across all 74 capture-ON screen rows and real VCaP at
+     10 %: leaving it out cost `0.00 %` on every stranded stratum at 5 % gDNA and above, and restoring it suppressed
+     legitimate high-variance exons on unstranded capture (`+39.9 %` transcript / `+15.8 %` gene error on the
+     simulator's unstranded ladder rows, `+60.9 %` / `+36.0 %` on STAR's), hurt low-gDNA stranded capture (`+3.3 %`
+     at 0.3 %–0.5 %) and degraded real stranded VCaP at 10 %.
+4. **The library weights.** Every departure is raised to one power, `gdna_capture_weight` in `[0, 1]`, the product
+   of two library readings. Both are continuous, and they temper only an object its own evidence moved: neither moves
+   an object that reads 1.
+   - *Is gDNA measurable where the reads are?* The chance that a genic region at the library's typical gDNA count
+     shows two gDNA fragments, each region weighted by the unspliced fragments it holds. It carries the release ruling
+     of 2026-11-14: right wherever gDNA is easy to see (5 % and above), and shrinking smoothly toward flat `1` where
+     gDNA is sparse, so per-exon Poisson lotteries do not corrupt transcript splits (issue #2).
+   - *Does the capture the gDNA claims account for the RNA?* The share of exon RNA fragments the untempered reading
+     says capture added, as odds, held at 1. Capture enriches RNA as it enriches gDNA, so in a captured library the
+     RNA sits where the capture is. A library where the claimed capture added more RNA than it left is read in full.
+     On an aligner's input, artefacts booked as gDNA stand above the background as a few hundred confident, dense
+     objects (issue #1), which is what a small panel looks like in every count the reader has; what differs is the
+     library around them, whose RNA is elsewhere. On the simulated STAR-aligned stranded library without capture at
+     5 % gDNA the library weight is 0.052, and without this factor the reader read those artefacts as capture: 179,000
+     more fragments of transcript error and 11,000 more of gene error. Its cost is the small panel whose targets hold
+     under half of the library's RNA (Where it stands down). The repair is upstream, in what the second pass records
+     of its multimapper deposits (issue #1), and with it this factor could go.
 
-2. **What evidence each stage reads**
-   - *Population prior*: live genic regions (exons and introns) only. Intergenic sequence is excluded so adding,
-     removing or perturbing intergenic regions changes nothing in the genic reading. Training regions are down-weighted
-     according to their deconvolution uncertainty `Var(log f_g)` (exact zero-count regions keep full weight;
-     unidentifiable slots with non-finite variance are excluded), and one pseudo-region of uniform mass across the
-     fitted rate range prevents sparse gaps from snapping intermediate objects. Boundaries read from a separate joint
-     region-and-boundary prior (with boundaries weighted by their relative total exposure) anchored to the same region
-     scale, so held-out boundaries never perturb region efficiencies or library scalars.
-   - *Library-level evidence gate*: contiguous genic runs per reference paired into exon/intron loci (splitting a packed
-     zero-intergenic reference at exon-to-intron transitions). Conditioning on each locus's total gDNA cancels arbitrary
-     locus-level copy number algebraically. Exons with uncertain RNA contamination are down-weighted by their expected
-     gDNA purity, and locus counts are scaled down for deconvolution variance while preserving the null exon-to-intron
-     exposure ratio. The gate compares a one-sided exon-above-intron model (allowing either a library-wide shift or a
-     sparse subset of captured loci, maximised over a 1-D contrast profile on
-     `CONSTANTS.landscape.capture_profile_grid_points = 64` uniform grid points plus prior atoms — measured across a
-     224-cell sweep: halving to 32, doubling to 128, and finer grids of 256 and 512 are all identical to 64 on all 224
-     cells — followed by bounded scalar refinement) against its exact
-     intron-above-exon mirror so symmetric sub-gene variation cancels, with each locus's vote bounded so isolated
-     aligner spikes cannot trigger it. On intronless references with fewer than two paired loci, the gate falls back to
-     testing whether the fitted rate distribution beats a single unimodal Gamma–Poisson null.
-   - *Depth visibility (`w_vis`)*: live genic regions only (preserving exact boundary independence), taking the
-     unspliced-mass-weighted shifted geometric mean gDNA count across genic regions and evaluating the probability of
-     two or more Poisson fragments at that depth.
-   - *Per-object readout and baseline*: raw counts for every region and boundary above `opportunity_floor` with finite,
-     non-negative `Var(log f_g)` (or an exact zero observation). No finite-variance readout guard is applied:
-     - **Reason for no readout guard**: an earlier readout cutoff (`Var(log f_g) > 9`) was removed and A/B-tested on its own
-       across all 74 capture-ON screen rows and real VCaP at 10 %. Leaving the guard removed costs `0.00 %` on every
-       stranded stratum at 5 % gDNA and above (`ladder` sim/STAR `0.00 %` transcript and gene error; STAR 5 % aligner
-       spikes `−0.004 %` transcript, `+0.016 %` gene), whereas restoring it suppresses legitimate high-variance exons on
-       unstranded capture (`+39.9 %` transcript / `+15.8 %` gene error on `ladder` sim unstranded, `+60.9 %` / `+36.0 %`
-       on `ladder` STAR unstranded, `+3.5 %` transcript on `test_sparse` unstranded), hurts low-gDNA stranded capture
-       (`+3.3 %` transcript and gene error at 0.3 %–0.5 %), and degrades real stranded VCaP 10 % (`+4.26 %` exonic
-       Poisson deviance, `+280` / `+0.97 %` more DNA→annotated misassignments). Only unidentifiable non-finite/negative
-       variance or sub-floor opportunity is excluded.
-     - The uncaptured baseline is the exposure-weighted median posterior contrast over live introns (falling back to the
-       below-mean genic rate on intronless references).
+**The rulings the reader is held to.**
 
-3. **What it publishes**
-   - Every supported region and boundary publishes its efficiency directly in canonical uncaptured-baseline units
-     (`baseline = 1`), shrunk in log-space toward `1` by the combined library weight `w = evidence × w_vis`
-     (`gdna_capture_weight`, in `[0, 1]`).
-   - Unsupported regions (`~gdna_capture_resolved_region`) and unsupported boundaries (opportunity at or below
-     `opportunity_floor`, or non-finite variance) publish exact canonical neutral `1.0` regardless of the baseline
-     shift; `gdna_capture_resolved_region` marks supported regions so `rna_captured_fraction` evaluates strictly over
-     resolved exons.
-   - The excess-DNA-weighted captured saturation enrichment (`gdna_capture_saturation >= 1`) is published on the same
-     `1`-off-probes scale, keeping `em_effective_length`, `gdna_em_effective_length`, saturation and
-     `junction_capture_cap` in one shared unit.
-   - Physical intergenic density `gdna_bulk_density = (K_ig + ½) / E_ig` is decoupled from capture inference and
-     retained strictly as the intergenic background rate for multimappers (`None` on intergenic-free references).
+- **The decision is per object** (the owner, 2026-12-07): whether capture is read belongs to each exon, transcript
+  or gene, never to a locus and never to a global on/off for the library, which misses panels of 10 to 50 genes and
+  scarce targets. Capture stays unread until an object's own gDNA proves it. The reader this one replaced decided
+  once per library through an exon-against-intron test, and read the simulated 10-gene panel at a weight of 0.
+- **The ship bar** (the owner, 2026-12-10): no catastrophic failure on any kind of library. With no gDNA, or very
+  little, transcripts under capture may be wrong and genes must hold. The reader does not have to be perfect; it has
+  to be simple and robust. Measured on 55 simulated libraries, it is not an accuracy gain: on 53 it agrees with the
+  reader it replaced (no gDNA pool total moves by more than 1,000 fragments), and on the 10-gene and 50-gene panels
+  gDNA called RNA falls from 145,429 fragments to 24,372 of 1,000,000 (`ROADMAP.md`).
+- **Accuracy is reported in fragments** (the owner, 2026-12-10; §0b).
+- **No object borrows from its neighbours** (measured, 2026-12-10). A short exon region with no gDNA of its own reads
+  exactly 1 even between two captured boundaries. The ruling of 2026-12-09 asked that such a region borrow from its
+  immediate boundaries, and four forms of that borrowing were measured on the 55 simulated libraries under a rule
+  fixed beforehand: take the simplest form with no catastrophic row, and keep a borrowing only if it removes a cost
+  somewhere without adding one. Each was refused. Weighted by the region's size alone, the borrowing read short
+  introns between captured exons as captured and under-called gDNA at 50 % gDNA. An exon region that adds its
+  boundaries' evidence, weighted by the chance that a captured region of its opportunity is empty, removed error on
+  five libraries and
+  added it on three, and its weight is the fitted mixture's mass at levels near 1, which depends on where the fit
+  stops (0.02 after 151 steps and 0.003 after 1,308 on the ladder at 5 % gDNA, where 171 regions moved by more than
+  5 % between the two). The same weighted by the likelihood of the region's own count at its boundaries' density was
+  no better. Mixing the region's reading with its boundaries' was catastrophic on the sparse-probe panel, where a
+  captured region between uncaptured boundaries lost its own reading. The cost of not borrowing comes through the
+  junction cap fit, which prices such a region as uncaptured: 21,810 and 34,805 more fragments of transcript error at
+  5 % gDNA under stranded capture, on the simulator's alignments and on STAR's, of 10 million. The cost and where to
+  recover it, in the cap fit and not in the reader, are issue #119.
 
-4. **Where it stands down**
-   - *Uncaptured libraries*: on homogeneous libraries, copy-number and dispersion fields (Gamma, Lognormal, discrete
-     CNV plateaus, segmented fields), and isolated aligner spikes, the library-level evidence gate reads `0` and the
-     reader publishes exact flat `1` everywhere (`w = 0`, saturation `1`).
-   - *Zero and trace gDNA*: `w_vis` carries the release ruling of 2026-11-14 — right wherever gDNA is easy to see (5 %
-     and above), and shrinking smoothly toward flat `1` at `0.1 %` gDNA so sparse per-exon Poisson lotteries do not
-     corrupt transcript splits (issue #2). Across the `0.3 %–0.5 %` transition band where `w_vis` rises while individual
-     exons still carry only 1–2 gDNA fragments apiece, genes and pools gain while per-isoform transcript splits pay
-     (issue #83; documented in `MANUAL.md`).
-   - *Unannotated transcription*: RNA the annotation does not explain is booked as gDNA and, where dense, can read as
-     capture; on stranded libraries locks read their strands (§5.3) to remove the one-strand part, while balanced or
-     unstranded unannotated RNA remains (issue #1). Whether off-target cDNA depletes as gDNA does remains untested
-     (issue #46).
+**What it publishes.**
+
+- Every supported region and boundary publishes its efficiency in canonical uncaptured-baseline units (the fitted
+  background is `1`), raised to `gdna_capture_weight`. A weight of 0 claims no capture anywhere, and saturation and
+  every efficiency are then exactly 1.
+- Unsupported regions (`~gdna_capture_resolved_region`) and unsupported boundaries (opportunity at or below
+  `opportunity_floor`, or non-finite variance) publish exact canonical neutral `1.0`;
+  `gdna_capture_resolved_region` marks supported regions so `rna_captured_fraction` evaluates strictly over resolved
+  exons.
+- The saturated level (`gdna_capture_saturation >= 1`) is the genic regions' log efficiencies averaged by the captured
+  gDNA each stands for, at the same weight and on the same scale, keeping `em_effective_length`,
+  `gdna_em_effective_length`, saturation and `junction_capture_cap` in one shared unit.
+- Physical intergenic density `gdna_bulk_density = (K_ig + ½) / E_ig` is decoupled from capture inference and
+  retained strictly as the intergenic background rate for multimappers (`None` on intergenic-free references).
+
+**Where it stands down.** Each is stated in `MANUAL.md`, in fragments.
+
+- *No gDNA, no capture reading* (ruled, above). With too little genic gDNA to fit a background, or none measurable
+  where the reads are, the weight is 0. On the simulated libraries it is 0.000 at 0 % gDNA, 0.004 at 0.1 %, 0.92 at
+  0.3 % and 1.00 from 0.5 %. Transcripts under capture are then as wrong as with no capture model, and genes hold.
+  Across the `0.3 %–0.5 %` band, where the weight has risen while an exon still carries a fragment or two of gDNA,
+  genes and pools gain while per-isoform transcript splits pay (issue #83).
+- *Uncaptured libraries.* With every read at its true place, the simulated libraries without capture read at a weight
+  of 0.000 to 0.001, the uneven-gDNA control at 5 % gDNA at 0.06 and at 25 % at 0.000. On STAR's alignments of the
+  stranded libraries without capture the weight is 0.000 at no gDNA, 0.052 at 5 %, 0.011 at 50 % and 0.001 at 98 %.
+  Uneven gDNA under capture is not separated from capture: an object's gDNA density is the product of its copy
+  number and its capture efficiency (ruled 2026-12-07: it ships stated, and genes must hold).
+- *Small and unusual panels.* A panel whose targets hold under half of the library's RNA is read at a reduced weight:
+  the simulated 10-gene panel, whose claimed capture accounts for 37 % of the library's RNA, reads at 0.58, and the
+  50-gene panel at 1.00. A panel whose baits lie only in introns reads low for the same reason, since the RNA share
+  is counted on exons.
+- *Unannotated transcription*: RNA the annotation does not explain is booked as gDNA and, where dense, can read as
+  capture; on stranded libraries locks read their strands (§5.3) to remove the one-strand part, while balanced or
+  unstranded unannotated RNA remains (issue #1). Whether off-target cDNA depletes as gDNA does remains untested
+  (issue #46).
+- *Real data.* The reader is measured on simulated libraries only (issue #118).
 
 ### 7.3 The result
 
@@ -831,12 +879,12 @@ With no landscape every length is its uncontracted span, bit-identically.
   `[0, max(the junction cap, the best object it touches)]`, since a fragment binds its best single probe part
   (`capture_eff_length._junction_prices`). **Capture is local**: only objects within a fragment of it enter.
 - **The junction cap is RNA's** (`capture_eff_length.fit_junction_cap`, landed 2026-11-13). gDNA never crosses a
-  junction, so the landscape's saturated level says only what gDNA shows. The cap starts there, at the capture weight
+  junction, so the reader's saturated level says only what gDNA shows. The cap starts there, at the capture weight
   (§7.2), and is raised as far as the library's junctions support, each read on its own footprint: its conserved spliced
   mass against the unspliced RNA of the exon regions beside it that its transcripts alone cover (`EQUATIONS.md` §11).
-  The counts never lower it, and with no level above the bulk (a saturated level of exactly 1) it is not fitted: no
-  capture is read, so there is none for a junction to exceed. The lengths and a multimapper's place weights read the one
-  value (`summary.json`'s `junction_capture_cap`).
+  The counts never lower it, and with no level above the uncaptured background (a capture weight of 0, or a saturated
+  level of exactly 1) it is not fitted: no capture is read, so there is none for a junction to exceed. The lengths and
+  a multimapper's place weights read the one value (`summary.json`'s `junction_capture_cap`).
 - **A fragment binds its best part across a junction** (`capture_eff_length._best_part`). Where gDNA's fragment at a
   cut runs out of the exon into the intron, RNA's runs across the junction into the next exon, and gDNA has no such
   placement to read it by. So the part of a cut's share from placements that leave its exons across a junction is priced

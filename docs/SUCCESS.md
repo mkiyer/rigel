@@ -20,6 +20,12 @@ for a current number), and lessons (`TRAPS.md`).
   total lets too much in one place cancel too little in another, so it is reported and never judged. Nor is one
   fragment judged: two fragments with one sequence can come from either source, so the question is how many of each
   an object holds, never whether a fragment was called right (owner, 2026-11-21).
+- **In fragments, never as a percent of a previous version.** A result is reported as counts of fragments, in this
+  order: each pool's signed error (gDNA, nascent RNA, annotated RNA), then gene absolute error, then transcript
+  absolute error. The order is the priority: the preferred solution lowers the absolute error of the pools first,
+  then of the genes, then of the transcripts. A percent against the last version says neither how large an error is
+  nor whether the tool improved (owner, 2026-12-10). The per-object rule above still says what a gene's or a
+  transcript's error is.
 - **Against truth.** Every scorer reads the simulator's per-fragment truth — the oracle BAM's read names, the oracle
   caches split from them, the truth tables beside each condition — never the previous run.
 - **In a pinned, fractional pair.** An end-to-end arm runs with `--set scan.total_threads=1` (`OMP_NUM_THREADS=1` does
@@ -109,8 +115,9 @@ the ladder's STAR rung (`TESTING.md` §0d).
 alignments and on the STAR rung; the low-gDNA side panel and the fl-gap side panels (`TESTING.md` §0); and the test
 chromosome's three probe designs at stranded capture-ON (`test_reference.yaml` and its two probe panels,
 `TESTING.md` §0a). Read every capture-ON row beside `no_capture`. Include both capture states of the matched
-uneven-gDNA control (`test_reference_cnv.yaml`) at 5 % and 25 % gDNA: verify that capture-OFF stays flat, and on
-capture-ON record gene/pool gains and transcript-level cost against `no_capture` separately for each rung.
+uneven-gDNA control (`test_reference_cnv.yaml`) at 5 % and 25 % gDNA: verify that capture-OFF stays within noise of
+`no_capture`, and on capture-ON record gene/pool gains and transcript-level cost against `no_capture` separately for
+each rung.
 
 ## Release accuracy bars (0.8.x)
 
