@@ -15,11 +15,15 @@ the intron's.
 - a proven splice keeps out the aligner's twin stopped short of it when every molecule the twin can be splices that
   junction too: the twin's other mate crosses it, or the pair rule joins the twin only through transcripts that hold
   it; anywhere else both readings stay, for the EM to weigh;
-- any block reaching from an exon within a candidate's microhomology has those bases exonic for that candidate, at no
-  price, so both readings resolve alike.
+- any block reaching m bases into a candidate's intron from one of its exons has those bases exonic for that candidate:
+  its molecule is spliced there, so they are the m bases across the junction. Each the exon across does not share is a
+  mismatch of the read against the candidate (its junction mismatches, priced at the library's own rate:
+  `test_hit_sequence.py`), and each it shares is free. Within the microhomology every base is shared, so both readings
+  resolve alike. The index holds which of the first 32 bases into the intron are shared on each side (its agreement).
 
 The genome is random but for planted runs, each checked against the definition. The transcripts, 0-based half-open:
-- tA (+): [1000,1300) [1500,1800); its intron [1300,1500) has h_L 3, h_R 4;
+- tA (+): [1000,1300) [1500,1800); its intron [1300,1500) has h_L 3, h_R 4, and past h_R its sixth base is shared
+  again, by chance;
 - tI (+): [2000,2200) [2400,2600), and tI2 (+): [2000,2200) [2500,2700); one donor, two acceptors, h_R 5 at both;
 - tD (+): [4000,4300) [7000,7300); its long intron [4300,7000) has h_R 4. tD3 (+) adds [7500,7700) after it, and
   tD4 (+): [3700,3800) [4250,4300) [7000,7300) reaches it through a 50-base exon;
@@ -50,11 +54,14 @@ from rigel.calibration.region_arrays import RegionArrays
 from rigel.config import BamScanConfig, EMConfig, PipelineConfig
 from rigel.index import SJ_FEATHER, TranscriptIndex
 from rigel.pipeline import drain_side_buffer, run_pipeline, scan_and_buffer
+from rigel.scoring import sequence_log_penalties
 from rigel.splice import SpliceType
 
 GENOME = 20_000
 REFS = {"chr1": GENOME}
 CAP = int(np.iinfo(np.uint8).max)
+#: The bases into the intron whose agreement the index holds on each side, a uint32's bits.
+AGREEMENT_BITS = np.iinfo(np.uint32).bits
 
 TRANSCRIPTS = [
     ("gA", "tA", "+", [(1000, 1300), (1500, 1800)]),
@@ -119,6 +126,7 @@ def _genome() -> str:
     seq = list(np.random.default_rng(117).choice(list("ACGT"), GENOME))
     _plant_left(seq, 1300, 1500, 3)
     _plant_right(seq, 1300, 1500, 4)
+    seq[1305] = seq[1505]  # past h_R, a base shared by chance
     # one donor's first 5 bases at both acceptors, the 6th unlike either
     for acceptor in (2400, 2500):
         seq[acceptor : acceptor + 5] = seq[2200:2205]
@@ -165,6 +173,34 @@ def _definition(genome: str, s: int, e: int) -> tuple[int, int]:
     while right < CAP and genome[s + right] == genome[e + right]:
         right += 1
     return left, right
+
+
+def _shared(genome: str, s: int, e: int, i: int, side: str) -> bool:
+    """Whether the i-th base into intron [s, e) from one side is the base across the junction: from exon 1 ("right"),
+    genome[s + i] against exon 2's genome[e + i]; from exon 2 ("left"), genome[e - 1 - i] against exon 1's
+    genome[s - 1 - i]."""
+    if side == "right":
+        return genome[s + i] == genome[e + i]
+    return genome[e - 1 - i] == genome[s - 1 - i]
+
+
+def _agreement(genome: str, s: int, e: int) -> tuple[int, int]:
+    """The agreement by its definition, (left, right): bit i set when the i-th base into the intron from that side is
+    shared, for the first ``AGREEMENT_BITS``."""
+    return tuple(
+        sum(1 << i for i in range(AGREEMENT_BITS) if _shared(genome, s, e, i, side))
+        for side in ("left", "right")
+    )
+
+
+def _junction_mismatches(genome: str, s: int, e: int, m: int, side: str) -> int:
+    """By definition, the bases of a block m bases into intron [s, e) from one side that the exon across does not
+    share. Past the first ``AGREEMENT_BITS`` the index holds only the microhomology (inside the intron), so a base
+    there it does not reach counts as not shared."""
+    run = min(_definition(genome, s, e)[0 if side == "left" else 1], e - s - 1)
+    return sum(
+        not (_shared(genome, s, e, i, side) if i < AGREEMENT_BITS else i < run) for i in range(m)
+    )
 
 
 @pytest.fixture(scope="module")
@@ -214,8 +250,35 @@ def test_the_index_stores_each_junctions_microhomology_as_the_genome_defines_it(
     assert stored == {(s, e): _definition(genome, s, e) for s, e in stored}
 
 
+def test_the_index_stores_each_junctions_agreement_as_the_genome_defines_it(built):
+    """Which of the first 32 bases into each intron are shared with the exon across, on either side, by the definition:
+    the microhomology is the run of set bits from the junction, and tA's planted chance agreement past h_R is set."""
+    genome, index_dir, _ = built
+    sj = pd.read_feather(index_dir / SJ_FEATHER)
+    assert sj["agreement_left"].dtype == np.uint32 and sj["agreement_right"].dtype == np.uint32
+    for s, e, hl, hr, al, ar in zip(
+        sj["start"],
+        sj["end"],
+        sj["microhomology_left"],
+        sj["microhomology_right"],
+        sj["agreement_left"],
+        sj["agreement_right"],
+        strict=True,
+    ):
+        s, e = int(s), int(e)
+        assert (int(al), int(ar)) == _agreement(genome, s, e), (s, e)
+        for run, mask in ((int(hl), int(al)), (int(hr), int(ar))):
+            full = (1 << min(run, AGREEMENT_BITS)) - 1
+            assert mask & full == full and (run >= AGREEMENT_BITS or not mask >> run & 1)
+    right = {
+        (int(s), int(e)): int(a) for s, e, a in zip(sj["start"], sj["end"], sj["agreement_right"])
+    }
+    assert right[1300, 1500] & 0b111111 == 0b101111  # h_R 4, the 5th base unshared, the 6th shared
+
+
 def test_an_ambiguous_base_matches_nothing(tmp_path):
-    """Case is ignored, and a base that is not A, C, G or T ends the run, as an N does."""
+    """Case is ignored, and a base that is not A, C, G or T ends the run, as an N does, and is shared with nothing; a
+    base past the reference's end is shared with nothing either."""
     from rigel.index import junction_microhomology
 
     seq = ["T"] * 40
@@ -226,10 +289,12 @@ def test_an_ambiguous_base_matches_nothing(tmp_path):
     fasta = tmp_path / "iupac.fa"
     fasta.write_text(">c\n" + "".join(seq) + "\n")
     pysam.faidx(str(fasta))
-    left, right = junction_microhomology(
-        fasta, pd.DataFrame({"ref": ["c"], "start": [10], "end": [30]})
-    )
-    assert (int(left[0]), int(right[0])) == (0, 2)
+    found = junction_microhomology(fasta, pd.DataFrame({"ref": ["c"], "start": [10], "end": [30]}))
+    assert (int(found["microhomology_left"][0]), int(found["microhomology_right"][0])) == (0, 2)
+    # left: exon 1's 9..6 (R R R G) against the intron's 29..26 (r r r C), then T against T for 5..0, then nothing
+    assert int(found["agreement_left"][0]) == 0b1111110000
+    # right: the intron's 10..14 (A C R Y G) against exon 2's 30..34 (a c r y C), then T against T for 15..19
+    assert int(found["agreement_right"][0]) == 0b1111100011
 
 
 # ── 2. A genomic read within the microhomology ───────────────────────────────────────────────────────────────────
@@ -294,6 +359,7 @@ ROW_COLUMNS = (
     "t_indices",
     "frag_lengths",
     "exon_bp",
+    "junction_mismatches",
 )
 DEPOSITS = (
     "region_contained_count",
@@ -329,6 +395,39 @@ def _scan(tmp_path, index, records, *, include_multimap=True, as_given=False):
         for c in rows:
             rows[c].extend(int(x) for x in getattr(chunk, c))
     return stats, payload, rows
+
+
+def _scan_chunks(tmp_path, index, records):
+    """The scan's stats and its buffered chunks, consumed."""
+    bam = write_bam(tmp_path / "chunks.bam", records, REFS)
+    stats, _strand, buffer, _payload = scan_and_buffer(bam, index, BamScanConfig(total_threads=1))
+    return stats, list(buffer.iter_chunks_consuming())
+
+
+def _unit_terms(index, chunks, eps):
+    """The candidates' terms of the one unit the chunks hold, scored by the shipped scorer and router at mismatch rate
+    ``eps``: {transcript: log-likelihood}."""
+    from test_multimapper_places import _Buffer, _live_fl
+
+    from rigel.estimator import AbundanceEstimator
+    from rigel.routing import FragmentRouter
+    from rigel.scoring import build_scorer
+    from rigel.stats import PipelineStats
+    from rigel.strand_model import StrandModel, StrandModels
+
+    mismatch, clip = sequence_log_penalties(eps)
+    scorer = build_scorer(
+        StrandModels(exonic_spliced=StrandModel(pos_pos=20)),
+        _live_fl(),
+        _live_fl(),
+        index,
+        mismatch_log_penalty=mismatch,
+        clip_log_penalty=clip,
+    )
+    estimator = AbundanceEstimator(index.num_transcripts, em_config=EMConfig(seed=1))
+    em = FragmentRouter(scorer, estimator, PipelineStats(), index).route(_Buffer(chunks), 1_000_000)
+    assert em.n_units == 1
+    return dict(zip(em.t_indices.tolist(), em.log_liks.tolist()))
 
 
 def _deposits(payload):
@@ -400,6 +499,22 @@ def test_the_partner_decides_whether_a_short_block_can_be_unspliced(index, tmp_p
     near = _scan(tmp_path, index, _pair("near", 4203, "97M2700N3M", 4400))[2]
     assert far["splice_type"] == [SpliceType.SPLICED_ANNOT]
     assert near["splice_type"] != [SpliceType.SPLICED_ANNOT]
+
+
+@pytest.mark.parametrize(("depth", "placed"), [(3, True), (20, False)])
+def test_a_mate_past_k_and_the_microhomology_contradicts_its_transcript(
+    built, tmp_path, depth, placed
+):
+    """R1 ends ``depth`` bases into tD4's first intron [3800, 4250), R2 in its third exon: 3,480 bases along the
+    genome, past the longest fragment, so only a witness transcript can make one molecule of them, and tD4 is the one
+    over both mates. Three bases in (within K) it witnesses, cutting both its introns; twenty bases in, past K and past
+    the intron's microhomology, its molecule cannot have spliced out bases the read has, so it witnesses nothing and
+    the pair is no molecule."""
+    genome, _, index = built
+    assert _definition(genome, 3800, 4250)[1] < 20
+    stats, _payload, rows = _scan(tmp_path, index, _pair("deep", 3800 + depth - 100, "100M", 7100))
+    assert stats.n_fragments == int(placed)
+    assert stats.n_hits_rejected_length == int(not placed)
 
 
 def test_an_interior_short_block_stays_spliced(index, tmp_path):
@@ -478,6 +593,7 @@ def test_a_block_inside_the_intron_borrows_no_microhomology(index, tmp_path, blo
     start, length = rows_expected
     assert rows["genomic_start"] == [start]
     assert set(rows["frag_lengths"]) == {length}
+    assert set(rows["junction_mismatches"]) == {0}
 
 
 def test_a_long_block_inside_the_intron_cuts_nothing(index, tmp_path):
@@ -875,7 +991,7 @@ def test_a_mate_written_with_an_open_skip_reads_as_nothing_else(index, tmp_path)
     assert (stats.n_placed_unique, stats.n_placed_multimapping) == (0, 1)
 
 
-# ── 5. The overhang credit ──────────────────────────────────────────────────────────────────────────────────────
+# ── 5. The overhang price ───────────────────────────────────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize("m", [3, 4], ids=["within_K", "past_K"])
@@ -893,6 +1009,7 @@ def test_both_readings_resolve_alike_and_the_bases_are_exonic(index, tmp_path, m
     assert _deposits(s_payload) == _deposits(c_payload)
     t_a = contiguous["t_indices"].index(_t(index, "tA"))
     assert contiguous["exon_bp"][t_a] == contiguous["read_length"][0] == 200
+    assert contiguous["junction_mismatches"][t_a] == 0
     assert contiguous["frag_lengths"][t_a] == 1700 - f_pos - 200
 
 
@@ -905,27 +1022,87 @@ def test_a_block_reaching_back_from_exon_2_is_credited_on_the_left(index, tmp_pa
     )
     assert spliced == contiguous and _deposits(s_payload) == _deposits(c_payload)
     t_a = contiguous["t_indices"].index(_t(index, "tA"))
-    assert contiguous["exon_bp"][t_a] == 200
+    assert contiguous["exon_bp"][t_a] == 200 and contiguous["junction_mismatches"][t_a] == 0
     assert contiguous["frag_lengths"][t_a] == 1597 - 1150 - 200
 
 
-@pytest.mark.parametrize(
-    ("m", "credited"), [(2, True), (3, False)], ids=["within_h", "past_h_within_K"]
-)
-def test_past_the_microhomology_the_overhang_is_priced_as_before(index, tmp_path, m, credited):
-    """R2 starts m bases before tC's second exon, whose h_L is 2. At m = 2 the bases are tC's exon; at m = 3, past h
-    and within K, tC still holds the read but all three bases are its overhang, priced as on f2ba9eaf."""
-    rows = _scan(tmp_path, index, _pair("left_m", 18050, "100M", 18400 - m, xs="-"))[2]
-    t_c = rows["t_indices"].index(_t(index, "tC"))
-    assert rows["exon_bp"][t_c] == 200 - (0 if credited else m)
-
-
-def test_one_base_past_the_microhomology_no_base_is_credited(index, tmp_path):
-    """R1 runs 5 bases into tA's intron, h_R 4: base 5 is the intron's and not exon 2's, so the four matched bases
-    earn nothing either, and all five are tA's overhang, as on f2ba9eaf."""
-    rows = _scan(tmp_path, index, _pair("past", 1205, "100M", 1600))[2]
+@pytest.mark.parametrize(("m", "expected"), [(5, 1), (6, 1), (7, None), (8, None), (40, None)])
+def test_past_the_microhomology_each_base_exon_2_does_not_share_is_a_mismatch(
+    built, tmp_path, m, expected
+):
+    """R1 runs m bases into tA's intron, past h_R 4. Every base is tA's exon, read as exon 2's: base 5, which exon 2
+    does not share, is one mismatch; base 6, which it shares by chance, costs nothing; the rest by the genome. At 40,
+    the first 32 are read from the index and the 8 past them, beyond the microhomology, count."""
+    genome, _, index = built
+    rows = _scan(tmp_path, index, _pair("past", 1300 - (100 - m), "100M", 1600))[2]
     t_a = rows["t_indices"].index(_t(index, "tA"))
-    assert rows["exon_bp"][t_a] == 195
+    assert rows["exon_bp"][t_a] == rows["read_length"][0] == 200
+    found = rows["junction_mismatches"][t_a]
+    assert found == _junction_mismatches(genome, 1300, 1500, m, "right")
+    assert expected is None or found == expected
+
+
+@pytest.mark.parametrize(
+    ("t_id", "acceptor", "m", "expected"),
+    [
+        ("tA", 1500, 3, 0),
+        ("tA", 1500, 4, 1),
+        ("tA", 1500, 7, None),
+        ("tC", 18400, 2, 0),
+        ("tC", 18400, 3, 1),
+    ],
+)
+def test_reaching_back_from_exon_2_each_base_exon_1_does_not_share_is_a_mismatch(
+    built, tmp_path, t_id, acceptor, m, expected
+):
+    """R2 starts m bases before the second exon: tA's h_L is 3, tC's (minus strand, read on the genome) 2. Within h
+    no base is a mismatch; one past it, one is; every base is the candidate's exon."""
+    genome, _, index = built
+    f_pos = acceptor - 350
+    rows = _scan(
+        tmp_path, index, _pair("back", f_pos, "100M", acceptor - m, xs="-" if t_id == "tC" else "+")
+    )[2]
+    t = rows["t_indices"].index(_t(index, t_id))
+    assert rows["exon_bp"][t] == rows["read_length"][0] == 200
+    found = rows["junction_mismatches"][t]
+    assert found == _junction_mismatches(genome, acceptor - 200, acceptor, m, "left")
+    assert expected is None or found == expected
+
+
+def test_past_a_transcripts_end_the_bases_stay_its_overhang(index, tmp_path):
+    """R2 runs 5 bases past tA's last base: no exon lies across, so the bases are tA's overhang, priced by
+    ``overhang_alpha``, and no junction mismatch."""
+    rows = _scan(tmp_path, index, _pair("end", 1550, "100M", 1705))[2]
+    t_a = rows["t_indices"].index(_t(index, "tA"))
+    assert rows["read_length"] == [200]
+    assert rows["exon_bp"][t_a] == 195 and rows["junction_mismatches"][t_a] == 0
+
+
+def test_a_block_spanning_an_intron_reads_no_exon_across(index, tmp_path):
+    """R1 covers tB's whole 2-base intron: it reaches into the intron from neither side, so its 2 bases stay tB's
+    overhang and are no mismatch."""
+    rows = _scan(tmp_path, index, _pair("span", 16150, "100M", 16300))[2]
+    t_b = rows["t_indices"].index(_t(index, "tB"))
+    assert rows["exon_bp"][t_b] == 198 and rows["junction_mismatches"][t_b] == 0
+
+
+def test_the_scan_hands_the_scorer_each_candidates_junction_mismatches(index, tmp_path):
+    """The column reaches the scorer: R1 runs 5 bases into tA's intron, one base exon 2 does not share. Scored at two
+    mismatch rates, tA's term moves by the difference of one mismatch's price; the nascent span, whose own bases they
+    are, does not move. In a library with no mismatch tA is no candidate and the span holds the fragment."""
+    terms = {}
+    for eps in (0.002, 0.01, 0.0):
+        _stats, chunks = _scan_chunks(tmp_path, index, _pair("past", 1205, "100M", 1600))
+        terms[eps] = _unit_terms(index, chunks, eps)
+    t_a = _t(index, "tA")
+    (span,) = [t for t in terms[0.002] if t != t_a]
+    assert bool(index.t_df["is_synthetic"].iloc[span])
+    price = {eps: sequence_log_penalties(eps)[0] for eps in (0.002, 0.01)}
+    assert terms[0.01][t_a] - terms[0.002][t_a] == pytest.approx(
+        price[0.01] - price[0.002], abs=1e-4
+    )
+    assert terms[0.01][span] == terms[0.002][span]
+    assert list(terms[0.0]) == [span]
 
 
 # ── 6. An expressed gene, and the pools ─────────────────────────────────────────────────────────────────────────

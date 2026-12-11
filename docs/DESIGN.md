@@ -852,8 +852,10 @@ ramp is whole once `D − B ≥ B`; its form is the design's one choice. It read
 deterministic unique spliced fragment is assigned directly, every other becomes an EM unit. Loci are connected
 components of transcripts linked by shared fragments (`locus.build_multi_loci`), each holding its transcripts,
 annotated and synthetic alike, and one gDNA component. A template no hit of which reaches a transcript is intergenic
-gDNA. A candidate's terms are its length table, strand, coverage weight and per-base overhang penalty
-(`FragmentScoringConfig.overhang_alpha`), plus a place weight and sequence on a multimapper; one under
+gDNA. A candidate's terms are its length table, strand, coverage weight, per-base overhang penalty past its ends
+(`FragmentScoringConfig.overhang_alpha`) and its junction mismatches at the library's mismatch price (a block's run
+into its intron from an exon reads the exon across; `EQUATIONS.md` §16.5), plus a place weight and sequence on a
+multimapper; one under
 `pruning_min_posterior` of its place's best is pruned (issue #32; a unique fragment has one place, §9.4).
 
 > **gDNA can explain an alignment it can produce: unspliced, and implicit (a pair whose gap could hold an annotated

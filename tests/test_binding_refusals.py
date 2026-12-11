@@ -111,31 +111,60 @@ def test_resolver_builders_refuse_malformed_csr_and_rebuild_cleanly():
 
     # build_sj_map refusals
     with pytest.raises(ValueError):
-        r.build_sj_map(["chr1"], [10, 20], [30], [1], [0], [0, 1], [0], [0])
+        r.build_sj_map(["chr1"], [10, 20], [30], [1], [0], [0, 1], [0], [0], [0], [0])
     with pytest.raises(ValueError):
-        r.build_sj_map(["chr1"], [10], [30], [1], [0], [0], [0], [0])
+        r.build_sj_map(["chr1"], [10], [30], [1], [0], [0], [0], [0], [0], [0])
     with pytest.raises(ValueError):
         r.build_sj_map(
-            ["chr1", "chr1"], [10, 20], [30, 40], [1, 1], [0, 1], [0, 2, 1], [0, 0], [0, 0]
+            ["chr1", "chr1"],
+            [10, 20],
+            [30, 40],
+            [1, 1],
+            [0, 1],
+            [0, 2, 1],
+            [0, 0],
+            [0, 0],
+            [0, 0],
+            [0, 0],
         )
     with pytest.raises(ValueError):
-        r.build_sj_map(["chr1"], [10], [30], [1], [0], [0, 5], [0], [0])
+        r.build_sj_map(["chr1"], [10], [30], [1], [0], [0, 5], [0], [0], [0], [0])
     with pytest.raises(ValueError):
-        r.build_sj_map(["chr1"], [-1], [10], [1], [0], [0, 1], [0], [0])  # negative start
+        r.build_sj_map(["chr1"], [-1], [10], [1], [0], [0, 1], [0], [0], [0], [0])  # negative start
     with pytest.raises(ValueError):
-        r.build_sj_map(["chr1"], [30], [10], [1], [0], [0, 1], [0], [0])
-    with pytest.raises(ValueError):
-        r.build_sj_map(["chr1"], [10], [30], [1], [-1], [0, 1], [0], [0])  # negative t_idx
+        r.build_sj_map(["chr1"], [30], [10], [1], [0], [0, 1], [0], [0], [0], [0])
     with pytest.raises(ValueError):
         r.build_sj_map(
-            ["chr1"], [10], [30], [1], [0], [0, 1], [0, 0], [0]
+            ["chr1"], [10], [30], [1], [-1], [0, 1], [0], [0], [0], [0]
+        )  # negative t_idx
+    with pytest.raises(ValueError):
+        r.build_sj_map(
+            ["chr1"], [10], [30], [1], [0], [0, 1], [0, 0], [0], [0], [0]
         )  # a microhomology per junction
     with pytest.raises(ValueError):
-        r.build_sj_map(["chr1"], [10], [30], [1], [0], [0, 1], [0], [0, 0])  # on either side
+        r.build_sj_map(
+            ["chr1"], [10], [30], [1], [0], [0, 1], [0], [0, 0], [0], [0]
+        )  # on either side
     with pytest.raises(ValueError):
-        r.build_sj_map(["chr1"], [10], [30], [1], [0], [0, 1], [-1], [0])  # negative microhomology
+        r.build_sj_map(
+            ["chr1"], [10], [30], [1], [0], [0, 1], [-1], [0], [0], [0]
+        )  # negative microhomology
     with pytest.raises(ValueError):
-        r.build_sj_map(["chr1"], [10], [30], [1], [0], [0, 1], [0], [-1])  # on either side
+        r.build_sj_map(
+            ["chr1"], [10], [30], [1], [0], [0, 1], [0], [-1], [0], [0]
+        )  # on either side
+    with pytest.raises(ValueError):
+        r.build_sj_map(
+            ["chr1"], [10], [30], [1], [0], [0, 1], [0], [0], [0, 0], [0]
+        )  # an agreement per junction
+    with pytest.raises(ValueError):
+        r.build_sj_map(["chr1"], [10], [30], [1], [0], [0, 1], [0], [0], [0], [])  # on either side
+    with pytest.raises(TypeError):
+        r.build_sj_map(
+            ["chr1"], [10], [30], [1], [0], [0, 1], [0], [0], [-1], [0]
+        )  # a uint32's bits
+    with pytest.raises(TypeError):
+        r.build_sj_map(["chr1"], [10], [30], [1], [0], [0, 1], [0], [0], [0], [1 << 32])  # no more
 
     # build_exon_index refusals
     with pytest.raises(ValueError):
@@ -162,8 +191,8 @@ def test_resolver_builders_refuse_malformed_csr_and_rebuild_cleanly():
     frag_new = SimpleNamespace(exons=[("chr1", 210, 250, 1)], introns=[])
     assert resolve_fragment(r, frag_new, 1000, 0).t_inds == frozenset({1})
 
-    r.build_sj_map(["chr1"], [50], [150], [1], [0], [0, 1], [0], [0])
-    r.build_sj_map(["chr1"], [250], [350], [1], [1], [0, 1], [0], [0])
+    r.build_sj_map(["chr1"], [50], [150], [1], [0], [0, 1], [0], [0], [0], [0])
+    r.build_sj_map(["chr1"], [250], [350], [1], [1], [0, 1], [0], [0], [0], [0])
     frag_old_sj = SimpleNamespace(
         exons=[("chr1", 10, 50, 1), ("chr1", 150, 190, 1)],
         introns=[("chr1", 50, 150, 1)],

@@ -76,6 +76,10 @@ void bind_testing(nb::module_ m) {
                      })
         .def_prop_ro("exon_bp",
                      [](const ResolvedFragment& r) { return by_candidate(r, r.exon_bp, [](int32_t) { return true; }); })
+        .def_prop_ro("junction_mismatches",
+                     [](const ResolvedFragment& r) {
+                         return by_candidate(r, r.junction_mismatches, [](int32_t) { return true; });
+                     })
         .def_prop_ro("n_gap_hypotheses", &ResolvedFragment::n_gap_hypotheses)
         // Every hypothesis as a list of ``(ref_id, start, end, strand)``, in enumeration order; an empty list is the
         // unspliced (genomic) hypothesis.

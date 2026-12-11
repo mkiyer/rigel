@@ -22,10 +22,12 @@ namespace rigel {
 /// adds: the buffer's row, and what the scan offers calibration.
 struct ResolvedFragment {
     // The candidate transcripts, sorted and unique; per candidate, the fragment's length on the candidate's own path
-    // (-1 when the path has no base) and its aligned bases on the candidate's exons.
+    // (-1 when the path has no base), its aligned bases on the candidate's exons, and its junction mismatches: the bases
+    // its blocks enter the candidate's introns with from its exons that the exon across the junction does not share.
     std::vector<int32_t> t_inds;
     std::vector<int32_t> frag_lengths;
     std::vector<int32_t> exon_bp;
+    std::vector<int32_t> junction_mismatches;
 
     int32_t splice_type = SPLICE_UNSPLICED;
     int32_t align_strand = STRAND_NONE;  // the blocks' strands, OR-ed
@@ -97,6 +99,7 @@ public:
         t_offsets_.reserve(n_fragments + 1);
         frag_lengths_.reserve(n_candidates);
         exon_bp_.reserve(n_candidates);
+        junction_mismatches_.reserve(n_candidates);
     }
 
     /// One object of the next appended row's place: call before `append`.
@@ -110,7 +113,8 @@ public:
         if (size_ == std::numeric_limits<int32_t>::max()) {
             throw std::runtime_error("FragmentChunk cannot store more than INT32_MAX fragments");
         }
-        if (r.t_inds.size() != r.frag_lengths.size() || r.t_inds.size() != r.exon_bp.size()) {
+        if (r.t_inds.size() != r.frag_lengths.size() || r.t_inds.size() != r.exon_bp.size() ||
+            r.t_inds.size() != r.junction_mismatches.size()) {
             throw std::invalid_argument("FragmentChunk::append: candidate columns must have equal length");
         }
         if (r.t_inds.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()) - t_indices_.size()) {
@@ -119,6 +123,7 @@ public:
         }
         // Validate every uint16-narrowed field before mutating any column vector so a throw never leaves ragged rows.
         for (int32_t bp : r.exon_bp) (void)checked_u16(bp, "exon_bp");
+        for (int32_t n : r.junction_mismatches) (void)checked_u16(n, "junction_mismatches");
         const uint16_t rl_u16 = checked_u16(r.read_length, "read_length");
         const uint16_t nm_u16 = checked_u16(r.nm, "nm");
         const uint16_t clip_u16 = checked_u16(r.clip, "clip");
@@ -131,6 +136,7 @@ public:
         t_indices_.insert(t_indices_.end(), r.t_inds.begin(), r.t_inds.end());
         frag_lengths_.insert(frag_lengths_.end(), r.frag_lengths.begin(), r.frag_lengths.end());
         for (int32_t bp : r.exon_bp) exon_bp_.push_back(static_cast<uint16_t>(bp));
+        for (int32_t n : r.junction_mismatches) junction_mismatches_.push_back(static_cast<uint16_t>(n));
         t_offsets_.push_back(static_cast<int32_t>(t_indices_.size()));
 
         frag_id_.push_back(frag_id);
@@ -155,6 +161,7 @@ public:
         result["t_offsets"]         = vec_to_ndarray(std::move(t_offsets_));
         result["frag_lengths"]      = vec_to_ndarray(std::move(frag_lengths_));
         result["exon_bp"]           = vec_to_ndarray(std::move(exon_bp_));
+        result["junction_mismatches"] = vec_to_ndarray(std::move(junction_mismatches_));
         result["ambig_strand"]      = vec_to_ndarray(std::move(ambig_strand_));
         result["frag_id"]           = vec_to_ndarray(std::move(frag_id_));
         result["read_length"]       = vec_to_ndarray(std::move(read_length_));
@@ -189,6 +196,7 @@ private:
     std::vector<int32_t>  t_offsets_;
     std::vector<int32_t>  frag_lengths_;
     std::vector<uint16_t> exon_bp_;
+    std::vector<uint16_t> junction_mismatches_;
     std::vector<int64_t>  frag_id_;
     std::vector<uint16_t> read_length_;
     std::vector<int32_t>  genomic_footprint_;

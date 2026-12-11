@@ -10,6 +10,9 @@ log[ε / (3(1 − ε))] and a clipped base log[1 / (4(1 − ε))] (``rigel.scori
 * A hit carries its records' NM and soft clips, both mates'.
 * The prices are read only on a multimapper's hits, which they tell apart: one hit's sequence is common to all its
   candidates and cancels.
+* A candidate's own sequence is its junction mismatches: the bases its junction overhang reads that the exon across the
+  junction does not share (`test_junction_microhomology.py`). Each is a mismatch of the read against that candidate
+  alone, so it is priced on every unit, unique or not, at the same rate.
 """
 
 from __future__ import annotations
@@ -28,13 +31,16 @@ from test_multimapper_places import (
     Hit,
     _build_index,
     _route,
+    _route_all,
     _scan_chunks,
     _template,
     _term,
     _write_bam,
 )
 
+from rigel.buffer import FRAG_AMBIG_SAME_STRAND, FRAG_MULTIMAPPER, FRAG_UNAMBIG
 from rigel.scoring import sequence_log_penalties
+from rigel.splice import SpliceType
 
 BASES = "ACGT"
 
@@ -156,6 +162,82 @@ def test_the_hit_that_explains_every_base_is_the_more_likely_place():
     it cannot place. The contiguous reading's candidates pay ¼ per clipped base, and only they do."""
     em = _route([[Hit((0,), start=1000, clip=0), Hit((1,), start=1000, clip=3)]])
     assert _rna(em)[0] - _rna(em)[1] == pytest.approx(-3 * CLIP_LP, abs=1e-5)
+
+
+# ── the scorer: a candidate's junction mismatches ───────────────────────────────────────────────────────────────────
+
+
+def _priced(groups, classes, eps):
+    """The scored units, the router's stats and its stamps, at mismatch rate ``eps`` (``None``: no rate)."""
+    return _route_all(groups, classes, mismatch_log_penalty=sequence_log_penalties(eps)[0])
+
+
+@pytest.mark.parametrize("eps", [1e-4, 0.002, 0.1])
+@pytest.mark.parametrize("d", [1, 3])
+@pytest.mark.parametrize("unit", ["unique", "multimapper"])
+def test_a_junction_mismatch_costs_its_candidate_one_mismatch(eps, d, unit):
+    """d junction mismatches move the candidate's term by exactly d mismatches at the library's rate, on a unique
+    fragment as on a multimapper's hit: they are the candidate's own sequence, not the hit's."""
+    if unit == "unique":
+
+        def term(jm):
+            em, _, _ = _priced([[Hit((0,), junction_mismatches=(jm,))]], [FRAG_UNAMBIG], eps)
+            return _rna(em)[0]
+    else:
+
+        def term(jm):
+            hits = [Hit((0,), start=1000, junction_mismatches=(jm,)), Hit((1,), start=9000)]
+            em, _, _ = _priced([hits], [FRAG_MULTIMAPPER], eps)
+            return _rna(em)[0]
+
+    mismatch, _clip = sequence_log_penalties(eps)
+    assert term(d) - term(0) == pytest.approx(d * mismatch, abs=1e-4)
+
+
+def test_one_candidates_junction_mismatch_moves_no_other_candidate():
+    """Two candidates of one hit: only the one whose junction the read runs past pays; the other's term is unmoved."""
+    em0, _, _ = _priced([[Hit((0, 1))]], [FRAG_AMBIG_SAME_STRAND], 0.002)
+    em1, _, _ = _priced(
+        [[Hit((0, 1), junction_mismatches=(1, 0))]], [FRAG_AMBIG_SAME_STRAND], 0.002
+    )
+    assert _rna(em1)[1] == _rna(em0)[1]
+    assert _rna(em1)[0] - _rna(em0)[0] == pytest.approx(MISMATCH_LP, abs=1e-4)
+
+
+def test_with_no_rate_to_price_it_a_junction_mismatch_costs_nothing():
+    """A library with no unique unspliced hit prices no sequence, its candidates' own included."""
+    em0, _, _ = _priced([[Hit((0,))]], [FRAG_UNAMBIG], None)
+    em1, _, _ = _priced([[Hit((0,), junction_mismatches=(2,))]], [FRAG_UNAMBIG], None)
+    assert _rna(em1) == _rna(em0)
+
+
+def test_in_a_library_with_no_mismatch_a_junction_mismatch_drops_the_candidate():
+    """At ε = 0 a mismatch is impossible: the candidate with one is no candidate, as a candidate with overhang is under
+    the overhang gate, and its partner with none stays, its term finite (0 mismatches at −inf is no NaN)."""
+    em, stats, _ = _priced(
+        [[Hit((0, 1), junction_mismatches=(1, 0))]], [FRAG_AMBIG_SAME_STRAND], 0.0
+    )
+    assert list(_rna(em)) == [1] and math.isfinite(_rna(em)[1])
+    assert stats.n_gated_out == 0
+
+
+@pytest.mark.parametrize("splice_type", [SpliceType.UNSPLICED, SpliceType.SPLICED_ANNOT])
+def test_a_fragment_whose_every_candidate_is_impossible_is_gated(splice_type):
+    """At ε = 0, one candidate and a junction mismatch on it: no pool holds the fragment, on the EM's path (unspliced)
+    and on the deterministic one (one spliced annotated candidate), exactly as the overhang gate drops one."""
+    em, stats, _ = _priced(
+        [[Hit((0,), splice_type=splice_type, junction_mismatches=(1,))]], [FRAG_UNAMBIG], 0.0
+    )
+    assert em.n_units == 0 and stats.n_gated_out == 1
+    assert stats.deterministic_unambig_units == 0
+
+
+def test_a_deterministic_fragment_with_a_priced_junction_mismatch_is_still_counted():
+    """One spliced annotated candidate: its price is common to the fragment's one reading, so at ε > 0 it is counted
+    to its transcript as any deterministic fragment is."""
+    hit = Hit((0,), splice_type=SpliceType.SPLICED_ANNOT, junction_mismatches=(2,))
+    em, stats, _ = _priced([[hit]], [FRAG_UNAMBIG], 0.002)
+    assert stats.deterministic_unambig_units == 1 and stats.n_gated_out == 0
 
 
 # ── the pipeline: the scan's rate prices the scorer ─────────────────────────────────────────────────────────────────

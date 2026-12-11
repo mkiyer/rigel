@@ -1042,8 +1042,9 @@ def _add_quant_advanced_options(grp, qd: dict) -> None:
     grp.add_argument(
         "--overhang-alpha",
         type=float,
-        help=f"Per-base overhang penalty alpha in [0,1] (default: {qd['overhang_alpha']:g}). "
-        "0 = hard gate, 1 = no penalty.",
+        help=f"Per-base overhang penalty alpha in [0,1] (default: {qd['overhang_alpha']:g}), for bases past a "
+        "transcript's ends or in an intron a read spans or lies inside. 0 = hard gate, 1 = no penalty. A read "
+        "running into an intron from an exon is priced by the library's own mismatch rate instead.",
     )
     grp.add_argument(
         "--pruning-min-posterior",

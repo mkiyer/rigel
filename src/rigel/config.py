@@ -121,14 +121,16 @@ class FragmentScoringConfig:
 
     A hit's sequence is priced by the library itself, never by a setting: its mismatches and the read bases it clips,
     each against an aligned base that matches, at the mismatch rate the scan reads on the unique unspliced hits
-    (``rigel.scoring.sequence_log_penalties``).
+    (``rigel.scoring.sequence_log_penalties``). So is a block's run into a candidate's intron from one of its exons:
+    the candidate reads those bases as the exon's across the junction, and each that exon does not share is a mismatch.
 
     Parameters
     ----------
     overhang_alpha : float
-        The probability kept per base of overhang, in [0, 1]: the default 0.1 cuts each base's likelihood 10×, 1 is
-        no penalty, and 0 is a hard gate that excludes any candidate with overhang. Its log is the scorer's
-        per-base log-penalty (:attr:`overhang_log_penalty`, −inf at the gate).
+        The probability kept per base of overhang that no exon across a junction reads, in [0, 1]: bases past a
+        transcript's ends, or in an intron a block spans or lies inside. The default 0.1 cuts each base's likelihood
+        10×, 1 is no penalty, and 0 is a hard gate that excludes any candidate with such overhang. Its log is the
+        scorer's per-base log-penalty (:attr:`overhang_log_penalty`, −inf at the gate).
     pruning_min_posterior : float
         A candidate whose likelihood falls below this fraction of the best at its place is pruned, in [0, 1): at 1 a
         place would keep only its tied-best candidates. A multimapper's places are pruned each on its own, so every

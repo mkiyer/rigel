@@ -23,8 +23,9 @@ class ScoredFragments:
         int32[n_candidates] — candidate transcript indices.
     log_liks : np.ndarray
         float32[n_candidates] — per candidate, ``log P_strand + log P_insert`` plus the overhang penalty
-        (log-penalty × overhang bases); a multimapper's candidate also carries its hit's sequence price (NM and
-        soft-clipped bases) and its place weight (``native/scoring.cpp``).
+        (log-penalty × overhang bases) and its junction mismatches at the mismatch price; a multimapper's candidate
+        also carries its hit's sequence price (NM and soft-clipped bases) and its place weight
+        (``native/scoring.cpp``).
     count_cols : np.ndarray
         uint8[n_candidates] — ``SpliceStrandCol`` index per candidate (0–5).
     coverage_weights : np.ndarray

@@ -173,9 +173,11 @@ class NativeFragmentScorer {
     // penalty 0: a candidate with any overhang is skipped.
     bool oh_gate_;
     double oh_log_pen_;
-    // Log penalties per NM mismatch and per soft-clipped base (`rigel.scoring.sequence_log_penalties`). Read only on a
-    // multimapper's hits, which they tell apart; a single hit's sequence is common to its candidates and cancels. In a
-    // library with no mismatches a mismatch is -inf and the hit drops out of the sum over places.
+    // Log penalties per NM mismatch and per soft-clipped base (`rigel.scoring.sequence_log_penalties`). A hit's are read
+    // only on a multimapper's hits, which they tell apart; a single hit's sequence is common to its candidates and
+    // cancels. A candidate's junction mismatches are its own and priced on every unit, each at the mismatch price. In a
+    // library with no mismatches a mismatch is -inf: the hit drops out of the sum over places, and a candidate with a
+    // junction mismatch is no candidate.
     double mismatch_log_pen_;
     double clip_log_pen_;
     // Fragment-length log-probability tables, RNA's and gDNA's
@@ -320,6 +322,7 @@ private:
         const int32_t*  t_ind;
         const int32_t*  f_len;
         const uint16_t* e_bp;
+        const uint16_t* j_mm;
         const uint8_t*  s_type;
         const uint8_t*  e_str;
         const uint8_t*  fc;
@@ -490,15 +493,22 @@ private:
         return std::max(rl - static_cast<int>(cp.e_bp[k]), 0);
     }
 
-    // The term of row `row`'s candidate entry `k`: strand, the fragment length the transcript implies, and the
-    // overhang past its exons. A term the whole hit shares is the caller's. False when the entry is no candidate: no
-    // exonic base, or an overhang under the overhang gate.
+    // Whether a hard gate drops candidate entry `k` of row `row`: overhang under the overhang gate, or a junction
+    // mismatch in a library where a mismatch is impossible.
+    inline bool gated(const ChunkPtrs& cp, int row, int64_t k) const {
+        return (oh_gate_ && overhang(cp, row, k) > 0) || (cp.j_mm[k] > 0 && mismatch_log_pen_ == NEG_INF);
+    }
+
+    // The term of row `row`'s candidate entry `k`: strand, the fragment length the transcript implies, the overhang past
+    // its exons, and its junction mismatches. A term the whole hit shares is the caller's. False when the entry is no
+    // candidate: no exonic base, or a hard gate drops it.
     inline bool candidate_term(const ChunkPtrs& cp, int row, int64_t k, Candidate& c) const {
         const int32_t t_idx = cp.t_ind[k];
         const int32_t ebp = cp.e_bp[k];
         if (ebp <= 0) return false;
+        if (gated(cp, row, k)) return false;
         const int32_t oh = overhang(cp, row, k);
-        if (oh_gate_ && oh > 0) return false;
+        const int32_t jm = cp.j_mm[k];
 
         const int exon_str = cp.e_str[row];
         double log_strand = LOG_HALF;
@@ -508,6 +518,7 @@ private:
         const int32_t genomic_start = cp.g_sta[row];
         c.key = t_idx;
         c.log_lik = log_strand + rna_fl_.log_lik(flen) + oh * oh_log_pen_;
+        if (jm > 0) c.log_lik += jm * mismatch_log_pen_;  // 0 mismatches at a -inf price add nothing, not NaN
         c.count_col = count_col(cp.s_type[row], exon_str, t_idx);
         c.coverage_wt = (genomic_start >= 0 && flen > 0) ? coverage_weight(genomic_start, flen, t_idx) : 1.0;
         return true;
@@ -694,12 +705,12 @@ private:
         mm.reset();
     }
 
-    // A deterministic unambiguous fragment (one spliced annotated candidate), counted directly. The overhang gate
-    // holds here too, so the fragment is gated exactly as an EM-routed one would be.
+    // A deterministic unambiguous fragment (one spliced annotated candidate), counted directly. The hard gates hold
+    // here too, so the fragment is gated exactly as an EM-routed one would be.
     void count_deterministic(const ChunkPtrs& cp, int i, FillState& st) const {
         const int64_t start = cp.t_off[i];
         const int32_t t_idx = cp.t_ind[start];
-        if (oh_gate_ && overhang(cp, i, start) > 0) {
+        if (gated(cp, i, start)) {
             gate(st, cp.f_id[i], cp.fc[i]);
             return;
         }
@@ -798,6 +809,7 @@ public:
         const auto t_ind_arr  = chunk_array_view<int32_t>(arrays, "t_indices");
         const auto f_len_arr  = chunk_array_view<int32_t>(arrays, "frag_lengths");
         const auto e_bp_arr   = chunk_array_view<uint16_t>(arrays, "exon_bp");
+        const auto j_mm_arr   = chunk_array_view<uint16_t>(arrays, "junction_mismatches");
         const auto s_type_arr = chunk_array_view<uint8_t>(arrays, "splice_type");
         const auto e_str_arr  = chunk_array_view<uint8_t>(arrays, "align_strand");
         const auto fc_arr     = chunk_array_view<uint8_t>(arrays, "fragment_classes");
@@ -837,7 +849,8 @@ public:
                 throw std::invalid_argument("StreamingScorer: splice_type out of range");
         }
         const size_t n_cand = static_cast<size_t>(t_off[n_rows]);
-        if (t_ind_arr.shape(0) != n_cand || f_len_arr.shape(0) != n_cand || e_bp_arr.shape(0) != n_cand)
+        if (t_ind_arr.shape(0) != n_cand || f_len_arr.shape(0) != n_cand || e_bp_arr.shape(0) != n_cand ||
+            j_mm_arr.shape(0) != n_cand)
             throw std::invalid_argument("StreamingScorer: candidate arrays must match t_offsets[-1]");
         const size_t n_t = scorer_.t_strand_.size();
         const int32_t* t_ind = t_ind_arr.data();
@@ -851,6 +864,7 @@ public:
         cp.t_ind  = t_ind;
         cp.f_len  = f_len_arr.data();
         cp.e_bp   = e_bp_arr.data();
+        cp.j_mm   = j_mm_arr.data();
         cp.s_type = s_type_arr.data();
         cp.e_str  = e_str_arr.data();
         cp.fc     = fc_arr.data();
