@@ -29,23 +29,26 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.special import betaln, digamma, gammaln
+from scipy.special import digamma, gammaln
 
 from ..config import CONSTANTS
+from ..native import (
+    captured_rows,
+    captured_share,
+    level_mass,
+    negbin_profile,
+    negbin_rows,
+    responsibilities,
+)
 from .gdna_density import _golden_max, one_sided_rate
-from .intron_departure import mixture_score
-from .numeric import bisect_to_adjacent
 from .region_arrays import boundary_region_indices
 from .signature import RegionType, coarse_type_array
-from .simplex_logodds import block_rows
 
 __all__ = ["CaptureReading", "effective_counts", "fit_capture_reading"]
 
 logger = logging.getLogger(__name__)
 
 _TINY = float(np.finfo(np.float64).tiny)
-#: Past this size a difference of two log-gammas has lost every digit; the log-beta form keeps them.
-_LOG_GAMMA_SIZE_LIMIT = 1.0 / math.sqrt(float(np.finfo(np.float64).eps))
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,158 +161,46 @@ def _merge_rows(
     return np.concatenate(parts_k), np.concatenate(parts_e), np.concatenate(parts_w)
 
 
-def _captured_share(log_ratio: np.ndarray, weight: np.ndarray) -> float:
-    """The share ``π`` that maximises ``Σ weight · log((1 − π) + π exp(log_ratio))`` on ``[0, 1]``."""
-    with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
-        low = float(np.dot(weight, mixture_score(log_ratio, _TINY)))
-        if not (low > 0.0):
-            return 0.0
-        high = float(np.dot(weight, mixture_score(log_ratio, 1.0)))
-        if math.isfinite(high) and high >= 0.0:
-            return 1.0
-        lo, hi = bisect_to_adjacent(
-            lambda share: float(np.dot(weight, mixture_score(log_ratio, share))) > 0.0, _TINY, 1.0
-        )
-        return 0.5 * (lo + hi)
-
-
-def _negbin_coeff(k: np.ndarray, size: float) -> np.ndarray:
-    """``log Γ(k + size) − log Γ(size) − log Γ(k + 1)``, 0 at ``k = 0``."""
-    out = np.zeros(k.shape, dtype=np.float64)
-    pos = k > 0.0
-    if np.any(pos):
-        kp = k[pos]
-        if size <= _LOG_GAMMA_SIZE_LIMIT:
-            out[pos] = gammaln(kp + size) - math.lgamma(size) - gammaln(kp + 1.0)
-        else:
-            out[pos] = -np.log(kp) - betaln(kp, size)
-    return out
-
-
-def _log_negbin(k: np.ndarray, lam: np.ndarray, size: float) -> np.ndarray:
-    """``log P(X = k)`` for ``X ~ NegBinom(mean lam, size)`` at real ``k >= 0``; ``size = inf`` is the Poisson."""
-    lam = np.maximum(lam, CONSTANTS.calibration.rate_log_floor)
-    if not math.isfinite(size):
-        return np.where(k > 0.0, k * np.log(lam), 0.0) - lam - gammaln(k + 1.0)
-    shrink = np.log1p(lam / size)
-    out = _negbin_coeff(k, size) - size * shrink
-    pos = k > 0.0
-    if np.any(pos):
-        out[pos] += k[pos] * (np.log(lam[pos]) - math.log(size) - shrink[pos])
-    return out
-
-
-def _log_captured(
-    k: np.ndarray,
-    S: np.ndarray,
-    rate: float,
-    levels: np.ndarray,
-    shape: float,
-    coeff: np.ndarray | None = None,
-) -> np.ndarray:
-    """``float64[n, M]`` — each count's log likelihood at each captured level: ``NegBinom(rate · level · S, shape)``,
-    a Gamma kernel of that shape about the level. Evaluated in row tiles."""
-    n, m = k.size, levels.size
-    out = np.empty((n, m), dtype=np.float64)
-    if coeff is None:
-        coeff = _negbin_coeff(k, shape)
-    log_shape, inv_shape = math.log(shape), 1.0 / shape
-    floor = float(CONSTANTS.calibration.rate_log_floor)
-    rates = rate * levels
-    step = max(1, block_rows(m, CONSTANTS.resources.capture_tile_cell_bytes))
-    for r0 in range(0, n, step):
-        sl = slice(r0, min(r0 + step, n))
-        lam = np.maximum(S[sl, None] * rates[None, :], floor)
-        shrink = np.log1p(lam * inv_shape)
-        ks = k[sl]
-        pos = ks > 0.0
-        tile = coeff[sl, None] - shape * shrink
-        if np.any(pos):
-            tile[pos] += ks[pos, None] * (np.log(lam[pos]) - log_shape - shrink[pos])
-        out[sl] = tile
-    return out
+def _log_negbin(
+    k: np.ndarray, S: np.ndarray, lgk1: np.ndarray, rate: float, size: float, n_threads: int
+):
+    """``log P(X = k)`` for ``X ~ NegBinom(mean rate · S, size)`` at each real ``k >= 0``, ``lgk1`` its ``log Γ(k + 1)``;
+    ``size = inf`` is the Poisson."""
+    return negbin_rows(
+        k, S, lgk1, rate, size, float(CONSTANTS.calibration.rate_log_floor), n_threads
+    )
 
 
 def _fit_background(
     k: np.ndarray,
     S: np.ndarray,
     w: np.ndarray,
+    lgk1: np.ndarray,
     rate: float,
     size: float,
     *,
     unimodal: bool,
+    n_threads: int,
 ) -> tuple[float, float]:
-    """The weighted maximum-likelihood ``(rate, size)`` of one negative binomial ``NegBinom(rate · S, size)``.
+    """The weighted maximum-likelihood ``(rate, size)`` of one negative binomial ``NegBinom(rate · S, size)``, ``lgk1``
+    each count's ``log Γ(k + 1)``.
 
-    The rate is solved by Newton on its log at each dispersion ``1 / size``, and the dispersion by a golden-section
-    search on its log up to ``bracket_headroom`` times its moment estimate. ``unimodal`` holds the size at 1 or more,
-    where the Gamma has no pole at zero: a background free to pile up at zero would absorb the empty objects of a
-    sparse library and leave the captured regime everything that holds a fragment."""
+    The rate is solved by Newton on its log at each dispersion ``1 / size`` (``native.negbin_profile``), and the
+    dispersion by a golden-section search on its log up to ``bracket_headroom`` times its moment estimate. ``unimodal``
+    holds the size at 1 or more, where the Gamma has no pole at zero: a background free to pile up at zero would absorb
+    the empty objects of a sparse library and leave the captured regime everything that holds a fragment."""
     wk, wS = float(np.dot(w, k)), float(np.dot(w, S))
     if not (wk > 0.0 and wS > 0.0):
         return rate, size
     c_cal, c_land = CONSTANTS.calibration, CONSTANTS.landscape
     floor = float(c_cal.rate_log_floor)
-    pos = k > 0.0
-    kp, Sp, wp = k[pos], S[pos], w[pos]
-    Sz, wz = S[~pos], w[~pos]
-    log_kp, gammaln_kp1 = np.log(kp), gammaln(kp + 1.0)
-
-    def rate_at(phi: float) -> float:
-        if phi <= 0.0:
-            return wk / wS
-        s = 1.0 / phi
-        log_rate = math.log(max(wk / wS, _TINY))
-        kps = kp + s
-        for _ in range(int(c_land.capture_background_newton_steps)):
-            r = math.exp(log_rate)
-            g1, g2 = wk, 0.0
-            if kp.size:
-                mean = Sp * r
-                inv = 1.0 / (s + mean)
-                term = wp * kps * (mean * inv)
-                g1 -= float(term.sum())
-                g2 -= float(s * np.dot(term, inv))
-            if Sz.size:
-                mean = Sz * r
-                inv = 1.0 / (s + mean)
-                term = wz * (s * mean * inv)
-                g1 -= float(term.sum())
-                g2 -= float(s * np.dot(term, inv))
-            if not (math.isfinite(g1) and math.isfinite(g2) and g2 < 0.0):
-                break
-            step = max(-1.0, min(1.0, g1 / g2))
-            log_rate -= step
-            if abs(step) <= float(c_land.capture_background_newton_tol):
-                break
-        return math.exp(log_rate)
+    newton_steps = int(c_land.capture_background_newton_steps)
+    newton_tol = float(c_land.capture_background_newton_tol)
 
     def loglik(phi: float) -> tuple[float, float]:
-        r = rate_at(phi)
-        if phi <= 0.0:
-            ll = 0.0
-            if Sz.size:
-                ll -= float(np.dot(wz, np.maximum(r * Sz, floor)))
-            if kp.size:
-                lam_p = np.maximum(r * Sp, floor)
-                ll += float(np.dot(wp, kp * np.log(lam_p) - lam_p - gammaln_kp1))
-            return ll, r
-        s = 1.0 / phi
-        ll = 0.0
-        if Sz.size:
-            ll += float(np.dot(wz, -s * np.log1p(np.maximum(r * Sz, floor) / s)))
-        if kp.size:
-            lam_p = np.maximum(r * Sp, floor)
-            shrink = np.log1p(lam_p / s)
-            coeff = (
-                (gammaln(kp + s) - math.lgamma(s) - gammaln_kp1)
-                if s <= _LOG_GAMMA_SIZE_LIMIT
-                else (-log_kp - betaln(kp, s))
-            )
-            ll += float(
-                np.dot(wp, coeff - s * shrink + kp * (np.log(lam_p) - math.log(s) - shrink))
-            )
-        return ll, r
+        return negbin_profile(
+            k, S, w, lgk1, wk, wS, phi, floor, newton_steps, newton_tol, n_threads
+        )
 
     best_ll, best_rate = loglik(0.0)
     best_phi = 0.0
@@ -349,15 +240,25 @@ class _Law:
     n_steps: int
     converged: bool
 
-    def log_captured(self, k: np.ndarray, S: np.ndarray, coeff: np.ndarray | None = None):
-        """``(log b, posterior over the levels)`` of each count under the captured mixture."""
-        log_qb = _log_captured(k, S, self.rate, self.levels, self.shape, coeff)
-        log_qb += np.log(np.maximum(self.mix, _TINY))[None, :]
-        top = log_qb.max(axis=1)
-        with np.errstate(under="ignore"):
-            post = np.exp(log_qb - top[:, None])
-        total = np.maximum(post.sum(axis=1), _TINY)
-        return top + np.log(total), post / total[:, None]
+    def log_captured(
+        self, k: np.ndarray, S: np.ndarray, lgk1: np.ndarray, n_threads: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """``(log b, posterior over the levels)`` of each count ``k`` on its opportunity ``S`` (``lgk1`` its
+        ``log Γ(k + 1)``) under the captured mixture: at each level ``NegBinom(rate · level · S, shape)``, a Gamma
+        kernel of that shape about the level."""
+        post = np.empty((k.size, self.levels.size), dtype=np.float64)
+        log_b = captured_rows(
+            k,
+            S,
+            lgk1,
+            self.rate * self.levels,
+            self.shape,
+            np.log(np.maximum(self.mix, _TINY)),
+            float(CONSTANTS.calibration.rate_log_floor),
+            post,
+            n_threads,
+        )
+        return log_b, post
 
 
 def _levels(
@@ -375,10 +276,17 @@ def _levels(
 
 
 def _fit_law(
-    k: np.ndarray, S: np.ndarray, w: np.ndarray, k_all: np.ndarray, S_all: np.ndarray
+    k: np.ndarray,
+    S: np.ndarray,
+    w: np.ndarray,
+    lgk1: np.ndarray,
+    k_all: np.ndarray,
+    S_all: np.ndarray,
+    n_threads: int,
 ) -> _Law | None:
-    """Fit the two regimes by EM on merged training rows ``(k, S)`` at weights ``w``; ``None`` when no background rate
-    can be read. ``(k_all, S_all)`` are the unmerged rows, for the starting rate."""
+    """Fit the two regimes by EM on merged training rows ``(k, S)`` at weights ``w``, ``lgk1`` each count's
+    ``log Γ(k + 1)``; ``None`` when no background rate can be read. ``(k_all, S_all)`` are the unmerged rows, for the
+    starting rate. ``n_threads`` is the rows' thread budget (0: every core)."""
     c_cal, c_land = CONSTANTS.calibration, CONSTANTS.landscape
     half_fragment = float(c_cal.background_rate_shape)
     opp_floor = float(c_cal.opportunity_floor)
@@ -404,7 +312,9 @@ def _fit_law(
         return None
     near = w * np.where(k <= math.e * np.maximum(1.0, rate_low_side * S), 1.0, 0.0)
     if float(np.dot(near, k)) >= half_fragment:
-        rate, size = _fit_background(k, S, near, rate, math.inf, unimodal=True)
+        rate, size = _fit_background(
+            k, S, near, lgk1, rate, math.inf, unimodal=True, n_threads=n_threads
+        )
     else:
         size = 1.0
 
@@ -415,30 +325,27 @@ def _fit_law(
     for step in range(1, max_steps + 1):
         levels, shape = _levels(k, S, counted, rate, size, n_levels)
         law = _Law(rate, size, share, levels, mix, shape, step, False)
-        log_a = _log_negbin(k, rate * S, size)
-        log_b, post = law.log_captured(k, S, _negbin_coeff(k, shape))
-        share = _captured_share(log_b - log_a, w)
+        log_a = _log_negbin(k, S, lgk1, rate, size, n_threads)
+        log_b, post = law.log_captured(k, S, lgk1, n_threads)
+        share = float(captured_share(log_a, log_b, w, n_threads))
         if share <= 0.0:
-            rate, size = _fit_background(k, S, w, rate, size, unimodal=False)
+            rate, size = _fit_background(
+                k, S, w, lgk1, rate, size, unimodal=False, n_threads=n_threads
+            )
             return _Law(rate, size, 0.0, levels, mix, shape, step, True)
-        log_num = math.log(share) + log_b
-        log_den = np.logaddexp(math.log1p(-share) + log_a, log_num) if share < 1.0 else log_b
-        loglik = float(np.dot(w, log_den))
+        loglik, w_captured, w_background = responsibilities(log_a, log_b, w, share, n_threads)
         converged = step >= 2 and abs(loglik - previous) <= tolerance * max(abs(loglik), 1.0)
         if converged or step == max_steps:
             break
         previous = loglik
-        with np.errstate(under="ignore"):
-            captured = (
-                np.exp(np.minimum(log_num - log_den, 0.0)) if share < 1.0 else np.ones_like(log_b)
-            )
-        w_captured, w_background = w * captured, w * (1.0 - captured)
         total = float(w_captured.sum())
         if total > _TINY:
-            mix = np.maximum((w_captured[:, None] * post).sum(axis=0) / total, _TINY)
+            mix = np.maximum(level_mass(post, w_captured, n_threads) / total, _TINY)
             mix = mix / float(mix.sum())
         if float(w_background.sum()) > _TINY:
-            rate, size = _fit_background(k, S, w_background, rate, size, unimodal=True)
+            rate, size = _fit_background(
+                k, S, w_background, lgk1, rate, size, unimodal=True, n_threads=n_threads
+            )
     if not converged:
         logger.warning(
             "calibration: the capture law stopped at its %d-step budget before its tolerance",
@@ -448,31 +355,28 @@ def _fit_law(
 
 
 def _two_regimes(
-    law: _Law, k: np.ndarray, S: np.ndarray, w: np.ndarray
+    law: _Law, k: np.ndarray, S: np.ndarray, w: np.ndarray, lgk1: np.ndarray, n_threads: int
 ) -> tuple[bool, float, float]:
     """Does the library need two regimes? ``(yes, rate, size)``, the last two the single background's.
 
     The rival is one negative binomial of free dispersion. The two regimes must beat it by BIC, the captured mixture
     costing one parameter for its share and one for each level it uses, counted as its perplexity."""
-    rate, size = _fit_background(k, S, w, law.rate, law.size, unimodal=False)
-    single = float(np.dot(w, _log_negbin(k, rate * S, size)))
-    log_a = _log_negbin(k, law.rate * S, law.size)
-    log_b, _ = law.log_captured(k, S, _negbin_coeff(k, law.shape))
-    both = float(
-        np.dot(
-            w,
-            np.logaddexp(math.log1p(-law.share) + log_a, math.log(law.share) + log_b)
-            if law.share < 1.0
-            else log_b,
-        )
+    rate, size = _fit_background(
+        k, S, w, lgk1, law.rate, law.size, unimodal=False, n_threads=n_threads
     )
+    single = float(np.dot(w, _log_negbin(k, S, lgk1, rate, size, n_threads)))
+    log_a = _log_negbin(k, S, lgk1, law.rate, law.size, n_threads)
+    log_b, _ = law.log_captured(k, S, lgk1, n_threads)
+    both = float(responsibilities(log_a, log_b, w, law.share, n_threads)[0])
     used = law.mix[law.mix > _TINY]
     perplexity = math.exp(-float(np.dot(used, np.log(used))))
     penalty = 0.5 * (1.0 + perplexity) * math.log(max(float(w.sum()), 2.0))
     return both - single > penalty, rate, size
 
 
-def _read(law: _Law, k: np.ndarray, S: np.ndarray, allowed: np.ndarray) -> np.ndarray:
+def _read(
+    law: _Law, k: np.ndarray, S: np.ndarray, allowed: np.ndarray, n_threads: int
+) -> np.ndarray:
     """Each allowed object's efficiency from its count ``k`` on its opportunity ``S``; 1 elsewhere.
 
     The background's side of the comparison is the better of the fitted negative binomial and a Poisson at the
@@ -490,10 +394,13 @@ def _read(law: _Law, k: np.ndarray, S: np.ndarray, allowed: np.ndarray) -> np.nd
     if idx.size == 0:
         return out
     ka, Sa = k[idx], S[idx]
+    lgk1 = gammaln(ka + 1.0)
     mean = law.rate * Sa
     own = np.maximum(np.clip(ka / np.maximum(mean, _TINY), _TINY, spread) * mean, floor)
-    log_a = np.maximum(_log_negbin(ka, mean, law.size), ka * np.log(own) - own - gammaln(ka + 1.0))
-    log_b, post = law.log_captured(ka, Sa)
+    log_a = np.maximum(
+        _log_negbin(ka, Sa, lgk1, law.rate, law.size, n_threads), ka * np.log(own) - own - lgk1
+    )
+    log_b, post = law.log_captured(ka, Sa, lgk1, n_threads)
     with np.errstate(under="ignore", over="ignore"):
         gain = np.maximum(log_b - log_a, 0.0)
         moved = np.where(
@@ -562,13 +469,14 @@ def fit_capture_reading(
     *,
     ref_id: np.ndarray,
     boundary_conserved_share: np.ndarray,
+    n_threads: int = 1,
 ) -> CaptureReading:
     """Read every region's and boundary's capture efficiency (module docstring).
 
     ``count`` is calibration's gDNA count on each object, ``eff`` its gDNA opportunity, ``obs`` its unspliced
     fragments and ``var_gdna`` the variance of its log gDNA fraction. ``boundary_conserved_share`` is each boundary's
     conserved crossing opportunity, its two sides summed: the weight a boundary trains the law at is that share of
-    its crossing opportunity.
+    its crossing opportunity. ``n_threads`` is the law's thread budget (0: every core); it sets no bit.
     """
     sig = np.asarray(signature, dtype=np.uint8)
     if sig.ndim != 1:
@@ -648,14 +556,15 @@ def fit_capture_reading(
     ):
         return flat("too little genic gDNA to read")
     k_u, S_u, w_u = _merge_rows(k_rows, S_rows, w_rows)
-    law = _fit_law(k_u, S_u, w_u, k_rows, S_rows)
+    lgk1_u = gammaln(k_u + 1.0)
+    law = _fit_law(k_u, S_u, w_u, lgk1_u, k_rows, S_rows, n_threads)
     if law is None:
         return flat("no background gDNA rate")
     if law.share <= 0.0:
         return flat("no object departs from the background", law)
 
     # 2. the library test
-    two, rate_single, size_single = _two_regimes(law, k_u, S_u, w_u)
+    two, rate_single, size_single = _two_regimes(law, k_u, S_u, w_u, lgk1_u, n_threads)
     if not two:
         single = _Law(
             rate_single,
@@ -670,8 +579,8 @@ def fit_capture_reading(
         return flat("one dispersed background explains the gDNA", single)
 
     # 3. each object's own reading
-    c_r = _read(law, k_read_r, S_read_r, genic_r)
-    c_b = _read(law, k_read_b, S_read_b, genic_b)
+    c_r = _read(law, k_read_r, S_read_r, genic_r, n_threads)
+    c_b = _read(law, k_read_b, S_read_b, genic_b, n_threads)
     if not (np.any(c_r != 1.0) or np.any(c_b != 1.0)):
         return flat("no object departs from the background", law)
 

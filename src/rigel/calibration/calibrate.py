@@ -692,6 +692,7 @@ def _capture_fields(
         var_gdna_boundary,
         ref_id=s.region_arrays.ref_id,
         boundary_conserved_share=cut_shares,
+        n_threads=int(s.config.n_threads),
     )
     return dict(
         gdna_bulk_density=bulk,

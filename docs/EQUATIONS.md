@@ -948,7 +948,7 @@ density up to half of `Σ ω S̃`), or at `ρ_low` where that half holds under h
 capture is read. The mixture starts uniform. Each step, in order:
 
     1. lay the grid from (ρ, s);      d_o = log B_o − log A_o
-    2. π ← argmax_{π ∈ [0, 1]}  Σ_o ω_o log[ (1 − π) + π e^{d_o} ]                              (`_captured_share`)
+    2. π ← argmax_{π ∈ [0, 1]}  Σ_o ω_o log[ (1 − π) + π e^{d_o} ]                         (`native.captured_share`)
     3. ℓ ← Σ_o ω_o log[ (1 − π) A_o + π B_o ];      stop by the rule below
     4. γ_o = π B_o / [ (1 − π) A_o + π B_o ],        p_om = q_m NB(k̃_o; ρ c_m S̃_o, a) / B_o
        q_m ← Σ_o ω_o γ_o p_om / Σ_o ω_o γ_o
@@ -956,11 +956,12 @@ capture is read. The mixture starts uniform. Each step, in order:
 
 Step 2 maximises the captured share exactly at every step. Its objective is concave in `π` with score
 `Σ_o ω_o (e^{d_o} − 1) / ((1 − π) + π e^{d_o})`, decreasing in `π`: the share is 0 where the score is not positive at
-0, 1 where it is not negative at 1, and otherwise the score's root, bisected to adjacent floats. A share of 0 ends the
-fit, and no capture is read: no object departs from the background. Step 4 is the EM update of the mixture weights,
-each object entering at its responsibility `γ_o p_om`. Step 5 is the weighted maximum-likelihood negative binomial of
-the objects' uncaptured parts; it holds the captured levels' rates fixed, and the next step lays the grid again from
-the new `(ρ, s)`.
+0, 1 where it is not negative at 1, and otherwise the score's root, closed to adjacent floats by Newton steps on the
+score, each kept inside the bracket the signs so far give and halving it where a step would leave it or shrink it too
+slowly. A share of 0 ends the fit, and no capture is read: no object departs from the background. Step 4 is the EM
+update of the mixture weights, each object entering at its responsibility `γ_o p_om`. Step 5 is the weighted
+maximum-likelihood negative binomial of the objects' uncaptured parts; it holds the captured levels' rates fixed, and
+the next step lays the grid again from the new `(ρ, s)`.
 
 *The background's fit* (`_fit_background`). At weights `w_o`, with dispersion `φ = 1/s` and `μ_o = ρ S̃_o`, the
 log-likelihood's score and curvature in `log ρ` are

@@ -221,6 +221,6 @@ target_compile_options(_scoring_impl PRIVATE ${RIGEL_FAST_MATH})
 rigel_extension(_em_impl src/rigel/native/em_solver.cpp src/rigel/native/testing/em.cpp)
 target_compile_options(_em_impl PRIVATE ${RIGEL_FMA_ONLY} ${RIGEL_NO_PSABI})
 
-# _solve_impl: the calibration solve, the sweep's block pipeline in one call per sweep
+# _solve_impl: the calibration solve, the sweep's block pipeline in one call per sweep, and the capture law's rows
 rigel_extension(_solve_impl src/rigel/native/solve_kernel.cpp src/rigel/native/testing/solve.cpp
-                src/rigel/native/cut_shares.cpp)
+                src/rigel/native/cut_shares.cpp src/rigel/native/capture_law.cpp)

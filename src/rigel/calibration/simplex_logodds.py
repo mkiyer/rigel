@@ -48,8 +48,8 @@ from ..config import CONSTANTS
 from ..native import psi_solve, transfer_rows
 from .region_chain import RegionDeconv
 
-# The solve's public surface, read by sweep, region_geometry and diagnostics; landscape and capture_efficiency also read
-# the tile helper ``block_rows``.
+# The solve's public surface, read by sweep, region_geometry and diagnostics; landscape also reads the tile helper
+# ``block_rows``.
 __all__ = [
     "CubeRows",
     "logodds_grid",

@@ -375,8 +375,8 @@ class CalibrationConfig:
     #: adding 2–3× less (a reading not repeated on the current landscape).
     calib_refit_iters: int = 3
 
-    #: ψ's thread budget (``0``, the default, is every core); ``--threads`` sets it beside the scan's and the EM's. The
-    #: solve is bit-identical at every count.
+    #: The thread budget of ψ and of the capture reader's law (``0``, the default, is every core); ``--threads`` sets it
+    #: beside the scan's and the EM's. Both are bit-identical at every count.
     n_threads: int = 0
 
     #: The intron abundance model's departure prior ε: the probability that a region's gDNA is not at the intergenic
@@ -1050,8 +1050,8 @@ class SimulatorConstants:
 @dataclass(frozen=True)
 class ResourceConstants:
     """Memory, I/O and logging budgets: each sets speed, memory, file size or log volume, never a result. The
-    row-tiled fits (``solve_block_bytes``, ``capture_tile_cell_bytes``) and the alignable window give the same bits at
-    every tile height and window."""
+    row-tiled fits (``solve_block_bytes``) and the alignable window give the same bits at every tile height and
+    window."""
 
     #: Scan workers one BGZF decompression thread keeps fed on a name-sorted BAM: the budget is split by this ratio
     #: (``BamScanConfig.resolved_scan_threads``), so a 4-thread run spends none on decompression and a 16-thread run
@@ -1063,17 +1063,10 @@ class ResourceConstants:
     #: when it would queue one more. A resource choice, not a measured optimum.
     spill_queue_chunks: int = 2
 
-    #: Cache-tiling target for the row-tiled fits (the landscape's kernels, the capture efficiency), as a working-set
-    #: size; ``simplex_logodds.block_rows`` turns it into rows. It orders no addition: the landscape adds every row
-    #: into its group's sum in row order, whatever the tile.
+    #: Cache-tiling target for the row-tiled fits (the landscape's kernels), as a working-set size;
+    #: ``simplex_logodds.block_rows`` turns it into rows. It orders no addition: the landscape adds every row into its
+    #: group's sum in row order, whatever the tile.
     solve_block_bytes: int = 1 << 20
-
-    #: The bytes per grid cell the capture efficiency's row tile is sized for (``block_rows``'s itemsize): two float64
-    #: arrays' worth, while a tile holds four at once (the expectation, its log-likelihood, the alternative's log
-    #: weight and its weight) and a temporary fifth at its peak, so a tile peaks at about two and a half times
-    #: ``solve_block_bytes``. A resource choice, not a measured optimum. It sets the tile height and no bit: every
-    #: sum runs along one object's own row.
-    capture_tile_cell_bytes: int = 16
 
     #: Rows of the transcripts' frame built and read at once (``capture_eff_length.TranscriptFrame``): a block of
     #: transcripts holds about this many pieces, and its cuts are priced this many at a time
