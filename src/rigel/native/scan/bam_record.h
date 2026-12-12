@@ -144,8 +144,9 @@ struct ParsedAlignment {
     int32_t tid = -1;  // the BAM's reference id
     int32_t ref_start;
     uint16_t flag;
-    int32_t nm;  // NM tag (edit distance), 0 if absent
-    int32_t nh;  // NH tag, 1 if absent
+    int32_t nm;           // NM tag (edit distance), 0 if absent
+    bool has_nm = false;  // whether the record carries a readable NM: if not, its mismatches are unknown
+    int32_t nh;           // NH tag, 1 if absent
 
     std::vector<std::pair<int32_t, int32_t>> exons;  // the CIGAR's aligned blocks, (start, end)
     std::vector<SJCigarEntry> sjs;                   // its junctions

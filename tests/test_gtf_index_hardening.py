@@ -17,12 +17,14 @@ from rigel.calibration.splice_graph import build_splice_graph, validate_graph
 from rigel.gtf import GTFRecord
 from rigel.index import (
     EDGES_TSV,
+    INDEX_FORMAT_VERSION,
     INTERVALS_TSV,
     MANIFEST_JSON,
     REF_LENGTHS_TSV,
     REGIONS_TSV,
     SJ_TSV,
     TRANSCRIPT_ALIASES_TSV,
+    SJ_FEATHER,
     TRANSCRIPTS_FEATHER,
     TRANSCRIPTS_TSV,
     UNOBSERVABLE_TSV,
@@ -347,8 +349,20 @@ def test_load_stores_manifest_and_wraps_type_and_index_errors(tmp_path: Path):
     on_disk = json.loads((idx_dir / MANIFEST_JSON).read_text())
     assert idx.manifest == on_disk
 
-    # Corrupt format_version (null, bool, float, list, string) must raise IndexLoadError.
-    for bad_ver in (None, True, False, 13.0, 13.9, [], "13", "not-an-int"):
+    # Corrupt format_version (null, bool, float, list, string) must raise IndexLoadError, the float and the string
+    # spelling this build's own version, and so must another version, the one before this build's included.
+    version = INDEX_FORMAT_VERSION
+    for bad_ver in (
+        None,
+        True,
+        False,
+        float(version),
+        version + 0.9,
+        [],
+        str(version),
+        "not-an-int",
+        version - 1,
+    ):
         bad = dict(on_disk, format_version=bad_ver)
         (idx_dir / MANIFEST_JSON).write_text(json.dumps(bad))
         with pytest.raises(IndexLoadError, match="format_version"):
@@ -366,6 +380,13 @@ def test_load_stores_manifest_and_wraps_type_and_index_errors(tmp_path: Path):
         with pytest.raises(IndexLoadError, match="could not be read.*truncated column"):
             TranscriptIndex.load(idx_dir)
     assert pd.read_feather is monkeypatch_orig
+
+    # A junction table of this format without a junction's agreement is refused, not read as none.
+    sj_df = pd.read_feather(idx_dir / SJ_FEATHER)
+    sj_df.drop(columns=["agreement_left", "agreement_right"]).to_feather(idx_dir / SJ_FEATHER)
+    with pytest.raises(IndexLoadError, match="could not be read"):
+        TranscriptIndex.load(idx_dir)
+    sj_df.to_feather(idx_dir / SJ_FEATHER)
 
     # Corrupt transcripts.feather with a bad strand type.
     t_df = pd.read_feather(idx_dir / TRANSCRIPTS_FEATHER)

@@ -16,7 +16,8 @@ The key has five parts:
 * the reach digest: the splice-junction reaches calibration reads, which no other hash covers;
 * the transcript-model digest (:func:`transcript_model_digest`): every transcript's reference, strand and exons, which
   resolution reads to decide which transcripts hold a fragment, and which two annotations can differ in with the
-  graph and the reaches byte-identical;
+  graph and the reaches byte-identical; and the index's format version, which names what else the index holds for
+  resolution (format 14: each junction's microhomology and agreement);
 * the scan settings that can change a tally.
 
 A table derived from a cache (`calibration_oracle.py`'s ``slot_truth.npz``) records :func:`scan_cache_key`, the whole
@@ -52,7 +53,7 @@ from rigel.calibration.splice_graph import (
     build_sj_geometry_arrays,
 )
 from rigel.config import PipelineConfig
-from rigel.index import TranscriptIndex
+from rigel.index import INDEX_FORMAT_VERSION, TranscriptIndex
 from rigel.native import Accumulator
 from rigel.outputs import publish
 from rigel.pipeline import drain_side_buffer, library_fl_models
@@ -103,12 +104,12 @@ def reach_digest(index: TranscriptIndex) -> str:
 
 def transcript_model_digest(index: TranscriptIndex) -> str:
     """Hash every transcript's model, in ``t_index`` order: its reference, strand and synthetic flag, and its exons
-    as the resolver holds them (the exon CSR the index built at load). Resolution reads which transcripts hold a
-    fragment's blocks and junctions, and two annotations can share every region, boundary, junction and reach while
-    differing in that."""
+    as the resolver holds them (the exon CSR the index built at load); and the index's format version. Resolution
+    reads which transcripts hold a fragment's blocks and junctions, and two annotations can share every region,
+    boundary, junction and reach while differing in that; a scan under another format read other junction facts."""
     t_df = index.t_df
     offsets, starts, ends, _cumsum = index.build_exon_csr()
-    parts: list[bytes] = []
+    parts: list[bytes] = [b"format_version", str(INDEX_FORMAT_VERSION).encode()]
     for name, values in (
         ("ref", np.asarray(t_df["ref"].astype(str).to_numpy(), dtype=str)),
         ("strand", np.asarray(t_df["strand"].to_numpy(), dtype=np.int64)),

@@ -121,8 +121,10 @@ def _log_sj_tags(stats: PipelineStats, scan: BamScanConfig) -> None:
 def _log_record_tags(stats: PipelineStats) -> None:
     """Say what NM and NH were on the library's records, and warn of an NM that is absent, unreadable or disputed.
 
-    A record without NM reads as 0 edits, so it can outscore an alignment whose mismatches are known. A record without
-    NH is ordinary for an aligner that marks its other alignments secondary instead.
+    A record without NM has unknown mismatches: its bases stay out of the library's mismatch rate, and on a
+    multimapper's hit it reads as 0 edits, so it can outscore an alignment whose mismatches are known. With no record
+    carrying NM the library has no rate, and no sequence is priced. A record without NH is ordinary for an aligner that
+    marks its other alignments secondary instead.
     """
     logger.info(
         "[SCAN] record tags: NM absent on %d records, unreadable on %d, disputed by %d alignments; NH absent on %d "
@@ -135,8 +137,9 @@ def _log_record_tags(stats: PipelineStats) -> None:
     )
     if stats.n_nm_tag_missing or stats.n_nm_tag_invalid:
         logger.warning(
-            "%d records carry no NM and %d an NM that is not an integer; each is read as 0 edits, which can favor it "
-            "over an alignment whose mismatches are known. STAR writes NM with --outSAMattributes NH HI AS nM NM.",
+            "%d records carry no NM and %d an NM that is not an integer; their bases are left out of the library's "
+            "mismatch rate, and on a multimapper's hit each is read as 0 edits, which can favor it over an alignment "
+            "whose mismatches are known. STAR writes NM with --outSAMattributes NH HI AS nM NM.",
             stats.n_nm_tag_missing,
             stats.n_nm_tag_invalid,
         )
@@ -146,11 +149,18 @@ def _log_record_tags(stats: PipelineStats) -> None:
             stats.n_nm_conflicting,
         )
     rate = stats.mismatch_rate
+    if rate is None and (stats.n_nm_tag_missing or stats.n_nm_tag_invalid):
+        logger.warning(
+            "no unique unspliced hit's record carries a readable NM, so the library has no rate to price sequence "
+            "at: no hit's sequence is priced, and each base of a read's run into an intron that the exon across "
+            "does not share is priced as overhang (--overhang-alpha)."
+        )
     if rate is not None and not sequence_is_priced(rate):
         logger.warning(
             "the library's NM per aligned read base is %.3g, at or past 3/4, where a mismatch is as likely as a match; "
-            "Rigel prices no sequence. NM counts deleted bases, so an aligner that writes long deletions, or an NM "
-            "that is not the edit distance, can make it so.",
+            "Rigel prices no sequence, and each base of a read's run into an intron that the exon across does not "
+            "share is priced as overhang (--overhang-alpha). NM counts deleted bases, so an aligner that writes long "
+            "deletions, or an NM that is not the edit distance, can make it so.",
             rate,
         )
 

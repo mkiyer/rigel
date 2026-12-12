@@ -223,8 +223,11 @@ ParsedAlignment RecordParser::parse(const bam1_t* b, RecordCounts* counts) const
     canonical_cigar(b, rec.cigar);
     rec.has_sa = bam_aux_get(b, "SA") != nullptr;
 
-    // A missing NM reads 0, a disclosed approximation (counted, and warned of); a missing NH reads 1
-    rec.nm = read_int_tag(b, "NM", 0, counts ? &counts->nm_tag : nullptr);
+    // A missing NM reads 0 in the hit's price, a disclosed approximation (counted, and warned of), and leaves the
+    // record's bases out of the library's mismatch rate; a missing NH reads 1
+    const int32_t nm = read_int_tag(b, "NM", -1, counts ? &counts->nm_tag : nullptr);
+    rec.has_nm = nm >= 0;
+    rec.nm = rec.has_nm ? nm : 0;
     rec.nh = read_int_tag(b, "NH", 1, counts ? &counts->nh_tag : nullptr);
 
     parse_cigar(b, rec.exons, rec.sjs);

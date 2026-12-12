@@ -23,7 +23,8 @@ def sequence_log_penalties(mismatch_rate: float | None) -> tuple[float, float]:
     At the library's mismatch rate ε an aligned base reads its reference base with probability 1 − ε and each of the
     three others with ε/3, while a soft-clipped base is placed nowhere and reads at the composition of the four bases,
     ¼. So a mismatch costs log[ε / (3(1 − ε))] and a clipped base log[1 / (4(1 − ε))]. A library with no mismatch
-    makes one impossible (−inf); with no unique unspliced base to read ε on, a hit's sequence is not priced.
+    makes one impossible (−inf); with no unique unspliced base read with NM to read ε on, a hit's sequence is not
+    priced.
 
     At ε = 3/4 a mismatch is as likely as a match and a clipped base as an aligned one, so both prices reach 0. NM
     counts deleted bases, which no read base aligns, so a library's rate can reach 3/4 and pass it; its sequence then
@@ -36,7 +37,7 @@ def sequence_log_penalties(mismatch_rate: float | None) -> tuple[float, float]:
         raise ValueError(f"a mismatch rate of {eps:g} is one no count gives")
     if not sequence_is_priced(eps):
         return 0.0, 0.0
-    mismatch = math.log(eps / ((_N_BASES - 1) * (1.0 - eps))) if eps > 0.0 else -math.inf
+    mismatch = math.log(eps) - math.log((_N_BASES - 1) * (1.0 - eps)) if eps > 0.0 else -math.inf
     return mismatch, -math.log(_N_BASES * (1.0 - eps))
 
 
@@ -68,8 +69,9 @@ def build_scorer(
     overhang_log_penalty : float
         Log-penalty per base of overhang (``FragmentScoringConfig``'s).
     mismatch_log_penalty, clip_log_penalty : float
-        A multimapper's hit's sequence prices, per NM mismatch and per soft-clipped base
-        (:func:`sequence_log_penalties`); 0, the default, prices no sequence.
+        The library's sequence prices (:func:`sequence_log_penalties`): per NM mismatch and per soft-clipped base on a
+        multimapper's hits, and per junction mismatch on every candidate; 0, the default, prices no sequence, and a
+        junction mismatch then costs ``overhang_log_penalty``.
     pruning_min_posterior : float
         A candidate whose likelihood falls below this fraction of its pool's best is pruned.
     """

@@ -337,7 +337,15 @@ N_T = 4
 MISMATCH_LP, CLIP_LP = sequence_log_penalties(0.002)
 
 
-def _route_all(groups, classes=None, *, fl=None, mismatch_log_penalty=None, split=None):
+def _route_all(
+    groups,
+    classes=None,
+    *,
+    fl=None,
+    mismatch_log_penalty=None,
+    overhang_log_penalty=None,
+    split=None,
+):
     """Score fragments, each a group of hits, through the shipped scorer and router; ``split`` cuts the rows into two
     chunks before that row. Returns the scored units, the router's stats and the rows it stamped."""
     classes = classes or [FRAG_MULTIMAPPER] * len(groups)
@@ -348,7 +356,11 @@ def _route_all(groups, classes=None, *, fl=None, mismatch_log_penalty=None, spli
         fl,
         fl,
         index,
-        overhang_log_penalty=FragmentScoringConfig().overhang_log_penalty,
+        overhang_log_penalty=(
+            FragmentScoringConfig().overhang_log_penalty
+            if overhang_log_penalty is None
+            else overhang_log_penalty
+        ),
         mismatch_log_penalty=MISMATCH_LP if mismatch_log_penalty is None else mismatch_log_penalty,
         clip_log_penalty=CLIP_LP,
     )

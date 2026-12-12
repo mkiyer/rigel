@@ -4,9 +4,9 @@ from dataclasses import dataclass, asdict
 
 
 def library_mismatch_rate(mismatches: int, bases: int) -> float | None:
-    """The library's mismatch rate: NM per aligned read base over its unique unspliced hits, the maximum-likelihood
-    rate of each base's binomial; ``None`` with no such base. The EM's prices (:class:`PipelineStats`) and the second
-    pass's draw (the payload) both read it."""
+    """The library's mismatch rate: NM per aligned read base over its unique unspliced hits' records that carry NM,
+    the maximum-likelihood rate of each base's binomial; ``None`` with no such base. The EM's prices
+    (:class:`PipelineStats`) and the second pass's draw (the payload) both read it."""
     return mismatches / bases if bases else None
 
 

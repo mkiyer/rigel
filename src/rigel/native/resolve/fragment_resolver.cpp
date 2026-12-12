@@ -137,12 +137,10 @@ void FragmentResolver::build_sj_map(const std::vector<std::string>& refs, const 
     std::vector<int32_t> new_sj_map_data = tset_data;
     for (size_t i = 0; i < n; ++i) {
         const SJKey key{ref_ids[i], starts[i], ends[i], strands[i]};
-        // A microhomology counts inside its intron only: a block reaching the far exon has read the whole intron
-        const int32_t inside = std::max(0, ends[i] - starts[i] - 1);
         new_sj_map[key] = {tset_offsets[i],
                            tset_offsets[i + 1] - tset_offsets[i],
-                           std::min(microhomology_left[i], inside),
-                           std::min(microhomology_right[i], inside),
+                           microhomology_left[i],
+                           microhomology_right[i],
                            agreement_left[i],
                            agreement_right[i]};
     }
@@ -231,37 +229,44 @@ int32_t FragmentResolver::transcript_strand(int32_t t) const {
 // ================================================================
 
 FragmentResolver::TranscriptIntrons FragmentResolver::introns_of(int32_t t) const {
-    if (!in_exon_index(t)) return {nullptr, nullptr, 0};
+    if (!in_exon_index(t)) return {nullptr, nullptr, 0, nullptr, nullptr};
     const int32_t begin = exon_offsets_[t];
     const int32_t n = exon_offsets_[t + 1] - begin - 1;
-    if (n <= 0) return {nullptr, nullptr, 0};
-    return {exon_ends_.data() + begin, exon_starts_.data() + begin + 1, n};
+    if (n <= 0) return {nullptr, nullptr, 0, nullptr, nullptr};
+    return {exon_ends_.data() + begin, exon_starts_.data() + begin + 1, n, exon_starts_.data() + begin,
+            exon_ends_.data() + begin};
 }
 
-// A block entering the intron from exon 1 reads the intron's start (the right side), one entering from exon 2 its end
-// (the left); a block spanning the intron, or inside it, enters it from no exon of t. Entering, it reaches at most the
-// intron's length in.
-FragmentResolver::IntronEntry FragmentResolver::intron_entry(int32_t t, int32_t ref_id, int32_t s, int32_t e,
-                                                             int32_t bs, int32_t be) const {
+// A block entering the intron from exon 1 reads the intron's start (the right side) as the next exon's start, one
+// entering from exon 2 its end (the left) as the previous exon's end; a block spanning the intron, or inside it,
+// enters it from no exon of t. Entering, it reaches at most the intron's length in. A microhomology counts inside its
+// intron only (a block reaching the far exon has read the whole intron); the run is the genome's own, as stored.
+FragmentResolver::IntronEntry FragmentResolver::intron_entry(int32_t t, int32_t ref_id, const TranscriptIntrons& in,
+                                                             int32_t i, int32_t bs, int32_t be) const {
+    const int32_t s = in.starts[i], e = in.ends[i];
     const bool from_exon_1 = bs < s && be > s && be <= e;
     const bool from_exon_2 = bs >= s && bs < e && be > e;
     if (!from_exon_1 && !from_exon_2) return {};
     IntronEntry x;
     x.depth = from_exon_1 ? be - s : e - bs;
+    x.across = from_exon_1 ? in.exon_after(i) : in.exon_before(i);
     if (const SJEntry* j = junction(ref_id, s, e, transcript_strand(t))) {
-        x.microhomology = from_exon_1 ? j->microhomology_right : j->microhomology_left;
+        x.run = from_exon_1 ? j->run_right : j->run_left;
+        x.microhomology = std::min(x.run, std::max(0, e - s - 1));
         x.agreement = from_exon_1 ? j->agreement_right : j->agreement_left;
     }
     return x;
 }
 
-// The agreement's bits are the genome's own comparisons and its first ones are the microhomology, so within it no bit
-// is clear; the microhomology is held inside the intron, and a base past both is counted as not shared.
+// The agreement's bits are the genome's own comparisons and its first ones are the run, so within it no bit is clear;
+// a base past both is counted as not shared. Only the exonic bases are compared: past the exon across, the
+// transcript's next base lies beyond another splice, or nowhere.
 int32_t FragmentResolver::IntronEntry::mismatches() const {
     constexpr int32_t held = std::numeric_limits<uint32_t>::digits;
-    int32_t n = 0;
-    for (int32_t i = 0; i < depth; ++i) n += i < held ? !((agreement >> i) & 1u) : i >= microhomology;
-    return n;
+    const int32_t n = exonic();
+    int32_t wrong = 0;
+    for (int32_t i = 0; i < std::min(n, held); ++i) wrong += !((agreement >> i) & 1u);
+    return wrong + std::max(0, n - std::max(held, run));
 }
 
 // The candidate set needs this test because `merge_sets` falls back to a union, which can hold a contradicted
@@ -277,8 +282,7 @@ bool FragmentResolver::transcript_contradicts_blocks(int32_t t, int32_t ref_id,
         int32_t i = static_cast<int32_t>(std::upper_bound(in.ends, in.ends + in.n, start) - in.ends);
         for (; i < in.n && in.starts[i] < end; ++i)
             if (std::min(in.ends[i], end) - std::max(in.starts[i], start) > K &&
-                (!microhomology ||
-                 !intron_entry(t, ref_id, in.starts[i], in.ends[i], start, end).within_microhomology()))
+                (!microhomology || !intron_entry(t, ref_id, in, i, start, end).within_microhomology()))
                 return true;
     }
     return false;
@@ -287,7 +291,8 @@ bool FragmentResolver::transcript_contradicts_blocks(int32_t t, int32_t ref_id,
 // A mate gap can span two annotated introns, and two transcripts differing only in the second must stay apart, so
 // every intron in the gap is kept, in order. The block before the gap may run into an intron's start, and the block
 // after it start before its end, by K bases; or, when that block reaches from the exon, by the microhomology on that
-// side. A block inside the intron borrows none.
+// side, as far as the exon across reaches (past it the transcript's molecule would have ended or spliced again). A
+// block inside the intron borrows none.
 void FragmentResolver::collect_transcript_introns_in_gap(int32_t t, const GapBlock& gap,
                                                          const std::vector<std::pair<int32_t, int32_t>>& blocks,
                                                          int32_t K, int32_t strand, std::vector<IntronBlock>& out,
@@ -295,8 +300,10 @@ void FragmentResolver::collect_transcript_introns_in_gap(int32_t t, const GapBlo
     const TranscriptIntrons in = introns_of(t);
     if (in.n == 0 || gap.end <= gap.start) return;
     const auto microhomology_of = [&](int32_t i) {
-        return microhomology ? this->microhomology(gap.ref_id, in.starts[i], in.ends[i], transcript_strand(t))
-                             : std::pair<int32_t, int32_t>{0, 0};
+        if (!microhomology) return std::pair<int32_t, int32_t>{0, 0};
+        const auto [left, right] =
+            this->microhomology(gap.ref_id, in.starts[i], in.ends[i], transcript_strand(t));
+        return std::pair<int32_t, int32_t>{std::min(left, in.exon_before(i)), std::min(right, in.exon_after(i))};
     };
     const auto from_exon_1 = [&](int32_t s) {  // a block ending at the gap that starts before the intron
         for (const auto& [bs, be] : blocks)
@@ -387,10 +394,13 @@ const FragmentResolver::SJEntry* FragmentResolver::junction(int32_t ref_id, int3
     return x;
 }
 
+// A microhomology counts inside its intron only: a block reaching the far exon has read the whole intron.
 std::pair<int32_t, int32_t> FragmentResolver::microhomology(int32_t ref_id, int32_t start, int32_t end,
                                                             int32_t strand) const {
     const SJEntry* x = junction(ref_id, start, end, strand);
-    return x ? std::pair{x->microhomology_left, x->microhomology_right} : std::pair{0, 0};
+    if (!x) return {0, 0};
+    const int32_t inside = std::max(0, end - start - 1);
+    return {std::min(x->run_left, inside), std::min(x->run_right, inside)};
 }
 
 /// The transcripts that hold every junction in ``junctions`` (a hit's, sorted and unique, at least one), each matched
@@ -726,9 +736,9 @@ void FragmentResolver::choose_candidates(bool spliced, ResolvedFragment& out, Re
 }
 
 /// Each candidate's aligned bases on its exons: its tally when a block overlaps it, with the bases any block enters its
-/// introns with from its exons (`intron_entry`), which are its next exon's; the whole read when it overlaps nothing
-/// the blocks did; and 0 when the blocks overlap nothing at all. Beside it, its junction mismatches: the entered bases
-/// the exon across does not share.
+/// introns with from its exons (`intron_entry`), which are its exons' across, as far as each reaches; the whole read
+/// when it overlaps nothing the blocks did; and 0 when the blocks overlap nothing at all. Beside it, its junction
+/// mismatches: the entered exonic bases the exon across does not share.
 void FragmentResolver::candidate_exon_bp(const std::vector<ExonBlock>& exons, ResolvedFragment& out,
                                          ResolverScratch& scratch) const {
     auto& all_overlap_t = scratch.all_overlap_t;
@@ -736,15 +746,15 @@ void FragmentResolver::candidate_exon_bp(const std::vector<ExonBlock>& exons, Re
     for (const auto& s : scratch.transcript_t_sets) all_overlap_t.insert(all_overlap_t.end(), s.begin(), s.end());
     sort_unique(all_overlap_t);
 
-    // (bases entered, mismatches among them) over every block and every intron of t it enters
+    // (exonic bases entered, mismatches among them) over every block and every intron of t it enters
     const auto entered = [&](int32_t t) {
         const TranscriptIntrons in = introns_of(t);
         std::pair<int32_t, int32_t> sum{0, 0};
         for (const ExonBlock& b : exons) {
             int32_t i = static_cast<int32_t>(std::upper_bound(in.ends, in.ends + in.n, b.start) - in.ends);
             for (; i < in.n && in.starts[i] < b.end; ++i) {
-                const IntronEntry x = intron_entry(t, b.ref_id, in.starts[i], in.ends[i], b.start, b.end);
-                sum.first += x.depth;
+                const IntronEntry x = intron_entry(t, b.ref_id, in, i, b.start, b.end);
+                sum.first += x.exonic();
                 sum.second += x.mismatches();
             }
         }
@@ -874,8 +884,10 @@ void FragmentResolver::unsequenced_gaps(const std::vector<ExonBlock>& exons,
 /// Each candidate's length comes from the same path: ``out.frag_lengths[i]`` is `path_length` of the fragment's extent
 /// less the observed junctions and candidate i's gap introns (-1 when the path has no base), the length the
 /// accumulator deposits. A candidate the reads contradict (`transcript_contradicts_blocks`) joins no hypothesis but
-/// keeps a length: its molecule with the covered intron retained, which the EM scores beside the covered bases'
-/// overhang penalty.
+/// keeps a length: its molecule with the covered intron retained, which the EM scores beside the covered bases' price
+/// (their junction mismatches where a block runs into the intron from an exon, else their overhang). Gap introns are
+/// cut by the slack K, or by a microhomology from the exon, so a block run deeper into an intron than both leaves the
+/// intron in this length even where its bases are priced as the exon across's.
 void FragmentResolver::enumerate_gap_hypotheses(const std::vector<ExonBlock>& exons,
                                                 const std::pair<int32_t, int32_t> extent,
                                                 const std::vector<IntronBlock>& observed_introns,

@@ -90,6 +90,8 @@ _CHUNK_ARRAY_FIELDS = (
     "genomic_footprint",
     "genomic_start",
     "nm",
+    "clip",
+    "junction_mismatches",
 )
 
 
@@ -172,6 +174,8 @@ class TestFragmentAccumulator:
         assert raw["exon_bp"].dtype == np.uint16
         assert raw["read_length"].dtype == np.uint16
         assert raw["nm"].dtype == np.uint16
+        assert raw["clip"].dtype == np.uint16
+        assert raw["junction_mismatches"].dtype == np.uint16
         assert raw["num_hits"].dtype == np.int32
         assert "intron_bp" not in raw
 
@@ -315,6 +319,7 @@ class TestFragmentBufferBasic:
         chunk = _only_chunk(buf)
         assert chunk.frag_lengths.dtype == np.int32
         assert chunk.exon_bp.dtype == np.uint16
+        assert chunk.junction_mismatches.dtype == np.uint16
         assert chunk.read_length.dtype == np.uint16
         assert not hasattr(chunk, "intron_bp")
 
@@ -489,6 +494,25 @@ class TestDiskSpill:
         try:
             assert spilled.n_spilled > 0
             _assert_chunk_payloads_equal(_chunk_payloads(in_memory), _chunk_payloads(spilled))
+        finally:
+            in_memory.cleanup()
+            spilled.cleanup()
+
+    def test_forced_spill_keeps_each_candidates_junction_mismatches(self, mini_index, tmp_path):
+        """A block 10 bases into t0's and t1's intron: its junction mismatches, one per candidate, read back from a
+        spill as they were written."""
+        r = _resolve(mini_index, [_exon("chr1", 150, 210)])
+        assert max(r.junction_mismatches) > 0
+
+        in_memory = FragmentBuffer(max_memory_bytes=0)
+        spilled = FragmentBuffer(max_memory_bytes=1, spill_dir=tmp_path)
+        _inject(in_memory, [r] * 30, chunk_size=10)
+        _inject(spilled, [r] * 30, chunk_size=10)
+        try:
+            assert spilled.n_spilled > 0
+            expected, found = _chunk_payloads(in_memory), _chunk_payloads(spilled)
+            _assert_chunk_payloads_equal(expected, found)
+            assert all(fields["junction_mismatches"].any() for _size, fields in found)
         finally:
             in_memory.cleanup()
             spilled.cleanup()

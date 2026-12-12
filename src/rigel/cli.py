@@ -1043,8 +1043,10 @@ def _add_quant_advanced_options(grp, qd: dict) -> None:
         "--overhang-alpha",
         type=float,
         help=f"Per-base overhang penalty alpha in [0,1] (default: {qd['overhang_alpha']:g}), for bases past a "
-        "transcript's ends or in an intron a read spans or lies inside. 0 = hard gate, 1 = no penalty. A read "
-        "running into an intron from an exon is priced by the library's own mismatch rate instead.",
+        "transcript's ends, past the exon across a junction, or in an intron a read spans or lies inside. 0 = hard "
+        "gate, 1 = no penalty. A read running into an intron from an exon is priced by the library's own mismatch "
+        "rate instead, as far as the exon across reaches. With no rate (no unique unspliced read carries NM, or NM "
+        "per base is at or past 3/4), each base the exon across does not share pays this penalty.",
     )
     grp.add_argument(
         "--pruning-min-posterior",
@@ -1062,7 +1064,9 @@ def _add_quant_advanced_options(grp, qd: dict) -> None:
         "outer end, as when an aligner runs a read a base or two across a splice site. A transcript "
         "is contradicted only by an intron holding more than K aligned bases, and an intron counts "
         "as lying in an unsequenced gap when it extends past neither end of the gap by more than "
-        "K bp. Along a witness transcript it decides whether two mates are one molecule; it also "
+        "K bp; a read's run into the intron from an exon within the junction's microhomology (as far "
+        "as the exon across reaches) is allowed at any length. Along a witness transcript it decides "
+        "whether two mates are one molecule; it also "
         "shapes the candidates' lengths and the gap hypotheses calibration arbitrates. Junctions "
         "are matched exactly. "
         f"Default: {qd['intron_overhang_tolerance']}.",

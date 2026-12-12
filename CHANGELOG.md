@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### A read spliced within a junction's microhomology is read as the genome proves it (#117)
+
+An aligner can splice a read at an annotated junction although the read's bases past the junction lie within the
+junction's microhomology: the bases the exon shares with the intron's far end. Such a read is, base for base, also the
+read run on into the intron, so its splice proves nothing, and a gDNA read spliced there was certified RNA. Rigel now
+reads what the genome proves.
+
+- **The index holds each junction's microhomology.** `sj.feather` holds, on each side, the run of bases the exon shares
+  with the intron's far end, and which of the first 32 intron bases the exon across shares. The index format is 14:
+  rebuild every index.
+- **A spliced alignment that proves no splice is read unspliced.** Where every block past a junction lies within its
+  microhomology, the alignment is read as its contiguous reading. A read that proves its splice keeps out a second
+  reading of it stopped short of the junction only when no transcript that the pair rule pairs without that junction
+  would lose the read.
+- **A read's run into an intron is priced against the transcript that splices the intron out,** as far as the exon
+  across reaches. A base the exon shares is free, and a base it does not costs one mismatch at the library's own rate,
+  read from `NM`. Past the exon across, the bases stay overhang. A library without `NM` has no rate, so a base the
+  exon does not share is priced as overhang (`--overhang-alpha`), and a record without `NM` is left out of the rate.
+- **Measured on the 16-condition ladder against main,** every row but the one without gDNA, in fragments: the pools'
+  summed absolute error, then gene and transcript absolute error.
+
+  | stratum | STAR's alignments | the simulator's alignments |
+  |---|---|---|
+  | unstranded, no capture | −10,586 / −5,062 / −26,706 | +5,485 / +94 / −410 |
+  | stranded, no capture | −13,923 / −7,285 / −29,525 | +899 / +626 / +1,280 |
+  | stranded, captured | +36,971 / +7,021 / −17,655 | +3,882 / +626 / +3,990 |
+
+- **Its costs, stated in `docs/MANUAL.md`:**
+  - calibration at 5 % gDNA: bar 1 rises 0.36–0.47 points on the simulator's alignments and 0.06–0.40 on STAR's
+    (#120);
+  - STAR's stranded captured libraries book more nascent RNA as annotated, while their transcripts improve (#89);
+  - on the VCaP mix (STAR, whole genome), 7,678 more of its 4.9 million DNA read pairs are called RNA (0.16 %), and
+    the gDNA estimate falls 13,310 fragments (0.27 % of the DNA) (#7).
+- **Also measured:**
+  - on the 1 % gDNA stranded captured simulation, transcript error rises 38,929: three genes' isoform split adds
+    50,516, and the rest falls;
+  - a 20-minute VCaP run at 8 threads takes about 15–22 s longer, most of it in the capture fit.
+- **Retrocopies and template switching,** #117's other two mechanisms, are not addressed.
+
 ### The capture reader reads each object from its own gDNA (#118)
 
 The capture reader is replaced by a smaller one. The junction rule, the junction cap and the length tables are
@@ -39,8 +78,8 @@ unchanged.
 
 ### Performance & deep-library memory
 
-A deep library now fits in memory, and the default sampled assignment finishes on it. Indexes built by 0.8.x are read
-unchanged. Measured on an ENCODE K562 total RNA library of 81 million read pairs, at 8 threads:
+A deep library now fits in memory, and the default sampled assignment finishes on it. This work leaves the index format
+as it was; #117 (above) changes it. Measured on an ENCODE K562 total RNA library of 81 million read pairs, at 8 threads:
 
 | | 0.8.2 | now |
 |---|---|---|

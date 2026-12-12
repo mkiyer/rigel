@@ -15,15 +15,19 @@ from rigel.native import (
 )
 
 
-def _scorer(n_transcripts: int = 2) -> NativeFragmentScorer:
+def _scorer(n_transcripts: int = 2, **prices) -> NativeFragmentScorer:
     one = np.ones(n_transcripts, np.int32)
+    prices = {
+        "overhang_log_penalty": 0.0,
+        "mismatch_log_penalty": 0.0,
+        "clip_log_penalty": 0.0,
+        **prices,
+    }
     return NativeFragmentScorer(
         log_p_sense=0.0,
         log_p_antisense=0.0,
         r1_antisense=False,
-        overhang_log_penalty=0.0,
-        mismatch_log_penalty=0.0,
-        clip_log_penalty=0.0,
+        **prices,
         fl_log_prob=None,
         gdna_fl_log_prob=None,
         t_strand_arr=np.ones(n_transcripts, np.int8),
@@ -40,6 +44,21 @@ def _scorer(n_transcripts: int = 2) -> NativeFragmentScorer:
 
 def test_the_scorer_takes_a_count_matrix_of_one_row_per_transcript_and_six_columns():
     StreamingScorer(_scorer(), np.zeros((2, 6)))
+
+
+@pytest.mark.parametrize(
+    "name", ["overhang_log_penalty", "mismatch_log_penalty", "clip_log_penalty"]
+)
+@pytest.mark.parametrize("value", [np.nan, 0.5], ids=["nan", "positive"])
+def test_the_scorer_refuses_a_price_that_is_no_log_ratio_of_probabilities(name, value):
+    """Each price is the log of a probability against a likelier one: at most 0, -inf a gate, never NaN."""
+    with pytest.raises(ValueError, match=name):
+        _scorer(**{name: value})
+
+
+@pytest.mark.parametrize("name", ["overhang_log_penalty", "mismatch_log_penalty"])
+def test_the_scorer_takes_minus_infinity_as_a_gate(name):
+    _scorer(**{name: -np.inf})
 
 
 @pytest.mark.parametrize("shape", [(2, 5), (3, 6), (1, 6)])

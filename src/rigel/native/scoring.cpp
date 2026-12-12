@@ -173,13 +173,18 @@ class NativeFragmentScorer {
     // penalty 0: a candidate with any overhang is skipped.
     bool oh_gate_;
     double oh_log_pen_;
-    // Log penalties per NM mismatch and per soft-clipped base (`rigel.scoring.sequence_log_penalties`). A hit's are read
-    // only on a multimapper's hits, which they tell apart; a single hit's sequence is common to its candidates and
-    // cancels. A candidate's junction mismatches are its own and priced on every unit, each at the mismatch price. In a
-    // library with no mismatches a mismatch is -inf: the hit drops out of the sum over places, and a candidate with a
-    // junction mismatch is no candidate.
+    // Log penalties per NM mismatch and per soft-clipped base (`rigel.scoring.sequence_log_penalties`); 0 for both when
+    // the library has no rate to price sequence at. A hit's are read only on a multimapper's hits, which they tell
+    // apart; a single hit's sequence is common to its candidates and cancels. In a library with no mismatches a
+    // mismatch is -inf: the hit drops out of the sum over places.
     double mismatch_log_pen_;
     double clip_log_pen_;
+    // A candidate's junction mismatches are its own and priced on every unit: each at the mismatch price, or, with no
+    // rate to price one at, at the overhang price its base paid before it was the exon across's. A price of -inf (no
+    // mismatch in the library, or the overhang gate with no rate) is a gate, as the overhang's is: a candidate with
+    // one is no candidate.
+    bool jm_gate_;
+    double jm_log_pen_;
     // Fragment-length log-probability tables, RNA's and gDNA's
     LengthTable rna_fl_, gdna_fl_;
 
@@ -282,6 +287,9 @@ public:
         oh_log_pen_(std::isinf(oh_log_pen) && oh_log_pen < 0.0 ? 0.0 : oh_log_pen),
         mismatch_log_pen_(mismatch_log_pen),
         clip_log_pen_(clip_log_pen),
+        jm_gate_(mismatch_log_pen == 0.0 ? std::isinf(oh_log_pen) && oh_log_pen < 0.0
+                                         : std::isinf(mismatch_log_pen) && mismatch_log_pen < 0.0),
+        jm_log_pen_(mismatch_log_pen == 0.0 ? oh_log_pen_ : (std::isinf(mismatch_log_pen) ? 0.0 : mismatch_log_pen)),
         rna_fl_(fl_log_prob_obj),
         gdna_fl_(gdna_fl_log_prob_obj),
         t_strand_(copy_of(t_strand_arr)),
@@ -294,6 +302,13 @@ public:
         exon_ends_(copy_of(exon_ends_arr)),
         exon_cumsum_(copy_of(exon_cumsum_arr))
     {
+        // Each price is the log of a probability against a likelier one: at most 0, -inf a gate, never NaN
+        for (const auto& [name, price] : {std::pair<const char*, double>{"overhang_log_penalty", oh_log_pen},
+                                          {"mismatch_log_penalty", mismatch_log_pen},
+                                          {"clip_log_penalty", clip_log_pen}})
+            if (!(price <= 0.0))
+                throw std::invalid_argument(std::string("NativeFragmentScorer: ") + name +
+                                            " must be at most 0 (-inf a gate), got " + std::to_string(price));
         const size_t n_t = t_strand_.size();
         if (t_length_.size() != n_t || t_is_synthetic_.size() != n_t || t_ref_.size() != n_t)
             throw std::invalid_argument("NativeFragmentScorer: per-transcript arrays must have identical length");
@@ -494,9 +509,9 @@ private:
     }
 
     // Whether a hard gate drops candidate entry `k` of row `row`: overhang under the overhang gate, or a junction
-    // mismatch in a library where a mismatch is impossible.
+    // mismatch at a price of -inf.
     inline bool gated(const ChunkPtrs& cp, int row, int64_t k) const {
-        return (oh_gate_ && overhang(cp, row, k) > 0) || (cp.j_mm[k] > 0 && mismatch_log_pen_ == NEG_INF);
+        return (oh_gate_ && overhang(cp, row, k) > 0) || (jm_gate_ && cp.j_mm[k] > 0);
     }
 
     // The term of row `row`'s candidate entry `k`: strand, the fragment length the transcript implies, the overhang past
@@ -518,7 +533,7 @@ private:
         const int32_t genomic_start = cp.g_sta[row];
         c.key = t_idx;
         c.log_lik = log_strand + rna_fl_.log_lik(flen) + oh * oh_log_pen_;
-        if (jm > 0) c.log_lik += jm * mismatch_log_pen_;  // 0 mismatches at a -inf price add nothing, not NaN
+        c.log_lik += jm * jm_log_pen_;
         c.count_col = count_col(cp.s_type[row], exon_str, t_idx);
         c.coverage_wt = (genomic_start >= 0 && flen > 0) ? coverage_weight(genomic_start, flen, t_idx) : 1.0;
         return true;

@@ -81,7 +81,8 @@ struct HitReadings {
 
 /// The working memory of judging one template, beside the resolver's: a hit's junctions while it is judged, each hit's
 /// verdict, and which records are used; and `keep_readings_once`'s: each hit's readings, the order they are taken in,
-/// the hits kept and dropped, and the junctions a twin no longer reads and does not claim.
+/// the hits kept and dropped, the junctions a twin stopped short of and those it does not claim, and the transcripts
+/// that pair a spliced hit and its twin.
 struct JudgeScratch {
     std::vector<IntronBlock> junctions;
     std::vector<int32_t> verdicts;
@@ -90,7 +91,10 @@ struct JudgeScratch {
     std::vector<size_t> order;
     std::vector<size_t> kept;
     std::vector<char> dropped;
+    std::vector<IntronBlock> stopped;
     std::vector<IntronBlock> unclaimed;
+    std::vector<int32_t> holders;
+    std::vector<int32_t> twin_holders;
 };
 
 /// Judge one template and book it on ``ledger``. Its hits are found by geometry (`template_hits`) and each is judged
@@ -107,14 +111,15 @@ TemplateJudgment judge_template(std::vector<ParsedAlignment>& records, int64_t f
                                 JudgeScratch& js, PairLedger& ledger);
 
 /// One hit's mates as one fragment: their aligned blocks merged per reference and strand, R2's strand flipped, so a
-/// block carries the fragment's strand; the hit's junctions (sorted and unique); and its sequence summed: NM, the
-/// soft-clipped bases and the aligned ones.
+/// block carries the fragment's strand; the hit's junctions (sorted and unique); and its sequence summed: NM (a record
+/// without it counted 0), the soft-clipped bases, and the aligned bases of the records that carry NM, those the
+/// library's mismatch rate is read on.
 struct AssembledFragment {
     std::vector<ExonBlock> exons;
     std::vector<IntronBlock> introns;
     int32_t nm = 0;
     int32_t clip = 0;
-    int64_t aligned = 0;  // M, =, X and I
+    int64_t aligned_with_nm = 0;  // M, =, X and I
 };
 
 /// One usable hit's fragment and its resolution, as both passes resolve it: the fragment assembled and resolved

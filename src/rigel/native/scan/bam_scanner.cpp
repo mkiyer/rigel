@@ -329,7 +329,7 @@ void BamScanner::Worker::place_template(TemplateJudgment& judgment, int64_t frag
         if (census_type < 0 && !r.t_inds.empty()) census_type = r.splice_type;
         if (unique_mapper && frag.introns.empty()) {
             stats.n_unique_unspliced_mismatches += frag.nm;
-            stats.n_unique_unspliced_bases += frag.aligned;
+            stats.n_unique_unspliced_bases += frag.aligned_with_nm;
         }
         // Every hit is a placement for calibration, an intergenic one whatever the fragment's other hits: gDNA sits
         // anywhere, and a repeat's gDNA often sits exactly here.

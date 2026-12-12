@@ -135,12 +135,18 @@ public:
                  ResolverScratch& scratch) const;
 
 private:
-    /// Transcript t's introns: `n` (start, end) pairs, the gaps between its consecutive exons. None for a transcript
-    /// the exon index does not hold, or one with a single exon.
+    /// Transcript t's introns: `n` (start, end) pairs, the gaps between its consecutive exons, and those exons. None
+    /// for a transcript the exon index does not hold, or one with a single exon.
     struct TranscriptIntrons {
-        const int32_t* starts;
-        const int32_t* ends;
+        const int32_t* starts;  // intron i's start, exon i's end
+        const int32_t* ends;    // intron i's end, exon i + 1's start
         int32_t n;
+        const int32_t* exon_starts;  // exon i's start, for i <= n
+        const int32_t* exon_ends;    // exon i's end
+
+        /// The length of the exon before intron i, and of the one after it.
+        int32_t exon_before(int32_t i) const { return starts[i] - exon_starts[i]; }
+        int32_t exon_after(int32_t i) const { return exon_ends[i + 1] - ends[i]; }
     };
 
     /// The id `set_ref_names` gave a reference a builder names; throws for one it did not install.
@@ -150,21 +156,28 @@ private:
 
     /// How an aligned block enters one of a transcript's introns (`intron_entry`): ``depth``, the bases it reaches in
     /// from one of the transcript's exons, 0 when it reaches in from neither (it spans the intron, or lies inside it);
-    /// and that side's microhomology and agreement. The transcript's molecule is spliced there, so for it the entered
-    /// bases are the exon's across the junction.
+    /// ``across``, the length of the transcript's exon across the junction; and that side's microhomology (held
+    /// inside the intron), the junction's run of shared bases as the index stores it, and its agreement. The
+    /// transcript's molecule is spliced there, so for it the entered bases are the exon's across, as far as that exon
+    /// reaches: past it the molecule has ended, or spliced again, and those bases are not compared with anything.
     struct IntronEntry {
         int32_t depth = 0;
+        int32_t across = 0;
         int32_t microhomology = 0;
+        int32_t run = 0;
         uint32_t agreement = 0;
 
+        /// The entered bases that are the exon across's: as many as it has.
+        int32_t exonic() const { return depth < across ? depth : across; }
         /// Every entered base is, base for base, the exon's across: the block proves nothing about the splice.
-        bool within_microhomology() const { return depth > 0 && depth <= microhomology; }
-        /// The entered bases the exon across does not share, each a mismatch of the read against the transcript:
-        /// read off the agreement for the bases it holds, and past them each base the microhomology does not reach.
+        bool within_microhomology() const { return depth > 0 && depth <= microhomology && depth <= across; }
+        /// The exonic entered bases the exon across does not share, each a mismatch of the read against the
+        /// transcript: read off the agreement for the bases it holds, and past them each base the run does not reach.
         int32_t mismatches() const;
     };
-    /// How block [bs, be) enters transcript ``t``'s intron [s, e) (`IntronEntry`).
-    IntronEntry intron_entry(int32_t t, int32_t ref_id, int32_t s, int32_t e, int32_t bs, int32_t be) const;
+    /// How block [bs, be) enters intron ``i`` of transcript ``t`` (`IntronEntry`); ``in`` is `introns_of(t)`.
+    IntronEntry intron_entry(int32_t t, int32_t ref_id, const TranscriptIntrons& in, int32_t i, int32_t bs,
+                             int32_t be) const;
     /// Does transcript ``t`` contradict the alignment? True when one of its introns overlaps the interior of an aligned
     /// block by more than K bases, unless the block enters it within its microhomology: the read has bases there, so
     /// the molecule cannot have spliced them out. Without ``microhomology``, by K bases alone.
@@ -172,8 +185,8 @@ private:
                                        const std::vector<std::pair<int32_t, int32_t>>& blocks, int32_t K,
                                        bool microhomology = true) const;
     /// Append every intron of ``t`` lying inside ``gap``, in genomic order, with ``strand``: an intron may reach past
-    /// either end of the gap by K bases, or by its microhomology on that side when the aligned block there (one of
-    /// ``blocks``) reaches from the exon. Without ``microhomology``, by K bases only.
+    /// either end of the gap by K bases, or by its microhomology on that side, as far as the exon across reaches, when
+    /// the aligned block there (one of ``blocks``) reaches from the exon. Without ``microhomology``, by K bases only.
     void collect_transcript_introns_in_gap(int32_t t, const GapBlock& gap,
                                            const std::vector<std::pair<int32_t, int32_t>>& blocks, int32_t K,
                                            int32_t strand, std::vector<IntronBlock>& out,
@@ -212,12 +225,13 @@ private:
     std::vector<int32_t> t_set_data_;
     std::vector<int32_t> t_set_offsets_;
 
-    // The annotated junctions: each key's slice of sj_map_data_, and its microhomology and agreement on either side
+    // The annotated junctions: each key's slice of sj_map_data_, and its run of shared bases and agreement on either
+    // side, as the index stores them
     struct SJEntry {
         int32_t offset;
         int32_t count;
-        int32_t microhomology_left;
-        int32_t microhomology_right;
+        int32_t run_left;
+        int32_t run_right;
         uint32_t agreement_left;
         uint32_t agreement_right;
     };

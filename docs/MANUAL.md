@@ -112,9 +112,11 @@ rigel -v quant ...       # -v / --verbose: DEBUG-level logging for any subcomman
   multimapper's alignments are told apart by their sequence: each mismatch and each soft-clipped base priced at the
   library's own mismatch rate, which Rigel reads on its unique unspliced alignments (`summary.json`'s
   `fragment_stats.mismatch_rate`). The same rate prices a read that runs into an intron against the transcript that
-  splices it out. A record without `NM` reads as 0 edits, which can favor it over an alignment whose mismatches are
-  known, so such records are counted and warned of; a library with no `NM` at all reads as one with no mismatch, where
-  a transcript whose next exon disagrees with such a read is no candidate for it. Records of one alignment that
+  splices it out. A record without `NM` has unknown mismatches: its bases are left out of the rate, and on a
+  multimapper's alignment it reads as 0 edits, which can favor it over an alignment whose mismatches are known, so
+  such records are counted and warned of. A library with no `NM` at all has no rate: no alignment's sequence is
+  priced, and each base of a read's run into an intron that the exon across does not share is priced as overhang
+  (`--overhang-alpha`). Records of one alignment that
   disagree on `NM` are read with the largest
 - **A splice-junction strand tag, for a stranded library** (`XS` from HISAT2, or from STAR with
   `--outSAMstrandField intronMotif`; `ts` from minimap2). Without one no junction trains the strand model
@@ -195,8 +197,9 @@ rigel index --fasta genome.fa --gtf annotation.gtf --alignable-zarr map.zarr -o 
 transcript `--collapse-duplicate-transcripts` folded into an identical one; empty otherwise),
 `unobservable` (the unobservable genome's runs, see Mappability below), `manifest.json`, and the two
 calibration partitions — `regions.feather` (the genome partition into intergenic / intron / exon
-pieces) and `edges` (the contiguous and splice-junction boundaries between those pieces). The on-disk
-format is version 13;
+pieces) and `edges` (the contiguous and splice-junction boundaries between those pieces). `sj.feather` holds
+each annotated junction's transcripts and, on either side, its microhomology (the bases the exon shares with the
+intron's far end) and which of its first 32 intron bases the exon across shares. The on-disk format is version 14;
 `rigel quant` refuses an index of any other version, so an index built by an earlier rigel is
 rebuilt with `rigel index`.
 
@@ -262,9 +265,9 @@ Every flag is also documented by `rigel <subcommand> --help`.
 | `--calib-refit-iters N` | `3` | Number of times calibration re-solves after refitting its population gDNA prior. `0` gives the prior-free first solve only, and with it no capture correction: no gDNA landscape is fitted, so every capture efficiency is 1. |
 | `--sweep-block-slots N` | `1000` | Calibration's working set: the chain is solved one locus block at a time, the pieces between intergenic regions merged up to this many slots per block. Performance only — the answer is the same for every value; smaller blocks use less memory per sweep. |
 | `--intron-departure-prior E` | `0.01` | The intron abundance model's departure prior, strictly between 0 and 1: the probability that a region's gDNA is not at the intergenic background. It caps how far the background can argue against an intron's own strand evidence, and keeps a region the background cannot explain from setting it. A stranded library measures its introns' own value, with `E` as the prior's centre; an unstranded library uses `E`. Raising it toward 1 turns the model off. |
-| `--overhang-alpha A` | `0.1` | Per-base overhang penalty in `[0,1]` for a read's bases that no exon across a junction reads: past a transcript's ends, or in an intron the read spans or lies inside. `0` = hard gate, `1` = no penalty. A read that runs into an intron from an exon is priced at the library's own mismatch rate instead: each base the exon across the junction does not share costs the transcript one mismatch. |
+| `--overhang-alpha A` | `0.1` | Per-base overhang penalty in `[0,1]` for a read's bases that no exon of the transcript reads: past its ends, past the exon across a junction, or in an intron the read spans or lies inside. `0` = hard gate, `1` = no penalty. A read that runs into an intron from an exon is priced at the library's own mismatch rate instead, as far as the exon across reaches: each base that exon does not share costs the transcript one mismatch. A library with no mismatch rate (no record carries `NM`, or its `NM` per base is at or past 3/4) prices each such base at this penalty, its gate included. |
 | `--pruning-min-posterior P` | `1e-4` | Minimum posterior for candidate pruning, in [0, 1), against the best candidate at the same alignment (a multimapper's alignments are pruned each on its own, so every one stays in the EM). Lower keeps more candidates; `0` disables pruning. |
-| `--intron-overhang-tolerance K` | `3` | Intron-overhang tolerance (bp) at annotated introns: how many bases an aligned read end may lie inside an intron, at the edge of a gap the reads did not sequence or at a fragment's outer end, as when an aligner runs a read a base or two across a splice site. An annotated intron in an unsequenced gap may overlap up to K aligned bases at either end and still count as lying in the gap, and a transcript is contradicted only by an intron holding more than K aligned bases. Along a witness transcript it decides whether two mates are one molecule; it also shapes the candidates' lengths and the gap hypotheses calibration arbitrates, so it changes calibration's tally. Junctions are matched exactly. |
+| `--intron-overhang-tolerance K` | `3` | Intron-overhang tolerance (bp) at annotated introns: how many bases an aligned read end may lie inside an intron, at the edge of a gap the reads did not sequence or at a fragment's outer end, as when an aligner runs a read a base or two across a splice site. An annotated intron in an unsequenced gap may overlap up to K aligned bases at either end and still count as lying in the gap, and a transcript is contradicted only by an intron holding more than K aligned bases, unless they are a read's run into it from an exon within the junction's microhomology (the bases the exon across shares with the intron, as far as that exon reaches); such a run also lets an intron at a gap's edge count as lying in the gap. Along a witness transcript it decides whether two mates are one molecule; it also shapes the candidates' lengths and the gap hypotheses calibration arbitrates, so it changes calibration's tally. Junctions are matched exactly. |
 | `--emit-locus-stats` / `--no-emit-locus-stats` | off | Write per-locus EM convergence profiling (iteration counts, timing, equivalence-class stats) to `locus_stats.feather` |
 
 ### rigel sim
@@ -646,15 +649,15 @@ the current version is **12**. Top-level keys:
 | `command` | Subcommand, resolved arguments (the BAM, index and output paths absolute), config-file path |
 | `configuration` | All resolved pipeline parameters |
 | `observable_genome` | The observable genome the run read: what the index's unobservable mask is and where it came from, and the bases a fragment can and cannot be observed on, over the genome and per reference (see below) |
-| `alignment_stats` | The alignment records: `total_reads`; `mapped_reads`, `unmapped_reads`, `secondary_reads`, `supplementary_reads`, `duplicate_reads`, `qc_fail_reads`, each the records carrying its flag; and `proper_pairs`, the primary records flagged as a proper pair. A `records` sub-block gives each record one status, summing to `total_reads`: `filtered` (unmapped, QC-failed, or a duplicate when duplicates are skipped), `used` (an alignment of a read pair's placement), `unused` (in a placed read pair but in none of its usable alignments: one the pair rule rejected, one that pairs with nothing, a supplementary record) and `unplaced` (in a read pair withheld or excluded by `--no-include-multimap`). An `sj_strand_tag` sub-block counts the spliced records the scan read (secondary and supplementary included) by what their junction-strand tags gave: `tagged` (a strand), `untagged` (none) and `conflicting` (XS and ts disagree, read as ambiguous), with `invalid` the tag values that were neither `+` nor `-`, each read as absent. `nm_tag` and `nh_tag` count the records without the tag (`missing`) and with it held as anything but an integer (`invalid`), each read as absent (`NM` 0, `NH` 1); `nm_tag.conflicting` counts the alignments whose records disagree on `NM`, each read with the largest |
+| `alignment_stats` | The alignment records: `total_reads`; `mapped_reads`, `unmapped_reads`, `secondary_reads`, `supplementary_reads`, `duplicate_reads`, `qc_fail_reads`, each the records carrying its flag; and `proper_pairs`, the primary records flagged as a proper pair. A `records` sub-block gives each record one status, summing to `total_reads`: `filtered` (unmapped, QC-failed, or a duplicate when duplicates are skipped), `used` (an alignment of a read pair's placement), `unused` (in a placed read pair but in none of its usable alignments: one the pair rule rejected, one that pairs with nothing, a supplementary record) and `unplaced` (in a read pair withheld or excluded by `--no-include-multimap`). An `sj_strand_tag` sub-block counts the spliced records the scan read (secondary and supplementary included) by what their junction-strand tags gave: `tagged` (a strand), `untagged` (none) and `conflicting` (XS and ts disagree, read as ambiguous), with `invalid` the tag values that were neither `+` nor `-`, each read as absent. `nm_tag` and `nh_tag` count the records without the tag (`missing`) and with it held as anything but an integer (`invalid`), each read as absent (`NM` unknown: 0 in a multimapper's price and left out of the mismatch rate; `NH` 1); `nm_tag.conflicting` counts the alignments whose records disagree on `NM`, each read with the largest |
 | `read_pairs` | One outcome per read pair (a read name's records), summing to `total`, decided in this order: `excluded` (every record filtered, as a pair whose mates are both unmapped is); `withheld`, with no usable alignment, by reason: `off_index` when one of its alignments lies on a reference the index does not hold, else `chimeric` when one of its alignments has a mate aligned in pieces, else `unannotated_splice` when one of its alignments is a molecule whose junctions no one annotated transcript holds, else `unpaired`, which `unpaired_by_reason` splits by the furthest check of the pair rule any of its alignments reached (`missing_mate`, `reference`, `strand`, `outward`, `length`); `excluded_by_option` (`--no-include-multimap`: more than one usable alignment); and `placed`, `unique` (one usable alignment) or `multimapping` (more). The report's read-fate bar shows every read pair by outcome |
-| `fragment_stats` | The fragments (the placed read pairs): `total`, `genic` and `intergenic` counts; `with_annotated_sj` (the annotated SJ count); a `splice` sub-block with the splice-type breakdown, one count per fragment, a multimapper as its first alignment with an annotated transcript, else its first (`unspliced`, `spliced_annotated`, `spliced_implicit`; a spliced fragment's junctions are always annotated, and `spliced_annotated` equals `with_annotated_sj`); `hits_rejected`, the pairings of an R1 alignment with an R2 alignment tried and dropped, by reason (`missing_mate`, `reference`, `strand`, `outward`, `length`: the two mates are not one molecule; `contradictory`, `novel_junction`, `unsupported`: no one annotated transcript overlapping both mates holds the junctions it observes; `off_index`: both mates on one reference the index does not hold; `chimeric`: a mate aligned in pieces); `nh_above_reported`, the read pairs whose `NH` exceeds the records reported for a mate (a truncated output, whose multiplicity is read from the alignments present); and `mismatch_rate`, the library's mismatch rate read on its unique unspliced alignments (`rate`, `null` with none; `mismatches`, their summed `NM`; `bases`, the read bases they align), at which a multimapper's alignments are priced against each other |
+| `fragment_stats` | The fragments (the placed read pairs): `total`, `genic` and `intergenic` counts; `with_annotated_sj` (the annotated SJ count); a `splice` sub-block with the splice-type breakdown, one count per fragment, a multimapper as its first alignment with an annotated transcript, else its first (`unspliced`, `spliced_annotated`, `spliced_implicit`; a spliced fragment's junctions are always annotated, and `spliced_annotated` equals `with_annotated_sj`); `hits_rejected`, the pairings of an R1 alignment with an R2 alignment tried and dropped, by reason (`missing_mate`, `reference`, `strand`, `outward`, `length`: the two mates are not one molecule; `contradictory`, `novel_junction`, `unsupported`: no one annotated transcript overlapping both mates holds the junctions it observes; `off_index`: both mates on one reference the index does not hold; `chimeric`: a mate aligned in pieces); `nh_above_reported`, the read pairs whose `NH` exceeds the records reported for a mate (a truncated output, whose multiplicity is read from the alignments present); and `mismatch_rate`, the library's mismatch rate read on its unique unspliced alignments (`rate`, `null` with none; `mismatches`, their summed `NM`; `bases`, the read bases aligned by their records that carry `NM`), at which a multimapper's alignments are priced against each other and a read's run into an intron against the transcript that splices it out |
 | `strand_model` | `read1_sense` (read 1 on the RNA's own strand: an R1-sense protocol, else R1-antisense), `strand_specificity`, `p_r1_sense`, `n_training_fragments`, the per-junction strand table's QC (`sj`: `n_sj`, `n_observations` and the junctions' depth, `depth_median`, `depth_p90`, `depth_p99`, `depth_max`), `posterior_variance`, `ci_95`; the junction fit behind κ — `kappa` (the spliced reads' sense fraction, `pooled` over every junction and `genuine` over the junctions the three-class fit credits to RNA), `junction_classes` (each class's share — `genuine`, `artifact`, `reversed` — `by_junction` and `by_fragment`; shallow splice artifacts are most of the junctions and few of the fragments; `null` where the strand channel is dead, since the classes are not identified at κ = ½ and `genuine` then equals `pooled`, the κ calibration reads), `strand_live` (whether the protocol preserves strand, the decision calibration's strand channel reads) and `strand_overdispersion` (0, `binomial`, for gDNA and RNA alike); and a `diagnostics` sub-block comparing the all-exonic model (`exonic_all_specificity`, `exonic_all_p_r1_sense`, `exonic_all_n_fragments`) to the spliced-only model (`contamination_gap` — a positive value flags unstranded gDNA contamination) |
 | `calibration` | Library-scalar calibration outputs (see below) |
 | `gdna_em_effective_length` | Summary of the loci table's column of that name: its `min`, `median`, `p95`, `max` |
 | `fragment_length` | Per-category FL **summary statistics only** (`n_observations`, `mean`, `std`, `median`, `mode`, `max_size`, `overflow_count`, `overflow_fraction`) for `global`, `gdna`, `rna` and the five pools. The raw per-bin histograms are in `fragment_lengths.feather` |
 | `length_tables` | The EM's two fragment-length tables and the decision behind them (see below) |
-| `quantification` | `n_transcripts` (the annotated transcripts) and `n_nascent` (the nascent spans), `n_genes`, `n_loci`, assignment counts (`n_unambig_assigned`, `n_em_assigned`, and `n_gated_out`: the fragments a hard scoring gate dropped — `--overhang-alpha 0` — which no pool holds), and three pools, each a `count_*` beside its `fraction_*` of the three together: `count_annotated` (the annotated transcripts), `count_nascent` (the nascent spans) and `count_gdna` (gDNA: the EM's genic gDNA plus the intergenic gDNA, which reaches no locus and is unspliced, since a spliced alignment is used only when a transcript holds its junctions: the fragments that reach no transcript, and the EM's share of the multimappers at their intergenic alignments), so `fraction_annotated + fraction_nascent + fraction_gdna = 1`. `count_gdna_em` and `fraction_gdna_em` are the EM's genic gDNA alone, and `count_intergenic` and `fraction_intergenic` the intergenic gDNA, so `count_gdna = count_gdna_em + count_intergenic`; `fragment_stats.intergenic` counts the fragments that reach no transcript, so the multimappers' share is `count_intergenic − fragment_stats.intergenic`. The report's four pools are `count_annotated`, `count_nascent`, `count_gdna_em` and `count_intergenic` |
+| `quantification` | `n_transcripts` (the annotated transcripts) and `n_nascent` (the nascent spans), `n_genes`, `n_loci`, assignment counts (`n_unambig_assigned`, `n_em_assigned`, and `n_gated_out`: the fragments a hard scoring gate dropped, which no pool holds — `--overhang-alpha 0`, or, in a library with no mismatch, a read's run into an intron whose next exon disagrees with it), and three pools, each a `count_*` beside its `fraction_*` of the three together: `count_annotated` (the annotated transcripts), `count_nascent` (the nascent spans) and `count_gdna` (gDNA: the EM's genic gDNA plus the intergenic gDNA, which reaches no locus and is unspliced, since a spliced alignment is used only when a transcript holds its junctions: the fragments that reach no transcript, and the EM's share of the multimappers at their intergenic alignments), so `fraction_annotated + fraction_nascent + fraction_gdna = 1`. `count_gdna_em` and `fraction_gdna_em` are the EM's genic gDNA alone, and `count_intergenic` and `fraction_intergenic` the intergenic gDNA, so `count_gdna = count_gdna_em + count_intergenic`; `fragment_stats.intergenic` counts the fragments that reach no transcript, so the multimappers' share is `count_intergenic − fragment_stats.intergenic`. The report's four pools are `count_annotated`, `count_nascent`, `count_gdna_em` and `count_intergenic` |
 
 The **`calibration`** block holds exactly the library-wide calibration
 scalars:
@@ -1088,9 +1091,28 @@ few bases is where the solve stopped, not a converged answer. Genes and the thre
 cap: a third of `--em-iterations`.
 
 **A gDNA read the aligner splices counts as RNA** ([issue #7](https://github.com/mkiyer/rigel/issues/7)). A spliced
-fragment is certified RNA. An aligner can splice a genomic-DNA read without also reporting its contiguous alignment,
-and Rigel then reads it as RNA. At the recommended STAR settings STAR reports both. On the simulated libraries, such
-reads were under 0.11 % of the gDNA called RNA. Real STAR output has not been measured.
+fragment is certified RNA. An aligner can splice a genomic-DNA read without also reporting its contiguous alignment.
+Where the read's bases beyond the junction lie within the junction's microhomology, they are also the intron's, and
+Rigel reads the read contiguous itself ([issue #117](https://github.com/mkiyer/rigel/issues/117)); past it, Rigel reads
+it as RNA. At the recommended STAR settings STAR reports both. On the simulated libraries, before issue #117, such
+reads were under 0.11 % of the gDNA called RNA. Their share of real STAR output has not been measured.
+
+One real library aligned by STAR was measured against Rigel without issue #117: a whole-genome mix of exome DNA and RNA
+(VCaP, 20 million RNA and 5 million DNA read pairs). On it:
+- **the DNA read pairs with an alignment Rigel reads as spliced at an annotated junction** fall from 8,881 to 1,275,
+  and those of them called annotated RNA from 1,226 to 747;
+- **over all 4.9 million DNA read pairs,** 7,678 more are called RNA (0.16 %): 790 more annotated, 6,888 more nascent;
+- **the gDNA estimate falls** 13,310 fragments (0.27 % of the DNA).
+
+**A read spliced within a junction's microhomology tells calibration less**
+([issue #120](https://github.com/mkiyer/rigel/issues/120)). Rigel reads such a read unspliced
+(issue #117), so calibration counts it as an unspliced read crossing the exon–intron boundary, although it is as likely
+spliced RNA as gDNA. Measured against Rigel without issue #117:
+- **At 5 % gDNA,** calibration's per-object error above the chance floor rises 0.36–0.47 points of the library's true
+  gDNA on the simulator's alignments: stranded without capture 4.33 → 4.80 %, unstranded 4.35 → 4.71 %, stranded
+  with capture 9.33 → 9.79 %. On STAR's alignments it rises 0.06–0.40 points.
+- **At 50 % gDNA,** the locus prior's gDNA error rises 1,232 to 4,103 fragments on the simulator's alignments and 622
+  to 1,966 on STAR's, of the library's 5 million gDNA fragments.
 
 **Duplicated sequence on an aligner's input** ([issue #10](https://github.com/mkiyer/rigel/issues/10)). Where the
 reference repeats itself, gDNA the aligner reports at several places is partly called RNA, and RNA is split wrongly
@@ -1168,8 +1190,10 @@ one row. None moved to annotated RNA.
 
 **Calibration at modest gDNA contamination** ([issue #91](https://github.com/mkiyer/rigel/issues/91)). On the stranded
 5% gDNA capture simulation, calibration's per-object error above the chance floor is 9.29% of the library's true gDNA
-(0.8.0: 9.17%). The accuracy target is 5%. At some intron–exon boundaries with an RNA excess visible in the simulation
-truth, calibration assigns too much to gDNA. Aggregate library totals can conceal errors in both directions.
+(0.8.0: 9.17%). Issue #117 adds 0.46 points to it: a second run of this row read 9.33% without issue #117 and 9.79%
+with it (see A read spliced within a junction's microhomology, under Every library). The accuracy target is 5%. At
+some intron–exon boundaries with an RNA excess visible in the simulation truth, calibration assigns too much to gDNA.
+Aggregate library totals can conceal errors in both directions.
 
 **Capture is read from gDNA alone** ([issue #89](https://github.com/mkiyer/rigel/issues/89)). Rigel reads hybrid-capture
 enrichment from the gDNA the probes pulled down. With no gDNA, or too little to measure where the reads are,
@@ -1188,6 +1212,13 @@ stranded captured libraries of 10 million fragments, 212,000 to 224,000 of them 
 
 At 0.1 % gDNA transcript error is 800,141 fragments against 802,838 with capture not read, and gene error, 205,765,
 is above the 176,340 that 0.7.1 read on the same reads.
+
+On STAR's alignments of the same libraries, issue #117 books more of the nascent RNA as annotated:
+- **at 5 % gDNA,** the nascent pool's error goes from −14,035 to −21,206 fragments and the annotated pool's from
+  +4,061 to +12,528;
+- **at 50 % gDNA,** the nascent pool's goes from −450 to −11,243 and the annotated pool's from −1,325 to +11,262.
+
+Transcript error falls 3,647 and 13,150.
 
 **Uneven gDNA and copy-number variation.** A region's gDNA density is the product of its copy number and its capture
 efficiency, and gDNA alone cannot separate the two without probe coordinates, which Rigel does not take.

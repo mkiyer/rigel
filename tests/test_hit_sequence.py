@@ -39,6 +39,7 @@ from test_multimapper_places import (
 )
 
 from rigel.buffer import FRAG_AMBIG_SAME_STRAND, FRAG_MULTIMAPPER, FRAG_UNAMBIG
+from rigel.config import FragmentScoringConfig
 from rigel.scoring import sequence_log_penalties
 from rigel.splice import SpliceType
 
@@ -97,6 +98,13 @@ def test_the_prices_reach_nothing_continuously_at_three_quarters():
     assert abs(mismatch) < 1e-9 and abs(clip) < 1e-9
 
 
+def test_the_smallest_rate_above_none_prices_a_mismatch_finitely():
+    """A rate as small as a float holds still makes a mismatch possible, if very costly, rather than underflowing to
+    an impossible one."""
+    mismatch, _clip = sequence_log_penalties(5e-324)
+    assert math.isfinite(mismatch) and mismatch < -740.0
+
+
 # ── the scan: a hit's clips, and the library's rate ────────────────────────────────────────────────────────────────
 
 
@@ -136,6 +144,43 @@ def test_a_library_with_no_unique_unspliced_hit_has_no_rate(index, tmp_path):
     assert stats.n_unique_unspliced_bases == 0 and stats.mismatch_rate is None
 
 
+def test_a_record_without_nm_leaves_its_bases_out_of_the_rate(index, tmp_path):
+    """A record with no NM has an unknown number of mismatches, not none: its bases stay out of the rate, and its
+    mate's, which carries NM, come in. A library none of whose records carries NM has no rate at all."""
+    from _bam_builder import R1_FWD, R2_REV, record
+
+    def pair(qname, nm1, nm2):
+        f_pos, f_cigar, r_pos, r_cigar = GENIC
+        return [
+            record(qname, R1_FWD, f_pos, f_cigar, r_pos, nm=nm1),
+            record(qname, R2_REV, r_pos, r_cigar, f_pos, nm=nm2),
+        ]
+
+    stats, _chunks = _scan_chunks(tmp_path, index, pair("a", None, None) + pair("b", None, None))
+    assert stats.n_unique_unspliced_bases == 0 and stats.mismatch_rate is None
+    stats, _chunks = _scan_chunks(tmp_path, index, pair("a", 2, 1) + pair("b", 3, None))
+    assert stats.n_unique_unspliced_mismatches == 2 + 1 + 3
+    assert stats.n_unique_unspliced_bases == 100 + 100 + 100
+    assert stats.n_nm_tag_missing == 1
+
+
+def test_an_alignment_one_of_whose_records_carries_nm_is_read_with_it(index, tmp_path):
+    """An aligner writes a mate's record once per pair alignment that holds it. When the primary record of an alignment
+    carries no NM and a repeat of it does, the alignment's NM is the one carried, so its mismatches and its bases both
+    count toward the rate."""
+    from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
+
+    f_pos, f_cigar, r_pos, r_cigar = GENIC
+    records = [
+        record("a", R1_FWD, f_pos, f_cigar, r_pos, nm=None),
+        record("a", R1_FWD | SECONDARY, f_pos, f_cigar, r_pos, nm=2),
+        record("a", R2_REV, r_pos, r_cigar, f_pos, nm=0),
+    ]
+    stats, _chunks = _scan_chunks(tmp_path, index, records)
+    assert stats.n_unique_unspliced_mismatches == 2
+    assert stats.n_unique_unspliced_bases == 100 + 100
+
+
 # ── the scorer: a multimapper's hits ────────────────────────────────────────────────────────────────────────────────
 
 
@@ -167,9 +212,9 @@ def test_the_hit_that_explains_every_base_is_the_more_likely_place():
 # ── the scorer: a candidate's junction mismatches ───────────────────────────────────────────────────────────────────
 
 
-def _priced(groups, classes, eps):
+def _priced(groups, classes, eps, **kw):
     """The scored units, the router's stats and its stamps, at mismatch rate ``eps`` (``None``: no rate)."""
-    return _route_all(groups, classes, mismatch_log_penalty=sequence_log_penalties(eps)[0])
+    return _route_all(groups, classes, mismatch_log_penalty=sequence_log_penalties(eps)[0], **kw)
 
 
 @pytest.mark.parametrize("eps", [1e-4, 0.002, 0.1])
@@ -204,11 +249,35 @@ def test_one_candidates_junction_mismatch_moves_no_other_candidate():
     assert _rna(em1)[0] - _rna(em0)[0] == pytest.approx(MISMATCH_LP, abs=1e-4)
 
 
-def test_with_no_rate_to_price_it_a_junction_mismatch_costs_nothing():
-    """A library with no unique unspliced hit prices no sequence, its candidates' own included."""
-    em0, _, _ = _priced([[Hit((0,))]], [FRAG_UNAMBIG], None)
-    em1, _, _ = _priced([[Hit((0,), junction_mismatches=(2,))]], [FRAG_UNAMBIG], None)
-    assert _rna(em1) == _rna(em0)
+@pytest.mark.parametrize("eps", [None, 0.8], ids=["no_rate", "past_three_quarters"])
+def test_with_no_rate_to_price_it_a_junction_mismatch_costs_its_overhang(eps):
+    """A library with no rate to price a mismatch at (no unique unspliced base read with NM, or an NM per base at or
+    past 3/4) cannot price its candidates' own sequence either: each junction mismatch costs what its base cost before
+    it was the exon across's, the overhang price."""
+    em0, _, _ = _priced([[Hit((0,))]], [FRAG_UNAMBIG], eps)
+    em1, _, _ = _priced([[Hit((0,), junction_mismatches=(2,))]], [FRAG_UNAMBIG], eps)
+    overhang = FragmentScoringConfig().overhang_log_penalty
+    assert _rna(em1)[0] - _rna(em0)[0] == pytest.approx(2 * overhang, abs=1e-4)
+
+
+def test_with_no_rate_the_overhang_gate_drops_a_candidate_with_a_junction_mismatch():
+    """Under the overhang gate (``overhang_alpha`` 0) and with no rate, a junction mismatch is overhang, so the
+    candidate with one is no candidate, and its partner with none stays."""
+    em, stats, _ = _priced(
+        [[Hit((0, 1), junction_mismatches=(1, 0))]],
+        [FRAG_AMBIG_SAME_STRAND],
+        None,
+        overhang_log_penalty=-math.inf,
+    )
+    assert list(_rna(em)) == [1] and stats.n_gated_out == 0
+
+
+def test_in_a_library_with_no_mismatch_a_multimappers_candidate_with_a_junction_mismatch_drops():
+    """At ε = 0, on a multimapper's hit as on a unique fragment: the candidate with a junction mismatch is dropped, and
+    the other hit's candidate holds the fragment."""
+    hits = [Hit((0,), start=1000, junction_mismatches=(1,)), Hit((1,), start=9000)]
+    em, stats, _ = _priced([hits], [FRAG_MULTIMAPPER], 0.0)
+    assert list(_rna(em)) == [1] and stats.n_gated_out == 0
 
 
 def test_in_a_library_with_no_mismatch_a_junction_mismatch_drops_the_candidate():
@@ -306,3 +375,36 @@ def test_a_library_whose_nm_outruns_its_bases_runs_with_its_sequence_unpriced(
     assert result.stats.mismatch_rate == pytest.approx(0.8, rel=1e-12)
     assert (seen["mismatch_log_penalty"], seen["clip_log_penalty"]) == (0.0, 0.0)
     assert any("prices no sequence" in r.getMessage() for r in caplog.records)
+
+
+def test_a_library_without_nm_runs_with_its_sequence_unpriced(index, tmp_path, monkeypatch, caplog):
+    """No record carries NM, as STAR writes by default: the library's mismatches are unknown, so it has no rate and no
+    hit's sequence is priced; a run into an intron is priced as overhang. The run says so."""
+    import logging
+
+    import rigel.pipeline as PL
+    from rigel.config import BamScanConfig, PipelineConfig
+
+    records = [
+        r
+        for i in range(40)
+        for r in _template(f"u{i:03d}", (1010 + 3 * i, "100M", 1110 + 3 * i, "100M"), nm=(None,))
+    ]
+    records += _template("zz_multimapper", GENIC, INTERGENIC, nm=(None, None))
+    seen = {}
+    shipped = PL.build_scorer
+
+    def spy(*args, **kw):
+        seen.update(kw)
+        return shipped(*args, **kw)
+
+    monkeypatch.setattr(PL, "build_scorer", spy)
+    with caplog.at_level(logging.WARNING):
+        result = PL.run_pipeline(
+            _write_bam(tmp_path, index, records),
+            index,
+            PipelineConfig(scan=BamScanConfig(total_threads=1)),
+        )
+    assert result.stats.mismatch_rate is None
+    assert (seen["mismatch_log_penalty"], seen["clip_log_penalty"]) == (0.0, 0.0)
+    assert any("no rate" in r.getMessage() for r in caplog.records)

@@ -140,8 +140,11 @@ to the gates `_solve_impl.testing`'s `JEFFREYS_REF` and `OWN_EVIDENCE_EPS`); `te
 
 ## 2. The index
 
-`rigel index` writes format 13 (`INDEX_FORMAT_VERSION`; a load refuses any other): the splice graph
-(`regions.feather`, `edges.feather`; `calibration/splice_graph.py`), the transcript table and the unobservable mask, with `manifest.json` recording the sources. The build is deterministic.
+`rigel index` writes format 14 (`INDEX_FORMAT_VERSION`; a load refuses any other): the splice graph
+(`regions.feather`, `edges.feather`; `calibration/splice_graph.py`), the transcript table, the junction table
+(`sj.feather`: each annotated junction's transcripts and, on either side, its microhomology and which of its first 32
+intron bases the exon across shares; `index.junction_microhomology`, `EQUATIONS.md` §16.5) and the unobservable mask,
+with `manifest.json` recording the sources. The build is deterministic.
 
 > The genome is a graph. Regions are intervals; boundaries connect them. A fragment is a path. A region counts the
 > fragments contained in it; a boundary counts the fragments crossing it.
@@ -191,14 +194,16 @@ annotated filter is `~is_synthetic` alone (`TRAPS: nrna-does-not-mean-synthetic`
 A paired-end BAM, name-sorted or collated, from STAR at the recommended settings (`MANUAL.md`: `--sjdbScore 0
 --outFilterMultimapScoreRange 2`, which report a spliced and a contiguous reading where they score alike).
 
-> **Rigel reads what the aligner reported.** A hit is a reported alignment, checked: the scan reads, validates,
-> withholds and counts, and never chooses between a template's hits; the EM does.
+> **Rigel reads what the aligner reported, as far as the genome proves it.** A hit is a reported alignment, checked:
+> the scan reads, validates, withholds and counts. A spliced hit the genome shows proves no splice is read
+> unspliced, and each reading of a template is kept once (§3.2); between readings that differ, the EM chooses.
 
-Rigel moves no base, forms no alignment the aligner did not report and rejects no junction it did — a scope kept on
-the tool's main defects, with genome information inside Rigel open to discussion on evidence. Both readings of a
-genomic fragment the aligner splices reach calibration and the EM, which weigh them on the whole likelihood; one whose
-contiguous reading the aligner does not report is read as spliced RNA (issue #7). A read pair's multiplicity is its
-usable hits; NH only flags a truncated output.
+Rigel reads no read sequence. Where the bases a block reads beyond a junction are also the intron's own (the
+junction's microhomology, which the index holds), the block proves no splice, and the hit is read as the contiguous
+molecule it equally is, those bases moved into the intron (issue #117); every other junction the aligner reported
+stands. Both readings of a genomic fragment the aligner splices past the microhomology reach calibration and the EM,
+which weigh them on the whole likelihood; one whose contiguous reading the aligner does not report is read as spliced
+RNA (issue #7). A read pair's multiplicity is its usable hits; NH only flags a truncated output.
 
 ### 3.2 A template's hits
 
@@ -212,10 +217,28 @@ The scan pairs mates itself, for any aligner, by geometry alone; STAR's HI is no
   molecule spans both mates (a read trimmed at its 5′ end starts inside its molecule), and its length less every skip
   either mate observed lies in 1..`max_frag_length`. Failing that, one annotated transcript overlapping both mates and
   holding every observed junction may witness a shorter path by cutting its introns in the gap (an implicit splice), if
-  none holds more than K aligned bases (`intron_overhang_tolerance`).
+  none holds more than K aligned bases (`intron_overhang_tolerance`) beyond a block's run into it from an exon within
+  its microhomology, as far as the exon across reaches; an intron at the gap's edge is cut when it reaches past the gap
+  by at most K, or by at most that run from the exon.
 - **The annotated-path rule** (`FragmentResolver::pair_holders`). A hit that observes a junction needs one annotated
   transcript holding every observed junction and overlapping both mates; overlap, not containment, since the EM prices
   the overhang. Rigel assembles no transcripts; a refused hit is an unannotated splice.
+- **A spliced hit that proves no splice** (`read_unspliced_if_unevidenced`). A mate's terminal block whose reference
+  span beyond its junction is within the junction's microhomology on that side reads, base for base, as the intron run
+  on from the kept block. A usable spliced hit is read unspliced when such a reading of each mate makes the pair one
+  contiguous molecule (inward, at most `max_frag_length`) that leaves some of each junction's intron unread; two
+  mates meeting across an intron within its microhomology would read the whole intron, and stay spliced. One evidenced
+  junction, or a pair only a splice holds together, keeps the hit as written.
+- **Each reading once** (`keep_readings_once`). Hits that read alike (each mate's unspliced readings share one, at
+  least one hit written spliced, neither proven) are one hit: the aligner's own reading over one Rigel read unspliced,
+  then fewer mismatches, fewer clipped bases, a primary. A proven splice keeps out its twin, the same reads with a mate
+  stopped short of junctions it crosses: when the twin's other mate crosses every one of them and every transcript
+  pairing the twin pairs the splice too; otherwise when the twin is no molecule as written and the pair rule, read
+  without any microhomology, pairs it only through transcripts holding every junction it stopped short of and does not
+  cross. A twin that is one molecule as written (two mates meeting across a tandem intron included), or that another
+  transcript pairs, is a reading of its own and stays for the EM to weigh; so do two proven splices of different
+  junctions. The exactness claimed is the pair rule's own: no transcript that rule pairs without the
+  stopped junctions loses the read (`tests/test_junction_microhomology.py`).
 - **Off the index**: a hit on a reference the index does not hold has no partition, transcript or length there.
   **Chimeric**: Rigel does not quantify chimeras; a location that is one piece of an alignment in pieces (SA, a 5′ hard
   clip, an unnamed supplementary record) is unusable (issue #16).
@@ -264,9 +287,12 @@ object it crosses, sj included. No spliced fragment is ever contained, and no le
 ### 3.5 Fragment length — one definition
 
 `L` is the genomic span less every observed junction and every intron the hypothesis cuts in an unsequenced gap within
-K of its ends. One function measures it everywhere (`path_length.h`'s `path_length`): the deposit, the second pass
-(`Accumulator.length_under`) and every EM candidate on its own path. A covered intron is not cut, so one molecule has
-one length on a candidate however its mates lie, and a contradicted candidate's covered bases are priced as overhang.
+K of its ends (or within a block's microhomology run from the exon, §3.2). One function measures it everywhere
+(`path_length.h`'s `path_length`): the deposit, the second pass (`Accumulator.length_under`) and every EM candidate on
+its own path. A covered intron is not cut, so one molecule has one length on a candidate however its mates lie, and a
+contradicted candidate's covered bases are priced: as the exon across's where a block runs into the intron from an
+exon, as far as that exon reaches (§9.1), else as overhang. A block run deeper than K and the microhomology leaves its
+intron in the candidate's length even where its bases are priced as the exon across's.
 Every length histogram comes from the payload, so a mixed-frame length is unrepresentable.
 
 ### 3.6 Arbitration and the side buffer
@@ -278,8 +304,8 @@ included, since gDNA sits anywhere. The strand check and the length clip exclude
 (`deferred_undetermined_gap`, `deferred_multiple_placements`), and `deposited + deferred_* + dropped_* == offered`
 counts fragments. A held record keeps each placement's extent, strands, introns, NM, clipped bases and hypotheses, in
 one bank in its canonical order on content. The workers' banks are moved, never copied, and an index over them holds
-that order. The scan also reads the library's mismatch rate ε — NM over the read bases its unique unspliced hits align
-— onto the payload, so a cached scan drains at its own rate.
+that order. The scan also reads the library's mismatch rate ε — NM over the read bases its unique unspliced hits align,
+of the records that carry NM — onto the payload, so a cached scan drains at its own rate.
 
 ---
 
@@ -852,9 +878,11 @@ ramp is whole once `D − B ≥ B`; its form is the design's one choice. It read
 deterministic unique spliced fragment is assigned directly, every other becomes an EM unit. Loci are connected
 components of transcripts linked by shared fragments (`locus.build_multi_loci`), each holding its transcripts,
 annotated and synthetic alike, and one gDNA component. A template no hit of which reaches a transcript is intergenic
-gDNA. A candidate's terms are its length table, strand, coverage weight, per-base overhang penalty past its ends
-(`FragmentScoringConfig.overhang_alpha`) and its junction mismatches at the library's mismatch price (a block's run
-into its intron from an exon reads the exon across; `EQUATIONS.md` §16.5), plus a place weight and sequence on a
+gDNA. A candidate's terms are its length table, strand, coverage weight, per-base overhang penalty for the bases no
+exon of it reads (past its ends, past an exon across a junction, in an intron a block spans or lies inside;
+`FragmentScoringConfig.overhang_alpha`) and its junction mismatches at the library's mismatch price, or at the overhang
+price with no rate to price one (a block's run into its intron from an exon reads the exon across, as far as it
+reaches; `EQUATIONS.md` §16.5), plus a place weight and sequence on a
 multimapper; one under
 `pruning_min_posterior` of its place's best is pruned (issue #32; a unique fragment has one place, §9.4).
 
@@ -962,10 +990,10 @@ re-estimated across loci, which would couple every locus to every other. The bac
 > sequence is common to every candidate** (`scoring.sequence_log_penalties`, `scoring.cpp`'s `score_mm_alignment`;
 > `EQUATIONS.md`, a hit's sequence).
 
-No unique unspliced base means no price; `ε = 0` makes a mismatch impossible; `ε ≥ ¾` is refused. The draw reads the
-same prices (§4). The clip price can only favour the contiguous reading, the one gDNA can explain: a short-anchor
-contiguous alternative clips what it cannot place, and a free clip would read it as a false tie
-(issue #7).
+No unique unspliced base read with NM means no price (a junction mismatch then costs the overhang price); `ε = 0` makes
+a mismatch impossible; `ε ≥ ¾` prices nothing. The draw reads the same prices (§4). The clip price can only favour the
+contiguous reading, the one gDNA can explain: a short-anchor contiguous alternative clips what it cannot place, and a
+free clip would read it as a false tie (issue #7).
 
 ### 9.6 The solver and whole counts
 

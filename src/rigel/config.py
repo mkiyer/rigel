@@ -127,10 +127,11 @@ class FragmentScoringConfig:
     Parameters
     ----------
     overhang_alpha : float
-        The probability kept per base of overhang that no exon across a junction reads, in [0, 1]: bases past a
-        transcript's ends, or in an intron a block spans or lies inside. The default 0.1 cuts each base's likelihood
-        10×, 1 is no penalty, and 0 is a hard gate that excludes any candidate with such overhang. Its log is the
-        scorer's per-base log-penalty (:attr:`overhang_log_penalty`, −inf at the gate).
+        The probability kept per base of overhang that no exon of the candidate reads, in [0, 1]: bases past a
+        transcript's ends, past the exon across a junction, or in an intron a block spans or lies inside. The default
+        0.1 cuts each base's likelihood 10×, 1 is no penalty, and 0 is a hard gate that excludes any candidate with
+        such overhang. Its log is the scorer's per-base log-penalty (:attr:`overhang_log_penalty`, −inf at the gate).
+        A library with no rate to price a mismatch at prices each junction mismatch at it too, gate included.
     pruning_min_posterior : float
         A candidate whose likelihood falls below this fraction of the best at its place is pruned, in [0, 1): at 1 a
         place would keep only its tied-best candidates. A multimapper's places are pruned each on its own, so every
@@ -237,9 +238,11 @@ class BamScanConfig:
     resolver applies the same two tests when it enumerates a fragment's gap hypotheses:
     a candidate's intron in an unsequenced gap is cut whole within the gap widened by ``K``,
     and a candidate one of whose introns holds more than ``K`` aligned bases joins no
-    hypothesis. So ``K`` decides which pairs are one molecule, the candidates' lengths and
-    calibration's tally, and the scan-cache key includes it. It never matches a junction:
-    junctions are matched exactly.
+    hypothesis. Both tests also allow a block's run into the intron from an exon within the
+    junction's microhomology, as far as the exon across reaches, at any length: those bases
+    are the exon's as well as the intron's. So ``K`` decides which pairs are one molecule,
+    the candidates' lengths and calibration's tally, and the scan-cache key includes it. It
+    never matches a junction: junctions are matched exactly.
     """
 
     def __post_init__(self) -> None:

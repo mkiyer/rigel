@@ -1266,9 +1266,10 @@ base aligns and matches,
 **16.2 One hit reads no sequence.** It gives every candidate the same `e(p)`, which cancels from responsibilities and
 prunes; `e` is read only between a multimapper's places.
 
-**16.3 ε, read on the library.** `ε = Σ NM / Σ aligned bases` over the unique unspliced hits, the binomial MLE; spliced
-hits (the aligner's own cut) and multimappers (the question being priced) stay out. No mismatch makes one impossible
-(`−∞`); no unique unspliced base gives no price; `ε ≥ ¾` is refused.
+**16.3 ε, read on the library.** `ε = Σ NM / Σ aligned bases` over the unique unspliced hits' records that carry `NM`,
+the binomial MLE; spliced hits (the aligner's own cut), multimappers (the question being priced) and records without
+`NM` (their mismatches unknown) stay out. No mismatch makes one impossible (`−∞`); no such base gives no price; at
+`ε ≥ ¾` a mismatch is as likely as a match, and nothing is priced (`NM` counts deleted bases, so a rate can reach it).
 
 **16.4 A spliced reading beside its contiguous one.** `S` is a spliced reading whose junctions transcript `T` holds,
 `C` a contiguous reading of the same fragment, which gDNA, the synthetic span and an intron-retaining isoform read:
@@ -1283,20 +1284,39 @@ hits (the aligner's own cut) and multimappers (the question being priced) stay o
 - More than one junction: gDNA reads only a fully contiguous reading; a partial one is RNA's alone (an intron-retaining
   isoform). The aligner reports whole-fragment readings, so no per-junction rule is needed.
 
-**16.5 A candidate's own bases at its junctions.** A block that enters a candidate's intron `[s, e)` by `m` bases from
-one of its exons reads, under the candidate (spliced there), the exon's bases across the junction. Base `i` in from
-exon 1 has template `x_i = g[e + i]` where the genome has `y_i = g[s + i]`; in from exon 2, `x_i = g[s − 1 − i]` where
-`y_i = g[e − 1 − i]`. The hit's `NM` is against `y`, so reading its aligned base `r_i` as the genome's,
+**16.5 A candidate's own bases at its junctions.** At an annotated intron `[s, e)` the junction's microhomology is, on
+the right, the longest run `h_R` with `g[s + i] = g[e + i]` and, on the left, the longest `h_L` with
+`g[s − 1 − i] = g[e − 1 − i]`: the bases exon 2's start shares with the intron's, and exon 1's end with the intron's
+end. The index stores both runs (to 255) and, for the first 32 bases on each side, which of them agree (the
+agreement). A block beyond the junction by `k ≤ h` reference bases is, base for base, the block run `k` bases on into
+the intron, so it proves no splice; only the part of a run inside its intron counts (`e − s − 1`), since a block
+reaching the far exon has read the whole intron (`DESIGN.md` §3.2, how the scan reads such a hit).
+
+A block that enters a candidate's intron by `m` bases from one of its exons reads, under the candidate (spliced
+there), the bases of the exon across the junction, as far as that exon's `a` bases reach: past them the candidate's
+molecule has ended or spliced again, and those `m − min(m, a)` bases stay its overhang, compared with nothing. Base
+`i < min(m, a)` in from exon 1 has template `x_i = g[e + i]` where the genome has `y_i = g[s + i]`; in from exon 2,
+`x_i = g[s − 1 − i]` where `y_i = g[e − 1 − i]`. The hit's `NM` is against `y`, so reading its aligned base `r_i` as
+the genome's,
 
     P(r_i | x_i) / P(r_i | y_i) = 1                    where x_i = y_i
                                 = ε/(3(1 − ε))         where x_i ≠ y_i
 
-The entered bases are the candidate's exon, and each the exon across does not share is one mismatch of the read
-against it: `log e_T = d_T · log[ε/(3(1 − ε))]`, `d_T` its junction mismatches. It is the candidate's own, so it is
-priced on every unit, unique or multimapper. Within the junction's microhomology `d = 0`, and the price has no step at
-`K` or at the microhomology's end. The index holds `x_i = y_i` for the first 32 bases on each side (the agreement) and
-the microhomology to 255; a base past both counts as not shared, by which point the read has paid a mismatch already.
-Reading `r_i = y_i` is exact for a hit whose `NM` is 0; a mismatch the aligner wrote inside the overhang errs against
-the candidate. Overhang no exon reads across (past a transcript's ends, an intron a block spans or lies inside) keeps
+Those entered bases are the candidate's exon, and each the exon across does not share is one mismatch of the read
+against it: `log e_T = d_T · log λ`, `λ = ε/(3(1 − ε))`, `d_T` its junction mismatches. It is the candidate's own, so it
+is priced on every unit, unique or multimapper. `x_i = y_i` is read off the agreement for `i < 32` and past it off the
+run, a base past both counted as not shared (exact while the run outlasts the block). Within the microhomology `d = 0`,
+and the price has no step at `K` or at the microhomology's end. The resolver's admission keeps its step: a block run
+into an intron past both `K` and `min(h, a)` contradicts the candidate, which then joins no gap hypothesis and keeps
+the intron in its length, its bases still priced as the exon's. The second pass weighs a fragment's gap hypotheses
+without junction mismatches, so a block run between `h` and `K` bases into an intron at a gap's edge has its spliced
+hypothesis unpriced there and priced in the EM.
+
+Reading `r_i = y_i` is exact for a hit whose `NM` is 0. Where the read carries another base it errs toward the reading
+that shares the genome's: against a candidate whose exon holds the read's base (a spliced read the aligner wrote
+contiguous, `NM` counting that base: `λ²` per base against the candidate), between two spliced candidates whose exons
+differ there, and on a multimapper's hit, whose `NM` already counts the base (`(NM + d)·log λ`). Overhang no exon
+reads across (past a transcript's ends, past an exon across a junction, an intron a block spans or lies inside) keeps
 `overhang_alpha`. At `ε = 0` a candidate with a junction mismatch is no candidate, as one with overhang is at
-`overhang_alpha = 0`.
+`overhang_alpha = 0`. With no rate (no unique unspliced base read with `NM`, or `ε ≥ ¾`) each junction mismatch costs
+`overhang_alpha`, the price its base paid before it was the exon's, its gate included.
