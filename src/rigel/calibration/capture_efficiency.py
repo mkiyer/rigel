@@ -96,8 +96,8 @@ def effective_counts(
 
     A genuinely empty observation (``obs == 0`` and ``count == 0``) with exposure above ``opportunity_floor``
     measures zero regardless of ``var_gdna``. A positive observation (``obs > 0``, finite) requires finite
-    non-negative ``var_gdna``. Any invalid, inconsistent, non-finite, negative, or sub-floor entry (before or
-    after attenuation) maps to ``(0, 0)``:
+    non-negative ``var_gdna`` and a count no larger than itself: calibration books a share of what it observed. Any
+    invalid, inconsistent, non-finite, negative, or sub-floor entry (before or after attenuation) maps to ``(0, 0)``:
 
     - ``attenuate=True`` (training): scales both ``count`` and ``eff`` by ``r = 1 / (1 + max(count, 1) * var_gdna)``,
       preserving the empirical rate ``count / eff`` wherever ``eff * r > opportunity_floor``.
@@ -110,7 +110,7 @@ def effective_counts(
     m = np.asarray(obs, dtype=np.float64)
     vg = np.asarray(var_gdna, dtype=np.float64)
     empty = (m == 0.0) & (k == 0.0)
-    identified = (m > 0.0) & np.isfinite(m) & np.isfinite(vg) & (vg >= 0.0)
+    identified = (m > 0.0) & np.isfinite(m) & np.isfinite(vg) & (vg >= 0.0) & (k <= m)
     ok = np.isfinite(k) & (k >= 0.0) & np.isfinite(S) & (S > opp_floor)
     live = ok & (empty | identified)
     k_safe = np.where(live, k, 0.0)
@@ -185,10 +185,16 @@ def _fit_background(
     """The weighted maximum-likelihood ``(rate, size)`` of one negative binomial ``NegBinom(rate · S, size)``, ``lgk1``
     each count's ``log Γ(k + 1)``.
 
-    The rate is solved by Newton on its log at each dispersion ``1 / size`` (``native.negbin_profile``), and the
-    dispersion by a golden-section search on its log up to ``bracket_headroom`` times its moment estimate. ``unimodal``
-    holds the size at 1 or more, where the Gamma has no pole at zero: a background free to pile up at zero would absorb
-    the empty objects of a sparse library and leave the captured regime everything that holds a fragment."""
+    The rate is solved on its log at each dispersion ``1 / size`` (``native.negbin_profile``). ``unimodal`` holds the
+    size at 1 or more, where the Gamma has no pole at zero: a background free to pile up at zero would absorb the empty
+    objects of a sparse library and leave the captured regime everything that holds a fragment. Its dispersion is found
+    by a golden-section search on its log up to ``bracket_headroom`` times the larger of its moment estimate and the
+    dispersion it starts from, one step of an EM that moves it a little at a time.
+
+    The free background (``unimodal`` false) is the library test's rival, fitted once, and its dispersion is searched
+    over the whole allowed range: the profile likelihood is read on a log grid of ``capture_background_scan_step`` and
+    refined by golden section about its best cell. The moment estimate is no bound there. One object of large
+    opportunity can make it negative while a dispersed background fits far better than the Poisson."""
     wk, wS = float(np.dot(w, k)), float(np.dot(w, S))
     if not (wk > 0.0 and wS > 0.0):
         return rate, size
@@ -212,13 +218,28 @@ def _fit_background(
     phi_moment = excess / spread if excess > 0.0 else 0.0
     phi_now = (1.0 / size) if math.isfinite(size) and size > 0.0 else 0.0
     phi_cap = 1.0 if unimodal else math.exp(float(c_land.capture_background_max_log_dispersion))
-    phi_hi = min(phi_cap, float(c_cal.bracket_headroom) * max(phi_moment, phi_now))
+    phi_hi = (
+        phi_cap
+        if not unimodal
+        else min(phi_cap, float(c_cal.bracket_headroom) * max(phi_moment, phi_now))
+    )
     if phi_hi <= 0.0:
         return best_rate, math.inf
     phi_lo = min(float(c_cal.background_fit_tolerance), 0.5 * phi_hi)
     u_hi = math.log(phi_hi / phi_lo)
     width = math.sqrt(float(c_cal.background_fit_tolerance)) * max(u_hi, 1.0)
-    u_best = _golden_max(lambda u: loglik(phi_lo * math.exp(u))[0], 0.0, u_hi, width)
+
+    def profile(u: float) -> float:
+        return loglik(phi_lo * math.exp(u))[0]
+
+    u_lo = 0.0
+    if not unimodal:
+        grid = np.linspace(
+            0.0, u_hi, max(int(math.ceil(u_hi / float(c_land.capture_background_scan_step))), 2) + 1
+        )
+        at = int(np.argmax([profile(float(u)) for u in grid]))
+        u_lo, u_hi = float(grid[max(at - 1, 0)]), float(grid[min(at + 1, grid.size - 1)])
+    u_best = _golden_max(profile, u_lo, u_hi, width)
     for phi in (phi_lo * math.exp(u_best), min(phi_cap, phi_moment), phi_hi):
         if phi > 0.0:
             ll, r = loglik(phi)
@@ -447,13 +468,14 @@ def _rna_share(exon: np.ndarray, k: np.ndarray, obs: np.ndarray, efficiency: np.
 def _saturated(S: np.ndarray, efficiency: np.ndarray, genic: np.ndarray) -> float | None:
     """The objects' log efficiencies averaged by the captured gDNA each stands for, ``S · (c − 1)``; ``None`` when
     none departs."""
-    excess = np.where(
-        genic & (efficiency > 1.0), np.where(np.isfinite(S), S, 0.0) * (efficiency - 1.0), 0.0
-    )
-    total = float(excess.sum())
-    if total <= 0.0:
+    use = genic & (efficiency > 1.0) & np.isfinite(S) & (S > 0.0)
+    if not use.any():
         return None
-    return math.exp(float(np.dot(excess, np.log(np.maximum(efficiency, 1.0)))) / total)
+    # the weight S (c − 1) in logs, against its largest: the product overflows long before the log does
+    log_c = np.log(efficiency[use])
+    log_weight = np.log(S[use]) + log_c + np.log1p(-1.0 / efficiency[use])
+    weight = np.exp(log_weight - float(log_weight.max()))
+    return math.exp(float(np.dot(weight, log_c)) / float(weight.sum()))
 
 
 def fit_capture_reading(
@@ -584,9 +606,9 @@ def fit_capture_reading(
     if not (np.any(c_r != 1.0) or np.any(c_b != 1.0)):
         return flat("no object departs from the background", law)
 
-    # 4. the library weights
-    visibility = _visibility_weight(genic_r, k_r, S_r, obs_r)
-    rna = _rna_share(exon_r, k_r, obs_r, c_r)
+    # 4. the library weights, on the pairs the readout supports: a rejected object moves neither
+    visibility = _visibility_weight(genic_r, k_read_r, S_read_r, obs_r)
+    rna = _rna_share(exon_r & resolved, k_read_r, obs_r, c_r)
     weight = visibility * min(1.0, rna / max(1.0 - rna, _TINY))
     if not (weight > 0.0):
         return flat("the gDNA is not measurable where the reads are", law, visibility, rna)

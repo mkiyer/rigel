@@ -116,8 +116,10 @@ nb::object negbin_rows(Vec k, Vec S, Vec lgk1, double rate, double size, double 
 
 // The background's weighted log-likelihood Σ w log NegBinom(k; rate · S, 1 / phi) at the rate that maximises it at
 // that dispersion, and that rate: (ll, rate). At phi <= 0 the rate is the pooled wk / wS and the law the Poisson.
-// Otherwise the rate is solved by Newton on its log from the pooled rate, each step held to one unit, for at most
-// newton_steps steps or until a step is below newton_tol.
+// Otherwise the rate is the root of the score in its log, from the pooled rate. The score falls as the rate rises, so
+// the root is bracketed by the score's sign: until both sides are known a Newton step is held to a reach that doubles
+// from one unit, and after that a step that would leave the bracket bisects it. It stops after newton_steps steps or
+// once a step is below newton_tol.
 std::pair<double, double> negbin_profile(Vec k, Vec S, Vec w, Vec lgk1, double wk, double wS, double phi,
                                          double rate_floor, int newton_steps, double newton_tol, int n_threads) {
     const char* who = "negbin_profile";
@@ -152,6 +154,8 @@ std::pair<double, double> negbin_profile(Vec k, Vec S, Vec w, Vec lgk1, double w
     }
     const double s = 1.0 / phi;
     double log_rate = std::log(std::max(pooled, kTiny));
+    const double kInf = std::numeric_limits<double>::infinity();
+    double below = -kInf, above = kInf, reach = 1.0;  // the bracket on the root, and the reach before it closes
     for (int step = 0; step < newton_steps; ++step) {
         const double r = std::exp(log_rate);
         over_chunks(pool, n, [&](size_t c, size_t first, size_t end) {
@@ -175,8 +179,17 @@ std::pair<double, double> negbin_profile(Vec k, Vec S, Vec w, Vec lgk1, double w
         }
         const double g1 = wk - t1.counted - t1.empty, g2 = 0.0 - s * t2.counted - s * t2.empty;
         if (!(std::isfinite(g1) && std::isfinite(g2) && g2 < 0.0)) break;
-        const double move = std::max(-1.0, std::min(1.0, g1 / g2));
-        log_rate -= move;
+        if (g1 > 0.0) below = log_rate;
+        else above = log_rate;
+        double next = log_rate - g1 / g2;
+        if (std::isfinite(below) && std::isfinite(above)) {
+            if (!(next > below && next < above)) next = 0.5 * (below + above);
+        } else {
+            next = log_rate - std::max(-reach, std::min(reach, g1 / g2));
+            reach *= 2.0;
+        }
+        const double move = next - log_rate;
+        log_rate = next;
         if (std::abs(move) <= newton_tol) break;
     }
     const double r = std::exp(log_rate);

@@ -685,11 +685,18 @@ class LandscapeConstants:
     #: dispersion of 1 or less (a unimodal Gamma) and never reaches it.
     capture_background_max_log_dispersion: float = 12.0
 
-    #: Newton steps on the log rate, each held to one unit of it, at every dispersion a background's negative-binomial
-    #: fit tries ...
-    capture_background_newton_steps: int = 15
+    #: The log-dispersion step of the grid the free background's search reads its profile likelihood on, before a
+    #: golden-section search about the best cell: one e-fold, 26 points over the range the two constants beside it
+    #: span. The profile varies smoothly on that scale. Chosen, not derived.
+    capture_background_scan_step: float = 1.0
 
-    #: ... which stop once a step moves the log rate by no more than this.
+    #: Steps the rate's solve may take at every dispersion a background's negative-binomial fit tries. The score
+    #: falls as the rate rises, so its root is bracketed: the reach doubles from one unit of log rate until the root is
+    #: bracketed, then Newton steps are kept inside the bracket and a step that would leave it bisects. 64 covers a
+    #: root a double's whole range from the pooled rate and a bisection down to the tolerance below ...
+    capture_background_newton_steps: int = 64
+
+    #: ... which stops once a step moves the log rate by no more than this.
     capture_background_newton_tol: float = 1e-10
 
     def __post_init__(self) -> None:
@@ -706,6 +713,7 @@ class LandscapeConstants:
             capture_fit_max_steps=self.capture_fit_max_steps >= 2,
             capture_level_grid_points=self.capture_level_grid_points >= 2,
             capture_background_max_log_dispersion=self.capture_background_max_log_dispersion > 0.0,
+            capture_background_scan_step=self.capture_background_scan_step > 0.0,
             capture_background_newton_steps=self.capture_background_newton_steps >= 1,
             capture_background_newton_tol=0.0 < self.capture_background_newton_tol < 1.0,
         )

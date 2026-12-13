@@ -217,6 +217,17 @@ def test_invalid_sources_and_vanishing_exposures_are_unresolved():
     assert kr[-1] == 1.0 and Sr[-1] == 2.0 * opp
 
 
+def test_a_count_above_its_observation_is_unresolved():
+    """Calibration books a share of what it observed, so a gDNA count above the unspliced fragments it was split from
+    is inconsistent: the pair is unresolved in training and at readout, and the pair beside it is untouched."""
+    k, S = np.array([2.0, 1.0, 1.0]), np.full(3, 1000.0)
+    obs, v = np.array([1.0, 1.0, 5.0]), np.zeros(3)
+    for attenuate in (True, False):
+        kk, SS = effective_counts(k, S, obs, v, attenuate=attenuate)
+        np.testing.assert_array_equal(kk, [0.0, 1.0, 1.0])
+        np.testing.assert_array_equal(SS, [0.0, 1000.0, 1000.0])
+
+
 # --- The library test: no capture is read where one background explains the gDNA ----------------------------
 
 
@@ -240,6 +251,75 @@ def test_one_dispersed_background_reads_flat(size):
     assert abs(math.log(reading.background_size / size)) < math.log(1.5)
     if size < 1.0:
         assert reading.reason == _ONE_BACKGROUND
+
+
+def _skewed_library():
+    """101 introns and exons of one gene row: 70 empty and 20 single-fragment regions of unit opportunity, ten exons
+    of eight fragments beside 100 RNA fragments each, and one region of 5,000 fragments on 5,000 units. Its pooled
+    rate is 1 and its moment excess over the Poisson is negative, by the one large region alone."""
+    k = np.r_[np.zeros(70), np.ones(20), np.full(10, 8.0), 5000.0]
+    S = np.r_[np.ones(100), 5000.0]
+    obs = np.r_[np.zeros(70), np.ones(20), np.full(10, 108.0), 5000.0]
+    sig = np.r_[np.full(90, BIT_INTRON_POS), np.full(10, BIT_EXON_POS), BIT_INTRON_POS].astype(
+        np.uint8
+    )
+    return sig, k, S, obs
+
+
+def test_a_dispersed_background_that_fits_better_wins_the_library_test():
+    """The rival to two regimes is the best single negative binomial of free dispersion, wherever in the allowed range
+    it lies. On the skewed library a Poisson scores −211.2 and a size of 0.19 scores −128.8, above the two regimes'
+    −147.0: no capture is read. A search bounded by the moment excess, which is negative here, returns the Poisson and
+    reads the ten exons at 8."""
+    sig, k, S, obs = _skewed_library()
+    lgk1 = np.array([math.lgamma(x + 1.0) for x in k])
+    w = np.ones_like(k)
+    rate, size = CE._fit_background(k, S, w, lgk1, 1.0, math.inf, unimodal=False, n_threads=1)
+    best = float(np.dot(w, CE._log_negbin(k, S, lgk1, rate, size, 1)))
+    assert 0.15 < size < 0.25 and best == pytest.approx(-128.79, abs=0.01), (rate, size, best)
+    nb = k.size - 1
+    reading = fit_capture_reading(
+        sig,
+        k,
+        S,
+        obs,
+        np.zeros_like(k),
+        np.zeros(nb),
+        np.zeros(nb),
+        np.zeros(nb),
+        np.zeros(nb),
+        ref_id=np.zeros(k.size, np.int32),
+        boundary_conserved_share=np.zeros(nb),
+    )
+    _assert_flat(reading)
+    assert reading.reason == _ONE_BACKGROUND
+
+
+def test_the_backgrounds_rate_is_solved_however_far_from_the_pooled_rate():
+    """At a fixed dispersion the rate's score falls as the rate rises, so its root is bracketed and found: two
+    fragments on a thousandth of a unit beside an empty million units, at dispersion 1, put the rate at 500, twenty
+    units of log rate above the pooled 2e-6."""
+    from rigel.native import negbin_profile
+
+    k, S, w = np.array([0.0, 2.0]), np.array([1.0e6, 1.0e-3]), np.ones(2)
+    lgk1 = np.array([0.0, math.lgamma(3.0)])
+    c_cal, c_land = CONSTANTS.calibration, CONSTANTS.landscape
+    ll, rate = negbin_profile(
+        k,
+        S,
+        w,
+        lgk1,
+        2.0,
+        float(S.sum()),
+        1.0,
+        float(c_cal.rate_log_floor),
+        int(c_land.capture_background_newton_steps),
+        float(c_land.capture_background_newton_tol),
+        1,
+    )
+    mean = rate * S
+    score = float(np.sum(k - (k + 1.0) * mean / (1.0 + mean)))
+    assert abs(score) < 1e-6 and rate == pytest.approx(500.0, rel=0.01), (rate, score, ll)
 
 
 def test_too_little_genic_gdna_reads_flat():
@@ -469,6 +549,47 @@ def test_the_visibility_weight_is_the_chance_of_two_fragments_at_the_typical_cou
     # no reads at all, and no gDNA where the reads are
     assert CE._visibility_weight(genic, count, opp, np.zeros(7)) == 0.0
     assert CE._visibility_weight(genic, np.zeros(7), opp, obs) == 0.0
+
+
+def test_a_rejected_observation_moves_no_published_number():
+    """An object whose variance is not finite is rejected: it trains nothing and reads 1. It must not move a library
+    weight either. A rejected intron holding ten million fragments, booked empty or half gDNA, and a rejected exon
+    holding a thousand or a billion fragments of RNA, leave every published number where it was."""
+    lib = _capture_library(rate=0.0003)
+    intron, exon = np.flatnonzero(lib.intron)[0], np.flatnonzero(lib.exon & ~lib.captured_region)[0]
+    var = lib.var_region.copy()
+    var[[intron, exon]] = np.inf
+
+    def read(intron_booked: float, exon_rna: float) -> CaptureReading:
+        count, obs = lib.count_region.copy(), lib.obs_region.copy()
+        count[intron], obs[intron] = intron_booked, 1.0e7
+        count[exon], obs[exon] = 1.0, 1.0 + exon_rna
+        return lib.replace(count_region=count, obs_region=obs, var_region=var).read()
+
+    base = read(0.0, 1.0e3)
+    assert 0.0 < base.weight < 1.0 and base.efficiency_region[[intron, exon]].tolist() == [1.0, 1.0]
+    for other in (read(5.0e6, 1.0e3), read(0.0, 1.0e9), read(5.0e6, 1.0e9)):
+        assert _scalars(other) == _scalars(base)
+        np.testing.assert_array_equal(other.efficiency_region, base.efficiency_region)
+        np.testing.assert_array_equal(other.efficiency_boundary, base.efficiency_boundary)
+
+
+def test_the_saturated_level_is_finite_at_any_efficiency():
+    """The saturated level averages the log efficiencies by the captured gDNA each object stands for, ``S (c − 1)``,
+    a weight that overflows a double long before the log does. One object at 1e305 is its own average; two objects
+    at 1e300 and 1e305 on equal opportunity average at the larger to one part in 1e5."""
+    genic = np.ones(2, bool)
+    assert CE._saturated(np.array([1.0e5, 0.0]), np.array([1.0e305, 1.0]), genic) == pytest.approx(
+        1.0e305, rel=1e-9
+    )
+    two = CE._saturated(np.full(2, 1.0e5), np.array([1.0e300, 1.0e305]), genic)
+    assert math.isfinite(two) and math.log(two) == pytest.approx(math.log(1.0e305), abs=2e-4)
+    # an ordinary case is the weighted mean it always was
+    S, c = np.array([10.0, 30.0, 5.0]), np.array([3.0, 9.0, 1.0])
+    weight = S * (c - 1.0)
+    assert CE._saturated(S, c, np.ones(3, bool)) == pytest.approx(
+        math.exp(float(np.dot(weight, np.log(c)) / weight.sum())), rel=1e-12
+    )
 
 
 def test_a_library_at_trace_depth_claims_no_capture():

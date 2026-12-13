@@ -569,10 +569,11 @@ def _junction_prices(
     carries half a fragment of intron; where capture adds over bases, that is the two boundaries less the intron
     pieces beside them.
 
-    The price is at least 0 and at most the larger of ``junction_cap`` and the best object the junction touches (its
-    two pieces and two boundaries). A fragment binds its best single probe part, so it is captured no more than one
-    inside a fully captured piece; without the cap, probes tiled to the exons' edges would count the exon's capture
-    about twice. The cap lets a probe spanning the junction (one part for spliced RNA, two for gDNA) out-capture every
+    The price is at least the least-captured object the junction touches (its two pieces and two boundaries) and at
+    most the larger of ``junction_cap`` and the best of them. A fragment binds its best single probe part, so it is
+    captured no more than one inside a fully captured piece; without the cap, probes tiled to the exons' edges would
+    count the exon's capture about twice. The cap lets a probe spanning the junction (one part for spliced RNA, two for
+    gDNA) out-capture every
     gDNA object beside it; the best-object term lets a junction beside a stronger probe reach that object's level.
     The cap is the library's (:func:`fit_junction_cap`); every other term is the junction's own.
 
@@ -586,8 +587,14 @@ def _junction_prices(
 def _junction_parts(
     A, B, right_of, c_region, c_boundary, gdna_contained
 ) -> tuple[np.ndarray, np.ndarray]:
-    """``(summed, best)``: conservation's price at the junction between pieces ``A`` and ``B``, floored at 0, and the
-    best object the junction touches. :func:`_junction_prices` is ``min(summed, max(cap, best))``."""
+    """``(summed, best)``: conservation's price at the junction between pieces ``A`` and ``B``, floored at the
+    least-captured object the junction touches, and the best of them. :func:`_junction_prices` is
+    ``min(summed, max(cap, best))``.
+
+    The sum goes to zero or below where the intron pieces are captured more than the exons' edges. A junction's
+    fragment lies in its two exons and holds no intron, so it is priced no lower than the least of the four objects it
+    touches, its two pieces and its two boundaries: the floor scales with the field, and a place whose only cut is the
+    junction keeps a finite weight."""
     junction_lo, junction_hi = right_of[A], right_of[B - 1]
     intron_lo, intron_hi = A + 1, B - 1
     # an intron piece too short to contain a gDNA fragment reads the boundary on its far side
@@ -599,13 +606,12 @@ def _junction_parts(
         c_region[intron_hi],
         c_boundary[right_of[intron_hi - 1]],
     )
+    touched = [c_region[A], c_region[B], c_boundary[junction_lo], c_boundary[junction_hi]]
     summed = np.maximum(
-        c_boundary[junction_lo] + c_boundary[junction_hi] - 0.5 * (c_intron_lo + c_intron_hi), 0.0
+        c_boundary[junction_lo] + c_boundary[junction_hi] - 0.5 * (c_intron_lo + c_intron_hi),
+        np.minimum.reduce(touched),
     )
-    best = np.maximum.reduce(
-        [c_region[A], c_region[B], c_boundary[junction_lo], c_boundary[junction_hi]]
-    )
-    return summed, best
+    return summed, np.maximum.reduce(touched)
 
 
 def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -> float:

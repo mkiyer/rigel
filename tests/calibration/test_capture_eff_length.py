@@ -500,10 +500,11 @@ def test_a_junction_is_captured_no_more_than_a_fully_captured_piece(multiexon_in
     assert np.all(eff <= fl * (1.0 + 1e-12))
 
 
-def test_a_junction_the_introns_out_capture_prices_at_zero_never_below(multiexon_index):
+def test_a_junction_the_introns_out_capture_prices_at_the_least_object_it_touches(multiexon_index):
     """Conservation takes the intron pieces' capture off the two boundaries', and where the introns are captured and
     the exons' edges are not it would go negative: every exon and boundary at 1 and every intron at 10 gives
-    ``1 + 1 − 10``. A yield is not negative, so the junction prices at 0 and the annotated RNA reads its exons alone.
+    ``1 + 1 − 10``. A junction's fragment holds no intron, so it prices at the least object it touches, 1, and the
+    annotated RNA reads every exon and junction at 1.
     """
     idx = multiexon_index
     ra = RegionArrays.from_index(idx)
@@ -516,7 +517,7 @@ def test_a_junction_the_introns_out_capture_prices_at_zero_never_below(multiexon
     eff = _lengths(
         _cal(ra, c, 1e-3, boundary=np.ones(ne), saturation=10.0), ra, idx, fl, _one_law(PMF)
     )
-    assert eff[m] == pytest.approx(_annotated_length(fl[m], [1.0] * 6, [0.0] * 5), rel=1e-12)
+    assert eff[m] == pytest.approx(_annotated_length(fl[m], [1.0] * 6, [1.0] * 5), rel=1e-12)
 
 
 def _annotated_length(fl_m: float, exon_levels, junction_prices) -> float:
@@ -1353,6 +1354,41 @@ def _place_weights(idx, ra, cal, pmf, junction_cap, t: int) -> tuple[np.ndarray,
         sj_high_boundary=sj_high_boundary,
     )
     return np.exp(np.asarray(log_w, dtype=np.float64)), np.asarray(f)
+
+
+def test_a_junction_is_priced_no_lower_than_the_least_object_it_touches():
+    """Conservation's sum, the two boundaries less half the intron pieces beside them, goes to zero or below where the
+    intron is captured more than the exons' edges. A junction's fragment lies in its two exons, so its price is held
+    at the least-captured of the four objects it touches (its two exon pieces and its two boundaries), never at zero:
+    a place whose only cut is that junction keeps a finite weight. Where the sum is above that floor it is the sum."""
+    from rigel.calibration.capture_eff_length import _junction_parts, _junction_prices
+
+    A, B, right_of = np.array([0]), np.array([2]), np.array([0, 1])
+    contained = np.ones(3)
+    c_boundary = np.array([1.0, 1.0])
+    # an exon, an intron ten times as captured, an exon: 1 + 1 − ½ (10 + 10) is below zero
+    summed, best = _junction_parts(
+        A, B, right_of, np.array([1.0, 10.0, 1.0]), c_boundary, contained
+    )
+    assert summed.tolist() == [1.0] and best.tolist() == [1.0]
+    price, crossing = _junction_prices(
+        A, B, right_of, np.array([1.0, 10.0, 1.0]), c_boundary, contained, 1.0
+    )
+    assert (
+        price.tolist() == [1.0]
+        and crossing.tolist() == [1.0]
+        and np.all(np.isfinite(np.log(price)))
+    )
+    # the floor scales with the field: every object a thousandth as captured prices the junction a thousandth
+    scaled, _ = _junction_parts(
+        A, B, right_of, 1e-3 * np.array([1.0, 10.0, 1.0]), 1e-3 * c_boundary, contained
+    )
+    assert scaled[0] == pytest.approx(1e-3, rel=1e-12)
+    # above the floor the sum stands: boundaries at 6 and 8 beside an intron at 2 give 6 + 8 − 2 = 12
+    above, _ = _junction_parts(
+        A, B, right_of, np.array([5.0, 2.0, 7.0]), np.array([6.0, 8.0]), contained
+    )
+    assert above.tolist() == [12.0]
 
 
 def test_a_template_with_no_junction_prices_every_cut_at_its_own_boundary(multiexon_index):

@@ -44,6 +44,7 @@ BROKEN = {
         "capture_fit_max_steps": 1,
         "capture_level_grid_points": 1,
         "capture_background_max_log_dispersion": -10.0,
+        "capture_background_scan_step": 0.0,
         "capture_background_newton_steps": 0,
         "capture_background_newton_tol": 0.0,
     },
