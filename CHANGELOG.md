@@ -89,39 +89,75 @@ are unchanged.
   variance floor: 187 lines of `src/` out and 177 in. The θ window's ends are found on the binomial itself, by
   bisection. Three kernel constants are added (the edge a strand probability is held inside, the bisection count and
   the window's least span) and one is removed.
-- **Measured on 82 simulated libraries, pinned and fractional, in fragments,** each beside the tree it starts from on
-  the same reads:
-  - *Stranded capture ON, 33 libraries.* Gene absolute error is 1,583,624 where it was 1,953,496, and transcript
-    absolute error 14,286,023 where it was 15,677,027. The gDNA pool's signed error, summed, is −17,967 where it was
-    −54,689: the gDNA booked rises on 29 libraries and falls on 2, by at most 528 fragments.
-  - *The 50-gene panel at 5 % gDNA.* Annotated RNA called nascent falls from 371,880 fragments to 32,553, gene error
-    from 384,830 to 52,096 and transcript error from 1,898,769 to 344,218.
-  - *Stranded capture OFF, 19 libraries.* Gene error is 237,285 where it was 236,501, and transcript error 1,803,919
-    where it was 1,786,965. The gDNA booked rises on 18 libraries and falls on none.
-  - *Unstranded, 30 libraries.* The strand term is flat at a sense fraction of ½. No gDNA pool moves by more than 13
-    fragments.
+- **Measured on 82 simulated libraries, pinned and fractional, in fragments,** beside main with #117 (`21c22df8`) on
+  the same reads (Armis2's draw; the 10- and 50-gene panels, the 0.3 % and 0.5 % gDNA rows and the uneven-gDNA control
+  are the laptop's reads):
+  - *Stranded capture ON, 33 libraries.* Gene absolute error is 1,552,241 where it was 1,870,542, and transcript
+    absolute error 14,467,993 where it was 15,431,525. The gDNA pool's signed error, summed, is −14,531 where it was
+    −54,459: the gDNA booked rises on 29 libraries and falls on 2, by at most 594 fragments.
+  - *The 50-gene panel at 5 % gDNA.* The nascent pool's error goes from +298,453 fragments to −1,882 and the annotated
+    pool's from −295,803 to −3,861; gene error falls from 314,530 to 19,084 and transcript error from 1,530,413 to
+    420,095.
+  - *Stranded capture OFF, 19 libraries.* Gene error is 219,006 where it was 218,673, and transcript error 1,760,854
+    where it was 1,740,228. The gDNA booked rises on 18 libraries and falls on none.
+  - *Unstranded, 30 libraries.* The strand term is flat at a sense fraction of ½. No gDNA pool moves by more than 22
+    fragments; gene error moves by +58 and transcript error by +3,627 in sum.
 - **Its costs,** stated in `docs/MANUAL.md`:
-  - under stranded capture at low gDNA the isoform split is worse. Of 10 million fragments, transcript error at 1 %
-    gDNA is 839,497 where it was 675,292, and at 0.5 % gDNA 1,192,064 where it was 1,073,322; gene error there moves
-    by +421 and +3,100. On the junction-probe test panel at 5 % gDNA, of 1.17 million, transcript error is 291,513
-    where it was 236,264;
-  - at 5 % gDNA under stranded capture, gene error is 5,145 fragments higher on the simulator's alignments (56,174)
-    and 5,649 higher on STAR's (114,185), and transcript error 18,649 and 34,565 higher;
-  - with no gDNA in the library, the gDNA booked falsely is 248 fragments under capture where it was 201, 539 without
-    capture where it was 324, and 3,386 on STAR's alignments without capture where it was 2,691;
-  - calibration takes longer. Alone, back to back on one node at 12 threads, on libraries of 10 million fragments at
-    5 % gDNA: 30.0 s where it took 26.2 s stranded under capture, 14.8 s where it took 11.5 s stranded without
-    capture, and 43.2 s where it took 39.0 s unstranded under capture.
-- **Calibration against the oracle, per object** (`calibration_vs_oracle.py`, the ladder on Armis2). Bar 1's stranded
-  capture-ON 5 % row is 9.69 % of the library's gDNA above chance where the same reads read 9.33 % (83,320 fragments
-  where they read 81,500: 5,762 more booked over, 3,942 fewer booked under). The other stranded rows at 5 % gDNA and
-  above move by −1,062 to +345 fragments, and the two stranded libraries with no gDNA book 1,714 and 770 fragments
-  per object where they booked 1,082 and 492. The unstranded rows do not move.
-- **Real libraries, calibration only** (Armis2). The capture weight on the VCaP mix at 10 % depth is 0.90 where it was
-  0.68, and 1.00 at full depth as before. Eight cfRNA capture libraries read 0.01 to 0.11 where they read 0.00 to
-  0.04, and the three with the most unspliced signal read 1.00 as before. K562 total RNA, which is not captured,
-  reads 0.08 at 2 million pairs (was 0.07) and 0.62 at 81 million (was 0.69): the reader's false capture on a deep
-  uncaptured library is not this change's to fix, and it stands before 0.8.3.
+  - under stranded capture at low gDNA the isoform split is worse (#135). Of 10 million fragments, transcript error at
+    1 % gDNA is 902,602 where it was 714,220, and at 0.5 % gDNA 1,254,383 where it was 1,131,948; gene error there
+    moves by +672 and +2,285. On the junction-probe test panel at 5 % gDNA, of 1.17 million, transcript error is
+    300,478 where it was 249,873;
+  - at 5 % gDNA under stranded capture, gene error is 6,454 fragments higher on the simulator's alignments (58,567)
+    and 10,300 higher on STAR's (113,210), and transcript error 35,378 and 28,434 higher;
+  - with no gDNA in the library, the gDNA booked falsely is 188 fragments under capture where it was 158, 561 without
+    capture where it was 326, and 3,696 on STAR's alignments without capture where it was 3,032;
+  - calibration takes longer (#134). Alone, back to back on one node at 12 threads, on libraries of 10 million fragments
+    at 5 % gDNA, measured on 2026-12-12 before #117: 30.0 s where it took 26.2 s stranded under capture, 14.8 s where
+    it took 11.5 s stranded without capture, and 43.2 s where it took 39.0 s unstranded under capture.
+- **Calibration against the oracle, per object** (`calibration_vs_oracle.py`, the ladder on Armis2 at index format 14).
+  Bar 1's stranded capture-ON 5 % row is 10.23 % of the library's gDNA above chance where main reads 9.79 % (86,864
+  fragments where it reads 84,646: 6,231 more booked over, 4,012 fewer booked under). The other stranded rows at 5 %
+  gDNA and above move by −1,052 to +551 fragments, and the two stranded libraries with no gDNA book 1,780 and 600
+  fragments per object where they booked 1,136 and 382. The unstranded rows do not move.
+- **Real libraries, calibration only** (Armis2, index format 14, with the reader's fixes below, which moved no weight
+  before #117). The capture weight on the VCaP mix is 0.006 at 1 % depth where main reads 0.000, 0.90 at 10 % where
+  it reads 0.68, and 1.00 at full depth as before. Eight cfRNA capture libraries read 0.01 to 0.11 where they read
+  0.00 to 0.04; of the three with the most unspliced signal, two read 1.00 as before and the third was still running
+  at landing (1.00 on main). K562 total RNA, which is not captured, reads 0.07 at 2 million pairs as on main; at 81
+  million pairs it read 0.62 before #117 (0.69 without the binomial) and was still queued at landing. The reader's
+  false capture on a deep uncaptured library is not this change's to fix, and it stands before 0.8.3 (#121).
+
+### The capture reader: defects found by review, fixed (#126, #127, #128, #109)
+
+Two outside reviews of the capture reader (2026-12-13) reproduced on this tree; every finding is tracked in #137.
+These are the defects that need no change of design; the reader's law and its library weights are not changed here
+and still block 0.8.3 (#121, #123, #124, #125).
+
+- **A rejected object moves no other** (#126). An object the reader rejects (a variance that is not finite, no
+  opportunity) read 1 but still entered both library weights. On a test library, changing one rejected intron's booked
+  count moved `gdna_capture_weight` from 0.0009 to 1.0 and another exon's efficiency from 1.00 to 56.5. Both weights are
+  now read on the objects the readout supports. A gDNA count above the fragments it was split from is rejected too.
+- **The library test's rival is found** (#127). The single freely dispersed background was searched inside a bound set
+  by a moment estimate, which one object of large opportunity can make zero. On a 101-region library the search returned
+  a Poisson scoring −211.2 where a dispersed background scores −128.8, above the two regimes' −147.0, and the reader
+  read capture at a weight of 1. The free background's dispersion is now searched over its whole range, and the rate at
+  each dispersion is solved by a bracketed root instead of 15 unit-held Newton steps, which stopped short of a root 20
+  units of log rate away.
+- **A junction is priced no lower than the least object it touches** (#109, defect 3). Conservation's sum went to zero
+  where the introns are captured more than the exons' edges, and a multimapper's place on such a junction weighed
+  minus infinity. This floor was measured on 2026-12-11 and dropped: it moved 138,925 fragments of annotated RNA to
+  nascent RNA on the 50-gene panel, in one gene whose junction prices and exon readings were out of balance. The
+  binomial strand term (above) removed that imbalance, and the floor now moves no pool on that panel, so it is taken
+  here. Keeping it is the owner's call; removing it is one function.
+- **The saturated level is computed in logs** (#128), and no longer overflows at an extreme efficiency.
+- **Measured on 82 simulated libraries, pinned and fractional, in fragments,** against the binomial strand term on main
+  (`8b65f1e7`) on the same reads, all four fixes together: no capture weight moves by 0.001 and no gDNA pool by more
+  than 12 fragments; gene error moves by +21 in sum over all libraries and transcript error by +5,134, at most +3,785
+  on one (a 50 % gDNA fragment-length panel without capture, whose pools and gene error do not move). Measured one
+  mechanism at a time before #117, the junction floor alone moved no weight or junction cap, no gDNA pool by more than
+  69 fragments, gene error by +203 in sum and transcript error by −1,996; the 50-gene panel's pools moved by at most
+  1 fragment. On sixteen real libraries before #117, calibration only, the four fixes moved no capture weight in its
+  fourth decimal.
 
 ### Performance & deep-library memory
 

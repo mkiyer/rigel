@@ -247,7 +247,7 @@ is fixed at one reference composition: the precision then belongs to the referen
 was `−(u₊ − np)²/(2n p_ref(1−p_ref))` with the reference the slot's incoming belief, all gDNA where both strands may
 hold RNA. There, at `κ = 0.99`, it charged a cell of split 0.98 against an observed 0.99 a sixteenth of what the
 binomial charges, so deep strand counts were held looser than they are. The binomial alone took the 50-gene panel's
-gene error from 384,830 fragments to 52,096.
+gene error from 314,530 fragments to 19,084 (384,830 to 52,096 before issue #117).
 
 **an-imputation-must-cost-something-every-hop.** Charge every hop a variance for its premise that does not shrink with
 depth, and split a message layer's error by whether the destination had its own evidence.

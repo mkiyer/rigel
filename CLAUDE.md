@@ -53,11 +53,7 @@ Main also holds, unreleased (origin/main `ca36f021`, 2026-12-10):
   neighbour, and two library weights temper every departure. The Poisson-mixture NPMLE solver, the within-locus
   exon-against-intron gate, the second boundary fit and the intron-median baseline are deleted. The junction rule, the
   junction cap fit and the length tables are unchanged (`docs/DESIGN.md` §7.2, `docs/EQUATIONS.md` §11);
-- the crash fix of issue #111, and a cleanup that moved no number (issues #116, #80, #81);
-- **calibration's strand term is the binomial** of a slot's two strand counts (2026-12-12; `docs/EQUATIONS.md` §5.1).
-  It was a Gaussian with its variance fixed at one composition. On the stranded capture-ON libraries gene error falls
-  370,000 fragments, 333,000 of them on the 50-gene panel; transcripts at 0.5 % and 1 % gDNA under capture pay
-  119,000 and 164,000.
+- the crash fix of issue #111, and a cleanup that moved no number (issues #116, #80, #81).
 
 Main also holds, unreleased (`2528b459`, 2026-12-12), **the short-anchor rule of issue #117**:
 - A spliced alignment whose blocks past an annotated junction all lie within the junction's microhomology (the bases
@@ -68,18 +64,35 @@ Main also holds, unreleased (`2528b459`, 2026-12-12), **the short-anchor rule of
 - At 5 % gDNA it raises calibration's bar 1 by 0.36–0.47 points on the simulator's alignments, stated in
   `docs/MANUAL.md` (issue #120).
 
-Bar 1's stranded capture-ON 5 % row ships stated. On the Armis2 ladder it reads 9.33 % before the binomial and issue
-#117, 9.69 % with the binomial alone and 9.79 % with #117 alone (9.29 % on the laptop's draw; 0.8.0: 9.17 %). The
-next release is 0.8.3, and it depends on this reader (the owner, 2026-12-10). Before its tag:
-- the reader stands down on a deep uncaptured library: K562 at 81 million pairs reads a capture weight of 0.62, and
-  one object carries each of the two library numbers behind it (issue #118; `docs/ROADMAP.md`);
+Main also holds, unreleased (2026-12-13, on `21c22df8`):
+- **calibration's strand term is the binomial** of a slot's two strand counts (`docs/EQUATIONS.md` §5.1). It was a
+  Gaussian with its variance fixed at one composition. On the stranded capture-ON libraries gene error falls 318,000
+  fragments, 295,000 of them on the 50-gene panel; transcripts at 0.5 % and 1 % gDNA under capture pay 122,000 and
+  188,000;
+- **four defects of the capture reader that two outside reviews found** (issues #126, #127, #128, #109): a rejected
+  object moves no library weight, the library test's rival is found, the saturated level is computed in logs, and a
+  junction is priced no lower than the least object it touches. That junction floor was dropped on 2026-12-11, when it
+  cost 138,925 fragments on the 50-gene panel; with the binomial it moves no pool there, and keeping it is the owner's
+  call. On the 82 simulated libraries the four move no capture weight by 0.001.
+
+Bar 1's stranded capture-ON 5 % row ships stated, at 10.23 % on the Armis2 ladder: 86,864 fragments of per-object
+error, where main without the binomial reads 9.79 % (84,646; 0.8.0: 9.17 % on another draw). The next release is
+0.8.3, and it depends on this reader (the owner, 2026-12-10). Before its tag:
+- the reader stands down on a deep uncaptured library: K562 at 81 million pairs read a capture weight of 0.62 before
+  issue #117 (not yet measured since), and one object carries each of the two library numbers behind it (issue #121;
+  `docs/ROADMAP.md`);
+- the reader's law, after two outside reviews (2026-12-13; issues #123 to #125), chosen by one measurement under a
+  rule fixed beforehand; ribosomal RNA's gene models (issue #122); the solve's lattice at deep objects (issue #129).
+  Every finding of the reviews is tracked in issue #137;
 - the reader's fit: its row work is native and threaded, and calibration takes 6.0 s at 12 threads on a
   10-million-fragment library under capture (1.7 s with the previous reader) and 75 s on the VCaP mix (47 s); what is
   left is its EM step count, a change that moves the readings. The binomial strand term adds 11 % to 28 % to
-  calibration at 12 threads (Armis2, back to back), which a faster window search can take back;
+  calibration at 12 threads (Armis2, back to back, before #117), which a faster window search can take back (issue
+  #134);
 - the x86 suite on the release commit. The reader's weights on the VCaP mix by depth and on eleven cfRNA capture
   libraries are measured (`docs/ROADMAP.md`); no real library is scored against truth;
-- `docs/MANUAL.md`'s limitations measured again on the release tree, and the ladder report against 0.8.2.
+- `docs/MANUAL.md`'s limitations measured again on the release tree, bars 3 and 5 measured (issue #131), and the
+  ladder report against 0.8.2.
 
 An accuracy number is reported in fragments, never as a percent of a previous version: each pool's signed error, then
 gene absolute error, then transcript absolute error (the owner, 2026-12-10; `docs/SUCCESS.md`). The assessment and the
@@ -90,7 +103,7 @@ order of work are in `docs/ROADMAP.md`, at its top and under Next.
 The full 0.8.0 development and validation history lives in `docs/ROADMAP.md` (and release notes in `CHANGELOG.md`).
 - **Every error is read per object** (the owner, 2026-11-21): Σ|estimate − truth| over objects, never a library net
   (`docs/SUCCESS.md`). Bar 5 holds on every in-scope row; bar 1 holds on every row except stranded capture ON at 5 %
-  gDNA (`9.69 %`, issue #91), which ships stated.
+  gDNA (`10.23 %`, issue #91), which ships stated.
 - **No session has a pass bar:** each improves the current state, and what is left ships stated in `docs/MANUAL.md`.
   One `src/` writer at a time, in the main checkout.
 - The **capture reader** is developed together with the owner. Its working memory is `docs/dev/CAPTURE_IDEAS.md`.
@@ -188,9 +201,9 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-**The working-tree baseline is 5,058 passed, 0 failed, 0 skipped, 5,058 collected on x86-64** (full suite,
-2026-12-12, main `2528b459` on Armis2). **On Apple Silicon it was 4,717 passed, 72 skipped, 4,789 collected** on
-2026-12-03, before 197 tests were added; re-derive it on the Mac. The E-step's lane kernel exists only on x86,
+**The working-tree baseline is 5,074 passed, 0 failed, 0 skipped, 5,074 collected on x86-64** (full suite,
+2026-12-13, on Armis2). **On Apple Silicon it was 4,717 passed, 72 skipped, 4,789 collected** on 2026-12-03, before
+213 tests were added; re-derive it on the Mac. The E-step's lane kernel exists only on x86,
 so `tests/test_em_lanes.py` runs its width cases there and skips them on arm64. The adaptive quadrature comparisons
 emit three SciPy roundoff warnings, and the simulator's sharded tests can add fork DeprecationWarnings when a thread is
 alive. Any failure, or any other skip count, is a regression.

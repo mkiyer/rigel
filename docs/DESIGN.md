@@ -725,7 +725,7 @@ run after calibration's final sweep, on its counts and never back into them) is 
      at 0.3 %–0.5 %) and degraded real stranded VCaP at 10 %.
 4. **The library weights.** Every departure is raised to one power, `gdna_capture_weight` in `[0, 1]`, the product
    of two library readings. Both are continuous, and they temper only an object its own evidence moved: neither moves
-   an object that reads 1.
+   an object that reads 1. Both are read on the objects the readout supports, so a rejected object moves no other.
    - *Is gDNA measurable where the reads are?* The chance that a genic region at the library's typical gDNA count
      shows two gDNA fragments, each region weighted by the unspliced fragments it holds. It carries the release ruling
      of 2026-11-14: right wherever gDNA is easy to see (5 % and above), and shrinking smoothly toward flat `1` where
@@ -788,25 +788,29 @@ run after calibration's final sweep, on its counts and never back into them) is 
 **Where it stands down.** Each is stated in `MANUAL.md`, in fragments.
 
 - *No gDNA, no capture reading* (ruled, above). With too little genic gDNA to fit a background, or none measurable
-  where the reads are, the weight is 0. On the simulated libraries it is 0.000 at 0 % gDNA, 0.005 at 0.1 %, 0.95 at
+  where the reads are, the weight is 0. On the simulated libraries it is 0.000 at 0 % gDNA, 0.005 at 0.1 %, 0.96 at
   0.3 % and 1.00 from 0.5 %. Transcripts under capture are then as wrong as with no capture model, and genes hold.
   Across the `0.3 %–1 %` band, where the weight has risen while an exon still carries a fragment or two of gDNA,
   genes and pools gain while per-isoform transcript splits pay (issue #83).
 - *Uncaptured libraries.* With every read at its true place, the simulated libraries without capture read at a weight
-  of 0.000 to 0.001, the uneven-gDNA control at 5 % gDNA at 0.06 and at 25 % at 0.000. On STAR's alignments of the
-  stranded libraries without capture the weight is 0.000 at no gDNA, 0.052 at 5 %, 0.011 at 50 % and 0.001 at 98 %.
+  of 0.000 to 0.019, except three: 0.051 and 0.075 at 5 % gDNA stranded (the ladder and the test chromosome) and 0.055
+  on an unstranded fragment-length panel at 50 %. Those three read 0.000 to 0.002 before issue #117 and read the same
+  on main without the binomial; how #117 raises them is not yet traced. The uneven-gDNA control reads 0.000 at 5 % and
+  25 % gDNA. On STAR's alignments of the stranded libraries without capture the weight is 0.001 at no gDNA, 0.067 at
+  5 %, 0.019 at 50 % and 0.001 at 98 %.
   Uneven gDNA under capture is not separated from capture: an object's gDNA density is the product of its copy
   number and its capture efficiency (ruled 2026-12-07: it ships stated, and genes must hold).
 - *Small and unusual panels.* A panel whose targets hold under half of the library's RNA is read at a reduced weight:
-  the simulated 10-gene panel reads at 0.61, and the 50-gene panel at 1.00. A panel whose baits lie only in introns
+  the simulated 10-gene panel reads at 0.64, and the 50-gene panel at 1.00. A panel whose baits lie only in introns
   reads low for the same reason, since the RNA share is counted on exons.
 - *Unannotated transcription*: RNA the annotation does not explain is booked as gDNA and, where dense, can read as
   capture; on stranded libraries locks read their strands (§5.3) to remove the one-strand part, while balanced or
   unstranded unannotated RNA remains (issue #1). Whether off-target cDNA depletes as gDNA does remains untested
   (issue #46).
 - *Real data* (calibration only, no truth; `ROADMAP.md`). The VCaP mix reads 0.006, 0.90 and 1.00 at 1 %, 10 % and
-  full depth, and eight of eleven cfRNA capture libraries read 0.01 to 0.11. Deep K562, which is not captured, reads
-  0.62 at 81 million pairs: the reader does not yet stand down on a deep uncaptured library (issue #118).
+  full depth, and eight of eleven cfRNA capture libraries read 0.01 to 0.11. Deep K562, which is not captured, read
+  0.62 at 81 million pairs before issue #117: the reader does not yet stand down on a deep uncaptured library (issue
+  #121).
 
 ### 7.3 The result
 

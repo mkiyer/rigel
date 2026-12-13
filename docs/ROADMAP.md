@@ -4,19 +4,21 @@ The tool's state in one paragraph, the claims that still hold with the instrumen
 next steps. Every open problem's substance is in its GitHub issue (https://github.com/mkiyer/rigel/issues); how
 performance is judged is `SUCCESS.md`; the changelog is git.
 
-## Main, 2026-12-12: toward 0.8.3
+## Main, 2026-12-13: toward 0.8.3
 
-Main (`2528b459`) holds, unreleased on top of 0.8.2: a deep library's memory (issue #39), the fixes of a full code
-review (issues #93–#115), the crash fix of issue #111, a cleanup that moved no number (issues #116, #80, #81), the
-capture reader of issue #118, and the short-anchor rule of issue #117.
+Main holds, unreleased on top of 0.8.2: a deep library's memory (issue #39), the fixes of a full code review (issues
+#93–#115), the crash fix of issue #111, a cleanup that moved no number (issues #116, #80, #81), the capture reader of
+issue #118, the short-anchor rule of issue #117, calibration's binomial strand term, and four defects of the reader
+that two outside reviews found (issues #126, #127, #128, #109). Every number below is Armis2's draw on this tree
+unless it says otherwise.
 
 The reader (2026-12-10; `DESIGN.md` §7.2, `EQUATIONS.md` §11) replaces the one of issue #92, which decided once for the
 whole library and missed small and scarce panels. It fits the library's genic gDNA as two regimes, an uncaptured
 background and captured levels above it, and reads each region and boundary from its own gDNA count against them. No
 object borrows from a neighbour. Two library weights temper every departure: whether gDNA is measurable where the reads
 are, and whether the capture the gDNA claims accounts for the library's RNA. The junction rule, the junction cap fit
-and the length tables are unchanged. The reader runs after calibration's last sweep, so calibration's counts do not
-move, and bar 1's stranded capture-ON 5 % row is as stated, 9.29 %.
+and the length tables are unchanged. The reader runs after calibration's last sweep, so calibration's counts did not
+move: bar 1's stranded capture-ON 5 % row read 9.29 % on the laptop's draw then. It reads 10.23 % on this tree.
 
 Measured on 55 simulated libraries, pinned and fractional, in fragments, against the reader it replaces:
 - On 53 libraries the two agree: no gDNA pool total moves by more than 1,000 fragments.
@@ -34,33 +36,42 @@ Measured on 55 simulated libraries, pinned and fractional, in fragments, against
 
 Neither reader touches the largest errors on these libraries: the gDNA pool's deficit on unstranded capture ON, the
 deferred stratum (131,000 to 876,000 fragments a library); the gDNA pool's deficit on STAR's alignments without capture
-at 50 % and 98 % gDNA (80,000 and 144,000); annotated RNA called nascent on the 50-gene panel (370,000, one gene),
-which the strand term below takes to 33,000; and gene error under capture with no gDNA to read it by (201,000 to
-294,000 a library).
+at 50 % and 98 % gDNA (80,000 and 144,000); annotated RNA called nascent on the 50-gene panel (370,000, one gene;
+298,000 with issue #117), which the strand term below takes to none; and gene error under capture with no gDNA to read
+it by (201,000 to 294,000 a library).
 
-**Calibration's strand term is the binomial (2026-12-12; `DESIGN.md` §5.4, `EQUATIONS.md` §5.1).** It was a Gaussian
+**Calibration's strand term is the binomial (2026-12-13; `DESIGN.md` §5.4, `EQUATIONS.md` §5.1).** It was a Gaussian
 whose variance was fixed at the slot's incoming belief, which held a stranded library's deep strand counts looser
-than they are where both strands may hold RNA. Measured on 82 simulated libraries, pinned and fractional, each beside
-the tree it starts from:
-- stranded capture ON, 33 libraries: gene error 1,583,624 (was 1,953,496), transcript error 14,286,023 (was
-  15,677,027), and the gDNA booked rises on 29 and falls on 2, by at most 528 fragments;
-- the 50-gene panel's annotated RNA called nascent falls from 371,880 fragments to 32,553, and its gene error from
-  384,830 to 52,096;
-- stranded capture OFF, 19 libraries: gene error 237,285 (was 236,501), transcript error 1,803,919 (was 1,786,965);
-  on the unstranded libraries no gDNA pool moves by more than 13 fragments (the solve is passed the measured sense
+than they are where both strands may hold RNA. Measured on 82 simulated libraries, pinned and fractional, beside main
+with issue #117 on the same reads:
+- stranded capture ON, 33 libraries: gene error 1,552,241 (was 1,870,542), transcript error 14,467,993 (was
+  15,431,525), and the gDNA booked rises on 29 and falls on 2, by at most 594 fragments;
+- the 50-gene panel's annotated RNA called nascent goes from 298,453 fragments to none (its nascent pool's error is
+  −1,882), and its gene error from 314,530 to 19,084;
+- stranded capture OFF, 19 libraries: gene error 219,006 (was 218,673), transcript error 1,760,854 (was 1,740,228);
+  on the unstranded libraries no gDNA pool moves by more than 22 fragments (the solve is passed the measured sense
   fraction, 0.4999 on one, where the strand channel is ruled dead);
-- its costs: transcript error at 1 % and 0.5 % gDNA under stranded capture is 164,205 and 118,742 fragments higher;
-  at 5 % gDNA gene error is 5,145 higher and bar 1's row reads 9.69 % on the Armis2 ladder, where the same reads
-  read 9.33 %; a library with no gDNA books up to 695 more fragments of it.
+- its costs: transcript error at 1 % and 0.5 % gDNA under stranded capture is 188,382 and 122,435 fragments higher;
+  at 5 % gDNA gene error is 6,454 higher and bar 1's row reads 10.23 % where the same reads read 9.79 %; a library
+  with no gDNA books up to 665 more fragments of it.
 
 Two other simplifications of the solve were measured beside it and refused (`DESIGN.md` §5.4).
 
-The reader on real libraries, calibration only (Armis2, 2026-12-12; issue #118). The VCaP mix reads a capture weight
-of 0.006 at 1 % depth, 0.90 at 10 % and 1.00 at full depth. Of eleven cfRNA capture libraries, three read 1.00 and
-eight 0.01 to 0.11. **Deep K562, which is not captured, does not stand down: its weight is 0.62 at 81 million pairs**
-(0.08 at 2 million). Fifteen regions hold 16.9 million of the 17.5 million fragments calibration books as gDNA there:
-the ribosomal DNA repeats and three mitochondrial genes, which stand tens of thousands of times above the background
-and read as a captured level. What ships stated is in `MANUAL.md`, Known limitations.
+**Four defects of the capture reader, fixed (2026-12-13; issues #126, #127, #128, #109).** Two outside reviews found
+them; none changes what the reader is. A rejected object no longer enters the library weights, the library test's
+rival background is searched over its whole range, the saturated level is computed in logs, and a junction is priced
+no lower than the least object it touches. That junction floor was measured on 2026-12-11 and dropped: it moved
+138,925 fragments of annotated RNA to nascent RNA on the 50-gene panel. With the binomial strand term it moves no pool
+there, and keeping it is the owner's call. Against the binomial on main, the four move no capture weight by 0.001 and
+no gDNA pool by more than 12 fragments; gene error moves by +21 and transcript error by +5,134 over the 82 libraries.
+
+The reader on real libraries, calibration only (Armis2, index format 14, 2026-12-13; issue #121). The VCaP mix reads a
+capture weight of 0.006 at 1 % depth, 0.90 at 10 % and 1.00 at full depth. Of eleven cfRNA capture libraries, eight read
+0.01 to 0.11 and three 1.00 (one of the three measured on main only). **Deep K562, which is not captured, does not stand
+down: its weight was 0.62 at 81 million pairs before issue #117** (the run on this tree was still queued at landing;
+0.07 at 2 million). Fifteen regions hold 16.9 million of the 17.5 million fragments calibration books as gDNA there: the
+ribosomal DNA repeats and three mitochondrial genes, which stand tens of thousands of times above the background and
+read as a captured level (issues #121, #122). What ships stated is in `MANUAL.md`, Known limitations.
 
 Issue #117's short-anchor rule (2026-12-12; `DESIGN.md` §3.1–§3.2, `EQUATIONS.md` §16.5) stops an aligner's splice
 from counting as certified RNA where the genome proves no splice:
@@ -268,26 +279,42 @@ fixed the conda build only.
 
 0.8.3 is the next release (the owner, 2026-12-07), and it depends on the capture reader of issue #118 (the owner,
 2026-12-10), which main holds. The reader's bar is the owner's (`DESIGN.md` §7.2): no catastrophic failure on any kind
-of library, genes held where gDNA is absent or scarce, simple and robust. Before 0.8.3 is tagged:
+of library, genes held where gDNA is absent or scarce, simple and robust. Two outside reviews of the reader
+(2026-12-13) are tracked finding by finding in issue #137. Before 0.8.3 is tagged:
 - the reader's fit (issue #118). Its row work runs natively on calibration's threads with the same numbers and steps,
   so calibration takes 6.0 s at 12 threads on the ladder's stranded capture-ON 5 % row (the fit in NumPy: 59 s; the
   previous reader: 1.7 s) and 75 s on the VCaP mix (526 s; 47 s). What is left is the step count, up to 2,853 steps to
   the tolerance, as the mixture over the captured levels converges linearly. An accelerated EM, or a direct solve of
   the mixture's weights at each step, would stop at another point within the tolerance, so it moves the readings: it
   is judged on the ladder against truth, and it is the owner's call. Neither is built or measured;
-- the strand term's time. Calibration alone, back to back on one Armis2 node at 12 threads, takes 30.0 s where it took
-  26.2 s on the ladder's stranded capture-ON 5 % row, 14.8 s where it took 11.5 s without capture and 43.2 s where it
-  took 39.0 s unstranded (one thread: 184 s against 153 s, 120 s against 85 s, 225 s against 202 s). The binomial
-  costs two logarithms a cell, and a strand-only row finds each end of its window by bisection. A closed-form start
-  for the window is a speed-up held to the tolerance, not a change of method;
-- the reader stands down on a deep uncaptured library (issue #118). On K562 at 81 million pairs it reads a weight of
-  0.62 (above). One object carries each of its two library numbers: an intron inside a ribosomal DNA repeat, with
-  9.5 million fragments all booked gDNA, supplies 58 % of the visibility's average, and one mitochondrial rRNA exon,
-  with 5.5 million RNA fragments and under one fragment booked gDNA, supplies 49 % of the RNA share's claim. The
-  library test passes without the fifteen largest regions. The fix is judged on K562 at both depths, the VCaP mix by
-  depth and the cfRNA libraries, with the simulated capture-OFF rows held at a weight of 0.00 to 0.06;
-- `MANUAL.md`'s known limitations are measured again on the release tree, and the changelog's numbers with them
-  (#117's were measured on Armis2 on 2026-12-12);
+- the strand term's time (issue #134). Calibration alone, back to back on one Armis2 node at 12 threads (2026-12-12,
+  before issue #117), takes 30.0 s where it took 26.2 s on the ladder's stranded capture-ON 5 % row, 14.8 s where it
+  took 11.5 s without capture and 43.2 s where it took 39.0 s unstranded (one thread: 184 s against 153 s, 120 s against
+  85 s, 225 s against 202 s). The binomial costs two logarithms a cell, and a strand-only row finds each end of its
+  window by bisection. A closed-form start for the window is a speed-up held to the tolerance, not a change of method;
+- the reader stands down on a deep uncaptured library (issue #121). On K562 at 81 million pairs it read a weight of 0.62
+  before issue #117 (above), measured with the binomial. One object carries each of its two library numbers: an intron
+  inside a ribosomal DNA repeat, with 9.5 million fragments all booked gDNA, supplies 58 % of the visibility's average,
+  and one mitochondrial rRNA exon, with 5.5 million RNA fragments and under one fragment booked gDNA, supplies 49 % of
+  the RNA share's claim. The library test passes without the fifteen largest regions. The fix is judged on K562 at both
+  depths, the VCaP mix by depth and the cfRNA libraries, with the simulated capture-OFF rows held at their weights on
+  this tree, 0.000 to 0.075;
+- the reader's law, after two outside reviews (2026-12-13). Both hold the release for it and keep the binomial strand
+  term. What they found in the law: it trains on shrunk counts, which is no likelihood (issue #123); its fit is not an
+  EM (the levels move each step and the score can fall), and the answer moves with the number of levels (issue #124); an
+  object above the levels' top reads 1 (issue #125); and a library number can be carried by one object (issue #121). The
+  defects that need no design are fixed (issues #126, #127, #128; the changelog). The law itself is chosen by one
+  measurement, under a rule fixed beforehand: deep K562 reads no capture at all; no captured library loses its reading;
+  no catastrophic row and no fall in the gDNA booked; among the candidates that pass, the least code. The candidates are
+  the present law, a minimal patch of it, and two regimes of one negative binomial each. If none passes, the frame is
+  reconsidered;
+- ribosomal RNA has a home in the reference (issue #122). The 45S units have no gene models, so their reads, 17 million
+  fragments on deep K562, are booked as gDNA. The owner rules where the models come from;
+- the solve's lattice at deep objects (issue #129): the gDNA share is read on 101 values, so an object of more than
+  about 10,000 fragments snaps to one of them, by up to 2.5 % of its count, at zero variance. In every 0.8 release;
+- `MANUAL.md`'s known limitations are measured again on the release tree, on one draw, and the changelog's numbers with
+  them (#117's were measured on Armis2 on 2026-12-12); bars 3 and 5 are measured, and the gDNA the no-gDNA controls book
+  is stated (issue #131);
 - the x86 suite on Armis2, `ci.yml` and `publish.yml` (`publish: no`) on the release commit, and the ladder report
   against 0.8.2.
 
@@ -295,11 +322,17 @@ Filed from the reader's work, with no place in the order yet:
 - the junction cap fit prices a short exon region with no gDNA of its own as uncaptured, which is the reader's
   transcript cost at sparse gDNA (issue #119). Four forms of borrowing from the region's boundaries were measured and
   refused (`DESIGN.md` §7.2), so the place to recover the cost is the cap fit;
-- the junction floors of issue #109 await a ruling. Measured with this reader they add 139,000 fragments of gene error
-  on the simulated 50-gene panel;
+- the reader's tests let five material changes through, and no test bounds what one object can carry of a library
+  number (issue #130);
+- copy-number change without capture can read as capture: on synthetic counts, discrete copy-number segments and
+  focal amplifications read weights of 0.42 to 1.00, under the present reader and both candidates (issue #132);
+- at 0.5 % and 1 % gDNA under stranded capture, one gene carries most of the transcript cost of reading capture
+  (issue #135);
+- `EQUATIONS.md` §11's conserved-share rule is exact at unit prices and an approximation under capture (issue #136);
+- the review's cleanups: duplicate negative-binomial code, a per-call thread pool, dead lines (issue #133);
 - the second pass does not record its multimapper deposits per object (issue #1). With that record an uncaptured
   STAR library would stop looking captured, and the reader's RNA weight could go. At that weight the simulated
-  10-gene panel carries 191,000 more fragments of transcript error than with no capture read, which is how the reader
+  10-gene panel carries 106,000 more fragments of transcript error than with no capture read, which is how the reader
   this one replaces read it.
 
 Filed from issue #117's work, with no place in the order yet:

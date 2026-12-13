@@ -834,10 +834,15 @@ fragment's bases: a gDNA crossing of the low boundary holds the junction fragmen
 bases, one of the high boundary `x` intron bases plus its high-exon bases; on average each extra is half an intron
 fragment. Capture saturates (a fragment binds its best probe part), so
 
-    c_junction = min( max(c_lo + c_hi − ½(c_intron,lo + c_intron,hi), 0),  max(C, c_exon,lo, c_exon,hi, c_lo, c_hi) )
+    c_junction = min( max(c_lo + c_hi − ½(c_intron,lo + c_intron,hi), c_least),  max(C, c_exon,lo, c_exon,hi, c_lo, c_hi) )
+    c_least    = min(c_exon,lo, c_exon,hi, c_lo, c_hi)
 
 `C` the junction cap. Where each boundary reads its flanks' mean it is `½(c_exon,lo + c_exon,hi)`. An intron piece
 too short for a gDNA fragment reads the boundary on its far side, so a one-region intron gives `½(c_lo + c_hi)`.
+The sum goes to zero or below where the intron pieces are captured more than the exons' edges. A junction's fragment
+lies in its two exons and holds no intron, so the sum is floored at `c_least`, the least-captured of the four objects
+the junction touches: the floor scales with the field, and a place whose only cut is the junction keeps a finite
+weight (`test_a_junction_is_priced_no_lower_than_the_least_object_it_touches`).
 
 **The best part, where a placement leaves a cut's exons** (`_best_part`, `_homes`). A cut's own price is read from
 gDNA's objects: a boundary inside an exon from the gDNA that crosses it, a junction from its two splice sites. Where
@@ -856,7 +861,7 @@ its best single probe part. So with `c` the cut's own price and `x_lo`, `x_hi` t
 
     c_cut = c + [ lo·(x_lo − c)₊ + hi·(x_hi − c)₊ + both·(max(x_lo, x_hi) − c)₊ ] / M(near, far)
 
-    x_junction = min( max(c_lo + c_hi − ½(c_intron,lo + c_intron,hi), 0),  C )
+    x_junction = min( max(c_lo + c_hi − ½(c_intron,lo + c_intron,hi), c_least),  C )
 
 A crossing level is the junction's price without its best-object term: conservation's sum up to the cap, what RNA's
 crossing captures there as the library's junctions read it. The best object beside a junction is one gDNA object's
@@ -915,7 +920,8 @@ information attenuation factor
     (k̃_o, S̃_o) = (r_o k_o, r_o S_o)
 
 preserving the empirical rate `k̃_o / S̃_o = k_o / S_o` while shrinking the effective exposure of uncertain objects;
-unidentifiable slots (`v_o` non-finite or negative) and slots with `S̃_o ≤ opportunity_floor` are excluded. The law
+unidentifiable slots (`v_o` non-finite or negative), slots whose count exceeds their own observation (`k_o > m_o`:
+calibration books a share of what it observed) and slots with `S̃_o ≤ opportunity_floor` are excluded. The law
 trains on the genic regions at weight `ω_o = 1` and on the boundaries with a genic flank at
 `ω_b = clip(M_b / S_b, 0, 1)`, `M_b` the boundary's conserved gDNA share (`gdna_boundary_conserved_len`, above) and
 `S_b` its crossing opportunity. Rows with the same `(k̃, S̃)` are one row at their summed weight, the likelihood's
@@ -977,18 +983,26 @@ log-likelihood's score and curvature in `log ρ` are
 
     ∂ℓ/∂log ρ = Σ_o w_o [ k̃_o − (k̃_o + s) μ_o / (s + μ_o) ],        ∂²ℓ/∂(log ρ)² = −Σ_o w_o (k̃_o + s) s μ_o / (s + μ_o)²
 
-At each `φ` the rate is solved by Newton on `log ρ` from the pooled rate `Σ w k̃ / Σ w S̃`, which is the answer at
-`φ = 0`: each step is held to one unit of `log ρ`, and the iteration ends after
-`CONSTANTS.landscape.capture_background_newton_steps` steps or once a step is below `capture_background_newton_tol`.
-The dispersion maximises the profile likelihood by a golden-section search on `log φ` over `[φ_lo, φ_hi]`:
+At each `φ` the rate is the root of the score in `log ρ`, from the pooled rate `Σ w k̃ / Σ w S̃`, which is the answer
+at `φ = 0`. The score falls as the rate rises, so the root is bracketed by the score's sign: until both sides are
+known a Newton step is held to a reach that doubles from one unit of `log ρ`, and after that a step that would leave
+the bracket bisects it. It ends after `CONSTANTS.landscape.capture_background_newton_steps` steps or once a step is
+below `capture_background_newton_tol`. The dispersion maximises the profile likelihood on `log φ` over `[φ_lo, φ_hi]`:
 
     φ_mom = ( Σ_o w_o [ (k̃_o − μ_o)² − k̃_o ] / Σ_o w_o μ_o² )₊   at the Poisson rate
-    φ_hi  = min( φ_cap, bracket_headroom · max(φ_mom, φ_now) ),        φ_lo = min( background_fit_tolerance, ½ φ_hi )
+    φ_lo  = min( background_fit_tolerance, ½ φ_hi )
+    φ_hi  = min( φ_cap, bracket_headroom · max(φ_mom, φ_now) )        the mixture's background, φ_cap = 1
+    φ_hi  = φ_cap = exp(capture_background_max_log_dispersion)        the free background of the library test
 
-`φ_now` is the dispersion the fit starts from. `φ_cap = 1` holds the Gamma unimodal (`s ≥ 1`), and
-`φ_cap = exp(capture_background_max_log_dispersion)` is the free background of the library test. The fit keeps the
-best of the Poisson, the search's optimum, `min(φ_cap, φ_mom)` and `φ_hi`. With no excess over the Poisson
-(`φ_hi = 0`) the background is the Poisson, `s = ∞`.
+`φ_now` is the dispersion the fit starts from, and `φ_cap = 1` holds the Gamma unimodal (`s ≥ 1`). The mixture's
+background is one step of an EM that moves it a little at a time, and is searched by golden section inside its
+bracket: with no excess over the Poisson and a Poisson start (`φ_hi = 0`) it is the Poisson, `s = ∞`. The free
+background is fitted once, as the library test's rival, and the moment is no bound on it: one object of large
+opportunity makes `φ_mom` zero while a dispersed background fits far better than the Poisson, and the profile can fall
+before it rises. Its profile is read on a log grid of step `capture_background_scan_step` over the whole range and
+searched by golden section about the best cell
+(`test_a_dispersed_background_that_fits_better_wins_the_library_test`). Either fit keeps the best of the Poisson, the
+search's optimum, `min(φ_cap, φ_mom)` and `φ_hi`.
 
 *The stop rule.* The EM stops at the first step `t ≥ 2` with
 
@@ -1040,6 +1054,10 @@ one with no opportunity. Otherwise
     w_vis = P(Pois(k_typ) ≥ 2) = 1 − (1 + k_typ) e^{−k_typ}
     κ     = Σ_{r exon} n_r (1 − 1/c_r)₊ / Σ_{r exon} n_r,          n_r = (m_r − k_r)₊
     w     = w_vis · min(1, κ / (1 − κ))
+
+Both sums run over the regions the readout supports. An object the reader rejects (a variance that is not finite, a
+count above its observation, no opportunity) reads 1 and enters neither sum, so it moves no other object
+(`test_a_rejected_observation_moves_no_published_number`).
 
 1. *Is gDNA measurable where the reads are?* `k_typ` is the genic regions' typical gDNA count, the shifted geometric
    mean weighted by the unspliced fragments `m_r` each region holds, and `w_vis` the chance that a region at that
