@@ -142,14 +142,12 @@ inline P::Rows unpack_rows(int m, int K, IdxVec& cube_slot, Mat& cube_pos, BoolV
 
 // Validate per-slot array lengths and scalar inputs for PsiInputs before constructing member objects.
 inline bool check_psi_inputs(const Vec& u_pos, const Vec& u_neg, const BoolVec& allow_pos, const BoolVec& allow_neg,
-                             const Vec& fg_ref, const Vec& fpos_ref, const Vec& fneg_ref, double kappa,
-                             const Vec& lam, int n_tilt) {
+                             double kappa, const Vec& lam, int n_tilt) {
     const int64_t m = static_cast<int64_t>(u_pos.shape(0));
     if (m > std::numeric_limits<int>::max())
         throw std::invalid_argument("psi: slot count exceeds int capacity");
     if (static_cast<int64_t>(u_neg.shape(0)) != m || static_cast<int64_t>(allow_pos.shape(0)) != m ||
-        static_cast<int64_t>(allow_neg.shape(0)) != m || static_cast<int64_t>(fg_ref.shape(0)) != m ||
-        static_cast<int64_t>(fpos_ref.shape(0)) != m || static_cast<int64_t>(fneg_ref.shape(0)) != m)
+        static_cast<int64_t>(allow_neg.shape(0)) != m)
         throw std::invalid_argument("psi: per-slot input arrays must have the same length");
     if (n_tilt < 2)
         throw std::invalid_argument("psi: the tilt needs at least two nodes");
@@ -159,10 +157,10 @@ inline bool check_psi_inputs(const Vec& u_pos, const Vec& u_neg, const BoolVec& 
     return true;
 }
 
-// ψ's inputs as `psi_solve` and the gates' `psi_cube` receive them: the per-slot counts, admissibility and reference
-// composition; the fitted gDNA arm; the delivered composition rows and RNA level rows; and the grid they are read on.
+// ψ's inputs as `psi_solve` and the gates' `psi_cube` receive them: the per-slot counts and admissibility; the fitted
+// gDNA arm; the delivered composition rows and RNA level rows; and the grid they are read on.
 struct PsiInputs {
-    Vec u_pos, u_neg, fg_ref, fpos_ref, fneg_ref, lam;
+    Vec u_pos, u_neg, lam;
     BoolVec allow_pos, allow_neg;
     // the delivered RNA level rows' arrays, which `delivered` points into
     IdxVec cube_slot; Mat cube_pos, cube_neg; BoolVec cube_has_pos, cube_has_neg; Vec cube_u, cube_total, cube_opp, cube_rho;
@@ -172,16 +170,14 @@ struct PsiInputs {
     P::Rows delivered;
     P::Grid grid;
 
-    PsiInputs(Vec u_pos_, Vec u_neg_, BoolVec allow_pos_, BoolVec allow_neg_, Vec fg_ref_, Vec fpos_ref_,
-              Vec fneg_ref_, double kappa, Vec lam_, nb::object gdna, nb::object row_logprior, IdxVec cube_slot_,
-              Mat cube_pos_, BoolVec cube_has_pos_, Mat cube_neg_, BoolVec cube_has_neg_, Vec cube_u_,
-              Vec cube_total_, Vec cube_opportunity_, Vec cube_rho_, int n_tilt)
-        : u_pos(u_pos_), u_neg(u_neg_), fg_ref(fg_ref_), fpos_ref(fpos_ref_), fneg_ref(fneg_ref_), lam(lam_),
+    PsiInputs(Vec u_pos_, Vec u_neg_, BoolVec allow_pos_, BoolVec allow_neg_, double kappa, Vec lam_, nb::object gdna,
+              nb::object row_logprior, IdxVec cube_slot_, Mat cube_pos_, BoolVec cube_has_pos_, Mat cube_neg_,
+              BoolVec cube_has_neg_, Vec cube_u_, Vec cube_total_, Vec cube_opportunity_, Vec cube_rho_, int n_tilt)
+        : u_pos(u_pos_), u_neg(u_neg_), lam(lam_),
           allow_pos(allow_pos_), allow_neg(allow_neg_), cube_slot(cube_slot_), cube_pos(cube_pos_),
           cube_neg(cube_neg_), cube_has_pos(cube_has_pos_), cube_has_neg(cube_has_neg_), cube_u(cube_u_),
           cube_total(cube_total_), cube_opp(cube_opportunity_), cube_rho(cube_rho_),
-          validated(check_psi_inputs(u_pos, u_neg, allow_pos, allow_neg, fg_ref, fpos_ref, fneg_ref, kappa, lam,
-                                     n_tilt)),
+          validated(check_psi_inputs(u_pos, u_neg, allow_pos, allow_neg, kappa, lam, n_tilt)),
           arm(gdna, slots()), priors(row_logprior, slots(), K()),
           delivered(unpack_rows(slots(), K(), cube_slot, cube_pos, cube_has_pos, cube_neg, cube_has_neg, cube_u,
                                 cube_total, cube_opp, cube_rho)),
@@ -194,8 +190,8 @@ struct PsiInputs {
     // Slot i's inputs to ψ.
     P::SlotInputs slot(int i) const {
         const bool built = arm.arm.built();
-        return P::SlotInputs{u_pos.data()[i], u_neg.data()[i], fg_ref.data()[i], fpos_ref.data()[i], fneg_ref.data()[i],
-                             allow_pos.data()[i], allow_neg.data()[i], built, built ? arm.arm.shift(i) : 0.0,
+        return P::SlotInputs{u_pos.data()[i], u_neg.data()[i], allow_pos.data()[i], allow_neg.data()[i], built,
+                             built ? arm.arm.shift(i) : 0.0,
                              priors.row(i), delivered.index[i] >= 0 ? &delivered.rows[delivered.index[i]] : nullptr};
     }
 };

@@ -128,9 +128,6 @@ def test_g2_psi_slope_in_the_vertex_tail_is_exactly_minus_the_reference_exponent
         u_neg,
         ap,
         an,
-        np.full(1, 0.5),
-        np.full(1, 0.5),
-        np.zeros(1),
         kappa=0.5,
         lam=lam,
         ambig=False,
@@ -287,9 +284,6 @@ def test_the_read_out_closes_the_simplex_where_three_read_outs_miss_by_the_skew(
         u_neg,
         np.array([True, True, True]),
         np.array([False, False, False]),
-        np.full(3, 0.5),
-        np.full(3, 0.5),
-        np.zeros(3),
         kappa=0.99,
         lam=lam,
         ambig=False,
@@ -388,7 +382,7 @@ def test_a_zero_count_slot_publishes_no_data_rather_than_a_composition():
 # The θ quadrature: the nodes follow the strand term's peak, so the marginal is exact at every depth
 # ══════════════════════════════════════════════════════════════════════════════════════════════════════
 #
-# At fixed λ the strand term is an exact Gaussian in τ, of width ∝ n^{−½}: at 50k fragments its θ peak is 0.005 rad
+# At fixed λ the strand term is a binomial peak in τ, of width ∝ n^{−½}: at 50k fragments its θ peak is 0.005 rad
 # against a 60-node lattice's 0.053 step, so a fixed lattice's sum would be a comb across λ. The rule places K_t nodes
 # across the window where the term is within T nats of its maximum on the domain and weights them by the trapezoid rule;
 # these tests hold it to an adaptive reference.
@@ -397,7 +391,7 @@ _THETA_KAPPA = 0.99
 
 
 def _theta_case(n: float, fg_true: float, tau_true: float, K: int = 41):
-    """One AMBIG slot with the expected counts of composition ``(f_g, τ)`` and the variance frozen there."""
+    """One AMBIG slot with the expected counts of composition ``(f_g, τ)``."""
     fpos = (1 - fg_true) * (1 + tau_true) / 2
     fneg = (1 - fg_true) * (1 - tau_true) / 2
     p = 0.5 * fg_true + _THETA_KAPPA * fpos + (1 - _THETA_KAPPA) * fneg
@@ -407,9 +401,6 @@ def _theta_case(n: float, fg_true: float, tau_true: float, K: int = 41):
         np.array([n * (1 - p)]),
         np.array([True]),
         np.array([True]),
-        np.array([fg_true]),
-        np.array([fpos]),
-        np.array([fneg]),
     )
     kw = dict(kappa=_THETA_KAPPA, lam=lam)
     return args, kw
@@ -420,7 +411,7 @@ def _theta_reference(args, kw):
     integral, not of the integrand (the readable strand term of `_psi_reference`)."""
     from scipy.integrate import quad
 
-    u_pos, u_neg, _ap, _an, fgr, fpr, fnr = args
+    u_pos, u_neg, _ap, _an = args
     lam = kw["lam"]
     fg = expit(lam)
     n = float(u_pos[0] + u_neg[0])
@@ -438,9 +429,6 @@ def _theta_reference(args, kw):
                 f_act * (1 + tau) / 2,
                 f_act * (1 - tau) / 2,
                 _THETA_KAPPA,
-                float(fgr[0]),
-                float(fpr[0]),
-                float(fnr[0]),
             )
 
         a = (1 - fg[j]) * (_THETA_KAPPA - 0.5)
@@ -479,8 +467,8 @@ def test_the_theta_marginal_matches_adaptive_quadrature_at_every_depth(n, fg_tru
 
 
 def _solve_case(args, cube_rows=None, n_grid: int = 101, n_tilt=None):
-    """One `_theta_case` slot through the dispatcher, the reference composition its own."""
-    u_pos, u_neg, ap, an, fgr, fpr, fnr = args
+    """One `_theta_case` slot through the dispatcher."""
+    u_pos, u_neg, ap, an = args
     return psi_solve(
         u_pos,
         u_neg,
@@ -489,9 +477,6 @@ def _solve_case(args, cube_rows=None, n_grid: int = 101, n_tilt=None):
         kappa=_THETA_KAPPA,
         n_grid=n_grid,
         L=10.0,
-        fg_ref=fgr,
-        fpos_ref=fpr,
-        fneg_ref=fnr,
         cube_rows=cube_rows,
         n_tilt=n_tilt,
     )
@@ -539,7 +524,7 @@ def test_a_delivered_row_is_evaluated_at_the_nodes_exactly():
 
     # The θ-marginal over the joint continuum + surviving pure + atom matches adaptive quadrature of the joint
     # integrand (strand + delivered row + Jeffreys) across every λ cell.
-    u_pos, u_neg, _ap, _an, fgr, fpr, fnr = args
+    u_pos, u_neg, _ap, _an = args
     n = float(u_pos[0] + u_neg[0])
     d = float(u_pos[0]) / n - 0.5
     scale = 400.0 / 100.0
@@ -557,9 +542,6 @@ def test_a_delivered_row_is_evaluated_at_the_nodes_exactly():
                 f_act * (1.0 + tv) / 2.0,
                 f_act * (1.0 - tv) / 2.0,
                 _THETA_KAPPA,
-                float(fgr[0]),
-                float(fpr[0]),
-                float(fnr[0]),
             )
             uv = np.log(f_act * (1.0 + tv) / 2.0 * scale) - log_rho if tv > -1.0 else -np.inf
             return float(s_val + np.interp(uv, u, floor, left=floor[0], right=floor[-1]))
@@ -606,8 +588,7 @@ def test_without_strand_information_the_nodes_are_the_whole_domain():
 
 
 def _pure_plus_case(n: float, fg_true: float, K: int = 101):
-    """One strand-pure AMBIG slot (all of its RNA on +) with the expected counts and the variance frozen at the truth;
-    prior-free."""
+    """One strand-pure AMBIG slot (all of its RNA on +) with the expected counts; prior-free."""
     args, _kw = _theta_case(n, fg_true, 1.0, K=K)
     return args
 

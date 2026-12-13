@@ -181,9 +181,9 @@ def solve_chain(
     does not solve is left as it was.
 
     ``tilt_cache`` is the calibration's :class:`~rigel.native.TiltCache`, or ``None``. A λ row's tilt integral reads the
-    slot's counts, its reference composition, κ, the lattice and its delivered RNA level row, and none of what the refits
-    change, so a slot whose inputs a previous sweep on this lattice kept bit for bit reads its rows back instead of
-    integrating them again. The answer is the same bits with or without it.
+    slot's counts, κ, the lattice and its delivered RNA level row, and none of what the refits change, so a slot whose
+    inputs a previous sweep on this lattice kept bit for bit reads its rows back instead of integrating them again. The
+    answer is the same bits with or without it.
     """
     kappa = float(strand.rna_sense_frac)
     disc = strand_discriminability(kappa, float(strand.n_observations))

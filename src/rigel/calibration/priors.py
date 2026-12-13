@@ -202,8 +202,8 @@ def assemble_priors(
     With no capture reading (``gdna_capture_weight == 0``), or a flat landscape, every efficiency is exactly 1 and
     ``gdna_eff_len == Σ S_r + Σ M_e`` bit-identically: an unenriched library contracts nothing. Under capture each share
     is weighted by its object's yield relative to the uncaptured baseline (``1.0``), the unit the transcripts' lengths
-    share (``capture_eff_length``), so a common factor cancels in the EM. There is no floor and no shrinkage: the
-    efficiencies are posterior means under the landscape, so a locus with little evidence reads the population's level.
+    share (``capture_eff_length``), so a common factor cancels in the EM. There is no floor and no shrinkage: each
+    efficiency is its object's own reading (``capture_efficiency``), and an object its own gDNA does not move reads 1.
 
     ``fragment_count`` is what the gDNA count is a share of: every fragment calibration deposited on the locus's
     objects, each once (``CalibrationResult.region_conserved_mass``, ``boundary_conserved_mass``, ``sj_conserved_mass``),

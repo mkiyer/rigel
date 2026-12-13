@@ -1,7 +1,7 @@
 // tilt_cache.h — one calibration's tilt integrals, kept across its sweeps.
 //
-// A λ row's tilt integral at a slot (`psi_kernel::gk7_integrate`) reads the slot's counts and reference composition, κ,
-// the lattice and the slot's delivered RNA level row, and nothing else: the fitted gDNA arm, the delivered composition
+// A λ row's tilt integral at a slot (`psi_kernel::gk7_integrate`) reads the slot's counts, κ, the lattice and the
+// slot's delivered RNA level row, and nothing else: the fitted gDNA arm, the delivered composition
 // row, an intron's abundance row and the no-RNA atom are added to the row after it. Calibration's refits on one
 // lattice deliver each slot the same row, so they integrate the same rows again. The cache keeps each slot's inputs
 // and the rows it has integrated; a later sweep reads a row back only where the slot's inputs equal the kept ones bit
@@ -75,18 +75,21 @@ class ChunkArena {
     size_t left_ = 0, held_ = 0;
 };
 
+// The scalar inputs a slot's tilt integrals read, kept beside its rows.
+constexpr int N_SCALARS = 5;
+
 // One slot's kept inputs and rows, laid out in one allocation: the header, then the profiles, then the rows.
 struct Entry {
-    double scalars[8];  // u_pos, u_neg, fg_ref, fpos_ref, fneg_ref, the row's total, opportunity and ρ_ref
+    double scalars[N_SCALARS];  // u_pos, u_neg, the row's total, opportunity and ρ_ref
     bool ap, an, has_pos, has_neg;
     double* pos;  // (K,) or nullptr
     double* neg;  // (K,) or nullptr
     P::RowStore rows;
 };
 
-inline void scalars_of(const P::SlotInputs& s, double out[8]) {
+inline void scalars_of(const P::SlotInputs& s, double out[N_SCALARS]) {
     const P::Delivered& r = *s.row;
-    const double v[8] = {s.u_pos, s.u_neg, s.fg_ref, s.fpos_ref, s.fneg_ref, r.total, r.opportunity, r.rho_ref};
+    const double v[N_SCALARS] = {s.u_pos, s.u_neg, r.total, r.opportunity, r.rho_ref};
     std::memcpy(out, v, sizeof v);
 }
 
@@ -122,13 +125,13 @@ class TiltCache {
     P::RowStore* rows_for(int64_t at, const P::SlotInputs& s, int tid) {
         const P::Delivered& r = *s.row;
         const int K = K_;
-        double sc[8];
+        double sc[N_SCALARS];
         scalars_of(s, sc);
         const bool hp = r.pos != nullptr, hn = r.neg != nullptr;
         Entry* e = by_slot_[static_cast<size_t>(at)];
-        if (e != nullptr && same_bits(sc, e->scalars, 8) && e->ap == s.ap && e->an == s.an && e->has_pos == hp &&
-            e->has_neg == hn && (!hp || same_bits(r.pos, e->pos, K)) && (!hn || same_bits(r.neg, e->neg, K)) &&
-            same_bits(r.u, lam_.data(), K)) {
+        if (e != nullptr && same_bits(sc, e->scalars, N_SCALARS) && e->ap == s.ap && e->an == s.an &&
+            e->has_pos == hp && e->has_neg == hn && (!hp || same_bits(r.pos, e->pos, K)) &&
+            (!hn || same_bits(r.neg, e->neg, K)) && same_bits(r.u, lam_.data(), K)) {
             e->rows.tally = &reused_[static_cast<size_t>(tid)];
             e->rows.fresh = &computed_[static_cast<size_t>(tid)];
             return &e->rows;

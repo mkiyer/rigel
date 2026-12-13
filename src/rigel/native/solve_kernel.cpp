@@ -89,15 +89,14 @@ void run_tasks(int threads, int64_t n_tasks, Task&& task) {
 
 // Each slot is solved on its own cube, sharing only the read-only grid and delivered rows, and writes its own four
 // outputs, so the result is bit-identical to the serial loop at every thread count.
-void psi_solve(IdxVec slots, Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, Vec fg_ref, Vec fpos_ref,
-               Vec fneg_ref, double kappa, Vec lam, nb::object gdna, nb::object row_logprior, IdxVec cube_slot,
+void psi_solve(IdxVec slots, Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, double kappa, Vec lam,
+               nb::object gdna, nb::object row_logprior, IdxVec cube_slot,
                Mat cube_pos, BoolVec cube_has_pos, Mat cube_neg, BoolVec cube_has_neg, Vec cube_u, Vec cube_total,
                Vec cube_opportunity, Vec cube_rho, int n_tilt, Vec out_fg, Vec out_fpos, Vec out_fneg, Vec out_var,
                int n_threads) {
     if (n_tilt < 2) throw std::invalid_argument("psi_solve: the tilt needs at least two nodes");
-    const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, fg_ref, fpos_ref, fneg_ref, kappa, lam, gdna, row_logprior,
-                       cube_slot, cube_pos, cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total,
-                       cube_opportunity, cube_rho, n_tilt);
+    const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, kappa, lam, gdna, row_logprior, cube_slot, cube_pos,
+                       cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total, cube_opportunity, cube_rho, n_tilt);
     const int64_t m = in.slots();
     if (static_cast<int64_t>(out_fg.shape(0)) != m || static_cast<int64_t>(out_fpos.shape(0)) != m ||
         static_cast<int64_t>(out_fneg.shape(0)) != m || static_cast<int64_t>(out_var.shape(0)) != m)
@@ -265,12 +264,11 @@ void link_block(const Sweep& W, const Block& b, Arena& A) {
     A.sums.fill(b.obs, n);
 }
 
-// Slot i's inputs to ψ at the incoming belief, with the delivered composition and RNA level rows (or none).
+// Slot i's inputs to ψ, with the delivered composition and RNA level rows (or none).
 P::SlotInputs slot_inputs(const Sweep& W, const Block& b, const Arena& A, int i, const double* row_prior,
                           const P::Delivered* delivered) {
     const bool built = W.grid->arm->built();  // the fitted gDNA arm
-    return P::SlotInputs{b.obs.cnt[2 * i], b.obs.cnt[2 * i + 1], b.belief.fg[i], b.belief.fpos[i], b.belief.fneg[i],
-                         b.obs.fp[i], b.obs.fn[i], built,
+    return P::SlotInputs{b.obs.cnt[2 * i], b.obs.cnt[2 * i + 1], b.obs.fp[i], b.obs.fn[i], built,
                          built ? P::Arm::shift_of(A.sums.n_u[i], b.obs.a_g[i]) : 0.0, row_prior, delivered,
                          A.intron_ptr[i]};
 }
@@ -293,8 +291,8 @@ void intron_rows(const Sweep& W, const Block& b, Arena& A) {
     }
 }
 
-// The self-solve: every solvable slot (a live strand and an unspliced fragment) on its own cube, the incoming belief
-// frozen as its reference, gives fg_loc; any other slot keeps the incoming belief.
+// The self-solve: every solvable slot (a live strand and an unspliced fragment) on its own cube gives fg_loc; any
+// other slot keeps the incoming belief.
 void self_solve(const Sweep& W, const Block& b, Arena& A) {
     for (int i = 0; i < b.n; ++i) {
         as_bool(A.solvable)[i] = (b.obs.fp[i] || b.obs.fn[i]) && A.sums.n_u[i] > 0.0;
@@ -790,10 +788,10 @@ NB_MODULE(_solve_impl, m) {
                      "The last sweep's rows integrated and kept.")
         .def_prop_ro("nbytes", &tilt_cache::TiltCache::bytes, "The memory the cache has mapped.");
     m.def("psi_solve", &psi_solve, nb::arg("slots"), nb::arg("u_pos"), nb::arg("u_neg"), nb::arg("allow_pos"),
-          nb::arg("allow_neg"), nb::arg("fg_ref"), nb::arg("fpos_ref"), nb::arg("fneg_ref"), nb::arg("kappa"),
-          nb::arg("lam"), nb::arg("gdna").none(), nb::arg("row_logprior").none(), nb::arg("cube_slot"),
-          nb::arg("cube_pos"), nb::arg("cube_has_pos"), nb::arg("cube_neg"), nb::arg("cube_has_neg"), nb::arg("cube_u"),
-          nb::arg("cube_total"), nb::arg("cube_opportunity"), nb::arg("cube_rho"), nb::arg("n_tilt"),
+          nb::arg("allow_neg"), nb::arg("kappa"), nb::arg("lam"), nb::arg("gdna").none(),
+          nb::arg("row_logprior").none(), nb::arg("cube_slot"), nb::arg("cube_pos"), nb::arg("cube_has_pos"),
+          nb::arg("cube_neg"), nb::arg("cube_has_neg"), nb::arg("cube_u"), nb::arg("cube_total"),
+          nb::arg("cube_opportunity"), nb::arg("cube_rho"), nb::arg("n_tilt"),
           nb::arg("out_fg").noconvert(), nb::arg("out_fpos").noconvert(), nb::arg("out_fneg").noconvert(),
           nb::arg("out_var").noconvert(), nb::arg("n_threads"),
           "Solve every slot in `slots` on its own cube and write f_g, f_pos, f_neg and Var(log f_g) in place, on "

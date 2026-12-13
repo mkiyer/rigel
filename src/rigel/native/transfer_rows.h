@@ -22,8 +22,9 @@ namespace transfer_rows {
 constexpr double FLAT_ROW_SPREAD = 1.0e-9;
 // A fraction is held this far inside (0, 1) before its log or a division by its complement. Chosen, not derived.
 constexpr double FRACTION_EDGE = 1.0e-9;
-// The strand variance's floor, so a slot holding no count still has a finite precision. Chosen, not derived.
-constexpr double STRAND_VARIANCE_FLOOR = 1.0e-9;
+// A strand probability is held this far inside (0, 1) before its log, so a cell at a vertex under a sense fraction
+// of 0 or 1 costs a finite amount a fragment. Chosen, not derived.
+constexpr double STRAND_PROB_EDGE = 1.0e-15;
 // A mass is floored here before its log: above the smallest normal double, so the log is finite (about −690.8).
 constexpr double LOG_FLOOR = 1.0e-300;
 // NONE, or one of the five composition rules a directed face can carry; bound by name as `testing.RULE_CODES`
@@ -193,17 +194,22 @@ inline double sigmoid(double x) { return 1.0 / (1.0 + std::exp(-x)); }  // scipy
 // scipy.special.log_expit: log sigma(x), exact in the depleted tail (never forms 1 - sigma)
 inline double log_expit(double x) { return x < 0.0 ? x - std::log1p(std::exp(x)) : -std::log1p(std::exp(-x)); }
 
-// The strand variance, frozen at the reference composition (f_ref, ref_pos, ref_neg): the count sets the
-// precision, never the composition.
-inline double strand_variance(double n, double f_ref, double ref_pos, double ref_neg, double kappa) {
-    const double p_ref = 0.5 * f_ref + kappa * ref_pos + (1.0 - kappa) * ref_neg;
-    return std::max(n * p_ref * (1.0 - p_ref), STRAND_VARIANCE_FLOOR);
+// The strand term at one cell: the binomial log-likelihood of the + column count u_pos among the slot's n at
+// p = ½ f_g + κ f_+ + (1 − κ) f_−. Its coefficient does not depend on the cell and is left out. Concave in p.
+inline double strand_term(double u_pos, double n, double p) {
+    if (!(n > 0.0)) return 0.0;
+    const double u_neg = n - u_pos;
+    const double pc = std::clamp(p, STRAND_PROB_EDGE, 1.0 - STRAND_PROB_EDGE);
+    double ll = 0.0;
+    if (u_pos > 0.0) ll += u_pos * std::log(pc);
+    if (u_neg > 0.0) ll += u_neg * std::log(1.0 - pc);
+    return ll;
 }
-// The strand term at one cell: the Gaussian log-likelihood of the + column count u_pos at the mean n·p,
-// p = ½ f_g + κ f_+ + (1 − κ) f_−, at the frozen variance.
-inline double strand_term(double u_pos, double n, double p, double var, double half_log_var) {
-    const double d = u_pos - n * p;
-    return -0.5 * (d * d) / var - half_log_var;
+// Its slope in τ at p = ½ + aτ: a·(u₊/p − u₋/(1 − p)).
+inline double strand_term_slope(double u_pos, double n, double a, double tau) {
+    const double u_neg = n - u_pos;
+    const double pc = std::clamp(0.5 + a * tau, STRAND_PROB_EDGE, 1.0 - STRAND_PROB_EDGE);
+    return a * ((u_pos > 0.0 ? u_pos / pc : 0.0) - (u_neg > 0.0 ? u_neg / (1.0 - pc) : 0.0));
 }
 
 // ---- row pieces (length K) ---------------------------------------------------------------------------

@@ -4,9 +4,9 @@ Tests three numerical contracts of ψ's native tilt integration:
 1. When a delivered RNA level profile is present, the continuous θ quadrature resolves the joint
    strand + delivered integrand (matching adaptive quadrature across λ and covering shifted modes,
    two-sided peaks, plateaus, bimodal floors, and antisense protocols).
-2. When the unconstrained strand peak lies outside [−1, 1] at high depth and tiny variance
-   (κ = 1.0, var = 1e−9), the inward boundary reach and angular span are computed without
-   catastrophic cancellation, keeping every continuous cell finite and accurate.
+2. When the unconstrained strand peak lies outside [−1, 1] at high depth and a sense fraction of 1
+   (κ = 1.0, every fragment on one strand), the inward boundary reach and angular span are computed
+   without catastrophic cancellation, keeping every continuous cell finite and accurate.
 3. Invalid log-odds lattices (too short, non-finite, non-increasing, duplicate nodes, invalid
    n_tilt or kappa) are rejected with ValueError rather than producing NaN or dividing by zero.
 """
@@ -27,6 +27,7 @@ from _psi_reference import (
     strand_loglik_mixture,
 )
 from scipy.integrate import quad
+from scipy.optimize import brentq
 from scipy.special import expit
 
 from rigel._solve_impl.testing import dc_upper_bound, psi_tilt_stats
@@ -58,12 +59,39 @@ def _mapped_knots(u_grid: np.ndarray, prof: np.ndarray, sign: float, c_k: float)
     return pts
 
 
+def _strand_window(
+    u_pos: float, n: float, fg: float, kappa: float, t_nats: float
+) -> tuple[float, float, float]:
+    """The strand term's peak in τ on [−1, 1] at one λ, and the two τ where it has fallen ``t_nats`` below the peak
+    (the domain's end where it has not): found on the binomial itself, by root bracketing."""
+    f_act = 1.0 - fg
+    a = f_act * (kappa - 0.5)
+
+    def term(tv: float) -> float:
+        return float(
+            strand_loglik_mixture(
+                u_pos, n, fg, f_act * (1.0 + tv) / 2.0, f_act * (1.0 - tv) / 2.0, kappa
+            )
+        )
+
+    tau_c = max(-1.0, min(1.0, (u_pos / n - 0.5) / a))
+    target = term(tau_c) - t_nats
+    lo = (
+        -1.0
+        if (tau_c <= -1.0 or term(-1.0) >= target)
+        else brentq(lambda t: term(t) - target, -1.0, tau_c)
+    )
+    hi = (
+        1.0
+        if (tau_c >= 1.0 or term(1.0) >= target)
+        else brentq(lambda t: term(t) - target, tau_c, 1.0)
+    )
+    return tau_c, lo, hi
+
+
 def _joint_reference(
     u_pos: float,
     u_neg: float,
-    fg_ref: float,
-    fpos_ref: float,
-    fneg_ref: float,
     kappa: float,
     lam: np.ndarray,
     prof_pos: np.ndarray | None,
@@ -78,10 +106,7 @@ def _joint_reference(
     n = u_pos + u_neg
     scale = total / opportunity
     log_sr = math.log(scale) - math.log(rho_ref)
-    d = (u_pos / n - 0.5) if n > 0.0 else 0.0
     t_nats = -math.log(np.finfo(np.float64).eps)
-    p_ref = 0.5 * fg_ref + kappa * fpos_ref + (1.0 - kappa) * fneg_ref
-    var = max(n * p_ref * (1.0 - p_ref), 1.0e-9)
 
     out_logm = np.empty(lam.size, np.float64)
     out_wpos = np.empty(lam.size, np.float64)
@@ -99,9 +124,6 @@ def _joint_reference(
                     f_act * (1.0 + tv) / 2.0,
                     f_act * (1.0 - tv) / 2.0,
                     kappa,
-                    fg_ref,
-                    fpos_ref,
-                    fneg_ref,
                 )
             )
             if prof_pos is not None:
@@ -119,24 +141,8 @@ def _joint_reference(
             return val
 
         pts = [-0.5 * math.pi, 0.5 * math.pi]
-        a = f_act * (kappa - 0.5)
-        if n > 0.0 and a != 0.0:
-            tau_hat = d / a
-            sig_tau = math.sqrt(var) / (n * abs(a))
-            tau_c = max(-1.0, min(1.0, tau_hat))
-            pts.append(math.asin(tau_c))
-            c = tau_c - tau_hat
-            delta = 2.0 * sig_tau * sig_tau * t_nats
-            if tau_hat >= 1.0:
-                r = min(2.0, delta / (math.hypot(c, math.sqrt(delta)) + abs(c)))
-                pts.append(0.5 * math.pi - 2.0 * math.asin(math.sqrt(0.5 * r)))
-            elif tau_hat <= -1.0:
-                r = min(2.0, delta / (math.hypot(c, math.sqrt(delta)) + abs(c)))
-                pts.append(-0.5 * math.pi + 2.0 * math.asin(math.sqrt(0.5 * r)))
-            else:
-                rho = math.sqrt(delta)
-                pts.append(math.asin(max(-1.0, tau_hat - rho)))
-                pts.append(math.asin(min(1.0, tau_hat + rho)))
+        if n > 0.0 and f_act * (kappa - 0.5) != 0.0:
+            pts.extend(math.asin(t) for t in _strand_window(u_pos, n, float(fg[j]), kappa, t_nats))
         if prof_pos is not None:
             pts.extend(_mapped_knots(lam, prof_pos, 1.0, c_k))
         if prof_neg is not None:
@@ -205,9 +211,6 @@ def test_delivered_tilt_covers_shifted_joint_mode_and_matches_adaptive_reference
         [50_000.0],
         [True],
         [True],
-        [0.5],
-        [0.25],
-        [0.25],
         kappa=0.99,
         lam=grid,
         cube_rows=rows,
@@ -227,7 +230,7 @@ def test_delivered_tilt_covers_shifted_joint_mode_and_matches_adaptive_reference
 
     # Integrated λ-marginal shape against adaptive quadrature across all 81 λ cells.
     ref, _ = _joint_reference(
-        50_000.0, 50_000.0, 0.5, 0.25, 0.25, 0.99, grid, profile, None, 100_000.0, 31_250.0, 1.0
+        50_000.0, 50_000.0, 0.99, grid, profile, None, 100_000.0, 31_250.0, 1.0
     )
     delta = lse(psi, axis=2)[0] - ref
     shape_err = float(np.max(np.abs(delta - delta.mean())))
@@ -242,9 +245,6 @@ def test_delivered_tilt_covers_shifted_joint_mode_and_matches_adaptive_reference
         kappa=0.99,
         n_grid=81,
         L=4.0,
-        fg_ref=[0.5],
-        fpos_ref=[0.25],
-        fneg_ref=[0.25],
         cube_rows=rows,
     )
     out60 = psi_solve(
@@ -255,9 +255,6 @@ def test_delivered_tilt_covers_shifted_joint_mode_and_matches_adaptive_reference
         kappa=0.99,
         n_grid=81,
         L=4.0,
-        fg_ref=[0.5],
-        fpos_ref=[0.25],
-        fneg_ref=[0.25],
         cube_rows=rows,
         n_tilt=60,
     )
@@ -279,9 +276,6 @@ def test_delivered_tilt_mirror_symmetry_between_plus_and_minus_strands():
         "kappa": 0.99,
         "n_grid": 81,
         "L": 4.0,
-        "fg_ref": [0.5],
-        "fpos_ref": [0.25],
-        "fneg_ref": [0.25],
     }
     out_p = psi_solve([50_000.0], [50_000.0], [True], [True], cube_rows=rows_pos, **kw)
     out_n = psi_solve([50_000.0], [50_000.0], [True], [True], cube_rows=rows_neg, **kw)
@@ -330,17 +324,12 @@ def test_joint_tilt_quadrature_matches_adaptive_reference_across_regimes(
         [u_neg],
         [True],
         [True],
-        [0.5],
-        [0.25],
-        [0.25],
         kappa=kappa,
         lam=grid,
         cube_rows=rows,
         ambig=True,
     )
-    ref_logm, ref_wpos = _joint_reference(
-        u_pos, u_neg, 0.5, 0.25, 0.25, kappa, grid, p_pos, p_neg, total, opp, 1.0
-    )
+    ref_logm, ref_wpos = _joint_reference(u_pos, u_neg, kappa, grid, p_pos, p_neg, total, opp, 1.0)
     delta = lse(psi, axis=2)[0] - ref_logm
     shape_err = float(np.max(np.abs(delta - delta.mean())))
     assert shape_err < tol, (name, shape_err)
@@ -367,9 +356,6 @@ def test_flat_delivered_profile_matches_bare_marginal():
             [300.0],
             [True],
             [True],
-            [0.5],
-            [0.25],
-            [0.25],
             kappa=kappa,
             lam=grid,
             ambig=True,
@@ -379,9 +365,6 @@ def test_flat_delivered_profile_matches_bare_marginal():
             [300.0],
             [True],
             [True],
-            [0.5],
-            [0.25],
-            [0.25],
             kappa=kappa,
             lam=grid,
             cube_rows=rows,
@@ -396,25 +379,22 @@ def test_flat_delivered_profile_matches_bare_marginal():
 
 
 @pytest.mark.parametrize("strand_sign", [1, -1], ids=["upper_plus_one", "lower_minus_one"])
-def test_endpoint_window_avoids_cancellation_at_kappa_one_and_variance_floor(strand_sign):
-    """At κ = 1.0, frozen reference at pure strand (var = STRAND_VARIANCE_FLOOR = 1e−9), and
-    N = 500,000, |τ̂| > 1 across every λ with f_g > 0. The inward reach must not cancel to zero:
-    every continuous ψ cell must be finite and the solve must return a closed simplex point."""
+def test_endpoint_window_avoids_cancellation_at_kappa_one(strand_sign):
+    """At κ = 1.0 with all N = 500,000 fragments on one strand, |τ̂| > 1 across every λ with f_g > 0, and
+    the far vertex's strand probability sits at the edge it is held to. The inward reach must not cancel
+    to zero: every continuous ψ cell must be finite and the solve must return a closed simplex point."""
     lam = np.linspace(-10.0, 10.0, 41)
     n = 500_000.0
     if strand_sign > 0:
-        u_pos, u_neg, fpos_ref, fneg_ref = n, 0.0, 1.0, 0.0
+        u_pos, u_neg = n, 0.0
     else:
-        u_pos, u_neg, fpos_ref, fneg_ref = 0.0, n, 0.0, 1.0
+        u_pos, u_neg = 0.0, n
 
     psi, _fp, _fn, tau = psi_cube(
         [u_pos],
         [u_neg],
         [True],
         [True],
-        [0.0],
-        [fpos_ref],
-        [fneg_ref],
         kappa=1.0,
         lam=lam,
         ambig=True,
@@ -424,8 +404,8 @@ def test_endpoint_window_avoids_cancellation_at_kappa_one_and_variance_floor(str
     assert not np.any(np.isnan(psi))
     assert np.all((tau >= -1.0) & (tau <= 1.0))
 
-    # At λ = -10 (f_g ≈ 4.54e-5), |τ̂| ≈ 1.000045 > 1 with var = 1e-9; check the marginal shape
-    # against an exact inward-angle integral on a high-κ regime where |τ̂| > 1 across λ.
+    # At λ = -10 (f_g ≈ 4.54e-5), |τ̂| ≈ 1.000045 > 1: the window is a sliver at the vertex. The solve
+    # must still close on the simplex with the RNA on the observed strand.
     out = psi_solve(
         [u_pos],
         [u_neg],
@@ -434,9 +414,6 @@ def test_endpoint_window_avoids_cancellation_at_kappa_one_and_variance_floor(str
         kappa=1.0,
         n_grid=41,
         L=10.0,
-        fg_ref=[0.0],
-        fpos_ref=[fpos_ref],
-        fneg_ref=[fneg_ref],
     )
     fg, fp, fn = float(out.gdna_frac[0]), float(out.rna_pos_frac[0]), float(out.rna_neg_frac[0])
     assert all(math.isfinite(x) for x in (fg, fp, fn, float(out.gdna_frac_var[0])))
@@ -454,15 +431,11 @@ def test_endpoint_window_matches_adaptive_reference_when_tau_hat_exceeds_one():
     fg = expit(lam)
     n = 500_000.0
     kappa = 0.9999
-    # Reference at (0, 1, 0): p_ref = 0.9999, var = n * p_ref * (1 - p_ref) ≈ 50.0
     psi, _fp, _fn, _tau = psi_cube(
         [n],
         [0.0],
         [True],
         [True],
-        [0.0],
-        [1.0],
-        [0.0],
         kappa=kappa,
         lam=lam,
         ambig=True,
@@ -471,24 +444,28 @@ def test_endpoint_window_matches_adaptive_reference_when_tau_hat_exceeds_one():
     assert np.all(np.isfinite(cont_marginal))
 
     t_nats = -math.log(np.finfo(np.float64).eps)
-    var = max(n * kappa * (1.0 - kappa), 1.0e-9)
     ref = np.empty(lam.size, np.float64)
     for j in range(lam.size):
         f_act = float(1.0 - fg[j])
-        a = f_act * (kappa - 0.5)
-        tau_hat = 0.5 / a
-        sig_tau = math.sqrt(var) / (n * abs(a))
-        c = 1.0 - tau_hat
-        delta = 2.0 * sig_tau * sig_tau * t_nats
-        r = min(2.0, delta / (math.hypot(c, math.sqrt(delta)) + abs(c)))
-        phi = 2.0 * math.asin(math.sqrt(0.5 * r))
+        # the peak sits at τ = 1; the window reaches inward to where the binomial has fallen T nats
+        _tau_c, tau_lo, _tau_hi = _strand_window(n, n, float(fg[j]), kappa, t_nats)
+        phi = 0.5 * math.pi - math.asin(tau_lo)
 
         def integrand_log(psi_ang: float, j: int = j, f_act: float = f_act) -> float:
             # psi_ang = pi/2 - theta in [0, pi], so 1 - tau = 2 sin^2(psi_ang / 2)
             s2 = math.sin(0.5 * psi_ang) ** 2
             f_pos = f_act * (1.0 - s2)
             f_neg = f_act * s2
-            return float(strand_loglik_mixture(n, n, fg[j], f_pos, f_neg, kappa, 0.0, 1.0, 0.0))
+            return float(
+                strand_loglik_mixture(
+                    n,
+                    n,
+                    fg[j],
+                    f_pos,
+                    f_neg,
+                    kappa,
+                )
+            )
 
         peak = integrand_log(0.0)
         val, _ = quad(
@@ -542,9 +519,6 @@ def test_grid_rejects_invalid_logodds_lattices(bad_lam):
             [10.0],
             [True],
             [True],
-            [0.5],
-            [0.25],
-            [0.25],
             kappa=0.9,
             lam=bad_lam,
             ambig=True,
@@ -557,9 +531,6 @@ def test_grid_rejects_invalid_logodds_lattices(bad_lam):
             u_neg=np.array([10.0]),
             allow_pos=np.array([True]),
             allow_neg=np.array([True]),
-            fg_ref=np.array([0.5]),
-            fpos_ref=np.array([0.25]),
-            fneg_ref=np.array([0.25]),
             kappa=0.9,
             lam=bad_lam,
             gdna=None,
@@ -583,9 +554,6 @@ def test_grid_rejects_nonfinite_kappa(bad_kappa):
             [10.0],
             [True],
             [True],
-            [0.5],
-            [0.25],
-            [0.25],
             kappa=bad_kappa,
             lam=lam,
             ambig=True,
@@ -601,9 +569,6 @@ def test_grid_rejects_invalid_n_tilt(bad_ntilt):
             [10.0],
             [True],
             [True],
-            [0.5],
-            [0.25],
-            [0.25],
             kappa=0.9,
             lam=lam,
             ambig=True,
@@ -614,27 +579,25 @@ def test_grid_rejects_invalid_n_tilt(bad_ntilt):
 # ── 4. Adversarial edge cases: cubic extrema, valleys, ultra-steep cliffs, -inf, overflow ────────
 
 
-def test_two_strand_negative_slopes_resolve_cubic_interior_maximum():
-    """With bp = -10, bm = -2000, tau_hat = 0, sig_tau = 0.01 on [0.085, 0.85], J'(τ) = 0 is a
-    non-concave cubic with two roots (an interior local max +87 nats above both segment ends and a
-    local min) even though dJ > 0 at both endpoints. Verify native quadrature resolves it."""
+def test_two_strand_negative_slopes_resolve_an_interior_maximum():
+    """With bp = -10, bm = -2000 and 20,000 fragments on each strand at κ = 1 (tau_hat = 0, a peak of
+    width 0.01) on [0.085, 0.85], J'(τ) = 0 has two roots (an interior local max +118 nats above both
+    segment ends and a local min) even though dJ > 0 at both endpoints. Verify native quadrature
+    resolves it."""
     # Place the lower knot of prof_neg at u = log(0.15) ≈ -1.897 (τ = 0.85) and drop sharply below
-    # it so the cubic interior maximum near τ ≈ 0.275 is the global maximum (+87 nats above τ = 0.85).
+    # it so the interior maximum near τ ≈ 0.267 is the global maximum.
     u_edge = math.log(0.15)
     grid = np.array([-4.0, u_edge, 0.0, 2.0, 4.0], np.float64)
     prof_pos = -10.0 * grid
     prof_neg = np.array([-10_000.0, -2000.0 * u_edge, 0.0, -4000.0, -8000.0], np.float64)
-    # At λ = 0 (fg = 0.5): n = 40000, kappa = 1.0, ref = (0.5, 0.25, 0.25) -> var = 10000,
-    # a = 0.25, sig_tau = 0.01, tau_hat = 0.0, c_k = log(0.5 * 0.5 * 4) = 0.0.
+    # At λ = 0 (fg = 0.5): n = 40000, kappa = 1.0, a = 0.25, tau_hat = 0.0, and the strand term is
+    # 20000·log(¼ − τ²/16), of curvature −10000 at its peak; c_k = log(0.5 * 0.5 * 4) = 0.0.
     rows = cube_rows_of({0: (prof_pos, prof_neg, 40_000.0, 10_000.0, 1.0)}, grid)
     psi, _fp, _fn, nodes = psi_cube(
         [20_000.0],
         [20_000.0],
         [True],
         [True],
-        [0.5],
-        [0.25],
-        [0.25],
         kappa=1.0,
         lam=grid,
         cube_rows=rows,
@@ -642,12 +605,14 @@ def test_two_strand_negative_slopes_resolve_cubic_interior_maximum():
     )
     k_mid = 2
     assert np.all(np.isfinite(psi[0, k_mid, :-2]))
-    # Exact adaptive reference at λ = 0 over [-π/2, π/2] with cubic roots & grid knots supplied.
-    c1 = 1.0 + (-10.0 - 2000.0) * 1e-4
-    c0 = (-10.0 - (-2000.0)) * 1e-4
-    roots = [
-        r.real for r in np.roots([1.0, 0.0, -c1, c0]) if abs(r.imag) < 1e-12 and -1 < r.real < 1
-    ]
+
+    # Exact adaptive reference at λ = 0 over [-π/2, π/2] with the stationary points & grid knots supplied.
+    # On τ in (0, 0.85) the joint is 20000·log(¼ − τ²/16) − 10·log(1 + τ) − 2000·log(1 − τ).
+    def slope(tv: float) -> float:
+        return -40_000.0 * tv / (4.0 - tv * tv) - 10.0 / (1.0 + tv) + 2000.0 / (1.0 - tv)
+
+    assert slope(0.1) > 0.0 > slope(0.5) and slope(0.84) > 0.0
+    roots = [brentq(slope, 0.1, 0.5, xtol=1e-14), brentq(slope, 0.5, 0.84, xtol=1e-14)]
 
     def joint(th: float) -> float:
         tv = math.sin(th)
@@ -659,9 +624,6 @@ def test_two_strand_negative_slopes_resolve_cubic_interior_maximum():
                 0.25 * (1.0 + tv),
                 0.25 * (1.0 - tv),
                 1.0,
-                0.5,
-                0.25,
-                0.25,
             )
         )
         up = math.log(1.0 + tv) if tv > -1.0 else -math.inf
@@ -672,9 +634,10 @@ def test_two_strand_negative_slopes_resolve_cubic_interior_maximum():
             + float(np.interp(un, grid, prof_neg, left=prof_neg[0], right=prof_neg[-1]))
         )
 
-    # Check the cubic interior local max near τ ≈ 0.305 is actually covered and dominant on [0.085, 0.85].
-    t_max = min(r for r in roots if 0.085 < r < 0.85)
-    assert joint(math.asin(t_max)) > max(joint(math.asin(0.085)), joint(math.asin(0.85))) + 50.0
+    # Check the interior local max near τ ≈ 0.267 is actually covered and dominant on [0.085, 0.85].
+    t_max = min(roots)
+    assert t_max == pytest.approx(0.2673, abs=1e-4)
+    assert joint(math.asin(t_max)) > max(joint(math.asin(0.085)), joint(math.asin(0.85))) + 100.0
     cont_nodes = nodes[0, k_mid, :-2]
     assert float(cont_nodes.min()) <= t_max <= float(cont_nodes.max())
 
@@ -708,9 +671,6 @@ def test_two_strand_negative_slopes_resolve_cubic_interior_maximum():
         [20_000.0],
         [True],
         [True],
-        [0.5],
-        [0.25],
-        [0.25],
         kappa=1.0,
         lam=grid,
         cube_rows=rows,
@@ -751,9 +711,6 @@ def test_single_strand_negative_slope_valley_trims_cleanly():
         [3_750.0],
         [True],
         [True],
-        [0.5],
-        [0.25],
-        [0.25],
         kappa=1.0,
         lam=grid,
         cube_rows=rows,
@@ -772,9 +729,6 @@ def test_single_strand_negative_slope_valley_trims_cleanly():
                 0.25 * (1.0 + tv),
                 0.25 * (1.0 - tv),
                 1.0,
-                0.5,
-                0.25,
-                0.25,
             )
         )
         up = math.log(1.0 + tv) if tv > -1.0 else -math.inf
@@ -829,9 +783,6 @@ def test_unstranded_ultra_steep_cliff_resolves_peak_mass(slope):
         [500.0],
         [True],
         [True],
-        [0.5],
-        [0.25],
-        [0.25],
         kappa=0.5,
         lam=grid,
         cube_rows=rows,
@@ -845,9 +796,6 @@ def test_unstranded_ultra_steep_cliff_resolves_peak_mass(slope):
         [500.0],
         [True],
         [True],
-        [0.5],
-        [0.25],
-        [0.25],
         kappa=0.5,
         lam=grid,
         cube_rows=rows_tent,
@@ -867,7 +815,16 @@ def test_unstranded_ultra_steep_cliff_resolves_peak_mass(slope):
 
     val_l, _ = quad(tent_exp, th_star - half_w, th_star, epsabs=0.0, epsrel=1e-9, limit=200)
     val_r, _ = quad(tent_exp, th_star, th_star + half_w, epsabs=0.0, epsrel=1e-9, limit=200)
-    st_const = float(strand_loglik_mixture(500.0, 1000.0, 0.5, 0.25, 0.25, 0.5, 0.5, 0.25, 0.25))
+    st_const = float(
+        strand_loglik_mixture(
+            500.0,
+            1000.0,
+            0.5,
+            0.25,
+            0.25,
+            0.5,
+        )
+    )
     ref_tent = st_const + math.log((val_l + val_r) / math.pi)
     f_act_all = (1.0 - expit(grid))[:, None]
     with np.errstate(divide="ignore"):
@@ -899,9 +856,6 @@ def test_partially_neginf_delivered_profile_produces_no_nan_and_matches_finite_s
         [500.0],
         [True],
         [True],
-        [0.5],
-        [0.25],
-        [0.25],
         kappa=0.5,
         lam=grid,
         cube_rows=rows,
@@ -922,7 +876,16 @@ def test_partially_neginf_delivered_profile_produces_no_nan_and_matches_finite_s
         return math.exp(pv)
 
     val, _ = quad(integrand, th_lo, 0.5 * math.pi, epsabs=0.0, epsrel=1e-10, limit=200)
-    st_const = float(strand_loglik_mixture(500.0, 1000.0, 0.5, 0.25, 0.25, 0.5, 0.5, 0.25, 0.25))
+    st_const = float(
+        strand_loglik_mixture(
+            500.0,
+            1000.0,
+            0.5,
+            0.25,
+            0.25,
+            0.5,
+        )
+    )
     # Compute rmax = 0.0 (max finite value of prof on the cube is 0.0 at low λ, high τ)
     ref_cont = st_const + math.log(val / math.pi)
     got_cont = float(lse(psi[0, k_mid, :-2], axis=0)) - float(jeffreys_arms(grid)[k_mid])
@@ -936,9 +899,6 @@ def test_partially_neginf_delivered_profile_produces_no_nan_and_matches_finite_s
         kappa=0.5,
         n_grid=5,
         L=2.0,
-        fg_ref=[0.5],
-        fpos_ref=[0.25],
-        fneg_ref=[0.25],
         cube_rows=rows,
     )
     fg_o, fp_o, fn_o = (
@@ -964,9 +924,6 @@ def test_kappa_near_half_overflowing_delta_remains_finite_and_matches_unstranded
             [300.0],
             [True],
             [True],
-            [0.5],
-            [0.25],
-            [0.25],
             kappa=0.5,
             lam=grid,
             cube_rows=cube_rows,
@@ -977,9 +934,6 @@ def test_kappa_near_half_overflowing_delta_remains_finite_and_matches_unstranded
             [300.0],
             [True],
             [True],
-            [0.5],
-            [0.25],
-            [0.25],
             kappa=kappa_tiny,
             lam=grid,
             cube_rows=cube_rows,
@@ -1016,9 +970,6 @@ def test_finite_tilt_support_has_its_exact_mass_and_mean(strand_sign, starts):
         [50],
         [True],
         [True],
-        [0.5],
-        [0.25],
-        [0.25],
         kappa=0.5,
         lam=grid,
         cube_rows=rows,
@@ -1027,7 +978,9 @@ def test_finite_tilt_support_has_its_exact_mass_and_mean(strand_sign, starts):
     mid = grid.size // 2
     logs = psi[0, mid, :-2]
     total = float(lse(logs, axis=0))
-    constants = jeffreys_arms(grid)[mid] - 0.5 * math.log(25.0)
+    constants = jeffreys_arms(grid)[mid] + 100.0 * math.log(
+        0.5
+    )  # at κ = ½ each of the 100 fragments has p = ½
     assert total - constants == pytest.approx(math.log(width / math.pi), abs=1e-10)
     assert np.dot(np.exp(logs - total), tau[0, mid, :-2]) == pytest.approx(
         strand_sign * moment / width, abs=1e-10
@@ -1045,9 +998,6 @@ def test_delivered_profile_is_invariant_to_rate_units():
             [20],
             [True],
             [True],
-            [0.5],
-            [0.25],
-            [0.25],
             kappa=0.9,
             lam=grid,
             cube_rows=rows,
@@ -1118,18 +1068,13 @@ def test_smooth_multi_knot_profiles_match_adaptive_reference(
         [u_neg],
         [True],
         [True],
-        [0.5],
-        [0.25],
-        [0.25],
         kappa=kappa,
         lam=grid,
         cube_rows=rows,
         ambig=True,
     )
     got = lse(psi[0], axis=1)
-    ref, ref_w = _joint_reference(
-        u_pos, u_neg, 0.5, 0.25, 0.25, kappa, grid, p_pos, p_neg, total, opp, rho_ref
-    )
+    ref, ref_w = _joint_reference(u_pos, u_neg, kappa, grid, p_pos, p_neg, total, opp, rho_ref)
     g_n = got - got.max()
     r_n = ref - ref.max()
     live = r_n > -30.0
@@ -1157,18 +1102,13 @@ def test_non_uniform_large_grid_delivered_profile_matches_adaptive_reference():
         [u_neg],
         [True],
         [True],
-        [0.5],
-        [0.25],
-        [0.25],
         kappa=0.95,
         lam=grid,
         cube_rows=rows,
         ambig=True,
     )
     got = lse(psi[0], axis=1)
-    ref, _ = _joint_reference(
-        u_pos, u_neg, 0.5, 0.25, 0.25, 0.95, grid, p_pos, p_neg, u_pos + u_neg, opp, rho_ref
-    )
+    ref, _ = _joint_reference(u_pos, u_neg, 0.95, grid, p_pos, p_neg, u_pos + u_neg, opp, rho_ref)
     g_n = got - got.max()
     r_n = ref - ref.max()
     live = r_n > -30.0
@@ -1199,18 +1139,13 @@ def test_sub_quarter_nat_kinks_are_split_and_exact():
         [u_neg],
         [True],
         [True],
-        [0.5],
-        [0.25],
-        [0.25],
         kappa=0.50,
         lam=grid,
         cube_rows=rows,
         ambig=True,
     )
     got = lse(psi[0], axis=1)
-    ref, _ = _joint_reference(
-        u_pos, u_neg, 0.5, 0.25, 0.25, 0.50, grid, p_pos, p_neg, total, opp, rho_ref
-    )
+    ref, _ = _joint_reference(u_pos, u_neg, 0.50, grid, p_pos, p_neg, total, opp, rho_ref)
     g_n = got - got.max()
     r_n = ref - ref.max()
     live = r_n > -30.0
@@ -1224,9 +1159,6 @@ def test_sub_quarter_nat_kinks_are_split_and_exact():
         u_neg=np.array([u_neg]),
         allow_pos=np.array([True]),
         allow_neg=np.array([True]),
-        fg_ref=np.array([0.5]),
-        fpos_ref=np.array([0.25]),
-        fneg_ref=np.array([0.25]),
         kappa=0.50,
         lam=grid,
         gdna=None,
@@ -1267,9 +1199,6 @@ def test_psi_solve_direct_gk7_matches_psi_cube_marginals(kappa: float):
     m = u_pos.size
     ap = np.ones(m, dtype=bool)
     an = np.ones(m, dtype=bool)
-    fg_ref = np.array([0.4, 0.85, 0.70, 0.50, 0.05, 0.30], dtype=np.float64)
-    fpos_ref = (1.0 - fg_ref) * np.array([0.3, 0.5, 0.7, 0.5, 0.9, 0.4], dtype=np.float64)
-    fneg_ref = 1.0 - fg_ref - fpos_ref
 
     pos = np.vstack(
         [
@@ -1326,9 +1255,6 @@ def test_psi_solve_direct_gk7_matches_psi_cube_marginals(kappa: float):
         u_neg=u_neg,
         allow_pos=ap,
         allow_neg=an,
-        fg_ref=fg_ref,
-        fpos_ref=fpos_ref,
-        fneg_ref=fneg_ref,
         kappa=kappa,
         lam=lam,
         gdna=gdna,
@@ -1346,9 +1272,6 @@ def test_psi_solve_direct_gk7_matches_psi_cube_marginals(kappa: float):
         u_neg,
         ap,
         an,
-        fg_ref,
-        fpos_ref,
-        fneg_ref,
         kappa=kappa,
         lam=lam,
         gdna_prior=(arm_log_rho, arm_logp),
@@ -1401,9 +1324,6 @@ def test_single_strand_delivered_slot_does_not_reuse_prior_ambig_slopes():
             u_neg=np.asarray(u_n, dtype=np.float64),
             allow_pos=np.asarray(ap, dtype=bool),
             allow_neg=np.asarray(an, dtype=bool),
-            fg_ref=np.full(m, 0.5),
-            fpos_ref=np.full(m, 0.25),
-            fneg_ref=np.full(m, 0.25),
             kappa=0.95,
             lam=grid,
             gdna=None,
@@ -1463,18 +1383,13 @@ def test_steep_slope_near_endpoint_has_no_error_floor():
         [200.0],
         [True],
         [True],
-        [0.5],
-        [0.25],
-        [0.25],
         kappa=0.50,
         lam=grid,
         cube_rows=rows,
         ambig=True,
     )
     got = lse(psi[0], axis=1)
-    ref, _ = _joint_reference(
-        200.0, 200.0, 0.5, 0.25, 0.25, 0.50, grid, p_pos, None, 400.0, 100.0, 1.0
-    )
+    ref, _ = _joint_reference(200.0, 200.0, 0.50, grid, p_pos, None, 400.0, 100.0, 1.0)
     g_n = got - got.max()
     r_n = ref - ref.max()
     live = r_n > -30.0
@@ -1499,9 +1414,6 @@ def test_empty_posterior_reads_upper_lattice_endpoint():
         kappa=0.50,
         n_grid=grid.size,
         L=6.0,
-        fg_ref=[0.5],
-        fpos_ref=[0.25],
-        fneg_ref=[0.25],
         cube_rows=rows,
     )
     assert float(out.gdna_frac[0]) == pytest.approx(expected_fg, rel=0.0, abs=1e-15)
@@ -1521,9 +1433,6 @@ def test_gk7_convergence_tracking_records_split_cap_and_width_floor():
         u_neg=np.array([200.0]),
         allow_pos=np.array([True]),
         allow_neg=np.array([True]),
-        fg_ref=np.array([0.5]),
-        fpos_ref=np.array([0.25]),
-        fneg_ref=np.array([0.25]),
         kappa=0.50,
         lam=grid_cliff,
         **rows_cliff.kernel_args(),
@@ -1538,9 +1447,6 @@ def test_gk7_convergence_tracking_records_split_cap_and_width_floor():
         u_neg=np.array([200.0]),
         allow_pos=np.array([True]),
         allow_neg=np.array([True]),
-        fg_ref=np.array([0.5]),
-        fpos_ref=np.array([0.25]),
-        fneg_ref=np.array([0.25]),
         kappa=0.50,
         lam=grid_cliff,
         **rows_cliff.kernel_args(),
@@ -1559,9 +1465,6 @@ def test_gk7_convergence_tracking_records_split_cap_and_width_floor():
         u_neg=np.array([200.0]),
         allow_pos=np.array([True]),
         allow_neg=np.array([True]),
-        fg_ref=np.array([0.5]),
-        fpos_ref=np.array([0.25]),
-        fneg_ref=np.array([0.25]),
         kappa=0.50,
         lam=grid_cliff,
         **rows_hostile.kernel_args(),
@@ -1582,9 +1485,6 @@ def test_gk7_convergence_tracking_records_split_cap_and_width_floor():
         u_neg=np.array([20_000.0]),
         allow_pos=np.array([True]),
         allow_neg=np.array([True]),
-        fg_ref=np.array([0.5]),
-        fpos_ref=np.array([0.25]),
-        fneg_ref=np.array([0.25]),
         kappa=1.0,
         lam=grid_cubic,
         **rows_cubic.kernel_args(),
@@ -1649,97 +1549,98 @@ def _build_seeded_fuzz_cases(seed: int = 106, n: int = 28) -> dict[str, dict]:
     return out
 
 
-# High-precision (1e-14) frozen continuous-tilt marginal references (k_map, {k: (logm[k] - logm[k_map], w_pos[k])})
-# for four seeded fuzz profiles sensitive to GK_RTOL degradation.
+# High-precision frozen continuous-tilt marginal references (k_map, {k: (logm[k] - logm[k_map], w_pos[k])}) for four
+# seeded fuzz profiles sensitive to GK_RTOL degradation: 34-digit quadrature of the integrand as `_psi_reference`
+# states it (the binomial strand term plus each profile read by linear interpolation), split at every profile knot.
 _FROZEN_FUZZ_REFS: dict[str, tuple[int, dict[int, tuple[float, float]]]] = {
     "fz06": (
         0,
         {
-            0: (0.0, 0.55226998580488174),
-            4: (-0.00049459976815313667, 0.55226906564371303),
-            8: (-0.0015954073403516844, 0.55226701662494859),
-            12: (-0.0040455743516769616, 0.55226245066526358),
-            16: (-0.0094998774445507195, 0.55225225998673633),
-            20: (-0.021645320444550364, 0.55222943357769305),
-            24: (-0.048708012057872452, 0.55217787087369918),
-            28: (-0.10909294002369663, 0.55205897079841826),
-            32: (-0.24420617602834938, 0.55177019686501128),
-            36: (-0.54813624142674477, 0.55098246900690429),
-            40: (-1.2375147046234733, 0.54854463592517388),
-            44: (-2.7878855807086769, 0.54128836482985265),
-            47: (-5.0019988182100956, 0.52600783248976624),
-            48: (-6.0166869427029557, 0.51696934794895166),
-            52: (-11.514093068749061, 0.43800344108599293),
-            56: (-17.954761386320257, 0.2007236144731899),
-            61: (-28.044678290827051, 0.037176007362531384),
+            0: (0.0, 0.55225745628017411),
+            4: (-0.00049450620814890571, 0.55225654934760195),
+            8: (-0.0015951057765582276, 0.5522545297573703),
+            12: (-0.004044810948867627, 0.55225002923141319),
+            16: (-0.0094980915918149423, 0.55223998387780855),
+            20: (-0.021641286148451279, 0.55221747940747428),
+            24: (-0.048699111534179246, 0.55216662583973025),
+            28: (-0.10907392863367629, 0.55204926801884102),
+            32: (-0.24416851120992108, 0.55176375882813382),
+            36: (-0.54807647325233411, 0.5509826631283003),
+            40: (-1.2374676281520807, 0.54855827622404157),
+            44: (-2.7879841114522751, 0.541324482750867),
+            47: (-5.0025170483106313, 0.52606927795747532),
+            48: (-6.0174504378552099, 0.51704488227062953),
+            52: (-11.517409750612108, 0.43833516692375289),
+            56: (-17.971760704246393, 0.20244518111796276),
+            61: (-28.048073337660906, 0.03721106757189346),
         },
     ),
     "fz11": (
         61,
         {
-            0: (-18.516311606605345, 0.52457774618881126),
-            6: (-18.51797833020667, 0.52461383193735833),
-            13: (-18.525228883679549, 0.5247718359593434),
-            20: (-18.554024340402261, 0.52541605502296695),
-            26: (-18.636624602696738, 0.52741962936774622),
-            33: (-18.899090283775568, 0.53554586969094065),
-            40: (-19.206473205650855, 0.54904162181957905),
-            46: (-19.071805797803723, 0.56726089406659208),
-            53: (-11.012103790972347, 0.39110669220294442),
-            60: (-0.41153010154353353, 0.80392227344260581),
-            61: (0.0, 0.89191237973941373),
-            66: (-8.5742014419545391, 0.9745520056493514),
-            73: (-17.883209581562792, 0.587581887168516),
-            80: (-17.903779965270157, 0.52218232510520113),
-            86: (-17.905031316611225, 0.50670056050847001),
-            93: (-17.905149133877966, 0.50165344860517591),
-            100: (-17.905156307502327, 0.50040779468434771),
+            0: (-18.519600156492094, 0.52449600435832002),
+            6: (-18.521268503559277, 0.52453194219501347),
+            13: (-18.528526118174302, 0.52468930081052006),
+            20: (-18.557349593164051, 0.52533092434066482),
+            26: (-18.640029866260534, 0.52732673944639425),
+            33: (-18.902745407481232, 0.53542337774794271),
+            40: (-19.210800130960709, 0.54883731867522701),
+            46: (-19.07655925110876, 0.56697546272968538),
+            53: (-11.027497285022962, 0.39185977809944231),
+            60: (-0.41189130269426, 0.80396613261443757),
+            61: (0.0, 0.8919569739373362),
+            66: (-8.5753827529711558, 0.97455392184142413),
+            73: (-17.884741023510715, 0.58758357932631652),
+            80: (-17.90531236570685, 0.52218235250417664),
+            86: (-17.906563720790471, 0.50670056126348442),
+            93: (-17.906681538088422, 0.50165344861652074),
+            100: (-17.906688711712903, 0.50040779468451837),
         },
     ),
     "fz20": (
         50,
         {
-            0: (-12.581375982145914, 0.25485423387727857),
-            6: (-12.581205806382204, 0.25482064262069681),
-            13: (-12.580459562164833, 0.25467321911976404),
-            20: (-12.577394288096894, 0.25406557192036539),
-            26: (-12.567489965153616, 0.25207875601054652),
-            32: (-12.525893516973476, 0.24338818773160154),
-            33: (-12.507874971926583, 0.23951427304316053),
-            40: (-10.59706998347702, 0.037087900045741917),
-            46: (-2.9661548674730049, 0.0011695460879746981),
-            50: (0.0, 0.0015897191860036199),
-            53: (-0.95339399411474979, 0.0022415543938999619),
-            60: (-8.2253571167350366, 0.0066575993585731661),
-            66: (-12.01407162585911, 0.020259291355901127),
-            73: (-13.100160195656596, 0.079766857104879851),
-            80: (-12.730496082481878, 0.32209625296660011),
-            86: (-11.889727864419928, 0.94872140764601709),
-            93: (-25.705228417374748, 0.49701910427354951),
-            100: (-25.705260732857326, 0.49926480554587749),
+            0: (-12.719319272361192, 0.25998957131413784),
+            6: (-12.719180084341887, 0.25996378137070495),
+            13: (-12.718571604695465, 0.25985102412401494),
+            20: (-12.716105002698395, 0.25939372347623947),
+            26: (-12.708517985354505, 0.25798497569488834),
+            32: (-12.683417908483644, 0.25330236657148485),
+            33: (-12.675491645481544, 0.2518169760310139),
+            40: (-12.543012893319884, 0.22662655626191986),
+            46: (-4.6628532895868808, 0.0012374596667291769),
+            50: (0.0, 0.0015897008056693215),
+            53: (-1.1538917963068291, 0.0022413948116494922),
+            60: (-8.837759116824682, 0.0066574803051574857),
+            66: (-12.653234736827836, 0.020259247205485572),
+            73: (-13.740348542115634, 0.079766848027739478),
+            80: (-13.370696411580005, 0.32209625255281944),
+            86: (-12.529928216406169, 0.94872140753727985),
+            93: (-26.345428762860201, 0.49701910424929966),
+            100: (-26.345461078343345, 0.4992648055455131),
         },
     ),
     "fz27": (
         44,
         {
-            0: (-3.2086585414637909, 0.002857517718515262),
-            6: (-3.2057594762296802, 0.0028542138092443876),
-            12: (-3.1961475733064191, 0.0028433118507778742),
-            18: (-3.1643815984460417, 0.0028078463734790581),
-            24: (-3.0605204804344268, 0.0026977034063676401),
-            30: (-2.7329754045695793, 0.0024019988213980358),
-            36: (-1.8207821431174551, 0.0018739498565957292),
-            42: (-0.24213971678506852, 0.0014979512960735545),
-            44: (0.0, 0.0014828336157875063),
-            48: (-1.7344713721794704, 0.0016599008945096846),
-            54: (-12.592861558340189, 0.0028215915570106694),
-            60: (-25.06091255397412, 0.0070389300708437142),
-            66: (-23.205173693014068, 0.98535021709780102),
-            69: (-20.067048124411706, 0.9743179018978273),
-            72: (-17.633660666834047, 0.9536231638641729),
-            78: (-13.61980366820147, 0.84633118295695942),
-            84: (-10.223739032233162, 0.49012827577376755),
-            91: (-25.070833684063665, 0.074570586507750475),
+            0: (-4.029010892944117, 0.0045572023615099295),
+            6: (-4.0252304780937911, 0.0045478467851516872),
+            12: (-4.0126969793857757, 0.0045170305391685908),
+            18: (-3.9712816714232042, 0.0044173639272604298),
+            24: (-3.8359465778073595, 0.0041136450538221445),
+            30: (-3.4101706525137802, 0.0033446162604153681),
+            36: (-2.237467368420266, 0.0021661797175296611),
+            42: (-0.28205354706455643, 0.0015096247886631621),
+            44: (0.0, 0.0014750359792655551),
+            48: (-1.9587570675035153, 0.001643161883646867),
+            54: (-13.385047965782514, 0.0028109060721118158),
+            60: (-26.004304745883502, 0.0070321589529119928),
+            66: (-24.160275634559454, 0.98534994164272269),
+            69: (-21.021775634425968, 0.97431789540555887),
+            72: (-18.588327426913848, 0.95362316086351119),
+            78: (-14.574460037644703, 0.84633118242955551),
+            84: (-11.178395270008649, 0.49012827576588117),
+            91: (-26.025489921769903, 0.074570586506399877),
         },
     ),
 }
@@ -1749,7 +1650,7 @@ _FROZEN_FUZZ_REFS: dict[str, tuple[int, dict[int, tuple[float, float]]]] = {
 def test_fuzz_profiles_match_frozen_reference_within_1e8(case_name: str):
     """Four seeded random delivered profiles must match their frozen 1e-14 continuous-tilt
     references to < 1e-8 on both MAP-relative log marginal and tilt moment. GK_RTOL = 1e-5 holds
-    them within 2.1e-9; a 100x looser GK_RTOL misses by up to 8.1e-8, so the gate catches
+    them within 2.1e-9; a 100x looser GK_RTOL misses by up to 8.3e-8, so the gate catches
     tolerance degradation."""
     c = _build_seeded_fuzz_cases(seed=106, n=28)[case_name]
     lam = c["grid"]
@@ -1759,9 +1660,6 @@ def test_fuzz_profiles_match_frozen_reference_within_1e8(case_name: str):
         [c["u_neg"]],
         [True],
         [True],
-        [0.5],
-        [0.25],
-        [0.25],
         kappa=c["kappa"],
         lam=lam,
         cube_rows=rows,
@@ -1800,15 +1698,21 @@ def test_dc_upper_bound_dominates_interior_on_random_segments():
         if x2 - x1 < 1e-3:
             x2 = min(1.0, x1 + 0.05)
         has_strand = bool(rng.integers(2))
-        sig_tau = float(10.0 ** rng.uniform(-2.0, 0.5))
-        sig_tau2 = sig_tau * sig_tau
-        # Place tau_hat outside [t_lo, t_hi] (as merge_half splits at x_hat), or anywhere for stress.
+        # The strand term is the binomial at p = ½ + a·τ: a count, a slope a = (1 − f_g)(κ − ½), and the split the
+        # peak sits at. Place the peak outside [t_lo, t_hi] (as merge_half splits at x_hat).
+        n_frag = float(10.0 ** rng.uniform(1.0, 5.0))
+        a_coef = float(rng.choice([-1.0, 1.0]) * rng.uniform(0.05, 0.49))
         t_lo = (x1 * x1 - 1.0) if left_half else (1.0 - x2 * x2)
         t_hi = (x2 * x2 - 1.0) if left_half else (1.0 - x1 * x1)
         tau_hat = float(rng.uniform(-2.0, 2.0))
         if has_strand and t_lo < tau_hat < t_hi:
             # Mirror merge_half's invariant: strand term is monotone on each knot-free segment.
             tau_hat = t_hi + 0.2 if rng.integers(2) else t_lo - 0.2
+        p_hat = min(max(0.5 + a_coef * tau_hat, 1.0e-3), 1.0 - 1.0e-3)  # a split is a probability
+        tau_hat = (p_hat - 0.5) / a_coef
+        if has_strand and t_lo < tau_hat < t_hi:
+            continue  # holding the split inside (0, 1) moved the peak into the segment
+        u_pos = n_frag * p_hat
         mp = float(rng.uniform(-200.0, 200.0))
         mm = float(rng.uniform(-200.0, 200.0))
         ss = 2.0 * mp if left_half else 2.0 * mm
@@ -1817,7 +1721,12 @@ def test_dc_upper_bound_dominates_interior_on_random_segments():
         def eval_parts(x: float) -> tuple[float, float, float]:
             x2v = x * x
             tv = (x2v - 1.0) if left_half else (1.0 - x2v)
-            s_v = -0.5 * ((tv - tau_hat) ** 2) / sig_tau2 if has_strand else 0.0
+            p_v = 0.5 + a_coef * tv
+            s_v = (
+                u_pos * math.log(p_v) + (n_frag - u_pos) * math.log(1.0 - p_v)
+                if has_strand
+                else 0.0
+            )
             ps_v = ss * math.log(x) if ss != 0.0 else 0.0
             pb_v = sb * math.log(2.0 - x2v) if sb != 0.0 else 0.0
             return s_v, ps_v, pb_v
@@ -1826,7 +1735,21 @@ def test_dc_upper_bound_dominates_interior_on_random_segments():
         Sb, psb, pbb = eval_parts(x2)
         ub = float(
             dc_upper_bound(
-                left_half, x1, x2, Sa, psa, pba, Sb, psb, pbb, ss, sb, has_strand, tau_hat, sig_tau2
+                left_half,
+                x1,
+                x2,
+                Sa,
+                psa,
+                pba,
+                Sb,
+                psb,
+                pbb,
+                ss,
+                sb,
+                has_strand,
+                u_pos,
+                n_frag,
+                a_coef,
             )
         )
         comp_ub = max(Sa, Sb) + max(psa, psb) + max(pba, pbb)

@@ -17,7 +17,7 @@ The facts that shape the solve:
 2. The tilt is gridded as ``θ = arcsin(τ)``. The reference's tilt conditional is ``(1−τ²)^{−½}`` (``f_g`` and ``τ``
    are information-orthogonal), and ``|dτ/dθ| = cos θ`` cancels it, so the reference is
    ``½·log f_g + ½·log(1−f_g)`` for every slot class, with no endpoint singularity.
-3. At fixed λ the strand term is Gaussian in τ with a θ peak narrowing as ``n^{−½}``. When no RNA level row is
+3. At fixed λ the strand term is the binomial in τ, a θ peak narrowing as ``n^{−½}``. When no RNA level row is
    delivered, ψ places ``TILT_NODES`` uniform θ nodes across each ``(slot, λ)``'s own strand window and weights them
    by the trapezoid rule (``compute_tilt_window`` / ``strand_tilt_row`` in ``psi_kernel.h``). When a :class:`CubeRows`
    delivered RNA level row is present, ψ integrates the joint strand + delivered integrand in singularity-cancelling
@@ -148,24 +148,16 @@ class CubeRows:
         )
 
 
-# The θ window's truncation, in nats: the strand term's mass outside the window is below double precision, since
-# ``erfc(√T) ≈ e^{−T}/√(πT) < ε₆₄`` at ``T = −log ε₆₄``: the kernel's own constant (``psi_kernel.h``).
+# The θ window's truncation, in nats: outside the window the strand term lies more than ``T`` below its peak, a factor
+# below ``ε₆₄`` at ``T = −log ε₆₄``: the kernel's own constant (``psi_kernel.h``).
 _T_NATS = float(transfer_rows.T_NATS)
 
-# The node count that resolves the strand-only peak inside its window: the interior window is ``2√(2T)·σ_θ`` wide and
-# the trapezoid rule's error on a Gaussian at spacing ``h`` is ``2·e^{−2π²(σ_θ/h)²}``, below ``e^{−T}`` once
-# ``h ≤ σ_θ·π√2/√T``, so ``K_t − 1 ≥ 2T/π``. Governs strand-only rows (and ``psi_cube``'s column count); delivered
-# rows use exact-knot adaptive G3-K7 quadrature (`gk7_integrate` in `psi_kernel.h`).
+# The node count that resolves the strand-only peak inside its window. For a Gaussian peak of width ``σ_θ`` the window
+# is ``2√(2T)·σ_θ`` wide and the trapezoid rule's error at spacing ``h`` is ``2·e^{−2π²(σ_θ/h)²}``, below ``e^{−T}``
+# once ``h ≤ σ_θ·π√2/√T``, so ``K_t − 1 ≥ 2T/π``. The binomial strand term is that Gaussian to leading order in the
+# count, and its window is found on the term itself. Governs strand-only rows (and ``psi_cube``'s column count);
+# delivered rows use exact-knot adaptive G3-K7 quadrature (`gk7_integrate` in `psi_kernel.h`).
 TILT_NODES = int(np.ceil(2.0 * _T_NATS / np.pi)) + 1
-
-
-def reference_composition(allow_pos, allow_neg):
-    """The per-slot composition the strand variance is frozen at: ``f_g = ½`` with the other ½ split among the live
-    strands. It sets the precision, not the location."""
-    ap, an = np.asarray(allow_pos, bool), np.asarray(allow_neg, bool)
-    nlive = ap.astype(np.float64) + an.astype(np.float64)
-    half = np.where(nlive > 0.0, 0.5 / np.maximum(nlive, 1.0), 0.0)
-    return np.full(ap.shape[0], 0.5), np.where(ap, half, 0.0), np.where(an, half, 0.0)
 
 
 def solve_regions_logodds(
@@ -178,15 +170,13 @@ def solve_regions_logodds(
     ``Var(log f_g)``, a grid moment over the λ marginal. Slots with no count report 0. Because every slot is solved on
     its own, the result is the same for any block split and any thread count.
 
-    All arrays are length ``m``. There is no fitted gDNA arm and no delivered row, and the strand variance is frozen at
-    :func:`reference_composition`, so the count sets precision, not composition. ``n_threads`` is the kernel's thread
+    All arrays are length ``m``. There is no fitted gDNA arm and no delivered row. ``n_threads`` is the kernel's thread
     budget (0 is every core).
     """
     u_pos = np.ascontiguousarray(u_pos, np.float64)
     u_neg = np.ascontiguousarray(u_neg, np.float64)
     m = u_pos.shape[0]
     ap, an = np.ascontiguousarray(allow_pos, bool), np.ascontiguousarray(allow_neg, bool)
-    fg_ref, fpos_ref, fneg_ref = reference_composition(ap, an)
     slots = np.flatnonzero((ap | an) & ((u_pos + u_neg) > 0.0)).astype(np.int64)
     lam, _fg = logodds_grid(int(n_grid), L)
     out = {k: np.zeros(m) for k in ("fg", "fp", "fn", "vg")}
@@ -197,9 +187,6 @@ def solve_regions_logodds(
             u_neg=u_neg,
             allow_pos=ap,
             allow_neg=an,
-            fg_ref=fg_ref,
-            fpos_ref=fpos_ref,
-            fneg_ref=fneg_ref,
             kappa=float(kappa),
             lam=lam,
             gdna=None,

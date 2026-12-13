@@ -3,7 +3,7 @@
 ψ is native (`native/psi_kernel.h`); the readers at the end of this module call it: `psi_solve` through the solve's own
 binding with every option the kernel takes, and `psi_cube`, `gdna_arm`, `posterior_median_fg` and `compose` through its
 test bindings. The tests that hold it to its derivations need those
-derivations written once in numpy: the three-component strand term with the variance frozen at a reference composition
+derivations written once in numpy: the three-component binomial strand term
 and its two-component special case (the collapse `test_strand_likelihood_reference.py` checks), the two Jeffreys arms,
 the delivered row's map onto the cube, a log-sum-exp, and the delivery table stated by hand. Nothing here asserts and
 nothing in `src/` reads it.
@@ -12,14 +12,13 @@ nothing in `src/` reads it.
 from __future__ import annotations
 
 import numpy as np
-from scipy.special import log_expit, logsumexp
+from scipy.special import log_expit, logsumexp, xlogy
 
 from rigel.calibration.region_chain import RegionDeconv
 from rigel.calibration.simplex_logodds import (
     TILT_NODES,
     CubeRows,
     logodds_grid,
-    reference_composition,
 )
 from rigel.native import psi_solve as psi_solve_native
 from rigel._solve_impl.testing import compose as psi_compose
@@ -27,16 +26,18 @@ from rigel._solve_impl.testing import gdna_arm as psi_gdna_arm
 from rigel._solve_impl.testing import posterior_median as psi_posterior_median
 from rigel._solve_impl.testing import psi_cube as psi_cube_native
 
+#: the kernel's `STRAND_PROB_EDGE`: a strand probability is held this far inside (0, 1) before its log
+STRAND_PROB_EDGE = 1.0e-15
 
-def strand_loglik_mixture(u_pos, n, f_g, f_pos, f_neg, kappa, f_g_ref, f_pos_ref, f_neg_ref):
-    """The three-component gDNA / RNA₊ / RNA₋ strand log-likelihood of the + column count ``u_pos`` at the mean ``n·p``,
-    ``p = ½·f_g + κ·f₊ + (1−κ)·f₋``, with the binomial variance frozen at the reference composition (the count sets
-    precision, never composition). Broadcasts, and keeps the dtype of its inputs."""
-    p = 0.5 * f_g + kappa * f_pos + (1.0 - kappa) * f_neg
-    mean = n * p
-    p_ref = 0.5 * f_g_ref + kappa * f_pos_ref + (1.0 - kappa) * f_neg_ref
-    var = np.maximum(n * p_ref * (1.0 - p_ref), 1.0e-9)
-    return -0.5 * (u_pos - mean) ** 2 / var - 0.5 * np.log(var)
+
+def strand_loglik_mixture(u_pos, n, f_g, f_pos, f_neg, kappa):
+    """The three-component gDNA / RNA₊ / RNA₋ strand log-likelihood of the + column count ``u_pos`` among ``n``: the
+    binomial at ``p = ½·f_g + κ·f₊ + (1−κ)·f₋``, its coefficient left out (it does not depend on the composition).
+    Broadcasts."""
+    p = np.clip(
+        0.5 * f_g + kappa * f_pos + (1.0 - kappa) * f_neg, STRAND_PROB_EDGE, 1.0 - STRAND_PROB_EDGE
+    )
+    return xlogy(u_pos, p) + xlogy(n - u_pos, 1.0 - p)
 
 
 def strand_loglik(
@@ -47,18 +48,20 @@ def strand_loglik(
     dead; `test_strand_likelihood_reference.py` checks the collapse.
 
     Of ``N = sense + antisense`` unspliced fragments, a fraction ``gdna_frac`` are gDNA (oriented-sense rate ½) and ``1
-    − gdna_frac`` RNA (oriented-sense rate ``rna_sense_frac``). Normal moment approximation of the Binomial mixture::
+    − gdna_frac`` RNA (oriented-sense rate ``rna_sense_frac``). The binomial, its coefficient left out::
 
-        p   = ½·gdna_frac + rna_sense_frac·(1 − gdna_frac);  mean = N·p;  var = N·p·(1 − p)
-        loglik(gdna_frac) = −½·(sense − mean)² / var  −  ½·log(var)
+        p = ½·gdna_frac + rna_sense_frac·(1 − gdna_frac)
+        loglik(gdna_frac) = sense·log p + antisense·log(1 − p)
     """
     # Fully elementwise in (sense, antisense, gdna_frac), so it broadcasts: scalar (sense, antisense)
     # with a 1-D grid returns one region's curve; column (sense, antisense) of shape (K, 1) with a row
     # grid of shape (1, n_grid) returns the whole (K, n_grid) batch at once.
-    n = sense + antisense
-    p = 0.5 * gdna_frac + rna_sense_frac * (1.0 - gdna_frac)
-    var = np.maximum(n * p * (1.0 - p), 1.0e-9)
-    return -0.5 * (sense - n * p) ** 2 / var - 0.5 * np.log(var)
+    p = np.clip(
+        0.5 * gdna_frac + rna_sense_frac * (1.0 - gdna_frac),
+        STRAND_PROB_EDGE,
+        1.0 - STRAND_PROB_EDGE,
+    )
+    return xlogy(sense, p) + xlogy(antisense, 1.0 - p)
 
 
 def jeffreys_arms(lam, c_g: float = 0.5, c_r: float = 0.5):
@@ -146,14 +149,6 @@ def _cube_args(cube_rows, u) -> dict:
     return cube_rows.kernel_args()
 
 
-def _reference(allow_pos, allow_neg, fg_ref, fpos_ref, fneg_ref):
-    """The composition the strand variance is frozen at: the supplied one (the sweep's incoming belief), else the
-    solve's own default (`simplex_logodds.reference_composition`)."""
-    if fg_ref is None or fpos_ref is None or fneg_ref is None:
-        return reference_composition(allow_pos, allow_neg)
-    return tuple(np.ascontiguousarray(a, np.float64) for a in (fg_ref, fpos_ref, fneg_ref))
-
-
 def _prior(rows, K: int):
     """A per-slot ``(m, K)`` log-prior row array on the solve grid as the kernel reads it, or ``None``."""
     if rows is None:
@@ -203,9 +198,6 @@ def psi_solve(
     gdna_prior=None,
     gdna_support=None,
     row_logprior=None,
-    fg_ref=None,
-    fpos_ref=None,
-    fneg_ref=None,
     cube_rows=None,
     n_tilt: int | None = None,
     n_threads: int = 1,
@@ -215,14 +207,12 @@ def psi_solve(
 
     ``gdna_prior`` is the landscape's curve ``(log_rho, logP)`` and ``gdna_support`` the per-slot ``(mass, eff)`` it is
     read on (`_arm`). ``row_logprior`` is the policy's delivered composition rows, ``(m, K)`` on the λ grid;
-    ``cube_rows`` is the RNA level lanes' delivery (`CubeRows`). ``fg_ref``/``fpos_ref``/``fneg_ref`` is the reference
-    composition the strand variance is frozen at (`_reference`). ``n_tilt`` defaults to ``TILT_NODES``.
+    ``cube_rows`` is the RNA level lanes' delivery (`CubeRows`). ``n_tilt`` defaults to ``TILT_NODES``.
     """
     u_pos = np.ascontiguousarray(u_pos, np.float64)
     u_neg = np.ascontiguousarray(u_neg, np.float64)
     m = u_pos.shape[0]
     ap, an = np.ascontiguousarray(allow_pos, bool), np.ascontiguousarray(allow_neg, bool)
-    fg_ref, fpos_ref, fneg_ref = _reference(ap, an, fg_ref, fpos_ref, fneg_ref)
     slots = np.flatnonzero((ap | an) & ((u_pos + u_neg) > 0.0)).astype(np.int64)
     lam, _fg = logodds_grid(int(n_grid), L)
     out = {k: np.zeros(m) for k in ("fg", "fp", "fn", "vg")}
@@ -233,9 +223,6 @@ def psi_solve(
             u_neg=u_neg,
             allow_pos=ap,
             allow_neg=an,
-            fg_ref=fg_ref,
-            fpos_ref=fpos_ref,
-            fneg_ref=fneg_ref,
             kappa=float(kappa),
             lam=lam,
             gdna=_arm(gdna_prior, gdna_support, m),
@@ -281,9 +268,6 @@ def psi_cube(
     u_neg,
     allow_pos,
     allow_neg,
-    fg_ref,
-    fpos_ref,
-    fneg_ref,
     *,
     kappa,
     lam,
@@ -311,7 +295,6 @@ def psi_cube(
     u_pos = np.ascontiguousarray(u_pos, np.float64)
     u_neg = np.ascontiguousarray(u_neg, np.float64)
     ap, an = np.ascontiguousarray(allow_pos, bool), np.ascontiguousarray(allow_neg, bool)
-    fg_ref, fpos_ref, fneg_ref = _reference(ap, an, fg_ref, fpos_ref, fneg_ref)
     n_tilt = int(TILT_NODES if n_tilt is None else n_tilt)
     m, C = u_pos.shape[0], (n_tilt + 2 if ambig else 1)
     psi, f_pos, f_neg, tau = (np.zeros((m, K, C)) for _ in range(4))
@@ -320,9 +303,6 @@ def psi_cube(
         u_neg=u_neg,
         allow_pos=ap,
         allow_neg=an,
-        fg_ref=fg_ref,
-        fpos_ref=fpos_ref,
-        fneg_ref=fneg_ref,
         kappa=float(kappa),
         lam=lam,
         gdna=_arm(gdna_prior, gdna_support, m),

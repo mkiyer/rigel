@@ -1,8 +1,8 @@
 """The calibration's tilt cache (``native/tilt_cache.h``): a λ row's tilt integral kept by one sweep and read back by a
 later one is the integral it replaces, to the bit.
 
-A row's integral reads the slot's counts and reference composition, κ, the lattice and the slot's delivered RNA level
-row, and none of what the refits change (the gDNA arm, the composition and intron rows, the no-RNA atom). The cache keeps
+A row's integral reads the slot's counts, κ, the lattice and the slot's delivered RNA level row, and none of what the
+refits change (the gDNA arm, the composition and intron rows, the no-RNA atom) or of the incoming belief. The cache keeps
 each slot's inputs and reads a row back only where they are the kept ones bit for bit. Each gate runs one captured sweep
 through the shipped policy with and without a cache, and the last runs the whole calibration both ways.
 
@@ -145,18 +145,38 @@ def test_what_the_refits_change_does_not_touch_the_kept_rows(antisense):
     _same(got, plain, "with the atom")
 
 
-def test_a_slot_whose_inputs_move_integrates_again(antisense):
-    """Moving the incoming belief moves every slot's reference composition (and the messages built on it), so a sweep
-    from it reads nothing back; its belief is the uncached sweep's from that belief, not the kept one's."""
+def test_a_moved_belief_reads_its_rows_back(antisense):
+    """A row's integral reads nothing of the incoming belief, so a sweep from a moved belief reads every kept row back
+    and integrates none; its belief is the uncached sweep's from that belief."""
     chain, statics, geometry, belief, region_arrays = antisense["args"]
     moved = replace(belief, f_g=np.clip(np.asarray(belief.f_g) * 0.9 + 0.05, 0.0, 1.0))
     args = (chain, statics, geometry, moved, region_arrays)
     plain = _run(antisense, args=args)
     cache = TiltCache()
     _run(antisense, tilt_cache=cache)
+    kept = cache.rows_computed
+    got = _run(antisense, args=args, tilt_cache=cache)
+    assert (cache.rows_reused, cache.rows_computed) == (kept, 0)
+    _same(got, plain, "from the moved belief")
+
+
+def test_a_slot_whose_inputs_move_integrates_again(antisense):
+    """One more fragment on the + strand of every slot that holds any moves every such slot's counts (and the messages
+    built on them), so a sweep on them reads nothing back; its belief is the uncached sweep's on those counts, not the
+    kept one's."""
+    chain, statics, geometry, belief, region_arrays = antisense["args"]
+    counts = np.array(geometry.unspliced_count, dtype=np.float64)
+    counts[counts.sum(axis=1) > 0.0, 0] += 1.0
+    args = (chain, statics, replace(geometry, unspliced_count=counts), belief, region_arrays)
+    plain = _run(antisense, args=args)
+    cache = TiltCache()
+    _run(antisense, tilt_cache=cache)
     got = _run(antisense, args=args, tilt_cache=cache)
     assert cache.rows_reused == 0 and cache.rows_computed > 0
-    _same(got, plain, "from the moved belief")
+    _same(got, plain, "on the moved counts")
+    assert any(not np.array_equal(got[f], _run(antisense)[f], equal_nan=True) for f in got), (
+        "the counts moved nothing"
+    )
 
 
 def test_another_lattice_empties_the_cache(antisense):

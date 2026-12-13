@@ -481,10 +481,6 @@ def _chunk_substrate(m=255, K=120, seed=3):
     mass, eff = rng.uniform(5.0, 500.0, m), rng.uniform(100.0, 2000.0, m)
     rows = -0.02 * (lam[None, :] - rng.normal(0.0, 1.0, m)[:, None]) ** 2
     delivered = -0.05 * (lam[None, :] - rng.normal(1.0, 1.5, m)[:, None]) ** 2
-    fg_ref = rng.uniform(0.05, 0.95, m)
-    rest = 1.0 - fg_ref
-    fpos_ref = np.where(ap & an, rest / 2, np.where(ap, rest, 0.0))
-    fneg_ref = np.where(ap & an, rest / 2, np.where(an, rest, 0.0))
     args = (u_pos, u_neg, ap, an)
     kw = dict(
         kappa=0.9,
@@ -493,9 +489,6 @@ def _chunk_substrate(m=255, K=120, seed=3):
         gdna_prior=(log_rho, log_p),
         gdna_support=(mass, eff),
         row_logprior=rows + delivered,
-        fg_ref=fg_ref,
-        fpos_ref=fpos_ref,
-        fneg_ref=fneg_ref,
     )
     return m, args, kw
 
@@ -511,8 +504,7 @@ def _solve_in_chunks(args, kw, edges):
     for a, b in edges:
         sub_args = tuple(x[a:b] for x in args)
         sub_kw = dict(kw)
-        for key in ("row_logprior", "fg_ref", "fpos_ref", "fneg_ref"):
-            sub_kw[key] = kw[key][a:b]
+        sub_kw["row_logprior"] = kw["row_logprior"][a:b]
         sub_kw["gdna_support"] = tuple(x[a:b] for x in kw["gdna_support"])
         dc = psi_solve(*sub_args, **sub_kw)
         for f in fields:

@@ -182,17 +182,14 @@ def test_deep_strand_odds_use_the_balanced_endpoint_in_log_space(plus, minus):
     """Evaluate the null at exactly p=1/2, including a Bayes factor too small to exponentiate."""
     parts, slot = _exons([plus], [minus])
     total = plus + minus
-    init = init_beliefs(
-        parts.geometry, parts.statics, rna_sense_frac=KAPPA, n_grid=N_GRID, logodds_window=WINDOW
-    )
     i = slot[0]
-    ref = 0.5 * init.f_g[i] + KAPPA * init.f_pos[i] + (1 - KAPPA) * init.f_neg[i]
-    var = total * ref * (1 - ref)
     lam = np.linspace(-WINDOW, WINDOW, N_GRID)
     fg = expit(lam)
     log_ref = -0.5 * (np.logaddexp(0, lam) + np.logaddexp(0, -lam))
-    strand = -0.5 * (plus - total * (0.5 * fg + KAPPA * (1 - fg))) ** 2 / var
-    null = -0.5 * (plus - total / 2) ** 2 / var
+    # the binomial strand term at each cell's split, and at the null's p = ½
+    split = 0.5 * fg + KAPPA * (1 - fg)
+    strand = plus * np.log(split) + minus * np.log1p(-split)
+    null = total * np.log(0.5)
     expected = null - logsumexp(strand + log_ref) + logsumexp(log_ref)
     odds = np.full(int(parts.chain.n_slots), np.nan)
     _sweep(parts, LIVE, atom=np.full_like(odds, LATTICE), atom_out=odds)
@@ -208,15 +205,20 @@ def test_both_strand_odds_integrate_the_tilt_on_its_full_measure():
     parts = make_chain_parts(signatures, region_pos=[0, n // 2, 0], region_neg=[0, n // 2, 0])
     lam = np.linspace(-WINDOW, WINDOW, N_GRID)
     log_ref = -0.5 * (np.logaddexp(0, lam) + np.logaddexp(0, -lam))
-    # Both-strand slots start at gDNA whole. The Gaussian variance under that reference is n/4.
-    strength = 2 * n * ((KAPPA - 0.5) * expit(-lam)) ** 2
+    # Balanced counts: against the null's p = ½, a tilt τ at slope a = (κ − ½)(1 − f_g) has the binomial likelihood
+    # ratio (4p(1 − p))^(n/2) = (1 − 4a²τ²)^(n/2).
+    slope2 = ((KAPPA - 0.5) * expit(-lam)) ** 2
     mixed = np.array(
         [
-            2 / np.pi * quad(lambda theta: np.exp(-v * np.sin(theta) ** 2), 0, np.pi / 2)[0]
-            for v in strength
+            2
+            / np.pi
+            * quad(
+                lambda theta: np.exp(0.5 * n * np.log1p(-4 * a2 * np.sin(theta) ** 2)), 0, np.pi / 2
+            )[0]
+            for a2 in slope2
         ]
     )
-    likelihood = (mixed + 2 * np.exp(-strength)) / 3
+    likelihood = (mixed + 2 * np.exp(0.5 * n * np.log1p(-4 * slope2))) / 3
     expected = logsumexp(log_ref) - logsumexp(log_ref + np.log(likelihood))
     odds = np.full(int(parts.chain.n_slots), np.nan)
     _sweep(parts, LIVE, atom=np.full_like(odds, LATTICE), atom_out=odds)

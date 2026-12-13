@@ -492,9 +492,6 @@ def test_the_bracket_theorem_three_lower_bounds_and_the_strand_equation_bracket_
             fpk[None],
             fnk[None],
             kappa,
-            np.asarray([0.5], F)[:, None, None],
-            np.asarray([0.25], F)[:, None, None],
-            np.asarray([0.25], F)[:, None, None],
         )[0].astype(np.float64)
         psi += jeffreys_arms(lam)[:, None]
         profiles = {

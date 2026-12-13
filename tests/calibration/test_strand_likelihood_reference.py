@@ -19,10 +19,8 @@ GRID = np.linspace(0.02, 0.98, 25)
 
 def _three(u_pos, n, f_g, kappa):
     """ψ's production strand term with all the RNA on the ``+`` strand, the single-strand special case, read out of the
-    solver's own cube: one slot per grid point, each with its variance frozen at that point's live composition
-    (`strand_loglik` evaluates the variance at the composition of the mean, so a different reference would compare two
-    estimators, not two forms of one), the λ grid the logit of ``f_g``, the arms subtracted, and the diagonal ``psi[j,
-    j]`` the term at point ``j``."""
+    solver's own cube: one slot per grid point, the λ grid the logit of ``f_g``, the arms subtracted, and the diagonal
+    ``psi[j, j]`` the term at point ``j``."""
     f_g = np.asarray(f_g, np.float64)
     m = f_g.shape[0]
     lam = np.log(f_g / (1.0 - f_g))
@@ -31,9 +29,6 @@ def _three(u_pos, n, f_g, kappa):
         np.full(m, float(n - u_pos)),
         np.ones(m, bool),
         np.zeros(m, bool),
-        f_g,
-        1.0 - f_g,
-        np.zeros(m),
         kappa=kappa,
         lam=lam,
         ambig=False,
@@ -46,7 +41,7 @@ def _three_readable(u_pos, n, f_g, kappa, *, tilt=1.0):
     single-strand cube has no tilt to give the dead strand mass."""
     f_rna = 1.0 - f_g
     f_pos, f_neg = f_rna * tilt, f_rna * (1.0 - tilt)
-    return strand_loglik_mixture(u_pos, n, f_g, f_pos, f_neg, kappa, f_g, f_pos, f_neg)
+    return strand_loglik_mixture(u_pos, n, f_g, f_pos, f_neg, kappa)
 
 
 @pytest.mark.parametrize("sense,antisense", [(30.0, 10.0), (126.0, 26.0), (5.0, 4.0), (0.0, 12.0)])
@@ -67,6 +62,22 @@ def test_the_three_component_form_collapses_onto_the_two_component_reference(
     np.testing.assert_allclose(got - got.mean(), ref - ref.mean(), rtol=0, atol=1e-9)
 
 
+@pytest.mark.parametrize("n", [40.0, 10_000.0, 1_000_000.0])
+@pytest.mark.parametrize("kappa", [0.9, 0.99, 0.999])
+def test_a_wrong_composition_costs_what_the_binomial_charges(n, kappa):
+    """A slot whose strand counts sit exactly at one composition's split ``q``: every other composition, of split
+    ``p``, lies below it by ``n·KL(q ‖ p)``, the binomial's own charge, at every depth. The precision is each cell's
+    own. A term whose variance is fixed at a reference split ``p_ref`` charges ``n·(q − p)²/(2·p_ref(1 − p_ref))``
+    instead: at ``p_ref = ½``, ``q = 0.99`` against ``p = 0.98`` is charged a sixteenth of the binomial's charge."""
+    at = GRID.size // 6  # a composition near the RNA end, where the split is far from ½
+    split = 0.5 * GRID + kappa * (1.0 - GRID)
+    q = split[at]
+    got = np.asarray(_three(n * q, n, GRID, kappa), np.float64)
+    charge = n * (q * np.log(q / split) + (1.0 - q) * np.log((1.0 - q) / (1.0 - split)))
+    np.testing.assert_allclose(got[at] - got, charge, rtol=1e-9, atol=1e-9)
+    assert int(np.argmax(got)) == at
+
+
 def test_perturbation_a_wrong_mixture_rate_breaks_the_collapse():
     """The mixture plus-strand rate is ``p = ½·f_g + κ·f₊ + (1−κ)·f₋``. Perturbing the gDNA arm's rate from ½, the
     number that makes gDNA unstranded, must break the collapse."""
@@ -74,10 +85,9 @@ def test_perturbation_a_wrong_mixture_rate_breaks_the_collapse():
     n = sense + antisense
     f_rna = 1.0 - GRID
 
-    def bad(u_pos, nn, f_g, f_pos, f_neg, kap, *_ref):
+    def bad(u_pos, nn, f_g, f_pos, f_neg, kap):
         p = 0.55 * f_g + kap * f_pos + (1.0 - kap) * f_neg  # 0.55, not ½
-        var = np.maximum(nn * p * (1.0 - p), 1e-9)
-        return -0.5 * (u_pos - nn * p) ** 2 / var - 0.5 * np.log(var)
+        return u_pos * np.log(p) + (nn - u_pos) * np.log(1.0 - p)
 
     ref = strand_loglik(GRID, sense, antisense, kappa)
     got = bad(sense, n, GRID, f_rna, 0.0 * f_rna, kappa)

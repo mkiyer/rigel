@@ -2,8 +2,8 @@
 
 Layer 7. This module owns the order the stages run in and the wiring between them; every number it reports comes from a
 module below it. An object's composition has three sources: the binomial strand likelihood of its per-strand counts
-(the only intrinsic signal, entering as its Fisher information), the messages from its chain neighbours
-(:mod:`.messages`), and the population gDNA prior (the density landscape). The solver is the sweep over the
+(the only intrinsic signal), the messages from its chain neighbours (:mod:`.messages`), and the population gDNA prior
+(the density landscape). The solver is the sweep over the
 ``N E N E … N`` chain (:mod:`.sweep`)::
 
     substrate (observation banks on three axes)

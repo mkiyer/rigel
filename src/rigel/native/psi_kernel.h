@@ -44,7 +44,7 @@ using transfer_rows::interp;
 using transfer_rows::log_expit;
 using transfer_rows::sigmoid;
 using transfer_rows::strand_term;
-using transfer_rows::strand_variance;
+using transfer_rows::strand_term_slope;
 
 // The reference exponent of both arms (Jeffreys' ½), bound for the gates in `_solve_impl.testing`.
 constexpr double JEFFREYS_REF = 0.5;
@@ -53,10 +53,12 @@ constexpr double TWO_OVER_PI = 2.0 / PI;
 const double LOG_PI = std::log(PI), LOG_2 = std::log(2.0);
 using rigel::NEG_INF;
 
-// The θ quadrature's truncation: the strand term's mass outside the window is below double precision,
-// erfc(√T) < ε₆₄ at T = −log ε₆₄ with ε₆₄ = 2⁻⁵² (numpy's finfo(float64).eps). The dispatcher derives the node
+// The θ quadrature's truncation: outside the window the strand term lies more than T below its peak, a factor below
+// double precision at T = −log ε₆₄ with ε₆₄ = 2⁻⁵² (numpy's finfo(float64).eps). The dispatcher derives the node
 // count that resolves the peak inside that window from it (simplex_logodds.TILT_NODES), read as `rows.T_NATS`.
 const double T_NATS = -std::log(std::numeric_limits<double>::epsilon());
+// A θ window narrower than this is widened to it, so its trapezoid step is positive. Chosen, not derived.
+constexpr double WINDOW_MIN_SPAN = 1.0e-14;
 
 // Exact-knot adaptive Gauss-Kronrod (G3-K7) quadrature controls (all named with explicit rationale):
 // - GK_RTOL: target relative tolerance on the embedded |K7 − G3| error estimate for (Z, M_+, M_-); empirically
@@ -144,67 +146,79 @@ struct Arm {
 };
 
 // ---- the θ window for one (slot, λ) --------------------------------------------------------------------
-// At fixed λ the strand term is a Gaussian in τ with centre τ̂ = d/a and width σ_τ = σ_p/|a|
-// (a = (1 − f_g)(κ − ½), d = u₊/n − ½); the window is where the term lies within T of its maximum on the
-// domain — [τ̂ − ρ, τ̂ + ρ] ∩ [−1, 1] with ρ = √((clip(τ̂) − τ̂)² + 2σ_τ²T) — and the whole domain where the
-// slot has no strand information. At the boundaries |τ̂| ≥ 1 the inward reach r = √(c² + Δ) − |c| is formed
-// without cancellation as Δ / (hypot(c, √Δ) + |c|), and its angular span directly as 2·arcsin(√(r/2)).
+// At fixed λ the strand term is the binomial log-likelihood at p = ½ + aτ (a = (1 − f_g)(κ − ½)): concave in τ, its
+// maximum at τ̂ = d/a (d = u₊/n − ½) held to the domain. The window is where the term lies within T of that maximum,
+// each edge found by bisection on the term itself, and the whole domain where the slot has no strand information.
+// Where the maximum sits at an end of the domain (|τ̂| ≥ 1) the window is the inward reach r from that end, with
+// angular span 2·arcsin(√(r/2)).
 struct TiltWindow {
     double span, sn0, cs0;  // the window's angular span and the sine and cosine of its lower edge
-    double x_reach;  // √r when |τ̂| ≥ 1 (exact half-domain coordinate without 1 − cos cancellation), else −1
+    double x_reach;  // √r when |τ̂| ≥ 1 (the half-domain coordinate of the window's inner edge), else −1
     int reach_side;  // +1 if τ̂ ≥ 1 (right half), −1 if τ̂ ≤ −1 (left half), 0 if interior
 };
 
-inline TiltWindow compute_tilt_window(double u_pos, double n, double var, double fg, double kappa) {
-    const double half_pi = 0.5 * PI;
+// Bisection steps for a window edge: an interval of length at most 2 halved to below one ulp of it.
+constexpr int WINDOW_BISECTIONS = 56;
+
+inline TiltWindow compute_tilt_window(double u_pos, double n, double fg, double kappa) {
     const bool counted = n > 0.0;
     const double a = (1.0 - fg) * (kappa - 0.5);
     if (!counted || a == 0.0) return TiltWindow{PI, -1.0, 0.0, -1.0, 0};
-    const double d = u_pos / n - 0.5;
-    const double sig_p = std::sqrt(var) / n;
-    const double tau_hat = d / a;
-    const double sig_tau = sig_p / std::fabs(a);
-    const double delta = 2.0 * (sig_tau * sig_tau) * T_NATS;
-    if (!std::isfinite(tau_hat) || !std::isfinite(delta)) return TiltWindow{PI, -1.0, 0.0, -1.0, 0};
+    const double tau_hat = (u_pos / n - 0.5) / a;
+    if (!std::isfinite(tau_hat)) return TiltWindow{PI, -1.0, 0.0, -1.0, 0};
+    auto term = [&](double tv) { return strand_term(u_pos, n, 0.5 + a * tv); };
+    const double thresh = term(std::clamp(tau_hat, -1.0, 1.0)) - T_NATS;
     if (tau_hat >= 1.0) {
-        const double c = 1.0 - tau_hat;
-        const double denom = std::hypot(c, std::sqrt(delta)) + std::fabs(c);
-        const double r = denom > 0.0 ? std::min(2.0, delta / denom) : 0.0;
+        if (term(-1.0) >= thresh) return TiltWindow{PI, -1.0, 0.0, std::sqrt(2.0), 1};
+        double lo_r = 0.0, hi_r = 2.0;
+        for (int it = 0; it < WINDOW_BISECTIONS; ++it) {
+            const double mid = 0.5 * (lo_r + hi_r);
+            if (strand_term(u_pos, n, 0.5 + a - a * mid) >= thresh) lo_r = mid; else hi_r = mid;
+        }
+        const double r = std::clamp(hi_r, 0.0, 2.0);
         const double phi = 2.0 * std::asin(std::sqrt(0.5 * r));
         return TiltWindow{phi, std::cos(phi), std::sin(phi), std::sqrt(r), 1};
     }
     if (tau_hat <= -1.0) {
-        const double c = -1.0 - tau_hat;
-        const double denom = std::hypot(c, std::sqrt(delta)) + c;
-        const double r = denom > 0.0 ? std::min(2.0, delta / denom) : 0.0;
+        if (term(1.0) >= thresh) return TiltWindow{PI, -1.0, 0.0, std::sqrt(2.0), -1};
+        double lo_r = 0.0, hi_r = 2.0;
+        for (int it = 0; it < WINDOW_BISECTIONS; ++it) {
+            const double mid = 0.5 * (lo_r + hi_r);
+            if (strand_term(u_pos, n, 0.5 - a + a * mid) >= thresh) lo_r = mid; else hi_r = mid;
+        }
+        const double r = std::clamp(hi_r, 0.0, 2.0);
         const double phi = 2.0 * std::asin(std::sqrt(0.5 * r));
         return TiltWindow{phi, -1.0, 0.0, std::sqrt(r), -1};
     }
-    const double rho = std::sqrt(delta);
-    const double tau_lo = std::max(-1.0, tau_hat - rho);
-    const double tau_hi = std::min(1.0, tau_hat + rho);
-    double th_lo = std::asin(tau_lo);
-    double th_hi = std::asin(tau_hi);
-    double span = th_hi - th_lo;
-    double sn0 = tau_lo;
-    double cs0 = std::sqrt(std::max(0.0, (1.0 - tau_lo) * (1.0 + tau_lo)));
-    if (span <= 0.0 && rho > 0.0) {
-        const double cos_hat = std::sqrt(std::max(0.0, (1.0 - tau_hat) * (1.0 + tau_hat)));
-        const double dth = rho / std::max(cos_hat, std::sqrt(0.5 * rho));
-        span = std::min(PI, 2.0 * dth);
-        th_lo = std::max(-half_pi, std::asin(tau_hat) - 0.5 * span);
-        th_hi = std::min(half_pi, th_lo + span);
-        span = th_hi - th_lo;
-        sn0 = std::sin(th_lo);
-        cs0 = std::cos(th_lo);
+    const double t_best = std::clamp(tau_hat, -1.0, 1.0);
+    double tau_lo = -1.0;
+    if (term(-1.0) < thresh) {
+        double lo = -1.0, hi = t_best;
+        for (int it = 0; it < WINDOW_BISECTIONS; ++it) {
+            const double mid = 0.5 * (lo + hi);
+            if (term(mid) >= thresh) hi = mid; else lo = mid;
+        }
+        tau_lo = lo;
     }
-    return TiltWindow{span, sn0, cs0, -1.0, 0};
+    double tau_hi = 1.0;
+    if (term(1.0) < thresh) {
+        double lo = t_best, hi = 1.0;
+        for (int it = 0; it < WINDOW_BISECTIONS; ++it) {
+            const double mid = 0.5 * (lo + hi);
+            if (term(mid) >= thresh) lo = mid; else hi = mid;
+        }
+        tau_hi = hi;
+    }
+    const double th_lo = std::asin(std::clamp(tau_lo, -1.0, 1.0));
+    const double th_hi = std::asin(std::clamp(tau_hi, -1.0, 1.0));
+    const double span = std::max(th_hi - th_lo, WINDOW_MIN_SPAN);
+    return TiltWindow{span, std::sin(th_lo), std::cos(th_lo), -1.0, 0};
 }
 
 // ---- one slot's cube & per-grid precomputations ---------------------------------------------------------
 
 struct SlotInputs {
-    double u_pos, u_neg, fg_ref, fpos_ref, fneg_ref;
+    double u_pos, u_neg;
     bool ap, an;
     bool has_arm; double arm_shift;  // the fitted gDNA arm at this slot — its log M − log E — or no arm
     const double* row_prior;   // (K,) the delivered composition row, or nullptr
@@ -336,9 +350,9 @@ inline void interp_profile(const double* x, size_t n, const double* xp, const do
 }
 
 // Fill one λ row's Kt continuous tilt nodes and log-weights from the strand-only window (trapezoid rule).
-inline void strand_tilt_row(double u_pos, double n, double var, double fg, double kappa, int Kt, double* tk,
+inline void strand_tilt_row(double u_pos, double n, double fg, double kappa, int Kt, double* tk,
                             double* wk) {
-    const TiltWindow w = compute_tilt_window(u_pos, n, var, fg, kappa);
+    const TiltWindow w = compute_tilt_window(u_pos, n, fg, kappa);
     const double h = w.span / (Kt - 1);
     const double log_h = h > 0.0 ? std::log(h) : NEG_INF;
     // τ = sin θ at the nodes by the rotation recurrence from (sin, cos) of θ_lo and of h: two transcendentals per
@@ -492,8 +506,8 @@ inline bool prep_delivered_slot(const Grid& g, const Delivered& row, JointTiltSc
 // C(τ) = S(τ) + max(m_+,0)·log(1+τ) + max(m_-,0)·log(1−τ) is concave (bounded by its endpoint tangents),
 // V(τ) = min(m_+,0)·log(1+τ) + min(m_-,0)·log(1−τ) is convex (bounded by its chord). Exact O(h²)-tight bound.
 inline double dc_upper_bound(bool left_half, double xa, double xb, double Sa, double psa, double pba, double Sb,
-                             double psb, double pbb, double ss, double sb, bool has_strand, double tau_hat_raw,
-                             double sig_tau2) {
+                             double psb, double pbb, double ss, double sb, bool has_strand, double u_pos,
+                             double n, double a) {
     const double comp_ub = std::max(Sa, Sb) + std::max(psa, psb) + std::max(pba, pbb);
     if (xa <= 0.0 && ss != 0.0) return comp_ub;
     const double Ja = Sa + psa + pba, Jb = Sb + psb + pbb;
@@ -521,9 +535,8 @@ inline double dc_upper_bound(bool left_half, double xa, double xb, double Sa, do
     }
     const double s_V = (V_hi - V_lo) / dt;
     // Endpoint derivatives of concave part C(τ) = S(τ) + max(mp,0)·log(1+τ) + max(mm,0)·log(1−τ).
-    const double inv_s2 = has_strand ? (1.0 / sig_tau2) : 0.0;
-    double C_lo = has_strand ? (-(t_lo - tau_hat_raw) * inv_s2) : 0.0;
-    double C_hi = has_strand ? (-(t_hi - tau_hat_raw) * inv_s2) : 0.0;
+    double C_lo = has_strand ? strand_term_slope(u_pos, n, a, t_lo) : 0.0;
+    double C_hi = has_strand ? strand_term_slope(u_pos, n, a, t_hi) : 0.0;
     const double one_p_lo = left_half ? xa2 : (2.0 - xb2);
     const double one_p_hi = left_half ? xb2 : (2.0 - xa2);
     const double one_m_lo = left_half ? (2.0 - xa2) : xb2;
@@ -549,7 +562,7 @@ inline double dc_upper_bound(bool left_half, double xa, double xb, double Sa, do
 
 // Evaluate one λ row's joint continuous tilt integral via exact-knot two-pointer merge + adaptive G3-K7 in the
 // singularity-cancelling half-domain coordinates x = √(1 ± τ) ∈ [0, 1]. Leaves accepted panels in `W.panels`.
-inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, double var, double half_log_var, int k,
+inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, int k,
                               double log_sr, JointTiltScratch& W, int max_splits = GK_MAX_SPLITS) {
     GKResult res;
     const int K = g.K;
@@ -560,11 +573,8 @@ inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, doub
 
     const double a = f_act * (g.kappa - 0.5);
     const double tau_hat_raw = (n > 0.0 && a != 0.0) ? (s.u_pos / n - 0.5) / a : 0.0;
-    const double sig_tau_raw = (n > 0.0 && a != 0.0) ? (std::sqrt(var) / n) / std::fabs(a) : 0.0;
-    const double sig_tau2 = sig_tau_raw * sig_tau_raw;
-    const bool has_strand = n > 0.0 && a != 0.0 && std::isfinite(tau_hat_raw) && std::isfinite(sig_tau_raw) &&
-                            std::isfinite(sig_tau2) && sig_tau2 > 0.0;
-    const double s_const = has_strand ? 0.0 : strand_term(s.u_pos, n, 0.5, var, half_log_var);
+    const bool has_strand = n > 0.0 && a != 0.0 && std::isfinite(tau_hat_raw);
+    const double s_const = has_strand ? 0.0 : strand_term(s.u_pos, n, 0.5);
     const bool uniform = W.uniform_u;
     const double inv_du = W.inv_du;
     const double eps = std::numeric_limits<double>::epsilon();
@@ -587,18 +597,18 @@ inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, doub
         return std::sqrt(std::max(0.0, 2.0 - ez));
     };
 
-    const TiltWindow sw = has_strand ? compute_tilt_window(s.u_pos, n, var, fg, g.kappa)
+    const TiltWindow sw = has_strand ? compute_tilt_window(s.u_pos, n, fg, g.kappa)
                                      : TiltWindow{PI, -1.0, 0.0, -1.0, 0};
 
     auto eval_strand = [&](bool left_half, double x2) -> double {
         if (!has_strand) return s_const;
         const double tv = left_half ? (x2 - 1.0) : (1.0 - x2);
-        return strand_term(s.u_pos, n, 0.5 + a * tv, var, half_log_var);
+        return strand_term(s.u_pos, n, 0.5 + a * tv);
     };
 
     auto dc_ub = [&](bool left_half, double xa, double xb, double Sa, double psa, double pba, double Sb,
                      double psb, double pbb, double ss, double sb) -> double {
-        return dc_upper_bound(left_half, xa, xb, Sa, psa, pba, Sb, psb, pbb, ss, sb, has_strand, tau_hat_raw, sig_tau2);
+        return dc_upper_bound(left_half, xa, xb, Sa, psa, pba, Sb, psb, pbb, ss, sb, has_strand, s.u_pos, n, a);
     };
 
     // Seed J_lb at up to 3 interior reference points so merge_half skips dead segments immediately.
@@ -971,26 +981,26 @@ inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, doub
 // Fill one λ row's Kt continuous tilt nodes and log-weights for `psi_cube` using the exact same `gk7_integrate`
 // engine: sort accepted G3-K7 panels in ascending τ, collect their Kronrod nodes, and emit exact 2-node
 // moment-preserving pairs across Kt/2 groups.
-inline void joint_tilt_row(const Grid& g, const SlotInputs& s, double n, double var, double half_log_var, int k,
+inline void joint_tilt_row(const Grid& g, const SlotInputs& s, double n, int k,
                            double log_sr, JointTiltScratch& W, double* tk, double* wk) {
     const int Kt = g.n_tilt;
     const double fg = g.fg[k], f_act = 1.0 - fg;
     const double c_k = g.log_half_f_act[k] + log_sr;
     if (!std::isfinite(c_k)) {
-        strand_tilt_row(s.u_pos, n, var, fg, g.kappa, Kt, tk, wk);
+        strand_tilt_row(s.u_pos, n, fg, g.kappa, Kt, tk, wk);
         return;
     }
 
-    const GKResult gk = gk7_integrate(g, s, n, var, half_log_var, k, log_sr, W);
+    const GKResult gk = gk7_integrate(g, s, n, k, log_sr, W);
     if (!gk.finite) {
-        strand_tilt_row(s.u_pos, n, var, fg, g.kappa, Kt, tk, wk);
+        strand_tilt_row(s.u_pos, n, fg, g.kappa, Kt, tk, wk);
         if (W.hard_support) std::fill_n(wk, Kt, NEG_INF);
         return;
     }
 
     const double a = f_act * (g.kappa - 0.5);
     const bool has_strand = n > 0.0 && a != 0.0;
-    const double s_const = has_strand ? 0.0 : strand_term(s.u_pos, n, 0.5, var, half_log_var);
+    const double s_const = has_strand ? 0.0 : strand_term(s.u_pos, n, 0.5);
 
     // Sort accepted panels in ascending τ: left-half panels ascending in x, then right-half panels descending in x.
     std::sort(W.panels.begin(), W.panels.end(), [](const GKPanel& u, const GKPanel& v) {
@@ -1012,7 +1022,7 @@ inline void joint_tilt_row(const Grid& g, const SlotInputs& s, double n, double 
             const double x = mid + half * off;
             const double x2 = x * x;
             const double tv = std::clamp(seg.left_half ? (x2 - 1.0) : (1.0 - x2), -1.0, 1.0);
-            double jv = (has_strand ? strand_term(s.u_pos, n, 0.5 + a * tv, var, half_log_var) : s_const) + seg.as + seg.ab;
+            double jv = (has_strand ? strand_term(s.u_pos, n, 0.5 + a * tv) : s_const) + seg.as + seg.ab;
             if (seg.ss != 0.0) jv += seg.ss * std::log(x);
             if (seg.sb != 0.0) jv += seg.sb * std::log(2.0 - x2);
             if (!std::isfinite(jv)) continue;
@@ -1020,7 +1030,7 @@ inline void joint_tilt_row(const Grid& g, const SlotInputs& s, double n, double 
         }
     }
     if (W.nodes.empty()) {
-        strand_tilt_row(s.u_pos, n, var, fg, g.kappa, Kt, tk, wk);
+        strand_tilt_row(s.u_pos, n, fg, g.kappa, Kt, tk, wk);
         if (W.hard_support) std::fill_n(wk, Kt, NEG_INF);
         return;
     }
@@ -1091,7 +1101,7 @@ inline void joint_tilt_row(const Grid& g, const SlotInputs& s, double n, double 
 // The tilt grid of one slot's cube, (K, C): a single-strand slot's one column is its live strand (τ = ±1); an AMBIG
 // slot's are, per λ cell, the continuous tilt nodes with their quadrature log-weights − log π, then the two atoms
 // τ = ±1 at log-weight 0. `log_w` arrives zeroed.
-inline void tilt_grid(const Grid& g, const SlotInputs& s, bool ambig, double n, double var, double half_log_var,
+inline void tilt_grid(const Grid& g, const SlotInputs& s, bool ambig, double n,
                       double* tau, double* log_w, JointTiltScratch& W) {
     const int K = g.K, C = g.columns(ambig);
     if (!ambig) {
@@ -1105,7 +1115,7 @@ inline void tilt_grid(const Grid& g, const SlotInputs& s, bool ambig, double n, 
         for (int k = 0; k < K; ++k) {
             double* tk = tau + static_cast<size_t>(k) * C;
             double* wk = log_w + static_cast<size_t>(k) * C;
-            strand_tilt_row(s.u_pos, n, var, g.fg[k], g.kappa, Kt, tk, wk);
+            strand_tilt_row(s.u_pos, n, g.fg[k], g.kappa, Kt, tk, wk);
             tk[Kt] = 1.0; tk[Kt + 1] = -1.0;
             wk[Kt] = 0.0; wk[Kt + 1] = 0.0;
         }
@@ -1123,7 +1133,7 @@ inline void tilt_grid(const Grid& g, const SlotInputs& s, bool ambig, double n, 
     for (int k = 0; k < K; ++k) {
         double* tk = tau + static_cast<size_t>(k) * C;
         double* wk = log_w + static_cast<size_t>(k) * C;
-        joint_tilt_row(g, s, n, var, half_log_var, k, log_sr, W, tk, wk);
+        joint_tilt_row(g, s, n, k, log_sr, W, tk, wk);
         tk[Kt] = 1.0; tk[Kt + 1] = -1.0;  // the tilt atom: pure +, pure −, at log-weight 0
         wk[Kt] = 0.0; wk[Kt + 1] = 0.0;
     }
@@ -1168,11 +1178,9 @@ inline double slot_cube(const Grid& g, const SlotInputs& s, bool ambig, double* 
                         double* tau, Scratch& S) {
     const int K = g.K, C = g.columns(ambig);
     const double n = s.u_pos + s.u_neg;
-    const double var = strand_variance(n, s.fg_ref, s.fpos_ref, s.fneg_ref, g.kappa);
-    const double half_log_var = 0.5 * std::log(var);
     S.log_w.assign(static_cast<size_t>(K) * C, 0.0);
     double* log_w = S.log_w.data();
-    tilt_grid(g, s, ambig, n, var, half_log_var, tau, log_w, S.tilt);
+    tilt_grid(g, s, ambig, n, tau, log_w, S.tilt);
     // ψ before the delivered level row and the weights: strand + the Jeffreys arms + the fitted arm at the cell's
     // density + an intron's abundance row and the delivered composition row
     for (int k = 0; k < K; ++k) {
@@ -1186,7 +1194,7 @@ inline double slot_cube(const Grid& g, const SlotInputs& s, bool ambig, double* 
             f_pos[at] = f_act * (1.0 + tv) / 2.0;
             f_neg[at] = f_act * (1.0 - tv) / 2.0;
             const double p = 0.5 * fg + g.kappa * f_pos[at] + (1.0 - g.kappa) * f_neg[at];
-            psi[at] = strand_term(s.u_pos, n, p, var, half_log_var) + base;
+            psi[at] = strand_term(s.u_pos, n, p) + base;
         }
     }
     double delivered_at_one = 0.0;
@@ -1211,7 +1219,7 @@ inline double slot_cube(const Grid& g, const SlotInputs& s, bool ambig, double* 
     if (s.atom == NEG_INF) return NEG_INF;
     // The endpoint predicts p=1/2 on every strand. The sampled composition message extends by its last
     // value. All analytic factors and the RNA-level profiles have their own endpoint evaluations.
-    return strand_term(s.u_pos, n, 0.5, var, half_log_var) + (s.has_arm ? g.arm->at(0.0, s.arm_shift) : 0.0)
+    return strand_term(s.u_pos, n, 0.5) + (s.has_arm ? g.arm->at(0.0, s.arm_shift) : 0.0)
         + s.intron_at_one + (s.row_prior ? s.row_prior[K - 1] : 0.0) + delivered_at_one + std::log(tilt_mass);
 }
 
@@ -1274,8 +1282,6 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
             const bool any_feature = prep_delivered_slot(g, row, S.tilt);
             if (any_feature) {
                 const double n = s.u_pos + s.u_neg;
-                const double var = strand_variance(n, s.fg_ref, s.fpos_ref, s.fneg_ref, g.kappa);
-                const double half_log_var = 0.5 * std::log(var);
                 const double u_lo = row.u[0], u_hi = row.u[K - 1];
                 const double p_obs = n > 0.0 ? s.u_pos / n : 0.5;
                 const double kap_m_half = std::fabs(g.kappa - 0.5);
@@ -1296,7 +1302,7 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
                     const double a_k = f_act * (g.kappa - 0.5);
                     const double half_span = f_act * kap_m_half;
                     const double p_best = std::clamp(p_obs, 0.5 - half_span, 0.5 + half_span);
-                    const double S_max = strand_term(s.u_pos, n, p_best, var, half_log_var);
+                    const double S_max = strand_term(s.u_pos, n, p_best);
                     auto prefix_ub = [&](const double* prof, const std::vector<double>& pmax, double x) -> double {
                         if (x <= u_lo) return prof[0];
                         if (x >= u_hi) return pmax[K - 1];
@@ -1339,7 +1345,7 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
                     }
                     const double tau_h =
                         (n > 0.0 && a_k != 0.0) ? std::clamp((p_obs - 0.5) / a_k, -HINT_TAU_CLIP, HINT_TAU_CLIP) : 0.0;
-                    double hint = base + strand_term(s.u_pos, n, 0.5 + a_k * tau_h, var, half_log_var);
+                    double hint = base + strand_term(s.u_pos, n, 0.5 + a_k * tau_h);
                     if (std::isfinite(c_k)) {
                         if (row.pos != nullptr)
                             hint += eval_profile_at(c_k + std::log(1.0 + tau_h), row.u, row.pos, S.tilt.slopes_pos,
@@ -1387,7 +1393,7 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
                                 if (gk.finite && !gk.converged) ++S.tilt.unconverged_rows;
                                 ++*kept->tally;
                             } else {
-                                gk = gk7_integrate(g, s, n, var, half_log_var, k, log_sr, S.tilt);
+                                gk = gk7_integrate(g, s, n, k, log_sr, S.tilt);
                                 if (kept != nullptr) {
                                     double* v = kept->val + 4 * static_cast<size_t>(k);
                                     v[0] = gk.peak;
@@ -1413,11 +1419,11 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
                             if (row.neg != nullptr) del_const += c_k > 0.0 ? row.neg[K - 1] : row.neg[0];
                             if (std::isfinite(del_const)) {
                                 std::vector<double> tk(Kt), wk(Kt);
-                                strand_tilt_row(s.u_pos, n, var, fg, g.kappa, Kt, tk.data(), wk.data());
+                                strand_tilt_row(s.u_pos, n, fg, g.kappa, Kt, tk.data(), wk.data());
                                 for (int t = 0; t < Kt; ++t) {
                                     if (wk[t] == NEG_INF) continue;
                                     const double val =
-                                        strand_term(s.u_pos, n, 0.5, var, half_log_var) + base + del_const + wk[t];
+                                        strand_term(s.u_pos, n, 0.5) + base + del_const + wk[t];
                                     if (!std::isfinite(val)) continue;
                                     if (r_z == 0.0) { r_peak = val; r_z = 1.0; }
                                     else if (val > r_peak) {
@@ -1449,7 +1455,7 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
                                                       : row.neg[0];
                                 }
                             }
-                            const double val = strand_term(s.u_pos, n, p, var, half_log_var) + base + del_a;
+                            const double val = strand_term(s.u_pos, n, p) + base + del_a;
                             if (!std::isfinite(val)) return;
                             if (r_z == 0.0) {
                                 r_peak = val; r_z = 1.0; r_mp = fp_a; r_mn = fn_a;
@@ -1487,7 +1493,7 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
                         if (s.atom > NEG_INF) {
                             const double del_at_one =
                                 (row.pos ? row.pos[0] : 0.0) + (row.neg ? row.neg[0] : 0.0);
-                            at_one = strand_term(s.u_pos, n, 0.5, var, half_log_var) +
+                            at_one = strand_term(s.u_pos, n, 0.5) +
                                      (s.has_arm ? g.arm->at(0.0, s.arm_shift) : 0.0) + s.intron_at_one +
                                      (s.row_prior ? s.row_prior[K - 1] : 0.0) + del_at_one +
                                      std::log(static_cast<double>(tilt_mass));

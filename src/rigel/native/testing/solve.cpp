@@ -41,14 +41,12 @@ int K_of(const Vec& v) { return static_cast<int>(v.shape(0)); }
 
 // ψ itself: the cube (m, K, C) with the two strand-fraction grids and the tilt beside it, for slots of one class
 // (ambig: n_tilt + 2 columns; else one).
-void psi_cube(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, Vec fg_ref, Vec fpos_ref, Vec fneg_ref,
-              double kappa, Vec lam, nb::object gdna, nb::object row_logprior, IdxVec cube_slot, Mat cube_pos,
-              BoolVec cube_has_pos, Mat cube_neg, BoolVec cube_has_neg, Vec cube_u, Vec cube_total,
-              Vec cube_opportunity, Vec cube_rho, int n_tilt, bool ambig, Cube out_psi, Cube out_fpos, Cube out_fneg,
-              Cube out_tau) {
-    const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, fg_ref, fpos_ref, fneg_ref, kappa, lam, gdna, row_logprior,
-                       cube_slot, cube_pos, cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total,
-                       cube_opportunity, cube_rho, n_tilt);
+void psi_cube(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, double kappa, Vec lam, nb::object gdna,
+              nb::object row_logprior, IdxVec cube_slot, Mat cube_pos, BoolVec cube_has_pos, Mat cube_neg,
+              BoolVec cube_has_neg, Vec cube_u, Vec cube_total, Vec cube_opportunity, Vec cube_rho, int n_tilt,
+              bool ambig, Cube out_psi, Cube out_fpos, Cube out_fneg, Cube out_tau) {
+    const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, kappa, lam, gdna, row_logprior, cube_slot, cube_pos,
+                       cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total, cube_opportunity, cube_rho, n_tilt);
     const int m = in.slots(), K = in.K(), C = in.grid.columns(ambig);
     auto check_cube = [m, K, C](const Cube& a, const char* name) {
         if (static_cast<int64_t>(a.shape(0)) != m || static_cast<int64_t>(a.shape(1)) != K ||
@@ -69,13 +67,11 @@ void psi_cube(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, Vec fg
 
 // Convergence diagnostics for delivered AMBIG tilt quadrature over all (slot, λ) rows: returns
 // (unconverged_rows, max_splits_used) under `max_splits` (defaults to GK_MAX_SPLITS).
-nb::tuple psi_tilt_stats(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, Vec fg_ref, Vec fpos_ref,
-                         Vec fneg_ref, double kappa, Vec lam, IdxVec cube_slot, Mat cube_pos, BoolVec cube_has_pos,
-                         Mat cube_neg, BoolVec cube_has_neg, Vec cube_u, Vec cube_total, Vec cube_opportunity,
-                         Vec cube_rho, int n_tilt, int max_splits) {
-    const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, fg_ref, fpos_ref, fneg_ref, kappa, lam, nb::none(),
-                       nb::none(), cube_slot, cube_pos, cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total,
-                       cube_opportunity, cube_rho, n_tilt);
+nb::tuple psi_tilt_stats(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, double kappa, Vec lam,
+                         IdxVec cube_slot, Mat cube_pos, BoolVec cube_has_pos, Mat cube_neg, BoolVec cube_has_neg,
+                         Vec cube_u, Vec cube_total, Vec cube_opportunity, Vec cube_rho, int n_tilt, int max_splits) {
+    const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, kappa, lam, nb::none(), nb::none(), cube_slot, cube_pos,
+                       cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total, cube_opportunity, cube_rho, n_tilt);
     P::JointTiltScratch W;
     const int K = in.K();
     for (int i = 0; i < in.slots(); ++i) {
@@ -84,10 +80,8 @@ nb::tuple psi_tilt_stats(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_
         const double log_sr = P::delivered_log_scale(*s.row);
         if (!std::isfinite(log_sr) || !P::prep_delivered_slot(in.grid, *s.row, W)) continue;
         const double n = s.u_pos + s.u_neg;
-        const double var = P::strand_variance(n, s.fg_ref, s.fpos_ref, s.fneg_ref, in.grid.kappa);
-        const double half_log_var = 0.5 * std::log(var);
         for (int k = 0; k < K; ++k) {
-            P::gk7_integrate(in.grid, s, n, var, half_log_var, k, log_sr, W, max_splits);
+            P::gk7_integrate(in.grid, s, n, k, log_sr, W, max_splits);
         }
     }
     return nb::make_tuple(W.unconverged_rows, W.max_splits_used);
@@ -496,7 +490,7 @@ void bind_predicates(nb::module_& t) {
 
 void rigel::bind_testing(nb::module_ t) {
     t.def("psi_cube", &psi_cube, nb::arg("u_pos"), nb::arg("u_neg"), nb::arg("allow_pos"), nb::arg("allow_neg"),
-          nb::arg("fg_ref"), nb::arg("fpos_ref"), nb::arg("fneg_ref"), nb::arg("kappa"), nb::arg("lam"),
+          nb::arg("kappa"), nb::arg("lam"),
           nb::arg("gdna").none(), nb::arg("row_logprior").none(), nb::arg("cube_slot"), nb::arg("cube_pos"),
           nb::arg("cube_has_pos"), nb::arg("cube_neg"), nb::arg("cube_has_neg"), nb::arg("cube_u"),
           nb::arg("cube_total"), nb::arg("cube_opportunity"), nb::arg("cube_rho"), nb::arg("n_tilt"), nb::arg("ambig"),
@@ -504,14 +498,14 @@ void rigel::bind_testing(nb::module_ t) {
           nb::arg("out_tau").noconvert(),
           "ψ over the (m, K, columns) cube for slots of one class, with f_pos, f_neg and the tilt beside it.");
     t.def("psi_tilt_stats", &psi_tilt_stats, nb::arg("u_pos"), nb::arg("u_neg"), nb::arg("allow_pos"),
-          nb::arg("allow_neg"), nb::arg("fg_ref"), nb::arg("fpos_ref"), nb::arg("fneg_ref"), nb::arg("kappa"),
-          nb::arg("lam"), nb::arg("cube_slot"), nb::arg("cube_pos"), nb::arg("cube_has_pos"), nb::arg("cube_neg"),
-          nb::arg("cube_has_neg"), nb::arg("cube_u"), nb::arg("cube_total"), nb::arg("cube_opportunity"),
-          nb::arg("cube_rho"), nb::arg("n_tilt"), nb::arg("max_splits") = P::GK_MAX_SPLITS,
+          nb::arg("allow_neg"), nb::arg("kappa"), nb::arg("lam"), nb::arg("cube_slot"), nb::arg("cube_pos"),
+          nb::arg("cube_has_pos"), nb::arg("cube_neg"), nb::arg("cube_has_neg"), nb::arg("cube_u"),
+          nb::arg("cube_total"), nb::arg("cube_opportunity"), nb::arg("cube_rho"), nb::arg("n_tilt"),
+          nb::arg("max_splits") = P::GK_MAX_SPLITS,
           "Return (unconverged_rows, max_splits_used) for gk7_integrate over delivered AMBIG rows.");
     t.def("dc_upper_bound", &P::dc_upper_bound, nb::arg("left_half"), nb::arg("xa"), nb::arg("xb"), nb::arg("Sa"),
           nb::arg("psa"), nb::arg("pba"), nb::arg("Sb"), nb::arg("psb"), nb::arg("pbb"), nb::arg("ss"), nb::arg("sb"),
-          nb::arg("has_strand"), nb::arg("tau_hat_raw"), nb::arg("sig_tau2"),
+          nb::arg("has_strand"), nb::arg("u_pos"), nb::arg("n"), nb::arg("a"),
           "Exact Difference-of-Convex upper bound U_DC(xa, xb) on a knot-free tilt segment.");
     t.def("posterior_median", &posterior_median, nb::arg("post"), nb::arg("lam"), nb::arg("out").noconvert(),
           "The continuous ½-quantile of each row's λ posterior, read on λ's midpoint edges and mapped through σ.");
