@@ -55,9 +55,17 @@ Main also holds, unreleased (origin/main `ca36f021`, 2026-12-10):
   junction cap fit and the length tables are unchanged (`docs/DESIGN.md` §7.2, `docs/EQUATIONS.md` §11);
 - the crash fix of issue #111, and a cleanup that moved no number (issues #116, #80, #81).
 
-Bar 1's stranded capture-ON 5 % row ships stated, at 9.29 % (0.8.0: 9.17 %). The next release is 0.8.3, and it depends
-on this reader (the owner, 2026-12-10). Before its tag:
-- issue #117 (artifact splice junctions, in progress, reviewed before it lands);
+Main also holds, unreleased (`2528b459`, 2026-12-12), **the short-anchor rule of issue #117**:
+- A spliced alignment whose blocks past an annotated junction all lie within the junction's microhomology (the bases
+  the exon shares with the intron's far end) proves no splice and is read unspliced.
+- A read's run into an intron is priced at the library's own mismatch rate, as far as the exon across reaches.
+- The index format is 14, so every index must be rebuilt (`docs/DESIGN.md` §3.1–§3.2, `docs/EQUATIONS.md` §16.5).
+- Retrocopies and template switching, #117's other two mechanisms, stay open.
+- At 5 % gDNA it raises calibration's bar 1 by 0.36–0.47 points on the simulator's alignments, stated in
+  `docs/MANUAL.md` (issue #120).
+
+Bar 1's stranded capture-ON 5 % row ships stated, at 9.29 % before issue #117, which adds 0.46 points (0.8.0: 9.17 %).
+The next release is 0.8.3, and it depends on this reader (the owner, 2026-12-10). Before its tag:
 - the reader's fit: its row work is native and threaded, and calibration takes 6.0 s at 12 threads on a
   10-million-fragment library under capture (1.7 s with the previous reader) and 75 s on the VCaP mix (47 s); what is
   left is its EM step count, a change that moves the readings;
@@ -172,8 +180,9 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-**The working-tree baseline is 4,861 passed, 0 failed, 0 skipped, 4,861 collected on x86-64, and 4,717 passed,
-72 skipped, 4,789 collected on Apple Silicon** (full suite, 2026-12-03). The E-step's lane kernel exists only on x86,
+**The working-tree baseline is 5,058 passed, 0 failed, 0 skipped, 5,058 collected on x86-64** (full suite,
+2026-12-12, main `2528b459` on Armis2). **On Apple Silicon it was 4,717 passed, 72 skipped, 4,789 collected** on
+2026-12-03, before 197 tests were added; re-derive it on the Mac. The E-step's lane kernel exists only on x86,
 so `tests/test_em_lanes.py` runs its width cases there and skips them on arm64. The adaptive quadrature comparisons
 emit three SciPy roundoff warnings, and the simulator's sharded tests can add fork DeprecationWarnings when a thread is
 alive. Any failure, or any other skip count, is a regression.

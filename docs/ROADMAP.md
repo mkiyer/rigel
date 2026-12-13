@@ -4,11 +4,11 @@ The tool's state in one paragraph, the claims that still hold with the instrumen
 next steps. Every open problem's substance is in its GitHub issue (https://github.com/mkiyer/rigel/issues); how
 performance is judged is `SUCCESS.md`; the changelog is git.
 
-## Main, 2026-12-10: toward 0.8.3
+## Main, 2026-12-12: toward 0.8.3
 
-Main (`ca36f021`) holds, unreleased on top of 0.8.2: a deep library's memory (issue #39), the fixes of a full code
-review (issues #93–#115), the crash fix of issue #111, a cleanup that moved no number (issues #116, #80, #81), and the
-capture reader of issue #118.
+Main (`2528b459`) holds, unreleased on top of 0.8.2: a deep library's memory (issue #39), the fixes of a full code
+review (issues #93–#115), the crash fix of issue #111, a cleanup that moved no number (issues #116, #80, #81), the
+capture reader of issue #118, and the short-anchor rule of issue #117.
 
 The reader (2026-12-10; `DESIGN.md` §7.2, `EQUATIONS.md` §11) replaces the one of issue #92, which decided once for the
 whole library and missed small and scarce panels. It fits the library's genic gDNA as two regimes, an uncaptured
@@ -37,8 +37,27 @@ deferred stratum (131,000 to 876,000 fragments a library); the gDNA pool's defic
 at 50 % and 98 % gDNA (80,000 and 144,000); annotated RNA called nascent on the 50-gene panel (370,000, one gene); and
 gene error under capture with no gDNA to read it by (201,000 to 294,000 a library).
 
-The reader is not measured on real data, and its fit runs on one thread (Next). What ships stated is in `MANUAL.md`,
-Known limitations.
+The reader is not measured on real data (Next). What ships stated is in `MANUAL.md`, Known limitations.
+
+Issue #117's short-anchor rule (2026-12-12; `DESIGN.md` §3.1–§3.2, `EQUATIONS.md` §16.5) stops an aligner's splice
+from counting as certified RNA where the genome proves no splice:
+- A spliced alignment whose blocks past an annotated junction all lie within the junction's microhomology is read
+  unspliced.
+- A read's run into an intron is priced at the library's own mismatch rate, as far as the exon across reaches.
+- The index format is 14.
+
+Measured against main without it on the ladder, every row but the one without gDNA, in fragments (the pools' summed
+absolute error, then gene and transcript absolute error):
+- **STAR's alignments:** −10,586 / −5,062 / −26,706 unstranded without capture; −13,923 / −7,285 / −29,525 stranded
+  without capture; +36,971 / +7,021 / −17,655 stranded under capture, where more nascent RNA is booked as annotated
+  (issue #89).
+- **The simulator's alignments:** +5,485 / +94 / −410, +899 / +626 / +1,280 and +3,882 / +626 / +3,990.
+- **Calibration at 5 % gDNA:** bar 1 rises 0.36–0.47 points on the simulator's alignments and 0.06–0.40 on STAR's.
+  The stranded capture-ON row reads 9.33 → 9.79 % on Armis2 (issue #120).
+- **VCaP:** 7,678 more of its 4.9 million DNA read pairs are called RNA (0.16 %), and the gDNA estimate falls 13,310
+  fragments.
+
+Retrocopies and template switching, #117's other two mechanisms, stay open there.
 
 ## 0.8.1 release assessment, 2026-11-30
 
@@ -227,8 +246,6 @@ fixed the conda build only.
 0.8.3 is the next release (the owner, 2026-12-07), and it depends on the capture reader of issue #118 (the owner,
 2026-12-10), which main holds. The reader's bar is the owner's (`DESIGN.md` §7.2): no catastrophic failure on any kind
 of library, genes held where gDNA is absent or scarce, simple and robust. Before 0.8.3 is tagged:
-- artifact splice junctions stop counting as certified RNA (issue #117, in progress), reviewed and A/B'd per stratum
-  against truth before it lands, since it changes what Axiom 0 calls certified;
 - the reader's fit (issue #118). Its row work runs natively on calibration's threads with the same numbers and steps,
   so calibration takes 6.0 s at 12 threads on the ladder's stranded capture-ON 5 % row (the fit in NumPy: 59 s; the
   previous reader: 1.7 s) and 75 s on the VCaP mix (526 s; 47 s). What is left is the step count, up to 2,853 steps to
@@ -238,8 +255,8 @@ of library, genes held where gDNA is absent or scarce, simple and robust. Before
 - the reader is measured on real data on Armis2 (issue #118): whether deep K562, which is not captured, stands down;
   how VCaP reads at 1 %, 10 % and 100 % depth; and the RNA share on a cfRNA panel, since below one half the reader
   tempers a real captured library;
-- `MANUAL.md`'s known limitations are measured again on the release tree, after #117, and the changelog's numbers
-  with them;
+- `MANUAL.md`'s known limitations are measured again on the release tree, and the changelog's numbers with them
+  (#117's were measured on Armis2 on 2026-12-12);
 - the x86 suite on Armis2, `ci.yml` and `publish.yml` (`publish: no`) on the release commit, and the ladder report
   against 0.8.2.
 
@@ -253,6 +270,11 @@ Filed from the reader's work, with no place in the order yet:
   STAR library would stop looking captured, and the reader's RNA weight could go. At that weight the simulated
   10-gene panel carries 294,000 more fragments of transcript error than the reader this one replaces, which read no
   capture there.
+
+Filed from issue #117's work, with no place in the order yet:
+- calibration reads a read that ends within a junction's microhomology as crossing into the intron, which is #117's
+  5 % gDNA cost (issue #120). The remedy #117's review proposed splits a channel inside the boundary and changes the
+  scan payload, and it is the owner's call.
 
 After 0.8.3, in order:
 
