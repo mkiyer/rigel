@@ -202,8 +202,8 @@ python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
 **The working-tree baseline is 5,074 passed, 0 failed, 0 skipped, 5,074 collected on x86-64** (full suite,
-2026-12-13, on Armis2). **On Apple Silicon it was 4,717 passed, 72 skipped, 4,789 collected** on 2026-12-03, before
-213 tests were added; re-derive it on the Mac. The E-step's lane kernel exists only on x86,
+2026-12-13, on Armis2). **On Apple Silicon it is 4,928 passed, 0 failed, 74 skipped, 5,002 collected** (full suite,
+2026-12-13). The E-step's lane kernel exists only on x86,
 so `tests/test_em_lanes.py` runs its width cases there and skips them on arm64. The adaptive quadrature comparisons
 emit three SciPy roundoff warnings, and the simulator's sharded tests can add fork DeprecationWarnings when a thread is
 alive. Any failure, or any other skip count, is a regression.

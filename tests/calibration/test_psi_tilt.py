@@ -1456,9 +1456,12 @@ def test_gk7_convergence_tracking_records_split_cap_and_width_floor():
     assert unconv_capped > 0
     assert max_splits_capped == 2
 
-    # 2. Sub-ULP hostile cliff (slope 1e18): hits the MIN_PANEL_ULP * eps width floor before
-    # converging and must also increment unconverged_rows rather than stopping silently.
-    p_hostile = -1.0e18 * np.abs(grid_cliff)
+    # 2. Sub-ULP hostile cliff (slope 1e15): hits the MIN_PANEL_ULP * eps width floor before
+    # converging and must also increment unconverged_rows rather than stopping silently. At
+    # 1e15 the floor stops refinement at the same split count on x86-64 and arm64; at some
+    # steeper slopes refinement runs to the split cap instead, at a slope that differs by
+    # platform, and is still recorded as unconverged by the cap case above.
+    p_hostile = -1.0e15 * np.abs(grid_cliff)
     rows_hostile = cube_rows_of({0: (p_hostile, None, 400.0, 100.0, 1.0)}, grid_cliff)
     unconv_floor, max_splits_floor = psi_tilt_stats(
         u_pos=np.array([200.0]),
