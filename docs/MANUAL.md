@@ -1176,13 +1176,14 @@ gDNA carried 179,000 more fragments of transcript error and 11,000 more of gene 
 library without capture, where no strand says that the fragments past a transcript's end are RNA, has not been
 measured on this reader.
 
-With every read placed where it came from, the simulated libraries without capture read at a weight of 0.000 to
-0.019, except three: 0.051 on the ladder and 0.075 on the test chromosome at 5 % gDNA, stranded, and 0.055 on an
-unstranded fragment-length panel at 50 % gDNA. Those three read 0.000 to 0.002 before issue #117; how it raises them is
-not yet traced. Against reading no capture on the same reads, the false weight costs the ladder's library 1,769
-fragments of transcript error and 342 of gene error, of 10 million, and the test chromosome's 14,187 of transcript
-error, of 1.17 million; the fragment-length panel's falls 321, and no gDNA pool moves by 100 fragments. The uneven-gDNA
-control reads 0.000 at 5 % and 25 % gDNA (see Uneven gDNA, under Captured libraries).
+With every read placed where it came from, the simulated libraries without capture read at a weight of 0.000 to 0.019,
+except three: 0.051 on the ladder and 0.075 on the test chromosome at 5 % gDNA, stranded, and 0.055 on an unstranded
+fragment-length panel at 50 % gDNA. Those three read 0.000 to 0.002 before issue #117; how it raises them is not yet
+traced ([issue #139](https://github.com/mkiyer/rigel/issues/139)). Against reading no capture on the same reads, the
+false weight costs the ladder's library 1,769 fragments of transcript error and 342 of gene error, of 10 million, and
+the test chromosome's 14,187 of transcript error, of 1.17 million; the fragment-length panel's falls 321, and no gDNA
+pool moves by 100 fragments. The uneven-gDNA control reads 0.000 at 5 % and 25 % gDNA (see Uneven gDNA, under Captured
+libraries).
 
 **A deep library without capture can read as captured** ([issue #121](https://github.com/mkiyer/rigel/issues/121),
 [issue #122](https://github.com/mkiyer/rigel/issues/122)). This is a defect, not a limit, and it is open. On a real

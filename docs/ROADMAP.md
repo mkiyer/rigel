@@ -338,7 +338,13 @@ Filed from the reader's work, with no place in the order yet:
 Filed from issue #117's work, with no place in the order yet:
 - calibration reads a read that ends within a junction's microhomology as crossing into the intron, which is #117's
   5 % gDNA cost (issue #120). The remedy #117's review proposed splits a channel inside the boundary and changes the
-  scan payload, and it is the owner's call.
+  scan payload, and it is the owner's call;
+- since #117, three simulated libraries without capture read a capture weight of 0.05 to 0.08 (they read 0.000 to
+  0.002 before), not yet traced (issue #139).
+
+Filed from the Apple Silicon suite on the landed tree, with no place in the order yet:
+- the θ quadrature runs to its split cap instead of stopping at the width floor on some hostile cliffs, at a slope
+  that differs by platform; every such row is flagged unconverged and bounded by the cap (issue #138).
 
 After 0.8.3, in order:
 

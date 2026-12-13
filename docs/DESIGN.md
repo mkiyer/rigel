@@ -792,12 +792,12 @@ run after calibration's final sweep, on its counts and never back into them) is 
   0.3 % and 1.00 from 0.5 %. Transcripts under capture are then as wrong as with no capture model, and genes hold.
   Across the `0.3 %–1 %` band, where the weight has risen while an exon still carries a fragment or two of gDNA,
   genes and pools gain while per-isoform transcript splits pay (issue #83).
-- *Uncaptured libraries.* With every read at its true place, the simulated libraries without capture read at a weight
-  of 0.000 to 0.019, except three: 0.051 and 0.075 at 5 % gDNA stranded (the ladder and the test chromosome) and 0.055
-  on an unstranded fragment-length panel at 50 %. Those three read 0.000 to 0.002 before issue #117 and read the same
-  on main without the binomial; how #117 raises them is not yet traced. The uneven-gDNA control reads 0.000 at 5 % and
-  25 % gDNA. On STAR's alignments of the stranded libraries without capture the weight is 0.001 at no gDNA, 0.067 at
-  5 %, 0.019 at 50 % and 0.001 at 98 %.
+- *Uncaptured libraries.* With every read at its true place, the simulated libraries without capture read at a weight of
+  0.000 to 0.019, except three: 0.051 and 0.075 at 5 % gDNA stranded (the ladder and the test chromosome) and 0.055 on
+  an unstranded fragment-length panel at 50 %. Those three read 0.000 to 0.002 before issue #117 and read the same on
+  main without the binomial; how #117 raises them is not yet traced (issue #139). The uneven-gDNA control reads 0.000 at
+  5 % and 25 % gDNA. On STAR's alignments of the stranded libraries without capture the weight is 0.001 at no gDNA,
+  0.067 at 5 %, 0.019 at 50 % and 0.001 at 98 %.
   Uneven gDNA under capture is not separated from capture: an object's gDNA density is the product of its copy
   number and its capture efficiency (ruled 2026-12-07: it ships stated, and genes must hold).
 - *Small and unusual panels.* A panel whose targets hold under half of the library's RNA is read at a reduced weight:
