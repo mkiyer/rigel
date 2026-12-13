@@ -53,7 +53,11 @@ Main also holds, unreleased (origin/main `ca36f021`, 2026-12-10):
   neighbour, and two library weights temper every departure. The Poisson-mixture NPMLE solver, the within-locus
   exon-against-intron gate, the second boundary fit and the intron-median baseline are deleted. The junction rule, the
   junction cap fit and the length tables are unchanged (`docs/DESIGN.md` §7.2, `docs/EQUATIONS.md` §11);
-- the crash fix of issue #111, and a cleanup that moved no number (issues #116, #80, #81).
+- the crash fix of issue #111, and a cleanup that moved no number (issues #116, #80, #81);
+- **calibration's strand term is the binomial** of a slot's two strand counts (2026-12-12; `docs/EQUATIONS.md` §5.1).
+  It was a Gaussian with its variance fixed at one composition. On the stranded capture-ON libraries gene error falls
+  370,000 fragments, 333,000 of them on the 50-gene panel; transcripts at 0.5 % and 1 % gDNA under capture pay
+  119,000 and 164,000.
 
 Main also holds, unreleased (`2528b459`, 2026-12-12), **the short-anchor rule of issue #117**:
 - A spliced alignment whose blocks past an annotated junction all lie within the junction's microhomology (the bases
@@ -64,13 +68,17 @@ Main also holds, unreleased (`2528b459`, 2026-12-12), **the short-anchor rule of
 - At 5 % gDNA it raises calibration's bar 1 by 0.36–0.47 points on the simulator's alignments, stated in
   `docs/MANUAL.md` (issue #120).
 
-Bar 1's stranded capture-ON 5 % row ships stated, at 9.29 % before issue #117, which adds 0.46 points (0.8.0: 9.17 %).
-The next release is 0.8.3, and it depends on this reader (the owner, 2026-12-10). Before its tag:
+Bar 1's stranded capture-ON 5 % row ships stated. On the Armis2 ladder it reads 9.33 % before the binomial and issue
+#117, 9.69 % with the binomial alone and 9.79 % with #117 alone (9.29 % on the laptop's draw; 0.8.0: 9.17 %). The
+next release is 0.8.3, and it depends on this reader (the owner, 2026-12-10). Before its tag:
+- the reader stands down on a deep uncaptured library: K562 at 81 million pairs reads a capture weight of 0.62, and
+  one object carries each of the two library numbers behind it (issue #118; `docs/ROADMAP.md`);
 - the reader's fit: its row work is native and threaded, and calibration takes 6.0 s at 12 threads on a
   10-million-fragment library under capture (1.7 s with the previous reader) and 75 s on the VCaP mix (47 s); what is
-  left is its EM step count, a change that moves the readings;
-- the x86 suite, deep K562 (uncaptured), VCaP by depth and a cfRNA panel on the Armis2 cluster: the reader is measured
-  on simulated libraries only;
+  left is its EM step count, a change that moves the readings. The binomial strand term adds 11 % to 28 % to
+  calibration at 12 threads (Armis2, back to back), which a faster window search can take back;
+- the x86 suite on the release commit. The reader's weights on the VCaP mix by depth and on eleven cfRNA capture
+  libraries are measured (`docs/ROADMAP.md`); no real library is scored against truth;
 - `docs/MANUAL.md`'s limitations measured again on the release tree, and the ladder report against 0.8.2.
 
 An accuracy number is reported in fragments, never as a percent of a previous version: each pool's signed error, then
@@ -82,7 +90,7 @@ order of work are in `docs/ROADMAP.md`, at its top and under Next.
 The full 0.8.0 development and validation history lives in `docs/ROADMAP.md` (and release notes in `CHANGELOG.md`).
 - **Every error is read per object** (the owner, 2026-11-21): Σ|estimate − truth| over objects, never a library net
   (`docs/SUCCESS.md`). Bar 5 holds on every in-scope row; bar 1 holds on every row except stranded capture ON at 5 %
-  gDNA (`9.29 %`, issue #91), which ships stated.
+  gDNA (`9.69 %`, issue #91), which ships stated.
 - **No session has a pass bar:** each improves the current state, and what is left ships stated in `docs/MANUAL.md`.
   One `src/` writer at a time, in the main checkout.
 - The **capture reader** is developed together with the owner. Its working memory is `docs/dev/CAPTURE_IDEAS.md`.

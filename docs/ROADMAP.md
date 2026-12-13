@@ -34,10 +34,33 @@ Measured on 55 simulated libraries, pinned and fractional, in fragments, against
 
 Neither reader touches the largest errors on these libraries: the gDNA pool's deficit on unstranded capture ON, the
 deferred stratum (131,000 to 876,000 fragments a library); the gDNA pool's deficit on STAR's alignments without capture
-at 50 % and 98 % gDNA (80,000 and 144,000); annotated RNA called nascent on the 50-gene panel (370,000, one gene); and
-gene error under capture with no gDNA to read it by (201,000 to 294,000 a library).
+at 50 % and 98 % gDNA (80,000 and 144,000); annotated RNA called nascent on the 50-gene panel (370,000, one gene),
+which the strand term below takes to 33,000; and gene error under capture with no gDNA to read it by (201,000 to
+294,000 a library).
 
-The reader is not measured on real data (Next). What ships stated is in `MANUAL.md`, Known limitations.
+**Calibration's strand term is the binomial (2026-12-12; `DESIGN.md` §5.4, `EQUATIONS.md` §5.1).** It was a Gaussian
+whose variance was fixed at the slot's incoming belief, which held a stranded library's deep strand counts looser
+than they are where both strands may hold RNA. Measured on 82 simulated libraries, pinned and fractional, each beside
+the tree it starts from:
+- stranded capture ON, 33 libraries: gene error 1,583,624 (was 1,953,496), transcript error 14,286,023 (was
+  15,677,027), and the gDNA booked rises on 29 and falls on 2, by at most 528 fragments;
+- the 50-gene panel's annotated RNA called nascent falls from 371,880 fragments to 32,553, and its gene error from
+  384,830 to 52,096;
+- stranded capture OFF, 19 libraries: gene error 237,285 (was 236,501), transcript error 1,803,919 (was 1,786,965);
+  on the unstranded libraries no gDNA pool moves by more than 13 fragments (the solve is passed the measured sense
+  fraction, 0.4999 on one, where the strand channel is ruled dead);
+- its costs: transcript error at 1 % and 0.5 % gDNA under stranded capture is 164,205 and 118,742 fragments higher;
+  at 5 % gDNA gene error is 5,145 higher and bar 1's row reads 9.69 % on the Armis2 ladder, where the same reads
+  read 9.33 %; a library with no gDNA books up to 695 more fragments of it.
+
+Two other simplifications of the solve were measured beside it and refused (`DESIGN.md` §5.4).
+
+The reader on real libraries, calibration only (Armis2, 2026-12-12; issue #118). The VCaP mix reads a capture weight
+of 0.006 at 1 % depth, 0.90 at 10 % and 1.00 at full depth. Of eleven cfRNA capture libraries, three read 1.00 and
+eight 0.01 to 0.11. **Deep K562, which is not captured, does not stand down: its weight is 0.62 at 81 million pairs**
+(0.08 at 2 million). Fifteen regions hold 16.9 million of the 17.5 million fragments calibration books as gDNA there:
+the ribosomal DNA repeats and three mitochondrial genes, which stand tens of thousands of times above the background
+and read as a captured level. What ships stated is in `MANUAL.md`, Known limitations.
 
 Issue #117's short-anchor rule (2026-12-12; `DESIGN.md` §3.1–§3.2, `EQUATIONS.md` §16.5) stops an aligner's splice
 from counting as certified RNA where the genome proves no splice:
@@ -252,9 +275,17 @@ of library, genes held where gDNA is absent or scarce, simple and robust. Before
   the tolerance, as the mixture over the captured levels converges linearly. An accelerated EM, or a direct solve of
   the mixture's weights at each step, would stop at another point within the tolerance, so it moves the readings: it
   is judged on the ladder against truth, and it is the owner's call. Neither is built or measured;
-- the reader is measured on real data on Armis2 (issue #118): whether deep K562, which is not captured, stands down;
-  how VCaP reads at 1 %, 10 % and 100 % depth; and the RNA share on a cfRNA panel, since below one half the reader
-  tempers a real captured library;
+- the strand term's time. Calibration alone, back to back on one Armis2 node at 12 threads, takes 30.0 s where it took
+  26.2 s on the ladder's stranded capture-ON 5 % row, 14.8 s where it took 11.5 s without capture and 43.2 s where it
+  took 39.0 s unstranded (one thread: 184 s against 153 s, 120 s against 85 s, 225 s against 202 s). The binomial
+  costs two logarithms a cell, and a strand-only row finds each end of its window by bisection. A closed-form start
+  for the window is a speed-up held to the tolerance, not a change of method;
+- the reader stands down on a deep uncaptured library (issue #118). On K562 at 81 million pairs it reads a weight of
+  0.62 (above). One object carries each of its two library numbers: an intron inside a ribosomal DNA repeat, with
+  9.5 million fragments all booked gDNA, supplies 58 % of the visibility's average, and one mitochondrial rRNA exon,
+  with 5.5 million RNA fragments and under one fragment booked gDNA, supplies 49 % of the RNA share's claim. The
+  library test passes without the fifteen largest regions. The fix is judged on K562 at both depths, the VCaP mix by
+  depth and the cfRNA libraries, with the simulated capture-OFF rows held at a weight of 0.00 to 0.06;
 - `MANUAL.md`'s known limitations are measured again on the release tree, and the changelog's numbers with them
   (#117's were measured on Armis2 on 2026-12-12);
 - the x86 suite on Armis2, `ci.yml` and `publish.yml` (`publish: no`) on the release commit, and the ladder report
@@ -268,8 +299,8 @@ Filed from the reader's work, with no place in the order yet:
   on the simulated 50-gene panel;
 - the second pass does not record its multimapper deposits per object (issue #1). With that record an uncaptured
   STAR library would stop looking captured, and the reader's RNA weight could go. At that weight the simulated
-  10-gene panel carries 294,000 more fragments of transcript error than the reader this one replaces, which read no
-  capture there.
+  10-gene panel carries 191,000 more fragments of transcript error than with no capture read, which is how the reader
+  this one replaces read it.
 
 Filed from issue #117's work, with no place in the order yet:
 - calibration reads a read that ends within a junction's microhomology as crossing into the intron, which is #117's

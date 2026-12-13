@@ -1129,7 +1129,8 @@ Calibration fits the capture reader's law by an EM that runs to convergence, up 
 libraries, each over every genic region and boundary, on `--threads` threads. At 12 threads calibration takes 6.0 s on
 a simulated library of 10 million fragments under capture, where the previous reader's took 1.7 s, and 75 s on a
 whole-genome library of 18 million fragments (a mix of exome DNA and RNA), where it took 47 s. On one thread: 31 s
-against 12 s, and 534 s against 315 s.
+against 12 s, and 534 s against 315 s. Those times were taken before calibration's strand term became the binomial,
+which adds 11 % to 28 % to calibration at 12 threads on the simulated libraries.
 
 ### Libraries without capture
 
@@ -1189,8 +1190,9 @@ one row. None moved to annotated RNA.
 ### Captured libraries
 
 **Calibration at modest gDNA contamination** ([issue #91](https://github.com/mkiyer/rigel/issues/91)). On the stranded
-5% gDNA capture simulation, calibration's per-object error above the chance floor is 9.29% of the library's true gDNA
-(0.8.0: 9.17%). Issue #117 adds 0.46 points to it: a second run of this row read 9.33% without issue #117 and 9.79%
+5% gDNA capture simulation, calibration's per-object error above the chance floor is 9.69% of the library's true gDNA
+on Armis2's draw of this library without issue #117, where it read 9.33% before the binomial strand term (0.8.0: 9.17%
+on another draw). Issue #117 adds 0.46 points to it: a second run of this row read 9.33% without issue #117 and 9.79%
 with it (see A read spliced within a junction's microhomology, under Every library). The accuracy target is 5%. At
 some intron–exon boundaries with an RNA excess visible in the simulation truth, calibration assigns too much to gDNA.
 Aggregate library totals can conceal errors in both directions.
@@ -1203,15 +1205,15 @@ stranded captured libraries of 10 million fragments, 212,000 to 224,000 of them 
 
 | gDNA | gDNA fragments | `gdna_capture_weight` | gDNA pool | nascent pool | annotated pool | gene error | transcript error |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 0 % | 0 | 0.000 | +223 | −83,809 | +83,586 | 201,377 | 775,302 |
-| 0.1 % | 10,000 | 0.004 | −7,375 | −79,590 | +86,965 | 205,765 | 800,141 |
-| 0.3 % | 30,000 | 0.921 | −9,574 | +24,006 | −14,432 | 182,012 | 1,757,891 |
-| 0.5 % | 50,000 | 0.999 | −5,434 | −3,880 | +9,314 | 93,646 | 1,073,491 |
-| 1 % | 100,000 | 1.000 | −1,698 | −21,089 | +22,788 | 76,388 | 581,090 |
-| 5 % | 500,004 | 1.000 | +7,174 | −23,113 | +15,939 | 55,610 | 476,072 |
+| 0 % | 0 | 0.000 | +248 | −83,759 | +83,511 | 201,599 | 783,507 |
+| 0.1 % | 10,000 | 0.005 | −7,075 | −79,974 | +87,048 | 205,680 | 784,550 |
+| 0.3 % | 30,000 | 0.949 | −8,446 | +26,846 | −18,400 | 130,153 | 1,601,040 |
+| 0.5 % | 50,000 | 1.000 | −3,808 | −839 | +4,647 | 96,704 | 1,192,064 |
+| 1 % | 100,000 | 1.000 | +742 | −20,155 | +19,412 | 68,723 | 839,497 |
+| 5 % | 500,004 | 1.000 | +10,421 | −29,862 | +19,441 | 56,174 | 487,023 |
 
-At 0.1 % gDNA transcript error is 800,141 fragments against 802,838 with capture not read, and gene error, 205,765,
-is above the 176,340 that 0.7.1 read on the same reads.
+At 0.1 % gDNA transcript error is 784,550 fragments against 785,637 with capture not read, and gene error, 205,680,
+is above what 0.7.1 reads on this library (176,340 on another draw of it).
 
 On STAR's alignments of the same libraries, issue #117 books more of the nascent RNA as annotated:
 - **at 5 % gDNA,** the nascent pool's error goes from −14,035 to −21,206 fragments and the annotated pool's from
@@ -1272,19 +1274,19 @@ holds about three gDNA fragments, so its reading is noisy, and the split between
 exons follows that noise. A short exon region that holds no gDNA of its own reads `1` even between captured
 neighbours, and the fit of `junction_capture_cap` prices it as uncaptured (issue #119). On the simulated stranded
 captured libraries at 5 % gDNA, of 10 million fragments, that raised transcript error by 21,810 fragments on the
-simulator's alignments (to 476,072) and by 34,805 on STAR's (to 634,821), against a reader that decided capture once
-for the library; gene error moved by −5,542 (to 55,610) and +2,164 (to 124,429). Read the isoform results of a
-captured library at low gDNA with care: `count_unambig` shows how much of a transcript's count rests on its own
-fragments.
+simulator's alignments and by 34,805 on STAR's, against a reader that decided capture once for the library; gene error
+moved by −5,542 and +2,164. Transcript error there is 487,023 fragments on the simulator's alignments and 624,449 on
+STAR's, and gene error 56,174 and 114,185. Read the isoform results of a captured library at low gDNA with care:
+`count_unambig` shows how much of a transcript's count rests on its own fragments.
 
 **Between 0.1 % and 1 % gDNA under capture, transcript error can exceed reading no capture.** Across the transition
 between trace gDNA (where capture stands down) and 1 % gDNA (where probed exons hold enough gDNA to resolve reliably),
 per-exon efficiencies are read from a fragment or two of gDNA apiece. In the simulated stranded captured libraries
-tabulated above, transcript error is 1,757,891 fragments at 0.3 % gDNA against 795,096 with capture not read, and
-1,073,491 at 0.5 % gDNA against 794,704, before falling below it by 1 % gDNA (581,090 against 790,974). Gene totals
-and the annotated pool gain through this band: gene error is 182,012 against 209,870 at 0.3 % gDNA and 93,646 against
-218,679 at 0.5 % gDNA, and the annotated pool's error falls from +94,888 and +100,143 with capture not read to −14,432
-and +9,314.
+tabulated above, transcript error is 1,601,040 fragments at 0.3 % gDNA against 794,943 with capture not read,
+1,192,064 at 0.5 % gDNA against 794,876, and 839,497 at 1 % gDNA against 812,257. By 5 % gDNA it is below (487,023
+against 861,699). Gene totals and the annotated pool gain through this band: gene error is 130,153 against 209,781 at
+0.3 % gDNA, 96,704 against 218,574 at 0.5 % and 68,723 against 231,534 at 1 %, and the annotated pool's error falls
+from +94,750, +100,002 and +114,898 with capture not read to −18,400, +4,647 and +19,412.
 
 **A splice junction's price follows the gDNA beside it.** An RNA fragment that leaves an exon across a splice junction
 is priced at the junction's own capture level, which is read from the gDNA beside it. Where that reading is false or
@@ -1325,13 +1327,13 @@ On two simulated stranded captured libraries of 10 million fragments at 5 % gDNA
 
 | panel | `gdna_capture_weight` | gDNA pool | nascent pool | annotated pool | gene error | transcript error |
 |---|---:|---:|---:|---:|---:|---:|
-| 10 genes | 0.58 | −21,647 | +17,502 | +4,145 | 16,109 | 2,157,254 |
-| 10 genes, capture not read | 0 | −53,654 | +19,569 | +34,085 | 42,440 | 1,862,769 |
-| 50 genes | 1.00 | −2,725 | +372,016 | −369,292 | 384,826 | 1,898,756 |
+| 10 genes | 0.61 | −18,273 | +16,741 | +1,531 | 16,834 | 2,053,881 |
+| 10 genes, capture not read | 0 | −52,585 | +18,520 | +34,065 | 42,507 | 1,862,731 |
+| 50 genes | 1.00 | +5,742 | +32,553 | −38,295 | 52,096 | 344,218 |
 
-The capture the 10-gene panel claims accounts for 37 % of the library's RNA. Against reading no capture, its weight
-of 0.58 calls 32,007 fewer gDNA fragments RNA and lowers gene error by 26,331 fragments, and it raises transcript error
-by 294,485. On the 50-gene panel nearly all of the annotated RNA called nascent is one gene's.
+The capture the 10-gene panel claims accounts for under half of the library's RNA. Against reading no capture, its
+weight of 0.61 calls 34,312 fewer gDNA fragments RNA and lowers gene error by 25,673 fragments, and it raises
+transcript error by 191,150.
 
 A panel whose baits lie only in introns is read at a low weight for the same reason, since the RNA share is counted on
 exons; this has not been measured on this reader. No real captured library has been measured on it either: on a real

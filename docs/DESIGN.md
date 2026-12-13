@@ -459,6 +459,12 @@ the gDNA share its own strands leave it; G2 one strand and resolved by it; G3 bo
 Jeffreys reference, plus on the refits the landscape at the density each cell implies), the RNA arm (the reference
 alone) and the delivered message rows. It never reads the spliced mass.
 
+- **The strand term is the binomial of the slot's two strand counts**, at each cell's own split (EQUATIONS §5.1;
+  measured, 2026-12-12). Three simplifications of the solve were measured one at a time on 82 simulated libraries:
+  this one, RNA level lanes read as floors only, and the tilt atoms freed of the witness rule (EQUATIONS §9f). The
+  binomial is the one kept. The floors-only lanes lowered the gDNA booked on every library they moved, 73 of them,
+  by up to 91,823 fragments. Freeing the atoms lowered it on 31 libraries, by up to 19,974, and raised it on 32, by up
+  to 2,464.
 - **ψ's one reference location is the intron abundance model, at introns.** An intron's unspliced count `C` is read
   against the gDNA law of this library's own intergenic regions (`gdna_density.background_law`, fitted once per
   calibration): the row `log((1 − ε)·NegBinom(g; ρE, size) + ε/(C + 1))` joins the intron's ψ, its precision joins
@@ -536,7 +542,7 @@ alone) and the delivered message rows. It never reads the spliced mass.
 - **Every sweep runs the whole layer**, which reads observations, geometry and the library, never a belief or the
   landscape; a refit's messages equal the last refit's and are recomputed, never cached.
 - **The final solve's tilt integrals are kept across the refits** (`native/tilt_cache.h`, one `TiltCache` per
-  `calibrate._solve`). A λ row's integral (`gk7_integrate`) reads the slot's counts and reference composition, κ, the
+  `calibrate._solve`). A λ row's integral (`gk7_integrate`) reads the slot's counts, κ, the
   lattice and the delivered RNA level row; the gDNA arm, the composition and intron rows and the no-RNA atom join the
   row after it. So the refits on one lattice integrate the same rows again, which was three of the five sweeps'
   integration. The cache keeps each slot's inputs and its rows, and the final solve reads a row back only where the
@@ -782,9 +788,9 @@ run after calibration's final sweep, on its counts and never back into them) is 
 **Where it stands down.** Each is stated in `MANUAL.md`, in fragments.
 
 - *No gDNA, no capture reading* (ruled, above). With too little genic gDNA to fit a background, or none measurable
-  where the reads are, the weight is 0. On the simulated libraries it is 0.000 at 0 % gDNA, 0.004 at 0.1 %, 0.92 at
+  where the reads are, the weight is 0. On the simulated libraries it is 0.000 at 0 % gDNA, 0.005 at 0.1 %, 0.95 at
   0.3 % and 1.00 from 0.5 %. Transcripts under capture are then as wrong as with no capture model, and genes hold.
-  Across the `0.3 %–0.5 %` band, where the weight has risen while an exon still carries a fragment or two of gDNA,
+  Across the `0.3 %–1 %` band, where the weight has risen while an exon still carries a fragment or two of gDNA,
   genes and pools gain while per-isoform transcript splits pay (issue #83).
 - *Uncaptured libraries.* With every read at its true place, the simulated libraries without capture read at a weight
   of 0.000 to 0.001, the uneven-gDNA control at 5 % gDNA at 0.06 and at 25 % at 0.000. On STAR's alignments of the
@@ -792,14 +798,15 @@ run after calibration's final sweep, on its counts and never back into them) is 
   Uneven gDNA under capture is not separated from capture: an object's gDNA density is the product of its copy
   number and its capture efficiency (ruled 2026-12-07: it ships stated, and genes must hold).
 - *Small and unusual panels.* A panel whose targets hold under half of the library's RNA is read at a reduced weight:
-  the simulated 10-gene panel, whose claimed capture accounts for 37 % of the library's RNA, reads at 0.58, and the
-  50-gene panel at 1.00. A panel whose baits lie only in introns reads low for the same reason, since the RNA share
-  is counted on exons.
+  the simulated 10-gene panel reads at 0.61, and the 50-gene panel at 1.00. A panel whose baits lie only in introns
+  reads low for the same reason, since the RNA share is counted on exons.
 - *Unannotated transcription*: RNA the annotation does not explain is booked as gDNA and, where dense, can read as
   capture; on stranded libraries locks read their strands (§5.3) to remove the one-strand part, while balanced or
   unstranded unannotated RNA remains (issue #1). Whether off-target cDNA depletes as gDNA does remains untested
   (issue #46).
-- *Real data.* The reader is measured on simulated libraries only (issue #118).
+- *Real data* (calibration only, no truth; `ROADMAP.md`). The VCaP mix reads 0.006, 0.90 and 1.00 at 1 %, 10 % and
+  full depth, and eight of eleven cfRNA capture libraries read 0.01 to 0.11. Deep K562, which is not captured, reads
+  0.62 at 81 million pairs: the reader does not yet stand down on a deep uncaptured library (issue #118).
 
 ### 7.3 The result
 

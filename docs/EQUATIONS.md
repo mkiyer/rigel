@@ -284,15 +284,19 @@ is evidence; `π = 0` is not; an empty pool gives `law = m`. The variance is the
 
 ## 5. Strand
 
-**5.1 The strand term** (`transfer_rows.h`'s `strand_term`, `strand_variance`; readable form
+**5.1 The strand term** (`transfer_rows.h`'s `strand_term`, `strand_term_slope`; readable form
 `tests/calibration/_psi_reference.strand_loglik`). At one cell of the `(f_g, f₊, f₋)` simplex,
 
     p = ½ f_g + κ f₊ + (1−κ) f₋
-    var = n p_ref(1−p_ref)
-    log L = −½(u₊ − n p)²/var − ½ log var
+    log L = u₊ log p + u₋ log(1−p)
 
-`var` is frozen at the slot's reference composition: the count sets precision, never composition. A Gaussian
-approximation; the message claims use the exact conditional binomial (§3.2). The variance is binomial (§6).
+the binomial of the slot's two strand counts at the cell's own split, its coefficient left out because no cell changes
+it. Against the cell whose split is the observed `q = u₊/n`, a cell of split `p` lies lower by `n·KL(q ‖ p)`
+(`test_strand_likelihood_reference.py`), so the precision is each cell's own, `n/(p(1−p))`: at `κ = 0.99` an RNA-whole
+slot holds its split to `±0.1/√n`, where a variance fixed at the gDNA-whole split of ½ would hold it five times
+looser (`TRAPS: a-variance-fixed-at-one-composition`). `p` is held `STRAND_PROB_EDGE` inside `(0, 1)`, so a cell
+at a vertex under `κ = 1` costs a finite amount a fragment. The message claims are the same conditional binomial
+(§3.2), and it carries no overdispersion (§6).
 
 **5.2 What it can say.** With tilt `d = f₊ − f₋`, `p = ½ + (κ−½) d`: gDNA cancels, reached only through
 `f_g ≤ 1 − |d|`. At a single-strand slot `dp/df_g = ½ − κ`, so the Fisher information on `λ = logit f_g` is
@@ -590,29 +594,34 @@ in would release the whole count precision at empty slots.
 
 ## 9e. ψ's θ quadrature — strand-only window and exact-knot delivered G3-K7
 
-`native/psi_kernel.h`'s `compute_tilt_window`, `strand_tilt_row`, `dc_upper_bound`, `gk7_integrate`; `simplex_logodds.TILT_NODES`. At an AMBIG slot ψ is read on the θ-marginal
-`M(λ) = ∫ exp ψ(λ, sin θ) dθ`, `θ ∈ [−π/2, π/2]`; the tilt's arcsine measure `(1−τ²)^{−½}` is cancelled by
-`|dτ/dθ| = cos θ`, so θ carries no weight. With `a(λ) = (1 − f_g)(κ − ½)`, `p = ½ + a τ`, so at fixed λ the strand term
-is an exact Gaussian in τ:
+`native/psi_kernel.h`'s `compute_tilt_window`, `strand_tilt_row`, `dc_upper_bound`, `gk7_integrate`;
+`simplex_logodds.TILT_NODES`. At an AMBIG slot ψ is read on the θ-marginal `M(λ) = ∫ exp ψ(λ, sin θ) dθ`,
+`θ ∈ [−π/2, π/2]`; the tilt's arcsine measure `(1−τ²)^{−½}` is cancelled by `|dτ/dθ| = cos θ`, so θ carries no weight.
+With `a(λ) = (1 − f_g)(κ − ½)`, `p = ½ + a τ`, so at fixed λ the strand term is the binomial in τ:
 
-    L(λ, τ) = −(τ − τ̂)²/2σ_τ² + const(λ),     τ̂ = d/a,   σ_τ = σ_p/|a|,   d = u₊/n − ½,   σ_p = √var/n
+    L(λ, τ) = u₊ log(½ + aτ) + u₋ log(½ − aτ),     dL/dτ = a (u₊/p − u₋/(1−p)),     τ̂ = d/a,   d = u₊/n − ½
 
-of θ-width `σ_θ ≈ 1/(2√n |κ−½| (1−f_g) cos θ̂)`; a fixed lattice coarser than `σ_θ` reads it as a comb.
+concave in τ, with its peak at `τ̂` and curvature `−1/σ_τ²` there, `σ_τ = √(q(1−q)/n)/|a|` at `q = u₊/n`. Its θ-width is
+`σ_θ = σ_τ/cos θ̂ ≤ 1/(2√n |κ−½| (1−f_g) cos θ̂)`; a fixed lattice coarser than `σ_θ` reads it as a comb.
 
-**Strand-only rows (`TILT_NODES`).** When no RNA level row is delivered, the window within `T` nats of the domain
-maximum `τ_m = clip(τ̂, −1, 1)` is
+**Strand-only rows (`TILT_NODES`).** When no RNA level row is delivered, the window is where the term lies within `T`
+nats of its maximum on the domain, at `τ_m = clip(τ̂, −1, 1)`:
 
-    ρ = √((τ_m − τ̂)² + 2σ_τ² T),     [τ_lo, τ_hi] = [τ̂ − ρ, τ̂ + ρ] ∩ [−1, 1]
+    [τ_lo, τ_hi] = {τ ∈ [−1, 1] : L(λ, τ) ≥ L(λ, τ_m) − T}
 
-for a peak inside, on and beyond the boundary alike (at `|τ̂| ≥ 1`, the inward reach `r = Δ/(hypot(c, √Δ) + |c|)` and
-angular span `2·arcsin(√(r/2))` avoid `1 − cos` cancellation). `K_t` uniform θ nodes over `[arcsin τ_lo, arcsin τ_hi]`
-take trapezoid weights, written into ψ as `log h(slot, λ)` plus `log ½` at the ends. In θ the integrand is smooth and
-even about `±π/2`, so the trapezoid rule is spectrally accurate at an interior window end (`e^{−T}` of the peak) and at
-a domain end (the periodic rule's `½` on the reflected window). `log h` carries the marginal's own λ-dependence. No
-strand information (`κ = ½`, `n = 0`) gives the whole domain. With `T = −log ε₆₄ ≈ 36` nats (`ε₆₄ = 2⁻⁵²`), the mass
-outside is `erfc(√T) < ε₆₄` and `K_t − 1 ≥ 2T/π` gives **`TILT_NODES = K_t = 24`**
-(`test_vertex_reference.test_the_theta_marginal_matches_adaptive_quadrature_at_every_depth`). `TILT_NODES` governs
-only strand-only rows (and the column count of `psi_cube`'s 2-node moment-preserving reduction).
+an interval because `L` is concave. An end inside the domain is found by `WINDOW_BISECTIONS` bisections on `L` itself,
+for a peak inside, on and beyond the boundary alike (at `|τ̂| ≥ 1` the bisection runs on the inward reach `r = 1 ∓ τ`,
+and the angular span `2·arcsin(√(r/2))` avoids `1 − cos` cancellation). `K_t` uniform θ nodes over
+`[arcsin τ_lo, arcsin τ_hi]` take trapezoid weights, written into ψ as `log h(slot, λ)` plus `log ½` at the ends. In θ
+the integrand is smooth and even about `±π/2`, so the trapezoid rule is spectrally accurate at an interior window end
+(`e^{−T}` of the peak) and at a domain end (the periodic rule's `½` on the reflected window). `log h` carries the
+marginal's own λ-dependence. No strand information (`κ = ½`, `n = 0`) gives the whole domain. With `T = −log ε₆₄ ≈ 36`
+nats (`ε₆₄ = 2⁻⁵²`), the integrand outside the window is below `ε₆₄` of its peak. The node count is sized on the
+Gaussian the binomial is to leading order in `n`: its window is `2√(2T) σ_θ` wide and the trapezoid rule's error at
+spacing `h` is `2 exp(−2π²(σ_θ/h)²)`, below `e^{−T}` once `K_t − 1 ≥ 2T/π`, which gives **`TILT_NODES = K_t = 24`**; the
+binomial itself is held to adaptive quadrature at every depth
+(`test_vertex_reference.test_the_theta_marginal_matches_adaptive_quadrature_at_every_depth`). `TILT_NODES` governs only
+strand-only rows (and the column count of `psi_cube`'s 2-node moment-preserving reduction).
 
 **Delivered RNA level rows (`gk7_integrate`).** A `CubeRows` row holds each strand's piecewise-linear profile over
 `u = log(ρ/ρ_ref)`, the slot's total `n`, and RNA opportunity `a_r`; at each cell strand `s`'s share
@@ -670,8 +679,8 @@ on both strands apart.
 RNA being present. The full-domain Beta integral gives `π/h` at step `h`, and the finite lattice represents a
 fraction `hR/π` of that integral. Including this fraction gives the specified prior odds even on a short lattice.
 
-At the endpoint both RNA fractions are zero. The strand term reads `p = ½` at the same frozen variance used for the
-lattice. The landscape reads `log(n/E)` and the intron count law reads `n`. A tabulated composition message extends
+At the endpoint both RNA fractions are zero. The strand term reads `p = ½`, `n log ½`, on the lattice's own scale.
+The landscape reads `log(n/E)` and the intron count law reads `n`. A tabulated composition message extends
 by its last value. A delivered RNA profile extends by its first value at zero RNA density and uses the same additive
 normalisation as the rest of its row. The tilt integral covers its entire domain at this endpoint. Its continuous
 part has unit mass, plus unit mass for each pure-strand tilt admitted by the witness rule (§9f). On the RNA lattice

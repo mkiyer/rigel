@@ -76,6 +76,53 @@ unchanged.
   where the reader in NumPy took 526 s (534 s against 781 s on one thread), and 6.0 s where it took 59 s on the
   simulated library.
 
+### Calibration's strand term is the binomial (#118)
+
+At each region and boundary, calibration reads the two strand counts through the binomial at each candidate
+composition's own split. It read them through a Gaussian whose variance was fixed at the slot's incoming belief,
+which is all gDNA at a slot where both strands may hold RNA. So on a stranded library such a slot's deep strand
+counts were held looser than they are: at a sense fraction of 0.99, a composition whose split is 0.98 was charged a
+sixteenth of what the binomial charges against an observed 0.99. The messages, the RNA level lanes and the tilt atoms
+are unchanged.
+
+- **What goes.** The reference composition, its path through the kernel's bindings and the tilt cache's key, and the
+  variance floor: 187 lines of `src/` out and 177 in. The θ window's ends are found on the binomial itself, by
+  bisection. Three kernel constants are added (the edge a strand probability is held inside, the bisection count and
+  the window's least span) and one is removed.
+- **Measured on 82 simulated libraries, pinned and fractional, in fragments,** each beside the tree it starts from on
+  the same reads:
+  - *Stranded capture ON, 33 libraries.* Gene absolute error is 1,583,624 where it was 1,953,496, and transcript
+    absolute error 14,286,023 where it was 15,677,027. The gDNA pool's signed error, summed, is −17,967 where it was
+    −54,689: the gDNA booked rises on 29 libraries and falls on 2, by at most 528 fragments.
+  - *The 50-gene panel at 5 % gDNA.* Annotated RNA called nascent falls from 371,880 fragments to 32,553, gene error
+    from 384,830 to 52,096 and transcript error from 1,898,769 to 344,218.
+  - *Stranded capture OFF, 19 libraries.* Gene error is 237,285 where it was 236,501, and transcript error 1,803,919
+    where it was 1,786,965. The gDNA booked rises on 18 libraries and falls on none.
+  - *Unstranded, 30 libraries.* The strand term is flat at a sense fraction of ½. No gDNA pool moves by more than 13
+    fragments.
+- **Its costs,** stated in `docs/MANUAL.md`:
+  - under stranded capture at low gDNA the isoform split is worse. Of 10 million fragments, transcript error at 1 %
+    gDNA is 839,497 where it was 675,292, and at 0.5 % gDNA 1,192,064 where it was 1,073,322; gene error there moves
+    by +421 and +3,100. On the junction-probe test panel at 5 % gDNA, of 1.17 million, transcript error is 291,513
+    where it was 236,264;
+  - at 5 % gDNA under stranded capture, gene error is 5,145 fragments higher on the simulator's alignments (56,174)
+    and 5,649 higher on STAR's (114,185), and transcript error 18,649 and 34,565 higher;
+  - with no gDNA in the library, the gDNA booked falsely is 248 fragments under capture where it was 201, 539 without
+    capture where it was 324, and 3,386 on STAR's alignments without capture where it was 2,691;
+  - calibration takes longer. Alone, back to back on one node at 12 threads, on libraries of 10 million fragments at
+    5 % gDNA: 30.0 s where it took 26.2 s stranded under capture, 14.8 s where it took 11.5 s stranded without
+    capture, and 43.2 s where it took 39.0 s unstranded under capture.
+- **Calibration against the oracle, per object** (`calibration_vs_oracle.py`, the ladder on Armis2). Bar 1's stranded
+  capture-ON 5 % row is 9.69 % of the library's gDNA above chance where the same reads read 9.33 % (83,320 fragments
+  where they read 81,500: 5,762 more booked over, 3,942 fewer booked under). The other stranded rows at 5 % gDNA and
+  above move by −1,062 to +345 fragments, and the two stranded libraries with no gDNA book 1,714 and 770 fragments
+  per object where they booked 1,082 and 492. The unstranded rows do not move.
+- **Real libraries, calibration only** (Armis2). The capture weight on the VCaP mix at 10 % depth is 0.90 where it was
+  0.68, and 1.00 at full depth as before. Eight cfRNA capture libraries read 0.01 to 0.11 where they read 0.00 to
+  0.04, and the three with the most unspliced signal read 1.00 as before. K562 total RNA, which is not captured,
+  reads 0.08 at 2 million pairs (was 0.07) and 0.62 at 81 million (was 0.69): the reader's false capture on a deep
+  uncaptured library is not this change's to fix, and it stands before 0.8.3.
+
 ### Performance & deep-library memory
 
 A deep library now fits in memory, and the default sampled assignment finishes on it. This work leaves the index format

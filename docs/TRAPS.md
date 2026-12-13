@@ -242,6 +242,13 @@ never repair a bias with a variance: neighbours that share an error agree on it,
 **two-gaussians-one-latent.** Never hand a solver two Gaussians built from one latent: `log f` and `log(1−f)` are
 correlated exactly −1, so their summed Fisher information is over-confident.
 
+**a-variance-fixed-at-one-composition.** Write a count's likelihood as its own law, never as a Gaussian whose variance
+is fixed at one reference composition: the precision then belongs to the reference, not to the cell. The strand term
+was `−(u₊ − np)²/(2n p_ref(1−p_ref))` with the reference the slot's incoming belief, all gDNA where both strands may
+hold RNA. There, at `κ = 0.99`, it charged a cell of split 0.98 against an observed 0.99 a sixteenth of what the
+binomial charges, so deep strand counts were held looser than they are. The binomial alone took the 50-gene panel's
+gene error from 384,830 fragments to 52,096.
+
 **an-imputation-must-cost-something-every-hop.** Charge every hop a variance for its premise that does not shrink with
 depth, and split a message layer's error by whether the destination had its own evidence.
 
