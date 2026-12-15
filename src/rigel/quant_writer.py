@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import time
@@ -49,6 +50,13 @@ _MASK_STORE_KEYS = (
 )
 
 
+def _prior_mode(prior_modes: dict[Path, int] | None, path: Path) -> int | None:
+    """Look up a file's snapshotted pre-cleanup mode, if any."""
+    if not prior_modes:
+        return None
+    return prior_modes.get(outputs.destination_path(path))
+
+
 def write_quant_outputs(
     result,
     index,
@@ -57,50 +65,96 @@ def write_quant_outputs(
     tsv: bool,
     command: dict,
     write_config: Callable[[Path], None],
-) -> None:
+    _locked: bool = False,
+) -> dict:
     """Write everything ``rigel quant`` produces (:mod:`rigel.outputs`): the four quantification tables,
     ``locus_stats.feather`` when the run collected it, ``fragment_lengths.feather``, the calibration track,
     ``config.yaml`` (``write_config(path)``), and last ``summary.json``, the completion marker, which records
-    ``command`` as the run was invoked. The previous run's marker and products go first, so an interrupted run leaves
-    no directory a reader takes for a complete one. ``tsv`` adds each table's TSV mirror."""
+    ``command`` as the run was invoked. The previous run's marker and products go first under an exclusive lock on
+    *output_dir*, so concurrent writers cannot interleave and an interrupted run leaves no directory a reader takes
+    for a complete one. ``tsv`` adds each table's TSV mirror."""
     estimator = result.estimator
-    outputs.begin_run(output_dir)
-    for key, val in sorted(result.stats.to_dict().items()):
-        if isinstance(val, (int, float)):
-            logging.info(f"  {key}: {val:,}")
+    lock = contextlib.nullcontext() if _locked else outputs.exclusive_lock(output_dir)
+    with lock:
+        prior_modes = outputs.begin_run(output_dir)
+        for key, val in sorted(result.stats.to_dict().items()):
+            if isinstance(val, (int, float)):
+                logging.info(f"  {key}: {val:,}")
 
-    tables = _write_tables(estimator, index, output_dir, tsv)
-    fl_summary, fl_histogram_df = fragment_length_report(result.fl_models)
+        tables = _write_tables(estimator, index, output_dir, tsv, prior_modes=prior_modes)
+        fl_summary, fl_histogram_df = fragment_length_report(result.fl_models)
 
-    # The raw fragment-length histograms, long form: one (category, length, count) row per 1-bp bin
-    fragment_lengths_path = outputs.table_path(output_dir, outputs.FRAGMENT_LENGTHS)
-    _write_table(fl_histogram_df, fragment_lengths_path, tsv)
-    logging.info(f"[DONE] Wrote {fragment_lengths_path} ({len(fl_histogram_df)} rows)")
+        # The raw fragment-length histograms, long form: one (category, length, count) row per 1-bp bin
+        fragment_lengths_path = outputs.table_path(output_dir, outputs.FRAGMENT_LENGTHS)
+        _write_table(fl_histogram_df, fragment_lengths_path, tsv, prior_modes=prior_modes)
+        logging.info(f"[DONE] Wrote {fragment_lengths_path} ({len(fl_histogram_df)} rows)")
 
-    _write_calibration_track(result.calibration_track, output_dir)
-    outputs.publish(output_dir / outputs.CONFIG, write_config)
+        _write_calibration_track(result.calibration_track, output_dir, prior_modes=prior_modes)
+        config_path = output_dir / outputs.CONFIG
+        digest = outputs.publish_config(config_path, write_config, prior_modes)
 
-    summary = _summary(result, index, command, tables, fl_summary)
-    summary_path = output_dir / outputs.SUMMARY
+        summary = _summary(result, index, command, tables, fl_summary)
+        summary["config_sha256"] = digest
+        retired = {
+            path.name: mode & 0o666
+            for path, mode in prior_modes.items()
+            if path.name != outputs.SUMMARY and not path.exists()
+        }
+        if retired:
+            summary["retired_modes"] = retired
+        if command.get("arguments", {}).get("annotated_bam"):
+            summary["annotated_bam_published"] = False
+        summary_path = output_dir / outputs.SUMMARY
+        publish_summary(summary_path, summary, prior_mode=_prior_mode(prior_modes, summary_path))
+        journal = output_dir / outputs.PENDING
+        try:
+            journal.unlink(missing_ok=True)
+        except OSError as exc:
+            logging.warning("Run complete, could not remove %s: %s", journal, exc)
+        return summary
+
+
+def publish_summary(summary_path: Path, summary: dict, *, prior_mode: int | None = None) -> None:
+    """Publish under the caller's exclusive run lock, including optional annotation confirmation."""
 
     def _dump(path: Path) -> None:
         with open(path, "w") as f:
             json.dump(summary, f, indent=2, allow_nan=False)
 
-    outputs.publish(summary_path, _dump)
+    outputs.publish(summary_path, _dump, prior_mode=prior_mode)
     logging.info(f"[DONE] Summary written to {summary_path}")
 
 
-def _write_table(df, path: Path, tsv: bool) -> None:
+def _write_table(
+    df,
+    path: Path,
+    tsv: bool,
+    *,
+    prior_modes: dict[Path, int] | None = None,
+) -> None:
     """One output table: Feather v2 with zstd, and its TSV mirror under ``--tsv``, each published whole."""
-    outputs.publish(path, lambda p: df.to_feather(str(p), compression=outputs.TABLE_COMPRESSION))
+    outputs.publish(
+        path,
+        lambda p: df.to_feather(str(p), compression=outputs.TABLE_COMPRESSION),
+        prior_mode=_prior_mode(prior_modes, path),
+    )
     if tsv:
+        tsv_path = path.with_suffix(".tsv")
         outputs.publish(
-            path.with_suffix(".tsv"), lambda p: df.to_csv(str(p), sep="\t", index=False)
+            tsv_path,
+            lambda p: df.to_csv(str(p), sep="\t", index=False),
+            prior_mode=_prior_mode(prior_modes, tsv_path),
         )
 
 
-def _write_tables(estimator, index, output_dir: Path, tsv: bool) -> dict:
+def _write_tables(
+    estimator,
+    index,
+    output_dir: Path,
+    tsv: bool,
+    *,
+    prior_modes: dict[Path, int] | None = None,
+) -> dict:
     """Write the four quantification tables, and the per-locus EM profile when the run collected one; return the
     tables by name."""
     import pandas as pd
@@ -113,18 +167,23 @@ def _write_tables(estimator, index, output_dir: Path, tsv: bool) -> dict:
     }
     paths = [outputs.table_path(output_dir, name) for name in outputs.QUANT_TABLES]
     for name, path in zip(outputs.QUANT_TABLES, paths):
-        _write_table(tables[name], path, tsv)
+        _write_table(tables[name], path, tsv, prior_modes=prior_modes)
     logging.info(f"[DONE] Wrote {', '.join(str(path) for path in paths)}")
 
     if estimator.locus_stats:
         locus_stats_path = outputs.table_path(output_dir, outputs.LOCUS_STATS)
         locus_stats_df = pd.DataFrame(estimator.locus_stats)
-        _write_table(locus_stats_df, locus_stats_path, tsv)
+        _write_table(locus_stats_df, locus_stats_path, tsv, prior_modes=prior_modes)
         logging.info(f"[DONE] Wrote {locus_stats_path} ({len(locus_stats_df)} loci)")
     return tables
 
 
-def _write_calibration_track(track, output_dir: Path) -> None:
+def _write_calibration_track(
+    track,
+    output_dir: Path,
+    *,
+    prior_modes: dict[Path, int] | None = None,
+) -> None:
     """The genome-wide gDNA track, calibration's per-region gDNA level: a Feather (the report's input) and a bedGraph
     (for a genome browser)."""
     from .calibration.track import write_bedgraph
@@ -132,9 +191,15 @@ def _write_calibration_track(track, output_dir: Path) -> None:
     track_path = outputs.table_path(output_dir, outputs.CALIBRATION_TRACK)
     bedgraph_path = output_dir / outputs.BEDGRAPH
     outputs.publish(
-        track_path, lambda p: track.to_feather(str(p), compression=outputs.TABLE_COMPRESSION)
+        track_path,
+        lambda p: track.to_feather(str(p), compression=outputs.TABLE_COMPRESSION),
+        prior_mode=_prior_mode(prior_modes, track_path),
     )
-    outputs.publish(bedgraph_path, lambda p: write_bedgraph(track, p))
+    outputs.publish(
+        bedgraph_path,
+        lambda p: write_bedgraph(track, p),
+        prior_mode=_prior_mode(prior_modes, bedgraph_path),
+    )
     logging.info(f"[DONE] Wrote {track_path} + {bedgraph_path.name} ({len(track)} regions)")
 
 
@@ -405,7 +470,8 @@ def _calibration_summary(cal, junction_cap: float) -> dict:
         "gdna_bulk_density": (
             None if cal.gdna_bulk_density is None else float(cal.gdna_bulk_density)
         ),
-        "gdna_capture_weight": round(float(cal.gdna_capture_weight), SUMMARY_DECIMALS),
+        # full precision: a small positive capture weight (e.g. 3e-7) must not round to 0.0 while saturation > 1
+        "gdna_capture_weight": float(cal.gdna_capture_weight),
         "gdna_capture_saturation": float(cal.gdna_capture_saturation),
         # the cap on a junction's capture price in the EM's lengths, in canonical uncaptured-baseline units:
         # starts at the saturated level and rises as far as RNA's own spliced fragments support

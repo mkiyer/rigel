@@ -149,6 +149,9 @@ inline double backtracked_squarem_step(
 // SQUAREM's step statistics over one run.
 struct SquaremStats {
     int iterations = 0;            // SQUAREM iterations completed
+    bool converged = false;
+    double final_delta = 0.0;
+    double fixed_point_residual = 0.0;  // only computed for a requested profile
     double step_scale_sum = 0.0, step_scale_max = 0.0;
     int step_scale_count = 0;
     int backtracks = 0;            // halvings of an extrapolation step (backtracked_squarem_step)
@@ -282,15 +285,15 @@ struct LocusEM {
     // data count.
     void step(const double* state, double* em_totals, double* next) const {
         const int n = n_locus();
-        std::vector<double> weights(static_cast<size_t>(n_components));
-        log_weights(state, weights.data());
+        // The M-step overwrites the weights only after every E-step worker has finished.
+        // Reuse the caller's buffers instead of allocating two vectors at every step.
+        log_weights(state, next);
         std::fill(em_totals, em_totals + n_components, 0.0);
-        estep.run(weights.data(), em_totals);
-        std::vector<double> raw_counts(static_cast<size_t>(n_components));
+        estep.run(next, em_totals);
         double data = 0.0;
-        for (int i = 0; i < n_components; ++i) raw_counts[i] = unambig_totals[i] + em_totals[i];
-        for (int i = 0; i < n; ++i) data += raw_counts[i];
-        apply_grouped_prior_update(raw_counts.data(), state, prior, next, n, floor());
+        for (int i = 0; i < n_components; ++i) em_totals[i] = unambig_totals[i] + em_totals[i];
+        for (int i = 0; i < n; ++i) data += em_totals[i];
+        apply_grouped_prior_update(em_totals, state, prior, next, n, floor());
         if (vbem) {
             // Keep dead components on the VBEM floor so SQUAREM sees r = v = 0 on them instead of extrapolating
             // floor * (step - 1)^2 > floor when step > 2; leave NaN untouched so clamp_or_rollback counts it.
@@ -515,7 +518,8 @@ inline EMResult run_squarem(
     double        convergence_delta,
     bool          use_vbem,
     ThreadPool*   pool,
-    const IntergenicTerm& ig)
+    const IntergenicTerm& ig,
+    bool          profile)
 {
     EStep estep(ec_data, pool);
     const LocusEM em{estep, log_eff_len, unambig_totals, aggregate_prior, ig, n_components, use_vbem, pool};
@@ -538,7 +542,14 @@ inline EMResult run_squarem(
         const double delta = em.change(state0, next);
         std::swap(state0, next);
         stats.iterations = iter + 1;
-        if (delta < convergence_delta) break;
+        stats.final_delta = delta;
+        stats.converged = delta < convergence_delta;
+        if (stats.converged) break;
+    }
+    if (profile) {
+        // Measure a plain EM update from the returned state. Never advance the solution.
+        em.step(state0.data(), em_totals.data(), next.data());
+        stats.fixed_point_residual = em.change(state0, next);
     }
     em.read_out(state0, out);
     return out;

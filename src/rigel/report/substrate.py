@@ -9,7 +9,7 @@ another schema or one missing a key is refused, never read with a default.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
@@ -117,13 +117,16 @@ class SubstrateError(Exception):
 
 @dataclass
 class ReportSubstrate:
-    """Everything the report builder needs from a quant output directory: ``summary`` loaded up front, and each table
-    :data:`REPORT_TABLES` names read on first use."""
+    """Everything the report builder needs from a quant output directory: ``summary`` and each table
+    :data:`REPORT_TABLES` names loaded as one consistent snapshot under the directory's shared lock."""
 
     output_dir: Path
     summary: dict
+    _tables: dict[str, pd.DataFrame] = field(default_factory=dict, repr=False)
 
     def _feather(self, name: str) -> pd.DataFrame:
+        if name in self._tables:
+            return self._tables[name]
         path = self.output_dir / name
         try:
             return pd.read_feather(path)
@@ -151,8 +154,8 @@ class ReportSubstrate:
 
 def load_substrate(output_dir: str | Path) -> ReportSubstrate:
     """Load the report substrate from a ``rigel quant`` output directory written by this version of rigel: its
-    ``summary.json``, at this version's schema with every key the report reads, and every table it draws. The tables
-    load lazily.
+    ``summary.json``, at this version's schema with every key the report reads, and every table it draws, read
+    together under a shared lock on *output_dir* so the snapshot always comes from one complete generation.
 
     Raises
     ------
@@ -164,30 +167,49 @@ def load_substrate(output_dir: str | Path) -> ReportSubstrate:
     if not output_dir.is_dir():
         raise SubstrateError(f"Not a directory: {output_dir}")
 
-    summary_path = output_dir / outputs.SUMMARY
-    if not outputs.is_complete(output_dir):
-        raise SubstrateError(
-            f"No {outputs.SUMMARY} in {output_dir}: it holds no complete run (a `rigel quant` writes its summary "
-            "last). Point `rigel report` at a completed `rigel quant` output directory."
-        )
     try:
-        summary = json.loads(summary_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise SubstrateError(f"Could not parse {summary_path}: {exc}") from exc
-    if not isinstance(summary, dict):
-        raise SubstrateError(f"{summary_path} is not a summary: it holds no mapping")
+        lock = outputs.shared_lock(output_dir)
+    except (outputs.OutputLockError, OSError) as exc:
+        raise SubstrateError(f"Could not lock {output_dir}: {exc}") from exc
+    try:
+        with lock:
+            summary_path = output_dir / outputs.SUMMARY
+            if not outputs.is_complete(output_dir):
+                raise SubstrateError(
+                    f"No {outputs.SUMMARY} in {output_dir}: it holds no complete run (a `rigel quant` writes its "
+                    "summary last). Point `rigel report` at a completed `rigel quant` output directory."
+                )
+            try:
+                summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise SubstrateError(f"Could not parse {summary_path}: {exc}") from exc
+            if not isinstance(summary, dict):
+                raise SubstrateError(f"{summary_path} is not a summary: it holds no mapping")
 
-    version = summary.get("schema_version")
-    if version != outputs.SUMMARY_SCHEMA_VERSION:
-        raise SubstrateError(
-            f"{summary_path} is summary schema {version}, and this rigel reads schema "
-            f"{outputs.SUMMARY_SCHEMA_VERSION}: run this version's `rigel quant` to report on it."
-        )
-    # every listed key read once here, so a missing one refuses the report before it is built
-    reader = SummaryReader(summary)
-    for name in SUMMARY_KEYS:
-        reader[name]
-    missing = [name for name in REPORT_TABLES if not (output_dir / name).is_file()]
-    if missing:
-        raise SubstrateError(f"{output_dir} lacks {missing}, which every `rigel quant` run writes")
-    return ReportSubstrate(output_dir=output_dir, summary=summary)
+            version = summary.get("schema_version")
+            if version != outputs.SUMMARY_SCHEMA_VERSION:
+                raise SubstrateError(
+                    f"{summary_path} is summary schema {version}, and this rigel reads schema "
+                    f"{outputs.SUMMARY_SCHEMA_VERSION}: run this version's `rigel quant` to report on it."
+                )
+            # every listed key read once here, so a missing one refuses the report before it is built
+            reader = SummaryReader(summary)
+            for name in SUMMARY_KEYS:
+                reader[name]
+            missing = [
+                name for name in REPORT_TABLES if not outputs.regular_file(output_dir / name)
+            ]
+            if missing:
+                raise SubstrateError(
+                    f"{output_dir} lacks {missing}, which every `rigel quant` run writes"
+                )
+            tables: dict[str, pd.DataFrame] = {}
+            for name in REPORT_TABLES:
+                path = output_dir / name
+                try:
+                    tables[name] = pd.read_feather(path)
+                except Exception as exc:  # pragma: no cover - a corrupt file is unusual
+                    raise SubstrateError(f"Could not read {path.name}: {exc}") from exc
+    except (outputs.OutputLockError, OSError) as exc:
+        raise SubstrateError(f"Could not lock {output_dir}: {exc}") from exc
+    return ReportSubstrate(output_dir=output_dir, summary=summary, _tables=tables)

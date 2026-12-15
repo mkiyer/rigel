@@ -337,7 +337,7 @@ std::vector<LaneView> pass_lanes(const Sweep& W, const Block& b, Arena& A) {
         lanes.push_back(LaneView{1 + s, as_bool(L.face), as_bool(L.two_sided), as_bool(A.empty_r), L.own_rows.data(),
                                  as_bool(L.own_mask), A.sums.cnt_col[col_read].data(), b.obs.a_r,
                                  W.split_live ? A.sums.cnt_col[1 - col_read].data() : nullptr, L.witness.data(),
-                                 as_bool(L.witness_mask)});
+                                 as_bool(L.witness_mask), L.flux_index.data(), A.intron_ptr.data()});
     }
     return lanes;
 }
@@ -377,7 +377,7 @@ std::pair<bool, int> message_layer(const Sweep& W, const Block& b, Arena& A) {
     for (int s = 0; s < 2; ++s) {
         const int64_t* nbr = s == 0 ? A.left.data() : A.right.data();
         R[s] = A.received[s].view(n, K, nbr);
-        pass_block(W.lam, K, (s == 0 ? A.seq_f : A.seq_b).data(), n, nbr, b.obs.terminal, A.builders.own_rows.data(),
+        pass_block(W.lam, K, (s == 0 ? A.seq_f : A.seq_b).data(), n, n, nbr, b.obs.terminal, A.builders.own_rows.data(),
                    as_bool(A.builders.own_mask), faces, lanes, R[s], S, A.out);
     }
     SolveLane G, rna[2];

@@ -740,6 +740,13 @@ def _log_summary(
             reading.captured_share,
             reading.n_steps,
         )
+        if not strand.live:
+            logger.warning(
+                "calibration: capture detected (weight %.4f) on an unstranded library — "
+                "unstranded capture is a known limitation; gDNA may be underestimated "
+                "and nascent/annotated RNA inflated",
+                result.gdna_capture_weight,
+            )
     # the pipeline logs the axes and the density; the junctions' own sense fraction is logged here, beside κ
     logger.debug(
         "calibration: sj sense_frac=%.3f (rna_sense_frac %.3f)",

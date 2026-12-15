@@ -110,8 +110,14 @@ struct IntTagCounts {
     }
 };
 
-/// What parsing the records found in their tags and junctions. The scan counts it; the annotation pass reads the same
-/// records and counts nothing.
+/// Parse state of an integer auxiliary tag (NM, NH): absent, a valid non-negative int32, or present but invalid.
+enum class IntTagState : uint8_t {
+    MISSING = 0,
+    VALID = 1,
+    INVALID = 2,
+};
+
+/// What parsing the records found in their tags and junctions. Both passes read the same records and count them.
 struct RecordCounts {
     SJTagCounts sj_tags;   // on each spliced record
     IntTagCounts nm_tag;   // on each record
@@ -144,9 +150,11 @@ struct ParsedAlignment {
     int32_t tid = -1;  // the BAM's reference id
     int32_t ref_start;
     uint16_t flag;
-    int32_t nm;           // NM tag (edit distance), 0 if absent
-    bool has_nm = false;  // whether the record carries a readable NM: if not, its mismatches are unknown
-    int32_t nh;           // NH tag, 1 if absent
+    int32_t nm;                                   // NM tag (edit distance), 0 if absent
+    bool has_nm = false;                          // whether the record carries a readable NM: if not, its mismatches are unknown
+    IntTagState nm_state = IntTagState::MISSING;  // tag presence and parse state for pass-2 identity verification
+    int32_t nh;                                   // NH tag, 1 if absent
+    IntTagState nh_state = IntTagState::MISSING;  // tag presence and parse state for pass-2 identity verification
 
     std::vector<std::pair<int32_t, int32_t>> exons;  // the CIGAR's aligned blocks, (start, end)
     std::vector<SJCigarEntry> sjs;                   // its junctions

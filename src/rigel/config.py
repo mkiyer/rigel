@@ -662,32 +662,25 @@ class LandscapeConstants:
 
     # --- The capture reader's two-regime law (``capture_efficiency``) ---
 
-    #: The capture law's EM stops when one step changes its log-likelihood by less than this fraction of its size (of
-    #: 1 when the size is below 1). At 1e-8 no object's reading on the simulated panels moved more than 8 % over a
-    #: further 1,200 to 2,700 steps, where at 1e-6 up to a thousand objects of a low-gDNA library still moved more than
-    #: 5 %.
+    #: The capture law's 2-NB ECM stops when one step changes its log-likelihood by less than this fraction of its
+    #: size (of 1 when the size is below 1). At ``1e-6`` individual object readings still drifted by up to 10 % on
+    #: simulated and real libraries (``max |Δ log c| = 0.104`` on sims, ``0.090`` on reals); ``1e-8`` removes that
+    #: early-stop drift with zero gate flips across all 82 simulated and 16 real libraries and improves stranded
+    #: capture-ON transcript error by ~12k fragments.
     capture_fit_tolerance: float = 1e-8
 
-    #: EM steps the capture law may take before it stops short of ``capture_fit_tolerance``. A budget, never the stop:
-    #: the mixture over captured levels converges slowly where its levels overlap (135 to 2,853 steps on the simulated
-    #: panels at the tolerance above), and reaching the budget is logged as a warning. A step is one pass over the
-    #: merged training rows.
-    capture_fit_max_steps: int = 16384
+    #: ECM steps the capture law may take before it stops short of ``capture_fit_tolerance``. A budget, never the
+    #: stop: the 2-NB ECM converges in 0 to 163 steps across the 82 simulated and 16 real libraries at ``1e-8``, and
+    #: reaching the budget is logged as a warning. A step is one pass over the merged training rows.
+    capture_fit_max_steps: int = 1024
 
-    #: Captured levels on the law's log grid, which runs from just above the background's own spread to the largest
-    #: fold any counted object shows; one grid step is also the log-scale width of the Gamma kernel about each level.
-    #: 64 is the value the reader was measured at on the simulated panels. It has not been swept.
-    capture_level_grid_points: int = 64
-
-    #: The largest log dispersion ``log(1 / size)`` a single freely dispersed background, the library test's rival to
-    #: the two regimes, may take: the search over its negative binomial's dispersion stops at ``exp`` of this, a size
-    #: near ``6e-6``, where nearly all of a background's mass is at zero. The two regimes' own background is held at a
-    #: dispersion of 1 or less (a unimodal Gamma) and never reaches it.
+    #: The largest log dispersion ``log(1 / size)`` the free-dispersion null rival ``H0`` and the captured component
+    #: ``phi_cap >= phi_bg`` may take: the search stops at ``exp`` of this (size near ``6e-6``). The two regimes'
+    #: own background is held at a dispersion of 1 or less (a unimodal Gamma) and never reaches it.
     capture_background_max_log_dispersion: float = 12.0
 
-    #: The log-dispersion step of the grid the free background's search reads its profile likelihood on, before a
-    #: golden-section search about the best cell: one e-fold, 26 points over the range the two constants beside it
-    #: span. The profile varies smoothly on that scale. Chosen, not derived.
+    #: The log-dispersion step of the grid the negative-binomial dispersion search reads its profile likelihood on,
+    #: before a golden-section search about the best cell: one e-fold. Chosen, not derived.
     capture_background_scan_step: float = 1.0
 
     #: Steps the rate's solve may take at every dispersion a background's negative-binomial fit tries. The score
@@ -711,7 +704,6 @@ class LandscapeConstants:
             min_neighbours=self.min_neighbours >= 1,
             capture_fit_tolerance=0.0 < self.capture_fit_tolerance < 1.0,
             capture_fit_max_steps=self.capture_fit_max_steps >= 2,
-            capture_level_grid_points=self.capture_level_grid_points >= 2,
             capture_background_max_log_dispersion=self.capture_background_max_log_dispersion > 0.0,
             capture_background_scan_step=self.capture_background_scan_step > 0.0,
             capture_background_newton_steps=self.capture_background_newton_steps >= 1,

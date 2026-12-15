@@ -184,11 +184,12 @@ int32_t read_sj_strand(const bam1_t* b, SJTagMode mode, SJTagCounts* counts) {
 }
 
 /// A record's integer tag ``tag``: its value, or ``absent`` when the record lacks it or holds it as anything but an
-/// integer of 0..2^31-1, each counted in ``counts``.
-int32_t read_int_tag(const bam1_t* b, const char* tag, int32_t absent, IntTagCounts* counts) {
+/// integer of 0..2^31-1, each counted in ``counts`` and recorded in ``state``.
+int32_t read_int_tag(const bam1_t* b, const char* tag, int32_t absent, IntTagCounts* counts, IntTagState& state) {
     const uint8_t* aux = bam_aux_get(b, tag);
     if (!aux) {
         if (counts) ++counts->missing;
+        state = IntTagState::MISSING;
         return absent;
     }
     int64_t v = -1;
@@ -198,8 +199,10 @@ int32_t read_int_tag(const bam1_t* b, const char* tag, int32_t absent, IntTagCou
     }
     if (v < 0 || v > std::numeric_limits<int32_t>::max()) {
         if (counts) ++counts->invalid;
+        state = IntTagState::INVALID;
         return absent;
     }
+    state = IntTagState::VALID;
     return static_cast<int32_t>(v);
 }
 
@@ -225,10 +228,10 @@ ParsedAlignment RecordParser::parse(const bam1_t* b, RecordCounts* counts) const
 
     // A missing NM reads 0 in the hit's price, a disclosed approximation (counted, and warned of), and leaves the
     // record's bases out of the library's mismatch rate; a missing NH reads 1
-    const int32_t nm = read_int_tag(b, "NM", -1, counts ? &counts->nm_tag : nullptr);
-    rec.has_nm = nm >= 0;
+    const int32_t nm = read_int_tag(b, "NM", -1, counts ? &counts->nm_tag : nullptr, rec.nm_state);
+    rec.has_nm = rec.nm_state == IntTagState::VALID;
     rec.nm = rec.has_nm ? nm : 0;
-    rec.nh = read_int_tag(b, "NH", 1, counts ? &counts->nh_tag : nullptr);
+    rec.nh = read_int_tag(b, "NH", 1, counts ? &counts->nh_tag : nullptr, rec.nh_state);
 
     parse_cigar(b, rec.exons, rec.sjs);
     read_soft_clips(b, rec.clip_lead, rec.clip_trail);

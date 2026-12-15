@@ -679,67 +679,60 @@ crossing fragments). An uncaptured library still carries copy-number changes, lo
 noise that a raw density ratio would read as probes, so the capture reader (`capture_efficiency.fit_capture_reading`,
 run after calibration's final sweep, on its counts and never back into them) is four statements (`EQUATIONS.md` §11):
 
-1. **The law.** The library's genic regions and boundaries are two regimes: an uncaptured background, a negative
-   binomial of one rate whose Gamma is unimodal (size at least 1), and captured objects, whose levels above the
-   background are a mixture over a log grid of `CONSTANTS.landscape.capture_level_grid_points = 64` levels. Both are
-   fitted by EM.
-   - *Who trains.* Genic regions and the boundaries with a genic flank. Intergenic sequence does not train, so adding,
-     removing or perturbing intergenic regions changes no published capture number. Each `(count, opportunity)` pair
-     is attenuated by how well calibration identified its gDNA, `Var(log f_g)` (`effective_counts`): an exact
-     zero-count object keeps full weight, and a slot with non-finite variance is excluded. A boundary trains at its
-     conserved share of its crossing opportunity (`gdna_boundary_conserved_len` over its gDNA opportunity, §7.3).
-   - *Why the background is held unimodal.* A background free to pile up at zero would absorb the empty objects of a
-     sparse library and leave the captured regime everything that holds a fragment.
-   - *The fit runs to its tolerance.* The EM stops when one step changes the log-likelihood by less than
-     `capture_fit_tolerance = 1e-8` of its size; `capture_fit_max_steps = 16384` is a budget, and reaching it is
-     logged. The mixture's mass at levels near the background is what the data identify least and what the EM settles
-     last. At `1e-8` no object's reading on six large simulated libraries moved more than 8 % over a further 1,200 to
-     2,700 steps; at `1e-6`, 500 to 1,000 objects of a low-gDNA library still moved more than 5 %. The grid's 64 levels
-     are the value the reader was measured at and have not been swept.
-2. **The library test.** If one freely dispersed background, a negative binomial of free dispersion, explains the
-   training objects as well as the two regimes, no capture is read: every efficiency is exactly 1. The comparison is
-   BIC, the captured mixture costing one parameter for its share and one for each level it uses, counted as its
-   perplexity. This is the reader's one yes-or-no, and it acts on the whole library: it can stand the reader down and
-   cannot make any object read above 1. It asks whether the library's gDNA needs a captured regime at all, which a
-   wide spread of one background does not, and the simulated 10-gene panel passes it.
-3. **The object.** Each region and boundary keeps the uncaptured level with weight `1 / (1 + share·(b/a − 1)₊)` and
-   moves toward its own captured level with the rest: `a` is its count's likelihood under the background, `b` under
-   the captured mixture and `share` the captured regime's share.
-   - *No threshold constant.* The reading is exactly 1 while the background explains the count at least as well as
-     capture does, and rises continuously from 1 past that point. The point is where the two fitted likelihoods are
-     equal, so it moves with the library. For an object of opportunity 216 on the simulated ladder at 5 % gDNA, where
-     the background expects 0.043 fragments, counts of 0, 1 and 1.6 read 1.00, 1.7 reads 1.03, 2 reads 14 and 3 reads
-     122. On a simulated STAR-aligned library at 50 % gDNA, where the background expects 0.47, counts up to 4 read
-     1.00, 5 reads 6.2 and 10 reads 24.
-   - *Exactly 1.* An object with no opportunity reads exactly 1, and so does one whose count is inside the
-     background's own spread. The background's side of the comparison is the better of the fitted negative binomial
-     and a Poisson at the object's own level, held inside that spread, so an object the background's own scatter
-     reaches is never read as captured.
-   - *The readout is unattenuated.* It takes the raw count and opportunity of every region and boundary above
-     `opportunity_floor` with finite, non-negative `Var(log f_g)` (or an exact zero observation); only the training
-     pairs are attenuated. No variance cutoff is applied at readout. A cutoff at `Var(log f_g) > 9` was removed and
-     A/B-tested on its own under the reader this one replaced, across all 74 capture-ON screen rows and real VCaP at
-     10 %: leaving it out cost `0.00 %` on every stranded stratum at 5 % gDNA and above, and restoring it suppressed
-     legitimate high-variance exons on unstranded capture (`+39.9 %` transcript / `+15.8 %` gene error on the
-     simulator's unstranded ladder rows, `+60.9 %` / `+36.0 %` on STAR's), hurt low-gDNA stranded capture (`+3.3 %`
-     at 0.3 %–0.5 %) and degraded real stranded VCaP at 10 %.
-4. **The library weights.** Every departure is raised to one power, `gdna_capture_weight` in `[0, 1]`, the product
-   of two library readings. Both are continuous, and they temper only an object its own evidence moved: neither moves
-   an object that reads 1. Both are read on the objects the readout supports, so a rejected object moves no other.
-   - *Is gDNA measurable where the reads are?* The chance that a genic region at the library's typical gDNA count
-     shows two gDNA fragments, each region weighted by the unspliced fragments it holds. It carries the release ruling
-     of 2026-11-14: right wherever gDNA is easy to see (5 % and above), and shrinking smoothly toward flat `1` where
-     gDNA is sparse, so per-exon Poisson lotteries do not corrupt transcript splits (issue #2).
-   - *Does the capture the gDNA claims account for the RNA?* The share of exon RNA fragments the untempered reading
-     says capture added, as odds, held at 1. Capture enriches RNA as it enriches gDNA, so in a captured library the
-     RNA sits where the capture is. A library where the claimed capture added more RNA than it left is read in full.
-     On an aligner's input, artefacts booked as gDNA stand above the background as a few hundred confident, dense
-     objects (issue #1), which is what a small panel looks like in every count the reader has; what differs is the
-     library around them, whose RNA is elsewhere. On the simulated STAR-aligned stranded library without capture at
-     5 % gDNA the library weight is 0.052, and without this factor the reader read those artefacts as capture: 179,000
-     more fragments of transcript error and 11,000 more of gene error. Its cost is the small panel whose targets hold
-     under half of the library's RNA (Where it stands down). The repair is upstream, in what the second pass records
-     of its multimapper deposits (issue #1), and with it this factor could go.
+1. **The law.** The library's genic regions and boundaries are fitted by monotone ECM to a pure two-component negative
+   binomial mixture under Jensen-interpolated fractional-count likelihood (`interp_k = True`): an uncaptured unimodal
+   background (`0 ≤ φ_bg ≤ 1`, size `s_bg ≥ 1`) and one captured component strictly above the background's spread
+   (`ρ_c > e^σ ρ_bg`, `φ_bg ≤ φ_c ≤ φ_max`).
+   - *Why the 64-level shifting grid and attenuated training counts were replaced.* The earlier 64-level grid shifted
+     its support as `(ρ, s)` moved, so its EM was not monotone and depended on grid cardinality (issue #124), and an
+     object above the grid's top read 1 (issue #125). Training on variance-attenuated counts `(r k, r S)` scaled down
+     dispersion without matching any valid count likelihood (issue #123). `effective_counts` now uses `Var(log f_g)`
+     strictly as a validity mask and passes raw `(k, S)` to both training and readout.
+   - *Who trains.* Genic regions at weight `1` and boundaries with a genic flank at their conserved share of crossing
+     opportunity (`clip(M_b / S_b, 0, 1)`). Intergenic sequence never trains, so adding, removing or perturbing
+     intergenic regions changes no published capture number. Identical `(k, S)` rows merge at summed weight
+     (`_merge_rows`), the exact sufficient statistic for both likelihood and linear-weight Vuong statistics.
+   - *Why the background is held unimodal and `φ_bg ≤ φ_c`.* `φ_bg ≤ 1` (`s_bg ≥ 1`) keeps the background Gamma
+     unimodal so it cannot pile up at zero and call every positive count captured. The captured floor `φ_bg ≤ φ_c`
+     reflects the physical assumption that a captured object's gDNA density is its template level times its capture
+     efficiency, so the captured component scatters at least as much as the background. Where capture is tighter than
+     the background's regional scatter (such as saturating baits), the fitted anchor drops and readings rise
+     (`MANUAL.md`, Known limitations); `CaptureReading.captured_size` is published beside `background_size`, and a
+     relaxed dispersion floor (`φ_c ≥ φ_bg · ρ_bg / ρ_c`) is tracked for `0.8.4`.
+   - *Single-start initialisation, adaptive near-Poisson search and stopping.* One deterministic continuous weighted
+     tapered start (with a `√ε` log-rate window around crossing ties and linear blend below half a fragment) removed the
+     adjacent-float flips on the tested grids. Mixture fits can still switch under larger perturbations. Each conditional M-step fits `(ρ, φ)` via
+     adaptive Fisher-scale + Jensen-adjusted Dean–Lawless moment probing, scanning by `capture_background_scan_step`
+     and refining by tolerance-driven golden section (`_fit_nb_2nb`). Stopping uses `capture_fit_tolerance = 1e-8` with
+     `capture_fit_max_steps = 1024` (1 to 158 steps across 82 simulated and 16 real libraries; `>6×` headroom), reusing
+     accepted E-step arrays across steps.
+2. **The library test.** The rival is one freely dispersed negative binomial (`0 ≤ φ_h0 ≤ φ_max`) on the same merged
+   rows. Capture is accepted only when 3-df Schwarz BIC (`Δℓ > 1.5 log W`), both linear-weight self-normalised Vuong
+   statistics (`min(Z_Vuong, Z_elev) > √(3 log W)`, with `Z_elev` restricting positive share evidence to elevated
+   objects `k > e^σ ρ S`), and the zero-background guard (`bg_count ≥ ½`, finite `fold`) all pass. Self-normalisation
+   bounds a single row's direct contribution at fixed scores by `√ω`. A repeated locus can cover many rows and
+   can also change the fitted parameters. Test repeat influence separately (issue #121). If the gate fails,
+   every efficiency is exactly `1`.
+3. **The object.** Each supported genic region and genic-flanked boundary inside the background's spread
+   (`k ≤ e^σ ρ S`) reads exact `1`. Above that spread, `_read` evaluates the continuous negative binomial
+   (`interp_k = False`, preventing Jensen chord inflation on sub-1 fractional counts `0 < k < 1`) against the composite
+   background ceiling `max(log NB(k; ρ S, 1/φ_bg), log Pois(k; e^σ ρ S))` and moves strictly monotonically toward the
+   captured arithmetic posterior mean `(a_c + k) / (a_c / fold + ρ S)` by `moved = π (1 − e^{−g}) / ((1 − π) e^{−g} + π)`.
+   - *No threshold constant and no variance cutoff.* The reading rises continuously from `1` past the likelihood
+     crossover and takes raw unattenuated `(k, S)` for every valid supported object (removing the old `Var(log f_g) > 9`
+     cutoff avoided `+39.9 %`–`+60.9 %` unstranded capture regressions and `+3.3 %` low-gDNA stranded regressions).
+4. **The library weight and saturated level.** On resolved exons carrying RNA `n_r = (m_r − k_r)_+`,
+   `a_r = n_r (1 − 1 / c_r)_+`, `A = Σ a_r`, `T = Σ n_r`, and `D = Σ a_r · clip(k_r − 1, 0, 1)`. Every departure and
+   saturation is raised to the unified weight `w = D / max(A, T − A) = (D / A) · min(1, A / (T − A))` in `[0, 1]`.
+   - *Captured-RNA-weighted visibility (`D / A`).* Measures whether claimed exons show at least two gDNA fragments
+     strictly where capture is claimed (preventing a single repeat intron from carrying genome-wide visibility, issue
+     #121), while shrinking smoothly toward `0` where gDNA is too sparse for reproducible per-exon readings (issue #2).
+   - *Exon RNA-share odds (`min(1, A / (T − A))`).* Reads capture in full when claimed capture accounts for at least
+     half of exon RNA (`A / T ≥ ½`) and tempers sparse artefactual claims whose RNA sits elsewhere (issue #1), at the
+     stated cost of reduced weight on small panels holding under half of the library's RNA.
+   - *Weighted-median saturation.* `gdna_capture_saturation` is the lower `a_r`-weighted median of `c_r` over
+     claimed exons, raised to `w`. A signed sum resolves ambiguous half-weight crossings (50 % breakdown point,
+     zero parameters). This level and every `c_o^w` use the same `1`-off-probes scale (`EQUATIONS.md` §11).
 
 **The rulings the reader is held to.**
 
@@ -779,38 +772,38 @@ run after calibration's final sweep, on its counts and never back into them) is 
   `opportunity_floor`, or non-finite variance) publish exact canonical neutral `1.0`;
   `gdna_capture_resolved_region` marks supported regions so `rna_captured_fraction` evaluates strictly over resolved
   exons.
-- The saturated level (`gdna_capture_saturation >= 1`) is the genic regions' log efficiencies averaged by the captured
-  gDNA each stands for, at the same weight and on the same scale, keeping `em_effective_length`,
-  `gdna_em_effective_length`, saturation and `junction_capture_cap` in one shared unit.
+- The saturated level (`gdna_capture_saturation >= 1`) is the `a_r`-weighted median of `c_r` over claimed exons, at the
+  same weight and on the same scale, keeping `em_effective_length`, `gdna_em_effective_length`, saturation and
+  `junction_capture_cap` in one shared unit. `CaptureReading` also publishes `background_size` and `captured_size`.
 - Physical intergenic density `gdna_bulk_density = (K_ig + ½) / E_ig` is decoupled from capture inference and
   retained strictly as the intergenic background rate for multimappers (`None` on intergenic-free references).
 
 **Where it stands down.** Each is stated in `MANUAL.md`, in fragments.
 
 - *No gDNA, no capture reading* (ruled, above). With too little genic gDNA to fit a background, or none measurable
-  where the reads are, the weight is 0. On the simulated libraries it is 0.000 at 0 % gDNA, 0.005 at 0.1 %, 0.96 at
-  0.3 % and 1.00 from 0.5 %. Transcripts under capture are then as wrong as with no capture model, and genes hold.
-  Across the `0.3 %–1 %` band, where the weight has risen while an exon still carries a fragment or two of gDNA,
-  genes and pools gain while per-isoform transcript splits pay (issue #83).
-- *Uncaptured libraries.* With every read at its true place, the simulated libraries without capture read at a weight of
-  0.000 to 0.019, except three: 0.051 and 0.075 at 5 % gDNA stranded (the ladder and the test chromosome) and 0.055 on
-  an unstranded fragment-length panel at 50 %. Those three read 0.000 to 0.002 before issue #117 and read the same on
-  main without the binomial; how #117 raises them is not yet traced (issue #139). The uneven-gDNA control reads 0.000 at
-  5 % and 25 % gDNA. On STAR's alignments of the stranded libraries without capture the weight is 0.001 at no gDNA,
-  0.067 at 5 %, 0.019 at 50 % and 0.001 at 98 %.
-  Uneven gDNA under capture is not separated from capture: an object's gDNA density is the product of its copy
-  number and its capture efficiency (ruled 2026-12-07: it ships stated, and genes must hold).
+  where the reads are, the weight is 0. On all 16 simulated `g00` controls (14 development + 2 repeated validation),
+  `gdna_capture_weight = 0.0`, `gdna_capture_saturation = 1.0`, every efficiency is exact `1.0`, and
+  `em_effective_length == effective_length`. Across the `0.3 %–1 %` capture band (`w = 0.84` at `0.3 %`, `0.90` at
+  `0.5 %`, `0.94` at `1 %`), genes and pools gain while per-isoform transcript splits pay (issue #83).
+- *Uncaptured libraries.* Every simulated capture-OFF library reads exact `0.0000` (closing issue #139), except the
+  uneven-gDNA / CNV control at `5 %` gDNA (`0.1270` development, `0.1515` repeated validation; upstream issue #132; `0.0000`
+  at `25 %`). Uneven gDNA under capture is not separated from capture: an object's gDNA density is the product of its
+  copy number and its capture efficiency (ruled 2026-12-07: it ships stated, and genes must hold).
 - *Small and unusual panels.* A panel whose targets hold under half of the library's RNA is read at a reduced weight:
-  the simulated 10-gene panel reads at 0.64, and the 50-gene panel at 1.00. A panel whose baits lie only in introns
+  the simulated 10-gene panel reads at `0.66`, and the 50-gene panel at `1.00`. A panel whose baits lie only in introns
   reads low for the same reason, since the RNA share is counted on exons.
 - *Unannotated transcription*: RNA the annotation does not explain is booked as gDNA and, where dense, can read as
   capture; on stranded libraries locks read their strands (§5.3) to remove the one-strand part, while balanced or
   unstranded unannotated RNA remains (issue #1). Whether off-target cDNA depletes as gDNA does remains untested
   (issue #46).
-- *Real data* (calibration only, no truth; `ROADMAP.md`). The VCaP mix reads 0.006, 0.90 and 1.00 at 1 %, 10 % and
-  full depth, and eight of eleven cfRNA capture libraries read 0.01 to 0.11. Deep K562, which is not captured, read
-  0.62 at 81 million pairs before issue #117: the reader does not yet stand down on a deep uncaptured library (issue
-  #121).
+- *Real data* (saved calibration inputs, no truth; `ROADMAP.md`). Uncaptured total-RNA K562 reads exact `0.0000` at both 2 M
+  and 81 M pairs (was `0.07` and `0.61` on main; issue #121 fixed). On the captured-DNA VCaP dilution series, 1 % depth
+  stands down to `0.0000` (`0.006` on main), 10 % reads `0.75` (`sat 104`), and full depth reads `0.96` (`sat 391`). On
+  eleven captured cfRNA libraries across depth/enrichment quantiles, the three strong libraries read `0.987–1.000`
+  (`sat 1,795–12,640`) while the eight weak libraries stand down to `0.0000` (`0.013–0.115` on main, each failing
+  `Z_elev ≤ 5.6 < 6.55`).
+- *Unstranded capture*: deferred (issue #4); `calibrate._log_summary` emits a runtime warning whenever capture is
+  detected on an unstranded library (`MANUAL.md`, Known limitations).
 
 ### 7.3 The result
 
@@ -1034,6 +1027,11 @@ free clip would read it as a false tie (issue #7).
   multiply-add. So on a portable build neither the thread count nor the processor moves a bit
   (`tests/test_em_thread_count.py`, `tests/test_em_lanes.py`).
 
+- **Per-locus EM stop diagnostics (`--emit-locus-stats`).** When profiling is enabled, `LocusEM` records
+  `squarem_stop_reason` (`converged`, `max_iters`, `empty`), `squarem_final_delta`, and `em_fixed_point_residual`
+  (one extra plain EM evaluation at termination) in `locus_stats.feather`. When profiling is off, no diagnostic work
+  runs and output counts are bit-identical.
+
 > **Whole counts are the default (`assignment_mode = "sample"`), fractional an option; there is no argmax mode and no
 > cutoff on one fragment's posterior.** `sample` rounds each component's fractional count within its locus by largest
 > remainder, draws each fragment from its posterior re-weighted by count still owed over mass still to come, and
@@ -1065,4 +1063,18 @@ spans), `loci.feather`, `fragment_lengths.feather`, `calibration_track.feather`,
 - **The annotated BAM** (`--annotated-bam`) re-judges every pair with the scan's code and stamps each record
   (`annotate.py` is the schema): the winner (ZT, ZG, ZR, ZI, ZJ), the outcome bitfield (ZF), the posterior (ZW), the
   ambiguity class or a withheld pair's reason (ZC), the winning placement (ZH), the candidates (ZN), the record's own
-  splice type (ZS) and the locus (ZL).
+  splice type (ZS) and the locus (ZL). The first pass computes a `template_digest` over template coordinates, flags,
+  NM tags and aligned base counts (`bam_record.cpp`), and pass 2 refuses an input BAM mutated between passes.
+- **Atomic output integrity and cross-host NFS locking (`outputs.py`, `cli.py`, `report/build.py`).** Run directories
+  coordinate concurrent writers and readers (`quant`, `export`, `report`) through a persistent empty regular lock file
+  (`.rigel.lock`, `O_NOFOLLOW | O_NONBLOCK`, `S_ISREG`, `st_nlink == 1`, `st_size == 0`, post-`flock` `samestat`) rather
+  than directory `flock`, which is host-local on NFS. Under the exclusive lock, `begin_run` inspects every managed entry
+  with `lstat` before unlinking anything, refuses symlinks, directories and special files, requires a matching
+  `config_sha256` from a schema-12 `summary.json` before retiring an existing generated `config.yaml` and persists
+  the verified digest before retiring the marker. It records each new digest from the temporary YAML before
+  publication. Only if the marker is absent may the journal verify the generated file. A missing digest or a
+  changed file stops retirement. The run also persists restrictive POSIX permission ceilings
+  through failed runs in a reserved, atomically published `0600` recovery journal (`.rigel-pending-modes.json`,
+  validated strictly and merged only toward narrower access until retired after `summary.json` commits), carries
+  `retired_modes` in `summary.json`, and updates `annotated_bam_published` in `summary.json` only after a verified
+  annotated BAM is atomically published.

@@ -30,7 +30,7 @@ INSTRUMENTS = [
     ("design/paired_score.py", 47, "{n}/{n} self-test gates fired"),
     ("design/calibration_oracle.py", 18, "self-test: {n} passed, 0 failed"),
     ("design/rename_identity.py", 43, "{n}/{n} comparator perturbations fire"),
-    ("design/preflight.py", 14, "self-test: {n} passed, 0 failed"),
+    ("design/preflight.py", 17, "self-test: {n} passed, 0 failed"),
     ("sim/build_test_reference.py", 51, "self-test: {n} passed, 0 failed"),
 ]
 

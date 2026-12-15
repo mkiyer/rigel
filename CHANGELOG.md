@@ -46,118 +46,109 @@ reads what the genome proves.
   - a 20-minute VCaP run at 8 threads takes about 15–22 s longer, most of it in the capture fit.
 - **Retrocopies and template switching,** #117's other two mechanisms, are not addressed.
 
-### The capture reader reads each object from its own gDNA (#118)
+### Two-component negative-binomial capture reader (#118, #121, #123–#128, #133, #136, #139)
 
-The capture reader is replaced by a smaller one. The junction rule, the junction cap and the length tables are
-unchanged.
+The capture reader is replaced by a two-component negative-binomial model trained directly on calibration's raw booked
+gDNA counts (`k`), replacing both 0.8.2's whole-library reader (#92) and `main`'s interim 64-level shifting-grid
+prototype (`r2`). The junction rule, the junction cap fit, and the length tables are unchanged.
 
-- **What it is.** The library's gDNA is fitted as two regimes, an uncaptured background and captured levels above it.
-  If one dispersed background explains the library as well, no capture is read. Otherwise each region and boundary
-  keeps an efficiency of exactly 1 unless its own gDNA count favours capture, and moves toward its own captured level
-  continuously as that evidence grows. Every departure is then tempered by two library weights: whether gDNA is
-  measurable where the reads are, and whether the capture the gDNA claims accounts for the library's RNA.
-- **What goes.** The Poisson-mixture NPMLE solver, the within-locus exon-against-intron gate, the second boundary
-  fit and the intron-median baseline: 1,770 lines of `src/` out and 652 in. Seven solver constants are deleted and one
-  is added (the fit's step budget). No object borrows from its neighbours.
-- **`gdna_capture_weight` changes meaning** in `summary.json`: it is the product of the two library weights.
-- **Measured on 55 simulated libraries, in fragments.** On 53 the new reader and the old agree: no gDNA pool total
-  moves by more than 1,000 fragments. On the 10-gene and 50-gene panels, which the old gate read at a weight of 0 and
-  0.35, gDNA called RNA falls from 145,429 fragments to 24,372 of 1,000,000 and gene error falls 6,000, while
-  transcript error rises 280,000, all of it on the 10-gene panel. Over the 50 in-scope libraries gene absolute error
-  is 2,527,930 where it was 2,547,614, and transcript absolute error 18,340,735 where it was 17,926,175.
-- **Its costs,** to be stated in `docs/MANUAL.md` with the release: with no gDNA no capture is read, and transcripts
-  under capture are as wrong as without a capture model while genes hold; a panel whose targets hold under half of the
-  library's RNA is read at a reduced weight; at 5 % gDNA under capture transcript error is 22,000 to 35,000 fragments
-  higher than before (of 10 million), which is the junction cap's handling of short exon regions (#119); the fit runs
-  to convergence, so calibration takes longer than before: at 12 threads 6.0 s where it took 1.7 s on a
-  10-million-fragment simulated library, and 75 s where it took 47 s on the VCaP mix (whole genome).
-- **The fit runs natively on `--threads`.** Its work over the regions and boundaries is in C++ on calibration's threads,
-  with the same bits at every thread count and the same steps: calibration on the VCaP mix takes 75 s at 12 threads
-  where the reader in NumPy took 526 s (534 s against 781 s on one thread), and 6.0 s where it took 59 s on the
-  simulated library.
+- **Model and fit.** Genic regions and boundaries with finite variance and `k ≤ obs` are merged by `(k, S)` and fitted
+  as two negative-binomial regimes — an uncaptured background `(ρ_bg, φ_bg)` and a captured component `(ρ_c, φ_c)` with
+  `φ_bg ≤ φ_c` — by monotone single-start ECM (`capture_fit_tolerance = 1e-8`, `capture_fit_max_steps = 1,024`, observed
+  `1` to `158` steps across all `98` simulated and real libraries, replacing up to `2,853` steps on the 64-level grid).
+  The fit uses integer-interpolated NB (`interp_k = True`) and native threaded row evaluation; active readout uses
+  continuous NB (`interp_k = False`) for the arithmetic posterior mean efficiency.
+- **Library gate and weights.** A single freely dispersed background null (searched over its full dispersion range with
+  adaptive Fisher-scale probing and bracketed root finding, #127) is compared against the two-component law by 3-df
+  Schwarz BIC and dual linear-weight self-normalised Vuong statistics (`min(Z_Vuong, Z_elev) > sqrt(3 log W)`), plus a
+  half-fragment zero-background identifiability guard. Every active departure is tempered by the single library weight
+  `w = D / max(A, T − A)` (`gdna_capture_weight` in `summary.json`) and summarised by `a_r`-weighted median saturation
+  (`gdna_capture_saturation`, #128). A signed sum resolves close calls at half weight, preserving the lower
+  weighted median across exon permutations. Rejected objects never enter either library weight (#126), and
+  a junction is priced no lower than the least object it touches (#109).
+- **What goes.** The Poisson-mixture NPMLE solver, the within-locus exon-against-intron gate, the second boundary fit,
+  the intron-median baseline, and the interim 64-level grid and attenuated training counts are deleted.
+- **Blinded cross-capture transfer provenance (#135).** Calibration's transfer kernel carries a 1-bit count-only
+  provenance flag per RNA lane to track weak count-only evidence across transfers. The combined changes lower
+  calibration excess on the stranded 5 % gDNA capture simulation from `10.23 %` on `r2` to `9.88 %`
+  (`(85,105 − 35,709) / 500,004`, above the 5 % criterion in issue #91).
+- **Primary diff against `main` (`r2`), 82 development libraries** (`74` Armis2 Nov-26 + `8` Dec-11, pinned `nt = 1`
+  fractional, per-stratum fragment sums; signed pools → gene `Σ|Δ|` → transcript `Σ|Δ|`):
+
+  | Stratum (`N`) | gDNA pool (`r2 → 0.8.3`) | nascent pool (`r2 → 0.8.3`) | annotated pool (`r2 → 0.8.3`) | `Δ` gene | `Δ` transcript |
+  |---|---:|---:|---:|---:|---:|
+  | Stranded, no capture (`19`) | −185,127 → −185,970 | −2,016 → −1,208 | −83,409 → −83,373 | −446 | −2,328 |
+  | Stranded, captured (`33`) | −14,501 → −39,363 | −231,548 → −248,078 | +220,560 → +261,952 | +3,411 | −998,123 |
+  | Unstranded, no capture (`15`) | −140,534 → −140,998 | −45,978 → −46,950 | −82,962 → −81,526 | −3,247 | −4,009 |
+  | Unstranded, captured — deferred (`15`) | −3,503,155 → −3,516,165 | +2,740,732 → +2,672,285 | +736,792 → +818,251 | +58,292 | −5,861 |
+
+  Every simulated capture-OFF library (simulator and STAR, stranded and unstranded) reads `gdna_capture_weight = 0.0000`
+  (closing #139), except the 5 % uneven-gDNA / CNV control (`0.1270` development, `0.1515` repeated validation; #132).
+  On 10 repeated-validation libraries vs `r2`: stranded capture ON (`6`) moves `−5,691` gene / `−43,822` tx; stranded
+  capture OFF (`4`) moves `−190` gene / `+8,724` tx.
+- **Since `0.8.2` and `v0.7.1` (Bar 5, 24 genome-wide core rows on identical BAMs):**
+  - *Versus `v0.7.1` (Bar 5):* beats `v0.7.1` on **24 / 24** rows for both genes and transcripts (`−356,660 / −1,105,462`
+    stranded OFF; `−916,896 / −3,018,368` stranded ON; `−752,260 / −3,682,386` unstranded OFF).
+  - *Versus tagged `v0.8.2`:* on the 24 core rows, gene / transcript error changes by `−7,603 / −27,853` (stranded OFF),
+    `+15,540 / +65,689` (stranded ON), and `−17,747 / −65,662` (unstranded OFF); on the 8 small-reference stranded
+    capture-ON rows, `+3,766 (+6.0 %) / +128,032 (+9.0 %)` vs `v0.8.2` (`−1,478 / −47,526` vs `r2`). Across all 33
+    stranded capture-ON rows since `0.8.2` (`pre_npmle → 0.8.3`: `−427,753` gene / `−2,029,037` tx), `−376,223` gene /
+    `−692,044` tx of the small-panel improvement comes from `main`'s binomial strand term (`8b65f1e7`), and omitting both
+    small panels still improves `−49,973` gene / `−963,925` tx (`−625,054` tx vs `r2`).
+- **Real libraries, saved calibration inputs (16 libraries grouped by protocol cohort, Armis2, index format 14):**
+  - *Uncaptured total RNA (K562, 2 M and 81 M pairs):* both stand down to `gdna_capture_weight = 0.0000`, `sat = 1.0`
+    (`81 M` fell from `0.6118` on `r2`, closing #121; passes all 6 leave-top-`N`-out leverage checks).
+  - *Captured cfRNA cohort (11 libraries across enrichment quantiles):* 3 strongly enriched libraries read
+    `w = 0.987–1.000` (`sat = 1,795–12,640`); 8 weakly enriched libraries stand down to `0.0000` (`Z_elev ≤ 5.6 < 6.55`).
+  - *Captured-DNA / RNA dilution series (VCaP, 1 %, 10 %, full depth):* 1 % stands down (`0.0000`, `dLL = 0.0`); 10 %
+    reads `0.750` (`sat 104`); full depth reads `0.963` (`sat 391`).
+- **Reader timing and stated limits (`docs/MANUAL.md`):** On real whole-genome libraries the capture reader takes `30 s`
+  at 8 threads on full-depth VCaP and `70 s` at 8 threads on 81 M-pair K562 (`299 s` total across all 82 simulated
+  libraries on 1 thread). Stated limits: no capture is read at 0 % gDNA (Bar 2: `16 / 16` reader neutral; `19–8,822`
+  upstream fragments remain, #131); Bar 3 shows 3 improvements and 4 small increases (`+0.00006` to `+0.00218`); small
+  panels holding under half of exon RNA read at reduced weight; short exon regions with zero gDNA read `1` (#119);
+  `φ_bg ≤ φ_c` binds on VCaP (relaxed floor queued for 0.8.4); and copy-number variation without capture can trigger
+  partial activation (#132).
 
 ### Calibration's strand term is the binomial (#118)
 
 At each region and boundary, calibration reads the two strand counts through the binomial at each candidate
-composition's own split. It read them through a Gaussian whose variance was fixed at the slot's incoming belief,
-which is all gDNA at a slot where both strands may hold RNA. So on a stranded library such a slot's deep strand
-counts were held looser than they are: at a sense fraction of 0.99, a composition whose split is 0.98 was charged a
-sixteenth of what the binomial charges against an observed 0.99. The messages, the RNA level lanes and the tilt atoms
-are unchanged.
+composition's own split (`8b65f1e7`). It previously read them through a Gaussian whose variance was fixed at the slot's
+incoming belief, which held deep strand counts too loose where both strands could hold RNA.
 
 - **What goes.** The reference composition, its path through the kernel's bindings and the tilt cache's key, and the
-  variance floor: 187 lines of `src/` out and 177 in. The θ window's ends are found on the binomial itself, by
-  bisection. Three kernel constants are added (the edge a strand probability is held inside, the bisection count and
-  the window's least span) and one is removed.
-- **Measured on 82 simulated libraries, pinned and fractional, in fragments,** beside main with #117 (`21c22df8`) on
-  the same reads (Armis2's draw; the 10- and 50-gene panels, the 0.3 % and 0.5 % gDNA rows and the uneven-gDNA control
-  are the laptop's reads):
-  - *Stranded capture ON, 33 libraries.* Gene absolute error is 1,552,241 where it was 1,870,542, and transcript
-    absolute error 14,467,993 where it was 15,431,525. The gDNA pool's signed error, summed, is −14,531 where it was
-    −54,459: the gDNA booked rises on 29 libraries and falls on 2, by at most 594 fragments.
-  - *The 50-gene panel at 5 % gDNA.* The nascent pool's error goes from +298,453 fragments to −1,882 and the annotated
-    pool's from −295,803 to −3,861; gene error falls from 314,530 to 19,084 and transcript error from 1,530,413 to
-    420,095.
-  - *Stranded capture OFF, 19 libraries.* Gene error is 219,006 where it was 218,673, and transcript error 1,760,854
-    where it was 1,740,228. The gDNA booked rises on 18 libraries and falls on none.
-  - *Unstranded, 30 libraries.* The strand term is flat at a sense fraction of ½. No gDNA pool moves by more than 22
-    fragments; gene error moves by +58 and transcript error by +3,627 in sum.
-- **Its costs,** stated in `docs/MANUAL.md`:
-  - under stranded capture at low gDNA the isoform split is worse (#135). Of 10 million fragments, transcript error at
-    1 % gDNA is 902,602 where it was 714,220, and at 0.5 % gDNA 1,254,383 where it was 1,131,948; gene error there
-    moves by +672 and +2,285. On the junction-probe test panel at 5 % gDNA, of 1.17 million, transcript error is
-    300,478 where it was 249,873;
-  - at 5 % gDNA under stranded capture, gene error is 6,454 fragments higher on the simulator's alignments (58,567)
-    and 10,300 higher on STAR's (113,210), and transcript error 35,378 and 28,434 higher;
-  - with no gDNA in the library, the gDNA booked falsely is 188 fragments under capture where it was 158, 561 without
-    capture where it was 326, and 3,696 on STAR's alignments without capture where it was 3,032;
-  - calibration takes longer (#134). Alone, back to back on one node at 12 threads, on libraries of 10 million fragments
-    at 5 % gDNA, measured on 2026-12-12 before #117: 30.0 s where it took 26.2 s stranded under capture, 14.8 s where
-    it took 11.5 s stranded without capture, and 43.2 s where it took 39.0 s unstranded under capture.
-- **Calibration against the oracle, per object** (`calibration_vs_oracle.py`, the ladder on Armis2 at index format 14).
-  Bar 1's stranded capture-ON 5 % row is 10.23 % of the library's gDNA above chance where main reads 9.79 % (86,864
-  fragments where it reads 84,646: 6,231 more booked over, 4,012 fewer booked under). The other stranded rows at 5 %
-  gDNA and above move by −1,052 to +551 fragments, and the two stranded libraries with no gDNA book 1,780 and 600
-  fragments per object where they booked 1,136 and 382. The unstranded rows do not move.
-- **Real libraries, calibration only** (Armis2, index format 14, with the reader's fixes below, which moved no weight
-  before #117). The capture weight on the VCaP mix is 0.006 at 1 % depth where main reads 0.000, 0.90 at 10 % where
-  it reads 0.68, and 1.00 at full depth as before. Eight cfRNA capture libraries read 0.01 to 0.11 where they read
-  0.00 to 0.04; of the three with the most unspliced signal, two read 1.00 as before and the third was still running
-  at landing (1.00 on main). K562 total RNA, which is not captured, reads 0.07 at 2 million pairs as on main; at 81
-  million pairs it read 0.62 before #117 (0.69 without the binomial) and was still queued at landing. The reader's
-  false capture on a deep uncaptured library is not this change's to fix, and it stands before 0.8.3 (#121).
+  variance floor: 187 lines of `src/` out and 177 in. The θ window's ends are found on the binomial itself, by bisection.
+- **Measured on landing (`8b65f1e7` vs `21c22df8`, 82 simulated libraries):** eliminated the 50-gene panel's 298,453-fragment
+  annotated-to-nascent shift (gene error `314,530 → 19,084`, transcript error `1,530,413 → 420,095`), bringing stranded
+  capture-ON gene error from `1,870,542` to `1,552,241`. Its 0.5 % / 1 % gDNA transcript cost (#135) is now largely
+  recovered by the two-component reader and blinded cross-capture transfer provenance above, while its 11–28 %
+  calibration wall-time overhead at 12 threads remains tracked (#134).
 
-### The capture reader: defects found by review, fixed (#126, #127, #128, #109)
+### Output integrity, NFS locking, BAM verification, and EM diagnostics (`summary.json` schema 12)
 
-Two outside reviews of the capture reader (2026-12-13) reproduced on this tree; every finding is tracked in #137.
-These are the defects that need no change of design; the reader's law and its library weights are not changed here
-and still block 0.8.3 (#121, #123, #124, #125).
+- **Cross-host NFS output locking, fail-closed config retirement, and permission recovery (`rigel quant`).**
+  `rigel quant` now acquires a persistent regular-file `.rigel.lock` lock (never unlinked, preventing inode-replacement
+  races across NFS hosts) before cleaning or publishing outputs, validates managed entries with `lstat` (refusing
+  symlinks, FIFOs, and non-regular files), requires a matching canonical `config_sha256` from a schema-12 `summary.json`
+  or, if interrupted with no marker, from its pending journal before retiring an existing generated `config.yaml`, persists
+  restrictive prior POSIX permission modes across failed runs in the reserved `0600` recovery journal
+  `.rigel-pending-modes.json` (retired once `summary.json` commits), records `retired_modes`, and tracks
+  `annotated_bam_published` in `summary.json` (schema `12`). Build format-14 indexes in fresh versioned directories
+  rather than rebuilding in-place across NFS hosts with active readers (see `docs/MANUAL.md`, Upgrade and migration).
+- **Pass-2 BAM verification.** When `--annotated-bam` is enabled, the second BAM read checks `template_digest` and `NM` /
+  base-level record state against the first pass before publishing the annotated BAM.
+- **EM stop diagnostics (`locus_stats.feather`).** `--emit-locus-stats` adds `squarem_stop_reason`,
+  `squarem_final_delta`, and `em_fixed_point_residual` to distinguish converged loci from iteration-capped loci.
+- **Unstranded-capture runtime warning (#4).** Rigel emits an explicit runtime warning whenever capture is detected on an
+  unstranded library, matching the unsupported-stratum statement in `docs/MANUAL.md`.
 
-- **A rejected object moves no other** (#126). An object the reader rejects (a variance that is not finite, no
-  opportunity) read 1 but still entered both library weights. On a test library, changing one rejected intron's booked
-  count moved `gdna_capture_weight` from 0.0009 to 1.0 and another exon's efficiency from 1.00 to 56.5. Both weights are
-  now read on the objects the readout supports. A gDNA count above the fragments it was split from is rejected too.
-- **The library test's rival is found** (#127). The single freely dispersed background was searched inside a bound set
-  by a moment estimate, which one object of large opportunity can make zero. On a 101-region library the search returned
-  a Poisson scoring −211.2 where a dispersed background scores −128.8, above the two regimes' −147.0, and the reader
-  read capture at a weight of 1. The free background's dispersion is now searched over its whole range, and the rate at
-  each dispersion is solved by a bracketed root instead of 15 unit-held Newton steps, which stopped short of a root 20
-  units of log rate away.
-- **A junction is priced no lower than the least object it touches** (#109, defect 3). Conservation's sum went to zero
-  where the introns are captured more than the exons' edges, and a multimapper's place on such a junction weighed
-  minus infinity. This floor was measured on 2026-12-11 and dropped: it moved 138,925 fragments of annotated RNA to
-  nascent RNA on the 50-gene panel, in one gene whose junction prices and exon readings were out of balance. The
-  binomial strand term (above) removed that imbalance, and the floor now moves no pool on that panel, so it is taken
-  here. Keeping it is the owner's call; removing it is one function.
-- **The saturated level is computed in logs** (#128), and no longer overflows at an extreme efficiency.
-- **Measured on 82 simulated libraries, pinned and fractional, in fragments,** against the binomial strand term on main
-  (`8b65f1e7`) on the same reads, all four fixes together: no capture weight moves by 0.001 and no gDNA pool by more
-  than 12 fragments; gene error moves by +21 in sum over all libraries and transcript error by +5,134, at most +3,785
-  on one (a 50 % gDNA fragment-length panel without capture, whose pools and gene error do not move). Measured one
-  mechanism at a time before #117, the junction floor alone moved no weight or junction cap, no gDNA pool by more than
-  69 fragments, gene error by +203 in sum and transcript error by −1,996; the 50-gene panel's pools moved by at most
-  1 fragment. On sixteen real libraries before #117, calibration only, the four fixes moved no capture weight in its
-  fourth decimal.
+### Opt-in rRNA reference builder (`scripts/build_rrna_gtf.py`, #122)
+
+- Added the standalone, opt-in repository utility `scripts/build_rrna_gtf.py` to align NCBI GenBank rRNA FASTA sequences
+  (e.g., 45S rDNA units) to any reference genome with `minimap2`, write an appendable rRNA GTF and `.manifest.json`
+  provenance receipt (with 64 KiB streaming I/O and transactional rollback), and feed `rigel index`. Requires external
+  `minimap2` on `PATH` and is documented with its K562 45S antisense and leave-top-5 gDNA leverage caveat in
+  `docs/MANUAL.md` (Opt-in repository utilities).
 
 ### Performance & deep-library memory
 

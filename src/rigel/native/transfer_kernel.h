@@ -531,6 +531,8 @@ struct LaneView {  // a level lane as the pass reads it
     const double* count; const double* a;
     const double* other;                   // the other column, or nullptr
     const double* witness; const bool* witness_mask;  // (n, 2): count, opportunity
+    const int32_t* flux_index = nullptr;
+    const double* const* intron_row = nullptr;
 };
 
 inline bool at2(const bool* m, int i, int side) { return m[static_cast<size_t>(i) * 2 + side]; }
@@ -570,10 +572,48 @@ inline void levels_forward(LevelsView& L, int s, int i) {
     L.rna_count_var[i] = L.rna_count_var[s];
 }
 
+// Exact Beta(1, 1) vs p = 1/2 Binomial Bayes factor: true iff c_hi carries positive evidence
+// over c_lo against balanced 50/50 gDNA (log BF_10 > 0).
+inline bool strand_bf_favors(double c_hi, double c_lo) {
+    if (!(c_hi > c_lo) || !(c_lo >= 0.0)) return false;
+    const double tot = c_hi + c_lo;
+    if (!(tot > 0.0)) return false;
+    constexpr double LOG2 = 0.69314718055994530942;
+    return std::lgamma(c_hi + 1.0) + std::lgamma(c_lo + 1.0) - std::lgamma(tot + 2.0) + tot * LOG2 > 0.0;
+}
+
+// True when a one-sided floor (lower_row[0] <= 0) is no stronger than an uncertified
+// count-borne strand dip (fails the Binomial Bayes factor), preserving stronger floors
+// from certified junction flux or upstream certified RNA.
+inline bool is_uncertified_count_floor(const double* lower_row, double cs, double co) {
+    if (strand_bf_favors(cs, co)) return false;
+    const double tot = cs + co;
+    double max_strand_drop = 0.0;
+    if (cs > co && tot > 0.0) {
+        max_strand_drop = cs * std::log(2.0 * cs / tot) +
+                          (co > 0.0 ? co * std::log(2.0 * co / tot) : 0.0);
+    }
+    return -lower_row[0] <= max_strand_drop + FLAT_ROW_SPREAD;
+}
+
 // what s sends toward x on a lane, written into row x; whether anything was sent
 inline bool lane_emit(const LaneView& ln, LevelsView& L, int K, int s, int x, int side, Scratch& S) {
     const double* own = ln.own_mask[s] ? ln.own_level + static_cast<size_t>(s) * K : nullptr;
     const bool far = L.present[s];
+    // Pricing needs the last sender's counts. Those counts cannot establish the
+    // origin of a floor accumulated across earlier, two-sided hops. Mark only
+    // histories known to contain exclusively unsupported count sources. Unknown
+    // history (including a prefilled test table) keeps the original rule.
+    if (ln.other != nullptr) {
+        const auto bit = static_cast<std::uint8_t>(1u << ln.field);
+        const bool known = !far || (S.weak_only[s] & bit);
+        const bool independent = (ln.intron_row && ln.intron_row[s]) ||
+            (ln.flux_index && (ln.flux_index[2 * s] >= 0 || ln.flux_index[2 * s + 1] >= 0));
+        const bool weak = known && (own == nullptr ||
+            (!independent && !ln.empty[s] && is_uncertified_count_floor(own, ln.count[s], ln.other[s])));
+        if (weak) S.weak_only[x] |= bit;
+        else S.weak_only[x] &= ~bit;
+    }
     if (ln.empty[s] && own == nullptr) {
         if (far) levels_forward(L, s, x);
         return far;
@@ -582,6 +622,10 @@ inline bool lane_emit(const LaneView& ln, LevelsView& L, int K, int s, int x, in
     if (own != nullptr && !at2(ln.two_sided, x, side)) {
         lower_side(own, K, S.a.data());
         own_used = S.a.data();
+        if (!ln.empty[s] && ln.other != nullptr &&
+            is_uncertified_count_floor(S.a.data(), ln.count[s], ln.other[s])) {
+            own_used = nullptr;
+        }
     }
     Intersection sent{S.b.data(), K};
     if (own_used != nullptr) sent.add(own_used);
@@ -603,22 +647,46 @@ inline void lane_receive(const LaneView& ln, LevelsView& L, int K, const double*
     const double n_sent = L.count[x], a_sent = L.opportunity[x];
     const double cnt = ln.count[x], a_x = ln.a[x];
     double v;
+    bool blinded = false;
+    double other_sent = 0.0;
     if (ln.other == nullptr || !L.has_witness[x]) {
         v = step_price(n_sent, a_sent, cnt, a_x);
     } else {
-        v = count_logvar(n_sent) + count_logvar(cnt);
         const double n_s = L.rna_count[x], v_s = L.rna_count_var[x];
         const double n_x = cnt - ln.other[x], v_x = cnt + ln.other[x];
-        if (n_s > 0.0 && n_x > 0.0) {
-            const double l = std::log((n_x / a_x) / (n_s / a_sent));
-            v += std::max(0.0, l * l - (v_s / (n_s * n_s) + v_x / (n_x * n_x)));
+        other_sent = n_sent - n_s;
+        // When opposite-strand RNA decisively exceeds this strand's read column on either side,
+        // the column difference c_s - c_o is blinded by opposite-strand RNA: price on the
+        // unblinded column counts and never carry an upper bound across the blinded transition.
+        blinded = strand_bf_favors(other_sent, n_sent) || strand_bf_favors(ln.other[x], cnt);
+        if (blinded) {
+            v = step_price(n_sent, a_sent, cnt, a_x);
+        } else {
+            v = count_logvar(n_sent) + count_logvar(cnt);
+            if (n_s > 0.0 && n_x > 0.0) {
+                const double l = std::log((n_x / a_x) / (n_s / a_sent));
+                v += std::max(0.0, l * l - (v_s / (n_s * n_s) + v_x / (n_x * n_x)));
+            } else if (n_s <= 0.0 && n_x > 0.0 && a_sent > 0.0 && a_x > 0.0) {
+                const double m_s = n_sent > 0.0 ? n_sent : 0.5;
+                const double l = (std::log(n_x) - std::log(a_x)) - (std::log(m_s) - std::log(a_sent));
+                if (l > 0.0) v += std::max(0.0, l * l - (count_logvar(n_sent) + v_x / (n_x * n_x)));
+            } else if (n_s > 0.0 && n_x <= 0.0 && a_sent > 0.0 && a_x > 0.0) {
+                const double m_x = cnt > 0.0 ? cnt : 0.5;
+                const double l = (std::log(m_x) - std::log(a_x)) - (std::log(n_s) - std::log(a_sent));
+                if (l < 0.0) v += std::max(0.0, l * l - (v_s / (n_s * n_s) + count_logvar(cnt)));
+            }
         }
     }
     const double* held = L.row(x);
     const double* p = held;
-    if (!at2(ln.two_sided, x, side)) {
+    if (!at2(ln.two_sided, x, side) || blinded) {
         lower_side(held, K, S.a.data());
         p = S.a.data();
+        if (ln.other != nullptr && L.has_witness[x] &&
+            ((S.weak_only[x] & (1u << ln.field)) ||
+             is_uncertified_count_floor(S.a.data(), n_sent, other_sent))) {
+            std::fill(S.a.begin(), S.a.end(), 0.0);
+        }
     }
     if (v > 0.0) {
         blur_row(p, K, lam, v, S.b.data(), S.blur);
@@ -687,10 +755,16 @@ inline const double* faces_apply(const FacesView& F, int i, int side, const doub
 // One directional pass: for every destination in `seq` (chain order) with a neighbour `nbr[i] >= 0` that is not a
 // terminal, the face's composition rule and each lane's level, written into the received table in place. The
 // backbone's `has_neighbour` bit is the caller's to set.
-inline void pass_block(const double* lam, int K, const int64_t* seq, int n, const int64_t* nbr, const bool* term,
+inline void pass_block(const double* lam, int K, const int64_t* seq, int n, int slots, const int64_t* nbr,
+                       const bool* term,
                        const double* own, const bool* own_mask, const FacesView& F, const std::vector<LaneView>& lanes,
                        ReceivedView& R, Scratch& S, std::vector<double>& out) {
     out.resize(K);
+    for (const auto& ln : lanes) {
+        if (ln.other == nullptr) continue;
+        S.weak_only.assign(slots, 0);
+        break;
+    }
     for (int idx = 0; idx < n; ++idx) {
         const int i = static_cast<int>(seq[idx]);
         const int s = static_cast<int>(nbr[i]);
@@ -802,7 +876,8 @@ struct BlockSolve {
         bool any_profile = false;
         for (int s = 0; s < 2; ++s) {
             const SolveLane& L = rna[s];
-            Intersection inter{(s == 0 ? cube.pos : cube.neg) + static_cast<size_t>(d) * K, K};
+            double* dest = (s == 0 ? cube.pos : cube.neg) + static_cast<size_t>(d) * K;
+            Intersection inter{dest, K};
             for (int side = 0; side < 2; ++side) {
                 const LevelsView& lv = sides[side].lanes[L.field];
                 if (lv.present[i]) inter.add(lv.row(i));
@@ -811,9 +886,13 @@ struct BlockSolve {
                 lower_side(L.own_rows + static_cast<size_t>(i) * K, K, row);
                 inter.add(row);
             }
-            if (inter.any()) inter.finish();
-            (s == 0 ? cube.has_pos : cube.has_neg)[d] = inter.any();
-            any_profile |= inter.any();
+            bool has = false;
+            if (inter.any()) {
+                inter.finish();
+                has = !is_flat(dest, K);
+            }
+            (s == 0 ? cube.has_pos : cube.has_neg)[d] = has;
+            any_profile |= has;
         }
         if (!any_profile) return false;
         cube.slot[d] = i;

@@ -377,7 +377,7 @@ def _calibration(summary: SummaryReader, track) -> dict:
     if capture["weight"] > 0.0:
         enrichment_kpis.extend(
             [
-                {"l": "Capture weight", "v": capture["weight"], "fmt": "float3"},
+                {"l": "Capture weight", "v": capture["weight"], "fmt": "g4"},
                 {"l": "Saturation × base", "v": capture["saturation"], "fmt": "g4"},
             ]
         )

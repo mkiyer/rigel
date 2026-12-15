@@ -2,22 +2,26 @@
 
 gDNA is one physical template before capture, so an object's gDNA density after capture, over the density of the
 uncaptured background, is its capture efficiency. An object is a region (its contained fragments) or a boundary (its
-crossing fragments). The reader is four statements:
+crossing fragments). The reader is three steps:
 
-1. **The law.** The library's objects are two regimes: an uncaptured background, a negative binomial of one rate whose
-   Gamma is unimodal (size at least 1), and captured objects, whose levels above the background are a mixture over a
-   log grid. Both are fitted by EM to the genic regions and boundaries, each pair attenuated by how well calibration
-   identified its gDNA (:func:`effective_counts`) and a boundary counted at its conserved share of its crossing
-   opportunity.
-2. **The library test.** If one freely dispersed background explains the library as well as the two regimes, by BIC
-   with the captured mixture counted at its perplexity, no capture is read: every efficiency is exactly 1.
-3. **The object.** An object keeps the uncaptured level with weight ``1 / (1 + share · (b / a − 1)₊)`` and moves toward
-   its own captured level with the rest: ``a`` is its count's likelihood under the background, ``b`` under the
-   captured mixture and ``share`` the captured regime's share. An object whose count is inside the background's own
-   spread reads exactly 1, and so does one with no opportunity.
-4. **The library weights.** Every departure is tempered alike, as a power: by the chance that a read-carrying genic
-   region shows two gDNA fragments (is gDNA measurable where the reads are?), and by the odds that an RNA fragment in
-   an exon is there because of the capture the gDNA claims, held at 1 (does the claim account for the RNA?).
+1. **The law and the library test.** The library's genic objects are fitted by monotone ECM to a two-component Negative
+   Binomial mixture under Jensen-interpolated fractional-count likelihood: a unimodal background
+   (``0 <= phi_bg <= 1``) and a captured regime (``rho_c > exp(sigma) * rho_bg``, ``phi_bg <= phi_c <= phi_max``).
+   Capture is accepted only when the library test passes against a free-dispersion single-NB rival ``H0``: 3-df
+   Schwarz BIC ``dLL > 1.5 * log(W)`` and dual linear-weight self-normalized Vuong
+   ``min(Z_vuong, Z_elev) > sqrt(3 * log(W))``, where the Vuong statistic over elevated objects ``Z_elev`` restricts
+   positive share evidence to elevated objects (``k > exp(sigma) * rho_bg * S``). Otherwise every efficiency is
+   exactly 1.
+2. **The object's reading.** An elevated object moves toward its captured arithmetic posterior mean
+   ``(a_c + k) / (a_c / fold + rho * S)`` by its evidence weight
+   ``moved = share * (b / a - 1)_+ / (1 + share * (b / a - 1)_+)`` against the composite background ceiling (evaluated
+   under the continuous negative-binomial density), giving a strictly monotone reading
+   ``c_o = 1 + moved * (c_cap - 1)_+``. Any object inside the background's own spread reads exactly 1.
+3. **The library weight and the saturated level.** On resolved exons carrying RNA ``n_r = max(obs_r - k_r, 0)``, let
+   ``a_r = n_r * (1 - 1 / c_r)_+``, ``A = sum(a_r)``, ``T = sum(n_r)``, and ``D = sum(a_r * clip(k_r - 1, 0, 1))``.
+   The library weight is ``w = D / max(A, T - A)`` (identically ``(D / A) * min(1, odds(A / T))``), and the raw
+   saturated level is the ``a_r``-weighted median of ``c_r`` (50% breakdown point). Every departure and saturation is
+   raised to the power ``w``.
 
 Layer 5. Gate: ``tests/calibration/test_capture_efficiency.py``.
 """
@@ -27,20 +31,20 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
+from itertools import chain
+from operator import neg
 
 import numpy as np
-from scipy.special import digamma, gammaln
 
 from ..config import CONSTANTS
 from ..native import (
-    captured_rows,
     captured_share,
-    level_mass,
     negbin_profile,
     negbin_rows,
     responsibilities,
 )
-from .gdna_density import _golden_max, one_sided_rate
+from .gdna_density import poisson_lower_mean
+from .numeric import bisect_to_adjacent
 from .region_arrays import boundary_region_indices
 from .signature import RegionType, coarse_type_array
 
@@ -49,6 +53,7 @@ __all__ = ["CaptureReading", "effective_counts", "fit_capture_reading"]
 logger = logging.getLogger(__name__)
 
 _TINY = float(np.finfo(np.float64).tiny)
+_EPS = float(np.finfo(np.float64).eps)
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,15 +66,15 @@ class CaptureReading:
     efficiency_boundary: np.ndarray
     #: bool[n_regions] — regions whose readout opportunity exceeds ``opportunity_floor``.
     resolved_region: np.ndarray
-    #: The regions' saturated level: their log efficiencies averaged by the captured gDNA each stands for, at the
-    #: library weight (``>= 1``; 1 when flat).
+    #: The regions' saturated level: the captured-RNA-weighted median of ``c_r``, at the library weight
+    #: (``>= 1``; 1 when flat).
     saturation: float
-    #: The library weight every departure is raised to, ``visibility_weight · min(1, odds(rna_share))``, in ``[0, 1]``.
+    #: The library weight every departure is raised to, ``D / max(A, T - A)``, in ``[0, 1]``.
     #: 0 claims no capture anywhere.
     weight: float
     #: The uncaptured background's gDNA rate in fragments per unit opportunity (0 when nothing was fitted).
     anchor: float
-    #: The chance that a read-carrying genic region shows two gDNA fragments, in ``[0, 1]``.
+    #: The captured-RNA-weighted share of claimed exons showing at least two gDNA fragments, in ``[0, 1]``.
     visibility_weight: float
     #: The share of exon RNA fragments the untempered reading says capture added, in ``[0, 1]``.
     rna_share: float
@@ -77,11 +82,37 @@ class CaptureReading:
     captured_share: float
     #: The background's negative-binomial size (``inf`` is the Poisson).
     background_size: float
-    #: EM steps the law took, and whether it met its tolerance within its budget.
+    #: ECM steps the law took, and whether it met its tolerance within its budget.
     n_steps: int
     converged: bool
     #: Why no capture is read; empty when it is.
     reason: str
+    #: The captured regime's negative-binomial size (``inf`` is the Poisson, or when flat).
+    captured_size: float = math.inf
+
+
+@dataclass(frozen=True, slots=True)
+class _Law:
+    """The fitted two-regime 2-NB law."""
+
+    rate: float
+    size: float
+    share: float
+    fold: float
+    shape: float
+    n_steps: int
+    converged: bool
+    bg_count: float = math.inf
+    captured_rate: float | None = None
+
+
+def _size_from_phi(phi: float) -> float:
+    """Inverse dispersion ``1 / phi``, returning ``inf`` (Poisson) for non-positive or subnormal ``phi``."""
+    if not (phi > 0.0):
+        return math.inf
+    with np.errstate(over="ignore"):
+        s = 1.0 / phi
+    return s if math.isfinite(s) else math.inf
 
 
 def effective_counts(
@@ -89,20 +120,13 @@ def effective_counts(
     eff: np.ndarray,
     obs: np.ndarray,
     var_gdna: np.ndarray,
-    *,
-    attenuate: bool = True,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return supported ``(count, eff)`` pairs, optionally attenuated by deconvolution variance ``var_gdna``.
+    """Return supported ``(count, eff)`` pairs; ``var_gdna`` determines observation validity only.
 
     A genuinely empty observation (``obs == 0`` and ``count == 0``) with exposure above ``opportunity_floor``
     measures zero regardless of ``var_gdna``. A positive observation (``obs > 0``, finite) requires finite
     non-negative ``var_gdna`` and a count no larger than itself: calibration books a share of what it observed. Any
-    invalid, inconsistent, non-finite, negative, or sub-floor entry (before or after attenuation) maps to ``(0, 0)``:
-
-    - ``attenuate=True`` (training): scales both ``count`` and ``eff`` by ``r = 1 / (1 + max(count, 1) * var_gdna)``,
-      preserving the empirical rate ``count / eff`` wherever ``eff * r > opportunity_floor``.
-    - ``attenuate=False`` (readout): keeps raw ``(count, eff)`` for all valid finite-variance slots above
-      ``opportunity_floor``.
+    invalid, inconsistent, non-finite, negative, or sub-floor entry maps to ``(0, 0)``.
     """
     opp_floor = float(CONSTANTS.calibration.opportunity_floor)
     k = np.asarray(count, dtype=np.float64)
@@ -113,17 +137,7 @@ def effective_counts(
     identified = (m > 0.0) & np.isfinite(m) & np.isfinite(vg) & (vg >= 0.0) & (k <= m)
     ok = np.isfinite(k) & (k >= 0.0) & np.isfinite(S) & (S > opp_floor)
     live = ok & (empty | identified)
-    k_safe = np.where(live, k, 0.0)
-    S_safe = np.where(live, S, 0.0)
-    if not attenuate:
-        return k_safe, S_safe
-    v = np.where(live & identified, vg, 0.0)
-    with np.errstate(over="ignore", under="ignore"):
-        r = 1.0 / (1.0 + np.maximum(k_safe, 1.0) * v)
-        S_scaled = S_safe * r
-        k_scaled = k_safe * r
-    supported = S_scaled > opp_floor
-    return np.where(supported, k_scaled, 0.0), np.where(supported, S_scaled, 0.0)
+    return np.where(live, k, 0.0), np.where(live, S, 0.0)
 
 
 def _validate_axis(arr, name: str, expected: int, *, dtype) -> np.ndarray:
@@ -145,7 +159,7 @@ def _merge_rows(
         if not np.any(sel):
             continue
         k, e, w = count[sel], eff[sel], weight[sel]
-        order = np.lexsort((e, k)) if by_count else np.argsort(e, kind="mergesort")
+        order = np.lexsort((w, e, k)) if by_count else np.lexsort((w, e))
         k, e, w = k[order], e[order], w[order]
         first = np.ones(e.size, dtype=bool)
         first[1:] = e[1:] != e[:-1]
@@ -161,267 +175,535 @@ def _merge_rows(
     return np.concatenate(parts_k), np.concatenate(parts_e), np.concatenate(parts_w)
 
 
-def _log_negbin(
-    k: np.ndarray, S: np.ndarray, lgk1: np.ndarray, rate: float, size: float, n_threads: int
-):
-    """``log P(X = k)`` for ``X ~ NegBinom(mean rate · S, size)`` at each real ``k >= 0``, ``lgk1`` its ``log Γ(k + 1)``;
-    ``size = inf`` is the Poisson."""
-    return negbin_rows(
-        k, S, lgk1, rate, size, float(CONSTANTS.calibration.rate_log_floor), n_threads
-    )
+def _log_nb_rows(
+    k: np.ndarray, S: np.ndarray, rate: float, phi: float, *, interp_k: bool, n_threads: int = 1
+) -> np.ndarray:
+    """Exact log NB(k; rate * S, size=1/phi) via compiled C++ ``negbin_rows``."""
+    floor = float(CONSTANTS.calibration.rate_log_floor)
+    return negbin_rows(k, S, max(rate, floor), _size_from_phi(phi), floor, interp_k, n_threads)
 
 
-def _fit_background(
+def _weighted_one_sided_rate(k: np.ndarray, S: np.ndarray, w: np.ndarray) -> float:
+    """Exact weighted Poisson one-sided rate on canonical merged ``(k, S, w)`` rows.
+
+    Solves ``sum_i w_i * ((rho * S_i - k_i)_+ - D(rho * S_i)) = 0`` by bisection to adjacent floats; invariant to
+    row ordering and fractional row subdivision.
+    """
+    wS = float(np.dot(w, S))
+    wk = float(np.dot(w, k))
+    if not (wS > 0.0 and wk > 0.0):
+        return 0.0
+    pooled = wk / wS
+
+    def f(rho: float) -> float:
+        lam = rho * S
+        return float(np.dot(w, np.maximum(lam - k, 0.0) - poisson_lower_mean(lam)))
+
+    lo, hi = 0.0, float(CONSTANTS.calibration.bracket_headroom) * pooled
+    if not (f(lo) <= 0.0 <= f(hi)):
+        return pooled
+    lo, hi = bisect_to_adjacent(lambda rho: not f(rho) > 0.0, lo, hi)
+    return 0.5 * (lo + hi)
+
+
+def _half_rows(
+    order: np.ndarray,
+    rates: np.ndarray,
+    w: np.ndarray,
+    exposure: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Take half the sorted mass, sharing the crossing fraction continuously among near-ties."""
+    weights = w[order]
+    if not weights.size:
+        return order, weights
+    mass = weights if exposure is None else weights * exposure[order]
+    cumulative = np.cumsum(mass)
+    half = 0.5 * float(cumulative[-1])
+    if not (half > 0.0):
+        return order[:0], weights[:0]
+    i = min(int(np.searchsorted(cumulative, half)), weights.size - 1)
+    r = rates[order]
+    # Use a continuous fractional rank for near-ties at the half-mass boundary.
+    # The observation's amount and exposure can differ even when its rate agrees.
+    # A hard rank can select either whole row after one floating-point step.
+    pivot = float(r[i])
+    span = math.sqrt(_EPS)
+    radius = pivot * math.expm1(span)
+    lo = i
+    while lo > 0 and abs(r[lo - 1] - pivot) <= radius:
+        lo -= 1
+    hi = i + 1
+    while hi < r.size and abs(r[hi] - pivot) <= radius:
+        hi += 1
+    before = float(cumulative[lo - 1]) if lo > 0 else 0.0
+    if r[lo] == r[hi - 1]:
+        group_mass = float(cumulative[hi - 1]) - before
+        frac = float(np.clip((half - before) / group_mass, 0.0, 1.0)) if group_mass > 0.0 else 0.0
+        weights[lo:hi] *= frac
+    else:
+        # Solve sum_i mass_i * clip(t - offset_i, 0, 1) = remaining mass.
+        # Outside the tiny transition interval the ordinary sorted half is exact.
+        offset = np.log1p((r[lo:hi] - pivot) / pivot) / span
+        if r[lo] > r[hi - 1]:
+            offset *= -1.0
+        block = mass[lo:hi]
+        target = half - before
+
+        # Usually every item in the crossing group takes a partial weight.
+        t = (target + float(block @ offset)) / float(block.sum())
+        if t < offset[-1] or t > 1.0 + offset[0]:
+
+            def below(u: float) -> bool:
+                return float(block @ np.clip(u - offset, 0.0, 1.0)) < target
+
+            if below(1.0):
+                t = 1.0
+            elif below(0.0):
+                _, t = bisect_to_adjacent(below, 0.0, 1.0)
+            else:
+                t = 0.0
+        weights[lo:hi] *= np.clip(t - offset, 0.0, 1.0)
+    return order[:hi], weights[:hi]
+
+
+def _fit_nb_2nb(
     k: np.ndarray,
     S: np.ndarray,
     w: np.ndarray,
-    lgk1: np.ndarray,
-    rate: float,
-    size: float,
     *,
-    unimodal: bool,
-    n_threads: int,
-) -> tuple[float, float]:
-    """The weighted maximum-likelihood ``(rate, size)`` of one negative binomial ``NegBinom(rate · S, size)``, ``lgk1``
-    each count's ``log Γ(k + 1)``.
-
-    The rate is solved on its log at each dispersion ``1 / size`` (``native.negbin_profile``). ``unimodal`` holds the
-    size at 1 or more, where the Gamma has no pole at zero: a background free to pile up at zero would absorb the empty
-    objects of a sparse library and leave the captured regime everything that holds a fragment. Its dispersion is found
-    by a golden-section search on its log up to ``bracket_headroom`` times the larger of its moment estimate and the
-    dispersion it starts from, one step of an EM that moves it a little at a time.
-
-    The free background (``unimodal`` false) is the library test's rival, fitted once, and its dispersion is searched
-    over the whole allowed range: the profile likelihood is read on a log grid of ``capture_background_scan_step`` and
-    refined by golden section about its best cell. The moment estimate is no bound there. One object of large
-    opportunity can make it negative while a dispersed background fits far better than the Poisson."""
-    wk, wS = float(np.dot(w, k)), float(np.dot(w, S))
-    if not (wk > 0.0 and wS > 0.0):
-        return rate, size
+    rho_init: float,
+    phi_lo: float,
+    phi_hi: float,
+    n_threads: int = 1,
+) -> tuple[float, float, float]:
+    """Profile MLE of ``(rho, phi)`` for ``k_o ~ NB(rho * S_o, 1 / phi)`` with ``phi in [phi_lo, phi_hi]``."""
+    p_start = phi_lo if (phi_lo > 0.0 and math.isfinite(_size_from_phi(phi_lo))) else 0.0
+    if float(w.sum()) <= _TINY:
+        return rho_init, p_start, -math.inf
     c_cal, c_land = CONSTANTS.calibration, CONSTANTS.landscape
     floor = float(c_cal.rate_log_floor)
+    fit_tol = float(c_cal.background_fit_tolerance)
     newton_steps = int(c_land.capture_background_newton_steps)
     newton_tol = float(c_land.capture_background_newton_tol)
+    scan_step = float(c_land.capture_background_scan_step)
 
-    def loglik(phi: float) -> tuple[float, float]:
+    wk = float(np.dot(w, k))
+    wS = float(np.dot(w, S))
+    if not (wS > 0.0):
+        return rho_init, p_start, -math.inf
+    if not (wk > 0.0):
+        ll0 = float(
+            np.dot(w, _log_nb_rows(k, S, floor, p_start, interp_k=True, n_threads=n_threads))
+        )
+        return floor, p_start, ll0
+
+    def prof(phi: float) -> tuple[float, float]:
         return negbin_profile(
-            k, S, w, lgk1, wk, wS, phi, floor, newton_steps, newton_tol, n_threads
+            k, S, w, wk, wS, phi, floor, newton_steps, newton_tol, True, n_threads
         )
 
-    best_ll, best_rate = loglik(0.0)
-    best_phi = 0.0
-    mean = best_rate * S
-    spread = float(np.dot(w, mean * mean))
-    if spread <= float(c_cal.mass_floor):
-        return best_rate, math.inf
-    excess = float(np.dot(w, (k - mean) ** 2 - k))
-    phi_moment = excess / spread if excess > 0.0 else 0.0
-    phi_now = (1.0 / size) if math.isfinite(size) and size > 0.0 else 0.0
-    phi_cap = 1.0 if unimodal else math.exp(float(c_land.capture_background_max_log_dispersion))
-    phi_hi = (
-        phi_cap
-        if not unimodal
-        else min(phi_cap, float(c_cal.bracket_headroom) * max(phi_moment, phi_now))
+    best_ll, best_rho = prof(p_start)
+    best_phi = p_start
+    if phi_hi <= p_start:
+        return best_rho, best_phi, best_ll
+
+    # Natural Fisher-information scale at phi = 0+ and exact Jensen-adjusted Dean-Lawless MoM probe
+    pooled = wk / wS
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        mu = pooled * S
+        max_mu = float(np.max(mu))
+        max_k = float(np.max(k))
+    if not (math.isfinite(max_mu) and max_mu > 0.0):
+        max_mu = 1.0
+    if not (math.isfinite(max_k) and max_k >= 0.0):
+        max_k = max_mu
+    phi_floor = max(floor, _EPS / max(max_mu, max_k, 1.0))
+    if phi_hi <= phi_floor:
+        return best_rho, best_phi, best_ll
+
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        mu_norm = mu / max_mu
+        sum_norm = float(np.dot(w, mu_norm * mu_norm))
+        se_scale = (
+            1.0 / (max_mu * math.sqrt(sum_norm))
+            if (math.isfinite(sum_norm) and sum_norm > _TINY)
+            else 1.0
+        )
+        sum_wmu2 = (max_mu * max_mu) * sum_norm
+        phi_mom = 0.0
+        if math.isfinite(sum_wmu2) and sum_wmu2 > _TINY:
+            frac = k - np.floor(k)
+            mom_num = float(np.dot(w, (k - mu) ** 2 - k + frac * (1.0 - frac)))
+            if math.isfinite(mom_num) and mom_num > 0.0:
+                phi_mom = mom_num / sum_wmu2
+
+    if p_start > 0.0:
+        g_lo = p_start
+    else:
+        natural_lo = min(se_scale, 1.0 / max(max_mu, 1.0), phi_hi) * math.exp(-scan_step)
+        g_lo = min(max(natural_lo, phi_floor), phi_hi)
+
+    if phi_hi > g_lo:
+        u_hi = math.log(phi_hi / g_lo)
+        n_cells = max(int(math.ceil(u_hi / scan_step)), 1)
+        grid_list = list(g_lo * np.exp(np.linspace(0.0, u_hi, n_cells + 1)))
+    else:
+        grid_list = [phi_hi]
+
+    if max(p_start, phi_floor) < phi_mom < phi_hi:
+        grid_list.append(phi_mom)
+        if phi_mom < g_lo:
+            left_mom = max(p_start, phi_floor, phi_mom * math.exp(-scan_step))
+            if left_mom < phi_mom:
+                grid_list.append(left_mom)
+
+    grid = np.unique(np.asarray(grid_list, dtype=np.float64))
+    vals = [prof(float(p)) for p in grid]
+    bi = int(np.argmax([x[0] for x in vals]))
+
+    # Step left from the grid floor if the optimum sits at the left edge above p_start
+    while bi == 0 and vals[0][0] > best_ll:
+        p_left = float(grid[0]) * math.exp(-scan_step)
+        if p_left <= max(p_start, phi_floor):
+            break
+        v_left = prof(p_left)
+        grid = np.concatenate(([p_left], grid))
+        vals.insert(0, v_left)
+        if v_left[0] > vals[1][0]:
+            bi = 0
+        else:
+            bi = 1
+            break
+
+    if vals[bi][0] > best_ll:
+        best_ll, best_rho, best_phi = vals[bi][0], vals[bi][1], float(grid[bi])
+
+    if grid.size >= 2:
+        if bi > 0:
+            lo_p = float(grid[bi - 1])
+        else:
+            lo_p = max(p_start, phi_floor, float(grid[0]) * math.exp(-scan_step))
+        hi_p = float(grid[min(grid.size - 1, bi + 1)])
+        if hi_p > lo_p:
+            lo, hi = math.log(lo_p), math.log(hi_p)
+            width = math.sqrt(fit_tol) * max(hi - lo, 1.0)
+            gr = (math.sqrt(5.0) - 1.0) / 2.0
+            c = hi - gr * (hi - lo)
+            d = lo + gr * (hi - lo)
+            fc, rc = prof(math.exp(c))
+            fd, rd = prof(math.exp(d))
+            while hi - lo > width:
+                if fc >= fd:
+                    hi, d, fd, rd = d, c, fc, rc
+                    c = hi - gr * (hi - lo)
+                    fc, rc = prof(math.exp(c))
+                else:
+                    lo, c, fc, rc = c, d, fd, rd
+                    d = lo + gr * (hi - lo)
+                    fd, rd = prof(math.exp(d))
+            for lp, lv, lr in ((c, fc, rc), (d, fd, rd)):
+                if lv > best_ll:
+                    best_ll, best_rho, best_phi = lv, lr, math.exp(lp)
+    return best_rho, best_phi, best_ll
+
+
+def _min_captured_rate(rho: float, phi: float) -> float:
+    """Lower bound on captured rate ``rho_c`` strictly above the background's own spread ``exp(sigma) * rho``."""
+    return math.nextafter(rho * math.exp(math.sqrt(math.log1p(phi))), math.inf)
+
+
+def _run_ecm(
+    k: np.ndarray,
+    S: np.ndarray,
+    w: np.ndarray,
+    rho0: float,
+    phi0: float,
+    rc0: float,
+    pc0: float,
+    *,
+    n_threads: int,
+) -> tuple[_Law, float]:
+    """Run monotone 2-NB ECM from one deterministic start and return ``(law, loglik)``."""
+    c_cal, c_land = CONSTANTS.calibration, CONSTANTS.landscape
+    mass_floor = float(c_cal.mass_floor)
+    phi_max = math.exp(float(c_land.capture_background_max_log_dispersion))
+    max_steps = int(c_land.capture_fit_max_steps)
+    tol = float(c_land.capture_fit_tolerance)
+
+    rho = rho0
+    phi = max(min(phi0, 1.0), 0.0)
+    rho_c = max(rc0, _min_captured_rate(rho, phi))
+    phi_c = max(min(pc0, phi_max), phi)
+    prev_ll = -math.inf
+    converged = False
+    share = 0.0
+    step = 0
+    # The final accepted E-step already supplies all quantities for the next iteration.
+    la = _log_nb_rows(k, S, rho, phi, interp_k=True, n_threads=n_threads)
+    lb = _log_nb_rows(k, S, rho_c, phi_c, interp_k=True, n_threads=n_threads)
+    share = float(captured_share(la, lb, w, n_threads))
+    if share <= 0.0:
+        ll = float(np.dot(w, la))
+        w_cap, w_bg = np.zeros_like(w), w
+    else:
+        ll, w_cap, w_bg = responsibilities(la, lb, w, share, n_threads)
+    for step in range(1, max_steps + 1):
+        if share <= mass_floor:
+            converged = True
+            break
+        if step >= 2 and abs(ll - prev_ll) <= tol * max(abs(ll), 1.0):
+            converged = True
+            break
+        prev_ll = ll
+
+        # M-step background (unimodal: 0 <= phi_bg <= min(1.0, phi_c))
+        if float(w_bg.sum()) > _TINY:
+            new_rho, new_phi, _ = _fit_nb_2nb(
+                k,
+                S,
+                w_bg,
+                rho_init=rho,
+                phi_lo=0.0,
+                phi_hi=min(1.0, phi_c),
+                n_threads=n_threads,
+            )
+            if new_rho * math.exp(math.sqrt(math.log1p(new_phi))) < rho_c:
+                cla = _log_nb_rows(k, S, new_rho, new_phi, interp_k=True, n_threads=n_threads)
+                csh = float(captured_share(cla, lb, w, n_threads))
+                if csh <= 0.0:
+                    cll, cwc, cwb = float(np.dot(w, cla)), np.zeros_like(w), w
+                else:
+                    cll, cwc, cwb = responsibilities(cla, lb, w, csh, n_threads)
+                if cll >= ll:
+                    rho, phi, la, share, ll, w_cap, w_bg = (
+                        new_rho,
+                        new_phi,
+                        cla,
+                        csh,
+                        cll,
+                        cwc,
+                        cwb,
+                    )
+                    if share <= mass_floor:
+                        converged = True
+                        break
+
+        # M-step captured (monotone domain: phi <= phi_c <= phi_max)
+        if float(w_cap.sum()) > _TINY:
+            new_rc, new_pc, _ = _fit_nb_2nb(
+                k,
+                S,
+                w_cap,
+                rho_init=rho_c,
+                phi_lo=phi,
+                phi_hi=phi_max,
+                n_threads=n_threads,
+            )
+            cand_rc = max(new_rc, _min_captured_rate(rho, phi))
+            clb = _log_nb_rows(k, S, cand_rc, new_pc, interp_k=True, n_threads=n_threads)
+            csh = float(captured_share(la, clb, w, n_threads))
+            if csh <= 0.0:
+                cll, cwc, cwb = float(np.dot(w, la)), np.zeros_like(w), w
+            else:
+                cll, cwc, cwb = responsibilities(la, clb, w, csh, n_threads)
+            if csh > 0.0 and cll >= ll:
+                rho_c, phi_c, lb, ll, share, w_cap, w_bg = cand_rc, new_pc, clb, cll, csh, cwc, cwb
+
+    phi_cap_eff = max(phi_c, phi)
+    bg_count = float(np.dot(w_bg, k))
+    with np.errstate(over="ignore", divide="ignore"):
+        fold = float(max(rho_c / rho, 1.0)) if rho > 0.0 else math.inf
+    law = _Law(
+        rho,
+        _size_from_phi(phi),
+        share,
+        fold,
+        _size_from_phi(phi_cap_eff),
+        step,
+        converged,
+        bg_count,
+        rho_c,
     )
-    if phi_hi <= 0.0:
-        return best_rate, math.inf
-    phi_lo = min(float(c_cal.background_fit_tolerance), 0.5 * phi_hi)
-    u_hi = math.log(phi_hi / phi_lo)
-    width = math.sqrt(float(c_cal.background_fit_tolerance)) * max(u_hi, 1.0)
-
-    def profile(u: float) -> float:
-        return loglik(phi_lo * math.exp(u))[0]
-
-    u_lo = 0.0
-    if not unimodal:
-        grid = np.linspace(
-            0.0, u_hi, max(int(math.ceil(u_hi / float(c_land.capture_background_scan_step))), 2) + 1
-        )
-        at = int(np.argmax([profile(float(u)) for u in grid]))
-        u_lo, u_hi = float(grid[max(at - 1, 0)]), float(grid[min(at + 1, grid.size - 1)])
-    u_best = _golden_max(profile, u_lo, u_hi, width)
-    for phi in (phi_lo * math.exp(u_best), min(phi_cap, phi_moment), phi_hi):
-        if phi > 0.0:
-            ll, r = loglik(phi)
-            if ll > best_ll:
-                best_ll, best_phi, best_rate = ll, phi, r
-    return best_rate, ((1.0 / best_phi) if best_phi > 0.0 else math.inf)
-
-
-@dataclass(frozen=True, slots=True)
-class _Law:
-    """The fitted two-regime law."""
-
-    rate: float  # the background's gDNA rate
-    size: float  # its negative-binomial size
-    share: float  # the captured regime's share
-    levels: np.ndarray  # float64[M] — captured levels, as folds over the background
-    mix: np.ndarray  # float64[M] — their mixture weights
-    shape: float  # the Gamma kernel's shape about each level
-    n_steps: int
-    converged: bool
-
-    def log_captured(
-        self, k: np.ndarray, S: np.ndarray, lgk1: np.ndarray, n_threads: int
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """``(log b, posterior over the levels)`` of each count ``k`` on its opportunity ``S`` (``lgk1`` its
-        ``log Γ(k + 1)``) under the captured mixture: at each level ``NegBinom(rate · level · S, shape)``, a Gamma
-        kernel of that shape about the level."""
-        post = np.empty((k.size, self.levels.size), dtype=np.float64)
-        log_b = captured_rows(
-            k,
-            S,
-            lgk1,
-            self.rate * self.levels,
-            self.shape,
-            np.log(np.maximum(self.mix, _TINY)),
-            float(CONSTANTS.calibration.rate_log_floor),
-            post,
-            n_threads,
-        )
-        return log_b, post
-
-
-def _levels(
-    k: np.ndarray, S: np.ndarray, counted: np.ndarray, rate: float, size: float, n_levels: int
-):
-    """``(levels, shape)`` — a log grid of captured levels from just above the background's own spread to the largest
-    fold any counted object shows, and the Gamma kernel's shape, whose log-scale width is one grid step."""
-    sigma = math.sqrt(math.log1p(1.0 / size)) if math.isfinite(size) and size > 0.0 else 0.0
-    top = float(np.max(k[counted] / (rate * S[counted]))) if np.any(counted) else 1.0
-    top = max(math.e, top)
-    low = max(math.log(top) / float(n_levels), sigma, 0.0)
-    grid = np.linspace(low, max(low + 1.0, math.log(top)), n_levels)
-    step = float(grid[1] - grid[0]) if n_levels > 1 else 1.0
-    return np.exp(grid), 1.0 / max(step * step, _TINY)
+    return law, ll
 
 
 def _fit_law(
     k: np.ndarray,
     S: np.ndarray,
     w: np.ndarray,
-    lgk1: np.ndarray,
-    k_all: np.ndarray,
-    S_all: np.ndarray,
-    n_threads: int,
-) -> _Law | None:
-    """Fit the two regimes by EM on merged training rows ``(k, S)`` at weights ``w``, ``lgk1`` each count's
-    ``log Γ(k + 1)``; ``None`` when no background rate can be read. ``(k_all, S_all)`` are the unmerged rows, for the
-    starting rate. ``n_threads`` is the rows' thread budget (0: every core)."""
+    *,
+    n_threads: int = 1,
+) -> tuple[_Law | None, float, float]:
+    """Fit the two-regime 2-NB law from one continuous tapered start and the free-dispersion 1-NB rival."""
     c_cal, c_land = CONSTANTS.calibration, CONSTANTS.landscape
     half_fragment = float(c_cal.background_rate_shape)
     opp_floor = float(c_cal.opportunity_floor)
-    n_levels, max_steps = int(c_land.capture_level_grid_points), int(c_land.capture_fit_max_steps)
-    tolerance = float(c_land.capture_fit_tolerance)
+    phi_max = math.exp(float(c_land.capture_background_max_log_dispersion))
+    max_steps = int(c_land.capture_fit_max_steps)
 
-    # Start the background at the rate of the lower half of the exposure, where capture is least; with too little
-    # there, at the low side of the density distribution, and failing that at the pooled rate.
-    order = np.argsort(k / S, kind="mergesort")
-    cum = np.cumsum((w * S)[order])
-    lower = np.zeros(k.size, dtype=bool)
-    lower[order[cum <= 0.5 * cum[-1]]] = True
-    low_k = float(np.dot(w[lower], k[lower])) if np.any(lower) else 0.0
-    low_S = float(np.dot(w[lower], S[lower])) if np.any(lower) else 0.0
-    one_sided = one_sided_rate(k_all, S_all)
-    rate_low_side = (
-        one_sided.rate
-        if (one_sided.informative and one_sided.rate > 0.0)
-        else float(np.dot(w, k)) / float(np.dot(w, S))
-    )
-    rate = low_k / low_S if (low_k >= half_fragment and low_S > opp_floor) else rate_low_side
-    if not (math.isfinite(rate) and rate > 0.0):
-        return None
-    near = w * np.where(k <= math.e * np.maximum(1.0, rate_low_side * S), 1.0, 0.0)
-    if float(np.dot(near, k)) >= half_fragment:
-        rate, size = _fit_background(
-            k, S, near, lgk1, rate, math.inf, unimodal=True, n_threads=n_threads
+    total_k = float(w @ k)
+    total_S = float(w @ S)
+    if total_k < half_fragment or total_S <= opp_floor:
+        return None, 0.0, 0.0
+    rates = k / S
+    order = np.argsort(rates, kind="mergesort")
+    pooled = total_k / total_S
+
+    # Background start: lower half of exposure, linearly tapered to zero at the pooled rate so a captured majority
+    # occupying the median cannot bias the start and no tied rate group flips discontinuously across the mean.
+    low, lw = _half_rows(order, rates, w, S)
+    lw *= np.maximum(0.0, 1.0 - rates[low] / pooled)
+    low_k = float(lw @ k[low])
+    low_S = float(lw @ S[low])
+    # Avoid switching discontinuously between two starts at half a fragment.
+    rho0 = phi0 = 0.0
+    if low_k > 0.0 and low_S > opp_floor:
+        rho0, phi0, _ = _fit_nb_2nb(
+            k[low],
+            S[low],
+            lw,
+            rho_init=low_k / low_S,
+            phi_lo=0.0,
+            phi_hi=1.0,
+            n_threads=n_threads,
         )
-    else:
-        size = 1.0
+    if low_k < half_fragment or not (low_S > opp_floor):
+        seed = _weighted_one_sided_rate(k, S, w)
+        seed = seed if math.isfinite(seed) and seed > 0.0 else pooled
+        alpha = low_k / half_fragment if low_S > opp_floor else 0.0
+        rho0 = alpha * rho0 + (1.0 - alpha) * seed
+        phi0 *= alpha
+    if not (math.isfinite(rho0) and rho0 > 0.0):
+        return None, 0.0, 0.0
 
-    counted = k >= half_fragment
-    mix = np.full(n_levels, 1.0 / float(n_levels), dtype=np.float64)
-    share, previous, converged = 0.0, -math.inf, False
-    step = 0
-    for step in range(1, max_steps + 1):
-        levels, shape = _levels(k, S, counted, rate, size, n_levels)
-        law = _Law(rate, size, share, levels, mix, shape, step, False)
-        log_a = _log_negbin(k, S, lgk1, rate, size, n_threads)
-        log_b, post = law.log_captured(k, S, lgk1, n_threads)
-        share = float(captured_share(log_a, log_b, w, n_threads))
-        if share <= 0.0:
-            rate, size = _fit_background(
-                k, S, w, lgk1, rate, size, unimodal=False, n_threads=n_threads
-            )
-            return _Law(rate, size, 0.0, levels, mix, shape, step, True)
-        loglik, w_captured, w_background = responsibilities(log_a, log_b, w, share, n_threads)
-        converged = step >= 2 and abs(loglik - previous) <= tolerance * max(abs(loglik), 1.0)
-        if converged or step == max_steps:
-            break
-        previous = loglik
-        total = float(w_captured.sum())
-        if total > _TINY:
-            mix = np.maximum(level_mass(post, w_captured, n_threads) / total, _TINY)
-            mix = mix / float(mix.sum())
-        if float(w_background.sum()) > _TINY:
-            rate, size = _fit_background(
-                k, S, w_background, lgk1, rate, size, unimodal=True, n_threads=n_threads
-            )
-    if not converged:
+    r_h0, p_h0, _ = _fit_nb_2nb(
+        k,
+        S,
+        w,
+        rho_init=rho0,
+        phi_lo=0.0,
+        phi_hi=phi_max,
+        n_threads=n_threads,
+    )
+
+    # Captured start: upper half of fractional count support, tapered continuously above one e-fold (math.e * rho0,
+    # the 1-nat start heuristic above the background rate) and blended smoothly into all positive rows when thin.
+    positive = order[k[order] > 0.0][::-1]
+    counted = w * np.minimum(k / half_fragment, 1.0)
+    high, hw = _half_rows(positive, rates, counted)
+    hw *= np.maximum(0.0, 1.0 - math.e * rho0 / rates[high])
+    missing = half_fragment - float(hw.sum())
+    if missing > 0.0:
+        counted *= missing / float(counted.sum())
+        counted[high] += hw
+        high, hw = positive, counted[positive]
+    else:
+        keep = hw > 0.0
+        high, hw = high[keep], hw[keep]
+    del order, rates, counted, positive, low, lw
+
+    rc_nb, pc_nb, _ = _fit_nb_2nb(
+        k[high],
+        S[high],
+        hw,
+        rho_init=rho0,
+        phi_lo=phi0,
+        phi_hi=phi_max,
+        n_threads=n_threads,
+    )
+
+    law, _ = _run_ecm(k, S, w, rho0, phi0, rc_nb, pc_nb, n_threads=n_threads)
+    if not law.converged and law.n_steps == max_steps:
         logger.warning(
             "calibration: the capture law stopped at its %d-step budget before its tolerance",
             max_steps,
         )
-    return _Law(rate, size, share, levels, mix, shape, step, converged)
+    return law, r_h0, p_h0
+
+
+def _vuong_z(delta: np.ndarray, w: np.ndarray) -> float:
+    """Linear-weight self-normalized Vuong statistic ``sum(w * delta) / sqrt(sum(w * delta^2))``."""
+    num = float(np.dot(w, delta))
+    den2 = float(np.dot(w, delta * delta))
+    if den2 <= _TINY:
+        return 0.0
+    return num / math.sqrt(den2)
 
 
 def _two_regimes(
-    law: _Law, k: np.ndarray, S: np.ndarray, w: np.ndarray, lgk1: np.ndarray, n_threads: int
-) -> tuple[bool, float, float]:
-    """Does the library need two regimes? ``(yes, rate, size)``, the last two the single background's.
+    law: _Law,
+    r_h0: float,
+    phi_h0: float,
+    k_rows: np.ndarray,
+    S_rows: np.ndarray,
+    w_rows: np.ndarray,
+    n_threads: int,
+) -> bool:
+    """Library test: 3-df Schwarz BIC and dual linear-weight Vuong ``min(Z_vuong, Z_elev) > sqrt(3 * log W)``."""
+    mass_floor = float(CONSTANTS.calibration.mass_floor)
+    W = float(w_rows.sum())
+    log_w = math.log(max(W, 2.0))
+    bic3 = 1.5 * log_w
+    thr3 = math.sqrt(3.0 * log_w)
 
-    The rival is one negative binomial of free dispersion. The two regimes must beat it by BIC, the captured mixture
-    costing one parameter for its share and one for each level it uses, counted as its perplexity."""
-    rate, size = _fit_background(
-        k, S, w, lgk1, law.rate, law.size, unimodal=False, n_threads=n_threads
+    phi_bg = (1.0 / law.size) if (math.isfinite(law.size) and law.size > 0.0) else 0.0
+    phi_c = max(
+        (1.0 / law.shape) if (math.isfinite(law.shape) and law.shape > 0.0) else 0.0,
+        phi_bg,
     )
-    single = float(np.dot(w, _log_negbin(k, S, lgk1, rate, size, n_threads)))
-    log_a = _log_negbin(k, S, lgk1, law.rate, law.size, n_threads)
-    log_b, _ = law.log_captured(k, S, lgk1, n_threads)
-    both = float(responsibilities(log_a, log_b, w, law.share, n_threads)[0])
-    used = law.mix[law.mix > _TINY]
-    perplexity = math.exp(-float(np.dot(used, np.log(used))))
-    penalty = 0.5 * (1.0 + perplexity) * math.log(max(float(w.sum()), 2.0))
-    return both - single > penalty, rate, size
+
+    l0 = _log_nb_rows(k_rows, S_rows, r_h0, phi_h0, interp_k=True, n_threads=n_threads)
+    la1 = _log_nb_rows(k_rows, S_rows, law.rate, phi_bg, interp_k=True, n_threads=n_threads)
+    cap_rate = law.captured_rate if law.captured_rate is not None else law.rate * law.fold
+    lb1 = _log_nb_rows(k_rows, S_rows, cap_rate, phi_c, interp_k=True, n_threads=n_threads)
+
+    sh = law.share
+    if sh >= 1.0:
+        l1 = lb1
+    elif sh > mass_floor:
+        l1 = np.logaddexp(math.log1p(-sh) + la1, math.log(sh) + lb1)
+    else:
+        l1 = l0
+
+    delta_0 = l1 - l0
+    delta_b = l1 - la1
+    spread = math.exp(math.sqrt(math.log1p(phi_bg)))
+    elev = k_rows > spread * law.rate * S_rows
+    delta_b_elev = np.where(elev, delta_b, np.minimum(delta_b, 0.0))
+
+    dLL = float(np.dot(w_rows, delta_0))
+    if not (dLL > bic3):
+        return False
+    zv = _vuong_z(delta_0, w_rows)
+    zs_elev = _vuong_z(delta_b_elev, w_rows)
+    return min(zv, zs_elev) > thr3
 
 
 def _read(
-    law: _Law, k: np.ndarray, S: np.ndarray, allowed: np.ndarray, n_threads: int
+    law: _Law, k: np.ndarray, S: np.ndarray, allowed: np.ndarray, n_threads: int = 1
 ) -> np.ndarray:
-    """Each allowed object's efficiency from its count ``k`` on its opportunity ``S``; 1 elsewhere.
-
-    The background's side of the comparison is the better of the fitted negative binomial and a Poisson at the
-    object's own level inside the background's spread, so an object the background's own scatter reaches is never
-    read as captured."""
+    """Strictly monotone evidence-weighted arithmetic object reading under the 2-NB law."""
     opp_floor = float(CONSTANTS.calibration.opportunity_floor)
     floor = float(CONSTANTS.calibration.rate_log_floor)
     out = np.ones(k.size, dtype=np.float64)
-    sigma = (
-        math.sqrt(math.log1p(1.0 / law.size)) if math.isfinite(law.size) and law.size > 0.0 else 0.0
-    )
-    spread = math.exp(sigma)
-    active = np.flatnonzero(allowed & (S > opp_floor))
+    phi_bg = (1.0 / law.size) if (math.isfinite(law.size) and law.size > 0.0) else 0.0
+    spread = math.exp(math.sqrt(math.log1p(phi_bg)))
+    active = np.flatnonzero(allowed & (S > opp_floor) & np.isfinite(k) & (k > 0.0))
     idx = active[k[active] > spread * law.rate * S[active]]
-    if idx.size == 0:
+    if idx.size == 0 or law.share <= 0.0:
         return out
     ka, Sa = k[idx], S[idx]
-    lgk1 = gammaln(ka + 1.0)
     mean = law.rate * Sa
-    own = np.maximum(np.clip(ka / np.maximum(mean, _TINY), _TINY, spread) * mean, floor)
     log_a = np.maximum(
-        _log_negbin(ka, Sa, lgk1, law.rate, law.size, n_threads), ka * np.log(own) - own - lgk1
+        _log_nb_rows(ka, Sa, law.rate, phi_bg, interp_k=False, n_threads=n_threads),
+        _log_nb_rows(ka, Sa, spread * law.rate, 0.0, interp_k=False, n_threads=n_threads),
     )
-    log_b, post = law.log_captured(ka, Sa, lgk1, n_threads)
+    phi_c = max(
+        (1.0 / law.shape) if (math.isfinite(law.shape) and law.shape > 0.0) else 0.0,
+        phi_bg,
+    )
+    fold = float(law.fold)
+    log_b = _log_nb_rows(ka, Sa, law.rate * fold, phi_c, interp_k=False, n_threads=n_threads)
     with np.errstate(under="ignore", over="ignore"):
         gain = np.maximum(log_b - log_a, 0.0)
         moved = np.where(
@@ -431,51 +713,74 @@ def _read(
             / np.maximum((1.0 - law.share) * np.exp(-gain) + law.share, _TINY),
             0.0,
         )
-    # the posterior mean log level under each Gamma kernel, never below the background
-    log_level = np.maximum(
-        digamma(law.shape + ka)[:, None] - np.log(law.shape / law.levels[None, :] + mean[:, None]),
-        0.0,
-    )
-    out[idx] = np.exp(moved * (post * log_level).sum(axis=1))
+    a_eff = _size_from_phi(phi_c)
+    if not math.isfinite(a_eff):
+        c_cap = np.full(ka.size, max(fold, 1.0), dtype=np.float64)
+    elif a_eff > 1.0:
+        c_cap = (1.0 + phi_c * ka) / np.maximum(1.0 / fold + phi_c * mean, floor)
+    else:
+        c_cap = (a_eff + ka) / np.maximum(a_eff / fold + mean, floor)
+    out[idx] = 1.0 + moved * np.maximum(c_cap - 1.0, 0.0)
     return out
 
 
-def _visibility_weight(genic: np.ndarray, k: np.ndarray, S: np.ndarray, obs: np.ndarray) -> float:
-    """``P(Poisson(k̃) >= 2)`` at ``k̃``, the genic regions' typical gDNA count: the shifted geometric mean
-    ``exp(E[log(1 + k)]) − 1``, each region weighted by the unspliced fragments it holds."""
-    ok = genic & np.isfinite(k) & np.isfinite(S) & (k >= 0.0) & np.isfinite(obs)
-    ok &= S > float(CONSTANTS.calibration.opportunity_floor)
-    reads = np.where(ok, np.maximum(obs, 0.0), 0.0)
-    total = float(reads.sum())
-    if total <= 0.0:
-        return 0.0
-    typical = math.expm1(float(np.dot(reads, np.log1p(np.where(ok, k, 0.0))) / total))
-    return max(0.0, float(-math.expm1(-typical) - typical * math.exp(-typical)))
-
-
-def _rna_share(exon: np.ndarray, k: np.ndarray, obs: np.ndarray, efficiency: np.ndarray) -> float:
-    """The share of exon RNA fragments that the reading says capture added, ``Σ n_RNA (1 − 1 / c)₊ / Σ n_RNA``: at an
-    efficiency ``c`` the uncaptured library accounts for ``1 / c`` of what is there."""
-    rna = np.maximum(np.where(np.isfinite(obs), obs, 0.0) - np.where(np.isfinite(k), k, 0.0), 0.0)
-    rna = np.where(exon, rna, 0.0)
-    total = float(rna.sum())
-    if total <= 0.0:
-        return 0.0
-    gain = np.where(efficiency > 1.0, 1.0 - 1.0 / np.maximum(efficiency, 1.0), 0.0)
-    return float(np.dot(rna, gain) / total)
-
-
-def _saturated(S: np.ndarray, efficiency: np.ndarray, genic: np.ndarray) -> float | None:
-    """The objects' log efficiencies averaged by the captured gDNA each stands for, ``S · (c − 1)``; ``None`` when
-    none departs."""
-    use = genic & (efficiency > 1.0) & np.isfinite(S) & (S > 0.0)
-    if not use.any():
+def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float | None:
+    """Lower weighted median (50% breakdown point, 0 parameters); ``None`` if no positive weight."""
+    m = np.isfinite(values) & np.isfinite(weights) & (weights > 0.0)
+    if not np.any(m):
         return None
-    # the weight S (c − 1) in logs, against its largest: the product overflows long before the log does
-    log_c = np.log(efficiency[use])
-    log_weight = np.log(S[use]) + log_c + np.log1p(-1.0 / efficiency[use])
-    weight = np.exp(log_weight - float(log_weight.max()))
-    return math.exp(float(np.dot(weight, log_c)) / float(weight.sum()))
+    v, w = values[m], weights[m]
+    order = np.argsort(v)
+    w = w[order]
+    c = np.cumsum(w, dtype=np.float64)
+    half = 0.5 * c[-1]
+    idx = int(np.searchsorted(c, half))
+
+    # Bound rounding in both the prefix and half the total. For nonnegative
+    # weights, each addition has unit roundoff eps/2. Express the combined
+    # bound against the computed total and use it only to detect ambiguity.
+    n_eps = w.size * np.finfo(np.float64).eps
+    error = c[-1] * n_eps / (1.0 - n_eps)
+    if c[idx] - half <= error or (idx > 0 and half - c[idx - 1] <= error):
+        # Compare prefix minus suffix in ONE accurate sum. Separately rounded
+        # sums can erase a small majority. The first nonnegative balance wins.
+        lo = int(np.searchsorted(c, half - error))
+        hi = min(w.size - 1, int(np.searchsorted(c, half + error, side="right")))
+        while lo < hi:
+            mid = (lo + hi) // 2
+            balance = math.fsum(chain(w[: mid + 1], map(neg, w[mid + 1 :])))
+            if balance >= 0.0:
+                hi = mid
+            else:
+                lo = mid + 1
+        idx = lo
+    return float(v[order[idx]])
+
+
+def _library_weights(
+    exon: np.ndarray,
+    resolved: np.ndarray,
+    k: np.ndarray,
+    obs: np.ndarray,
+    efficiency: np.ndarray,
+) -> tuple[float, float, float, np.ndarray]:
+    """Library weight ``w = D / max(A, T - A)`` and per-region captured RNA weights ``a_r``."""
+    ok = exon & resolved & np.isfinite(k) & (k >= 0.0) & np.isfinite(obs)
+    n_r = np.where(ok, np.maximum(obs - k, 0.0), 0.0)
+    T = float(n_r.sum())
+    if T <= 0.0:
+        return 0.0, 0.0, 0.0, np.zeros_like(n_r)
+    gain = np.where(efficiency > 1.0, 1.0 - 1.0 / np.maximum(efficiency, 1.0), 0.0)
+    a_r = n_r * gain
+    A = float(a_r.sum())
+    if A <= 0.0:
+        return 0.0, 0.0, 0.0, a_r
+    k_safe = np.where(ok, k, 0.0)
+    D = float((a_r * np.clip(k_safe - 1.0, 0.0, 1.0)).sum())
+    vis = float(np.clip(D / A, 0.0, 1.0))
+    rna_share = float(np.clip(A / T, 0.0, 1.0))
+    w = float(np.clip(D / max(A, T - A), 0.0, 1.0))
+    return w, vis, rna_share, a_r
 
 
 def fit_capture_reading(
@@ -493,12 +798,11 @@ def fit_capture_reading(
     boundary_conserved_share: np.ndarray,
     n_threads: int = 1,
 ) -> CaptureReading:
-    """Read every region's and boundary's capture efficiency (module docstring).
+    """Fit the two-regime capture law on the genic objects and return each object's capture efficiency.
 
-    ``count`` is calibration's gDNA count on each object, ``eff`` its gDNA opportunity, ``obs`` its unspliced
-    fragments and ``var_gdna`` the variance of its log gDNA fraction. ``boundary_conserved_share`` is each boundary's
-    conserved crossing opportunity, its two sides summed: the weight a boundary trains the law at is that share of
-    its crossing opportunity. ``n_threads`` is the law's thread budget (0: every core); it sets no bit.
+    ``ref_id`` places the regions on their references; ``boundary_conserved_share`` is each boundary's conserved
+    crossing opportunity, its two sides summed: the weight a boundary trains the law at is that share of its crossing
+    opportunity. ``n_threads`` is the law's thread budget (0: every core); it sets no bit.
     """
     sig = np.asarray(signature, dtype=np.uint8)
     if sig.ndim != 1:
@@ -526,13 +830,18 @@ def fit_capture_reading(
         )
 
     c_cal = CONSTANTS.calibration
-    opp_floor, half_fragment = float(c_cal.opportunity_floor), float(c_cal.background_rate_shape)
-    k_read_r, S_read_r = effective_counts(k_r, S_r, obs_r, vg_r, attenuate=False)
-    k_read_b, S_read_b = effective_counts(k_b, S_b, obs_b, vg_b, attenuate=False)
+    opp_floor = float(c_cal.opportunity_floor)
+    half_fragment = float(c_cal.background_rate_shape)
+    k_read_r, S_read_r = effective_counts(k_r, S_r, obs_r, vg_r)
+    k_read_b, S_read_b = effective_counts(k_b, S_b, obs_b, vg_b)
     resolved = S_read_r > opp_floor
+    resolved_b = S_read_b > opp_floor
 
     def flat(
-        reason: str, law: _Law | None = None, visibility: float = 0.0, rna: float = 0.0
+        reason: str,
+        law: _Law | None = None,
+        vis: float = 0.0,
+        rna: float = 0.0,
     ) -> CaptureReading:
         return CaptureReading(
             efficiency_region=np.ones(n_r, dtype=np.float64),
@@ -540,13 +849,14 @@ def fit_capture_reading(
             resolved_region=resolved,
             saturation=1.0,
             weight=0.0,
-            anchor=float(law.rate) if law is not None else 0.0,
-            visibility_weight=float(visibility),
+            anchor=0.0 if law is None else float(law.rate),
+            visibility_weight=float(vis),
             rna_share=float(rna),
             captured_share=0.0,
-            background_size=float(law.size) if law is not None else math.inf,
-            n_steps=int(law.n_steps) if law is not None else 0,
-            converged=bool(law.converged) if law is not None else True,
+            background_size=math.inf if law is None else float(law.size),
+            captured_size=math.inf,
+            n_steps=0 if law is None else int(law.n_steps),
+            converged=True if law is None else bool(law.converged),
             reason=reason,
         )
 
@@ -555,19 +865,16 @@ def fit_capture_reading(
     exon_r = coarse == int(RegionType.EXON)
     genic_b = genic_r[lo] | genic_r[hi]
 
-    # 1. the law, on the genic objects' attenuated pairs, a boundary at its conserved share of its opportunity
-    k_train_r, S_train_r = effective_counts(k_r, S_r, obs_r, vg_r, attenuate=True)
-    k_train_b, S_train_b = effective_counts(k_b, S_b, obs_b, vg_b, attenuate=True)
-    live_r = genic_r & (S_train_r > opp_floor)
-    live_b = genic_b & (S_train_b > opp_floor)
+    live_r = genic_r & resolved
+    live_b = genic_b & resolved_b
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         conserved = np.where(
             S_b > opp_floor,
             np.clip(conserved_share / np.maximum(S_b, _TINY), 0.0, 1.0),
             0.0,
         )
-    k_rows = np.concatenate([k_train_r[live_r], k_train_b[live_b]])
-    S_rows = np.concatenate([S_train_r[live_r], S_train_b[live_b]])
+    k_rows = np.concatenate([k_read_r[live_r], k_read_b[live_b]])
+    S_rows = np.concatenate([S_read_r[live_r], S_read_b[live_b]])
     w_rows = np.concatenate([np.ones(int(live_r.sum()), dtype=np.float64), conserved[live_b]])
     keep = w_rows > 0.0
     k_rows, S_rows, w_rows = k_rows[keep], S_rows[keep], w_rows[keep]
@@ -577,47 +884,40 @@ def fit_capture_reading(
         or float(np.dot(w_rows, S_rows)) <= opp_floor
     ):
         return flat("too little genic gDNA to read")
+
+    # 1. Fit the 2-NB law and evaluate the library test on exact merged rows
     k_u, S_u, w_u = _merge_rows(k_rows, S_rows, w_rows)
-    lgk1_u = gammaln(k_u + 1.0)
-    law = _fit_law(k_u, S_u, w_u, lgk1_u, k_rows, S_rows, n_threads)
+    law, r_h0, phi_h0 = _fit_law(k_u, S_u, w_u, n_threads=n_threads)
     if law is None:
         return flat("no background gDNA rate")
     if law.share <= 0.0:
         return flat("no object departs from the background", law)
-
-    # 2. the library test
-    two, rate_single, size_single = _two_regimes(law, k_u, S_u, w_u, lgk1_u, n_threads)
-    if not two:
+    if not _two_regimes(law, r_h0, phi_h0, k_u, S_u, w_u, n_threads):
         single = _Law(
-            rate_single,
-            size_single,
-            0.0,
-            law.levels,
-            law.mix,
-            law.shape,
-            law.n_steps,
-            law.converged,
+            r_h0, _size_from_phi(phi_h0), 0.0, law.fold, law.shape, law.n_steps, law.converged
         )
         return flat("one dispersed background explains the gDNA", single)
+    if law.bg_count < half_fragment or not math.isfinite(law.fold):
+        no_bg = _Law(0.0, math.inf, 0.0, 1.0, math.inf, law.n_steps, law.converged, law.bg_count)
+        return flat("no measurable uncaptured background gDNA", no_bg)
 
-    # 3. each object's own reading
-    c_r = _read(law, k_read_r, S_read_r, genic_r, n_threads)
-    c_b = _read(law, k_read_b, S_read_b, genic_b, n_threads)
+    # 2. Evidence-weighted arithmetic object reading
+    c_r = _read(law, k_read_r, S_read_r, genic_r, n_threads=n_threads)
+    c_b = _read(law, k_read_b, S_read_b, genic_b, n_threads=n_threads)
     if not (np.any(c_r != 1.0) or np.any(c_b != 1.0)):
         return flat("no object departs from the background", law)
 
-    # 4. the library weights, on the pairs the readout supports: a rejected object moves neither
-    visibility = _visibility_weight(genic_r, k_read_r, S_read_r, obs_r)
-    rna = _rna_share(exon_r & resolved, k_read_r, obs_r, c_r)
-    weight = visibility * min(1.0, rna / max(1.0 - rna, _TINY))
-    if not (weight > 0.0):
-        return flat("the gDNA is not measurable where the reads are", law, visibility, rna)
+    # 3. Library weight and weighted-median saturated level
+    w_raw, vis_raw, rna_raw, a_ex = _library_weights(exon_r, resolved, k_read_r, obs_r, c_r)
+    if not (w_raw > 0.0):
+        return flat("the gDNA is not measurable where the reads are", law, vis_raw, rna_raw)
 
-    saturation = _saturated(S_r, c_r, genic_r)
-    if saturation is None:
-        saturation = _saturated(S_b, c_b, genic_b)
-    saturation = max(saturation or 1.0, 1.0) ** weight
-    eff_r, eff_b = np.power(c_r, weight), np.power(c_b, weight)
+    med = _weighted_median(c_r, a_ex)
+    assert med is not None
+    sat_raw = max(med, 1.0)
+    saturation = math.exp(w_raw * math.log(sat_raw))
+    eff_r = np.exp(w_raw * np.log(np.maximum(c_r, 1.0)))
+    eff_b = np.exp(w_raw * np.log(np.maximum(c_b, 1.0)))
     if not (
         math.isfinite(saturation) and np.all(np.isfinite(eff_r)) and np.all(np.isfinite(eff_b))
     ):
@@ -627,12 +927,13 @@ def fit_capture_reading(
         efficiency_boundary=eff_b,
         resolved_region=resolved,
         saturation=float(saturation),
-        weight=float(weight),
+        weight=float(w_raw),
         anchor=float(law.rate),
-        visibility_weight=float(visibility),
-        rna_share=float(rna),
+        visibility_weight=float(vis_raw),
+        rna_share=float(rna_raw),
         captured_share=float(law.share),
         background_size=float(law.size),
+        captured_size=float(law.shape),
         n_steps=int(law.n_steps),
         converged=bool(law.converged),
         reason="",

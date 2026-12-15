@@ -15,6 +15,8 @@ writes are all read from it.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
 import logging
 import math
 import os
@@ -125,9 +127,15 @@ def quant_command(args: argparse.Namespace) -> int:
     # run cannot read
     except (ValueError, TypeError, OSError) as exc:
         sys.exit(f"Error: {exc}")
-    _check_annotated_bam_target(pipeline_config.annotated_bam_path, bam_path, index_dir, output_dir)
-    if output_dir.exists() and not output_dir.is_dir():
-        sys.exit(f"Error: Output path exists and is not a directory: {output_dir}")
+    config_path = Path(args.config) if args.config else None
+    _validate_quant_io(
+        bam_path,
+        index_dir,
+        output_dir,
+        config_path=config_path,
+        annotated=pipeline_config.annotated_bam_path,
+        spill_dir=pipeline_config.scan.spill_dir,
+    )
 
     logging.info(f"[START] Loading index from {index_dir}")
     try:
@@ -144,17 +152,32 @@ def quant_command(args: argparse.Namespace) -> int:
     except OSError as exc:
         sys.exit(f"Error: {exc}")
 
-    # The tables are written before the optional annotated-BAM pass, so a failure there loses nothing
+    # The tables are written before the optional annotated-BAM pass, so a failure there loses nothing.
+    # Hold the exclusive output-directory lock from cleanup through table publication and any optional
+    # annotation pass so concurrent writers serialize cleanly and readers never observe mixed generations.
     try:
-        run_pipeline(
-            bam_path,
-            index,
-            config=pipeline_config,
-            before_annotated_bam=lambda result: write_quant_outputs(
-                result, index, output_dir, args
-            ),
-        )
-    except BamInputError as exc:
+        with contextlib.ExitStack() as lock_stack:
+            summary = None
+
+            def _publish_outputs(result) -> None:
+                nonlocal summary
+                lock_stack.enter_context(outputs.exclusive_lock(output_dir))
+                summary = write_quant_outputs(result, index, output_dir, args, _locked=True)
+
+            run_pipeline(
+                bam_path,
+                index,
+                config=pipeline_config,
+                before_annotated_bam=_publish_outputs,
+            )
+            if pipeline_config.annotated_bam_path is not None and summary is not None:
+                from .quant_writer import publish_summary
+
+                # The previous BAM survives a failed second pass. Only attest to this generation
+                # after the verified BAM has moved into place, while we still hold the writer lock.
+                summary["annotated_bam_published"] = True
+                publish_summary(output_dir / outputs.SUMMARY, summary)
+    except (BamInputError, outputs.OutputLockError, outputs.OutputConflictError) as exc:
         sys.exit(f"Error: {exc}")
     return 0
 
@@ -178,13 +201,100 @@ def _quant_paths(args: argparse.Namespace) -> tuple[Path, Path, Path]:
     return bam_path, index_dir, Path(args.output_dir)
 
 
-def _check_annotated_bam_target(
-    annotated, bam_path: Path, index_dir: Path, output_dir: Path
+def _index_entries(index_dir: Path) -> list[Path]:
+    """Every existing entry beneath *index_dir*, sorted for deterministic error messages."""
+    try:
+        return sorted(Path(index_dir).rglob("*"))
+    except OSError:
+        return []
+
+
+def _validate_quant_io(
+    bam_path: Path,
+    index_dir: Path,
+    output_dir: Path,
+    *,
+    config_path: Path | None = None,
+    annotated=None,
+    spill_dir: Path | None = None,
 ) -> None:
-    """Refuse, before the run, an annotated BAM the second pass could not write, or one that names a file this run
-    reads or writes: the input BAM, a file of the index, or a product of the output directory (:mod:`rigel.outputs`),
-    by path or through a link. That pass runs after the quantification, so the failure would otherwise come only at
-    the end, and over any of those files it would destroy it."""
+    """Validate all inputs and output destinations together before loading the index or cleaning any file."""
+    if output_dir.is_symlink() and not output_dir.exists():
+        sys.exit(f"Error: Output path is a broken symbolic link: {output_dir}")
+    if output_dir.exists() and not output_dir.is_dir():
+        sys.exit(f"Error: Output path exists and is not a directory: {output_dir}")
+    if output_dir.resolve().is_relative_to(index_dir.resolve()):
+        sys.exit(
+            f"Error: Output directory {output_dir} cannot be inside index directory {index_dir}"
+        )
+    if spill_dir is not None and spill_dir.exists() and not spill_dir.is_dir():
+        sys.exit(f"Error: --tmpdir {spill_dir} exists and is not a directory")
+
+    if spill_dir is not None:
+        try:
+            outputs.check_reserved_directory(output_dir, spill_dir)
+            if annotated is not None and spill_dir.resolve().is_relative_to(
+                outputs.destination_path(annotated)
+            ):
+                sys.exit(
+                    f"Error: --tmpdir {spill_dir} would create --annotated-bam {annotated} as a directory"
+                )
+        except outputs.OutputConflictError as exc:
+            sys.exit(f"Error: --tmpdir {spill_dir}: {exc}")
+
+    index_entries = _index_entries(index_dir)
+    for managed in [
+        output_dir / outputs.LOCK,
+        output_dir / outputs.PENDING,
+        *outputs.managed_paths(output_dir),
+    ]:
+        if outputs.paths_collide(managed, bam_path):
+            sys.exit(
+                f"Error: Output product {managed} collides with input BAM {bam_path}: "
+                "choose another output directory"
+            )
+        # Preserve replay from the run's own out/config.yaml; protect --config from colliding with any other output.
+        if (
+            config_path is not None
+            and not (
+                managed.name == outputs.CONFIG
+                and outputs.destination_path(config_path) == outputs.destination_path(managed)
+            )
+            and outputs.paths_collide(managed, config_path)
+        ):
+            sys.exit(
+                f"Error: Output product {managed} collides with --config {config_path}: "
+                "choose another output directory"
+            )
+        for entry in index_entries:
+            if outputs.paths_collide(managed, entry):
+                sys.exit(
+                    f"Error: Output product {managed} collides with index file {entry}: "
+                    "choose another output directory"
+                )
+
+    _check_annotated_bam_target(
+        annotated,
+        bam_path,
+        index_dir,
+        output_dir,
+        config_path=config_path,
+        index_entries=index_entries,
+    )
+
+
+def _check_annotated_bam_target(
+    annotated,
+    bam_path: Path,
+    index_dir: Path,
+    output_dir: Path,
+    *,
+    config_path: Path | None = None,
+    index_entries: list[Path] | None = None,
+) -> None:
+    """Refuse, before the run, an annotated BAM the second pass could not write, a final-component symlink, or one
+    that names a file this run reads or writes: the input BAM, the source ``--config``, a file of the index, or a
+    product of the output directory (:mod:`rigel.outputs`), by path or through a link."""
     from .pipeline import BamInputError, check_annotated_bam_path
 
     if annotated is None:
@@ -193,18 +303,57 @@ def _check_annotated_bam_target(
         check_annotated_bam_path(bam_path, annotated)
     except BamInputError as exc:
         sys.exit(f"Error: {exc}")
+    raw_target = str(annotated)
     target = Path(annotated)
-    if target.is_dir() or output_dir.resolve().is_relative_to(target.resolve()):
+    if target.name == outputs.LOCK:
+        sys.exit(f"Error: --annotated-bam {annotated} names a reserved run lock")
+    if target.name == outputs.PENDING:
+        sys.exit(f"Error: --annotated-bam {annotated} names a reserved mode journal")
+    try:
+        outputs.check_foreign_product(output_dir, target)
+    except outputs.OutputConflictError as exc:
+        sys.exit(f"Error: --annotated-bam {annotated}: {exc}")
+    target_dest = outputs.destination_path(target)
+    target_resolved = target.resolve()
+    out_resolved = output_dir.resolve()
+    idx_resolved = index_dir.resolve()
+    if (
+        raw_target.endswith(os.sep)
+        or (os.altsep and raw_target.endswith(os.altsep))
+        or target.name in ("", ".", "..")
+        or target.is_dir()
+        or out_resolved == target_dest
+        or out_resolved.is_relative_to(target_dest)
+        or out_resolved.is_relative_to(target_resolved)
+    ):
         sys.exit(f"Error: --annotated-bam {annotated} is a directory: name a file path")
-    for path in (*outputs.managed_paths(output_dir), *sorted(Path(index_dir).iterdir())):
-        if target.resolve() == path.resolve() or (
-            target.exists() and path.exists() and target.samefile(path)
-        ):
+    if target_dest.is_relative_to(idx_resolved) or target_resolved.is_relative_to(idx_resolved):
+        sys.exit(
+            f"Error: --annotated-bam {annotated} is inside {index_dir}, a file this run reads or writes: "
+            "name another path"
+        )
+    entries = _index_entries(index_dir) if index_entries is None else index_entries
+    protected = [
+        output_dir / outputs.LOCK,
+        output_dir / outputs.PENDING,
+        *outputs.managed_paths(output_dir),
+        *entries,
+    ]
+    if config_path is not None:
+        protected.append(config_path)
+    for path in protected:
+        if outputs.paths_collide(target, path):
             sys.exit(
                 f"Error: --annotated-bam {annotated} is {path}, a file this run reads or writes: name another path"
             )
-    target_dir = target.resolve().parent
-    if target_dir == output_dir.resolve() and not target_dir.exists():
+    if target.is_symlink():
+        sys.exit(
+            f"Error: --annotated-bam {annotated} is a symbolic link: name a concrete file path"
+        )
+    if target.exists() and not target.is_file():
+        sys.exit(f"Error: --annotated-bam {annotated} must be a regular file")
+    target_dir = target_dest.parent
+    if target_dir == out_resolved and not target_dir.exists():
         ancestor = target_dir.parent
         while not ancestor.exists() and ancestor != ancestor.parent:
             ancestor = ancestor.parent
@@ -249,7 +398,14 @@ def build_pipeline_config(args: argparse.Namespace) -> PipelineConfig:
 # ---------------------------------------------------------------------------
 
 
-def write_quant_outputs(result, index, output_dir: Path, args: argparse.Namespace) -> None:
+def write_quant_outputs(
+    result,
+    index,
+    output_dir: Path,
+    args: argparse.Namespace,
+    *,
+    _locked: bool = False,
+) -> dict:
     """``rigel quant``'s outputs (:func:`rigel.quant_writer.write_quant_outputs`), with the command and ``config.yaml``
     as this run's arguments resolved them."""
     from . import quant_writer
@@ -259,18 +415,20 @@ def write_quant_outputs(result, index, output_dir: Path, args: argparse.Namespac
         "arguments": _command_arguments(args, output_dir),
         "config_file": str(Path(args.config).resolve()) if args.config else None,
     }
-    quant_writer.write_quant_outputs(
+    published_config = output_dir / outputs.CONFIG
+    return quant_writer.write_quant_outputs(
         result,
         index,
         output_dir,
         tsv=args.tsv,
         command=command,
-        write_config=lambda path: write_config_yaml(path, args),
+        write_config=lambda path: write_config_yaml(path, args, published_path=published_config),
+        _locked=_locked,
     )
 
 
 def _command_arguments(args: argparse.Namespace, output_dir: Path) -> dict:
-    """The command's arguments: the three paths resolved, then every tunable option as the run resolved it."""
+    """The command's arguments: the paths normalized, then every tunable option as the run resolved it."""
     arguments: dict = {
         "bam_file": str(Path(args.bam_file).resolve()),
         "index_dir": str(Path(args.index_dir).resolve()),
@@ -278,20 +436,31 @@ def _command_arguments(args: argparse.Namespace, output_dir: Path) -> dict:
     }
     for dest in _OPTION_DESTS:
         val = getattr(args, dest)
-        if dest == "sj_strand_tag" and not isinstance(val, str):
+        if dest == "annotated_bam":
+            val = str(outputs.destination_path(val)) if val else None
+        elif dest == "tmpdir":
+            val = str(Path(val).resolve()) if val else None
+        elif dest == "sj_strand_tag" and not isinstance(val, str):
             val = list(val) if val else val
         arguments[dest] = val
     return arguments
 
 
-def write_config_yaml(config_yaml_path: Path, args: argparse.Namespace) -> None:
+def write_config_yaml(
+    config_yaml_path: Path,
+    args: argparse.Namespace,
+    *,
+    published_path: Path | None = None,
+) -> None:
     """Write a config.yaml that reproduces the run.
 
     The file uses the keys ``--config`` accepts, every path absolute, so a user can rerun it from any directory::
 
         rigel quant --config results/config.yaml
 
-    The junction-strand tag is the one the run read with, as the list the CLI takes.
+    For file destinations (``annotated_bam``) only parent directories are resolved so a saved path matches the
+    concrete directory entry replaced by atomic publication and never redirects replay through a leaf symlink.
+    The rerun comment uses *published_path* when staging through a temporary sibling.
     """
     import yaml
 
@@ -305,7 +474,9 @@ def write_config_yaml(config_yaml_path: Path, args: argparse.Namespace) -> None:
     quant: dict = {}
     for dest in _OPTION_DESTS:
         val = getattr(args, dest)
-        if dest in ("annotated_bam", "tmpdir"):
+        if dest == "annotated_bam":
+            val = str(outputs.destination_path(val)) if val else None
+        elif dest == "tmpdir":
             val = str(Path(val).resolve()) if val else None
         elif dest == "sj_strand_tag":
             tags = _cli_to_config(val, "sj_tag")
@@ -314,18 +485,19 @@ def write_config_yaml(config_yaml_path: Path, args: argparse.Namespace) -> None:
     data["quant"] = quant
     data["tsv"] = bool(args.tsv)
 
+    published = Path(published_path) if published_path is not None else Path(config_yaml_path)
     header = (
-        f"# Rigel run configuration\n"
+        f"{outputs.CONFIG_HEADER}"
         f"# Generated by {__version__} on {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
         f"#\n"
         f"# Rerun with:\n"
-        f"#   rigel quant --config {config_yaml_path.name}\n"
+        f"#   rigel quant --config {published.name}\n"
         f"# CLI arguments override values in this file.\n"
     )
     with open(config_yaml_path, "w") as f:
         f.write(header)
         yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False, allow_unicode=True)
-    logging.info(f"[DONE] Config written to {config_yaml_path}")
+    logging.info(f"[DONE] Config written to {published}")
 
 
 # ---------------------------------------------------------------------------
@@ -426,33 +598,59 @@ def sim_command(args: argparse.Namespace) -> int:
 
 def export_command(args: argparse.Namespace) -> int:
     """Run the ``rigel export`` subcommand — convert a complete run's tables to TSV or Parquet. Only the run's own
-    products are converted (:mod:`rigel.outputs`), each published whole; the next ``rigel quant`` in the directory
-    removes them with its other products, so an export never outlives the run it was made from."""
+    products are converted (:mod:`rigel.outputs`), each published whole under a shared lock on *output_dir* so export
+    always reads one consistent generation; the next ``rigel quant`` in the directory removes them with its other
+    products, so an export never outlives the run it was made from."""
     import pandas as pd
 
     output_dir = Path(args.output_dir)
     fmt = args.format
-    if not outputs.is_complete(output_dir):
+    if not output_dir.is_dir():
         logging.error(
             f"{output_dir} holds no complete run (no {outputs.SUMMARY}): nothing to export"
         )
         return 1
-    feather_files = [
-        p for p in (outputs.table_path(output_dir, n) for n in outputs.TABLES) if p.is_file()
-    ]
-
-    for fpath in feather_files:
-        df = pd.read_feather(str(fpath))
-        if fmt == "tsv":
-            out = fpath.with_suffix(".tsv")
-            outputs.publish(out, lambda p: df.to_csv(str(p), sep="\t", index=False))
-        else:
-            out = fpath.with_suffix(".parquet")
-            outputs.publish(
-                out,
-                lambda p: df.to_parquet(str(p), compression=outputs.TABLE_COMPRESSION, index=False),
-            )
-        logging.info(f"  {fpath.name} -> {out.name}")
+    try:
+        with outputs.shared_lock(output_dir):
+            if not outputs.is_complete(output_dir):
+                logging.error(
+                    f"{output_dir} holds no complete run (no {outputs.SUMMARY}): nothing to export"
+                )
+                return 1
+            summary = json.loads((output_dir / outputs.SUMMARY).read_text(encoding="utf-8"))
+            if not isinstance(summary, dict):
+                raise ValueError(f"Invalid run summary in {output_dir}")
+            modes = outputs.saved_modes(summary)
+            feather_files = []
+            for name in outputs.TABLES:
+                table = outputs.table_path(output_dir, name)
+                if name == outputs.LOCUS_STATS and not table.exists() and not table.is_symlink():
+                    continue
+                if not outputs.regular_file(table):
+                    raise ValueError(f"Missing or non-regular quantification table {table}")
+                feather_files.append(table)
+            for fpath in feather_files:
+                df = pd.read_feather(str(fpath))
+                if fmt == "tsv":
+                    out = fpath.with_suffix(".tsv")
+                    outputs.publish(
+                        out,
+                        lambda p: df.to_csv(str(p), sep="\t", index=False),
+                        prior_mode=modes.get(out.name),
+                    )
+                else:
+                    out = fpath.with_suffix(".parquet")
+                    outputs.publish(
+                        out,
+                        lambda p: df.to_parquet(
+                            str(p), compression=outputs.TABLE_COMPRESSION, index=False
+                        ),
+                        prior_mode=modes.get(out.name),
+                    )
+                logging.info(f"  {fpath.name} -> {out.name}")
+    except (OSError, ValueError) as exc:
+        logging.error(f"{exc}")
+        return 1
 
     logging.info(f"[DONE] Exported {len(feather_files)} file(s) to {fmt}")
     return 0
@@ -586,8 +784,10 @@ def _cli_to_config(val: object, transform: str) -> object:
             raise TypeError(f"a path must be a string; got {val!r}")
         return Path(val)
     if transform == "gib_to_bytes":
-        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+        if type(val) not in (int, float) or (isinstance(val, float) and not math.isfinite(val)):
             raise TypeError(f"a size in GiB must be a finite number; got {val!r}")
+        if abs(val) >= (sys.maxsize + 1) // 1024**3:
+            raise ValueError("a scan buffer size must fit in the platform's byte count")
         size = int(val * 1024**3)  # GiB → bytes
         if val < 0 or (val > 0 and size == 0):
             # 0 is a setting of its own (no spilling); a size that rounds to it would switch spilling off unasked
@@ -629,6 +829,18 @@ def resolve_quant_args(args: argparse.Namespace) -> None:
     """
     defaults = build_quant_defaults()
     yaml_config = _read_config_file(args.config, defaults) if args.config else {}
+    # Replaying to a new directory must not silently redirect a different sample into
+    # the original run's absolute BAM destination, even when it lives outside that run.
+    if (
+        args.annotated_bam is None
+        and yaml_config.get("annotated_bam")
+        and args.output_dir
+        and yaml_config.get("output_dir")
+        and Path(args.output_dir).resolve() != Path(yaml_config["output_dir"]).resolve()
+    ):
+        raise ValueError(
+            "Changing the configured output directory requires an explicit --annotated-bam destination"
+        )
     for key, default_val in {**_CONFIG_FILE_KEYS, **defaults}.items():
         if getattr(args, key) is None:
             yaml_val = yaml_config.get(key)
@@ -676,10 +888,25 @@ def _read_config_file(config_path, defaults: dict, block: str = "quant") -> dict
     neither an option nor, for ``quant``, one of ``_CONFIG_FILE_KEYS`` refused."""
     import yaml
 
+    class ConfigLoader(yaml.SafeLoader):
+        def construct_mapping(self, node, deep=False):
+            seen = set()
+            for key, _ in node.value:
+                if isinstance(key, yaml.ScalarNode) and key.tag != "tag:yaml.org,2002:merge":
+                    name = key.value.replace("-", "_")
+                    if name in seen:
+                        raise ValueError(
+                            f"{config_path}: duplicate key {name!r} on line {key.start_mark.line + 1}"
+                        )
+                    seen.add(name)
+            return super().construct_mapping(node, deep=deep)
+
     with open(config_path) as fh:
         text = fh.read()
     try:
-        raw = yaml.safe_load(text) or {}
+        raw = yaml.load(text, Loader=ConfigLoader)
+        if raw is None:
+            raw = {}
     except yaml.YAMLError as exc:
         raise ValueError(f"{config_path} is not valid YAML: {exc}") from exc
     if not isinstance(raw, dict):

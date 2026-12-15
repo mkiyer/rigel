@@ -346,6 +346,10 @@ private:
     FragIdIndex row_of_;  // frag_id -> annotation row
     JudgeScratch judge_;
     PairLedger ledger_;
+    RecordCounts record_counts_;
+    int64_t n_nm_conflicting_ = 0;
+    int64_t n_unique_unspliced_mismatches_ = 0;
+    int64_t n_unique_unspliced_bases_ = 0;
     int64_t n_records_read_ = 0;
     int64_t n_records_written_ = 0;
 };
@@ -417,7 +421,7 @@ nb::dict AnnotationPass::run() {
         if (!dup) throw std::bad_alloc();
         raw_.push_back(std::move(dup));
         // The scan's own parser, so the annotated BAM sees the evidence the scan saw
-        records_.push_back(parser_.parse(b.get(), nullptr));
+        records_.push_back(parser_.parse(b.get(), &record_counts_));
     }
     if (read_ret < -1) throw read_error(bam_path_, read_ret, n_records_read_);
     if (runs.open()) close_pair();
@@ -425,6 +429,11 @@ nb::dict AnnotationPass::run() {
 
     nb::dict summary;
     ledger_.export_to(summary);
+    summary["n_nm_tag_missing"] = record_counts_.nm_tag.missing;
+    summary["n_nm_tag_invalid"] = record_counts_.nm_tag.invalid;
+    summary["n_nm_conflicting"] = n_nm_conflicting_;
+    summary["n_unique_unspliced_mismatches"] = n_unique_unspliced_mismatches_;
+    summary["n_unique_unspliced_bases"] = n_unique_unspliced_bases_;
     summary["n_records_written"] = n_records_written_;
     return summary;
 }
@@ -447,6 +456,7 @@ void AnnotationPass::close_pair() {
 void AnnotationPass::write_template() {
     const TemplateJudgment judgment = judge_template(records_, frag_id_, name_hash_, include_multimap_, resolver_,
                                                      scratch_, judge_, ledger_);
+    n_nm_conflicting_ += judgment.hits.n_nm_conflicting;
     if (judgment.placed()) write_placed(judgment);
     else if (judgment.outcome == PAIR_EXCLUDED_BY_OPTION) write_unplaced(AF_MULTIMAPPER_DROP, ".");
     else write_unplaced(AF_UNRESOLVED, withheld_label(judgment.outcome));
@@ -487,6 +497,10 @@ void AnnotationPass::write_placed(const TemplateJudgment& judgment) {
         AssembledFragment frag;
         ResolvedFragment resolved;
         resolve_hit(hit, resolver_, scratch_, frag, resolved);
+        if (judgment.n_usable == 1 && frag.introns.empty()) {
+            n_unique_unspliced_mismatches_ += frag.nm;
+            n_unique_unspliced_bases_ += frag.aligned_with_nm;
+        }
         bool primary = judgment.n_usable == 1;
         if (!primary && annotated && tags.transcript_index >= 0)
             primary = std::find(resolved.t_inds.begin(), resolved.t_inds.end(), tags.transcript_index) !=

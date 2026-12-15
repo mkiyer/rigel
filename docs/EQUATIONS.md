@@ -909,187 +909,166 @@ efficiency is (§14), so the fit and the lengths it feeds state one model. What 
 across the genome, so an object's gDNA density after capture, over the density of the uncaptured background, is its
 capture efficiency. An object `o` is a region (its contained fragments) or a boundary (its crossing fragments), with
 calibration's gDNA count `k_o`, gDNA opportunity `S_o`, unspliced fragments `m_o` and log-composition variance
-`v_o = Var(log f_g)`. The reader fits one law to the library, tests whether the library needs it, reads each object
-against it and tempers every reading by two library weights. Gate: `tests/calibration/test_capture_efficiency.py`.
+`v_o = Var(log f_g)`. The reader fits one two-component law to the library, tests whether the library needs it, reads
+each object against it, and tempers every departure by one library weight. Gate:
+`tests/calibration/test_capture_efficiency.py`.
 
-*Training pairs and deconvolution variance scaling* (`effective_counts`). Approximating the total variance of `k_o`
-as Poisson sampling plus multiplicative deconvolution noise, `Var(k_o) ≈ k_o + k_o² v_o`, gives the Fisher
-information attenuation factor
-
-    r_o = 1 / (1 + max(k_o, 1) · v_o)    (m_o > 0, 0 ≤ v_o < ∞),        r_o = 1    (m_o = k_o = 0)
-    (k̃_o, S̃_o) = (r_o k_o, r_o S_o)
-
-preserving the empirical rate `k̃_o / S̃_o = k_o / S_o` while shrinking the effective exposure of uncertain objects;
-unidentifiable slots (`v_o` non-finite or negative), slots whose count exceeds their own observation (`k_o > m_o`:
-calibration books a share of what it observed) and slots with `S̃_o ≤ opportunity_floor` are excluded. The law
-trains on the genic regions at weight `ω_o = 1` and on the boundaries with a genic flank at
+*Supported counts and sufficient statistics* (`effective_counts`, `_merge_rows`). The law trains and reads on the raw,
+unattenuated `(k_o, S_o)` of every supported object: a genuinely empty observation (`m_o = k_o = 0`) with
+`S_o > opportunity_floor` measures zero regardless of `v_o`, and a positive observation (`m_o > 0`, finite) requires
+finite non-negative `v_o` and `k_o ≤ m_o` (calibration books a share of what it observed). Any invalid, non-finite,
+negative, inconsistent or sub-floor entry maps to `(0, 0)` and stays excluded from both training and readout; `v_o`
+decides validity only and no longer attenuates `(k_o, S_o)` (shrunk pairs are not a count likelihood, issue #123). The
+law trains on genic regions at weight `ω_o = 1` and on boundaries with a genic flank at
 `ω_b = clip(M_b / S_b, 0, 1)`, `M_b` the boundary's conserved gDNA share (`gdna_boundary_conserved_len`, above) and
-`S_b` its crossing opportunity. Rows with the same `(k̃, S̃)` are one row at their summed weight, the likelihood's
-sufficient statistic (`_merge_rows`). With fewer than two rows, `Σ ω k̃ < ½` or no opportunity, no capture is read.
-*Assumptions*: deconvolution uncertainty adds independent multiplicative variance `v_o`, an empty observation
-(`m_o = 0`) measures zero gDNA without composition ambiguity, and training only on genic objects decouples the reader
-from intergenic sequence (which may hold unannotated RNA or be absent).
+`S_b` its crossing opportunity. Rows with identical `(k, S)` merge at their summed weight (`_merge_rows`), the exact
+sufficient statistic for the likelihood and the linear-weight Vuong statistics below. With fewer than two rows,
+`Σ ω k < ½` or `Σ ω S ≤ opportunity_floor`, no capture is read. *Assumptions*: an empty observation (`m_o = 0`)
+measures zero gDNA without composition ambiguity, and training only on genic objects decouples the reader from
+intergenic sequence (which may hold unannotated RNA or be absent).
 
-*The two-regime likelihood* (`_fit_law`). Write `NB(k; λ, s)` for the negative binomial of mean `λ` and size `s` at
-real `k ≥ 0`, the Poisson at `s = ∞`:
+*Fractional-count likelihoods* (`native.negbin_rows`, `native.negbin_profile`). Calibration's counts `k ≥ 0` are real
+(deconvolved fractions). Write `NB_cont(k; λ, s)` for the continuous gamma continuation of the negative binomial of
+mean `λ` and size `s = 1/φ` (Poisson at `s = ∞`, `φ = 0`),
 
-    log NB(k; λ, s) = log Γ(k + s) − log Γ(s) − log Γ(k + 1) − s log(1 + λ/s) + k [log λ − log s − log(1 + λ/s)]
+    log NB_cont(k; λ, s) = log Γ(k + s) − log Γ(s) − log Γ(k + 1) − s log(1 + λ/s) + k [log λ − log s − log(1 + λ/s)]
 
-An object is uncaptured or captured:
+and `NB_int(k; λ, s)` for the Jensen linear interpolation in `k` between the two bracketing integers `⌊k⌋` and `⌊k⌋ + 1`:
 
-    A_o = NB(k̃_o; ρ S̃_o, s)                         the background: one rate ρ, size s ≥ 1
-    B_o = Σ_m q_m NB(k̃_o; ρ c_m S̃_o, a)             captured: levels c_m, as folds over the background, at weights q_m
-    ℓ   = Σ_o ω_o log[ (1 − π) A_o + π B_o ]         π the captured regime's share
+    log NB_int(k; λ, s) = (1 − {k}) log NB(⌊k⌋; λ, s) + {k} log NB(⌊k⌋ + 1; λ, s),        {k} = k − ⌊k⌋
 
-The background is a Gamma–Poisson: an uncaptured object's rate scatters about `ρ` as a Gamma of shape `s`, and
-`s ≥ 1` holds that Gamma unimodal, with no pole at zero. A background free to pile up at zero would take the empty
-objects of a sparse library and leave the captured regime every object that holds a fragment. The captured levels
-are `M = CONSTANTS.landscape.capture_level_grid_points` points on a log grid (`_levels`):
+Both agree on every integer `k` and share the exact same score in `log λ` (which is linear in `k`). The law fit and
+the library test evaluate `NB_int` (`interp_k = True`) so fractional observations enter as convex combinations of
+integer-count log-likelihoods. Interpolation preserves the rate score at fixed dispersion. It can change the
+dispersion estimate. The object readout evaluates `NB_cont` (`interp_k = False`). The log mass is strictly concave
+in `k` for `s > 1`, affine at `s = 1` and convex for `s < 1`. For unequal component sizes the interpolation chords
+can change relative evidence at fractional counts. Both native kernels
+require `interp_k` explicitly at every call site.
 
-    σ = √log(1 + 1/s)   (0 at s = ∞),        top = max( e, max_{k̃_o ≥ ½} k̃_o / (ρ S̃_o) ),        lo = max( log(top)/M, σ )
-    log c_m evenly spaced on [ lo, max(lo + 1, log top) ],        a = 1/δ²,   δ the grid's step
+*The two-component negative-binomial law* (`_fit_law`, `_run_ecm`). An object is uncaptured or captured:
 
-`σ` is the log-scale spread of the background's Gamma, so the grid runs from just above the background's own spread to
-the largest fold any counted object shows. Each level is a Gamma kernel of shape `a` about `c_m`: a captured object's
-fold `x` is `Gamma(a, mean c_m)` and its count `Poisson(ρ S̃ x)`, which is `NB(·; ρ c_m S̃, a)`. The kernel's
-coefficient of variation is `δ`, one grid step. *Assumptions*: uncaptured objects share one gDNA rate up to a unimodal
-Gamma scatter, and capture only enriches, so every captured level lies above the background's spread.
+    A_o = NB_int(k_o; ρ S_o, 1/φ_bg),           0 ≤ φ_bg ≤ 1
+    B_o = NB_int(k_o; ρ_c S_o, 1/φ_c),          ρ_c > e^σ ρ,   φ_bg ≤ φ_c ≤ φ_max
+    ℓ   = Σ_o ω_o log[ (1 − π) A_o + π B_o ],   σ = √log(1 + φ_bg)
 
-*The EM's steps* (`_fit_law`). Let `ρ_low` be the one-sided rate of the training rows (§7), or their pooled rate
-`Σ ω k̃ / Σ ω S̃` where the one-sided rate is not informative. The background starts at the fit of step 5 on the rows a
-background at `ρ_low` could have produced, `k̃ ≤ e · max(1, ρ_low S̃)`. Where those rows hold under half a fragment it
-starts at size 1 and at the rate of the lower half of the exposure, where capture is least (the rows in order of
-density up to half of `Σ ω S̃`), or at `ρ_low` where that half holds under half a fragment. With no positive rate no
-capture is read. The mixture starts uniform. Each step, in order:
+The background is a unimodal Gamma–Poisson (`s_bg = 1/φ_bg ≥ 1`, no pole at zero, so it cannot absorb empty objects
+and call every positive count captured). The captured rate `ρ_c` is held strictly above the background's own log-scale
+spread `e^σ ρ`, and its dispersion is bounded by `φ_bg ≤ φ_c ≤ φ_max = exp(capture_background_max_log_dispersion)`.
+*Domain assumption*: a captured object's gDNA density is its template level times its capture efficiency, so the
+captured component scatters at least as much as the background (`φ_c ≥ φ_bg`, i.e. `captured_size ≤ background_size`).
+Where capture is tighter than the background's regional scatter (such as saturating baits), the fitted anchor drops
+and efficiencies read high (`MANUAL.md`, Known limitations); a proposed future bound is `φ_c ≥ φ_bg · ρ / ρ_c`.
+For the integer-count NB ratio R of captured to background mass at positive opportunity S, the sign of
+R(k+1) − R(k) equals the sign of
 
-    1. lay the grid from (ρ, s);      d_o = log B_o − log A_o
-    2. π ← argmax_{π ∈ [0, 1]}  Σ_o ω_o log[ (1 − π) + π e^{d_o} ]                         (`native.captured_share`)
-    3. ℓ ← Σ_o ω_o log[ (1 − π) A_o + π B_o ];      stop by the rule below
-    4. γ_o = π B_o / [ (1 − π) A_o + π B_o ],        p_om = q_m NB(k̃_o; ρ c_m S̃_o, a) / B_o
-       q_m ← Σ_o ω_o γ_o p_om / Σ_o ω_o γ_o
-    5. (ρ, s) ← argmax_{ρ, s ≥ 1}  Σ_o ω_o (1 − γ_o) log NB(k̃_o; ρ S̃_o, s)                     (`_fit_background`)
+    (ρ_c − ρ) + ρ_c ρ S (φ_bg − φ_c) + k (ρ_c φ_c − ρ φ_bg).
 
-Step 2 maximises the captured share exactly at every step. Its objective is concave in `π` with score
-`Σ_o ω_o (e^{d_o} − 1) / ((1 − π) + π e^{d_o})`, decreasing in `π`: the share is 0 where the score is not positive at
-0, 1 where it is not negative at 1, and otherwise the score's root, closed to adjacent floats by Newton steps on the
-score, each kept inside the bracket the signs so far give and halving it where a step would leave it or shrink it too
-slowly. A share of 0 ends the fit, and no capture is read: no object departs from the background. Step 4 is the EM
-update of the mixture weights, each object entering at its responsibility `γ_o p_om`. Step 5 is the weighted
-maximum-likelihood negative binomial of the objects' uncaptured parts; it holds the captured levels' rates fixed, and
-the next step lays the grid again from the new `(ρ, s)`.
+The proposed bound keeps the coefficient of k nonnegative. Over the newly admitted interval
+`φ_bg · ρ / ρ_c ≤ φ_c ≤ φ_bg` the entire expression is nonnegative. Above that interval the constant term may
+be negative at large S. The final object reading includes additional guards.
 
-*The background's fit* (`_fit_background`). At weights `w_o`, with dispersion `φ = 1/s` and `μ_o = ρ S̃_o`, the
-log-likelihood's score and curvature in `log ρ` are
+*Single-start initialisation and monotone ECM* (`_fit_law`, `_half_rows`, `_run_ecm`). The law starts from one
+deterministic continuous weighted split of the merged rows (replacing the 64-level grid and two-start heuristics):
+- Let `ρ_low` be the weighted one-sided Poisson rate of the training rows (`_weighted_one_sided_rate`, §7) and `ρ_pool = Σ ω k / Σ ω S`.
+- The lower half of exposure (`_half_rows` on `rate = k / S` weighted by `ω S`) is linearly tapered by
+  `(1 − rate / ρ_pool)_+`, applying Jensen's inequality `ρ_bg < ρ_pool < ρ_c` continuously without a hard split. Near
+  a crossing rate `r*`, rows within a `√ε` log-rate window share a continuous clipped linear allocation preserving
+  exact half-mass so adjacent floating-point inputs do not jump across equal-rate unequal-exposure rows. When the
+  tapered lower-half count `k_lo` lies below `half_fragment = CONSTANTS.calibration.background_rate_shape`, its fitted
+  `(ρ, φ)` blends linearly with `(ρ_low, 0)` by `k_lo / half_fragment`.
+- The upper half of counted mass `ω · min(k / half_fragment, 1)` is tapered by `(1 − e · ρ_0 / rate)_+` (the 1-nat
+  start heuristic above the initial background `ρ_0`), blending continuously into positive rows when elevated mass is
+  below `half_fragment`.
 
-    ∂ℓ/∂log ρ = Σ_o w_o [ k̃_o − (k̃_o + s) μ_o / (s + μ_o) ],        ∂²ℓ/∂(log ρ)² = −Σ_o w_o (k̃_o + s) s μ_o / (s + μ_o)²
+Each ECM step updates `π`, `(ρ, φ_bg)` and `(ρ_c, φ_c)` in turn, accepting each conditional M-step only when it does
+not decrease the exact mixture log-likelihood `ℓ`, and carrying accepted log-likelihoods and responsibilities forward
+to the next step:
 
-At each `φ` the rate is the root of the score in `log ρ`, from the pooled rate `Σ w k̃ / Σ w S̃`, which is the answer
-at `φ = 0`. The score falls as the rate rises, so the root is bracketed by the score's sign: until both sides are
-known a Newton step is held to a reach that doubles from one unit of `log ρ`, and after that a step that would leave
-the bracket bisects it. It ends after `CONSTANTS.landscape.capture_background_newton_steps` steps or once a step is
-below `capture_background_newton_tol`. The dispersion maximises the profile likelihood on `log φ` over `[φ_lo, φ_hi]`:
+    1. π ← argmax_{π ∈ [0, 1]}  Σ_o ω_o log[ (1 − π) + π e^{log B_o − log A_o} ]        (`native.captured_share`)
+    2. stop if π ≤ mass_floor, or if t ≥ 2 and |ℓ_t − ℓ_{t−1}| ≤ τ · max(|ℓ_t|, 1)
+    3. (ρ, φ_bg) ← profile MLE on w_bg = ω (1 − γ),  φ_bg ∈ [0, min(1, φ_c)],  keeping ρ e^{σ(φ_bg)} < ρ_c
+    4. (ρ_c, φ_c) ← profile MLE on w_cap = ω γ,      φ_c ∈ [φ_bg, φ_max],      with ρ_c ≥ nextafter(e^σ ρ, ∞)
 
-    φ_mom = ( Σ_o w_o [ (k̃_o − μ_o)² − k̃_o ] / Σ_o w_o μ_o² )₊   at the Poisson rate
-    φ_lo  = min( background_fit_tolerance, ½ φ_hi )
-    φ_hi  = min( φ_cap, bracket_headroom · max(φ_mom, φ_now) )        the mixture's background, φ_cap = 1
-    φ_hi  = φ_cap = exp(capture_background_max_log_dispersion)        the free background of the library test
+The profiled values in steps 3 and 4 are proposals. The background update rejects infeasible rates and the
+captured update projects the rate onto its feasible range. The likelihood acceptance check prevents a decrease
+in `ℓ` without guaranteeing an exact constrained maximum. The stop tolerance is `τ = CONSTANTS.landscape.capture_fit_tolerance = 1e-8` and the step budget is
+`capture_fit_max_steps = 1024` (1 to 158 steps observed across 82 simulated and 16 real libraries); reaching the budget
+logs a warning and publishes `converged = False`.
 
-`φ_now` is the dispersion the fit starts from, and `φ_cap = 1` holds the Gamma unimodal (`s ≥ 1`). The mixture's
-background is one step of an EM that moves it a little at a time, and is searched by golden section inside its
-bracket: with no excess over the Poisson and a Poisson start (`φ_hi = 0`) it is the Poisson, `s = ∞`. The free
-background is fitted once, as the library test's rival, and the moment is no bound on it: one object of large
-opportunity makes `φ_mom` zero while a dispersed background fits far better than the Poisson, and the profile can fall
-before it rises. Its profile is read on a log grid of step `capture_background_scan_step` over the whole range and
-searched by golden section about the best cell
-(`test_a_dispersed_background_that_fits_better_wins_the_library_test`). Either fit keeps the best of the Poisson, the
-search's optimum, `min(φ_cap, φ_mom)` and `φ_hi`.
+*Adaptive profile MLE for `(ρ, φ)`* (`_fit_nb_2nb`, `native.negbin_profile`). At any `φ = 1/s` and weights `w_o`, the
+score and curvature in `log ρ` are
 
-*The stop rule.* The EM stops at the first step `t ≥ 2` with
+    ∂ℓ/∂log ρ = Σ_o w_o [ k_o − (k_o + s) μ_o / (s + μ_o) ],        ∂²ℓ/∂(log ρ)² = −Σ_o w_o (k_o + s) s μ_o / (s + μ_o)²
 
-    |ℓ_t − ℓ_{t−1}| ≤ τ · max(|ℓ_t|, 1),        τ = CONSTANTS.landscape.capture_fit_tolerance
+solved from `ρ_pool` by bracketed Newton steps (`capture_background_newton_steps`, `capture_background_newton_tol`),
+flooring only the per-object mean `λ_o = max(ρ S_o, rate_log_floor)`. Over `φ ∈ [φ_lo, φ_hi]`, when `φ_lo = 0` the
+search floor adapts to the natural Fisher-information scale at `φ → 0+` (`min(1 / (μ_max √Σ w (μ/μ_max)²), 1 / max(μ_max, 1), φ_hi) · e^{-step}`)
+and injects the exact Jensen-adjusted Dean–Lawless moment probe
 
-`capture_fit_max_steps` is a budget and not the stop: a fit that reaches it is used as it stands, logged, and
-published as not converged.
+    φ_mom = ( Σ_o w_o [ (k_o − μ_o)² − k_o + {k_o}(1 − {k_o}) ] / Σ_o w_o μ_o² )₊
 
-*The library test* (`_two_regimes`). The rival to the two regimes is one negative binomial of free dispersion,
-`ℓ₁ = max_{ρ, s} Σ_o ω_o log NB(k̃_o; ρ S̃_o, s)`. Two regimes are read only if
+before scanning a log grid spaced by `capture_background_scan_step`, stepping left if the optimum sits at the grid's
+lower edge above `φ_lo`, and refining the winning bracket on `log φ` by golden section to width
+`√background_fit_tolerance · max(u_hi − u_lo, 1)`. This eliminates any blind spot at small dispersion `φ ∈ (0, 10⁻⁴)`
+while using zero magic literals.
 
-    ℓ − ℓ₁ > ½ (1 + P) log max(N, 2),        N = Σ_o ω_o,        P = exp( −Σ_m q_m log q_m )
+*The library test and identifiability guard* (`_two_regimes`). The rival to the two regimes is one freely dispersed
+negative binomial fitted on the same merged rows (`ℓ_0 = max_{ρ, 0 ≤ φ ≤ φ_max} Σ_o ω_o log NB_int(k_o; ρ S_o, 1/φ)`).
+Write `W = Σ_o ω_o`, `δ_{0,o} = ℓ_{1,o} − ℓ_{0,o}`, `δ_{b,o} = ℓ_{1,o} − log A_o`, and restrict positive background-vs-mixture
+share evidence to elevated objects (`k_o > e^σ ρ S_o`): `δ_{b,elev,o} = δ_{b,o}` where elevated and `min(δ_{b,o}, 0)`
+otherwise. Two regimes are accepted iff all three conditions hold:
 
-The right side is the BIC penalty of what two regimes add to one background: one parameter for the share and one for
-each level the mixture uses, counted as its perplexity `P`. Otherwise every efficiency is exactly 1. *Assumption*:
-uncaptured gDNA, however uneven, is one Gamma–Poisson, and a mixture's perplexity counts its levels as BIC counts free
-parameters.
+    Δℓ = Σ_o ω_o δ_{0,o} > 1.5 log max(W, 2)                                          (3-df Schwarz BIC)
+    min( Z_Vuong, Z_elev ) > √(3 log max(W, 2)),     Z(δ) = Σ ω δ / √(Σ ω δ²)         (dual self-normalised Vuong)
+    Σ_o ω_o (1 − γ_o) k_o ≥ ½   and   fold = ρ_c / ρ < ∞                              (measurable uncaptured background)
 
-*The object's reading* (`_read`). The readout takes each object's raw `(k_o, S_o)`, unattenuated: every genic region,
-and every boundary with a genic flank, above `opportunity_floor` with finite non-negative `v_o` or `m_o = k_o = 0`.
-With `μ_o = ρ S_o`, an object with `k_o ≤ e^σ μ_o`, inside the background's own spread, reads exactly 1, and so does
-one with no opportunity. Otherwise
+At fixed fitted scores, the magnitude of one row's direct contribution to the standardised statistic is bounded
+by `√ω`. For a group of objects the bound becomes `√(Σ ω)` over that group. Repeats can span multiple objects,
+and refitting can change the scores of other objects. Assess their influence with leave-out checks (issue #121).
+`Z_elev` prevents a diffuse improvement over un-elevated counts from passing without sustained support on elevated
+objects. Otherwise every efficiency is exact `1`.
 
-    log a_o = max( log NB(k_o; μ_o, s),  log Pois(k_o; e^σ μ_o) )          the background's side, composite
-    log b_o = log Σ_m q_m NB(k_o; c_m μ_o, a)                              the captured mixture
+*The object's reading* (`_read`). On every supported genic region and every supported boundary with a genic flank, an
+object inside the background's own spread (`k_o ≤ e^σ ρ S_o`) or with `S_o ≤ opportunity_floor` reads exact `1`.
+Otherwise, with `μ_o = ρ S_o`, `a_c = 1/φ_c` (`∞` at `φ_c = 0`) and continuous `NB_cont` (`interp_k = False`):
+
+    log a_o = max( log NB_cont(k_o; μ_o, 1/φ_bg),  log Pois_cont(k_o; e^σ μ_o) )      composite background ceiling
+    log b_o = log NB_cont(k_o; ρ_c S_o, a_c)                                          captured component
     g_o     = (log b_o − log a_o)₊
-    t_o     = π (1 − e^{−g_o}) / [ (1 − π) e^{−g_o} + π ]                  the weight toward capture
-    log ĉ_o = Σ_m p_om · max( ψ(a + k_o) − log(a/c_m + μ_o), 0 )           its own captured level
-    c_o     = exp( t_o · log ĉ_o )
+    t_o     = π (1 − e^{−g_o}) / [ (1 − π) e^{−g_o} + π ]                             evidence weight toward capture
+    c_cap,o = (a_c + k_o) / (a_c / fold + μ_o)    (fold when a_c = ∞)                 captured arithmetic posterior mean
+    c_o     = 1 + t_o · (c_cap,o − 1)₊
 
-- *The composite background.* The background's side is the better of the fitted negative binomial and a Poisson at
-  the object's own level held inside the background's spread, `min(k_o/μ_o, e^σ) · μ_o`, which past the spread is its
-  top. An object the background's own scatter reaches is never read as captured.
-- *The weight.* The object keeps the uncaptured level with weight `1 − t_o = 1 / (1 + π (b_o/a_o − 1)₊)`. With
-  `γ_o = π b_o / ((1 − π) a_o + π b_o)` the posterior probability that the object is captured,
-  `t_o = (γ_o − π) / (1 − π)` for `π < 1`: what its own count added to the prior share, on `[0, 1]`. So `t_o = 0`
-  while the background explains the count at least as well as capture does (`g_o = 0`), `t_o → 1` as `g_o` grows,
-  and `c_o` is continuous in `k_o` with no threshold constant.
-- *The level.* Under kernel `m` the object's fold `x` has prior `Gamma(a, mean c_m)` and `k_o | x ~ Poisson(μ_o x)`,
-  so `x | k_o ~ Gamma(a + k_o, rate a/c_m + μ_o)` and `E[log x | k_o] = ψ(a + k_o) − log(a/c_m + μ_o)`, `ψ` the
-  digamma function. Each kernel's mean is held at or above the background (`≥ 0`) and the kernels are averaged at the
-  object's posterior over them, `p_om`. The mean is the log's: the weights act on the log, and efficiencies multiply
-  into yields.
+- *Composite background.* Taking the better of the fitted background NB and a Poisson at the top of its spread `e^σ μ_o`
+  ensures no count inside the background's own scatter departs from `1`.
+- *Strict monotonicity.* `t_o = (γ_o − π) / (1 − π)` rises continuously from `0` (where `g_o = 0`) to `1` with no
+  threshold constant; `c_cap,o` is the Gamma–Poisson arithmetic posterior mean `E[x | k_o]` under
+  `x ~ Gamma(a_c, mean = fold)`, `k_o | x ~ Poisson(μ_o x)`, giving a strictly non-decreasing reading in `k_o`.
 
-*The library weights* (`_visibility_weight`, `_rna_share`). Every departure is raised to one power `w` in `[0, 1]`
-(`gdna_capture_weight`), the product of two library readings:
+*The library weight and saturated level* (`_library_weights`, `_weighted_median`). On resolved exons (`exon & resolved`)
+carrying RNA `n_r = (m_r − k_r)_+`, let
 
-    k_typ = exp( Σ_{r genic} m_r log(1 + k_r) / Σ_{r genic} m_r ) − 1
-    w_vis = P(Pois(k_typ) ≥ 2) = 1 − (1 + k_typ) e^{−k_typ}
-    κ     = Σ_{r exon} n_r (1 − 1/c_r)₊ / Σ_{r exon} n_r,          n_r = (m_r − k_r)₊
-    w     = w_vis · min(1, κ / (1 − κ))
+    a_r = n_r (1 − 1 / c_r)₊,      A = Σ_r a_r,      T = Σ_r n_r,      D = Σ_r a_r · clip(k_r − 1, 0, 1)
+    w_vis = D / A,                 κ = A / T,        w = D / max(A, T − A) = w_vis · min(1, κ / (1 − κ))
 
-Both sums run over the regions the readout supports. An object the reader rejects (a variance that is not finite, a
-count above its observation, no opportunity) reads 1 and enters neither sum, so it moves no other object
-(`test_a_rejected_observation_moves_no_published_number`).
+- `w_vis = D / A` is the captured-RNA-weighted share of claimed exons showing at least two gDNA fragments (`k ≥ 2`
+  weights `1`, `k ≤ 1` weights `0`, linear between), measuring gDNA visibility strictly where capture is claimed rather
+  than across the whole genome (so one extreme repeat intron cannot carry visibility).
+- `min(1, κ / (1 − κ))` is the exon RNA-share odds, held at `1`: a library where claimed capture accounts for at least
+  half of exon RNA (`κ ≥ ½`) is read in full, while a sparse artefactual claim leaving the library's RNA elsewhere is
+  tempered smoothly toward `0`.
+- The raw saturated level `S_raw` is the lower `a_r`-weighted median of `c_r` over claimed exons (50 % breakdown
+  point, zero tunable parameters). Where rounding could change which prefix first reaches half the weight,
+  compare prefix and suffix weights in one signed sum. Temper the result to `S = S_raw^w`.
+  Every region and boundary publishes `c_o^w` in canonical
+  uncaptured-baseline units (the fitted background is `1`, unsupported footprints are exact `1`, and `w = 0` yields
+  `S = 1` and every efficiency exact `1`). `CaptureReading` publishes both `background_size = 1/φ_bg` and
+  `captured_size = 1/φ_c`.
 
-1. *Is gDNA measurable where the reads are?* `k_typ` is the genic regions' typical gDNA count, the shifted geometric
-   mean weighted by the unspliced fragments `m_r` each region holds, and `w_vis` the chance that a region at that
-   count shows two gDNA fragments. *Assumption*: single-fragment exons (`k ≤ 1`) reflect Poisson sampling lotteries
-   rather than reproducible per-exon capture measurements, and weighting by `m_r` measures visibility where RNA is
-   expressed.
-2. *Does the capture the gDNA claims account for the RNA?* At an efficiency `c` the uncaptured library accounts for
-   `1/c` of the RNA that is there, so `κ` is the share of exon RNA fragments the untempered readings `c_r` say
-   capture added. The weight is its odds, held at 1: a library where the claimed capture added at least as much RNA
-   as it left (`κ ≥ ½`) is read in full. *Assumption*: capture enriches RNA where it enriches gDNA (issue #46), so a
-   claim of capture that leaves the library's RNA elsewhere is not capture (issue #1).
-
-With `w = 0` no capture is read. Otherwise every region and boundary publishes `c_o^w`, in canonical
-uncaptured-baseline units: the fitted background is `1`, an unsupported footprint is exact neutral `1`, and
-`gdna_capture_resolved_region` records the regions the readout supports so `rna_captured_fraction` evaluates
-`(1 − 1 / c_r)_+` strictly over resolved exons.
-
-**The saturation and the physical intergenic bulk** (`gdna_capture_saturation`, `gdna_bulk_density`). The saturated
-level is the genic regions' log efficiencies averaged by the captured gDNA each stands for (`_saturated`). At the
-background rate `ρ` a region at efficiency `c_r` holds `ρ S_r (c_r − 1)` fragments of gDNA that capture added, so
-
-    log S_raw = Σ_r S_r (c_r − 1)₊ log c_r / Σ_r S_r (c_r − 1)₊,        S = max(1, S_raw)^w
-
-over the genic regions, or over the boundaries with a genic flank when no region departs; `S = 1` when nothing
-departs. *Assumption*: the gDNA capture added sits mostly on saturated targets, so weighting by it estimates the
-on-target fold without dilution by the uncaptured background. The physical intergenic density
-`B_ig = (K_ig + ½) / E_ig` (`gdna_bulk_density`, `None` when `E_ig = 0` or `K_ig < ½`) is decoupled from capture
-inference and serves strictly as the intergenic background rate for multimappers (§15.3). *Assumption*: intergenic
-regions are uncaptured, and the Jeffreys `+½` pseudocount keeps the rate positive once intergenic gDNA is observed.
-Publishing in canonical uncaptured-baseline units preserves exact EM invariance (issue #34) while keeping
-`em_effective_length`, `gdna_em_effective_length`, `gdna_capture_saturation` and `junction_capture_cap` on one shared
-`1`-off-probes scale.
+**The physical intergenic bulk** (`gdna_bulk_density`). Decoupled from capture inference:
+`B_ig = (K_ig + ½) / E_ig` (`None` when `E_ig = 0` or `K_ig < ½`), serving strictly as the intergenic background rate
+for multimappers (§15.3). Publishing efficiencies, saturation and `junction_capture_cap` on one shared
+`1`-off-probes scale preserves exact EM invariance (issue #34).
 
 **Where the rule is exact.** For gDNA under any capture physics; for another component on the objects where its
 fragments are gDNA's — contained pieces and cuts away from junctions, exon edges and template ends. Near an edge or end
@@ -1116,6 +1095,19 @@ total `2c_s/a_r`, at `κ → 1` the column's. `κ` is the fitted model's (`κ_re
 the protocol is live (§5.2b) and the recipient holds a witness, `lane_receive` prices the pair on `n_x = c_s − c_o`
 at its Poisson variance `v_x = c_s + c_o`: `count_logvar(n_s) + count_logvar(c_s) + max(0, l² − (v_s/n_s² + v_x/n_x²))`,
 `l = log((n_x/a_x)/(n_s/a_s))`, `n_s`, `v_s` the sender's held RNA count and variance.
+
+**Blinded cross-capture transfer and count-only provenance** (issue #135; `transfer_kernel.h`, `transfer_rows.h`). On a
+stranded library (`κ_read > ½`), a non-flat lower profile delivered to an ambiguous exon excludes the opposite
+pure-RNA atom in `ψ` (§9f). When the transition is blinded (the recipient carries no witness on the incoming lane, or
+only one-sided evidence), an incoming lower bound must not come exclusively from uncertified weak count-only dips:
+- A count-only source `(c_s, c_o)` certifies positive RNA presence only when the exact binomial log Bayes factor of the
+  strand split against 50/50 is strictly positive.
+- Each RNA lane carries a 1-bit provenance flag per slot along the pass recording whether every contributing source on
+  the held profile was an uncertified count-only dip; any certified junction flux, independent intron abundance row, or
+  positive-BF strand source clears that flag.
+- On a blinded receive where the held profile's provenance is exclusively uncertified count-only evidence, the false
+  lower floor is suppressed rather than excluding the opposite pure-RNA atom (`tests/calibration/test_transfer_kernel_cross_capture.py`).
+  Unstranded and gDNA paths are unchanged.
 
 ---
 

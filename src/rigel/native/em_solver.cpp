@@ -89,6 +89,9 @@ struct LocusProfile {
         d["max_ec_width"] = max_ec_width;
         d["max_ec_depth"] = max_ec_depth;
         d["squarem_iterations"] = squarem.iterations;
+        d["squarem_stop_reason"] = squarem.converged ? "tolerance" : "iteration_limit";
+        d["squarem_final_delta"] = squarem.final_delta;
+        d["em_fixed_point_residual"] = squarem.fixed_point_residual;
         d["estep_threads_used"] = estep_threads_used;
         d["is_mega_locus"] = is_mega_locus;
         d["squarem_step_scale_mean"] = squarem.step_scale_mean();
@@ -308,7 +311,7 @@ struct BatchEM {
         const auto t_warm = now();
         const EMResult em = run_squarem(ec_data, sub.log_eff_len.data(), sub.unambig_totals.data(), prior,
                                         init_counts.data(), sub.n_components, max_iterations, convergence_delta,
-                                        use_vbem, pool, ig);
+                                        use_vbem, pool, ig, emit_locus_stats);
         const auto t_em = now();
         LocusProfile* prof = emit_locus_stats ? &profiles[l_idx] : nullptr;
         if (prof != nullptr) {

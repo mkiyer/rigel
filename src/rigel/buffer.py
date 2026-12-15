@@ -243,6 +243,9 @@ class _SpillWriter:
 
     def __init__(self, spill_dir: Path | None, capacity: int):
         if spill_dir is not None:
+            # mkdir(parents=True) creates even the components that ".." cancels.
+            if ".." in spill_dir.parts:
+                spill_dir = spill_dir.resolve()
             spill_dir.mkdir(parents=True, exist_ok=True)
         self.temp_dir = Path(tempfile.mkdtemp(dir=spill_dir, prefix="rigel_buf_"))
         # SimpleQueue.put is reentrant, so a finalizer that interrupts the writer thread inside get()

@@ -271,7 +271,7 @@ struct TablesArrays {
             if (!x.built) continue;
             v.push_back(LaneView{x.field, x.face.data(), x.two.data(), x.empty.data(), x.own_rows.data(),
                                  x.own_mask.data(), x.count.data(), x.a.data(), x.has_other ? x.other.data() : nullptr,
-                                 x.wit.data(), x.wit_mask.data()});
+                                 x.wit.data(), x.wit_mask.data(), x.flux_index.data()});
         }
         return v;
     }
@@ -294,7 +294,7 @@ void transfer_pass(nb::dict tables, nb::dict received, IdxVec seq, IdxVec nbr, B
         throw std::invalid_argument("transfer_pass: the tables and the received table disagree on the grid");
     Scratch S(T.K);
     std::vector<double> out;
-    pass_block(T.lam.data(), T.K, seq.data(), static_cast<int>(seq.shape(0)), nbr.data(), terminal.data(),
+    pass_block(T.lam.data(), T.K, seq.data(), static_cast<int>(seq.shape(0)), T.n, nbr.data(), terminal.data(),
                T.own_rows.data(), T.own_mask.data(), T.faces(), T.lane_views(), R.view, S, out);
 }
 

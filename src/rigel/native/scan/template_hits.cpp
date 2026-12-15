@@ -47,12 +47,15 @@ void PairLedger::export_to(nb::dict& out) const {
 namespace {
 
 /// One record's evidence as both passes read it: the index's reference and the BAM's, its leftmost position, its
-/// flags, its CIGAR, its junctions with their motif strands, its soft clips and the tags read (NM, NH, SA). Two passes
-/// over different alignments disagree here even where every counter agrees.
+/// flags, its CIGAR, its junctions with their motif strands, its soft clips and the tags read (NM and NH with their
+/// presence/parse states, SA). Two passes over different alignments or tag states disagree here even where every
+/// counter agrees.
 uint64_t record_digest(const ParsedAlignment& r) {
     size_t h = 0;
-    for (const int32_t v : {r.ref_id, r.tid, r.ref_start, static_cast<int32_t>(r.flag), r.nm, r.nh, r.clip_lead,
-                            r.clip_trail, static_cast<int32_t>(r.has_sa)})
+    for (const int32_t v : {r.ref_id, r.tid, r.ref_start, static_cast<int32_t>(r.flag), r.nm,
+                            static_cast<int32_t>(r.has_nm), static_cast<int32_t>(r.nm_state), r.nh,
+                            static_cast<int32_t>(r.nh_state), r.clip_lead, r.clip_trail,
+                            static_cast<int32_t>(r.has_sa)})
         hash_combine(h, v);
     for (const uint32_t op : r.cigar) hash_combine(h, static_cast<int32_t>(op));
     for (const SJCigarEntry& sj : r.sjs) {
@@ -150,17 +153,22 @@ int32_t choose_representatives(std::vector<ParsedAlignment>& records, MateRecord
         }
         for (int32_t k : l.members)
             if (k != l.rep) alias_of[k] = l.rep;
-        int32_t lo = records[l.rep].nm, hi = lo;
         bool has_nm = false;
+        int32_t lo = 0, hi = 0;
         for (int32_t k : l.members) {
-            lo = std::min(lo, records[k].nm);
-            hi = std::max(hi, records[k].nm);
-            has_nm |= records[k].has_nm;
+            if (!records[k].has_nm) continue;
+            if (!has_nm) {
+                lo = hi = records[k].nm;
+                has_nm = true;
+            } else {
+                lo = std::min(lo, records[k].nm);
+                hi = std::max(hi, records[k].nm);
+            }
         }
         records[l.rep].has_nm = has_nm;
-        if (lo != hi) {
-            ++n_nm_conflicting;
+        if (has_nm) {
             records[l.rep].nm = hi;
+            if (lo != hi) ++n_nm_conflicting;
         }
     }
     return n_nm_conflicting;

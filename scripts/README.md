@@ -13,6 +13,10 @@ against this file, in both directions, and checks that every script imports and 
 | `profiling/` | Where the time and the memory go; this row is its index. `profiling/profiler.py` runs the whole pipeline on one library as a tree of named stages (the index load, the scan, the second pass, each index-derived geometry build, every calibration stage down to each sweep's builders and passes, every quant stage down to the locus EM), with calls, inclusive and self seconds, and peak and held RSS per stage. `--set SECTION.FIELD=VALUE` overrides any `PipelineConfig` field, `--scan-only` runs the scan alone for tuning its knobs, `--compare A.json B.json` joins two reports stage by stage, and `--self-test` falsifies the probe machinery with no BAM. Whether a change moved any number is `design/rename_identity.py --bam`'s question. Profile real libraries, never a panel condition |
 | `publishing/` | The release scripts: `release.sh` cuts the release, `post_release.sh` finishes it once PyPI has the sdist, `conda_publish.sh` uploads a conda package |
 
+## Standalone utilities
+
+- `build_rrna_gtf.py` — Genome-agnostic de novo rRNA supplemental GTF builder (Python stdlib + `minimap2`). Aligns canonical rRNA precursor/subunit sequence(s) against any genome FASTA in streaming tiles, detects full-length and assembly-truncated (contig-end / `N`-gap) copies on either strand, projects nested subunits via exact CIGAR alignments, deduplicates against an existing user GTF, and emits single-exon `rRNA` + `rRNA_antisense` GTF records alongside a companion `.manifest.json`. Gate: `tests/test_build_rrna_gtf.py`.
+
 ## The simulation and benchmarking workflow
 
 One command per stage, each resumable; `panel.py status` names the next one.

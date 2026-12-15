@@ -27,6 +27,7 @@ ZL    i     locus ID (``-1`` if none)
 ====  ====  ==============================================================================================
 """
 
+import errno
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -232,6 +233,11 @@ SAME_AS_THE_SCAN = (
     "n_records_unused",
     "n_records_unplaced",
     "filtered",
+    "n_nm_tag_missing",
+    "n_nm_tag_invalid",
+    "n_nm_conflicting",
+    "n_unique_unspliced_mismatches",
+    "n_unique_unspliced_bases",
     "template_digest",
 )
 
@@ -280,6 +286,13 @@ def write_annotated_bam(
     from .native import BamAnnotationWriter
     from .pipeline import resolver_policy
 
+    out = Path(output_path)
+    if out.is_symlink():
+        raise OSError(
+            errno.ELOOP,
+            f"Refusing to overwrite symbolic link destination: {out}",
+            str(out),
+        )
     # the scan's own resolver tables, under the scan's own settings
     writer = BamAnnotationWriter(
         index.resolver,

@@ -42,7 +42,6 @@ BROKEN = {
         "min_neighbours": 0,
         "capture_fit_tolerance": 0.0,
         "capture_fit_max_steps": 1,
-        "capture_level_grid_points": 1,
         "capture_background_max_log_dispersion": -10.0,
         "capture_background_scan_step": 0.0,
         "capture_background_newton_steps": 0,
@@ -175,10 +174,6 @@ DEFINITIONS = {
         "calibration/effective_length.py",
         "UNBOUNDED_REACH",
     ),  # the finite stand-in for an unbounded reach
-    (
-        "calibration/capture_efficiency.py",
-        "_LOG_GAMMA_SIZE_LIMIT",
-    ),  # 1/√eps, float64's own: the size past which a difference of two log-gammas keeps no digit
     (
         "sim/genome.py",
         "_BYTE_COMPLEMENT",

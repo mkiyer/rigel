@@ -60,6 +60,7 @@ inline void apply_grouped_prior_update(
     int n_components,
     double carried_floor = 0.0)
 {
+    if (n_components <= 0) return;
     const int gdna_index = aggregate_prior.gdna_index;
     const bool has_gdna = aggregate_prior.has_gdna_candidate && gdna_index >= 0 && gdna_index < n_components;
 

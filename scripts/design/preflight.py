@@ -80,9 +80,21 @@ def check_toolchain(rep: Report) -> None:
             'pip install --no-build-isolation -e ".[dev]"')
 
 
+def _reference_verdict(root: Path, present: dict[str, bool]) -> tuple[bool, str]:
+    """``(ok, detail)`` for required files under *root*: fails naming every missing file."""
+    missing = [name for name, ok in present.items() if not ok]
+    if missing:
+        return False, f"missing {', '.join(missing)} in {root}"
+    return True, str(root)
+
+
 def check_reference(rep: Report) -> None:
-    rep.add((REFERENCE / "genome.fa").is_file(), "panel reference genome + GTF",
-            str(REFERENCE),
+    ref_ok, ref_detail = _reference_verdict(
+        REFERENCE,
+        {name: (REFERENCE / name).is_file() for name in ("genome.fa", "genes.gtf")},
+    )
+    rep.add(ref_ok, "panel reference genome + GTF",
+            ref_detail,
             "scripts/sim/build_suite_reference.py --fasta <source.fa> --gtf <source.gtf> "
             "--refs chr21 chr22 --ercc -o <reference>")
     _, why = _load_index(SUITE_INDEX)
@@ -355,6 +367,14 @@ def self_test() -> int:
     check("a manifest without a key is a refusal",
           _refusal(lambda: {}["reach_digest"]) == "KeyError: 'reach_digest'")
     check("an error that is not a refusal escapes", refuses(_refusal, broken, exc=ValueError))
+    check("reference verdict passes when both genome.fa and genes.gtf exist",
+          _reference_verdict(Path("/r"), {"genome.fa": True, "genes.gtf": True}) == (True, "/r"))
+    check("reference verdict fails when genes.gtf is missing",
+          _reference_verdict(Path("/r"), {"genome.fa": True, "genes.gtf": False})
+          == (False, "missing genes.gtf in /r"))
+    check("reference verdict fails when genome.fa is missing",
+          _reference_verdict(Path("/r"), {"genome.fa": False, "genes.gtf": True})
+          == (False, "missing genome.fa in /r"))
     print(f"\n   self-test: {ok} passed, {fail} failed")
     return 1 if fail else 0
 
