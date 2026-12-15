@@ -193,8 +193,8 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-**The working-tree baseline is 5,323 passed, 0 failed, 0 skipped, 5,323 collected on x86-64** (full suite,
-2026-12-15, on Armis2). **On Apple Silicon it is 5,186 passed, 0 failed, 74 skipped, 5,260 collected**
+**The working-tree baseline is 5,332 passed, 0 failed, 0 skipped, 5,332 collected on x86-64** (full suite,
+2026-12-15, on CI's Ubuntu runners, which read the same count as Armis2). **On Apple Silicon it is 5,186 passed, 0 failed, 74 skipped, 5,260 collected**
 (full suite, 2026-12-15). The E-step's lane kernel exists only on x86,
 so `tests/test_em_lanes.py` runs its 72 width cases there and skips them on arm64; the other 2 skips are
 `tests/test_build_packaging.py`'s, which need CMake and Ninja on the PATH. The adaptive quadrature comparisons
