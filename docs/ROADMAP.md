@@ -9,9 +9,9 @@ performance is judged is `SUCCESS.md`; the changelog is git.
 Main holds, unreleased on top of 0.8.2: a deep library's memory (issue #39), the fixes of a full code review (issues
 #93–#115), the crash fix of issue #111, a cleanup that moved no number (issues #116, #80, #81), the short-anchor
 microhomology rule (issue #117; index format 14), calibration's binomial strand term (`8b65f1e7`), the two-component
-negative-binomial capture reader (issue #118, closing issues #121, #123–#128, #133, #136, #139), blinded cross-capture
-transfer provenance (issue #135), output/NFS/BAM/EM hardening (`summary.json` schema 12), and the opt-in rRNA reference
-builder `scripts/build_rrna_gtf.py` (issue #122).
+negative-binomial capture reader (issue #118, closing issues #121, #123–#128, #136, #139 and items 1–2 of #133),
+blinded cross-capture transfer provenance (issue #135), output/NFS/BAM/EM hardening (`summary.json` schema 12), and
+the opt-in rRNA reference builder `scripts/build_rrna_gtf.py` (issue #122).
 
 **Two-component negative-binomial capture reader (`DESIGN.md` §7.2, `EQUATIONS.md` §11; issue #118).** Replaces both
 0.8.2's whole-library reader (issue #92) and `main`'s earlier 64-level shifting-grid reader (`r2`). It fits genic gDNA
@@ -25,11 +25,11 @@ Active objects read out their arithmetic posterior mean efficiency with continuo
 
 **Blinded cross-capture transfer and 3-state provenance (`EQUATIONS.md` §12; issue #135).** Calibration's transfer
 kernel carries a 2-bit 3-state lower-floor provenance (`unknown`, `weak_only`, `certified`, packed at 1 byte/slot) plus
-an exact `Uniform(0, 1)` intron-abundance Bayes factor (`intron_bf_favors`) so weak count-only dips never exclude
-opposite pure-RNA tilt atoms across blinded or one-sided hops while genuine upstream certified floors are preserved
-unconditionally across noisy intermediate slots. On the stranded 5 % gDNA captured simulation, the combined reader and
-transfer changes lower calibration excess from `10.23 %` on `r2` to `9.70 %` (`(84,231 − 35,709) / 500,004`, still above
-the 5 % target in issue #91).
+a `Uniform(0, 1)` intron-abundance Bayes factor on the λ lattice (`intron_bf_favors`) so weak count-only dips never
+exclude opposite pure-RNA tilt atoms across blinded or one-sided hops while genuine upstream certified floors are
+preserved unconditionally across noisy intermediate slots. On the stranded 5 % gDNA captured simulation, the combined
+reader and transfer changes lower calibration excess from `10.23 %` on `r2` to `9.70 %` (`(84,231 − 35,709) / 500,004`,
+still above the 5 % target in issue #91).
 
 **Primary diff against `main` (`r2`, 82 development libraries = 74 Armis2 Nov-26 + 8 Dec-11, pinned `nt = 1` fractional,
 per-stratum fragment sums; owner order: signed pools → gene `Σ|Δ|` → tx `Σ|Δ|`):**
@@ -305,8 +305,9 @@ Tracked immediately after 0.8.3:
 Also open for 0.8.4+ (tracked in GitHub Issues):
 - **Calibration 5 % gDNA target under capture (issue #91):** stranded capture-ON Bar 1 remains above 5 %.
 - **Unstranded capture (issue #4):** unsupported stratum; emits a runtime warning when capture is detected.
-- **Strand-only first-pass cleanup (issue #133 remaining item):** duplicate NB code, per-call thread pools, and dead
-  branches shipped in 0.8.3; auditing the strand-only first pass stays open for 0.8.4.
+- **Capture-reader cleanups (issue #133):** the duplicate NB code and per-call thread pools (items 1–2) went in 0.8.3.
+  The rest stays open for 0.8.4, the strand-only first-solve audit among it; the two-component reader replaced some of
+  the code the other items name, so each is to be read again against it.
 - **Binomial strand term wall time (issue #134):** a closed-form start for the θ window search can recover the 11–28 %
   calibration overhead at 12 threads without changing numbers.
 - **Retrocopies and template switching (issue #117 parts B/C):** microhomology short-anchor handling shipped in 0.8.3;

@@ -48,8 +48,8 @@ which fragments the sampled repair moves.
 - Calibration reads its tilt integrals back across its refits.
 
 Main also holds, unreleased for **0.8.3** (2026-12-14):
-- **the two-component negative-binomial capture reader** (issue #118, closing issues #121, #123–#128, #130, #133
-  [duplicate NB, dead branches, and per-fit `CaptureLawPool`], #136, #139). Fits raw genic gDNA counts (`k ≤ obs`,
+- **the two-component negative-binomial capture reader** (issue #118, closing issues #121, #123–#128, #130, #136, #139,
+  and items 1–2 of #133: the duplicate NB and the per-fit `CaptureLawPool`). Fits raw genic gDNA counts (`k ≤ obs`,
   finite variance) as two negative-binomial regimes — an uncaptured background `(ρ_bg, φ_bg)` and a captured regime
   `(ρ_c, φ_c)` with `φ_bg ≤ φ_c` — by monotone single-start ECM (`capture_fit_tolerance = 1e-8`,
   `capture_fit_max_steps = 1,024`, observed `1–158` steps across all 98 simulated and real libraries) sharing one RAII
@@ -59,10 +59,10 @@ Main also holds, unreleased for **0.8.3** (2026-12-14):
   K562 stands down to `0.0000` at both 2 M and 81 M pairs (down from `0.6118`), and every STAR capture-OFF row reads
   `0.0000` (`docs/DESIGN.md` §7.2, `docs/EQUATIONS.md` §11);
 - **blinded cross-capture transfer and 3-state provenance** (issue #135; `docs/EQUATIONS.md` §12): carries a 2-bit
-  3-state lower-floor provenance (`unknown`, `weak_only`, `certified`) plus exact `Uniform(0, 1)` intron Bayes factor
-  (`intron_bf_favors`) in calibration's transfer kernel; combined with the two-component reader, this lowers Bar 1 from
-  `10.23 %` to `9.70 %` and cuts stranded capture-ON transcript error by `−1,007,158` fragments against `r2` across 33
-  development libraries (while the capture reader alone leaves booked gDNA `k_r` bit-identical);
+  3-state lower-floor provenance (`unknown`, `weak_only`, `certified`) plus a `Uniform(0, 1)` intron Bayes factor on the
+  λ lattice (`intron_bf_favors`) in calibration's transfer kernel; combined with the two-component reader, this lowers
+  Bar 1 from `10.23 %` to `9.70 %` and cuts stranded capture-ON transcript error by `−1,007,158` fragments against `r2`
+  across 33 development libraries (while the capture reader alone leaves booked gDNA `k_r` bit-identical);
 - **calibration's binomial strand term** (`8b65f1e7`, 2026-12-13; `docs/EQUATIONS.md` §5.1): replaces the fixed-variance
   Gaussian strand term, removing the 50-gene panel's 298,453-fragment annotated-to-nascent shift;
 - **the short-anchor microhomology rule** (`2528b459`, 2026-12-12; issue #117; `docs/DESIGN.md` §3.1–§3.2,
@@ -194,9 +194,10 @@ python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
 **The working-tree baseline is 5,323 passed, 0 failed, 0 skipped, 5,323 collected on x86-64** (full suite,
-2026-12-15, on Armis2). **On Apple Silicon the pre-0.8.3 baseline was 4,928 passed, 0 failed, 74 skipped, 5,002 collected**
-(full suite, 2026-12-13). The E-step's lane kernel exists only on x86,
-so `tests/test_em_lanes.py` runs its width cases there and skips them on arm64. The adaptive quadrature comparisons
+2026-12-15, on Armis2). **On Apple Silicon it is 5,177 passed, 0 failed, 74 skipped, 5,251 collected**
+(full suite, 2026-12-15). The E-step's lane kernel exists only on x86,
+so `tests/test_em_lanes.py` runs its 72 width cases there and skips them on arm64; the other 2 skips are
+`tests/test_build_packaging.py`'s, which need CMake and Ninja on the PATH. The adaptive quadrature comparisons
 emit three SciPy roundoff warnings, and the simulator's sharded tests can add fork DeprecationWarnings when a thread is
 alive. Any failure, or any other skip count, is a regression.
 - Re-derive the count; never edit it by hand. Only adding or removing a test moves it.

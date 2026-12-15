@@ -1134,15 +1134,21 @@ carries a 2-bit per-lane lower-floor provenance state (`unknown`, `weak_only`, `
 buffer (`floor_prov`) reused across directions:
 - A slot's own non-flat lower floor (`−own[0] > FLAT_ROW_SPREAD`) is `certified` if it carries junction flux
   (`flux_index ≥ 0` or empty flux-only source), positive `Uniform(0, 1)`-on-`f_g` vs. `f_g = 1` Bayes-factor support on
-  its intron abundance row (`intron_bf_favors`, `∫_0^1 exp(r(f_g)) df_g > exp(r_{K−1})`), positive strand Bayes-factor
-  support `log BF_10(c_s, c_o) > 0`, or a floor deeper than the uncertified binomial plus intron-tail drop; otherwise it
-  is `weak_only`.
+  its intron abundance row (`intron_bf_favors`, below), positive strand Bayes-factor support `log BF_10(c_s, c_o) > 0`,
+  or a floor deeper than the uncertified binomial plus intron-tail drop; otherwise it is `weak_only`.
+- `intron_bf_favors` evaluates the Bayes factor on the λ lattice, not in closed form: the row is a step function on
+  cells whose edges lie midway in `f_g = σ(λ)` between neighbouring lattice points (the first cell starts at `0`, the
+  last ends at `1`), and the point `f_g = 1` is read at the lattice's top point. With cell widths `w_k`, the test is
+  `Σ_k w_k exp(r_k) > exp(r_{K−1})`, a quadrature of `∫_0^1 exp(r(f_g)) df_g > exp(r(1))`.
 - Provenance propagates as a monotone join (`certified` dominates `unknown`, which dominates `weak_only`; flat incoming
-  lower sides contribute `weak_only`).
-- On any one-sided or blinded transition, `lane_emit` drops `weak_only` own claims and `lane_receive` flattens
-  `weak_only` chains (and uncertified `unknown` pre-filled rows) to zero, while `certified` chains are preserved
-  unconditionally and `cube_row` sets `has_pos` / `has_neg` strictly via `!is_flat`
-  (`tests/calibration/test_transfer_kernel_cross_capture.py`). Unstranded and gDNA paths are unchanged.
+  lower sides contribute `weak_only`; an own floor contributes only where it is sent). A row carries one label: a weak
+  floor intersected with a certified one travels as `certified`.
+- On a one-sided face, `lane_emit` sends the lower side of a slot's own row and drops a `weak_only` own claim; on a
+  two-sided face it sends the own row whole. On a one-sided or blinded receive at a slot with a split witness
+  (`has_witness`), `lane_receive` flattens a `weak_only` lower side (and an `unknown` pre-filled row no deeper than the
+  uncertified count floor) to zero, while a `certified` one is kept, and `cube_row` sets `has_pos` / `has_neg` strictly
+  via `!is_flat` (`tests/calibration/test_transfer_kernel_cross_capture.py`). The gDNA lane and unstranded libraries
+  carry no provenance and are unchanged.
 
 ---
 

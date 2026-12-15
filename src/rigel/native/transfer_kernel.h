@@ -582,8 +582,8 @@ inline bool strand_bf_favors(double c_hi, double c_lo) {
     return std::lgamma(c_hi + 1.0) + std::lgamma(c_lo + 1.0) - std::lgamma(tot + 2.0) + tot * LOG2 > 0.0;
 }
 
-// Exact Uniform(0, 1) on f_g vs point-null f_g = 1 Bayes factor for an intron abundance row
-// on the lambda lattice: true iff the row carries positive evidence for RNA (log BF_10 > 0).
+// Uniform(0, 1) on f_g vs point-null f_g = 1 Bayes factor for an intron abundance row, as a
+// step-function quadrature on the lambda lattice: true iff the row carries positive evidence for RNA (log BF_10 > 0).
 inline bool intron_bf_favors(const double* r, const double* lam, int K) {
     if (r == nullptr || K < 2 || !(r[K - 1] < -FLAT_ROW_SPREAD)) return false;
     double num = 0.0, den = 0.0;

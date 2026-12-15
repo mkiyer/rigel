@@ -70,15 +70,15 @@ prototype (`r2`). The junction rule, the junction cap fit, and the length tables
   gate, the second boundary fit, the intron-median baseline, the interim 64-level grid and attenuated training counts,
   duplicate negative-binomial code, and dead branches are deleted. Per-call native thread pools are replaced by one
   RAII per-fit `CaptureLawPool` (`1.08×–1.74×` faster at 8 threads on real libraries, bit-exact across thread counts;
-  `#133`'s strand-only first-pass audit remains queued for `0.8.4`). Ground-truth tests in
+  the rest of `#133`, the strand-only first-pass audit among it, stays open for `0.8.4`). Ground-truth tests in
   `tests/calibration/test_capture_efficiency.py` kill all 5 reader mutations (`#130`), and all 4 derivation notes
   (`#136`) are documented in `docs/EQUATIONS.md` §11.
 - **Blinded cross-capture transfer and 3-state provenance (#135).** Calibration's transfer kernel carries a 2-bit
-  3-state lower-floor provenance (`unknown`, `weak_only`, `certified`, 1 byte/slot) plus an exact `Uniform(0, 1)`
-  intron-abundance Bayes factor (`intron_bf_favors`) so weak count-only dips never exclude opposite pure-RNA tilt atoms
-  on blinded or one-sided hops while genuine upstream certified floors are preserved unconditionally across noisy
-  intermediate slots. The combined changes lower calibration excess on the stranded 5 % gDNA capture simulation from
-  `10.23 %` on `r2` to `9.70 %` (`(84,231 − 35,709) / 500,004`, above the 5 % criterion in issue #91).
+  3-state lower-floor provenance (`unknown`, `weak_only`, `certified`, 1 byte/slot) plus a `Uniform(0, 1)`
+  intron-abundance Bayes factor on the λ lattice (`intron_bf_favors`) so weak count-only dips never exclude opposite
+  pure-RNA tilt atoms on blinded or one-sided hops while genuine upstream certified floors are preserved unconditionally
+  across noisy intermediate slots. The combined changes lower calibration excess on the stranded 5 % gDNA capture
+  simulation from `10.23 %` on `r2` to `9.70 %` (`(84,231 − 35,709) / 500,004`, above the 5 % criterion in issue #91).
 - **Primary diff against `main` (`r2`), 82 development libraries** (`74` Armis2 Nov-26 + `8` Dec-11, pinned `nt = 1`
   fractional, per-stratum fragment sums; signed pools → gene `Σ|Δ|` → transcript `Σ|Δ|`):
 
