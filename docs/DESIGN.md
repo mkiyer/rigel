@@ -234,11 +234,11 @@ The scan pairs mates itself, for any aligner, by geometry alone; STAR's HI is no
   then fewer mismatches, fewer clipped bases, a primary. A proven splice keeps out its twin, the same reads with a mate
   stopped short of junctions it crosses: when the twin's other mate crosses every one of them and every transcript
   pairing the twin pairs the splice too; otherwise when the twin is no molecule as written and the pair rule, read
-  without any microhomology, pairs it only through transcripts holding every junction it stopped short of and does not
-  cross. A twin that is one molecule as written (two mates meeting across a tandem intron included), or that another
-  transcript pairs, is a reading of its own and stays for the EM to weigh; so do two proven splices of different
-  junctions. The exactness claimed is the pair rule's own: no transcript that rule pairs without the
-  stopped junctions loses the read (`tests/test_junction_microhomology.py`).
+  without any microhomology, pairs it only through transcripts that pair the splice: those holding every junction the
+  splice crosses, on the strand its records name. A twin that is one molecule as written (two mates meeting across a
+  tandem intron included), or that another transcript pairs, is a reading of its own and stays for the EM to weigh; so
+  do two proven splices of different junctions. The exactness claimed is the pair rule's own: no transcript that rule
+  pairs, other than the splice's own, loses the read (`tests/test_junction_microhomology.py`).
 - **Off the index**: a hit on a reference the index does not hold has no partition, transcript or length there.
   **Chimeric**: Rigel does not quantify chimeras; a location that is one piece of an alignment in pieces (SA, a 5′ hard
   clip, an unnamed supplementary record) is unusable (issue #16).

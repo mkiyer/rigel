@@ -19,8 +19,8 @@ reads what the genome proves.
   rebuild every index.
 - **A spliced alignment that proves no splice is read unspliced.** Where every block past a junction lies within its
   microhomology, the alignment is read as its contiguous reading. A read that proves its splice keeps out a second
-  reading of it stopped short of the junction only when no transcript that the pair rule pairs without that junction
-  would lose the read.
+  reading of it stopped short of the junction only when no transcript would lose the read: every transcript the pair
+  rule pairs with the second reading also pairs the splice, on the strand the splice's records name.
 - **A read's run into an intron is priced against the transcript that splices the intron out,** as far as the exon
   across reaches. A base the exon shares is free, and a base it does not costs one mismatch at the library's own rate,
   read from `NM`. Past the exon across, the bases stay overhang. A library without `NM` has no rate, so a base the

@@ -81,7 +81,7 @@ struct HitReadings {
 
 /// The working memory of judging one template, beside the resolver's: a hit's junctions while it is judged, each hit's
 /// verdict, and which records are used; and `keep_readings_once`'s: each hit's readings, the order they are taken in,
-/// the hits kept and dropped, the junctions a twin stopped short of and those it does not claim, and the transcripts
+/// the hits kept and dropped, the junctions a twin stopped short of, a spliced hit's junctions, and the transcripts
 /// that pair a spliced hit and its twin.
 struct JudgeScratch {
     std::vector<IntronBlock> junctions;
@@ -92,7 +92,7 @@ struct JudgeScratch {
     std::vector<size_t> kept;
     std::vector<char> dropped;
     std::vector<IntronBlock> stopped;
-    std::vector<IntronBlock> unclaimed;
+    std::vector<IntronBlock> splice;
     std::vector<int32_t> holders;
     std::vector<int32_t> twin_holders;
 };

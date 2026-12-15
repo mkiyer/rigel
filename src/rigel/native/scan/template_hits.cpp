@@ -437,32 +437,33 @@ bool pairs_within(const Hit& twin, const Hit& g, const FragmentResolver& resolve
 /// stopped short of junctions ``g`` crosses (`stops_short_of`). The twin claims such a junction when its other mate
 /// crosses it. It is kept out when it claims every one and every transcript that pairs it pairs ``g`` too (a motif
 /// strand ``g``'s records name and the twin's do not would otherwise lose a transcript on the other strand), or else
-/// when no transcript pairs it as one molecule that splices the rest not, by the pair rule as it reads without any
-/// microhomology (`pair_verdict` without them): the twin is then ``g``'s splice, paired only by a transcript holding it
-/// or only through a microhomology, and no transcript the rule pairs without one loses the read. A twin that is one
-/// molecule as written, or that another transcript pairs, is a reading of its own: both hits stay as the aligner
-/// wrote them, for the EM to weigh by their sequence and their transcripts. Two mates that meet across an intron
-/// within its microhomology are such a molecule: base for base the spliced reads, yet the whole intron's.
+/// when no transcript pairs it but those that pair ``g``'s splice, holding every junction of ``g`` on the strand its
+/// records name, by the pair rule as it reads without any microhomology (`pair_verdict` without them): the twin is
+/// then ``g``'s splice, paired only by ``g``'s transcripts or only through a microhomology, and no transcript loses
+/// the read. Setting aside every transcript that holds the junctions the twin does not claim would drop, too, a
+/// transcript on the strand ``g``'s records exclude, which pairs the twin through the junction it claims. A twin that
+/// is one molecule as written, or that another transcript pairs, is a reading of its own: both hits stay as the
+/// aligner wrote them, for the EM to weigh by their sequence and their transcripts. Two mates that meet across an
+/// intron within its microhomology are such a molecule: base for base the spliced reads, yet the whole intron's.
 bool keeps_twin_out(const Hit& g, const Hit& twin, const FragmentResolver& resolver, ResolverScratch& scratch,
                     JudgeScratch& js) {
     std::vector<IntronBlock>& stopped = js.stopped;
     stopped.clear();
     if (!stops_short_of(*g.r1, *twin.r1, stopped) || !stops_short_of(*g.r2, *twin.r2, stopped) || stopped.empty())
         return false;
-    std::vector<IntronBlock>& unclaimed = js.unclaimed;
-    unclaimed.clear();
+    bool claims_every_one = true;
     for (const IntronBlock& j : stopped) {
         bool claimed = false;
         for (const ParsedAlignment* m : {twin.r1, twin.r2})
             for (const SJCigarEntry& sj : m->sjs) claimed |= sj.start == j.start && sj.end == j.end;
-        if (!claimed) unclaimed.push_back(j);
+        claims_every_one &= claimed;
     }
-    if (unclaimed.empty()) return pairs_within(twin, g, resolver, scratch, js);
-    sort_unique_junctions(unclaimed);
+    if (claims_every_one) return pairs_within(twin, g, resolver, scratch, js);
+    observed_junctions(g, js.splice);
     observed_junctions(twin, js.junctions);
     const ParsedAlignment* f = nullptr;
     const ParsedAlignment* r = nullptr;
-    return pair_verdict(twin, js.junctions, resolver, scratch, f, r, &unclaimed) != HIT_USABLE;
+    return pair_verdict(twin, js.junctions, resolver, scratch, f, r, &js.splice) != HIT_USABLE;
 }
 
 /// Keep each reading of a template once. Two usable hits read alike when each mate lies on the same reference and
