@@ -4,14 +4,14 @@ The tool's state in one paragraph, the claims that still hold with the instrumen
 next steps. Every open problem's substance is in its GitHub issue (https://github.com/mkiyer/rigel/issues); how
 performance is judged is `SUCCESS.md`; the changelog is git.
 
-## Main, 2026-12-14: 0.8.3 release candidate
+## 0.8.3, released 2026-12-15
 
-Main holds, unreleased on top of 0.8.2: a deep library's memory (issue #39), the fixes of a full code review (issues
-#93–#115), the crash fix of issue #111, a cleanup that moved no number (issues #116, #80, #81), the short-anchor
+0.8.3 (tag `v0.8.3`) holds, on top of 0.8.2: a deep library's memory (issue #39), the fixes of a full code review
+(issues #93–#115), the crash fix of issue #111, a cleanup that moved no number (issues #116, #80, #81), the short-anchor
 microhomology rule (issue #117; index format 14), calibration's binomial strand term (`8b65f1e7`), the two-component
-negative-binomial capture reader (issue #118, closing issues #121, #123–#128, #136, #139 and items 1–2 of #133),
-blinded cross-capture transfer provenance (issue #135), output/NFS/BAM/EM hardening (`summary.json` schema 12), and
-the opt-in rRNA reference builder `scripts/build_rrna_gtf.py` (issue #122).
+negative-binomial capture reader (issue #118, closing issues #121, #123–#128, #136, #139 and items 1–2 of #133), blinded
+cross-capture transfer provenance (issue #135), output/NFS/BAM/EM hardening (`summary.json` schema 12), and the opt-in
+rRNA reference builder `scripts/build_rrna_gtf.py` (issue #122). Main holds nothing unreleased on top of it.
 
 **Two-component negative-binomial capture reader (`DESIGN.md` §7.2, `EQUATIONS.md` §11; issue #118).** Replaces both
 0.8.2's whole-library reader (issue #92) and `main`'s earlier 64-level shifting-grid reader (`r2`). It fits genic gDNA
@@ -82,7 +82,8 @@ per-stratum fragment sums; owner order: signed pools → gene `Σ|Δ|` → tx `�
   calibration wall time at 12 threads (issue #134).
 - **Short-anchor microhomology rule (`2528b459`, 2026-12-12; `DESIGN.md` §3.1–§3.2, `EQUATIONS.md` §16.5; issue #117):**
   reads splice alignments inside microhomology as unspliced and prices intron runs at the library's `NM` mismatch rate
-  (index format `14`); retrocopies and template switching stay open, and the 5 % calibration cost stays open (issue #120).
+  (index format `14`); its twin rule keeps the other strand's transcript (`f1ac2853`, 2026-12-15). Retrocopies and
+  template switching moved to issue #140, and the 5 % calibration cost stays open (issue #120).
 - **Output, NFS, BAM, and EM hardening (`summary.json` schema 12; `DESIGN.md` §9.6, §10):** persistent regular-file
   `.rigel.lock` NFS locking acquired with read-only preflight before index load, `lstat` managed-entry preflight,
   fail-closed `config_sha256` retirement, reserved `0600` `.rigel-pending-modes.json` permission recovery across failed
@@ -279,10 +280,14 @@ are the review's: 44 pinned end-to-end rows beside same-build controls without t
 every ladder and side-panel row (`$RIGEL_RUNS/prototypes/2026-11-30_no_rna_landing/review/`). 0.8.2, the same day,
 fixed the conda build only.
 
-Before tagging 0.8.3, review the release commit on Linux and Apple Silicon, verify the source and wheel builds,
-run `ci.yml` and `publish.yml` with publishing disabled, and resolve the open release criteria. Bar 1 remains
-above its target, the Bar 2 controls retain nonzero gDNA estimates, and four measured Bar 3 spreads increased.
-Record any owner-approved exceptions separately from the measured results.
+0.8.3, released 2026-12-15 (tag `v0.8.3`), was checked on Apple Silicon before the tag (receipts in
+`$RIGEL_RUNS/reports/release_check_4dad40f5_2026-12-15/` and `$RIGEL_RUNS/reports/twin117_2026-12-15/`). The first
+candidate's two blockers are fixed: a run into a 0.8.2 output directory is refused before the index loads, and the
+transfer kernel no longer erases a certified floor. The Mac suite and `preflight.py --full` are clean, `ci.yml` and
+`publish.yml` (`publish: no`) are green on `f1ac2853`, and the ladder, its STAR rung, both fl-gap panels and the VCaP
+mix were read beside 0.8.2's recorded rows. It ships stated, in `docs/MANUAL.md`: bar 1's stranded capture-ON 5 % row at
+9.70 % (issue #91), and stranded captured libraries worse than 0.8.2 on genes. Bar 2's controls keep nonzero gDNA
+estimates, and four measured bar 3 spreads increased.
 
 ### 0.8.4 queue
 
@@ -310,8 +315,8 @@ Also open for 0.8.4+ (tracked in GitHub Issues):
   the code the other items name, so each is to be read again against it.
 - **Binomial strand term wall time (issue #134):** a closed-form start for the θ window search can recover the 11–28 %
   calibration overhead at 12 threads without changing numbers.
-- **Retrocopies and template switching (issue #117 parts B/C):** microhomology short-anchor handling shipped in 0.8.3;
-  retrocopies and template switching remain open.
+- **Retrocopies and template switching (issue #140):** split from issue #117 at the 0.8.3 release, which ships the
+  short-anchor microhomology rule and its twin rule.
 - **Microhomology calibration boundary channel (issue #120):** splitting the microhomology channel in calibration would
   recover #117's 0.36–0.47 point 5 % gDNA calibration cost; requires a scan payload change (owner's call).
 - **Opt-in rRNA reference models (issue #122):** `scripts/build_rrna_gtf.py` ships opt-in; default GENCODE annotations
@@ -327,12 +332,11 @@ Also open for 0.8.4+ (tracked in GitHub Issues):
 
 After 0.8.4, in order:
 
-1. **A deep library's memory** (issue #39; initial fix landed for 0.8.3). On an ENCODE K562 total RNA library of 81 M read
-   pairs, 0.8.2 peaks at 59.7 GiB fractional, and its sampled run does not finish in four hours. Main runs it in 33.0 min
-   at 30.9 GiB fractional and 34.1 min at 30.9 GiB sampled. Every number is bit-identical except which fragments the
-   sampled repair moves. The giant locus is not the rDNA's and 7SL's doing: it survives their removal. The receipts are
-   in `$RIGEL_RUNS/pilots/rigel_memory/` (`next/ASSESSMENT.md`).
-   Four changes make the difference:
+1. **A deep library's memory** (issue #39; the initial fix shipped in 0.8.3). On an ENCODE K562 total RNA library of
+   81 M read pairs, 0.8.2 peaks at 59.7 GiB fractional, and its sampled run does not finish in four hours. Main runs it
+   in 33.0 min at 30.9 GiB fractional and 34.1 min at 30.9 GiB sampled. Every number is bit-identical except which
+   fragments the sampled repair moves. The giant locus is not the rDNA's and 7SL's doing: it survives their removal. The
+   receipts are in `$RIGEL_RUNS/pilots/rigel_memory/` (`next/ASSESSMENT.md`). Four changes make the difference:
    - the second pass's held fragments are moved and drained in slices, not copied;
    - a locus reads its candidates off the partition;
    - the sampled repair searches in phases, not once per stranded fragment;

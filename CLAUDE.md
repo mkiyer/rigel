@@ -10,8 +10,8 @@ Rigel is a Bayesian RNA-seq transcript quantifier that separates RNA from genomi
 2. A **calibration** stage splits each region's unspliced count into gDNA and RNA.
 3. A per-locus EM assigns RNA to transcripts.
 
-The PyPI package is `rigel-rnaseq`. The import and CLI are `rigel`. The version on disk is 0.8.2
-(`pyproject.toml`), released 2026-11-30 (tag `v0.8.2`). Main holds unreleased changes on top of it.
+The PyPI package is `rigel-rnaseq`. The import and CLI are `rigel`. The version on disk is 0.8.3
+(`pyproject.toml`), released 2026-12-15 (tag `v0.8.3`). Main holds nothing unreleased on top of it.
 
 ## Axiom 0: RNA is RNA
 
@@ -37,9 +37,9 @@ for robustness, so a number measured at the panel's nascent share is a stress re
 
 0.8.2, the same day, fixed the conda build only.
 
-Main holds, unreleased, **a deep library's memory** (issue #39, 2026-12-01). On an 81 M-pair K562 total RNA library,
-0.8.2 peaks at 60 GiB, and its sampled run does not finish. Main runs it in 34 min at 31 GiB. No number moves except
-which fragments the sampled repair moves.
+0.8.3 was released on 2026-12-15. It holds **a deep library's memory** (issue #39, 2026-12-01). On an 81 M-pair K562
+total RNA library, 0.8.2 peaks at 60 GiB, and its sampled run does not finish. 0.8.3 runs it in 34 min at 31 GiB. No
+number moves except which fragments the sampled repair moves.
 - The held fragments are moved and drained in slices.
 - A locus reads its candidates off the partition.
 - The sampled repair searches in phases.
@@ -47,7 +47,7 @@ which fragments the sampled repair moves.
 - The sampled repair holds a bit a candidate.
 - Calibration reads its tilt integrals back across its refits.
 
-Main also holds, unreleased for **0.8.3** (2026-12-14):
+0.8.3 also holds:
 - **the two-component negative-binomial capture reader** (issue #118, closing issues #121, #123–#128, #130, #136, #139,
   and items 1–2 of #133: the duplicate NB and the per-fit `CaptureLawPool`). Fits raw genic gDNA counts (`k ≤ obs`,
   finite variance) as two negative-binomial regimes — an uncaptured background `(ρ_bg, φ_bg)` and a captured regime
@@ -67,7 +67,8 @@ Main also holds, unreleased for **0.8.3** (2026-12-14):
   Gaussian strand term, removing the 50-gene panel's 298,453-fragment annotated-to-nascent shift;
 - **the short-anchor microhomology rule** (`2528b459`, 2026-12-12; issue #117; `docs/DESIGN.md` §3.1–§3.2,
   `docs/EQUATIONS.md` §16.5): reads microhomology-only splices as unspliced and prices intron runs at the library's `NM`
-  mismatch rate. **Index format is 14** (rebuild every index in a fresh versioned directory);
+  mismatch rate. **Index format is 14** (rebuild every index in a fresh versioned directory). Its twin rule keeps the
+  other strand's transcript (`f1ac2853`, 2026-12-15). Retrocopies and template switching moved to issue #140;
 - **output integrity, NFS locking, early preflight, read-only readers, BAM digest, and EM diagnostics** (`summary.json`
   schema `12`; `docs/DESIGN.md` §9.6, §10): persistent regular-file `.rigel.lock` cross-host NFS locking acquired with
   read-only preflight before `TranscriptIndex.load`, managed-entry `lstat` preflight, fail-closed `config_sha256`
