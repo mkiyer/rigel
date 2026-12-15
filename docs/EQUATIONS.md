@@ -804,10 +804,17 @@ admissible iff `max(1, w − far) ≤ x ≤ min(w − 1, near)`, `w ≤ near + f
 part is the mirror; a reach excluding its own piece is refused. Unbounded,
 `M = ½E_f[min(a, w−1)] + ½E_f[min(b, w−1)]`, §3b's `A_mass` in expectation.
 
-**Conservation.** A placement crossing no cut gives its unit to its piece; one crossing cuts gives its whole unit to
-cuts, so `Σ_p S_T(p) + Σ_k M_T(k) = Σ_w f(w)(L_T − w + 1)₊`, the fl-marginal length, exactly. A total never gates the
+**Conservation and its capture approximation.** A placement crossing no cut gives its unit to its piece; one crossing
+cuts gives its whole unit to cuts, so at unit prices (`c_p = c_k = 1`),
+`Σ_p S_T(p) + Σ_k M_T(k) = Σ_w f(w)(L_T − w + 1)₊`, the fl-marginal length, exactly. A total never gates the
 rule — a `1/K` split conserves the same sum (`TRAPS: conservation-misses-mis-attribution`) — so the gates are per
 object against the reference accumulator (`tests/calibration/test_effective_length.py`, `test_capture_eff_length.py`).
+Under heterogeneous capture, however, pricing each cut `k` by `M_T(k) c_k` is an **approximation**: capture's
+covariance with a placement's deposit share across cuts is not conserved (issue #136). For example, at fixed fragment
+length `w = 4` around a 2-bp piece between long flanks, each flanking cut has conserved share `M = 2.5` (two
+single-cut starts plus ½ of the one shared start crossing both cuts). If only the shared start is captured `10×` while
+the four single-cut starts have weight `1`, the true yield over those five starts is `10 + 4 = 14`, whereas each cut
+reads crossing efficiency `(10 + 2) / 3 = 4` and conserved-share pricing returns `2 × 2.5 × 4 = 20`.
 
 **The gDNA component** (`assemble_priors`). Reach `UNBOUNDED_REACH`; a boundary's share `M_e` is
 `CalibrationResult.gdna_boundary_conserved_len`. Over the locus's regions and every boundary touching them, at the
@@ -901,9 +908,16 @@ price (conservation's sum above `max(S, the best object beside)`), or the crossi
 leave across (a sum above `S`). A junction's own price is constant in `C` below its best object and above its sum, and
 concave in `log C` between, so the sum is not concave: it is maximised by an event sweep over a geometric grid from `S`
 to the largest sum the fit reads (`CONSTANTS.calibration.junction_cap_grid_points`) and the first maximum is taken, so a
-cap the counts cannot tell from `S` is `S`. The cap is one-sided (`C ≥ S`), and with no enrichment above the baseline
-(`gdna_capture_weight = 0` or `S ≤ 1`) it equals `S`. The shares are the ruler's own, carried to gDNA's table as an
-efficiency is (§14), so the fit and the lengths it feeds state one model. What it assumes without checking is issue #8.
+cap the counts cannot tell from `S` is `S`. The cap is one-sided (`C ≥ S`), and with no enrichment above the baseline (`gdna_capture_weight = 0` or `S ≤ 1`) it
+equals `S`. The shares are the ruler's own, carried to gDNA's table as an efficiency is (§14), so the fit and the
+lengths it feeds state one model. *Approximations* (issues #8, #136):
+- *Unweighted transcript average.* `a_J` averages the per-transcript junction terms unweighted rather than weighting by
+  transcript expression `ρ_t`. For example, two transcripts sharing a common exon term `D_J = 10` with junction terms
+  `1` and `9` at expression `9` and `1` give unweighted `q_J = 5 / 15 = 0.333`, whereas the expression-weighted ratio
+  is `1.8 / 11.8 = 0.153`.
+- *Non-independent junction trials.* A constitutive middle exon enters `D_J` (and `m_J`) for both its flanking
+  junctions, so the summed per-junction binomial log-likelihoods share unspliced counts and form a composite
+  pseudo-likelihood rather than independent trials.
 
 **The efficiency** (`capture_efficiency.fit_capture_reading`). Before capture, gDNA is one uniform physical template
 across the genome, so an object's gDNA density after capture, over the density of the uncaptured background, is its
@@ -953,7 +967,9 @@ require `interp_k` explicitly at every call site.
 
 The background is a unimodal Gamma–Poisson (`s_bg = 1/φ_bg ≥ 1`, no pole at zero, so it cannot absorb empty objects
 and call every positive count captured). The captured rate `ρ_c` is held strictly above the background's own log-scale
-spread `e^σ ρ`, and its dispersion is bounded by `φ_bg ≤ φ_c ≤ φ_max = exp(capture_background_max_log_dispersion)`.
+spread `e^σ ρ`, where `σ = √log(1 + φ_bg) = √log(1 + 1/s_bg)` is the **matched-lognormal** log-standard-deviation
+approximation (matching the Gamma's CV `1/√s_bg`; at `s_bg = 1` it gives `σ ≈ 0.833` vs the exact Gamma log-SD
+`√ψ_1(1) = π/√6 ≈ 1.283`, issue #136), and its dispersion is bounded by `φ_bg ≤ φ_c ≤ φ_max = exp(capture_background_max_log_dispersion)`.
 *Domain assumption*: a captured object's gDNA density is its template level times its capture efficiency, so the
 captured component scatters at least as much as the background (`φ_c ≥ φ_bg`, i.e. `captured_size ≤ background_size`).
 Where capture is tighter than the background's regional scatter (such as saturating baits), the fitted anchor drops
@@ -1041,8 +1057,11 @@ Otherwise, with `μ_o = ρ S_o`, `a_c = 1/φ_c` (`∞` at `φ_c = 0`) and contin
 
 - *Composite background.* Taking the better of the fitted background NB and a Poisson at the top of its spread `e^σ μ_o`
   ensures no count inside the background's own scatter departs from `1`.
-- *Strict monotonicity.* `t_o = (γ_o − π) / (1 − π)` rises continuously from `0` (where `g_o = 0`) to `1` with no
-  threshold constant; `c_cap,o` is the Gamma–Poisson arithmetic posterior mean `E[x | k_o]` under
+- *Strict monotonicity and positive-part identity.* Writing `γ_o = π b_o / [(1 − π) a_o + π b_o]` for the component
+  posterior, `t_o = max(0, (γ_o − π) / (1 − π))` — the identity `(γ_o − π) / (1 − π)` holds only for the positive part
+  (`b_o ≥ a_o`, e.g. at `π = 0.2`, `b_o / a_o = 2`, `γ_o = 1/3` and `t_o = (1/3 − 1/5) / (4/5) = 1/6`; below `b_o = a_o`,
+  `(γ_o − π) / (1 − π) < 0` while `t_o = 0`, issue #136). Thus `t_o` rises continuously from `0` (where `g_o = 0`) to `1`
+  with no threshold constant; `c_cap,o` is the Gamma–Poisson arithmetic posterior mean `E[x | k_o]` under
   `x ~ Gamma(a_c, mean = fold)`, `k_o | x ~ Poisson(μ_o x)`, giving a strictly non-decreasing reading in `k_o`.
 
 *The library weight and saturated level* (`_library_weights`, `_weighted_median`). On resolved exons (`exon & resolved`)
@@ -1096,18 +1115,34 @@ the protocol is live (§5.2b) and the recipient holds a witness, `lane_receive` 
 at its Poisson variance `v_x = c_s + c_o`: `count_logvar(n_s) + count_logvar(c_s) + max(0, l² − (v_s/n_s² + v_x/n_x²))`,
 `l = log((n_x/a_x)/(n_s/a_s))`, `n_s`, `v_s` the sender's held RNA count and variance.
 
-**Blinded cross-capture transfer and count-only provenance** (issue #135; `transfer_kernel.h`, `transfer_rows.h`). On a
-stranded library (`κ_read > ½`), a non-flat lower profile delivered to an ambiguous exon excludes the opposite
-pure-RNA atom in `ψ` (§9f). When the transition is blinded (the recipient carries no witness on the incoming lane, or
-only one-sided evidence), an incoming lower bound must not come exclusively from uncertified weak count-only dips:
-- A count-only source `(c_s, c_o)` certifies positive RNA presence only when the exact binomial log Bayes factor of the
-  strand split against 50/50 is strictly positive.
-- Each RNA lane carries a 1-bit provenance flag per slot along the pass recording whether every contributing source on
-  the held profile was an uncertified count-only dip; any certified junction flux, independent intron abundance row, or
-  positive-BF strand source clears that flag.
-- On a blinded receive where the held profile's provenance is exclusively uncertified count-only evidence, the false
-  lower floor is suppressed rather than excluding the opposite pure-RNA atom (`tests/calibration/test_transfer_kernel_cross_capture.py`).
-  Unstranded and gDNA paths are unchanged.
+**Blinded cross-capture transfer and 3-state lower-floor provenance** (issue #135; `transfer_kernel.h`, `transfer_rows.h`).
+On a stranded RNA lane with opposite-strand column `c_o` alongside the lane's read column `c_s`, `lane_receive` first
+tests for opposite-strand blinding on either side of the hop via the exact `Beta(1, 1)` vs. `p = ½` Binomial Bayes
+factor:
+
+    log BF_10(c_hi, c_lo) = log Γ(c_hi + 1) + log Γ(c_lo + 1) − log Γ(c_hi + c_lo + 2) + (c_hi + c_lo) log 2 > 0
+
+Whenever `log BF_10(c_o, c_s) > 0` at either sender or receiver, the split witness `c_s − c_o` is blinded by
+opposite-strand RNA, so the hop is priced on the unblinded column counts via `step_price` and the profile is reduced to
+its non-decreasing `lower_side` (stripping any false upper bound across a capture cliff). When neither side is blinded,
+all four sign quadrants of the split witnesses `(n_s, n_x)` are priced by observable-interval disagreement (keeping
+dark-to-dark pairs `n_s ≤ 0, n_x ≤ 0` two-sided at Poisson counting variance alone).
+
+To ensure that stripping an upper bound never leaves behind an uncertified coin-flip dip that would exclude `ψ`'s
+pure-RNA tilt atom (§9f) — while never erasing genuine upstream evidence across a noisy intermediate slot — `pass_block`
+carries a 2-bit per-lane lower-floor provenance state (`unknown`, `weak_only`, `certified`) in a 1-byte/slot scratch
+buffer (`floor_prov`) reused across directions:
+- A slot's own non-flat lower floor (`−own[0] > FLAT_ROW_SPREAD`) is `certified` if it carries junction flux
+  (`flux_index ≥ 0` or empty flux-only source), positive `Uniform(0, 1)`-on-`f_g` vs. `f_g = 1` Bayes-factor support on
+  its intron abundance row (`intron_bf_favors`, `∫_0^1 exp(r(f_g)) df_g > exp(r_{K−1})`), positive strand Bayes-factor
+  support `log BF_10(c_s, c_o) > 0`, or a floor deeper than the uncertified binomial plus intron-tail drop; otherwise it
+  is `weak_only`.
+- Provenance propagates as a monotone join (`certified` dominates `unknown`, which dominates `weak_only`; flat incoming
+  lower sides contribute `weak_only`).
+- On any one-sided or blinded transition, `lane_emit` drops `weak_only` own claims and `lane_receive` flattens
+  `weak_only` chains (and uncertified `unknown` pre-filled rows) to zero, while `certified` chains are preserved
+  unconditionally and `cube_row` sets `has_pos` / `has_neg` strictly via `!is_flat`
+  (`tests/calibration/test_transfer_kernel_cross_capture.py`). Unstranded and gDNA paths are unchanged.
 
 ---
 

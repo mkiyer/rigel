@@ -94,7 +94,7 @@ def _held_locks() -> tuple[dict[tuple[int, int], int], dict[tuple[int, int], int
     return exclusive, shared
 
 
-def _open_lock(path: Path, *, exclusive: bool) -> int:
+def _open_lock(path: Path, *, exclusive: bool) -> int | None:
     # O_NONBLOCK avoids hanging on a FIFO during open. The flock itself remains blocking.
     flags = (os.O_RDWR if exclusive else os.O_RDONLY) | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
@@ -104,7 +104,13 @@ def _open_lock(path: Path, *, exclusive: bool) -> int:
             raise OutputLockError(
                 f"No {SUMMARY} in {path.parent}: it holds no complete run"
             ) from None
-        return os.open(path, flags | os.O_CREAT, 0o666)
+        try:
+            return os.open(path, flags | os.O_CREAT, 0o666)
+        except OSError as exc:
+            # A complete read-only run directory with no lock file cannot host a writer; let readers proceed.
+            if not exclusive and exc.errno in (errno.EACCES, errno.EROFS, errno.EPERM):
+                return None
+            raise
 
 
 @contextmanager
@@ -112,33 +118,40 @@ def output_lock(output_dir: str | os.PathLike, *, exclusive: bool):
     """Take a blocking lock on a persistent, empty file in *output_dir*.
 
     Directory flock can be host-local on NFS. Writers need a writable descriptor for an exclusive
-    network lock. Readers can open an existing file read-only. A complete legacy run without a lock
-    needs write access to its directory once, to create it. Incompatible same-thread re-entry fails
-    immediately. Closing the descriptor releases the lock, including on process termination.
+    network lock. Readers open an existing file read-only; on a read-only complete directory without
+    a lock file, readers proceed without creating one since no writer can lock or modify the directory.
+    Incompatible same-thread re-entry fails immediately. Closing the descriptor releases the lock,
+    including on process termination.
     """
     path = Path(output_dir) / LOCK
     fd = None
     try:
         try:
             fd = _open_lock(path, exclusive=exclusive)
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size:
-                raise OutputLockError(
-                    f"Run lock {path} must be an empty regular file with one link"
-                )
-            key = (st.st_dev, st.st_ino)
-            held_ex, held_sh = _held_locks()
-            if key in held_ex or (exclusive and key in held_sh):
-                raise OutputLockError(
-                    f"Output directory {output_dir} is already locked by an active rigel operation"
-                )
-            fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-            if not os.path.samestat(st, path.lstat()):
-                raise OutputLockError(f"Run lock {path} was replaced during acquisition")
+            if fd is None:
+                key = None
+            else:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size:
+                    raise OutputLockError(
+                        f"Run lock {path} must be an empty regular file with one link"
+                    )
+                key = (st.st_dev, st.st_ino)
+                held_ex, held_sh = _held_locks()
+                if key in held_ex or (exclusive and key in held_sh):
+                    raise OutputLockError(
+                        f"Output directory {output_dir} is already locked by an active rigel operation"
+                    )
+                fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+                if not os.path.samestat(st, path.lstat()):
+                    raise OutputLockError(f"Run lock {path} was replaced during acquisition")
         except OutputLockError:
             raise
         except OSError as exc:
             raise OutputLockError(f"Cannot acquire run lock {path}: {exc}") from exc
+        if key is None:
+            yield
+            return
         table = held_ex if exclusive else held_sh
         table[key] = table.get(key, 0) + 1
         try:
@@ -247,12 +260,17 @@ def _read_pending(output_dir: Path) -> tuple[dict[str, int], str | None]:
         mode = journal.lstat().st_mode
     except FileNotFoundError:
         return {}, None
+    except OSError as exc:
+        raise OutputConflictError(f"Cannot inspect mode journal {journal}: {exc}") from exc
     if not stat.S_ISREG(mode) or mode & 0o022:
         raise OutputConflictError(f"Refusing non-regular or writable-by-others journal {journal}")
     try:
         record = json.loads(journal.read_text(encoding="utf-8"))
-    except ValueError as exc:
-        raise OutputConflictError(f"Unreadable mode journal {journal}") from exc
+    except (OSError, ValueError) as exc:
+        raise OutputConflictError(
+            f"Cannot read mode journal {journal}: {exc}. "
+            "Remove it or choose a different output directory."
+        ) from exc
     if not isinstance(record, dict) or record.keys() - {"rigel_pending_modes_v1", "config_sha256"}:
         raise OutputConflictError(f"Unexpected file at {journal}")
     modes = record.get("rigel_pending_modes_v1")
@@ -280,11 +298,17 @@ def _write_pending(output_dir: Path, modes: dict[Path, int], digest: str | None)
     }
     if digest is not None:
         record["config_sha256"] = digest
-    publish(
-        output_dir / PENDING,
-        lambda tmp: tmp.write_text(json.dumps(record), encoding="utf-8"),
-        prior_mode=0o600,
-    )
+    try:
+        publish(
+            output_dir / PENDING,
+            lambda tmp: tmp.write_text(json.dumps(record), encoding="utf-8"),
+            prior_mode=0o600,
+        )
+    except PermissionError as exc:
+        raise OutputConflictError(
+            f"Cannot write mode journal {output_dir / PENDING}: {exc}. "
+            "Check directory permissions or choose a different output directory."
+        ) from exc
 
 
 def publish_config(path: Path, write: Callable[[Path], None], modes: dict[Path, int]) -> str:
@@ -301,10 +325,8 @@ def publish_config(path: Path, write: Callable[[Path], None], modes: dict[Path, 
     return digest
 
 
-def begin_run(output_dir) -> dict[Path, int]:
-    """Retire the previous run before anything of this one is written: snapshot existing regular-file permissions
-    first so restrictive modes survive replacement, then unlink the completion marker first and every product and
-    derivative it may have left so nothing of another run survives beside this one's."""
+def _inspect_run_dir(output_dir: Path) -> tuple[list[Path], dict[Path, int], str | None]:
+    """Validate managed entries, existing config.yaml ownership, and pending journal without mutating disk."""
     paths = managed_paths(output_dir)
     prior_modes: dict[Path, int] = {}
     for path in paths:
@@ -312,19 +334,25 @@ def begin_run(output_dir) -> dict[Path, int]:
             mode = path.lstat().st_mode
         except FileNotFoundError:
             continue
+        except OSError as exc:
+            raise OutputConflictError(f"Cannot inspect run product {path}: {exc}") from exc
         if not stat.S_ISREG(mode):
             raise OutputConflictError(f"Refusing to replace non-regular run product {path}")
         prior_modes[destination_path(path)] = stat.S_IMODE(mode)
-    marker = Path(output_dir) / SUMMARY
+    marker = output_dir / SUMMARY
     try:
         previous = json.loads(marker.read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
         previous = {}
+    except OSError as exc:
+        raise OutputConflictError(
+            f"Cannot read run summary {marker}: {exc}. Choose a different output directory."
+        ) from exc
     if not isinstance(previous, dict):
         previous = {}
-    pending, expected = _read_pending(Path(output_dir))
+    pending, expected = _read_pending(output_dir)
     digest = None
-    config = Path(output_dir) / CONFIG
+    config = output_dir / CONFIG
     if destination_path(config) in prior_modes:
         # A generated header alone cannot distinguish an original file from a user edit.
         version = previous.get("schema_version")
@@ -332,9 +360,16 @@ def begin_run(output_dir) -> dict[Path, int]:
             digest = expected
         elif type(version) is int and version == SUMMARY_SCHEMA_VERSION:
             digest = previous.get("config_sha256")
-        with config.open("rb") as stream:
-            generated = stream.read(len(CONFIG_HEADER)) == CONFIG_HEADER.encode()
-        if not generated or digest != config_digest(config):
+        try:
+            with config.open("rb") as stream:
+                generated = stream.read(len(CONFIG_HEADER)) == CONFIG_HEADER.encode()
+            actual_digest = config_digest(config) if generated else None
+        except OSError as exc:
+            raise OutputConflictError(
+                f"Cannot read {config}: {exc}. "
+                "Move it to another filename or choose a different output directory."
+            ) from exc
+        if not generated or digest != actual_digest:
             raise OutputConflictError(
                 f"Refusing to overwrite handwritten, modified or unverified {config}. "
                 "Move it to another filename or choose a different output directory."
@@ -344,10 +379,24 @@ def begin_run(output_dir) -> dict[Path, int]:
         if path.name in deferred:
             prior_modes.setdefault(destination_path(path), deferred[path.name])
     for name, bits in pending.items():
-        dest = destination_path(Path(output_dir) / name)
+        dest = destination_path(output_dir / name)
         prior_modes[dest] = prior_modes.get(dest, 0o666) & bits
+    return paths, prior_modes, digest
+
+
+def preflight_run(output_dir: str | os.PathLike) -> None:
+    """Verify *output_dir* can be safely retired by a new run before loading the index or scanning reads."""
+    _inspect_run_dir(Path(output_dir))
+
+
+def begin_run(output_dir) -> dict[Path, int]:
+    """Retire the previous run before anything of this one is written: snapshot existing regular-file permissions
+    first so restrictive modes survive replacement, then unlink the completion marker first and every product and
+    derivative it may have left so nothing of another run survives beside this one's."""
+    out = Path(output_dir)
+    paths, prior_modes, digest = _inspect_run_dir(out)
     if prior_modes:
-        _write_pending(Path(output_dir), prior_modes, digest)
+        _write_pending(out, prior_modes, digest)
     for path in paths:
         path.unlink(missing_ok=True)
     return prior_modes

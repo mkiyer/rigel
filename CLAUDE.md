@@ -48,35 +48,39 @@ which fragments the sampled repair moves.
 - Calibration reads its tilt integrals back across its refits.
 
 Main also holds, unreleased for **0.8.3** (2026-12-14):
-- **the two-component negative-binomial capture reader** (issue #118, closing issues #121, #123–#128, #133, #136,
-  #139). Fits raw genic gDNA counts (`k ≤ obs`, finite variance) as two negative-binomial regimes — an uncaptured
-  background `(ρ_bg, φ_bg)` and a captured regime `(ρ_c, φ_c)` with `φ_bg ≤ φ_c` — by monotone single-start ECM
-  (`capture_fit_tolerance = 1e-8`, `capture_fit_max_steps = 1,024`, observed `1–158` steps across all 98 simulated and
-  real libraries). The library gate combines 3-df Schwarz BIC with dual linear-weight self-normalised Vuong statistics
-  (`min(Z_Vuong, Z_elev) > sqrt(3 log W)`) and a half-fragment zero-background guard; readout uses continuous NB
-  (`interp_k = False`) tempered by `w = D / max(A, T − A)`. Uncaptured K562 stands down to `0.0000` at both 2 M and
-  81 M pairs (down from `0.6118`), and every STAR capture-OFF row reads `0.0000` (`docs/DESIGN.md` §7.2,
-  `docs/EQUATIONS.md` §11);
-- **blinded cross-capture transfer provenance** (issue #135; `docs/EQUATIONS.md` §12): carries a 1-bit flag per RNA
-  lane in calibration's transfer kernel to track weak count-only evidence across transfers; combined with the
-  two-component reader, this lowers Bar 1 from `10.23 %` to `9.88 %` and cuts stranded capture-ON transcript error by
-  `−998,123` fragments against `r2` across 33 development libraries;
+- **the two-component negative-binomial capture reader** (issue #118, closing issues #121, #123–#128, #130, #133
+  [duplicate NB, dead branches, and per-fit `CaptureLawPool`], #136, #139). Fits raw genic gDNA counts (`k ≤ obs`,
+  finite variance) as two negative-binomial regimes — an uncaptured background `(ρ_bg, φ_bg)` and a captured regime
+  `(ρ_c, φ_c)` with `φ_bg ≤ φ_c` — by monotone single-start ECM (`capture_fit_tolerance = 1e-8`,
+  `capture_fit_max_steps = 1,024`, observed `1–158` steps across all 98 simulated and real libraries) sharing one RAII
+  per-fit `CaptureLawPool` (`1.08×–1.74×` faster at 8 threads, bit-exact). The library gate combines 3-df Schwarz BIC
+  with dual linear-weight self-normalised Vuong statistics (`min(Z_Vuong, Z_elev) > sqrt(3 log W)`) and a half-fragment
+  zero-background guard; readout uses continuous NB (`interp_k = False`) tempered by `w = D / max(A, T − A)`. Uncaptured
+  K562 stands down to `0.0000` at both 2 M and 81 M pairs (down from `0.6118`), and every STAR capture-OFF row reads
+  `0.0000` (`docs/DESIGN.md` §7.2, `docs/EQUATIONS.md` §11);
+- **blinded cross-capture transfer and 3-state provenance** (issue #135; `docs/EQUATIONS.md` §12): carries a 2-bit
+  3-state lower-floor provenance (`unknown`, `weak_only`, `certified`) plus exact `Uniform(0, 1)` intron Bayes factor
+  (`intron_bf_favors`) in calibration's transfer kernel; combined with the two-component reader, this lowers Bar 1 from
+  `10.23 %` to `9.70 %` and cuts stranded capture-ON transcript error by `−1,007,158` fragments against `r2` across 33
+  development libraries (while the capture reader alone leaves booked gDNA `k_r` bit-identical);
 - **calibration's binomial strand term** (`8b65f1e7`, 2026-12-13; `docs/EQUATIONS.md` §5.1): replaces the fixed-variance
   Gaussian strand term, removing the 50-gene panel's 298,453-fragment annotated-to-nascent shift;
 - **the short-anchor microhomology rule** (`2528b459`, 2026-12-12; issue #117; `docs/DESIGN.md` §3.1–§3.2,
   `docs/EQUATIONS.md` §16.5): reads microhomology-only splices as unspliced and prices intron runs at the library's `NM`
   mismatch rate. **Index format is 14** (rebuild every index in a fresh versioned directory);
-- **output integrity, NFS locking, BAM digest, and EM diagnostics** (`summary.json` schema `12`; `docs/DESIGN.md` §9.6,
-  §10): persistent regular-file `.rigel.lock` cross-host NFS locking, managed-entry `lstat` preflight, fail-closed
-  `config_sha256` retirement, reserved `0600` `.rigel-pending-modes.json` permission recovery across failed runs,
-  `retired_modes`, `annotated_bam_published`, pass-2 BAM `template_digest` + NM/base check, EM stop diagnostics
+- **output integrity, NFS locking, early preflight, read-only readers, BAM digest, and EM diagnostics** (`summary.json`
+  schema `12`; `docs/DESIGN.md` §9.6, §10): persistent regular-file `.rigel.lock` cross-host NFS locking acquired with
+  read-only preflight before `TranscriptIndex.load`, managed-entry `lstat` preflight, fail-closed `config_sha256`
+  retirement, reserved `0600` `.rigel-pending-modes.json` permission recovery across failed runs, read-only run-directory
+  support for `rigel report` and `rigel export -o`, `retired_modes`, `annotated_bam_published`, pass-2 BAM
+  `template_digest` + NM/base check, EM stop diagnostics
   (`squarem_stop_reason`, `squarem_final_delta`, `em_fixed_point_residual`), and a runtime warning when capture is
   detected on an unstranded library (issue #4);
 - **opt-in rRNA reference builder** (`scripts/build_rrna_gtf.py`; issue #122): genome-agnostic NCBI GenBank rRNA FASTA →
   `minimap2` → GTF + manifest for `rigel index` (documented in `docs/MANUAL.md`, Opt-in repository utilities);
 - the crash fix of issue #111 and cleanup of issues #116, #80, #81.
 
-Bar 1's stranded capture-ON 5 % row ships stated at **`9.88 %`** (`(85,105 − 35,709) / 500,004`, issue #91). Bar 5 holds
+Bar 1's stranded capture-ON 5 % row ships stated at **`9.70 %`** (`(84,231 − 35,709) / 500,004`, issue #91). Bar 5 holds
 on **24 / 24** genome-wide core rows against `v0.7.1` on both genes and transcripts. Primary `r2`-first per-stratum
 scores, separate `since-0.8.2` tables, real-library protocol cohorts (`K562`, `cfRNA`, `VCaP`), and the **0.8.4 queue**
 (relaxed dispersion floor `φ_c ≥ φ_bg · ρ_bg / ρ_c`, tilt-atom presence prior, `0 < k < 1` readout refinement, CNV local
@@ -91,7 +95,7 @@ order of work are in `docs/ROADMAP.md`, at its top and under Next.
 The full 0.8.0 development and validation history lives in `docs/ROADMAP.md` (and release notes in `CHANGELOG.md`).
 - **Every error is read per object** (the owner, 2026-11-21): Σ|estimate − truth| over objects, never a library net
   (`docs/SUCCESS.md`). Bar 5 holds on every in-scope row; bar 1 holds on every row except stranded capture ON at 5 %
-  gDNA (`9.88 %`, issue #91), which ships stated.
+  gDNA (`9.70 %`, issue #91), which ships stated.
 - **No session has a pass bar:** each improves the current state, and what is left ships stated in `docs/MANUAL.md`.
   One `src/` writer at a time, in the main checkout.
 - The **capture reader** is developed together with the owner. Its working memory is `docs/dev/CAPTURE_IDEAS.md`.
@@ -189,7 +193,7 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-**The working-tree baseline is 5,294 passed, 0 failed, 0 skipped, 5,294 collected on x86-64** (full suite,
+**The working-tree baseline is 5,323 passed, 0 failed, 0 skipped, 5,323 collected on x86-64** (full suite,
 2026-12-15, on Armis2). **On Apple Silicon the pre-0.8.3 baseline was 4,928 passed, 0 failed, 74 skipped, 5,002 collected**
 (full suite, 2026-12-13). The E-step's lane kernel exists only on x86,
 so `tests/test_em_lanes.py` runs its width cases there and skips them on arm64. The adaptive quadrature comparisons

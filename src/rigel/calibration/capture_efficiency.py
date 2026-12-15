@@ -38,6 +38,7 @@ import numpy as np
 
 from ..config import CONSTANTS
 from ..native import (
+    CaptureLawPool,
     captured_share,
     negbin_profile,
     negbin_rows,
@@ -176,11 +177,20 @@ def _merge_rows(
 
 
 def _log_nb_rows(
-    k: np.ndarray, S: np.ndarray, rate: float, phi: float, *, interp_k: bool, n_threads: int = 1
+    k: np.ndarray,
+    S: np.ndarray,
+    rate: float,
+    phi: float,
+    *,
+    interp_k: bool,
+    n_threads: int = 1,
+    pool: CaptureLawPool | None = None,
 ) -> np.ndarray:
     """Exact log NB(k; rate * S, size=1/phi) via compiled C++ ``negbin_rows``."""
     floor = float(CONSTANTS.calibration.rate_log_floor)
-    return negbin_rows(k, S, max(rate, floor), _size_from_phi(phi), floor, interp_k, n_threads)
+    return negbin_rows(
+        k, S, max(rate, floor), _size_from_phi(phi), floor, interp_k, n_threads, pool=pool
+    )
 
 
 def _weighted_one_sided_rate(k: np.ndarray, S: np.ndarray, w: np.ndarray) -> float:
@@ -275,6 +285,7 @@ def _fit_nb_2nb(
     phi_lo: float,
     phi_hi: float,
     n_threads: int = 1,
+    pool: CaptureLawPool | None = None,
 ) -> tuple[float, float, float]:
     """Profile MLE of ``(rho, phi)`` for ``k_o ~ NB(rho * S_o, 1 / phi)`` with ``phi in [phi_lo, phi_hi]``."""
     p_start = phi_lo if (phi_lo > 0.0 and math.isfinite(_size_from_phi(phi_lo))) else 0.0
@@ -293,13 +304,16 @@ def _fit_nb_2nb(
         return rho_init, p_start, -math.inf
     if not (wk > 0.0):
         ll0 = float(
-            np.dot(w, _log_nb_rows(k, S, floor, p_start, interp_k=True, n_threads=n_threads))
+            np.dot(
+                w,
+                _log_nb_rows(k, S, floor, p_start, interp_k=True, n_threads=n_threads, pool=pool),
+            )
         )
         return floor, p_start, ll0
 
     def prof(phi: float) -> tuple[float, float]:
         return negbin_profile(
-            k, S, w, wk, wS, phi, floor, newton_steps, newton_tol, True, n_threads
+            k, S, w, wk, wS, phi, floor, newton_steps, newton_tol, True, n_threads, pool=pool
         )
 
     best_ll, best_rho = prof(p_start)
@@ -422,6 +436,7 @@ def _run_ecm(
     pc0: float,
     *,
     n_threads: int,
+    pool: CaptureLawPool | None = None,
 ) -> tuple[_Law, float]:
     """Run monotone 2-NB ECM from one deterministic start and return ``(law, loglik)``."""
     c_cal, c_land = CONSTANTS.calibration, CONSTANTS.landscape
@@ -439,14 +454,14 @@ def _run_ecm(
     share = 0.0
     step = 0
     # The final accepted E-step already supplies all quantities for the next iteration.
-    la = _log_nb_rows(k, S, rho, phi, interp_k=True, n_threads=n_threads)
-    lb = _log_nb_rows(k, S, rho_c, phi_c, interp_k=True, n_threads=n_threads)
-    share = float(captured_share(la, lb, w, n_threads))
+    la = _log_nb_rows(k, S, rho, phi, interp_k=True, n_threads=n_threads, pool=pool)
+    lb = _log_nb_rows(k, S, rho_c, phi_c, interp_k=True, n_threads=n_threads, pool=pool)
+    share = float(captured_share(la, lb, w, n_threads, pool=pool))
     if share <= 0.0:
         ll = float(np.dot(w, la))
         w_cap, w_bg = np.zeros_like(w), w
     else:
-        ll, w_cap, w_bg = responsibilities(la, lb, w, share, n_threads)
+        ll, w_cap, w_bg = responsibilities(la, lb, w, share, n_threads, pool=pool)
     for step in range(1, max_steps + 1):
         if share <= mass_floor:
             converged = True
@@ -466,14 +481,17 @@ def _run_ecm(
                 phi_lo=0.0,
                 phi_hi=min(1.0, phi_c),
                 n_threads=n_threads,
+                pool=pool,
             )
             if new_rho * math.exp(math.sqrt(math.log1p(new_phi))) < rho_c:
-                cla = _log_nb_rows(k, S, new_rho, new_phi, interp_k=True, n_threads=n_threads)
-                csh = float(captured_share(cla, lb, w, n_threads))
+                cla = _log_nb_rows(
+                    k, S, new_rho, new_phi, interp_k=True, n_threads=n_threads, pool=pool
+                )
+                csh = float(captured_share(cla, lb, w, n_threads, pool=pool))
                 if csh <= 0.0:
                     cll, cwc, cwb = float(np.dot(w, cla)), np.zeros_like(w), w
                 else:
-                    cll, cwc, cwb = responsibilities(cla, lb, w, csh, n_threads)
+                    cll, cwc, cwb = responsibilities(cla, lb, w, csh, n_threads, pool=pool)
                 if cll >= ll:
                     rho, phi, la, share, ll, w_cap, w_bg = (
                         new_rho,
@@ -498,14 +516,15 @@ def _run_ecm(
                 phi_lo=phi,
                 phi_hi=phi_max,
                 n_threads=n_threads,
+                pool=pool,
             )
             cand_rc = max(new_rc, _min_captured_rate(rho, phi))
-            clb = _log_nb_rows(k, S, cand_rc, new_pc, interp_k=True, n_threads=n_threads)
-            csh = float(captured_share(la, clb, w, n_threads))
+            clb = _log_nb_rows(k, S, cand_rc, new_pc, interp_k=True, n_threads=n_threads, pool=pool)
+            csh = float(captured_share(la, clb, w, n_threads, pool=pool))
             if csh <= 0.0:
                 cll, cwc, cwb = float(np.dot(w, la)), np.zeros_like(w), w
             else:
-                cll, cwc, cwb = responsibilities(la, clb, w, csh, n_threads)
+                cll, cwc, cwb = responsibilities(la, clb, w, csh, n_threads, pool=pool)
             if csh > 0.0 and cll >= ll:
                 rho_c, phi_c, lb, ll, share, w_cap, w_bg = cand_rc, new_pc, clb, cll, csh, cwc, cwb
 
@@ -533,8 +552,12 @@ def _fit_law(
     w: np.ndarray,
     *,
     n_threads: int = 1,
+    pool: CaptureLawPool | None = None,
 ) -> tuple[_Law | None, float, float]:
     """Fit the two-regime 2-NB law from one continuous tapered start and the free-dispersion 1-NB rival."""
+    if pool is None:
+        with CaptureLawPool(n_threads) as owned:
+            return _fit_law(k, S, w, n_threads=n_threads, pool=owned)
     c_cal, c_land = CONSTANTS.calibration, CONSTANTS.landscape
     half_fragment = float(c_cal.background_rate_shape)
     opp_floor = float(c_cal.opportunity_floor)
@@ -566,6 +589,7 @@ def _fit_law(
             phi_lo=0.0,
             phi_hi=1.0,
             n_threads=n_threads,
+            pool=pool,
         )
     if low_k < half_fragment or not (low_S > opp_floor):
         seed = _weighted_one_sided_rate(k, S, w)
@@ -584,6 +608,7 @@ def _fit_law(
         phi_lo=0.0,
         phi_hi=phi_max,
         n_threads=n_threads,
+        pool=pool,
     )
 
     # Captured start: upper half of fractional count support, tapered continuously above one e-fold (math.e * rho0,
@@ -610,9 +635,10 @@ def _fit_law(
         phi_lo=phi0,
         phi_hi=phi_max,
         n_threads=n_threads,
+        pool=pool,
     )
 
-    law, _ = _run_ecm(k, S, w, rho0, phi0, rc_nb, pc_nb, n_threads=n_threads)
+    law, _ = _run_ecm(k, S, w, rho0, phi0, rc_nb, pc_nb, n_threads=n_threads, pool=pool)
     if not law.converged and law.n_steps == max_steps:
         logger.warning(
             "calibration: the capture law stopped at its %d-step budget before its tolerance",
@@ -638,6 +664,7 @@ def _two_regimes(
     S_rows: np.ndarray,
     w_rows: np.ndarray,
     n_threads: int,
+    pool: CaptureLawPool | None = None,
 ) -> bool:
     """Library test: 3-df Schwarz BIC and dual linear-weight Vuong ``min(Z_vuong, Z_elev) > sqrt(3 * log W)``."""
     mass_floor = float(CONSTANTS.calibration.mass_floor)
@@ -652,10 +679,14 @@ def _two_regimes(
         phi_bg,
     )
 
-    l0 = _log_nb_rows(k_rows, S_rows, r_h0, phi_h0, interp_k=True, n_threads=n_threads)
-    la1 = _log_nb_rows(k_rows, S_rows, law.rate, phi_bg, interp_k=True, n_threads=n_threads)
+    l0 = _log_nb_rows(k_rows, S_rows, r_h0, phi_h0, interp_k=True, n_threads=n_threads, pool=pool)
+    la1 = _log_nb_rows(
+        k_rows, S_rows, law.rate, phi_bg, interp_k=True, n_threads=n_threads, pool=pool
+    )
     cap_rate = law.captured_rate if law.captured_rate is not None else law.rate * law.fold
-    lb1 = _log_nb_rows(k_rows, S_rows, cap_rate, phi_c, interp_k=True, n_threads=n_threads)
+    lb1 = _log_nb_rows(
+        k_rows, S_rows, cap_rate, phi_c, interp_k=True, n_threads=n_threads, pool=pool
+    )
 
     sh = law.share
     if sh >= 1.0:
@@ -680,7 +711,13 @@ def _two_regimes(
 
 
 def _read(
-    law: _Law, k: np.ndarray, S: np.ndarray, allowed: np.ndarray, n_threads: int = 1
+    law: _Law,
+    k: np.ndarray,
+    S: np.ndarray,
+    allowed: np.ndarray,
+    n_threads: int = 1,
+    *,
+    pool: CaptureLawPool | None = None,
 ) -> np.ndarray:
     """Strictly monotone evidence-weighted arithmetic object reading under the 2-NB law."""
     opp_floor = float(CONSTANTS.calibration.opportunity_floor)
@@ -695,15 +732,19 @@ def _read(
     ka, Sa = k[idx], S[idx]
     mean = law.rate * Sa
     log_a = np.maximum(
-        _log_nb_rows(ka, Sa, law.rate, phi_bg, interp_k=False, n_threads=n_threads),
-        _log_nb_rows(ka, Sa, spread * law.rate, 0.0, interp_k=False, n_threads=n_threads),
+        _log_nb_rows(ka, Sa, law.rate, phi_bg, interp_k=False, n_threads=n_threads, pool=pool),
+        _log_nb_rows(
+            ka, Sa, spread * law.rate, 0.0, interp_k=False, n_threads=n_threads, pool=pool
+        ),
     )
     phi_c = max(
         (1.0 / law.shape) if (math.isfinite(law.shape) and law.shape > 0.0) else 0.0,
         phi_bg,
     )
     fold = float(law.fold)
-    log_b = _log_nb_rows(ka, Sa, law.rate * fold, phi_c, interp_k=False, n_threads=n_threads)
+    log_b = _log_nb_rows(
+        ka, Sa, law.rate * fold, phi_c, interp_k=False, n_threads=n_threads, pool=pool
+    )
     with np.errstate(under="ignore", over="ignore"):
         gain = np.maximum(log_b - log_a, 0.0)
         moved = np.where(
@@ -885,25 +926,28 @@ def fit_capture_reading(
     ):
         return flat("too little genic gDNA to read")
 
-    # 1. Fit the 2-NB law and evaluate the library test on exact merged rows
+    # 1. Fit the 2-NB law and evaluate the library test on exact merged rows, reusing one worker pool.
     k_u, S_u, w_u = _merge_rows(k_rows, S_rows, w_rows)
-    law, r_h0, phi_h0 = _fit_law(k_u, S_u, w_u, n_threads=n_threads)
-    if law is None:
-        return flat("no background gDNA rate")
-    if law.share <= 0.0:
-        return flat("no object departs from the background", law)
-    if not _two_regimes(law, r_h0, phi_h0, k_u, S_u, w_u, n_threads):
-        single = _Law(
-            r_h0, _size_from_phi(phi_h0), 0.0, law.fold, law.shape, law.n_steps, law.converged
-        )
-        return flat("one dispersed background explains the gDNA", single)
-    if law.bg_count < half_fragment or not math.isfinite(law.fold):
-        no_bg = _Law(0.0, math.inf, 0.0, 1.0, math.inf, law.n_steps, law.converged, law.bg_count)
-        return flat("no measurable uncaptured background gDNA", no_bg)
+    with CaptureLawPool(n_threads) as pool:
+        law, r_h0, phi_h0 = _fit_law(k_u, S_u, w_u, n_threads=n_threads, pool=pool)
+        if law is None:
+            return flat("no background gDNA rate")
+        if law.share <= 0.0:
+            return flat("no object departs from the background", law)
+        if not _two_regimes(law, r_h0, phi_h0, k_u, S_u, w_u, n_threads, pool=pool):
+            single = _Law(
+                r_h0, _size_from_phi(phi_h0), 0.0, law.fold, law.shape, law.n_steps, law.converged
+            )
+            return flat("one dispersed background explains the gDNA", single)
+        if law.bg_count < half_fragment or not math.isfinite(law.fold):
+            no_bg = _Law(
+                0.0, math.inf, 0.0, 1.0, math.inf, law.n_steps, law.converged, law.bg_count
+            )
+            return flat("no measurable uncaptured background gDNA", no_bg)
 
-    # 2. Evidence-weighted arithmetic object reading
-    c_r = _read(law, k_read_r, S_read_r, genic_r, n_threads=n_threads)
-    c_b = _read(law, k_read_b, S_read_b, genic_b, n_threads=n_threads)
+        # 2. Evidence-weighted arithmetic object reading
+        c_r = _read(law, k_read_r, S_read_r, genic_r, n_threads=n_threads, pool=pool)
+        c_b = _read(law, k_read_b, S_read_b, genic_b, n_threads=n_threads, pool=pool)
     if not (np.any(c_r != 1.0) or np.any(c_b != 1.0)):
         return flat("no object departs from the background", law)
 

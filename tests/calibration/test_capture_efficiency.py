@@ -1747,3 +1747,177 @@ def test_weighted_median_saturation_is_invariant_to_exon_permutation():
         assert reference.weight == candidate.weight
         assert reference.anchor == candidate.anchor
         assert reference.saturation == candidate.saturation
+
+
+# --- Ground-truth generative coverage: composite background, boundary weights, heterogeneous & bimodal capture ---
+
+
+def test_composite_background_ceiling_protects_dispersed_tail_and_spread_edge():
+    """Both halves of the background ceiling do distinct statistical work on dispersed libraries:
+    (a) the fitted negative binomial keeps genuine upper-tail uncaptured introns (3x the background mean under
+        size 2) near 1 rather than collapsing to the super-exponential Poisson tail and reading ~3x;
+    (b) the spread-edge Poisson prevents a spurious jump on an uncaptured intron sitting just past the background's
+        one-sigma spread boundary."""
+    # (a) Dispersed upper tail: mu = 100, size = 2, fold = 15 -> 3x background mean (k = 300) is a genuine
+    # ~97th-percentile NB(100, 2) draw where NB(300; 100, 2) stays competitive with NB(300; 1500, 2).
+    lib_tail = _library(
+        41,
+        n_genes=300,
+        rate=0.05,
+        fold=15.0,
+        captured=0.30,
+        size=2.0,
+        captured_scatter=True,
+        rna=50_000.0,
+    )
+    probe_tail = int(np.flatnonzero(lib_tail.intron)[0])
+    k_tail = lib_tail.count_region.copy()
+    obs_tail = lib_tail.obs_region.copy()
+    k_tail[probe_tail] = 3.0 * 0.05 * lib_tail.opp_region[probe_tail]
+    obs_tail[probe_tail] = k_tail[probe_tail]
+    r_tail = lib_tail.replace(count_region=k_tail, obs_region=obs_tail).read()
+    assert r_tail.weight == 1.0 and r_tail.anchor == pytest.approx(0.05, rel=0.1)
+    assert r_tail.efficiency_region[probe_tail] < 1.5
+    assert np.mean(r_tail.efficiency_region[lib_tail.intron] == 1.0) > 0.96
+
+    # (b) Spread edge: mu = 100, size = 2, fold = 5 -> an uncaptured intron just past exp(sigma) * mu
+    # (~1.05x the spread boundary) sits within one Poisson SD of the spread edge and reads exactly 1.
+    lib_edge = _library(
+        42,
+        n_genes=300,
+        rate=0.05,
+        fold=5.0,
+        captured=0.35,
+        size=2.0,
+        captured_scatter=True,
+        rna=50_000.0,
+    )
+    probe_edge = int(np.flatnonzero(lib_edge.intron)[0])
+    spread_true = math.exp(math.sqrt(math.log1p(0.5)))
+    k_edge = lib_edge.count_region.copy()
+    obs_edge = lib_edge.obs_region.copy()
+    k_edge[probe_edge] = round(1.05 * spread_true * 0.05 * lib_edge.opp_region[probe_edge])
+    obs_edge[probe_edge] = k_edge[probe_edge]
+    r_edge = lib_edge.replace(count_region=k_edge, obs_region=obs_edge).read()
+    assert r_edge.weight == 1.0 and r_edge.anchor == pytest.approx(0.05, rel=0.1)
+    assert r_edge.efficiency_region[probe_edge] == 1.0
+    assert np.mean(r_edge.efficiency_region[lib_edge.intron] == 1.0) > 0.91
+
+
+def test_boundary_conserved_share_weights_law_training():
+    """Each boundary trains the law at its conserved share of crossing opportunity (strictly below 1), so the
+    fitted captured share matches the conserved-weighted captured fraction rather than the unweighted object share."""
+    lib = _capture_library(seed=43, n_genes=200, rate=0.01, fold=30.0, captured=0.30)
+    frac = 0.10
+    weighted = lib.replace(conserved_share=frac * lib.opp_boundary)
+    reading = weighted.read()
+    assert reading.weight == 1.0
+    assert reading.anchor == pytest.approx(0.01, rel=0.05)
+    assert reading.saturation == pytest.approx(30.0, rel=0.05)
+
+    n_cap_r = float(lib.captured_region.sum())
+    n_cap_b = float(lib.captured_boundary.sum())
+    n_r = float(lib.captured_region.size)
+    n_b = float(lib.captured_boundary.size)
+    expected_share = (n_cap_r + frac * n_cap_b) / (n_r + frac * n_b)
+    unweighted_share = (n_cap_r + n_cap_b) / (n_r + n_b)
+    assert abs(unweighted_share - expected_share) > 0.05
+    assert reading.captured_share == pytest.approx(expected_share, abs=0.015)
+
+
+def test_heterogeneous_gene_capture_efficiencies_track_each_genes_fold():
+    """With positive gene-level log-efficiency variance (Var(log f_g) > 0), each captured exon reads near its own
+    gene's true fold, the captured regime carries finite dispersion, and saturation tracks the RNA-weighted median."""
+    rng = np.random.default_rng(44)
+    n_genes = 250
+    rate = 0.01
+    lib = _library(44, n_genes=n_genes, rate=rate, fold=1.0, captured=0.35, rna=5000.0)
+    gene_fold = np.exp(rng.normal(math.log(25.0), 0.7, n_genes))
+    region_fold = np.where(lib.captured_region, gene_fold[lib.ref_id], 1.0)
+    lo, hi = lib.boundaries()
+    boundary_fold = np.where(
+        lib.captured_boundary,
+        np.maximum(region_fold[lo], region_fold[hi]),
+        1.0,
+    )
+    count_r = rng.poisson(rate * lib.opp_region * region_fold).astype(np.float64)
+    count_b = rng.poisson(rate * lib.opp_boundary * boundary_fold).astype(np.float64)
+    rna_r = np.where(lib.captured_region, 5000.0, 0.0)
+    het = lib.replace(
+        count_region=count_r,
+        obs_region=count_r + rna_r,
+        count_boundary=count_b,
+        obs_boundary=count_b.copy(),
+    )
+    reading = het.read()
+    assert reading.converged and reading.weight == 1.0
+    assert reading.anchor == pytest.approx(rate, rel=0.05)
+    assert reading.captured_size < 10.0
+
+    cap = lib.captured_region
+    got = reading.efficiency_region[cap]
+    truth = region_fold[cap]
+    assert np.median(np.abs(np.log(got / truth))) < 0.15
+    assert np.corrcoef(np.log(got), np.log(truth))[0, 1] > 0.95
+    assert reading.saturation == pytest.approx(float(np.median(truth)), rel=0.15)
+    assert np.mean(reading.efficiency_region[~cap] == 1.0) > 0.99
+
+
+def test_two_distinct_capture_levels_read_near_their_own_folds():
+    """A library mixing two distinct capture levels (6x and 80x) reads each group near its own true fold rather
+    than collapsing both groups to a single pooled factor."""
+    rng = np.random.default_rng(45)
+    n_genes = 300
+    rate = 0.01
+    lib = _library(45, n_genes=n_genes, rate=rate, fold=1.0, captured=0.0, rna=0.0)
+    tier = np.zeros(n_genes, dtype=np.int8)
+    tier[:45] = 1  # 15% of genes at 6x
+    tier[45:90] = 2  # 15% of genes at 80x
+    low_cap = lib.exon & (tier[lib.ref_id] == 1)
+    high_cap = lib.exon & (tier[lib.ref_id] == 2)
+    region_fold = np.where(high_cap, 80.0, np.where(low_cap, 6.0, 1.0))
+    lo, hi = lib.boundaries()
+    boundary_fold = np.maximum(region_fold[lo], region_fold[hi])
+    count_r = rng.poisson(rate * lib.opp_region * region_fold).astype(np.float64)
+    count_b = rng.poisson(rate * lib.opp_boundary * boundary_fold).astype(np.float64)
+    rna_r = np.where(low_cap | high_cap, 5000.0, 0.0)
+    reading = lib.replace(
+        count_region=count_r,
+        obs_region=count_r + rna_r,
+        count_boundary=count_b,
+        obs_boundary=count_b.copy(),
+    ).read()
+    assert reading.converged and reading.weight == 1.0
+    assert reading.anchor == pytest.approx(rate, rel=0.05)
+    c_low = reading.efficiency_region[low_cap]
+    c_high = reading.efficiency_region[high_cap]
+    assert np.median(c_low) == pytest.approx(6.0, rel=0.15)
+    assert np.median(c_high) == pytest.approx(80.0, rel=0.15)
+    assert np.percentile(c_low, 95) < np.percentile(c_high, 5)
+    assert np.mean(reading.efficiency_region[~(low_cap | high_cap)] == 1.0) > 0.99
+
+
+def test_ultra_deep_counts_near_ten_million_stay_accurate():
+    """Full library reading with captured exon gDNA counts near 10^7 stays finite, warning-free, and accurate."""
+    lib = _library(
+        46,
+        n_genes=100,
+        rate=100.0,
+        fold=30.0,
+        captured=0.30,
+        exon_opp=3_000.0,
+        intron_opp=2_000.0,
+        boundary_opp=200.0,
+        rna=1.0e7,
+    )
+    assert float(lib.count_region[lib.captured_region].max()) > 8.0e6
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        reading = lib.read()
+    assert reading.converged and reading.weight == 1.0
+    assert reading.anchor == pytest.approx(100.0, rel=0.02)
+    assert reading.saturation == pytest.approx(30.0, rel=0.02)
+    assert np.all(np.isfinite(reading.efficiency_region))
+    assert np.all(np.isfinite(reading.efficiency_boundary))
+    np.testing.assert_allclose(reading.efficiency_region[lib.captured_region], 30.0, rtol=0.02)
+    assert np.mean(reading.efficiency_region[~lib.captured_region] == 1.0) > 0.99

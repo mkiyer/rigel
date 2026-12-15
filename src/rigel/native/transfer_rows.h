@@ -509,7 +509,7 @@ struct Scratch {
     std::vector<double> a, b, c, d, e, f, g, h, blur;
     std::vector<double> splice_vals;  // (n_nodes, K) interpolated log-values for per-cell log-sum-exp
     std::vector<double> extended_axis, extended_source, extended_blur;
-    std::vector<std::uint8_t> weak_only;  // pass-local bits for the RNA lanes, reused across directions
+    std::vector<std::uint8_t> floor_prov;  // pass-local 2-bit provenance per lane, reused across directions
     std::vector<double> level_count;  // a level row's expected count at each grid point
     explicit Scratch(int K) : a(K), b(K), c(K), d(K), e(K), f(K), g(K), h(K), level_count(K) {}
 };

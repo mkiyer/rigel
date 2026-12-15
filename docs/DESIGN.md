@@ -705,7 +705,9 @@ run after calibration's final sweep, on its counts and never back into them) is 
      adaptive Fisher-scale + Jensen-adjusted Dean–Lawless moment probing, scanning by `capture_background_scan_step`
      and refining by tolerance-driven golden section (`_fit_nb_2nb`). Stopping uses `capture_fit_tolerance = 1e-8` with
      `capture_fit_max_steps = 1024` (1 to 158 steps across 82 simulated and 16 real libraries; `>6×` headroom), reusing
-     accepted E-step arrays across steps.
+     accepted E-step arrays across steps and sharing one RAII context-managed `CaptureLawPool(n_threads)` per
+     `fit_capture_reading` call across `_fit_law`, `_two_regimes` and `_read` (`1.08×–1.74×` faster at 8 threads on
+     whole-genome real libraries, zero global threads, bit-exact across thread counts; issue #133).
 2. **The library test.** The rival is one freely dispersed negative binomial (`0 ≤ φ_h0 ≤ φ_max`) on the same merged
    rows. Capture is accepted only when 3-df Schwarz BIC (`Δℓ > 1.5 log W`), both linear-weight self-normalised Vuong
    statistics (`min(Z_Vuong, Z_elev) > √(3 log W)`, with `Z_elev` restricting positive share evidence to elevated
@@ -786,7 +788,7 @@ run after calibration's final sweep, on its counts and never back into them) is 
   `em_effective_length == effective_length`. Across the `0.3 %–1 %` capture band (`w = 0.84` at `0.3 %`, `0.90` at
   `0.5 %`, `0.94` at `1 %`), genes and pools gain while per-isoform transcript splits pay (issue #83).
 - *Uncaptured libraries.* Every simulated capture-OFF library reads exact `0.0000` (closing issue #139), except the
-  uneven-gDNA / CNV control at `5 %` gDNA (`0.1270` development, `0.1515` repeated validation; upstream issue #132; `0.0000`
+  uneven-gDNA / CNV control at `5 %` gDNA (`0.1269` development, `0.1516` repeated validation; upstream issue #132; `0.0000`
   at `25 %`). Uneven gDNA under capture is not separated from capture: an object's gDNA density is the product of its
   copy number and its capture efficiency (ruled 2026-12-07: it ships stated, and genes must hold).
 - *Small and unusual panels.* A panel whose targets hold under half of the library's RNA is read at a reduced weight:
@@ -796,7 +798,7 @@ run after calibration's final sweep, on its counts and never back into them) is 
   capture; on stranded libraries locks read their strands (§5.3) to remove the one-strand part, while balanced or
   unstranded unannotated RNA remains (issue #1). Whether off-target cDNA depletes as gDNA does remains untested
   (issue #46).
-- *Real data* (saved calibration inputs, no truth; `ROADMAP.md`). Uncaptured total-RNA K562 reads exact `0.0000` at both 2 M
+- *Real data* (live calibration-only censuses, no truth; `ROADMAP.md`). Uncaptured total-RNA K562 reads exact `0.0000` at both 2 M
   and 81 M pairs (was `0.07` and `0.61` on main; issue #121 fixed). On the captured-DNA VCaP dilution series, 1 % depth
   stands down to `0.0000` (`0.006` on main), 10 % reads `0.75` (`sat 104`), and full depth reads `0.96` (`sat 391`). On
   eleven captured cfRNA libraries across depth/enrichment quantiles, the three strong libraries read `0.987–1.000`
@@ -1068,7 +1070,13 @@ spans), `loci.feather`, `fragment_lengths.feather`, `calibration_track.feather`,
 - **Atomic output integrity and cross-host NFS locking (`outputs.py`, `cli.py`, `report/build.py`).** Run directories
   coordinate concurrent writers and readers (`quant`, `export`, `report`) through a persistent empty regular lock file
   (`.rigel.lock`, `O_NOFOLLOW | O_NONBLOCK`, `S_ISREG`, `st_nlink == 1`, `st_size == 0`, post-`flock` `samestat`) rather
-  than directory `flock`, which is host-local on NFS. Under the exclusive lock, `begin_run` inspects every managed entry
+  than directory `flock`, which is host-local on NFS. `quant_command` runs read-only `preflight_run` (leaving refused
+  legacy `0.8.2` or handwritten directories untouched without creating `.rigel.lock`), acquires `exclusive_lock`, and
+  re-verifies `preflight_run` **before `TranscriptIndex.load`**, holding the exclusive lock through publication and
+  optional annotation so legacy directories, lock contention, or unreadable/colleague-owned recovery journals exit
+  immediately (`rc = 1`, no traceback). Shared readers (`report`, `export`) open an existing `.rigel.lock` read-only
+  and succeed cleanly on read-only run directories (with or without `.rigel.lock`, via external `-o`) while still
+  refusing symlink/invalid locks and active writers. Under the exclusive lock, `begin_run` inspects every managed entry
   with `lstat` before unlinking anything, refuses symlinks, directories and special files, requires a matching
   `config_sha256` from a schema-12 `summary.json` before retiring an existing generated `config.yaml` and persists
   the verified digest before retiring the marker. It records each new digest from the temporary YAML before

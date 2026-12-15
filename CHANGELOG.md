@@ -46,7 +46,7 @@ reads what the genome proves.
   - a 20-minute VCaP run at 8 threads takes about 15–22 s longer, most of it in the capture fit.
 - **Retrocopies and template switching,** #117's other two mechanisms, are not addressed.
 
-### Two-component negative-binomial capture reader (#118, #121, #123–#128, #133, #136, #139)
+### Two-component negative-binomial capture reader (#118, #121, #123–#128, #130, #133, #136, #139)
 
 The capture reader is replaced by a two-component negative-binomial model trained directly on calibration's raw booked
 gDNA counts (`k`), replacing both 0.8.2's whole-library reader (#92) and `main`'s interim 64-level shifting-grid
@@ -66,46 +66,57 @@ prototype (`r2`). The junction rule, the junction cap fit, and the length tables
   (`gdna_capture_saturation`, #128). A signed sum resolves close calls at half weight, preserving the lower
   weighted median across exon permutations. Rejected objects never enter either library weight (#126), and
   a junction is priced no lower than the least object it touches (#109).
-- **What goes.** The Poisson-mixture NPMLE solver, the within-locus exon-against-intron gate, the second boundary fit,
-  the intron-median baseline, and the interim 64-level grid and attenuated training counts are deleted.
-- **Blinded cross-capture transfer provenance (#135).** Calibration's transfer kernel carries a 1-bit count-only
-  provenance flag per RNA lane to track weak count-only evidence across transfers. The combined changes lower
-  calibration excess on the stranded 5 % gDNA capture simulation from `10.23 %` on `r2` to `9.88 %`
-  (`(85,105 − 35,709) / 500,004`, above the 5 % criterion in issue #91).
+- **What goes and cleanups (#133, #130, #136).** The Poisson-mixture NPMLE solver, the within-locus exon-against-intron
+  gate, the second boundary fit, the intron-median baseline, the interim 64-level grid and attenuated training counts,
+  duplicate negative-binomial code, and dead branches are deleted. Per-call native thread pools are replaced by one
+  RAII per-fit `CaptureLawPool` (`1.08×–1.74×` faster at 8 threads on real libraries, bit-exact across thread counts;
+  `#133`'s strand-only first-pass audit remains queued for `0.8.4`). Ground-truth tests in
+  `tests/calibration/test_capture_efficiency.py` kill all 5 reader mutations (`#130`), and all 4 derivation notes
+  (`#136`) are documented in `docs/EQUATIONS.md` §11.
+- **Blinded cross-capture transfer and 3-state provenance (#135).** Calibration's transfer kernel carries a 2-bit
+  3-state lower-floor provenance (`unknown`, `weak_only`, `certified`, 1 byte/slot) plus an exact `Uniform(0, 1)`
+  intron-abundance Bayes factor (`intron_bf_favors`) so weak count-only dips never exclude opposite pure-RNA tilt atoms
+  on blinded or one-sided hops while genuine upstream certified floors are preserved unconditionally across noisy
+  intermediate slots. The combined changes lower calibration excess on the stranded 5 % gDNA capture simulation from
+  `10.23 %` on `r2` to `9.70 %` (`(84,231 − 35,709) / 500,004`, above the 5 % criterion in issue #91).
 - **Primary diff against `main` (`r2`), 82 development libraries** (`74` Armis2 Nov-26 + `8` Dec-11, pinned `nt = 1`
   fractional, per-stratum fragment sums; signed pools → gene `Σ|Δ|` → transcript `Σ|Δ|`):
 
   | Stratum (`N`) | gDNA pool (`r2 → 0.8.3`) | nascent pool (`r2 → 0.8.3`) | annotated pool (`r2 → 0.8.3`) | `Δ` gene | `Δ` transcript |
   |---|---:|---:|---:|---:|---:|
-  | Stranded, no capture (`19`) | −185,127 → −185,970 | −2,016 → −1,208 | −83,409 → −83,373 | −446 | −2,328 |
-  | Stranded, captured (`33`) | −14,501 → −39,363 | −231,548 → −248,078 | +220,560 → +261,952 | +3,411 | −998,123 |
+  | Stranded, no capture (`19`) | −185,127 → −185,667 | −2,016 → −1,597 | −83,409 → −83,288 | −587 | −6,168 |
+  | Stranded, captured (`33`) | −14,501 → −35,234 | −231,548 → −252,417 | +220,560 → +262,162 | +3,358 | −1,007,158 |
   | Unstranded, no capture (`15`) | −140,534 → −140,998 | −45,978 → −46,950 | −82,962 → −81,526 | −3,247 | −4,009 |
   | Unstranded, captured — deferred (`15`) | −3,503,155 → −3,516,165 | +2,740,732 → +2,672,285 | +736,792 → +818,251 | +58,292 | −5,861 |
 
   Every simulated capture-OFF library (simulator and STAR, stranded and unstranded) reads `gdna_capture_weight = 0.0000`
-  (closing #139), except the 5 % uneven-gDNA / CNV control (`0.1270` development, `0.1515` repeated validation; #132).
-  On 10 repeated-validation libraries vs `r2`: stranded capture ON (`6`) moves `−5,691` gene / `−43,822` tx; stranded
-  capture OFF (`4`) moves `−190` gene / `+8,724` tx.
+  (closing #139), except the 5 % uneven-gDNA / CNV control (`0.1269` development, `0.1516` repeated validation; #132).
+  On 10 repeated-validation libraries vs `r2`: stranded capture ON (`6`) moves `−5,662` gene / `−42,751` tx; stranded
+  capture OFF (`4`) moves `−191` gene / `+6,284` tx. The capture reader alone leaves booked gDNA `k_r` and `k_b`
+  bit-identical (`92 / 92`, `max |Δ| = 0`), while #135 moves stranded booked gDNA toward truth (`0.0` unstranded,
+  `−2,303` stranded OFF, `−36,072` stranded ON; Bar 1 oracle error `−4,915` on stranded capture-ON).
 - **Since `0.8.2` and `v0.7.1` (Bar 5, 24 genome-wide core rows on identical BAMs):**
-  - *Versus `v0.7.1` (Bar 5):* beats `v0.7.1` on **24 / 24** rows for both genes and transcripts (`−356,660 / −1,105,462`
-    stranded OFF; `−916,896 / −3,018,368` stranded ON; `−752,260 / −3,682,386` unstranded OFF).
-  - *Versus tagged `v0.8.2`:* on the 24 core rows, gene / transcript error changes by `−7,603 / −27,853` (stranded OFF),
-    `+15,540 / +65,689` (stranded ON), and `−17,747 / −65,662` (unstranded OFF); on the 8 small-reference stranded
-    capture-ON rows, `+3,766 (+6.0 %) / +128,032 (+9.0 %)` vs `v0.8.2` (`−1,478 / −47,526` vs `r2`). Across all 33
-    stranded capture-ON rows since `0.8.2` (`pre_npmle → 0.8.3`: `−427,753` gene / `−2,029,037` tx), `−376,223` gene /
-    `−692,044` tx of the small-panel improvement comes from `main`'s binomial strand term (`8b65f1e7`), and omitting both
-    small panels still improves `−49,973` gene / `−963,925` tx (`−625,054` tx vs `r2`).
-- **Real libraries, saved calibration inputs (16 libraries grouped by protocol cohort, Armis2, index format 14):**
+  - *Versus `v0.7.1` (Bar 5):* beats `v0.7.1` on **24 / 24** rows for both genes and transcripts (`−356,752 / −1,107,618`
+    stranded OFF; `−917,402 / −3,017,923` stranded ON; `−752,260 / −3,682,386` unstranded OFF).
+  - *Versus tagged `v0.8.2`:* on the 24 core rows, gene / transcript error changes by `−7,695 / −30,009` (stranded OFF,
+    `5/8 · 5/8` wins), `+15,034 / +66,135` (stranded ON, `3/8 · 3/8` wins), and `−17,747 / −65,662` (unstranded OFF,
+    `4/8 · 5/8` wins); on the 8 small-reference stranded capture-ON rows, `+3,553 (+5.6 %) / +146,082 (+10.3 %)` vs
+    `v0.8.2` (`−1,691 / −29,476` vs `r2`). Across all 33 stranded capture-ON rows, the `pre_npmle` development proxy
+    (`pre_npmle → 0.8.3`) moves `−427,806` gene / `−2,038,072` tx (`−374,413` gene / `−1,547,868` tx on the 50-gene
+    panel, driven primarily by `8b65f1e7`), and omitting both small panels still improves `−50,014` gene / `−971,007` tx
+    (`−632,136` tx vs `r2`).
+- **Real libraries, live calibration-only censuses (16 libraries grouped by protocol cohort, Armis2, index format 14):**
   - *Uncaptured total RNA (K562, 2 M and 81 M pairs):* both stand down to `gdna_capture_weight = 0.0000`, `sat = 1.0`
     (`81 M` fell from `0.6118` on `r2`, closing #121; passes all 6 leave-top-`N`-out leverage checks).
   - *Captured cfRNA cohort (11 libraries across enrichment quantiles):* 3 strongly enriched libraries read
-    `w = 0.987–1.000` (`sat = 1,795–12,640`); 8 weakly enriched libraries stand down to `0.0000` (`Z_elev ≤ 5.6 < 6.55`).
+    `w = 0.987–1.000` (`sat = 1,795–12,614`); 8 weakly enriched libraries stand down to `0.0000` (`Z_elev ≤ 5.6 < 6.55`).
   - *Captured-DNA / RNA dilution series (VCaP, 1 %, 10 %, full depth):* 1 % stands down (`0.0000`, `dLL = 0.0`); 10 %
-    reads `0.750` (`sat 104`); full depth reads `0.963` (`sat 391`).
-- **Reader timing and stated limits (`docs/MANUAL.md`):** On real whole-genome libraries the capture reader takes `30 s`
-  at 8 threads on full-depth VCaP and `70 s` at 8 threads on 81 M-pair K562 (`299 s` total across all 82 simulated
-  libraries on 1 thread). Stated limits: no capture is read at 0 % gDNA (Bar 2: `16 / 16` reader neutral; `19–8,822`
-  upstream fragments remain, #131); Bar 3 shows 3 improvements and 4 small increases (`+0.00006` to `+0.00218`); small
+    reads `0.751` (`sat 105`); full depth reads `0.963` (`sat 391`).
+- **Reader timing and stated limits (`docs/MANUAL.md`):** With the per-fit `CaptureLawPool`, the capture reader runs
+  `1.08×–1.74×` faster at 8 threads on real whole-genome libraries (`17.8 s` on full-depth VCaP and `73.2 s` on
+  81 M-pair K562 in back-to-back 8-thread benchmarks; `299 s` total across all 82 simulated libraries on 1 thread).
+  Stated limits: no capture is read at 0 % gDNA (Bar 2: `16 / 16` reader neutral; `19–8,822`
+  upstream fragments remain, #131); Bar 3 shows 3 improvements and 4 small increases (`+0.00006` to `+0.00212`); small
   panels holding under half of exon RNA read at reduced weight; short exon regions with zero gDNA read `1` (#119);
   `φ_bg ≤ φ_c` binds on VCaP (relaxed floor queued for 0.8.4); and copy-number variation without capture can trigger
   partial activation (#132).
@@ -126,15 +137,18 @@ incoming belief, which held deep strand counts too loose where both strands coul
 
 ### Output integrity, NFS locking, BAM verification, and EM diagnostics (`summary.json` schema 12)
 
-- **Cross-host NFS output locking, fail-closed config retirement, and permission recovery (`rigel quant`).**
-  `rigel quant` now acquires a persistent regular-file `.rigel.lock` lock (never unlinked, preventing inode-replacement
-  races across NFS hosts) before cleaning or publishing outputs, validates managed entries with `lstat` (refusing
-  symlinks, FIFOs, and non-regular files), requires a matching canonical `config_sha256` from a schema-12 `summary.json`
-  or, if interrupted with no marker, from its pending journal before retiring an existing generated `config.yaml`, persists
-  restrictive prior POSIX permission modes across failed runs in the reserved `0600` recovery journal
-  `.rigel-pending-modes.json` (retired once `summary.json` commits), records `retired_modes`, and tracks
-  `annotated_bam_published` in `summary.json` (schema `12`). Build format-14 indexes in fresh versioned directories
-  rather than rebuilding in-place across NFS hosts with active readers (see `docs/MANUAL.md`, Upgrade and migration).
+- **Cross-host NFS output locking, early preflight, read-only `report`/`export`, and permission recovery.**
+  `rigel quant` now runs read-only preflight and acquires its persistent regular-file `.rigel.lock` lock (never
+  unlinked, preventing inode-replacement races across NFS hosts) **before loading the index**, failing immediately with
+  a concise error (leaving refused `0.8.2`/schema-11 directories untouched, with no stray `.rigel.lock`) on legacy
+  directories, active lock contention, or unreadable/colleague-owned `.rigel-pending-modes.json`. Managed entries are
+  validated with `lstat` (refusing symlinks, FIFOs, and non-regular files); retiring an existing generated `config.yaml`
+  requires a matching canonical `config_sha256` from a schema-12 `summary.json` (or, if interrupted with no marker, from
+  its `0600` `.rigel-pending-modes.json` recovery journal, which also preserves restrictive POSIX permission modes across
+  failed runs until `summary.json` commits). `rigel report` and `rigel export` (now with optional `-o / --output <dir>`)
+  support read-only run directories with or without `.rigel.lock`. `summary.json` (schema `12`) records `config_sha256`,
+  `retired_modes`, and `annotated_bam_published`. Build format-14 indexes in fresh versioned directories rather than
+  rebuilding in-place across NFS hosts with active readers (see `docs/MANUAL.md`, Upgrade and migration).
 - **Pass-2 BAM verification.** When `--annotated-bam` is enabled, the second BAM read checks `template_digest` and `NM` /
   base-level record state against the first pass before publishing the annotated BAM.
 - **EM stop diagnostics (`locus_stats.feather`).** `--emit-locus-stats` adds `squarem_stop_reason`,

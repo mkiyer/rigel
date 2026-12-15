@@ -3,6 +3,11 @@
 import json
 import os
 import stat
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -10,6 +15,7 @@ import pytest
 from _two_genes import three_pairs, two_gene_index
 
 from rigel import cli, outputs
+from rigel.index import TranscriptIndex
 from rigel.report.build import build_report
 
 
@@ -173,3 +179,219 @@ def test_block_unrelated_recovery_file(tmp_path):
     with pytest.raises(outputs.OutputConflictError):
         outputs.begin_run(tmp_path)
     assert f.read_text() == "{}"
+
+
+@pytest.mark.parametrize("kind", ["schema11_082", "handwritten", "edited"])
+def test_legacy_or_unverified_config_fails_before_index_load(run, kind):
+    out, args = run
+    if kind == "edited":
+        assert quant(*args) == 0
+        cfg = out / outputs.CONFIG
+        cfg.write_text(cfg.read_text() + "# hand edit\n")
+    else:
+        out.mkdir()
+        cfg = out / outputs.CONFIG
+        if kind == "schema11_082":
+            cfg.write_text(outputs.CONFIG_HEADER + "quant:\n  threads: 1\n")
+            (out / outputs.SUMMARY).write_text(json.dumps({"schema_version": 11}))
+            (out / "quant.feather").write_bytes(b"legacy")
+        else:
+            cfg.write_text("# My lab notes\nquant:\n  threads: 1\n")
+    entries_before = sorted(p.name for p in out.iterdir())
+    cfg_before = cfg.read_bytes()
+
+    with patch.object(TranscriptIndex, "load", wraps=TranscriptIndex.load) as load_spy:
+        with pytest.raises(SystemExit, match="config.yaml"):
+            quant(*args)
+        load_spy.assert_not_called()
+
+    assert cfg.read_bytes() == cfg_before
+    # Refused legacy/handwritten directories without a lock must not gain a stray .rigel.lock.
+    assert sorted(p.name for p in out.iterdir()) == entries_before
+
+
+def test_active_lock_contention_prevents_index_load(run, tmp_path):
+    out, args = run
+    assert quant(*args) == 0
+
+    # Same-thread exclusive or shared lock fails immediately before TranscriptIndex.load.
+    for lock_fn in (outputs.exclusive_lock, outputs.shared_lock):
+        with lock_fn(out):
+            with patch.object(TranscriptIndex, "load", wraps=TranscriptIndex.load) as load_spy:
+                with pytest.raises(SystemExit, match="locked"):
+                    quant(*args)
+                load_spy.assert_not_called()
+
+    # Unwritable colleague-owned lock file fails immediately before TranscriptIndex.load.
+    lock_file = out / outputs.LOCK
+    lock_file.chmod(0o444)
+    try:
+        with patch.object(TranscriptIndex, "load", wraps=TranscriptIndex.load) as load_spy:
+            with pytest.raises(SystemExit, match="run lock"):
+                quant(*args)
+            load_spy.assert_not_called()
+    finally:
+        lock_file.chmod(0o644)
+
+    # Cross-process exclusive lock blocks BEFORE TranscriptIndex.load until released.
+    acquired = tmp_path / "holder_acquired.flag"
+    release = tmp_path / "holder_release.flag"
+    holder_code = (
+        "import fcntl, os, time\n"
+        "from pathlib import Path\n"
+        f"fd = os.open({str(lock_file)!r}, os.O_RDWR)\n"
+        "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+        f"Path({str(acquired)!r}).write_text('held')\n"
+        f"while not Path({str(release)!r}).exists():\n"
+        "    time.sleep(0.02)\n"
+        "os.close(fd)\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", holder_code])
+    try:
+        deadline = time.monotonic() + 10.0
+        while not acquired.exists():
+            assert proc.poll() is None
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+
+        load_called = Event()
+        real_load = TranscriptIndex.load
+
+        def spy_load(*a, **kw):
+            load_called.set()
+            return real_load(*a, **kw)
+
+        with (
+            patch.object(TranscriptIndex, "load", side_effect=spy_load),
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            fut = pool.submit(quant, *args)
+            assert not load_called.wait(0.3), "TranscriptIndex.load ran while lock was held"
+            release.write_text("go")
+            assert fut.result(timeout=20) == 0
+            assert load_called.is_set()
+    finally:
+        release.write_text("go")
+        proc.wait(timeout=5)
+
+
+@pytest.mark.parametrize(
+    "kind", ["unreadable_000", "group_writable_660", "invalid_json", "foreign_key"]
+)
+def test_unreadable_or_invalid_pending_journal_exits_cleanly_before_index_load(run, kind):
+    out, args = run
+    assert quant(*args) == 0
+    journal = out / outputs.PENDING
+    try:
+        if kind == "unreadable_000":
+            journal.write_text('{"rigel_pending_modes_v1": {"quant.feather": 384}}')
+            journal.chmod(0o000)
+        elif kind == "group_writable_660":
+            journal.write_text('{"rigel_pending_modes_v1": {"quant.feather": 384}}')
+            journal.chmod(0o660)
+        elif kind == "invalid_json":
+            journal.write_text("{not-json")
+            journal.chmod(0o600)
+        else:
+            journal.write_text('{"rigel_pending_modes_v1": {"foreign.feather": 384}}')
+            journal.chmod(0o600)
+
+        with patch.object(TranscriptIndex, "load", wraps=TranscriptIndex.load) as load_spy:
+            with pytest.raises(SystemExit) as excinfo:
+                quant(*args)
+            load_spy.assert_not_called()
+        msg = str(excinfo.value.code)
+        assert msg.startswith("Error:") and "journal" in msg.lower()
+
+        if kind == "unreadable_000":
+            res = subprocess.run(
+                [sys.executable, "-m", "rigel.cli", "quant", *map(str, args)],
+                capture_output=True,
+                text=True,
+            )
+            assert res.returncode == 1
+            assert "Traceback" not in res.stderr
+            assert "Error:" in res.stderr and "journal" in res.stderr.lower()
+    finally:
+        if journal.exists():
+            journal.chmod(0o600)
+
+
+@pytest.mark.parametrize("with_lock", [True, False])
+def test_readonly_run_directory_supports_report_and_export(run, tmp_path, with_lock):
+    out, args = run
+    assert quant(*args) == 0
+    lock_file = out / outputs.LOCK
+    if not with_lock:
+        lock_file.unlink()
+    parser = cli.build_parser()
+    files = list(out.iterdir())
+    try:
+        for f in files:
+            f.chmod(0o444)
+        out.chmod(0o555)
+
+        ext_report = tmp_path / "external" / "qc.html"
+        with patch("rigel.report.build.render_html", return_value="<html>ok</html>"):
+            assert (
+                cli.report_command(parser.parse_args(["report", str(out), "-o", str(ext_report)]))
+                == 0
+            )
+        assert ext_report.is_file() and ext_report.read_text() == "<html>ok</html>"
+
+        ext_tsv = tmp_path / "exports_tsv"
+        assert (
+            cli.export_command(
+                parser.parse_args(["export", str(out), "-f", "tsv", "-o", str(ext_tsv)])
+            )
+            == 0
+        )
+        assert (ext_tsv / "quant.tsv").is_file() and (ext_tsv / "gene_quant.tsv").is_file()
+
+        ext_pq = tmp_path / "exports_pq"
+        assert (
+            cli.export_command(
+                parser.parse_args(["export", str(out), "-f", "parquet", "-o", str(ext_pq)])
+            )
+            == 0
+        )
+        assert (ext_pq / "quant.parquet").is_file() and (ext_pq / "gene_quant.parquet").is_file()
+
+        assert lock_file.exists() is with_lock
+
+        # Writing inside the read-only run directory fails cleanly with exit code 1 (no traceback).
+        with patch("rigel.report.build.render_html", return_value="<html>ok</html>"):
+            assert cli.report_command(parser.parse_args(["report", str(out)])) == 1
+        assert cli.export_command(parser.parse_args(["export", str(out), "-f", "tsv"])) == 1
+    finally:
+        out.chmod(0o755)
+        for f in files:
+            if f.exists():
+                f.chmod(0o644)
+
+
+def test_readonly_run_directory_still_refuses_symlink_lock(run, tmp_path):
+    out, args = run
+    assert quant(*args) == 0
+    lock_file = out / outputs.LOCK
+    lock_file.unlink()
+    other = tmp_path / "other"
+    other.touch()
+    lock_file.symlink_to(other)
+    parser = cli.build_parser()
+    try:
+        out.chmod(0o555)
+        ext_report = tmp_path / "external" / "qc.html"
+        ext_tsv = tmp_path / "exports_tsv"
+        assert (
+            cli.report_command(parser.parse_args(["report", str(out), "-o", str(ext_report)])) == 1
+        )
+        assert (
+            cli.export_command(
+                parser.parse_args(["export", str(out), "-f", "tsv", "-o", str(ext_tsv)])
+            )
+            == 1
+        )
+        assert not ext_report.exists() and not ext_tsv.exists()
+    finally:
+        out.chmod(0o755)

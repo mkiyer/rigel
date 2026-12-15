@@ -137,31 +137,50 @@ def quant_command(args: argparse.Namespace) -> int:
         spill_dir=pipeline_config.scan.spill_dir,
     )
 
-    logging.info(f"[START] Loading index from {index_dir}")
-    try:
-        index = TranscriptIndex.load(index_dir)
-    except IndexLoadError as exc:
-        sys.exit(f"Error: {exc}")
-    logging.info(
-        f"[DONE] Loaded index: {index.num_transcripts} transcripts, "
-        f"{index.num_annotated_genes} genes"
-    )
-
-    try:
-        output_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        sys.exit(f"Error: {exc}")
-
-    # The tables are written before the optional annotated-BAM pass, so a failure there loses nothing.
-    # Hold the exclusive output-directory lock from cleanup through table publication and any optional
-    # annotation pass so concurrent writers serialize cleanly and readers never observe mixed generations.
+    # Acquire the exclusive output lock and validate retireability BEFORE loading the index or scanning
+    # reads so incompatible (e.g. 0.8.2) directories, lock contention, or unreadable recovery journals
+    # fail immediately instead of after scan/calibration/EM.
     try:
         with contextlib.ExitStack() as lock_stack:
+            locked = False
+            if output_dir.exists():
+                lock_path = output_dir / outputs.LOCK
+                # Preflight an existing directory without a lock file before creating .rigel.lock so a
+                # refused legacy (e.g. 0.8.2) or user directory stays completely untouched.
+                if not os.path.lexists(lock_path):
+                    outputs.preflight_run(output_dir)
+                lock_stack.enter_context(outputs.exclusive_lock(output_dir))
+                locked = True
+                outputs.preflight_run(output_dir)
+            else:
+                _check_creatable_output_dir(output_dir)
+
+            logging.info(f"[START] Loading index from {index_dir}")
+            try:
+                index = TranscriptIndex.load(index_dir)
+            except IndexLoadError as exc:
+                sys.exit(f"Error: {exc}")
+            logging.info(
+                f"[DONE] Loaded index: {index.num_transcripts} transcripts, "
+                f"{index.num_annotated_genes} genes"
+            )
+
+            if not locked:
+                try:
+                    output_dir.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    sys.exit(f"Error: {exc}")
+                lock_stack.enter_context(outputs.exclusive_lock(output_dir))
+                locked = True
+                outputs.preflight_run(output_dir)
+
+            # The tables are written before the optional annotated-BAM pass, so a failure there loses nothing.
+            # The exclusive output-directory lock remains held across cleanup, table publication, and any
+            # optional annotation pass so concurrent writers serialize cleanly and readers never mix generations.
             summary = None
 
             def _publish_outputs(result) -> None:
                 nonlocal summary
-                lock_stack.enter_context(outputs.exclusive_lock(output_dir))
                 summary = write_quant_outputs(result, index, output_dir, args, _locked=True)
 
             run_pipeline(
@@ -180,6 +199,15 @@ def quant_command(args: argparse.Namespace) -> int:
     except (BamInputError, outputs.OutputLockError, outputs.OutputConflictError) as exc:
         sys.exit(f"Error: {exc}")
     return 0
+
+
+def _check_creatable_output_dir(output_dir: Path) -> None:
+    """Fail fast before index load if a new output directory cannot be created."""
+    ancestor = outputs.destination_path(output_dir).parent
+    while not ancestor.exists() and ancestor != ancestor.parent:
+        ancestor = ancestor.parent
+    if not ancestor.is_dir() or not os.access(ancestor, os.W_OK | os.X_OK):
+        sys.exit(f"Error: Output directory {output_dir} cannot be created under {ancestor}")
 
 
 def _quant_paths(args: argparse.Namespace) -> tuple[Path, Path, Path]:
@@ -604,13 +632,25 @@ def export_command(args: argparse.Namespace) -> int:
     import pandas as pd
 
     output_dir = Path(args.output_dir)
+    out_arg = getattr(args, "output", None)
+    dest_dir = Path(out_arg) if out_arg is not None else output_dir
+    if ".." in dest_dir.parts:
+        dest_dir = dest_dir.resolve()
     fmt = args.format
     if not output_dir.is_dir():
         logging.error(
             f"{output_dir} holds no complete run (no {outputs.SUMMARY}): nothing to export"
         )
         return 1
+    if dest_dir.is_symlink() and not dest_dir.exists():
+        logging.error(f"Export destination is a broken symbolic link: {dest_dir}")
+        return 1
+    if dest_dir.exists() and not dest_dir.is_dir():
+        logging.error(f"Export destination exists and is not a directory: {dest_dir}")
+        return 1
     try:
+        outputs.check_reserved_directory(output_dir, dest_dir)
+        same_dir = dest_dir.resolve() == output_dir.resolve()
         with outputs.shared_lock(output_dir):
             if not outputs.is_complete(output_dir):
                 logging.error(
@@ -621,6 +661,7 @@ def export_command(args: argparse.Namespace) -> int:
             if not isinstance(summary, dict):
                 raise ValueError(f"Invalid run summary in {output_dir}")
             modes = outputs.saved_modes(summary)
+            ext = ".tsv" if fmt == "tsv" else ".parquet"
             feather_files = []
             for name in outputs.TABLES:
                 table = outputs.table_path(output_dir, name)
@@ -628,26 +669,30 @@ def export_command(args: argparse.Namespace) -> int:
                     continue
                 if not outputs.regular_file(table):
                     raise ValueError(f"Missing or non-regular quantification table {table}")
-                feather_files.append(table)
-            for fpath in feather_files:
+                target = dest_dir / f"{table.stem}{ext}"
+                if not same_dir:
+                    outputs.check_foreign_product(output_dir, target)
+                feather_files.append((table, target))
+            if not same_dir:
+                dest_dir.mkdir(parents=True, exist_ok=True)
+            for fpath, out in feather_files:
                 df = pd.read_feather(str(fpath))
+                prior_mode = modes.get(out.name) if same_dir else None
                 if fmt == "tsv":
-                    out = fpath.with_suffix(".tsv")
                     outputs.publish(
                         out,
                         lambda p: df.to_csv(str(p), sep="\t", index=False),
-                        prior_mode=modes.get(out.name),
+                        prior_mode=prior_mode,
                     )
                 else:
-                    out = fpath.with_suffix(".parquet")
                     outputs.publish(
                         out,
                         lambda p: df.to_parquet(
                             str(p), compression=outputs.TABLE_COMPRESSION, index=False
                         ),
-                        prior_mode=modes.get(out.name),
+                        prior_mode=prior_mode,
                     )
-                logging.info(f"  {fpath.name} -> {out.name}")
+                logging.info(f"  {fpath.name} -> {out}")
     except (OSError, ValueError) as exc:
         logging.error(f"{exc}")
         return 1
@@ -1351,6 +1396,12 @@ def _add_export_parser(subparsers) -> None:
         default="tsv",
         choices=["tsv", "parquet"],
         help="Output format (default: tsv)",
+    )
+    export.add_argument(
+        "-o",
+        "--output",
+        default=None,
+        help="Destination directory for exported files (default: write inside output_dir)",
     )
     export.set_defaults(func=export_command)
 

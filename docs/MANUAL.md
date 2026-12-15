@@ -325,13 +325,14 @@ outlives the run it was made from.
 
 ```bash
 rigel export results/sample/ --format tsv
-rigel export results/sample/ --format parquet
+rigel export results/sample/ --format parquet -o exported/sample/
 ```
 
 | Argument / flag | Default | Description |
 |-----------------|---------|-------------|
-| `output_dir` (positional) | required | A completed `rigel quant` output directory |
+| `output_dir` (positional) | required | A completed `rigel quant` output directory (may be read-only when `-o` is given) |
 | `-f`, `--format {tsv,parquet}` | `tsv` | Output format |
+| `-o`, `--output` | `<output_dir>` | Destination directory for exported tables (required when `output_dir` is read-only) |
 
 ### rigel report
 
@@ -1065,13 +1066,19 @@ rigel quant --bam sample.bam --index index/ -o results/ --emit-locus-stats  # ->
 
 - **Index format `13 → 14`:** `sj.feather` now stores junction microhomology metadata ([issue #117](https://github.com/mkiyer/rigel/issues/117)). Rebuild every index with `rigel index`. Build new format-14 indexes into **fresh versioned directories** rather than rebuilding in-place over a shared directory with active readers across NFS hosts.
 - **Summary schema `11 → 12`:** `summary.json` increments `schema_version` to `12`. Retain an older Rigel environment if you need to re-render HTML reports from archived schema-11 runs.
-- **Shared output directories.** `quant`, `report` and `export` coordinate through the persistent regular file
-  `.rigel.lock`. On NFS, verify cross-client file locks on the deployment mount. Keep the lock in place. Before
-  retiring a run, Rigel checks managed entries and refuses symlinks, directories and special files.
+- **Shared and read-only output directories.** `quant`, `report` and `export` coordinate through the persistent regular
+  file `.rigel.lock`. On NFS, verify cross-client file locks on the deployment mount. Keep the lock in place. `rigel quant`
+  runs output preflight (managed-entry `lstat`, `.rigel-pending-modes.json` validation, `config.yaml` digest check) and
+  acquires `.rigel.lock` **before loading the index**, so legacy `0.8.2` directories, lock contention, or unreadable
+  recovery files fail immediately with a concise error (leaving refused `0.8.2` directories untouched, with no stray
+  `.rigel.lock`). `rigel report` and `rigel export` support read-only run directories (with or without `.rigel.lock`)
+  when writing to a writable external `-o` destination, while still refusing symlink/non-regular locks and active
+  writers.
 - **Safe retries.** Rigel verifies the generated header and exact bytes of `config.yaml` against the schema-12
-  `summary.json`. If an interruption left no marker, the private `.rigel-pending-modes.json` journal can supply
-  the expected digest. The journal also preserves restrictive POSIX modes. A cleanup warning after summary
-  publication leaves the completed tables usable. Move any unverified YAML aside or use a fresh run directory.
+  `summary.json` up front before loading the index. If an interruption left no marker, the private
+  `.rigel-pending-modes.json` journal can supply the expected digest. The journal also preserves restrictive POSIX
+  modes. A cleanup warning after summary publication leaves the completed tables usable. Use a fresh output directory
+  when rerunning a `0.8.2` / schema-11 job, or move any unverified `config.yaml` aside.
 - **Replay to a different output directory.** If the saved run wrote an annotated BAM, pass a new
   `--annotated-bam` path explicitly. Use a distinct path per run. Rigel checks for collisions with known run
   products and spill directories. Separate runs cannot coordinate arbitrary files outside their directories.
@@ -1114,25 +1121,34 @@ The numbers show the size of an effect on those libraries, not a promise about y
 
 Where an entry counts fragments, a pool's error is its estimate minus its truth (signed), for each of the three pools (gDNA, nascent RNA, annotated RNA), followed by gene absolute error (`Σ|est − truth|`) and transcript absolute error (`Σ|est − truth|`). Strata are always reported separately and never pooled.
 
-### Summary against main (`r2`) and prior releases (`v0.8.2`, `v0.7.1`)
+### Summary against released `v0.8.2`, `v0.7.1`, and development `main` (`r2`)
 
-Primary diff against `main` (`r2`, 82 development libraries, per-stratum fragment sums):
+Direct same-BAM comparison against released **`v0.8.2`** and **`v0.7.1`** (Bar 5) on the 24 genome-wide core rows (`ladder` + `star` + `flgap`, `gDNA ≥ 5 %`, pinned `rigel quant --threads 1 --assignment-mode fractional`):
+
+| Stratum (`N`) | `Δ` gene vs `v0.8.2` | `Δ` tx vs `v0.8.2` | Wins vs `v0.8.2` (gene / tx) | `Δ` gene vs `v0.7.1` | `Δ` tx vs `v0.7.1` | Bar 5 vs `v0.7.1` |
+|---|---:|---:|---:|---:|---:|---:|
+| Stranded, no capture (`8`) | −7,695 | −30,009 | 5 / 8 · 5 / 8 | −356,752 | −1,107,618 | 8 / 8 · 8 / 8 |
+| Stranded, captured (`8`) | +15,034 | +66,135 | 3 / 8 · 3 / 8 | −917,402 | −3,017,923 | 8 / 8 · 8 / 8 |
+| Unstranded, no capture (`8`) | −17,747 | −65,662 | 4 / 8 · 5 / 8 | −752,260 | −3,682,386 | 8 / 8 · 8 / 8 |
+
+- **Versus `v0.7.1` (Bar 5):** `0.8.3` beats `v0.7.1` on **24 / 24** core rows for both genes and transcripts.
+- **Versus tagged `v0.8.2` (additional small-reference rows & pre-NPMLE proxy):** On the 8 small-reference stranded capture-ON rows, direct tagged `v0.8.2` comparison moves `+3,553 (+5.6 %) / +146,082 (+10.3 %)` (`−1,691 / −29,476` vs `r2`). Across all 33 stranded capture-ON development rows, the pre-NPMLE development baseline proxy (`pre_npmle → 0.8.3`, not a direct tagged `v0.8.2` run on all 33 rows) moves `−427,806` gene / `−2,038,072` tx (`−374,413` gene / `−1,547,868` tx on the 50-gene panel, driven primarily by `main`'s binomial strand term `8b65f1e7`; omitting both small panels moves `−50,014` gene / `−971,007` tx, and `−632,136` tx vs `r2`).
+
+Development breakdown against interim `main` (`r2`, 82 development libraries, per-stratum fragment sums):
 
 | Stratum (`N`) | gDNA pool (`r2 → 0.8.3`) | nascent pool (`r2 → 0.8.3`) | annotated pool (`r2 → 0.8.3`) | `Δ` gene error | `Δ` transcript error |
 |---|---:|---:|---:|---:|---:|
-| Stranded, no capture (`19`) | −185,127 → −185,970 | −2,016 → −1,208 | −83,409 → −83,373 | −446 | −2,328 |
-| Stranded, captured (`33`) | −14,501 → −39,363 | −231,548 → −248,078 | +220,560 → +261,952 | +3,411 | −998,123 |
+| Stranded, no capture (`19`) | −185,127 → −185,667 | −2,016 → −1,597 | −83,409 → −83,288 | −587 | −6,168 |
+| Stranded, captured (`33`) | −14,501 → −35,234 | −231,548 → −252,417 | +220,560 → +262,162 | +3,358 | −1,007,158 |
 | Unstranded, no capture (`15`) | −140,534 → −140,998 | −45,978 → −46,950 | −82,962 → −81,526 | −3,247 | −4,009 |
 | Unstranded, captured — deferred (`15`) | −3,503,155 → −3,516,165 | +2,740,732 → +2,672,285 | +736,792 → +818,251 | +58,292 | −5,861 |
 
-Against prior tagged releases on the 24 genome-wide core rows (`ladder` + `star` + `flgap`, `gDNA ≥ 5 %`, same BAMs):
-- **Versus `v0.7.1` (Bar 5):** `0.8.3` beats `v0.7.1` on **24 / 24** rows for both genes and transcripts (`−356,660` gene / `−1,105,462` tx stranded capture-OFF; `−916,896` / `−3,018,368` stranded capture-ON; `−752,260` / `−3,682,386` unstranded capture-OFF).
-- **Versus tagged `v0.8.2`:** On the 24 core rows, `0.8.3` changes gene / transcript error by `−7,603 / −27,853` (stranded capture-OFF), `+15,540 / +65,689` (stranded capture-ON), and `−17,747 / −65,662` (unstranded capture-OFF). On the 8 small-reference stranded capture-ON rows, `0.8.3` moves `+3,766 (+6.0 %) / +128,032 (+9.0 %)` vs `v0.8.2` (`−1,478 / −47,526` vs `r2`). Across all 33 stranded capture-ON rows since `0.8.2` (`pre_npmle → 0.8.3`: `−427,753` gene / `−2,029,037` tx), `−376,223` gene / `−692,044` tx of the 50-gene/10-gene panel gain comes from `main`'s binomial strand term (`8b65f1e7`), and omitting both small panels still improves `−49,973` gene / `−963,925` tx (`−625,054` tx vs `r2`).
+**Booked gDNA decomposition:** The two-component capture reader runs strictly after calibration's final sweep and leaves booked gDNA `k_r` and `k_b` bit-identical (`92 / 92` exact match, `max |Δ| = 0`). Calibration's booked gDNA changes only from issue #135's blinded cross-capture transfer and 3-state provenance (`0.0` change on all `30 / 30` unstranded libraries; `−2,303` fragments on stranded capture-OFF and `−36,072` on stranded capture-ON), moving per-object calibration error toward truth (`−4,915` fragments across stranded capture-ON Bar 1 rows).
 
-On saved calibration inputs from `16` real libraries grouped by protocol cohort (capture reader only, no ground truth):
+On live calibration-only runs of `16` real libraries grouped by protocol cohort (no ground truth):
 - **Uncaptured total RNA (K562, 2 M and 81 M read pairs):** both read `gdna_capture_weight = 0.0000`, `gdna_capture_saturation = 1.0` (`81 M` fell from `0.6118` on `r2`, fixing [issue #121](https://github.com/mkiyer/rigel/issues/121); `2 M` fell from `0.0719`).
-- **Captured cfRNA cohort across depth/enrichment quantiles (11 libraries):** the 3 strongly enriched libraries read `gdna_capture_weight = 0.987–1.000` (`saturation = 1,795–12,640`, vs `1.000` and `4,022–14,403` on `r2`); the 8 weakly enriched libraries now stand down to `0.0000` (`0.013–0.115` on `r2`, each failing `Z_elev ≤ 5.6 < 6.55`).
-- **Captured-DNA / RNA dilution series (VCaP, 1 %, 10 %, full depth):** 1 % depth stands down to `0.0000` (`0.0056` on `r2`, `dLL = 0.0`); 10 % reads `0.750` (`sat 104`, vs `0.904 / 267` on `r2`); full depth reads `0.963` (`sat 391`, vs `1.000 / 529` on `r2`).
+- **Captured cfRNA cohort across depth/enrichment quantiles (11 libraries):** the 3 strongly enriched libraries read `gdna_capture_weight = 0.987–1.000` (`saturation = 1,795–12,614`, vs `1.000` and `4,022–14,403` on `r2`); the 8 weakly enriched libraries now stand down to `0.0000` (`0.013–0.115` on `r2`, each failing `Z_elev ≤ 5.6 < 6.55`).
+- **Captured-DNA / RNA dilution series (VCaP, 1 %, 10 %, full depth):** 1 % depth stands down to `0.0000` (`0.0056` on `r2`, `dLL = 0.0`); 10 % reads `0.751` (`sat 105`, vs `0.904 / 267` on `r2`); full depth reads `0.963` (`sat 391`, vs `1.000 / 529` on `r2`).
 
 ### Every library
 
@@ -1199,10 +1215,11 @@ locus is also the one that most often reaches the iteration cap. What this costs
 [issue #134](https://github.com/mkiyer/rigel/issues/134)).
 Calibration fits the two-component capture law by monotone single-start ECM to `1e-8` relative log-likelihood tolerance
 (budget `1,024` steps; `1` to `158` steps observed across all `82` simulated and `16` real libraries, replacing the
-earlier 64-level grid that took up to `2,853` steps). On real whole-genome libraries the capture reader takes `30 s` at
-8 threads on full-depth VCaP and `70 s` at 8 threads on 81 M-pair K562 (`299 s` total across all 82 simulated libraries
-on 1 thread). Calibration's binomial strand term adds `11 %` to `28 %` to calibration wall time at 12 threads on the
-simulated libraries.
+earlier 64-level grid that took up to `2,853` steps). Sharing one RAII per-fit native thread pool (`CaptureLawPool`,
+[issue #133](https://github.com/mkiyer/rigel/issues/133)) makes the reader `1.08×–1.74×` faster at 8 threads on real
+whole-genome libraries (`17.8 s` on full-depth VCaP and `73.2 s` on 81 M-pair K562 in back-to-back 8-thread benchmarks;
+`299 s` total across all 82 simulated libraries on 1 thread). Calibration's binomial strand term adds `11 %` to `28 %` to
+calibration wall time at 12 threads on the simulated libraries.
 
 **Zero-gDNA controls pass capture-reader neutrality but still book residual upstream gDNA**
 ([issue #131](https://github.com/mkiyer/rigel/issues/131)). Across all `16` simulated `0 %`-gDNA controls (`14`
@@ -1245,14 +1262,14 @@ two-component reader now stands down completely (`gdna_capture_weight = 0.0000` 
 
 | gDNA | `gdna_capture_weight` | gDNA pool | nascent pool | annotated pool | gene error | transcript error |
 |---|---:|---:|---:|---:|---:|---:|
-| 0 % | 0.0000 | +3,689 | −958 | −7,110 | 25,911 | 186,204 |
-| 5 % | 0.0000 | −10,791 | +3,075 | −4,876 | 22,347 | 175,277 |
-| 50 % | 0.0000 | −80,107 | −2,413 | −4,210 | 18,313 | 116,533 |
-| 98 % | 0.0000 | −144,611 | −19,910 | −1,730 | 7,228 | 25,082 |
+| 0 % | 0.0000 | +3,689 | −959 | −7,108 | 25,911 | 186,280 |
+| 5 % | 0.0000 | −10,786 | +3,077 | −4,883 | 22,241 | 174,957 |
+| 50 % | 0.0000 | −79,973 | −2,544 | −4,213 | 18,307 | 116,399 |
+| 98 % | 0.0000 | −144,543 | −19,964 | −1,743 | 7,224 | 25,100 |
 
 Every other simulated library without capture (simulator alignments and STAR alignments, stranded and unstranded) also
 reads `gdna_capture_weight = 0.0000`, with one exception: the uneven-gDNA / copy-number control at `5 %` gDNA
-(`0.1270` development, `0.1515` repeated validation; see Uneven gDNA and copy-number variation below).
+(`0.1269` development, `0.1516` repeated validation; see Uneven gDNA and copy-number variation below).
 
 **Deep uncaptured total RNA and unmodelled rRNA repeats** ([issue #121](https://github.com/mkiyer/rigel/issues/121),
 [issue #122](https://github.com/mkiyer/rigel/issues/122)). With the self-normalised Vuong library test, real uncaptured
@@ -1274,8 +1291,8 @@ one row. None moved to annotated RNA.
 ### Captured libraries
 
 **Calibration at modest gDNA contamination** ([issue #91](https://github.com/mkiyer/rigel/issues/91)). On the stranded
-5 % gDNA capture simulation, calibration's per-object error above the chance floor is **9.88 %** of the library's true
-gDNA (`(85,105 − 35,709) / 500,004`, improved from `10.23 %` on `r2` with the combined reader and transfer changes,
+5 % gDNA capture simulation, calibration's per-object error above the chance floor is **9.70 %** of the library's true
+gDNA (`(84,231 − 35,709) / 500,004`, improved from `10.23 %` on `r2` with the combined reader and transfer changes,
 still above the 5 % target). At some intron–exon boundaries with an RNA excess visible in the simulation truth,
 calibration assigns too much to gDNA. Aggregate library totals can conceal errors in both directions.
 
@@ -1289,11 +1306,11 @@ VCaP (`2.925` vs `2.924`), while remaining well above the floor on active cfRNA 
 dispersion floor (`φ_c ≥ φ_bg · ρ_bg / ρ_c`, which keeps the large-count log-likelihood-ratio slope nonnegative without
 enforcing global monotonicity at all opportunities) is tracked for 0.8.4.
 
-**Within-gene effective-length dispersion (Bar 3).** On the within-gene measure from `ruler_vs_truth.py --scale`, both `g00`
-controls keep exact `em_effective_length == effective_length` and three captured conditions improve over `r2`
-(`ladder/g05` `0.0791 → 0.0711`, `ladder/g98` `0.0363 → 0.0340`, `lowg/g003` `0.3419 → 0.3094`), while four captured
-conditions show small increases (`ladder/g50` `+0.00218`, `test/g05` `+0.00146`, `test/g25` `+0.00013`, `test/g50`
-`+0.00006`).
+**Within-gene effective-length dispersion (Bar 3).** On the within-gene measure from `ruler_vs_truth.py --scale`
+(`width_step = 1`), both `g00` controls keep exact `em_effective_length == effective_length` and three captured
+conditions improve over `r2` (`ladder/g05` `0.0791 → 0.0710`, `ladder/g98` `0.0363 → 0.0357`, `lowg/g003`
+`0.3419 → 0.3094`), while four captured conditions show small increases (`ladder/g50` `+0.00212`, `test/g05` `+0.00146`,
+`test/g25` `+0.00013`, `test/g50` `+0.00006`).
 
 **Capture is read from gDNA alone** ([issue #89](https://github.com/mkiyer/rigel/issues/89)). Rigel reads hybrid-capture
 enrichment from the gDNA the probes pulled down. With no gDNA, or too little to measure where the reads are,
@@ -1304,14 +1321,14 @@ stranded captured libraries of 10 million fragments, 212,000 to 224,000 of them 
 | gDNA | gDNA fragments | `gdna_capture_weight` | gDNA pool | nascent pool | annotated pool | gene error | transcript error |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | 0 % | 0 | 0.0000 | +181 | −83,725 | +83,543 | 201,954 | 786,856 |
-| 0.1 % | 10,000 | 0.0000 | −7,132 | −79,835 | +86,967 | 205,606 | 789,849 |
-| 0.3 % | 30,000 | 0.8368 | −8,784 | +10,488 | −1,704 | 125,930 | 1,445,295 |
-| 0.5 % | 50,000 | 0.8989 | −4,967 | −8,735 | +13,702 | 101,491 | 989,755 |
-| 1 % | 100,000 | 0.9441 | −275 | −19,754 | +20,029 | 69,448 | 755,937 |
-| 5 % | 500,004 | 0.9878 | +9,082 | −24,911 | +15,829 | 58,801 | 507,019 |
+| 0.1 % | 10,000 | 0.0000 | −7,133 | −79,834 | +86,967 | 205,606 | 789,862 |
+| 0.3 % | 30,000 | 0.8368 | −8,804 | +10,507 | −1,703 | 125,951 | 1,441,956 |
+| 0.5 % | 50,000 | 0.8989 | −5,167 | −10,246 | +15,413 | 101,867 | 965,151 |
+| 1 % | 100,000 | 0.9441 | −304 | −19,741 | +20,045 | 69,456 | 755,868 |
+| 5 % | 500,004 | 0.9878 | +8,500 | −25,006 | +16,506 | 58,512 | 501,101 |
 
-At 0.1 % gDNA transcript error is 789,849 fragments with or without capture, and gene error, 205,606,
-is above what 0.7.1 reads on this library (176,340 on another draw of it). By 1 % gDNA transcript error (`755,937`) is
+At 0.1 % gDNA transcript error is 789,862 fragments with or without capture, and gene error, 205,606,
+is above what 0.7.1 reads on this library (176,340 on another draw of it). By 1 % gDNA transcript error (`755,868`) is
 now below reading no capture (`815,262`).
 
 On STAR's alignments of the same libraries, issue #117 books more of the nascent RNA as annotated:
@@ -1328,12 +1345,12 @@ probe coordinates, which Rigel does not take.
 Without capture, the reader asks whether one unevenly spread background explains the library's gDNA, and where it does,
 no capture is read. On the simulated uneven-gDNA / copy-number control (`1.17` million fragments), `25 %` gDNA reads
 `gdna_capture_weight = 0.0000` on both development and repeated-validation draws, while `5 %` gDNA triggers a false partial
-activation on both seeds (`0.0000 → 0.1270` development, costing `+19,260` transcript fragments vs disabled capture;
-`0.1066 → 0.1515` repeated validation, costing `+13,042` transcript fragments vs disabled capture). Oracle-gDNA substitution
+activation on both seeds (`0.0000 → 0.1269` development, `0.1066 → 0.1516` repeated validation; `+19,260` and `+13,042`
+transcript fragments on same-build neutral substitution). Oracle-gDNA substitution
 confirms the activation comes from upstream gDNA booking under CNV rather than the reader alone. Discrete synthetic
 copy-number segments (`0.5×–4×`) and focal amplifications without capture can also read weights of `0.42–1.00`.
 
-Comparisons with disabled capture below keep the 0.8.3 solver fixed and set the effective capture factors to one.
+Comparisons with disabled capture below hold the solver fixed and set the effective capture factors to one.
 Under capture, uneven gDNA is read as part of capture: gene error improves substantially over disabled capture
 (`−20,204` at `5 %` and `−78,982` at `25 %` development; `−23,866` and `−97,340` repeated validation), while unequal exon
 prices raise transcript error (`+333,491` at `5 %` and `+169,613` at `25 %` development; `+447,675` and `+328,461`
@@ -1341,10 +1358,10 @@ repeated validation):
 
 | gDNA | gDNA pool | nascent pool | annotated pool | gene error | transcript error |
 |---|---:|---:|---:|---:|---:|
-| 5 %, uneven | +570 | +8,589 | −9,160 | 11,578 | 455,623 |
+| 5 %, uneven | +588 | +8,558 | −9,147 | 11,537 | 455,582 |
 | 5 %, even | +1,044 | −106 | −939 | 3,967 | 88,528 |
-| 25 %, uneven | +2,746 | +21,094 | −23,840 | 29,928 | 360,566 |
-| 25 %, even | +784 | +402 | −1,185 | 5,877 | 82,545 |
+| 25 %, uneven | +2,712 | +21,103 | −23,814 | 29,966 | 360,522 |
+| 25 %, even | +784 | +402 | −1,185 | 5,877 | 87,660 |
 
 The even rows are the same reference and probes with evenly spread gDNA (Armis2's draw; the uneven rows are the
 laptop's reads).
@@ -1380,19 +1397,19 @@ exons follows that noise. A short exon region that holds no gDNA of its own read
 neighbours, and the fit of `junction_capture_cap` prices it as uncaptured (issue #119). On the simulated stranded
 captured libraries at 5 % gDNA, of 10 million fragments, that raised transcript error by 21,810 fragments on the
 simulator's alignments and by 34,805 on STAR's, against a reader that decided capture once for the library; gene error
-moved by −5,542 and +2,164. On this release, transcript error there is `507,019` fragments on the simulator's alignments
-and `613,438` on STAR's, and gene error `58,801` and `106,334`. Read the isoform results of a captured library at low
+moved by −5,542 and +2,164. On this release, transcript error there is `501,101` fragments on the simulator's alignments
+and `618,452` on STAR's, and gene error `58,512` and `106,385`. Read the isoform results of a captured library at low
 gDNA with care: `count_unambig` shows how much of a transcript's count rests on its own fragments.
 
 **Between 0.1 % and 0.5 % gDNA under capture, transcript error can exceed reading no capture**
 ([issue #83](https://github.com/mkiyer/rigel/issues/83), [issue #135](https://github.com/mkiyer/rigel/issues/135)).
 Across the transition between trace gDNA (where capture stands down) and 1 % gDNA (where probed exons hold enough gDNA
 to resolve reliably), per-exon efficiencies are read from a fragment or two of gDNA apiece. In the simulated stranded
-captured libraries tabulated above, transcript error is `1,445,295` fragments at `0.3 %` gDNA against `798,331` with
-capture not read, and `989,755` at `0.5 %` gDNA against `798,188`. By `1 %` gDNA transcript error (`755,937`) is now
-below reading no capture (`815,262`), and at `5 %` gDNA it is `507,019` against `865,081`. Gene totals and the
-annotated pool gain across the entire band: gene error is `125,930` against `209,961` at `0.3 %`, `101,491` against
-`218,646` at `0.5 %`, and `69,448` against `231,696` at `1 %`.
+captured libraries tabulated above, transcript error is `1,441,956` fragments at `0.3 %` gDNA against `798,331` with
+capture not read, and `965,151` at `0.5 %` gDNA against `798,188`. By `1 %` gDNA transcript error (`755,868`) is now
+below reading no capture (`815,262`), and at `5 %` gDNA it is `501,101` against `865,081`. Gene totals and the
+annotated pool gain across the entire band: gene error is `125,951` against `209,961` at `0.3 %`, `101,867` against
+`218,646` at `0.5 %`, and `69,456` against `231,696` at `1 %`.
 
 **A splice junction's price follows the gDNA beside it.** An RNA fragment that leaves an exon across a splice junction
 is priced at the junction's own capture level, which is read from the gDNA beside it. Where that reading is false or
@@ -1433,13 +1450,13 @@ On two simulated stranded captured libraries of 10 million fragments at 5 % gDNA
 
 | panel | `gdna_capture_weight` | gDNA pool | nascent pool | annotated pool | gene error | transcript error |
 |---|---:|---:|---:|---:|---:|---:|
-| 10 genes | 0.6559 | −15,794 | +19,238 | −3,443 | 19,208 | 1,653,450 |
+| 10 genes | 0.6559 | −15,789 | +19,237 | −3,448 | 19,216 | 1,653,604 |
 | 10 genes, capture not read | 0 | −51,985 | +18,165 | +33,819 | 42,447 | 1,869,719 |
-| 50 genes | 0.9995 | 0 | −3,589 | +3,588 | 18,685 | 368,961 |
+| 50 genes | 0.9995 | −49 | −3,519 | +3,568 | 18,666 | 366,854 |
 
 The capture the 10-gene panel claims accounts for under half of the library's RNA, tempering its weight to `0.66`. Against
-reading no capture, it calls `36,191` fewer gDNA fragments RNA, lowers gene error by `23,239` fragments, and lowers
-transcript error by `216,269` fragments.
+reading no capture, it calls `36,196` fewer gDNA fragments RNA, lowers gene error by `23,231` fragments, and lowers
+transcript error by `216,115` fragments.
 
 A panel whose baits lie only in introns is read at a low weight for the same reason, since the RNA share is counted on
 exons; this has not been measured on this reader. On a real panel whose targets hold under half of the library's RNA,

@@ -15,6 +15,7 @@ import pytest
 from scipy.special import betaln, gammaln
 
 from rigel.native import (
+    CaptureLawPool,
     captured_share,
     negbin_profile,
     negbin_rows,
@@ -296,3 +297,87 @@ def test_the_kernels_refuse_misaligned_or_impossible_rows():
         negbin_profile(k, S, w, 1.0, 1.0, 0.5, 0.0, 15, 1e-10, True)
     with pytest.raises(ValueError, match="share"):
         responsibilities(w, w, w, 0.0)
+    with pytest.raises(TypeError):
+        negbin_rows(k, S, 1.0, 2.0, FLOOR, False, 1, pool="not_a_pool")
+
+
+def test_capture_law_pool_is_bit_identical_reusable_thread_safe_and_closes_cleanly():
+    """A reusable CaptureLawPool produces exact same bits as single-threaded kernels across all thread counts
+    (via both pool methods and the ``pool=`` keyword), serializes concurrent Python callers safely, handles empty
+    inputs without spawning workers, and refuses reuse or re-entry after closing."""
+    import concurrent.futures
+
+    k, S, w = _rows()
+    wk, wS = float(w @ k), float(w @ S)
+    ref_la = negbin_rows(k, S, 0.8, 2.5, FLOOR, True, 1)
+    ref_lb = negbin_rows(k, S, 12.0, 0.8, FLOOR, True, 1)
+    ref_prof = negbin_profile(k, S, w, wk, wS, 0.3, FLOOR, 15, 1e-10, True, 1)
+    ref_share = captured_share(ref_la, ref_lb, w, 1)
+    ref_resp = responsibilities(ref_la, ref_lb, w, ref_share, 1)
+
+    with pytest.raises(ValueError, match="n_threads"):
+        CaptureLawPool(-1)
+
+    for nt in (0, 1, 2, 3, 4, 8):
+        with CaptureLawPool(nt) as pool:
+            assert not pool.closed and pool.n_threads >= 1
+            if nt > 0:
+                assert pool.n_threads == nt
+            # Small inline pass before lazy worker creation, then full parallel pass via methods and pool= kwarg
+            assert np.array_equal(
+                pool.negbin_rows(k[:10], S[:10], 0.8, 2.5, FLOOR, True), ref_la[:10]
+            )
+            assert np.array_equal(pool.negbin_rows(k, S, 0.8, 2.5, FLOOR, True), ref_la)
+            assert pool.negbin_profile(k, S, w, wk, wS, 0.3, FLOOR, 15, 1e-10, True) == ref_prof
+            assert pool.captured_share(ref_la, ref_lb, w) == ref_share
+            r_m = pool.responsibilities(ref_la, ref_lb, w, ref_share)
+            assert (
+                r_m[0] == ref_resp[0]
+                and np.array_equal(r_m[1], ref_resp[1])
+                and np.array_equal(r_m[2], ref_resp[2])
+            )
+            assert np.array_equal(negbin_rows(k, S, 0.8, 2.5, FLOOR, True, 1, pool=pool), ref_la)
+            assert (
+                negbin_profile(k, S, w, wk, wS, 0.3, FLOOR, 15, 1e-10, True, 1, pool=pool)
+                == ref_prof
+            )
+            assert captured_share(ref_la, ref_lb, w, 1, pool=pool) == ref_share
+            r_k = responsibilities(ref_la, ref_lb, w, ref_share, 1, pool=pool)
+            assert (
+                r_k[0] == ref_resp[0]
+                and np.array_equal(r_k[1], ref_resp[1])
+                and np.array_equal(r_k[2], ref_resp[2])
+            )
+        assert pool.closed
+        pool.close()  # idempotent
+        with pytest.raises(ValueError, match="closed"):
+            pool.__enter__()
+        with pytest.raises(ValueError, match="closed"):
+            pool.negbin_rows(k[:5], S[:5], 0.8, 2.5, FLOOR, True)
+        with pytest.raises(ValueError, match="closed"):
+            negbin_rows(k[:5], S[:5], 0.8, 2.5, FLOOR, True, 1, pool=pool)
+        with pytest.raises(ValueError, match="closed"):
+            pool.negbin_profile(k[:5], S[:5], w[:5], 1.0, 1.0, 0.3, FLOOR, 15, 1e-10, True)
+        with pytest.raises(ValueError, match="closed"):
+            pool.captured_share(ref_la[:5], ref_lb[:5], w[:5])
+        with pytest.raises(ValueError, match="closed"):
+            pool.responsibilities(ref_la[:5], ref_lb[:5], w[:5], 0.5)
+
+    # Concurrent Python threads sharing one pool serialize cleanly and stay bit-exact
+    with CaptureLawPool(4) as shared:
+
+        def _work(_: int) -> bool:
+            la = shared.negbin_rows(k, S, 0.8, 2.5, FLOOR, True)
+            pr = shared.negbin_profile(k, S, w, wk, wS, 0.3, FLOOR, 15, 1e-10, True)
+            return bool(np.array_equal(la, ref_la) and pr == ref_prof)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+            assert all(ex.map(_work, range(12)))
+
+    # Empty 0-row inputs work cleanly without starting workers
+    with CaptureLawPool(4) as empty_pool:
+        e = np.zeros(0, dtype=np.float64)
+        assert empty_pool.negbin_rows(e, e, 1.0, 2.0, FLOOR, True).size == 0
+        assert empty_pool.captured_share(e, e, e) == 0.0
+        ll, wc, wb = empty_pool.responsibilities(e, e, e, 0.5)
+        assert ll == 0.0 and wc.size == 0 and wb.size == 0

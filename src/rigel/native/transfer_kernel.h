@@ -582,10 +582,25 @@ inline bool strand_bf_favors(double c_hi, double c_lo) {
     return std::lgamma(c_hi + 1.0) + std::lgamma(c_lo + 1.0) - std::lgamma(tot + 2.0) + tot * LOG2 > 0.0;
 }
 
+// Exact Uniform(0, 1) on f_g vs point-null f_g = 1 Bayes factor for an intron abundance row
+// on the lambda lattice: true iff the row carries positive evidence for RNA (log BF_10 > 0).
+inline bool intron_bf_favors(const double* r, const double* lam, int K) {
+    if (r == nullptr || K < 2 || !(r[K - 1] < -FLAT_ROW_SPREAD)) return false;
+    double num = 0.0, den = 0.0;
+    for (int k = 0; k < K; ++k) {
+        const double f_lo = (k == 0) ? 0.0 : 0.5 * (sigmoid(lam[k - 1]) + sigmoid(lam[k]));
+        const double f_hi = (k == K - 1) ? 1.0 : 0.5 * (sigmoid(lam[k]) + sigmoid(lam[k + 1]));
+        const double w = f_hi - f_lo;
+        den += w;
+        num += w * std::exp(r[k]);
+    }
+    return num > den * std::exp(r[K - 1]);
+}
+
 // True when a one-sided floor (lower_row[0] <= 0) is no stronger than an uncertified
-// count-borne strand dip (fails the Binomial Bayes factor), preserving stronger floors
-// from certified junction flux or upstream certified RNA.
-inline bool is_uncertified_count_floor(const double* lower_row, double cs, double co) {
+// count-borne strand dip (plus any uncertified intron abundance ripple extra_drop >= 0),
+// preserving stronger floors from certified junction flux or upstream certified RNA.
+inline bool is_uncertified_count_floor(const double* lower_row, double cs, double co, double extra_drop = 0.0) {
     if (strand_bf_favors(cs, co)) return false;
     const double tot = cs + co;
     double max_strand_drop = 0.0;
@@ -593,45 +608,78 @@ inline bool is_uncertified_count_floor(const double* lower_row, double cs, doubl
         max_strand_drop = cs * std::log(2.0 * cs / tot) +
                           (co > 0.0 ? co * std::log(2.0 * co / tot) : 0.0);
     }
-    return -lower_row[0] <= max_strand_drop + FLAT_ROW_SPREAD;
+    return -lower_row[0] <= max_strand_drop + extra_drop + FLAT_ROW_SPREAD;
+}
+
+// Pass-local lower-floor provenance packed at 2 bits per lane in Scratch::floor_prov:
+//   PROV_UNKNOWN   (0): pre-filled table not emitted in this pass (single-hop fallback)
+//   PROV_WEAK_ONLY (1): every contributing non-flat lower floor is uncertified
+//   PROV_CERTIFIED (2): at least one contributing non-flat lower floor is certified
+constexpr std::uint8_t PROV_UNKNOWN = 0;
+constexpr std::uint8_t PROV_WEAK_ONLY = 1;
+constexpr std::uint8_t PROV_CERTIFIED = 2;
+
+inline std::uint8_t prov_get(std::uint8_t packed, int field) {
+    return static_cast<std::uint8_t>((packed >> (2 * field)) & 0x3u);
+}
+
+inline void prov_set(std::uint8_t& packed, int field, std::uint8_t state) {
+    const int shift = 2 * field;
+    packed = static_cast<std::uint8_t>((packed & ~(0x3u << shift)) | ((state & 0x3u) << shift));
 }
 
 // what s sends toward x on a lane, written into row x; whether anything was sent
-inline bool lane_emit(const LaneView& ln, LevelsView& L, int K, int s, int x, int side, Scratch& S) {
+inline bool lane_emit(const LaneView& ln, LevelsView& L, int K, const double* lam, int s, int x, int side, Scratch& S) {
     const double* own = ln.own_mask[s] ? ln.own_level + static_cast<size_t>(s) * K : nullptr;
     const bool far = L.present[s];
-    // Pricing needs the last sender's counts. Those counts cannot establish the
-    // origin of a floor accumulated across earlier, two-sided hops. Mark only
-    // histories known to contain exclusively unsupported count sources. Unknown
-    // history (including a prefilled test table) keeps the original rule.
-    if (ln.other != nullptr) {
-        const auto bit = static_cast<std::uint8_t>(1u << ln.field);
-        const bool known = !far || (S.weak_only[s] & bit);
-        const bool independent = (ln.intron_row && ln.intron_row[s]) ||
-            (ln.flux_index && (ln.flux_index[2 * s] >= 0 || ln.flux_index[2 * s + 1] >= 0));
-        const bool weak = known && (own == nullptr ||
-            (!independent && !ln.empty[s] && is_uncertified_count_floor(own, ln.count[s], ln.other[s])));
-        if (weak) S.weak_only[x] |= bit;
-        else S.weak_only[x] &= ~bit;
-    }
+    // Pricing uses the immediate sender's counts, which cannot determine whether an
+    // accumulated lower floor originated from a certified source or uncertified count noise.
+    // Track 3-state provenance so certified floors are never erased by a noisy middle slot
+    // and weak-only count chains cannot gain certification by changing their price witness.
+    const double* ir = ln.intron_row ? ln.intron_row[s] : nullptr;
+    const bool has_flux = ln.flux_index &&
+        (ln.flux_index[static_cast<size_t>(s) * 2] >= 0 || ln.flux_index[static_cast<size_t>(s) * 2 + 1] >= 0);
+    const bool certified_intron = intron_bf_favors(ir, lam, K);
+    const double uncertified_intron_drop = (ir != nullptr && !certified_intron && ir[K - 1] < 0.0) ? -ir[K - 1] : 0.0;
+    const bool own_has_lower = own != nullptr && -own[0] > FLAT_ROW_SPREAD;
+    const bool own_certified = own_has_lower &&
+        (has_flux || certified_intron || ln.empty[s] || ln.other == nullptr ||
+         !is_uncertified_count_floor(own, ln.count[s], ln.other[s], uncertified_intron_drop));
+    const bool own_weak_count = own != nullptr && ln.other != nullptr && !own_certified;
     if (ln.empty[s] && own == nullptr) {
-        if (far) levels_forward(L, s, x);
+        if (far) {
+            levels_forward(L, s, x);
+            if (ln.other != nullptr) {
+                const std::uint8_t far_prov = (-L.row(s)[0] > FLAT_ROW_SPREAD)
+                    ? prov_get(S.floor_prov[s], ln.field)
+                    : PROV_WEAK_ONLY;
+                prov_set(S.floor_prov[x], ln.field, far_prov);
+            }
+        }
         return far;
     }
     const double* own_used = own;
     if (own != nullptr && !at2(ln.two_sided, x, side)) {
         lower_side(own, K, S.a.data());
         own_used = S.a.data();
-        if (!ln.empty[s] && ln.other != nullptr &&
-            is_uncertified_count_floor(S.a.data(), ln.count[s], ln.other[s])) {
-            own_used = nullptr;
-        }
+        if (own_weak_count) own_used = nullptr;
     }
     Intersection sent{S.b.data(), K};
     if (own_used != nullptr) sent.add(own_used);
     if (far) sent.add(L.row(s));
     if (!sent.any()) return false;
     sent.finish();
+    if (ln.other != nullptr) {
+        const std::uint8_t far_prov = (far && -L.row(s)[0] > FLAT_ROW_SPREAD)
+            ? prov_get(S.floor_prov[s], ln.field)
+            : PROV_WEAK_ONLY;
+        const bool used_certified = (own_used != nullptr) && own_certified;
+        const std::uint8_t next_prov =
+            (used_certified || far_prov == PROV_CERTIFIED) ? PROV_CERTIFIED
+            : (far_prov == PROV_UNKNOWN)                   ? PROV_UNKNOWN
+                                                           : PROV_WEAK_ONLY;
+        prov_set(S.floor_prov[x], ln.field, next_prov);
+    }
     if (ln.empty[s]) {
         if (!ln.witness_mask[s]) throw std::runtime_error("an empty node with an own level has no flux witness");
         const double* w = ln.witness + static_cast<size_t>(s) * 2;
@@ -682,10 +730,12 @@ inline void lane_receive(const LaneView& ln, LevelsView& L, int K, const double*
     if (!at2(ln.two_sided, x, side) || blinded) {
         lower_side(held, K, S.a.data());
         p = S.a.data();
-        if (ln.other != nullptr && L.has_witness[x] &&
-            ((S.weak_only[x] & (1u << ln.field)) ||
-             is_uncertified_count_floor(S.a.data(), n_sent, other_sent))) {
-            std::fill(S.a.begin(), S.a.end(), 0.0);
+        if (ln.other != nullptr && L.has_witness[x]) {
+            const std::uint8_t prov = prov_get(S.floor_prov[x], ln.field);
+            if (prov == PROV_WEAK_ONLY ||
+                (prov == PROV_UNKNOWN && is_uncertified_count_floor(S.a.data(), n_sent, other_sent))) {
+                std::fill(S.a.begin(), S.a.end(), 0.0);
+            }
         }
     }
     if (v > 0.0) {
@@ -762,7 +812,7 @@ inline void pass_block(const double* lam, int K, const int64_t* seq, int n, int 
     out.resize(K);
     for (const auto& ln : lanes) {
         if (ln.other == nullptr) continue;
-        S.weak_only.assign(slots, 0);
+        S.floor_prov.assign(slots, 0);
         break;
     }
     for (int idx = 0; idx < n; ++idx) {
@@ -784,7 +834,7 @@ inline void pass_block(const double* lam, int K, const int64_t* seq, int n, int 
         for (const LaneView& ln : lanes) {
             if (!at2(ln.face, i, side)) continue;
             LevelsView& T = R.lanes[ln.field];
-            if (lane_emit(ln, T, K, s, i, side, S) && !ln.empty[i]) lane_receive(ln, T, K, lam, i, side, S);
+            if (lane_emit(ln, T, K, lam, s, i, side, S) && !ln.empty[i]) lane_receive(ln, T, K, lam, i, side, S);
         }
     }
 }

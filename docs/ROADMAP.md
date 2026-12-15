@@ -23,51 +23,57 @@ self-normalised Vuong statistics (`min(Z_Vuong, Z_elev) > sqrt(3 log W)`), plus 
 Active objects read out their arithmetic posterior mean efficiency with continuous NB (`interp_k = False`), tempered by
 `w = D / max(A, T − A)` and summarised by `a_r`-weighted median saturation.
 
-**Blinded cross-capture transfer provenance (`EQUATIONS.md` §12; issue #135).** Calibration's transfer kernel carries a
-1-bit flag per RNA lane to track weak count-only evidence across transfers. On the stranded 5 % gDNA captured
-simulation, the combined reader and transfer changes lower calibration excess from `10.23 %` on `r2` to `9.88 %`
-(`(85,105 − 35,709) / 500,004`, still above the 5 % target in issue #91).
+**Blinded cross-capture transfer and 3-state provenance (`EQUATIONS.md` §12; issue #135).** Calibration's transfer
+kernel carries a 2-bit 3-state lower-floor provenance (`unknown`, `weak_only`, `certified`, packed at 1 byte/slot) plus
+an exact `Uniform(0, 1)` intron-abundance Bayes factor (`intron_bf_favors`) so weak count-only dips never exclude
+opposite pure-RNA tilt atoms across blinded or one-sided hops while genuine upstream certified floors are preserved
+unconditionally across noisy intermediate slots. On the stranded 5 % gDNA captured simulation, the combined reader and
+transfer changes lower calibration excess from `10.23 %` on `r2` to `9.70 %` (`(84,231 − 35,709) / 500,004`, still above
+the 5 % target in issue #91).
 
 **Primary diff against `main` (`r2`, 82 development libraries = 74 Armis2 Nov-26 + 8 Dec-11, pinned `nt = 1` fractional,
 per-stratum fragment sums; owner order: signed pools → gene `Σ|Δ|` → tx `Σ|Δ|`):**
-- **Stranded, capture OFF (19):** gDNA `−185,127 → −185,970`, nascent `−2,016 → −1,208`, annotated `−83,409 → −83,373`
-  | gene `−446` (`11` better / `3` flat / `5` worse) | tx `−2,328` (`11 / 3 / 5`). Every STAR capture-OFF row now reads
+- **Stranded, capture OFF (19):** gDNA `−185,127 → −185,667`, nascent `−2,016 → −1,597`, annotated `−83,409 → −83,288`
+  | gene `−587` (`11` better / `1` flat / `7` worse) | tx `−6,168` (`12 / 1 / 6`). Every STAR capture-OFF row now reads
   `gdna_capture_weight = 0.0000` (closing issue #139).
-- **Stranded, capture ON (33):** gDNA `−14,501 → −39,363`, nascent `−231,548 → −248,078`, annotated `+220,560 → +261,952`
-  | gene `+3,411` (`20 / 3 / 10`) | tx `−998,123` (`20 / 2 / 11`). On the 8 core stranded capture-ON rows vs `r2`:
-  `+8,636` gene / `+16,620` tx.
+- **Stranded, capture ON (33):** gDNA `−14,501 → −35,234`, nascent `−231,548 → −252,417`, annotated `+220,560 → +262,162`
+  | gene `+3,358` (`20 / 1 / 12`) | tx `−1,007,158` (`17 / 1 / 15`). On the 8 core stranded capture-ON rows vs `r2`:
+  `+8,129` gene / `+17,066` tx.
 - **Unstranded, capture OFF (15):** gDNA `−140,534 → −140,998`, nascent `−45,978 → −46,950`, annotated `−82,962 → −81,526`
-  | gene `−3,247` (`5 / 9 / 1`) | tx `−4,009` (`4 / 8 / 3`).
+  | gene `−3,247` (`5 / 8 / 2`) | tx `−4,009` (`4 / 8 / 3`).
 - **Unstranded, capture ON — deferred (15):** gDNA `−3,503,155 → −3,516,165`, nascent `+2,740,732 → +2,672,285`,
   annotated `+736,792 → +818,251` | gene `+58,292` (`6 / 2 / 7`) | tx `−5,861` (`5 / 2 / 8`). Rigel now emits a runtime
   warning whenever capture is detected on an unstranded library (issue #4).
-- **Repeated validation (10 additional draws vs `r2`):** stranded capture ON (6): `−5,691` gene (`5 / 1 / 0`), `−43,822` tx
-  (`3 / 1 / 2`); stranded capture OFF (4): `−190` gene, `+8,724` tx (`fresh_cnv/g05_off` reads `w = 0.1515`; issue #132).
+- **Repeated validation (10 additional draws vs `r2`):** stranded capture ON (6): `−5,662` gene (`5 / 1 / 0`), `−42,751` tx
+  (`3 / 1 / 2`); stranded capture OFF (4): `−191` gene, `+6,284` tx (`fresh_cnv/g05_off` reads `w = 0.1516`; issue #132).
+- **Booked gDNA decomposition:** the capture reader leaves `k_r` and `k_b` bit-identical (`92 / 92` exact match, `max |Δ| = 0`);
+  issue #135's transfer changes move booked gDNA on stranded libraries toward truth (`0.0` on all `30 / 30` unstranded
+  rows; `−2,303` stranded OFF, `−36,072` stranded ON; Bar 1 oracle error `−4,915` on stranded capture-ON).
 
 **Since `0.8.2` and release bars (Bars 1–3 & Bar 5):**
 - **Bar 5 vs `v0.7.1` (24 genome-wide core rows, same BAMs):** wins **24 / 24** on both genes and transcripts
-  (`−356,660 / −1,105,462` stranded OFF; `−916,896 / −3,018,368` stranded ON; `−752,260 / −3,682,386` unstranded OFF).
-- **Direct tagged `v0.8.2` (24 core rows, same BAMs):** `−7,603 / −27,853` stranded OFF, `+15,540 / +65,689` stranded ON,
-  `−17,747 / −65,662` unstranded OFF. On the 8 small-reference stranded capture-ON rows: `+3,766 (+6.0 %) / +128,032 (+9.0 %)`
-  vs `v0.8.2` (`−1,478 / −47,526` vs `r2`). Across all 33 stranded capture-ON rows since `0.8.2` (`pre_npmle → 0.8.3`:
-  `−427,753` gene / `−2,029,037` tx), `−376,223` gene / `−692,044` tx of the small-panel improvement comes from `main`'s
-  binomial strand term (`8b65f1e7`), and omitting both small panels still improves `−49,973` gene / `−963,925` tx
-  (`−625,054` tx vs `r2`).
-- **Bar 1 (`9.88 %`, issue #91):** stated in `MANUAL.md`.
+  (`−356,752 / −1,107,618` stranded OFF; `−917,402 / −3,017,923` stranded ON; `−752,260 / −3,682,386` unstranded OFF).
+- **Direct tagged `v0.8.2` (24 core rows, same BAMs):** `−7,695 / −30,009` (`5/8 · 5/8`) stranded OFF, `+15,034 / +66,135`
+  (`3/8 · 3/8`) stranded ON, `−17,747 / −65,662` (`4/8 · 5/8`) unstranded OFF. On the 8 small-reference stranded
+  capture-ON rows: `+3,553 (+5.6 %) / +146,082 (+10.3 %)` vs `v0.8.2` (`−1,691 / −29,476` vs `r2`). Across all 33
+  stranded capture-ON rows, the `pre_npmle` development proxy (`pre_npmle → 0.8.3`) moves `−427,806` gene / `−2,038,072` tx
+  (`−374,413` gene / `−1,547,868` tx on the 50-gene panel, driven primarily by `8b65f1e7`; omitting both small panels
+  moves `−50,014` gene / `−971,007` tx, and `−632,136` tx vs `r2`).
+- **Bar 1 (`9.70 %`, issue #91):** stated in `MANUAL.md` (`(84,231 − 35,709) / 500,004`, total Bar 1 `Δ vs r2 = −4,907`).
 - **Bar 2 (16 zero-gDNA controls, issue #131):** `16 / 16` exact capture-reader neutrality (`w = 0.0`, `sat = 1.0`,
   `em_effective_length == effective_length`); residual upstream gDNA remains `19–8,822` fragments across development rows.
-- **Bar 3 (within-gene measure from `ruler_vs_truth.py --scale`):** both `g00` rows exact; 3 captured rows improve over `r2`
-  (`ladder/g05`, `ladder/g98`, `lowg/g003`) and 4 show small increases (`+0.00006` to `+0.00218`).
+- **Bar 3 (within-gene measure from `ruler_vs_truth.py --scale`, `width_step = 1`):** both `g00` rows exact; 3 captured
+  rows improve over `r2` (`ladder/g05`, `ladder/g98`, `lowg/g003`) and 4 show small increases (`+0.00006` to `+0.00212`).
 
-**Real libraries, saved calibration inputs (16 libraries by protocol cohort, Armis2, index format 14):**
+**Real libraries, live calibration-only censuses (16 libraries by protocol cohort, Armis2, index format 14):**
 - **Uncaptured total RNA (K562, 2 M and 81 M pairs):** both stand down to `gdna_capture_weight = 0.0000`, `sat = 1.0`
   (`81 M` fell from `0.6118` on `r2`, closing issue #121; passes all 6 leave-top-`N`-out leverage checks without rRNA
   models). Adding 45S rRNA models via `scripts/build_rrna_gtf.py` removes ~17 M unannotated rDNA gDNA fragments on K562
   (issue #122), with its antisense and leave-top-5 gDNA leverage caveat documented in `MANUAL.md`.
 - **Captured cfRNA cohort (11 libraries across enrichment quantiles):** 3 strongly enriched libraries stay active
-  (`w = 0.987–1.000`, `sat = 1,795–12,640`); 8 weakly enriched libraries stand down to `0.0000` (`Z_elev ≤ 5.6 < 6.55`).
+  (`w = 0.987–1.000`, `sat = 1,795–12,614`); 8 weakly enriched libraries stand down to `0.0000` (`Z_elev ≤ 5.6 < 6.55`).
 - **Captured-DNA / RNA dilution series (VCaP, 1 %, 10 %, full depth):** 1 % stands down (`0.0000`, `dLL = 0.0`); 10 % reads
-  `0.750` (`sat 104`); full depth reads `0.963` (`sat 391`). Note that `φ_c` sits on its `φ_bg` floor on full-depth and
+  `0.751` (`sat 105`); full depth reads `0.963` (`sat 391`). Note that `φ_c` sits on its `φ_bg` floor on full-depth and
   10 % VCaP (`1.405 / 1.405`, `2.925 / 2.924`), queued for relaxation in 0.8.4.
 
 **Prior `main` landings carried into 0.8.3:**
@@ -78,10 +84,16 @@ per-stratum fragment sums; owner order: signed pools → gene `Σ|Δ|` → tx `�
   reads splice alignments inside microhomology as unspliced and prices intron runs at the library's `NM` mismatch rate
   (index format `14`); retrocopies and template switching stay open, and the 5 % calibration cost stays open (issue #120).
 - **Output, NFS, BAM, and EM hardening (`summary.json` schema 12; `DESIGN.md` §9.6, §10):** persistent regular-file
-  `.rigel.lock` NFS locking, `lstat` managed-entry preflight, fail-closed `config_sha256` retirement, reserved `0600`
-  `.rigel-pending-modes.json` permission recovery across failed runs, `retired_modes`,
+  `.rigel.lock` NFS locking acquired with read-only preflight before index load, `lstat` managed-entry preflight,
+  fail-closed `config_sha256` retirement, reserved `0600` `.rigel-pending-modes.json` permission recovery across failed
+  runs, read-only run-directory support for `rigel report` and `rigel export -o`, `retired_modes`,
   `annotated_bam_published`, pass-2 BAM `template_digest` + NM/base check, and `locus_stats.feather` EM stop diagnostics
   (`squarem_stop_reason`, `squarem_final_delta`, `em_fixed_point_residual`).
+- **Capture-reader review cleanups & mutation gates (issues #133, #130, #136):** duplicate negative-binomial code and
+  dead branches removed, per-call native thread pools replaced by one RAII per-fit `CaptureLawPool` (`1.08×–1.74×`
+  faster at 8 threads on real libraries, bit-exact across thread counts), all 5 reader mutations (`#130`) killed by
+  ground-truth tests in `tests/calibration/test_capture_efficiency.py`, and all 4 derivation notes (`#136`) documented in
+  `EQUATIONS.md` §11.
 
 ## 0.8.1 release assessment, 2026-11-30
 
@@ -290,19 +302,25 @@ Tracked immediately after 0.8.3:
    persistent regular-file `.rigel.lock` NFS contract shipped for `rigel quant` in 0.8.3. Until then, build format-14
    indexes in fresh versioned directories rather than rebuilding in-place across NFS hosts with active readers.
 
-Also open (tracked in GitHub Issues, unscheduled):
-- **The solve's 101-point lattice at deep objects (issue #129):** an object above ~10,000 fragments snaps to one of 101
-  gDNA shares (up to 2.5 % of its count, at zero variance); present in every 0.8 release.
+Also open for 0.8.4+ (tracked in GitHub Issues):
+- **Calibration 5 % gDNA target under capture (issue #91):** stranded capture-ON Bar 1 remains above 5 %.
+- **Unstranded capture (issue #4):** unsupported stratum; emits a runtime warning when capture is detected.
+- **Strand-only first-pass cleanup (issue #133 remaining item):** duplicate NB code, per-call thread pools, and dead
+  branches shipped in 0.8.3; auditing the strand-only first pass stays open for 0.8.4.
 - **Binomial strand term wall time (issue #134):** a closed-form start for the θ window search can recover the 11–28 %
   calibration overhead at 12 threads without changing numbers.
-- **Short exon regions under sparse capture (issue #119):** `junction_capture_cap` prices a short exon with zero gDNA of
-  its own as uncaptured; four borrowing schemes were refused (`DESIGN.md` §7.2), so recovery belongs in the cap fit.
-- **Reader test-suite gaps (issue #130):** further mutation-killing tests and leave-largest-out guards beyond the
-  expanded 0.8.3 suite.
-- **Second-pass multimapper deposits per object (issue #1):** recording deposits per object would remove residual
-  uncaptured STAR multimapper inflation without relying on the RNA-share weight.
+- **Retrocopies and template switching (issue #117 parts B/C):** microhomology short-anchor handling shipped in 0.8.3;
+  retrocopies and template switching remain open.
 - **Microhomology calibration boundary channel (issue #120):** splitting the microhomology channel in calibration would
   recover #117's 0.36–0.47 point 5 % gDNA calibration cost; requires a scan payload change (owner's call).
+- **Opt-in rRNA reference models (issue #122):** `scripts/build_rrna_gtf.py` ships opt-in; default GENCODE annotations
+  still omit 45S rDNA units.
+- **The solve's 101-point lattice at deep objects (issue #129):** an object above ~10,000 fragments snaps to one of 101
+  gDNA shares (up to 2.5 % of its count, at zero variance); present in every 0.8 release.
+- **Short exon regions under sparse capture (issue #119):** `junction_capture_cap` prices a short exon with zero gDNA of
+  its own as uncaptured; four borrowing schemes were refused (`DESIGN.md` §7.2), so recovery belongs in the cap fit.
+- **Second-pass multimapper deposits per object (issue #1):** recording deposits per object would remove residual
+  uncaptured STAR multimapper inflation without relying on the RNA-share weight.
 - **Platform slope on hostile θ quadrature cliffs (issue #138):** adaptive quadrature runs to its split cap on some hostile
   cliffs at a platform-dependent slope; flagged unconverged and bounded by the cap.
 

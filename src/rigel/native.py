@@ -8,8 +8,8 @@ _scoring_impl : per-fragment likelihood scoring (strand, coverage, splice)
 _em_impl      : the locus-level EM, the partition scatter that builds its loci's arrays, connected components
 _solve_impl   : the calibration solve: the sweep's block pipeline in one call (``solve_blocks``), ψ (``psi_solve``),
                 the cut shares of the effective lengths (``side_shares``), the capture law's training rows
-                (``negbin_rows``, ``negbin_profile``, ``captured_share``, ``responsibilities``), and ``rows``:
-                ``read_column``, ``ARM_EPS`` and ``T_NATS``, the kernel's values its Python readers share
+                (``CaptureLawPool``, ``negbin_rows``, ``negbin_profile``, ``captured_share``, ``responsibilities``),
+                and ``rows``: ``read_column``, ``ARM_EPS`` and ``T_NATS``, the kernel's values its Python readers share
 
 Every extension carries a ``testing`` submodule, its seams bound for the tests; production never imports it.
 """
@@ -78,8 +78,9 @@ from ._solve_impl import TiltCache
 # one side's conserved cut share per cut (`effective_length._side_share`)
 from ._solve_impl import side_shares
 
-# the capture law's training rows (`capture_efficiency`): the negative binomial and its profile likelihood,
-# the captured regime's share, and the E-step's responsibilities
+# the capture law's training rows (`capture_efficiency`): the reusable worker pool, the negative binomial and its
+# profile likelihood, the captured regime's share, and the E-step's responsibilities
+from ._solve_impl import CaptureLawPool
 from ._solve_impl import negbin_rows
 from ._solve_impl import negbin_profile
 from ._solve_impl import captured_share
@@ -138,6 +139,7 @@ __all__ = [
     "psi_solve",
     "TiltCache",
     "side_shares",
+    "CaptureLawPool",
     "negbin_rows",
     "negbin_profile",
     "captured_share",

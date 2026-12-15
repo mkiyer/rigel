@@ -445,3 +445,287 @@ def test_two_hop_count_floor_keeps_its_origin(strand, kappa, reverse, neighbor, 
     slot = 0 if reverse else 2
     has_floor = cube is not None and bool(getattr(cube, "has_" + strand)[cube.slot == slot].any())
     assert has_floor is expected
+
+
+_CERT_2P5 = -2.5 * np.maximum(0.0, (-2.0 - _U) / 6.0) ** 2
+
+
+def _run_three_node_certified(
+    strand: str, mid_cs: float, mid_co: float, *, mode: str, reverse: bool
+):
+    """Run a 3-node pass carrying a 2.5-nat certified floor from node 0 through a noisy middle slot
+    into a blinded opposite-strand exon."""
+    import math
+
+    own = RowTable(3, _U.shape[0])
+    i0, i1, i2 = (2, 1, 0) if reverse else (0, 1, 2)
+    own[i0] = _CERT_2P5
+    if mode == "one_sided_face":
+        tot = mid_cs + mid_co
+        drop = (
+            mid_cs * math.log(2.0 * mid_cs / tot)
+            + (mid_co * math.log(2.0 * mid_co / tot) if mid_co > 0.0 else 0.0)
+            if mid_cs > mid_co
+            else 0.0
+        )
+        own[i1] = np.where(_U <= 0.0, -drop * ((0.0 - _U) / 8.0) ** 2, -5.0 * (_U**2))
+    cnt = np.zeros(3)
+    oth = np.zeros(3)
+    cnt[i0], oth[i0] = 60.0, 15.0
+    cnt[i1], oth[i1] = float(mid_cs), float(mid_co)
+    cnt[i2], oth[i2] = 150.0, 10000.0
+    pairs = [(i0, i1), (i1, i2)]
+    ts_pairs = [(i0, i1)] if mode == "one_sided_face" else pairs
+    lane = LevelLane(
+        strand,
+        _U,
+        _U,
+        0.5,
+        cnt,
+        np.full(3, 200.0),
+        np.zeros(3, bool),
+        own,
+        _bits(3, pairs),
+        two_sided=_bits(3, ts_pairs),
+        other=oth,
+    )
+    prep = _lane_prepared(lane, [-1, 0, 1], [1, 2, -1])
+    held = Received.empty(3, _U.shape[0])
+    seq = np.array([2, 1, 0] if reverse else [0, 1, 2], np.int64)
+    nbr = np.array([1, 2, -1] if reverse else [-1, 0, 1], np.int64)
+    held.has_neighbour[seq[1:]] = True
+    prep.run_pass(held, seq, nbr, np.zeros(3, bool), backward=reverse)
+    lv = held.level_rna_pos if strand == "pos" else held.level_rna_neg
+    assert lv.present[i2]
+    return lv.profile[i2]
+
+
+@pytest.mark.parametrize("strand", ["neg", "pos"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("mode", ["ambig_middle", "one_sided_face"])
+def test_certified_floor_survives_noisy_middle_slot_across_count_scales(strand, reverse, mode):
+    """A certified 2.5-nat floor from node 0 must never be erased by an intermediate slot whose
+    uncertified strand dip exceeds 2.5 nats (e.g. ``(25260, 24740)`` with ``max_strand_drop``
+    around 2.70 nats), across both strands, both traversal directions, and counts from 10 to 100k."""
+    import math
+
+    for cs, co in ((1300.0, 1200.0), (25260.0, 24740.0), (25400.0, 24600.0)):
+        prof = _run_three_node_certified(strand, cs, co, mode=mode, reverse=reverse)
+        assert prof[0] < -0.5, f"certified floor erased at ({cs}, {co}): {prof[0]}"
+        assert prof[-1] == pytest.approx(0.0, abs=1e-12)
+        assert np.all(np.diff(prof) >= -1e-12)
+
+    for n in (10, 200, 2500, 50000, 100000):
+        depths = []
+        for z in (0.0, 1.5, 2.33, 2.7, 3.5):
+            d = min(n // 2, int(round(0.5 * z * math.sqrt(n))))
+            prof = _run_three_node_certified(
+                strand, float(n // 2 + d), float(n - (n // 2 + d)), mode=mode, reverse=reverse
+            )
+            assert prof[0] < -0.3 and prof[-1] == pytest.approx(0.0, abs=1e-12)
+            depths.append(float(prof[0]))
+        if n == 50000 and mode == "ambig_middle":
+            assert float(np.abs(np.diff(depths[1:])).max()) < 0.15
+
+
+@pytest.mark.parametrize("strand", ["neg", "pos"])
+def test_certified_flux_floor_on_noisy_slot_survives_one_sided_face(strand):
+    """A slot carrying a 2.5-nat certified junction-flux floor (``flux_index >= 0``) with noisy
+    ``(25260, 24740)`` counts (``max_strand_drop`` > 2.5) must keep its floor across a one-sided
+    face."""
+    own = RowTable(2, _U.shape[0])
+    own[0] = _CERT_2P5
+    lane = LevelLane(
+        strand,
+        _U,
+        _U,
+        0.5,
+        np.array([25260.0, 150.0]),
+        np.array([200.0, 200.0]),
+        np.array([False, False]),
+        own,
+        _bits(2, [(0, 1)]),
+        two_sided=_bits(2, []),
+        other=np.array([24740.0, 10000.0]),
+        flux_rows=np.array([_CERT_2P5], dtype=np.float64),
+        flux_index=np.array([[0, -1], [-1, -1]], dtype=np.int32),
+    )
+    prep = _lane_prepared(lane, [-1, 0], [1, -1])
+    held = Received.empty(2, _U.shape[0])
+    held.has_neighbour[1] = True
+    prep.run_pass(
+        held,
+        np.array([0, 1], np.int64),
+        np.array([-1, 0], np.int64),
+        np.zeros(2, bool),
+        backward=False,
+    )
+    lv = held.level_rna_pos if strand == "pos" else held.level_rna_neg
+    assert (
+        lv.present[1]
+        and lv.profile[1][0] < -0.5
+        and lv.profile[1][-1] == pytest.approx(0.0, abs=1e-12)
+    )
+
+
+@pytest.mark.parametrize("strand", ["neg", "pos"])
+def test_intron_abundance_bayes_factor_distinguishes_dark_and_elevated_introns(strand):
+    """With a fitted intergenic background law:
+    - A dark intron at/below background with coin-flip counts ``(9, 4)`` followed by a weak
+      ``(117, 95)`` boundary must NOT falsely certify a floor into a blinded AMBIG exon.
+    - An elevated intron (``(15, 10)`` vs ``mu = 8``, uncertified by strand alone but certified by
+      ``intron_bf_favors``) passing through a noisy ``(25260, 24740)`` AMBIG slot must carry its
+      certified floor into the blinded exon without an upper bound."""
+    import math
+
+    from _synthetic import make_chain_parts
+    from rigel.calibration.diagnostics import SweepDiagnostics
+    from rigel.calibration.effective_length import contained_eff_length
+    from rigel.calibration.gdna_density import BackgroundLaw
+    from rigel.calibration.region_geometry import init_beliefs
+    from rigel.calibration.signature import (
+        BIT_EXON_NEG,
+        BIT_EXON_POS,
+        BIT_INTRON_NEG,
+        BIT_INTRON_POS,
+    )
+    from rigel.calibration.strand_balance import StrandBalance
+    from rigel.calibration.sweep import solve_chain
+
+    is_neg = strand == "neg"
+    sigs = [
+        BIT_INTRON_NEG if is_neg else BIT_INTRON_POS,
+        BIT_EXON_POS | BIT_EXON_NEG,
+        BIT_EXON_POS | BIT_EXON_NEG,
+    ]
+
+    def col(own_c: float, opp_c: float) -> tuple[float, float]:
+        return (opp_c, own_c) if is_neg else (own_c, opp_c)
+
+    gdna_fl = np.zeros(201)
+    gdna_fl[200] = 1.0
+    rna_fl = np.zeros(151)
+    rna_fl[150] = 1.0
+    eg = float(contained_eff_length(np.array([2000.0]), gdna_fl)[0])
+
+    # 1. Dark intron (9, 4 vs mu=14) -> weak boundary (117, 95) -> blinded exon (150, 10000)
+    bg_dark = BackgroundLaw(
+        log_rate=math.log(14.0 / eg),
+        size=1000.0,
+        n_objects=500,
+        total_exposure=500.0 * eg,
+        departure=1e-3,
+        pooled_rate=14.0 / eg,
+        kept=500.0,
+    )
+    r_pos, r_neg = zip(col(9.0, 4.0), col(150.0, 10000.0), col(150.0, 10000.0))
+    b_pos, b_neg = zip(col(117.0, 95.0), col(150.0, 10000.0))
+    parts_dark = make_chain_parts(
+        sigs,
+        region_size_bp=2000.0,
+        region_pos=np.array(r_pos),
+        region_neg=np.array(r_neg),
+        boundary_pos=np.array(b_pos),
+        boundary_neg=np.array(b_neg),
+        gdna_fl=gdna_fl,
+        rna_fl=rna_fl,
+    )
+    cap_dark = SweepDiagnostics()
+    solve_chain(
+        parts_dark.chain,
+        parts_dark.statics,
+        parts_dark.geometry,
+        init_beliefs(
+            parts_dark.geometry,
+            parts_dark.statics,
+            rna_sense_frac=0.99,
+            n_grid=101,
+            logodds_window=10.0,
+        ),
+        parts_dark.region_arrays,
+        strand=StrandBalance(0.99, 100_000, False),
+        n_grid=101,
+        logodds_window=10.0,
+        policy=TransferPolicy(0.99),
+        background=bg_dark,
+        diagnostics=cap_dark,
+    )
+    if cap_dark.cube_rows is not None and len(cap_dark.cube_rows.slot) > 0:
+        has_own = getattr(cap_dark.cube_rows, "has_" + strand)
+        assert not bool(has_own[cap_dark.cube_rows.slot == 2].any())
+
+    # 2. Elevated intron (15, 10 vs mu=8) -> noisy AMBIG (25260, 24740) -> blinded exon (150, 10000)
+    bg_elev = BackgroundLaw(
+        log_rate=math.log(8.0 / eg),
+        size=1000.0,
+        n_objects=500,
+        total_exposure=500.0 * eg,
+        departure=1e-3,
+        pooled_rate=8.0 / eg,
+        kept=500.0,
+    )
+    r_pos2, r_neg2 = zip(col(15.0, 10.0), col(25260.0, 24740.0), col(150.0, 10000.0))
+    b_pos2, b_neg2 = zip(col(15.0, 10.0), col(25260.0, 24740.0))
+    parts_elev = make_chain_parts(
+        sigs,
+        region_size_bp=2000.0,
+        region_pos=np.array(r_pos2),
+        region_neg=np.array(r_neg2),
+        boundary_pos=np.array(b_pos2),
+        boundary_neg=np.array(b_neg2),
+        gdna_fl=gdna_fl,
+        rna_fl=rna_fl,
+    )
+    cap_elev = SweepDiagnostics()
+    solve_chain(
+        parts_elev.chain,
+        parts_elev.statics,
+        parts_elev.geometry,
+        init_beliefs(
+            parts_elev.geometry,
+            parts_elev.statics,
+            rna_sense_frac=0.99,
+            n_grid=101,
+            logodds_window=10.0,
+        ),
+        parts_elev.region_arrays,
+        strand=StrandBalance(0.99, 100_000, False),
+        n_grid=101,
+        logodds_window=10.0,
+        policy=TransferPolicy(0.99),
+        background=bg_elev,
+        diagnostics=cap_elev,
+    )
+    cube_elev = cap_elev.cube_rows
+    assert cube_elev is not None
+    idx = np.flatnonzero(cube_elev.slot == 4)
+    assert len(idx) == 1
+    assert bool(getattr(cube_elev, "has_" + strand)[idx[0]]) is True
+    prof = getattr(cube_elev, "profile_" + strand)[idx[0]]
+    assert prof[-1] == pytest.approx(0.0, abs=1e-12)
+    assert prof[0] < -0.05
+
+    # Without background, (15, 10) is uncertified by strand alone and suppressed
+    cap_nobg = SweepDiagnostics()
+    solve_chain(
+        parts_elev.chain,
+        parts_elev.statics,
+        parts_elev.geometry,
+        init_beliefs(
+            parts_elev.geometry,
+            parts_elev.statics,
+            rna_sense_frac=0.99,
+            n_grid=101,
+            logodds_window=10.0,
+        ),
+        parts_elev.region_arrays,
+        strand=StrandBalance(0.99, 100_000, False),
+        n_grid=101,
+        logodds_window=10.0,
+        policy=TransferPolicy(0.99),
+        background=None,
+        diagnostics=cap_nobg,
+    )
+    assert cap_nobg.cube_rows is None or not bool(
+        getattr(cap_nobg.cube_rows, "has_" + strand)[cap_nobg.cube_rows.slot == 4].any()
+    )
