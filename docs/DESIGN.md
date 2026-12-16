@@ -103,7 +103,7 @@ at κ = ½ the gDNA fraction cancels from the strand mean. Every score is read p
   messages, repaired there, never a reason to switch policy by stratum (issue #26, issue #77).
 - **The splice blacklist is retired** (issue #49, issue #63, issue #64). The recommended STAR settings report a
   genomic fragment's contiguous reading beside its spliced one, which is the protection the blacklist gave; what they
-  do not cover is stated (issue #7). A blacklist brought back later is regenerated at those settings first.
+  do not cover is stated (issue #140). A blacklist brought back later is regenerated at those settings first.
 - **A multimapper's candidates are pruned within each place, never across places**, so no place is orphaned and the
   EM decides between places (issue #62; §9.4).
 
@@ -203,7 +203,7 @@ junction's microhomology, which the index holds), the block proves no splice, an
 molecule it equally is, those bases moved into the intron (issue #117); every other junction the aligner reported
 stands. Both readings of a genomic fragment the aligner splices past the microhomology reach calibration and the EM,
 which weigh them on the whole likelihood; one whose contiguous reading the aligner does not report is read as spliced
-RNA (issue #7). A read pair's multiplicity is its usable hits; NH only flags a truncated output.
+RNA (issue #140). A read pair's multiplicity is its usable hits; NH only flags a truncated output.
 
 ### 3.2 A template's hits
 
@@ -999,7 +999,7 @@ re-estimated across loci, which would couple every locus to every other. The bac
 No unique unspliced base read with NM means no price (a junction mismatch then costs the overhang price); `ε = 0` makes
 a mismatch impossible; `ε ≥ ¾` prices nothing. The draw reads the same prices (§4). The clip price can only favour the
 contiguous reading, the one gDNA can explain: a short-anchor contiguous alternative clips what it cannot place, and a
-free clip would read it as a false tie (issue #7).
+free clip would read it as a false tie (issue #140).
 
 ### 9.6 The solver and whole counts
 

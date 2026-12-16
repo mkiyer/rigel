@@ -1177,12 +1177,12 @@ few bases is where the solve stopped, not a converged answer. Genes and the thre
 `--emit-locus-stats` writes `locus_stats.feather`, whose `squarem_iterations` column names the loci that reached the
 cap: a third of `--em-iterations`.
 
-**A gDNA read the aligner splices counts as RNA** ([issue #7](https://github.com/mkiyer/rigel/issues/7)). A spliced
+**A gDNA read the aligner splices counts as RNA** ([issue #140](https://github.com/mkiyer/rigel/issues/140)). A spliced
 fragment is certified RNA. An aligner can splice a genomic-DNA read without also reporting its contiguous alignment.
 Where the read's bases beyond the junction lie within the junction's microhomology, they are also the intron's, and
 Rigel reads the read contiguous itself ([issue #117](https://github.com/mkiyer/rigel/issues/117)); past it, Rigel reads
-it as RNA. At the recommended STAR settings STAR reports both. On the simulated libraries, before issue #117, such
-reads were under 0.11 % of the gDNA called RNA. Their share of real STAR output has not been measured.
+it as RNA. At the recommended STAR settings STAR reports both. On the simulated libraries, before issue #117, such reads
+were under 0.11 % of the gDNA called RNA. Their share of real STAR output has not been measured.
 
 One real library aligned by STAR was measured against Rigel without issue #117: a whole-genome mix of exome DNA and RNA
 (VCaP, 20 million RNA and 5 million DNA read pairs). On it:
@@ -1468,12 +1468,11 @@ RNA is depleted as off-target DNA is. Cross-hybridisation could make the depleti
 and it matters most for the split between isoforms. One sample sequenced both with the panel and without it would
 settle it.
 
-**An unstranded captured library is unsupported** ([issue #4](https://github.com/mkiyer/rigel/issues/4),
-[issue #5](https://github.com/mkiyer/rigel/issues/5)). Without a strand channel, gDNA on the captured exons is told
-from RNA only through the neighbouring regions and the fragment counts. Some of it is read as RNA, most of it as
-nascent RNA, so the gDNA fraction is underestimated, and Rigel emits a runtime warning whenever capture is detected on
-an unstranded library. In simulated unstranded captured libraries, 26 % of the gDNA was read as RNA at 5 % gDNA, and
-9 % at 50 % and 98 %.
+**An unstranded captured library is unsupported** ([issue #4](https://github.com/mkiyer/rigel/issues/4)). Without a
+strand channel, gDNA on the captured exons is told from RNA only through the neighbouring regions and the fragment
+counts. Some of it is read as RNA, most of it as nascent RNA, so the gDNA fraction is underestimated, and Rigel emits a
+runtime warning whenever capture is detected on an unstranded library. In simulated unstranded captured libraries, 26 %
+of the gDNA was read as RNA at 5 % gDNA, and 9 % at 50 % and 98 %.
 
 The same holds inside a mixed library. In the full-depth mix of an exome-captured DNA library with a stranded RNA
 library tabulated above, 254,812 of the DNA library's pairs were called RNA (41,854 as nascent RNA and 212,958 as
