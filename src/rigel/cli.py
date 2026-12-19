@@ -30,6 +30,7 @@ from . import outputs
 
 if TYPE_CHECKING:
     from .config import PipelineConfig
+    from .sequence_groups import SequenceGroups
 
 
 def get_version() -> str:
@@ -121,6 +122,13 @@ def quant_command(args: argparse.Namespace) -> int:
     try:
         resolve_quant_args(args)
         bam_path, index_dir, output_dir = _quant_paths(args)
+        reference = None
+        if args.sequence_reference is not None:
+            if not isinstance(args.sequence_reference, (str, Path)):
+                raise TypeError("--sequence-reference must be a FASTA file path")
+            reference = Path(args.sequence_reference)
+            if not reference.is_file():
+                raise ValueError(f"--sequence-reference FASTA not found: {reference}")
         # YAML may deliver a bare string; the CLI always delivers a list
         if isinstance(args.sj_strand_tag, str):
             args.sj_strand_tag = [args.sj_strand_tag]
@@ -137,6 +145,7 @@ def quant_command(args: argparse.Namespace) -> int:
         config_path=config_path,
         annotated=pipeline_config.annotated_bam_path,
         rna_only_input=args.rna_only_input,
+        sequence_reference=reference,
         spill_dir=pipeline_config.scan.spill_dir,
     )
 
@@ -171,6 +180,17 @@ def quant_command(args: argparse.Namespace) -> int:
                 f"{index.num_annotated_genes} genes"
             )
 
+            groups = None
+            if reference is not None:
+                from .sequence_groups import SequenceGroups
+
+                logging.info(f"[START] Checking spliced sequences against {reference}")
+                try:
+                    groups = SequenceGroups.from_reference(index, reference)
+                except (ValueError, OSError) as exc:
+                    sys.exit(f"Error: --sequence-reference {reference}: {exc}")
+                logging.info(f"[DONE] Found {len(groups.repeats)} repeated sequences")
+
             if not locked:
                 # Another writer may have finished and released its lock while we loaded the index.
                 # Only a directory that existed at preflight is a candidate for a deliberate rerun.
@@ -192,7 +212,9 @@ def quant_command(args: argparse.Namespace) -> int:
 
             def _publish_outputs(result) -> None:
                 nonlocal summary
-                summary = write_quant_outputs(result, index, output_dir, args, _locked=True)
+                summary = write_quant_outputs(
+                    result, index, output_dir, args, sequence_groups=groups, _locked=True
+                )
 
             run_pipeline(
                 bam_path,
@@ -272,6 +294,7 @@ def _validate_quant_io(
     *,
     config_path: Path | None = None,
     rna_only_input: Path | None = None,
+    sequence_reference: Path | None = None,
     annotated=None,
     spill_dir: Path | None = None,
 ) -> list[Path]:
@@ -296,6 +319,14 @@ def _validate_quant_io(
         except outputs.OutputConflictError as exc:
             sys.exit(f"Error: --tmpdir {spill_dir}: {exc}")
 
+    extra_inputs = {
+        flag: path
+        for flag, path in (
+            ("--rna-only-manifest", rna_only_input),
+            ("--sequence-reference", sequence_reference),
+        )
+        if path is not None
+    }
     index_entries = _index_entries(index_dir)
     for managed in [
         output_dir / outputs.LOCK,
@@ -307,10 +338,9 @@ def _validate_quant_io(
                 f"Error: Output product {managed} collides with input BAM {bam_path}: "
                 "choose another output directory"
             )
-        if rna_only_input is not None and outputs.paths_collide(managed, rna_only_input):
-            sys.exit(
-                f"Error: Output product {managed} collides with --rna-only-manifest {rna_only_input}"
-            )
+        for flag, path in extra_inputs.items():
+            if outputs.paths_collide(managed, path):
+                sys.exit(f"Error: Output product {managed} collides with {flag} {path}")
         # Preserve replay from the run's own out/config.yaml; protect --config from colliding with any other output.
         if (
             config_path is not None
@@ -331,18 +361,17 @@ def _validate_quant_io(
                     "choose another output directory"
                 )
 
+    if config_path is not None:
+        extra_inputs["--config"] = config_path
     _check_annotated_bam_target(
         annotated,
         bam_path,
         index_dir,
         output_dir,
-        config_path=config_path,
         index_entries=index_entries,
-        rna_only_input=rna_only_input,
+        extra_inputs=tuple(extra_inputs.values()),
     )
-    inputs = [bam_path, *index_entries]
-    inputs.extend(p for p in (config_path, rna_only_input) if p is not None)
-    return inputs
+    return [bam_path, *index_entries, *extra_inputs.values()]
 
 
 def _check_annotated_bam_target(
@@ -351,8 +380,7 @@ def _check_annotated_bam_target(
     index_dir: Path,
     output_dir: Path,
     *,
-    config_path: Path | None = None,
-    rna_only_input: Path | None = None,
+    extra_inputs: tuple[Path, ...] = (),
     index_entries: list[Path] | None = None,
 ) -> None:
     """Refuse, before the run, an annotated BAM the second pass could not write, a final-component symlink, or one
@@ -401,8 +429,8 @@ def _check_annotated_bam_target(
         output_dir / outputs.PENDING,
         *outputs.managed_paths(output_dir),
         *entries,
+        *extra_inputs,
     ]
-    protected.extend(p for p in (config_path, rna_only_input) if p is not None)
     for path in protected:
         if outputs.paths_collide(target, path):
             sys.exit(
@@ -466,6 +494,7 @@ def write_quant_outputs(
     output_dir: Path,
     args: argparse.Namespace,
     *,
+    sequence_groups: SequenceGroups | None = None,
     _locked: bool = False,
 ) -> dict:
     """``rigel quant``'s outputs (:func:`rigel.quant_writer.write_quant_outputs`), with the command and ``config.yaml``
@@ -483,6 +512,7 @@ def write_quant_outputs(
         index,
         output_dir,
         tsv=args.tsv,
+        sequence_groups=sequence_groups,
         command=command,
         write_config=lambda path: write_config_yaml(path, args, published_path=published_config),
         _locked=_locked,
@@ -513,6 +543,8 @@ def _command_arguments(args: argparse.Namespace, output_dir: Path) -> dict:
         "index_dir": str(Path(args.index_dir).resolve()),
         "output_dir": str(output_dir.resolve()),
     }
+    if getattr(args, "sequence_reference", None) is not None:
+        arguments["sequence_reference"] = str(Path(args.sequence_reference).resolve())
     arguments.update(_resolved_options(args))
     return arguments
 
@@ -539,8 +571,8 @@ def write_config_yaml(
 
     data: dict = {
         key: str(Path(getattr(args, key)).resolve())
-        for key in ("bam_file", "index_dir", "output_dir")
-        if getattr(args, key) is not None
+        for key in ("bam_file", "index_dir", "output_dir", "sequence_reference")
+        if getattr(args, key, None) is not None
     }
     quant = _resolved_options(args)
     tags = _cli_to_config(quant["sj_strand_tag"], "sj_tag")
@@ -811,7 +843,13 @@ _OPTION_DESTS: tuple[str, ...] = tuple(dict.fromkeys(spec.cli_dest for spec in P
 
 #: The keys a ``--config`` YAML may set besides the tunable options, each with the value it takes when neither the
 #: command line nor the YAML sets it.
-_CONFIG_FILE_KEYS = {"bam_file": None, "index_dir": None, "output_dir": None, "tsv": False}
+_CONFIG_FILE_KEYS = {
+    "bam_file": None,
+    "index_dir": None,
+    "output_dir": None,
+    "tsv": False,
+    "sequence_reference": None,
+}
 
 
 def _config_to_cli(val: object, transform: str) -> object:
@@ -1209,6 +1247,12 @@ def _add_quant_io_options(grp) -> None:
         "options (with underscores). CLI flags override config file "
         "values. A config.yaml is written to the output directory "
         "after each run for easy reproducibility.",
+    )
+    grp.add_argument(
+        "--sequence-reference",
+        metavar="FASTA",
+        help="Use the original genome FASTA to report repeated spliced sequences and "
+        "gene count ranges across identical copies. Leaves fitted counts unchanged.",
     )
     grp.add_argument(
         "--annotated-bam",

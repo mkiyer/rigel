@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Optional `rigel quant --sequence-reference FASTA` reports repeated spliced sequences and how
+  far gene counts could move among identical copies across the retained annotation (#87).
 - Experimental `--rna-only-manifest` excludes gDNA at isolated external RNA controls after
   calibration. The manifest identifies the indexed FASTA and names the control contigs.
 - Two opt-in estimators for studying near-identical isoforms and large loci (#34, #79, #86).

@@ -250,6 +250,7 @@ Every flag is also documented by `rigel <subcommand> --help`.
 |------|---------|-------------|
 | `--seed N` | `0` | Seed of the `sample` assignment's draw; another seed is another draw from the same posterior. |
 | `--em-iterations N` | `1000` | Budget of at least one step. EM runs up to `max(1, N // 3)` accelerated iterations of three updates each. For the Newton modes the budget counts updates per fit. |
+| `--sequence-reference FASTA` | off | Report [identical transcript sequences](#identical-transcript-sequences) and bounds for gene counts. |
 | `--rna-only-manifest JSON` | off | Experimental post-calibration gDNA exclusion for [external RNA controls](#external-rna-controls). |
 | `--em-mode {vbem,map,map-newton,map-sparse}` | `vbem` | `vbem` uses digamma soft updates. `map` runs grouped MAP-EM. Experimental `map-newton` uses nonnegative rates and an objective bound in nats. Experimental `map-sparse` also tests removal of annotated transcripts. |
 | `--assignment-mode {sample,fractional}` | `sample` | Post-EM fragment assignment. `sample` gives every fragment to one transcript (or gDNA), count first: each transcript's fractional count is rounded within its EM locus, then each fragment is drawn from its own posterior toward the transcripts still short of their count, so whole counts equal the rounded fractional counts (within one of each where that rounding cannot be reached). `fractional` keeps each fragment's posterior weights. |
@@ -564,6 +565,8 @@ synthetic nascent spans are rows of `nascent_quant`.
 | `tpm_total_rna` | TPM over all RNA, annotated transcripts and nascent spans together; comparable to `tpm_total_rna` in `nascent_quant` |
 | `posterior_mean` | The EM's mean posterior for the transcript, Σp²/Σp over the fragments the EM weighed it for, p each fragment's posterior there (under `--assignment-mode sample` the fragments drawn to it). `NaN` (an empty field in the TSV) where the EM assigned it nothing: its fragments were all deterministic, it had none, or the EM gave it none |
 
+See [identical transcript sequences](#identical-transcript-sequences) for optional sequence groups.
+
 ### gene_quant.feather / gene_quant.tsv
 
 Gene-level abundance, summed over each gene's annotated transcripts: a gene's RNA is its annotated
@@ -660,6 +663,36 @@ protected group under joint removal. `removed_by_evidence` marks labels excluded
 accepted refit. A group can include inactive alternatives and can span genes. A very wide
 chain is protected by a work limit. See [§15.5](EQUATIONS.md#15-a-multimappers-places).
 Both Newton modes leave `vbem` as the default.
+
+### Identical transcript sequences
+
+Add `--sequence-reference genome.fa` to any `rigel quant` run to compare every
+retained annotated transcript, including zero-count copies on other genes or
+chromosomes. Use the original genome FASTA. Before scanning reads Rigel checks
+its SHA-256 against the index manifest, reads it one contig at a time without
+using a FASTA sidecar, joins exons in genomic order and reverse-complements the
+entire splice on the minus strand. It compares uppercase DNA with IUPAC ambiguity
+letters taken literally. Two Ns match each other. Other characters in exons
+cause an error. Synthetic spans and transcripts dropped at indexing are outside
+this comparison. Running with the flag adds a genome digest pass and a sequence
+pass. It leaves the fit and all ordinary columns unchanged.
+
+The transcript table repeats the same `sequence_id` (the lowercase SHA-256 of
+the uppercase oriented bases), `sequence_count` (sum of fitted counts), and
+`sequence_n_genes` (number of distinct genes) on every member of a repeated
+sequence. Singletons have `.`, 0 and 0. Sum `count` for library totals. The
+`sequence_groups` entry in `summary.json` counts repeated sequences, members,
+cross-gene sequences and their affected genes, including inactive copies.
+
+The gene table adds `sequence_min_count` and `sequence_max_count`. Each gene
+keeps counts from sequences found only on that gene. For a sequence shared
+across genes, each participating gene can receive zero to the full group count,
+even if it carries several copies. For example, if genes A and B have 8 and 2
+private counts and share 30 more, their ranges are 8–38 and 2–32. Both maxima
+cannot occur together. The ranges describe sensitivity to relabeling with group
+totals fixed. They have no confidence level and make no claim that all assignments
+fit the genomic alignments equally well. A near-end match or a numerical tie
+alone does not establish identical sequence.
 
 ### locus_stats.feather
 

@@ -11,8 +11,12 @@ import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import outputs
+
+if TYPE_CHECKING:
+    from .sequence_groups import SequenceGroups
 
 #: summary.json's floats (fractions, strand rates, quantiles) are rounded to this many decimals.
 SUMMARY_DECIMALS = 6
@@ -65,6 +69,7 @@ def write_quant_outputs(
     tsv: bool,
     command: dict,
     write_config: Callable[[Path], None],
+    sequence_groups: SequenceGroups | None = None,
     _locked: bool = False,
 ) -> dict:
     """Write everything ``rigel quant`` produces (:mod:`rigel.outputs`): the four quantification tables,
@@ -81,7 +86,14 @@ def write_quant_outputs(
             if isinstance(val, (int, float)):
                 logging.info(f"  {key}: {val:,}")
 
-        tables = _write_tables(estimator, index, output_dir, tsv, prior_modes=prior_modes)
+        tables = _write_tables(
+            estimator,
+            index,
+            output_dir,
+            tsv,
+            sequence_groups=sequence_groups,
+            prior_modes=prior_modes,
+        )
         fl_summary, fl_histogram_df = fragment_length_report(result.fl_models)
 
         # The raw fragment-length histograms, long form: one (category, length, count) row per 1-bp bin
@@ -95,6 +107,8 @@ def write_quant_outputs(
 
         summary = _summary(result, index, command, tables, fl_summary)
         summary["config_sha256"] = digest
+        if sequence_groups is not None:
+            summary["sequence_groups"] = sequence_groups.summary(tables["quant"])
         retired = {
             path.name: mode & 0o666
             for path, mode in prior_modes.items()
@@ -153,6 +167,7 @@ def _write_tables(
     output_dir: Path,
     tsv: bool,
     *,
+    sequence_groups: SequenceGroups | None = None,
     prior_modes: dict[Path, int] | None = None,
 ) -> dict:
     """Write the four quantification tables, and the per-locus EM profile when the run collected one; return the
@@ -165,6 +180,8 @@ def _write_tables(
         "nascent_quant": estimator.get_nascent_quant_df(index),
         "loci": estimator.get_loci_df(index),
     }
+    if sequence_groups is not None:
+        sequence_groups.annotate(tables["quant"], tables["gene_quant"])
     paths = [outputs.table_path(output_dir, name) for name in outputs.QUANT_TABLES]
     for name, path in zip(outputs.QUANT_TABLES, paths):
         _write_table(tables[name], path, tsv, prior_modes=prior_modes)
