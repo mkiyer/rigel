@@ -1375,6 +1375,57 @@ only when the measured joint change still leaves the entire fit within tolerance
 The final assignment uses the original likelihoods. Tests compare the objective to independent
 constrained optimisation, exhaustive grids, boundary optima and perturbed alias pairs.
 
+**15.5 Experimental support selection** (`--em-mode map-sparse`, `em_evidence.h`, `em_local.h`).
+Start from the certified solution in §15.4. Candidate sets contain annotated transcripts only.
+A positive direct count or a component-specific prior makes a label compulsory. Spans, gDNA
+and background can absorb mass. Keep the same data, likelihood scaling and prior in every fit.
+
+For a restriction `K`, the price is the difference between the unrestricted and restricted
+maxima. Let `d` be the corresponding difference of two feasible objective values and `e`, `e_K`
+their global error bounds. With an allowance for rounding, the price lies in
+
+    [d − e_K, d + e].
+
+Use a price of one nat. A lower bound of at least one protects the label. An upper bound
+strictly below one and a restricted gap at most `10⁻³` allow the closure test. If both tests
+fail, protect that candidate. A restriction leaving a row without any finite explainer is
+infeasible. A failed solve alone cannot establish infeasibility.
+
+Start from each replaceable label with positive rate. Follow the largest rate increase on
+refitting. A decrease in total fitted mass counts as an increase in background. If the winner
+is another replaceable annotated label, add it to the restriction and repeat. Initially
+inactive labels cost zero alone but can absorb mass. A joint cost of at least one nat protects
+the chain as a group. Chains wider than 40 are also grouped as a conservative work limit.
+Coalesce intersecting groups. Protect unresolved chains. Form the union of the remaining
+removable chains, excluding protected members. Refit the whole locus with that union excluded.
+Accept only a certified refit costing strictly less than one nat per **initially positive**
+excluded label. Otherwise keep the original rates. The certificate applies to the stated
+restriction. Multiple comparably good supports can exist.
+
+**Local trial fits.** When repeating the full solve would exceed the work allowance, move
+only a few RNA coordinates. Cache the original likelihoods and update the objective and the
+full data gradient by differences on affected rows. The following bound still considers all
+allowed competitors, including changes in DNA and in every untouched transcript.
+
+At a competing optimum let `r_i` denote assigned data mass including direct counts, `r_R`
+the RNA total, `A_i` the number of observations supporting column `i` and `W` the number
+forced to RNA. With grouped priors the first-order conditions give the RNA bound
+
+    y_i = r_i (1 + P_R/r_R) / (1 + P/m) ≤ U_i = min(N, A_i (1 + P_R/W)/(1 + P/N)).
+
+Use `N` if `W=0`. For data slopes `s_i` at the trial and a fixed nonnegative reference
+slope `u`, the RNA contribution to the Jensen numerator is at most
+`u Σ_R y_i + Σ_R U_i max(0, s_i − u)`. Add that sum of positive residuals to the background
+term to form `c`. For DNA share `t`, set `b = (1−t)u + t s_g`. The profiled data bound is
+
+    max_{H ≤ m ≤ N} [N log((c + mb)/N) + M − m].
+
+The maximizer is `max(H, N−c/b)` for positive `b`. On the interior branch the second
+derivative in `b` is `(2c−Nb)/b³`, nonpositive when `H≥N/2`. On the boundary the function
+is concave and the slopes meet. Its tangent at the trial share plus the exact grouped log
+prior therefore bounds every competing share. Use this shortcut only for grouped priors and
+`H≥N/2`. A local trial can propose a restriction but never supplies the final counts.
+
 ---
 
 ## 16. A hit's sequence

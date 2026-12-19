@@ -24,6 +24,7 @@ def _fit(
     weights=None,
     report=None,
     synthetic=None,
+    sparse=False,
 ):
     # Last column of ll is gDNA. Only RNA is a deterministic candidate.
     ll = np.asarray(ll, dtype=np.float32)
@@ -73,9 +74,12 @@ def _fit(
         True,
         True,
         1.0,
-        np.zeros(0, np.uint8) if synthetic is None else np.asarray(synthetic, np.uint8),
+        np.zeros(k - 1 if sparse else 0, np.uint8)
+        if synthetic is None
+        else np.asarray(synthetic, np.uint8),
         run_stats=report,
         use_newton=True,
+        use_sparse=sparse,
         emit_class_mass=False,
     )
     estimates = np.r_[counts.sum(axis=1), result[0], result[7]]

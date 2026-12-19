@@ -159,6 +159,29 @@ def _span_children_counts(
     return n_children, children_count
 
 
+def _merge_groups(previous: np.ndarray | None, current: np.ndarray) -> np.ndarray:
+    """Combine disjoint locus batches. Each batch uses global transcript indices."""
+    current = np.asarray(current)
+    if previous is None:
+        return current.copy()
+    np.copyto(previous, current, where=current >= 0)
+    return previous
+
+
+def _group_totals(
+    groups: np.ndarray | None, ids: np.ndarray, counts: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Label only members and total counts in the selected assignment mode."""
+    labels = np.full(len(ids), ".", dtype=object)
+    totals = np.zeros(len(ids))
+    if groups is not None:
+        members = groups >= 0
+        representative = groups[members]
+        labels[members] = ids[representative]
+        totals[members] = np.bincount(representative, weights=counts[members])[representative]
+    return labels, totals
+
+
 def _per_locus(values, n_loci: int, name: str, *, fill: float) -> np.ndarray:
     """A per-locus float64 array for the native EM: *values*, checked to hold one entry per locus, or *fill* at every
     locus when ``None``."""
@@ -381,6 +404,10 @@ class AbundanceEstimator:
         self.iteration_limit_loci = 0
         self.map_stops: dict[str, int] = {}
         self.map_groups: np.ndarray | None = None
+        self.sparse_loci: dict[str, int] = {}
+        self.sparse_transcripts: dict[str, int] = {}
+        self.sparse_groups: np.ndarray | None = None
+        self.sparse_removed: np.ndarray | None = None
 
     @property
     def effective_lengths(self) -> np.ndarray:
@@ -496,7 +523,8 @@ class AbundanceEstimator:
         # The EM's per-transcript effective lengths. The C++ EM subtracts log L_t per component in the E-step and in
         # assign_posteriors, in place of any per-fragment length correction.
         t_eff_lens = np.ascontiguousarray(self._t_eff_len_em, dtype=np.float64)
-        newton = self.em_config.mode == "map-newton"
+        sparse = self.em_config.mode == "map-sparse"
+        newton = sparse or self.em_config.mode == "map-newton"
         run_stats = {}
         (
             total_gdna_em,
@@ -532,17 +560,25 @@ class AbundanceEstimator:
             else np.zeros(0, dtype=np.uint8),
             run_stats=run_stats,
             use_newton=newton,
+            use_sparse=sparse,
             emit_class_mass=emit_class_mass,
         )
         self.iteration_limit_loci += run_stats["iteration_limit"]
         if newton:
             for reason, number in run_stats["map_stops"].items():
                 self.map_stops[reason] = self.map_stops.get(reason, 0) + number
-            groups = np.asarray(run_stats["map_groups"])
-            if self.map_groups is None:
-                self.map_groups = groups.copy()
+            self.map_groups = _merge_groups(self.map_groups, run_stats["map_groups"])
+        if sparse:
+            for field in ("sparse_loci", "sparse_transcripts"):
+                totals = getattr(self, field)
+                for key, value in run_stats[field].items():
+                    totals[key] = totals.get(key, 0) + value
+            self.sparse_groups = _merge_groups(self.sparse_groups, run_stats["sparse_groups"])
+            flags = np.asarray(run_stats["sparse_removed"], dtype=bool)
+            if self.sparse_removed is None:
+                self.sparse_removed = flags
             else:
-                np.copyto(self.map_groups, groups, where=groups >= 0)
+                self.sparse_removed |= flags
         self._gdna_em_total += float(total_gdna_em)
         self._gdna_intergenic_em_total += float(total_intergenic_em)
 
@@ -597,8 +633,11 @@ class AbundanceEstimator:
         is_basic, is_mane : GENCODE flags
         is_single_exon : bool, the transcript has one exon
         count : fragment count assigned to this transcript
-        alias_id, alias_count : for map-newton, the representative transcript ID and
+        alias_id, alias_count : for the Newton fits, the representative transcript ID and
             total assigned count of each numerical tie group. Ungrouped rows have "." and zero.
+        evidence_id, evidence_count : in map-sparse, representative and total of an
+            exchangeable group under the one-nat removal test
+        removed_by_evidence : in map-sparse, a label excluded from the final refit
         count_unambig : uniquely-assigned count
         count_em : EM-assigned count
         count_spliced : spliced fragment count
@@ -671,18 +710,15 @@ class AbundanceEstimator:
                 "posterior_mean": pmean,
             }
         )
-        if self.em_config.mode == "map-newton":
-            labels = np.full(self.num_transcripts, ".", dtype=object)
-            totals = np.zeros(self.num_transcripts)
-            if self.map_groups is not None:
-                members = self.map_groups >= 0
-                representative = self.map_groups[members]
-                labels[members] = t_ids[representative]
-                totals[members] = np.bincount(representative, weights=count[members])[
-                    representative
-                ]
-            df["alias_id"] = labels
-            df["alias_count"] = totals
+        if self.em_config.mode in ("map-newton", "map-sparse"):
+            df["alias_id"], df["alias_count"] = _group_totals(self.map_groups, t_ids, count)
+        if self.em_config.mode == "map-sparse":
+            df["evidence_id"], df["evidence_count"] = _group_totals(
+                self.sparse_groups, t_ids, count
+            )
+            df["removed_by_evidence"] = (
+                self.sparse_removed if self.sparse_removed is not None else False
+            )
 
         # Drop the synthetic spans (they are the nascent table's rows)
         df = df[~is_synthetic].reset_index(drop=True)

@@ -27,6 +27,7 @@
 #include "constants.h"
 #include "em_assign.h"
 #include "em_estep.h"
+#include "em_evidence.h"
 #include "em_locus.h"
 #include "em_map.h"
 #include "em_prior.h"
@@ -64,6 +65,7 @@ struct LocusProfile {
     SquaremStats squarem;
     bool newton = false;
     map_fit::Stats map;
+    map_fit::EvidenceStats evidence;
     double map_us = 0.0;
     LocusAssignment assignment;
     double gdna_eff_len = 1.0;
@@ -96,6 +98,21 @@ struct LocusProfile {
             d["map_tied_transcripts"] = map.tied;
             d["map_tie_loss"] = map.tie_loss;
             d["map_stop_reason"] = map_fit::name(map.stop);
+        }
+        if (evidence.status != map_fit::Selection::off) {
+            d["sparse_status"] = map_fit::name(evidence.status);
+            d["sparse_seeds"] = evidence.seeds;
+            d["sparse_refits"] = evidence.refits;
+            d["sparse_local_tests"] = evidence.local_tests;
+            d["sparse_unresolved"] = evidence.unresolved;
+            d["sparse_removed"] = evidence.removed;
+            d["sparse_grouped"] = evidence.grouped;
+            d["sparse_active_removed"] = evidence.active_removed;
+            d["sparse_loss_upper"] = evidence.loss_upper;
+            d["sparse_objective"] = std::isfinite(evidence.objective) ? nb::cast(evidence.objective) : nb::none();
+            d["sparse_tied_transcripts"] = evidence.tied;
+            d["sparse_tie_loss"] = evidence.tie_loss;
+            d["sparse_gap"] = std::isfinite(evidence.gap) ? nb::cast(evidence.gap) : nb::none();
         }
         d["locus_idx"] = locus_idx;
         d["n_rna_components"] = n_transcripts;
@@ -291,7 +308,7 @@ struct BatchEM {
     std::vector<double> t_unambig_totals;   // per transcript, over its count columns
     int max_iterations, assignment_mode;
     double convergence_delta;
-    bool use_vbem, use_newton;
+    bool use_vbem, use_newton, use_sparse;
     uint64_t rng_seed;
     double log_intergenic_rate;
     bool emit_locus_stats;
@@ -304,6 +321,9 @@ struct BatchEM {
     std::vector<uint8_t> iteration_limit;
     std::vector<int32_t> map_groups;
     std::vector<map_fit::Stop> map_stops;
+    std::vector<int32_t> sparse_groups;
+    std::vector<uint8_t> sparse_removed;
+    std::vector<map_fit::EvidenceStats> selections;
 
     // One locus, end to end: extract, classes, warm start, SQUAREM, assignment. `pool` runs the E-step on every
     // thread (a mega-locus), or is nullptr. The candidates stay on the partition, read a unit at a time (`LocusRows`),
@@ -333,13 +353,26 @@ struct BatchEM {
                                    ig.idx >= 0 ? ig.idx : sub.n_components);
         const auto t_warm = now();
         map_fit::Stats map;
+        map_fit::EvidenceStats evidence;
         auto t_after_map = t_warm;
         const EMResult em = [&]() {
             if (use_newton) {
                 map_fit::Problem problem(ec_data, sub, prior, ig, pool);
-                auto fit = problem.solve(init_counts, max_iterations, sinks.t_is_synthetic,
-                                         map_groups.empty() ? nullptr : map_groups.data());
+                auto fit = problem.solve(init_counts, max_iterations, sinks.t_is_synthetic);
                 map = fit.stats;
+                if (use_sparse) {
+                    size_t work = fit.rate.size();
+                    for (const auto& ec : ec_data) work += ec.ll_flat.size();
+                    map_fit::Evidence selector(problem, sub, sinks.t_is_synthetic, max_iterations, fit, evidence, work);
+                    map_fit::Fit replacement;
+                    evidence.status = selector.select(replacement,
+                                                       sparse_groups.empty() ? nullptr : sparse_groups.data(),
+                                                       sparse_removed.empty() ? nullptr : sparse_removed.data());
+                    selections[l_idx] = evidence;
+                    if (evidence.status == map_fit::Selection::removed) fit = std::move(replacement);
+                }
+                if (!map_groups.empty())
+                    for (auto [i, alias] : fit.aliases) map_groups[i] = alias;
                 if (fit.valid)
                     return map_fit::read_out(std::move(fit), ec_data, sub, prior, ig, emit_locus_stats);
                 map.stop = map_fit::Stop::log_space_fallback;
@@ -360,6 +393,7 @@ struct BatchEM {
         if (prof != nullptr) {
             prof->newton = use_newton;
             prof->map = map;
+            prof->evidence = evidence;
             // what the profile reads of the classes, before they go
             prof->describe_classes(ec_data);
             std::vector<double> lw(static_cast<size_t>(sub.n_components));
@@ -481,9 +515,12 @@ nb::tuple batch_locus_em_partitioned(
     u8_1d t_is_synthetic_arr,          // per transcript, or empty: with it, every unit's class masses are returned
     nb::object run_stats,
     bool use_newton,
-    bool emit_class_mass)
+    bool emit_class_mass,
+    bool use_sparse)
 {
     check_assignment_mode(assignment_mode);
+    if (use_sparse && !use_newton)
+        throw std::invalid_argument("evidence removal requires the Newton MAP fit");
     if (use_newton && use_vbem)
         throw std::invalid_argument("Newton solves the MAP objective only");
     // The count matrix is the transcript axis and the column axis; every per-transcript array is checked against it
@@ -535,6 +572,8 @@ nb::tuple batch_locus_em_partitioned(
         throw std::runtime_error(
             "batch_locus_em_partitioned: t_rna_prior_weight must be empty or of length n_transcripts_total");
     }
+    if (use_sparse && t_is_synthetic_arr.size() != n_transcripts_sz)
+        throw std::invalid_argument("evidence removal requires a synthetic mask for all transcripts");
     if (t_is_synthetic_arr.size() != 0 && t_is_synthetic_arr.shape(0) != n_transcripts_sz) {
         throw std::runtime_error(
             "batch_locus_em_partitioned: t_is_synthetic must be empty or of length n_transcripts_total");
@@ -568,7 +607,7 @@ nb::tuple batch_locus_em_partitioned(
                   max_iterations,
                   assignment_mode,
                   convergence_delta,
-                  use_vbem, use_newton,
+                  use_vbem, use_newton, use_sparse,
                   rng_seed,
                   intergenic_rate > 0.0 ? std::log(intergenic_rate) : NEG_INF,
                   emit_locus_stats,
@@ -584,7 +623,10 @@ nb::tuple batch_locus_em_partitioned(
                   std::vector<LocusProfile>(emit_locus_stats ? n_loci : 0),
                   std::vector<uint8_t>(n_loci, 0),
                   std::vector<int32_t>(use_newton && !run_stats.is_none() ? n_transcripts_sz : 0, -1),
-                  std::vector<map_fit::Stop>(use_newton ? n_loci : 0)};
+                  std::vector<map_fit::Stop>(use_newton ? n_loci : 0),
+                  std::vector<int32_t>(use_sparse && !run_stats.is_none() ? n_transcripts_sz : 0, -1),
+                  std::vector<uint8_t>(use_sparse && !run_stats.is_none() ? n_transcripts_sz : 0, 0),
+                  std::vector<map_fit::EvidenceStats>(use_sparse ? n_loci : 0)};
     {
         nb::gil_scoped_release release;
         batch.solve_all(thread_budget(n_threads));
@@ -600,6 +642,31 @@ nb::tuple batch_locus_em_partitioned(
                 stops[map_fit::name(reason)] = std::count(batch.map_stops.begin(), batch.map_stops.end(), reason);
             }
             run_stats["map_stops"] = std::move(stops);
+        }
+        if (use_sparse) {
+            run_stats["sparse_groups"] = vec_to_ndarray(std::move(batch.sparse_groups));
+            run_stats["sparse_removed"] = vec_to_ndarray(std::move(batch.sparse_removed));
+            nb::dict selections;
+            using map_fit::Selection;
+            for (auto outcome : {Selection::uncertified, Selection::retained, Selection::removed,
+                                 Selection::inconclusive, Selection::over_budget, Selection::work_limit}) {
+                selections[map_fit::name(outcome)] = std::count_if(
+                    batch.selections.begin(), batch.selections.end(), [=](const auto& s) { return s.status == outcome; });
+            }
+            run_stats["sparse_loci"] = std::move(selections);
+            using Stats = map_fit::EvidenceStats;
+            const auto sum = [&](auto member) {
+                int64_t n = 0;
+                for (const auto& s : batch.selections) n += s.*member;
+                return n;
+            };
+            nb::dict counts;
+            counts["seeds"] = sum(&Stats::seeds);
+            counts["unresolved"] = sum(&Stats::unresolved);
+            counts["grouped"] = sum(&Stats::grouped);
+            counts["removed"] = sum(&Stats::removed);
+            counts["active_removed"] = sum(&Stats::active_removed);
+            run_stats["sparse_transcripts"] = std::move(counts);
         }
         const auto& limited = batch.iteration_limit;
         run_stats["iteration_limit"] = std::count(limited.begin(), limited.end(), 1);
@@ -672,6 +739,7 @@ NB_MODULE(_em_impl, m) {
           nb::arg("run_stats").none() = nb::none(),
           nb::arg("use_newton") = false,
           nb::arg("emit_class_mass") = true,
+          nb::arg("use_sparse") = false,
           "Run locus EM from per-locus partition data.\n\n"
           "Accepts one partition per locus (a LocusPartition), each array read by its name.\n"
           "If supplied, run_stats receives the number of loci that reached the iteration limit.\n"

@@ -1134,7 +1134,7 @@ def test_iteration_limit_count_is_available_without_profiling(profile, delta, li
 
 
 @pytest.mark.parametrize("profile", [False, True])
-@pytest.mark.parametrize("mode", ["vbem", "map", "map-newton"])
+@pytest.mark.parametrize("mode", ["vbem", "map", "map-newton", "map-sparse"])
 def test_aliases_and_certificates_are_specific_to_the_newton_fit(profile, mode):
     est = _estimator(3, mode=mode)
     result = est.run_batch_locus_em_partitioned(
@@ -1148,7 +1148,15 @@ def test_aliases_and_certificates_are_specific_to_the_newton_fit(profile, mode):
     assert (est.locus_stats is not None) == profile
     df = est.get_counts_df(_make_index())
     np.testing.assert_allclose(df["count"], [8, 8, 0])
-    if mode != "map-newton":
+    if mode == "map-sparse":
+        assert est.sparse_loci["retained"] == sum(est.sparse_loci.values()) == 1
+        assert list(df["evidence_id"]) == ["t0", "t0", "."]
+        np.testing.assert_allclose(df["evidence_count"], [16, 16, 0])
+        assert not df["removed_by_evidence"].any()
+    else:
+        assert est.sparse_loci == {}
+        assert {"evidence_id", "evidence_count", "removed_by_evidence"}.isdisjoint(df.columns)
+    if mode not in ("map-newton", "map-sparse"):
         assert est.map_stops == {}
         assert {"alias_id", "alias_count"}.isdisjoint(df.columns)
         return

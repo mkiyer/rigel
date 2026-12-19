@@ -1228,7 +1228,7 @@ def _add_quant_model_options(grp, qd: dict) -> None:
         type=int,
         help=f"EM budget in EM steps, at least 1 (default: {qd['em_iterations']}, a measured early stop). The EM runs "
         "accelerated (SQUAREM) steps of three EM updates each, up to a third of this budget and at least one, until "
-        "it converges. For map-newton the budget counts optimizer updates.",
+        "it converges. For the Newton modes the budget counts optimizer updates per fit.",
     )
     grp.add_argument(
         "--em-mode",
@@ -1238,7 +1238,9 @@ def _add_quant_model_options(grp, qd: dict) -> None:
         "updates. 'map' uses MAP-EM: each step adds the calibration's gDNA and RNA "
         "pseudocounts to the components' fragment counts and normalises. "
         "'map-newton' is experimental. It fits nonnegative MAP rates and reports "
-        "objective bounds and numerically tied transcript groups.",
+        "objective bounds and numerically tied transcript groups. Experimental "
+        "'map-sparse' also tests whether other components can explain an annotated "
+        "transcript's reads within a one-nat likelihood budget.",
     )
     grp.add_argument(
         "--assignment-mode",

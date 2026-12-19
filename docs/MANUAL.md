@@ -250,8 +250,8 @@ Every flag is also documented by `rigel <subcommand> --help`.
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--seed N` | `0` | Seed of the `sample` assignment's draw; another seed is another draw from the same posterior. |
-| `--em-iterations N` | `1000` | Budget of at least one step. EM runs up to `max(1, N // 3)` accelerated iterations of three updates each. For `map-newton` the budget counts optimizer updates. |
-| `--em-mode {vbem,map,map-newton}` | `vbem` | `vbem` uses digamma soft updates. `map` runs grouped MAP-EM. Experimental `map-newton` uses nonnegative rates and an objective bound in nats. |
+| `--em-iterations N` | `1000` | Budget of at least one step. EM runs up to `max(1, N // 3)` accelerated iterations of three updates each. For the Newton modes the budget counts updates per fit. |
+| `--em-mode {vbem,map,map-newton,map-sparse}` | `vbem` | `vbem` uses digamma soft updates. `map` runs grouped MAP-EM. Experimental `map-newton` uses nonnegative rates and an objective bound in nats. Experimental `map-sparse` also tests removal of annotated transcripts. |
 | `--assignment-mode {sample,fractional}` | `sample` | Post-EM fragment assignment. `sample` gives every fragment to one transcript (or gDNA), count first: each transcript's fractional count is rounded within its EM locus, then each fragment is drawn from its own posterior toward the transcripts still short of their count, so whole counts equal the rounded fractional counts (within one of each where that rounding cannot be reached). `fractional` keeps each fragment's posterior weights. |
 
 **Performance**
@@ -604,11 +604,19 @@ transcript and nascent span, plus a gDNA component where `has_gdna`.
 | `has_gdna` | True if the locus has a gDNA component: some unspliced fragment in it can be gDNA |
 | `gdna_em_effective_length` | Exposure-adjusted EM effective length of the locus gDNA component |
 
-The experimental `map-newton` mode adds `alias_id` and `alias_count` to the annotated transcript
+The experimental `map-newton` and `map-sparse` modes add `alias_id` and `alias_count` to the annotated transcript
 table. They identify numerical ties at this locus in this sample. Each member keeps its own
 assigned count, and repeats the first member's transcript ID and the sum for the group.
 Ungrouped rows have `.` and zero. Sum `count` for library totals. A tie can span genes and
 does not assert sequence identity. See [the objective and stopping rule](EQUATIONS.md#15-a-multimappers-places).
+
+With `map-sparse`, Rigel tests whether each eligible annotated transcript can be removed
+within a one-nat budget. This is an experimental sensitivity analysis. It can suppress weak
+true signal. `evidence_id` and `evidence_count` report the representative and total for a
+protected group under joint removal. `removed_by_evidence` marks labels excluded by the
+accepted refit. A group can include inactive alternatives and can span genes. A very wide
+chain is protected by a work limit. See [§15.5](EQUATIONS.md#15-a-multimappers-places).
+Both Newton modes leave `vbem` as the default.
 
 ### locus_stats.feather
 
@@ -628,6 +636,12 @@ Optional per-locus EM convergence and timing profile, emitted only with `--emit-
 | `map_objective`, `map_gap` | Fitted log objective up to constants and an upper bound on the possible improvement in nats. Unavailable bounds are null. |
 | `map_iterations`, `map_backtracks`, `map_us` | Optimizer updates, rejected line-search trials and elapsed microseconds. |
 | `map_tied_transcripts`, `map_tie_loss` | Annotated members of numerical tie groups and the objective change charged to splitting them, in nats. |
+| `sparse_status` | `removed` accepts a joint refit. `retained`, `inconclusive`, `over_budget`, `work_limit` and `uncertified` keep the full fit. |
+| `sparse_seeds`, `sparse_unresolved` | Eligible positive labels and the number of seeds whose individual or joint test stayed unresolved. A locus can also have accepted removals. |
+| `sparse_refits`, `sparse_local_tests` | Full restriction attempts and local tests. |
+| `sparse_removed`, `sparse_active_removed`, `sparse_grouped` | Excluded labels, initially positive excluded labels and protected group members. |
+| `sparse_objective`, `sparse_gap`, `sparse_loss_upper` | Final certified objective, its gap on the selected support and the upper bound on the accepted loss versus the unrestricted optimum, in nats. The first two are null without a certified fit. |
+| `sparse_tied_transcripts`, `sparse_tie_loss` | Numerical tie diagnostics for the certified final fit. The `map_` objective, convergence and tie columns describe the unrestricted fit. `map_us` includes all tests. |
 | `squarem_rejected_count` | Proposals rejected by the residual safeguard. |
 | `squarem_iterations` | SQUAREM iterations executed (capped at `max(1, em_iterations // 3)`) |
 | `estep_threads_used` | Worker threads for the E-step. The experimental solver reports the worker budgets for likelihood evaluation and assignment separately in `map_threads_used` and `assignment_threads_used`. |
@@ -674,7 +688,8 @@ the current version is **12**. Top-level keys:
 |-----|----------|
 | `schema_version` | Manifest schema version (currently `12`) |
 | `iteration_limit_loci` | Number of loci exhausting the selected solver’s budget. |
-| `map_stops` | With `map-newton`, the number of loci by optimizer stop reason, also available without locus profiles. |
+| `map_stops` | With either Newton mode, the number of loci by optimizer stop reason, also available without locus profiles. |
+| `sparse_loci`, `sparse_transcripts` | With `map-sparse`, locus status totals and transcript totals for seeds, unresolved seeds, protected members and accepted exclusions. |
 | `unstranded_capture_warning` | True when calibration detects capture without usable strand evidence. gDNA can be underestimated. Optional in schema 12, added in 0.8.4. |
 | `rigel_version`, `timestamp` | Version and run time |
 | `command` | Subcommand, resolved arguments (the BAM, index and output paths absolute), config-file path |

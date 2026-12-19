@@ -83,7 +83,7 @@ def _run(order, mode, assignment, threads):
     )
 
 
-@pytest.mark.parametrize("mode", ["map", "vbem", "map-newton"])
+@pytest.mark.parametrize("mode", ["map", "vbem", "map-newton", "map-sparse"])
 @pytest.mark.parametrize("assignment", ["fractional", "sample"])
 def test_permuting_units_preserves_counts_and_puts_annotations_back(mode, assignment):
     ref = _run(np.arange(1024), mode, assignment, 1)

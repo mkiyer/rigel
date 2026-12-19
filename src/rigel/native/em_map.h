@@ -41,10 +41,19 @@ struct Stats {
 struct Fit {
     Vector rate;
     Stats stats;
+    std::vector<std::pair<int, int>> aliases;  // global transcript and representative
     bool valid = false;
+    bool infeasible = false;
+
+    static Fit impossible() {
+        Fit fit;
+        fit.infeasible = true;
+        return fit;
+    }
 };
 
 class Problem {
+    friend class LocalPrices;
     ThreadPool* const pool_;
     const int n_;       // RNA components followed by gDNA
     const int dna_;
@@ -159,14 +168,14 @@ class Problem {
     // scalar Newton step in this direction. This can add or remove an
     // RNA component in one step. It is only a choice of the next probe,
     // so its objective need not improve for the certificate to hold.
-    bool exchange(Vector& y, const std::vector<Sum>& slopes) const {
+    bool exchange(Vector& y, const std::vector<Sum>& slopes, const std::vector<bool>& allowed) const {
         const double rna = std::accumulate(y.begin(), y.begin() + dna_, 0.0);
         const double dna = y[dna_];
         if ((rna_ > 0 && !(rna > 0)) || (gdna_ > 0 && !(dna > 0))) return false;
         double high = -INF, low = INF;
         int to = -1, from = -1;
         for (int i = 0; i < n_; ++i) {
-            if (!live_[i]) continue;
+            if (!allowed[i]) continue;
             const double prior = i == dna_ ? (gdna_ > 0 ? gdna_ / dna : 0) : (rna_ > 0 ? rna_ / rna : 0);
             const double g = slopes[i].value + prior;
             if (g > high) {
@@ -219,10 +228,11 @@ class Problem {
     // beats the incumbent can also seed another Newton solve. Failure
     // to cover every interval gives no certificate. The incumbent
     // omits the same row constants as y.
-    double mass_gap(const Vector& x, double incumbent, Vector* restart = nullptr) {
+    double mass_gap(const Vector& x, double incumbent, const std::vector<bool>& allowed,
+                    Vector* restart = nullptr) {
         if (weighted_ || anchored_ > 0 || !std::isfinite(incumbent)) return INF;
         const double mass = std::accumulate(x.begin(), x.begin() + n_, 0.0);
-        const int k = static_cast<int>(std::count(live_.begin(), live_.end(), true));
+        const int k = static_cast<int>(std::count(allowed.begin(), allowed.end(), true));
         if (!k) return INF;
         Vector y(n_ + 1, 1.0);
         std::vector<Sum> slopes(n_);
@@ -244,7 +254,7 @@ class Problem {
             const double mix = mass > 0 ? std::abs(mid - mass) / (observations_ + mass) : 1;
             for (int i = 0; i < n_; ++i) {
                 const double share = mass > 0 ? x[i] / mass : 0;
-                y[i] = live_[i] ? mid * ((1 - mix) * share + mix / k) : 0;
+                y[i] = allowed[i] ? mid * ((1 - mix) * share + mix / k) : 0;
             }
 
             bool covered = false;
@@ -255,7 +265,7 @@ class Problem {
                 if (!data_terms(y, slopes, data, c, false)) return INF;
                 double best = 0;
                 for (int i = 0; i < dna_; ++i)
-                    if (live_[i]) best = std::max(best, slopes[i].value);
+                    if (allowed[i]) best = std::max(best, slopes[i].value);
                 const double share = y[dna_] / mid;
                 const double prior = (gdna_ > 0 ? gdna_ * std::log(share) : 0) +
                                      (rna_ > 0 ? rna_ * std::log1p(-share) : 0);
@@ -278,7 +288,7 @@ class Problem {
                 // between the endpoint and midpoint bounds already
                 // exceeds tolerance, try narrower intervals first.
                 const double at_mid = data.value - incumbent + (c - observations_) + bound.maximum(mid);
-                if (upper - at_mid + gain > MAX_GAP * 0.1 || !exchange(y, slopes)) break;
+                if (upper - at_mid + gain > MAX_GAP * 0.1 || !exchange(y, slopes, allowed)) break;
             }
             if (!covered) {
                 stack.emplace_back(lo, mid);
@@ -291,7 +301,7 @@ class Problem {
     // At zero mass every observation is intergenic. The optimal
     // shares in the limiting model maximize the prior independently.
     // Accept this boundary only with a bound over all positive masses.
-    bool all_background(Fit& fit) {
+    bool all_background(Fit& fit, const std::vector<bool>& allowed) {
         if (anchored_ > 0 || weighted_) return false;
         std::vector<Sum> slopes(n_);
         Sum value, tail;
@@ -310,7 +320,7 @@ class Problem {
         double best = 0;
         for (int i = 0; i < n_; ++i) {
             if (!std::isfinite(slopes[i].value)) return false;
-            if (i < dna_ && live_[i]) best = std::max(best, slopes[i].value);
+            if (i < dna_ && allowed[i]) best = std::max(best, slopes[i].value);
         }
         const double c = observations_ + (observations_ + 1.0) * tail.value;
         const PoolBound bound{observations_, 0, 0, c, best, slopes[dna_].value, rna_, gdna_};
@@ -318,7 +328,7 @@ class Problem {
         double gap = bound.verify(prior);
         const double t = bound.peak();
         if (!std::isfinite(gap) && (1 - t) * best + t * slopes[dna_].value <= 1)
-            gap = mass_gap(Vector(n_, 0), value.value + prior);
+            gap = mass_gap(Vector(n_, 0), value.value + prior, allowed);
         gap += roundoff(observations_ + prior_);
         const double objective = constant_ + value.value + prior;
         if (!(gap <= MAX_GAP) || !std::isfinite(objective)) return false;
@@ -409,7 +419,7 @@ class Problem {
             }
             if (residual < 1e-10 * cost) {
                 stats.stop = Stop::stationary;
-                stats.gap = mass_gap(x, value.value, &restart);
+                stats.gap = mass_gap(x, value.value, allowed, &restart);
             }
         }
         stats.gap += roundoff(observations_ + prior_);
@@ -549,7 +559,7 @@ class Problem {
     // score. Only equal-yield annotated components with no direct counts
     // qualify. Check the actual joint loss against the locus certificate.
     void resolve_ties(Fit& fit, const Vector& gradient, const LocusSubProblem& sub,
-                      const uint8_t* synthetic, int32_t* group) {
+                      const uint8_t* synthetic, const std::vector<bool>& allowed) {
         if (dna_ < 2) return;
         auto& x = fit.rate;
         const auto& id = sub.local_to_global_t;
@@ -559,7 +569,7 @@ class Problem {
             const auto& m = matrices_[u];
             for (int j = 0; j < m.width; ++j) {
                 const int i = m.ec.comp_idx[j];
-                if (i < dna_ && live_[i] && direct_[i] == 0 && (!synthetic || !synthetic[id[i]]))
+                if (i < dna_ && allowed[i] && direct_[i] == 0 && (!synthetic || !synthetic[id[i]]))
                     columns[i].push_back({u, j});
             }
         }
@@ -612,7 +622,7 @@ class Problem {
             const int root = sets.find(i);
             if (size[root] <= 1) continue;
             x[i] = total[root] / size[root];
-            if (group) group[id[i]] = first[root];
+            fit.aliases.emplace_back(id[i], first[root]);
             ++fit.stats.tied;
         }
         fit.stats.gap = std::max(0.0, fit.stats.gap - gain);
@@ -635,17 +645,62 @@ public:
         add_prior(prior);
     }
 
-    Fit solve(const Vector& warm, int budget, const uint8_t* synthetic = nullptr, int32_t* group = nullptr) {
+    const std::vector<bool>& support() const { return live_; }
+    bool required(int i) const { return direct_[i] > 0; }
+
+    // The same data, scaling and prior apply to every restricted fit.
+    // A direct observation or a positive component-specific prior makes
+    // its component compulsory. A grouped prior requires at least one
+    // member of its pool. Excluding labels never redistributes the prior.
+    Fit refit(const Vector& warm, int budget, const uint8_t* synthetic,
+              const std::vector<int>& excluded, double reject_below) {
+        auto allowed = live_;
+        for (int i : excluded) {
+            if (required(i)) return Fit::impossible();
+            allowed[i] = false;
+        }
+        if (rna_ > 0 && std::none_of(allowed.begin(), allowed.begin() + dna_, [](bool v) { return v; }))
+            return Fit::impossible();
+
+        Fit fit = optimize(warm, budget, synthetic, allowed, reject_below);
+        if (fit.valid) return fit;
+
+        // Distinguish a missing explainer from numerical failure. A
+        // finite score below the exp cutoff is still an explainer.
+        for (const auto& m : matrices_) {
+            const auto& ec = m.ec;
+            for (size_t row = 0; row < m.inv.size(); ++row) {
+                bool covered = false;
+                for (int j = 0; j < ec.k; ++j) {
+                    if (j < m.width && !allowed[ec.comp_idx[j]]) continue;
+                    if (std::isfinite(ec.ll_flat[row * ec.k + j])) {
+                        covered = true;
+                        break;
+                    }
+                }
+                if (!covered) return Fit::impossible();
+            }
+        }
+        return fit;
+    }
+
+    Fit solve(const Vector& warm, int budget, const uint8_t* synthetic) {
+        return optimize(warm, budget, synthetic, live_, -INF);
+    }
+
+private:
+    Fit optimize(const Vector& warm, int budget, const uint8_t* synthetic,
+                 const std::vector<bool>& allowed, double reject_below) {
         Fit fit;
         if (!valid_ || observations_ <= 0.0) return fit;
-        if (all_background(fit)) return fit;
+        if (all_background(fit, allowed)) return fit;
         Vector& x = fit.rate;
         // Include one constant coordinate for the intergenic term. A
         // supported component missed by the warm start begins inside the
         // feasible set. The initial vote is discarded after initialization.
         x.resize(n_ + 1, 1.0);
         for (int i = 0; i < n_; ++i)
-            x[i] = live_[i] ? (warm[i] > 0.0 ? warm[i] : 1.0) : 0.0;
+            x[i] = allowed[i] ? (warm[i] > 0.0 ? warm[i] : 1.0) : 0.0;
         const double mass = std::accumulate(x.begin(), x.begin() + n_, 0.0);
         if (!(mass > 0.0) || !std::isfinite(mass)) return fit;
         for (int i = 0; i < n_; ++i) x[i] *= observations_ / mass;
@@ -653,10 +708,13 @@ public:
         auto& stats = fit.stats;
         for (;;) {
             profile_mass(x);
-            if (!evaluate(x, live_, gradient, stats, restart)) return fit;
+            if (!evaluate(x, allowed, gradient, stats, restart)) return fit;
             // Reserve most of the objective budget for a symmetric
             // representation of numerical ties, when present.
             if (stats.gap <= MAX_GAP * 0.1) break;
+            // For pricing, an upper bound below the required value
+            // already proves that the restricted fit is too expensive.
+            if (stats.objective + stats.gap < reject_below) break;
             if (stats.iterations >= budget) break;
             if (stats.stop == Stop::stationary) {
                 if (restart.empty()) break;
@@ -687,7 +745,7 @@ public:
                 ++stats.iterations;
                 continue;
             }
-            if (!advance(x, gradient, live_, step, stats)) {
+            if (!advance(x, gradient, allowed, step, stats)) {
                 stats.stop = Stop::stalled;
                 break;
             }
@@ -695,7 +753,7 @@ public:
         }
         if (stats.gap <= MAX_GAP) {
             stats.stop = Stop::certified;
-            resolve_ties(fit, gradient, sub_, synthetic, group);
+            resolve_ties(fit, gradient, sub_, synthetic, allowed);
         }
         x.resize(static_cast<size_t>(n_));
         fit.valid = true;
