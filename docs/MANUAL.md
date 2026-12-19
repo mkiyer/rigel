@@ -1136,7 +1136,9 @@ tpm_matrix   = gene_quant.pivot(index="gene_id", columns="sample", values="tpm")
 
 The default `--sj-strand-tag auto` reads both tags on every spliced record. One usable tag or two agreeing
 tags give the junction strand. Disagreement is a contradiction and the alignment is withheld. A tag with
-a value other than `+` or `-` reads as absent.
+a value other than `+` or `-` reads as absent. When several records describe one mate's same alignment,
+Rigel combines their strand observations. An absent tag contributes no evidence. Opposite observations
+contradict each other even when one record is primary. Each usable alignment still counts once.
 
 If no tag gives the fragment a strand, `auto` uses the transcripts that contain **all** its observed junctions.
 They must agree on a definite strand. This check precedes exon filtering and does not use the alignment

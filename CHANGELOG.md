@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   junctions can change from earlier versions. Rejected pairs with no candidate now report the
   highest-priority reason across locations. A truncation warning uses the largest `NH` when
   records disagree. Regenerate cached scans before comparison.
+- Repeated records of a mate's alignment now contribute all available splice-strand tags.
+  Opposite strand observations reject that hit, even when a primary record has a usable tag.
 - The EM solves a locus in a canonical order and returns annotations in input order. Permuting the
   same scored units preserves fitted counts and the sampled count tables for a fixed seed (#34).
   Sampled winners among identical units can trade places. The solver no longer stores a second matrix

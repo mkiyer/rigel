@@ -139,12 +139,14 @@ std::array<MateRecords, 2> sort_by_mate(const std::vector<ParsedAlignment>& reco
 
 /// Each location's representative, its primary record or else its first, which the other members alias. Records of
 /// one alignment that disagree on NM are an input defect: counted, and the larger NM kept; the alignment's NM is known
-/// when any of them carries it. Returns the count.
+/// when any of them carries it. Combine junction strands just as for a junction seen on both mates. Missing tags
+/// give no strand and opposite tags contradict. Return the number of NM conflicts.
 int32_t choose_representatives(std::vector<ParsedAlignment>& records, MateRecords& mate,
                                std::vector<int32_t>& alias_of) {
     int32_t n_nm_conflicting = 0;
     for (Location& l : mate.locations) {
         l.rep = l.members.front();
+        if (l.members.size() == 1) continue;
         for (int32_t k : l.members) {
             if (!records[k].is_secondary()) {
                 l.rep = k;
@@ -155,7 +157,10 @@ int32_t choose_representatives(std::vector<ParsedAlignment>& records, MateRecord
             if (k != l.rep) alias_of[k] = l.rep;
         bool has_nm = false;
         int32_t lo = 0, hi = 0;
+        int32_t motifs = STRAND_NONE;
         for (int32_t k : l.members) {
+            // The parser gives every skip of a record the same strand.
+            if (!records[k].sjs.empty()) motifs |= records[k].sjs.front().strand;
             if (!records[k].has_nm) continue;
             if (!has_nm) {
                 lo = hi = records[k].nm;
@@ -165,6 +170,7 @@ int32_t choose_representatives(std::vector<ParsedAlignment>& records, MateRecord
                 hi = std::max(hi, records[k].nm);
             }
         }
+        for (auto& sj : records[l.rep].sjs) sj.strand = motifs;
         records[l.rep].has_nm = has_nm;
         if (has_nm) {
             records[l.rep].nm = hi;

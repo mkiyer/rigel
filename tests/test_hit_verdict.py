@@ -1018,6 +1018,36 @@ def test_motifs_naming_both_strands_contradict(index, tmp_path):
     assert _rejected(stats)["contradictory"] == 1 and stats.n_fragments == 0
 
 
+@pytest.mark.parametrize("primary", [False, True])
+@pytest.mark.parametrize(
+    ("first", "second", "reason"),
+    [
+        ("+", "-", "contradictory"),
+        (None, "-", "novel_junction"),
+        (None, "+", None),
+        ("+", "+", None),
+    ],
+)
+def test_repeated_location_combines_splice_strands(index, tmp_path, primary, first, second, reason):
+    # T1's junction belongs to the plus strand. STAR can repeat one mate's
+    # alignment in several records. Keep its geometry once and read all tags.
+    flag = R1_FWD if primary else R1_FWD | SECONDARY
+    records = [
+        _record("copies", flag, 10100, "10M100N10M", 10300, xs=first),
+        _record("copies", R1_FWD | SECONDARY, 10100, "10M100N10M", 10300, xs=second),
+        _record("copies", R2_REV, 10300, "10M", 10100),
+    ]
+    for order in (records, records[::-1]):
+        stats = _scan_collated(tmp_path / "copies.bam", index, order)
+        assert stats.n_fragments == int(reason is None)
+        assert _rejected(stats) == {k: int(k == reason) for k in REASONS}
+        assert stats.n_withheld_unannotated_splice == int(reason is not None)
+        # The tag census still describes individual records.
+        assert stats.n_sj_tag_tagged == 1 + int(first is not None)
+        assert stats.n_sj_tag_untagged == int(first is None)
+        assert stats.n_sj_tag_conflicting == 0
+
+
 def test_a_junction_is_held_on_its_motifs_strand_or_either_without_one(index, tmp_path):
     """T1's intron [10110,10210) is on '+': read on '-' it is a junction no transcript has; read with no tag it
     matches at either strand."""
