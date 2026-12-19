@@ -3,6 +3,7 @@
 #include "scan/annotation_writer.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -11,6 +12,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -46,21 +48,31 @@ const char* frag_class_label(int code) {
     }
 }
 
-// Rigel owns the tags it stamps: an aligner's tag of the same name (HISAT2 writes ZS:i, its second-best score) is
-// replaced, never kept (htslib will not update a tag in place across types), and a failed write throws.
-template <class Update>
-void replace_tag(bam1_t* r, const char* tag, Update update) {
-    while (uint8_t* old = bam_aux_get(r, tag)) bam_aux_del(r, old);
-    if (update() < 0) throw std::runtime_error(std::string("Failed to write the ") + tag + " tag");
+// Rigel owns the twelve Z tags in stamp_record. A tag may occur more
+// than once and an aligner's value may have the wrong type (e.g. ZS:i).
+// Walk the old fields once before adding any new ones.
+void clear_annotation(bam1_t* record) {
+    constexpr std::string_view suffixes = "TGRIJFWCHNSL";
+    uint8_t* field = bam_aux_first(record);
+    while (field) {
+        const char* tag = bam_aux_tag(field);
+        const bool owned = tag[0] == 'Z' && suffixes.find(tag[1]) != std::string_view::npos;
+        field = owned ? bam_aux_remove(record, field) : bam_aux_next(record, field);
+    }
+    if (errno != ENOENT) throw std::runtime_error("Invalid BAM auxiliary fields during annotation");
+}
+
+void check_tag(const char* tag, int status) {
+    if (status < 0) throw std::runtime_error(std::string("Failed to write the ") + tag + " tag");
 }
 void set_tag_int(bam1_t* r, const char* tag, int64_t v) {
-    replace_tag(r, tag, [&] { return bam_aux_update_int(r, tag, v); });
+    check_tag(tag, bam_aux_update_int(r, tag, v));
 }
 void set_tag_float(bam1_t* r, const char* tag, float v) {
-    replace_tag(r, tag, [&] { return bam_aux_update_float(r, tag, v); });
+    check_tag(tag, bam_aux_update_float(r, tag, v));
 }
 void set_tag_str(bam1_t* r, const char* tag, const char* v) {
-    replace_tag(r, tag, [&] { return bam_aux_update_str(r, tag, static_cast<int>(strlen(v) + 1), v); });
+    check_tag(tag, bam_aux_update_str(r, tag, static_cast<int>(strlen(v) + 1), v));
 }
 
 std::optional<int64_t> read_hi_tag(const bam1_t* r) {
@@ -747,6 +759,7 @@ FragmentTags AnnotationPass::tags_of(int64_t frag_id, bool& annotated) const {
 /// Stamp the record at ``index`` (the fragment's tags, then the hit's ZH and ZS).
 void AnnotationPass::stamp_record(size_t index, const FragmentTags& tags, int32_t primary, const char* splice_label) {
     bam1_t* r = eligible_[index];
+    clear_annotation(r);
     set_tag_str(r, "ZT", tags.transcript);
     set_tag_str(r, "ZG", tags.gene);
     set_tag_str(r, "ZR", tags.gene_name);

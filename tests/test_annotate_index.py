@@ -256,6 +256,62 @@ class TestAnnotationWriterWithFragIdIndex:
             list(index.g_df["g_id"].values),
         )
 
+    def test_reannotation_replaces_all_owned_tags_and_preserves_other_fields(self, tmp_path):
+        from array import array
+
+        index = two_gene_index(tmp_path)
+        src = tmp_path / "source.bam"
+        three_pairs(src, offset=0)
+        owned = "ZT ZG ZR ZI ZJ ZF ZW ZC ZH ZN ZS ZL".split()
+        prior = tmp_path / "previous.bam"
+        clean = tmp_path / "clean.bam"
+        with (
+            pysam.AlignmentFile(str(src), "rb") as inp,
+            pysam.AlignmentFile(str(prior), "wb", template=inp) as stale,
+            pysam.AlignmentFile(str(clean), "wb", template=inp) as plain,
+        ):
+            for rec in inp.fetch(until_eof=True):
+                rec.set_tag("ZZ", "ZS:Z:text")
+                rec.set_tag("XA", array("i", [0, -1, 4096]))
+                rec.set_tag("AZ", 27)
+                plain.write(rec)
+                rec.set_tag("AZ", None)
+                for key in owned:
+                    if key == "ZF":
+                        rec.set_tag("AZ", 27)
+                    rec.set_tag(key, "stale", replace=False)
+                    rec.set_tag(key, 7, replace=False)
+                stale.write(rec)
+
+        def annotate(source, filename):
+            dest = tmp_path / filename
+            result = self._write_with_arrays(
+                index,
+                source,
+                dest,
+                [0, 1],
+                [0, 0],
+                [0, 0],
+                [AF_ANNOTATED, AF_NASCENT],
+                [0.83, 0.46],
+                [0, 0],
+            )
+            with pysam.AlignmentFile(str(dest), "rb") as bam:
+                rows = list(bam.fetch(until_eof=True))
+            assert len(rows) == result["n_records_written"] == 6
+            for row in rows:
+                names = [name for name, _ in row.get_tags()]
+                assert all(names.count(key) == 1 for key in owned)
+                assert row.get_tag("ZZ") == "ZS:Z:text"
+                assert list(row.get_tag("XA")) == [0, -1, 4096]
+                assert row.get_tag("AZ") == 27
+            return dest, [row.to_string() for row in rows]
+
+        _, expected = annotate(clean, "expected.bam")
+        dest, actual = annotate(prior, "actual.bam")
+        assert actual == expected
+        assert annotate(dest, "again.bam")[1] == expected
+
     def test_filtered_records_are_not_moved_ahead_of_their_mates(self, tmp_path):
         index = two_gene_index(tmp_path)
         src = tmp_path / "pairs.bam"
