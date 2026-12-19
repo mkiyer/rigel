@@ -355,7 +355,7 @@ bool meet_within_microhomology(std::pair<int32_t, int32_t> x, std::pair<int32_t,
            y.first >= static_cast<int64_t>(e) - left && x.second >= y.first;
 }
 
-/// Read a usable spliced hit unspliced when it proves no splice: some reading of each mate (`unspliced_readings`)
+/// Read a spliced hit unspliced when it proves no splice: some reading of each mate (`unspliced_readings`)
 /// makes the pair one contiguous molecule, and no two of its blocks meet across a junction's intron within its
 /// microhomology (`meet_within_microhomology`). The forward mate's readings are tried first, so which mate is R1 does
 /// not choose. An evidenced junction, or a pair only a splice holds together, keeps it.
@@ -466,9 +466,30 @@ bool keeps_twin_out(const Hit& g, const Hit& twin, const FragmentResolver& resol
     return pair_verdict(twin, js.junctions, resolver, scratch, f, r, &js.splice) != HIT_USABLE;
 }
 
+/// A full end-to-end alignment already covers a rescued splice read contiguously after a 5' soft clip.
+/// Do not extend this test to earlier usable hits. Keep their existing likelihood and multiplicity rules.
+/// For a match-only path every remaining query base has the same placement if the aligned 3' ends and
+/// the 5' ends walked back as in the pair rule agree. An indel or a hard clip would break that proof.
+bool clipped_copy(const ParsedAlignment& full, const ParsedAlignment& clipped, std::pair<int32_t, int32_t> block) {
+    if (full.cigar.size() != 1 || bam_cigar_op(full.cigar.front()) != BAM_CMATCH || clipped.sjs.empty()) return false;
+    const bool reverse = clipped.is_reverse();
+    const int32_t trim = reverse ? clipped.clip_trail : clipped.clip_lead;
+    if (!trim) return false;
+    const auto [start, end] = full.exons.front();
+    if (static_cast<int64_t>(block.first) - (reverse ? 0 : trim) != start ||
+        static_cast<int64_t>(block.second) + (reverse ? trim : 0) != end) return false;
+    for (size_t k = 0; k < clipped.cigar.size(); ++k) {
+        const int op = bam_cigar_op(clipped.cigar[k]);
+        if (op == BAM_CSOFT_CLIP && (reverse ? k + 1 == clipped.cigar.size() : k == 0)) continue;
+        if (op != BAM_CMATCH && op != BAM_CREF_SKIP) return false;
+    }
+    return true;
+}
+
 /// Keep each reading of a template once. Two usable hits read alike when each mate lies on the same reference and
 /// strand in both and some way to read it unspliced (`unspliced_readings`; itself, for a mate with no junction) is the
-/// same in both, at least one written spliced and neither proven (a spliced hit not read unspliced). And a proven hit
+/// same in both, at least one written spliced and neither proven (a spliced hit not read unspliced). Only for a hit
+/// rescued from HIT_UNSUPPORTED, also collapse its match-only 5' clipped copy onto the full reading. A proven hit
 /// keeps out its twin, the same reads stopped short of junctions it crosses (`keeps_twin_out`). The hits are taken in
 /// order, each dropped when a hit already kept reads like it or keeps it out: proven hits first, more junctions
 /// crossed first among them; then the aligner's own readings before those read unspliced; then fewer mismatches,
@@ -530,6 +551,8 @@ void keep_readings_once(TemplateHits& th, JudgeScratch& js, const FragmentResolv
             bool shared = false;
             for (int32_t i = 0; i < rd[g].n_ways[m] && !shared; ++i)
                 for (int32_t j = 0; j < rd[h].n_ways[m] && !shared; ++j) shared = rd[g].ways[m][i] == rd[h].ways[m][j];
+            if (!shared && !rd[g].spliced && th.hits[h].rescued)
+                shared = clipped_copy(*a, *b, th.hits[h].blocks[m]);
             if (!shared) return false;
         }
         return true;
@@ -664,7 +687,20 @@ TemplateJudgment judge_template(std::vector<ParsedAlignment>& records, int64_t f
     for (const ParsedAlignment& r : records) evidence += record_digest(r);
     j.hits = template_hits(records);
     js.verdicts.clear();
-    for (const Hit& hit : j.hits.hits) js.verdicts.push_back(hit_verdict(hit, resolver, scratch, js.junctions));
+    for (Hit& hit : j.hits.hits) {
+        int32_t verdict = hit_verdict(hit, resolver, scratch, js.junctions);
+        // Both verdicts passed the pair rule and every observed junction is known. A contiguous
+        // molecule needs no transcript spanning the mates, even at the end of a gene. Try it
+        // before withholding a template whose only hit failed the annotated-path rule.
+        if (verdict == HIT_USABLE || verdict == HIT_UNSUPPORTED) {
+            read_unspliced_if_unevidenced(hit, resolver, scratch.policy.max_fragment_length);
+            if (hit.unspliced) {
+                hit.rescued = verdict == HIT_UNSUPPORTED;
+                verdict = HIT_USABLE;
+            }
+        }
+        js.verdicts.push_back(verdict);
+    }
 
     const int64_t n_records = static_cast<int64_t>(records.size());
     const int32_t withheld = withheld_outcome(js.verdicts);
@@ -677,10 +713,7 @@ TemplateJudgment judge_template(std::vector<ParsedAlignment>& records, int64_t f
         j.outcome = withheld;
         return j;
     }
-    // A spliced hit that proves no splice is read unspliced, and each reading counted once, before the multiplicity
-    for (size_t h = 0; h < j.hits.hits.size(); ++h)
-        if (js.verdicts[h] == HIT_USABLE)
-            read_unspliced_if_unevidenced(j.hits.hits[h], resolver, scratch.policy.max_fragment_length);
+    // Count each reading once before deciding multiplicity.
     keep_readings_once(j.hits, js, resolver, scratch);
     // The multimap option excludes a template with more than one usable hit, its multiplicity
     j.n_usable = static_cast<int32_t>(std::count(js.verdicts.begin(), js.verdicts.end(), HIT_USABLE));

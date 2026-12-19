@@ -220,18 +220,22 @@ The scan pairs mates itself, for any aligner, by geometry alone; STAR's HI is no
   none holds more than K aligned bases (`intron_overhang_tolerance`) beyond a block's run into it from an exon within
   its microhomology, as far as the exon across reaches; an intron at the gap's edge is cut when it reaches past the gap
   by at most K, or by at most that run from the exon.
-- **The annotated-path rule** (`FragmentResolver::pair_holders`). A hit that observes a junction needs one annotated
-  transcript holding every observed junction and overlapping both mates; overlap, not containment, since the EM prices
-  the overhang. Rigel assembles no transcripts; a refused hit is an unannotated splice.
+- **The annotated-path rule** (`FragmentResolver::pair_holders`). To count a hit as spliced, one annotated transcript
+  must hold every observed junction and overlap both mates. The EM prices any overhang. If every junction is known
+  but no such transcript spans the pair, try the contiguous reading below before withholding an unannotated splice.
 - **A spliced hit that proves no splice** (`read_unspliced_if_unevidenced`). A mate's terminal block whose reference
   span beyond its junction is within the junction's microhomology on that side reads, base for base, as the intron run
-  on from the kept block. A usable spliced hit is read unspliced when such a reading of each mate makes the pair one
-  contiguous molecule (inward, at most `max_frag_length`) that leaves some of each junction's intron unread; two
+  on from the kept block. After the pair rule passes, a hit with known junctions is read unspliced when such a
+  reading of each mate makes the pair one contiguous molecule (inward, at most `max_frag_length`) that leaves some
+  of each junction's intron unread. Two
   mates meeting across an intron within its microhomology would read the whole intron, and stay spliced. One evidenced
   junction, or a pair only a splice holds together, keeps the hit as written.
 - **Each reading once** (`keep_readings_once`). Hits that read alike (each mate's unspliced readings share one, at
   least one hit written spliced, neither proven) are one hit: the aligner's own reading over one Rigel read unspliced,
-  then fewer mismatches, fewer clipped bases, a primary. A proven splice keeps out its twin, the same reads with a mate
+  then fewer mismatches, fewer clipped bases, a primary. For a hit rescued from the missing spanning transcript
+  case, an existing full contiguous alignment covers a mate with a 5′ soft clip if restoring the clip gives the
+  exact full interval and both paths are match-only after removing skips. Each mate must agree. A hit that already
+  had a supporting transcript keeps the original duplicate rule. A proven splice keeps out its twin, the same reads with a mate
   stopped short of junctions it crosses: when the twin's other mate crosses every one of them and every transcript
   pairing the twin pairs the splice too; otherwise when the twin is no molecule as written and the pair rule, read
   without any microhomology, pairs it only through transcripts that pair the splice: those holding every junction the

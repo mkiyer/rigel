@@ -544,6 +544,111 @@ def test_a_read_within_the_microhomology_is_read_unspliced_and_certifies_nothing
     assert stats.n_strand_trained == 0
 
 
+@pytest.mark.parametrize("r1_forward", [True, False])
+@pytest.mark.parametrize(
+    "spliced,contiguous,footprint",
+    [
+        ((890, "100M", 1297, "3M200N97M"), (890, "100M", 1497, "100M"), 707),
+        ((1204, "96M200N4M", 1810, "100M"), (1204, "100M", 1810, "100M"), 706),
+    ],
+)
+def test_microhomology_past_a_gene_end(index, tmp_path, spliced, contiguous, footprint, r1_forward):
+    """tA holds the junction but ends before the far mate. The contiguous molecule needs no holder."""
+    written = _pair("fragment", *spliced, r1_forward=r1_forward)
+    plain = _pair("fragment", *contiguous, r1_forward=r1_forward)
+    stats, payload, rows = _scan(tmp_path, index, written, max_frag_length=footprint)
+    _, expected, expected_rows = _scan(tmp_path, index, plain, max_frag_length=footprint)
+    assert stats.n_placed_unique == 1
+    assert stats.n_hits_rejected_unsupported == stats.n_withheld_unannotated_splice == 0
+    assert rows["genomic_footprint"] == [footprint]
+    assert rows == expected_rows and payload.qc == expected.qc
+    for name in DEPOSITS:
+        np.testing.assert_array_equal(getattr(payload, name), getattr(expected, name))
+
+
+@pytest.mark.parametrize(
+    "start,cigar,limit",
+    [(1296, "4M200N96M", 1000), (1297, "3M200N97M", 706)],
+    ids=["past_microhomology", "contiguous_too_long"],
+)
+def test_no_contiguous_molecule_past_a_gene_end(index, tmp_path, start, cigar, limit):
+    records = _pair("fragment", 890, "100M", start, cigar)
+    stats, _, _ = _scan(tmp_path, index, records, max_frag_length=limit)
+    assert stats.n_fragments == 0
+    assert stats.n_hits_rejected_unsupported == stats.n_withheld_unannotated_splice == 1
+
+
+@pytest.mark.parametrize("r1_forward", [True, False])
+@pytest.mark.parametrize("clipped_first", [True, False])
+@pytest.mark.parametrize(
+    "spliced,contiguous,mate",
+    [
+        ((1207, "3S93M200N4M", 1810, "100M"), (1204, "100M", 1810, "100M"), "forward"),
+        ((1207, "3S93=200N4=", 1810, "100M"), (1204, "1X99=", 1810, "100M"), "forward"),
+        ((890, "100M", 1297, "3M200N94M3S"), (890, "100M", 1497, "100M"), "reverse"),
+    ],
+)
+def test_gene_end_clipped_copy_is_one_placement(
+    index, tmp_path, spliced, contiguous, mate, clipped_first, r1_forward
+):
+    """Walking back the 5' clip of the rescued reading gives the complete alignment already present."""
+    clipped = _pair("copy", *spliced, nh=2, hi=2, r1_forward=r1_forward, secondary=True)
+    full = _pair("copy", *contiguous, nh=2, hi=1, r1_forward=r1_forward)
+    # The mismatch is in the part the second reading clips away. Preserve the full evidence.
+    full[int((mate == "forward") != r1_forward)].set_tag("NM", 1)
+    alone, _, _ = _scan(tmp_path, index, clipped)
+    assert alone.n_placed_unique == 1 and alone.n_hits_rejected_unsupported == 0
+    records = clipped + full if clipped_first else full + clipped
+    stats, payload, rows = _scan(tmp_path, index, records, as_given=True)
+    _, expected, original = _scan(tmp_path, index, full)
+    assert stats.n_placed_unique == 1 and stats.n_placed_multimapping == 0
+    assert stats.n_hits_rejected_unsupported == 0
+    assert rows == original and rows["nm"] == [1] and rows["clip"] == [0]
+    for name in DEPOSITS:
+        np.testing.assert_array_equal(getattr(payload, name), getattr(expected, name))
+    unique, _, _ = _scan(tmp_path, index, records, include_multimap=False)
+    assert unique.n_placed_unique == 1 and unique.n_excluded_by_option == 0
+
+
+@pytest.mark.parametrize(
+    "f_pos,cigar,whole",
+    [
+        (1207, "3S93M200N4M", 1205),  # a different start
+        (1207, "3S90M1D1I2M200N4M", 1204),  # same extent, different query alignment
+        (1204, "96M200N1M3S", 1204),  # the fragment rule does not extend the 3' end
+    ],
+)
+def test_gene_end_clipped_readings_stay_distinct(index, tmp_path, f_pos, cigar, whole):
+    records = _pair("two", whole, "100M", 1810, nh=2, hi=1)
+    records += _pair("two", f_pos, cigar, 1810, nh=2, hi=2, secondary=True)
+    stats, _, _ = _scan(tmp_path, index, records)
+    assert stats.n_placed_multimapping == 1 and stats.n_placed_unique == 0
+    assert stats.n_hits_rejected_unsupported == 0
+
+
+@pytest.mark.parametrize("r1_forward", [True, False])
+@pytest.mark.parametrize("clipped_first", [True, False])
+@pytest.mark.parametrize(
+    "spliced,contiguous",
+    [
+        ((1207, "3S93M200N4M", 1630, "100M"), (1204, "100M", 1630, "100M")),
+        ((1080, "100M", 1297, "3M200N94M3S"), (1080, "100M", 1497, "100M")),
+    ],
+)
+def test_supported_clipped_reading_keeps_its_placement(
+    index, tmp_path, spliced, contiguous, clipped_first, r1_forward
+):
+    """Both mates fit tA. Its established clipped reading stays distinct from the full placement."""
+    clipped = _pair("inside", *spliced, nh=2, hi=2, r1_forward=r1_forward, secondary=True)
+    full = _pair("inside", *contiguous, nh=2, hi=1, r1_forward=r1_forward)
+    records = clipped + full if clipped_first else full + clipped
+    stats, _, _ = _scan(tmp_path, index, records, as_given=True)
+    assert stats.n_placed_multimapping == 1 and stats.n_placed_unique == 0
+    assert stats.n_hits_rejected_unsupported == 0
+    unique, _, _ = _scan(tmp_path, index, records, include_multimap=False)
+    assert unique.n_placed_unique == 0 and unique.n_excluded_by_option == 1
+
+
 @pytest.mark.parametrize("case", sorted(EVIDENCED))
 def test_one_base_past_the_microhomology_the_read_stays_spliced(index, tmp_path, case):
     cigar, f_pos, r_pos = EVIDENCED[case]

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A pair with a known junction fully explained by microhomology can be counted as a contiguous molecule when
+  the far mate lies beyond the transcript. Both mates must still fit one valid fragment (#142). Count a
+  newly rescued 5′-clipped copy of an existing full alignment once when both mates agree. Regenerate scan
+  and oracle caches before comparing this scanner against earlier versions.
+
+## [0.8.4rc1] - Candidate
+
+### Fixed
+
 - `quant`, `report` and `export` refuse incompatible run locks immediately. A second writer can no longer wait
   for the first to finish and silently replace its outputs. `quant` also refuses a new destination if another job
   created it during index loading (#141). Index builders and loaders also coordinate through a persistent

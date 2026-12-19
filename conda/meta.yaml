@@ -1,5 +1,5 @@
 {% set name = "rigel" %}
-{% set version = "0.8.4rc1" %}
+{% set version = "0.9.0.dev1" %}
 
 package:
   name: {{ name }}

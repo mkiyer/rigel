@@ -1178,8 +1178,10 @@ On live calibration-only runs of `16` real libraries grouped by protocol cohort 
 **Rigel quantifies only the RNA the annotation holds**
 ([issue #12](https://github.com/mkiyer/rigel/issues/12)). Three things happen to RNA the annotation leaves out:
 - an unspliced fragment no annotated transcript can explain is booked as genomic DNA;
-- a read pair spliced at junctions no single annotated transcript holds is withheld (`unannotated_splice` under
-  `read_pairs` in `summary.json`);
+- a read pair requiring a splice that no single annotated transcript supports is withheld
+  (`unannotated_splice` under `read_pairs` in `summary.json`). After 0.8.3, if the junctions are known and
+  microhomology permits a valid contiguous molecule, Rigel can count that molecule even when the far mate
+  lies beyond the transcript's end.
 - the transcripts that remain absorb part of the rest.
 
 With a lncRNA left out of the annotation, more than half of its RNA was booked as gDNA, and the error on the genes

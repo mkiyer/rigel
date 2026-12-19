@@ -25,6 +25,7 @@ struct Hit {
     ParsedAlignment* r1 = nullptr;
     ParsedAlignment* r2 = nullptr;
     bool unspliced = false;
+    bool rescued = false;  // usable only because a hit without a spanning transcript reads unspliced
     std::array<std::pair<int32_t, int32_t>, 2> blocks{};  // R1's, R2's
 };
 
