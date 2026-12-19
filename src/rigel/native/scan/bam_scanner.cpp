@@ -10,9 +10,11 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -326,7 +328,6 @@ private:
 
     void scan_template(QnameGroup& group);
     void place_template(TemplateJudgment& judgment, int64_t frag_id);
-    void count_resolved(const ResolvedFragment& r, bool unique_mapper, bool first_resolved_hit);
     void train_strand(const ResolvedFragment& r);
     void collect_placement(const AssembledFragment& f, const ResolvedFragment& r);
     void offer_placements();
@@ -396,11 +397,16 @@ void BamScanner::Worker::place_template(TemplateJudgment& judgment, int64_t frag
     const int32_t num_hits = judgment.n_usable;
     const bool unique_mapper = num_hits == 1;
     stats.n_fragments++;  // one fragment per molecule, not per hit
-    // The splice census counts fragments, as the accumulator's offer does: a template once, as its first hit with a
-    // candidate (the hit `count_resolved` reads), else as its first hit.
-    int32_t census_type = -1, first_type = -1;
-    bool any_hit_resolved = false, any_unresolved = false;
-    int32_t n_buffered_mm = 0;
+    // One census observation per template. Prefer a hit with a candidate,
+    // then the first by genomic coordinates. Resolve remaining ties on the
+    // two reported fields. The buffer and the calibration offer keep every hit.
+    struct CensusHit {
+        bool intergenic;
+        int32_t ref, start, width, splice_type, ambig_strand;
+
+        auto key() const { return std::tie(intergenic, ref, start, width, splice_type, ambig_strand); }
+    };
+    std::optional<CensusHit> census;
     // A multimapper's intergenic hits wait for the last hit: the EM receives them only beside a hit that resolves (a
     // place its gDNA can be at outside every locus); a template none of whose hits resolves stays certified gDNA and
     // reaches no unit.
@@ -413,8 +419,9 @@ void BamScanner::Worker::place_template(TemplateJudgment& judgment, int64_t frag
         r.num_hits = num_hits;
         r.nm = frag.nm;
         r.clip = frag.clip;
-        if (first_type < 0) first_type = r.splice_type;
-        if (census_type < 0 && !r.t_inds.empty()) census_type = r.splice_type;
+        const CensusHit hit_class{r.t_inds.empty(), frag.exons.front().ref_id, r.genomic_start,
+                                  r.genomic_footprint, r.splice_type, r.ambig_strand};
+        if (!census || hit_class.key() < census->key()) census = hit_class;
         if (unique_mapper && frag.introns.empty()) {
             stats.n_unique_unspliced_mismatches += frag.nm;
             stats.n_unique_unspliced_bases += frag.aligned_with_nm;
@@ -427,48 +434,36 @@ void BamScanner::Worker::place_template(TemplateJudgment& judgment, int64_t frag
         // junctions). A unique mapper's is appended, so calibration's geometric categorisation labels it INTERGENIC;
         // the C++ scorer skips a fragment with no candidates, so it does not count as gated either.
         if (r.t_inds.empty()) {
-            any_unresolved = true;
             if (unique_mapper) chunk_.append(r, frag_id);
             else held_intergenic.push_back(std::move(r));
             continue;
         }
-        any_hit_resolved = true;
-        count_resolved(r, unique_mapper, unique_mapper || n_buffered_mm == 0);
         // A multimapper's genic place carries its deposit masses, which its capture weight reads; a unique fragment's
         // would be common to its candidates, and an intergenic place weighs 1.
-        if (!unique_mapper) add_place_masses(frag, r);
+        if (unique_mapper) train_strand(r);
+        else add_place_masses(frag, r);
         chunk_.append(r, frag_id);
-        if (!unique_mapper) n_buffered_mm++;
     }
-    if (any_hit_resolved) {
-        for (const ResolvedFragment& ig : held_intergenic) {
-            chunk_.append(ig, frag_id);
-            n_buffered_mm++;
-        }
+    if (!census) throw std::logic_error("a placed template has no usable hit");
+    if (!unique_mapper && !census->intergenic) {
+        for (const ResolvedFragment& ig : held_intergenic) chunk_.append(ig, frag_id);
+        stats.n_multimapper_groups++;
+        stats.n_multimapper_alignments += num_hits;
     }
     offer_placements();
-    if (census_type < 0) census_type = first_type;
-    if (census_type >= 0 && static_cast<size_t>(census_type) < stats.splice_census.size())
-        stats.splice_census[census_type]++;
 
-    // Intergenic only when no hit resolved, counted once: a multimapper with a resolved hit goes through the EM, which
-    // allocates its gDNA, so counting it here would count the molecule twice.
-    if (!any_hit_resolved && any_unresolved) stats.n_intergenic++;
-    if (n_buffered_mm > 0) {
-        stats.n_multimapper_groups++;
-        stats.n_multimapper_alignments += n_buffered_mm;
-    }
-}
+    const int32_t type = census->splice_type;
+    if (type >= 0 && static_cast<size_t>(type) < stats.splice_census.size()) stats.splice_census[type]++;
 
-/// A resolved hit's exon, splice and strand counts, on a multimapper's first resolved hit only; a unique mapper also
-/// trains the strand models.
-void BamScanner::Worker::count_resolved(const ResolvedFragment& r, bool unique_mapper, bool first_resolved_hit) {
-    if (first_resolved_hit) {
+    // A mixed template's gDNA goes through the EM. Counting it here as
+    // intergenic as well would count the molecule twice.
+    if (census->intergenic) {
+        stats.n_intergenic++;
+    } else {
         stats.n_with_exon++;
-        if (r.splice_type == SPLICE_SPLICED_ANNOT) stats.n_with_annotated_sj++;
-        ++(r.is_same_strand() ? stats.n_same_strand : stats.n_ambig_strand);
+        if (type == SPLICE_SPLICED_ANNOT) stats.n_with_annotated_sj++;
+        ++(census->ambig_strand ? stats.n_ambig_strand : stats.n_same_strand);
     }
-    if (unique_mapper) train_strand(r);
 }
 
 void BamScanner::Worker::train_strand(const ResolvedFragment& r) {

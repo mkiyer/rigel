@@ -1305,9 +1305,14 @@ reading at or below `1` has no excess: nothing is carried, and the object enters
 
 `w` the place's capture weight (§15.2), `Z_c = L̃_c` (§11), `S_u(c)` the places `c` can be at: a transcript's candidate
 places, the locus gDNA's gDNA-explainable places, the background's intergenic places (§15.3). For a transcript or the
-locus gDNA, hits whose extents overlap on one reference are alternatives at one place and take the larger term;
-distinct places sum; each intergenic hit is its own place. A `−∞` term is skipped, so hit order cannot matter. On a
-unique fragment `w` is common to every candidate and is not applied.
+locus gDNA, hits whose extents overlap on one reference are alternatives at one place and take the larger term.
+Distinct places add. Each intergenic hit is its own place. Skip terms of `−∞` and add the intergenic terms in
+ascending log-score order. On a unique fragment `w` is common to every candidate and is not applied.
+
+The best hit for each transcript supplies the splice and strand column and the coverage weight for initialization.
+Break exact score ties by ascending genomic start, end, count column and coverage weight. The column pairs in
+order are unspliced, annotated junction and implied splice, each sense before antisense. This convention selects
+one representative without adding another copy of the same placement to the likelihood.
 
 **15.2 The place weight is the deposit rule's mass at the reader's efficiencies.** With `m_o(x)` placement `x`'s
 deposit mass at object `o` (`Σ_o m_o = 1`) and `c_o` §11's efficiency,

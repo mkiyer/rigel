@@ -273,8 +273,8 @@ class TestSpliceCensus:
 
     def test_a_multimapper_is_censused_once(self, tmp_path):
         """The census counts fragments, as the accumulator's ``qc`` block does: a template with two usable hits is one
-        fragment, censused once, as its first hit with a candidate (the hit ``with_annotated_sj`` reads), else its
-        first hit. So the census closes against the ``qc`` block with multimappers in the library, and
+        fragment, censused once, preferring a hit with a candidate and then genomic order.
+        The census closes against the ``qc`` block with multimappers in the library, and
         ``spliced_annotated`` and ``with_annotated_sj`` count one unit.
 
         A two-exon transcript on each of two references; 20 templates spliced on both, 10 unspliced on both, 5 whose

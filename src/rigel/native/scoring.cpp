@@ -10,6 +10,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -338,11 +339,13 @@ private:
 
     // Each key's term is the sum over its places, for RNA and gDNA alike: hits whose extents overlap are alternatives
     // at one place and count once, at the best of them; distinct places add. The unit records the count column and
-    // coverage weight of the best hit, the first in input order among equals. Sorts `terms` in place.
+    // coverage weight of the best hit. Ties use genomic extent, then the two recorded values, so collating
+    // the same alignments in another order cannot change the splice count or the coverage warm start.
     static void merge_places(std::vector<PlaceTerm>& terms, std::vector<Candidate>& out) {
         out.clear();
-        std::stable_sort(terms.begin(), terms.end(), [](const PlaceTerm& a, const PlaceTerm& b) {
-            return a.key != b.key ? a.key < b.key : a.start < b.start;
+        std::sort(terms.begin(), terms.end(), [](const PlaceTerm& a, const PlaceTerm& b) {
+            return std::tie(a.key, a.start, a.end, a.count_col, a.coverage_wt) <
+                   std::tie(b.key, b.start, b.end, b.count_col, b.coverage_wt);
         });
         for (size_t i = 0; i < terms.size();) {
             const int32_t key = terms[i].key;
@@ -406,11 +409,10 @@ private:
         std::vector<PlaceTerm> terms;
         std::vector<Candidate> merged;
         // gDNA's terms at the places it can explain. A place with a transcript candidate adds to the locus's term,
-        // merged over places at the flush; a place with none adds to the intergenic term, an online log-sum-exp in
-        // which each hit is its own place.
+        // merged over places at the flush. Each intergenic hit is its own place.
         std::vector<PlaceTerm> gdna_terms;
         std::vector<Candidate> gdna_merged;
-        LogSumExp intergenic;
+        std::vector<double> intergenic;
         // The flush's scratch: each term's place, each place's best, and the terms kept within their place
         std::vector<TermSpan> spans;
         std::vector<size_t> place_of;
@@ -424,7 +426,7 @@ private:
             gdna_merged.clear();
             fid = -1;
             has_hits = false;
-            intergenic = LogSumExp{};
+            intergenic.clear();
         }
     };
 
@@ -573,7 +575,7 @@ private:
                 if (n_cand > 0)
                     st.mm.gdna_terms.push_back({t_ref_[cp.t_ind[start]], hit_start, hit_end, hit_log_ll, 0, 0.0});
                 else
-                    st.mm.intergenic.add(hit_log_ll);
+                    st.mm.intergenic.push_back(hit_log_ll);
             }
         }
 
@@ -702,7 +704,12 @@ private:
         // The group's two gDNA terms, each summed over its places: the locus's, over the places that kept it, and the
         // intergenic one; -inf where no place of the kind survived.
         const double gdna_ll = sum_over_places(mm.gdna_kept, mm.gdna_merged);
-        const double ig_ll = mm.intergenic.value();
+        // Sum the finite terms in a fixed order. Near a log sum of zero,
+        // the order can affect even the float32 value sent to the EM.
+        std::sort(mm.intergenic.begin(), mm.intergenic.end());
+        LogSumExp background;
+        for (double ll : mm.intergenic) background.add(ll);
+        const double ig_ll = background.value();
         if (st.cand_cur > emit_start) {
             // The intergenic term is kept whenever a place survived: its rate and the locus's rates and lengths are not
             // in these scores, so no difference of scores bounds its posterior.

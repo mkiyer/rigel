@@ -117,7 +117,7 @@ struct BamScanStats {
     int64_t n_read_pairs_lacking_mate = 0;
 
     // The splice census, `rigel report`'s splice breakdown: one observation per fragment the scanner offers the
-    // accumulator, under the resolver's classification of its first hit with a candidate, else of its first hit.
+    // accumulator, preferring a resolved hit, then the first in genomic order (see CensusHit).
     // Indexed by `SpliceType`, so the increment, the merge and the export cannot miss a category; the names live in
     // `splice_type_label`.
     std::array<int64_t, NUM_SPLICE_TYPES> splice_census{};

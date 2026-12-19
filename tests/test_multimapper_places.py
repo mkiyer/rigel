@@ -127,6 +127,27 @@ def _scan(tmp_path, index, records):
     return stats, [int(n) for chunk in chunks for n in np.diff(chunk.t_offsets)]
 
 
+@pytest.mark.parametrize("first_ref_spliced", [False, True])
+def test_splice_census_independent_of_hit_order(two_ref_index, tmp_path, first_ref_spliced):
+    # Only the physical order changes. Hold the primary, HI and sequences fixed.
+    first, second = (GENIC_SPLICED, GENIC) if first_ref_spliced else (GENIC, GENIC_SPLICED)
+    pair = _template("tied", (0, *first), (1, *second))
+    header = {"SQ": [{"SN": name, "LN": GENOME} for name in two_ref_index.ref_names]}
+    for records in (pair, pair[2:] + pair[:2], pair[::-1]):
+        # A name sort would put the primary first again.
+        bam = tmp_path / "collated.bam"
+        with pysam.AlignmentFile(bam, "wb", header=header) as stream:
+            for record in records:
+                stream.write(record)
+        stats, _, buffer, _ = scan_and_buffer(
+            str(bam), two_ref_index, BamScanConfig(total_threads=1)
+        )
+        assert sum(chunk.size for chunk in buffer.iter_chunks_consuming()) == 2
+        assert stats.n_fragments == stats.n_with_exon == 1
+        assert stats.n_with_annotated_sj == stats.n_census_spliced_annot == int(first_ref_spliced)
+        assert stats.n_census_unspliced == int(not first_ref_spliced)
+
+
 def test_case_1_a_unique_intergenic_unspliced_fragment_is_certified_gdna(toy_index, tmp_path):
     stats, rows = _scan(tmp_path, toy_index, _template("c1", INTERGENIC))
     assert stats.n_fragments == 1 and stats.n_intergenic == 1
@@ -568,6 +589,50 @@ def test_a_transcript_sums_over_its_distinct_places():
     one_place = _route([[Hit((0,), start=1000), Hit((1,), start=5000)]])
     two_places = _route([[Hit((0,), start=1000), Hit((0,), start=5000)]])
     assert _rna(two_places) == pytest.approx(_rna(one_place) + math.log(2.0), abs=1e-5)
+
+
+@pytest.mark.parametrize("split", [None, 1])
+def test_equal_hit_scores_keep_the_same_splice_column_in_either_order(split):
+    # Identical outer coordinates, one explicit junction and one implied in
+    # the insert. Both hits score the same transcript at the same length.
+    explicit = Hit((0,), SpliceType.SPLICED_ANNOT, start=1000)
+    implied = dataclasses.replace(explicit, splice_type=SpliceType.SPLICED_IMPLICIT)
+    for first, second in [(explicit, implied), (implied, explicit)]:
+        em = _route([[first, second]], split=split)
+        np.testing.assert_array_equal(em.t_indices, [0])
+        np.testing.assert_array_equal(em.count_cols, [SpliceStrandCol.SPLICED_ANNOT_SENSE])
+
+        # The tie rule never overrides stronger evidence.
+        weaker = dataclasses.replace(explicit, nm=1)
+        em = _route([[weaker, implied]], split=split)
+        np.testing.assert_array_equal(em.count_cols, [SpliceStrandCol.SPLICED_IMPLICIT_SENSE])
+
+
+def test_tied_best_hits_use_genomic_coordinates_before_splice_type():
+    left = Hit((0,), SpliceType.SPLICED_ANNOT, footprint=220, start=1000)
+    right = Hit((0,), start=1001)
+    longer = Hit((0,), footprint=250, start=1000)
+    for hits in itertools.permutations([left, longer, right]):
+        em = _route([hits])
+        np.testing.assert_array_equal(em.count_cols, [SpliceStrandCol.SPLICED_ANNOT_SENSE])
+
+
+def test_intergenic_log_sum_is_bitwise_independent_of_hit_order():
+    # Two placements per length, each with half the length probability.
+    # Their log sum is near zero where even a one-ulp change in the sum
+    # can survive rounding to float32.
+    pmf = np.zeros(251)
+    pmf[[200, 225, 250]] = [0.1, 0.2, 0.7]
+    fl = FragmentLengthModel.from_pmf(pmf)
+    transcript = Hit((0,), SpliceType.SPLICED_ANNOT)
+    lengths = [200, 225, 250] * 2
+    groups = [
+        [transcript, *(Hit((), footprint=f) for f in order)]
+        for order in (lengths, lengths[::-1], sorted(lengths), sorted(lengths, reverse=True))
+    ]
+    values = _intergenic(_route(groups, fl=fl))
+    np.testing.assert_allclose(values, 0.0, rtol=0, atol=1e-14)
+    np.testing.assert_array_equal(values, np.full(len(groups), values[0], dtype=values.dtype))
 
 
 def test_a_transcripts_overlapping_hits_are_one_place_read_at_the_more_likely():
