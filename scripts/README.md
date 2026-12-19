@@ -52,6 +52,41 @@ trials on one node, rotate tool order, keep a warm-up separate and retain failed
 Reconcile processed pairs, assignment totals, strand options and target sets on every
 run before comparing times. Use `profiling/profiler.py` for Rigel's internal breakdown.
 
+### Paired timing reports
+
+Use `profiling/summarize_resources.py` to combine sequential stages on one host per
+library and CPU budget. Record one row per stage in a tab-separated manifest with
+the following columns. An alignment shared by several quantifiers gets one row in
+each path, all pointing to the same report. Include a separate method with only the
+quantification stage to measure a cached-BAM path.
+
+| Column | Meaning |
+|---|---|
+| `library` | Fixed input identity, including the reference and strand design |
+| `pairs` | Number of input pairs, including DNA |
+| `cpus` | Number of pinned logical CPUs |
+| `trial` | Optional warm-up 0 or measurement 1 through N |
+| `method` | Comparison label such as `STAR+Rigel`, `Rigel-BAM`, or `Salmon` |
+| `stage` | Unique name within a path, such as `star`, `collate`, or `quant` |
+| `report` | Absolute JSON path or path relative to this manifest |
+| `sha256` | SHA-256 of the JSON when the measurement was sealed |
+
+```bash
+python scripts/profiling/summarize_resources.py "$run/plan.tsv" --trials > "$run/trials.tsv"
+python scripts/profiling/summarize_resources.py "$run/plan.tsv" --baseline STAR+Rigel > "$run/summary.tsv"
+```
+
+Each library must have the same methods at every measured budget and trial, with
+a consistent set of stages for each method. The tool checks digests, exit codes,
+observed affinity and pairing. Verify the input and output identities separately.
+The manifest defines which commands make up each sequential path. Do not sum
+overlapping pipeline stages. The report adds elapsed time, CPU time and I/O blocks,
+takes the maximum of each peak, and leaves work size blank if any stage omitted
+that measurement. It summarizes measured trials with median, minimum and maximum.
+With `--baseline`, speedup is the reference time divided by the method time within
+each trial, then summarized across trials. Keep the per-trial output to audit
+variability, including warm-ups.
+
 ## The simulation and benchmarking workflow
 
 One command per stage, each resumable; `panel.py status` names the next one.
