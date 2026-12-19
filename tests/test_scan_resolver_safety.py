@@ -269,6 +269,29 @@ def test_accumulator_set_refuses_malformed_offsets_and_testing_seams():
 # ---------------------------------------------------------------------------
 
 
+def test_resolver_owns_tables_after_reading_array_columns():
+    """Changing the builder inputs cannot change the resolver's stored transcript IDs."""
+    r = FragmentResolver()
+    r.set_ref_names(["chr1"])
+    indices = np.array([2], dtype=np.int32)
+    offsets = np.array([0, 1], dtype=np.int32)
+    offsets.flags.writeable = False
+    r.build_overlap_index(["chr1"], [0], [100], [0], indices, offsets)
+    indices[:] = 0
+    with pytest.raises(ValueError, match="overlap index transcript 2"):
+        r.set_metadata(2)
+    r.set_metadata(3)
+    with pytest.raises(ValueError, match="non-decreasing"):
+        r.build_exon_index(np.array([0, 1, 0], dtype=np.int32), [1], [10])
+
+
+def test_resolver_refuses_unaligned_arrays():
+    values = np.ndarray(2, dtype=np.int32, buffer=bytearray(9), offset=1)
+    assert not values.flags.aligned
+    with pytest.raises(ValueError, match="unaligned resolver column"):
+        FragmentResolver().set_nascent_parent_index(values)
+
+
 def test_resolver_refuses_negative_and_out_of_range_transcript_indices():
     r = FragmentResolver()
     r.set_ref_names(["chr1"])

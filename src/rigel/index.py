@@ -1246,10 +1246,21 @@ def _run_members(
     return v, offsets
 
 
-def _collapsed_intervals(iv_df: pd.DataFrame) -> tuple[list, list, list, list, list, list]:
-    """The resolver's overlap index, as the six lists ``FragmentResolver.build_overlap_index`` takes: one interval per
-    unique ``(ref, start, end, interval_type)`` — refs, starts, ends and types — and, in CSR, the sorted transcripts
-    of every row it merges, the intergenic sentinel -1 dropped."""
+def _index_column(values, dtype=np.int32) -> np.ndarray:
+    """One native resolver column. Never wrap a malformed on-disk integer."""
+    x = np.asarray(values)
+    if x.size and not np.can_cast(x.dtype, dtype, casting="safe"):
+        bounds = np.iinfo(dtype)
+        if x.dtype.kind not in "iu" or int(x.min()) < bounds.min or int(x.max()) > bounds.max:
+            raise IndexLoadError(
+                f"Resolver column does not fit {np.dtype(dtype)}. Rebuild the index."
+            )
+    return np.require(x, dtype=dtype, requirements=["C", "A"])
+
+
+def _collapsed_intervals(iv_df: pd.DataFrame) -> tuple:
+    """One interval per unique (ref, start, end, type), and its sorted transcript
+    set as CSR with the intergenic sentinel -1 dropped."""
     refs = iv_df["ref"].values
     starts = iv_df["start"].values
     ends = iv_df["end"].values
@@ -1259,13 +1270,14 @@ def _collapsed_intervals(iv_df: pd.DataFrame) -> tuple[list, list, list, list, l
         order, first, last, iv_df["t_index"].values, drop_negative=True
     )
     logger.debug(f"Interval index: {len(iv_df)} rows → {len(first)} collapsed")
+    rows = order[first]
     return (
-        refs[order][first].tolist(),
-        starts[order][first].tolist(),
-        ends[order][first].tolist(),
-        itypes[order][first].tolist(),
-        t_flat.tolist(),
-        t_offsets.tolist(),
+        refs[rows].tolist(),
+        _index_column(starts[rows]),
+        _index_column(ends[rows]),
+        _index_column(itypes[rows]),
+        _index_column(t_flat),
+        _index_column(t_offsets),
     )
 
 
@@ -1299,10 +1311,9 @@ def _exon_csr(
     return offsets, start, end, cumsum_before
 
 
-def _sj_csr(sj_df: pd.DataFrame) -> tuple[list, ...]:
-    """Every annotated junction with the transcripts holding it, as the ten lists ``FragmentResolver.build_sj_map``
-    takes: refs, starts, ends, strands, in CSR each junction's sorted transcripts, and its microhomology and agreement
-    on either side; the junctions in ``(ref, start, end, strand)`` order."""
+def _sj_csr(sj_df: pd.DataFrame) -> tuple:
+    """Junctions in (ref, start, end, strand) order, their transcripts as CSR,
+    and the microhomology lengths and unsigned agreement masks on either side."""
     refs = sj_df["ref"].values
     starts = sj_df["start"].values
     ends = sj_df["end"].values
@@ -1312,17 +1323,18 @@ def _sj_csr(sj_df: pd.DataFrame) -> tuple[list, ...]:
         order, first, last, sj_df["t_index"].values, drop_negative=False
     )
     logger.debug(f"Splice junctions: {len(first)} unique, {len(sj_df)} total")
+    rows = order[first]
     return (
-        refs[order][first].tolist(),
-        starts[order][first].tolist(),
-        ends[order][first].tolist(),
-        strands[order][first].tolist(),
-        t_flat.tolist(),
-        t_offsets.tolist(),
-        sj_df["microhomology_left"].values[order][first].astype(np.int32).tolist(),
-        sj_df["microhomology_right"].values[order][first].astype(np.int32).tolist(),
-        sj_df["agreement_left"].values[order][first].astype(np.uint32).tolist(),
-        sj_df["agreement_right"].values[order][first].astype(np.uint32).tolist(),
+        refs[rows].tolist(),
+        _index_column(starts[rows]),
+        _index_column(ends[rows]),
+        _index_column(strands[rows]),
+        _index_column(t_flat),
+        _index_column(t_offsets),
+        _index_column(sj_df["microhomology_left"].values[rows]),
+        _index_column(sj_df["microhomology_right"].values[rows]),
+        _index_column(sj_df["agreement_left"].values[rows], np.uint32),
+        _index_column(sj_df["agreement_right"].values[rows], np.uint32),
     )
 
 
@@ -1680,23 +1692,13 @@ class TranscriptIndex:
         self.edges_df = load_edges(os.path.join(index_dir, EDGES_FEATHER))
         validate_graph(self.regions_df, self.edges_df, self.ref_lengths)
 
-        logger.debug("Reading intervals")
-        iv_df = pd.read_feather(os.path.join(index_dir, INTERVALS_FEATHER))
-        logger.debug("Building collapsed interval index")
-        overlap_index = _collapsed_intervals(iv_df)
-        self._exon_csr_cache = _exon_csr(iv_df, self.t_df)
-        logger.debug("Reading splice junctions")
-        sj_df = pd.read_feather(os.path.join(index_dir, SJ_FEATHER))
-        logger.debug("Building splice junction exact-match map")
-        sj_csr = _sj_csr(sj_df)
-
-        self.resolver = self._build_resolver(overlap_index, sj_csr)
+        self.resolver = self._build_resolver()
         logger.debug("Built native FragmentResolver for C++ resolution")
         return self
 
-    def _build_resolver(self, overlap_index: tuple, sj_csr: tuple):
-        """The native ``FragmentResolver``: every index fact fragment resolution reads, installed once, so every use
-        of the resolver has them, a scan or not. It owns the junction map."""
+    def _build_resolver(self):
+        """Install each table before loading the next. Only the exons are also
+        needed in Python for scoring, so retain their CSR on the index."""
         from .native import FragmentResolver
 
         resolver = FragmentResolver()
@@ -1704,22 +1706,19 @@ class TranscriptIndex:
         # order, and the accumulator deposit, which indexes a partition laid out in ref_names order by the resolver's
         # ref id, would be mis-routed on a multi-reference genome (one reference hides it).
         resolver.set_ref_names([str(name) for name in self.ref_names])
-        resolver.build_overlap_index(*overlap_index)
-        resolver.build_sj_map(*sj_csr)
-        # Each candidate's introns, for its path through the gaps and its length: the exon CSR, which scoring reads too
-        exon_offsets, exon_starts_flat, exon_ends_flat, _ = self.build_exon_csr()
-        resolver.build_exon_index(
-            exon_offsets.tolist(),
-            exon_starts_flat.tolist(),
-            exon_ends_flat.tolist(),
-        )
-        # The transcript count, which sizes the resolver's scratch buffers.
+        logger.debug("Reading intervals")
+        iv_df = pd.read_feather(os.path.join(self.index_dir, INTERVALS_FEATHER))
+        resolver.build_overlap_index(*_collapsed_intervals(iv_df))
+        self._exon_csr_cache = _exon_csr(iv_df, self.t_df)
+        del iv_df
+        offsets, starts, ends, _ = self.build_exon_csr()
+        resolver.build_exon_index(offsets, starts, ends)
+
+        logger.debug("Reading splice junctions")
+        resolver.build_sj_map(*_sj_csr(pd.read_feather(os.path.join(self.index_dir, SJ_FEATHER))))
         resolver.set_metadata(self.num_transcripts)
-        # Each transcript's strand. It sets every fragment's ambiguous-strand flag (its candidates disagree on
-        # strand), the strand each gap hypothesis infers from the transcripts that imply it, and the truth label of
-        # the all-exonic diagnostic strand model.
-        resolver.set_transcript_strands(self.t_to_strand_arr.tolist())
-        resolver.set_nascent_parent_index(_nascent_parents(self.t_df).tolist())
+        resolver.set_transcript_strands(_index_column(self.t_to_strand_arr))
+        resolver.set_nascent_parent_index(_nascent_parents(self.t_df))
         return resolver
 
     def get_exon_intervals(self, t_idx: int) -> np.ndarray:

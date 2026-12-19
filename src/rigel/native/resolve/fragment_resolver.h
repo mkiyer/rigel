@@ -3,6 +3,7 @@
 // from, what are its lengths on them, and what could its unsequenced gaps hold?).
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -35,6 +36,30 @@ struct MoleculeAsWritten {
 MoleculeAsWritten molecule_as_written(int64_t a, int64_t f_end, int64_t r_start, int64_t b,
                                       const std::vector<std::pair<int32_t, int32_t>>& skips);
 
+/// A borrowed numeric column for a single builder call. The resolver owns
+/// its persistent tables, never a pointer into the caller's arrays.
+template <class T>
+class IndexColumn {
+public:
+    IndexColumn(const T* data, size_t size) : data_(data), size_(size) {}
+    IndexColumn(const std::vector<T>& v) : IndexColumn(v.data(), v.size()) {}
+
+    size_t size() const noexcept { return size_; }
+    bool empty() const noexcept { return size_ == 0; }
+    T operator[](size_t i) const noexcept { return data_[i]; }
+    T back() const noexcept { return data_[size_ - 1]; }
+    const T* begin() const noexcept { return data_; }
+    const T* end() const noexcept { return empty() ? data_ : data_ + size_; }
+    std::vector<T> copy() const {
+        if (empty()) return {};
+        return std::vector<T>(begin(), end());
+    }
+
+private:
+    const T* data_;
+    size_t size_;
+};
+
 class FragmentResolver {
 public:
     FragmentResolver() = default;
@@ -54,33 +79,33 @@ public:
 
     /// The overlap index over the collapsed intervals: each interval's type (`ITYPE_*`) and its transcripts, CSR.
     /// An interval on a reference `set_ref_names` did not install is an index defect, and throws.
-    void build_overlap_index(const std::vector<std::string>& refs, const std::vector<int32_t>& starts,
-                             const std::vector<int32_t>& ends, const std::vector<int32_t>& iv_types,
-                             const std::vector<int32_t>& tset_data, const std::vector<int32_t>& tset_offsets);
+    void build_overlap_index(const std::vector<std::string>& refs, IndexColumn<int32_t> starts,
+                             IndexColumn<int32_t> ends, IndexColumn<int32_t> iv_types,
+                             IndexColumn<int32_t> tset_data, IndexColumn<int32_t> tset_offsets);
 
     /// The annotated junctions, keyed by (ref, start, end, strand), each with the transcripts holding it, CSR, and its
     /// microhomology and agreement on either side (`rigel.index.junction_microhomology`). A junction on a reference
     /// `set_ref_names` did not install is an index defect, and throws.
-    void build_sj_map(const std::vector<std::string>& refs, const std::vector<int32_t>& starts,
-                      const std::vector<int32_t>& ends, const std::vector<int32_t>& strands,
-                      const std::vector<int32_t>& tset_data, const std::vector<int32_t>& tset_offsets,
-                      const std::vector<int32_t>& microhomology_left,
-                      const std::vector<int32_t>& microhomology_right,
-                      const std::vector<uint32_t>& agreement_left, const std::vector<uint32_t>& agreement_right);
+    void build_sj_map(const std::vector<std::string>& refs, IndexColumn<int32_t> starts,
+                      IndexColumn<int32_t> ends, IndexColumn<int32_t> strands,
+                      IndexColumn<int32_t> tset_data, IndexColumn<int32_t> tset_offsets,
+                      IndexColumn<int32_t> microhomology_left,
+                      IndexColumn<int32_t> microhomology_right,
+                      IndexColumn<uint32_t> agreement_left, IndexColumn<uint32_t> agreement_right);
 
     /// Each transcript's exons, CSR: its introns, for its path through a fragment's gaps and its length.
-    void build_exon_index(const std::vector<int32_t>& offsets, const std::vector<int32_t>& starts,
-                          const std::vector<int32_t>& ends);
+    void build_exon_index(IndexColumn<int32_t> offsets, IndexColumn<int32_t> starts,
+                          IndexColumn<int32_t> ends);
 
     /// The transcript count, which sizes each scan worker's scratch.
     void set_metadata(int32_t n_transcripts);
 
     /// Each transcript's strand, looked up directly.
-    void set_transcript_strands(const std::vector<int32_t>& t_strand) { t_strand_arr_ = t_strand; }
+    void set_transcript_strands(IndexColumn<int32_t> t_strand) { t_strand_arr_ = t_strand.copy(); }
 
     /// Each transcript's synthetic nascent span (-1 = none). The spans stay out of the overlap index: `resolve` adds
     /// each annotated candidate's span to the fragment's candidates.
-    void set_nascent_parent_index(const std::vector<int32_t>& nascent_parent);
+    void set_nascent_parent_index(IndexColumn<int32_t> nascent_parent);
 
     // ── what the scan reads ────────────────────────────────────────────────────────────────────────────────────
 

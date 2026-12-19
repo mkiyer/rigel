@@ -1133,6 +1133,32 @@ def test_touching_transcripts_coalesce():
     assert (genic[0].start, genic[0].end) == (100, 300)
 
 
+@pytest.mark.parametrize(
+    "values, dtype",
+    [
+        ([2**31], np.int32),
+        ([-1], np.uint32),
+        ([2**32], np.uint32),
+        ([0.5], np.int32),
+    ],
+)
+def test_resolver_columns_reject_lossy_conversions(values, dtype):
+    from rigel.index import _index_column
+
+    with pytest.raises(IndexLoadError, match="Resolver column"):
+        _index_column(values, dtype)
+
+
+def test_resolver_column_borrows_aligned_readonly_input():
+    from rigel.index import _index_column
+
+    a = np.arange(6, dtype=np.int32)
+    a.flags.writeable = False
+    assert np.shares_memory(a, _index_column(a))
+    assert _index_column(a[::2]).flags.c_contiguous
+    assert _index_column([], np.uint32).dtype == np.uint32
+
+
 def test_the_resolver_inputs_are_the_per_run_specification():
     """The index load builds the resolver's inputs vectorised: the collapsed overlap index (one interval per distinct
     ``(ref, start, end, type)``, its distinct non-negative transcripts sorted), the junction map (each distinct
@@ -1167,8 +1193,8 @@ def test_the_resolver_inputs_are_the_per_run_specification():
     want = runs(iv, ("ref", "start", "end", "interval_type"))
     assert [tuple(x) for x in zip(*collapsed[:4])] == [k for k, _ in want]
     members = [sorted(t for t in ts if t >= 0) for _, ts in want]
-    assert collapsed[5] == list(np.cumsum([0] + [len(m) for m in members]))
-    assert collapsed[4] == [t for m in members for t in m]
+    assert collapsed[5].tolist() == list(np.cumsum([0] + [len(m) for m in members]))
+    assert collapsed[4].tolist() == [t for m in members for t in m]
     assert any(-1 in ts for _, ts in want) and any(len(m) > 1 for m in members)
 
     sj = iv.rename(columns={"interval_type": "strand"})
@@ -1177,11 +1203,17 @@ def test_the_resolver_inputs_are_the_per_run_specification():
     sj["agreement_left"] = (sj["start"] * 2_654_435_761 % 2**32).astype(np.uint32)
     sj["agreement_right"] = (sj["end"] * 40_503 % 2**32).astype(np.uint32)
     csr = _sj_csr(sj)
+    for col in (*collapsed[1:], *csr[1:8]):
+        assert col.dtype == np.int32 and col.flags.c_contiguous
+    assert csr[8].dtype == csr[9].dtype == np.uint32
     want = runs(sj, ("ref", "start", "end", "strand"))
     assert [tuple(x) for x in zip(*csr[:4])] == [k for k, _ in want]
-    assert csr[4] == [t for _, ts in want for t in sorted(ts)]
-    assert (csr[6], csr[7]) == ([k[1] % 7 for k, _ in want], [k[2] % 5 for k, _ in want])
-    assert (csr[8], csr[9]) == (
+    assert csr[4].tolist() == [t for _, ts in want for t in sorted(ts)]
+    assert (csr[6].tolist(), csr[7].tolist()) == (
+        [k[1] % 7 for k, _ in want],
+        [k[2] % 5 for k, _ in want],
+    )
+    assert (csr[8].tolist(), csr[9].tolist()) == (
         [k[1] * 2_654_435_761 % 2**32 for k, _ in want],
         [k[2] * 40_503 % 2**32 for k, _ in want],
     )

@@ -38,7 +38,7 @@ int32_t FragmentResolver::installed_ref_id(const std::string& ref, const char* b
 
 namespace {
 
-void validate_csr(const char* builder, size_t n_rows, const std::vector<int32_t>& offsets, size_t data_size) {
+void validate_csr(const char* builder, size_t n_rows, IndexColumn<int32_t> offsets, size_t data_size) {
     if (offsets.size() != n_rows + 1)
         throw std::invalid_argument(std::string(builder) + ": offsets length (" + std::to_string(offsets.size()) +
                                     ") must be n + 1 (" + std::to_string(n_rows + 1) + ")");
@@ -57,10 +57,10 @@ void validate_csr(const char* builder, size_t n_rows, const std::vector<int32_t>
 
 }  // namespace
 
-void FragmentResolver::build_overlap_index(const std::vector<std::string>& refs, const std::vector<int32_t>& starts,
-                                           const std::vector<int32_t>& ends, const std::vector<int32_t>& iv_types,
-                                           const std::vector<int32_t>& tset_data,
-                                           const std::vector<int32_t>& tset_offsets) {
+void FragmentResolver::build_overlap_index(const std::vector<std::string>& refs, IndexColumn<int32_t> starts,
+                                           IndexColumn<int32_t> ends, IndexColumn<int32_t> iv_types,
+                                           IndexColumn<int32_t> tset_data,
+                                           IndexColumn<int32_t> tset_offsets) {
     const size_t n = refs.size();
     if (starts.size() != n || ends.size() != n || iv_types.size() != n)
         throw std::invalid_argument("build_overlap_index: refs, starts, ends and iv_types must have equal length");
@@ -85,8 +85,8 @@ void FragmentResolver::build_overlap_index(const std::vector<std::string>& refs,
 
     std::vector<int8_t> new_iv_type(n);
     for (size_t i = 0; i < n; ++i) new_iv_type[i] = static_cast<int8_t>(iv_types[i]);
-    std::vector<int32_t> new_t_set_data = tset_data;
-    std::vector<int32_t> new_t_set_offsets = tset_offsets;
+    std::vector<int32_t> new_t_set_data = tset_data.copy();
+    std::vector<int32_t> new_t_set_offsets = tset_offsets.copy();
 
     std::unique_ptr<cgranges_t, decltype(&cr_destroy)> new_cr(cr_init(), &cr_destroy);
     if (!new_cr) throw std::bad_alloc();
@@ -101,13 +101,13 @@ void FragmentResolver::build_overlap_index(const std::vector<std::string>& refs,
     t_set_offsets_.swap(new_t_set_offsets);
 }
 
-void FragmentResolver::build_sj_map(const std::vector<std::string>& refs, const std::vector<int32_t>& starts,
-                                    const std::vector<int32_t>& ends, const std::vector<int32_t>& strands,
-                                    const std::vector<int32_t>& tset_data, const std::vector<int32_t>& tset_offsets,
-                                    const std::vector<int32_t>& microhomology_left,
-                                    const std::vector<int32_t>& microhomology_right,
-                                    const std::vector<uint32_t>& agreement_left,
-                                    const std::vector<uint32_t>& agreement_right) {
+void FragmentResolver::build_sj_map(const std::vector<std::string>& refs, IndexColumn<int32_t> starts,
+                                    IndexColumn<int32_t> ends, IndexColumn<int32_t> strands,
+                                    IndexColumn<int32_t> tset_data, IndexColumn<int32_t> tset_offsets,
+                                    IndexColumn<int32_t> microhomology_left,
+                                    IndexColumn<int32_t> microhomology_right,
+                                    IndexColumn<uint32_t> agreement_left,
+                                    IndexColumn<uint32_t> agreement_right) {
     const size_t n = refs.size();
     if (starts.size() != n || ends.size() != n || strands.size() != n || microhomology_left.size() != n ||
         microhomology_right.size() != n || agreement_left.size() != n || agreement_right.size() != n)
@@ -134,7 +134,7 @@ void FragmentResolver::build_sj_map(const std::vector<std::string>& refs, const 
 
     std::unordered_map<SJKey, SJEntry, SJKeyHash> new_sj_map;
     new_sj_map.reserve(n);
-    std::vector<int32_t> new_sj_map_data = tset_data;
+    std::vector<int32_t> new_sj_map_data = tset_data.copy();
     for (size_t i = 0; i < n; ++i) {
         const SJKey key{ref_ids[i], starts[i], ends[i], strands[i]};
         new_sj_map[key] = {tset_offsets[i],
@@ -148,8 +148,8 @@ void FragmentResolver::build_sj_map(const std::vector<std::string>& refs, const 
     sj_map_data_.swap(new_sj_map_data);
 }
 
-void FragmentResolver::build_exon_index(const std::vector<int32_t>& offsets, const std::vector<int32_t>& starts,
-                                        const std::vector<int32_t>& ends) {
+void FragmentResolver::build_exon_index(IndexColumn<int32_t> offsets, IndexColumn<int32_t> starts,
+                                        IndexColumn<int32_t> ends) {
     if (starts.size() != ends.size())
         throw std::invalid_argument("build_exon_index: starts and ends must have equal length");
     if (offsets.empty()) {
@@ -167,9 +167,9 @@ void FragmentResolver::build_exon_index(const std::vector<int32_t>& offsets, con
         if (starts[i] > ends[i])
             throw std::invalid_argument("build_exon_index: exon start exceeds end at index " + std::to_string(i));
     }
-    std::vector<int32_t> new_offsets = offsets;
-    std::vector<int32_t> new_starts = starts;
-    std::vector<int32_t> new_ends = ends;
+    std::vector<int32_t> new_offsets = offsets.copy();
+    std::vector<int32_t> new_starts = starts.copy();
+    std::vector<int32_t> new_ends = ends.copy();
     exon_offsets_.swap(new_offsets);
     exon_starts_.swap(new_starts);
     exon_ends_.swap(new_ends);
@@ -202,7 +202,7 @@ void FragmentResolver::set_metadata(int32_t n_transcripts) {
     metadata_set_ = true;
 }
 
-void FragmentResolver::set_nascent_parent_index(const std::vector<int32_t>& nascent_parent) {
+void FragmentResolver::set_nascent_parent_index(IndexColumn<int32_t> nascent_parent) {
     for (int32_t p : nascent_parent) {
         if (p < -1) {
             throw std::invalid_argument("set_nascent_parent_index: invalid parent index " + std::to_string(p));
@@ -212,7 +212,7 @@ void FragmentResolver::set_nascent_parent_index(const std::vector<int32_t>& nasc
                                         " >= n_transcripts (" + std::to_string(n_transcripts_) + ")");
         }
     }
-    nascent_parent_ = nascent_parent;
+    nascent_parent_ = nascent_parent.copy();
 }
 
 int32_t FragmentResolver::ref_id(const char* name) const {
