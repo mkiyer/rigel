@@ -169,8 +169,11 @@ class CountComparison:
         for gene, label in zip(self.genes, tx, strict=True):
             profiles[gene].add(label)
         groups: dict[frozenset[str], str] = {}
-        genes = {g: groups.setdefault(frozenset(seq), g) for g, seq in profiles.items()}
-        return SequenceGroups(tx, pd.Series(genes))
+        # Keep the ledger's first-seen order and string dtype. Inferring an index
+        # from dict keys can turn a pandas string index into an object index.
+        genes = pd.Index(self.genes.unique(), name="gene_id")
+        gene_labels = [groups.setdefault(frozenset(profiles[g]), g) for g in genes]
+        return SequenceGroups(tx, pd.Series(gene_labels, index=genes))
 
     def _paired(self, estimate: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
         ids = _ids(estimate["transcript_id"], "Estimate")

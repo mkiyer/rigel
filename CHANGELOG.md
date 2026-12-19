@@ -59,7 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   including unexpressed and omitted targets. It reports how much transcript error cancels within each gene.
   Optional RSEM and featureCounts inputs provide an additional transcript workflow and a gene counter.
   With `--transcriptome` it also scores groups of identical transcript sequences and genes with identical
-  transcript sequence sets alongside the original errors.
+  transcript sequence sets alongside the original errors. The scorer preserves the gene index
+  type across pandas versions, including when a gene has no estimates.
 - `scripts/design/paired_bounds.py` tests whether alternative labels for identical transcript sequences
   can reverse a comparison. It also bounds the change from a matched baseline using one allocation for
   both tools and both libraries.
