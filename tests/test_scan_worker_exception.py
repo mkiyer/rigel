@@ -61,14 +61,14 @@ def test_worker_exception_propagates_to_python(tmp_path, n_workers):
         native_scanner = pipeline._native_scanner
 
         class Recording:
-            def __init__(self, scanner):
-                self.scanner = scanner
+            def __init__(self, *args, **kwargs):
+                self.scanner = native_scanner(*args, **kwargs)
 
             def scan(self, *args, **kwargs):
                 print(f"native scan n_workers={{kwargs['n_workers']}}", file=sys.stderr, flush=True)
                 return self.scanner.scan(*args, **kwargs)
 
-        pipeline._native_scanner = lambda index, scan: Recording(native_scanner(index, scan))
+        pipeline._native_scanner = Recording
         index = TranscriptIndex.load({str(index_dir)!r})
         # a limit above the 70,100-bp molecule, so the pair is a hit and the buffer, not the length rule, refuses it
         scan = BamScanConfig(
