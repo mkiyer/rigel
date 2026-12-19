@@ -8,6 +8,11 @@ run prices one config value. The report, per stratum and tagged in scope or defe
 fragments, the composition per axis, the library gDNA fraction, the signed per-object error histogram, the
 conditions ranked worst first (take the worst in-scope row) with each one's chance floor, and a per-condition table.
 
+The release score counts one observation per region-contained fragment or unspliced boundary crossing.
+A fragment can cross several boundaries. The separate boundary fragment diagnostic scores the estimate
+and the oracle converted at the pooled mass per crossing against the gDNA partition's own conserved mass.
+It has no incidence-based chance correction and does not change the ranking.
+
 The chance floor is the per-object Σ|Δ| a calibration would still score if it knew every object's true gDNA share and
 nothing else. Within one object and one genome strand, and among unspliced fragments, calibration sees counts only, so
 which of them are gDNA is a binomial draw at the true share; spliced fragments are certain RNA and carry none. The
@@ -71,7 +76,7 @@ from rigel.calibration.region_arrays import RegionArrays  # noqa: E402
 from rigel.calibration.substrate import CalibrationSubstrate  # noqa: E402
 from rigel.config import PipelineConfig  # noqa: E402
 from rigel.index import TranscriptIndex  # noqa: E402
-from _scan_cache import calibration_inputs, read_scan_cache  # noqa: E402
+from _scan_cache import calibration_inputs, read_panel_cache  # noqa: E402
 from _oracle import OracleTruth  # noqa: E402
 
 #: The two axes ``CalibrationResult`` deconvolves; the sj axis is certified RNA and is never split.
@@ -161,11 +166,39 @@ def score_axis_row(p_arm, o_arm, axis: str, cells: tuple[np.ndarray, np.ndarray]
     return row
 
 
+def boundary_fragment_scores(p_arm, o_arm, total_mass, gdna_mass) -> dict:
+    """Separate the error of the pooled crossing conversion from the error of estimating composition.
+
+    P and O both price a crossing at the population mean for that boundary. The origin-split
+    accumulator knows how much mass gDNA actually contributed there. Even exact crossing counts
+    can disagree with that mass when DNA and RNA fragments span different numbers of boundaries.
+    """
+    total = np.asarray(total_mass, np.float64)
+    actual = np.asarray(gdna_mass, np.float64)
+    unit = np.asarray(p_arm.boundary_mass_per_crossing, np.float64)
+    if total.ndim != 1 or actual.shape != total.shape or unit.shape != total.shape:
+        raise ValueError("Boundary fragment masses must share the same object axis")
+    if not (np.isfinite(total).all() and np.isfinite(actual).all() and np.isfinite(unit).all()):
+        raise ValueError("Nonfinite boundary fragment mass")
+    exceeds = (actual > total) & ~np.isclose(actual, total, rtol=1e-9, atol=1e-6)
+    if np.any(total < 0) or np.any(actual < 0) or np.any(exceeds):
+        raise ValueError("Invalid gDNA boundary fragment mass")
+
+    def score(arm):
+        g = np.asarray(arm.count_gdna_boundary, np.float64) * unit
+        # The certified spliced crossings have their own mass per crossing and no DNA to estimate.
+        r = arm._rna_unspliced_boundary() * unit
+        # The all-fragment and DNA-only accumulators round independently.
+        return dataclasses.asdict(OA.score_axis(g, r, actual, np.maximum(total - actual, 0.0)))
+
+    return {"true_gdna": float(actual.sum()), "estimate": score(p_arm), "pooled_oracle": score(o_arm)}
+
+
 def measure_condition(index, region_arrays, pipeline_config, suite: Path, oracle_cache: Path,
                       condition: str) -> dict:
     """calibrate once, build P and O, gate them, and score. One JSON-able row."""
     start = time.perf_counter()
-    cache = read_scan_cache(Path(suite) / "scan_cache" / condition, index)
+    cache = read_panel_cache(suite, condition, index)
     lift: dict = {}
     kw = calibration_inputs(cache, index, lift_out=lift)
     # the drained frame: P, the substrate and the oracle's full side all read this payload, never `cache.payload`
@@ -173,7 +206,8 @@ def measure_condition(index, region_arrays, pipeline_config, suite: Path, oracle
     p_arm = calibrate(config=pipeline_config.calibration, **kw)
 
     # the cached parts are drained by replaying the whole's choices, and sum-to-full validates that lift
-    oracle = OracleTruth.from_cached_parts(payload, OA.oracle_parts(oracle_cache, condition, index), lift)
+    parts = OA.oracle_parts(oracle_cache, condition, index, parent=cache)
+    oracle = OracleTruth.from_cached_parts(payload, parts, lift)
     override = oracle.override_masses(region_arrays)
     check_override_fields(override)
     o_arm = dataclasses.replace(p_arm, **override)
@@ -198,6 +232,9 @@ def measure_condition(index, region_arrays, pipeline_config, suite: Path, oracle
         "library_f_gdna_P": OA.library_f_gdna(p_arm),
         "library_f_gdna_O": OA.library_f_gdna(o_arm),
         "axes": {axis: score_axis_row(p_arm, o_arm, axis, cells[axis]) for axis in AXES},
+        "boundary_fragments": boundary_fragment_scores(
+            p_arm, o_arm, substrate.boundary_unspliced.mass, gdna_part.boundary_unspliced.mass
+        ),
     }
     # ── the pool ledger, in fragments ──
     truth = pool_ledger(Path(suite) / condition)
@@ -206,7 +243,7 @@ def measure_condition(index, region_arrays, pipeline_config, suite: Path, oracle
         "true_annotated": truth["annotated"],
         "true_nascent": truth["nascent"],
         "true_rna": truth["annotated"] + truth["nascent"],
-        # conserved fragment counts (each axis converted by its population's mass per crossing), not incidences
+        # Both arms use the pooled mass per crossing. See boundary_fragments for the origin-specific comparison.
         "P_gdna": p_arm.library_gdna_fragments,
         "P_rna": p_arm.library_rna_fragments,
         "O_gdna": o_arm.library_gdna_fragments,
@@ -340,12 +377,26 @@ def _print_histograms(rows: list[dict], selections) -> None:
                   f"{sum(r['axes'][axis]['abs_err'] for r in sub):>15,.0f}")
 
 
+def _print_boundary_fragments(rows: list[dict]) -> None:
+    """Print the auxiliary comparison only for reports that contain the origin-specific masses."""
+    if not any("boundary_fragments" in row for row in rows):
+        return
+    print()
+    print("  UNSPLICED BOUNDARIES IN CONSERVED FRAGMENT MASS — absolute error against origin-specific mass")
+    print("     Both P and O use pooled mass per crossing. O has exact crossing counts. No chance correction.")
+    print(f"    {'condition':<44} {'true gDNA':>14} {'P error':>14} {'O error':>14}")
+    for row in rows:
+        if (b := row.get("boundary_fragments")) is not None:
+            print(f"    {row['condition']:<44} {b['true_gdna']:>14,.1f} "
+                  f"{b['estimate']['abs_err']:>14,.1f} {b['pooled_oracle']['abs_err']:>14,.1f}")
+
+
 def _print_ranking(rows: list[dict]) -> None:
     """④: the conditions ranked by total Σ|Δ|, worst first, with the worst in-scope one named."""
     print()
-    print("  ④ ⭐⭐⭐ SCENARIOS RANKED BY TOTAL Σ|Δ| IN FRAGMENTS (region + boundary) — worst first.")
-    print("     ⛔ The scope tag is the ranking. The worst row overall is the DEFERRED stratum every")
-    print("        time; take the worst IN-SCOPE row instead.")
+    print("  ④ ⭐⭐⭐ SCENARIOS RANKED BY TOTAL Σ|Δ| IN OBJECT INCIDENCES — worst first.")
+    print("     A contained fragment counts once. A crossing fragment counts at each boundary.")
+    print("     Evaluate the in-scope rows separately from the deferred stratum.")
     print("     `chance` is the Σ|Δ| a calibration that knew every object's true share would still score;")
     print("     `above %` is Σ|Δ| TOTAL less chance, as a share of the library's true gDNA (n/a at none).")
     print(f"    {'#':>3} {'condition':<44} {'scope':<9} {'Σ|Δ| region':>13} {'Σ|Δ| bnd':>13} "
@@ -367,7 +418,7 @@ def _print_ranking(rows: list[dict]) -> None:
     if in_scope:
         w = in_scope[0]
         print(f"    ⭐ WORST IN-SCOPE: {w['condition']}  "
-              f"Σ|Δ| = {w['axes']['region']['abs_err'] + w['axes']['boundary']['abs_err']:,.0f} fragments")
+              f"Σ|Δ| = {w['axes']['region']['abs_err'] + w['axes']['boundary']['abs_err']:,.0f} incidences")
 
 
 def _print_per_condition(rows: list[dict]) -> None:
@@ -391,6 +442,7 @@ def report(rows: list[dict]) -> None:
     _print_gates(rows)
     _print_pool_ledger(rows, selections)
     _print_composition(selections)
+    _print_boundary_fragments(rows)
     _print_library_fraction(selections)
     _print_histograms(rows, selections)
     _print_ranking(rows)

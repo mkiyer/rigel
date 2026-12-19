@@ -71,6 +71,11 @@ fragment file against the digest its JSON holds, and refuses two records with di
 name held twice, different read names, or one read name with two sources. ``--report`` prints the tables per stratum
 and rung (``g00``, contaminated), each summed over its conditions and never across strata.
 
+Record both arms with this instrument before pairing. The BAM name and SHA-256 must agree within a condition, as
+must the source totals missing from the BAM. Each arm records a digest of Rigel's Python and native code, separate
+from the version string. The two arms may use different builds. Within either arm keep one build and one set of
+settings across the panel. The report command can still display older pair files without these digests.
+
 A record holds every read pair of its condition (a 10 M-fragment condition writes about 140 MB): it is bulk, deleted
 once paired; the pair's JSON lines are the receipt. Recording takes about two and a half times ``quant_accuracy.py``'s
 run of the same condition (the annotated BAM, and one pass over it for the read names); pairing takes under a minute.
@@ -679,7 +684,11 @@ def record_bam(arm: str, bam: Path, index, pipeline_config, work_dir: Path, summ
     from rigel.splice import NUM_SPLICE_STRAND_COLS
 
     qa = sibling("quant_accuracy.py")
-    bam_name = Path(bam).name
+    bam = Path(bam)
+    bam_name = bam.name
+    revision = _file_revision(bam)
+    bam_sha256 = _sha256(bam)
+    build_sha256 = _build_sha256()
     work_dir.mkdir(parents=True, exist_ok=True)
     annotated = work_dir / f".{condition}.{os.getpid()}.annotated.bam"
     start = time.perf_counter()
@@ -692,6 +701,8 @@ def record_bam(arm: str, bam: Path, index, pipeline_config, work_dir: Path, summ
     finally:
         restore()
         annotated.unlink(missing_ok=True)
+    if _file_revision(bam) != revision:
+        raise SystemExit(f"⛔ {condition}: input BAM changed while recording")
     if fired["n"] == 0:
         raise RuntimeError(f"{condition} [{qa_arm}]: the arm's wrapper never ran, so the record is the shipped run's")
     if qa_arm == "no_capture":
@@ -726,6 +737,8 @@ def record_bam(arm: str, bam: Path, index, pipeline_config, work_dir: Path, summ
     row = {
         **qa.row_stamp(arm, condition, pipeline_config, bam_name),
         "qa_arm": qa_arm,
+        "bam_sha256": bam_sha256,
+        "build_sha256": build_sha256,
         "seconds": time.perf_counter() - start,
         "stratum": list(stratum(condition)),
         "scope": scope(stratum(condition)),
@@ -756,6 +769,43 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _file_revision(path: Path) -> tuple:
+    stat = path.stat()
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+def _build_sha256() -> str:
+    """Identify the installed Rigel Python sources and native extensions even for two builds of one version."""
+    import rigel
+    from rigel import _bam_impl, _em_impl, _resolve_impl, _scoring_impl, _solve_impl
+
+    root = Path(rigel.__file__).parent
+    files = {str(path.relative_to(root)): _sha256(path) for path in root.rglob("*.py")}
+    for module in (_bam_impl, _em_impl, _resolve_impl, _scoring_impl, _solve_impl):
+        path = Path(module.__file__)
+        files[path.name] = _sha256(path)
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
+def _check_identity(a: dict, b: dict, *, legacy_report: bool = False) -> None:
+    """Historical pair tables can still be printed, but a new join must be verifiable."""
+    keys = ("bam_sha256", "build_sha256")
+    if legacy_report and not any(k in arm for arm in (a, b) for k in keys):
+        return
+    for arm in (a, b):
+        for k in keys:
+            value = arm.get(k)
+            if not isinstance(value, str) or len(value) != 64 or not all(c in "0123456789abcdef" for c in value):
+                raise SystemExit(f"⛔ missing or invalid {k}. Re-record the arm before pairing.")
+    if a["bam_sha256"] != b["bam_sha256"]:
+        raise SystemExit(f"⛔ {a['condition']}: different BAM bytes for {a['bam']}")
+
+
+def _check_conditions(names: list[str]) -> None:
+    if not names or len(set(names)) != len(names):
+        raise SystemExit("⛔ expected one or more distinct conditions, each recorded and scored once")
+
+
 def write_record(out: Path, condition: str, arrays: dict, row: dict) -> None:
     """``<out>/<condition>.npz`` (an accepted record's arrays) and ``<out>/<condition>.json`` (its row, with the
     arrays' digest); a refused record writes only its row, and removes an earlier record's arrays."""
@@ -782,6 +832,8 @@ def load_record(rec_dir: Path, condition: str) -> dict:
     meta = json.loads((rec_dir / f"{condition}.json").read_text())
     if not meta.get("accepted"):
         raise SystemExit(f"⛔ {rec_dir / condition}: the record was refused ({meta.get('checks')})")
+    if meta.get("condition") != condition or meta.get("fragments_file") != f"{condition}.npz":
+        raise SystemExit(f"⛔ {rec_dir / condition}: condition or fragment filename differs from its record")
     npz = rec_dir / meta["fragments_file"]
     if _sha256(npz) != meta["fragments_sha256"]:
         raise SystemExit(f"⛔ {npz}: its digest is not the one its record holds; it was written by another run")
@@ -791,7 +843,7 @@ def load_record(rec_dir: Path, condition: str) -> dict:
 
 def _stamp(meta: dict) -> dict:
     return {k: meta.get(k) for k in ("arm", "qa_arm", "condition", "bam", "settings", "message_policy", "em_seed",
-                                     "assignment_mode", "revision")}
+                                     "assignment_mode", "revision", "bam_sha256", "build_sha256")}
 
 
 def pair_records(a: dict, b: dict) -> dict:
@@ -800,11 +852,13 @@ def pair_records(a: dict, b: dict) -> dict:
     Refused (``SystemExit``) unless both were accepted, they read one input, every read name is held once, the two
     hold the same read names, and each name has one source."""
     ma, mb = a["meta"], b["meta"]
+    _check_identity(ma, mb)
     checks = {
         "a_accepted": bool(ma.get("accepted")),
         "b_accepted": bool(mb.get("accepted")),
         "same_condition": ma["condition"] == mb["condition"],
         "same_input": ma["bam"] == mb["bam"],
+        "same_origin_totals": ma.get("truth") == mb.get("truth") and ma["not_in_bam"] == mb["not_in_bam"],
         "a_read_names_unique": bool(np.unique(a["key"]).size == a["key"].size),
         "b_read_names_unique": bool(np.unique(b["key"]).size == b["key"].size),
     }
@@ -865,10 +919,10 @@ def pair_records(a: dict, b: dict) -> dict:
 
 def _varies(ma: dict, mb: dict) -> dict:
     """What differs between the two arms' stamps: the settings either sets (the other's value or the shipped one),
-    the ``quant_accuracy.py`` arm, and the revision."""
+    the ``quant_accuracy.py`` arm, the revision and the package digest."""
     sa, sb = ma.get("settings") or {}, mb.get("settings") or {}
     out = {k: [sa.get(k), sb.get(k)] for k in sorted(set(sa) | set(sb)) if sa.get(k) != sb.get(k)}
-    for k in ("qa_arm", "revision"):
+    for k in ("qa_arm", "revision", "build_sha256"):
         if ma.get(k) != mb.get(k):
             out[k] = [ma.get(k), mb.get(k)]
     return out
@@ -892,6 +946,7 @@ def pair_dirs(dir_a: Path, dir_b: Path, conditions=None) -> list[dict]:
             raise SystemExit(f"⛔ the two records hold different conditions (only A: {sorted(set(ca) - set(cb))}; "
                              f"only B: {sorted(set(cb) - set(ca))}); name them with --conditions")
         names = ca
+    _check_conditions(names)
     rows = []
     for c in names:
         row = pair_records(load_record(dir_a, c), load_record(dir_b, c))
@@ -899,6 +954,7 @@ def pair_dirs(dir_a: Path, dir_b: Path, conditions=None) -> list[dict]:
         delta = "—" if row["delta"] is None else f"{row['delta']['brier']:+,.1f}"
         print(f"  {c}: both {sum(row['sets']['both'].values()):,}; Brier {_fmt(row['common']['a'], 'brier')} → "
               f"{_fmt(row['common']['b'], 'brier')} (Δ {delta})", flush=True)
+    check_pair_file(rows)
     return rows
 
 
@@ -1051,15 +1107,26 @@ def _header_lines(rows) -> list[str]:
     lines = [f"A = {rows[0]['arms']['a']}: --set {st['a']['settings']} · revision {st['a']['revision']}",
              f"B = {rows[0]['arms']['b']}: --set {st['b']['settings']} · revision {st['b']['revision']}",
              f"input {st['a']['bam']} · varies {rows[0]['varies'] or 'nothing'} · {len(rows)} conditions"]
+    if "bam_sha256" not in st["a"]:
+        lines.append("Historical pair file without BAM and package digests")
     return lines
 
 
 def check_pair_file(rows: list[dict]) -> None:
-    """Refuse a pair file that mixes pairs: every row joins the same two arms on one input."""
-    sig = {(r["arms"]["a"], r["arms"]["b"], r["stamps"]["a"]["bam"],
-            json.dumps(r["varies"], sort_keys=True)) for r in rows}
-    if len(sig) != 1:
-        raise SystemExit(f"⛔ the rows join different arms or inputs: {sorted(sig)}")
+    """Every row must describe the same experiment, once for each distinct condition."""
+    _check_conditions([r["condition"] for r in rows])
+    signatures = set()
+    for row in rows:
+        a, b = row["stamps"]["a"], row["stamps"]["b"]
+        _check_identity(a, b, legacy_report=True)
+        if (a["condition"] != row["condition"] or b["condition"] != row["condition"]
+                or a["bam"] != b["bam"] or a["arm"] != row["arms"]["a"] or b["arm"] != row["arms"]["b"]):
+            raise SystemExit(f"⛔ mismatched arm, condition or input stamps for {row['condition']}")
+        # The common settings matter too. An unchanged difference can hide a change to both arms.
+        arms = [{k: v for k, v in stamp.items() if k not in ("condition", "bam_sha256")} for stamp in (a, b)]
+        signatures.add(json.dumps([arms, row["varies"]], sort_keys=True))
+    if len(signatures) != 1:
+        raise SystemExit("⛔ the rows join different arms, inputs, builds or settings")
 
 
 def report(rows: list[dict], markdown: Path | None = None) -> None:
@@ -1264,6 +1331,7 @@ def _toy_records():
         m = rng.dirichlet(np.ones(len(EM_CLASSES)), size=6)
         meta = {"accepted": True, "condition": "gdna_g50_ss_0.99_nascent_mid_capture_on", "bam": ORACLE_BAM,
                 "arm": arm, "settings": {"em.assignment_mode": "fractional"}, "revision": "r", "closure": {},
+                "bam_sha256": "0" * 64, "build_sha256": "1" * 64,
                 "not_in_bam": {k: 0 for k in KINDS}}
         return {"meta": meta, "key": key.copy(), "kind": kind.copy(), "status": np.zeros(6, np.int8), "mass": m}
 
@@ -1366,6 +1434,9 @@ def _record(args) -> int:
 
     cfg = protocol_config(args.settings)
     names = panel_conditions(args.suite, args.conditions)
+    _check_conditions(names)
+    if args.jobs < 1:
+        raise SystemExit("⛔ --jobs must be positive")
     label = args.label or args.out.name
     qa_arm = args.arm or "base"
     if args.jobs > 1 and len(names) > 1:

@@ -253,6 +253,16 @@ def _calibrate_and_prior(payload, strand_model, buffer, stats, index, ra, pipeli
     return cal, multi_loci, priors
 
 
+def _drain_summary(oracle: OracleTruth, n_held: int) -> dict:
+    """Keep each bank in its native units. The old mixed-unit scalar cannot be converted."""
+    return {
+        "n_held": n_held,
+        "n_ambiguous": int(oracle.n_ambiguous),
+        "gdna_spliced_deposits": oracle.gdna_spliced_leak,
+        "gdna_spliced_mass": oracle.gdna_spliced_mass,
+    }
+
+
 def measure_condition(bam, index, pipeline_config, work_dir, tag, *, oracle_cache=None) -> ConditionResult:
     """Scan once, drain to the production frame, build P / O / S."""
     start = time.perf_counter()
@@ -282,16 +292,6 @@ def measure_condition(bam, index, pipeline_config, work_dir, tag, *, oracle_cach
         f: bool(np.array_equal(getattr(noop, f), getattr(p_arm, f))) for f in PRIOR_FIELDS
     }
 
-    # ``gdna_spliced_leak`` is ``None`` only when nothing was held
-    drain: dict = {
-        "n_held": n_held,
-        "n_ambiguous": int(oracle.n_ambiguous),
-        "gdna_spliced_leak": (
-            None if oracle.gdna_spliced_leak is None
-            else int(sum(oracle.gdna_spliced_leak.values()))
-        ),
-    }
-
     g = float(np.asarray(oracle.parts["gdna"].region_start_count, np.int64).sum())
     r = float(
         np.asarray(oracle.parts["annotated"].region_start_count, np.int64).sum()
@@ -302,7 +302,7 @@ def measure_condition(bam, index, pipeline_config, work_dir, tag, *, oracle_cach
         n_loci=len(multi_loci),
         priors={"P": p_arm, "O": o_arm, "S": s_arm},
         noop_identical=noop_identical,
-        drain=drain,
+        drain=_drain_summary(oracle, n_held),
         library={
             "true_gdna_fragments": g,
             "true_rna_fragments": r,
@@ -382,13 +382,13 @@ def _print_drained_frame(rows: list[dict]) -> None:
     print("  ③ THE DRAINED FRAME — the lift's attribution bound, and production's certified-RNA leak")
     d = [r["drain"] for r in rows]
     amb, held = sum(x["n_ambiguous"] for x in d), sum(x["n_held"] for x in d)
-    leak = sum(x["gdna_spliced_leak"] or 0 for x in d)
-    n_leak = sum(1 for x in d if (x["gdna_spliced_leak"] or 0) > 0)
+    if any("gdna_spliced_mass" not in x for x in d):
+        raise ValueError("Regenerate the prior report to measure spliced DNA in fragments.")
+    mass = [x["gdna_spliced_mass"] or 0.0 for x in d]
     print(f"     {held:,} held fragments drained at the production seed; lift ambiguity "
           f"{amb:,} ({amb / max(held, 1):.2%}) bounds the per-origin truth attribution.")
-    print(f"     ⚠ the drain deposited {leak:,} spliced records into the gdna partition on "
-          f"{n_leak}/{len(d)} conditions — production behaviour, RECORDED "
-          "(issue #17), never an oracle refusal.")
+    print(f"     The drain assigned {sum(mass):,.3f} true DNA fragments to spliced paths across "
+          f"{sum(x > 0 for x in mass)}/{len(d)} conditions (issue #17).")
 
 
 def _print_per_condition(rows: list[dict]) -> None:

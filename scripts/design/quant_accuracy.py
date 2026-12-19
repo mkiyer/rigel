@@ -80,7 +80,7 @@ from _shared import (  # noqa: E402
 import rigel.calibration.priors as PRIORS  # noqa: E402
 from rigel.index import TranscriptIndex  # noqa: E402
 from rigel.pipeline import run_pipeline  # noqa: E402
-from _scan_cache import ScanCacheKeyError, read_scan_cache  # noqa: E402
+from _scan_cache import ScanCacheKeyError, file_digest, read_panel_cache, transcript_model_digest  # noqa: E402
 
 #: ``oracle_alloc_seed`` hands the EM the true relative abundances as allocation weights and keeps the shipped
 #: coverage seed. It is no headroom claim: truth-derived weights also hand over the true support (a zero weight is
@@ -122,6 +122,9 @@ _ARM_FIELDS = {
     "oracle": ("gdna_count", "fragment_count", "gdna_eff_len"),
 }
 
+# Only these arms load the origin partitions. The ruler and allocation arms read other simulator truth.
+ORACLE_CACHE_ARMS = frozenset(_ARM_FIELDS).difference(_TRUTH_FREE_ARMS)
+
 
 # ── the injection ────────────────────────────────────────────────────────────────────────────────
 
@@ -135,14 +138,14 @@ def load_oracle(index, pipeline_config, suite: Path, cache_root: Path, tag: str)
     """
     scan = pipeline_config.scan
     try:
-        full = read_scan_cache(Path(suite) / "scan_cache" / tag, index, scan).payload
-        parts = sibling("_oracle_arms.py").oracle_parts(cache_root, tag, index, scan=scan)
+        cache = read_panel_cache(suite, tag, index, scan)
+        parts = sibling("_oracle_arms.py").oracle_parts(cache_root, tag, index, scan=scan, parent=cache)
     except (FileNotFoundError, KeyError, ScanCacheKeyError) as exc:
         raise SystemExit(
             f"⛔ {tag}: no valid scan or oracle cache ({exc}). Build both first with "
             "panel.py cache; this script refuses to invent a truth."
         ) from exc
-    return OracleTruth.from_parts(full, parts)
+    return OracleTruth.from_parts(cache.payload, parts)
 
 
 def install_arm(arm: str, oracle: OracleTruth | None):
@@ -482,9 +485,8 @@ def anchor_capture_factor(factor, probed_frac, plain_length) -> np.ndarray:
 def capture_truth_factor(suite: Path, index, condition: str) -> np.ndarray:
     """``float64[n_transcripts]``: the anchored capture factor on the index's axis for the condition's capture label.
 
-    It depends on the capture config, the probe file, the simulated fragment-length law and the annotation, never
-    on the condition, so it is computed once per label and cached at
-    ``<suite>/oracle_cache/capture_truth_<label>.npz`` under a key over all four; a mismatched key is recomputed.
+    Its cache key includes probe and genome contents, masks, the simulated fragment-length law and the complete
+    transcript geometry. Two transcripts with the same ID and length can intersect different probes.
     Computing it integrates the sampler over every fragment length and takes minutes."""
     import hashlib
 
@@ -492,15 +494,23 @@ def capture_truth_factor(suite: Path, index, condition: str) -> np.ndarray:
     manifest = json.loads((Path(suite) / "manifest.json").read_text())
     capture = capture_config(manifest, condition)
     probes = capture.get("probes")
+    index_dir = Path(index.index_dir)
     key_parts = {
         "capture": capture,
-        "probes_sha": hashlib.sha256(Path(probes).read_bytes()).hexdigest() if probes else None,
+        "probes_digest": file_digest(probes) if probes else None,
+        "genome_digest": file_digest(manifest["genome"]),
+        "genomic_refs": manifest.get("gdna", {}).get("genomic_refs"),
+        "models": transcript_model_digest(index),
+        "aliases": file_digest(index_dir / "transcript_aliases.feather"),
+        "ref_lengths": file_digest(index_dir / "ref_lengths.feather"),
         "fl": {k: manifest["simulation"][k] for k in ("frag_mean", "frag_std", "frag_min", "frag_max")},
         "t_id": [str(x) for x in index.t_df["t_id"]],
         "length": [int(x) for x in index.t_df["length"]],
     }
     key = hashlib.sha256(json.dumps(key_parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
-    path = Path(suite) / "oracle_cache" / f"capture_truth_{label}.npz"
+    # Keep the familiar filenames for the two standard settings. Never interpolate user labels into paths.
+    suffix = label if label in ("on", "off") else key
+    path = Path(suite) / "oracle_cache" / f"capture_truth_{suffix}.npz"
     if path.exists():
         with np.load(path) as z:
             if str(z["key"]) == key:
@@ -691,7 +701,7 @@ def install_condition_arm(arm: str, suite: Path, index, condition: str, pipeline
     if arm == "no_capture":
         return install_no_capture()
     oracle = None
-    if arm != "base":
+    if arm in ORACLE_CACHE_ARMS:
         if oracle_cache is None:
             raise SystemExit(f"⛔ arm {arm!r} needs --oracle-cache")
         oracle = load_oracle(index, pipeline_config, suite, oracle_cache, condition)

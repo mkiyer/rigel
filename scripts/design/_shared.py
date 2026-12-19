@@ -123,8 +123,10 @@ def strandedness(cond: str) -> str:
 
 
 def stratum(cond: str) -> tuple[str, str]:
-    """The panel's two axes: the strand half (or the specificity it is apart at) and capture."""
-    return (strandedness(cond), "capture ON" if "capture_on" in cond else "capture OFF")
+    """Keep named probe designs and unspecified capture apart from the two release settings."""
+    label = capture_label(cond)
+    name = {"on": "ON", "off": "OFF", "": "unspecified"}.get(label, f"panel {label}")
+    return (strandedness(cond), f"capture {name}")
 
 
 def strata(conds) -> list[tuple[str, str]]:
@@ -170,13 +172,36 @@ def pool_ledger(condition_dir: Path) -> dict:
 
 
 def capture_label(cond: str) -> str:
-    """``on`` or ``off``: the label of the condition's capture config in a panel manifest."""
-    return "on" if cond.endswith("_capture_on") else "off"
+    """The complete label. A panel with a single implicit setting has no suffix."""
+    return cond.partition("_capture_")[2]
 
 
 def capture_config(manifest: dict, cond: str) -> dict:
-    """The capture config a panel manifest records under the condition's label (:func:`capture_label`)."""
-    return next(c["config"] for c in manifest["capture_configs"] if c["label"] == capture_label(cond))
+    """Read the recorded condition. Older manifests list only the settings for the capture axis."""
+    entries = [c for c in manifest.get("conditions", ()) if c["name"] == cond]
+    if len(entries) > 1:
+        raise ValueError(f"Duplicate condition {cond!r} in the panel manifest")
+    row = entries[0] if entries else {}
+    named = capture_label(cond)
+    label = row.get("capture_label", named)
+    if named and named != label:
+        raise ValueError(f"Conflicting capture labels for {cond!r}")
+    configs = [c["config"] for c in manifest.get("capture_configs", ()) if c["label"] == label]
+    if "capture_config" in row:
+        configs.append(row["capture_config"])
+    if not named and not manifest.get("capture_configs") and "capture" in manifest:
+        configs.append(manifest["capture"])
+    if not configs:
+        raise ValueError(f"No capture config for {cond!r} in the panel manifest")
+    cfg = configs[0]
+    if any(other != cfg for other in configs[1:]):
+        raise ValueError(f"Conflicting capture configs for {cond!r}")
+    enabled = bool(cfg.get("probes"))
+    if row.get("capture_enabled", enabled) != enabled or (
+        named in ("on", "off") and enabled != (named == "on")
+    ):
+        raise ValueError(f"Conflicting capture state for {cond!r}")
+    return cfg
 
 
 def run_shards(script: Path, names: list, jobs: int, scratch: Path, shard_args) -> list[Path]:

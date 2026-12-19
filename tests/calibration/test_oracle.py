@@ -193,7 +193,13 @@ def test_drained_frame_records_the_leak_instead_of_refusing(oracle_scenario, tmp
     np.asarray(orc.parts["gdna"].sj_count).flat[0] += 2
     np.asarray(orc.full.sj_count).flat[0] += 2
     truth = OracleTruth.from_parts(_as_drained(orc.full), orc.parts)
-    assert truth.gdna_spliced_leak == {"boundary_spliced_count": 3, "sj_count": 2, "sj_mass": 0}
+    assert truth.gdna_spliced_leak == {
+        "boundary_spliced_count": 3,
+        "sj_count": 2,
+        "boundary_spliced_mass": 0.0,
+        "sj_mass": 0.0,
+    }
+    assert truth.gdna_spliced_mass == 0.0
 
 
 def test_the_drained_frame_enforces_sum_to_full(oracle_scenario, tmp_path):
@@ -207,3 +213,51 @@ def test_the_drained_frame_enforces_sum_to_full(oracle_scenario, tmp_path):
     )
     with pytest.raises(AssertionError, match="sum to full"):
         OracleTruth.from_parts(_as_drained(orc.full), orc.parts)
+
+
+@pytest.mark.parametrize("bank", ["boundary_spliced_mass", "sj_mass"])
+def test_pass_one_rejects_fractional_spliced_dna_even_without_a_count(
+    bank, oracle_scenario, tmp_path
+):
+    truth = OracleTruth.from_bam(
+        str(oracle_scenario.bam_path), oracle_scenario.index, PipelineConfig(), tmp_path, "orc_mass"
+    )
+    for payload in (truth.full, truth.parts["gdna"]):
+        np.asarray(getattr(payload, bank)).flat[0] += 0.25
+    with pytest.raises(AssertionError, match=bank):
+        OracleTruth.from_parts(truth.full, truth.parts)
+    assert truth.gdna_spliced_mass is None
+
+
+def test_spliced_dna_mass_retains_fractional_shares(oracle_scenario, tmp_path):
+    truth = OracleTruth.from_bam(
+        str(oracle_scenario.bam_path),
+        oracle_scenario.index,
+        PipelineConfig(),
+        tmp_path,
+        "orc_shares",
+    )
+    for payload in (truth.full, truth.parts["gdna"]):
+        np.asarray(payload.boundary_spliced_count).flat[0] += 3
+        np.asarray(payload.boundary_spliced_mass).flat[0] += 0.75
+        np.asarray(payload.sj_count).flat[:2] += 1
+        np.asarray(payload.sj_mass).flat[:2] += 0.625
+    drained = OracleTruth.from_parts(_as_drained(truth.full), truth.parts)
+    assert drained.gdna_spliced_leak == {
+        "boundary_spliced_count": 3,
+        "sj_count": 2,
+        "boundary_spliced_mass": 0.75,
+        "sj_mass": 1.25,
+    }
+    assert drained.gdna_spliced_mass == 2.0
+
+
+@pytest.mark.parametrize("value", [-0.125, np.nan])
+def test_negative_or_nonfinite_spliced_dna_mass_is_invalid(value, oracle_scenario, tmp_path):
+    truth = OracleTruth.from_bam(
+        str(oracle_scenario.bam_path), oracle_scenario.index, PipelineConfig(), tmp_path, "orc_bad"
+    )
+    for payload in (truth.full, truth.parts["gdna"]):
+        np.asarray(payload.sj_mass).flat[0] += value
+    with pytest.raises(AssertionError, match="invalid mass"):
+        OracleTruth.from_parts(_as_drained(truth.full), truth.parts)

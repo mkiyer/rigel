@@ -11,8 +11,9 @@
 
 This script adds no measurement code. Every stage shells out to the instrument that owns it (`simulate_reads.py`,
 `build_scan_cache.py`, `calibration_oracle.py --build`, `quant_accuracy.py`), so a baseline and a ceiling cannot
-drift apart; its value is sequencing and prerequisites, and any number it prints an instrument printed first. `cache` builds both caches: the scan cache, and the oracle cache that holds the origin-split truth
-every scoring instrument reads.
+drift apart; its value is sequencing and prerequisites, and any number it prints an instrument printed first.
+`cache` builds both the scan cache and the oracle cache holding origin-split truth. Scoring `base` and
+`no_capture` uses simulator count tables directly and needs neither cache.
 
 Every path derives from the config: `genome`, `gtf`, `outdir`, and `index`, the index the simulator reads. A
 config without `index:` gets the reference directory's sibling by convention, and `--index` overrides either.
@@ -271,12 +272,11 @@ def cmd_simulate(p: Panel, args) -> int:
 def cmd_cache(p: Panel, args) -> int:
     """Both caches. The scan cache makes calibration re-runnable without rescanning. The oracle cache is the
     origin-split truth (`gdna` / `annotated` / `nascent` and the two transcript-strand partitions, checked sum-to-full
-    against the scan cache) that every truth-scoring instrument requires; `calibration_oracle.py --build`
+    against the scan cache) used by oracle arms. `calibration_oracle.py --build`
     builds it and certifies `slot_truth.npz` in the same run."""
     need(bool(p.conditions), f"simulated conditions in {p.dir}", "panel.py simulate")
     conds = args.conditions or p.conditions
-    # `--force` must reach the scan cache: its key covers the index, the graph and the scan config but not
-    # the accumulator's output, so after a change to what the scanner deposits a stale cache keeps its key
+    # A forced rebuild must reach both the whole scan and every origin partition.
     run(
         [
             sys.executable,
@@ -290,9 +290,8 @@ def cmd_cache(p: Panel, args) -> int:
         ],
         what=f"scan cache -> {p.scan_cache}",
     )
-    # build and certify in one run; `--jobs` shards the build (one condition is a BAM split plus five
-    # core-bound scans). The exit code is reported, not fatal: `calibration_oracle.py` exits non-zero when a
-    # field gate fails while still writing the composition-level table.
+    # The certifier may accept a composition-only table, marking the density field uncertified.
+    # A failed build or composition gate must stop the workflow even if an old table still exists.
     cmd = [
         sys.executable,
         str(DESIGN / "calibration_oracle.py"),
@@ -301,29 +300,31 @@ def cmd_cache(p: Panel, args) -> int:
         "--index",
         str(p.index),
         "--build",
+        "--allow-composition-only",
         "--jobs",
         str(args.jobs),
         # and the origin-split partitions, keyed the same way: a stale partition still loads, then fails
         # sum-to-full against the fresh scan cache
         *(["--force"] if args.force else []),
-        *(["--condition", *conds] if args.conditions else []),
+        "--condition",
+        *conds,
     ]
-    print(f"\n\033[1m── oracle cache (origin-split truth) + certification -> {p.oracle_cache}\033[0m\n   $ {' '.join(cmd)}\n", flush=True)
-    rc = subprocess.run(cmd, cwd=str(REPO)).returncode
-    n_cert = sum((p.oracle_cache / c / "slot_truth.npz").is_file() for c in conds)
-    print(
-        f"\n   slot_truth certified: {n_cert}/{len(conds)}"
-        + (
-            ""
-            if rc == 0
-            else "   (⚠ a build or certification gate failed on some row — read the table above)"
-        )
-    )
+    run(cmd, what=f"oracle cache + composition certification -> {p.oracle_cache}")
+    missing = [c for c in conds if not (p.oracle_cache / c / "slot_truth.npz").is_file()]
+    need(not missing, f"certified slot_truth.npz for {', '.join(missing)}", "panel.py cache")
+    print(f"\n   slot_truth composition certified: {len(conds)}/{len(conds)}")
     return 0
 
 
 def cmd_score(p: Panel, args) -> int:
-    need(p.oracle_cache.is_dir(), f"the oracle cache ({p.oracle_cache})", "panel.py cache")
+    from quant_accuracy import ARMS, ORACLE_CACHE_ARMS
+
+    unknown = set(args.arms).difference(ARMS)
+    if unknown:
+        raise SystemExit(f"Unknown scoring arms: {', '.join(sorted(unknown))}")
+    if ORACLE_CACHE_ARMS.intersection(args.arms):
+        need(p.oracle_cache.is_dir(), f"the oracle cache ({p.oracle_cache})", "panel.py cache")
+    need(bool(p.conditions), f"simulated conditions in {p.dir}", "panel.py simulate")
     bam = args.bam
     if bam:
         n = aligned_inputs(p).get(bam, 0)
@@ -343,8 +344,7 @@ def cmd_score(p: Panel, args) -> int:
                 p.dir,
                 "--index",
                 p.index,
-                "--oracle-cache",
-                p.oracle_cache,
+                *(["--oracle-cache", p.oracle_cache] if arm in ORACLE_CACHE_ARMS else []),
                 "--out",
                 arm_file(p, arm, bam),
                 *(["--bam", f"{bam}.bam"] if bam else []),

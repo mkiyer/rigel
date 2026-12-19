@@ -1,0 +1,240 @@
+"""Independent checks of the per-library, cross-quantifier count comparison."""
+
+import json
+
+import compare_counts as compare
+import numpy as np
+import pandas as pd
+import pytest
+
+
+@pytest.fixture()
+def library(tmp_path):
+    pd.DataFrame(
+        {
+            "t_id": ["a", "b", "NA", "span"],
+            "g_id": ["g", "g", "silent", "n"],
+            "is_synthetic": [False, False, False, True],
+        }
+    ).to_feather(tmp_path / "transcripts.feather")
+    pd.DataFrame({"dropped_t_id": ["alias"], "kept_t_id": ["a"]}).to_feather(
+        tmp_path / "transcript_aliases.feather"
+    )
+    (tmp_path / "truth_summary.json").write_text(json.dumps({"origin_counts": {"annotated": 15}}))
+    (tmp_path / "truth_abundances.tsv").write_text(
+        "transcript_id\tgene_id\tobserved_annotated_fragments\n"
+        "a\tg\t8\nb\tg\t4\nshadow\tmissing\t3\nspan\tn\t0\n"
+    )
+    return compare.CountComparison(tmp_path, tmp_path)
+
+
+@pytest.mark.parametrize("tool", ["rigel", "salmon", "kallisto", "rsem"])
+def test_count_comparison_uses_counts_and_realized_truth(tmp_path, library, tool):
+    # Gene g has 3 fragments of excess at a and 2 of deficit at b.
+    if tool == "rigel":
+        (tmp_path / "summary.json").write_text("{}")
+        pd.DataFrame(
+            {
+                "transcript_id": ["a", "b", "NA"],
+                "gene_id": ["g", "g", "silent"],
+                "count": [11, 2, 1.5],
+            }
+        ).to_feather(tmp_path / "quant.feather")
+        path = tmp_path
+    elif tool == "rsem":
+        path = tmp_path / "sample.isoforms.results"
+        path.write_text(
+            "transcript_id\tgene_id\tTPM\texpected_count\n"
+            "b\tg\t1.5\t2\nNA\tsilent\t0\t1.5\na\tg\t9\t1\nalias\tg\t0\t10\n"
+        )
+    else:
+        path = tmp_path / "estimates"
+        header = "Name\tTPM\tNumReads" if tool == "salmon" else "target_id\ttpm\test_counts"
+        path.write_text(header + "\nb\t0\t2\nNA\t0\t1.5\na\t0\t1\nalias\t0\t10\n")
+    rows = library.by_gene(compare.read_estimate(tool, path))
+    assert rows.loc["g", ["transcript_l1", "gene_l1", "within_gene"]].tolist() == [5, 1, 2]
+    assert rows.loc["missing", "missed_mass"] == 3
+    assert rows.loc["silent", "silent_mass"] == 1.5
+    assert rows.truth.sum() == 15 and rows.estimate.sum() == 14.5
+    assert rows.transcript_l1.sum() == 9.5 and rows.gene_l1.sum() == 5.5
+    np.testing.assert_allclose(rows.transcript_l1, rows.gene_l1 + 2 * rows.within_gene)
+    total = compare.score_table(library, tool, path, False).iloc[0]
+    assert total.gene_excess == 2.5 and total.gene_deficit == 3
+    assert total.gene_silent == 1.5 and total.gene_missed == 3
+    assert total.gene_gain_over_zero == 9.5 and total.transcript_gain_over_zero == 5.5
+
+
+@pytest.mark.parametrize(
+    "a,b,gene_gain,tx_gain",
+    [
+        (0, 0, 0, 0),
+        (16, 8, 0, 0),
+        (17, 8, -1, -1),
+        (0, 12, 12, -4),
+    ],
+)
+def test_gain_over_zero_keeps_losses_and_gene_cancellation(
+    library, tmp_path, a, b, gene_gain, tx_gain
+):
+    path = tmp_path / "quant.sf"
+    path.write_text(f"Name\tNumReads\na\t{a}\nb\t{b}\n")
+    scores = compare.score_table(library, "salmon", path, False).iloc[0]
+    assert scores.gene_gain_over_zero == gene_gain
+    assert scores.transcript_gain_over_zero == tx_gain
+    detail = compare.score_table(library, "salmon", path, True).set_index("gene_id")
+    for name in ("gene_gain_over_zero", "transcript_gain_over_zero"):
+        assert detail.loc["missing", name] == 0
+        assert detail[name].sum() == scores[name]
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "gene_id\tcount\nsilent\t1.5\ng\t13\n",
+        "# Program:featureCounts\nGeneid\tChr\tStart\tEnd\tStrand\tLength\tsample.bam\n"
+        "g\tchr1\t2\t7\t+\t6\t13\nsilent\tchr2\t2\t4\t-\t3\t1.5\n",
+    ],
+)
+def test_gene_counter_uses_common_truth_without_transcript_estimates(library, tmp_path, table):
+    path = tmp_path / "counts.tsv"
+    path.write_text(table)
+    rows = compare.score_table(library, "featurecounts", path, True).set_index("gene_id")
+    assert rows.loc["missing", "gene_missed"] == 3
+    assert rows.loc["silent", "gene_silent"] == 1.5
+    assert rows.loc["g", "gene_excess"] == 1
+    fasta = tmp_path / "transcripts.fa"
+    fasta.write_text(">a\nAAA\n>alias\nAAA\n>b\nAAA\n>NA\nAAA\n")
+    groups = library.sequence_groups(fasta)
+    total = compare.score_table(library, "featurecounts", path, False, groups).iloc[0]
+    assert total.truth == 15 and total.estimate == 14.5
+    assert total.gene_l1 == total.gene_set_l1 == 5.5
+    assert total.gene_gain_over_zero == 9.5
+    assert rows.loc["silent", "gene_gain_over_zero"] == -1.5
+    assert "transcript_gain_over_zero" not in total and "transcript_gain_over_zero" not in rows
+    assert "transcript_l1" not in total and "sequence_l1" not in total
+    assert "within_gene" not in total
+
+
+@pytest.mark.parametrize(
+    "table,reason",
+    [
+        ("Geneid\tChr\tStart\tEnd\tStrand\tLength\ta\tb\n", "single-sample"),
+        ("gene_id\tcount\ng\t3\ng\t4\n", "duplicate"),
+        ("gene_id\tcount\tTPM\n", "single-sample"),
+        ("gene_id\tcount\t\n", "single-sample"),
+        ("gene_id\tcount\nforeign\t0\n", "Unknown"),
+        ("gene_id\tcount\ng\t-1\n", "nonnegative"),
+    ],
+)
+def test_gene_table_refuses_ambiguous_inputs(library, tmp_path, table, reason):
+    path = tmp_path / "bad-counts.tsv"
+    path.write_text(table)
+    with pytest.raises(ValueError, match=reason):
+        compare.score_table(library, "featurecounts", path, False)
+
+
+@pytest.mark.parametrize(
+    "ids,counts,match",
+    [
+        (["a", "a"], [1, 2], "duplicate"),
+        (["a", ""], [1, 2], "missing"),
+        (["absent"], [0], "Unknown"),
+        (["span"], [1], "Unknown"),
+        (["a"], [-1], "nonnegative"),
+        (["b"], [np.inf], "finite"),
+        (["NA"], [np.nan], "finite"),
+    ],
+)
+def test_bad_estimate_is_a_failure(library, ids, counts, match):
+    with pytest.raises(ValueError, match=match):
+        library.by_gene(pd.DataFrame({"transcript_id": ids, "count": counts}))
+
+
+def test_comparison_rejects_wrong_gene_or_library(library, tmp_path):
+    with pytest.raises(ValueError, match="gene"):
+        library.by_gene(pd.DataFrame({"transcript_id": ["a"], "gene_id": ["other"], "count": [1]}))
+    (tmp_path / "truth_summary.json").write_text(json.dumps({"origin_counts": {"annotated": 16}}))
+    with pytest.raises(ValueError, match="total"):
+        compare.CountComparison(tmp_path, tmp_path)
+
+
+def test_sequence_sensitivity_preserves_raw_scores_and_partial_overlaps(library, tmp_path):
+    # g and silent have one indistinguishable sequence in common. Only g has b.
+    fasta = tmp_path / "transcripts.fa"
+    fasta.write_text(">NA\nACT\n>a name\nac\nt\n>alias\nACT\n>b\nAGT\n")
+    estimate = pd.DataFrame({"transcript_id": ["alias", "b", "NA"], "count": [1, 4, 7]})
+    groups = library.sequence_groups(fasta)
+    summary = library.totals(estimate, groups)
+    assert summary["gene_l1"] == summary["transcript_l1"] == 17
+    assert summary["sequence_l1"] == 3  # only the missing shadow
+    assert summary["gene_set_l1"] == 17
+    assert summary["tied_transcripts"] == 2
+    assert summary["tied_genes"] == 0
+    # A reverse complement must not be merged with an oriented transcript.
+    fasta.write_text(">NA\nAGT\n>a\nACT\n>alias\nACT\n>b\nATC\n")
+    assert library.totals(estimate, library.sequence_groups(fasta))["sequence_l1"] == 17
+
+
+def test_identical_gene_repertoires_can_have_different_id_errors(library, tmp_path):
+    fasta = tmp_path / "transcripts.fa"
+    fasta.write_text(">NA\nACT\n>a\nACT\n>b\nACT\n>alias\nACT\n")
+    estimate = pd.DataFrame({"transcript_id": ["NA"], "count": [12]})
+    result = library.totals(estimate, library.sequence_groups(fasta))
+    assert result["gene_l1"] == 27
+    assert result["gene_set_l1"] == result["sequence_l1"] == 3
+    assert result["tied_genes"] == 2
+    assert result["tied_transcripts"] == 3
+
+
+@pytest.mark.parametrize(
+    "records,reason",
+    [
+        (">a\nACT\n>alias\nACT\n", "missing"),
+        (">a\nACT\n>alias\nAGT\n>b\nTTA\n>NA\nAAT\n", "alias"),
+        (">a\nACT\n>a\nACT\n", "duplicate"),
+        (">other\nAAA\n", "Unknown"),
+        ("@a\nACG\n+\n!!!\n", "FASTA"),
+    ],
+)
+def test_sequence_control_rejects_mismatched_targets(library, tmp_path, records, reason):
+    fasta = tmp_path / "bad.fa"
+    fasta.write_text(records)
+    with pytest.raises(ValueError, match=reason):
+        library.sequence_groups(fasta)
+
+
+def test_rigel_reader_requires_marker_and_holds_lock(tmp_path, monkeypatch):
+    from rigel.outputs import OutputLockError, exclusive_lock
+
+    with exclusive_lock(tmp_path):
+        with pytest.raises(OutputLockError, match="locked"):
+            compare.read_estimate("rigel", tmp_path)
+    with pytest.raises(ValueError, match="Incomplete"):
+        compare.read_estimate("rigel", tmp_path)
+    (tmp_path / "summary.json").write_text("{}")
+
+    def read(*args, **kwargs):
+        with pytest.raises(OutputLockError, match="locked"):
+            with exclusive_lock(tmp_path):
+                pytest.fail("lost reader lock")
+        return pd.DataFrame()
+
+    monkeypatch.setattr(pd, "read_feather", read)
+    assert compare.read_estimate("rigel", tmp_path).empty
+    with exclusive_lock(tmp_path):
+        pass
+
+
+def test_rsem_duplicate_across_genes_maps_to_simulated_representative(library, tmp_path):
+    path = tmp_path / "sample.isoforms.results"
+    path.write_text(
+        "transcript_id\tgene_id\texpected_count\na\tg\t2\nalias\toriginal\t6\nb\tg\t4\n"
+    )
+    row = compare.score_table(library, "rsem", path, True).set_index("gene_id")
+    assert row.loc["g", "gene_l1"] == 0
+    assert "original" not in row.index
+    path.write_text(
+        "transcript_id\tgene_id\texpected_count\na\toriginal\t2\nalias\tg\t6\nb\tg\t4\n"
+    )
+    with pytest.raises(ValueError, match="disagree about a gene"):
+        compare.score_table(library, "rsem", path, True)

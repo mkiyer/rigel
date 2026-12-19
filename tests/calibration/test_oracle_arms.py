@@ -288,3 +288,89 @@ def test_a_certified_table_that_records_no_scan_is_refused(tmp_path):
     _slot_truth(tmp_path / "c")
     with pytest.raises(ScanCacheKeyError, match="slot_truth"):
         _oracle_arms.certified_gdna(tmp_path / "c", _scan())
+
+
+@pytest.mark.parametrize("changed", ["gdna", "rna_neg", "panel", "offline", "original"])
+def test_bam_relocation_does_not_allow_another_parent(toy, tmp_path, changed):
+    """A second, valid BAM with a different header has identical tallies. Conservation cannot detect this."""
+    import json
+    import shutil
+
+    import pysam
+
+    import _scan_cache as cache
+    import preflight
+    import quant_accuracy as qa
+    from _shared import ORACLE_BAM
+
+    name = "condition"
+    root = tmp_path / "oracle_cache"
+    cfg = PipelineConfig()
+    index = toy.index
+    bam = tmp_path / name / ORACLE_BAM
+    bam.parent.mkdir()
+    shutil.copyfile(toy.bam_path, bam)
+    other = tmp_path / "other.bam"
+    with pysam.AlignmentFile(bam) as src:
+        header = src.header.to_dict()
+        header.setdefault("CO", []).append("a separate run")
+        with pysam.AlignmentFile(other, "wb", header=header) as dst:
+            for row in src.fetch(until_eof=True):
+                dst.write(row)
+
+    _, model, _, full = scan_and_buffer(str(bam), index, cfg.scan)
+    cache.write_scan_cache(
+        tmp_path / "scan_cache" / name,
+        payload=full,
+        strand_model=model,
+        index=index,
+        bam=toy.bam_path,
+        scan_config=cfg.scan,
+    )
+
+    def build(work, source=bam):
+        return _oracle_arms.load_or_build_oracle(
+            str(source), index, cfg, tmp_path / work, name, full, root
+        )
+
+    build("first", toy.bam_path)
+    # Relocated, byte-identical parent and all five partitions are acceptable.
+    qa.load_oracle(index, cfg, tmp_path, root, name)
+    if changed == "original":
+        # A previous location can be reused after moving a complete panel.
+        for p in (root / name).glob("*/manifest.json"):
+            manifest = json.loads(p.read_text())
+            manifest["bam"]["path"] = str(other)
+            p.write_text(json.dumps(manifest))
+        qa.load_oracle(index, cfg, tmp_path, root, name)
+        return
+    if changed == "offline":
+        # Both manifests are internally valid, but one part is from a different run.
+        path = root / name / "gdna" / "manifest.json"
+        record = json.loads(path.read_text())
+        record["bam"] = cache.bam_identity(other)
+        path.write_text(json.dumps(record))
+        other.unlink()
+        bam.unlink()
+        with pytest.raises(SystemExit, match="no valid scan or oracle cache"):
+            qa.load_oracle(index, cfg, tmp_path, root, name)
+        part, reason = preflight._first_part_refusal(root / name, ("gdna",), index, bam)
+        assert part == f"{name}/gdna" and "parent" in reason
+        return
+    if changed == "panel":
+        shutil.copyfile(other, bam)
+        with pytest.raises(SystemExit, match="no valid scan or oracle cache"):
+            qa.load_oracle(index, cfg, tmp_path, root, name)
+        return
+
+    path = root / name / changed / "manifest.json"
+    record = json.loads(path.read_text())
+    record["bam"] = cache.bam_identity(other)
+    path.write_text(json.dumps(record))
+    cache.read_scan_cache(path.parent, index)
+    if changed == "gdna":
+        with pytest.raises(SystemExit, match="no valid scan or oracle cache"):
+            qa.load_oracle(index, cfg, tmp_path, root, name)
+    # Rebuilding a stale part, including a strand partition, must consult the requested parent.
+    build("second")
+    assert json.loads(path.read_text())["bam"] == cache.bam_identity(bam)

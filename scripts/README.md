@@ -32,10 +32,134 @@ python scripts/sim/panel.py score    --config scripts/sim/configs/gdna_ladder.ya
 python scripts/sim/panel.py report   --config scripts/sim/configs/gdna_ladder.yaml
 ```
 
-`score` needs both caches and `cache` builds both: the scan cache makes calibration re-runnable without
-rescanning, and the oracle cache is the origin-split truth that every truth-scoring instrument reads (`gdna` /
+`score --arms base no_capture` reads simulated counts without building caches. For `oracle` and `noop`, run
+`cache` first. A failed build or composition check stops the workflow. A failed density check marks the
+table as composition-only. The scan cache makes calibration re-runnable without rescanning, and the oracle
+cache contains origin-split truth (`gdna` /
 `annotated` / `nascent` partitions, checked sum-to-full against the scan cache, with the RNA split again by transcript
 strand into `rna_pos` / `rna_neg`).
+
+Rebuild both caches and the slot certificates when moving from 0.8.3 to this development tree.
+The key now checks both native scanner and resolver binaries, the indexed reference sequence
+digest and the transcript-to-gene mapping. Keep one panel root per build. `panel.py status`
+reports file presence. Use `python scripts/design/preflight.py` to check the standard panels'
+keys, including the link from every partition to the same parent scan. For Python changes to
+fragment selection outside this key, run `panel.py cache` with `--force`.
+
+## Checking two quant runs on the same input
+
+Use completed output directories from the same collated BAM and index. From the checkout, run
+
+```bash
+python scripts/design/compare_repeats.py "$first" "$second" --top 10
+```
+
+The JSON report compares transcript, gene and nascent counts by ID and records locus prior
+changes. Enable `--emit-locus-stats` when running Rigel to include solver stops. Use
+`--check-counts` or `--check-priors` for exact regression checks. The command exits with status 1
+if a requested comparison differs. Use `--allow-setting-changes` to compare thread budgets and check
+the list of changed settings. Both directories are read under shared locks. A zero-locus run can omit
+the profiling table. Record the inputs and executable hashes separately (see `docs/TESTING.md` §0).
+
+## Comparing tools on simulated FASTQs
+
+Some tools learn adapter sequences or insert lengths from the first reads. Simulated reads can be grouped
+by transcript and fragment length. Permute the **pairs** before that first step, then give every tool the
+same FASTQs. With the output parent on scratch and enough space for one uncompressed copy in `TMPDIR`, run
+
+```bash
+python scripts/sim/shuffle_pairs.py "$truth/sim_R1.fq.gz" "$truth/sim_R2.fq.gz" \
+    --seed 17401 --out "$run/pairs"
+```
+
+Inputs are four-line records in plain FASTQ or `.gz` with unique template names and paired `/1`, `/2`
+suffixes or matching first names. The script sorts by keyed template hash, one scratch bucket at a time
+(`--buckets` defaults to 64). If `TMPDIR` is unset, buckets go under the output parent. Only the largest
+bucket needs to fit in memory. The new directory contains `R1.fastq.gz`, `R2.fastq.gz` and `manifest.json`.
+The script reads both outputs back, checks strictly increasing keys, and verifies the pair count and
+order-independent sum of pair hashes. It records ordered SHA-256 digests of the decoded interleaved input
+and output. Changing the seed creates another ordering of the same library, never another replicate.
+
+Compare unscaled assigned fragments against realized **annotated** counts. Supply one library at
+a time, using the index and truth directory that generated it. The last two tools are optional.
+
+```bash
+python scripts/design/compare_counts.py --index "$index" --truth "$truth" \
+    --rigel "$run/rigel" --salmon "$run/salmon/quant.sf" \
+    --kallisto "$run/kallisto/abundance.tsv" --rsem "$run/rsem/sample.isoforms.results" \
+    --featurecounts "$run/featurecounts.tsv" > "$run/comparison.tsv"
+```
+
+Use RSEM's default versioned IDs without appended names. For featureCounts, pass one sample
+counted as fragments over exons grouped by `gene_id`, either the seven-column CLI table or a
+two-column TSV with `gene_id` and `count`. Transcript measures are blank for a gene counter.
+The `gene_*` columns compare totals after grouping. `excess`, `deficit`, `silent_mass` and
+`missed_mass` describe transcripts. `within_gene` is the amount of excess canceled by deficit
+inside genes. Transcript L1 equals gene L1 plus twice that amount.
+
+Read `gene_gain_over_zero` and `transcript_gain_over_zero` alongside the ranks. Each subtracts
+the corresponding absolute error from the observed number of annotated fragments, the error of
+assigning zero to every target. Positive values count how many fragments of error a method saves.
+A negative value flags a loss even if the method ranks first. The same calculation applies to a
+single gene with `--by-gene`.
+
+Use `--by-gene` for individual rows or `--transcriptome original.fa` for sensitivity scores
+that combine exact spliced sequences and genes with matching sets of sequences. The FASTA must
+cover the original annotated targets and their aliases, with sequences oriented to transcription.
+Collapsed duplicates are scored at the representative gene for every tool. RSEM can report a
+different original gene for a dropped alias. Its retained transcript IDs must match the index's
+gene assignments. Inspect missing targets, alignment losses and signed pool errors alongside these tables.
+
+One shared isoform can affect the gene ranking even when the other isoforms differ. To test this,
+use two of the same methods and paths as above. The example assumes `run` is a fresh scratch directory.
+
+```bash
+python scripts/design/paired_bounds.py --index "$index" --truth "$truth" \
+    --transcriptome "$transcriptome" --first rigel "$run/rigel" \
+    --second salmon "$run/salmon/quant.sf" --allocations "$run/witness.tsv" > "$run/bounds.tsv"
+```
+
+The first method's absolute error minus the second's is negative when the first has lower error.
+`observed` uses the simulated labels. `lower` and `upper` let integer fragment truth move among copies
+of each identical full transcript sequence. Both tools are evaluated at **the same assignment**.
+The optional new witness file contains both assignments, separately for each endpoint. They can
+differ between genes and transcripts. Assignment checks allow 0.00001 counts for solver roundoff.
+An interval spanning positive and negative values means the sign can change. Treat near-zero
+differences as ties.
+
+For a titration add `--baseline "$clean_truth" "$clean/rigel" "$clean/salmon/quant.sf"`. This subtracts
+the baseline difference and uses the same assignment across all four count tables. Check that the
+RNA molecules really were held fixed. The program checks the gene map and realized RNA counts.
+FeatureCounts provides only a gene endpoint. Unindexed truth is kept separate, and the comparison
+uses the same alias policy as `compare_counts.py`. Only use this analysis when swapping labels would
+preserve the sequenced molecules. Use replicate libraries to assess sampling uncertainty separately.
+
+## Verifying a paired Rigel comparison
+
+Use `scripts/design/paired_score.py` when both fits assign source probabilities to the same simulated
+templates. Its `--record` step uses fractional assignment and one thread per process. `--jobs` distributes
+distinct conditions across processes. Budget memory and temporary space for an annotated BAM per process.
+The working directory for each arm must be separate. Keep outputs and temporary files on scratch.
+
+```bash
+for arm in base no_capture; do
+    python scripts/design/paired_score.py --record --suite "$suite" --index "$index" \
+        --conditions "$condition" --bam star_collated.bam --arm "$arm" \
+        --out "$run/$arm" --work-dir "$run/work-$arm"
+done
+python scripts/design/paired_score.py --pair "$run/base" "$run/no_capture" \
+    --out "$run/pairs.jsonl" --markdown "$run/pairs.md"
+```
+
+Here `suite` contains one directory per condition, `index` is the Rigel index, and `run` is a fresh
+scratch directory. Use simulator alignments for a placement control. Check the withheld, excluded and
+unassigned totals alongside loss on common forecasts. A lower mean error can coincide with fewer forecasts.
+
+Record both arms again before pairing archived runs that lack input or build hashes. Within one condition
+the BAM bytes and source totals must agree. Keep the build and settings of each arm constant across the
+panel, even if the same change would apply to both arms. Two builds sharing a version can be compared in
+different arms. The digest identifies Rigel's installed Python sources and native extensions. Record the
+rest of the environment separately. Historical pair files remain readable with `--report`.
 
 ## Lint
 

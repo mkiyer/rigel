@@ -42,7 +42,7 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 import numpy as np  # noqa: E402
 
 from _oracle import RNA_STRAND_ORIGINS, OracleTruth, lift_drain_parts  # noqa: E402
-from _shared import DEFAULT_INDEX, DEFAULT_SUITE, ORACLE_BAM, SCRATCH, capture_label, sibling  # noqa: E402
+from _shared import DEFAULT_INDEX, DEFAULT_SUITE, ORACLE_BAM, SCRATCH, capture_config, capture_label, sibling  # noqa: E402
 
 from rigel.calibration.region_chain import BOUNDARY, REGION, build_region_chain  # noqa: E402
 from rigel.calibration.region_geometry import (  # noqa: E402
@@ -59,7 +59,7 @@ from rigel.calibration.signature import (  # noqa: E402
 from rigel.calibration.substrate import CalibrationSubstrate  # noqa: E402
 from rigel.config import PipelineConfig  # noqa: E402
 from rigel.index import TranscriptIndex  # noqa: E402
-from _scan_cache import calibration_inputs, read_scan_cache, scan_cache_key  # noqa: E402
+from _scan_cache import calibration_inputs, read_panel_cache, read_scan_cache, scan_cache_key  # noqa: E402
 
 _EPS = 1.0e-12
 #: |z| above which gdna-field-uniformity flags a slot (~6e-5 false flags per slot); the gate reads the flag rate.
@@ -235,13 +235,13 @@ def slot_refs(chain, region_arrays) -> np.ndarray:
     return np.where(is_region, ref, ref[left])
 
 
-def origin_slot_counts(index, oracle_cache: Path, condition: str, payload, lift: dict, region_arrays, chain):
+def origin_slot_counts(index, oracle_cache: Path, condition: str, payload, lift: dict, region_arrays, chain, parent):
     """``(truth, counts, n_ambiguous_strands)``: the drained whole's per-slot count and each origin-split partition's,
     by origin (``n_gdna`` / ``n_nascent`` / ``n_annotated``) and by transcript strand (``n_rna_pos`` / ``n_rna_neg``), every
     partition drained by replaying the whole's choices."""
     OA = sibling("_oracle_arms.py")
     # sum-to-full is a hard gate inside from_cached_parts on the drained frame; an exception is the verdict
-    parts = OA.oracle_parts(oracle_cache, condition, index)
+    parts = OA.oracle_parts(oracle_cache, condition, index, parent=parent)
     truth = OracleTruth.from_cached_parts(payload, parts, lift)
 
     def count(p):
@@ -250,8 +250,8 @@ def origin_slot_counts(index, oracle_cache: Path, condition: str, payload, lift:
     counts = {"count": count(payload), **{f"n_{k}": count(truth.parts[k]) for k in ("gdna", "nascent", "annotated")}}
     # the same RNA reads keyed by transcript strand, the per-component truth; refused if absent
     try:
-        strand_parts = OA.oracle_parts(oracle_cache, condition, index, RNA_STRAND_ORIGINS)
-    except Exception as exc:  # noqa: BLE001
+        strand_parts = OA.oracle_parts(oracle_cache, condition, index, RNA_STRAND_ORIGINS, parent=parent)
+    except FileNotFoundError as exc:
         raise FileNotFoundError(
             f"{Path(oracle_cache) / condition} has no {list(RNA_STRAND_ORIGINS)} partitions ({type(exc).__name__}). They are "
             "built by `calibration_oracle.py --build` (via `panel.py cache`) alongside the three ORIGINS ones; "
@@ -290,7 +290,16 @@ def nonuniform_reason(manifest: Mapping, condition: str) -> str | None:
     """Why a condition's gDNA field is uneven by design, or ``None`` for an even one: capture concentrates gDNA on
     the probes, and a panel's level field (the manifest's ``gdna.level_size``) draws one level per segment. A panel
     recorded before the field existed names no ``level_size``, and is even."""
-    if capture_label(condition) == "on":
+    # A custom label or a single implicit setting says nothing about the presence of probes.
+    has_config = manifest.get("capture_configs") or "capture" in manifest or any(
+        c["name"] == condition and "capture_config" in c for c in manifest.get("conditions", ())
+    )
+    if has_config:
+        enabled = bool(capture_config(manifest, condition).get("probes"))
+    else:
+        # Pre-config manifests only distinguish the two standard labels.
+        enabled = capture_label(condition) == "on"
+    if enabled:
         return "capture-ON: the field is deliberately non-uniform"
     level_size = (manifest.get("gdna") or {}).get("level_size")
     if level_size is not None:
@@ -327,7 +336,7 @@ def uniformity_verdicts(nonuniform: str | None, n_g, eff_g, label, ref, gdna_ref
 
 def derive(index, suite: Path, condition: str) -> tuple[dict, list[dict]]:
     """One condition's certified per-slot truth table plus its gate verdicts."""
-    cache = read_scan_cache(Path(suite) / "scan_cache" / condition, index)
+    cache = read_panel_cache(suite, condition, index)
     lift: dict = {}
     kw = calibration_inputs(cache, index, lift_out=lift)
     # the drained frame: the whole and every partition below are drained consistently, as production calibrates
@@ -340,7 +349,7 @@ def derive(index, suite: Path, condition: str) -> tuple[dict, list[dict]]:
     )
     label = stratum_labels(chain, statics, region_arrays)
     truth, c, n_amb_strand = origin_slot_counts(
-        index, Path(suite) / "oracle_cache", condition, payload, lift, region_arrays, chain
+        index, Path(suite) / "oracle_cache", condition, payload, lift, region_arrays, chain, cache
     )
     n_g, n_n, n_m = c["n_gdna"], c["n_nascent"], c["n_annotated"]
     ref = slot_refs(chain, region_arrays)
@@ -497,12 +506,13 @@ def build_one(index, suite: Path, condition: str, work_dir: Path, force: bool = 
     scan_dir = Path(suite) / "scan_cache" / condition
     if not (scan_dir / "payload.npz").is_file():
         raise FileNotFoundError(f"no scan cache at {scan_dir} — run build_scan_cache.py first")
-    cache = read_scan_cache(scan_dir, index)
+    bam = str(Path(suite) / condition / ORACLE_BAM)
+    config = PipelineConfig()
+    cache = read_scan_cache(scan_dir, index, config.scan, bam=bam)
     lift: dict = {}
     kw = calibration_inputs(cache, index, lift_out=lift)
-    bam = str(Path(suite) / condition / ORACLE_BAM)
     OA.load_or_build_oracle(
-        bam, index, PipelineConfig(), Path(work_dir) / f"w_{condition}", condition, kw["payload"],
+        bam, index, config, Path(work_dir) / f"w_{condition}", condition, kw["payload"],
         Path(suite) / "oracle_cache", lift, force=force,
     )
 
@@ -548,6 +558,8 @@ def main() -> int:
     ap.add_argument("--work-dir", type=Path, default=SCRATCH / "rigel_oracle_build",
                     help="--build's scratch for the split BAMs")
     ap.add_argument("--skip-certify", action="store_true", help="--build only (the worker half of --jobs)")
+    ap.add_argument("--allow-composition-only", action="store_true",
+                    help="accept a certified composition table even when its density field is uncertified")
     ap.add_argument("--force", action="store_true",
                     help="--build rebuilds every cached partition (after a change to what the scan offers)")
     ap.add_argument("--self-test", action="store_true")
@@ -587,7 +599,7 @@ def main() -> int:
         if not comp_ok:
             bad += 1
             print("   ⛔ NOT CERTIFIED — no table written. Fix the gate, not the gate's bound.")
-        elif not field_ok:
+        elif not field_ok and not args.allow_composition_only:
             bad += 1
     return 1 if bad else 0
 

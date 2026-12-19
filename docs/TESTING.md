@@ -73,11 +73,47 @@ Nothing in the loop *change calibration → re-run calibration → score against
 
 | cache | holds | invalidated by |
 |---|---|---|
-| scan (`build_scan_cache.py`) | the accumulator payload | an accumulator change (`payload_schema_digest`), the index (`graph_hash`, `reach_digest`), a tally setting of the scan (`sj_strand_tag` among them, never a thread count) |
+| scan (`build_scan_cache.py`) | the accumulator payload | accumulator schema and deposit rule, BAM bytes, index graph, reaches, transcript models, resolver inputs and builds, and scan tally settings (including `sj_strand_tag`, excluding thread counts) |
 | oracle (`<panel>/oracle_cache/`) | five origin partitions per condition (`gdna`, `annotated`, `nascent`, `rna_pos`, `rna_neg`), checked sum-to-full against the scan cache, and the certified `slot_truth.npz` | the same, and nothing else |
 
-`panel.py status` names what is missing, and an instrument fed a stale cache refuses it. ⛔ The scan cache's key
-hashes the deposit rule, not the resolver (`native/resolve/`): after a change to which fragments are offered, rebuild with `--force`.
+`panel.py status` reports presence. Run `preflight.py` to validate keys. The resolver digest covers
+the two deployed native binaries (`_bam_impl` and `_resolve_impl`), the indexed FASTA digest and
+the transcript-to-gene assignments. A different binary can invalidate a cache even at the same
+Rigel version. Regenerate earlier whole scans, origin partitions and slot certificates together.
+Use `--force` for changes to Python fragment selection outside the key.
+
+Readers compare a panel's current BAM when present. Every partition must match its parent scan
+even if the panel has been archived without BAMs. An offline check can verify consistency between
+manifests but cannot validate the original bytes. For comparisons across builds, keep separate
+versioned panel roots and record the executable and native library digests.
+
+The optional effective-length truth cache is separate. Its key covers the probe configuration and bytes,
+genome contents, genomic reference set, transcript models, aliases, reference lengths and fragment law.
+Keep the genome FASTA and probe files available even on a truth cache hit. A scan cache uses the digest
+in the index instead. Regenerate reads if a generating input changes.
+Use `capture.configs` with explicit `off` and `on` labels for release comparisons. Named probe designs and
+conditions without an explicit capture suffix are reported apart from the four standard strata.
+
+### Repeatability on a fixed library
+
+Record SHA-256 digests of the collated BAM, index data, wheel and installed native libraries.
+Keep assignment mode, seed, EM settings and diagnostic options fixed. Quantify to fresh directories
+twice at one thread, then at the target thread count. Run from a clean checkout with that build installed.
+
+```bash
+python scripts/design/compare_repeats.py "$first" "$second" --check-priors --check-counts
+python scripts/design/compare_repeats.py "$first" "$parallel" --check-priors --check-counts \
+    --allow-setting-changes
+```
+
+Review the reported settings for the second comparison. Only the intended thread budget should change.
+Repeat in both fractional and sampled modes. A byte comparison of all six non-timing tables also checks
+calibration, fragment lengths, row order and non-count fields. Run times in solver profiles vary.
+
+Read each absolute count difference sum separately. An isoform swap can cancel within a gene, and
+transcript, gene and nascent summaries overlap. Zero movement demonstrates repeatability for this input.
+To test accuracy, compare with known truth. To test input-order sensitivity, permute whole templates,
+preserve mate and alignment order within each template and record a new BAM digest.
 
 ## 0a. The test chromosome — where the message policy is developed
 

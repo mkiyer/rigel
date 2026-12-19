@@ -1409,6 +1409,102 @@ def _read_regions(
     )
 
 
+@pytest.mark.parametrize(
+    "counts,repeats",
+    [
+        pytest.param([0, 2, 40], [250, 75, 25], id="vuong"),
+        pytest.param([1, 2, 5], [40, 8, 40], id="bic"),
+        pytest.param([0, 6, 20], [25, 500, 25], id="elevated"),
+    ],
+)
+def test_one_library_test_alone_keeps_the_reader_flat(counts, repeats):
+    """Three histograms on equal opportunities, each failing just one part of the library test.
+
+    In order, the likelihood gain, Vuong Z and elevated Z divided by their cutoffs are
+    (1.54, 0.56, 1.16), (0.55, 1.18, 1.23) and (13.60, 2.19, 0.77). Crediting zero-count
+    objects for positive evidence would lift the last 0.77 to 1.18. Eight times as many
+    physical objects at the same rates clear all three tests in each case.
+    """
+    k = np.repeat(np.array(counts, dtype=float), repeats)
+    for copies in (1, 8):
+        cells = np.tile(k, copies)
+        rna = np.where(cells == k.max(), 100.0, 0.0)
+        reading = _read_regions(cells, np.ones_like(cells), cells + rna)
+        assert reading.converged
+        if copies == 1:
+            _assert_flat(reading)
+            assert reading.reason == _ONE_BACKGROUND
+        else:
+            assert reading.weight > 0.0
+            assert reading.efficiency_region.max() > 1.0
+
+
+def test_fractional_readout_uses_continuous_likelihoods():
+    """A Poisson(0.1) background and a geometric captured law of mean 1 have closed forms
+    for fractional counts. The fit's interpolation between integer log masses changes the odds."""
+    law = CE._Law(0.1, math.inf, 0.25, 10.0, 1.0, 1, True)
+    k = np.array([0.75, 1.5, 2.5])
+    got = CE._read(law, k, np.ones_like(k), np.ones(k.size, dtype=bool))
+    for count, efficiency in zip(k, got):
+        background = math.exp(-0.1) * 0.1**count / math.gamma(count + 1.0)
+        captured = 0.5 ** (count + 1.0)
+        assert captured > background
+        moved = (captured - background) / (3.0 * background + captured)
+        conditional_fold = (1.0 + count) / (0.1 + 0.1)
+        assert efficiency == pytest.approx(1.0 + moved * (conditional_fold - 1.0), rel=1e-12)
+
+
+def test_ecm_background_stays_unimodal_with_a_dispersed_captured_start():
+    """The best unrestricted first background update has dispersion above one.
+    Starting the captured dispersion at four leaves room for that violation."""
+    k = np.array([0.0, 2.0, 40.0])
+    w = np.array([250.0, 75.0, 25.0])
+    law, _ = CE._run_ecm(k, np.ones_like(k), w, 1.0, 0.5, 30.0, 4.0, n_threads=1)
+    assert law.converged and 0.0 < law.share < 1.0
+    assert law.size == pytest.approx(1.0, abs=1e-12)
+
+
+def test_ecm_captured_rate_starts_above_the_background_spread():
+    """With no support for the second component the initial bound is observable before any refit."""
+    k = np.ones(2)
+    law, _ = CE._run_ecm(k, k, k, 1.0, 0.5, 1.1, 0.5, n_threads=1)
+    assert law.share == 0.0
+    edge = math.exp(math.sqrt(math.log1p(0.5)))
+    assert law.captured_rate == math.nextafter(edge, math.inf)
+
+
+@pytest.mark.parametrize("bad_step", ["background", "captured"])
+def test_ecm_rejects_a_likelihood_decrease_in_either_step(monkeypatch, bad_step):
+    """Force one legal but inferior profile proposal. Both mixture shares remain positive,
+    so only the likelihood comparison can reject it. The other proposal is the current point."""
+    k = np.array([1.0, 10.0])
+    w = np.array([100.0, 20.0])
+    opportunity = np.ones_like(k)
+
+    def likelihood(background, captured):
+        a = CE._log_nb_rows(k, opportunity, background, 0.0, interp_k=True)
+        b = CE._log_nb_rows(k, opportunity, captured, 0.0, interp_k=True)
+        share = CE.captured_share(a, b, w, 1)
+        assert 0.0 < share < 1.0
+        return float(w @ np.logaddexp(math.log1p(-share) + a, math.log(share) + b))
+
+    rates = (0.1, 10.0) if bad_step == "background" else (1.0, 16.0)
+    start = likelihood(1.0, 10.0)
+    assert likelihood(*rates) < start
+    proposed = []
+
+    def propose(k, S, weights, *, rho_init, **kwargs):
+        component = 0 if rho_init == 1.0 else 1
+        proposed.append(component)
+        return rates[component], 0.0, 0.0
+
+    monkeypatch.setattr(CE, "_fit_nb_2nb", propose)
+    law, ll = CE._run_ecm(k, opportunity, w, 1.0, 0.0, 10.0, 0.0, n_threads=1)
+    assert set(proposed) == {0, 1}
+    assert ll == pytest.approx(start, abs=1e-10)
+    assert (law.rate, law.captured_rate) == (1.0, 10.0)
+
+
 def test_initialization_is_invariant_to_ulp_shifts_weight_splitting_and_reordering():
     """Law fitting operates strictly on canonical merged rows with continuous quantile and mixture-mean starts:
     1-ULP exposure or count shifts, 512-way fractional boundary subdivision, and arbitrary row permutations leave

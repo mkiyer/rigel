@@ -48,6 +48,14 @@ to gDNA. It can exceed one and cannot measure the fraction of individual DNA mol
 A fragment crossing several boundaries contributes an incidence at each one. Unique-pair results require one
 disjoint object assignment per pair.
 
+The calibration release score and its chance floor use **object incidences**. A contained fragment contributes
+once, and an unspliced fragment spanning multiple boundaries contributes once at each crossing. For a separate
+fragment-mass check, `calibration_vs_oracle.py` reports `boundary_fragments`. Both the estimated and oracle
+crossing counts are multiplied by the observed mean mass per crossing at each boundary, then scored against
+the DNA partition's own conserved mass. The oracle's remaining error measures the effect of this pooled
+conversion. Use the two absolute errors side by side. They need not add, and the incidence chance floor does
+not apply to either one.
+
 In a mixture of separately prepared libraries, the read name identifies the source library. On the same scored pairs
 in a region, the number of RNA-library pairs called gDNA minus the number of DNA-library pairs called RNA equals the
 region's gDNA count error. Opposite assignments within the region cancel for this count objective. Keep the two gross

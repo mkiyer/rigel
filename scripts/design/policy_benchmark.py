@@ -2,7 +2,7 @@
 """How does each message policy score, per condition, against certified truth?
 
 The instrument a message-policy change is judged by. It runs every named policy over each cached condition of
-a panel and reports the whole-library gDNA error in fragments, `sum |estimate - truth|` against the certified
+a panel and reports gDNA error in object incidences, `sum |estimate - truth|` against the certified
 per-slot truth in `slot_truth.npz`, split by axis (region / boundary), one row per condition. It runs no EM and
 re-scans nothing: each condition is read from its cached scan in the drained frame the truth is certified in.
 
@@ -42,7 +42,7 @@ from rigel.calibration.region_chain import BOUNDARY, REGION, build_region_chain
 from rigel.calibration.splice_graph import FLAG_TERMINUS
 from rigel.config import CalibrationConfig, PipelineConfig
 from rigel.index import TranscriptIndex
-from _scan_cache import calibration_inputs, read_scan_cache
+from _scan_cache import calibration_inputs, read_panel_cache
 
 from _shared import PANELS, add_set_option, configured, refuse_unconsumed, scope, sibling, strata, stratum
 
@@ -103,12 +103,12 @@ def _class_errors(slots: dict, classes: np.ndarray, region: np.ndarray, boundary
 
 
 def score_condition(index, panel_dir, condition, policies, by_class=False, settings=()):
-    """One condition, every policy: `sum |estimate - truth|` per axis, in fragments — and, with
+    """One condition, every policy: `sum |estimate - truth|` per axis, in object incidences — and, with
     ``by_class``, the same error summed per node class (``rows[name]["classes"]``, each value
     ``(slots, mass, error)``). ``settings`` are ``--set`` specs applied on top of every policy's
     fields."""
     truth_dir = panel_dir / "oracle_cache" / condition
-    cache = read_scan_cache(panel_dir / "scan_cache" / condition, index)
+    cache = read_panel_cache(panel_dir, condition, index)
     # the drained frame: `calibration_inputs` drains at the production seed and builds the production fl
     # models, the frame `slot_truth.npz` is certified in, so estimate and truth count the same fragments
     kw = calibration_inputs(cache, index)

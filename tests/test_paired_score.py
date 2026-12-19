@@ -242,3 +242,110 @@ def test_a_mis_joined_read_name_on_real_records_is_refused(shipped):
     shifted = {**arrays, "key": np.roll(arrays["key"], 1)}
     with pytest.raises(SystemExit, match="same_source"):
         PS.pair_records(_as_record(arrays, row, "a"), _as_record(shifted, row, "b"))
+
+
+def test_same_name_and_read_keys_do_not_establish_bam_identity(shipped, toy):
+    arrays, meta = shipped
+    assert meta["bam_sha256"] == PS._sha256(toy.bam_path)
+    assert meta["build_sha256"] == PS._build_sha256()
+    a = _as_record(arrays, meta, "a")
+    b = _as_record(arrays, {**meta, "bam_sha256": "1" * 64}, "b")
+    with pytest.raises(SystemExit, match="BAM bytes"):
+        PS.pair_records(a, b)
+    b = _as_record(arrays, {**meta, "not_in_bam": {**meta["not_in_bam"], "gdna": 12}}, "b")
+    with pytest.raises(SystemExit, match="same_origin_totals"):
+        PS.pair_records(a, b)
+
+
+def test_replaced_bam_during_recording_is_refused(toy, tmp_path, monkeypatch):
+    original = PS._file_revision
+    calls = []
+
+    def changed(p):
+        calls.append(p)
+        return (*original(p), len(calls))
+
+    monkeypatch.setattr(PS, "_file_revision", changed)
+    with pytest.raises(SystemExit, match="input BAM changed"):
+        _record(toy, tmp_path)
+    assert list((tmp_path / "work").iterdir()) == []
+
+
+def test_two_builds_of_one_version_are_distinct(shipped):
+    arrays, row = shipped
+    a = _as_record(arrays, row, "a")
+    b = _as_record(arrays, {**row, "build_sha256": "e" * 64}, "b")
+    pair = PS.pair_records(a, b)
+    assert pair["varies"] == {"build_sha256": [row["build_sha256"], "e" * 64]}
+    assert pair["stamps"]["b"]["build_sha256"] == "e" * 64
+    PS.check_pair_file([pair])
+
+
+@pytest.mark.parametrize("field", ["bam_sha256", "build_sha256"])
+@pytest.mark.parametrize("bad", [None, "", 42, "g" * 64, "d" * 63])
+def test_pairing_requires_valid_digests(shipped, field, bad):
+    arrays, row = shipped
+    record = _as_record(arrays, {**row, field: bad}, "a")
+    with pytest.raises(SystemExit, match=field):
+        PS.pair_records(record, record)
+
+
+def test_legacy_tables_remain_readable_but_new_joins_must_be_verified(shipped):
+    record = _as_record(*shipped, "a")
+    legacy = PS.pair_records(record, record)
+    for arm in legacy["stamps"].values():
+        del arm["bam_sha256"], arm["build_sha256"]
+    PS.report([legacy])
+    assert "Historical" in PS._header_lines([legacy])[-1]
+    del record["meta"]["bam_sha256"], record["meta"]["build_sha256"]
+    with pytest.raises(SystemExit, match="Re-record"):
+        PS.pair_records(record, record)
+
+
+def _two_conditions(tmp_path, shipped, **changes):
+    arrays, meta = shipped
+    a, b = tmp_path / "a", tmp_path / "b"
+    other = "toy_ss_0.50_capture_off"
+    for path in (a, b):
+        PS.write_record(path, CONDITION, arrays, {**meta, "arm": path.name})
+        row = {**meta, "arm": path.name, "condition": other, "bam_sha256": "b" * 64, **changes}
+        PS.write_record(path, other, arrays, row)
+    return a, b
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("settings", {"em.assignment_mode": "fractional", "calibration.message_policy": "silent"}),
+        ("qa_arm", "no_capture"),
+        ("revision", "r2"),
+        ("build_sha256", "7" * 64),
+    ],
+)
+def test_two_arms_changing_together_cannot_be_pooled(tmp_path, shipped, key, value):
+    a, b = _two_conditions(tmp_path, shipped, **{key: value})
+    with pytest.raises(SystemExit, match="different arms"):
+        PS.pair_dirs(a, b)
+
+
+def test_two_conditions_need_distinct_names_and_may_have_different_inputs(tmp_path, shipped):
+    a, b = _two_conditions(tmp_path, shipped)
+    rows = PS.pair_dirs(a, b)
+    assert len(rows) == 2
+    PS.check_pair_file(rows)
+    assert len({r["stamps"]["a"]["bam_sha256"] for r in rows}) == 2
+    with pytest.raises(SystemExit, match="distinct conditions"):
+        PS.pair_dirs(a, b, [CONDITION, CONDITION])
+    with pytest.raises(SystemExit, match="distinct conditions"):
+        PS.check_pair_file([rows[0], rows[0]])
+    rows[0]["stamps"]["b"]["bam_sha256"] = "f" * 64
+    with pytest.raises(SystemExit, match="BAM bytes"):
+        PS.check_pair_file(rows)
+
+
+def test_condition_files_cannot_impersonate_another_row(tmp_path, shipped):
+    a, _ = _two_conditions(tmp_path, shipped)
+    other = next(p for p in a.glob("*.json") if p.stem != CONDITION)
+    (a / f"{CONDITION}.json").write_bytes(other.read_bytes())
+    with pytest.raises(SystemExit, match="condition or fragment"):
+        PS.load_record(a, CONDITION)

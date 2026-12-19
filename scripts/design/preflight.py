@@ -31,7 +31,7 @@ from pathlib import Path
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
-from _shared import PANELS, RUNS, refuses  # noqa: E402
+from _shared import ORACLE_BAM, PANELS, RUNS, refuses  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 REFERENCE = RUNS / "suite" / "reference"
@@ -181,25 +181,26 @@ def _refusal(check, *args) -> str:
     return ""
 
 
-def _cache_refusal(cache_dir: Path, index) -> str:
+def _cache_refusal(cache_dir: Path, index, bam: Path | None = None, parent: Path | None = None) -> str:
     """"" when the cache at *cache_dir* is one this build reads against *index*, else why it is not.
 
     The cache module's own check, from the manifest alone: `_scan_cache.check_scan_cache`, the one
     `build_scan_cache.py` decides a skip by, under the scan settings every instrument reads a cache with. The BAM is
-    compared at its recorded path when it is still there, by its size and then the digest of its bytes."""
+    checked at the current panel location when present, otherwise at the recorded path if available."""
     from rigel.config import BamScanConfig
     from _scan_cache import check_scan_cache
 
     if not (cache_dir / "payload.npz").is_file():
         return "missing"
-    return _refusal(check_scan_cache, cache_dir, index, None, BamScanConfig())
+    return _refusal(check_scan_cache, cache_dir, index, bam if bam and bam.exists() else None, BamScanConfig(), parent)
 
 
-def _first_part_refusal(cond_dir: Path, parts, index) -> tuple[str, str]:
+def _first_part_refusal(cond_dir: Path, parts, index, bam: Path) -> tuple[str, str]:
     """``(name, why)`` for one condition's oracle cache: its first part that is not valid, or the
     condition with "" when every part is."""
+    parent = cond_dir.parent.parent / "scan_cache" / cond_dir.name
     for part in parts:
-        why = _cache_refusal(cond_dir / part, index)
+        why = _cache_refusal(cond_dir / part, index, bam, parent)
         if why:
             return f"{cond_dir.name}/{part}", why
     return cond_dir.name, ""
@@ -243,11 +244,14 @@ def check_panel(rep: Report, root: Path, index_dir: Path, label: str, rebuild: s
                     "the index must load first; REFERENCE DATA names the command that builds it")
     else:
         ok, detail = cache_verdict(
-            [(c, _cache_refusal(root / "scan_cache" / c, index)) for c in conds] + _unexpected_caches(root, conds)
+            [(c, _cache_refusal(root / "scan_cache" / c, index, root / c / ORACLE_BAM)) for c in conds]
+            + _unexpected_caches(root, conds)
         )
         rep.add(ok, f"{label}: scan caches", detail, recache)
         parts = _sim_script("panel").ORACLE_PARTS
-        ok, detail = cache_verdict([_first_part_refusal(oracle / c, parts, index) for c in conds])
+        ok, detail = cache_verdict([
+            _first_part_refusal(oracle / c, parts, index, root / c / ORACLE_BAM) for c in conds
+        ])
         rep.add(ok, f"{label}: oracle caches, every part", detail, recache)
     ok, detail = cache_verdict([(c, _slot_truth_refusal(root, c)) for c in conds])
     rep.add(ok, f"{label}: certified slot_truth", detail, "python scripts/design/calibration_oracle.py")
@@ -256,18 +260,13 @@ def check_panel(rep: Report, root: Path, index_dir: Path, label: str, rebuild: s
 def _slot_truth_refusal(root: Path, condition: str) -> str:
     """"" when the condition's `slot_truth.npz` was certified on the scan its scan cache holds, else why not: a
     re-scan leaves the table behind until it is re-certified, and every reader refuses it then."""
-    import json
-
+    from _scan_cache import read_manifest
     from _shared import sibling
 
     table, manifest = root / "oracle_cache" / condition / "slot_truth.npz", root / "scan_cache" / condition
     if not table.is_file():
         return "missing"
-    return _refusal(
-        lambda: sibling("_oracle_arms.py").slot_truth(
-            table.parent, json.loads((manifest / "manifest.json").read_text())
-        )
-    )
+    return _refusal(lambda: sibling("_oracle_arms.py").slot_truth(table.parent, read_manifest(manifest)))
 
 
 def check_instruments(rep: Report, full: bool) -> None:

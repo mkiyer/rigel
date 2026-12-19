@@ -25,6 +25,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one reference is dropped in full. Both cases emit warnings with a bounded number of examples (#144).
 - Oversized calibration diagnostics fail before allocating dense tables (#37). Two optional schema-12
   fields report the unstranded capture warning and the number of EM loci reaching the iteration limit.
+- `panel.py cache` stops on build or composition failure even if a stale certificate exists. A composition-only
+  table still records its failed field check. Scoring `base` and `no_capture` no longer needs oracle partitions (#81).
+- Scan caches check the deployed native scanner and resolver, indexed FASTA digest and transcript-to-gene
+  assignments. Panel readers check the current BAM after relocation. Oracle partitions must match the same
+  parent scan even when archived offline. Rebuild pre-existing scan and oracle caches together (#81).
+- Benchmark truth reads each condition's recorded capture configuration. Custom probe designs are reported
+  separately. The effective-length cache now checks genome and probe contents, exon geometry, duplicate
+  aliases, reference lengths and the genomic reference set (#81).
+- `paired_score.py` verifies BAM content and source totals within each pair. It rejects repeated conditions
+  and changes to either arm's settings or installed Rigel build across conditions. Re-record older arms
+  before joining them. Existing paired reports remain readable (#81).
+- Parallel scans now reproduce the serial calibration sums for the same BAM. Earlier versions could assign
+  near-tied isoforms differently when worker scheduling alone changed (#34). The solver can still be sensitive
+  to changes in the input ordering or build. Regenerate scan caches before comparing versions.
+- Automatic thread budgets respect Linux CPU affinity. Out-of-range integer settings fail before scanning.
+  Calibration uses reentrant gamma calls, checks its integration grid and joins workers at each sweep.
+  Posterior assignment now uses standard atomics. Uncaptured runs no longer price capture shares when
+  computing masked effective lengths (#148).
+
+### Added
+
+- `scripts/design/compare_repeats.py` checks per-ID counts and locus priors, reports solver stop changes
+  and lists the largest transcript differences between runs of the same library.
+- `scripts/sim/shuffle_pairs.py` shuffles simulated paired FASTQs reproducibly and validates the compressed
+  output. This prevents transcript and insert-length ordering from biasing tools that sample the first reads.
+- `scripts/design/compare_counts.py` compares Rigel, Salmon and kallisto against the same simulated library,
+  including unexpressed and omitted targets. It reports how much transcript error cancels within each gene.
+  Optional RSEM and featureCounts inputs provide an additional transcript workflow and a gene counter.
+  With `--transcriptome` it also scores groups of identical transcript sequences and genes with identical
+  transcript sequence sets alongside the original errors.
+- `scripts/design/paired_bounds.py` tests whether alternative labels for identical transcript sequences
+  can reverse a comparison. It also bounds the change from a matched baseline using one allocation for
+  both tools and both libraries.
+- The calibration benchmark distinguishes boundary crossings from conserved fragment mass. It also measures
+  conversion error when the true crossing counts are known (#81, #28). Release thresholds are unchanged.
+
+### Tests
+
+- Exercise the capture reader's independent gate conditions, fractional counts, rate constraints and both
+  likelihood checks during fitting (#143).
 
 ## [0.8.3] - 2026-12-15
 

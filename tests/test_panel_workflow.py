@@ -140,12 +140,27 @@ def test_need_names_what_to_run_next():
     panel.need(True, "satisfied", "never printed")  # must not raise
 
 
-def test_score_refuses_without_the_oracle_cache(tmp_path):
-    """Every truth-scoring instrument needs the origin-split oracle cache, so `score` refuses without it: a
-    recipe that builds it only as a side effect of some other instrument produces a panel every scorer rejects."""
+@pytest.mark.parametrize("arm", ["noop", "oracle"])
+def test_score_refuses_without_the_oracle_cache(tmp_path, arm):
+    """Reject the entire request up front when any arm needs an absent oracle."""
     cfg = _config(tmp_path)
     with pytest.raises(SystemExit, match="oracle cache"):
-        panel.cmd_score(panel.Panel(cfg), _args(cfg, "score", "--jobs", "1"))
+        panel.cmd_score(panel.Panel(cfg), _args(cfg, "score", "--arms", "base", arm))
+
+
+def test_base_and_disabled_reader_can_score_without_oracle_partitions(tmp_path, monkeypatch):
+    cfg = _config(tmp_path)
+    p = panel.Panel(cfg)
+    condition = p.dir / "gdna_g00_ss_0.50_x"
+    condition.mkdir(parents=True)
+    (condition / "sim_oracle.bam").touch()
+    commands = []
+    monkeypatch.setattr(panel, "run", lambda cmd, *, what: commands.append(cmd))
+    args = _args(cfg, "score", "--arms", "base", "no_capture")
+    assert panel.cmd_score(p, args) == 0
+    assert [cmd[cmd.index("--arm") + 1] for cmd in commands] == ["base", "no_capture"]
+    assert all("--oracle-cache" not in cmd for cmd in commands)
+    assert not p.oracle_cache.exists()
 
 
 def test_cache_refuses_without_simulated_conditions(tmp_path):
@@ -265,8 +280,8 @@ def test_cache_builds_the_scan_cache_then_builds_and_certifies_the_oracle_in_one
 ):
     """Two commands, in order: the scan cache (a stage that must stop the workflow on failure), then
     `calibration_oracle.py --build`, which builds every row's origin-split cache alike, the zero-gDNA
-    rows too, and certifies `slot_truth.npz` in the same run. Its exit code is reported, never fatal:
-    a failed field gate still writes the composition table."""
+    rows too, and certifies `slot_truth.npz` in the same run. The certifier can accept a failed field
+    gate when composition is sound."""
     cfg = _config(tmp_path)
     p = panel.Panel(cfg)
     for c in ("gdna_g00_ss_0.50_x", "gdna_g50_ss_0.50_x"):
@@ -276,22 +291,15 @@ def test_cache_builds_the_scan_cache_then_builds_and_certifies_the_oracle_in_one
     monkeypatch.setattr(
         panel, "run", lambda cmd, *, what: issued.append((what, [str(c) for c in cmd]))
     )
-    launched = []
-
-    class _Done:
-        returncode = 1  # a certification gate "failed" — must be reported, not fatal
-
-    monkeypatch.setattr(
-        panel.subprocess,
-        "run",
-        lambda cmd, **k: (launched.append([str(c) for c in cmd]), _Done())[1],
-    )
+    target = p.oracle_cache / "gdna_g00_ss_0.50_x" / "slot_truth.npz"
+    target.parent.mkdir(parents=True)
+    target.touch()
     args = _args(cfg, "cache", "--jobs", "3", "--conditions", "gdna_g00_ss_0.50_x")
     assert panel.cmd_cache(p, args) == 0
-    assert [w for w, _ in issued] == [f"scan cache -> {p.scan_cache}"]
-    assert len(launched) == 1
-    cmd = launched[0]
+    assert len(issued) == 2 and issued[0][0] == f"scan cache -> {p.scan_cache}"
+    cmd = issued[1][1]
     assert cmd[1].endswith("calibration_oracle.py")
+    assert "--allow-composition-only" in cmd
     assert "--build" in cmd and cmd[cmd.index("--jobs") + 1] == "3"
     assert cmd[cmd.index("--condition") + 1] == "gdna_g00_ss_0.50_x"
     assert not any("prewarm" in c for c in cmd), "there is no zero-gDNA hold-out to pre-warm"
@@ -299,11 +307,31 @@ def test_cache_builds_the_scan_cache_then_builds_and_certifies_the_oracle_in_one
 
     # --force reaches both caches: the scan cache and the origin-split partitions, keyed alike and alike stale
     issued.clear()
-    launched.clear()
     args.force = True
     assert panel.cmd_cache(p, args) == 0
     assert "--force" in issued[0][1], "--force did not reach the scan cache"
-    assert "--force" in launched[0], "--force did not reach the oracle's partitions"
+    assert "--force" in issued[1][1], "--force did not reach the oracle's partitions"
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_cache_refuses_missing_output_or_failed_certification(tmp_path, monkeypatch, stale):
+    """An old file cannot turn a failure into success. A zero exit still requires every output."""
+    cfg = _config(tmp_path)
+    p = panel.Panel(cfg)
+    name = "gdna_g00_ss_0.50_x"
+    (p.dir / name).mkdir(parents=True)
+    (p.dir / name / "sim_oracle.bam").touch()
+    if stale:
+        (p.oracle_cache / name).mkdir(parents=True)
+        (p.oracle_cache / name / "slot_truth.npz").touch()
+
+    def result(cmd, **kwargs):
+        rc = 1 if stale and "--build" in cmd else 0
+        return panel.subprocess.CompletedProcess(cmd, rc)
+
+    monkeypatch.setattr(panel.subprocess, "run", result)
+    with pytest.raises(SystemExit, match="FAILED" if stale else "slot_truth"):
+        panel.cmd_cache(p, _args(cfg, "cache", "--jobs", "1"))
 
 
 # ── an aligned input: the ladder's STAR rung ─────────────────────────────────────────────────────

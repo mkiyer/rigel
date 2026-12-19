@@ -1,0 +1,257 @@
+"""Compare two Rigel quant runs on the same BAM and index, by target ID.
+
+Report absolute count movement and the loci where the inputs to EM changed.
+Hash the actual BAM, index and executables separately. Their paths in summary.json
+do not establish identity. The report measures repeatability, not accuracy.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from rigel.outputs import SUMMARY_SCHEMA_VERSION, shared_lock
+
+# These arguments describe file locations, not the numerical settings.
+_PATHS = {"output_dir", "tmpdir", "bam_file", "index_dir", "annotated_bam"}
+_PRIORS = ("count_gdna_prior", "count_rna_prior")
+_LEVELS = {
+    "transcript": ("quant", "transcript_id", "n_transcripts"),
+    "gene": ("gene_quant", "gene_id", "n_genes"),
+    "nascent": ("nascent_quant", "nascent_id", "n_nascent"),
+}
+
+
+def _table(path: Path, key: str, fields: list[str]) -> pd.DataFrame:
+    data = pd.read_feather(path, columns=[key, *fields])
+    for column in [key, *fields]:
+        values = data[column]
+        if values.isna().any():
+            raise ValueError(f"{path.name} has missing {column}")
+        if column in {"locus_id", "locus_idx"}:
+            if len(values) and not pd.api.types.is_integer_dtype(values.dtype):
+                raise ValueError(f"{path.name} requires integer {column}")
+        elif column.endswith("_id") or column == "squarem_stop_reason":
+            data[column] = values.astype("string")
+            if data[column].str.strip().eq("").any():
+                raise ValueError(f"{path.name} has blank {column}")
+        else:
+            data[column] = values.astype("float64")
+            if not np.isfinite(data[column]).all() or (data[column] < 0).any():
+                raise ValueError(f"{path.name} has invalid {column}")
+    if not data[key].is_unique:
+        raise ValueError(f"{path.name} has duplicate {key}")
+    return data.set_index(key).sort_index()
+
+
+def _load(directory: Path) -> tuple[dict, dict, dict[str, pd.DataFrame]]:
+    summary = json.loads((directory / "summary.json").read_text())
+    if summary["schema_version"] != SUMMARY_SCHEMA_VERSION:
+        raise ValueError("Unsupported summary schema")
+    pairs = summary["read_pairs"]["total"]
+    if type(pairs) is not int or pairs < 0:
+        raise ValueError("Invalid input pair total")
+    args = summary["command"]["arguments"]
+    totals = summary["quantification"]
+    mode = args["assignment_mode"]
+    if mode not in {"sample", "fractional"}:
+        raise ValueError(f"Unsupported assignment mode {mode}")
+    tables = {}
+    loci = _table(directory / "loci.feather", "locus_id", list(_PRIORS))
+    if len(loci) != totals["n_loci"] or (loci.index < 0).any():
+        raise ValueError("Invalid locus set")
+    tables["loci"] = loci
+    for level, (stem, key, n) in _LEVELS.items():
+        columns = ["count", "locus_id"]
+        if level == "transcript":
+            columns.append("gene_id")
+        data = _table(directory / f"{stem}.feather", key, columns)
+        if len(data) != totals[n]:
+            raise ValueError(f"Wrong number of {level} targets")
+        if mode == "sample" and not data["count"].mod(1).eq(0).all():
+            raise ValueError(f"Nonintegral sampled {level} count")
+        # -1 is the sentinel for a target without a fitted locus.
+        if not data["locus_id"].isin(loci.index.union([-1])).all():
+            raise ValueError(f"Unknown {level} locus")
+        tables[level] = data
+
+    genes = tables["gene"]["count"]
+    grouped = tables["transcript"].groupby("gene_id")["count"].sum()
+    if not grouped.index.equals(genes.index) or not np.allclose(
+        grouped, genes, rtol=1e-12, atol=1e-6
+    ):
+        raise ValueError("Gene counts disagree with their transcript sums")
+    # Summary masses are rounded to two decimal places.
+    for level, field in [("transcript", "count_annotated"), ("nascent", "count_nascent")]:
+        if not math.isclose(
+            math.fsum(tables[level]["count"]), totals[field], rel_tol=0, abs_tol=0.00501
+        ):
+            raise ValueError(f"{level} total disagrees with summary.json")
+
+    # With no fitted loci the writer emits no profile, even when requested.
+    if args["emit_locus_stats"] and totals["n_loci"] > 0:
+        stats = _table(directory / "locus_stats.feather", "locus_idx", ["squarem_stop_reason"])
+        if not stats.index.equals(loci.index):
+            raise ValueError("Locus statistics do not cover the fitted loci")
+        tables["stats"] = stats
+    return summary, args, tables
+
+
+def _movement(delta: pd.Series) -> dict:
+    return {
+        "targets": len(delta),
+        "changed": int(delta.ne(0).sum()),
+        "l1": math.fsum(delta),
+        "maximum": float(delta.max()) if len(delta) else 0.0,
+    }
+
+
+def compare(
+    first: Path, second: Path, *, top: int = 10, allow_setting_changes: bool = False
+) -> dict:
+    """Use identifiers for alignment. Never infer missing labels or round fractional counts."""
+    if top < 0:
+        raise ValueError("top must be nonnegative")
+    if first.samefile(second):
+        raise ValueError("Supply two distinct output directories")
+    # Hold the same shared locks as a Rigel reader. Materialize both snapshots
+    # before comparing, so no read mixes two output generations.
+    with shared_lock(first), shared_lock(second):
+        left, a, x = _load(first)
+        right, b, y = _load(second)
+    if left["read_pairs"]["total"] != right["read_pairs"]["total"]:
+        raise ValueError("Input pair totals differ")
+    settings = sorted(
+        k for k in (a.keys() | b.keys()) - _PATHS if k not in a or k not in b or a[k] != b[k]
+    )
+    if settings and not allow_setting_changes:
+        raise ValueError(
+            f"Different settings ({', '.join(settings)}). Check --allow-setting-changes"
+        )
+    for key in ["loci", *_LEVELS]:
+        if not x[key].index.equals(y[key].index):
+            raise ValueError(f"Different {key} identifiers")
+    # A gene's reported locus comes from its most abundant transcript and can
+    # legitimately change when an isoform's estimated count changes.
+    for level in ("transcript", "nascent"):
+        for key in x[level].columns.drop("count"):
+            if not x[level][key].equals(y[level][key]):
+                raise ValueError(f"Different {level} to {key} mapping")
+
+    priors = (x["loci"] - y["loci"]).abs()
+    changed = priors.index[priors.ne(0).any(axis=1)]
+    stops = None
+    if "stats" in x and "stats" in y:
+        u = x["stats"]["squarem_stop_reason"]
+        v = y["stats"]["squarem_stop_reason"]
+        capped = u.index[u.eq("iteration_limit") | v.eq("iteration_limit")]
+        stops = {"different": int(u.ne(v).sum()), "at_limit_in_either": len(capped)}
+
+    counts = {}
+    largest = pd.Series(dtype="float64")
+    for level in _LEVELS:
+        delta = (x[level]["count"] - y[level]["count"]).abs()
+        loci = x[level]["locus_id"]
+        other_loci = y[level]["locus_id"]
+        counts[level] = _movement(delta)
+        counts[level]["l1_at_changed_prior"] = math.fsum(
+            delta[loci.isin(changed) | other_loci.isin(changed)]
+        )
+        if stops is not None:
+            counts[level]["l1_at_iteration_limit"] = math.fsum(
+                delta[loci.isin(capped) | other_loci.isin(capped)]
+            )
+        if level == "transcript":
+            # The index is sorted by ID, so ties are stable under a permutation of the rows.
+            largest = delta[delta.gt(0)].nlargest(top)
+    examples = []
+    for target, change in largest.items():
+        locus = int(x["transcript"].at[target, "locus_id"])
+        gene = x["transcript"].at[target, "gene_id"]
+        examples.append(
+            {
+                "transcript": target,
+                "gene": gene,
+                "locus": locus,
+                "absolute_change": change,
+                "counts": [float(z["transcript"].at[target, "count"]) for z in (x, y)],
+                "gene_counts": [float(z["gene"].at[gene, "count"]) for z in (x, y)],
+                "prior_changed": locus in changed,
+                "stop_reasons": [
+                    z["stats"].at[locus, "squarem_stop_reason"]
+                    if "stats" in z and locus != -1
+                    else None
+                    for z in (x, y)
+                ],
+            }
+        )
+
+    return {
+        "versions": [r["rigel_version"] for r in (left, right)],
+        "pairs": left["read_pairs"]["total"],
+        "input_paths_equal": {k: a[k] == b[k] for k in ("bam_file", "index_dir")},
+        "settings_changed": settings,
+        "runs": [
+            {
+                k: r[k]
+                for k in (
+                    "assignment_mode",
+                    "seed",
+                    "threads",
+                    "scan_bgzf_threads",
+                    "scan_read_name_batch_size",
+                    "em_mode",
+                    "em_iterations",
+                )
+            }
+            for r in (a, b)
+        ],
+        "priors": {k: _movement(priors[k]) for k in _PRIORS},
+        "loci_with_changed_priors": len(changed),
+        "stops": stops,
+        "genes_changing_reported_locus": int(x["gene"]["locus_id"].ne(y["gene"]["locus_id"]).sum()),
+        "counts": counts,
+        "largest_transcript_changes": examples,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("first", type=Path)
+    parser.add_argument("second", type=Path)
+    parser.add_argument("--top", type=int, default=10, help="Number of changed transcripts to show")
+    parser.add_argument(
+        "--allow-setting-changes",
+        action="store_true",
+        help="Compare intentional variants and list the settings that changed",
+    )
+    parser.add_argument(
+        "--check-counts",
+        action="store_true",
+        help="Exit 1 on any transcript, gene or nascent count difference",
+    )
+    parser.add_argument(
+        "--check-priors",
+        action="store_true",
+        help="Exit 1 on any DNA or RNA locus prior difference",
+    )
+    args = parser.parse_args(argv)
+    try:
+        result = compare(
+            args.first, args.second, top=args.top, allow_setting_changes=args.allow_setting_changes
+        )
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(result, indent=2, allow_nan=False))
+    if args.check_counts and any(v["changed"] for v in result["counts"].values()):
+        return 1
+    return int(args.check_priors and result["loci_with_changed_priors"] != 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

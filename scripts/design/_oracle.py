@@ -54,10 +54,10 @@ BANKS = (
     "sj_mass",
 )
 
-#: The banks a gDNA fragment can never touch, since it does not splice. ``sj_mass`` is the strongest of the three: a
-#: spliced fragment's whole share goes there when its blocks cross no boundary, so a gDNA record leaking onto the sj
-#: axis shows as fragment-scale mass rather than a single incidence.
-_RNA_ONLY_BANKS = ("boundary_spliced_count", "sj_count", "sj_mass")
+#: A fragment can make several spliced crossings. Its one unit of mass is shared
+#: between spliced boundaries and splice junctions.
+_SPLICED_COUNTS = ("boundary_spliced_count", "sj_count")
+_SPLICED_MASS = ("boundary_spliced_mass", "sj_mass")
 
 
 def split_by_origin(bam: str, out_dir: Path, tag: str) -> tuple[dict[str, str], dict[str, int]]:
@@ -262,7 +262,14 @@ class OracleTruth:
     #: never splices" as a statement about deposits, and the truth records it rather than refusing to describe the frame
     #: the calibrator reads. ``None`` in the pass-one frame, where such deposits are impossible and remain a hard
     #: failure.
-    gdna_spliced_leak: "dict | None" = None
+    gdna_spliced_leak: dict[str, int | float] | None = None
+
+    @property
+    def gdna_spliced_mass(self) -> float | None:
+        """True DNA deposited on spliced paths, in fragments. Counts are separate incidences."""
+        if self.gdna_spliced_leak is None:
+            return None
+        return sum(float(self.gdna_spliced_leak[bank]) for bank in _SPLICED_MASS)
 
     @classmethod
     def from_bam(cls, bam: str, index, cfg, work_dir: Path, tag: str) -> "OracleTruth":
@@ -353,14 +360,19 @@ class OracleTruth:
                     "per fragment."
                 )
         # gDNA is never spliced, but the frames differ in what that means for deposits. In the pass-one frame a spliced
-        # deposit in the gdna partition is impossible and is a hard failure, on either spliced bank and the sj axis. In
+        # deposit in the gdna partition is impossible and is a hard failure on both spliced axes. In
         # the drained frame (``full.drain is not None``) the whole-library drain draws a spliced hypothesis for some
         # true-gDNA fragments, so such deposits are part of production's tally; the truth records them per bank
         # (``gdna_spliced_leak``) instead of refusing the frame the calibrator reads.
-        leak = {
-            bank: int(np.asarray(getattr(self.parts["gdna"], bank), np.int64).sum())
-            for bank in _RNA_ONLY_BANKS
+        dna = self.parts["gdna"]
+        leak: dict[str, int | float] = {
+            bank: int(np.sum(getattr(dna, bank), dtype=np.int64)) for bank in _SPLICED_COUNTS
         }
+        for bank in _SPLICED_MASS:
+            values = np.asarray(getattr(dna, bank), dtype=np.float64)
+            if not np.isfinite(values).all() or (values < 0).any():
+                raise AssertionError(f"oracle INVALID: gdna partition has invalid mass in {bank}.")
+            leak[bank] = float(values.sum())
         if getattr(self.full, "drain", None) is not None:
             self.gdna_spliced_leak = leak
         else:

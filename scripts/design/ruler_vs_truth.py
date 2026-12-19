@@ -84,7 +84,7 @@ from rigel.calibration.region_geometry import region_gdna_geometry  # noqa: E402
 from rigel.calibration.signature import RegionType, coarse_type_array  # noqa: E402
 from rigel.index import TranscriptIndex  # noqa: E402
 from rigel.pipeline import length_tables, library_fl_models  # noqa: E402
-from _scan_cache import calibration_inputs, read_scan_cache  # noqa: E402
+from _scan_cache import calibration_inputs, read_panel_cache  # noqa: E402
 from rigel.sim.capture import CaptureConfig, CaptureSampler  # noqa: E402
 from rigel.sim.transcriptome import load_transcripts_from_index  # noqa: E402
 from rigel.sim.wgs_config import GDNASimConfig  # noqa: E402
@@ -270,7 +270,7 @@ def calibrate_condition(index, region_arrays, panel_dir: Path, condition: str, c
     the fields of ``CalibrationDiagnostics`` (the last refit's landscape under ``landscape``, ``None`` without a
     refit; the chain; the belief), the two fragment-length pmfs, the EM's length tables and the scan cache's
     provenance (``scan_provenance``), which keys the certified truth."""
-    cache = read_scan_cache(panel_dir / "scan_cache" / condition, index)
+    cache = read_panel_cache(panel_dir, condition, index)
     kw = calibration_inputs(cache, index)
     diagnostics = CalibrationDiagnostics()
     cal = calibrate(config=config.calibration, diagnostics=diagnostics, **kw)

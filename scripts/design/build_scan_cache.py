@@ -6,8 +6,8 @@ condition's oracle BAM (or on one BAM) and writes the payload and strand model t
 the transcript models and the scan config) and its BAM's identity, and is refused at load if either has moved, so
 one condition can be rebuilt without touching the others. An existing cache is skipped only when it still
 matches; a stale one is re-scanned. Every cache is read straight back after it is written, so an unloadable
-cache fails here. The key hashes the accumulator's deposit rule, not the fragment construction, so a change to
-which fragments are offered needs `--force`. Nothing is calibrated or scored.
+cache fails here. The key includes the native scanner and resolver builds and the indexed FASTA digest.
+Use `--force` after changing Python logic that affects fragment selection outside the key. Nothing is calibrated or scored.
 
 Usage::
 

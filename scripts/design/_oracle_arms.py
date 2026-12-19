@@ -28,7 +28,7 @@ from _oracle import (  # noqa: E402
 )
 from rigel.calibration.region_chain import BOUNDARY, REGION  # noqa: E402
 from rigel.pipeline import scan_and_buffer  # noqa: E402
-from _scan_cache import ScanCacheKeyError, read_scan_cache, scan_cache_key, write_scan_cache  # noqa: E402
+from _scan_cache import ScanCacheKeyError, check_parent, read_scan_cache, scan_cache_key, write_scan_cache  # noqa: E402
 
 #: The two axes ``CalibrationResult`` deconvolves; the sj axis is pure RNA and has nothing to score.
 AXES = ("region", "boundary")
@@ -119,11 +119,19 @@ def check_same_basis(name: str, arm, full_substrate) -> None:
             )
 
 
-def oracle_parts(cache_root, condition: str, index, origins=ORIGINS, scan=None) -> dict:
+def oracle_parts(cache_root, condition: str, index, origins=ORIGINS, scan=None, *, bam=None, parent=None) -> dict:
     """``{origin: payload}``: one condition's cached pass-one partitions, each refused by ``read_scan_cache`` unless
     it describes this index (and ``scan``, when given)."""
     root = Path(cache_root) / condition
-    return {k: read_scan_cache(root / k, index, scan).payload for k in origins}
+    if parent is not None:
+        bam = parent.source_bam
+    parts = {}
+    for origin in origins:
+        cache = read_scan_cache(root / origin, index, scan, bam=bam)
+        if parent is not None:
+            check_parent(cache.provenance, parent.provenance)
+        parts[origin] = cache.payload
+    return parts
 
 
 def slot_truth(oracle_dir: Path, scan_manifest: dict) -> dict[str, np.ndarray]:
@@ -162,15 +170,14 @@ def load_or_build_oracle(bam, index, pipeline_config, work_dir, tag, full_payloa
     """T, from a per-origin cache when one is valid, otherwise split, scan, and populate it.
 
     The cache is keyed by the scan cache's own key, so ``read_scan_cache`` refuses one that does not describe this
-    index and scan config; sum-to-full is re-run on every load. ``force`` rebuilds: the key hashes the deposit
-    rule, not the scan's code, so a change to which fragments a scan offers needs it.
+    index and scan config; sum-to-full is re-run on every load. Use ``force`` to repeat a scan even on a matching key.
     """
     # ``full_payload`` is the drained whole and ``lift`` the drain's record; an empty ``lift`` drains nothing
     lift = lift or {}
     scan = pipeline_config.scan
     if not force:
         try:
-            truth = OracleTruth.from_cached_parts(full_payload, oracle_parts(cache_root, tag, index, scan=scan), lift)
+            truth = OracleTruth.from_cached_parts(full_payload, oracle_parts(cache_root, tag, index, scan=scan, bam=bam), lift)
         except (FileNotFoundError, KeyError, ScanCacheKeyError):
             pass  # no cache, or it does not describe this index/scan: rebuild it below
         else:
@@ -197,7 +204,7 @@ def ensure_rna_strand_cache(bam, index, scan, work_dir, tag, cache_root, force=F
     """
     if not force:
         try:
-            oracle_parts(cache_root, tag, index, RNA_STRAND_ORIGINS, scan)
+            oracle_parts(cache_root, tag, index, RNA_STRAND_ORIGINS, scan, bam=bam)
             return
         except (FileNotFoundError, KeyError, ScanCacheKeyError):
             pass

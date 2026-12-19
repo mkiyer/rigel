@@ -8,10 +8,40 @@ none can be.
 
 from __future__ import annotations
 
+import sys
+
 import numpy as np
 import pytest
 
 import calibration_oracle as co
+
+
+@pytest.mark.parametrize(
+    "composition,field,allow,expected",
+    [
+        (True, False, False, 1),
+        (True, False, True, 0),
+        (False, False, True, 1),
+        (True, True, True, 0),
+    ],
+)
+def test_panel_may_accept_only_the_density_gate_failing(
+    tmp_path, monkeypatch, composition, field, allow, expected
+):
+    out = tmp_path / "slot_truth.npz"
+    argv = ["calibration_oracle.py", "--condition", "c", "--out", str(out)]
+    if allow:
+        argv.append("--allow-composition-only")
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(co.TranscriptIndex, "load", lambda path: object())
+    monkeypatch.setattr(co, "derive", lambda *args: ({}, {}))
+    monkeypatch.setattr(co, "report", lambda *args: (composition, field))
+    assert co.main() == expected
+    assert out.exists() == composition
+    if composition:
+        with np.load(out, allow_pickle=False) as data:
+            assert bool(data["field_certified"]) == field
+
 
 #: two references: a genome and an RNA-only spike-in backbone
 REF_IDS = {"chr1": 0, "ERCC-00002": 1}

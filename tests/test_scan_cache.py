@@ -1,8 +1,7 @@
 """Scan once, calibrate many times, and refuse a cache whose index or BAM has moved underneath it.
 
-The cache key has four parts: ``graph_hash`` (regions and the sj CSR, carried by the payload), a reach digest
-(``reach`` feeds calibration and neither ``partition_hash`` nor ``graph_hash`` covers it), the scan's tally settings,
-and a payload-schema digest that folds in the deposit rule, since a rule change moves no field name. Anything
+The cache key covers the graph and reaches, transcript models, native resolver inputs and builds,
+the scan's tally settings and a payload-schema digest that folds in the deposit rule. Anything
 derivable from the index is rebuilt on load and never stored. The round trips compare arrays as arrays at any depth,
 and each refusal is tested by tampering with exactly one part of the key.
 """
@@ -673,6 +672,20 @@ class TestTheCacheDescribesItsBAM:
         local.unlink()
         _assert_round_trip(scanned[3], read_scan_cache(cache_dir, index).payload, "payload")
 
+    @pytest.mark.parametrize("digest", [None, "", "Z" * 16])
+    def test_archived_scan_still_needs_a_valid_identity(self, scanned, tmp_path, digest):
+        index, local, cache_dir = self._cache_of(scanned, tmp_path)
+        local.unlink()
+        path = cache_dir / "manifest.json"
+        record = json.loads(path.read_text())
+        if digest is None:
+            del record["bam"]["blake2b"]
+        else:
+            record["bam"]["blake2b"] = digest
+        path.write_text(json.dumps(record))
+        with pytest.raises(ScanCacheKeyError, match="BAM"):
+            read_scan_cache(cache_dir, index)
+
     def test_a_cache_recording_only_the_bam_path_is_refused(self, scanned, tmp_path):
         """A manifest that records only a path is refused: a path says nothing about the bytes."""
         index, local, cache_dir = self._cache_of(scanned, tmp_path)
@@ -956,3 +969,69 @@ class TestTheKeyRefusesMovedTranscriptModels:
         assert scan_cache.scan_cache_key(manifest) == scan_cache.scan_cache_key(
             read_scan_cache(cache_dir, index_a).provenance
         )
+
+
+@pytest.mark.parametrize("native", ["_bam_impl", "_resolve_impl"])
+def test_native_build_is_part_of_the_scan_key(scanned, tmp_path, monkeypatch, native):
+    """The binary can change template judgment without changing the deposit rule or version."""
+    import importlib
+
+    index = scanned[0]
+    cache, _ = round_trip(scanned, tmp_path)
+    module = importlib.import_module(f"rigel.{native}")
+    copy = tmp_path / Path(module.__file__).name
+    shutil.copyfile(module.__file__, copy)
+    monkeypatch.setattr(module, "__file__", str(copy))
+    read_scan_cache(cache, index)
+    with copy.open("ab") as f:
+        f.write(b"other build")
+    with pytest.raises(ScanCacheKeyError, match="resolver"):
+        check_scan_cache(cache, index)
+
+
+def test_changed_reference_bases_invalidate_the_scan(scanned, tmp_path, monkeypatch):
+    """Junction agreement and microhomology depend on bases even at a fixed graph and GTF."""
+    index = scanned[0]
+    cache, _ = round_trip(scanned, tmp_path)
+    src = index.manifest["sources"]["fasta"]
+    monkeypatch.setitem(src, "path", "other-location.fa")
+    read_scan_cache(cache, index)
+    monkeypatch.setitem(src, "sha256", "a" * 64)
+    with pytest.raises(ScanCacheKeyError, match="resolver"):
+        read_scan_cache(cache, index)
+
+
+def test_older_scans_and_derived_tables_need_the_resolver_record(scanned, tmp_path):
+    cache, new = round_trip(scanned, tmp_path)
+    old = dict(new.provenance)
+    old.pop("resolver_digest", None)
+    (cache / "manifest.json").write_text(json.dumps(old))
+    with pytest.raises(ScanCacheKeyError, match="resolver"):
+        read_scan_cache(cache, scanned[0])
+    assert scan_cache.scan_cache_key(old) != scan_cache.scan_cache_key(new.provenance)
+
+
+def test_a_panels_default_settings_are_checked(scanned, tmp_path):
+    """The calibration-only instruments assume build_scan_cache.py's defaults."""
+    index = scanned[0]
+    cache, _ = round_trip(scanned, tmp_path)
+    dest = tmp_path / "scan_cache" / "condition"
+    dest.parent.mkdir()
+    cache.rename(dest)
+    scan_cache.read_panel_cache(tmp_path, "condition", index)
+    path = dest / "manifest.json"
+    record = json.loads(path.read_text())
+    record["scan_config"]["sj_strand_tag"] = "XS"
+    path.write_text(json.dumps(record))
+    with pytest.raises(ScanCacheKeyError, match="scan settings"):
+        scan_cache.read_panel_cache(tmp_path, "condition", index)
+
+
+def test_changed_gene_assignment_invalidates_a_scan(scanned, tmp_path, monkeypatch):
+    index = scanned[0]
+    cache, _ = round_trip(scanned, tmp_path)
+    assignment = index.t_to_g_arr.copy()
+    assignment[0] += 1
+    monkeypatch.setattr(index, "t_to_g_arr", assignment)
+    with pytest.raises(ScanCacheKeyError, match="resolver"):
+        read_scan_cache(cache, index)

@@ -8,7 +8,7 @@ scan's two outputs, the accumulator payload and the strand model. What the index
 boundary flags, the sj geometry) and the fragment-length pmfs are rebuilt on load, so no stored copy can go stale; the
 length histograms are payload fields and are cached with it.
 
-The key has five parts:
+The key has six parts:
 
 * ``graph_hash``: the region partition plus the sj CSR, carried by the payload;
 * the payload-schema digest (:func:`payload_schema_digest`): the accumulator's and the strand model's fields, and what
@@ -18,6 +18,8 @@ The key has five parts:
   resolution reads to decide which transcripts hold a fragment, and which two annotations can differ in with the
   graph and the reaches byte-identical; and the index's format version, which names what else the index holds for
   resolution (format 14: each junction's microhomology and agreement);
+* the two native binaries that judge fragments, the indexed FASTA digest and the transcript-to-gene
+  assignments used to find nascent parents;
 * the scan settings that can change a tally.
 
 A table derived from a cache (`calibration_oracle.py`'s ``slot_truth.npz``) records :func:`scan_cache_key`, the whole
@@ -39,6 +41,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import typing
 import zipfile
 from pathlib import Path
@@ -52,7 +55,7 @@ from rigel.calibration.splice_graph import (
     build_boundary_flags_array,
     build_sj_geometry_arrays,
 )
-from rigel.config import PipelineConfig
+from rigel.config import BamScanConfig, PipelineConfig
 from rigel.index import INDEX_FORMAT_VERSION, TranscriptIndex
 from rigel.native import Accumulator
 from rigel.outputs import publish
@@ -123,6 +126,14 @@ def transcript_model_digest(index: TranscriptIndex) -> str:
     return _digest(*parts)
 
 
+def _bam_digest(recorded) -> str:
+    """Require a content identity even on a machine where the BAM itself is unavailable."""
+    digest = recorded.get("blake2b") if isinstance(recorded, dict) else None
+    if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{16}", digest):
+        raise ScanCacheKeyError("cache records no valid digest for its BAM. Re-scan.")
+    return digest
+
+
 def scan_cache_key(manifest: dict) -> str:
     """One digest of a cache's whole key and the BAM it was scanned from, from its manifest: what a table derived
     from the cache records, so the table is refused against any other scan."""
@@ -133,10 +144,13 @@ def scan_cache_key(manifest: dict) -> str:
             "reach_digest",
             "payload_schema_digest",
             "transcript_model_digest",
+            "resolver_digest",
         )
     }
+    if not isinstance(manifest.get("scan_config"), dict):
+        raise ScanCacheKeyError("cache manifest is missing scan_config")
     key["scan_settings"] = _scan_config_digest(manifest["scan_config"])
-    key["bam"] = (manifest.get("bam") or {}).get("blake2b")
+    key["bam"] = _bam_digest(manifest.get("bam"))
     return _digest(json.dumps(key, sort_keys=True).encode())
 
 
@@ -147,6 +161,36 @@ def _bytes_digest(path: str, size: int, inode: int, ctime_ns: int) -> str:
     unlike the modification time cannot be set back."""
     with open(path, "rb") as handle:
         return hashlib.file_digest(handle, lambda: hashlib.blake2b(digest_size=8)).hexdigest()
+
+
+def file_digest(source: str | Path) -> str:
+    """Hash bytes once per file revision, including a large genome shared across a panel."""
+    path = Path(source).resolve()
+    stat = path.stat()
+    return _bytes_digest(str(path), stat.st_size, stat.st_ino, stat.st_ctime_ns)
+
+
+def resolver_digest(index: TranscriptIndex) -> str:
+    """Identify the deployed scan and resolution code and the index inputs absent from the graph.
+
+    The same splice sites and exons can have different junction microhomology and agreement.
+    The index records the FASTA digest at build time, so the source can move or be archived.
+    A changed native binary conservatively invalidates the scan, even at the same release version.
+    """
+    from rigel import _bam_impl, _resolve_impl
+
+    try:
+        fasta = index.manifest["sources"]["fasta"]["sha256"]
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ScanCacheKeyError("index has no FASTA digest for the resolver") from exc
+    if not isinstance(fasta, str) or not re.fullmatch("[0-9a-f]{64}", fasta):
+        raise ScanCacheKeyError("invalid FASTA digest for the resolver")
+    return _digest(
+        file_digest(_bam_impl.__file__).encode(),
+        file_digest(_resolve_impl.__file__).encode(),
+        fasta.encode(),
+        np.ascontiguousarray(index.t_to_g_arr, dtype=np.int64).tobytes(),
+    )
 
 
 def bam_identity(bam: str | Path) -> dict:
@@ -347,6 +391,7 @@ class ScanCache:
     payload: AccumulatorPayload  # the tally — the expensive artifact
     strand_model: object  # StrandModels, including its per-sj table
     provenance: dict  # the key, the BAM, the scan config, the counts
+    source_bam: Path | None = None  # the caller's current location, which can differ from the recorded path
 
 
 # ── strand model round-trip ──────────────────────────────────────────────────────────────────────
@@ -516,6 +561,7 @@ def write_scan_cache(
         "reach_digest": reach_digest(index),
         "payload_schema_digest": payload_schema_digest(),
         "transcript_model_digest": transcript_model_digest(index),
+        "resolver_digest": resolver_digest(index),
         # The scan settings; their part of the key is derived from this record when the cache is checked.
         "scan_config": dataclasses.asdict(scan_config)
         if dataclasses.is_dataclass(scan_config)
@@ -536,7 +582,7 @@ def write_scan_cache(
     return cache_dir
 
 
-def _read_manifest(cache_dir: Path) -> dict:
+def read_manifest(cache_dir: Path) -> dict:
     """Read and parse ``manifest.json``; a missing file raises FileNotFoundError and corrupt JSON raises
     ScanCacheKeyError."""
     manifest_text = (cache_dir / MANIFEST_JSON).read_text()
@@ -554,6 +600,7 @@ def check_scan_cache(
     index: TranscriptIndex,
     bam: str | Path | None = None,
     scan_config=None,
+    parent_dir: Path | None = None,
 ) -> None:
     """Refuse a cache, from its manifest alone, unless it describes this index and this BAM and, when *scan_config*
     is given, was scanned under those settings.
@@ -563,8 +610,16 @@ def check_scan_cache(
     the BAM at the recorded path is compared, if it is still there. A caller that holds settings should pass them,
     or a cache scanned under other settings reads as valid.
     """
-    manifest = _read_manifest(Path(cache_dir))
+    manifest = read_manifest(Path(cache_dir))
     _check_manifest(manifest, index, bam, scan_config)
+    if parent_dir is not None:
+        check_parent(manifest, read_manifest(parent_dir))
+
+
+def check_parent(part: dict, parent: dict) -> None:
+    """Distinct BAMs can have identical tallies. Conservation alone cannot certify the split."""
+    if scan_cache_key(part) != scan_cache_key(parent):
+        raise ScanCacheKeyError("oracle partition came from a different parent scan")
 
 
 def _check_manifest(
@@ -607,6 +662,12 @@ def _check_index_key(manifest: dict, index: TranscriptIndex) -> None:
             f"index."
         )
 
+    if manifest.get("resolver_digest") != resolver_digest(index):
+        raise ScanCacheKeyError(
+            "cache resolver digest missing or changed. Re-scan with the same indexed reference, "
+            "gene assignments and native scanner and resolver builds."
+        )
+
     scalars = manifest.get("payload_scalars")
     if not isinstance(scalars, dict) or "graph_hash" not in scalars or "graph_hash" not in manifest:
         raise ScanCacheKeyError("cache manifest is missing graph_hash or payload_scalars.graph_hash")
@@ -640,10 +701,11 @@ def _check_recorded_bam(manifest: dict, bam: str | Path | None) -> None:
     """The BAM's bytes against the identity the cache recorded. Without *bam*, the BAM at the recorded path is
     compared when it is still there."""
     recorded = manifest.get("bam")
+    _bam_digest(recorded)
     if bam is None and isinstance(recorded, dict):
         rec_path = recorded.get("path")
         if not isinstance(rec_path, str):
-            raise ScanCacheKeyError("cache manifest bam record is missing a string 'path'")
+            raise ScanCacheKeyError("cache manifest BAM record is missing a string 'path'")
         if not os.path.exists(rec_path):
             logger.info(
                 "the BAM this cache was scanned from is not at %s, so its identity is not checked",
@@ -654,6 +716,20 @@ def _check_recorded_bam(manifest: dict, bam: str | Path | None) -> None:
     check_bam_identity(recorded, bam)
 
 
+def read_panel_cache(suite: str | Path, condition: str, index: TranscriptIndex, scan_config=None) -> ScanCache:
+    """Check the current condition's BAM, even when a relocated scan's original path still exists.
+
+    A panel archived without BAMs can still be read against the recorded provenance.
+    """
+    from _shared import ORACLE_BAM
+
+    suite = Path(suite)
+    bam = suite / condition / ORACLE_BAM
+    if scan_config is None:
+        scan_config = BamScanConfig()
+    return read_scan_cache(suite / "scan_cache" / condition, index, scan_config, bam=bam if bam.exists() else None)
+
+
 def read_scan_cache(
     cache_dir: str | Path, index: TranscriptIndex, scan_config=None, bam: str | Path | None = None
 ) -> ScanCache:
@@ -662,7 +738,7 @@ def read_scan_cache(
     Pass *scan_config* whenever you have one: without it a cache scanned under other settings loads silently.
     """
     cache_dir = Path(cache_dir)
-    manifest = _read_manifest(cache_dir)
+    manifest = read_manifest(cache_dir)
     _check_manifest(manifest, index, bam, scan_config)
     payload_scalars = manifest["payload_scalars"]
     if not isinstance(payload_scalars, dict):
@@ -685,6 +761,7 @@ def read_scan_cache(
         payload=payload,
         strand_model=_strand_from_arrays(strand),
         provenance=manifest,
+        source_bam=Path(bam) if bam is not None else None,
     )
 
 

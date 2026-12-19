@@ -12,6 +12,7 @@ plumbing (arithmetic over two per-locus arrays plus the override lever) but not 
 from __future__ import annotations
 
 import dataclasses
+import json
 from pathlib import Path
 
 import numpy as np
@@ -383,3 +384,29 @@ def _rebuild_calibration(m):
     """The condition's own ``CalibrationResult``, rebuilt from the shipped masses the measurement kept rather than by
     re-running ``calibrate``: the perturbations need only an object whose six mass arrays are P's."""
     return m.calibration
+
+
+def test_drain_report_counts_each_fractional_fragment_once(capsys):
+    leak = {
+        "sj_count": 175,
+        "boundary_spliced_count": 336,
+        "sj_mass": 98.75,
+        "boundary_spliced_mass": 76.25,
+    }
+    oracle = prior_vs_oracle.OracleTruth(
+        full=None, parts={}, read_counts={}, gdna_spliced_leak=leak
+    )
+    summary = json.loads(json.dumps(prior_vs_oracle._drain_summary(oracle, 1000)))
+    assert summary["gdna_spliced_mass"] == 175.0
+    assert summary["gdna_spliced_deposits"] == leak
+    blank = prior_vs_oracle._drain_summary(dataclasses.replace(oracle, gdna_spliced_leak=None), 0)
+    assert blank["gdna_spliced_mass"] is None
+    prior_vs_oracle._print_drained_frame([{"drain": summary}, {"drain": blank}])
+    text = capsys.readouterr().out
+    assert "175.000 true DNA fragments" in text and "1/2 conditions" in text
+
+
+def test_prior_report_requires_new_mass_field():
+    legacy = {"drain": {"n_held": 5, "n_ambiguous": 0, "gdna_spliced_leak": 3}}
+    with pytest.raises(ValueError, match="Regenerate"):
+        prior_vs_oracle._print_drained_frame([legacy])
