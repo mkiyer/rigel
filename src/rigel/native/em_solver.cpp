@@ -176,7 +176,7 @@ struct PartitionBatch {
 };
 
 // Check the layout and establish transcript ownership under the GIL.
-// Candidate membership and column validation run over these pinned
+// Offset, candidate membership and column checks run over these pinned
 // arrays on the solver pool, before any result is written.
 PartitionBatch read_partitions(nb::list partitions, nb::list locus_transcript_indices, int n_transcripts_total) {
     using i64 = Array1<int64_t>;
@@ -226,11 +226,11 @@ PartitionBatch read_partitions(nb::list partitions, nb::list locus_transcript_in
         const int64_t n_units = static_cast<int64_t>(units);
         const int64_t* off = offsets.data();
         if (off[0] != 0) refuse("has offsets that do not start at 0");
-        constexpr int64_t max_unit_candidates = static_cast<int64_t>(std::numeric_limits<int>::max()) - 2;
-        for (int64_t u = 0; u < n_units; ++u) {
-            if (off[u + 1] < off[u]) refuse("has offsets that fall");
-            if (off[u + 1] - off[u] > max_unit_candidates) refuse("has a unit with too many candidates");
-        }
+        // Pin the final bound here. Workers check both ends of every
+        // range before touching its candidates, even at shard boundaries.
+        if (off[n_units] < 0) refuse("has offsets that fall");
+        if (static_cast<uint64_t>(off[n_units]) > std::numeric_limits<size_t>::max())
+            refuse("has more candidates than fit in size_t");
         const size_t n_candidates = static_cast<size_t>(off[n_units]);
         if (t_indices.shape(0) != n_candidates || log_liks.shape(0) != n_candidates ||
             coverage_wts.shape(0) != n_candidates || count_cols.shape(0) != n_candidates)
@@ -268,7 +268,7 @@ PartitionBatch read_partitions(nb::list partitions, nb::list locus_transcript_in
 }
 
 // Split even a single fused locus across all workers. Keep the earliest
-// failure per worker and report the same first invalid candidate as a
+// failure per worker and report the same first invalid unit as a
 // serial walk, independent of scheduling.
 void check_candidates(const PartitionBatch& inputs, int n_cols, ThreadPool* pool) {
     const int workers = pool ? pool->n_threads() : 1;
@@ -281,13 +281,19 @@ void check_candidates(const PartitionBatch& inputs, int n_cols, ThreadPool* pool
             const int64_t hi = v.n_units * (tid + 1) / workers;
             const auto fail = [&](std::string what) { failures[tid] = {i, std::move(what)}; };
             for (int64_t u = lo; u < hi; ++u) {
-                for (int64_t j = v.offsets[u]; j < v.offsets[u + 1]; ++j) {
+                const int64_t begin = v.offsets[u], end = v.offsets[u + 1];
+                if (begin < 0 || end < begin || end > v.n_candidates)
+                    return fail("has offsets that fall or exceed the candidate array");
+                // Reserve two local component slots for gDNA and background.
+                if (end - begin > std::numeric_limits<int>::max() - 2)
+                    return fail("has a unit with too many candidates");
+                for (int64_t j = begin; j < end; ++j) {
                     const int32_t t = v.t_indices[j];
                     if (t < 0 || static_cast<size_t>(t) >= inputs.named_by.size() ||
                         inputs.named_by[t] != static_cast<int64_t>(i))
                         return fail("has candidate transcript " + std::to_string(t) +
                                     ", which is not one of its transcripts");
-                    if (j > v.offsets[u] && t <= v.t_indices[j - 1])
+                    if (j > begin && t <= v.t_indices[j - 1])
                         return fail("has a unit whose candidates are not in ascending transcript order");
                     if (v.count_cols[j] >= n_cols)
                         return fail("has count column " + std::to_string(v.count_cols[j]) + ", past its " +
@@ -504,6 +510,8 @@ struct BatchEM {
         const int n_transcripts = sinks.n_transcripts;
         std::unique_ptr<ThreadPool> pool = n_threads > 1 ? std::make_unique<ThreadPool>(n_threads) : nullptr;
         check_candidates(inputs, sinks.n_cols, pool.get());
+        // Release the temporary ownership map before the solver's peak.
+        std::vector<int64_t>().swap(inputs.named_by);
         if (consume_coverage) {
             // Only the internal one-shot pipeline transfers ownership.
             // Drop Python references after validation. The ndarray handles
@@ -537,7 +545,14 @@ std::vector<double> unambig_totals(const f64_2d& unambig_counts, int n_transcrip
     for (int t = 0; t < n_transcripts; ++t) {
         const double* row = data + static_cast<size_t>(t) * stride;
         double s = 0.0;
-        for (int c = 0; c < n_cols; ++c) s += row[c];
+        for (int c = 0; c < n_cols; ++c) {
+            if (!(std::isfinite(row[c]) && row[c] >= 0.0))
+                throw std::invalid_argument(
+                    "batch_locus_em_partitioned: unambig_counts holds a count that is negative or not finite");
+            s += row[c];
+        }
+        if (!std::isfinite(s))
+            throw std::invalid_argument("batch_locus_em_partitioned: unambig_counts row sum is not finite");
         sums[static_cast<size_t>(t)] = s;
     }
     return sums;
@@ -634,12 +649,7 @@ nb::tuple batch_locus_em_partitioned(
                     "batch_locus_em_partitioned: a locus prior count is negative or not finite");
     if (!(std::isfinite(intergenic_rate) && intergenic_rate >= 0.0))
         throw std::invalid_argument("batch_locus_em_partitioned: intergenic_rate must be finite and non-negative");
-    // The unambiguous counts enter every locus's EM as data, so they are held to the prior counts' rule.
-    const double* unambig = unambig_counts.data();
-    for (size_t k = 0; k < n_transcripts_sz * n_cols_sz; ++k)
-        if (!(std::isfinite(unambig[k]) && unambig[k] >= 0.0))
-            throw std::invalid_argument(
-                "batch_locus_em_partitioned: unambig_counts holds a count that is negative or not finite");
+    auto totals = unambig_totals(unambig_counts, n_transcripts_total, n_cols);
     // Checked against the transcript axis, not the locus one: a wrong-axis array would index out of bounds, so it is
     // refused rather than resized.
     if (t_rna_prior_weight_arr.size() != 0 && t_rna_prior_weight_arr.shape(0) != n_transcripts_sz) {
@@ -677,7 +687,7 @@ nb::tuple batch_locus_em_partitioned(
                   locus_gdna_eff_lens.data(),
                   t_eff_lens_arr.data(),
                   t_rna_prior_weight_arr.size() == 0 ? nullptr : t_rna_prior_weight_arr.data(),
-                  unambig_totals(unambig_counts, n_transcripts_total, n_cols),
+                  std::move(totals),
                   max_iterations,
                   assignment_mode,
                   convergence_delta,

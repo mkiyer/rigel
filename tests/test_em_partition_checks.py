@@ -234,6 +234,37 @@ def test_temporaries_returned_by_array_attributes_live_through_the_native_call()
 
 
 @pytest.mark.parametrize("threads", [1, 2, 5])
+@pytest.mark.parametrize(
+    "position, offset",
+    [(15, -1), (15, np.iinfo(np.int64).min), (16, np.iinfo(np.int64).max), (30, 63), (31, -1)],
+)
+def test_workers_refuse_out_of_bounds_offsets_before_indexing(threads, position, offset):
+    # An interior offset can belong to two different workers. Neither
+    # may use it until it is checked against the pinned array length.
+    part = _named(_locus([[0, 1]] * 31))
+    part.offsets[position] = offset
+    est = AbundanceEstimator(4, em_config=EMConfig(n_threads=threads))
+    with pytest.raises(ValueError, match="locus 0 has offsets that fall"):
+        est.run_batch_locus_em_partitioned(
+            [part],
+            [np.array([0, 1], np.int32)],
+            np.array([5.0]),
+            consume_coverage=True,
+        )
+    assert part.coverage_weights is not None
+    assert not est.em_counts.any()
+
+
+def test_unambiguous_totals_must_remain_finite():
+    est = AbundanceEstimator(4, em_config=EMConfig(n_threads=1))
+    est.unambig_counts[0, :2] = np.finfo(float).max
+    with pytest.raises(ValueError, match="unambig_counts row sum is not finite"):
+        est.run_batch_locus_em_partitioned(
+            [_named(_locus([[0, 1]]))], [np.array([0, 1], np.int32)], np.array([5.0])
+        )
+
+
+@pytest.mark.parametrize("threads", [1, 2, 5])
 def test_parallel_validation_reports_the_same_first_failure_before_consuming(threads):
     part = _named(_locus([[0, 1]] * 31))
     part.count_cols[1] = 42
