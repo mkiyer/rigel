@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from .region_arrays import RegionArrays
     from .result import CalibrationResult
     from .shared_length_law import LengthTables
+    from .splice_graph import SpliceJunctionGeometry
 
 __all__ = [
     "TranscriptFrame",
@@ -622,7 +623,12 @@ def _junction_parts(
     return summed, np.maximum.reduce(touched)
 
 
-def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -> float:
+def fit_junction_cap(
+    calibration: "CalibrationResult",
+    frame: TranscriptFrame,
+    *,
+    junctions: SpliceJunctionGeometry | None = None,
+) -> float:
     """The level a junction's price is capped at (:func:`_junction_prices`): the saturated level calibration publishes
     (the capture reader's, at the capture weight), raised as far as RNA's own spliced fragments support.
 
@@ -660,7 +666,7 @@ def fit_junction_cap(calibration: "CalibrationResult", frame: TranscriptFrame) -
     index, region_arrays = frame.index, frame.region_arrays
     c_region = np.asarray(calibration.gdna_capture_efficiency_region, dtype=np.float64)
     c_boundary = np.asarray(calibration.gdna_capture_efficiency_boundary, dtype=np.float64)
-    geo = build_sj_geometry_arrays(index)
+    geo = build_sj_geometry_arrays(index) if junctions is None else junctions
     src = np.asarray(geo.src_region, dtype=np.int64)
     dst = np.asarray(geo.dst_region, dtype=np.int64)
     n_regions, n_sj = int(region_arrays.n_regions), src.shape[0]
@@ -980,6 +986,8 @@ def place_efficiencies(
     region_arrays: "RegionArrays",
     index: "TranscriptIndex",
     junction_cap: float,
+    *,
+    junctions: SpliceJunctionGeometry | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """``(c_region, c_boundary, c_sj, c_sj_crossing, sj_low_boundary, sj_high_boundary)``: the efficiencies a
     multimapper's place weight reads (:func:`place_log_weights`), on the accumulator's flat object axes: calibration's
@@ -992,7 +1000,7 @@ def place_efficiencies(
 
     c_region = np.asarray(calibration.gdna_capture_efficiency_region, dtype=np.float64)
     c_boundary = np.asarray(calibration.gdna_capture_efficiency_boundary, dtype=np.float64)
-    geo = build_sj_geometry_arrays(index)
+    geo = build_sj_geometry_arrays(index) if junctions is None else junctions
     src = np.asarray(geo.src_region, dtype=np.int64)
     dst = np.asarray(geo.dst_region, dtype=np.int64)
     right_of = region_right_boundary(np.asarray(region_arrays.ref_id))

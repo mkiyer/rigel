@@ -1427,18 +1427,9 @@ class TranscriptIndex:
         that share this hash can tally one BAM differently. ``edges.feather`` can change
         while every region stays byte-identical too; :attr:`graph_hash` adds the junction axis.
         """
-        import hashlib
+        from .calibration.splice_graph import ScanGraph
 
-        from .calibration.splice_graph import build_region_partition_arrays
-
-        h = hashlib.blake2b(digest_size=8)
-        for arr in build_region_partition_arrays(self):
-            a = np.ascontiguousarray(arr)
-            h.update(str(a.dtype).encode())
-            h.update(a.tobytes())
-        for name, length in self.ref_lengths.items():
-            h.update(f"{name}:{length}|".encode())
-        return h.hexdigest()
+        return ScanGraph(self).partition_hash
 
     @property
     def graph_hash(self) -> str:
@@ -1451,20 +1442,9 @@ class TranscriptIndex:
         on: the transcript models resolution reads and the scan settings are not in it. Computed on demand, never
         stored.
         """
-        import hashlib
+        from .calibration.splice_graph import ScanGraph
 
-        from .calibration.splice_graph import build_sj_arrays
-
-        h = hashlib.blake2b(digest_size=8)
-        h.update(self.partition_hash.encode())
-        sj = build_sj_arrays(self)
-        # `edge_row` is left out: a join key back to `edges_df` that never crosses the ABI, so hashing it would
-        # invalidate a good payload whenever an unrelated boundary row moved
-        for array in (sj.offsets, sj.boundary_right, sj.strand):
-            contiguous = np.ascontiguousarray(array)
-            h.update(str(contiguous.dtype).encode())
-            h.update(contiguous.tobytes())
-        return h.hexdigest()
+        return ScanGraph(self).graph_hash
 
     # -- build (static) -------------------------------------------------------
 

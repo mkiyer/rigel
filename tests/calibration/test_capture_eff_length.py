@@ -2106,7 +2106,8 @@ def test_the_pipeline_fits_the_cap_once_and_hands_it_to_both_readers(tmp_path_fa
     toy = build_toy(tmp_path_factory)
     fitted, handed = [], {}
 
-    def fit(calibration, frame):
+    def fit(calibration, frame, *, junctions):
+        handed["fit_geometry"] = junctions
         fitted.append(calibration.gdna_capture_saturation)
         return 7.25
 
@@ -2116,9 +2117,10 @@ def test_the_pipeline_fits_the_cap_once_and_hands_it_to_both_readers(tmp_path_fa
         handed["lengths"] = junction_cap
         return ruler(calibration, frame, fl_eff_lengths, junction_cap)
 
-    def spy_place(calibration, region_arrays, index, junction_cap):
+    def spy_place(calibration, region_arrays, index, junction_cap, *, junctions):
+        assert junctions is not None and junctions is handed.pop("fit_geometry")
         handed["place weights"] = junction_cap
-        return place(calibration, region_arrays, index, junction_cap)
+        return place(calibration, region_arrays, index, junction_cap, junctions=junctions)
 
     monkeypatch.setattr(CEL, "fit_junction_cap", fit)
     monkeypatch.setattr(CEL, "transcript_capture_eff_lengths", spy_ruler)

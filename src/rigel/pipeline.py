@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from .calibration.fl import FLModels
     from .calibration.region_arrays import RegionArrays
     from .calibration.shared_length_law import LengthTables
+    from .calibration.splice_graph import ScanGraph, SpliceJunctionGeometry
     from .scan_payload import AccumulatorPayload
     from .scored_fragments import ScoredFragments
 
@@ -362,6 +363,8 @@ def scan_and_buffer(
     bam_path: str,
     index: TranscriptIndex,
     scan: "BamScanConfig",
+    *,
+    _graph: ScanGraph | None = None,
 ) -> tuple[PipelineStats, StrandModels, FragmentBuffer, "AccumulatorPayload"]:
     """One native BAM pass: parse, resolve, train the strand models and buffer the fragments.
 
@@ -389,7 +392,7 @@ def scan_and_buffer(
         spill_dir=None if scan.spill_dir is None else Path(scan.spill_dir),
     )
     try:
-        stats, strand_models, payload = _scan(bam_path, index, scan, buffer)
+        stats, strand_models, payload = _scan(bam_path, index, scan, buffer, _graph)
     except BaseException:
         buffer.cleanup(raise_errors=False)
         raise
@@ -412,14 +415,19 @@ def _warn_lacking_mates(stats: PipelineStats) -> None:
 
 
 def _scan(
-    bam_path: str, index: TranscriptIndex, scan: "BamScanConfig", buffer: FragmentBuffer
+    bam_path: str,
+    index: TranscriptIndex,
+    scan: "BamScanConfig",
+    buffer: FragmentBuffer,
+    graph: ScanGraph | None,
 ) -> tuple[PipelineStats, StrandModels, "AccumulatorPayload"]:
     """The scan itself, its fragments streamed into *buffer*: the counters, checked to reconcile, the strand models
     and the calibration payload."""
     from .scan_payload import AccumulatorPayload
 
     logger.info("[START] Native C++ BAM scan → resolve + train + buffer")
-    scanner = _native_scanner(index, scan)
+    graph = _scan_graph(index, graph)
+    scanner = _native_scanner(index, scan, graph)
     n_scan, n_bgzf = scan.resolved_scan_threads()
     if scan.bgzf_threads is not None and n_bgzf != scan.bgzf_threads:
         logger.info(
@@ -463,7 +471,7 @@ def _scan(
     return (
         stats,
         strand_models,
-        AccumulatorPayload.from_scan_result(result, graph_hash=index.graph_hash),
+        AccumulatorPayload.from_scan_result(result, graph_hash=graph.graph_hash),
     )
 
 
@@ -478,7 +486,19 @@ def resolver_policy(scan: "BamScanConfig") -> dict:
     }
 
 
-def _native_scanner(index: TranscriptIndex, scan: "BamScanConfig") -> _NativeBamScanner:
+def _scan_graph(index: TranscriptIndex, graph: ScanGraph | None) -> ScanGraph:
+    from .calibration.splice_graph import ScanGraph
+
+    if graph is None:
+        return ScanGraph(index)
+    if graph.index is not index:
+        raise ValueError("Scan graph belongs to another index")
+    return graph
+
+
+def _native_scanner(
+    index: TranscriptIndex, scan: "BamScanConfig", graph: ScanGraph | None = None
+) -> _NativeBamScanner:
     """The native scanner over the index's resolver, the splice graph installed. The index installs what it knows
     (the transcript strands among it); the scan sets what is a setting."""
     scanner = _NativeBamScanner(
@@ -489,7 +509,7 @@ def _native_scanner(index: TranscriptIndex, scan: "BamScanConfig") -> _NativeBam
         **resolver_policy(scan),
     )
     # The splice graph's region partition, so the scan tallies per-region evidence
-    _wire_calibration_regions(scanner, index, scan.max_frag_length)
+    _wire_calibration_regions(scanner, index, scan.max_frag_length, graph)
     return scanner
 
 
@@ -565,6 +585,7 @@ def drain_side_buffer(
     seed: int,
     lift: dict | None = None,
     n_threads: int = 1,
+    _graph: ScanGraph | None = None,
 ):
     """The second pass: score the held fragments, draw one hypothesis each, and re-deposit them.
 
@@ -583,7 +604,6 @@ def drain_side_buffer(
     here. Like ``calibrate(diagnostics=)``, it is inert in production. An empty side buffer leaves ``lift`` untouched.
     ``regions`` is the index's region frame (``RegionArrays.from_index``), which a run builds once.
     """
-    from .calibration.splice_graph import build_sj_arrays, build_region_partition_arrays
     from .second_pass import drain_held
 
     held = payload.deferred.n_fragments
@@ -594,8 +614,9 @@ def drain_side_buffer(
         return payload
 
     start = time.perf_counter()
-    _, _, region_types = build_region_partition_arrays(index)
-    sj = build_sj_arrays(index)
+    graph = _scan_graph(index, _graph)
+    _, _, region_types = graph.partition
+    sj = graph.junctions
     # Scored, drawn and drained a slice of the bank at a time, the same bits as whole: a deep library's side buffer
     # can run to tens of millions of records, and its whole-bank temporaries were more than twice the bank.
     result = drain_held(
@@ -639,6 +660,7 @@ def _wire_calibration_regions(
     scanner,
     index: TranscriptIndex,
     max_frag_length: int,
+    graph: ScanGraph | None = None,
 ) -> None:
     """Install the index's splice graph into a native BamScanner: the region partition, then the sj.
 
@@ -651,9 +673,8 @@ def _wire_calibration_regions(
     Both calls are required: ``set_regions`` refuses to run twice, and ``scan`` refuses to run without ``set_sj``,
     because a missing sj table would read every intron as unannotated and leave the spliced banks silently empty.
     """
-    from .calibration.splice_graph import build_sj_arrays, build_region_partition_arrays
-
-    region_bounds, ref_region_bound_offsets, region_types = build_region_partition_arrays(index)
+    graph = _scan_graph(index, graph)
+    region_bounds, ref_region_bound_offsets, region_types = graph.partition
     n_refs = len(index.ref_names)
     scanner.set_regions(
         np.ascontiguousarray(region_bounds, dtype=np.int64),
@@ -664,7 +685,7 @@ def _wire_calibration_regions(
     )
     # ``edge_row`` is not passed: it is a join key back to ``index.edges_df``, not the sj id (the CSR slot is), and
     # indexing a sj bank with it would write past the end of the array
-    sj = build_sj_arrays(index)
+    sj = graph.junctions
     scanner.set_sj(
         np.ascontiguousarray(sj.offsets, dtype=np.int64),
         np.ascontiguousarray(sj.boundary_right, dtype=np.int64),
@@ -693,6 +714,8 @@ def transcript_geometry(
     region_arrays: "RegionArrays",
     tables: "LengthTables",
     n_threads: int = 1,
+    *,
+    junctions: SpliceJunctionGeometry | None = None,
 ) -> tuple[float, TranscriptGeometry]:
     """``(junction_cap, geometry)``: the cap on a junction's capture price and the transcripts' effective lengths, read
     from one frame of the index's pieces and cuts (``calibration.capture_eff_length.TranscriptFrame``). The frame is
@@ -722,7 +745,7 @@ def transcript_geometry(
     frame = TranscriptFrame(
         index, region_arrays, tables, n_threads, price_shares=calibration.gdna_capture_weight != 0.0
     )
-    junction_cap = fit_junction_cap(calibration, frame)
+    junction_cap = fit_junction_cap(calibration, frame, junctions=junctions)
     effective_lengths = observable_fl_eff_lengths(frame, rna_fl)
     effective_lengths_em = transcript_capture_eff_lengths(
         calibration, frame, effective_lengths, junction_cap
@@ -1014,6 +1037,7 @@ def quant_from_buffer(
     annotations: "AnnotationTable | None" = None,
     emit_locus_stats: bool = False,
     controls: RNAOnlyControls | None = None,
+    junctions: SpliceJunctionGeometry | None = None,
 ) -> AbundanceEstimator:
     """Quantify buffered fragments: calibration prior → per-locus EM.
 
@@ -1053,7 +1077,7 @@ def quant_from_buffer(
         log_every,
         annotations,
         # each multimapper's place weighs its candidates by its capture, a junction's at the lengths' own cap
-        place_efficiencies(calibration, region_arrays, index, junction_cap),
+        place_efficiencies(calibration, region_arrays, index, junction_cap, junctions=junctions),
         controls=controls,
     )
 
@@ -1126,6 +1150,7 @@ def run_pipeline(
     PipelineResult
     """
     from .calibration.region_arrays import RegionArrays
+    from .calibration.splice_graph import ScanGraph, build_sj_geometry_arrays
 
     if config is None:
         config = PipelineConfig()
@@ -1137,7 +1162,10 @@ def run_pipeline(
         else None
     )
     scan = config.scan
-    stats, strand_models, buffer, calibration_payload = scan_and_buffer(bam_path, index, scan)
+    graph = ScanGraph(index)
+    stats, strand_models, buffer, calibration_payload = scan_and_buffer(
+        bam_path, index, scan, _graph=graph
+    )
     with buffer:
         _log_sj_tags(stats, scan)
         _log_record_tags(stats)
@@ -1152,9 +1180,19 @@ def run_pipeline(
             regions=region_arrays,
             seed=config.second_pass_seed,
             n_threads=scan.resolved_total_threads(),
+            _graph=graph,
         )
+        # The remaining readers need the regions and reaches at each junction,
+        # in the same order. Release the scanner's lookup arrays before the solve.
+        junctions = build_sj_geometry_arrays(index, slots=graph.junctions)
+        del graph
         calibration, fl_models = _calibrate(
-            calibration_payload, index, region_arrays, strand_models, config.calibration
+            calibration_payload,
+            index,
+            region_arrays,
+            strand_models,
+            config.calibration,
+            junctions=junctions,
         )
         del calibration_payload
         # The EM's two length tables: one shared law unless the data show a difference capture cannot make
@@ -1169,6 +1207,7 @@ def run_pipeline(
             region_arrays,
             tables,
             n_threads=config.calibration.n_threads,
+            junctions=junctions,
         )
         _log_junction_cap(calibration.gdna_capture_saturation, junction_cap)
         annotations = None if config.annotated_bam_path is None else _annotation_table(buffer)
@@ -1188,6 +1227,7 @@ def run_pipeline(
             annotations=annotations,
             emit_locus_stats=config.emit_locus_stats,
             controls=controls,
+            junctions=junctions,
         )
 
     # The genome-wide gDNA track for the QC report and the bedGraph: the per-region calibration solution
@@ -1231,6 +1271,8 @@ def _calibrate(
     region_arrays: "RegionArrays",
     strand_models: StrandModels,
     calibration_config,
+    *,
+    junctions: SpliceJunctionGeometry | None = None,
 ) -> tuple["CalibrationResult", "FLModels"]:
     """Calibration on the drained tally over the run's region frame: deconvolve every region and boundary into gDNA /
     RNA+ / RNA−. Returns the result and the fragment-length models it read, refit on that tally."""
@@ -1252,7 +1294,7 @@ def _calibrate(
     # The sj axis, in the accumulator's sj slot order: where each sj attaches, its transcript strand and its exonic
     # reach either side. The calibrator places each sj as a factor on its two endpoint regions, never as a message
     # channel, because every sj closes a loop and the graph is not a tree.
-    sj = build_sj_geometry_arrays(index)
+    sj = build_sj_geometry_arrays(index) if junctions is None else junctions
 
     # The two component length models the calibrator's effective lengths need, refit on the drained tally
     fl_models = library_fl_models(payload, index, region_arrays)

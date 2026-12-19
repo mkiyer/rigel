@@ -330,3 +330,68 @@ class TestSpliceCensus:
     # observation counter exists to compare it against; the population statement is the identity
     # above: every censused fragment either deposits, is a named rejection, or is held for the second
     # pass.
+
+
+def test_one_graph_build_per_run_and_fresh_inputs_between_runs(oracle, monkeypatch):
+    from collections import Counter
+
+    from rigel.calibration import splice_graph
+    from rigel.pipeline import run_pipeline
+
+    calls = Counter()
+    builders = ("build_region_partition_arrays", "build_sj_arrays", "build_sj_geometry_arrays")
+
+    def counted(name, original):
+        def build(index, *args, **kwargs):
+            assert index is oracle.index
+            calls[name] += 1
+            return original(index, *args, **kwargs)
+
+        return build
+
+    for name in builders:
+        monkeypatch.setattr(splice_graph, name, counted(name, getattr(splice_graph, name)))
+    for n in (1, 2):
+        run_pipeline(oracle.bam_path, oracle.index, PipelineConfig(em=EMConfig(seed=SEED)))
+        assert calls == {name: n for name in builders}
+
+
+def test_graph_digest_preserves_scan_cache_encoding_and_reads_current_edges(oracle):
+    import hashlib
+
+    from rigel.calibration.splice_graph import ScanGraph
+
+    index = oracle.index
+    graph = ScanGraph(index)
+    partition = hashlib.blake2b(digest_size=8)
+    for a in graph.partition:
+        partition.update(str(a.dtype).encode())
+        partition.update(a.tobytes())
+    for ref, length in index.ref_lengths.items():
+        partition.update(f"{ref}:{length}|".encode())
+    expected = hashlib.blake2b(digest_size=8)
+    expected.update(partition.hexdigest().encode())
+    sj = graph.junctions
+    for a in (sj.offsets, sj.boundary_right, sj.strand):
+        expected.update(str(a.dtype).encode())
+        expected.update(a.tobytes())
+    assert index.partition_hash == graph.partition_hash == partition.hexdigest()
+    assert _scan(oracle).graph_hash == index.graph_hash == graph.graph_hash == expected.hexdigest()
+    # The join key is local to the frame. Changing an actual strand in a future
+    # scan must invalidate the junction part even when all positions agree.
+    index.edges_df = index.edges_df.copy()
+    row = int(sj.edge_row[0])
+    index.edges_df.at[row, "strand"] = 3 - int(sj.strand[0])
+    assert index.partition_hash == graph.partition_hash
+    assert index.graph_hash != graph.graph_hash
+    assert graph.graph_hash == expected.hexdigest()
+
+
+def test_another_index_cannot_supply_scan_axes(oracle):
+    import copy
+
+    from rigel.calibration.splice_graph import ScanGraph
+
+    other = copy.copy(oracle.index)
+    with pytest.raises(ValueError, match="another index"):
+        scan_and_buffer(oracle.bam_path, oracle.index, BamScanConfig(), _graph=ScanGraph(other))

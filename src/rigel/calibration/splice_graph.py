@@ -21,8 +21,10 @@ termini are real.
 
 from __future__ import annotations
 
+import hashlib
 import warnings
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Mapping
 
 import numpy as np
@@ -61,6 +63,7 @@ __all__ = [
     "build_boundary_flags_array",
     "build_sj_arrays",
     "build_sj_geometry_arrays",
+    "ScanGraph",
     "SpliceJunctionArrays",
     "SpliceJunctionGeometry",
     "validate_graph",
@@ -921,6 +924,49 @@ def build_sj_arrays(index) -> SpliceJunctionArrays:
     return SpliceJunctionArrays(offsets, boundary_right, edge_row[order], strand[order])
 
 
+class ScanGraph:
+    """The two accumulator axes, owned by one scan.
+
+    The native scanner, the payload's hash and the held-fragment pass must
+    read exactly the same numbering. Build each axis on first use and
+    discard both after the drain. Nothing is retained on a loaded index,
+    whose frames can change between scans.
+    """
+
+    def __init__(self, index):
+        self.index = index
+
+    @cached_property
+    def partition(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        return build_region_partition_arrays(self.index)
+
+    @cached_property
+    def junctions(self) -> SpliceJunctionArrays:
+        return build_sj_arrays(self.index)
+
+    @property
+    def partition_hash(self) -> str:
+        """The existing scan-cache key, including reference order and lengths."""
+        h = hashlib.blake2b(digest_size=8)
+        for arr in self.partition:
+            h.update(str(arr.dtype).encode())
+            h.update(np.ascontiguousarray(arr))
+        for name, length in self.index.ref_lengths.items():
+            h.update(f"{name}:{length}|".encode())
+        return h.hexdigest()
+
+    @property
+    def graph_hash(self) -> str:
+        """Only arrays that cross the scanner ABI. An edge row is a join key."""
+        h = hashlib.blake2b(digest_size=8)
+        h.update(self.partition_hash.encode())
+        sj = self.junctions
+        for arr in (sj.offsets, sj.boundary_right, sj.strand):
+            h.update(str(arr.dtype).encode())
+            h.update(np.ascontiguousarray(arr))
+        return h.hexdigest()
+
+
 def build_boundary_flags_array(index) -> np.ndarray:
     """The structural flags on the accumulator's contiguous-boundary axis, one entry per boundary.
 
@@ -978,15 +1024,19 @@ class SpliceJunctionGeometry:
         return int(self.src_region.shape[0])
 
 
-def build_sj_geometry_arrays(index) -> SpliceJunctionGeometry:
+def build_sj_geometry_arrays(
+    index, *, slots: SpliceJunctionArrays | None = None
+) -> SpliceJunctionGeometry:
     """Build :class:`SpliceJunctionGeometry` for ``index``, in the accumulator's sj slot order.
 
     The slot order is read off :func:`build_sj_arrays` (its ``edge_row``), never recomputed, so the order that must
     match the reference accumulator has one implementation.
     """
-    rows = build_sj_arrays(index).edge_row
+    if slots is None:
+        slots = build_sj_arrays(index)
+    rows = slots.edge_row
     boundaries = index.edges_df
-    strand = boundaries["strand"].to_numpy(np.int8)[rows]
+    strand = slots.strand
     is_pos = strand == np.int8(Strand.POS)
 
     def reach(column_pos: str, column_neg: str) -> np.ndarray:
