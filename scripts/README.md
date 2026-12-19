@@ -145,6 +145,13 @@ FeatureCounts provides only a gene endpoint. Unindexed truth is kept separate, a
 uses the same alias policy as `compare_counts.py`. Only use this analysis when swapping labels would
 preserve the sequenced molecules. Use replicate libraries to assess sampling uncertainty separately.
 
+If several library pairs share one simulated RNA count draw, repeat
+`--additional TRUTH FIRST_PATH SECOND_PATH` for each pair after the first. This reports the
+sum of paired errors with a single allocation per draw (`panel_sum`). Independently optimizing
+each dose could assign the same molecules to different copies. Use a separate invocation for
+each independent draw. The script checks counts and target identity. Use the generation records
+to verify the pairing and whether the protocol permits relabelling.
+
 ## Verifying a paired Rigel comparison
 
 For real-read mixes, run the source audit **separately** for the mixture and its exact

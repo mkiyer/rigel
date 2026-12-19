@@ -245,3 +245,59 @@ def test_two_components_cannot_cancel_opposite_solver_errors(monkeypatch):
         pb.label_bounds(
             pd.Series([3, 0, 3, 0]), pd.Series(list("abcd")), pd.Series([1, 1, 2, 2]), a, a * 0
         )
+
+
+def test_panel_uses_one_assignment_for_all_six_libraries():
+    truth = pd.Series([4, 0, 2, 1, 3])
+    seq = pd.Series(list("aabbc"))
+    gene = pd.Series(list("ABBCA"))
+    draws = np.random.default_rng(101).uniform(0, 9, (6, 2, 3))
+    pairs = [(pd.Series(a, index=list("ABC")), pd.Series(b, index=list("ABC"))) for a, b in draws]
+
+    def score(counts):
+        error = abs(draws - np.asarray(counts)).sum(axis=2)
+        return (error[:, 0] - error[:, 1]).sum()
+
+    options = [score([3 + a, 4 - a + b, 3 - b]) for a in range(5) for b in range(4)]
+    result = pb.label_bounds(truth, gene, seq, *pairs[0], additional=pairs[1:])
+    assert result.observed == pytest.approx(score([7, 2, 1]))
+    assert result.lower == pytest.approx(min(options))
+    assert result.upper == pytest.approx(max(options))
+    assert result.variable_fragments == 7
+    for witness, best in ((result.lower_truth, result.lower), (result.upper_truth, result.upper)):
+        assert witness.groupby(seq).sum().equals(truth.groupby(seq).sum())
+        assert score(witness.groupby(gene).sum()) == pytest.approx(best)
+    with pytest.raises(ValueError, match="additive"):
+        pb.label_bounds(truth, gene, seq, *pairs[0], baseline=pairs[1], additional=pairs[2:])
+    with pytest.raises(ValueError, match="pair"):
+        pb.label_bounds(truth, gene, seq, *pairs[0], additional=[pairs[1][:1]])
+
+
+def test_multiple_library_cli_cannot_relabel_copies_between_doses(
+    tmp_path, monkeypatch, capsys, shared_isoform
+):
+    (tmp_path / "reverse.sf").write_text("Name\tNumReads\nx\t0\nu\t4\ny\t8\n")
+    (tmp_path / "reverse.tsv").write_text("gene_id\tcount\nA\t12\nB\t0\n")
+    other = [
+        "--additional",
+        str(tmp_path),
+        str(tmp_path / "reverse.sf"),
+        str(tmp_path / "reverse.tsv"),
+    ]
+    monkeypatch.setattr(sys, "argv", shared_isoform[:-2] + other + other)
+    pb.main()
+    row = pd.read_table(io.StringIO(capsys.readouterr().out)).iloc[0]
+    # Two opposite pairs cancel at every allocation. Independent bounds would reach ±48.
+    assert row.measure == "panel_sum"
+    assert (row.lower, row.observed, row.upper) == (-16, 16, 16)
+    changed = tmp_path / "changed"
+    changed.mkdir()
+    (changed / "truth_summary.json").write_bytes((tmp_path / "truth_summary.json").read_bytes())
+    (changed / "truth_abundances.tsv").write_text(
+        "transcript_id\tgene_id\tobserved_annotated_fragments\ny\tB\t8\nu\tA\t4\n"
+    )
+    monkeypatch.setattr(
+        sys, "argv", shared_isoform[:-2] + other + ["--additional", str(changed), *other[2:]]
+    )
+    with pytest.raises(ValueError, match="additional library"):
+        pb.main()

@@ -7,6 +7,8 @@ extremes on one common truth per comparison. Negative favors the first method.
 Use --allocations for the transcript-level truth attaining each extreme.
 With --baseline, compare the change in error between two libraries sharing
 exactly the same annotated RNA, using one assignment for all four estimates.
+Use repeated --additional arguments to sum contrasts across a block of libraries
+with identical realized RNA counts and one common copy allocation.
 
 These are sensitivity bounds for labels in a simulation. Reads can provide
 additional locus evidence, for example when the library has genomic context.
@@ -17,6 +19,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -167,13 +170,16 @@ def label_bounds(
     second: pd.Series,
     *,
     baseline: tuple[pd.Series, pd.Series] | None = None,
+    additional: Sequence[tuple[pd.Series, pd.Series]] = (),
 ) -> LabelBounds:
     """Use transcript-indexed truth and labels, and target-indexed estimates.
 
     For gene scores targets maps transcript to gene. For transcript scores
     it maps each transcript to itself. Optional baseline estimates subtract
     their paired contrast on exactly the same RNA, keeping the assignment fixed
-    across doses. Include silent targets explicitly.
+    across doses. Alternatively, add the paired differences for every
+    additional library using a single assignment throughout. Include
+    silent targets explicitly.
     """
     if not truth.index.is_unique or truth.index.hasnans:
         raise ValueError("Truth needs unique transcript IDs")
@@ -187,13 +193,15 @@ def label_bounds(
         raise ValueError("Count total exceeds floating-point integer precision")
     counts = counts.astype(np.int64)
     target, names = pd.factorize(targets)
-    methods = [first, second]
-    weights = [1, -1]
+    if baseline is not None and additional:
+        raise ValueError("Choose a baseline subtraction or an additive panel")
+    pairs = [(first, second), *additional]
     if baseline is not None:
-        methods.extend(baseline)
-        weights.extend([-1, 1])
-    if len(methods) != len(weights):
-        raise ValueError("Expected a pair of baseline estimates")
+        pairs.append(baseline[::-1])
+    if any(len(pair) != 2 for pair in pairs):
+        raise ValueError("Expected a pair of estimates per library")
+    methods = [estimate for pair in pairs for estimate in pair]
+    weights = [1, -1] * len(pairs)
     for method in methods:
         if (
             not method.index.is_unique
@@ -255,12 +263,22 @@ def main() -> None:
             help="rigel, salmon, kallisto, rsem or featurecounts and its count path",
         )
     parser.add_argument("--allocations", type=Path, help="new TSV with both attaining assignments")
-    parser.add_argument(
+    panel = parser.add_mutually_exclusive_group()
+    panel.add_argument(
         "--baseline",
         nargs=3,
         type=Path,
         metavar=("TRUTH", "FIRST_PATH", "SECOND_PATH"),
         help="subtract the contrast at the baseline dose with the same RNA truth and tools",
+    )
+    panel.add_argument(
+        "--additional",
+        nargs=3,
+        type=Path,
+        action="append",
+        default=[],
+        metavar=("TRUTH", "FIRST_PATH", "SECOND_PATH"),
+        help="add this library to a shared-truth contrast sum (repeatable)",
     )
     args = parser.parse_args()
     comparison = CountComparison(args.index, args.truth)
@@ -268,13 +286,15 @@ def main() -> None:
     genes = comparison.genes
     truth = comparison.truth.reindex(genes.index, fill_value=0)
 
-    if args.baseline:
-        base = CountComparison(args.index, args.baseline[0])
+    other = [args.baseline] if args.baseline else args.additional
+    for path, _, _ in other:
+        member = CountComparison(args.index, path)
         if not (
-            base.genes.sort_index().equals(genes.sort_index())
-            and base.truth.reindex(genes.index, fill_value=0).equals(truth)
+            member.genes.sort_index().equals(genes.sort_index())
+            and member.truth.reindex(genes.index, fill_value=0).equals(truth)
         ):
-            raise ValueError("The baseline and test library must have the same annotated RNA truth")
+            kind = "baseline" if args.baseline else "additional library"
+            raise ValueError(f"The {kind} {path} must have the same annotated RNA truth")
 
     def read(tool, path):
         if tool == "featurecounts":
@@ -285,18 +305,20 @@ def main() -> None:
         return {"gene": tx.groupby(genes, sort=False).sum(), "transcript": tx}
 
     a, b = read(*args.first), read(*args.second)
-    if args.baseline:
-        a0 = read(args.first[0], args.baseline[1])
-        b0 = read(args.second[0], args.baseline[2])
+    panel_counts = [(read(args.first[0], x), read(args.second[0], y)) for _, x, y in other]
     rows, tables = [], []
     for endpoint in sorted(a.keys() & b.keys()):
         labels = genes if endpoint == "gene" else genes.index.to_series()
-        baseline = (a0[endpoint], b0[endpoint]) if args.baseline else None
-        result = label_bounds(truth, labels, sequences, a[endpoint], b[endpoint], baseline=baseline)
+        pairs = [(first[endpoint], second[endpoint]) for first, second in panel_counts]
+        result = label_bounds(
+            truth, labels, sequences, a[endpoint], b[endpoint],
+            baseline=pairs[0] if args.baseline else None,
+            additional=pairs if args.additional else (),
+        )
         rows.append(
             {
                 "endpoint": endpoint,
-                "measure": "increment" if args.baseline else "absolute",
+                "measure": "increment" if args.baseline else ("panel_sum" if args.additional else "absolute"),
                 "first": args.first[0],
                 "second": args.second[0],
                 "observed": result.observed,
