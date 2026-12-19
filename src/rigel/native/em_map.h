@@ -54,6 +54,10 @@ struct Fit {
 
 class Problem {
     friend class LocalPrices;
+    // Initial updates for wide systems. Revisit weak rates once more
+    // when the search starts regrouping the most mobile coordinates.
+    static constexpr int WARM_STEPS = 9;
+    static constexpr int REGROUP_AT = 16;
     ThreadPool* const pool_;
     const int n_;       // RNA components followed by gDNA
     const int dna_;
@@ -400,9 +404,8 @@ class Problem {
             for (int i = 0; i < n_; ++i) x[i] *= hi / mass;
     }
 
-    // Log terms, gradient, and a positive curvature model. The tangent
-    // of -P log M is a lower bound, so we leave its positive curvature
-    // out of the model. The line search always evaluates the full objective.
+    // Evaluate the full log objective and its gradient at the current
+    // rates, preserving the row likelihoods for subsequent proposals.
     bool evaluate(const Vector& x, const std::vector<bool>& allowed, Vector& gradient,
                   Stats& stats, Vector& restart) {
         const double rna = rate_sum(x, dna_);
@@ -496,10 +499,10 @@ class Problem {
         return gain.value;
     }
 
-    // Try dropping weak counts with a strictly negative directional
-    // derivative. Protect an entire row whenever dropping its candidates
-    // could change its likelihood substantially. A change is accepted
-    // only if the unmodified objective improves.
+    // Try dropping weak counts with a strictly negative derivative.
+    // Protect major contributors on any row losing over 10%. If every
+    // remaining withdrawal costs at most 10% / width, the total cost on
+    // that row is at most 10%. Require a gain in the full objective.
     bool project(Vector& x, const Vector& gradient, Vector& step) {
         bool any = false;
         for (int i = 0; i < n_; ++i) {
@@ -515,7 +518,7 @@ class Problem {
                 for (int j = 0; j < m.width; ++j) delta += row[j] * step[ids[j]];
                 if (delta * inv < -0.10) {
                     for (int j = 0; j < m.width; ++j)
-                        if (row[j] > 0) step[ids[j]] = 0;
+                        if (row[j] * step[ids[j]] * inv < -0.10 / m.width) step[ids[j]] = 0;
                 }
                 row += m.ec.k;
             }
@@ -525,16 +528,47 @@ class Problem {
         return true;
     }
 
+    // A fused locus can contain many largely independent subproblems.
+    // One row about to lose its last explainer would otherwise halve
+    // the step for every subproblem. Reduce only withdrawals from that
+    // row. All coefficients are nonnegative, so this can only increase
+    // the likelihood of rows already protected. The full line search
+    // below still has to accept the resulting direction.
+    void limit_withdrawals(Vector& step) const {
+        constexpr double limit = 0.7;
+        for (const auto& m : matrices_) {
+            const auto* ids = m.ec.comp_idx.data();
+            const double* row = m.q.data();
+            for (double inv : m.inv) {
+                double delta = 0;
+                for (int j = 0; j < m.width; ++j) delta += row[j] * step[ids[j]];
+                const double loss = -delta * inv;
+                if (loss > limit) {
+                    const double scale = limit / loss;
+                    for (int j = 0; j < m.width; ++j)
+                        if (step[ids[j]] < 0 && row[j] > 0) step[ids[j]] *= scale;
+                }
+                row += m.ec.k;
+            }
+        }
+    }
+
     bool advance(Vector& x, const Vector& gradient, const std::vector<bool>& allowed,
                  Vector& step, Stats& stats) {
         std::vector<bool> free(n_);
         for (int c = 0; c < n_; ++c)
             free[c] = allowed[c] && (x[c] > 0 || gradient[c] > 0);
-        curvature_.reset(free, step, stats.iterations);
-        if (rna_ > 0) {
-            const double rna = rate_sum(x, dna_);
-            curvature_.pooled_rna(rna_ / rna / rna, dna_);
+        Vector motion;
+        if (n_ > BLOCK_WIDTH && stats.iterations >= REGROUP_AT) {
+            motion.resize(n_);
+            for (int c = 0; c < n_; ++c)
+                motion[c] = std::abs(step[c]) + std::max(1.0, x[c]) * std::abs(gradient[c]);
         }
+        curvature_.reset(free, motion);
+        const double rna = rate_sum(x, dna_);
+        const double total = rna + x[dna_];
+        const double radial = prior_ / total / total;
+        if (rna_ > 0) curvature_.pooled_rna(rna_ / rna / rna, dna_);
         for (int c = 0; c < n_; ++c)
             if (direct_[c] > 0 && free[c]) curvature_.diagonal(c, direct_[c] / x[c] / x[c]);
         for (const auto& m : matrices_) curvature_.add_rows(m.ec, m.width, m.q, m.inv, free);
@@ -544,7 +578,8 @@ class Problem {
         // Retry singular or poorly scaled systems with more regularization.
         // The penalty shapes the step only. It never enters the objective.
         for (double damping : {1e-10, 1e-6, 1e-2, 1.0, 100.0}) {
-            if (!curvature_.direction(x, gradient, free, lower, damping, step)) continue;
+            if (!curvature_.direction(x, gradient, free, lower, damping, radial, step)) continue;
+            if (n_ > BLOCK_WIDTH) limit_withdrawals(step);
             const double slope = std::inner_product(gradient.begin(), gradient.end(), step.begin(), 0.0);
             if (!(slope > 0.0) || !std::isfinite(slope)) continue;
             for (double f = 1.0; f >= 0x1p-20; f *= 0.5) {
@@ -687,6 +722,7 @@ public:
         anchored_ = observations_;
         prepare(rows, sub.log_eff_len.data(), ig);
         add_prior(prior);
+        if (valid_) curvature_.prefer_neighbors(matrices_, dna_);
     }
 
     const std::vector<bool>& support() const { return live_; }
@@ -768,7 +804,7 @@ private:
                 ++stats.iterations;
                 continue;
             }
-            if (n_ > BLOCK_WIDTH && stats.iterations < 5) {
+            if (n_ > BLOCK_WIDTH && stats.iterations < WARM_STEPS) {
                 // A few cheap EM updates move the interior start closer
                 // to the active face before fitting the Newton model.
                 const double mass = rate_sum(x, n_);
@@ -784,7 +820,7 @@ private:
                 ++stats.iterations;
                 continue;
             }
-            if (n_ > BLOCK_WIDTH && (stats.iterations == 5 || stats.iterations == 10) &&
+            if (n_ > BLOCK_WIDTH && (stats.iterations == WARM_STEPS || stats.iterations == REGROUP_AT) &&
                 project(x, gradient, step)) {
                 ++stats.iterations;
                 continue;

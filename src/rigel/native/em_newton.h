@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <limits>
 #include <numeric>
+#include <utility>
 #include <vector>
 
 #include "em_matrix.h"
@@ -130,6 +131,7 @@ class Curvature {
         double value;
     };
     std::vector<Block> blocks_;
+    std::vector<std::pair<int, int>> neighbors_;
     std::vector<const EmEquivClass*> ordered_;
     std::vector<int> block_, local_;
     std::vector<std::vector<Link>> links_;
@@ -184,9 +186,41 @@ public:
         for (const auto& item : order) ordered_.push_back(&rows[item.second]);
     }
 
+    // A wide class can list hundreds of candidates even though each
+    // individual row has only two plausible explanations. Give those
+    // co-occurrences priority when partitioning the Newton system.
+    // Keep just a spanning forest (at most n-1 links), never a dense
+    // graph. The full likelihood, gradient and bound still use all terms.
+    void prefer_neighbors(const std::vector<Matrix>& matrices, int dna) {
+        if (dna <= BLOCK_WIDTH) return;
+        UnionFind seen(dna);
+        for (const auto& m : matrices) {
+            const int k = m.width - (m.width > 0 && m.ec.comp_idx[m.width - 1] == dna);
+            if (k <= BLOCK_WIDTH) continue;
+            const double* row = m.q.data();
+            for (size_t u = 0; u < m.inv.size(); ++u, row += m.ec.k) {
+                const double total = std::accumulate(row, row + k, 0.0);
+                if (!(total > 0)) continue;
+                // At most one block's worth of candidates can each
+                // contribute at least 1/BLOCK_WIDTH of the RNA score.
+                int first = -1;
+                for (int j = 0; j < k; ++j) {
+                    if (row[j] * BLOCK_WIDTH < total) continue;
+                    const int i = m.ec.comp_idx[j];
+                    if (first < 0) {
+                        first = i;
+                    } else if (seen.find(first) != seen.find(i)) {
+                        neighbors_.emplace_back(first, i);
+                        seen.unite(first, i);
+                    }
+                }
+            }
+        }
+    }
+
     // Repartition after each change in active support, allowing an
     // entire gene to use one block as inactive isoforms fall away.
-    void reset(const std::vector<bool>& free, const Vector& previous, int iteration) {
+    void reset(const std::vector<bool>& free, const Vector& motion) {
         blocks_.clear();
         pooled_ = 0;
         budget_ = block_.size() * 256;
@@ -197,34 +231,36 @@ public:
             for (int i = 1; i < n; ++i) sets.unite(0, i);
         } else {
             std::vector<int> sizes(n, 1);
-            // When a nearly flat direction straddles a block boundary,
-            // put the most mobile coordinates into a common solve.
-            if (iteration >= 16) {
+            // A nearly flat direction can span many classes. Include
+            // the highest remaining rate changes in one common solve.
+            // Only this block can grow to 256 entries (512 KiB). The
+            // per-block width elsewhere stays at 64 (32 KiB).
+            if (!motion.empty()) {
                 std::vector<int> moving;
                 for (int i = 0; i < n; ++i)
-                    if (free[i] && previous[i] != 0) moving.push_back(i);
-                const size_t keep = std::min<size_t>(BLOCK_WIDTH, moving.size());
+                    if (free[i] && motion[i] > 0) moving.push_back(i);
+                const size_t keep = std::min<size_t>(4 * BLOCK_WIDTH, moving.size());
                 std::partial_sort(moving.begin(), moving.begin() + keep, moving.end(), [&](int i, int j) {
-                    const double a = std::abs(previous[i]), b = std::abs(previous[j]);
-                    return a != b ? a > b : i < j;
+                    return motion[i] != motion[j] ? motion[i] > motion[j] : i < j;
                 });
                 for (size_t i = 1; i < keep; ++i) sets.unite(moving.front(), moving[i]);
                 if (keep) sizes[sets.find(moving.front())] = static_cast<int>(keep);
             }
+            const auto merge = [&](int a, int b) {
+                if (a < 0 || sizes[a] + sizes[b] > BLOCK_WIDTH) return b;
+                if (a == b) return a;
+                const int total = sizes[a] + sizes[b];
+                sets.unite(a, b);
+                const int root = sets.find(a);
+                sizes[root] = total;
+                return root;
+            };
+            for (const auto& [a, b] : neighbors_)
+                if (free[a] && free[b]) merge(sets.find(a), sets.find(b));
             for (const auto* ec : ordered_) {
                 int a = -1;
-                for (int i : ec->comp_idx) {
-                    if (i >= n - 1 || !free[i]) continue;
-                    const int b = sets.find(i);
-                    if (a < 0 || sizes[a] + sizes[b] > BLOCK_WIDTH) {
-                        a = b;
-                    } else if (a != b) {
-                        const int total = sizes[a] + sizes[b];
-                        sets.unite(a, b);
-                        a = sets.find(a);
-                        sizes[a] = total;
-                    }
-                }
+                for (int i : ec->comp_idx)
+                    if (i < n - 1 && free[i]) a = merge(a, sets.find(i));
             }
         }
         std::vector<int> label(n, -1);
@@ -276,21 +312,30 @@ public:
         accumulate(ec, q, inv);
     }
     bool direction(const Vector& x, const Vector& g, const std::vector<bool>& free,
-                   const Vector& lower, double damping, Vector& step) const {
+                   const Vector& lower, double damping, double radial, Vector& step) const {
         std::fill(step.begin(), step.end(), 0);
         Vector residual(g), previous(step);
         const int gdna = static_cast<int>(block_.size()) - 1;
         double rna = 0;
         for (int sweep = 0; sweep < 5; ++sweep) {
+            // The common price 1 + P/M falls when the total rate
+            // increases. Lag this rank-one correction by one sweep
+            // to preserve a positive block factorization.
+            const double shift = std::isfinite(radial) ? radial * (rna + step[gdna]) : 0;
             previous = step;
             for (const auto& b : blocks_) {
                 for (int i : b.index) if (i < gdna) rna -= step[i];
                 for (int i : b.index) {
                     double total = i < gdna ? pooled_ * rna : 0;
                     for (const auto& edge : links_[i]) total += edge.value * step[edge.other];
-                    residual[i] = g[i] - total;
+                    residual[i] = (g[i] - total) + shift;
                 }
-                if (!b.direction(x, residual, free, lower, damping, step)) return false;
+                // Retry an ill-conditioned block before damping
+                // all the other blocks in the locus.
+                if (!b.direction(x, residual, free, lower, damping, step)) {
+                    constexpr double retry = 0.01;
+                    if (damping >= retry || !b.direction(x, residual, free, lower, retry, step)) return false;
+                }
                 for (int i : b.index) if (i < gdna) rna += step[i];
             }
             if (blocks_.size() == 1) break;

@@ -366,3 +366,27 @@ def test_wide_locus_bounds_a_rare_exchange_independently_of_unrelated_depth(prio
     assert 0 < optimum - first["map_objective"] <= first["map_gap"] + 1e-7
     assert final["map_stop_reason"] == "certified"
     assert -1e-7 <= optimum - final["map_objective"] <= final["map_gap"] + 1e-7
+
+
+@pytest.mark.parametrize("pairs", [33, 65, 129])
+def test_wide_class_keeps_likely_pairs_together_across_block_boundaries(pairs):
+    # One candidate set, with a different pair dominating each row.
+    # Its two members lie half a matrix apart in transcript order.
+    # Every row favors its diagonal by the same small factor, so the
+    # unique optimum gives one fragment to each member.
+    n = 2 * pairs
+    index = np.arange(n)
+    ll = np.full((n, n + 1), -80.0)
+    ll[index, index] = 0.0
+    ll[index, (index + pairs) % n] = -0.02
+    ll[:, -1] = -np.inf
+    profile, counts = _fit(
+        ll,
+        np.zeros(n),
+        prior=(0, 0),
+        warm=np.repeat([1.0, 2.0], pairs),
+        budget=75,
+    )
+    assert profile["map_stop_reason"] == "certified", profile
+    np.testing.assert_allclose(counts[:-2], 1.0, atol=1e-4)
+    np.testing.assert_array_equal(counts[-2:], 0)

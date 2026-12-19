@@ -1379,12 +1379,18 @@ regardless of convergence. A feasible probe that improves on a stationary fit by
 the tolerance can restart the optimization within the remaining iteration budget. An
 unresolved interval precludes a global claim.
 
-**Steps and label ambiguity.** Start supported candidates inside the feasible region. Build
-damped quadratic models from the negative Hessian of `L`. The tangent of `−P log M` enters the
-gradient. Change the active bounds as the one-sided derivatives change sign. Large loci use
-blocks of at most 64 components with cross-block updates, regrouping the largest remaining steps.
-Accept a Newton step only after checking the full objective. All allowed columns enter the
-bound, including ones currently at zero.
+**Steps and label ambiguity.** Start supported candidates inside the feasible region.
+Construct each local quadratic from the negative Hessian of `L`. The common gradient cost
+is `1 + P/M`. Account for its change during cross-block sweeps using the previous sweep's
+total step. This keeps the rank-one correction from making the local factorizations indefinite.
+Use blocks of up to 64 coordinates, prioritizing neighbors which contribute at least 1/64
+of a wide row's RNA coefficient sum. A single block can grow to 256 while regrouping the
+largest rate changes and scaled residuals. The partition guides the search only.
+
+Before searching along a proposed step in a wide locus, limit withdrawals on rows that
+would lose more than 70% of their likelihood. Reducing a withdrawal can only improve other
+rows' likelihoods. Check the slope and the change in the complete objective after this
+adjustment. Every allowed column, including those currently at zero, enters the bound.
 
 The reported numerical tolerance is `10⁻⁴` nats for the whole locus in double precision. It
 bounds objective loss, and places no bound on individual counts in flat directions. For two
