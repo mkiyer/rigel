@@ -53,7 +53,7 @@ inline std::vector<EmEquivClass> build_equiv_classes(const LocusRows& rows, int 
         double total = 0.0;
         for (size_t j = 0; j < buf.size(); ++j) {
             key[j] = buf[j].local_comp;
-            ll[j] = static_cast<float>(buf[j].log_lik);
+            ll[j] = buf[j].log_lik;
             if (key[j] != ig_idx) total += buf[j].cov_wt;
         }
         if (total > 0.0) {

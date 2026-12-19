@@ -95,12 +95,49 @@ def test_permuting_units_preserves_counts_and_puts_annotations_back(mode, assign
             np.testing.assert_array_equal(a, b)
 
 
-def test_merging_uneven_runs_reproduces_serial_order():
-    # Force three independently sorted runs, including an odd tail.
+def test_parallel_prefix_buckets_reproduce_serial_order():
+    # Empty transcript lists and different first transcripts share one partition.
     n = 50_003
     ref = _run(np.arange(n), "map-newton", "sample", 1)
     order = np.random.default_rng(7421).permutation(n)
     got = _run(order, "map-newton", "sample", 3)
     assert ref[0] == got[0]
     for a, b in zip(ref[1:], got[1:], strict=True):
+        np.testing.assert_array_equal(a, b)
+
+
+def test_overflow_widths_sort_by_length_before_first_transcript():
+    # The two long sets have opposite width and first-id order. They
+    # collide in the last bucket and require a full comparison.
+    subjects = [np.arange(19, 146), np.arange(128), np.arange(3, 129)]
+    n = 32_777
+    rows = subjects * 12
+    rows.extend([np.array([146])] * (n - len(rows)))
+    offsets = np.cumsum([0, *map(len, rows)], dtype=np.int64)
+    ids = np.concatenate(rows).astype(np.int32)
+    scores = np.random.default_rng(1421).normal(size=len(ids)).astype(np.float32)
+    part = em_partition(
+        offsets,
+        ids,
+        scores,
+        np.ones(len(ids), np.float32),
+        np.zeros(len(ids), np.uint8),
+        np.zeros(n, np.uint8),
+        np.full(n, -np.inf, np.float32),
+        np.full(n, -np.inf, np.float32),
+    )
+
+    def solve(threads):
+        est = AbundanceEstimator(
+            147,
+            em_config=EMConfig(
+                mode="map", assignment_mode="sample", n_threads=threads, iterations=2, seed=51
+            ),
+        )
+        result = est.run_batch_locus_em_partitioned(
+            [part], [np.arange(147, dtype=np.int32)], np.zeros(1), emit_assignments=True
+        )
+        return est.em_counts, *result
+
+    for a, b in zip(solve(1), solve(3), strict=True):
         np.testing.assert_array_equal(a, b)

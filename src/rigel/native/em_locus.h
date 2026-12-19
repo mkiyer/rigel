@@ -7,12 +7,14 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <numeric>
+#include <utility>
 #include <vector>
 
 #include "constants.h"
@@ -68,8 +70,8 @@ struct PartitionView {
 
 struct LocalCandidate {
     int32_t local_comp;
-    double  log_lik;
-    double  cov_wt;
+    float   log_lik;
+    float   cov_wt;
     uint8_t count_col;
 };
 
@@ -123,11 +125,10 @@ inline int unit_candidates(const LocusSubProblem& sub, const PartitionView& pv, 
     int k = 0;
     for (int64_t j = p_start; j < p_end; ++j)  // every candidate is one of the locus's transcripts (read_partitions)
         buf[static_cast<size_t>(k++)] = {local_map[static_cast<size_t>(pv.t_indices[j])],
-                                         static_cast<double>(pv.log_liks[j]),
-                                         static_cast<double>(pv.coverage_wts[j]), pv.count_cols[j]};
-    if (terms.gdna) buf[static_cast<size_t>(k++)] = {sub.gdna_idx, static_cast<double>(pv.gdna_log_liks[ui]), 1.0, 0};
+                                         pv.log_liks[j], pv.coverage_wts[j], pv.count_cols[j]};
+    if (terms.gdna) buf[static_cast<size_t>(k++)] = {sub.gdna_idx, pv.gdna_log_liks[ui], 1.0f, 0};
     if (terms.intergenic)
-        buf[static_cast<size_t>(k++)] = {sub.ig_idx, static_cast<double>(pv.intergenic_log_liks[ui]), 1.0, 0};
+        buf[static_cast<size_t>(k++)] = {sub.ig_idx, pv.intergenic_log_liks[ui], 1.0f, 0};
     return k;
 }
 
@@ -179,30 +180,49 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
         return a < b;
     };
     if (std::is_sorted(order.begin(), order.end(), less)) return order;
-    // The final key (input position) makes this a total order. Sorting
-    // disjoint runs then merging them gives the same permutation as one
-    // serial sort, even for identical rows or an odd number of workers.
-    const size_t n = order.size();
-    constexpr size_t min_run = 16384;
-    if (!pool || n < 2 * min_run) {
+    if (!pool || order.size() < 32768) {
         std::sort(order.begin(), order.end(), less);
         return order;
     }
-    const size_t workers = static_cast<size_t>(pool->n_threads());
-    const size_t run = std::max(min_run, (n + workers - 1) / workers);
-    pool->run_parallel([&](int tid) {
-        const size_t lo = tid * run;
-        if (lo < n)
-            std::sort(order.begin() + lo, order.begin() + std::min(n, lo + run), less);
-    });
-    for (size_t span = run; span < n; span *= 2) {
-        pool->run_parallel([&](int tid) {
-            const size_t lo = 2 * tid * span;
-            if (lo + span >= n) return;
-            std::inplace_merge(order.begin() + lo, order.begin() + lo + span,
-                               order.begin() + std::min(n, lo + 2 * span), less);
-        });
+
+    // A monotone prefix of the exact key makes the buckets independent.
+    // This avoids repeated merges over hundreds of millions of scattered
+    // candidates. The overflow bucket must contain *all* widths >= 127,
+    // since the first transcript breaks ties only at the same width.
+    constexpr int64_t widths = 128;
+    const size_t slices = order.size() < 524288 ? 16 : 512;
+    const size_t bins = widths * slices;
+    const int64_t range = pv.n_transcripts ? int64_t{1} + pv.transcript_indices[pv.n_transcripts - 1] : 1;
+    const auto bucket = [&](size_t unit) -> size_t {
+        const int64_t start = pv.offsets[unit];
+        const int64_t width = pv.offsets[unit + 1] - start;
+        if (!width) return 0;
+        if (width >= widths - 1) return bins - 1;
+        return width * slices + pv.t_indices[start] * slices / range;
+    };
+    std::vector<size_t> ends(bins + 1);
+    for (size_t i = 0; i < order.size(); ++i) ++ends[bucket(i) + 1];
+    std::partial_sum(ends.begin(), ends.end(), ends.begin());
+    for (size_t i = 0; i < order.size(); ++i) order[ends[bucket(i)]++] = static_cast<int32_t>(i);
+
+    // Large families can dominate a library. Start the longest runs
+    // first. The final key (input position) makes every sort unambiguous.
+    std::vector<std::pair<size_t, size_t>> runs;
+    size_t lo = 0;
+    for (size_t i = 0; i < bins; ++i) {
+        if (ends[i] > lo + 1) runs.emplace_back(ends[i] - lo, lo);
+        lo = ends[i];
     }
+    std::sort(runs.rbegin(), runs.rend());
+    std::atomic<size_t> cursor{0};
+    pool->run_parallel([&](int) {
+        for (;;) {
+            const auto task = cursor.fetch_add(1, std::memory_order_relaxed);
+            if (task >= runs.size()) return;
+            const auto [count, start] = runs[task];
+            std::sort(order.begin() + start, order.begin() + start + count, less);
+        }
+    });
     return order;
 }
 
