@@ -80,7 +80,7 @@ from _shared import (  # noqa: E402
 import rigel.calibration.priors as PRIORS  # noqa: E402
 from rigel.index import TranscriptIndex  # noqa: E402
 from rigel.pipeline import run_pipeline  # noqa: E402
-from _scan_cache import ScanCacheKeyError, file_digest, read_panel_cache, transcript_model_digest  # noqa: E402
+from _scan_cache import ScanCacheKeyError, file_digest, publish_npz, read_panel_cache, transcript_model_digest  # noqa: E402
 
 #: ``oracle_alloc_seed`` hands the EM the true relative abundances as allocation weights and keeps the shipped
 #: coverage seed. It is no headroom claim: truth-derived weights also hand over the true support (a zero weight is
@@ -517,9 +517,7 @@ def capture_truth_factor(suite: Path, index, condition: str) -> np.ndarray:
                 return anchor_capture_factor(z["factor"], z["probed_frac"], z["L_plain"])
     truth = sibling("ruler_vs_truth.py").load_truth(index, Path(index.index_dir), Path(suite), condition)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.stem}.{os.getpid()}.npz")
-    np.savez(tmp, key=key, factor=truth.factor, probed_frac=truth.probed_frac, L_plain=truth.L_plain)
-    tmp.replace(path)
+    publish_npz(path, dict(key=key, factor=truth.factor, probed_frac=truth.probed_frac, L_plain=truth.L_plain))
     return anchor_capture_factor(truth.factor, truth.probed_frac, truth.L_plain)
 
 

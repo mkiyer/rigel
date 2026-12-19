@@ -31,6 +31,7 @@ from rigel.index import TranscriptIndex  # noqa: E402
 from rigel.pipeline import scan_and_buffer  # noqa: E402
 from _scan_cache import (  # noqa: E402
     ScanCacheKeyError,
+    bam_identity,
     check_scan_cache,
     read_scan_cache,
     write_scan_cache,
@@ -44,6 +45,7 @@ SCAN = BamScanConfig()
 
 def cache_one(index: TranscriptIndex, bam: Path, out_dir: Path) -> tuple[float, float, int]:
     """Scan *bam* against *index* and write its cache. Returns (scan seconds, load seconds, bytes)."""
+    source = bam_identity(bam)
     start = time.perf_counter()
     _stats, strand_model, _buffer, payload = scan_and_buffer(str(bam), index, SCAN)
     scan_seconds = time.perf_counter() - start
@@ -55,11 +57,12 @@ def cache_one(index: TranscriptIndex, bam: Path, out_dir: Path) -> tuple[float, 
         index=index,
         bam=str(bam),
         scan_config=SCAN,
+        scanned_bam=source,
     )
     # Read it straight back: a cache that cannot be loaded against the index it was just written
     # from is worse than no cache, and the failure should surface here.
     start = time.perf_counter()
-    read_scan_cache(out_dir, index, SCAN)
+    read_scan_cache(out_dir, index, SCAN, bam=bam)
     load_seconds = time.perf_counter() - start
 
     size = sum(p.stat().st_size for p in out_dir.iterdir() if p.is_file())

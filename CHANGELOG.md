@@ -73,6 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the first to finish and silently replace its outputs. `quant` also refuses a new destination if another job
   created it during index loading (#141). Index builders and loaders also coordinate through a persistent
   regular file. Shared readers in one process retain the lock until the last reader exits.
+  Opening the directory after lock handover refreshes cached missing names on NFS.
 - `index` and `quant` check the destination or its nearest existing parent before expensive work. This catches
   files, dangling symlinks and unwritable directories, including retries into existing runs (#144, #145).
 - A `quant` retry can recover interrupted writes under the same lock using a second hard link on supported
@@ -90,6 +91,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scan caches check the deployed native scanner and resolver, indexed FASTA digest and transcript-to-gene
   assignments. Panel readers check the current BAM after relocation. Oracle partitions must match the same
   parent scan even when archived offline. Rebuild pre-existing scan and oracle caches together (#81).
+  Cache readers and writers share a directory lock so a rebuild cannot replace either array
+  archive between the manifest check and loading the data. Builders reject a replacement BAM
+  before publishing a scan or partition against the wrong input.
+- Benchmark jobs isolate their temporary BAMs across hosts. Paired readers load the archive
+  they verified, and separate conditions can be recorded concurrently.
 - Benchmark truth reads each condition's recorded capture configuration. Custom probe designs are reported
   separately. The effective-length cache now checks genome and probe contents, exon geometry, duplicate
   aliases, reference lengths and the genomic reference set (#81).

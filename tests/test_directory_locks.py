@@ -154,3 +154,54 @@ def test_failed_retirement_sync_preserves_certified_products(tmp_path, monkeypat
         outputs.begin_run(tmp_path)
     assert not marker.exists()
     assert product.read_text() == "old"
+
+
+@pytest.mark.parametrize("exclusive", [False, True])
+def test_lock_handover_revalidates_cached_absence(tmp_path, monkeypatch, exclusive):
+    """On NFS a negative lookup can outlive lock handover, even after stat(directory)."""
+    marker = tmp_path / "manifest.json"
+    assert not marker.exists()
+    publish_pending = False
+    real_open, real_flock = os.open, fcntl.flock
+
+    def acquire(fd, operation):
+        nonlocal publish_pending
+        real_flock(fd, operation)
+        # The previous owner published just before handing over the lock.
+        publish_pending = True
+
+    def open_file(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if path == tmp_path and flags & os.O_DIRECTORY and publish_pending:
+            marker.write_text("complete")
+        return fd
+
+    monkeypatch.setattr(fcntl, "flock", acquire)
+    monkeypatch.setattr(os, "open", open_file)
+    with directory_lock(tmp_path, exclusive=exclusive, kind="index"):
+        assert marker.read_text() == "complete"
+
+
+def test_failed_directory_refresh_releases_the_lock(tmp_path, monkeypatch):
+    real_open, real_flock = os.open, fcntl.flock
+    locked = False
+
+    def acquire(fd, operation):
+        nonlocal locked
+        real_flock(fd, operation)
+        locked = True
+
+    def fail_directory(path, flags, *args, **kwargs):
+        if locked and path == tmp_path and flags & os.O_DIRECTORY:
+            raise OSError(errno.EIO, "refresh failed")
+        return real_open(path, flags, *args, **kwargs)
+
+    (tmp_path / outputs.LOCK).touch()
+    with monkeypatch.context() as patch:
+        patch.setattr(fcntl, "flock", acquire)
+        patch.setattr(os, "open", fail_directory)
+        with pytest.raises(LockError, match="refresh failed"):
+            with directory_lock(tmp_path, exclusive=True, kind="index"):
+                pytest.fail("accepted an unreadable generation")
+    with directory_lock(tmp_path, exclusive=True, kind="index"):
+        pass

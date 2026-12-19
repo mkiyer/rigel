@@ -371,3 +371,76 @@ def test_condition_files_cannot_impersonate_another_row(tmp_path, shipped):
     (a / f"{CONDITION}.json").write_bytes(other.read_bytes())
     with pytest.raises(SystemExit, match="condition or fragment"):
         PS.load_record(a, CONDITION)
+
+
+def test_paired_reader_loads_the_very_archive_it_hashed(shipped, tmp_path, monkeypatch):
+    arrays, row = shipped
+    PS.write_record(tmp_path, CONDITION, arrays, row)
+    replacement = tmp_path / "replacement.npz"
+    np.savez(replacement, **{**arrays, "mass": np.zeros_like(arrays["mass"])})
+    load = np.load
+
+    def replace_after_hash(*args, **kwargs):
+        replacement.replace(tmp_path / f"{CONDITION}.npz")
+        return load(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(np, "load", replace_after_hash)
+        read = PS.load_record(tmp_path, CONDITION)
+    np.testing.assert_array_equal(read["mass"], arrays["mass"])
+    with pytest.raises(SystemExit, match="digest"):
+        PS.load_record(tmp_path, CONDITION)
+
+
+def test_paired_writers_are_independent_only_for_distinct_conditions(
+    shipped, tmp_path, monkeypatch
+):
+    from rigel._locking import LockError
+
+    arrays, row = shipped
+    other = "other_ss_0.99_capture_on"
+    digest = PS._sha256
+    attempts = []
+
+    def compete(path):
+        monkeypatch.setattr(PS, "_sha256", digest)
+        PS.write_record(tmp_path, other, arrays, {**row, "condition": other})
+        with pytest.raises(LockError, match="already locked"):
+            PS.write_record(tmp_path, CONDITION, {}, {**row, "accepted": False})
+        attempts.append(path)
+        return digest(path)
+
+    monkeypatch.setattr(PS, "_sha256", compete)
+    PS.write_record(tmp_path, CONDITION, arrays, row)
+    assert len(attempts) == 1
+    assert PS.recorded_conditions(tmp_path) == sorted([CONDITION, other])
+    for name in (CONDITION, other):
+        np.testing.assert_array_equal(PS.load_record(tmp_path, name)["mass"], arrays["mass"])
+
+
+def test_paired_write_failure_leaves_no_partial_archive(shipped, tmp_path, monkeypatch):
+    arrays, row = shipped
+    PS.write_record(tmp_path, CONDITION, arrays, row)
+    files = set(tmp_path.iterdir())
+
+    def fail(stream, **kwargs):
+        stream.write(b"partial")
+        raise OSError("no space")
+
+    monkeypatch.setattr(np, "savez_compressed", fail)
+    with pytest.raises(OSError, match="no space"):
+        PS.write_record(tmp_path, CONDITION, arrays, row)
+    assert set(tmp_path.iterdir()) == files
+    np.testing.assert_array_equal(PS.load_record(tmp_path, CONDITION)["mass"], arrays["mass"])
+
+
+def test_paired_scratch_never_borrows_a_pid_named_bam(toy, tmp_path):
+    import os
+
+    work = tmp_path / "work"
+    work.mkdir()
+    other_job = work / f".{CONDITION}.{os.getpid()}.annotated.bam"
+    other_job.write_bytes(b"another node")
+    _record(toy, tmp_path)
+    assert list(work.iterdir()) == [other_job]
+    assert other_job.read_bytes() == b"another node"

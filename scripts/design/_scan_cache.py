@@ -44,6 +44,7 @@ import os
 import re
 import typing
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -206,8 +207,8 @@ def bam_identity(bam: str | Path) -> dict:
     }
 
 
-def check_bam_identity(recorded, bam: str | Path | None) -> None:
-    """Refuse *bam* unless its bytes are the ones the cache was scanned from.
+def check_bam_identity(recorded, bam: str | Path | None) -> dict:
+    """Return the current identity only if *bam* still holds the bytes scanned.
 
     A manifest without an identity is refused before *bam* is looked at, so *bam* may be None then. A different
     size refuses at once; otherwise the digest decides, so a copy under a new time still matches and different bytes
@@ -225,10 +226,12 @@ def check_bam_identity(recorded, bam: str | Path | None) -> None:
             f"the BAM at {path} has {stat.st_size:,} bytes; the cache was scanned from {recorded['size']:,}. "
             f"Re-scan."
         )
-    if bam_identity(path)["blake2b"] != recorded["blake2b"]:
+    current = bam_identity(path)
+    if current["blake2b"] != recorded["blake2b"]:
         raise ScanCacheKeyError(
             f"the BAM at {path} is not the one this cache was scanned from: its bytes differ. Re-scan."
         )
+    return current
 
 
 def _payload_field_types() -> dict[str, type]:
@@ -501,7 +504,7 @@ def _strand_from_arrays(data) -> object:
     return StrandModels(**built)
 
 
-def _savez_atomic(path: Path, arrays: dict[str, np.ndarray]) -> None:
+def publish_npz(path: Path, arrays: dict[str, object]) -> None:
     """Write *arrays* to *path* atomically via an open binary file handle on a temporary sibling so
     ``np.savez_compressed`` never appends ``.npz`` to the temporary name and a failed write leaves any prior file
     untouched."""
@@ -513,6 +516,14 @@ def _savez_atomic(path: Path, arrays: dict[str, np.ndarray]) -> None:
     publish(path, _write)
 
 
+def _cache_lock(directory: Path, *, exclusive: bool):
+    # Paired comparisons also import the helpers under 0.8.3, which predates
+    # directory_lock. Only the cache operations need the newer lock protocol.
+    from rigel._locking import directory_lock
+
+    return directory_lock(directory, exclusive=exclusive, kind="scan cache")
+
+
 def write_scan_cache(
     cache_dir: str | Path,
     *,
@@ -521,8 +532,14 @@ def write_scan_cache(
     index: TranscriptIndex,
     bam: str,
     scan_config,
+    scanned_bam: dict | None = None,
 ) -> Path:
-    """Persist one scan's calibration inputs under *cache_dir*, keyed to this index and config."""
+    """Persist one scan's calibration inputs under *cache_dir*, keyed to this index and config.
+
+    Builders pass the identity measured before scanning or splitting. Check it
+    before retiring any previous generation, and use the same observation in
+    the manifest. Direct imports of an existing payload may lack this record.
+    """
     cache_dir = Path(cache_dir)
 
     # The cache holds pass one, so the drain can re-run at any seed after loading.
@@ -567,18 +584,19 @@ def write_scan_cache(
         if dataclasses.is_dataclass(scan_config)
         else dict(scan_config),
         # ── provenance: what this cache is of ────────────────────────────────────────────────────
-        "bam": bam_identity(bam),
+        "bam": bam_identity(bam) if scanned_bam is None else check_bam_identity(scanned_bam, bam),
         "payload_scalars": scalars,
     }
     manifest_text = json.dumps(manifest, indent=2, sort_keys=True, default=str)
 
-    # Retire any prior manifest before rewriting the array archives so an interrupted overwrite never leaves an old
-    # manifest beside new arrays; then publish the array archives and finally the new manifest as completion marker.
+    # publish() replaces one file atomically. Hold the directory lock across all
+    # three replacements and leave no completion marker after an interrupted build.
     cache_dir.mkdir(parents=True, exist_ok=True)
-    (cache_dir / MANIFEST_JSON).unlink(missing_ok=True)
-    _savez_atomic(cache_dir / PAYLOAD_NPZ, arrays)
-    _savez_atomic(cache_dir / STRAND_NPZ, strand_arrays)
-    publish(cache_dir / MANIFEST_JSON, lambda tmp: tmp.write_text(manifest_text))
+    with _cache_lock(cache_dir, exclusive=True):
+        (cache_dir / MANIFEST_JSON).unlink(missing_ok=True)
+        publish_npz(cache_dir / PAYLOAD_NPZ, arrays)
+        publish_npz(cache_dir / STRAND_NPZ, strand_arrays)
+        publish(cache_dir / MANIFEST_JSON, lambda tmp: tmp.write_text(manifest_text))
     return cache_dir
 
 
@@ -593,6 +611,18 @@ def read_manifest(cache_dir: Path) -> dict:
     if not isinstance(manifest, dict):
         raise ScanCacheKeyError(f"corrupt {MANIFEST_JSON} in {cache_dir}: expected JSON object")
     return manifest
+
+
+@contextmanager
+def _checked_manifest(cache_dir: Path, index: TranscriptIndex, bam, scan_config):
+    """Keep the validated manifest and any archives loaded with it in one generation."""
+    # A missing directory is a cache miss. Lock contention is a distinct error and
+    # must reach the caller without triggering a rebuild.
+    cache_dir.stat()
+    with _cache_lock(cache_dir, exclusive=False):
+        manifest = read_manifest(cache_dir)
+        _check_manifest(manifest, index, bam, scan_config)
+        yield manifest
 
 
 def check_scan_cache(
@@ -610,10 +640,9 @@ def check_scan_cache(
     the BAM at the recorded path is compared, if it is still there. A caller that holds settings should pass them,
     or a cache scanned under other settings reads as valid.
     """
-    manifest = read_manifest(Path(cache_dir))
-    _check_manifest(manifest, index, bam, scan_config)
-    if parent_dir is not None:
-        check_parent(manifest, read_manifest(parent_dir))
+    with _checked_manifest(Path(cache_dir), index, bam, scan_config) as manifest:
+        if parent_dir is not None:
+            check_parent(manifest, read_manifest(parent_dir))
 
 
 def check_parent(part: dict, parent: dict) -> None:
@@ -738,19 +767,18 @@ def read_scan_cache(
     Pass *scan_config* whenever you have one: without it a cache scanned under other settings loads silently.
     """
     cache_dir = Path(cache_dir)
-    manifest = read_manifest(cache_dir)
-    _check_manifest(manifest, index, bam, scan_config)
-    payload_scalars = manifest["payload_scalars"]
-    if not isinstance(payload_scalars, dict):
-        raise ScanCacheKeyError("cached payload 'payload_scalars' must be a dict")
+    with _checked_manifest(cache_dir, index, bam, scan_config) as manifest:
+        payload_scalars = manifest["payload_scalars"]
+        if not isinstance(payload_scalars, dict):
+            raise ScanCacheKeyError("cached payload 'payload_scalars' must be a dict")
 
-    try:
-        with np.load(cache_dir / PAYLOAD_NPZ) as data:
-            arrays = {name: data[name] for name in data.files}
-        with np.load(cache_dir / STRAND_NPZ) as data:
-            strand = {name: data[name] for name in data.files}
-    except (zipfile.BadZipFile, EOFError, ValueError) as exc:
-        raise ScanCacheKeyError(f"corrupt cache archive in {cache_dir}: {exc}") from exc
+        try:
+            with np.load(cache_dir / PAYLOAD_NPZ) as data:
+                arrays = {name: data[name] for name in data.files}
+            with np.load(cache_dir / STRAND_NPZ) as data:
+                strand = {name: data[name] for name in data.files}
+        except (zipfile.BadZipFile, EOFError, ValueError) as exc:
+            raise ScanCacheKeyError(f"corrupt cache archive in {cache_dir}: {exc}") from exc
     payload = _payload_from_parts(arrays, payload_scalars)
     if payload.graph_hash != manifest["graph_hash"]:
         raise ScanCacheKeyError(

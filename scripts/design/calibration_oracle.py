@@ -59,7 +59,7 @@ from rigel.calibration.signature import (  # noqa: E402
 from rigel.calibration.substrate import CalibrationSubstrate  # noqa: E402
 from rigel.config import PipelineConfig  # noqa: E402
 from rigel.index import TranscriptIndex  # noqa: E402
-from _scan_cache import calibration_inputs, read_panel_cache, read_scan_cache, scan_cache_key  # noqa: E402
+from _scan_cache import calibration_inputs, publish_npz, read_panel_cache, read_scan_cache, scan_cache_key  # noqa: E402
 
 _EPS = 1.0e-12
 #: |z| above which gdna-field-uniformity flags a slot (~6e-5 false flags per slot); the gate reads the flag rate.
@@ -514,7 +514,7 @@ def build_one(index, suite: Path, condition: str, work_dir: Path, force: bool = 
     kw = calibration_inputs(cache, index, lift_out=lift)
     OA.load_or_build_oracle(
         bam, index, config, Path(work_dir) / f"w_{condition}", condition, kw["payload"],
-        Path(suite) / "oracle_cache", lift, force=force,
+        Path(suite) / "oracle_cache", lift, force=force, scanned_bam=cache.provenance["bam"],
     )
 
 
@@ -590,11 +590,7 @@ def main() -> int:
         if comp_ok:
             out = args.out or (args.suite / "oracle_cache" / c / "slot_truth.npz")
             table["field_certified"] = bool(field_ok)
-            # through a handle on a sibling, then moved into place: no partial table, and no ``.npz`` appended
-            tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
-            with tmp.open("wb") as fh:
-                np.savez_compressed(fh, **{k: v for k, v in table.items() if k != "condition"})
-            tmp.replace(out)
+            publish_npz(out, {k: v for k, v in table.items() if k != "condition"})
             level = "COMPOSITION + FIELD" if field_ok else "COMPOSITION only (⛔ field gate failed — densities not certified)"
             print(f"   → table written [{level}]: {out}")
         if not comp_ok:

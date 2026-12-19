@@ -374,3 +374,60 @@ def test_bam_relocation_does_not_allow_another_parent(toy, tmp_path, changed):
     # Rebuilding a stale part, including a strand partition, must consult the requested parent.
     build("second")
     assert json.loads(path.read_text())["bam"] == cache.bam_identity(bam)
+
+
+@pytest.mark.parametrize("split", ["split_by_origin", "split_rna_by_transcript_strand"])
+def test_oracle_refuses_replacement_during_split(toy, tmp_path, monkeypatch, split):
+    """The replacement has the same tallies. Sum-to-full alone cannot detect the change."""
+    import shutil
+
+    import pysam
+    from _scan_cache import ScanCacheKeyError, bam_identity, read_manifest
+
+    index, config = toy.index, PipelineConfig()
+    bam, other = tmp_path / "input.bam", tmp_path / "other.bam"
+    shutil.copyfile(toy.bam_path, bam)
+    source = bam_identity(bam)
+    *_, full = scan_and_buffer(str(bam), index, config.scan)
+    with pysam.AlignmentFile(bam) as src:
+        header = src.header.to_dict()
+        header.setdefault("CO", []).append("replacement")
+        with pysam.AlignmentFile(other, "wb", header=header) as dst:
+            for row in src.fetch(until_eof=True):
+                dst.write(row)
+
+    original_split = getattr(_oracle_arms, split)
+
+    def replace_during_split(*args):
+        result = original_split(*args)
+        other.replace(bam)
+        return result
+
+    monkeypatch.setattr(_oracle_arms, split, replace_during_split)
+    cache = tmp_path / "cache"
+    with pytest.raises(ScanCacheKeyError, match="BAM"):
+        _oracle_arms.load_or_build_oracle(
+            str(bam), index, config, tmp_path / "work", "test", full, cache
+        )
+    assert not other.exists()
+    assert list((tmp_path / "work").iterdir()) == []
+    for manifest in cache.glob("test/*/manifest.json"):
+        assert read_manifest(manifest.parent)["bam"] == source
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_oracle_uses_private_split_files(toy, tmp_path, cached):
+    from _oracle import OracleTruth
+
+    work, cache = tmp_path / "work", tmp_path / "cache"
+    work.mkdir()
+    sibling = work / "test.gdna.bam"
+    sibling.write_bytes(b"a concurrent job")
+    bam, index, config = str(toy.bam_path), toy.index, PipelineConfig()
+    if cached:
+        *_, full = scan_and_buffer(bam, index, config.scan)
+        _oracle_arms.load_or_build_oracle(bam, index, config, work, "test", full, cache)
+    else:
+        OracleTruth.from_bam(bam, index, config, work, "test")
+    assert list(work.iterdir()) == [sibling]
+    assert sibling.read_bytes() == b"a concurrent job"
