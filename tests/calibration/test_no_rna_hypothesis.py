@@ -196,6 +196,38 @@ def test_deep_strand_odds_use_the_balanced_endpoint_in_log_space(plus, minus):
     assert odds[i] == pytest.approx(expected, rel=1e-10, abs=1e-10)
 
 
+@pytest.mark.parametrize("log_odds", [-3.0, 3.0])
+def test_deep_refinement_conditions_on_the_original_atom_odds(log_odds):
+    """Give the same very sharp slab either decision, just by changing the atom prior."""
+    plus, minus = 73_520, 26_480
+    parts, slot = _exons([plus], [minus])
+    n = int(parts.chain.n_slots)
+    bf = np.full(n, np.nan)
+    i = slot[0]
+    _sweep(parts, LIVE, atom=np.full(n, LATTICE), atom_out=bf)
+    # Compute the coarse log Bayes factor independently and set a non-negligible atom.
+    grid = np.linspace(-WINDOW, WINDOW, N_GRID)
+    f = expit(grid)
+    p = KAPPA * (1 - f) + 0.5 * f
+    ll = plus * np.log(p) + minus * np.log1p(-p)
+    ref = 0.5 * np.log(f * (1 - f))
+    expected = (plus + minus) * np.log(0.5) + logsumexp(ref) - logsumexp(ll + ref)
+    assert bf[i] == pytest.approx(expected, abs=1e-9)
+    odds = np.full(n, np.nan)
+    fit = _sweep(parts, LIVE, atom=np.full(n, LATTICE - expected + log_odds), atom_out=odds)
+    assert odds[i] == pytest.approx(log_odds, abs=1e-9)
+    # Integrate the continuous component on a much finer grid, preserving those odds.
+    lam = np.linspace(-1.0, 1.0, 40_001)
+    f = expit(lam)
+    p = KAPPA * (1 - f) + 0.5 * f
+    ll = plus * np.log(p) + minus * np.log1p(-p) + 0.5 * np.log(f * (1 - f))
+    mass = np.exp(ll - logsumexp(ll)) * expit(-log_odds)
+    median = 1.0 if log_odds > 0 else _median(mass, lam, 0.5 / expit(-log_odds))
+    variance = np.dot(mass, np.log(f) ** 2) - np.dot(mass, np.log(f)) ** 2
+    assert fit.f_g[i] == pytest.approx(median, abs=1e-5)
+    assert fit.var_gdna[i] == pytest.approx(variance, rel=1e-5)
+
+
 def test_both_strand_odds_integrate_the_tilt_on_its_full_measure():
     """Compare a narrow RNA tilt peak and the wide null to an independent full-domain integral."""
     from scipy.integrate import quad

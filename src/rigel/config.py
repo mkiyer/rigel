@@ -358,10 +358,9 @@ class CalibrationConfig:
     """
 
     #: The λ lattice's step, in nats of log-odds: ψ's grid is ``K = round(2L/step) + 1`` points on ``[−L, L]``, so
-    #: widening the bracket never coarsens it. One lattice serves every consumer (the read-out, the message rows, the
-    #: AMBIG cube's λ axis, the composition prior), so nothing is regridded. At 0.2 the ½-quantile read-out puts a
-    #: slot's composition within 1.25 % of its mass (quantised by at most ``n·f(1−f)·step/4`` fragments); the AMBIG
-    #: cube costs ``K × (K_t + 2)`` per slot, and 0.2 is the coarsest step that loses no accuracy.
+    #: widening the bracket never coarsens it. Messages and atom odds use this lattice. The read-out
+    #: refines concentrated posteriors locally. Otherwise a very narrow peak could round to the nearest
+    #: node, an error of about 2.5 percentage points at step 0.2 near a gDNA share of one half.
     sweep_logodds_step: float = 0.2
 
     #: Log-odds grid floor ``L``: ``f_g ∈ [σ(−L), σ(L)]``, the range the Beta(½,½) reference needs to stay proper. A

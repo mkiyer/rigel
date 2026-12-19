@@ -115,6 +115,7 @@ constexpr double GK7_WG[2] = {
 struct Delivered {
     const double* pos; const double* neg; const double* u;  // nullptr where a strand's profile is absent
     double total, opportunity, rho_ref;
+    int knots;  // log-rate knots, independent of the number of λ nodes used to integrate a slot
 };
 
 // The fitted gDNA arm: the landscape's curve `logP` over a natural-log density grid `log_rho`
@@ -454,8 +455,8 @@ inline double delivered_log_scale(const Delivered& row) {
 
 // Precompute per-slot profile slopes, hard-support flags, prefix maxima (for exact dead-row pruning), and
 // cached grid exponentials once per slot.
-inline bool prep_delivered_slot(const Grid& g, const Delivered& row, JointTiltScratch& W) {
-    const int K = g.K;
+inline bool prep_delivered_slot(const Delivered& row, JointTiltScratch& W) {
+    const int K = row.knots;
     W.hard_support = false;
     if (W.cached_u_ptr != row.u || W.cached_u_K != K || W.cached_u0 != row.u[0] || W.cached_u1 != row.u[1] ||
         W.cached_u_end != row.u[K - 1]) {
@@ -568,8 +569,8 @@ inline double dc_upper_bound(bool left_half, double xa, double xb, double Sa, do
 inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, int k,
                               double log_sr, JointTiltScratch& W, int max_splits = GK_MAX_SPLITS) {
     GKResult res;
-    const int K = g.K;
     const Delivered& row = *s.row;
+    const int K = row.knots;
     const double fg = g.fg[k], f_act = 1.0 - fg;
     const double c_k = g.log_half_f_act[k] + log_sr;
     if (!std::isfinite(c_k)) return res;
@@ -1129,7 +1130,7 @@ inline void tilt_grid(const Grid& g, const SlotInputs& s, bool ambig, double n,
     }
     const Delivered& row = *s.row;
     const double log_sr = delivered_log_scale(row);
-    if (!std::isfinite(log_sr) || !prep_delivered_slot(g, row, W)) {
+    if (!std::isfinite(log_sr) || !prep_delivered_slot(row, W)) {
         strand_only();
         return;
     }
@@ -1161,7 +1162,7 @@ inline double add_delivered_row(const Grid& g, const Delivered& row, int C, cons
             }
         }
         // every cell at once: a row's cells ascend along its tilt nodes, which the interpolation walks
-        interp_profile(u.data(), cells, row.u, prof, K, r.data());
+        interp_profile(u.data(), cells, row.u, prof, row.knots, r.data());
         for (size_t at = 0; at < cells; ++at) rv[at] += r[at];
     }
     double rmax = NEG_INF;
@@ -1274,9 +1275,13 @@ inline void compose(double f_g, double w_pos, bool ap, bool an, double& f_pos, d
     f_neg = an ? fr * (1.0 - w) : 0.0;
 }
 
-// one slot, solved: the cube, one posterior over it, the read-out
-inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& fg_out, double& fp_out, double& fn_out,
-                       double& vg_out, RowStore* kept = nullptr) {
+struct Slab {
+    double atom_logodds, w_pos;
+    bool valid;
+};
+
+// Evaluate the ψ cube and leave its normalized θ-marginal on the λ grid in S.post_lam.
+inline Slab marginalize(const Grid& g, const SlotInputs& s, Scratch& S, RowStore* kept) {
     const bool ambig = s.ap && s.an;
     const int K = g.K, C = g.columns(ambig);
     const bool has_delivered = s.row != nullptr && (s.row->pos != nullptr || s.row->neg != nullptr);
@@ -1290,10 +1295,11 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
         const Delivered& row = *s.row;
         const double log_sr = delivered_log_scale(row);
         if (std::isfinite(log_sr)) {
-            const bool any_feature = prep_delivered_slot(g, row, S.tilt);
+            const bool any_feature = prep_delivered_slot(row, S.tilt);
             if (any_feature) {
                 const double n = s.u_pos + s.u_neg;
-                const double u_lo = row.u[0], u_hi = row.u[K - 1];
+                const int U = row.knots;
+                const double u_lo = row.u[0], u_hi = row.u[U - 1];
                 const double p_obs = n > 0.0 ? s.u_pos / n : 0.5;
                 const double kap_m_half = std::fabs(g.kappa - 0.5);
                 const double LOG_4 = 2.0 * LOG_2;
@@ -1316,18 +1322,18 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
                     const double S_max = strand_term(s.u_pos, n, p_best);
                     auto prefix_ub = [&](const double* prof, const std::vector<double>& pmax, double x) -> double {
                         if (x <= u_lo) return prof[0];
-                        if (x >= u_hi) return pmax[K - 1];
-                        const int j = find_u_interval(x, row.u, K, uniform, inv_du);
+                        if (x >= u_hi) return pmax[U - 1];
+                        const int j = find_u_interval(x, row.u, U, uniform, inv_du);
                         return pmax[j + 1];
                     };
                     auto range_ub = [&](const double* prof, const std::vector<double>& sl,
                                         const std::vector<uint8_t>& fn, double ua, double ub_x) -> double {
                         if (ub_x <= u_lo) return prof[0];
-                        if (ua >= u_hi) return prof[K - 1];
-                        double r = std::max(eval_profile_at(ua, row.u, prof, sl, fn, K, uniform, inv_du),
-                                            eval_profile_at(ub_x, row.u, prof, sl, fn, K, uniform, inv_du));
-                        const int j0 = ua <= u_lo ? 0 : (find_u_interval(ua, row.u, K, uniform, inv_du) + 1);
-                        const int j1 = ub_x >= u_hi ? (K - 1) : find_u_interval(ub_x, row.u, K, uniform, inv_du);
+                        if (ua >= u_hi) return prof[U - 1];
+                        double r = std::max(eval_profile_at(ua, row.u, prof, sl, fn, U, uniform, inv_du),
+                                            eval_profile_at(ub_x, row.u, prof, sl, fn, U, uniform, inv_du));
+                        const int j0 = ua <= u_lo ? 0 : (find_u_interval(ua, row.u, U, uniform, inv_du) + 1);
+                        const int j1 = ub_x >= u_hi ? (U - 1) : find_u_interval(ub_x, row.u, U, uniform, inv_du);
                         for (int j = j0; j <= j1; ++j) if (prof[j] > r) r = prof[j];
                         return r;
                     };
@@ -1335,8 +1341,8 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
                     const double u_cap = c_k + LOG_2;
                     double del_ub = 0.0;
                     if (!std::isfinite(c_k)) {
-                        if (row.pos != nullptr) del_ub += c_k > 0.0 ? S.tilt.prefix_max_pos[K - 1] : row.pos[0];
-                        if (row.neg != nullptr) del_ub += c_k > 0.0 ? S.tilt.prefix_max_neg[K - 1] : row.neg[0];
+                        if (row.pos != nullptr) del_ub += c_k > 0.0 ? S.tilt.prefix_max_pos[U - 1] : row.pos[0];
+                        if (row.neg != nullptr) del_ub += c_k > 0.0 ? S.tilt.prefix_max_neg[U - 1] : row.neg[0];
                     } else if (row.pos != nullptr && row.neg != nullptr) {
                         // Since (1 + τ) + (1 − τ) = 2, at least one strand lies in [c_k, c_k + log 2].
                         const double p_lo = prefix_ub(row.pos, S.tilt.prefix_max_pos, c_k);
@@ -1360,10 +1366,10 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
                     if (std::isfinite(c_k)) {
                         if (row.pos != nullptr)
                             hint += eval_profile_at(c_k + std::log(1.0 + tau_h), row.u, row.pos, S.tilt.slopes_pos,
-                                                    S.tilt.finite_pos, K, uniform, inv_du);
+                                                    S.tilt.finite_pos, U, uniform, inv_du);
                         if (row.neg != nullptr)
                             hint += eval_profile_at(c_k + std::log(1.0 - tau_h), row.u, row.neg, S.tilt.slopes_neg,
-                                                    S.tilt.finite_neg, K, uniform, inv_du);
+                                                    S.tilt.finite_neg, U, uniform, inv_du);
                     }
                     S.row_base[k] = base;
                     S.row_ub[k] = ub;
@@ -1426,8 +1432,8 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
                         } else {
                             const int Kt = g.n_tilt;
                             double del_const = 0.0;
-                            if (row.pos != nullptr) del_const += c_k > 0.0 ? row.pos[K - 1] : row.pos[0];
-                            if (row.neg != nullptr) del_const += c_k > 0.0 ? row.neg[K - 1] : row.neg[0];
+                            if (row.pos != nullptr) del_const += c_k > 0.0 ? row.pos[U - 1] : row.pos[0];
+                            if (row.neg != nullptr) del_const += c_k > 0.0 ? row.neg[U - 1] : row.neg[0];
                             if (std::isfinite(del_const)) {
                                 std::vector<double> tk(Kt), wk(Kt);
                                 strand_tilt_row(s.u_pos, n, fg, g.kappa, Kt, tk.data(), wk.data());
@@ -1451,18 +1457,18 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
                             const double p = 0.5 * fg + g.kappa * fp_a + (1.0 - g.kappa) * fn_a;
                             double del_a = 0.0;
                             if (!std::isfinite(c_k)) {
-                                if (row.pos != nullptr) del_a += c_k > 0.0 ? row.pos[K - 1] : row.pos[0];
-                                if (row.neg != nullptr) del_a += c_k > 0.0 ? row.neg[K - 1] : row.neg[0];
+                                if (row.pos != nullptr) del_a += c_k > 0.0 ? row.pos[U - 1] : row.pos[0];
+                                if (row.neg != nullptr) del_a += c_k > 0.0 ? row.neg[U - 1] : row.neg[0];
                             } else {
                                 const double u_cap = c_k + LOG_2;
                                 if (row.pos != nullptr) {
                                     del_a += tv > 0.0 ? eval_profile_at(u_cap, row.u, row.pos, S.tilt.slopes_pos,
-                                                                        S.tilt.finite_pos, K, uniform, inv_du)
+                                                                        S.tilt.finite_pos, U, uniform, inv_du)
                                                       : row.pos[0];
                                 }
                                 if (row.neg != nullptr) {
                                     del_a += tv < 0.0 ? eval_profile_at(u_cap, row.u, row.neg, S.tilt.slopes_neg,
-                                                                        S.tilt.finite_neg, K, uniform, inv_du)
+                                                                        S.tilt.finite_neg, U, uniform, inv_du)
                                                       : row.neg[0];
                                 }
                             }
@@ -1543,30 +1549,105 @@ inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& f
 
     // Keep the two supports distinct. Log evidence remains meaningful even for a null many thousands
     // of nats below the best cell. Its log f_g is zero, so only the slab contributes to the moments.
-    S.atom_logodds = s.atom > NEG_INF && z > 0.0
+    const double odds = s.atom > NEG_INF && z > 0.0
         ? (at_one - m) + s.atom + g.log_reference_coverage - std::log(z) : NEG_INF;
-    const double slab = sigmoid(-S.atom_logodds);
     const double inv_z = z > 0.0 ? 1.0 / z : 0.0;
     for (int k = 0; k < K; ++k) S.post_lam[k] *= inv_z;
     m_pos *= inv_z; m_neg *= inv_z;
-    // the λ read-out on the θ-marginal: the ½-quantile and the log-variance moment
-    const double f_g = S.atom_logodds > 0.0 ? 1.0 :
-        posterior_quantile(S.post_lam.data(), g.lam, K, S.cdf, 0.5 / slab);
+    const double rna = m_pos + m_neg;
+    return {odds, rna > 0.0 ? m_pos / rna : 0.5, z > 0.0};
+}
+
+// A narrow conditional posterior can fit between two λ nodes. Keep the atom's odds and the
+// incoming messages on the original lattice. Re-evaluate only the conditional RNA slab on
+// the occupied interval. This leaves the delivered profiles on
+// their own log-rate axis and the density landscape on its fitted axis.
+struct Readout {
+    double fg, variance, w_pos;
+};
+
+inline Readout read_slab(const Grid& g, Scratch& S, double w_pos, double atom_logodds) {
+    const double slab = sigmoid(-atom_logodds);
+    const double fg = atom_logodds > 0.0 ? 1.0 :
+        posterior_quantile(S.post_lam.data(), g.lam, g.K, S.cdf, 0.5 / slab);
     double e1 = 0.0, e2 = 0.0;
-    for (int k = 0; k < K; ++k) {
+    for (int k = 0; k < g.K; ++k) {
         const double lf = g.log_fg[k];
         e1 += S.post_lam[k] * lf;
         e2 += S.post_lam[k] * (lf * lf);
     }
-    const double var_g = std::max(slab * (e2 - slab * e1 * e1), 0.0);
-    // the tilt share, and the composition as the image of the two parameters; a slot with no counts reports 0
-    const double rna = m_pos + m_neg;
-    const double w_pos = rna > 0.0 ? m_pos / rna : 0.5;
-    const bool active = (s.u_pos + s.u_neg) > 0.0;
-    if (!active) { fg_out = fp_out = fn_out = vg_out = 0.0; return; }
-    fg_out = std::clamp(f_g, 0.0, 1.0);
-    compose(fg_out, w_pos, s.ap, s.an, fp_out, fn_out);
-    vg_out = var_g;
+    return {fg, std::max(slab * (e2 - slab * e1 * e1), 0.0), w_pos};
+}
+
+// Bracket all occupied cells, including other modes, with one guard node on either
+// side. Do not crop a peak against a domain edge. Subdivision retains the original
+// knots exactly, including sharp corners in a transferred log likelihood.
+inline std::vector<double> local_grid(const std::vector<double>& post, const double* lam, double peak_cut) {
+    constexpr double tail_mass = 1e-12;
+    if (*std::max_element(post.begin(), post.end()) < peak_cut) return {};
+    const int K = static_cast<int>(post.size());
+    int left = 0, right = K - 1;
+    double lt = post[left], rt = post[right];
+    while (left + 1 < K && lt + post[left + 1] <= tail_mass) lt += post[++left];
+    while (right > 0 && rt + post[right - 1] <= tail_mass) rt += post[--right];
+    const int width = right - left;
+    if (lt > tail_mass || rt > tail_mass || width < 2 || width > (K - 1) / 2) return {};
+
+    // At the default spacing 32 subintervals resolve a 0.2-logit cell to 0.00625.
+    // Limit storage even for a wide or multimodal posterior on a custom grid.
+    const int parts = std::min(32, 512 / width);
+    if (parts < 2) return {};
+    std::vector<double> grid;
+    grid.reserve(width * parts + 1);
+    grid.push_back(lam[left]);
+    for (int i = left; i < right; ++i) {
+        const double step = (lam[i + 1] - lam[i]) / parts;
+        for (int t = 1; t < parts; ++t) {
+            const double x = lam[i] + step * t;
+            if (!(x > grid.back() && x < lam[i + 1])) return {};
+            grid.push_back(x);
+        }
+        grid.push_back(lam[i + 1]);
+    }
+    return grid;
+}
+
+inline void refine_slab(const Grid& g, const SlotInputs& s, Scratch& S, Readout& out) {
+    // Restrict extra work to peaks with at least 40% of the conditional mass on one
+    // node. Subsequent passes aim to bring the largest node below 10% of the mass.
+    auto lam = local_grid(S.post_lam, g.lam, 0.4);
+    std::vector<double> prior, intron;
+    auto resample = [&](const double* row, std::vector<double>& buf) -> const double* {
+        if (!row) return nullptr;
+        buf.resize(lam.size());
+        interp_profile(lam.data(), lam.size(), g.lam, row, g.K, buf.data());
+        return buf.data();
+    };
+    // Bound work even if hard support leaves just one occupied node on every pass.
+    for (int pass = 0; pass < 4 && !lam.empty(); ++pass) {
+        const Grid fine(lam.data(), static_cast<int>(lam.size()), g.kappa, g.n_tilt, g.arm);
+        SlotInputs local = s;
+        local.row_prior = resample(s.row_prior, prior);
+        local.intron_row = resample(s.intron_row, intron);
+        local.atom = NEG_INF;
+        const auto refined = marginalize(fine, local, S, nullptr);
+        if (!refined.valid || S.post_lam.front() > 1e-10 || S.post_lam.back() > 1e-10) return;
+        out = read_slab(fine, S, refined.w_pos, S.atom_logodds);
+        lam = local_grid(S.post_lam, fine.lam, 0.1);
+    }
+}
+
+inline void solve_slot(const Grid& g, const SlotInputs& s, Scratch& S, double& fg_out, double& fp_out, double& fn_out,
+                       double& vg_out, RowStore* kept = nullptr) {
+    const auto slab = marginalize(g, s, S, kept);
+    S.atom_logodds = slab.atom_logodds;
+    const double count = s.u_pos + s.u_neg;
+    if (!(count > 0.0)) { fg_out = fp_out = fn_out = vg_out = 0.0; return; }
+    Readout out = read_slab(g, S, slab.w_pos, slab.atom_logodds);
+    if (slab.valid) refine_slab(g, s, S, out);
+    fg_out = std::clamp(out.fg, 0.0, 1.0);
+    compose(fg_out, out.w_pos, s.ap, s.an, fp_out, fn_out);
+    vg_out = out.variance;
 }
 
 // ---- the delivered cube rows, unpacked from the table ψ's dispatcher and the block pipeline hand over -------
@@ -1600,7 +1681,7 @@ inline Rows unpack_rows(int m, int K, int d, const int64_t* slot, const double* 
         R.index[i] = r;
         R.rows.push_back(Delivered{has_pos[r] ? pos + static_cast<size_t>(r) * K : nullptr,
                                    has_neg[r] ? neg + static_cast<size_t>(r) * K : nullptr, u, total[r], opportunity[r],
-                                   rho[r]});
+                                   rho[r], K});
     }
     return R;
 }

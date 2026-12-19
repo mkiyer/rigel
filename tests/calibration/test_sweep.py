@@ -406,6 +406,55 @@ def _sweep(args, kappa=0.95):
     return final, cap
 
 
+@pytest.mark.parametrize("dna_rate", [0.34, 0.893, 1.147, 3.0])
+def test_deep_exon_uses_the_delivered_message_between_nodes(dna_rate):
+    """Independent quadrature of a production sweep, holding the transferred log row fixed."""
+    from types import SimpleNamespace
+
+    from scipy.integrate import cumulative_trapezoid
+    from scipy.special import expit
+
+    from rigel.calibration.messages.transfer import TransferPolicy
+
+    kappa, scale = 0.99, 30.0
+    args = _mature_exon_chain(spliced=True, rho_g=dna_rate * scale, rho_m=scale, kappa=kappa)
+    axis = np.linspace(-20.0, 20.0, 81)
+    prior = SimpleNamespace(log_rho=axis, logP=-3 * (axis - np.log(0.9 * scale)) ** 2)
+    capture = SweepDiagnostics()
+    obs = args[2]
+    grid = np.linspace(-10.0, 10.0, 101)
+    fit = solve_chain(
+        *args,
+        strand=StrandBalance(kappa, 10_000, False),
+        n_grid=len(grid),
+        logodds_window=10.0,
+        diagnostics=capture,
+        gdna_prior=prior,
+        policy=TransferPolicy(kappa=kappa),
+    )
+    k = MX_EXON
+    assert capture.lam_rows is not None and np.ptp(capture.lam_rows[k]) > 1
+    plus, minus = obs.unspliced_count[k]
+    n = plus + minus
+    lam = np.linspace(-3.0, 3.0, 120_001)
+    fg = expit(lam)
+    p = 0.5 * fg + kappa * (1 - fg)
+    logw = (
+        plus * np.log(p)
+        + minus * np.log1p(-p)
+        + 0.5 * np.log(fg * (1 - fg))
+        + np.interp(lam, grid, capture.lam_rows[k])
+        + np.interp(np.log(fg * n / obs.eff_gdna[k]), axis, prior.logP)
+    )
+    w = np.exp(logw - logw.max())
+    cdf = cumulative_trapezoid(w, lam, initial=0.0)
+    median = expit(np.interp(0.5 * cdf[-1], cdf, lam))
+    mean = np.average(np.log(fg), weights=w)
+    var = np.average((np.log(fg) - mean) ** 2, weights=w)
+    assert fit.f_g[k] * n == pytest.approx(median * n, abs=2.0)
+    assert fit.var_gdna[k] == pytest.approx(var, rel=0.01)
+
+
 def test_mature_no_nascent_hallucination_in_introns():
     """An expressed exon whose RNA is all spliced must not make its flanking gDNA-only introns read as RNA; the introns
     stay gDNA (truth ``f_g = 1``), each solved on its own balanced counts."""

@@ -78,7 +78,7 @@ nb::tuple psi_tilt_stats(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_
         const P::SlotInputs s = in.slot(i);
         if (!(s.ap && s.an) || s.row == nullptr || (s.row->pos == nullptr && s.row->neg == nullptr)) continue;
         const double log_sr = P::delivered_log_scale(*s.row);
-        if (!std::isfinite(log_sr) || !P::prep_delivered_slot(in.grid, *s.row, W)) continue;
+        if (!std::isfinite(log_sr) || !P::prep_delivered_slot(*s.row, W)) continue;
         const double n = s.u_pos + s.u_neg;
         for (int k = 0; k < K; ++k) {
             P::gk7_integrate(in.grid, s, n, k, log_sr, W, max_splits);

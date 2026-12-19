@@ -701,6 +701,24 @@ raw log moments are the corresponding slab moments times `p_slab`. The two RNA s
 The kernel computes log odds before exponentiating. A deeply RNA-rich slot can therefore contribute finite evidence
 thousands of nats below the best cell.
 
+**Resolving a narrow λ peak.** A conditional posterior narrower than a grid cell can round the median to that
+cell's center and assign it zero log variance. At a step of 0.2 log odds near a share of one half, an offset of
+half a cell corresponds to about 2.5 percentage points. There is no universal count-error guarantee.
+
+When one node holds at least 40% of the mass conditional on RNA, `refine_slab` looks for a shorter interval.
+It keeps the union of the occupied cells inside one bracket, dropping at most `1e−12` probability from each tail
+and retaining one guard node on each side. It requires at least a twofold gain in resolution. Edge modes that
+lack a guard node retain their original range. Each pass subdivides each retained interval
+into at most 32 parts, preserving all its knots, with a budget of 512 subintervals per slot per pass.
+
+The binomial likelihood, Jeffreys reference, fitted density arm and tilt integral are evaluated at the new nodes.
+The intron and transferred composition log rows are interpolated on their original λ axis. Delivered RNA levels
+retain their original log-rate axis. The no-RNA odds stay on the full lattice. The refined conditional distribution
+supplies the median, log variance and RNA strand ratio. A pass with no mass or with over `1e−10` mass at either
+edge is discarded. Iteration stops when the maximum mass is below 10%, when the interval cannot shrink safely,
+or after four passes. The refinement resolves the supplied likelihood. Earlier interpolation during transfer can
+still distort a sharply peaked incoming message.
+
 **The fit.** A sweep that holds every eligible slot's atom at ε = ½ reads back `log B_i`. A class's slots then have the
 likelihood `Π_i (ε + (1 − ε)·B_i)`, and with one pseudo-slot on each side, the prior Beta(2, 2), the log posterior
 

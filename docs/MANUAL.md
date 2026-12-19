@@ -965,10 +965,11 @@ Advanced; the defaults suit standard libraries.
   regions at the background, says the intergenic regions carry RNA, and if nearly all of them do, raise `E`
   toward 1.
 
-The remaining `CalibrationConfig` fields (for example `sweep_logodds_step`, the log-odds
-lattice's step, which is dimensionless and guarantees every slot's composition to within 1.25 % of its
-mass) are not exposed on the CLI or in the YAML, save `--sweep-block-slots`, a memory setting that moves
-no number.
+`CalibrationConfig.sweep_logodds_step` sets the spacing of the log-odds grid for transferring evidence
+and estimating the probability of no RNA. A concentrated posterior can fall between grid points, so
+Rigel refines its median and uncertainty on a smaller interval. A sharp incoming message can still
+be underresolved on the original grid. See [§9 of the equations](EQUATIONS.md#9-priors-on-a-grid).
+The step is a Python setting. `--sweep-block-slots` controls the memory budget without changing the result.
 
 Every fixed number the code reads — the numerical methods' settings, the QC thresholds and the resource
 budgets — is in `rigel.config.CONSTANTS`, by component, each documented with why it has its value. They are

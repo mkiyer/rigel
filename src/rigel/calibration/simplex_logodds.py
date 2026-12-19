@@ -32,7 +32,8 @@ The facts that shape the solve:
 gDNA plus RNA unspliced there, disjoint from the spliced channel. The solver is native (``native.psi_solve``,
 ``native/psi_kernel.h``), one slot at a time on its own cube: a single-strand slot is the one-column case, and a
 both-strand slot marginalises the tilt over its θ nodes and the two atoms. Structurally RNA-free slots never reach
-it; ``sweep.solve_chain`` gates them out.
+it. For a narrow posterior, the native read-out evaluates the same likelihood on a shorter interval,
+keeping the original grid for transferred evidence and the no-RNA odds.
 
 Gate: ``tests/calibration/test_vertex_reference.py``.
 """
