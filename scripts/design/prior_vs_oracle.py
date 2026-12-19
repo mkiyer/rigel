@@ -58,7 +58,7 @@ from _shared import (  # noqa: E402
     stratum_selections,
 )
 
-from _oracle import OracleTruth  # noqa: E402
+from _oracle import OracleTruth, describe_gdna_ties  # noqa: E402
 from _oracle_arms import load_or_build_oracle  # noqa: E402
 
 import rigel.calibration.priors as PRIORS  # noqa: E402
@@ -258,6 +258,7 @@ def _drain_summary(oracle: OracleTruth, n_held: int) -> dict:
     return {
         "n_held": n_held,
         "n_ambiguous": int(oracle.n_ambiguous),
+        "gdna_ties": oracle.gdna_tie_report,
         "gdna_spliced_deposits": oracle.gdna_spliced_leak,
         "gdna_spliced_mass": oracle.gdna_spliced_mass,
     }
@@ -385,8 +386,9 @@ def _print_drained_frame(rows: list[dict]) -> None:
     if any("gdna_spliced_mass" not in x for x in d):
         raise ValueError("Regenerate the prior report to measure spliced DNA in fragments.")
     mass = [x["gdna_spliced_mass"] or 0.0 for x in d]
-    print(f"     {held:,} held fragments drained at the production seed; lift ambiguity "
-          f"{amb:,} ({amb / max(held, 1):.2%}) bounds the per-origin truth attribution.")
+    print(f"     {held:,} held fragments drained at the production seed. "
+          f"{amb:,} ({amb / max(held, 1):.2%}) share a key with another fragment.")
+    print("     " + describe_gdna_ties(d))
     print(f"     The drain assigned {sum(mass):,.3f} true DNA fragments to spliced paths across "
           f"{sum(x > 0 for x in mass)}/{len(d)} conditions (issue #17).")
 

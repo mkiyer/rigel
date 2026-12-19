@@ -16,7 +16,8 @@ Gate: ``tests/calibration/test_oracle.py``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
@@ -116,6 +117,51 @@ def _scan_payload(bam: str, index, cfg):
     return payload
 
 
+@dataclass(frozen=True, slots=True)
+class LiftTies:
+    """Sensitivity of the first partition's hypothesis counts to permutations of tied records."""
+
+    mixed_keys: int = 0
+    variable_keys: int = 0
+    fragment_bound: int = 0
+
+
+def describe_gdna_ties(rows: list[dict]) -> str:
+    """Summarize a complete audit. Older records only counted repeated keys."""
+    reports = [row.get("gdna_ties") for row in rows]
+    if not reports or any(r is None for r in reports):
+        return "DNA attribution under tied placements was not audited for every condition."
+    mixed = sum(r["mixed_keys"] for r in reports)
+    variable = sum(r["variable_keys"] for r in reports)
+    bound = sum(r["fragment_bound"] for r in reports)
+    return (f"DNA/RNA mixed keys {mixed:,}, keys with different draws {variable:,}, "
+            f"fragment bound {bound:,}. One fragment may cross several boundaries.")
+
+
+def _first_partition_ties(pool: dict, taken: dict) -> LiftTies:
+    """Bound the change in a scalar mass with contributions in [0, 1] per fragment.
+
+    For a key shared by d DNA and r RNA records, a reassignment exchanges at most
+    min(d, r) choices. It can change a choice histogram by at most the number of
+    non-modal choices as well. To see this, cancel matching choices in the two
+    DNA histograms. Each remaining pair contains a non-modal choice. No occurrence
+    needs to be used twice. Sum these bounds over independent keys. A fragment
+    may cross several boundaries, so the bound does not apply to total incidences.
+    """
+    mixed = variable = bound = 0
+    for key, d in taken.items():
+        draws = pool[key]
+        r = len(draws) - d
+        if r == 0:
+            continue
+        mixed += 1
+        minority = len(draws) - max(Counter(draws).values())
+        if minority:
+            variable += 1
+            bound += min(d, r, minority)
+    return LiftTies(mixed, variable, bound)
+
+
 def lift_choices(whole, parts, choices: np.ndarray):
     """Carry hypothesis choices made on the whole library onto its origin partitions.
 
@@ -133,9 +179,9 @@ def lift_choices(whole, parts, choices: np.ndarray):
         for p, ch in zip(partitions, lifted):
             drain(p, ch, ...)
 
-    Every partition must be lifted in one call, which is why the signature takes a sequence: a record's choice is
-    consumed from a per-key queue whose state must be shared across partitions, or two could take the same entry and
-    leave another unused. A one-partition caller passes ``[p]``.
+    Call once for all partitions of interest. The per-key queue is shared across partitions
+    so that two partitions cannot consume the same draw. A caller may request a subset.
+    Use ``lift_drain_parts`` to require a complete partition.
 
     The key is the bank's own canonical sort key, a record's sequence of placements, each its
     ``DEFERRED_RECORD_FIELDS`` tuple (imported rather than restated), its observed introns, and each of its hypotheses'
@@ -144,10 +190,10 @@ def lift_choices(whole, parts, choices: np.ndarray):
     identical hypothesis sets (enumeration reads the span and the annotation, never the origin), so a local hypothesis
     index transfers between them.
 
-    When several whole-library records share a key and are split across origins, no partition can know which it holds,
-    and the assignment is greedy in canonical order. The deposits are interchangeable but the origin attribution is not,
-    so the count of such records is returned; a caller must report it, and it bounds the truth error exactly. On
-    distinct-span substrates it is 0 and the lift is exact.
+    Under ties the first partition takes the first available draws in canonical order.
+    The historical ``n_ambiguous`` counts *all* requested records with a repeated key,
+    including identical draws and repetitions entirely within one origin. A DNA estimate
+    can only change if the key crosses the DNA/RNA split and the sampled choices vary.
 
     Returns ``(lifted, n_ambiguous)``: one ``int64`` array per partition, aligned with that partition's
     ``deferred.hypothesis_offsets``.
@@ -155,12 +201,18 @@ def lift_choices(whole, parts, choices: np.ndarray):
     :raises ValueError: if a partition holds a record ``whole`` does not, or more copies of one key than ``whole`` does;
     either means the payloads are not a partition of one scan.
     """
+    lifted, repeated, _ = _replay(whole, parts, choices)
+    return lifted, repeated
+
+
+def _replay(whole, parts, choices: np.ndarray) -> tuple[list[np.ndarray], int, LiftTies]:
+    """Consume the shared queue and audit its first partition before the others draw."""
     w = whole.deferred.materialise()
     parts = list(parts)
     choices = np.asarray(choices, np.int64)
-    if choices.shape[0] != w.n_fragments:
+    if choices.shape != (w.n_fragments,):
         raise ValueError(
-            f"lift_choices got {choices.shape[0]} choices for {w.n_fragments} whole-library held "
+            f"lift_choices got shape {choices.shape} for {w.n_fragments} whole-library held "
             "records. One choice per held record, in the bank's canonical order."
         )
 
@@ -204,6 +256,7 @@ def lift_choices(whole, parts, choices: np.ndarray):
     taken: dict[tuple, int] = {}
 
     out, ambiguous = [], 0
+    ties = LiftTies()
     for p in parts:
         d = p.deferred.materialise()
         lifted = np.zeros(d.n_fragments, np.int64)
@@ -225,8 +278,10 @@ def lift_choices(whole, parts, choices: np.ndarray):
                 ambiguous += 1
             lifted[j] = run[at]
             taken[k] = at + 1
+        if not out:
+            ties = _first_partition_ties(pool, taken)
         out.append(lifted)
-    return out, ambiguous
+    return out, ambiguous, ties
 
 
 def lift_drain_parts(lift: dict, parts_list: list) -> tuple[list, int]:
@@ -237,13 +292,20 @@ def lift_drain_parts(lift: dict, parts_list: list) -> tuple[list, int]:
     strands) should put any shared member (``gdna``) first in both, which hands it the identical choice slice. Returns
     ``(drained_parts, n_ambiguous)``; an empty ``lift`` (no held fragments) returns the parts unchanged with 0.
     """
+    drained, repeated, _ = _drain_partitions(lift, parts_list)
+    return drained, repeated
+
+
+def _drain_partitions(lift: dict, parts_list: list) -> tuple[list, int, LiftTies]:
     if not lift:
-        return list(parts_list), 0
-    lifted, n_amb = lift_choices(lift["undrained"], list(parts_list), lift["choices"])
+        return list(parts_list), 0, LiftTies()
+    lifted, n_amb, ties = _replay(lift["undrained"], parts_list, lift["choices"])
+    if sum(map(len, lifted)) != len(lift["choices"]):
+        raise ValueError("The partitions did not consume every whole-library choice")
     return [
         drain(p, ch, region_types=lift["region_types"], sj=lift["sj"])
-        for p, ch in zip(parts_list, lifted)
-    ], int(n_amb)
+        for p, ch in zip(parts_list, lifted, strict=True)
+    ], n_amb, ties
 
 
 @dataclass
@@ -254,8 +316,7 @@ class OracleTruth:
     full: object
     parts: dict  # origin -> payload
     read_counts: dict  # origin -> reads written (every input read accounted for)
-    #: held records whose origin attribution the lift could not determine; 0 when no lift replayed held records. It
-    #: bounds the truth error exactly, and a caller must report it (:func:`lift_choices`).
+    #: Historical count of held records sharing a key with another record in the whole.
     n_ambiguous: int = 0
     #: Drained frame only (``full.drain is not None``): the gdna partition's deposits in each RNA-only bank. The
     #: whole-library drain draws a spliced hypothesis for some true-gDNA fragments, so production's tally violates "gDNA
@@ -263,6 +324,12 @@ class OracleTruth:
     #: the calibrator reads. ``None`` in the pass-one frame, where such deposits are impossible and remain a hard
     #: failure.
     gdna_spliced_leak: dict[str, int | float] | None = None
+    #: Only an audited replay can distinguish a repeated key from a changeable DNA label.
+    gdna_ties: LiftTies | None = None
+
+    @property
+    def gdna_tie_report(self) -> dict[str, int] | None:
+        return None if self.gdna_ties is None else asdict(self.gdna_ties)
 
     @property
     def gdna_spliced_mass(self) -> float | None:
@@ -296,16 +363,17 @@ class OracleTruth:
         drained frame and the parts stand. ``from_parts``' sum-to-full then runs on the drained frame, the lift's
         end-to-end identity check.
         """
-        if not lift:
-            return cls.from_parts(drained_full, parts, read_counts)
-        drained, n_amb = lift_drain_parts(lift, [parts[k] for k in ORIGINS])
+        # The first partition owns the first slice of each key's draws.
+        drained, n_amb, ties = _drain_partitions(lift, [parts[k] for k in ORIGINS])
         return cls.from_parts(
-            drained_full, dict(zip(ORIGINS, drained)), read_counts, n_ambiguous=n_amb
+            drained_full, dict(zip(ORIGINS, drained, strict=True)), read_counts,
+            n_ambiguous=n_amb, gdna_ties=ties,
         )
 
     @classmethod
     def from_parts(
-        cls, full, parts: dict, read_counts: dict | None = None, n_ambiguous: int = 0
+        cls, full, parts: dict, read_counts: dict | None = None, n_ambiguous: int = 0,
+        *, gdna_ties: LiftTies | None = None,
     ) -> "OracleTruth":
         """Assemble from payloads that are already scanned, and validate: the entry point a cache needs.
 
@@ -320,6 +388,7 @@ class OracleTruth:
             parts=parts,
             read_counts=read_counts if read_counts is not None else {k: -1 for k in ORIGINS},
             n_ambiguous=int(n_ambiguous),
+            gdna_ties=gdna_ties,
         )
         self._validate()
         return self

@@ -360,10 +360,11 @@ def derive(index, suite: Path, condition: str) -> tuple[dict, list[dict]]:
     verdicts = [
         gate_partition(c["count"], n_g, n_n, n_m),
         gate_rna_strands_close(c["n_rna_pos"], c["n_rna_neg"], n_m, n_n),
-        # informational, never pass/fail: the leak is production's drain behaviour and the ambiguity bounds the lift
+        # The historical duplicate counts include keys lying entirely within one origin.
         {"gate": "drained-frame report", "ok": True, "vacuous": False,
          "gdna_spliced_leak": truth.gdna_spliced_leak,
          "n_ambiguous_origins": int(truth.n_ambiguous),
+         "gdna_ties": truth.gdna_tie_report,
          "n_ambiguous_strands": n_amb_strand},
         *gdna_scope_verdicts(nonuniform_reason(manifest, condition), n_g, eff_g, label, ref, gdna_refs),
         gate_nascent_scope(n_n, np.asarray(statics.free_pos, bool) | np.asarray(statics.free_neg, bool)),

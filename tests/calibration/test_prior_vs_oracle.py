@@ -410,3 +410,21 @@ def test_prior_report_requires_new_mass_field():
     legacy = {"drain": {"n_held": 5, "n_ambiguous": 0, "gdna_spliced_leak": 3}}
     with pytest.raises(ValueError, match="Regenerate"):
         prior_vs_oracle._print_drained_frame([legacy])
+
+
+def test_dna_replay_bound_is_separate_from_the_duplicate_count(capsys):
+    from _oracle import LiftTies
+
+    oracle = prior_vs_oracle.OracleTruth(
+        full=None,
+        parts={},
+        read_counts={},
+        n_ambiguous=2046,
+        gdna_ties=LiftTies(mixed_keys=6, variable_keys=1, fragment_bound=1),
+    )
+    summary = prior_vs_oracle._drain_summary(oracle, 199227)
+    assert summary["n_ambiguous"] == 2046
+    assert summary["gdna_ties"] == {"mixed_keys": 6, "variable_keys": 1, "fragment_bound": 1}
+    prior_vs_oracle._print_drained_frame([{"drain": summary}])
+    text = capsys.readouterr().out
+    assert "2,046" in text and "mixed keys 6" in text and "fragment bound 1" in text

@@ -81,7 +81,7 @@ from rigel.calibration.substrate import CalibrationSubstrate  # noqa: E402
 from rigel.config import PipelineConfig  # noqa: E402
 from rigel.index import TranscriptIndex  # noqa: E402
 from _scan_cache import calibration_inputs, read_panel_cache  # noqa: E402
-from _oracle import OracleTruth  # noqa: E402
+from _oracle import OracleTruth, describe_gdna_ties  # noqa: E402
 
 #: The two axes ``CalibrationResult`` deconvolves; the sj axis is certified RNA and is never split.
 AXES = OA.AXES
@@ -246,6 +246,7 @@ def measure_condition(index, region_arrays, pipeline_config, suite: Path, oracle
         "stratum": list(stratum(condition)),
         "gdna_spliced_leak": oracle.gdna_spliced_leak,
         "lift_n_ambiguous": oracle.n_ambiguous,
+        "gdna_ties": oracle.gdna_tie_report,
         "seconds": time.perf_counter() - start,
         "library_f_gdna_P": OA.library_f_gdna(p_arm),
         "library_f_gdna_O": OA.library_f_gdna(o_arm),
@@ -304,6 +305,7 @@ def _print_gates(rows: list[dict]) -> None:
     print()
     print("  ✅ GATE  override_masses writes exactly the override field set")
     print("  ✅ GATE  P and O are on the payload's own per-object totals, both axes (check_same_basis)")
+    print("  " + describe_gdna_ties(rows))
     worst_mirror = max((r["axes"][a]["rna_mirrors_gdna_max_dev"] for r in rows for a in AXES),
                        default=0.0)
     print(f"  ✅ GATE  Δ_RNA ≡ −Δ_gDNA per object on both axes (max deviation {worst_mirror:.3e}), so")

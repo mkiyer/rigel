@@ -7,8 +7,7 @@ choices are scored and drawn once on the whole library and replayed inside which
 These tests pin what that rests on: a partition that is the whole gets its own choices back exactly; a proper subset
 gets the choices its records drew on the whole, checked per record because an aggregate cannot see two records swapped;
 a complete split consumes every choice exactly once. A record the whole does not hold and a wrong-length choice array
-both raise, and the ambiguity count is pinned, since a duplicate key split across origins is the one case the lift
-cannot resolve and the count bounds the error.
+both raise. The historical duplicate count and the DNA-specific bound are tested separately.
 """
 
 from __future__ import annotations
@@ -123,9 +122,8 @@ def test_a_wrong_length_choice_array_raises():
 
 def test_duplicate_keys_split_across_partitions_are_counted():
     """Two records with the same key are identical (``DeferredFragments``' guarantee), so no partition can know which of
-    them it holds: the deposits are interchangeable, the origin attribution is not. The count is returned, and it bounds
-    the truth error exactly. It is per record of the partition, so a partition holding one of a duplicate pair reports
-    1; rounding up is the safe direction for a bound.
+    them it holds. Count duplicate keys per requested record, including a subset
+    that contains only one member of a duplicate pair.
     """
     dup = (0, 100, 300, 0, 0, 0, 0)
     recs = [dup, dup, (0, 500, 700, 0, 0, 0, 0)]
@@ -254,3 +252,59 @@ def test_records_that_differ_only_in_introns_or_hypotheses_keep_their_own_choice
     lifted, ambiguous = lift_choices(whole, [_P(_rich_bank([second])), _P(_rich_bank([first]))], ch)
     assert ambiguous == 0, ambiguous
     assert int(lifted[0][0]) == 1 and int(lifted[1][0]) == 0, lifted
+
+
+def test_incomplete_origin_partition_is_rejected_before_drain():
+    from _oracle import lift_drain_parts
+
+    box = {"undrained": _P(_bank(_RECS)), "choices": _CHOICES}
+    with pytest.raises(ValueError, match="every whole-library choice"):
+        lift_drain_parts(box, [_P(_bank(_RECS[:-1]))])
+
+
+@pytest.mark.parametrize("bad", [np.zeros((10, 1)), np.array(0)])
+def test_choices_have_one_axis(bad):
+    whole = _P(_bank(_RECS))
+    with pytest.raises(ValueError, match="One choice per held record"):
+        lift_choices(whole, [whole], bad)
+
+
+def test_only_choice_variation_across_the_split_can_move_dna():
+    from _oracle import LiftTies, _replay
+
+    # Keys in order: all DNA, one draw value across origins, mixed draws,
+    # mixed draws with unequal multiplicity, all RNA.
+    a, b, c, d, e = _RECS[:5]
+    whole = _P(_bank([a, a, b, b, c, c, d, d, d, d, e, e]))
+    dna = _P(_bank([a, a, b, c, d, d]))
+    other = _P(_bank([b, c, d, d, e, e]))
+    draws = np.array([0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1])
+    lifted, repeated, ties = _replay(whole, [dna, other], draws)
+    assert repeated == 12
+    assert ties == LiftTies(mixed_keys=3, variable_keys=2, fragment_bound=2)
+    np.testing.assert_array_equal(lifted[0], [0, 1, 0, 1, 1, 0])
+    np.testing.assert_array_equal(lifted[1], [0, 0, 0, 0, 0, 1])
+
+
+def test_fragment_bound_covers_all_small_choice_histograms():
+    """The largest change of a [0,1] functional is half the L1 histogram distance."""
+    from itertools import combinations, combinations_with_replacement
+    from _oracle import _first_partition_ties
+
+    for size in range(1, 8):
+        for draws in combinations_with_replacement(range(3), size):
+            values = np.array(draws)
+            for dna in range(1, size + 1):
+                ties = _first_partition_ties({0: draws}, {0: dna})
+                hist = np.array(
+                    [
+                        np.bincount(values[list(idx)], minlength=3)
+                        for idx in combinations(range(size), dna)
+                    ]
+                )
+                diameter = np.max(np.abs(hist[:, None] - hist[None, :]).sum(axis=2)) // 2
+                assert ties.mixed_keys == int(dna < size)
+                assert ties.variable_keys == int(diameter > 0)
+                assert diameter <= ties.fragment_bound <= min(dna, size - dna)
+                if len(set(draws)) <= 2:
+                    assert ties.fragment_bound == diameter

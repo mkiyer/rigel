@@ -440,6 +440,59 @@ def test_the_fixture_holds_fragments_on_both_contigs(scanned_two_contigs):
     )
 
 
+def test_one_tied_dna_choice_can_move_multiple_boundary_incidences(
+    tmp_path, two_contig_inputs, scanned_two_contigs
+):
+    """The same two draws can produce different per-origin counts on the same full tally."""
+    from _oracle import ORIGINS, OracleTruth
+    from rigel.config import BamScanConfig
+    from rigel.pipeline import scan_and_buffer
+    from rigel.second_pass import drain
+
+    _, index = two_contig_inputs
+    _, regions, sj, _, _ = scanned_two_contigs
+    config = BamScanConfig(sj_strand_tag="XS", total_threads=1)
+    reads = _drain_reads(n_spliced=0, n_ambiguous=3)
+
+    def scan(tag, records):
+        bam = write_bam(
+            tmp_path / f"{tag}.bam", records, {"chr1": DRAIN_GENOME, "chr2": DRAIN_GENOME}
+        )
+        return scan_and_buffer(bam, index, config)[3]
+
+    full = scan("all", reads)
+    parts = {
+        origin: scan(origin, [r for r in reads if r.query_name.endswith(f"_{i}")])
+        for i, origin in enumerate(ORIGINS)
+    }
+    bank = full.deferred.materialise()
+    assert bank.n_fragments == 6
+    np.testing.assert_array_equal(np.diff(bank.hypothesis_offsets), np.full(6, 3))
+    (genomic,) = np.flatnonzero(np.diff(bank.hypothesis_intron_offsets)[:3] == 0)
+    spliced = (genomic + 1) % 3
+    # Only chr1 varies, and its single DNA fragment goes to the first choice.
+    choices = np.array([genomic, spliced, spliced, genomic, genomic, genomic], np.int64)
+    drained = drain(full, choices, region_types=regions, sj=sj)
+
+    def replay(draws):
+        lift = dict(undrained=full, choices=draws, region_types=regions, sj=sj)
+        return OracleTruth.from_cached_parts(drained, parts, lift)
+
+    first = replay(choices)
+    second = replay(choices[[1, 0, 2, 3, 4, 5]])
+    assert first.n_ambiguous == second.n_ambiguous == 6
+    assert (
+        first.gdna_tie_report
+        == second.gdna_tie_report
+        == {"mixed_keys": 2, "variable_keys": 1, "fragment_bound": 1}
+    )
+    assert first.gdna_spliced_mass == 0
+    assert second.gdna_spliced_mass == pytest.approx(1)
+    before = first.parts["gdna"].boundary_unspliced_count.astype(np.int64)
+    after = second.parts["gdna"].boundary_unspliced_count.astype(np.int64)
+    assert np.abs(before - after).sum() > 1
+
+
 def test_the_drained_payload_conserves_and_the_bank_is_empty(scanned_two_contigs):
     """The same conservation at the payload: the identity, the emptied bank, and both externally checkable sums."""
     before, after, _choices = _drained(scanned_two_contigs)
