@@ -1026,21 +1026,45 @@ def _weights(exons, bfs, fragment_classes, frag_ids):
 
 
 def _trapezoid_weight(lo, hi, length):
-    """The coverage model the scorer documents, integrated exactly: under uniform fragmentation the coverage
-    at transcript position x is min(x, w, L − x) with w = min(f, L/2), and a fragment on [lo, hi) weighs w over
-    its mean coverage, floored at 1. The coverage is piecewise linear, so a trapezoid rule over its kinks is
-    exact."""
+    """Enumerate possible starts on unit intervals, independently of the
+    scorer's area formula. Their convolution with a fragment gives the
+    coverage at integer positions. Interpolate linearly within each base.
+    """
     f = hi - lo
-    if f <= 0:
+    if f <= 0 or f == length:
         return 1.0
-    w = min(f, length / 2)
+    knots = np.convolve(np.ones(length - f), np.ones(f))
+    coverage = np.pad(knots, (1, 1))
+    mean = (coverage[lo:hi] + coverage[lo + 1 : hi + 1]).mean() / 2
+    return coverage.max() / max(mean, 1.0)
 
-    def cov(x):
-        return min(x, w, length - x)
 
-    points = sorted({lo, hi, *[k for k in (w, length - w) if lo < k < hi]})
-    area = sum((b - a) * (cov(a) + cov(b)) / 2 for a, b in zip(points, points[1:]))
-    return w / max(area / f, 1.0)
+def test_high_coordinate_multimapper_overlaps_count_as_one_place():
+    # The two starts fit in int32, but the ends do not. A wrapped end
+    # makes the same transcript and the same gDNA place count twice.
+    start = int(np.iinfo(np.int32).max) - 150
+    hits = [_fragment(1, start), _fragment(1, start + 100)]
+    em, _ = _one_unit(hits, [FRAG_MULTIMAPPER] * 2, [3, 3])
+    single, _ = _one_unit(hits[:1], [FRAG_MULTIMAPPER], [3])
+    np.testing.assert_array_equal(em.log_liks, single.log_liks)
+    np.testing.assert_array_equal(em.gdna_log_liks, single.gdna_log_liks)
+
+
+@pytest.mark.parametrize("length", [259, 260, 261])
+def test_long_fragments_use_the_remaining_start_range(length):
+    # Cover both sides of the midpoint, very short start ranges and the
+    # full-span limit. Test every admissible start on both strands.
+    sizes = [length // 2 - 1, length // 2, length // 2 + 1, 250, length - 1, length]
+    cases = [(t, start, f) for t in (0, 1) for f in sizes for start in range(length - f + 1)]
+    weights = _weights(
+        [(1000, 1000 + length)],
+        [_fragment(t, 1000 + start, f) for t, start, f in cases],
+        [FRAG_UNAMBIG] * len(cases),
+        range(len(cases)),
+    )
+    for i, (t, start, f) in enumerate(cases):
+        expected = _trapezoid_weight(start, start + f, length)
+        assert weights[i, t] == pytest.approx(expected, rel=1e-6)
 
 
 def _forward_start(genomic_start, exons):

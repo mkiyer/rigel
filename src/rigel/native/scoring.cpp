@@ -90,55 +90,23 @@ static std::vector<T> copy_of(const Array1<T>& a) {
     return std::vector<T>(a.data(), a.data() + a.shape(0));
 }
 
-// Inverse coverage-capacity weight of a fragment on a transcript, under the trapezoid coverage model: with uniform
-// sampling, the expected coverage at position x of a transcript of spliced length L, for a fragment of length f, is
-//   min(x, w, L - x),   w = min(f, L/2).
-// A fragment on the plateau weighs 1; one near an end weighs more, being less likely to be generated yet observed.
-static double compute_fragment_weight(int32_t frag_start,
-                                      int32_t frag_end,
-                                      int32_t transcript_length) {
-    int32_t f_len = frag_end - frag_start;
-    if (f_len <= 0 || transcript_length <= 0)
-        return 1.0;
+// With uniform starts in [0, L - f], positions x are covered by starts in
+// [x - f, x] intersected with that range. Its width has two unit-slope
+// ramps and a plateau w = min(f, L - f). A full-length fragment has only
+// one possible start and needs no positional correction.
+static double compute_fragment_weight(int64_t start, int32_t length, int32_t transcript_length) {
+    const int64_t lo = std::max<int64_t>(start, 0);
+    const int64_t hi = std::min<int64_t>(start + length, transcript_length);
+    const double f = static_cast<double>(hi - lo);
+    if (f <= 0 || f == transcript_length) return 1.0;
+    const double w = std::min(f, transcript_length - f);
 
-    double L = static_cast<double>(transcript_length);
-    double w = std::min(static_cast<double>(f_len), L / 2.0);
-    double Lw = L - w;
-
-    double fs = static_cast<double>(frag_start);
-    double fe = static_cast<double>(frag_end);
-
-    double total_area = 0.0;
-
-    // Left ramp: c(x) = x  for x in [0, w)
-    {
-        double s = std::clamp(fs, 0.0, w);
-        double e = std::clamp(fe, 0.0, w);
-        if (s < e)
-            total_area += (e - s) * (s + e) * 0.5;
-    }
-
-    // Plateau: c(x) = w  for x in [w, L - w)
-    {
-        double s = std::clamp(fs, w, Lw);
-        double e = std::clamp(fe, w, Lw);
-        if (s < e)
-            total_area += (e - s) * w;
-    }
-
-    // Right ramp: c(x) = L - x  for x in [L - w, L]
-    {
-        double s = std::clamp(fs, Lw, L);
-        double e = std::clamp(fe, Lw, L);
-        if (s < e)
-            total_area += (e - s) * ((L - s) + (L - e)) * 0.5;
-    }
-
-    double area_per_base = total_area / static_cast<double>(f_len);
-    if (area_per_base < 1.0)
-        area_per_base = 1.0;
-
-    return w / area_per_base;
+    // Every clipped fragment has f >= w. Subtract the two triangular
+    // deficits below the plateau and retain the one-base coverage floor.
+    const double left = std::max(0.0, w - lo);
+    const double right = std::max(0.0, w - (transcript_length - hi));
+    const double area = w * f - 0.5 * (left * left + right * right);
+    return w / std::max(1.0, area / f);
 }
 
 // A fragment-length log-probability table over lengths 0..max_size, its last entry the overflow bin, then a fixed decay
@@ -241,24 +209,18 @@ class NativeFragmentScorer {
         // the last exon starting at or before the fragment's start (-1: before the first exon)
         const int ei = static_cast<int>(
             std::upper_bound(starts, starts + n_exons, genomic_start) - starts) - 1;
-        int32_t fwd;
-        if (ei >= 0 && genomic_start < ends[ei]) {
-            fwd = cumsum[ei] + (genomic_start - starts[ei]);
+        const int64_t x = genomic_start;
+        int64_t fwd;
+        if (ei >= 0 && x < ends[ei]) {
+            fwd = cumsum[ei] + (x - starts[ei]);
         } else if (ei + 1 < n_exons) {
-            fwd = cumsum[ei + 1] - (starts[ei + 1] - genomic_start);
+            fwd = cumsum[ei + 1] - (starts[ei + 1] - x);
         } else {
-            fwd = t_len + (genomic_start - ends[ei]);
+            fwd = t_len + (x - ends[ei]);
         }
-
-        int32_t lo, hi;
-        if (t_strand_[t_idx] == STRAND_NEG) {
-            hi = t_len - fwd;
-            lo = hi - flen;
-        } else {
-            lo = fwd;
-            hi = fwd + flen;
-        }
-        return compute_fragment_weight(std::max<int32_t>(lo, 0), std::min(hi, t_len), t_len);
+        // The two ramps are mirror images, so reflection only swaps the
+        // two deficits. Compute on the forward interval for both strands.
+        return compute_fragment_weight(fwd, flen, t_len);
     }
 
 public:
@@ -358,8 +320,8 @@ private:
     // A component's term at one hit of a multimapper. The key is a transcript (annotated or synthetic span), or for the
     // locus's gDNA the hit's reference; the genomic extent `[start, end)` tells the component's places apart.
     struct PlaceTerm {
-        int32_t key;
-        int32_t start, end;
+        int32_t key, start;
+        int64_t end;
         double  log_lik;
         int32_t count_col;
         double  coverage_wt;
@@ -389,7 +351,7 @@ private:
             while (i < terms.size() && terms[i].key == key) {
                 // one place: the hits chained by overlapping extents, read at the best of them
                 double place = terms[i].log_lik;
-                int32_t end = terms[i].end;
+                int64_t end = terms[i].end;
                 if (terms[i].log_lik > best->log_lik) best = &terms[i];
                 for (++i; i < terms.size() && terms[i].key == key && terms[i].start < end; ++i) {
                     place = std::max(place, terms[i].log_lik);
@@ -431,15 +393,16 @@ private:
 
     // One term's extent on its reference, for finding the places: `term` indexes the RNA terms, then the gDNA terms.
     struct TermSpan {
-        int32_t ref, start, end;
-        uint32_t term;
+        int32_t ref, start;
+        int64_t end;
+        size_t term;
     };
 
     // The open multimapper group, which persists across chunks: alignments are scored as they arrive, and
     // flush_mm_group() prunes them within each place, merges them over places and emits.
     struct MultimapperGroup {
         int64_t fid = -1;
-        int     n_members = 0;
+        bool    has_hits = false;
         std::vector<PlaceTerm> terms;
         std::vector<Candidate> merged;
         // gDNA's terms at the places it can explain. A place with a transcript candidate adds to the locus's term,
@@ -450,7 +413,7 @@ private:
         LogSumExp intergenic;
         // The flush's scratch: each term's place, each place's best, and the terms kept within their place
         std::vector<TermSpan> spans;
-        std::vector<int32_t> place_of;
+        std::vector<size_t> place_of;
         std::vector<PlaceBest> places;
         std::vector<PlaceTerm> kept, gdna_kept;
 
@@ -460,7 +423,7 @@ private:
             gdna_terms.clear();
             gdna_merged.clear();
             fid = -1;
-            n_members = 0;
+            has_hits = false;
             intergenic = LogSumExp{};
         }
     };
@@ -597,7 +560,7 @@ private:
         // The hit's genomic extent, which tells a component's places apart.
         int32_t gfp_val = cp.g_fp[row];
         const int32_t hit_start = cp.g_sta[row];
-        const int32_t hit_end = hit_start + std::max(gfp_val, 1);
+        const int64_t hit_end = static_cast<int64_t>(hit_start) + std::max(gfp_val, 1);
 
         // gDNA's term is summed over every place it can explain, since the molecule came from one of them. A place
         // with a transcript candidate is the locus's, on the candidates' reference; a place with none is intergenic.
@@ -614,8 +577,7 @@ private:
             }
         }
 
-        // Read only as the group's non-empty test
-        ++st.mm.n_members;
+        st.mm.has_hits = true;
 
         Candidate c;
         for (int64_t k = start; k < end; ++k) {
@@ -662,18 +624,19 @@ private:
     // the place has no RNA. Every place keeps its best, so none is dropped whole, and which place the molecule came
     // from is the EM's to decide. Fills `mm.kept` and `mm.gdna_kept`.
     void keep_within_places(MultimapperGroup& mm) const {
-        const auto n_rna = static_cast<uint32_t>(mm.terms.size());
+        const size_t n_rna = mm.terms.size();
         mm.spans.clear();
-        for (uint32_t i = 0; i < n_rna; ++i)
+        for (size_t i = 0; i < n_rna; ++i)
             mm.spans.push_back({t_ref_[mm.terms[i].key], mm.terms[i].start, mm.terms[i].end, i});
-        for (uint32_t i = 0; i < mm.gdna_terms.size(); ++i)
+        for (size_t i = 0; i < mm.gdna_terms.size(); ++i)
             mm.spans.push_back({mm.gdna_terms[i].key, mm.gdna_terms[i].start, mm.gdna_terms[i].end, n_rna + i});
         std::sort(mm.spans.begin(), mm.spans.end(), [](const TermSpan& a, const TermSpan& b) {
             return a.ref != b.ref ? a.ref < b.ref : a.start < b.start;
         });
-        mm.place_of.assign(mm.spans.size(), -1);
+        mm.place_of.resize(mm.spans.size());
         mm.places.clear();
-        int32_t ref = 0, end = 0;
+        int32_t ref = 0;
+        int64_t end = 0;
         for (const TermSpan& s : mm.spans) {
             if (mm.places.empty() || s.ref != ref || s.start >= end) {
                 mm.places.emplace_back();
@@ -682,22 +645,22 @@ private:
             } else {
                 end = std::max(end, s.end);
             }
-            mm.place_of[s.term] = static_cast<int32_t>(mm.places.size()) - 1;
+            mm.place_of[s.term] = mm.places.size() - 1;
         }
-        for (uint32_t i = 0; i < n_rna; ++i) {
+        for (size_t i = 0; i < n_rna; ++i) {
             PlaceBest& best = mm.places[mm.place_of[i]];
             double& pool = t_is_synthetic_[mm.terms[i].key] ? best.synthetic : best.annotated;
             pool = std::max(pool, mm.terms[i].log_lik);
         }
         mm.kept.clear();
-        for (uint32_t i = 0; i < n_rna; ++i) {
+        for (size_t i = 0; i < n_rna; ++i) {
             const PlaceBest& best = mm.places[mm.place_of[i]];
             const double pool = t_is_synthetic_[mm.terms[i].key] ? best.synthetic : best.annotated;
             if (pool - mm.terms[i].log_lik <= max_ll_delta_) mm.kept.push_back(mm.terms[i]);
         }
         // A place with no RNA term reads -inf, which every gDNA term competes with.
         mm.gdna_kept.clear();
-        for (uint32_t i = 0; i < mm.gdna_terms.size(); ++i)
+        for (size_t i = 0; i < mm.gdna_terms.size(); ++i)
             if (gdna_competes(mm.gdna_terms[i].log_lik, mm.places[mm.place_of[n_rna + i]].rna()))
                 mm.gdna_kept.push_back(mm.gdna_terms[i]);
     }
@@ -731,7 +694,7 @@ private:
     //   - gated, when no place survives.
     void flush_mm_group(FillState& st) const {
         MultimapperGroup& mm = st.mm;
-        if (mm.n_members == 0) return;
+        if (!mm.has_hits) return;
         keep_within_places(mm);
         merge_places(mm.kept, mm.merged);
         const int64_t emit_start = st.cand_cur;
