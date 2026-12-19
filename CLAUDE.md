@@ -194,8 +194,9 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-**The development checkout passed 6,037 tests with zero failures and zero skips** on x86-64
-(Armis2, 2026-12-19, `c2fdaa3e`, `-W error`). The 0.8.4 candidate passed 5,591 at `69a73500`.
+**The development checkout passed 6,063 tests with zero failures and zero skips** at `1f038ab9`.
+The 0.8.4 candidate passed 5,608 at `37a078dc`. Both ran on x86-64 Linux with GCC and Clang,
+using `-W error` on Armis2 on 2026-12-19.
 At the 0.8.3 release Ubuntu CI observed 5,332 passed, 0 failed, 0 skipped (2026-12-15).
 **On Apple Silicon the last recorded release run was 5,186 passed, 0 failed, 74 skipped, 5,260 collected**
 (full suite, 2026-12-15). The E-step's lane kernel exists only on x86,
