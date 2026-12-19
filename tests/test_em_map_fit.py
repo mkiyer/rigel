@@ -100,28 +100,35 @@ def _reference(ll, direct, prior, background, lengths, weights):
     k = q.shape[1]
     n = len(q) + direct.sum()
 
+    # These reference problems have interior solutions. Log ratios to the
+    # last component parameterize the simplex without a redundant shift.
+    def decode(params):
+        odds = np.exp(np.append(params[:-1], 0.0))
+        return odds / odds.sum(), np.exp(params[-1])
+
     def objective(params):
-        theta = params[:-1]
-        total = params[-1]
+        theta, total = decode(params)
         rates = theta * total
         f = np.log(q @ rates + b).sum() + np.log(rates[:-1]) @ direct - total
-        f += prior[0] * math.log(theta[-1])
+        f += prior[0] * np.log(theta[-1])
         if weights is None:
-            f += prior[1] * math.log(theta[:-1].sum())
+            f += prior[1] * np.log(theta[:-1].sum())
         else:
             f += prior[1] * np.average(np.log(theta[:-1]), weights=weights)
         return -f
 
     ans = minimize(
         objective,
-        np.r_[np.ones(k) / k, n],
-        bounds=[(1e-10, 1.0)] * k + [(direct.sum(), n)],
-        constraints=[{"type": "eq", "fun": lambda x: x[:-1].sum() - 1}],
+        np.r_[np.zeros(k - 1), math.log(n)],
         method="SLSQP",
-        options={"ftol": 1e-11, "maxiter": 400},
+        jac="cs",
+        options={"ftol": 1e-13, "maxiter": 400},
     )
     assert ans.success, ans.message
-    rates = ans.x[:-1] * ans.x[-1]
+    # Require stationarity in log coordinates as well as a successful line search.
+    assert np.linalg.norm(ans.jac, ord=np.inf) < 1e-5
+    theta, total = decode(ans.x)
+    rates = theta * total
     den = q @ rates + b
     return -ans.fun, np.r_[(q * rates / den[:, None]).sum(axis=0), (b / den).sum()]
 
