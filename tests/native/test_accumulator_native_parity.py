@@ -526,6 +526,39 @@ def test_the_deferred_record_carries_the_fragment_whole_and_the_two_agree_on_it(
     assert got["hypothesis_introns"].tolist() == [201, 900, 100, 200]
 
 
+def test_deferred_storage_round_trips_field_limits_and_wide_extents():
+    """A valid int32 splice can be flanked by a fragment extending past INT32_MAX."""
+    limit = int(np.iinfo(np.int32).max)
+    native = NativeAccumulator(
+        region_bounds=np.asarray([0, limit + 200], dtype=np.int64),
+        region_types=np.asarray([2], dtype=np.uint8),
+        max_length=MAX_LENGTH,
+        ref=limit,
+    )
+    intron = (limit - 70, limit)
+    spliced = GapHypothesis((intron,), sj_strand=Strand.NEG)
+    for end in (limit + 120, limit + 100):
+        assert (
+            native.deposit(
+                start=limit - 150,
+                end=end,
+                hypotheses=(GENOMIC, spliced),
+                nm=limit,
+                clip=limit - 1,
+            )
+            == "deferred_undetermined_gap"
+        )
+
+    got = dict(native.deferred)
+    assert all(v.dtype == np.int64 for v in got.values())
+    assert got["ref"].tolist() == [limit, limit]
+    assert got["start"].tolist() == [limit - 150, limit - 150]
+    assert got["end"].tolist() == [limit + 100, limit + 120]
+    assert got["hypothesis_introns"].tolist() == [*intron, *intron]
+    assert got["nm"].tolist() == [limit, limit]
+    assert got["clip"].tolist() == [limit - 1, limit - 1]
+
+
 def test_two_accumulators_stamp_their_own_reference():
     """Two accumulators with different ids must stamp the same fragment differently. Every other fixture is
     single-reference or defers only on reference 0, so a constant stamp would pass them. The scan builds one Accumulator

@@ -104,28 +104,32 @@ private:
     OfferedFragment            offered_{};
 };
 
-/// A held bank's flat arrays, read in place: the CSR `DeferredFragments` keeps and the specification's
-/// `Tally.deferred_arrays()` names, every array int64 and each intron a (start, end) pair. `nm` and `clip` may be
-/// null, read as 0.
-struct HeldArrays {
+/// Read a held bank in place. Python supplies int64 columns throughout.
+/// The native bank keeps reference and strand codes, intron coordinates
+/// and sequence edit counts at their source width.
+template <typename Field>
+struct HeldView {
     const std::int64_t* start;
     const std::int64_t* end;
-    const std::int64_t* align_strand;
-    const std::int64_t* sj_strand;
+    const Field* align_strand;
+    const Field* sj_strand;
     const std::int64_t* observed_intron_offsets;
-    const std::int64_t* observed_introns;
-    const std::int64_t* hypothesis_sj_strand;
+    const Field* observed_introns;
+    const Field* hypothesis_sj_strand;
     const std::int64_t* hypothesis_intron_offsets;
-    const std::int64_t* hypothesis_introns;
-    const std::int64_t* nm;
-    const std::int64_t* clip;
+    const Field* hypothesis_introns;
+    const Field* nm;
+    const Field* clip;
 };
+
+using HeldArrays = HeldView<std::int64_t>;
 
 /// Placement `p` of a held bank with its hypotheses `[g0, g1)` (ids on the bank's flat hypothesis axis), rebuilt
 /// into `storage`. The bank's coordinates fit int32: the scan wrote them from int32 blocks, and a bank handed in from
 /// Python is checked where it is bound.
-inline const OfferedFragment& rebuild_offered(const HeldArrays& bank, std::size_t p, std::size_t g0, std::size_t g1,
-                                              OfferedStorage& storage) {
+template <typename Field>
+inline const OfferedFragment& rebuild_offered(const HeldView<Field>& bank, std::size_t p, std::size_t g0,
+                                              std::size_t g1, OfferedStorage& storage) {
     const auto coordinate = [](std::int64_t x) { return static_cast<std::int32_t>(x); };
     storage.clear();
     for (std::int64_t i = bank.observed_intron_offsets[p]; i < bank.observed_intron_offsets[p + 1]; ++i)

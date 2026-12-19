@@ -11,7 +11,7 @@
 
 namespace rigel::accumulator {
 
-void DeferredFragments::append_placement(const OfferedFragment& fragment, std::int64_t ref_id,
+void DeferredFragments::append_placement(const OfferedFragment& fragment, std::int32_t ref_id,
                                          std::int64_t clipped_start, std::int64_t clipped_end) {
     ref.push_back(ref_id);
     start.push_back(clipped_start);
@@ -66,17 +66,10 @@ void DeferredFragments::copy_placement(const DeferredFragments& from, std::size_
 
 const OfferedFragment& DeferredFragments::offered_of(std::size_t p, std::size_t h0, std::size_t h1,
                                                      OfferedStorage& storage) const {
-    const HeldArrays bank{start.data(),
-                          end.data(),
-                          align_strand.data(),
-                          sj_strand.data(),
-                          observed_intron_offsets.data(),
-                          observed_introns.data(),
-                          hypothesis_sj_strand.data(),
-                          hypothesis_intron_offsets.data(),
-                          hypothesis_introns.data(),
-                          nm.data(),
-                          clip.data()};
+    const HeldView<std::int32_t> bank{
+        start.data(), end.data(), align_strand.data(), sj_strand.data(),
+        observed_intron_offsets.data(), observed_introns.data(), hypothesis_sj_strand.data(),
+        hypothesis_intron_offsets.data(), hypothesis_introns.data(), nm.data(), clip.data()};
     const std::size_t g = static_cast<std::size_t>(hypothesis_offsets[p]);
     return rebuild_offered(bank, p, g + h0, g + h1, storage);
 }
@@ -85,7 +78,7 @@ namespace {
 
 /// Python's sequence comparison (a prefix sorts first), returning -1, 0 or 1. A flat run of (start, end) pairs
 /// compares as Python's tuple of pairs, so one helper serves the observed and the implied intron runs.
-int lex_compare(const std::int64_t* a, std::size_t na, const std::int64_t* b, std::size_t nb) noexcept {
+int lex_compare(const std::int32_t* a, std::size_t na, const std::int32_t* b, std::size_t nb) noexcept {
     const std::size_t common = std::min(na, nb);
     for (std::size_t i = 0; i < common; ++i)
         if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
@@ -99,11 +92,11 @@ int scalar_compare(std::int64_t a, std::int64_t b) noexcept {
 }
 
 /// Run ``i`` of a flat (start, end) array under its pair offsets: its first value and its value count.
-std::pair<const std::int64_t*, std::size_t> intron_run(const std::vector<std::int64_t>& offsets,
-                                                       const std::vector<std::int64_t>& introns, std::size_t i) {
+std::pair<const std::int32_t*, std::size_t> intron_run(const std::vector<std::int64_t>& offsets,
+                                                       const std::vector<std::int32_t>& introns, std::size_t i) {
     const std::size_t lo = static_cast<std::size_t>(offsets[i]);
     const std::size_t hi = static_cast<std::size_t>(offsets[i + 1]);
-    return {introns.data() + 2 * lo, 2 * (hi - lo)};
+    return {lo == hi ? nullptr : introns.data() + 2 * lo, 2 * (hi - lo)};
 }
 
 }  // namespace
@@ -114,11 +107,11 @@ int DeferredFragments::compare_placements(std::size_t a, std::size_t b) const no
 
 int DeferredFragments::compare_placements(const DeferredFragments& A, std::size_t a, const DeferredFragments& B,
                                           std::size_t b) noexcept {
-    for (const auto column : {&DeferredFragments::ref, &DeferredFragments::start, &DeferredFragments::end,
-                              &DeferredFragments::align_strand, &DeferredFragments::sj_strand}) {
-        const int c = scalar_compare((A.*column)[a], (B.*column)[b]);
-        if (c != 0) return c;
-    }
+    if (A.ref[a] != B.ref[b]) return scalar_compare(A.ref[a], B.ref[b]);
+    if (A.start[a] != B.start[b]) return scalar_compare(A.start[a], B.start[b]);
+    if (A.end[a] != B.end[b]) return scalar_compare(A.end[a], B.end[b]);
+    if (A.align_strand[a] != B.align_strand[b]) return scalar_compare(A.align_strand[a], B.align_strand[b]);
+    if (A.sj_strand[a] != B.sj_strand[b]) return scalar_compare(A.sj_strand[a], B.sj_strand[b]);
     const auto [a_obs, a_n_obs] = intron_run(A.observed_intron_offsets, A.observed_introns, a);
     const auto [b_obs, b_n_obs] = intron_run(B.observed_intron_offsets, B.observed_introns, b);
     const int c_obs = lex_compare(a_obs, a_n_obs, b_obs, b_n_obs);
@@ -169,12 +162,12 @@ void DeferredFragments::copy_record(const DeferredFragments& from, std::size_t r
 }
 
 void DeferredFragments::shrink_to_fit() {
-    for (std::vector<std::int64_t>* v : value_arrays(*this)) v->shrink_to_fit();
+    each_value([](auto& v) { v.shrink_to_fit(); }, *this);
     for (std::vector<std::int64_t>* v : offset_arrays(*this)) v->shrink_to_fit();
 }
 
 void DeferredFragments::clear() {
-    for (std::vector<std::int64_t>* v : value_arrays(*this)) v->clear();
+    each_value([](auto& v) { v.clear(); }, *this);
     for (std::vector<std::int64_t>* v : offset_arrays(*this)) {
         v->clear();
         v->push_back(0);
@@ -194,10 +187,8 @@ void DeferredFragments::merge_from(const DeferredFragments& other) {
         const std::int64_t base = into.back();
         for (std::size_t i = 1; i < from.size(); ++i) into.push_back(base + from[i]);
     }
-    const auto into_values = value_arrays(*this);
-    const auto from_values = value_arrays(other);
-    for (std::size_t k = 0; k < into_values.size(); ++k)
-        into_values[k]->insert(into_values[k]->end(), from_values[k]->begin(), from_values[k]->end());
+    each_value([](auto& into, const auto& from) { into.insert(into.end(), from.begin(), from.end()); },
+               *this, other);
 }
 
 void DeferredFragments::canonicalise() {
@@ -216,9 +207,7 @@ void DeferredFragments::canonicalise() {
     if (identity) return;  // already canonical: a repeat export copies nothing
 
     DeferredFragments out;
-    const auto out_arrays = value_arrays(out);
-    const auto in_arrays = value_arrays(*this);
-    for (std::size_t k = 0; k < out_arrays.size(); ++k) out_arrays[k]->reserve(in_arrays[k]->size());
+    each_value([](auto& into, const auto& from) { into.reserve(from.size()); }, out, *this);
     const auto out_offsets = offset_arrays(out);
     const auto in_offsets = offset_arrays(*this);
     for (std::size_t k = 0; k < out_offsets.size(); ++k) out_offsets[k]->reserve(in_offsets[k]->size());

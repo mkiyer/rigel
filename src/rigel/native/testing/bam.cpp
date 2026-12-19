@@ -131,13 +131,15 @@ DeferredBank deferred_bank_of_parts(int64_t n_parts) {
     if (n_parts < 0) {
         throw std::invalid_argument("deferred_bank_of_parts: n_parts must be non-negative");
     }
+    if (n_parts > (INT32_MAX - 60) / 100)
+        throw std::overflow_error("deferred_bank_of_parts: implied intron exceeds int32");
     std::vector<DeferredFragments> parts(static_cast<size_t>(n_parts));
     for (int64_t i = 0; i < n_parts; ++i) {
         DeferredFragments& part = parts[static_cast<size_t>(i)];
-        const int64_t start = 100 * (n_parts - i);
+        const int32_t start = static_cast<int32_t>(100 * (n_parts - i));
         part.ref.push_back(0);
         part.start.push_back(start);
-        part.end.push_back(start + 90);
+        part.end.push_back(int64_t{start} + 90);
         part.align_strand.push_back(0);
         part.sj_strand.push_back(0);
         part.observed_intron_offsets.push_back(0);

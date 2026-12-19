@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -73,10 +74,16 @@ inline nanobind::dict gap_census_dict(const accumulator::GapCensus& census) {
 }
 
 /// The deferred queue as the CSR `Tally.deferred_arrays()` specifies: same keys, same dtype (int64 throughout), same
-/// canonical order. The bank's vectors move into the arrays, so it is consumed.
+/// canonical order. Move full-width vectors and widen narrow columns for this slice alone.
 inline nanobind::dict deferred_dict(accumulator::DeferredFragments&& deferred) {
     nanobind::dict out;
-    const auto put = [&out](const char* name, std::vector<int64_t>& v) { out[name] = vec_to_ndarray(std::move(v)); };
+    const auto put = [&out](const char* name, auto& v) {
+        using Element = typename std::decay_t<decltype(v)>::value_type;
+        if constexpr (std::is_same_v<Element, int64_t>)
+            out[name] = vec_to_ndarray(std::move(v));
+        else
+            out[name] = vec_to_ndarray(std::vector<int64_t>(v.begin(), v.end()));
+    };
     put("placement_offsets", deferred.placement_offsets);
     put("ref", deferred.ref);
     put("start", deferred.start);

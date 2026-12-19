@@ -16,22 +16,23 @@ namespace rigel::accumulator {
 ///
 /// Records hold placements, placements hold observed introns and hypotheses, hypotheses hold implied introns: four
 /// cumulative offset arrays starting at 0 (an empty queue is `{0}`). The append order depends on the worker count,
-/// so the export sorts by content (`canonicalise`). Every array is int64, strands included, because the
-/// specification emits one dtype and the parity gate compares dtypes.
+/// so the export sorts by content (`canonicalise`). Preserve the widths of OfferedFragment and IntronBlock.
+/// Coordinates of the whole fragment and CSR offsets can exceed int32. Only the slice exported to Python
+/// widens the remaining columns to the specification's common int64 dtype.
 struct DeferredFragments {
     /// Records -> placements. A record is one fragment: a gap-held unique mapper holds one placement, a
     /// multimapping fragment one per admitted alignment, each on its own reference.
     std::vector<std::int64_t> placement_offsets{0};
-    std::vector<std::int64_t> ref;                         // which reference: the drain needs the region_bound axis
+    std::vector<std::int32_t> ref;                         // which reference: the drain needs the region_bound axis
     std::vector<std::int64_t> start, end;                  // the clipped extent
-    std::vector<std::int64_t> align_strand, sj_strand;
+    std::vector<std::int32_t> align_strand, sj_strand;
     std::vector<std::int64_t> observed_intron_offsets{0};  // in pairs, into observed_introns
-    std::vector<std::int64_t> observed_introns;            // flat (start, end)
+    std::vector<std::int32_t> observed_introns;            // flat (start, end)
     std::vector<std::int64_t> hypothesis_offsets{0};       // into the per-hypothesis arrays below
-    std::vector<std::int64_t> hypothesis_sj_strand;
+    std::vector<std::int32_t> hypothesis_sj_strand;
     std::vector<std::int64_t> hypothesis_intron_offsets{0};
-    std::vector<std::int64_t> hypothesis_introns;
-    std::vector<std::int64_t> nm, clip;                    // the hit's sequence, per placement; never deposited
+    std::vector<std::int32_t> hypothesis_introns;
+    std::vector<std::int32_t> nm, clip;                    // the hit's sequence, per placement; never deposited
 
     std::size_t n_records()    const noexcept { return placement_offsets.size() - 1; }
     std::size_t n_placements() const noexcept { return start.size(); }
@@ -42,12 +43,12 @@ struct DeferredFragments {
     /// Append one placement, clipped to `start`/`end`, to the record being built; `close_record` ends it. Every
     /// hypothesis is kept, even one the length filter removed: the second pass re-scores with a length law the
     /// first pass lacked.
-    void append_placement(const OfferedFragment& fragment, std::int64_t ref_id, std::int64_t start,
+    void append_placement(const OfferedFragment& fragment, std::int32_t ref_id, std::int64_t start,
                           std::int64_t end);
     void close_record() { placement_offsets.push_back(static_cast<std::int64_t>(start.size())); }
 
     /// One fragment held on its gap: one placement, one record.
-    void append(const OfferedFragment& fragment, std::int64_t ref_id, std::int64_t clip_start,
+    void append(const OfferedFragment& fragment, std::int32_t ref_id, std::int64_t clip_start,
                 std::int64_t clip_end) {
         append_placement(fragment, ref_id, clip_start, clip_end);
         close_record();
@@ -92,11 +93,20 @@ struct DeferredFragments {
     void canonicalise();
 
 private:
-    /// The arrays the offset arrays point into, and the offset arrays themselves (each starting at 0), of a bank.
-    template <class Bank>
-    static auto value_arrays(Bank& b) noexcept {
-        return std::array{&b.ref, &b.start, &b.end, &b.align_strand, &b.sj_strand, &b.observed_introns,
-                          &b.hypothesis_sj_strand, &b.hypothesis_introns, &b.nm, &b.clip};
+    // Visit the same column of one or more banks. Keep column operations
+    // such as reserve and append together even with two element widths.
+    template <class Fn, class... Banks>
+    static void each_value(Fn visit, Banks&... b) {
+        visit(b.ref...);
+        visit(b.start...);
+        visit(b.end...);
+        visit(b.align_strand...);
+        visit(b.sj_strand...);
+        visit(b.observed_introns...);
+        visit(b.hypothesis_sj_strand...);
+        visit(b.hypothesis_introns...);
+        visit(b.nm...);
+        visit(b.clip...);
     }
     template <class Bank>
     static auto offset_arrays(Bank& b) noexcept {

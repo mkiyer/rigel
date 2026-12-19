@@ -260,6 +260,8 @@ def test_accumulator_set_refuses_malformed_offsets_and_testing_seams():
         )
     with pytest.raises(ValueError, match="non-negative"):
         deferred_bank_of_parts(-1)
+    with pytest.raises(OverflowError, match="intron exceeds int32"):
+        deferred_bank_of_parts(np.iinfo(np.int32).max // 100 + 1)
 
 
 # ---------------------------------------------------------------------------
