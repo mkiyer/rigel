@@ -413,6 +413,18 @@ def read_transcripts(
     if ref_lengths is not None:
         transcripts = _on_the_fasta(transcripts, ref_lengths, gtf_parse_mode)
     transcripts = _one_reference_per_gene(transcripts, ref_lengths, gtf_parse_mode)
+    if gtf_parse_mode == "warn-skip":
+        # A gene has one strand. There is no principled way to choose a strand
+        # from conflicting transcripts, or to manufacture a second gene ID.
+        strands: dict[str, Strand] = {}
+        mixed = {t.g_id for t in transcripts if strands.setdefault(t.g_id, t.strand) != t.strand}
+        if mixed:
+            logger.warning(
+                "Skipping all transcripts of %d gene(s) on more than one strand: %s",
+                len(mixed),
+                CONSTANTS.qc.examples(sorted(mixed), sep=", "),
+            )
+            transcripts = [t for t in transcripts if t.g_id not in mixed]
 
     if collapse_duplicate_transcripts:
         transcripts = _collapse_duplicate_transcripts(transcripts)

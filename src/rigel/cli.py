@@ -1077,8 +1077,9 @@ def _add_index_parser(subparsers) -> None:
         "--gtf-parse-mode",
         choices=list(get_args(GtfParseMode)),
         help=(
-            "GTF parse mode: 'strict' fails on a malformed record; "
-            f"'warn-skip' logs a warning and skips it (default: {IndexConfig.gtf_parse_mode})"
+            "GTF parse mode. 'strict' fails on a malformed record. 'warn-skip' warns and skips "
+            "recoverable optional attributes, malformed records or genes spanning both strands "
+            f"(default: {IndexConfig.gtf_parse_mode})"
         ),
     )
     idx.add_argument(
@@ -1107,7 +1108,8 @@ def _add_index_parser(subparsers) -> None:
     idx.add_argument(
         "--alignable-zarr",
         help=(
-            "Path to an alignable Zarr store built for the same genome+aligner. "
+            "Alignable output directory containing mappability.zarr, or a packaged .zarr.zip "
+            "store built for the same genome and aligner. "
             "Provides the unobservable genome: the bases no read pair can be placed "
             "back at, at the store's longest read length. "
             "Required unless --no-mappability is set explicitly."

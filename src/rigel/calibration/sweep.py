@@ -38,7 +38,7 @@ import logging
 import numpy as np
 
 from ..native import POLICY_SILENT, POLICY_TRANSFER, solve_blocks
-from .diagnostics import SweepDiagnostics
+from .diagnostics import SweepDiagnostics, check_diagnostic_size
 from .messages import ChainView, view_fields
 from .region_geometry import (
     RegionBelief,
@@ -185,6 +185,8 @@ def solve_chain(
     inputs a previous sweep on this lattice kept bit for bit reads its rows back instead of integrating them again. The
     answer is the same bits with or without it.
     """
+    if diagnostics is not None:
+        check_diagnostic_size(chain.n_slots, n_grid)
     kappa = float(strand.rna_sense_frac)
     disc = strand_discriminability(kappa, float(strand.n_observations))
     # the library: the policy's reductions over the whole chain, from observations and geometry alone; the only

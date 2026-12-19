@@ -179,6 +179,12 @@ number needs a multi-exon transcript with real depth. `rigel index` makes the sy
 the reads, so the truth is `Σ_w f_pre(w) · partition_t(w)`. Ratios are compared in the log, anchored on the fully
 probed transcripts, per probed class and per kind (annotated multi-exon, single-exon, synthetic span).
 
+Use a panel for `CalibrationDiagnostics` and `SweepDiagnostics`. They retain several dense tables across the
+entire panel. The limit is 33,554,432 cells (slots × lattice points), or 256 MiB per dense float64 table.
+Both regions and boundaries count as slots. The guard checks the initial grid and each instrumented sweep,
+including any grid expansion. Reducing the block size does not reduce the final diagnostic record. Ordinary
+`rigel quant` runs do not request this record.
+
 ```bash
 python scripts/design/ruler_vs_truth.py --panel test --condition gdna_g05_ss_0.99_nascent_file_capture_on
 python scripts/design/ruler_vs_truth.py --panel ladder                     # one line per capture-ON row

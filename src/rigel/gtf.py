@@ -12,10 +12,35 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from .config import CONSTANTS
+
 logger = logging.getLogger(__name__)
 
 
 AttrValue = str | list[str]
+
+
+@dataclass(slots=True)
+class GTFWarnings:
+    """Bound log volume per problem and per parse, without changing recovery."""
+
+    problem: str
+    count: int = 0
+
+    def warn(self, message: str, *args) -> None:
+        self.count += 1
+        if self.count <= CONSTANTS.qc.report_examples:
+            logger.warning(message, *args)
+
+    def finish(self) -> None:
+        omitted = self.count - CONSTANTS.qc.report_examples
+        if omitted > 0:
+            logger.warning(
+                "GTF %s: %d total, %d additional warnings suppressed",
+                self.problem,
+                self.count,
+                omitted,
+            )
 
 
 @dataclass(slots=True)
@@ -43,9 +68,12 @@ class GTFRecord:
     _UNESCAPE_QUOTED_PATTERN = re.compile(r'\\(["\\])')
 
     @classmethod
-    def from_str(cls, s: str) -> "GTFRecord":
-        """Parse one GTF line."""
+    def from_str(cls, s: str, *, recover: tuple[GTFWarnings, int] | None = None) -> "GTFRecord":
+        """Parse one GTF line. Optional recovery applies only to nonessential exon attributes."""
         fields = s.rstrip("\r\n").split("\t")
+        # Keep an empty ninth column. Extra tabs are harmless only after all nine fields.
+        if len(fields) > 9 and all(not extra.strip() for extra in fields[9:]):
+            fields = fields[:9]
         if len(fields) != 9:
             raise ValueError(f"Malformed GTF line, expected 9 columns: {s}")
 
@@ -75,7 +103,9 @@ class GTFRecord:
         if phase_val != "." and phase_val not in {"0", "1", "2"}:
             raise ValueError(f"Invalid phase value: {phase_val}")
 
-        parsed_attrs, parsed_tags = cls._parse_attrs(fields[8])
+        parsed_attrs, parsed_tags = cls._parse_attrs(
+            fields[8], recover=recover if fields[2] == "exon" else None
+        )
 
         return cls(
             seqname=fields[0],
@@ -135,25 +165,33 @@ class GTFRecord:
             Input GTF lines.
         parse_mode : {"strict", "warn-skip"}
             - ``"strict"``: raise ``ValueError`` on malformed lines.
-            - ``"warn-skip"``: log warning and skip malformed lines.
+            - ``"warn-skip"``: warn on ignored optional exon attributes and skipped malformed lines.
         """
         if parse_mode not in {"strict", "warn-skip"}:
             raise ValueError(f"Invalid parse_mode {parse_mode!r}; expected 'strict' or 'warn-skip'")
 
+        invalid = GTFWarnings("skipped lines")
+        optional = GTFWarnings("exons with ignored attributes")
         for line_num, line in enumerate(line_iter, 1):
             line = line.rstrip("\r\n")
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
             try:
-                yield GTFRecord.from_str(line)
-            except ValueError as e:
+                recover = (optional, line_num) if parse_mode == "warn-skip" else None
+                record = GTFRecord.from_str(line, recover=recover)
+            except ValueError as exc:
                 if parse_mode == "strict":
-                    raise ValueError(f"Malformed GTF at line {line_num}: {e}") from e
-                logger.warning("Skipping malformed GTF line %d: %s", line_num, e)
+                    raise ValueError(f"Malformed GTF at line {line_num}: {exc}") from exc
+                invalid.warn("Skipping malformed GTF line %d: %s", line_num, exc)
                 continue
+            yield record
+        invalid.finish()
+        optional.finish()
 
     @classmethod
-    def _parse_attrs(cls, raw_attr_field: str) -> tuple[dict[str, AttrValue], set[str]]:
+    def _parse_attrs(
+        cls, raw_attr_field: str, *, recover: tuple[GTFWarnings, int] | None = None
+    ) -> tuple[dict[str, AttrValue], set[str]]:
         """Parse the attribute column into attrs and tags; a repeated key (such as GENCODE's ``ont``) becomes a list."""
         attrs: dict[str, AttrValue] = {}
         tags: set[str] = set()
@@ -164,9 +202,23 @@ class GTFRecord:
 
         pos = 0
         end = len(text)
+        ignored = []
         while pos < end:
             match = cls.ATTR_TOKEN_PATTERN.match(text, pos)
             if match is None:
+                if recover is not None:
+                    # Only skip a self-contained unquoted clause. A broken quote can hide
+                    # semicolons, and a missing separator can hide an essential identifier.
+                    start = pos
+                    stop = text.find(";", start)
+                    clause = text[start : stop if stop >= 0 else end].strip()
+                    if not any(c in clause for c in '"\\=') and not {
+                        "gene_id",
+                        "transcript_id",
+                    }.intersection(clause.split()):
+                        ignored.append(clause)
+                        pos = stop + 1 if stop >= 0 else end
+                        continue
                 raise ValueError(
                     f"Malformed GTF attributes at {text[pos:]!r} in column 9: {raw_attr_field!r}"
                 )
@@ -193,6 +245,15 @@ class GTFRecord:
             else:
                 attrs[key] = value
 
+        if ignored:
+            for key in ("gene_id", "transcript_id"):
+                identifier = attrs.get(key)
+                if not isinstance(identifier, str) or not identifier.strip():
+                    raise ValueError(f"Malformed GTF attributes without an unambiguous {key}")
+            warnings, line = recover
+            warnings.warn(
+                "Ignoring malformed optional attribute(s) on GTF line %d: %r", line, ignored
+            )
         return attrs, tags
 
     @staticmethod

@@ -183,6 +183,22 @@ def store_build(tmp_path, monkeypatch):
     return build
 
 
+def test_nested_zarr_error_names_the_store_directory(tmp_path, monkeypatch):
+    """Alignable opens an output directory. A misleading doubled path can hide this distinction."""
+    inner = tmp_path / "store" / "mappability.zarr"
+    inner.mkdir(parents=True)
+
+    def open_store(path, *, cache_size):
+        raise FileNotFoundError(f"{path}/mappability.zarr does not exist")
+
+    monkeypatch.setitem(sys.modules, "alignable", types.SimpleNamespace(open=open_store))
+    with pytest.raises(FileNotFoundError, match="--alignable-zarr") as exc:
+        OBS.open_alignable_store(inner)
+    assert str(inner.parent) in str(exc.value)
+    with pytest.raises(FileNotFoundError, match="does not exist"):
+        OBS.open_alignable_store(inner.parent)
+
+
 def test_with_a_store_the_mask_is_its_zero_set_at_its_longest_bin(tmp_path, store_build, caplog):
     store = _store()
     with caplog.at_level(logging.WARNING, logger="rigel.observable"):

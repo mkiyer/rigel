@@ -280,6 +280,9 @@ struct BatchEM {
     std::vector<int64_t> unit_offsets;   // each locus's first unit in the per-unit annotation
     std::vector<double> locus_rna, locus_gdna, locus_ig;
     std::vector<LocusProfile> profiles;
+    // One byte per locus, independent writes. No timers, extra E-step or
+    // Python dictionaries are needed to report the run's stop count.
+    std::vector<uint8_t> iteration_limit;
 
     // One locus, end to end: extract, classes, warm start, SQUAREM, assignment. `pool` runs the E-step on every
     // thread (a mega-locus), or is nullptr. The candidates stay on the partition, read a unit at a time (`LocusRows`),
@@ -313,6 +316,7 @@ struct BatchEM {
                                         init_counts.data(), sub.n_components, max_iterations, convergence_delta,
                                         use_vbem, pool, ig, emit_locus_stats);
         const auto t_em = now();
+        iteration_limit[l_idx] = !em.stats.converged;
         LocusProfile* prof = emit_locus_stats ? &profiles[l_idx] : nullptr;
         if (prof != nullptr) {
             // what the profile reads of the classes, before they go
@@ -431,7 +435,8 @@ nb::tuple batch_locus_em_partitioned(
     bool emit_locus_stats,
     bool emit_assignments,
     double intergenic_rate,             // fragments per start in the efficiencies' unit; 0 reads no intergenic term
-    u8_1d t_is_synthetic_arr)           // per transcript, or empty: with it, every unit's class masses are returned
+    u8_1d t_is_synthetic_arr,          // per transcript, or empty: with it, every unit's class masses are returned
+    nb::object run_stats)
 {
     check_assignment_mode(assignment_mode);
     // The count matrix is the transcript axis and the column axis; every per-transcript array is checked against it
@@ -529,12 +534,17 @@ nb::tuple batch_locus_em_partitioned(
                   std::vector<double>(n_loci, 0.0),
                   std::vector<double>(n_loci, 0.0),
                   std::vector<double>(n_loci, 0.0),
-                  std::vector<LocusProfile>(emit_locus_stats ? n_loci : 0)};
+                  std::vector<LocusProfile>(emit_locus_stats ? n_loci : 0),
+                  std::vector<uint8_t>(n_loci, 0)};
     {
         nb::gil_scoped_release release;
         batch.solve_all(thread_budget(n_threads));
     }
 
+    if (!run_stats.is_none()) {
+        const auto& limited = batch.iteration_limit;
+        run_stats["iteration_limit"] = std::count(limited.begin(), limited.end(), 1);
+    }
     // Summed in locus order once the solve is done, never as the workers finish: an arrival-order sum re-associates
     // from run to run, so the reported total would not be one number.
     double total_gdna = 0.0, total_ig = 0.0;
@@ -600,8 +610,10 @@ NB_MODULE(_em_impl, m) {
           nb::arg("emit_assignments") = false,
           nb::arg("intergenic_rate") = 0.0,
           nb::arg("t_is_synthetic"),
+          nb::arg("run_stats").none() = nb::none(),
           "Run locus EM from per-locus partition data.\n\n"
           "Accepts one partition per locus (a LocusPartition), each array read by its name.\n"
+          "If supplied, run_stats receives the number of loci that reached the iteration limit.\n"
           "Returns (total_gdna_em, locus_rna, locus_gdna, locus_stats,\n"
           " out_winner_tid, out_winner_post, out_n_candidates, total_intergenic_em, class_masses).\n"
           "\n"

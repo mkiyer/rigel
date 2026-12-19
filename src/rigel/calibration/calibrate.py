@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from .capture_efficiency import CaptureReading, fit_capture_reading
-from .diagnostics import CalibrationDiagnostics, SweepDiagnostics
+from .diagnostics import CalibrationDiagnostics, SweepDiagnostics, check_diagnostic_size
 from .effective_length import observable_cut_shares
 from .gdna_density import BackgroundLaw, background_law
 from .intron_departure import DepartureFit, fit_departure_prior
@@ -791,6 +791,11 @@ def calibrate(
     ``diagnostics``, a record instruments and tests pass, is filled with the solve's intermediates
     (:class:`~.diagnostics.CalibrationDiagnostics`); production passes none.
     """
+    if diagnostics is not None:
+        check_diagnostic_size(
+            region_arrays.n_regions + region_arrays.n_boundaries,
+            lattice_points(config.sweep_logodds_window, config.sweep_logodds_step),
+        )
     substrate = CalibrationSubstrate.from_payload(payload, region_arrays)
     _check_sj_axis(sj, substrate)
     inputs = _sweep_inputs(

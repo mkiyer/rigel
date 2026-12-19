@@ -208,6 +208,8 @@ def _summary(result, index, command: dict, tables: dict, fl_summary: dict) -> di
     answers, the length laws and the quantification's pools."""
     from . import __version__
 
+    from .calibration.strand_balance import fit_strand_balance
+
     stats = result.stats
     return {
         "schema_version": outputs.SUMMARY_SCHEMA_VERSION,
@@ -222,6 +224,11 @@ def _summary(result, index, command: dict, tables: dict, fl_summary: dict) -> di
         "fragment_stats": _fragment_summary(stats),
         "strand_model": _strand_model_summary(result.strand_models),
         "calibration": _calibration_summary(result.calibration, result.junction_cap),
+        "unstranded_capture_warning": bool(
+            result.calibration.gdna_capture_weight > 0.0
+            and not fit_strand_balance(result.strand_models).live
+        ),
+        "iteration_limit_loci": result.estimator.iteration_limit_loci,
         "gdna_em_effective_length": _series_summary(tables["loci"], "gdna_em_effective_length"),
         "fragment_length": fl_summary,
         "length_tables": _length_tables_summary(result.length_tables),

@@ -1056,6 +1056,10 @@ class ResourceConstants:
     row-tiled fits (``solve_block_bytes``) and the alignable window give the same bits at every tile height and
     window."""
 
+    #: Bound full diagnostic sweeps by their slot × log-odds lattice size. At this ceiling each dense
+    #: float64 table is 256 MiB. Several tables and their concatenation coexist. Normal runs use blocks.
+    diagnostic_max_cells: int = 32 * 1024 * 1024
+
     #: Scan workers one BGZF decompression thread keeps fed on a name-sorted BAM: the budget is split by this ratio
     #: (``BamScanConfig.resolved_scan_threads``), so a 4-thread run spends none on decompression and a 16-thread run
     #: spends two.

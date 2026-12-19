@@ -265,6 +265,50 @@ def test_the_message_policy_is_a_config_decision_and_defaults_to_transfer():
     )
 
 
+def test_full_diagnostics_refused_before_building_a_genome():
+    from types import SimpleNamespace
+
+    from rigel.calibration.calibrate import calibrate
+    from rigel.calibration.diagnostics import CalibrationDiagnostics
+    from rigel.config import CalibrationConfig
+
+    # No actual genome arrays. The diagnostic budget must be checked first.
+    genome = SimpleNamespace(n_regions=2_000_000, n_boundaries=1_999_999)
+    with pytest.raises(ValueError, match="3,999,999 slots.*smaller reference panel"):
+        calibrate(
+            None,
+            genome,
+            None,
+            None,
+            None,
+            CalibrationConfig(),
+            sj=None,
+            boundary_flags=None,
+            diagnostics=CalibrationDiagnostics(),
+        )
+
+
+def test_diagnostics_bound_the_actual_sweep_grid(sweep_inputs, monkeypatch):
+    from _constants import replaced
+
+    import rigel.calibration.diagnostics as diag
+    from rigel.calibration.messages.silent import SilentPolicy
+
+    cells = 16
+    monkeypatch.setattr(
+        diag, "CONSTANTS", replaced(diag.CONSTANTS, "resources.diagnostic_max_cells", cells)
+    )
+    diag.check_diagnostic_size(4, 4)
+    with pytest.raises(ValueError, match="limit 16 cells"):
+        diag.check_diagnostic_size(4, 5)
+    args = sweep_inputs["args"]
+    kw = dict(sweep_inputs["kw"], policy=SilentPolicy())
+    with pytest.raises(ValueError, match="omit diagnostics"):
+        SW.solve_chain(*args, **kw, diagnostics=SweepDiagnostics())
+    # The solve itself never asks for the dense record.
+    SW.solve_chain(*args, **kw)
+
+
 def test_solve_chain_takes_its_policy_by_name_and_silence_sends_nothing(sweep_inputs):
     """``solve_chain`` has no policy default: silence is chosen by name, like the shipped transfer policy, and
     ``SilentPolicy`` is the floor every policy is judged against (win on unstranded data, minimal harm on stranded data,

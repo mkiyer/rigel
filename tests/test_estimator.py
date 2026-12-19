@@ -1109,6 +1109,30 @@ def _estimator(n_t: int, *, mode: str = "vbem") -> AbundanceEstimator:
     return est
 
 
+@pytest.mark.parametrize("profile", [False, True])
+@pytest.mark.parametrize("delta,limited", [(0.0, 1), (10.0, 0)])
+def test_iteration_limit_count_is_available_without_profiling(profile, delta, limited):
+    est = AbundanceEstimator(
+        num_transcripts=2, em_config=EMConfig(iterations=3, convergence_delta=delta, n_threads=2)
+    )
+    assert est.iteration_limit_loci == 0
+    for n in (1, 2):
+        est.run_batch_locus_em_partitioned(
+            partitions=[_partition(n_units=5, log_liks=(0.0, -0.1))],
+            locus_transcript_indices=[np.array([0, 1], dtype=np.int32)],
+            gdna_prior_count=np.array([0.0], dtype=np.float64),
+            emit_locus_stats=profile,
+        )
+        assert est.iteration_limit_loci == n * limited
+        if profile:
+            assert (
+                sum(r["squarem_stop_reason"] == "iteration_limit" for r in est.locus_stats)
+                == n * limited
+            )
+        else:
+            assert est.locus_stats is None
+
+
 def test_equal_rna_likelihoods_split_evenly():
     n_units = 100
     est = _estimator(2, mode="map")

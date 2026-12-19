@@ -18,13 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `quant` retry can recover interrupted writes under the same lock using a second hard link on supported
   filesystems. Recovery of an annotated BAM requires the same destination. Unverified files are left alone (#145).
   The writer syncs each finished file before renaming it and syncs directories where supported.
-- Parallel scans now reproduce the serial calibration sums for the same BAM. Earlier versions could assign
-  near-tied isoforms differently when worker scheduling alone changed (#34). The solver can still be sensitive
-  to changes in the input ordering or build. Regenerate scan caches before comparing versions.
-- Automatic thread budgets respect Linux CPU affinity. Out-of-range integer settings fail before scanning.
-  Calibration uses reentrant gamma calls, checks its integration grid and joins workers at each sweep.
-  Posterior assignment now uses standard atomics. Uncaptured runs no longer price capture shares when
-  computing masked effective lengths (#148).
+- `index` explains which directory to pass if the nested `mappability.zarr` path fails to open. The manual
+  now describes why a pair spanning a short N gap can leave it observable.
+- `index` accepts trailing whitespace after the ninth GTF field. In `warn-skip`, recoverable optional
+  attribute errors leave otherwise valid exons intact, and a gene whose transcripts span both strands on
+  one reference is dropped in full. Both cases emit warnings with a bounded number of examples (#144).
+- Oversized calibration diagnostics fail before allocating dense tables (#37). Two optional schema-12
+  fields report the unstranded capture warning and the number of EM loci reaching the iteration limit.
 
 ## [0.8.3] - 2026-12-15
 

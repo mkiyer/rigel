@@ -378,6 +378,7 @@ class AbundanceEstimator:
 
         # Per-locus profiling stats (populated if emit_locus_stats=True)
         self.locus_stats: list[dict] | None = None
+        self.iteration_limit_loci = 0
 
     @property
     def effective_lengths(self) -> np.ndarray:
@@ -493,6 +494,7 @@ class AbundanceEstimator:
         # The EM's per-transcript effective lengths. The C++ EM subtracts log L_t per component in the E-step and in
         # assign_posteriors, in place of any per-fragment length correction.
         t_eff_lens = np.ascontiguousarray(self._t_eff_len_em, dtype=np.float64)
+        run_stats = {}
         (
             total_gdna_em,
             locus_rna,
@@ -525,7 +527,9 @@ class AbundanceEstimator:
             np.ascontiguousarray(self._synthetic_mask, dtype=np.uint8)
             if emit_class_mass
             else np.zeros(0, dtype=np.uint8),
+            run_stats=run_stats,
         )
+        self.iteration_limit_loci += run_stats["iteration_limit"]
         self._gdna_em_total += float(total_gdna_em)
         self._gdna_intergenic_em_total += float(total_intergenic_em)
 

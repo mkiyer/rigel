@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ..config import CONSTANTS
+
 if TYPE_CHECKING:
     from .capture_efficiency import CaptureReading
     from .gdna_density import BackgroundLaw
@@ -29,6 +31,20 @@ if TYPE_CHECKING:
     from .sweep import AssertionCounts
 
 __all__ = ["CalibrationDiagnostics", "SweepDiagnostics"]
+
+
+def check_diagnostic_size(n_slots: int, n_grid: int) -> None:
+    """Reject oversized diagnostic records before allocating any dense tables.
+
+    The chain includes both regions and boundaries. The grid can widen
+    between sweeps, so check the actual grid even after the initial check.
+    """
+    limit = CONSTANTS.resources.diagnostic_max_cells
+    if int(n_slots) * int(n_grid) > limit:
+        raise ValueError(
+            f"Calibration diagnostics require {n_slots:,} slots × {n_grid:,} grid points "
+            f"(limit {limit:,} cells). Use a smaller reference panel or omit diagnostics."
+        )
 
 
 @dataclass(slots=True)

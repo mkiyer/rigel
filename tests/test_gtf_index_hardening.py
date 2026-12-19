@@ -120,7 +120,6 @@ def test_refseq_gene_attribute_fallback_for_g_name(tmp_path: Path):
         "ID=gene1;Name=TP53",
         "Name=my gene",
         'gene_id "g1"; trailing_junk',
-        'gene_id "g1"; ; transcript_id "t1";',
     ],
     ids=[
         "missing-semicolon-quoted",
@@ -132,7 +131,6 @@ def test_refseq_gene_attribute_fallback_for_g_name(tmp_path: Path):
         "gff3-kv",
         "gff3-kv-with-space",
         "trailing-junk",
-        "empty-clause",
     ],
 )
 def test_malformed_gtf_column9_is_rejected(bad_col9: str):
@@ -620,45 +618,32 @@ def test_mask_from_store_close_error_does_not_mask_active_exception(
 
 def test_reader_keeps_one_generation_during_rebuild(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
+
+    from rigel._locking import LockError
 
     fasta, old_gtf = _mini_sources(tmp_path)
     new_gtf = tmp_path / "new.gtf"
     new_gtf.write_text(MINI_GTF.replace('transcript_id "t1"', 'transcript_id "replacement"'))
     dest = tmp_path / "index"
     TranscriptIndex.build(fasta, old_gtf, dest)
-    manifest_read, writer_ready, published = Event(), Event(), Event()
     checked_manifest = index_module._checked_manifest
-    build_manifest = index_module._build_manifest
+    with ThreadPoolExecutor(max_workers=1) as executor, monkeypatch.context() as m:
 
-    def checked(path):
-        result = checked_manifest(path)
-        manifest_read.set()
-        assert writer_ready.wait(10)
-        # A writer with private tables ready can publish here only if the reader is unprotected.
-        published.wait(0.5)
-        return result
+        def checked(path):
+            result = checked_manifest(path)
+            # Exercise the exact window between manifest and table reads.
+            writer = executor.submit(TranscriptIndex.build, fasta, new_gtf, dest)
+            with pytest.raises(LockError, match="locked"):
+                writer.result(timeout=10)
+            return result
 
-    def prepared(*args, **kwargs):
-        result = build_manifest(*args, **kwargs)
-        writer_ready.set()
-        return result
-
-    def rebuild():
-        assert manifest_read.wait(10)
-        TranscriptIndex.build(fasta, new_gtf, dest)
-        published.set()
-
-    with monkeypatch.context() as m:
         m.setattr(index_module, "_checked_manifest", checked)
-        m.setattr(index_module, "_build_manifest", prepared)
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            write = executor.submit(rebuild)
-            old_index = TranscriptIndex.load(dest)
-            write.result(timeout=10)
+        old_index = TranscriptIndex.load(dest)
 
     assert old_index.manifest["sources"]["gtf"]["path"] == str(old_gtf.resolve())
     assert "t1" in set(old_index.t_df.t_id)
+    # Once the reader is done an explicit retry can replace the generation.
+    TranscriptIndex.build(fasta, new_gtf, dest)
     new_index = TranscriptIndex.load(dest)
     assert new_index.manifest["sources"]["gtf"]["path"] == str(new_gtf.resolve())
     assert "replacement" in set(new_index.t_df.t_id)
@@ -669,3 +654,84 @@ def test_tenth_gtf_column_is_refused_with_its_line_number():
     with pytest.raises(ValueError, match="line 2"):
         list(GTFRecord.parse(["# header", line]))
     assert list(GTFRecord.parse([line], parse_mode="warn-skip")) == []
+
+
+def test_trailing_gtf_whitespace_preserves_the_ninth_column():
+    line = 'chr1\tsrc\texon\t10\t20\t.\t+\t.\tgene_id "g"; transcript_id "t";'
+    assert GTFRecord.from_str(line + "\t \t\r\n") == GTFRecord.from_str(line)
+    assert GTFRecord.from_str("chr1\tsrc\tgene\t10\t20\t.\t+\t.\t\t\n").attrs == {}
+    with pytest.raises(ValueError, match="9 columns"):
+        GTFRecord.from_str(line + "\t\tdata\t")
+
+
+@pytest.mark.parametrize("optional", ["", " ", "partial", "product two words"])
+def test_warn_skip_retains_exons_with_a_bad_optional_attribute(tmp_path, caplog, optional):
+    lines = [
+        'chr1\tsrc\texon\t10\t20\t.\t+\t.\tgene_id "g"; transcript_id "t";\n',
+        f'chr1\tsrc\texon\t40\t60\t.\t+\t.\tgene_id "g";{optional}; note "a; b"; transcript_id "t";\n',
+    ]
+    gtf = _write_gtf(tmp_path, lines)
+    with pytest.raises(ValueError, match="line 2.*Malformed GTF attributes"):
+        Transcript.read_gtf(gtf)
+    rows = list(GTFRecord.parse(lines, parse_mode="warn-skip"))
+    assert len(rows) == 2
+    assert rows[1].attrs == {"gene_id": "g", "transcript_id": "t", "note": "a; b"}
+    assert "line 2" in caplog.text and "attribute" in caplog.text
+    (tx,) = Transcript.read_gtf(gtf, parse_mode="warn-skip")
+    assert tx.exons == [Interval(9, 20), Interval(39, 60)]
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        'note "bad; quote',
+        "gene_id",
+        "transcript_id bad id",
+        "gene_id=g",
+        "partial transcript_id t2",
+    ],
+)
+def test_warn_skip_never_recovers_a_damaged_identifier_or_quote(damaged):
+    line = f'chr1\tsrc\texon\t10\t20\t.\t+\t.\tgene_id "g"; {damaged}; transcript_id "t";\n'
+    assert list(GTFRecord.parse([line], parse_mode="warn-skip")) == []
+
+
+def test_warn_skip_removes_the_whole_mixed_strand_gene_before_numbering(tmp_path, caplog):
+    fasta = write_fasta(tmp_path / "genome.fa", {"chr1": 2000})
+    gtf = _write_gtf(
+        tmp_path,
+        [
+            'chr1\ttest\texon\t100\t300\t.\t+\t.\tgene_id "G_MIX"; transcript_id "T1";\n',
+            'chr1\ttest\texon\t500\t700\t.\t-\t.\tgene_id "G_MIX"; transcript_id "T2";\n',
+            'chr1\ttest\texon\t800\t900\t.\t-\t.\tgene_id "G_OK"; transcript_id "T3";\n',
+        ],
+    )
+    out = tmp_path / "idx"
+    TranscriptIndex.build(fasta, gtf, out, gtf_parse_mode="warn-skip", write_tsv=False)
+    table = TranscriptIndex.load(out).t_df
+    kept = table.loc[~table["is_synthetic"]]
+    assert list(kept.t_id) == ["T3"]
+    assert list(kept.g_index) == [0] and list(kept.t_index) == [0]
+    assert "G_MIX" in caplog.text and "strand" in caplog.text
+
+
+def test_warning_volume_bounded_per_problem_without_losing_exons(tmp_path, caplog):
+    from rigel.config import CONSTANTS
+
+    limit = CONSTANTS.qc.report_examples
+    n = limit + 11
+    lines = []
+    for i in range(n):
+        exon = f"chr1\tref\texon\t{i * 3 + 1}\t{i * 3 + 2}\t.\t+\t.\t"
+        lines.extend(
+            ["bad\n", exon + 'gene_id "g";\n', exon + 'gene_id "g"; transcript_id "t"; partial;\n']
+        )
+    gtf = _write_gtf(tmp_path, lines)
+    for _ in range(2):
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            ts = Transcript.read_gtf(str(gtf), parse_mode="warn-skip")
+        assert len(ts) == 1 and len(ts[0].exons) == n
+        assert len(caplog.records) == 3 * (limit + 1)
+        for name in ("skipped lines", "skipped exons", "exons with ignored attributes"):
+            assert f"{name}: {n} total, 11 additional warnings suppressed" in caplog.text

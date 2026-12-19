@@ -229,6 +229,20 @@ def _manual_block(name: str, indent: str = r"\s+") -> set[str]:
     return set(re.findall(rf'^{indent}"(\w+)":', listed.group(1), re.M))
 
 
+def test_run_warnings_are_optional_schema_12_fields(quant_run):
+    from rigel.calibration.strand_balance import fit_strand_balance
+    from rigel.report.substrate import SUMMARY_KEYS
+
+    pr, _, _, _, summary = quant_run
+    assert summary["iteration_limit_loci"] == pr.estimator.iteration_limit_loci
+    assert type(summary["iteration_limit_loci"]) is int
+    assert summary["unstranded_capture_warning"] is bool(
+        pr.calibration.gdna_capture_weight > 0 and not fit_strand_balance(pr.strand_models).live
+    )
+    assert "unstranded_capture_warning" not in SUMMARY_KEYS
+    assert "iteration_limit_loci" not in SUMMARY_KEYS
+
+
 def test_the_schema_version_is_one_constant_the_writer_and_the_report_share(quant_run, tmp_path):
     """The report reads the version the writer writes and no other, so a bump of the writer's moves the report's with
     it: the bumped summary reads, and the one written before the bump is refused. A copy restated in the report would

@@ -7,19 +7,19 @@ import logging
 from dataclasses import dataclass, field
 from .config import CONSTANTS, GtfParseMode
 from .types import Interval, Strand
-from .gtf import GTFRecord
+from .gtf import GTFRecord, GTFWarnings
 
 logger = logging.getLogger(__name__)
 
 
-def _malformed_exon(parse_mode: str, message: str) -> None:
+def _malformed_exon(warnings: GTFWarnings | None, message: str) -> None:
     """An exon record the annotation cannot place: strict raises, warn-and-skip logs and drops that exon."""
-    if parse_mode == "strict":
+    if warnings is None:
         raise ValueError(f"Malformed GTF: {message}")
-    logger.warning("Skipping GTF %s", message)
+    warnings.warn("Skipping GTF %s", message)
 
 
-def _disjoint_exons(t: "Transcript", parse_mode: str) -> list[Interval]:
+def _disjoint_exons(t: "Transcript", warnings: GTFWarnings | None) -> list[Interval]:
     """A transcript's exons in order, disjoint. Exons with no base between them (RefSeq writes them at genome indels)
     are one block and merge; an exon that overlaps or repeats the one before it is malformed, so strict refuses it and
     warn-and-skip drops it."""
@@ -27,7 +27,7 @@ def _disjoint_exons(t: "Transcript", parse_mode: str) -> list[Interval]:
     for e in sorted(t.exons):
         if exons and e.start < exons[-1].end:
             _malformed_exon(
-                parse_mode,
+                warnings,
                 f"exon {t.ref}:{e.start + 1}-{e.end} of transcript {t.t_id} overlaps its exon "
                 f"{exons[-1].start + 1}-{exons[-1].end}",
             )
@@ -160,6 +160,7 @@ class Transcript:
         """Read a GTF's exon records into transcripts, sorted by ``(ref, start, end, strand)``."""
         transcripts: dict[str, Transcript] = {}
         logger.debug("[Transcript] Reading GTF file: %s", gtf_file)
+        warnings = GTFWarnings("skipped exons") if parse_mode == "warn-skip" else None
         n_exon_features = 0
         for f in GTFRecord.parse_file(gtf_file, parse_mode=parse_mode):
             if f.feature != "exon":
@@ -167,18 +168,18 @@ class Transcript:
             t_id = _first_attr(f.attrs.get("transcript_id"))
             where = f"exon {f.seqname}:{f.start + 1}-{f.end}({f.strand})"
             if not t_id or not t_id.strip():
-                _malformed_exon(parse_mode, f"{where} has no transcript_id")
+                _malformed_exon(warnings, f"{where} has no transcript_id")
                 continue
             # genes are keyed by gene_id: every transcript without one would join one gene, whatever its reference
             g_id = _first_attr(f.attrs.get("gene_id"))
             if not g_id or not g_id.strip():
-                _malformed_exon(parse_mode, f"{where} of transcript {t_id} has no gene_id")
+                _malformed_exon(warnings, f"{where} of transcript {t_id} has no gene_id")
                 continue
             # The scorer reads a stranded fragment against its transcript's strand, and calibration's partition holds
             # stranded transcripts only, so a strandless one's RNA would be booked as gDNA
             if f.strand not in ("+", "-"):
                 _malformed_exon(
-                    parse_mode,
+                    warnings,
                     f"{where} of transcript {t_id} has strand {f.strand!r}, not '+' or '-'; "
                     "--gtf-parse-mode warn-skip drops such a transcript",
                 )
@@ -191,14 +192,14 @@ class Transcript:
                 # a transcript's exons share its reference and strand; a stray one would join two chromosomes
                 if f.seqname != t.ref or Strand.from_str(f.strand) != t.strand:
                     _malformed_exon(
-                        parse_mode,
+                        warnings,
                         f"{where} is off transcript {t_id}'s {t.ref}({t.strand.to_str()})",
                     )
                     continue
                 # and its gene: two genes sharing a transcript ID would merge behind a fake intron
                 if g_id != t.g_id:
                     _malformed_exon(
-                        parse_mode,
+                        warnings,
                         f"{where} is in gene {g_id}, but transcript {t_id} is in {t.g_id}",
                     )
                     continue
@@ -210,10 +211,12 @@ class Transcript:
 
         logger.debug("[Transcript] Processing transcripts")
         for t in transcripts.values():
-            t.exons = _disjoint_exons(t, parse_mode)
+            t.exons = _disjoint_exons(t, warnings)
             t.compute_length()
             if len(t.exons) == 1:
                 t.is_single_exon = True
+        if warnings is not None:
+            warnings.finish()
         sorted_transcripts = sorted(
             transcripts.values(),
             key=lambda t: (t.ref, t.start, t.end, t.strand),

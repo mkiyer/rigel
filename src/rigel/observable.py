@@ -1,14 +1,14 @@
 """rigel.observable — the observable genome, the bases a read pair can be observed at.
 
-A fragment is observed only where a read pair drawn there is placed back there, so neither an unknown base (``N``) nor
-one an aligner cannot place is observable. The index records the complement as a mask: merged half-open runs on each
-reference, written beside the regions (``unobservable.feather``).
+Observability describes whether a fragment spanning a base can be placed back at its origin. The index
+records the complement as a mask of merged half-open runs on each reference, written beside the regions
+(``unobservable.feather``).
 
 * With an alignable store (the companion tool that tiles a genome with read pairs, aligns them and counts, per base and
   read-length bin, the pairs covering the base and those placed back where they came from), the mask is the store's
   zero set at its longest read-length bin: every base no covering pair was placed back at
-  (``AlignableStore.unmappable_regions`` at threshold 0). It holds every N, since no read maps to N, while a short gap
-  whose pairs span it on known sequence stays observable, as it is to an aligner. The longest bin serves every read
+  (``AlignableStore.unmappable_regions`` at threshold 0). A pair placed on flanking sequence can span a short
+  run of unknown bases, so the store can leave those bases observable. The longest bin serves every read
   length: a longer read maps more, so what it cannot place is unobservable to shorter reads too, up to a sliver. A
   reference the store lacks takes its N runs, with a warning; one it holds at another length is another assembly, and
   is refused.
@@ -123,7 +123,16 @@ def open_alignable_store(path: str | Path):
             "environment, or rebuild the index with --no-mappability."
         ) from exc
     # no chunk cache: the windows below read each chunk once, in order
-    return alignable.open(str(path), cache_size=0)
+    try:
+        return alignable.open(str(path), cache_size=0)
+    except FileNotFoundError as exc:
+        directory = Path(path)
+        if directory.name == "mappability.zarr" and not (directory / directory.name).exists():
+            raise FileNotFoundError(
+                f"Pass the Alignable output directory {directory.parent} to --alignable-zarr. "
+                "The reader needs the directory containing mappability.zarr and its metadata."
+            ) from exc
+        raise
 
 
 def _store_runs(store, ref: str, length: int, read_length: int, window: int) -> np.ndarray:

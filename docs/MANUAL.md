@@ -62,6 +62,14 @@ rigel -v quant ...       # -v / --verbose: DEBUG-level logging for any subcomman
   transcript it could not strand), and `--gtf-parse-mode warn-skip` drops it with a warning
 - Every exon with a `gene_id`: `rigel index` refuses one without, and `--gtf-parse-mode warn-skip` drops it with a
   warning
+- Both modes accept trailing whitespace after the ninth GTF column. Extra nonempty columns remain invalid.
+  In `warn-skip`, an exon with intact `gene_id` and `transcript_id` can survive an empty attribute, a bare
+  flag or an unquoted multiword optional value. Broken quotes or damaged identifiers still invalidate the line.
+  Rigel logs the first five examples of each problem (ignored attributes, skipped lines or skipped exons)
+  and summarizes further occurrences. The limit affects only logging.
+- Every gene on one strand per reference. After resolving multiple references, `warn-skip` drops all
+  transcripts of any gene still spanning both strands and warns. To quantify both strands, supply distinct
+  gene identifiers.
 - Every gene on one reference: `rigel index` refuses a `gene_id` whose transcripts sit on more than one (a
   pseudoautosomal gene annotated on X and Y under one id, or a gene repeated on an alternate contig or a patch),
   since the annotation does not say which copy is the gene's own. `--gtf-parse-mode warn-skip` keeps the copy on the
@@ -175,7 +183,7 @@ Builds the reference index from a genome FASTA and GTF. Run once per
 genome/annotation combination; the index is shared across all samples.
 
 ```bash
-rigel index --fasta genome.fa --gtf annotation.gtf --alignable-zarr map.zarr -o index/
+rigel index --fasta genome.fa --gtf annotation.gtf --alignable-zarr alignable_output/ -o index/
 ```
 
 | Flag | Default | Description |
@@ -183,12 +191,12 @@ rigel index --fasta genome.fa --gtf annotation.gtf --alignable-zarr map.zarr -o 
 | `--fasta` | required (CLI or `--config`) | Genome FASTA (must have a `.fai` index) |
 | `--gtf` | required (CLI or `--config`) | Annotation GTF (GENCODE recommended; `exon` records required) |
 | `-o`, `--output-dir` | required (CLI or `--config`) | Output directory for index files |
-| `--alignable-zarr PATH` | — | Alignable Zarr store built for the same genome + aligner. Provides the unobservable genome: the bases at which no read pair the store tiled was placed back, at its longest read length, N runs included (see Mappability below). Required unless `--no-mappability` is set. Read before anything is written, so a store that cannot be read, that is unfinished, that holds a reference at another length than the FASTA's, or that holds none of the FASTA's references, refuses the build and leaves an existing index in place. |
+| `--alignable-zarr PATH` | — | Alignable output directory or packaged store built for the same genome and aligner. The mask covers bases where no spanning pair was placed back at the longest read length (see Mappability below). Required unless `--no-mappability` is set. Rigel checks the store before writing. An unreadable or incomplete store, a reference length mismatch, or no overlap with FASTA reference names stops the build and leaves an existing index in place. |
 | `--no-mappability` | off | Explicitly opt out of the alignable store (synthetic genomes, stranded-only benchmarks); the unobservable genome is then the FASTA's N runs. Mutually exclusive with `--alignable-zarr`. |
 | `--end-tolerance N` | `20` | Multi-exon transcripts whose start and end sites each lie within N bp of another's share one synthetic span, the nascent RNA they model, transitively; no span is made equal to a single-exon transcript within N bp of it (a single-exon transcript is its own nascent RNA) |
 | `--config FILE` | — | YAML config: the same keys as these flags, with underscores, at the top level or in an `index:` block. CLI flags override it. See [YAML configuration](#yaml-configuration). |
 | `--collapse-duplicate-transcripts` | off | Collapse transcripts sharing identical exon coordinates (keeps the lexicographically-smallest ID; `transcript_aliases` maps each collapsed ID to the one kept). Default: fail with a report. Useful for GENCODE, which has a few byte-identical annotations. |
-| `--gtf-parse-mode {strict,warn-skip}` | `strict` | `strict` fails on malformed GTF records; `warn-skip` logs warnings and skips them. Malformed: a line that cannot be parsed, a feature that ends before it starts, an exon without a `transcript_id` or a `gene_id`, an exon off its transcript's reference, strand or gene, an exon overlapping another of its transcript, a transcript on neither `+` nor `-`, and a transcript on a reference the FASTA lacks or past its end. Exons with no base between them are one exon. A gene with transcripts on more than one reference is refused by `strict`; `warn-skip` keeps its copy on the longest reference ([Reference](#reference)). |
+| `--gtf-parse-mode {strict,warn-skip}` | `strict` | Both modes accept trailing whitespace and join adjacent exons. `strict` fails on malformed records. `warn-skip` warns and skips unparseable lines, reversed coordinates, exons missing required IDs, inconsistent or overlapping exons, unstranded transcripts and transcripts outside the reference. It can recover damaged optional attributes, keeps the longest reference for a gene on multiple references, then drops any gene still on both strands. See [Reference](#reference) for the exact rules. |
 | `--feather-compression {lz4,zstd,uncompressed}` | `lz4` | Feather compression for index files |
 | `--no-tsv` | off | Skip writing TSV mirrors of index files |
 
@@ -370,10 +378,15 @@ omitted.
 Real genomes have regions where reads cannot map uniquely. Rigel can ingest a Zarr store built
 by the companion `alignable` tool (not yet on PyPI or Bioconda: install it from a checkout with
 `pip install -e /path/to/alignable`) for the *same*
-genome and aligner, at index time via `--alignable-zarr`. From it the index
-records the **unobservable genome**: every base at which no read pair the store tiled over it was
-placed back, at the store's longest read length — the reference's N runs and the repeats an aligner
-cannot place. No fragment is observed there, so wherever Rigel divides a count by the number of
+genome and aligner, at index time via `--alignable-zarr`. With Alignable 0.4.1, pass the
+**output directory** containing `mappability.zarr/` and its metadata, or the packaged
+`.zarr.zip` file. Passing the inner `mappability.zarr/` directory makes the reader look
+for another copy inside it. Match the aligner index, parameters, read lengths and fragment
+length distribution to the libraries being quantified. From the store the index
+records the **unobservable genome**. At the longest read length it masks every base where no
+spanning pair in the store was placed back. A pair anchored on known sequence can span a short N gap.
+Those bases can remain observable, while some known bases in repeats can be masked. Wherever
+Rigel divides a count by the number of
 places a fragment could have come from — gDNA's opportunity and every transcript's effective length
 — it counts only the places that avoid these bases; read over them, an N-filled region looks like an
 empty one and drags the library's gDNA estimate down. `summary.json`'s `observable_genome` block
@@ -649,6 +662,8 @@ the current version is **12**. Top-level keys:
 | Key | Contents |
 |-----|----------|
 | `schema_version` | Manifest schema version (currently `12`) |
+| `iteration_limit_loci` | Number of EM loci that exhausted the step budget before meeting the requested tolerance, with or without detailed locus profiling. Optional in schema 12, added in 0.8.4. |
+| `unstranded_capture_warning` | True when calibration detects capture without usable strand evidence. gDNA can be underestimated. Optional in schema 12, added in 0.8.4. |
 | `rigel_version`, `timestamp` | Version and run time |
 | `command` | Subcommand, resolved arguments (the BAM, index and output paths absolute), config-file path |
 | `configuration` | All resolved pipeline parameters |
