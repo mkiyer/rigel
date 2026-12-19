@@ -31,7 +31,7 @@ BamAnnotationWriter::BamAnnotationWriter(const FragmentResolver& resolver, const
       sj_tag_mode_(parse_sj_tag_spec(sj_tag_spec)),
       skip_duplicates_(skip_duplicates),
       include_multimap_(include_multimap),
-      policy_(max_fragment_length, intron_overhang_tolerance) {}
+      policy_(max_fragment_length, intron_overhang_tolerance, sj_tag_mode_ == SJTagMode::AUTO) {}
 
 namespace {
 

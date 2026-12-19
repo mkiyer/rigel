@@ -126,10 +126,9 @@ rigel -v quant ...       # -v / --verbose: DEBUG-level logging for any subcomman
   priced, and each base of a read's run into an intron that the exon across does not share is priced as overhang
   (`--overhang-alpha`). Records of one alignment that
   disagree on `NM` are read with the largest
-- **A splice-junction strand tag, for a stranded library** (`XS` from HISAT2, or from STAR with
-  `--outSAMstrandField intronMotif`; `ts` from minimap2). Without one no junction trains the strand model
-  and the library is quantified as unstranded; `--sj-strand-tag auto` reads whichever tag each spliced record
-  carries, and cannot supply one the aligner did not write
+- **Splice-junction strand tags** are recommended for stranded libraries. Rigel reads `XS` from HISAT2
+  or STAR with `--outSAMstrandField intronMotif` and `ts` from minimap2. In `auto` mode, an untagged fragment
+  can also train the strand model when all transcripts holding its observed junctions agree on the strand.
 
 **Recommended STAR settings.** Beside the tags above, align with `--sjdbScore 0` and `--outFilterMultimapScoreRange 2`
 (STAR 2.7.11b). STAR's defaults give an annotated junction a bonus (`--sjdbScore 2`) and report only the alignments
@@ -243,7 +242,7 @@ Every flag is also documented by `rigel <subcommand> --help`.
 |------|---------|-------------|
 | `--include-multimap` / `--no-include-multimap` | on | Include read pairs with more than one usable alignment; off, each is excluded, counted (`read_pairs.excluded_by_option`) and written to the annotated BAM as dropped (`ZF` 0x80) |
 | `--keep-duplicates` / `--no-keep-duplicates` | off | Keep reads marked PCR/optical duplicates |
-| `--sj-strand-tag TAG [...]` | `auto` | Splice-junction strand tag. `auto` reads `XS` and `ts` on every spliced record, and a record whose two tags disagree reads as ambiguous; name `XS` (HISAT2, or STAR with `--outSAMstrandField intronMotif`) or `ts` (minimap2) to read only that tag, both to take the first present on each record (`XS ts`, either order), or `none` to read no tag (the library is then quantified as unstranded). Any other value is refused. |
+| `--sj-strand-tag TAG [...]` | `auto` | Splice-junction strand tag. `auto` reads `XS` and `ts` on every spliced record, and a record whose two tags disagree reads as ambiguous. Only `auto` uses unanimous annotation for untagged fragments. Name `XS` (HISAT2, or STAR with `--outSAMstrandField intronMotif`) or `ts` (minimap2) to read only that tag, both to take the first present on each record (`XS ts`, either order), or `none` to read no tag (the library is then quantified as unstranded). Any other value is refused. |
 
 **Model parameters**
 
@@ -1047,13 +1046,19 @@ tpm_matrix   = gene_quant.pivot(index="gene_id", columns="sample", values="tpm")
 | HISAT2 | `XS` | Standard RNA-seq workflow |
 | minimap2 | `ts` | Short-read splice mode (`-ax splice:sr`) |
 
-`--sj-strand-tag auto` (default) reads both tags on every spliced record: one present gives that record's strand,
-two that agree give it too, and two that disagree read as ambiguous, so that record trains no strand. A tag holding
-anything but `+` or `-` reads as absent. Name one tag to read only that one, or several to take the first present on
-each record (e.g. `--sj-strand-tag XS ts`). The run logs what the tags gave and records it in `summary.json`
-(`alignment_stats.sj_strand_tag`); `config.yaml` records the spec. Junction strands come only from the tag: if no
-spliced read carries one, no junction trains the strand model, the library is quantified as unstranded, and Rigel
-warns.
+The default `--sj-strand-tag auto` reads both tags on every spliced record. One usable tag or two agreeing
+tags give the junction strand. Disagreement is a contradiction and the alignment is withheld. A tag with
+a value other than `+` or `-` reads as absent.
+
+If no tag gives the fragment a strand, `auto` uses the transcripts that contain **all** its observed junctions.
+They must agree on a definite strand. This check precedes exon filtering and does not use the alignment
+orientation. An ambiguous annotation supplies no strand observation. As for tagged reads, a qualified
+fragment contributes once, at its leftmost junction. Tag counts in the log and in
+`summary.json` (`alignment_stats.sj_strand_tag`) still describe the original records.
+
+An explicit tag or ordered list (e.g. `--sj-strand-tag XS ts`) uses the first usable requested tag on each record
+and disables annotation inference. Use `--sj-strand-tag none` to disable both sources. The library is quantified
+as unstranded when no junction can train the strand model. The selected mode is recorded in `config.yaml`.
 
 ---
 

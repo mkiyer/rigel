@@ -1,8 +1,8 @@
 """The splice-junction strand tag a library is read with: what the user names is checked, what the tags gave is
 counted and said, and a library whose spliced reads carry no tag is not quantified as unstranded in silence.
 
-Junction strands come only from the tag (XS, or minimap2's ts). ``auto`` reads both on every spliced record, so a
-library whose first spliced reads lack the tag still has its strand. An unknown spec is refused.
+Auto reads XS and minimap2's ts on every spliced record and accepts a unanimous annotation when the fragment
+lacks a usable tag. Explicit tag choices disable inference. An unknown spec is refused.
 """
 
 import logging
@@ -180,3 +180,65 @@ def test_auto_reads_the_tag_on_every_record_not_from_the_first_spliced_reads(lat
         "the tagged spliced records after the first 1,200 trained no strand observation"
     )
     assert sm.strand_specificity > 0.8
+
+
+def _scan(bam, index, tag):
+    from rigel.pipeline import scan_and_buffer
+
+    stats, models, buffer, _ = scan_and_buffer(
+        str(bam), index, BamScanConfig(sj_strand_tag=tag, total_threads=2)
+    )
+    with buffer:
+        return stats, models.sj_table
+
+
+def test_auto_recovers_the_tagged_table_without_changing_record_counts(tmp_path, caplog):
+    from dataclasses import fields
+
+    import numpy as np
+
+    sc = Scenario("untagged", genome_length=6000, seed=9, work_dir=tmp_path)
+    for gene, strand, start in (("a", "+", 200), ("b", "-", 2400)):
+        exons = [(start, start + 220), (start + 400, start + 620)]
+        sc.add_gene(gene, strand, [{"t_id": f"{gene}1", "exons": exons, "abundance": 100}])
+    sim = ReadSimConfig(read_length=100, strand_specificity=0.85, seed=9)
+    result = sc.build_oracle(n_fragments=900, sim_config=sim)
+    bare = tmp_path / "bare.bam"
+    n = _strip_tags_from_first_spliced(result.bam_path, bare, 10_000)
+    tagged, expected = _scan(result.bam_path, result.index, "auto")
+    assert tagged.n_sj_tag_tagged == n > 0
+    assert len(set(expected.motif_strand)) == 2
+    assert expected.n_sense.sum() and expected.n_antisense.sum()
+    with caplog.at_level(logging.INFO, logger="rigel.pipeline"):
+        pr = run_pipeline(str(bare), result.index, config=PipelineConfig(em=EMConfig(seed=7)))
+    assert pr.stats.n_sj_tag_untagged == n
+    assert pr.stats.n_sj_tag_tagged == pr.stats.n_sj_tag_conflicting == 0
+    assert pr.stats.n_strand_trained == tagged.n_strand_trained > 0
+    for field in fields(expected):
+        np.testing.assert_array_equal(
+            getattr(pr.strand_models.sj_table, field.name), getattr(expected, field.name)
+        )
+    assert "from the annotation" in caplog.text
+    assert "quantified as unstranded" not in caplog.text
+    for spec in ("none", "XS", "ts", "XS,ts"):
+        stats, junctions = _scan(bare, result.index, spec)
+        assert junctions.n_observations == stats.n_strand_trained == 0
+        assert stats.n_with_annotated_sj == tagged.n_with_annotated_sj
+    sc.cleanup()
+
+
+def test_auto_abstains_when_the_untagged_path_has_opposite_strand_holders(tmp_path):
+    sc = Scenario("shared", genome_length=4000, seed=43, work_dir=tmp_path)
+    for gene, strand, start in (("a", "+", 100), ("b", "-", 150)):
+        exons = [(start, 400), (600, 900)]
+        sc.add_gene(gene, strand, [{"t_id": f"{gene}1", "exons": exons, "abundance": 100}])
+    with pytest.warns(RuntimeWarning, match="strand-coincident splice junction"):
+        result = sc.build_oracle(
+            n_fragments=500, sim_config=ReadSimConfig(read_length=100, seed=43)
+        )
+    bare = tmp_path / "bare.bam"
+    assert _strip_tags_from_first_spliced(result.bam_path, bare, 10_000) > 0
+    stats, table = _scan(bare, result.index, "auto")
+    assert stats.n_with_annotated_sj > 0
+    assert table.n_observations == stats.n_strand_trained == 0
+    sc.cleanup()

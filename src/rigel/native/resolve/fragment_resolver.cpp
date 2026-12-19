@@ -713,6 +713,16 @@ void FragmentResolver::read_junctions(const std::vector<IntronBlock>& introns, R
             "resolve: a spliced fragment needs one annotated transcript holding every junction it observes (the "
             "scan's hit verdict withholds any other)");
     for (const auto& x : introns) out.sj_strand |= x.strand;
+    if (out.sj_strand == STRAND_NONE && scratch.policy.infer_junction_strand) {
+        // Use all transcripts holding the entire observed path, before candidate filtering. A first hit
+        // alone can be misleading when both strands share a splice site. Never use the read's alignment
+        // orientation to predict the strand we compare it against when learning the protocol.
+        const auto& holders = scratch.sj_holders;
+        const int32_t strand = transcript_strand(holders.front());
+        if ((strand == STRAND_POS || strand == STRAND_NEG) &&
+            std::all_of(holders.begin() + 1, holders.end(), [&](int32_t t) { return transcript_strand(t) == strand; }))
+            out.sj_strand = strand;
+    }
     out.sj_key_ref = introns[0].ref_id;
     out.sj_key_start = introns[0].start;
     out.sj_key_end = introns[0].end;

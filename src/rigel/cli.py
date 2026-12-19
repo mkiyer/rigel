@@ -1209,7 +1209,8 @@ def _add_quant_alignment_options(grp, qd: dict) -> None:
         nargs="+",
         help=f"BAM tag(s) for splice-junction strand (default: {' '.join(qd['sj_strand_tag'])}). "
         "'auto' reads XS and minimap2's ts on every spliced record; when both are present and disagree, the "
-        "junction's strand is ambiguous. Name 'XS' (HISAT2, or STAR with --outSAMstrandField intronMotif) or "
+        "junction's strand is ambiguous. Only auto uses unanimous annotation for untagged fragments. "
+        "Name 'XS' (HISAT2, or STAR with --outSAMstrandField intronMotif) or "
         "'ts' (minimap2) to read only that tag, or list two to check in order (e.g. XS ts); 'none' reads no tag.",
     )
 

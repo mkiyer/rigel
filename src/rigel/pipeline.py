@@ -87,11 +87,7 @@ class PipelineResult:
 
 
 def _log_sj_tags(stats: PipelineStats, scan: BamScanConfig) -> None:
-    """Say what the junction-strand tag gave on the library's spliced records, and warn when it gave none a strand.
-
-    The tag is read on every record, so the counts are the whole library's. No share of untagged records is a
-    threshold: only a library none of whose spliced records carries a usable tag trains no junction strand.
-    """
+    """Report tag values on records separately from strand observations on qualified fragments."""
     spliced = stats.n_sj_tag_tagged + stats.n_sj_tag_untagged + stats.n_sj_tag_conflicting
 
     def share(n: int) -> float:
@@ -111,6 +107,13 @@ def _log_sj_tags(stats: PipelineStats, scan: BamScanConfig) -> None:
         stats.n_sj_tag_invalid,
     )
     if spliced > 0 and stats.n_sj_tag_tagged == 0:
+        if stats.n_strand_trained:
+            logger.info(
+                "[SCAN] No usable splice-junction strand tags. Recovered the junction strand "
+                "from the annotation for %d training fragments.",
+                stats.n_strand_trained,
+            )
+            return
         logger.warning(
             "No splice-junction strand tag (XS, or minimap2's ts) is read on this library's spliced reads, so no "
             "junction trains the strand model and the library is quantified as unstranded. If it is stranded, "

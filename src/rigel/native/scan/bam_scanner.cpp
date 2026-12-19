@@ -99,7 +99,7 @@ BamScanner::BamScanner(const FragmentResolver& resolver, const std::string& sj_t
       sj_tag_mode_(parse_sj_tag_spec(sj_tag_spec)),
       skip_duplicates_(skip_duplicates),
       include_multimap_(include_multimap),
-      policy_(max_fragment_length, intron_overhang_tolerance) {}
+      policy_(max_fragment_length, intron_overhang_tolerance, sj_tag_mode_ == SJTagMode::AUTO) {}
 
 void BamScanner::set_regions(Array1<int64_t> region_bounds, Array1<int64_t> ref_region_bound_offsets,
                              int32_t n_refs, Array1<uint8_t> region_types, int max_length) {

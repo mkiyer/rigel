@@ -65,7 +65,10 @@ struct ResolverPolicy {
     int32_t max_fragment_length;
     int32_t intron_overhang_tolerance;
 
-    ResolverPolicy(int32_t L, int32_t K) : max_fragment_length(L), intron_overhang_tolerance(K) {
+    bool infer_junction_strand;  // only in auto mode, when no tag gave a strand
+
+    ResolverPolicy(int32_t L, int32_t K, bool infer = false)
+        : max_fragment_length(L), intron_overhang_tolerance(K), infer_junction_strand(infer) {
         if (L < 1) throw std::invalid_argument("max_fragment_length must be >= 1, got " + std::to_string(L));
         if (K < 0) throw std::invalid_argument("intron_overhang_tolerance must be >= 0, got " + std::to_string(K));
     }

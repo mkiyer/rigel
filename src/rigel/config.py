@@ -198,8 +198,9 @@ class BamScanConfig:
         Maximum fragment length for histogram models (default 1000).
     sj_strand_tag : str or tuple of str
         BAM tag(s) for splice-junction strand (default ``"auto"``). ``"auto"`` reads XS and minimap2's ts on every
-        spliced record: agreeing tags give the strand, disagreeing ones an ambiguous motif. A named tag, or two in
-        order, reads only those, the first present winning; ``"none"`` reads no tag.
+        spliced record. Conflicting tags are ambiguous. If the fragment has no usable tag, auto accepts a
+        unanimous strand across transcripts holding all observed junctions. Named tags are used in order without
+        this fallback. ``"none"`` disables both sources.
     log_every : int
         Log scoring progress (debug level) every N buffered fragments,
         checked once per buffer chunk (default 1M).

@@ -31,7 +31,7 @@ struct ResolvedFragment {
 
     int32_t splice_type = SPLICE_UNSPLICED;
     int32_t align_strand = STRAND_NONE;  // the blocks' strands, OR-ed
-    int32_t sj_strand = STRAND_NONE;     // the observed junctions' motif strands, OR-ed
+    int32_t sj_strand = STRAND_NONE;     // observed junction strand from the tags or unanimous annotation
     int32_t ambig_strand = 0;            // 1 when the candidates lie on both strands
     int32_t read_length = 0;             // the blocks' aligned bases
     int32_t genomic_footprint = -1;      // the molecule's extent, the mate gap included: its bases
@@ -67,7 +67,7 @@ struct ResolvedFragment {
     bool is_same_strand() const { return !ambig_strand; }
 
     /// A fragment the spliced strand model trains on: annotated-spliced, on one candidate strand, with one aligned
-    /// strand and one motif strand.
+    /// strand and one definite junction strand.
     bool is_strand_qualified() const {
         return splice_type == SPLICE_SPLICED_ANNOT && !ambig_strand &&
                (align_strand == STRAND_POS || align_strand == STRAND_NEG) &&

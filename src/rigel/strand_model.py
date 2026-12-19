@@ -30,8 +30,9 @@ logger = logging.getLogger(__name__)
 class SJStrandTable:
     """Per-sj sense / antisense counts, the primary strand record.
 
-    Six parallel arrays, one row per junction ``(reference, start, end, motif strand)``, sorted in C++ so the contents
-    never depend on thread scheduling. Sense means the alignment orientation agrees with the motif strand. Each
+    Six parallel arrays, one row per junction ``(reference, start, end, junction strand)``, sorted in C++. The
+    junction strand comes from the tags or unanimous annotation in auto mode. Sense means that the alignment
+    orientation agrees with that strand. Each
     strand-qualified fragment adds one observation, to its leftmost annotated sj: ``sj_strand`` is one value per
     fragment, so crediting every sj it spans would count one observation K times.
 

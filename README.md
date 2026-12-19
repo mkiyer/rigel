@@ -135,10 +135,9 @@ Input BAM requirements:
 - Paired-end (the scan stops at the first unpaired record)
 - Name-sorted or collated
 - A read pair's multiplicity is its usable alignments; `NH` is read only to find a truncated output
-- For a stranded library, a splice-junction strand tag: `XS` (HISAT2, or STAR with
-  `--outSAMstrandField intronMotif`) or `ts` (minimap2). Without one no junction trains the strand
-  model and the library is quantified as unstranded; `--sj-strand-tag auto` reads whichever tag each
-  spliced record carries
+- For stranded libraries, prefer `XS` (HISAT2 or STAR with `--outSAMstrandField intronMotif`) or `ts`
+  (minimap2). In the default `auto` mode an untagged fragment can also train the strand model if every
+  transcript holding all its observed junctions has the same strand
 - With STAR, align with `--sjdbScore 0 --outFilterMultimapScoreRange 2`, so an unspliced reading competes
   with an annotated splice (the manual's input requirements say why)
 
