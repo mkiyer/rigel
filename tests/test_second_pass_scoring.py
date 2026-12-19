@@ -559,7 +559,7 @@ def test_distinguishing_boundaries_clamps_to_interior_boundaries_and_never_reads
     )
     assert f_empty.tolist() == [1] and l_empty.tolist() == [1]
 
-    # End-to-end `_HeldScorer._density` across two contigs with implied introns touching every outer contig endpoint:
+    # End-to-end `_HeldScorer._gap_evidence` across two contigs with implied introns touching every outer contig endpoint:
     #   ref 0 bounds [0, 100, 200]       -> 1 interior boundary (pos 100), traffic 0.25
     #   ref 1 bounds [0, 100, 200, 300]  -> 2 interior boundaries (pos 100, 200), traffic [0.80, 0.90]
     def _acc(ref: int, b: list[int]) -> NativeAccumulator:
@@ -612,6 +612,7 @@ def test_distinguishing_boundaries_clamps_to_interior_boundaries_and_never_reads
     )
     implies = np.diff(d.hypothesis_intron_offsets) > 0
     placement = np.repeat(np.arange(4, dtype=np.int64), 2)
-    density = scorer._density(d, implies, placement, d.hypothesis_intron_offsets)
+    density, shared = scorer._gap_evidence(d, implies, placement, d.hypothesis_intron_offsets)
+    assert shared is None
     # Odd indices are the genomic ∅ hypotheses for p0..p3.
     np.testing.assert_allclose(density[1::2], [0.25, 0.25, 0.80, 0.90], rtol=0.0, atol=0.0)

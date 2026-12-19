@@ -807,7 +807,8 @@ def test_certified_spliced_crossings_keep_retained_gap_alive_and_bound_is_exact(
     )
     implies = np.array([True, False, False])
     placement = np.array([0, 0, 1], dtype=np.int64)
-    raw = scorer._density(d, implies, placement, d.hypothesis_intron_offsets)
+    raw, shared = scorer._gap_evidence(d, implies, placement, d.hypothesis_intron_offsets)
+    assert shared is None
     repaired, _ = scorer._gap_evidence(
         d,
         implies,

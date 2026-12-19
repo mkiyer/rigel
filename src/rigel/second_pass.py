@@ -917,8 +917,13 @@ class _HeldScorer:
         multi_placement: np.ndarray | None = None,
         observed_spliced: np.ndarray | None = None,
     ) -> tuple[np.ndarray, _SharedJunctions | None]:
-        """Gap-level pass-1 traffic per hypothesis and shared implied-junction incidences for multi-placement
-        records."""
+        """Estimate each gap path's traffic and identify implied junctions shared by several paths.
+
+        A spliced path uses the least inverse-length traffic at its implied junctions. Its
+        unspliced alternative uses the least crossing traffic over the same gaps, on the same
+        scale. An empty path has zero evidence. Count a shared junction's traffic only once
+        when pricing several hypotheses of a multimapper.
+        """
         payload = self.payload
         sj_of, first_of, last_of = resolve_intron_lookups(payload, self.accumulators, d)
         sj_traffic = np.asarray(payload.sj_inv_length_sum, dtype=np.float64)
@@ -970,17 +975,6 @@ class _HeldScorer:
         by_placement = np.r_[0, np.cumsum(counts_per_place)]
         genomic = _segment_min(crossing, by_placement, 0.0)
         return np.where(implies, spliced, genomic[placement]), shared_junctions
-
-    def _density(
-        self, d, implies: np.ndarray, placement: np.ndarray, offsets: np.ndarray
-    ) -> np.ndarray:
-        """``rho``: a spliced path's evidence is its junctions' ``sj_inv_length_sum``, deposited by the same rule as a
-        contiguous boundary's, so it is on ∅'s scale; the genomic path's is the unspliced crossing density where the
-        others jump. ∅ is scored only over the union of the competing implied introns, the stretch it claims
-        contiguous and every spliced path jumps, so it is not penalised for touching more objects than they do; that
-        union is the placement's contiguous run of the flat hypothesis-intron axis. Each is the bottleneck of its
-        objects, 0 where it has none."""
-        return self._gap_evidence(d, implies, placement, offsets)[0]
 
 
 def score_held_fragments(
