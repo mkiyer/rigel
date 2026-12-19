@@ -283,7 +283,8 @@ private:
             slot_[u_idx] = static_cast<int32_t>(members_[c].size());
             members_[c].push_back(static_cast<int32_t>(ui));
         }
-        layer_.assign(static_cast<size_t>(nc_), -1);
+        layer_ = std::vector<std::atomic<int>>(static_cast<size_t>(nc_));
+        for (auto& d : layer_) std::atomic_init(&d, -1);  // C++17 default construction leaves the value uninitialized
         arc_unit_.assign(static_cast<size_t>(nc_), 0);
         arc_pos_.assign(static_cast<size_t>(nc_), 0);
         balance(quota_);
@@ -372,12 +373,12 @@ private:
     // component's layer is its distance from the sources, whatever order a layer's edges are read in, so a layer's
     // members are read on every thread, each claiming the components it reaches first.
     bool layer(const std::vector<int64_t>& target) {
-        std::fill(layer_.begin(), layer_.end(), -1);
+        for (auto& d : layer_) d.store(-1, std::memory_order_relaxed);
         queue_.clear();
         for (int c = 0; c < nc_; ++c) {
             const size_t idx = static_cast<size_t>(c);
             if (count(c) > target[idx]) {
-                layer_[idx] = 0;
+                layer_[idx].store(0, std::memory_order_relaxed);
                 queue_.push_back(c);
             }
         }
@@ -408,10 +409,12 @@ private:
                         members_[static_cast<size_t>(queue_[q])][static_cast<size_t>(m - member_ends_[q])];
                     for_support(v, 0, [&](int, int y) {
                         const size_t y_idx = static_cast<size_t>(y);
-                        if (__atomic_load_n(&layer_[y_idx], __ATOMIC_RELAXED) >= 0) return false;
+                        // Only the claim is shared. The pool barrier publishes each
+                        // worker's list before the next breadth-first step.
+                        auto& distance = layer_[y_idx];
+                        if (distance.load(std::memory_order_relaxed) >= 0) return false;
                         int unclaimed = -1;
-                        if (!__atomic_compare_exchange_n(&layer_[y_idx], &unclaimed, depth + 1, false,
-                                                         __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+                        if (!distance.compare_exchange_strong(unclaimed, depth + 1, std::memory_order_relaxed))
                             return false;
                         out.push_back(y);
                         if (count(y) < target[y_idx]) below.store(true, std::memory_order_relaxed);
@@ -461,7 +464,7 @@ private:
             const int x = path_.back();
             const int y = next_edge(x);
             if (y < 0) {
-                layer_[static_cast<size_t>(x)] = -1;
+                layer_[static_cast<size_t>(x)].store(-1, std::memory_order_relaxed);
                 path_.pop_back();
                 continue;
             }
@@ -471,7 +474,7 @@ private:
                 continue;
             }
             if (count(y) >= target[y_idx]) {   // in the last layer and already full
-                layer_[y_idx] = -1;
+                layer_[y_idx].store(-1, std::memory_order_relaxed);
                 continue;
             }
             path_.push_back(y);
@@ -502,7 +505,8 @@ private:
     std::vector<std::vector<int32_t>> members_;
     std::vector<int32_t> slot_;
     std::vector<size_t> arc_unit_;
-    std::vector<int> layer_, arc_pos_, queue_, path_;
+    std::vector<std::atomic<int>> layer_;
+    std::vector<int> arc_pos_, queue_, path_;
     std::vector<int64_t> member_ends_;
     std::vector<std::vector<int>> reached_;   // each thread's components a layer reaches
     int last_ = -1;

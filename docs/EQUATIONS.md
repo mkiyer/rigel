@@ -1111,9 +1111,13 @@ an opportunity of `κ_read · a_r` for strand `s`'s RNA, so the witness is `(c_s
 total `2c_s/a_r`, at `κ → 1` the column's. `κ` is the fitted model's (`κ_read = ½` with none).
 
 **Local strand difference** (`split_live`). The column difference's mean is `(2κ − 1)(R₊ − R₋)`; the DNA cancels. Where
-the protocol is live (§5.2b) and the recipient holds a witness, `lane_receive` prices the pair on `n_x = c_s − c_o`
-at its Poisson variance `v_x = c_s + c_o`: `count_logvar(n_s) + count_logvar(c_s) + max(0, l² − (v_s/n_s² + v_x/n_x²))`,
-`l = log((n_x/a_x)/(n_s/a_s))`, `n_s`, `v_s` the sender's held RNA count and variance.
+the protocol is live (§5.2b) and the recipient holds an unblinded witness, `lane_receive` prices the pair on
+`n_x = c_s − c_o` at its Poisson variance `v_x = c_s + c_o`. The base price uses the **read columns**
+`count_logvar(n_sent) + count_logvar(c_s)`, where `n_sent` is the sender's read count. If both differences
+are positive, add `max(0, l² − (v_s/n_s² + v_x/n_x²))` with `l = log((n_x/a_x)/(n_s/a_s))`, where
+`n_s`, `v_s` are the sender's held RNA count and variance. When only one difference is positive, use the
+other read count (½ if zero) as an upper bound and add the excess only for a disagreement beyond that
+bound. With neither difference positive only the base price remains.
 
 **Blinded cross-capture transfer and 3-state lower-floor provenance** (issue #135; `transfer_kernel.h`, `transfer_rows.h`).
 On a stranded RNA lane with opposite-strand column `c_o` alongside the lane's read column `c_s`, `lane_receive` first

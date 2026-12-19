@@ -34,7 +34,7 @@ import numpy as np
 import pandas as pd
 import pysam
 
-from ._locking import directory_lock
+from ._locking import LockError, directory_lock
 from .config import CONSTANTS, GtfParseMode, IndexConfig
 from .types import AnnotatedInterval, Interval, IntervalType, Strand
 from .transcript import Transcript
@@ -1548,6 +1548,9 @@ class TranscriptIndex:
                 if include_aliases:
                     index.aliases_by_transcript = _load_aliases(Path(index_dir))
                 return index
+        except LockError as exc:
+            # Rebuilding cannot fix contention or a missing filesystem capability.
+            raise IndexLoadError(str(exc)) from exc
         except IndexLoadError:
             raise
         except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:

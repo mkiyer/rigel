@@ -8,6 +8,7 @@ fixed chunks in chunk order.
 
 from __future__ import annotations
 
+import ctypes
 import math
 
 import numpy as np
@@ -381,3 +382,20 @@ def test_capture_law_pool_is_bit_identical_reusable_thread_safe_and_closes_clean
         assert empty_pool.captured_share(e, e, e) == 0.0
         ll, wc, wb = empty_pool.responsibilities(e, e, e, 0.5)
         assert ll == 0.0 and wc.size == 0 and wb.size == 0
+
+
+def test_capture_rows_leave_signgam_untouched():
+    """The native workers must not use process-global storage for the sign of Gamma."""
+    try:
+        sign = ctypes.c_int.in_dll(ctypes.CDLL(None), "signgam")
+    except ValueError:
+        pytest.skip("The process does not export signgam")
+    k, support, _ = _rows()
+    saved = sign.value
+    try:
+        sign.value = -1
+        negbin_rows(k, support, 0.8, 2.5, FLOOR, False, 4)
+        observed = sign.value
+    finally:
+        sign.value = saved
+    assert observed == -1

@@ -579,7 +579,7 @@ inline bool strand_bf_favors(double c_hi, double c_lo) {
     const double tot = c_hi + c_lo;
     if (!(tot > 0.0)) return false;
     constexpr double LOG2 = 0.69314718055994530942;
-    return std::lgamma(c_hi + 1.0) + std::lgamma(c_lo + 1.0) - std::lgamma(tot + 2.0) + tot * LOG2 > 0.0;
+    return log_gamma(c_hi + 1.0) + log_gamma(c_lo + 1.0) - log_gamma(tot + 2.0) + tot * LOG2 > 0.0;
 }
 
 // Uniform(0, 1) on f_g vs point-null f_g = 1 Bayes factor for an intron abundance row, as a

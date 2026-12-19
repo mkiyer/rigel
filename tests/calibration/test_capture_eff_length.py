@@ -937,6 +937,26 @@ def test_the_fixture_masks_what_it_says(masked_index):
     assert len(idx.unobservable_df) == len(_MASKED_RUNS["chr1"])
 
 
+def test_uncaptured_masked_lengths_match_priced_frame_without_cut_shares(masked_index, monkeypatch):
+    import rigel.calibration.capture_eff_length as cel
+    from rigel.frag_length_model import FragmentLengthModel
+    from rigel.pipeline import transcript_geometry
+
+    ra = RegionArrays.from_index(masked_index)
+    fl = FragmentLengthModel.from_pmf(PMF)
+    tables = _one_law(PMF)
+    expected = cel.observable_fl_eff_lengths(TranscriptFrame(masked_index, ra, tables), fl)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("uncaptured lengths must not build capture shares")
+
+    monkeypatch.setattr(cel, "object_shares", unexpected)
+    calibration = _cal(ra, np.ones(ra.n_regions), None)
+    _, geom = transcript_geometry(masked_index, fl, calibration, ra, tables)
+    np.testing.assert_array_equal(geom.effective_lengths, expected, strict=True)
+    np.testing.assert_array_equal(geom.effective_lengths_em, expected, strict=True)
+
+
 def test_a_templates_length_counts_only_the_starts_the_mask_leaves(masked_index):
     """Through the pipeline's own geometry step: each template's effective length is the pmf-weighted count of its
     starts whose fragment touches no masked base; a wholly masked template keeps the floor of one base, as does a

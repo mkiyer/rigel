@@ -250,7 +250,7 @@ Every flag is also documented by `rigel <subcommand> --help`.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--threads N` | 0 (all cores) | Total thread budget. During scan it splits between scan workers and `--scan-bgzf-threads`; calibration and locus EM reuse the same budget (stages run serially). |
+| `--threads N` | 0 (available CPUs) | Auto uses the Linux CPU affinity mask when available. Set an explicit budget on hosts without CPU binding. The scan shares it with BGZF decompression. Calibration and locus EM reuse it in turn. |
 | `--scan-bgzf-threads N` | derived | BGZF decompression threads reserved from `--threads` during scan. The default divides the budget by the measured ratio — one decompression thread keeps about eight scan workers fed — so 4 threads spend none on it, 8 spend one and 16 spend two. `0` disables htslib threaded decompression. |
 | `--scan-buffer-size GiB` | `2` | Memory for the scanned fragments held for quantification before the oldest chunks spill to disk; `0` disables spilling and holds every chunk in memory. It bounds that buffer only: beside it each scan worker holds up to three chunks (one it is filling, two finished in the scanner's queue), the spill writer up to two until they are written, and the index, the fragments the second pass holds, calibration and the EM take their own |
 | `--tmpdir DIR` | system temp | Directory for buffer spill files |

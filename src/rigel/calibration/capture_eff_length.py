@@ -135,7 +135,8 @@ class TranscriptFrame:
     lengths, reaches and homes dropped once its shares are priced, and every reader reads a block at a time, so
     nothing frame-sized is ever built. A transcript's rows are all in its block, and every number a reader forms reads
     its own transcript's rows alone, so the blocks give the whole frame's numbers to the bit. Built once, on first use,
-    and dropped once the lengths are."""
+    and dropped once the lengths are. With capture off, a mask still needs the observable runs, but no
+    junction or region share is priced or retained."""
 
     def __init__(
         self,
@@ -143,7 +144,10 @@ class TranscriptFrame:
         region_arrays: "RegionArrays",
         tables: "LengthTables",
         n_threads: int = 1,
+        *,
+        price_shares: bool = True,
     ) -> None:
+        self._price_shares = price_shares
         self.index = index
         self.region_arrays = region_arrays
         self.tables = tables
@@ -156,13 +160,17 @@ class TranscriptFrame:
         blocks, runs = [], []
         for first, end in _blocks(spans):
             pieces = transcript_pieces(self.index, self.region_arrays, (first, end), spans)
-            rna = object_shares(pieces, self.tables.rna, self.n_threads, not has_carry)
-            blocks.append(FrameBlock(rna, _carry_shares(pieces, rna, self.tables, self.n_threads)))
+            if self._price_shares:
+                rna = object_shares(pieces, self.tables.rna, self.n_threads, not has_carry)
+                carry = _carry_shares(pieces, rna, self.tables, self.n_threads)
+                blocks.append(FrameBlock(rna, carry))
             runs.append((pieces.run_t, pieces.run_length, pieces.masked))
         return blocks, TranscriptRuns(*(np.concatenate(part) for part in zip(*runs, strict=True)))
 
     @property
     def blocks(self) -> list[FrameBlock]:
+        if not self._price_shares:
+            raise RuntimeError("Capture shares were disabled for this frame")
         return self._built[0]
 
     @property

@@ -18,7 +18,9 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <new>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -102,13 +104,22 @@ class TiltCache {
     TiltCache(const TiltCache&) = delete;
     TiltCache& operator=(const TiltCache&) = delete;
 
+    // A second Python caller must not inspect or recycle live arenas while
+    // the first is running without the GIL. Blocking here would risk deadlock
+    // when that caller returns to Python.
+    std::unique_lock<std::mutex> acquire() const {
+        std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+        if (!lock) throw std::runtime_error("TiltCache is in use by another sweep");
+        return lock;
+    }
+
     // Ready the cache for a sweep of n slots on `lam` (K points) and κ on T workers: a different lattice, κ or slot
     // count empties it first.
     void begin(const double* lam, int K, double kappa, int64_t n, int T) {
         const bool same_grid = K == K_ && std::memcmp(&kappa, &kappa_, sizeof kappa) == 0 &&
                                static_cast<int64_t>(by_slot_.size()) == n && same_bits(lam, lam_.data(), K);
         if (!same_grid) {
-            clear();
+            reset();
             lam_.assign(lam, lam + K);
             K_ = K;
             kappa_ = kappa;
@@ -168,6 +179,31 @@ class TiltCache {
     }
 
     void clear() {
+        const auto lock = acquire();
+        reset();
+    }
+
+    int64_t rows_reused() const {
+        const auto lock = acquire();
+        return sum(reused_);
+    }
+
+    int64_t rows_computed() const {
+        const auto lock = acquire();
+        return sum(computed_);
+    }
+
+    size_t bytes() const {
+        const auto lock = acquire();
+        size_t b = 0;
+        for (const auto& a : arenas_) b += a.held();
+        return b;
+    }
+
+  private:
+    mutable std::mutex mutex_;
+
+    void reset() {
         for (auto& a : arenas_) a.release();
         std::fill(by_slot_.begin(), by_slot_.end(), nullptr);
         lam_.clear();
@@ -175,15 +211,6 @@ class TiltCache {
         kappa_ = std::numeric_limits<double>::quiet_NaN();
     }
 
-    int64_t rows_reused() const { return sum(reused_); }
-    int64_t rows_computed() const { return sum(computed_); }
-    size_t bytes() const {
-        size_t b = 0;
-        for (const auto& a : arenas_) b += a.held();
-        return b;
-    }
-
-  private:
     static int64_t sum(const std::vector<int64_t>& v) {
         int64_t s = 0;
         for (int64_t x : v) s += x;

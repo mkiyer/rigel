@@ -103,8 +103,9 @@ def test_index_uses_the_same_reader_writer_contract(tmp_path):
     from rigel.index import IndexLoadError, TranscriptIndex
 
     with directory_lock(tmp_path, exclusive=True, kind="index"):
-        with pytest.raises(IndexLoadError, match="locked"):
+        with pytest.raises(IndexLoadError, match="locked") as caught:
             TranscriptIndex.load(tmp_path)
+        assert "Rebuild" not in str(caught.value)
     assert (tmp_path / outputs.LOCK).is_file()
 
 

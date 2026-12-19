@@ -9,7 +9,7 @@
 //                    pool thread with that thread's arena; the belief is written in place and the diagnostics captured
 //                    on request. Bit-identical at every thread count: a block's arithmetic does not depend on its
 //                    thread, and only integer counts are reduced across blocks (`sweep.solve_chain`).
-//   psi_solve        ψ over a slot list, one slot at a time on the same pool: the pre-sweep solve
+//   psi_solve        ψ over a slot list, one slot at a time: the pre-sweep solve
 //                    (`simplex_logodds.solve_regions_logodds`) and the gates (`tests/calibration/_psi_reference.py`).
 //   side_shares      the cut shares the effective lengths are built from (`cut_shares.cpp`).
 //   rows             `read_column`, `ARM_EPS` and `T_NATS`, the kernel's values its Python readers share.
@@ -49,21 +49,24 @@ using rigel::vec_to_ndarray;
 
 namespace {
 
-// ---- the module's thread pool ----
-
-// One pool, shared by the block loop and ψ's slot loop. It persists across a run's calls, is rebuilt only when the
-// thread count changes, and serialises the calls.
-rigel::ThreadPool& pool_of(int n_threads) {
-    static std::unique_ptr<rigel::ThreadPool> pool;
-    if (!pool || pool->n_threads() != n_threads) pool = std::make_unique<rigel::ThreadPool>(n_threads);
-    return *pool;
+// After check_grid has validated shape and monotonicity, enforce the common cell width used for
+// reference mass and posterior integration. Delivered profiles may have arbitrary increasing knots.
+void check_solver_spacing(const Vec& lam, const char* who) {
+    const auto n = lam.shape(0);
+    const double* p = lam.data();
+    const double span = p[n - 1] - p[0];
+    const double step = span / static_cast<double>(n - 1);
+    if (!std::isfinite(step) || !(step > 0.0) || !std::isfinite(1.0 / step))
+        throw std::invalid_argument(std::string(who) + ": invalid log-odds lattice spacing");
+    const double tol = psi_kernel::UNIFORM_GRID_RTOL * span;
+    for (size_t j = 1; j + 1 < n; ++j) {
+        if (std::fabs((p[j] - p[0]) - static_cast<double>(j) * step) > tol)
+            throw std::invalid_argument(std::string(who) + ": the log-odds lattice must be evenly spaced");
+    }
 }
-std::mutex& pool_mutex() {
-    static std::mutex m;
-    return m;
-}
 
-// The threads a call runs on: its budget (0: every core), at most one per task.
+// Each sweep owns its pool. No sleeping workers or stale synchronization
+// objects can be inherited by a process forked between calls.
 int pool_threads(int n_threads, int64_t n_tasks) {
     return static_cast<int>(std::min<int64_t>(rigel::thread_budget(n_threads), std::max<int64_t>(n_tasks, 1)));
 }
@@ -81,8 +84,8 @@ void run_tasks(int threads, int64_t n_tasks, Task&& task) {
         worker(0);
         return;
     }
-    std::lock_guard<std::mutex> lock(pool_mutex());
-    pool_of(threads).run_parallel(worker);
+    rigel::ThreadPool pool(threads);
+    pool.run_parallel(worker);
 }
 
 // ---- ψ for the pre-sweep solve ----
@@ -97,6 +100,7 @@ void psi_solve(IdxVec slots, Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec al
     if (n_tilt < 2) throw std::invalid_argument("psi_solve: the tilt needs at least two nodes");
     const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, kappa, lam, gdna, row_logprior, cube_slot, cube_pos,
                        cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total, cube_opportunity, cube_rho, n_tilt);
+    check_solver_spacing(lam, "psi_solve");
     const int64_t m = in.slots();
     if (static_cast<int64_t>(out_fg.shape(0)) != m || static_cast<int64_t>(out_fpos.shape(0)) != m ||
         static_cast<int64_t>(out_fneg.shape(0)) != m || static_cast<int64_t>(out_var.shape(0)) != m)
@@ -590,6 +594,7 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
                       nb::object kept) {
     const int64_t n = static_cast<int64_t>(free_pos.shape(0));
     check_grid(lam, "solve_blocks");
+    check_solver_spacing(lam, "solve_blocks");
     const int K = static_cast<int>(lam.shape(0));
     if (blocks.shape(1) != 3)
         throw std::invalid_argument("solve_blocks: blocks must have shape (B, 3)");
@@ -739,6 +744,8 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
     const int T = pool_threads(n_threads, B);
     std::vector<Arena> arenas(T);
     for (int t = 0; t < T; ++t) arenas[t].tid = t;
+    // The cache outlives one call. Hold its lease through the GIL-free work.
+    const auto lease = W.tilt ? W.tilt->acquire() : std::unique_lock<std::mutex>{};
     if (W.tilt != nullptr) W.tilt->begin(lam.data(), K, kappa, n, T);
     run_tasks(T, B, [&](int64_t q, int tid) {
         solve_one_block(W, bl[3 * q], bl[3 * q + 1], bl[3 * q + 2], out, arenas[tid], results[q]);

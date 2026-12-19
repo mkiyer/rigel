@@ -713,7 +713,9 @@ def transcript_geometry(
         transcript_capture_eff_lengths,
     )
 
-    frame = TranscriptFrame(index, region_arrays, tables, n_threads)
+    frame = TranscriptFrame(
+        index, region_arrays, tables, n_threads, price_shares=calibration.gdna_capture_weight != 0.0
+    )
     junction_cap = fit_junction_cap(calibration, frame)
     effective_lengths = observable_fl_eff_lengths(frame, rna_fl)
     effective_lengths_em = transcript_capture_eff_lengths(

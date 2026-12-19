@@ -23,15 +23,21 @@ from pathlib import Path
 from typing import Literal, get_args
 
 
-def _check_integer(where: str, value, least: int) -> None:
-    """Refuse on construction an integer setting the run would otherwise refuse only after the scan, or read as another
-    value: one that is not an integer (YAML reads ``1e3`` as a string), or one below ``least``."""
+# Widths of the C++ parameters at the Python/native boundary.
+_INT_MAX = (1 << 31) - 1
+_UINT64_MAX = (1 << 64) - 1
+
+
+def _check_integer(where: str, value, least: int, most: int | None = None) -> None:
+    """Reject unrepresentable settings before loading the index or scanning."""
     if isinstance(value, bool):
         raise TypeError(f"{where} must be an integer; got {value!r}.")
     try:
         operator.index(value)
     except TypeError:
         raise TypeError(f"{where} must be an integer; got {value!r}.") from None
+    if most is not None and value > most:
+        raise ValueError(f"{where} must be <= {most}; got {value}.")
     if value < least:
         raise ValueError(f"{where} must be >= {least}; got {value}.")
 
@@ -78,7 +84,7 @@ class EMConfig:
         their rounded count, so whole counts land on the rounded fractional counts. ``"fractional"``
         keeps each fragment's posterior weights.
     n_threads : int
-        Threads for the locus EM (default 0, every core); 1 is sequential, any other count caps the EM's own pool.
+        Threads for the locus EM (default 0, every available core); 1 is sequential, any other count caps the EM's own pool.
     """
 
     seed: int = 0
@@ -96,11 +102,11 @@ class EMConfig:
             raise ValueError(f"Unknown assignment mode: {self.assignment_mode!r}")
         # `None` would seed the draw from OS entropy, and one input would stop giving one answer; the draw's generator
         # refuses a negative seed
-        _check_integer("EMConfig.seed", self.seed, 0)
+        _check_integer("EMConfig.seed", self.seed, 0, _UINT64_MAX)
         # the EM takes at least one accelerated step of three EM steps, so a budget below one would not be what runs
-        _check_integer("EMConfig.iterations", self.iterations, 1)
-        # 0 is every core; a negative count would be read as 0
-        _check_integer("EMConfig.n_threads", self.n_threads, 0)
+        _check_integer("EMConfig.iterations", self.iterations, 1, _INT_MAX)
+        # 0 is every available core; a negative count would be read as 0
+        _check_integer("EMConfig.n_threads", self.n_threads, 0, _INT_MAX)
         # 0 runs the whole budget, as no change falls below it; NaN or a negative threshold would too, silently, and
         # infinity would stop at the first step
         delta = self.convergence_delta
@@ -251,33 +257,22 @@ class BamScanConfig:
             raise TypeError(
                 f"BamScanConfig.spill_dir must be a path or None; got {self.spill_dir!r}."
             )
-        if self.total_threads < 0:
-            raise ValueError(f"BamScanConfig.total_threads must be >= 0; got {self.total_threads}.")
-        if self.bgzf_threads is not None and self.bgzf_threads < 0:
-            raise ValueError(
-                f"BamScanConfig.bgzf_threads must be >= 0 or None; got {self.bgzf_threads}."
-            )
-        if self.fragments_per_chunk < 1:
-            raise ValueError(
-                f"BamScanConfig.fragments_per_chunk must be >= 1; got {self.fragments_per_chunk}."
-            )
-        if self.read_name_batch_size < 1:
-            raise ValueError(
-                f"BamScanConfig.read_name_batch_size must be >= 1; got {self.read_name_batch_size}."
-            )
+        _check_integer("BamScanConfig.total_threads", self.total_threads, 0, _INT_MAX)
+        if self.bgzf_threads is not None:
+            _check_integer("BamScanConfig.bgzf_threads", self.bgzf_threads, 0, _INT_MAX)
+        _check_integer("BamScanConfig.fragments_per_chunk", self.fragments_per_chunk, 1, _INT_MAX)
+        _check_integer("BamScanConfig.read_name_batch_size", self.read_name_batch_size, 1, _INT_MAX)
         if self.buffer_size_bytes < 0:
             raise ValueError(
                 f"BamScanConfig.buffer_size_bytes must be >= 0; got {self.buffer_size_bytes}."
             )
-        if self.intron_overhang_tolerance < 0:
-            raise ValueError(
-                f"BamScanConfig.intron_overhang_tolerance must be >= 0; "
-                f"got {self.intron_overhang_tolerance}."
-            )
+        _check_integer(
+            "BamScanConfig.intron_overhang_tolerance", self.intron_overhang_tolerance, 0, _INT_MAX
+        )
         # the router's progress log divides by it
         _check_integer("BamScanConfig.log_every", self.log_every, 1)
         # it gates every fragment's length and sizes the pool histograms: at 0 every fragment would drop as too long
-        _check_integer("BamScanConfig.max_frag_length", self.max_frag_length, 1)
+        _check_integer("BamScanConfig.max_frag_length", self.max_frag_length, 1, _INT_MAX)
         # the scanner's tag modes; anything else is refused here rather than reinterpreted by the scanner
         tags = self.sj_strand_tag
         if isinstance(tags, (list, tuple)) and not all(isinstance(t, str) for t in tags):
@@ -310,9 +305,16 @@ class BamScanConfig:
 
     def resolved_total_threads(self) -> int:
         """Return the concrete total scan thread budget."""
-        if self.total_threads == 0:
-            return os.cpu_count() or 1
-        return self.total_threads
+        if self.total_threads:
+            return self.total_threads
+        # Slurm may expose the entire host to cpu_count() while binding a
+        # job to a few CPUs. Match the native solver's per-call resolution.
+        if hasattr(os, "sched_getaffinity"):
+            try:
+                return len(os.sched_getaffinity(0)) or 1
+            except OSError:
+                pass
+        return os.cpu_count() or 1
 
     def resolved_scan_threads(self) -> tuple[int, int]:
         """Return ``(scan_worker_threads, bgzf_threads)`` within the budget.
@@ -380,7 +382,7 @@ class CalibrationConfig:
     #: adding 2–3× less (a reading not repeated on the current landscape).
     calib_refit_iters: int = 3
 
-    #: The thread budget of ψ and of the capture reader's law (``0``, the default, is every core); ``--threads`` sets it
+    #: The thread budget of ψ and of the capture reader's law (``0``, the default, is every available core); ``--threads`` sets it
     #: beside the scan's and the EM's. Both are bit-identical at every count.
     n_threads: int = 0
 
@@ -403,20 +405,16 @@ class CalibrationConfig:
             raise ValueError(
                 f"unknown message_policy {self.message_policy!r} — expected one of {get_args(MessagePolicy)}"
             )
-        if self.n_threads < 0:
-            raise ValueError(f"CalibrationConfig.n_threads must be >= 0; got {self.n_threads}.")
+        _check_integer("CalibrationConfig.n_threads", self.n_threads, 0, _INT_MAX)
         if not (0.0 < float(self.intron_departure_prior) < 1.0):
             raise ValueError(
                 "CalibrationConfig.intron_departure_prior must be a probability strictly between 0 and 1; "
                 f"got {self.intron_departure_prior}."
             )
-        if self.calib_refit_iters < 0:
-            raise ValueError(
-                f"CalibrationConfig.calib_refit_iters must be >= 0; got {self.calib_refit_iters}."
-            )
-        if self.sweep_block_slots is not None and self.sweep_block_slots < 1:
-            raise ValueError(
-                f"CalibrationConfig.sweep_block_slots must be >= 1 or None; got {self.sweep_block_slots}."
+        _check_integer("CalibrationConfig.calib_refit_iters", self.calib_refit_iters, 0, _INT_MAX)
+        if self.sweep_block_slots is not None:
+            _check_integer(
+                "CalibrationConfig.sweep_block_slots", self.sweep_block_slots, 1, _INT_MAX
             )
         if not (float(self.sweep_logodds_window) > 0.0):
             raise ValueError(

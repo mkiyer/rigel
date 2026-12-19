@@ -7,6 +7,9 @@
 
 #include <condition_variable>
 #include <cstdint>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 #include <exception>
 #include <functional>
 #include <mutex>
@@ -18,9 +21,17 @@
 
 namespace rigel {
 
-// A thread budget as the configs name it: a positive count, or 0 for every core.
+// A positive count is explicit. Resolve zero on the calling thread each time:
+// a scheduler can restrict a job to a subset of the host's logical CPUs.
 inline int thread_budget(int n_threads) {
     if (n_threads > 0) return n_threads;
+#if defined(__linux__)
+    cpu_set_t allowed;
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {
+        const int count = CPU_COUNT(&allowed);
+        if (count > 0) return count;
+    }
+#endif
     const int hw = static_cast<int>(std::thread::hardware_concurrency());
     return hw > 0 ? hw : 1;
 }

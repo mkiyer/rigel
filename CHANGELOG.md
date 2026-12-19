@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Parallel scans now reproduce the serial calibration sums for the same BAM. Earlier versions could assign
   near-tied isoforms differently when worker scheduling alone changed (#34). The solver can still be sensitive
   to changes in the input ordering or build. Regenerate scan caches before comparing versions.
+- Automatic thread budgets respect Linux CPU affinity. Out-of-range integer settings fail before scanning.
+  Calibration uses reentrant gamma calls, checks its integration grid and joins workers at each sweep.
+  Posterior assignment now uses standard atomics. Uncaptured runs no longer price capture shares when
+  computing masked effective lengths (#148).
 
 ## [0.8.3] - 2026-12-15
 

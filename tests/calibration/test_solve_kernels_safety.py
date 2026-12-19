@@ -628,6 +628,40 @@ def _valid_psi_solve_kwargs(m: int = 4, K: int = 11):
     }
 
 
+@pytest.mark.parametrize(
+    "solve,valid",
+    [(psi_solve, _valid_psi_solve_kwargs), (solve_blocks, _valid_solve_blocks_kwargs)],
+)
+@pytest.mark.parametrize("scale", [1.0, 1e-14])
+def test_solver_spacing_rejects_unequal_logodds_cells(solve, valid, scale):
+    kw = valid()
+    grid = kw["lam"].copy() * scale
+    grid[1] += 0.25 * scale
+    assert np.all(np.diff(grid) > 0)
+    kw["lam"] = grid
+    with pytest.raises(ValueError, match="evenly spaced"):
+        solve(**kw)
+
+
+def test_solver_spacing_allows_irregular_delivered_profile():
+    """Only the integration grid must have constant spacing. The level profile supports arbitrary knots."""
+    kw = _valid_psi_solve_kwargs(K=101)
+    u = np.linspace(-1.0, 1.0, 101)
+    kw.update(
+        cube_slot=np.array([0], np.int64),
+        cube_pos=np.zeros((1, 101)),
+        cube_neg=np.zeros((1, 101)),
+        cube_has_pos=np.array([True]),
+        cube_has_neg=np.array([False]),
+        cube_u=4.0 * (u + u**3),
+        cube_total=np.array([10.0]),
+        cube_opportunity=np.array([40.0]),
+        cube_rho=np.array([0.2]),
+    )
+    psi_solve(**kw)
+    assert np.all(np.isfinite(kw["out_fg"]))
+
+
 def test_psi_solve_refuses_invalid_slots_shapes_and_grids():
     psi_solve(**_valid_psi_solve_kwargs())
 
@@ -849,3 +883,49 @@ def test_broad_flux_preserves_a_peak_narrower_than_a_grid_cell():
     logged = logsumexp(count * (x - np.expm1(x)) - 0.5 * (t * step / sigma) ** 2, axis=1)
     expected = np.maximum.accumulate(logged) - logged.max()
     np.testing.assert_allclose(R.flux_level(grid, count, rate, 1.0, sigma**2), expected, atol=1e-10)
+
+
+def test_completed_parallel_sweep_leaves_no_workers_for_a_fork():
+    """An idle static pool would strand a future child at its first barrier.
+
+    Warm the solver, fork once, and repeat *the same* thread count. Isolate
+    both the parent and child so a regression has a finite timeout.
+    """
+    import inspect
+    import os
+    import subprocess
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("uses Linux task counts to verify the parent is single-threaded")
+    source = inspect.getsource(_valid_psi_solve_kwargs)
+    program = (
+        """
+import os
+import time
+import numpy as np
+from rigel._solve_impl import psi_solve
+"""
+        + source
+        + """
+args = _valid_psi_solve_kwargs()
+args["n_threads"] = 3
+psi_solve(**args)
+expected = args["out_fg"].copy()
+assert np.isfinite(expected).all()
+for _ in range(100):
+    if len(os.listdir("/proc/self/task")) == 1:
+        break
+    time.sleep(0.01)
+else:
+    raise AssertionError("background workers survived a completed sweep")
+child = os.fork()
+if child == 0:
+    args["out_fg"][:] = np.nan
+    psi_solve(**args)
+    os._exit(int(not np.array_equal(args["out_fg"],expected)))
+assert os.waitstatus_to_exitcode(os.waitpid(child,0)[1]) == 0
+"""
+    )
+    env = dict(os.environ, OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", OMP_NUM_THREADS="1")
+    subprocess.run([sys.executable, "-c", program], check=True, env=env, timeout=20)

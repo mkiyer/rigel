@@ -16,7 +16,19 @@
 #include "constants.h"
 #include "fast_exp.h"
 
+// Some Apple SDKs export lgamma_r without declaring it in the default math headers.
+#if defined(__APPLE__)
+extern "C" double lgamma_r(double, int*);
+#endif
+
 namespace transfer_rows {
+
+// std::lgamma can store its sign in process-wide signgam. The capture and transfer workers call this
+// concurrently. Keep the unused sign local even for the positive arguments used by these likelihoods.
+inline double log_gamma(double x) {
+    int sign;
+    return ::lgamma_r(x, &sign);
+}
 
 // A row whose spread across the λ lattice (`ptp`) is at most this is flat: it says nothing about the composition, so
 // it is neither claimed, transported nor summed. Chosen, not derived.
@@ -140,19 +152,19 @@ inline double log_negbinom(double g, double mu, double size) {
         const double dr = count_deviance(size, -d, log1p_ratio(g, size) - log1p_ratio(mu, size));
         return log_pois_scale - 0.5 * log1p_ratio(g, size) + stirling_error(g + size) - stirling_error(size) - dg - dr;
     }
-    if (std::isinf(size)) return g * std::log(mu) - mu - std::lgamma(g + 1.0);
+    if (std::isinf(size)) return g * std::log(mu) - mu - log_gamma(g + 1.0);
     if (size >= 12.0 && g <= 0.1 * size) {
         const double delta = lgamma_diff_shifted(size, g);
         const double g_term = mu <= size ? g * (std::log(mu) - std::log1p(mu / size))
                                          : g * (std::log(size) - std::log1p(size / mu));
-        return delta - std::lgamma(g + 1.0) - r_times_log1p_ratio(size, mu) + g_term;
+        return delta - log_gamma(g + 1.0) - r_times_log1p_ratio(size, mu) + g_term;
     }
     if (g + 1.0 >= 12.0 && std::fabs(size - 1.0) <= 0.1 * (g + 1.0)) {
         const double delta = lgamma_diff_shifted(g + 1.0, size - 1.0);
-        return delta + (size - 1.0) * std::log(g + 1.0) - std::lgamma(size)
+        return delta + (size - 1.0) * std::log(g + 1.0) - log_gamma(size)
             - r_times_log1p_ratio(size, mu) - g * log1p_ratio(size, mu);
     }
-    return std::lgamma(g + size) - std::lgamma(size) - std::lgamma(g + 1.0)
+    return log_gamma(g + size) - log_gamma(size) - log_gamma(g + 1.0)
         - r_times_log1p_ratio(size, mu) - g * log1p_ratio(size, mu);
 }
 
