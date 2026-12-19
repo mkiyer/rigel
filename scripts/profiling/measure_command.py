@@ -60,7 +60,12 @@ def process_tree(root: int, allowed: set[int]) -> tuple[int, int, int, bool]:
                 pages += int(stats[1])
             for task in (proc / "task").iterdir():
                 try:
-                    widened |= not os.sched_getaffinity(int(task.name)) <= allowed
+                    # A disappearing task can be listed as 0. Passing 0 to
+                    # sched_getaffinity would sample our own observer thread.
+                    tid = int(task.name)
+                    if tid == 0:
+                        continue
+                    widened |= not os.sched_getaffinity(tid) <= allowed
                     threads += 1
                     pending.extend(map(int, (task / "children").read_text().split()))
                 except (FileNotFoundError, ProcessLookupError):

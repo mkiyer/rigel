@@ -113,6 +113,29 @@ def test_live_tree_includes_child_and_checks_affinity():
             child.communicate("\n", timeout=10)
 
 
+def test_transient_task_zero_never_samples_observer(monkeypatch):
+    sample = runpy.run_path(str(DRIVER))["process_tree"]
+    pid = os.getpid()
+    tasks = Path("/proc", str(pid), "task")
+    iterdir = Path.iterdir
+    affinity = os.sched_getaffinity
+    allowed = affinity(0)
+
+    def with_departing_thread(path):
+        if path == tasks:
+            yield path / "0"
+        yield from iterdir(path)
+
+    def require_measured_task(tid):
+        assert tid > 0, "TID 0 would measure the observer itself"
+        return affinity(tid)
+
+    monkeypatch.setattr(Path, "iterdir", with_departing_thread)
+    monkeypatch.setattr(os, "sched_getaffinity", require_measured_task)
+    assert sample(pid, allowed)[2] > 0
+    assert sample(pid, set())[3] is True
+
+
 def test_invalid_inputs_fail_before_command(tmp_path):
     report = tmp_path / "run.json"
     marker = tmp_path / "started"
