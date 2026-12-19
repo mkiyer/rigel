@@ -1,8 +1,8 @@
-"""Stress-test a name-collated BAM by shuffling whole templates within bounded blocks.
+"""Stress-test a name-collated BAM with one contiguous run per query name.
 
-The library stays fixed. Supply a BAM
-with one contiguous run per unique query name. Alignment order, secondary and
-supplementary records, and filtered mates within each template are preserved.
+Shuffle whole templates in bounded blocks, records within templates, or both.
+The default preserves alignment order within each template. Every mode retains
+secondary, supplementary and filtered records.
 """
 
 from __future__ import annotations
@@ -19,20 +19,29 @@ from pathlib import Path
 
 import pysam
 
+_MODES = ("templates", "records", "both")
+
 
 def _digest(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def permute_bam(source: Path, output: Path, *, seed: int, block_size: int = 32768) -> dict:
+def permute_bam(
+    source: Path, output: Path, *, seed: int, block_size: int = 32768, shuffle: str = "templates"
+) -> dict:
     """Write a new BAM and return a receipt giving the intervention and its size."""
+    if shuffle not in _MODES:
+        raise ValueError(f"Unknown shuffle mode {shuffle!r}")
     if block_size < 2:
         raise ValueError("Use at least two templates per block")
     if output.exists():
         raise FileExistsError(output)
+    # Draw in input order on separate streams. A combined run applies the
+    # very same permutations as the two individual interventions.
     rng = random.Random(seed)
-    n_records = n_templates = moved = 0
+    record_rng = random.Random(f"records:{seed}")
+    n_records = n_templates = moved = records_moved = 0
     previous = None
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         path = Path(tmp) / "permuted.bam"
@@ -44,9 +53,17 @@ def permute_bam(source: Path, output: Path, *, seed: int, block_size: int = 3276
             with pysam.AlignmentFile(path, "wb", header=header) as dst:
                 runs = groupby(src, attrgetter("query_name"))
                 groups = ((name, list(records)) for name, records in runs)
-                while block := list(islice(groups, block_size)):
+                size = 1 if shuffle == "records" else block_size
+                while block := list(islice(groups, size)):
+                    if shuffle != "templates":
+                        for _, records in block:
+                            positions = list(range(len(records)))
+                            record_rng.shuffle(positions)
+                            records_moved += sum(i != j for i, j in enumerate(positions))
+                            records[:] = [records[i] for i in positions]
                     order = list(range(len(block)))
-                    rng.shuffle(order)
+                    if shuffle != "records":
+                        rng.shuffle(order)
                     for target, origin in enumerate(order):
                         name, records = block[origin]
                         if not name or name == previous:
@@ -57,9 +74,13 @@ def permute_bam(source: Path, output: Path, *, seed: int, block_size: int = 3276
                         n_records += len(records)
                         for record in records:
                             dst.write(record)
-        if not moved:
+        if shuffle != "records" and not moved:
             raise ValueError("No template moved. Try a different seed or larger block")
+        if shuffle != "templates" and not records_moved:
+            raise ValueError("No record moved within a template. Check the input and seed")
         receipt = {
+            "shuffle": shuffle,
+            "records_moved_within_template": records_moved,
             "source": str(source),
             "source_sha256": _digest(source),
             "output": str(output),
@@ -81,6 +102,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--block-size", type=int, default=32768)
+    parser.add_argument("--shuffle", choices=_MODES, default="templates")
     args = parser.parse_args()
     print(json.dumps(permute_bam(**vars(args)), sort_keys=True))
 

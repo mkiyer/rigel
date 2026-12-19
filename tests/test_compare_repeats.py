@@ -285,3 +285,67 @@ def test_no_locus_profile_when_no_locus_was_fitted(tmp_path):
     report = repeat.compare(*dirs)
     assert report["stops"] is None
     assert report["counts"]["transcript"]["l1"] == 0
+
+
+def _complete_output(path):
+    _edit(path, "quant", "count_spliced", [1.0, 0.0, 0.0])
+    _edit(path, "gene_quant", "count_spliced", [1.0, 0.0])
+    for stem in ["fragment_lengths", "calibration_track"]:
+        pd.DataFrame({"n": [1]}).to_feather(path / f"{stem}.feather")
+    marker = path / "summary.json"
+    summary = json.loads(marker.read_text())
+    summary["fragment_stats"] = {
+        "total": 5,
+        "with_annotated_sj": 1,
+        "splice": {"spliced_annotated": 1, "unspliced": 3, "spliced_implicit": 1},
+    }
+    summary["timestamp"] = path.name
+    marker.write_text(json.dumps(summary))
+    return path
+
+
+def test_gate_detects_changed_splicing_even_when_all_total_counts_are_fixed(tmp_path, capsys):
+    first, second = [_complete_output(_run(tmp_path / name)) for name in ("first", "second")]
+    args = [str(first), str(second)]
+    # Timing profiles and timestamps may differ.
+    _edit(second, "locus_stats", "seconds", [5.0])
+    assert repeat.main([*args, "--check-output"]) == 0
+    capsys.readouterr()
+    _edit(second, "quant", "count_spliced", [0.0, 0.0, 0.0])
+    _edit(second, "gene_quant", "count_spliced", [0.0, 0.0])
+    assert repeat.main([*args, "--check-output"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert not any(r["changed"] for r in report["counts"].values())
+    assert set(report["output"]["changed_tables"]) == {"quant", "gene_quant"}
+    assert report["output"]["changed_sections"] == []
+
+
+def test_gate_checks_scan_census_and_requires_complete_tables(tmp_path, capsys):
+    first, second = [_complete_output(_run(tmp_path / name)) for name in ("first", "second")]
+    args = [str(first), str(second), "--check-output"]
+    marker = second / "summary.json"
+    summary = json.loads(marker.read_text())
+    counts = summary["fragment_stats"]
+    counts["splice"].update(spliced_annotated=2, spliced_implicit=0)
+    counts["with_annotated_sj"] = 2
+    marker.write_text(json.dumps(summary))
+    assert repeat.main(args) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["output"] == {"changed_tables": [], "changed_sections": ["fragment_stats"]}
+    for root in [first, second]:
+        (root / "calibration_track.feather").unlink()
+    with pytest.raises(SystemExit) as err:
+        repeat.main(args)
+    assert err.value.code == 2
+
+
+@pytest.mark.parametrize("field", ["with_annotated_sj", "total"])
+def test_invalid_census_is_not_accepted_even_in_matching_files(tmp_path, field):
+    a, b = [_complete_output(_run(tmp_path / name)) for name in ("a", "b")]
+    for run in (a, b):
+        marker = run / "summary.json"
+        data = json.loads(marker.read_text())
+        data["fragment_stats"][field] += 1
+        marker.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="Invalid splice census"):
+        repeat.compare(a, b, check_output=True)

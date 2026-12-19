@@ -117,7 +117,18 @@ with one group per template. Keep its source digest and move complete groups wit
 
     python scripts/design/permute_bam.py "$bam" "$new_bam" --seed 10983 > permutation.json
 
-Run the same settings on both files. Compare all six tables as above. The scanner accumulates
+Repeat with `--shuffle records` to test another collation of the same alignments, then with
+`--shuffle both` to vary both orders together. Keep a separate BAM and receipt for each. Compare
+each quantification with its original using the same settings and binary.
+
+    python scripts/design/compare_repeats.py "$first" "$permuted" --check-output
+
+This checks every byte in all six scientific tables and compares summary measurements, including
+the splice census. The solver profile is excluded because it contains timings. Counts alone can
+agree while a tied hit changes an observed junction to an implied splice. Also inspect
+`settings_changed` when varying the thread budget with `--allow-setting-changes`.
+
+The scanner accumulates
 the binary64 weights in units of 2⁻⁸⁴ and rounds once per object. This covers every deposit
 because a length fits an int32 and at most two objects share a slice. The solver orders units
 by their numerical inputs. With a fixed seed, identical units may exchange sampled winners

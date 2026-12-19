@@ -128,7 +128,11 @@ The JSON report compares transcript, gene and nascent counts by ID and records l
 changes. Enable `--emit-locus-stats` when running Rigel to include solver stops. Use
 `--check-counts` or `--check-priors` for exact regression checks. The command exits with status 1
 if a requested comparison differs. Use `--allow-setting-changes` to compare thread budgets and check
-the list of changed settings. Both directories are read under shared locks. A zero-locus run can omit
+the list of changed settings. For a stricter test use `--check-output`. It compares the six non-profile
+Feather files byte for byte and checks the scientific sections in `summary.json`, including the splice
+census. It excludes run metadata (time, command, configuration, its digest and the software version).
+A change in serialization can therefore fail this check even if counts agree. The comparison holds
+shared locks on both runs. A zero-locus run can omit
 the profiling table. Record the inputs and executable hashes separately (see `docs/TESTING.md` §0).
 
 For a template-order stress test, start with one run per query name in a collated BAM.
@@ -138,9 +142,13 @@ Shuffle those runs using a fixed seed. The receipt includes the number of groups
 python scripts/design/permute_bam.py "$bam" "$new_bam" --seed 10983 > permutation.json
 ```
 
-Use a new output path. The default block size is 32,768 templates. Every template stays
-in its original block, with all its alignments in order. Keep quantification settings fixed
-and compare the six scientific tables. Shuffles of one library share the same observations.
+Use a new output path. By default every template stays in its original block of up to 32,768
+templates with all its alignments in order. Use `--shuffle records` to reorder records within each
+template while keeping template order fixed. Use `--shuffle both` to combine the two interventions.
+Given the same seed and block size, each permutation is the same on its own and in combination.
+The receipt counts records that moved within their own template by position, including exchanges of
+identical copies. Keep quantification settings fixed and use `--check-output` to compare each run
+to the original. These are repeated measurements of one library.
 
 ## Comparing tools on simulated FASTQs
 

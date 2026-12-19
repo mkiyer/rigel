@@ -8,6 +8,7 @@ do not establish identity. The report measures repeatability, not accuracy.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -15,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from rigel.outputs import SUMMARY_SCHEMA_VERSION, shared_lock
+from rigel import outputs
 
 # These arguments describe file locations, not the numerical settings.
 _PATHS = {"output_dir", "tmpdir", "bam_file", "index_dir", "annotated_bam"}
@@ -51,7 +52,7 @@ def _table(path: Path, key: str, fields: list[str]) -> pd.DataFrame:
 
 def _load(directory: Path) -> tuple[dict, dict, dict[str, pd.DataFrame]]:
     summary = json.loads((directory / "summary.json").read_text())
-    if summary["schema_version"] != SUMMARY_SCHEMA_VERSION:
+    if summary["schema_version"] != outputs.SUMMARY_SCHEMA_VERSION:
         raise ValueError("Unsupported summary schema")
     pairs = summary["read_pairs"]["total"]
     if type(pairs) is not int or pairs < 0:
@@ -120,8 +121,59 @@ def _movement(delta: pd.Series) -> dict:
     }
 
 
+# Version and command are reported separately. The configuration digest
+# changes with a thread or path setting even when the estimates are identical.
+_RUN_METADATA = {"timestamp", "rigel_version", "command", "configuration", "config_sha256"}
+
+
+def _scientific_sections(summary: dict) -> dict[str, str]:
+    fragments = summary["fragment_stats"]
+    splice = fragments["splice"]
+    counts = [splice[k] for k in ("unspliced", "spliced_annotated", "spliced_implicit")]
+    census = (*counts, fragments["total"], fragments["with_annotated_sj"])
+    if (
+        any(type(v) is not int or v < 0 for v in census)
+        or fragments["total"] > summary["read_pairs"]["total"]
+        or sum(counts) != fragments["total"]
+        or splice["spliced_annotated"] != fragments["with_annotated_sj"]
+    ):
+        raise ValueError("Invalid splice census")
+    return {
+        k: json.dumps(v, sort_keys=True, allow_nan=False)
+        for k, v in summary.items()
+        if k not in _RUN_METADATA
+    }
+
+
+def _digest(directory: Path, name: str) -> bytes:
+    path = outputs.table_path(directory, name)
+    if path.stat().st_size == 0:
+        raise ValueError(f"Empty table {path.name}")
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").digest()
+
+
+def _output_changes(first: Path, second: Path, left: dict, right: dict) -> dict:
+    """Compare while both shared locks are held. Only the profile contains timings."""
+    a = _scientific_sections(left)
+    b = _scientific_sections(right)
+    return {
+        "changed_sections": sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k)),
+        "changed_tables": [
+            name
+            for name in outputs.TABLES
+            if name != outputs.LOCUS_STATS and _digest(first, name) != _digest(second, name)
+        ],
+    }
+
+
 def compare(
-    first: Path, second: Path, *, top: int = 10, allow_setting_changes: bool = False
+    first: Path,
+    second: Path,
+    *,
+    top: int = 10,
+    allow_setting_changes: bool = False,
+    check_output: bool = False,
 ) -> dict:
     """Use identifiers for alignment. Never infer missing labels or round fractional counts."""
     if top < 0:
@@ -130,9 +182,10 @@ def compare(
         raise ValueError("Supply two distinct output directories")
     # Hold the same shared locks as a Rigel reader. Materialize both snapshots
     # before comparing, so no read mixes two output generations.
-    with shared_lock(first), shared_lock(second):
+    with outputs.shared_lock(first), outputs.shared_lock(second):
         left, a, x = _load(first)
         right, b, y = _load(second)
+        changes = _output_changes(first, second, left, right) if check_output else None
     if left["read_pairs"]["total"] != right["read_pairs"]["total"]:
         raise ValueError("Input pair totals differ")
     settings = sorted(
@@ -226,6 +279,7 @@ def compare(
         "genes_changing_reported_locus": int(x["gene"]["locus_id"].ne(y["gene"]["locus_id"]).sum()),
         "counts": counts,
         "largest_transcript_changes": examples,
+        **({"output": changes} if check_output else {}),
     }
 
 
@@ -249,14 +303,25 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Exit 1 on any DNA or RNA locus prior difference",
     )
+    parser.add_argument(
+        "--check-output",
+        action="store_true",
+        help="Require byte-identical non-profile Feather tables and identical scientific summary fields",
+    )
     args = parser.parse_args(argv)
     try:
         result = compare(
-            args.first, args.second, top=args.top, allow_setting_changes=args.allow_setting_changes
+            args.first,
+            args.second,
+            top=args.top,
+            allow_setting_changes=args.allow_setting_changes,
+            check_output=args.check_output,
         )
     except (KeyError, OSError, TypeError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2, allow_nan=False))
+    if args.check_output and any(result["output"].values()):
+        return 1
     if args.check_counts and any(v["changed"] for v in result["counts"].values()):
         return 1
     return int(args.check_priors and result["loci_with_changed_priors"] != 0)

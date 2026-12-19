@@ -68,3 +68,58 @@ def test_no_unperturbed_file_is_published(tmp_path):
     with pytest.raises(ValueError, match="No template moved"):
         permute_bam(source, output, seed=3)
     assert not output.exists()
+
+
+@pytest.mark.parametrize("shuffle", ["records", "both"])
+def test_can_reorder_hits_independently_of_template_groups(tmp_path, shuffle):
+    src = tmp_path / "input.bam"
+    _input(src, 51)
+    original = _runs(src)
+    template_path = tmp_path / "templates.bam"
+    permute_bam(src, template_path, seed=538, block_size=11)
+    new = tmp_path / "new.bam"
+    info = permute_bam(src, new, seed=538, block_size=11, shuffle=shuffle)
+    result = _runs(new)
+    template_order = original if shuffle == "records" else _runs(template_path)
+    assert [r[0] for r in result] == [r[0] for r in template_order]
+    assert info["moved"] == sum(a[0] != b[0] for a, b in zip(result, original, strict=True))
+    baseline = dict(original)
+    assert len(result) == len(baseline)
+    assert all(sorted(group) == sorted(baseline[name]) for name, group in result)
+    assert info["shuffle"] == shuffle
+    assert (
+        info["records_moved_within_template"]
+        == sum(a != b for name, group in result for a, b in zip(group, baseline[name], strict=True))
+        > 0
+    )
+
+    # Reordering templates must not consume the within-template random stream.
+    other = tmp_path / "records.bam"
+    permute_bam(src, other, seed=538, shuffle="records")
+    assert dict(result) == dict(_runs(other))
+
+
+def test_single_template_requires_a_real_intervention(tmp_path):
+    src = tmp_path / "input.bam"
+    _input(src, 1)
+    output = tmp_path / "new.bam"
+    with pytest.raises(ValueError, match="shuffle"):
+        permute_bam(src, output, seed=3, shuffle="typo")
+    with pytest.raises(ValueError, match="No template moved"):
+        permute_bam(src, output, seed=3, shuffle="both")
+    assert not output.exists()
+    info = permute_bam(src, output, seed=3, shuffle="records")
+    assert info["moved"] == 0 and info["records_moved_within_template"] > 0
+
+
+def test_reordering_cannot_move_a_single_record(tmp_path):
+    src = tmp_path / "single.bam"
+    with pysam.AlignmentFile(src, "wb", header={"SQ": [{"SN": "chr1", "LN": 100}]}) as stream:
+        record = pysam.AlignedSegment()
+        record.query_name = "only"
+        record.flag = 4
+        stream.write(record)
+    output = tmp_path / "new.bam"
+    with pytest.raises(ValueError, match="No record moved"):
+        permute_bam(src, output, seed=7, shuffle="records")
+    assert not output.exists()
