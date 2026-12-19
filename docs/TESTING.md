@@ -128,11 +128,41 @@ the splice census. The solver profile is excluded because it contains timings. C
 agree while a tied hit changes an observed junction to an implied splice. Also inspect
 `settings_changed` when varying the thread budget with `--allow-setting-changes`.
 
-The scanner accumulates
-the binary64 weights in units of 2⁻⁸⁴ and rounds once per object. This covers every deposit
+In the 0.9 development line the scanner accumulates the binary64 weights in units of 2⁻⁸⁴ and rounds once per object. This covers every deposit
 because a length fits an int32 and at most two objects share a slice. The solver orders units
 by their numerical inputs. With a fixed seed, identical units may exchange sampled winners
 while preserving counts. Keep the inputs, reference, binary and architecture fixed.
+
+### Candidate validation
+
+Use a fresh build and a separate output root for each revision. Record the commit, dirty
+diff if any, package and input digests, command lines and the actual CPU allocation. Use
+a clean working tree for the release comparison. Pin numeric library thread counts.
+Run the suite with warnings as errors, exercise the installed wheel outside the checkout,
+and run `scripts/design/preflight.py --full` against caches rebuilt for the same build.
+A green preflight verifies dependencies and cache identity. It does not score the panels.
+
+* **0.8.4.** On each original BAM compare all six non-timing tables against one-thread
+  0.8.3 at the same seed and settings. Include the ladder, the STAR alignments, repeated
+  libraries and a deep whole-genome run. Exercise shared reads, conflicting writers and
+  interrupted publication from separate hosts on the actual storage mounts. A process-local
+  lock test alone cannot establish correctness on a shared filesystem.
+* **0.9.** First check order sensitivity within a single build as above. Then compare
+  versions on fixed inputs using truth. Report gene and transcript error by stratum.
+  For VBEM compare stopping reasons and a longer iteration budget. For experimental MAP,
+  report uncertified fits, objective gaps and any pruning separately. A small objective
+  gap gives no bound on count error. Compare the matched controls with and without capture.
+* **Other tools.** Shuffle paired FASTQs together and mask simulated source labels.
+  Reuse these exact reads and the same transcript models for each method. Report the
+  alignment and quantification costs separately and together, and keep tool-specific
+  defaults and strand settings in the run record. Keep all truth targets when reporting
+  total error. Report missing targets and groups with identical spliced sequences separately.
+  See the worked examples in [scripts/README.md](../scripts/README.md).
+
+For a held-out comparison, specify the primary endpoint, direction, margin and unit of
+resampling before reading results. Freeze the candidate and scoring scripts with the settings.
+Keep failed fits in the record. Changes prompted by a held-out result need independent data
+for confirmation.
 
 ## 0a. The test chromosome — where the message policy is developed
 

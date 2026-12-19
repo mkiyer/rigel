@@ -1172,7 +1172,7 @@ rigel quant \
     --seed    42
 ```
 
-### Fully reproducible run, with TSV tables
+### Repeating a run with TSV tables
 
 ```bash
 rigel quant --bam sample.bam --index index/ -o results/ --threads 1 --tsv
@@ -1180,11 +1180,13 @@ rigel quant --config results/config.yaml      # rerun later from the emitted con
 rigel export results/ --format tsv            # or convert existing Feather outputs afterward
 ```
 
-The assignment's draw is seeded with a fixed default (`--seed` picks another draw), and `--threads 1`
-makes the output bit-reproducible. With more threads the BAM scan's workers take batches in whatever
-order they finish, which moves the last bits of the scan's sums from run to run and can move fragments
-between isoforms that share them; use `--threads 1` where two runs must match bit for bit. The locus EM
-itself gives the same answer at any thread count.
+Fix the seed, index, BAM, build and solver settings for a repeat. The default seed is fixed.
+In 0.8.3 use one thread to keep the scanner's addition order stable. The 0.8.4 candidate
+preserves the serial order in parallel. The 0.9 development scanner sums the same deposits
+exactly, and the solver orders its inputs before drawing assignments. Test repeatability
+with `compare_repeats.py` as described in [TESTING.md](TESTING.md#repeatability-on-a-fixed-library).
+Timings and file paths can differ. Reordering indistinguishable reads can change the
+assignment of an individual read even when every count table agrees.
 
 ### Inspect read assignments
 
@@ -1209,7 +1211,29 @@ rigel quant --bam sample.bam --index index/ -o results/ --emit-locus-stats  # ->
 
 ---
 
-## Upgrade and migration (0.8.2 → 0.8.3)
+## Upgrade and migration
+
+### From 0.8.3 to the development builds
+
+- **Preserve completed runs.** Choose a fresh run directory and, when requested, a new annotated BAM
+  for each version. Keep the original BAM and seed. For comparisons across versions record the actual
+  thread count, assignment mode, solver and iteration budget. See [TESTING.md](TESTING.md) for checks.
+- **Index and summary.** The 0.8.4 candidate and 0.9 development builds retain index format 14
+  and summary schema 12. Existing format-14 indexes can be reused with unchanged inputs and options.
+  Regenerate scan caches and oracle partitions after a scanner change. Read optional fields by name.
+  A summary with no iteration-limit field predates that diagnostic.
+- **Numerical compatibility.** At fixed read order the 0.8.4 candidate targets the serial 0.8.3
+  estimate. The 0.9 scanner accumulates fractional weights exactly and revises splice handling.
+  The 0.9 solver sorts units within each locus and safeguards acceleration. Small floating-point
+  changes or a new interpretation of an alignment can change a split between weakly identified
+  isoforms. Compare both transcripts and genes.
+- **Defaults.** The 0.9 development CLI keeps `vbem`, 1,000 updates, `sample` and the `standard`
+  capture test. Use `--assignment-mode fractional --emit-locus-stats` when comparing estimators.
+  Treat `map-newton`, `map-sparse`, `--capture-gate robust` and `--rna-only-manifest` as experiments.
+  Optional group totals repeat on each member row. Sum the ordinary `count` column to recover
+  the library total for an annotated target set.
+
+### From 0.8.2 to 0.8.3
 
 - **Index format `13 → 14`:** `sj.feather` now stores junction microhomology metadata ([issue #117](https://github.com/mkiyer/rigel/issues/117)). Rebuild every index with `rigel index`. Build new format-14 indexes into **fresh versioned directories** rather than rebuilding in-place over a shared directory with active readers across NFS hosts.
 - **Summary schema `11 → 12`:** `summary.json` increments `schema_version` to `12`. Retain an older Rigel environment if you need to re-render HTML reports from archived schema-11 runs.
@@ -1218,6 +1242,9 @@ rigel quant --bam sample.bam --index index/ -o results/ --emit-locus-stats  # ->
   checks existing directories and acquires the lock **before loading the index**. Refused legacy directories
   remain untouched. `rigel report` and `rigel export` support read-only run directories (with or without
   `.rigel.lock`) when writing to a writable external `-o` destination. They refuse symlink and non-regular locks.
+
+### Running concurrent jobs and recovering interruptions
+
 - **Concurrent jobs.** Give each sample, job and array task a distinct `-o`. In 0.8.4 a conflicting command
   exits immediately with an error. If another job creates a new `quant` destination during index loading, the
   run also stops. A later rerun into a completed directory still replaces its results.
@@ -1464,7 +1491,7 @@ efficiencies read high (about `2×` high at a `3×` true fold in synthetic no-sc
 `φ_c` sits on its floor on full-depth VCaP (`background_size = captured_size = 1.405`) and within `0.1 %` of it at 10 %
 VCaP (`2.925` vs `2.924`), while remaining well above the floor on active cfRNA libraries (`1.15×–35.95×`). A relaxed
 dispersion floor (`φ_c ≥ φ_bg · ρ_bg / ρ_c`, which keeps the large-count log-likelihood-ratio slope nonnegative without
-enforcing global monotonicity at all opportunities) is tracked for 0.8.4.
+enforcing global monotonicity at all opportunities) remains under evaluation.
 
 **Within-gene effective-length dispersion (Bar 3).** On the within-gene measure from `ruler_vs_truth.py --scale`
 (`width_step = 1`), both `g00` controls keep exact `em_effective_length == effective_length` and three captured

@@ -20,9 +20,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ties in the sample. Neither report changes transcript boundaries (#87).
 - A read-level audit for paired real-library DNA titrations. `scripts/design/source_mass.py`
   checks a replay against the frozen output before recording assignments by source.
+- Experimental `--capture-gate robust` checks whether one conflicting genomic interval
+  dominates the capture test. It keeps the original signed gain and requires evidence of
+  elevation elsewhere. The standard gate remains the default (#132).
+- `shuffle_pairs.py --mask-names` replaces simulation labels with reproducible opaque names.
+  Linux profiling tools record CPU affinity, time and memory for each benchmark stage.
+  See `scripts/README.md` for the comparison protocol.
 
 ### Fixed
 
+- Coverage scoring for a long fragment now integrates only feasible starts. Wide
+  transcript coordinates stay intact. In `--sj-strand-tag auto`, a fragment without a
+  usable tag can train the strand model when all compatible junction paths agree (#80).
+- Weak strand evidence now gets the same treatment during calibration and transfer.
+  The reported strand estimate remains available (#22). The tilt integral uses a
+  bracketed solve for its window and anchors steep profiles at the high end (#134, #138).
+- Calibration refines concentrated conditional posteriors between the original grid
+  points. The original grid still determines the odds of the no-RNA hypothesis (#129).
+- Annotated BAMs retain the order of filtered records within each template. Rigel replaces
+  existing assignment tags and checks the final compressed write.
 - The scanner accumulates all five mass and inverse-length channels exactly and rounds once on
   export. Reordering templates or changing the thread count preserves those sums (#34).
   Last-bit changes from 0.8.4 are expected. Rebuild scan and oracle caches together.
@@ -36,7 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The EM solves a locus in a canonical order and returns annotations in input order. Permuting the
   same scored units preserves fitted counts and the sampled count tables for a fixed seed (#34).
   Sampled winners among identical units can trade places. The solver no longer stores a second matrix
-  of coverage weights for initialization (#39).
+  of coverage weights for initialization. The index shares its splice graph across stages.
+  Deferred fragments use compact columns, and workers score slices in parallel before
+  replaying assignments in a fixed order (#39).
 - SQUAREM leaves a component at the floor if the two plain EM steps took it there. A newly lost
   component can no longer lengthen the jump or regain mass from the extrapolation itself (#147).
 - The EM uses bounded S3 acceleration with a plain-step residual check. Solver profiles report
@@ -1528,7 +1546,7 @@ Initial development release.
 [0.6.4]: https://github.com/mkiyer/rigel/compare/v0.6.3...v0.6.4
 [0.7.0]: https://github.com/mkiyer/rigel/compare/v0.6.4...v0.7.0
 [0.7.1]: https://github.com/mkiyer/rigel/compare/v0.7.0...v0.7.1
-[Unreleased]: https://github.com/mkiyer/rigel/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/mkiyer/rigel/compare/v0.8.3...HEAD
 [0.8.0]: https://github.com/mkiyer/rigel/compare/v0.7.1...v0.8.0
 [0.8.1]: https://github.com/mkiyer/rigel/compare/v0.8.0...v0.8.1
 [0.8.2]: https://github.com/mkiyer/rigel/compare/v0.8.1...v0.8.2

@@ -1059,7 +1059,7 @@ while using zero magic literals.
 negative binomial fitted on the same merged rows (`ℓ_0 = max_{ρ, 0 ≤ φ ≤ φ_max} Σ_o ω_o log NB_int(k_o; ρ S_o, 1/φ)`).
 Write `W = Σ_o ω_o`, `δ_{0,o} = ℓ_{1,o} − ℓ_{0,o}`, `δ_{b,o} = ℓ_{1,o} − log A_o`, and restrict positive background-vs-mixture
 share evidence to elevated objects (`k_o > e^σ ρ S_o`): `δ_{b,elev,o} = δ_{b,o}` where elevated and `min(δ_{b,o}, 0)`
-otherwise. Two regimes are accepted iff all three conditions hold:
+otherwise. The standard gate accepts two regimes when all three conditions hold.
 
     Δℓ = Σ_o ω_o δ_{0,o} > 1.5 log max(W, 2)                                          (3-df Schwarz BIC)
     min( Z_Vuong, Z_elev ) > √(3 log max(W, 2)),     Z(δ) = Σ ω δ / √(Σ ω δ²)         (dual self-normalised Vuong)
@@ -1070,6 +1070,27 @@ by `√ω`. For a group of objects the bound becomes `√(Σ ω)` over that grou
 and refitting can change the scores of other objects. Assess their influence with leave-out checks (issue #121).
 `Z_elev` prevents a diffuse improvement over un-elevated counts from passing without sustained support on elevated
 objects. Otherwise every efficiency is exact `1`.
+
+**Experimental interval safeguard** (`--capture-gate robust`). The safeguard can act only
+after the signed gain and elevation tests pass and the ordinary `Z_Vuong` test fails.
+Use the fitted log-likelihood differences above. Before summing coincident likelihood rows,
+assign each object to its contiguous genic interval on its reference. A boundary inherits
+the interval of its genic flank. Define
+
+    Q   = Σ_o ω_o δ_{0,o}²
+    B_i = Σ_{o in i, δ_{0,o} < 0} ω_o δ_{0,o}²
+    R_i = Σ_{o outside i or δ_{0,o} ≥ 0} ω_o δ_{0,o}²
+
+Only one interval can have `B_i > Q/2`. Require its signed contribution to `Δℓ` to be
+negative. Limit its negative squared contribution to `R_i`. Keep every positive square
+and the full signed numerator. The revised statistic is `Δℓ / √(2 R_i)`. Form `R_i`
+directly to preserve precision. Reject a vanishing denominator. The revised statistic
+and `Z_elev` computed outside the interval must both clear the original library
+threshold. The measured-background requirement still applies.
+
+This test is a sensitivity analysis at fixed fitted parameters. Removing an interval and
+refitting can also move the other rows. The safeguard preserves each object's count and
+efficiency rule. It cannot generally distinguish dispersed copy-number variation from capture.
 
 *The object's reading* (`_read`). On every supported genic region and every supported boundary with a genic flank, an
 object inside the background's own spread (`k_o ≤ e^σ ρ S_o`) or with `S_o ≤ opportunity_floor` reads exact `1`.

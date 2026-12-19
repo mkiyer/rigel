@@ -194,14 +194,15 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-**The working-tree baseline is 5,519 passed, 0 failed, 0 skipped, 5,519 collected on x86-64** (full suite,
-2026-12-17, Armis2). At release, Ubuntu CI observed 5,332 passed, 0 failed, 0 skipped (2026-12-15).
+**The development checkout passed 6,037 tests with zero failures and zero skips** on x86-64
+(Armis2, 2026-12-19, `c2fdaa3e`, `-W error`). The 0.8.4 candidate passed 5,591 at `69a73500`.
+At the 0.8.3 release Ubuntu CI observed 5,332 passed, 0 failed, 0 skipped (2026-12-15).
 **On Apple Silicon the last recorded release run was 5,186 passed, 0 failed, 74 skipped, 5,260 collected**
 (full suite, 2026-12-15). The E-step's lane kernel exists only on x86,
 so `tests/test_em_lanes.py` runs its 72 width cases there and skips them on arm64; the other 2 skips are
-`tests/test_build_packaging.py`'s, which need CMake and Ninja on the PATH. The adaptive quadrature comparisons
-emit three SciPy roundoff warnings, and the simulator's sharded tests can add fork DeprecationWarnings when a thread is
-alive. Any failure, or any other skip count, is a regression.
+`tests/test_build_packaging.py`'s, which need CMake and Ninja on the PATH. Recheck the current suite on Apple Silicon before release.
+The package omits `.git`, `.github` and `CLAUDE.md`. Ten checks that read them skip in a
+source distribution. Treat unexpected skips, failures and new warnings as regressions.
 - Re-derive the count; never edit it by hand. Only adding or removing a test moves it.
 - A golden update (`--update-golden`) is where a regression gets laundered into "intended". Read the diff and check the
   truth-scored instruments first.

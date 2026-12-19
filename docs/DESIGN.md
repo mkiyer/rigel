@@ -1,7 +1,7 @@
 # DESIGN — what is built, and the rulings that constrain it
 
 **Purpose.** Rigel as the source builds it, in the order a run executes, with the standing rulings that bind each
-stage. Everything here is settled and is not re-litigated. §0 is the binding vocabulary, §0b the 0.8.0 scope. A
+stage. Everything here is settled and is not re-litigated. §0 is the binding vocabulary, §0b the release scope. A
 module's docstring is its manual; this document says what each part is for and which rules bind it. Not here:
 derivations (`EQUATIONS.md`), lessons (`TRAPS.md`), open problems and refusals (GitHub issues), the ranked next steps
 (`ROADMAP.md`), the panels and gates (`TESTING.md`), and history (git).
@@ -51,11 +51,11 @@ the direction. `deconvolve` is a different verb: gDNA is deconvolved off, RNA is
 
 ---
 
-## 0b. The 0.8.x scope
+## 0b. Release scope
 
-The version on disk is `0.8.2` (`pyproject.toml`, with unreleased changes on `main`). 0.8.x is a release line of the
-TOOL: validation sets its supported uses and limitations, its known failures are reported beside its gains, and a claim
-of robustness across inputs stays unsupported while a known instability persists (issue #1).
+The 0.8.4 candidate retains the 0.8.3 model. The 0.9 development line changes the scanner,
+the numerical treatment of calibration and the locus solver. See `pyproject.toml` for the build
+version. Validation determines supported uses. Report known failures beside gains (issue #1).
 Every open `release-blocker` issue is fixed before a release tag, and remaining limits ship stated in `MANUAL.md`
 (`ROADMAP.md`, Next).
 
@@ -213,6 +213,9 @@ The scan pairs mates itself, for any aligner, by geometry alone; STAR's HI is no
 - **Locations and candidates.** The records of one alignment (mate, reference, strand, leftmost position, CIGAR with
   M/=/X as one operation) are one location; every R1 location with every R2 location on one reference with opposite
   strands is a candidate hit, and a mate with no location leaves one-mate hits.
+- A duplicated alignment contributes all of its splice-strand observations. Contradictory
+  observations reject the hit. In `auto` mode an untagged pair can train the strand model
+  when every compatible annotated path agrees. Explicit tag selection disables this fallback.
 - **The pair rule** (`FragmentResolver::validate_pair`). The 5′ ends, soft clips walked back, face each other. The
   molecule spans both mates (a read trimmed at its 5′ end starts inside its molecule), and its length less every skip
   either mate observed lies in 1..`max_frag_length`. Failing that, one annotated transcript overlapping both mates and
@@ -283,11 +286,14 @@ object it crosses, sj included. No spliced fragment is ever contained, and no le
 
 - **The deposit weight is 1/opportunity**, never 1/length: model-free unconditionally at a boundary or sj, at a region
   only within `w ≤ ℓ`, so no region bank takes it (`TRAPS: a-cancellation-is-conditional-on-its-support`).
-- **Numbers and strands.** Each scan worker keeps integer counts locally. Workers record individual additions
-  to the five float64 banks and the scanner applies them in input order. A window of twice the worker count
-  bounds the number of completed batches awaiting replay. Empty batches also advance the sequence. Changing
-  the worker count thus preserves the serial sums for a fixed BAM. Everything is stored by GENOME strand (`kNStrandColumns`, + then −); sense is
-  derived, never stored; `align_strand` and `sj_strand` are independent.
+- **Numbers and strands.** Counts accumulate as integers. In 0.8.4 the scanner replays
+  floating-point additions in input order to reproduce the serial 0.8.3 sums. In 0.9,
+  `ScanSums` combines deposits from any worker in five channels. Each nonzero mass or
+  inverse opportunity lies in [2⁻³², 1]. A binary64 in this range is a multiple of 2⁻⁸⁴.
+  `ExactWeight` adds these multiples in two 64-bit words with carry, checks for overflow
+  at 2⁴⁴ units of mass and rounds once at export. This sums the already computed weights
+  exactly. It can change low bits relative to serial double addition. Counts by genome
+  strand use + then −. `align_strand` and `sj_strand` are independent.
 
 ### 3.5 Fragment length — one definition
 
@@ -323,9 +329,11 @@ of the records that carry NM — onto the payload, so a cached scan drains at it
   and feeding the drained fit back would prefer shorter, more-spliced paths in a loop that can run away.
 - **One tally path**: the drain re-enters `deposit` with the chosen placement and hypothesis alone; `drain` is pure,
   so a cached scan drains at any seed. Afterwards nothing is held; pass one's numbers live in `DrainQC`.
-- **The bank drains a slice at a time** (`CONSTANTS.resources.held_records_per_slice`): the draw reads one uniform
-  stream in canonical order and evaluates each record on its own local `[0, 1]` prefix (`draw_categorical`), so a
-  sliced drain is the whole drain, bit for bit, with full float64 precision at any record index
+- **The bank drains a slice at a time.** Workers read and score disjoint ranges within one
+  slice (`CONSTANTS.resources.held_records_per_slice`). The caller consumes results in
+  canonical order. It alone draws and deposits, continuing one random stream across slices.
+  Each record has its own local `[0, 1]` prefix (`draw_categorical`). A different worker count
+  leaves both the slice memory bound and the order of draws intact
   (`tests/native/test_accumulator_drain.py`).
 
 > **The score**: a held record's candidates are scored by the EM's own emission, with pass one's traffic as a single
@@ -440,7 +448,9 @@ the gDNA share its own strands leave it; G2 one strand and resolved by it; G3 bo
   symmetric mixture (`w₀ = w₂`) with positive genuine-vs-reversed Bayes factor when `m_tot > 1`, and have positive
   `strand_discriminability` (`ln BF = N·ln 2 + ln B(κ̂(N + 2), (1 − κ̂)(N + 2)) > 0`) on both the RNA-credited and total
   spliced reads. When dead, `StrandModel.genuine_n_same` prevents unequal-depth ties or single outliers from reading as
-  live. A library with no spliced read is unstranded, never an error. gDNA's strand term is ½.
+  live. Calibration uses `channel_kappa = ½` for an inactive channel in the initial beliefs,
+  transfers and sweeps. The fit stays available for diagnostics. With no spliced reads
+  the protocol is unstranded. The gDNA strand probability is always ½.
 - **A locked object reads its strands** (`lock_departure`, EQUATIONS §7.3). A G1 object was booked as gDNA whole, the
   one place the strand likelihood was not read. gDNA lands on either strand evenly, so what one strand of a locked
   object holds beyond the other is not gDNA: a read placed at the wrong copy of a duplicated sequence, hanging over an
@@ -492,13 +502,18 @@ alone) and the delivered message rows. It never reads the spliced mass.
   row). The row is read at the λ nodes, except that the node whose lattice cell holds the background's mode reads the mode, so a deep
   intron's peak, narrower than a cell, is never lost between two nodes. No other slot carries a location term, and none
   returns as a flag or constant.
-- **One λ lattice for every consumer** at `CalibrationConfig.sweep_logodds_step` over `[−L, L]`, `L` the larger of
+- **The shared λ lattice** uses `CalibrationConfig.sweep_logodds_step` over `[−L, L]`, `L` the larger of
   `sweep_logodds_window` and the landscape's derived demand (`DensityLandscape.required_logodds_window`); the step is
   fixed, so a wider bracket never coarsens it. **The θ integral adapts to the integrand**: strand-only rows integrate
   on a peak-following window (`compute_tilt_window`: within `T = −log ε₆₄` nats of the maximum, `⌈2T/π⌉ + 1 = 24`
   trapezoid nodes), while rows with a delivered RNA level profile integrate in half-domain coordinates `x = √(1 ± τ)`
-  with an exact-knot two-pointer merge and adaptive 3/7-point Gauss–Kronrod quadrature (`EQUATIONS.md` §9d), so the
-  marginal is exact at any depth.
+  with an exact-knot two-pointer merge and adaptive 3/7-point Gauss–Kronrod quadrature
+  (`EQUATIONS.md` §9e). The strand-only window uses bracketed Newton steps followed by bisection
+  when needed. The delivered integral reports unresolved rows at its numerical limits.
+- **Concentrated posteriors.** If one node holds at least 40% of the conditional RNA mass,
+  a local subdivision can refine the median, log variance and RNA strand ratio. It retains
+  the grid knots and leaves incoming profiles and the no-RNA odds on their original axes.
+  Edge checks and a four-pass bound limit this work (`EQUATIONS.md` §9g).
 - **The tilt atom**: an AMBIG slot's tilt is {pure +, pure −, mixed} at equal reference weight, two columns at τ = ±1
   beside the continuum (`slot_cube`); a held RNA level on a strand rules the other strand's atom out
   (issue #42).
@@ -703,7 +718,7 @@ run after calibration's final sweep, on its counts and never back into them) is 
      efficiency, so the captured component scatters at least as much as the background. Where capture is tighter than
      the background's regional scatter (such as saturating baits), the fitted anchor drops and readings rise
      (`MANUAL.md`, Known limitations); `CaptureReading.captured_size` is published beside `background_size`, and a
-     relaxed dispersion floor (`φ_c ≥ φ_bg · ρ_bg / ρ_c`) is tracked for `0.8.4`.
+     relaxed dispersion floor (`φ_c ≥ φ_bg · ρ_bg / ρ_c`) remains experimental.
    - *Single-start initialisation, adaptive near-Poisson search and stopping.* One deterministic continuous weighted
      tapered start (with a `√ε` log-rate window around crossing ties and linear blend below half a fragment) removed the
      adjacent-float flips on the tested grids. Mixture fits can still switch under larger perturbations. Each conditional M-step fits `(ρ, φ)` via
@@ -713,13 +728,16 @@ run after calibration's final sweep, on its counts and never back into them) is 
      accepted E-step arrays across steps and sharing one RAII context-managed `CaptureLawPool(n_threads)` per
      `fit_capture_reading` call across `_fit_law`, `_two_regimes` and `_read` (`1.08×–1.74×` faster at 8 threads on
      whole-genome real libraries, zero global threads, bit-exact across thread counts; issue #133).
-2. **The library test.** The rival is one freely dispersed negative binomial (`0 ≤ φ_h0 ≤ φ_max`) on the same merged
+2. **The standard library test.** The rival is one freely dispersed negative binomial (`0 ≤ φ_h0 ≤ φ_max`) on the same merged
    rows. Capture is accepted only when 3-df Schwarz BIC (`Δℓ > 1.5 log W`), both linear-weight self-normalised Vuong
    statistics (`min(Z_Vuong, Z_elev) > √(3 log W)`, with `Z_elev` restricting positive share evidence to elevated
    objects `k > e^σ ρ S`), and the zero-background guard (`bg_count ≥ ½`, finite `fold`) all pass. Self-normalisation
    bounds a single row's direct contribution at fixed scores by `√ω`. A repeated locus can cover many rows and
    can also change the fitted parameters. Test repeat influence separately (issue #121). If the gate fails,
    every efficiency is exactly `1`.
+   The experimental `--capture-gate robust` limits negative evidence in the denominator
+   from one dominant interval under the conditions in `EQUATIONS.md` §11. It retains the full
+   signed gain and requires independent evidence of elevation outside that interval.
 3. **The object.** Each supported genic region and genic-flanked boundary inside the background's spread
    (`k ≤ e^σ ρ S`) reads exact `1`. Above that spread, `_read` evaluates the continuous negative binomial
    (`interp_k = False`, preventing Jensen chord inflation on sub-1 fractional counts `0 < k < 1`) against the composite
@@ -889,13 +907,25 @@ ramp is whole once `D − B ≥ B`; its form is the design's one choice. It read
 deterministic unique spliced fragment is assigned directly, every other becomes an EM unit. Loci are connected
 components of transcripts linked by shared fragments (`locus.build_multi_loci`), each holding its transcripts,
 annotated and synthetic alike, and one gDNA component. A template no hit of which reaches a transcript is intergenic
-gDNA. A candidate's terms are its length table, strand, coverage weight, per-base overhang penalty for the bases no
+gDNA. A candidate’s terms are its length table, strand, per-base overhang penalty for the bases no
 exon of it reads (past its ends, past an exon across a junction, in an intron a block spans or lies inside;
 `FragmentScoringConfig.overhang_alpha`) and its junction mismatches at the library's mismatch price, or at the overhang
 price with no rate to price one (a block's run into its intron from an exon reads the exon across, as far as it
 reaches; `EQUATIONS.md` §16.5), plus a place weight and sequence on a
 multimapper; one under
 `pruning_min_posterior` of its place's best is pruned (issue #32; a unique fragment has one place, §9.4).
+
+Coverage weights initialize the locus. With transcript length `L` and clipped fragment
+length `f`, coverage as a function of position forms a trapezoid of height `min(f, L − f)`.
+The scorer integrates coverage over the fragment, keeping a one-base floor on the mean.
+A full-length fragment receives unit weight. Coverage affects the warm start alone
+(`scoring.cpp`, `em_estep.h`).
+
+After routing, the locus sorts units by candidate data before building equivalence classes.
+Identical likelihood rows share a multiplicity. Initial votes are summed in this order, then
+the coverage storage can be released. Assignment visits the same order and writes choices
+back to the input records. Equal units can exchange individual draws after a permutation
+without changing the count table.
 
 > **gDNA can explain an alignment it can produce: unspliced, and implicit (a pair whose gap could hold an annotated
 > intron). A multimapper can be gDNA if any of its alignments can; a sequenced junction cannot. gDNA then COMPETES as
@@ -1008,7 +1038,7 @@ free clip would read it as a false tie (issue #140).
 
 ### 9.6 The solver and whole counts
 
-- VBEM by default (`EMConfig.mode`), SQUAREM-accelerated, from the coverage-weighted warm start projected through the
+- Accelerated VBEM (`EMConfig.mode`) starts from the coverage-weighted warm start projected through the
   calibration prior. The two plain steps set the support. Extrapolation excludes components that reached the
   floor and keeps them there. A jump that would remove a live component is shortened toward the plain step
   (`backtracked_squarem_step`). The intergenic data count can reach zero without losing its place.
@@ -1038,9 +1068,8 @@ free clip would read it as a false tie (issue #140).
   E-step's lane kernel computes two columns at once, or four where the processor has AVX2. No sum changes order: a
   class's column sums go to its own slot and each component adds its slots in class order; posteriors computed in
   parallel are read in unit order; a layer is a distance; each lane runs the scalar code's operations with no fused
-  multiply-add. So on a portable build neither the thread count nor the processor moves a bit
+  multiply-add. On a fixed build the tested thread counts and lane widths give identical results
   (`tests/test_em_thread_count.py`, `tests/test_em_lanes.py`).
-
 - **Stop diagnostics.** `summary.json` counts loci that reached the iteration limit without
   meeting the stop criterion. With `--emit-locus-stats`, a SQUAREM `tolerance` stop requires both
   `squarem_final_delta` and `squarem_incoming_residual` below the configured threshold. The incoming

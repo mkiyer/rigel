@@ -74,7 +74,7 @@ per-stratum fragment sums; owner order: signed pools → gene `Σ|Δ|` → tx `�
   (`w = 0.987–1.000`, `sat = 1,795–12,614`); 8 weakly enriched libraries stand down to `0.0000` (`Z_elev ≤ 5.6 < 6.55`).
 - **Captured-DNA / RNA dilution series (VCaP, 1 %, 10 %, full depth):** 1 % stands down (`0.0000`, `dLL = 0.0`); 10 % reads
   `0.751` (`sat 105`); full depth reads `0.963` (`sat 391`). Note that `φ_c` sits on its `φ_bg` floor on full-depth and
-  10 % VCaP (`1.405 / 1.405`, `2.925 / 2.924`), queued for relaxation in 0.8.4.
+  10 % VCaP (`1.405 / 1.405`, `2.925 / 2.924`), under investigation for 0.9.
 
 **Prior `main` landings carried into 0.8.3:**
 - **Calibration's binomial strand term (`8b65f1e7`, 2026-12-13; `DESIGN.md` §5.4, `EQUATIONS.md` §5.1):** eliminated the
@@ -225,7 +225,7 @@ EM's cap then closed for 0.8.0 (the owner, 2026-11-24): VBEM ships (`DESIGN.md` 
 issue #86, and annotated aliases are issue #87.
 
 The validation of ec996bba is closed. On the 16-condition ladder, on the simulator's
-alignments and on STAR's, HEAD beats the tagged 0.7.1 in the three in-scope strata: Brier 0.23–0.88 of 0.7.1's on
+alignments and on STAR's, the 0.8.0 candidate beats the tagged 0.7.1 in the three in-scope strata: Brier 0.23–0.88 of 0.7.1's on
 identical reads, and transcript error 0.10–0.47 of 0.7.1's. It also states eight failures, each an open entry
 but those marked closed:
 - unstranded sparse capture, where most true gDNA is called RNA in every build, and the deferred stratum (unstranded ×
@@ -255,16 +255,19 @@ OFF, 4.6 % stranded capture OFF and 9.2 % stranded capture ON, which fails bar 1
 panels, at most 2.8 %.
 
 Historical ruling (the owner, 2026-11-04): no preview shipped — 0.8.0 waited for every `release-blocker` issue before
-shipping (now released through 0.8.2). The validation's receipts are in `$RIGEL_RUNS/prototypes/2026-11-02_preview_validation/`, the re-score's in
+shipping (now released through 0.8.3). The validation's receipts are in `$RIGEL_RUNS/prototypes/2026-11-02_preview_validation/`, the re-score's in
 `$RIGEL_RUNS/prototypes/2026-11-25_v071_rescore/`, and the per-object scores in
 `$RIGEL_RUNS/prototypes/2026-11-25_objects/` and `$RIGEL_RUNS/reports/ladder_inputs_2026-11-25/`.
 
-## Claims that hold
+## Historical validation claims
+
+The table summarizes the 0.8.0 evaluation above. Repeat the comparisons for each candidate.
+A change in an input, an index or an estimator can change the conclusion.
 
 | claim | re-derived by |
 |---|---|
-| HEAD beats 0.7.1 on transcripts and genes on the ladder's three in-scope strata, on both inputs | `quant_accuracy.py` per stratum, pinned and fractional, `--bam` for the STAR rung, beside the tag |
-| HEAD's source probabilities beat 0.7.1's by the proper score on identical reads, and most of the exchange is compatible with approximately calibrated source uncertainty at the resolution tested | `scripts/design/paired_score.py` per stratum |
+| The evaluated build beats 0.7.1 on transcripts and genes on the ladder's three in-scope strata, on both inputs | `quant_accuracy.py` per stratum, pinned and fractional, `--bam` for the STAR rung, beside the tag |
+| The evaluated build's source probabilities beat 0.7.1's by the proper score on identical reads, and most of the exchange is compatible with approximately calibrated source uncertainty at the resolution tested | `scripts/design/paired_score.py` per stratum |
 | At 1/10 depth every row of the test chromosome's depth panels holds its gDNA, and dense probe panels hold. At 1/100 depth stranded capture ON at 1 % and 5 % gDNA does not (issue #23) | `quant_accuracy.py` on the test chromosome's depth and probe panels |
 | Calibration's library gDNA is near truth on the in-scope strata; its per-locus count errs both ways, mostly its own error rather than the pooled share | `calibration_vs_oracle.py`, `prior_vs_oracle.py` |
 | Under capture the capture reader carries most of the accuracy, and at STAR g00 most of the error | `quant_accuracy.py --bam` beside `--arm no_capture`, `ruler_vs_truth.py` |
@@ -296,14 +299,25 @@ and index safety, deterministic parallel accumulation, native concurrency, diagn
 benchmarking. Check the six non-timing tables against a one-thread 0.8.3 control at fixed BAM order
 and seed. See `TESTING.md` §0. Install each candidate in a separate environment and rebuild its caches.
 
-### 0.9.0 investigations
+### 0.9.0 development
 
-Separate the solver, gene-end rescue and capture changes so each can be scored against the frozen
-candidate and its immediate parent. Require order and schedule stress tests, a truth panel with
-near-identical isoforms and matched RNA-only controls for real-read DNA titrations. Retain the
-uncaptured controls when evaluating capture sensitivity.
+The development line revises splice detection and long-fragment scoring, sums scan weights
+exactly, solves each locus in canonical order and safeguards acceleration. It also changes
+how calibration handles weak strand information and concentrated posteriors. Assess the
+combined changes against the patch candidate. Use one-change comparisons to attribute effects.
 
-Additional calibration experiments
+VBEM remains the default. The two experimental MAP modes report per-locus objective
+bounds. A certified fit can still give an inaccurate split between nearly identical
+transcripts. Check the per-transcript error, group totals, gene error and RNA and DNA
+pools separately. Include both assignment modes in the stability checks. See `TESTING.md` §0.
+
+Evaluate the experimental robust capture test on real and simulated focal amplifications,
+including uncaptured controls. Score real-read DNA titrations against exact RNA-only
+twins. Compare every tool on the same reference within each arm, with identical inputs
+and alignment settings wherever shared. Treat the titration as a test of drift. Only
+the added DNA has a known origin.
+
+### Additional calibration experiments
 
 1. **Relaxed capture dispersion floor (`φ_c ≥ φ_bg · ρ_bg / ρ_c`).** The 0.8.3 law enforces `φ_c ≥ φ_bg`, which binds on
    full-depth and 10 % VCaP (`1.405 / 1.405`, `2.925 / 2.924`). Relaxing to `φ_c ≥ φ_bg · ρ_bg / ρ_c` keeps the
@@ -316,22 +330,26 @@ Additional calibration experiments
 4. **Local background for copy-number variation and aneuploidy (issue #132).** Separate regional copy-number segments
    (`0.5×–4×`) and focal amplifications from hybrid capture (`cnv/g05_off` currently reads `w = 0.127–0.152` on both
    seeds, and synthetic discrete CNV segments without capture can read `0.42–1.00`).
-Other open items tracked in GitHub Issues
+
+### Remaining validation and open questions
+
 - **Calibration 5 % gDNA target under capture (issue #91):** stranded capture-ON Bar 1 remains above 5 %.
 - **Unstranded capture (issue #4):** unsupported stratum; emits a runtime warning when capture is detected.
 - **Capture-reader cleanups (issue #133):** the duplicate NB code and per-call thread pools (items 1–2) went in 0.8.3.
   The rest stays open, the strand-only first-solve audit among it; the two-component reader replaced some of
   the code the other items name, so each is to be read again against it.
-- **Binomial strand term wall time (issue #134):** a closed-form start for the θ window search can recover the 11–28 %
-  calibration overhead at 12 threads without changing numbers.
+- The tilt-window search now starts from local curvature and slope (issue #134). Check the
+  result against direct integration and measure wall time across depths and thread budgets.
 - **Retrocopies and template switching (issue #140):** split from issue #117 at the 0.8.3 release, which ships the
   short-anchor microhomology rule and its twin rule.
 - **Microhomology calibration boundary channel (issue #120):** splitting the microhomology channel in calibration would
   recover #117's 0.36–0.47 point 5 % gDNA calibration cost; requires a scan payload change (owner's call).
 - **Opt-in rRNA reference models (issue #122):** `scripts/build_rrna_gtf.py` ships opt-in; default GENCODE annotations
   still omit 45S rDNA units.
-- **The solve's 101-point lattice at deep objects (issue #129):** an object above ~10,000 fragments snaps to one of 101
-  gDNA shares (up to 2.5 % of its count, at zero variance); present in every 0.8 release.
+- The development solver refines narrow conditional posteriors (issue #129). The no-RNA odds and
+  incoming messages still depend on the original grid. Check accuracy where they drive the answer.
+- On sparse capture panels measure within-gene error and confirm target coverage with a probe
+  manifest before changing the local capture estimates (issue #83).
 - **Short exon regions under sparse capture (issue #119):** `junction_capture_cap` prices a short exon with zero gDNA of
   its own as uncaptured; four borrowing schemes were refused (`DESIGN.md` §7.2), so recovery belongs in the cap fit.
 - **Second-pass multimapper deposits per object (issue #1):** recording deposits per object would remove residual
@@ -339,10 +357,16 @@ Other open items tracked in GitHub Issues
 - Recheck issue #138 on native Apple Silicon. The development kernel anchors steep profiles at their high endpoints
   and records nonconvergence at the panel width or log precision limit. Linux tests cover slopes through 10¹⁸.
 
-After 0.8.4, in order:
+### Whole-library measurements
+
+The measurements below describe the original 0.8.3 work and the bottlenecks at that time.
+Development now loads compact columns, reuses the splice graph, frees coverage weights
+after initialization, and parallelizes the partition scatter, second pass and BAM output.
+Remeasure peak memory and elapsed time at fixed resources on the same libraries. Include
+a library with a giant connected locus and report the cost of the solver separately.
 
 1. **A deep library's memory** (issue #39; the initial fix shipped in 0.8.3). On an ENCODE K562 total RNA library of
-   81 M read pairs, 0.8.2 peaks at 59.7 GiB fractional, and its sampled run does not finish in four hours. Main runs it
+   81 M read pairs, 0.8.2 peaks at 59.7 GiB fractional, and its sampled run does not finish in four hours. The 0.8.3 development build ran it
    in 33.0 min at 30.9 GiB fractional and 34.1 min at 30.9 GiB sampled. Every number is bit-identical except which
    fragments the sampled repair moves. The giant locus is not the rDNA's and 7SL's doing: it survives their removal. The
    receipts are in `$RIGEL_RUNS/pilots/rigel_memory/` (`next/ASSESSMENT.md`). Four changes make the difference:
@@ -356,7 +380,7 @@ After 0.8.4, in order:
    change, and now read them back (2026-12-02, bit-identical): the sweep 282 s, the run 35:02, the kept rows
    896 MiB, unmapped when calibration ends.
 
-   What is left, measured at 8 threads, in order:
+   The remaining costs then measured at eight threads were as follows.
    - **The transcript frame itself** (2.5 GB on the K562 index). The junction-cap fit's frame is now built and read a
      block of transcripts at a time (2026-12-01, bit-identical): the run's peak falls 9.6 → 6.1 GiB at 2 M pairs and
      12.9 → 9.3 GiB at 10 M, and at 20 M the locus EM sets it. The geometry stage is still the 2 M peak. Its row
@@ -380,5 +404,6 @@ After 0.8.4, in order:
    genes. Rigel's gDNA still equals the aligned gDNA to within 0.5 %, so this is the instrument's fidelity, not a
    driver. An alignable store for the ladder genome makes the STAR rows run as production does.
 
-After 0.8.2: real data, whole-transcriptome simulations and wide ablations on the cluster; the density reading, which
-stays in its prototype, on real uneven gDNA; then the open issues in order.
+Cluster comparisons should include real reads, whole-transcriptome simulations and
+paired ablations. Measure uncertainty across independently generated libraries.
+Repeated fits of one library measure reproducibility.
