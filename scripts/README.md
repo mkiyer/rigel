@@ -17,6 +17,41 @@ against this file, in both directions, and checks that every script imports and 
 
 - `build_rrna_gtf.py` — Genome-agnostic de novo rRNA supplemental GTF builder (Python stdlib + `minimap2`). Aligns canonical rRNA precursor/subunit sequence(s) against any genome FASTA in streaming tiles, detects full-length and assembly-truncated (contig-end / `N`-gap) copies on either strand, projects nested subunits via exact CIGAR alignments, deduplicates against an existing user GTF, and emits single-exon `rRNA` + `rRNA_antisense` GTF records alongside a companion `.manifest.json`. Gate: `tests/test_build_rrna_gtf.py`.
 
+## Resource comparisons on Slurm
+
+Start a fresh `profiling/measure_command.py` process for each stage. It uses the first
+requested logical CPUs from the job's Linux affinity mask. Give the tool the same
+thread budget and, where possible, allocate one spare CPU for the observer.
+Keep each tool's private work directory on the same filesystem and record the
+filesystem, input hashes, versions and hardware. Use a separate path per trial.
+
+```bash
+# Run from the checkout with sample paths and a new scratch directory in the job.
+mkdir "$trial/work"
+python scripts/profiling/measure_command.py --cpus 4 --report "$trial/resources.json" \
+    --work-tree "$trial/work" -- rigel quant --threads 4 --bam "$bam" --index "$index" \
+    --assignment-mode fractional --tmpdir "$trial/work" -o "$trial/work/quant"
+```
+
+The JSON contains the command arguments. Keep credentials out of them. Check both the
+wrapper's exit status and the report. The wrapper propagates a command failure and
+fails if it observes a task exceeding its CPU set. An empty report marks an incomplete
+measurement. The wrapper refuses to overwrite it. Use foreground commands that wait
+for their workers. Cancellation stops processes in the command's private process group.
+
+Linux reports wall and CPU seconds, I/O blocks and the highest individual RSS in KiB
+among reaped processes. CPU includes child work accounted for at exit. Cached reads
+may cause no I/O blocks. The observer samples the process tree and thread affinity
+every 200 ms plus collection time. Peaks may be missed. Summed resident memory counts
+shared pages once per process. Logical work bytes count regular files by path, including
+pre-existing files and hard links. They exclude symlinks and output elsewhere.
+
+Report quantification from a fixed BAM and the complete path from FASTQs separately.
+For a sequential path add the stage times and take the maximum of stage peaks. Pair
+trials on one node, rotate tool order, keep a warm-up separate and retain failed attempts.
+Reconcile processed pairs, assignment totals, strand options and target sets on every
+run before comparing times. Use `profiling/profiler.py` for Rigel's internal breakdown.
+
 ## The simulation and benchmarking workflow
 
 One command per stage, each resumable; `panel.py status` names the next one.
