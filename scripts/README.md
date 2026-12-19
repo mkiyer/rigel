@@ -147,6 +147,23 @@ preserve the sequenced molecules. Use replicate libraries to assess sampling unc
 
 ## Verifying a paired Rigel comparison
 
+For real-read mixes, run the source audit **separately** for the mixture and its exact
+RNA-only twin. Use an installation that reproduces the original quantification and a scratch
+directory with room for an annotated BAM. The recorded BAM and index paths in the saved
+configuration must still be valid.
+
+```bash
+python scripts/design/source_mass.py --quant "$frozen_run" --scratch "$TMPDIR" --output "$new_audit"
+```
+
+The input uses `rna:` and `dna:` query names. Each non-repeated name contributes one row to
+`assignment.feather`, including withheld and excluded reads. The four probability columns are
+`annotated`, `nascent`, `gdna` (within-locus), and `intergenic`. Total DNA includes the last two.
+`locus_id` is −1 outside EM. Check the digest in `closure.json` before using a table, then join
+the RNA rows by `key` and require identical key sets. Added WGS assignment and reassignment of
+the pre-existing library are separate terms in the net DNA change. Source tags identify the
+input libraries. They give no transcript-level ground truth.
+
 Use `scripts/design/paired_score.py` when both fits assign source probabilities to the same simulated
 templates. Its `--record` step uses fractional assignment and one thread per process. `--jobs` distributes
 distinct conditions across processes. Budget memory and temporary space for an annotated BAM per process.

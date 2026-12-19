@@ -564,16 +564,21 @@ def compose(run: Run, pairs: ReadPairs):
     return status, full, checks, closure, counts
 
 
-def accepted(checks: dict) -> bool:
-    """Every acceptance check of a record holds."""
+def mass_accepted(checks: dict) -> bool:
+    """The accounting checks shared by simulated and real-read audits."""
     zero = ("fragment_ids_out_of_range", "em_units_repeated", "table_rows_repeated", "em_units_not_in_table",
             "routed_rows_of_no_kind", "deterministic_flag_not_its_class", "zf_not_the_tables_flag",
             "zf_inconsistent_within_a_read_pair", "zf_on_a_filtered_record", "withheld_with_another_zf",
             "ledger_mismatches", "conservation_over_bound", "negative_mass", "winner_above_its_class",
             "locus_gdna_over_bound", "locus_rna_over_bound", "units_outside_every_locus", "closure_over_bound",
-            "read_names_repeated", "scores_check_over_bound")
+            "read_names_repeated", "nonfinite_mass")
     ig = checks.get("intergenic_em", {})
     return all(checks.get(k, 1) == 0 for k in zero) and ig.get("diff", 1.0) <= ig.get("bound", 0.0)
+
+
+def accepted(checks: dict) -> bool:
+    """A simulated record must also pass the independent proper-score check."""
+    return mass_accepted(checks) and checks.get("scores_check_over_bound", 1) == 0
 
 
 def counts_by(status: np.ndarray, kind: np.ndarray) -> dict:
@@ -582,25 +587,32 @@ def counts_by(status: np.ndarray, kind: np.ndarray) -> dict:
             for i, s in enumerate(STATUSES)}
 
 
-def build_record(run: Run, pairs: ReadPairs) -> tuple[dict, dict]:
-    """``(arrays, summary)``: the record's per-read-pair arrays, and its checks, closure, counts and own scores."""
+def mass_record(run: Run, pairs: ReadPairs) -> tuple[dict, dict]:
+    """Reconcile posteriors before interpreting any source labels."""
     status, mass, checks, closure, counts = compose(run, pairs)
     checks["read_names_repeated"] = int(pairs.key.size - np.unique(pairs.key).size)
-    own = None
-    if status is not None:
-        f = status == FORECAST
-        own, _ = scores(mass[f], pairs.kind[f])
-        checks["scores_check_over_bound"] = int(own is not None and own["check_brier"] > own["check_brier_bound"])
-    summary = {
-        "accepted": accepted(checks),
-        "checks": checks,
-        "closure": closure,
-        "counts": counts,
-        "status": None if status is None else counts_by(status, pairs.kind),
-        "in_bam": {k: int(np.sum(pairs.kind == j)) for j, k in enumerate(KINDS)},
-        "scores": own,
-    }
+    checks["nonfinite_mass"] = int(np.count_nonzero(~np.isfinite(list(run.pools.values()))))
+    if mass is not None:
+        checks["nonfinite_mass"] += int(np.count_nonzero(~np.isfinite(mass)))
     arrays = {"key": pairs.key, "kind": pairs.kind, "status": status, "mass": mass}
+    return arrays, {"accepted": mass_accepted(checks), "checks": checks, "closure": closure, "counts": counts}
+
+
+def build_record(run: Run, pairs: ReadPairs) -> tuple[dict, dict]:
+    """Add scores and status counts by simulated origin to a mass record."""
+    arrays, summary = mass_record(run, pairs)
+    checks, status = summary["checks"], arrays["status"]
+    own = None
+    if status is not None and not checks["nonfinite_mass"]:
+        f = status == FORECAST
+        own, _ = scores(arrays["mass"][f], pairs.kind[f])
+        checks["scores_check_over_bound"] = int(own is not None and own["check_brier"] > own["check_brier_bound"])
+    summary.update(
+        accepted=accepted(checks),
+        status=None if status is None else counts_by(status, pairs.kind),
+        in_bam={k: int(np.sum(pairs.kind == j)) for j, k in enumerate(KINDS)},
+        scores=own,
+    )
     return arrays, summary
 
 
@@ -663,6 +675,36 @@ def capture_run(bam: Path, index, pipeline_config, annotated_bam: Path):
     return result, units, em_mass, table_rows
 
 
+def captured_run(index, result, units, em_mass, t, pools: dict) -> Run:
+    """Assemble the solver and annotation ledgers from a capture and independent library totals."""
+    from rigel.splice import NUM_SPLICE_STRAND_COLS
+
+    est, stats = result.estimator, result.stats
+    empty = np.zeros(0, np.int64)
+    return Run(
+        em_fid=units["fid"] if units else empty,
+        em_lid=units["lid"] if units else empty,
+        em_mass=em_mass,
+        em_wtid=units["wtid"] if units else empty.astype(np.int32),
+        em_wpost=units["wpost"] if units else empty.astype(np.float32),
+        em_ncand=units["ncand"] if units else empty,
+        t_fid=t["frag_ids"].astype(np.int64),
+        t_tid=t["best_tid"].astype(np.int64),
+        t_flags=t["tx_flags"].astype(np.int64),
+        t_post=t["posterior"].astype(np.float64),
+        t_class=t["frag_class"],
+        t_ncand=t["n_candidates"].astype(np.int64),
+        is_synthetic=index.t_df["is_synthetic"].to_numpy().astype(bool),
+        locus_totals={int(r["locus_id"]): (float(r["count_gdna"]), float(r["rna_total"]))
+                      for r in est.locus_results},
+        intergenic_em=float(est.gdna_intergenic_em_count),
+        ledger={k: int(getattr(stats, k)) for k in ("n_read_pairs", "n_excluded", "n_fragments", "n_intergenic")},
+        pools=pools,
+        # every pool's other side also adds per transcript, per strand column, per locus, and once more
+        n_extra_terms=int(index.num_transcripts) + len(est.locus_results) + NUM_SPLICE_STRAND_COLS + 1,
+    )
+
+
 def record_condition(arm: str, suite: Path, index, condition: str, pipeline_config, bam_name: str,
                      work_dir: Path, qa_arm: str = "base") -> tuple[dict, dict]:
     """One arm on one condition of a panel: ``(arrays, row)``."""
@@ -687,8 +729,6 @@ def record_bam(arm: str, bam: Path, index, pipeline_config, work_dir: Path, summ
     ``quant_accuracy.py`` arm ``qa_arm``. ``summary`` is the condition's ``truth_summary.json``, whose
     ``origin_counts`` are the simulator's templates by source. A ``no_capture`` run that read any capture is refused
     (``check_no_capture``), as is an arm whose wrapper never ran."""
-    from rigel.splice import NUM_SPLICE_STRAND_COLS
-
     qa = sibling("quant_accuracy.py")
     bam = Path(bam)
     bam_name = bam.name
@@ -713,31 +753,9 @@ def record_bam(arm: str, bam: Path, index, pipeline_config, work_dir: Path, summ
         raise RuntimeError(f"{condition} [{qa_arm}]: the arm's wrapper never ran, so the record is the shipped run's")
     if qa_arm == "no_capture":
         qa.check_no_capture(condition, result.calibration)
-    est, stats = result.estimator, result.stats
-    empty = np.zeros(0, np.int64)
-    run = Run(
-        em_fid=units["fid"] if units else empty,
-        em_lid=units["lid"] if units else empty,
-        em_mass=em_mass,
-        em_wtid=units["wtid"] if units else empty.astype(np.int32),
-        em_wpost=units["wpost"] if units else empty.astype(np.float32),
-        em_ncand=units["ncand"] if units else empty,
-        t_fid=t["frag_ids"].astype(np.int64),
-        t_tid=t["best_tid"].astype(np.int64),
-        t_flags=t["tx_flags"].astype(np.int64),
-        t_post=t["posterior"].astype(np.float64),
-        t_class=t["frag_class"],
-        t_ncand=t["n_candidates"].astype(np.int64),
-        is_synthetic=index.t_df["is_synthetic"].to_numpy().astype(bool),
-        locus_totals={int(r["locus_id"]): (float(r["count_gdna"]), float(r["rna_total"]))
-                      for r in est.locus_results},
-        intergenic_em=float(est.gdna_intergenic_em_count),
-        ledger={k: int(getattr(stats, k)) for k in ("n_read_pairs", "n_excluded", "n_fragments", "n_intergenic")},
-        pools={"annotated": lib["annotated_est"], "nascent": lib["nascent_est"], "gdna": lib["gdna_est"],
-               "intergenic": lib["n_intergenic_gdna"]},
-        # every pool's other side also adds per transcript, per strand column, per locus, and once more
-        n_extra_terms=int(index.num_transcripts) + len(est.locus_results) + NUM_SPLICE_STRAND_COLS + 1,
-    )
+    pools = {"annotated": lib["annotated_est"], "nascent": lib["nascent_est"],
+             "gdna": lib["gdna_est"], "intergenic": lib["n_intergenic_gdna"]}
+    run = captured_run(index, result, units, em_mass, t, pools)
     arrays, rec = build_record(run, pairs)
     truth = {k: int(summary.get("origin_counts", {}).get(k, 0)) for k in KINDS}
     row = {
