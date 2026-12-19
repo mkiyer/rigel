@@ -211,6 +211,20 @@ intron's far end) and which of its first 32 intron bases the exon across shares.
 `rigel quant` refuses an index of any other version, so an index built by an earlier rigel is
 rebuilt with `rigel index`.
 
+Use a fresh versioned directory for each shared reference. Keep the FASTA, its sidecars, the
+GTF and the alignable store fixed throughout the build. Rigel checks the identities, sizes and
+timestamps of those paths before publication. A directory check covers the store root and cannot
+detect every change to a nested chunk. The output directory must be outside the store and allow
+reading, writing and search. Reserve the index filenames for Rigel, including the optional mirrors.
+A rebuild with `--no-tsv` removes old mirrors. Rigel refuses collisions with build inputs and
+non-regular destinations, including broken symlinks. If another build publishes a new manifest
+while this one reads its inputs, this build stops before replacing the newer index.
+
+An interrupted rebuild can leave individual tables in place. Rigel publishes `manifest.json` last,
+so a missing manifest requires a rebuild. On retry, Rigel can remove interrupted temporary files
+when the filesystem supports hard links and it can verify ownership under the same writer lock.
+It preserves active inputs and unrelated files with similar names.
+
 ### rigel quant
 
 Runs the full single-pass pipeline: BAM scan → calibration → per-locus EM.

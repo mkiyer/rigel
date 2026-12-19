@@ -2,7 +2,7 @@
 
 The digests are of external inputs the index cannot recompute from itself, so they are provenance, not a cache key
 (`partition_hash` and `graph_hash` stay computed on demand). The expected flag set is read off
-`inspect.signature(TranscriptIndex.build)`, so a new build parameter that does not reach the manifest fails here; the
+`inspect.signature(TranscriptIndex.build)`, so a new build setting that does not reach the manifest fails here; the
 digests are re-derived by a different algorithm (the whole file here, streamed chunks in the implementation), so a
 chunking bug cannot be reproduced by the check; and a one-byte edit to the GTF must move its digest, which separates
 hashing the content from recording the path.
@@ -23,9 +23,11 @@ from rigel import index as index_module
 from rigel.config import CONSTANTS
 from rigel.index import MANIFEST_JSON, INDEX_FORMAT_VERSION, TranscriptIndex, source_record
 
-#: `build()` parameters that name a source file rather than tune the build. They are recorded under
-#: `sources` with a content digest, so they must not also appear under `build_flags`.
-SOURCE_PARAMETERS = frozenset({"fasta_file", "gtf_file", "output_dir", "alignable_zarr_path"})
+#: Only the paths are excluded. The resolved YAML path protects an active input during cleanup.
+#: Its settings are already represented by the individual flags.
+PATH_PARAMETERS = frozenset(
+    {"fasta_file", "gtf_file", "output_dir", "alignable_zarr_path", "resolved_config_path"}
+)
 
 
 def sha256_of(path: Path) -> str:
@@ -36,7 +38,7 @@ def sha256_of(path: Path) -> str:
 def expected_flag_names() -> set[str]:
     """The build parameters that are neither a source nor an output, read off the signature itself."""
     parameters = inspect.signature(TranscriptIndex.build).parameters
-    return {name for name in parameters if name not in SOURCE_PARAMETERS}
+    return {name for name in parameters if name not in PATH_PARAMETERS}
 
 
 @pytest.fixture

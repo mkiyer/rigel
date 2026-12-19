@@ -21,7 +21,7 @@ import re
 import secrets
 import stat
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
@@ -90,19 +90,32 @@ def output_lock(output_dir: str | os.PathLike, *, exclusive: bool):
     return directory_lock(Path(output_dir), exclusive=exclusive, kind="run", marker=SUMMARY)
 
 
-@contextmanager
 def exclusive_lock(output_dir: str | os.PathLike, *, annotated=None, inputs=()):
-    """Acquire the writer lock and associate only this run's destinations with its temporary files."""
-    with output_lock(output_dir, exclusive=True):
+    """Acquire the run writer lock and associate only this run's destinations with its temporary files."""
+    out = Path(output_dir)
+    targets = [*managed_paths(out), out / PENDING]
+    if annotated is not None:
+        targets.append(Path(annotated))
+        inputs = (*inputs, annotated)
+    return writer_lock(out, kind="run", targets=targets, inputs=inputs)
+
+
+@contextmanager
+def writer_lock(
+    root: Path, *, kind: str, targets: Iterable[Path], inputs: Iterable[Path]
+) -> Iterator[_Writer]:
+    """Track publication under the same exclusive lock that authorizes recovery on retry."""
+    with directory_lock(root, exclusive=True, kind=kind):
         previous = getattr(_writers, "writer", None)
-        _writers.writer = _RunWriter(Path(output_dir), annotated, inputs)
+        writer = _Writer(root, targets, inputs)
+        _writers.writer = writer
         try:
-            yield
+            yield writer
         finally:
             _writers.writer = previous
 
 
-class _RunWriter:
+class _Writer:
     """A hard link identifies a file interrupted during a locked write, without copying its contents.
 
     A temporary-looking name alone proves nothing. Require both links, the same writer lock, destination,
@@ -110,13 +123,11 @@ class _RunWriter:
     numbers can change across hosts, so compare them only between the two entries on the current host.
     """
 
-    def __init__(self, root: Path, annotated, inputs):
+    def __init__(self, root: Path, targets: Iterable[Path], inputs: Iterable[Path]):
         self.root = root.resolve()
         self.lock = (self.root / LOCK).lstat()
-        self.targets = {*managed_paths(self.root), self.root / PENDING}
-        if annotated is not None:
-            self.targets.add(destination_path(annotated))
-        self.inputs = [p for p in (*inputs, annotated) if p is not None]
+        self.targets = {destination_path(p) for p in targets}
+        self.inputs = tuple(p for p in inputs if p is not None)
 
     def marker(self, temporary: Path, st: os.stat_result) -> Path:
         fields = (str(self.root), self.lock.st_ino, str(temporary), st.st_ino, st.st_uid)
@@ -416,15 +427,19 @@ def begin_run(output_dir) -> dict[Path, int]:
     # Persist retirement before removing any file the old marker certifies.
     # Otherwise a power loss can leave a complete-looking, partial generation.
     marker, *products = paths
-    try:
-        marker.unlink()
-    except FileNotFoundError:
-        pass
-    else:
-        _sync_directory(out)
+    retire_marker(marker)
     for path in products:
         path.unlink(missing_ok=True)
     return prior_modes
+
+
+def retire_marker(marker: Path) -> None:
+    """Persist retirement before replacing any product the old completion marker certified."""
+    try:
+        marker.unlink()
+    except FileNotFoundError:
+        return
+    _sync_directory(marker.parent)
 
 
 def _sync_directory(directory: Path) -> None:

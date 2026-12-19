@@ -97,7 +97,8 @@ def index_command(args: argparse.Namespace) -> int:
             gtf_parse_mode=index_config.gtf_parse_mode,
             collapse_duplicate_transcripts=index_config.collapse_duplicate_transcripts,
             end_tolerance=index_config.end_tolerance,
-            alignable_zarr_path=alignable_zarr if args.alignable_zarr else None,
+            alignable_zarr_path=alignable_zarr,
+            resolved_config_path=args.config or None,
         )
     # a malformed annotation, an unreadable store, references that disagree
     except (ValueError, OSError) as exc:
