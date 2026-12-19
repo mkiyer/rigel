@@ -67,7 +67,7 @@ class Problem {
     std::vector<bool> live_;
     double observations_ = 0, anchored_ = 0, prior_ = 0, rna_ = 0;
     double constant_ = 0, gdna_ = 0;
-    bool weighted_ = false;
+    Vector component_prior_;  // empty for a grouped RNA prior
     bool valid_ = true;
     Curvature curvature_;
     Vector caps_;
@@ -135,16 +135,21 @@ class Problem {
         if (!live_[dna_] && !(sum > EM_LOG_EPSILON)) return;
         prior_ += rna;
         if (sum > EM_LOG_EPSILON) {
-            weighted_ = rna > 0;
+            if (!(rna > 0)) return;
+            component_prior_.resize(n_);
+            component_prior_[dna_] = gdna_;
             for (int i = 0; i < dna_; ++i) {
                 const double share = rna * (nonnegative_finite(weights[i]) / sum);
                 if (share > 0 && !live_[i]) valid_ = false;
                 direct_[i] += share;
+                component_prior_[i] = share;
             }
         } else {
             rna_ = rna;
         }
     }
+
+    bool has_component_prior() const { return !component_prior_.empty(); }
 
     // The gradient of the positive log terms at any optimum, times
     // the component rate, equals its assigned count plus its share of
@@ -211,6 +216,20 @@ class Problem {
         return true;
     }
 
+    double log_share_prior(const Vector& x, double mass) const {
+        if (!has_component_prior()) {
+            const double share = x[dna_] / mass;
+            return (gdna_ > 0 ? gdna_ * std::log(share) : 0) +
+                   (rna_ > 0 ? rna_ * std::log1p(-share) : 0);
+        }
+        Sum prior;
+        for (int i = 0; i < n_; ++i) {
+            const double p = component_prior_[i];
+            if (p > 0) prior.add(p * std::log(x[i] / mass));
+        }
+        return prior.value;
+    }
+
     // Tighten a supporting plane on a fixed-mass simplex. Exchange
     // mass between the largest and smallest feasible slopes, taking a
     // scalar Newton step in this direction. This can add or remove an
@@ -224,8 +243,10 @@ class Problem {
         int to = -1, from = -1;
         for (int i = 0; i < n_; ++i) {
             if (!allowed[i]) continue;
-            const double prior = i == dna_ ? (gdna_ > 0 ? gdna_ / dna : 0) : (rna_ > 0 ? rna_ / rna : 0);
-            const double g = slopes[i].value + prior;
+            const double p = has_component_prior() ? component_prior_[i] : (i == dna_ ? gdna_ : 0);
+            if (p > 0 && !(y[i] > 0)) return false;
+            const double prior = p > 0 ? p / y[i] : 0;
+            const double g = slopes[i].value + prior + (i < dna_ && rna_ > 0 ? rna_ / rna : 0);
             if (g > high) {
                 to = i;
                 high = g;
@@ -238,15 +259,13 @@ class Problem {
         if (!(high > low) || from < 0 || to < 0) return false;
         double limit = y[from], curvature = 0;
         for (int i : {from, to}) {
-            const double count = sub_.unambig_totals[i];
+            const double count = direct_[i];
             if (count > 0) curvature += (count / y[i]) / y[i];
         }
-        if (sub_.unambig_totals[from] > 0) limit *= 0.95;
-        if (from == dna_ || to == dna_) {
-            if (gdna_ > 0) curvature += (gdna_ / dna) / dna;
-            if (rna_ > 0) curvature += (rna_ / rna) / rna;
-            if (from == dna_ && gdna_ > 0) limit *= 0.95;
-            if (to == dna_ && rna_ > 0) limit = std::min(limit, 0.95 * rna);
+        if (direct_[from] > 0) limit *= 0.95;
+        if (rna_ > 0 && (from == dna_ || to == dna_)) {
+            curvature += (rna_ / rna) / rna;
+            if (to == dna_) limit = std::min(limit, 0.95 * rna);
         }
         // Preserve the incumbent's cached inverse likelihoods. We
         // only need the rows containing either component.
@@ -283,7 +302,7 @@ class Problem {
     // omits the same row constants as y.
     double mass_gap(const Vector& x, double incumbent, const std::vector<bool>& allowed,
                     Vector& restart) {
-        if (weighted_ || anchored_ >= observations_ || !std::isfinite(incumbent)) return INF;
+        if (anchored_ >= observations_ || !std::isfinite(incumbent)) return INF;
         const double mass = rate_sum(x, n_);
         const int k = static_cast<int>(std::count(allowed.begin(), allowed.end(), true));
         if (!k) return INF;
@@ -294,8 +313,11 @@ class Problem {
         // Bound both subdivisions and total work. A steep one-sided
         // share prior can require thousands of cheap probes on a tiny
         // matrix. The same number of passes on a fused locus is excessive.
-        size_t coefficients = n_;
+        // An explicit prior can require dual solves at both endpoints
+        // and the midpoint, each scanning the prior once per step.
+        size_t coefficients = n_ + 3 * DUAL_STEPS * component_prior_.size();
         for (const auto& m : matrices_) coefficients += m.q.size();
+        const double peak = has_component_prior() ? log_share_prior(component_prior_, prior_) : 0;
         int remaining = static_cast<int>(std::min<size_t>(8192, (1U << 24) / coefficients));
         while (!stack.empty()) {
             const auto [lo, hi] = stack.back();
@@ -320,10 +342,7 @@ class Problem {
                 double best = 0;
                 for (int i = 0; i < dna_; ++i)
                     if (allowed[i]) best = std::max(best, slopes[i].value);
-                const double share = y[dna_] / mid;
-                const double prior = (gdna_ > 0 ? gdna_ * std::log(share) : 0) +
-                                     (rna_ > 0 ? rna_ * std::log1p(-share) : 0);
-                const double gain = (data.value - incumbent) - mid + prior;
+                const double gain = (data.value - incumbent) - mid + log_share_prior(y, mid);
                 // A feasible improvement larger than the verification
                 // target can never be covered by subdivision. Reuse
                 // that probe before refining the interval any further.
@@ -331,9 +350,22 @@ class Problem {
                     restart = std::move(y);
                     return INF;
                 }
-                const Tangent bound{best, slopes[dna_].value, rna_, gdna_};
+                const double dna = slopes[dna_].value;
+                const double high = std::max(best, dna);
+                if (has_component_prior()) {
+                    // With little information about shares, bounding the
+                    // data and prior separately can cover the entire domain.
+                    const double extra = gap_bound(observations_, 0, anchored_, mid, c, high);
+                    const double global = (data.value - incumbent) - mid + peak + extra;
+                    if (std::isfinite(global) && global <= FIT_GAP) return std::max(0.0, global);
+                }
+                const auto maximum = [&](double m) {
+                    if (!has_component_prior()) return Tangent{best, dna, rna_, gdna_}.maximum(m);
+                    return component_maximum(m, high, prior_, component_prior_,
+                                             [&](std::size_t i) { return slopes[i].value; });
+                };
                 const double upper = data.value - incumbent + (c - observations_) +
-                                     std::max(bound.maximum(lo), bound.maximum(hi));
+                                     std::max(maximum(lo), maximum(hi));
                 if (!std::isfinite(upper)) return INF;
                 if (upper <= FIT_GAP) {
                     gap = std::max(gap, upper);
@@ -344,7 +376,7 @@ class Problem {
                 // If the feasible value at mid plus the difference
                 // between the endpoint and midpoint bounds already
                 // exceeds tolerance, try narrower intervals first.
-                const double at_mid = data.value - incumbent + (c - observations_) + bound.maximum(mid);
+                const double at_mid = data.value - incumbent + (c - observations_) + maximum(mid);
                 if (upper - at_mid + gain > FIT_GAP || !exchange(y, slopes, allowed)) break;
             }
             if (!covered) {
@@ -360,7 +392,7 @@ class Problem {
     // Accept this boundary only with a bound over all positive masses.
     // Otherwise keep any strictly better probe as the initial iterate.
     bool try_boundary(Fit& fit, const std::vector<bool>& allowed) {
-        if (anchored_ > 0 || weighted_) return false;
+        if (anchored_ > 0) return false;
         std::vector<Sum> slopes(n_);
         Sum value, tail;
         for (const auto& m : matrices_) {
@@ -381,11 +413,23 @@ class Problem {
             if (i < dna_ && allowed[i]) best = std::max(best, slopes[i].value);
         }
         const double c = observations_ + (observations_ + 1.0) * tail.value;
-        const PoolBound bound{observations_, 0, 0, c, best, slopes[dna_].value, rna_, gdna_};
-        const double prior = bound.prior(bound.peak());
-        double gap = bound.verify(prior);
-        const double t = bound.peak();
-        if (!std::isfinite(gap) && (1 - t) * best + t * slopes[dna_].value <= 1)
+        double gap = INF, prior, slope;
+        if (!has_component_prior()) {
+            const PoolBound bound{observations_, 0, 0, c, best, slopes[dna_].value, rna_, gdna_};
+            const double t = bound.peak();
+            prior = bound.prior(t);
+            slope = (1 - t) * best + t * slopes[dna_].value;
+            gap = bound.verify(prior);
+        } else {
+            prior = log_share_prior(component_prior_, prior_);
+            Sum mean;
+            for (int i = 0; i < n_; ++i) mean.add((component_prior_[i] / prior_) * slopes[i].value);
+            slope = mean.value;
+            // If no component can improve the data at zero, maximizing
+            // the share prior alone solves the entire problem.
+            if (std::max(best, slopes[dna_].value) <= 1) gap = c - observations_;
+        }
+        if (!std::isfinite(gap) && slope <= 1)
             gap = mass_gap(Vector(n_, 0), value.value + prior, allowed, fit.rate);
         gap += roundoff(observations_ + prior_);
         const double objective = constant_ + value.value + prior;
@@ -479,11 +523,11 @@ class Problem {
             const double upper = gap_bound(observations_, prior_, anchored_, mass, c + excess.value, cost);
             stats.gap = std::min(stats.gap, upper);
         }
-        if (stats.gap > MAX_GAP && !weighted_ && anchored_ < observations_) {
+        if (stats.gap > MAX_GAP && !has_component_prior() && anchored_ < observations_) {
             const PoolBound bound{observations_, anchored_, mass, c, best_rna, std::max(dna, 0.0), rna_, gdna_};
             stats.gap = std::min(stats.gap, bound.verify(bound.prior(x[dna_] / mass)));
         }
-        if (stats.gap > MAX_GAP && stats.iterations > 0 && anchored_ < observations_ && !weighted_) {
+        if (stats.gap > MAX_GAP && stats.iterations > 0 && anchored_ < observations_) {
             double residual = 0;
             for (int i = 0; i < n_; ++i) {
                 if (!allowed[i]) continue;

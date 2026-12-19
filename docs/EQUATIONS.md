@@ -1395,15 +1395,15 @@ of the exact share prior on the interval, attained at the projected prior mean. 
 intervals. Exhausting the subdivision budget leaves the first bound in force. A stationary point
 alone cannot establish the global bound.
 
-**Intervals in total mass.** With grouped priors and some intergenic competition,
+**Intervals in total mass.** With intergenic competition,
 the fit can also certify subintervals of `[H,N]`. Let `D` contain all data log terms,
 including the deterministic counts. At a positive trial point `y`, the tangent bound is
 
     D(x) ≤ D(y) + ∇D(y)·x + C(y) − N.
 
 Here `y·∇D(y) = N − C(y)` because each direct count contributes its full weight.
-At a given mass and DNA share, assigning all RNA to the largest data slope gives an
-upper bound. Add the exact share prior and subtract the mass. Maximising over the DNA
+For a grouped prior at a given mass and DNA share, assigning all RNA to the
+largest data slope gives an upper bound. Add the exact share prior and subtract the mass. Maximising over the DNA
 share gives a convex function of mass, since every fixed share gives an affine function.
 The larger endpoint therefore bounds the interval. Exchange mass between feasible
 coordinates to find tighter tangents and subdivide unresolved intervals. Each tangent
@@ -1413,6 +1413,27 @@ A probe more than `10⁻⁵` nats above the incumbent rules out covering its int
 at the internal fitting target. Keep that probe as a starting point when evaluating
 the zero-mass boundary or as a restart within the remaining iterations of a stationary fit.
 An unresolved interval leaves any earlier valid bound in force.
+
+**Fixed component priors.** The optional RNA weights specify individual counts `p_i`;
+include the DNA count in this vector. The largest share prior occurs at `θ_i = p_i/P`.
+First combine this maximum with the Jensen bound on the data alone. This can certify
+a whole interval in one step when the data carry little information about the shares.
+
+For a tighter bound at mass `m`, use data slopes `s_i = ∇D(y)_i`, `h = max s_i` on
+the allowed support and `δ_i = m(h − s_i)`. For any positive multiplier `u`, add
+`u(1 − Σ_i θ_i)` to the linearized data plus the exact share prior, then maximize
+each term independently over nonnegative shares. This gives
+
+    m Σ_i (s_i − 1) θ_i + Σ_i p_i log θ_i
+        ≤ m(h − 1) + u + Σ_{p_i>0} p_i [log(p_i / (u + δ_i)) − 1].
+
+The derivative of the right side in `u` is `1 − Σ_i p_i/(u + δ_i)`. It is
+nondecreasing and nonnegative at `P`. Bisect in `[0,P]` and evaluate at the positive
+upper endpoint. This handles a maximizing component with zero prior, where the
+minimizing multiplier can approach zero. Every positive multiplier gives a valid
+bound. The exact maximum over shares is convex in total mass, so bounding it at
+both endpoints again covers the interval. At zero mass the optimal prior alone
+determines the limiting shares.
 
 **Conditional mass.** For fixed shares `θ`, the share prior is constant. Set
 `t_u = a_u·θ`. The derivative in total mass is

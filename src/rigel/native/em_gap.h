@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -152,5 +153,35 @@ struct Tangent {
         return std::isfinite(upper) ? upper : INF;
     }
 };
+
+inline constexpr int DUAL_STEPS = 52;
+
+// For fixed priors p_i, maximize m sum (s_i - 1)t_i + sum p_i log t_i
+// over shares t on the simplex. Write h = max s_i and d_i = m (h - s_i).
+// For every positive multiplier u the simplex constraint gives the upper
+// bound m (h - 1) + u + sum p_i (log(p_i / (u + d_i)) - 1).
+// Its derivative is 1 - sum p_i/(u + d_i). The minimizer can be zero
+// if a best component has no penalty. Even an inexact u gives a bound.
+template<class Slope>
+double component_maximum(double mass, double high, double total,
+                         const std::vector<double>& weights, Slope slope) {
+    if (!std::isfinite(high) || !(total > 0)) return INF;
+    const auto price = [&](std::size_t i, double u) { return u + mass * (high - slope(i)); };
+    double lo = 0, hi = total;
+    for (int step = 0; step < DUAL_STEPS; ++step) {
+        const double mid = (lo + hi) * 0.5;
+        double sum = 0;
+        for (std::size_t i = 0; i < weights.size(); ++i)
+            if (weights[i] > 0) sum += weights[i] / price(i, mid);
+        if (sum > 1.0) lo = mid;
+        else hi = mid;
+    }
+    double upper = mass * (high - 1) + hi;
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        const double p = weights[i];
+        if (p > 0) upper += p * (std::log(p / price(i, hi)) - 1);
+    }
+    return std::isfinite(upper) ? upper : INF;
+}
 
 }  // namespace rigel::map_fit

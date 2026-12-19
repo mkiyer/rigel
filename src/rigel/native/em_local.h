@@ -34,7 +34,7 @@ public:
 
     bool prepare() {
         const double n = problem_.observations_;
-        if (problem_.weighted_ || problem_.anchored_ < 0.5 * n) return false;
+        if (problem_.has_component_prior() || problem_.anchored_ < 0.5 * n) return false;
         rna_ = rate_sum(base_, dna_);
         if (!(rna_ > 0)) return false;
         mass_ = rna_ + base_[dna_];

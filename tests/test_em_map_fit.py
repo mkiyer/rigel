@@ -321,6 +321,43 @@ def test_mass_certificate_counts_direct_observations_once(prior):
     np.testing.assert_allclose(counts, expected, rtol=0, atol=1e-3)
 
 
+def test_component_priors_at_zero_mass_have_a_finite_share_limit():
+    # One RNA has twice the prior weight of the other. At every share
+    # the data slope is below one, so the optimal mass is zero.
+    ll = np.tile([-6.0, -7.0, -5.0], (4, 1))
+    profile, counts = _fit(ll, [0, 0], prior=(0.5, 1.5), weights=[1, 2], background=np.zeros(4))
+    assert profile["map_stop_reason"] == "certified", profile
+    p = np.array([0.5, 1.0, 0.5])
+    assert profile["map_objective"] == pytest.approx(p @ np.log(p / p.sum()), abs=1e-10)
+    np.testing.assert_array_equal(counts, [0, 0, 0, 4])
+
+
+def test_equal_coefficients_preserve_the_component_prior_at_positive_mass():
+    # Every row has likelihood 1 + M. The data determine M = n - 1
+    # and the prior determines all shares independently of M.
+    ll = np.zeros((6, 4))
+    profile, counts = _fit(
+        ll, [0, 0, 0], prior=(2, 4), weights=[1, 1, 2], background=np.zeros(6), warm=[4, 1, 3]
+    )
+    assert profile["map_stop_reason"] == "certified", profile
+    p = np.array([1, 1, 2, 2])
+    optimum = 6 * math.log(6) - 5 + p @ np.log(p / p.sum())
+    assert -1e-10 <= optimum - profile["map_objective"] <= profile["map_gap"] + 1e-10
+    np.testing.assert_allclose(counts, np.r_[5 * p / p.sum(), 1.0], rtol=0, atol=1e-4)
+
+
+@pytest.mark.parametrize("weights", [[1, 2], [1, 0]])
+def test_background_competition_with_and_without_a_penalty_on_the_best_label(weights):
+    ll = np.log([[0.4, 8.0, 0.45], [0.3, 2.7, 0.2]])
+    bg = np.zeros(2)
+    prior = (0.05, 0.12)
+    optimum, expected = _reference(ll, [0, 0], prior, bg, np.ones(3), weights)
+    profile, counts = _fit(ll, [0, 0], prior=prior, weights=weights, background=bg)
+    assert profile["map_stop_reason"] == "certified", profile
+    assert -1e-7 <= optimum - profile["map_objective"] <= profile["map_gap"] + 1e-7
+    np.testing.assert_allclose(counts, expected, rtol=0, atol=1e-3)
+
+
 def test_zero_mass_stationarity_under_a_dna_prior_does_not_certify_the_wrong_basin():
     # At zero the prior puts the entire share on DNA and its radial
     # derivative is negative. The expressed RNA mode is much better.
