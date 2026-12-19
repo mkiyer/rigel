@@ -10,7 +10,7 @@
    ``M == 0.0`` even under VBEM where locus components keep ``VBEM_SQUAREM_PRIOR_FLOOR``.
 4. Roll back the entire candidate vector to ``state2`` whenever a non-finite entry occurs, rather than zeroing
    individual live entries to the floor.
-5. Impose no arbitrary small step cap that would block legitimate large steps on real loci.
+5. Keep useful large jumps while bounding the quadratic multiplier and checking the plain EM residual.
 """
 
 from __future__ import annotations
@@ -72,6 +72,30 @@ def test_zero_intergenic_count_is_not_a_dead_component(vbem):
     candidate, step = em_test.extrapolate(*states, vbem, n_all=1.0)
     assert step == 1
     np.testing.assert_array_equal(candidate, states[2])
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e160, 1e-170])
+def test_s3_uses_both_norms_at_any_count_scale(scale):
+    # r = (2, 1), v = (-1, 0). S1 gives 2, S3 gives sqrt(5).
+    states = np.array([[4, 4], [6, 5], [7, 6]], dtype=np.float64) * scale
+    candidate, step = em_test.extrapolate(*states, vbem=True)
+    assert step == pytest.approx(math.sqrt(5))
+    assert np.isfinite(candidate).all()
+    np.testing.assert_allclose(candidate / scale, [4 + 4 * step - 5, 4 + 2 * step])
+
+
+def test_roundoff_sized_curvature_cannot_set_unbounded_step():
+    states = np.array([[1.0], [2.0], [np.nextafter(3.0, 2.0)]])
+    candidate, step = em_test.extrapolate(*states, vbem=True)
+    assert step == 256.0
+    assert 1.0 < candidate[0] <= 1.0 + 2 * step
+
+
+def test_zero_curvature_uses_plain_double_step():
+    states = np.array([[1.0, 2.0], [1.25, 1.75], [1.50, 1.50]])
+    candidate, step = em_test.extrapolate(*states, vbem=True)
+    np.testing.assert_array_equal(candidate, states[2])
+    assert step == 1.0
 
 
 def test_map_geometric_decay_preserves_strict_support():
@@ -551,7 +575,7 @@ def test_end_to_end_map_tiny_total_near_exp_cutoff():
     assert est.gdna_intergenic_em_count == pytest.approx(float(n_units), abs=1e-6)
 
 
-def test_frozen_locus_751_map_retains_large_steps_without_cap():
+def test_frozen_locus_751_map_retains_large_bounded_steps():
     """Frozen locus 751 (MAP) still accepts legitimate large steps (> 100) with zero non-finite events."""
     fx = dict(np.load(Path(__file__).parent / "data" / "em_start" / "g00_ss099_on_locus751.npz"))
     n_t = int(fx["t_eff_len_em"].size)
@@ -590,7 +614,7 @@ def test_frozen_locus_751_map_retains_large_steps_without_cap():
         emit_locus_stats=True,
     )
     st = est.locus_stats[0]
-    assert st["squarem_step_scale_max"] > 100.0
+    assert 100.0 < st["squarem_step_scale_max"] <= 256.0
     assert st["squarem_nonfinite_count"] == 0
     assert st["squarem_grouped_stabilization_fail_count"] == 0
     assert float(est.em_counts.sum() + gdna) == pytest.approx(757.0, abs=1e-6)

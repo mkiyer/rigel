@@ -1012,6 +1012,16 @@ free clip would read it as a false tie (issue #140).
   calibration prior. The two plain steps set the support. Extrapolation excludes components that reached the
   floor and keeps them there. A jump that would remove a live component is shortened toward the plain step
   (`backtracked_squarem_step`). The intergenic data count can reach zero without losing its place.
+- For two plain steps `x → y → z`, take `r = y − x` and `v = z − y − r` on that support. The S3
+  proposal is `x + 2 s r + s² v` with `s = ||r||₂ / ||v||₂` bounded to [1, 256]. Zero curvature
+  gives the plain double step. Both vectors use the same units, including the intergenic slot.
+  Rescale both by their largest absolute entry before squaring. The cap bounds the quadratic
+  multiplier to 65,536 while allowing the large steps measured on slow loci.
+- Compare the proposal's L1 residual with `||z − y||₁` in normalized shares, including `M / N`.
+  A larger residual rejects the jump and keeps `z`. The stabilizing step measures this residual
+  within the three-step budget. `squarem_rejected_count` counts these rejections separately from
+  step halvings. A tolerance stop requires small outer displacement and small incoming residual.
+  The optional profile measures a fresh residual at the returned state.
 - **VBEM's start-dependence is an accepted limit**: the digamma penalises a small component, so components sharing
   ambiguous fragments race and the start picks the winner; the start is fixed, so one input gives one answer. The
   iteration budget can stop the EM short of convergence (issue #34).

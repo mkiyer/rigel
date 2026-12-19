@@ -156,6 +156,7 @@ struct SquaremStats {
     int step_scale_count = 0;
     int backtracks = 0;            // halvings of an extrapolation step (backtracked_squarem_step)
     int nonfinite = 0;
+    int rejected = 0;              // proposals failing the residual check
     int stabilization_fails = 0;   // non-finite entries of a stabilising step
 
     double step_scale_mean() const {
@@ -401,7 +402,7 @@ inline int clamp_or_rollback(std::vector<double>& state, const std::vector<doubl
 }
 
 // SQUAREM's extrapolation from the two plain steps state0 → state1 → state2, floored and (MAP) renormalised.
-inline void extrapolate(const LocusEM& em, const std::vector<double>& state0, const std::vector<double>& state1,
+inline bool extrapolate(const LocusEM& em, const std::vector<double>& state0, const std::vector<double>& state1,
                         const std::vector<double>& state2, std::vector<double>& r_vec, std::vector<double>& v_vec,
                         std::vector<double>& extrap, SquaremStats& stats) {
     const size_t nc = state0.size();
@@ -412,7 +413,10 @@ inline void extrapolate(const LocusEM& em, const std::vector<double>& state0, co
     const auto dead = [&](size_t i) {
         return i < static_cast<size_t>(em.n_locus()) && state2[i] <= em.floor();
     };
-    double sv2 = 0.0, srv = 0.0;
+    // S3 uses ||r||₂ / ||v||₂. Both vectors are in counts for VBEM or
+    // shares for MAP (including M or M/N). Scale them by one common maximum
+    // before squaring, so changing count units cannot overflow the norms.
+    double scale = 0.0;
     for (size_t i = 0; i < nc; ++i) {
         if (dead(i)) {
             r_vec[i] = v_vec[i] = 0.0;
@@ -420,18 +424,25 @@ inline void extrapolate(const LocusEM& em, const std::vector<double>& state0, co
         }
         r_vec[i] = state1[i] - state0[i];
         v_vec[i] = (state2[i] - state1[i]) - r_vec[i];
-        sv2 += v_vec[i] * v_vec[i];
-        srv += r_vec[i] * v_vec[i];
+        scale = std::max({scale, std::abs(r_vec[i]), std::abs(v_vec[i])});
     }
-    if (sv2 == 0.0) {
+    if (!(scale > 0.0) || !std::isfinite(scale)) {
+        if (!std::isfinite(scale)) ++stats.nonfinite;
         std::copy(state2.begin(), state2.end(), extrap.begin());
-        return;
+        return false;
     }
-    double step = std::max(-srv / sv2, 1.0);
-    if (!std::isfinite(step)) {
-        step = 1.0;
-        ++stats.nonfinite;
+    double rr = 0.0, vv = 0.0;
+    for (size_t i = 0; i < nc; ++i) {
+        const double r = r_vec[i] / scale;
+        const double v = v_vec[i] / scale;
+        rr += r * r;
+        vv += v * v;
     }
+    // Linear motion (no measured curvature) supplies no step estimate.
+    // A small v must not turn roundoff into an arbitrarily long jump.
+    double step = 1.0;
+    if (vv > 0.0 && rr > vv)
+        step = rr >= vv * SQUAREM_MAX_STEP * SQUAREM_MAX_STEP ? SQUAREM_MAX_STEP : std::sqrt(rr / vv);
     step = backtracked_squarem_step(step, state0, r_vec, v_vec, state2, em.floor(), stats.backtracks,
                                     em.ig.idx, em.ig_upper(), !em.vbem);
     stats.step_scale_sum += step;
@@ -457,12 +468,13 @@ inline void extrapolate(const LocusEM& em, const std::vector<double>& state0, co
                 std::copy(state2.begin(), state2.end(), extrap.begin());
                 for (int i = 0; i < em.n_locus(); ++i)
                     if (extrap[i] < em.floor()) extrap[i] = em.floor();
-                return;
+                return false;
             }
             if (m == 0.0) extrap[em.ig.idx] = 0.0;
         }
         em.normalise(extrap, state2);
     }
+    return nonfinite == 0 && step > 1.0;
 }
 
 // Initial counts with uncovered-row seeding: when an equivalence-class row has no live starting mass on any candidate
@@ -544,16 +556,29 @@ inline EMResult run_squarem(
     for (int iter = 0; iter < max_sq_iters; ++iter) {
         em.step(state0.data(), em_totals.data(), state1.data());
         em.step(state1.data(), em_totals.data(), state2.data());
-        extrapolate(em, state0, state1, state2, r_vec, v_vec, extrap, stats);
+        const bool jumped = extrapolate(em, state0, state1, state2, r_vec, v_vec, extrap, stats);
         em.step(extrap.data(), em_totals.data(), next.data());
         const int nonfinite = clamp_or_rollback(next, state2, em.n_locus(), em.floor());
         stats.nonfinite += nonfinite;
         stats.stabilization_fails += nonfinite;
+        // Both residuals are available without a fourth E-step. Compare an
+        // accelerated proposal with the last plain EM residual, in shares.
+        // A worse proposal spends the same budget but keeps the two plain
+        // steps. A small outer displacement alone could be a cycle.
+        double residual = em.change(extrap, next);
+        if (jumped || nonfinite) {
+            const double plain = em.change(state1, state2);
+            if (nonfinite || !(residual <= plain)) {
+                ++stats.rejected;
+                std::swap(next, state2);
+                residual = plain;
+            }
+        }
         const double delta = em.change(state0, next);
         std::swap(state0, next);
         stats.iterations = iter + 1;
         stats.final_delta = delta;
-        stats.converged = delta < convergence_delta;
+        stats.converged = delta < convergence_delta && residual < convergence_delta;
         if (stats.converged) break;
     }
     if (profile) {

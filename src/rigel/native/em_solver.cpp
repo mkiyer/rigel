@@ -96,6 +96,7 @@ struct LocusProfile {
         d["is_mega_locus"] = is_mega_locus;
         d["squarem_step_scale_mean"] = squarem.step_scale_mean();
         d["squarem_step_scale_max"] = squarem.step_scale_max;
+        d["squarem_rejected_count"] = squarem.rejected;
         d["squarem_backtrack_count"] = squarem.backtracks;
         d["squarem_nonfinite_count"] = squarem.nonfinite;
         d["squarem_grouped_stabilization_fail_count"] = squarem.stabilization_fails;
