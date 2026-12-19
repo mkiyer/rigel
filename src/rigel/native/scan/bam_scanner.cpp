@@ -365,11 +365,14 @@ void BamScanner::Worker::scan_template(QnameGroup& group) {
     // records means the aligner truncated its output, or the template's records sit in two places in a BAM that is
     // not collated, each run read as a template (counted). A template none of whose primary or secondary records is
     // eligible reports no alignment to compare NH with.
-    int32_t n_r1 = 0, n_r2 = 0;
-    for (const auto& r : records)
+    // If records disagree, any NH above the number reported warrants the warning.
+    int32_t n_r1 = 0, n_r2 = 0, max_nh = 1;
+    for (const auto& r : records) {
+        max_nh = std::max(max_nh, r.nh);
         if (!r.is_supplementary()) ++(r.is_read1() ? n_r1 : n_r2);
+    }
     const int32_t reported = std::max(n_r1, n_r2);
-    if (reported > 0 && template_nh(records) > reported) stats.n_nh_above_reported++;
+    if (reported > 0 && max_nh > reported) stats.n_nh_above_reported++;
 
     TemplateJudgment judgment = judge_template(records, group.frag_id, group.name_hash, include_multimap_, resolver_,
                                                scratch_, judge_, stats.pairs);

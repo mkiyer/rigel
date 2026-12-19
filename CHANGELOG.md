@@ -28,7 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Last-bit changes from 0.8.4 are expected. Rebuild scan and oracle caches together.
 - Collating the same multimapper hits in another order preserves the scanner's splice census,
   the splice column of tied best hits and the intergenic likelihood sum. Counts of observed
-  junctions can change from earlier versions. Regenerate cached scans before comparison.
+  junctions can change from earlier versions. Rejected pairs with no candidate now report the
+  highest-priority reason across locations. A truncation warning uses the largest `NH` when
+  records disagree. Regenerate cached scans before comparison.
 - The EM solves a locus in a canonical order and returns annotations in input order. Permuting the
   same scored units preserves fitted counts and the sampled count tables for a fixed seed (#34).
   Sampled winners among identical units can trade places. The solver no longer stores a second matrix

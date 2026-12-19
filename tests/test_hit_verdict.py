@@ -495,9 +495,70 @@ def test_a_same_strand_combination_is_no_candidate(index, tmp_path):
     assert _rejected(stats) == dict.fromkeys(REASONS, 0), "a same-strand combination was judged"
 
 
+def _scan_collated(path, index, records):
+    # A name sort may impose a record order within this one query name.
+    n_refs = 1 + max(r.reference_id for r in records)
+    header = {"SQ": [{"SN": f"chr{i + 1}", "LN": GENOME} for i in range(n_refs)]}
+    with pysam.AlignmentFile(path, "wb", header=header) as stream:
+        for r in records:
+            stream.write(r)
+    return scan_and_buffer(str(path), index, BamScanConfig(total_threads=1))[0]
+
+
+@pytest.mark.parametrize(
+    ("extra_ref", "mate_ref", "hard_clip", "reason"),
+    [
+        (0, 1, False, "reference"),
+        (1, 1, False, "strand"),
+        (0, 1, True, "chimeric"),
+        (1, 0, True, "chimeric"),
+        (2, 2, False, "off_index"),
+    ],
+)
+def test_no_candidate_has_one_order_independent_reason(
+    index_two_refs, tmp_path, extra_ref, mate_ref, hard_clip, reason
+):
+    # No opposite strands. The secondary R1 can change the furthest check
+    # reached or supply a higher-priority reason to withhold the template.
+    records = [
+        _record("none", R1_FWD, 1010, "100M", 1100, nh=2),
+        _record(
+            "none",
+            R1_FWD | SECONDARY,
+            1060,
+            "5H95M" if hard_clip else "100M",
+            1100,
+            nh=2,
+            ref=extra_ref,
+        ),
+        _record("none", R2_FWD, 1100, "100M", 1010, nh=2, ref=mate_ref),
+    ]
+    for order in (records, records[::-1]):
+        stats = _scan_collated(tmp_path / "none.bam", index_two_refs, order)
+        assert stats.n_fragments == 0
+        assert _rejected(stats) == {k: int(k == reason) for k in REASONS}
+        if reason in ("strand", "reference"):
+            assert stats.n_withheld_unpaired == 1
+            assert getattr(stats, f"n_withheld_unpaired_{reason}") == 1
+        else:
+            assert stats.n_withheld_unpaired == 0
+            assert getattr(stats, f"n_withheld_{reason}") == 1
+
+
+def test_conflicting_nh_warns_if_any_record_reports_more(index_two_refs, tmp_path):
+    # Separate references rule out cross-pairings. Geometry gives exactly two hits.
+    records = _pair("short", 1010, "100M", 1100, "100M", nh=2) + _pair(
+        "short", 1500, "100M", 1600, "100M", nh=3, secondary=True, ref=1
+    )
+    for order in (records, records[::-1]):
+        stats = _scan_collated(tmp_path / "short.bam", index_two_refs, order)
+        assert stats.n_nh_above_reported == 1
+        assert stats.n_multimapper_alignments == 2
+
+
 def test_mates_on_two_references_are_judged_once(index_two_refs, tmp_path):
-    """R1 at two places on chr1 and R2 on chr2, both references in the index: no pair is a candidate, so the first
-    place of each is judged, once, and the template is withheld; its reason is counted once, not per combination."""
+    """R1 at two places on chr1 and R2 on chr2, both references in the index: no candidate. Count the
+    rejection once for the template, regardless of the number of combinations."""
     records = [
         _record("trans", R1_FWD, 1010, "100M", 1100, nh=2),
         _record("trans", R1_FWD | SECONDARY, 5010, "100M", 1100, nh=2),

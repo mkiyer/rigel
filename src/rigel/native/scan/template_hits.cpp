@@ -198,10 +198,19 @@ void mark_chimeric_and_strays(std::vector<ParsedAlignment>& records, const MateR
     for (int32_t k : mate.no_base) alias_of[k] = owner;
 }
 
+/// The checks that need only the two locations. Two different references off the index share ref_id -1.
+int32_t location_verdict(const ParsedAlignment& a, const ParsedAlignment& b) {
+    if (a.ref_id < 0 || b.ref_id < 0) return a.tid != b.tid ? HIT_REFERENCE : HIT_OFF_INDEX;
+    if (a.chimeric || b.chimeric) return HIT_CHIMERIC;
+    if (a.ref_id != b.ref_id) return HIT_REFERENCE;
+    if (a.is_reverse() == b.is_reverse()) return HIT_STRAND;
+    return HIT_USABLE;
+}
+
 /// A template's candidate hits, found by geometry alone (the aligner's own pairing, STAR's HI, is not read). Each R1
 /// location pairs with each R2 location on the same BAM reference and opposite strand. With one mate unlocated, each
-/// location of the other is a one-mate hit (`HIT_MISSING_MATE`); when no pair qualifies, the first location of each is
-/// offered, so the verdict counts the template's reason once.
+/// location of the other is a one-mate hit (`HIT_MISSING_MATE`). With both mates located but no candidate, keep just
+/// one rejected combination. Only its verdict is observable. Follow withheld_outcome and then unpaired_reason.
 TemplateHits template_hits(std::vector<ParsedAlignment>& records) {
     TemplateHits out;
     out.alias_of.assign(records.size(), -1);
@@ -216,14 +225,25 @@ TemplateHits template_hits(std::vector<ParsedAlignment>& records) {
         for (const Location& l : r2) out.hits.push_back({nullptr, &records[l.rep]});
         return out;
     }
+    Hit rejected;
+    std::tuple<bool, bool, bool> best{};
     for (const Location& l1 : r1) {
         ParsedAlignment& a = records[l1.rep];
         for (const Location& l2 : r2) {
             ParsedAlignment& b = records[l2.rep];
-            if (a.tid == b.tid && a.is_reverse() != b.is_reverse()) out.hits.push_back({&a, &b});
+            if (a.tid == b.tid && a.is_reverse() != b.is_reverse()) {
+                out.hits.push_back({&a, &b});
+            } else if (out.hits.empty()) {
+                const int32_t v = location_verdict(a, b);
+                const auto rank = std::make_tuple(v == HIT_OFF_INDEX, v == HIT_CHIMERIC, v == HIT_STRAND);
+                if (!rejected.r1 || rank > best) {
+                    best = rank;
+                    rejected = {&a, &b};
+                }
+            }
         }
     }
-    if (out.hits.empty()) out.hits.push_back({&records[r1.front().rep], &records[r2.front().rep]});
+    if (out.hits.empty()) out.hits.push_back(rejected);
     return out;
 }
 
@@ -255,10 +275,8 @@ int32_t pair_verdict(const Hit& hit, const std::vector<IntronBlock>& junctions, 
     if (!hit.r1 || !hit.r2) return HIT_MISSING_MATE;
     const ParsedAlignment* m1 = hit.r1;
     const ParsedAlignment* m2 = hit.r2;
-    if (m1->ref_id < 0 || m2->ref_id < 0) return m1->tid != m2->tid ? HIT_REFERENCE : HIT_OFF_INDEX;
-    if (m1->chimeric || m2->chimeric) return HIT_CHIMERIC;
-    if (m1->ref_id != m2->ref_id) return HIT_REFERENCE;
-    if (m1->is_reverse() == m2->is_reverse()) return HIT_STRAND;
+    const int32_t location = location_verdict(*m1, *m2);
+    if (location != HIT_USABLE) return location;
     f = m1->is_reverse() ? m2 : m1;
     r = m1->is_reverse() ? m1 : m2;
     const PairMate pf{&f->exons, f->clip_lead, f->clip_trail};
@@ -738,12 +756,6 @@ void resolve_hit(const Hit& hit, const FragmentResolver& resolver, ResolverScrat
                  ResolvedFragment& resolved) {
     frag = build_fragment(hit);
     resolver.resolve(frag.exons, frag.introns, resolved, scratch);
-}
-
-int32_t template_nh(const std::vector<ParsedAlignment>& records) {
-    for (const auto& r : records)
-        if (r.nh > 1) return r.nh;
-    return 1;
 }
 
 }  // namespace rigel

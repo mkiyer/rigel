@@ -128,7 +128,4 @@ struct AssembledFragment {
 void resolve_hit(const Hit& hit, const FragmentResolver& resolver, ResolverScratch& scratch, AssembledFragment& frag,
                  ResolvedFragment& resolved);
 
-/// A template's NH: the first record's above 1, else 1 (a missing NH reads 1).
-int32_t template_nh(const std::vector<ParsedAlignment>& records);
-
 }  // namespace rigel
