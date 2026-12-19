@@ -777,6 +777,7 @@ PARAM_SPECS: tuple[ParamSpec, ...] = (
     ParamSpec("calib_refit_iters", "calibration.calib_refit_iters"),
     ParamSpec("sweep_block_slots", "calibration.sweep_block_slots"),
     ParamSpec("intron_departure_prior", "calibration.intron_departure_prior"),
+    ParamSpec("capture_gate", "calibration.capture_gate"),
     # -- Fan-out: total threads → the EM's, the scan's and calibration's budgets --
     ParamSpec("threads", "em.n_threads"),
     ParamSpec("threads", "scan.total_threads"),
@@ -1302,6 +1303,14 @@ def _add_quant_performance_options(grp, qd: dict) -> None:
 
 
 def _add_quant_advanced_options(grp, qd: dict) -> None:
+    from .config import CaptureGate
+
+    grp.add_argument(
+        "--capture-gate",
+        choices=list(get_args(CaptureGate)),
+        help=f"Library capture test (default {qd['capture_gate']}). Experimental 'robust' limits the influence "
+        "of a single conflicting interval. It can improve gene counts while worsening isoform estimates.",
+    )
     grp.add_argument(
         "--em-convergence-delta",
         type=float,

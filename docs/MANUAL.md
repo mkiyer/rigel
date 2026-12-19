@@ -270,6 +270,7 @@ Every flag is also documented by `rigel <subcommand> --help`.
 |------|---------|-------------|
 | `--em-convergence-delta D` | `1e-6` | Convergence threshold for EM parameter updates |
 | `--calib-refit-iters N` | `3` | Number of times calibration re-solves after refitting its population gDNA prior. `0` gives the prior-free first solve only, and with it no capture correction: no gDNA landscape is fitted, so every capture efficiency is 1. |
+| `--capture-gate {standard,robust}` | `standard` | The experimental `robust` test limits the influence of a single conflicting interval on the capture decision. |
 | `--sweep-block-slots N` | `1000` | Calibration's working set: the chain is solved one locus block at a time, the pieces between intergenic regions merged up to this many slots per block. Performance only — the answer is the same for every value; smaller blocks use less memory per sweep. |
 | `--intron-departure-prior E` | `0.01` | The intron abundance model's departure prior, strictly between 0 and 1: the probability that a region's gDNA is not at the intergenic background. It caps how far the background can argue against an intron's own strand evidence, and keeps a region the background cannot explain from setting it. A stranded library measures its introns' own value, with `E` as the prior's centre; an unstranded library uses `E`. Raising it toward 1 turns the model off. |
 | `--overhang-alpha A` | `0.1` | Per-base overhang penalty in `[0,1]` for a read's bases that no exon of the transcript reads: past its ends, past the exon across a junction, or in an intron the read spans or lies inside. `0` = hard gate, `1` = no penalty. A read that runs into an intron from an exon is priced at the library's own mismatch rate instead, as far as the exon across reaches: each base that exon does not share costs the transcript one mismatch. A library with no mismatch rate (no record carries `NM`, or its `NM` per base is at or past 3/4) prices each such base at this penalty, its gate included. |
@@ -930,6 +931,16 @@ Advanced; the defaults suit standard libraries.
 - `--calib-refit-iters N` (default `3`) — how many times calibration re-fits its population
   gDNA-density prior on the current solve and re-solves. `0` gives the prior-free first solve, which fits no
   gDNA landscape and so applies no capture correction (every capture efficiency is 1).
+- `--capture-gate robust` is an experimental sensitivity analysis for focal amplification.
+  A contiguous genic interval can dominate the comparison between one and two count regimes.
+  If its negative contributions account for more than half the weighted sum of squared
+  log-likelihood differences and it opposes capture overall, the robust test caps their
+  contribution to the denominator at the sum of the remaining squares. It keeps the full
+  signed likelihood gain, every positive square, and the ordinary BIC and elevation tests.
+  The other intervals must independently pass the elevation test. The log records any
+  recovered decision. Neither the fitted mixture nor the per-object estimator is refit.
+  Use the default `standard` run as a paired control. A recovered decision can improve gene
+  totals and worsen isoform estimates. Copy-number changes can still resemble capture.
 - `--intron-departure-prior E` (default `0.01`) — the intron abundance model's departure prior. Calibration
   reads every intron's unspliced count against the gDNA law of the library's own intergenic regions, and an
   intron's excess over that background is RNA. `E` is the probability that a region is not at the background

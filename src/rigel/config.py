@@ -53,6 +53,7 @@ AssignmentMode = Literal["sample", "fractional"]
 FeatherCompression = Literal["lz4", "zstd", "uncompressed"]
 GtfParseMode = Literal["strict", "warn-skip"]
 MessagePolicy = Literal["transfer", "silent"]
+CaptureGate = Literal["standard", "robust"]
 
 
 @dataclass(frozen=True)
@@ -406,8 +407,16 @@ class CalibrationConfig:
     #: regions are not a gDNA reference.
     intron_departure_prior: float = 0.01
 
+    #: The library-wide capture decision. The experimental robust gate limits a single genic
+    #: interval's contribution to the negative tail of the model-comparison statistic.
+    capture_gate: CaptureGate = "standard"
+
     def __post_init__(self) -> None:
         _check_field_types(self)
+        if self.capture_gate not in get_args(CaptureGate):
+            raise ValueError(
+                f"unknown capture_gate {self.capture_gate!r}, expected one of {get_args(CaptureGate)}"
+            )
         if self.message_policy not in get_args(MessagePolicy):
             raise ValueError(
                 f"unknown message_policy {self.message_policy!r} — expected one of {get_args(MessagePolicy)}"

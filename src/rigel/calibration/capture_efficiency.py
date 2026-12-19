@@ -11,7 +11,8 @@ crossing fragments). The reader is three steps:
    Schwarz BIC ``dLL > 1.5 * log(W)`` and dual linear-weight self-normalized Vuong
    ``min(Z_vuong, Z_elev) > sqrt(3 * log(W))``, where the Vuong statistic over elevated objects ``Z_elev`` restricts
    positive share evidence to elevated objects (``k > exp(sigma) * rho_bg * S``). Otherwise every efficiency is
-   exactly 1.
+   exactly 1. The optional robust gate can cap one genic interval's negative contribution to the
+   squared norm of the first statistic. It keeps the original likelihoods and both other tests.
 2. **The object's reading.** An elevated object moves toward its captured arithmetic posterior mean
    ``(a_c + k) / (a_c / fold + rho * S)`` by its evidence weight
    ``moved = share * (b / a - 1)_+ / (1 + share * (b / a - 1)_+)`` against the composite background ceiling (evaluated
@@ -33,10 +34,11 @@ import math
 from dataclasses import dataclass
 from itertools import chain
 from operator import neg
+from typing import get_args
 
 import numpy as np
 
-from ..config import CONSTANTS
+from ..config import CONSTANTS, CaptureGate
 from ..native import (
     CaptureLawPool,
     captured_share,
@@ -151,10 +153,14 @@ def _validate_axis(arr, name: str, expected: int, *, dtype) -> np.ndarray:
 
 
 def _merge_rows(
-    count: np.ndarray, eff: np.ndarray, weight: np.ndarray
+    count: np.ndarray,
+    eff: np.ndarray,
+    weight: np.ndarray,
+    *,
+    inverse: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Rows with the same ``(count, eff)`` are one row at their summed weight: the likelihood's sufficient statistic.
-    Empty rows merge on ``eff`` alone."""
+    Empty rows merge on ``eff`` alone. If supplied, ``inverse`` receives each input's merged row index."""
     parts_k, parts_e, parts_w = [], [], []
     for sel, by_count in ((count <= 0.0, False), (count > 0.0, True)):
         if not np.any(sel):
@@ -167,6 +173,9 @@ def _merge_rows(
         if by_count:
             first[1:] |= k[1:] != k[:-1]
         idx = np.flatnonzero(first)
+        if inverse is not None:
+            offset = sum(part.size for part in parts_k)
+            inverse[np.flatnonzero(sel)[order]] = offset + np.cumsum(first) - 1
         parts_k.append(k[idx] if by_count else np.zeros(idx.size, dtype=np.float64))
         parts_e.append(e[idx])
         parts_w.append(np.add.reduceat(w, idx))
@@ -656,6 +665,58 @@ def _vuong_z(delta: np.ndarray, w: np.ndarray) -> float:
     return num / math.sqrt(den2)
 
 
+def _genic_intervals(genic: np.ndarray, ref_id: np.ndarray) -> np.ndarray:
+    """One positive label per contiguous genic run on a reference, zero between runs."""
+    starts = genic.copy()
+    starts[1:] &= ~genic[:-1] | (ref_id[1:] != ref_id[:-1])
+    return np.cumsum(starts) * genic
+
+
+@dataclass(frozen=True, slots=True)
+class _IntervalRows:
+    """Unmerged object weights and locations, with a lookup into the fitted likelihood rows."""
+
+    weight: np.ndarray
+    interval: np.ndarray
+    row: np.ndarray
+
+    def supports_capture(
+        self, delta: np.ndarray, elevated: np.ndarray, gain: float, threshold: float
+    ) -> bool:
+        """Reconsider only a failed comparison dominated by one conflicting interval.
+
+        Keep the full signed gain. Cap that interval's negative squared contribution at the sum of
+        all other squares, including *every* positive contribution. A strict majority makes the
+        interval unique. Its net gain must be negative, so the other intervals alone clear the
+        original gain and model-comparison thresholds whenever the capped statistic passes.
+        They must independently clear the elevated-object test at the original library threshold.
+        """
+        w = self.weight
+        d = delta[self.row]
+        squares = w * d * d
+        negative = np.bincount(self.interval, weights=np.where(d < 0, squares, 0.0))
+        i = int(np.argmax(negative))
+        if not negative[i] > 0.5 * float(squares.sum()):
+            return False
+        inside = self.interval == i
+        if not float(np.dot(w[inside], d[inside])) < 0.0:
+            return False
+        # Sum the remainder directly. Subtraction can lose the entire remainder for an extreme outlier.
+        rest = float(squares[~inside | (d >= 0)].sum())
+        if not (rest > _TINY and gain > threshold * math.sqrt(2.0 * rest)):
+            return False
+        outside = ~inside
+        if not _vuong_z(elevated[self.row[outside]], w[outside]) > threshold:
+            return False
+        logger.info(
+            "calibration: robust capture test passed after limiting interval %d "
+            "(%.2f%% of squared evidence from its negative contributions)",
+            i,
+            100.0 * negative[i] / (negative[i] + rest),
+        )
+        return True
+
+
 def _two_regimes(
     law: _Law,
     r_h0: float,
@@ -665,6 +726,8 @@ def _two_regimes(
     w_rows: np.ndarray,
     n_threads: int,
     pool: CaptureLawPool | None = None,
+    *,
+    intervals: _IntervalRows | None = None,
 ) -> bool:
     """Library test: 3-df Schwarz BIC and dual linear-weight Vuong ``min(Z_vuong, Z_elev) > sqrt(3 * log W)``."""
     mass_floor = float(CONSTANTS.calibration.mass_floor)
@@ -705,9 +768,11 @@ def _two_regimes(
     dLL = float(np.dot(w_rows, delta_0))
     if not (dLL > bic3):
         return False
-    zv = _vuong_z(delta_0, w_rows)
-    zs_elev = _vuong_z(delta_b_elev, w_rows)
-    return min(zv, zs_elev) > thr3
+    if not _vuong_z(delta_b_elev, w_rows) > thr3:
+        return False
+    if _vuong_z(delta_0, w_rows) > thr3:
+        return True
+    return intervals is not None and intervals.supports_capture(delta_0, delta_b_elev, dLL, thr3)
 
 
 def _read(
@@ -838,6 +903,7 @@ def fit_capture_reading(
     ref_id: np.ndarray,
     boundary_conserved_share: np.ndarray,
     n_threads: int = 1,
+    gate: CaptureGate = "standard",
 ) -> CaptureReading:
     """Fit the two-regime capture law on the genic objects and return each object's capture efficiency.
 
@@ -845,6 +911,8 @@ def fit_capture_reading(
     crossing opportunity, its two sides summed: the weight a boundary trains the law at is that share of its crossing
     opportunity. ``n_threads`` is the law's thread budget (0: every core); it sets no bit.
     """
+    if gate not in get_args(CaptureGate):
+        raise ValueError(f"unknown capture gate {gate!r}")
     sig = np.asarray(signature, dtype=np.uint8)
     if sig.ndim != 1:
         raise ValueError(f"fit_capture_reading: signature must be 1-D; got shape {sig.shape}.")
@@ -927,14 +995,26 @@ def fit_capture_reading(
         return flat("too little genic gDNA to read")
 
     # 1. Fit the 2-NB law and evaluate the library test on exact merged rows, reusing one worker pool.
-    k_u, S_u, w_u = _merge_rows(k_rows, S_rows, w_rows)
+    intervals = None
+    if gate == "robust":
+        # Boundaries at the edge of a gene belong to its genic flank. Interior boundaries
+        # have the same interval on both sides. Across references there is no boundary.
+        labels = _genic_intervals(genic_r, rid)
+        boundary_labels = np.maximum(labels[lo[live_b]], labels[hi[live_b]])
+        groups = np.concatenate([labels[live_r], boundary_labels])[keep]
+        intervals = _IntervalRows(w_rows, groups, np.empty(w_rows.size, dtype=np.intp))
+    k_u, S_u, w_u = _merge_rows(
+        k_rows, S_rows, w_rows, inverse=None if intervals is None else intervals.row
+    )
     with CaptureLawPool(n_threads) as pool:
         law, r_h0, phi_h0 = _fit_law(k_u, S_u, w_u, n_threads=n_threads, pool=pool)
         if law is None:
             return flat("no background gDNA rate")
         if law.share <= 0.0:
             return flat("no object departs from the background", law)
-        if not _two_regimes(law, r_h0, phi_h0, k_u, S_u, w_u, n_threads, pool=pool):
+        if not _two_regimes(
+            law, r_h0, phi_h0, k_u, S_u, w_u, n_threads, pool=pool, intervals=intervals
+        ):
             single = _Law(
                 r_h0, _size_from_phi(phi_h0), 0.0, law.fold, law.shape, law.n_steps, law.converged
             )
