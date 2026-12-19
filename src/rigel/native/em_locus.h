@@ -38,22 +38,15 @@ inline double intergenic_log_weight(const IntergenicTerm& ig, double data_count)
     return ig.log_rate - std::log(std::max(data_count, EM_LOG_EPSILON));
 }
 
-// The weights at a share theta, as MAP's E-step reads them: log(theta_c + eps) − log L̃_c per locus component, and the
-// intergenic term's at the data count `data_count`.
-inline void map_log_weights(const double* theta, const double* log_eff_len, int n_locus, const IntergenicTerm& ig,
-                            double data_count, double* out) {
-    for (int c = 0; c < n_locus; ++c) out[c] = std::log(theta[c] + EM_LOG_EPSILON) - log_eff_len[c];
+// MAP and the final assignment use the same weights. Only a live
+// component can emit. A zero share stays exactly zero even if the other
+// candidates have extremely small likelihoods.
+inline void map_log_weights(const double* theta, const double* log_eff_len, int n_components,
+                            const IntergenicTerm& ig, double data_count, double* out) {
+    const int n_locus = ig.idx >= 0 ? ig.idx : n_components;
+    for (int c = 0; c < n_locus; ++c)
+        out[c] = theta[c] > 0.0 ? std::log(theta[c]) - log_eff_len[c] : NEG_INF;
     if (ig.idx >= 0) out[ig.idx] = intergenic_log_weight(ig, data_count);
-}
-
-// The weights at the converged theta, which the assignment reads: MAP's E-step's, but a component at a share of
-// exactly 0 (the EM left it at its floor) is -inf, so it takes no posterior. At log(0 + eps) it would take about eps
-// of every unit it is a candidate of: a count no fragment supports, and a candidate a whole-count draw can be handed.
-inline void converged_log_weights(const double* theta, const double* log_eff_len, int n_components,
-                                  const IntergenicTerm& ig, double data_count, double* out) {
-    map_log_weights(theta, log_eff_len, n_components, ig, data_count, out);
-    for (int c = 0; c < n_components; ++c)
-        if (c != ig.idx && !(theta[c] > 0.0)) out[c] = NEG_INF;
 }
 
 // One locus's partition: its candidate CSR and per-unit arrays, and its transcripts.

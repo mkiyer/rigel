@@ -108,7 +108,7 @@ static constexpr int SCORED_STACK_CAPACITY = 64;
 // The locus EM (_em_impl)
 // ================================================================
 
-// The EM's log floor, log(θ + EM_LOG_EPSILON), and the smallest total it divides by.
+// The smallest denominator for the intergenic rate and grouped prior.
 static constexpr double EM_LOG_EPSILON = 1e-300;
 // One SQUAREM iteration runs three EM steps (two plain, one stabilising), so the budget of `EMConfig.iterations` EM
 // steps buys `max(iterations / 3, 1)` SQUAREM iterations: a budget below three still runs one.

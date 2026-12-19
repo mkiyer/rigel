@@ -610,7 +610,7 @@ inline void scatter_unit(const LocusSubProblem& sub, const IntergenicTerm& ig, c
 }
 
 // Assign each unit's posterior at the converged theta and scatter it into the accumulators. The weights are MAP's
-// E-step's at theta, whichever EM ran, a dead component's -inf (`converged_log_weights`), with the intergenic term's
+// E-step's at theta, whichever EM ran, a dead component's -inf (`map_log_weights`), with the intergenic term's
 // at the locus's converged data count. rng is this locus's stream (SAMPLE only); `unit_offset` is the locus's first
 // unit in the per-unit annotation; `pool` is a mega-locus's threads, or nullptr. Both modes read the units off the
 // partition in unit order (`UnitPosteriors`), a mega-locus's posteriors computed a block at a time on its threads:
@@ -621,7 +621,7 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
                                          SplitMix64& rng, const AssignmentSinks& out, int64_t unit_offset,
                                          ThreadPool* pool) {
     std::vector<double> log_weights(static_cast<size_t>(sub.n_components));
-    converged_log_weights(theta, sub.log_eff_len.data(), sub.n_components, ig, data_count, log_weights.data());
+    map_log_weights(theta, sub.log_eff_len.data(), sub.n_components, ig, data_count, log_weights.data());
     const bool fractional = assignment_mode == ASSIGN_FRACTIONAL;
     LocusAssignment res;
     UnitPosteriors units(rows, log_weights, pool);

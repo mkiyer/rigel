@@ -179,6 +179,14 @@ void rigel::bind_testing(nb::module_ m) {
           },
           nb::arg("state"), nb::arg("fallback"), nb::arg("n_locus"), nb::arg("floor") = 0.0,
           "Finalise a candidate state with full rollback to fallback on any non-finite entry.");
+    m.def("map_log_weights", [](f64_1d shares, f64_1d log_lengths) {
+        const auto n = shares.size();
+        if (n != log_lengths.size() || n > static_cast<size_t>(std::numeric_limits<int>::max()))
+            throw std::invalid_argument("map_log_weights requires two equally sized vectors");
+        std::vector<double> weights(n);
+        rigel::map_log_weights(shares.data(), log_lengths.data(), static_cast<int>(n), {}, 0.0, weights.data());
+        return rigel::vec_to_ndarray(std::move(weights));
+    });
     m.def("normalise_map_counts",
           [](f64_1d counts) {
               std::vector<double> out(counts.data(), counts.data() + counts.shape(0));

@@ -90,8 +90,8 @@ def test_vbem_zero_warm_start_is_invariant_to_unused_transcripts(assignment_mode
 def test_map_zero_warm_start_preserves_behavior_and_is_invariant_to_unused_transcripts(
     assignment_mode,
 ):
-    """Under MAP, ``map_log_weights`` uses ``log(theta + EM_LOG_EPSILON)``, so ``t0`` receives E-step evidence
-    directly and its count must remain preserved and invariant to adding unused transcripts."""
+    """Under MAP, the supported transcript gets a start even at zero coverage. The grouped
+    prior fixes its 1/4 share. An unused transcript has no viable row and gets no start."""
     base_counts, base_gdna = _solve(1, warm=0.0, mode="map", assignment_mode=assignment_mode)
     if assignment_mode == "fractional":
         assert base_counts[0] == pytest.approx(7.5, rel=1e-9)
@@ -493,3 +493,37 @@ def test_zero_intergenic_rate_with_finite_intergenic_ll_still_seeds_viable_trans
         assert float(total_gdna) == 0.0
         assert float(locus_gdna[0]) == 0.0
         assert float(est.gdna_intergenic_em_count) == 0.0
+
+
+def test_map_log_weights_preserve_support_and_subnormal_shares():
+    from rigel._em_impl.testing import map_log_weights
+
+    tiny = np.nextafter(0.0, 1.0)
+    log_weights = map_log_weights(
+        np.array([0.0, tiny, 1.0, 0.5]), np.array([-800.0, 0.0, 0.0, np.inf])
+    )
+    assert log_weights[0] == log_weights[3] == -np.inf
+    assert log_weights[1] == pytest.approx(np.log(tiny), abs=1e-12)
+    assert log_weights[2] == 0.0
+
+
+def test_map_cold_start_respects_finite_likelihood_per_row():
+    # A viable component with no coverage must participate even when its
+    # competitor's weight already covers the row. The third has no support.
+    part = em_partition(
+        np.array([0, 3, 6], np.int64),
+        np.tile(np.arange(3, dtype=np.int32), 2),
+        np.array([0, -5, -np.inf, -5, 0, -np.inf], np.float32),
+        np.array([1, 0, 0, 1, 0, 0], np.float32),
+        np.zeros(6, np.uint8),
+        np.zeros(2, np.uint8),
+        np.full(2, -np.inf, np.float32),
+        np.full(2, -np.inf, np.float32),
+    )
+    est = AbundanceEstimator(
+        3, em_config=EMConfig(mode="map", assignment_mode="fractional", n_threads=1)
+    )
+    est.run_batch_locus_em_partitioned(
+        [part], [np.arange(3, dtype=np.int32)], np.zeros(1), rna_prior_count=np.array([10.0])
+    )
+    np.testing.assert_allclose(est.em_counts.sum(axis=1), [1.0, 1.0, 0.0], rtol=1e-8, atol=0)

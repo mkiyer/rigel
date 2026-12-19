@@ -322,7 +322,7 @@ struct BatchEM {
             // what the profile reads of the classes, before they go
             prof->describe_classes(ec_data);
             std::vector<double> lw(static_cast<size_t>(sub.n_components));
-            converged_log_weights(em.theta.data(), sub.log_eff_len.data(), sub.n_components, ig, em.data_count,
+            map_log_weights(em.theta.data(), sub.log_eff_len.data(), sub.n_components, ig, em.data_count,
                                   lw.data());
             prof->final_data_loglik = marginal_data_loglik(ec_data, lw.data());
         }

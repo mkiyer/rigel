@@ -221,12 +221,12 @@ struct LocusEM {
     double floor() const { return vbem ? VBEM_SQUAREM_PRIOR_FLOOR : 0.0; }
     double ig_upper() const { return vbem ? ig.n_all : 1.0; }
 
-    // The E-step's weights at a state: VBEM's digamma(alpha_c) − digamma(Σ alpha) − log L̃_c, MAP's log(theta_c + eps)
+    // The E-step's weights at a state: VBEM's digamma(alpha_c) − digamma(Σ alpha) − log L̃_c, MAP's log(theta_c)
     // − log L̃_c, and the intergenic term's at the state's data count.
     void log_weights(const double* state, double* out) const {
         const int n = n_locus();
         if (!vbem) {
-            map_log_weights(state, log_eff_len, n, ig, ig.idx >= 0 ? state[ig.idx] * ig.n_all : 0.0, out);
+            map_log_weights(state, log_eff_len, n_components, ig, ig.idx >= 0 ? state[ig.idx] * ig.n_all : 0.0, out);
             return;
         }
         double alpha_sum = 0.0;
@@ -460,6 +460,11 @@ inline std::vector<double> seed_uncovered_viable_rows(
 {
     const int n_locus = ig.idx >= 0 ? ig.idx : n_components;
     std::vector<double> seeded(static_cast<size_t>(n_components), 0.0);
+    // MAP has no implicit epsilon mass. Give candidates supported by a
+    // viable likelihood but missed by coverage a single shared start vote.
+    // This is initialization only, never a prior or a per-step pseudocount.
+    const bool map = floor == 0.0;
+    std::vector<uint8_t> viable(map ? static_cast<size_t>(n_locus) : 0, 0);
     for (int c = 0; c < n_locus; ++c) {
         seeded[c] = nonnegative_finite(init_counts[c]);
     }
@@ -479,6 +484,7 @@ inline std::vector<double> seed_uncovered_viable_rows(
                     (c == ig.idx ? std::isfinite(ig.log_rate) : std::isfinite(log_eff_len[c]));
                 if (!can_emit) continue;
                 ++n_viable;
+                if (map && c != ig.idx) viable[static_cast<size_t>(c)] = 1;
                 if (c == ig.idx || above_floor(init_counts[c], floor) > 0.0) {
                     row_has_mass = true;
                 }
@@ -492,6 +498,15 @@ inline std::vector<double> seed_uncovered_viable_rows(
                     }
                 }
             }
+        }
+    }
+    if (map) {
+        int cold = 0;
+        for (int c = 0; c < n_locus; ++c)
+            if (viable[c] && seeded[c] == 0.0) ++cold;
+        if (cold > 0) {
+            for (int c = 0; c < n_locus; ++c)
+                if (viable[c] && seeded[c] == 0.0) seeded[c] = 1.0 / cold;
         }
     }
     return seeded;
