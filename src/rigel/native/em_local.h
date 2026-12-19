@@ -333,7 +333,12 @@ private:
         size_t work = 0;
         LocalPrice out;
         for (int iter = 0; iter <= iterations; ++iter) {
-            if ((work += t.size) > (1U << 24)) return out;
+            // Reserve extra iterations for a feasible sub-threshold
+            // proposal whose absorber still needs a tighter certificate.
+            // An unconstrained budget here scales poorly on fused loci.
+            const bool promising = std::isfinite(out.gap) && out.loss < threshold;
+            const size_t limit = promising ? (1U << 26) : (1U << 24);
+            if ((work += t.size) > limit) break;
             out = evaluate(t, enter);
             if (out.infeasible || out.loss - out.gap > threshold + MAX_GAP || out.gap <= 1e-3) break;
             if (iter == iterations) break;
