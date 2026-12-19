@@ -30,6 +30,7 @@ import numpy as np
 
 from .calibration.effective_length import observable_contained_eff_length
 from .calibration.signature import RegionType, coarse_type_array
+from .config import CONSTANTS
 from .native import PLACE_BOUNDARY, PLACE_REGION, PLACE_SJ
 from .native import Accumulator as NativeAccumulator
 from .native import HeldBank as NativeHeldBank
@@ -1156,12 +1157,6 @@ class HeldDrain:
     choices: np.ndarray | None
 
 
-# Small slices spend most of their time setting up per-reference batches.
-# Larger slices saturate memory bandwidth well before a full node is busy.
-_MIN_RECORDS_PER_WORKER = 1 << 15
-_MAX_SCORE_WORKERS = 4
-
-
 def drain_held(
     payload: AccumulatorPayload,
     *,
@@ -1195,9 +1190,9 @@ def drain_held(
     n_undecided, kept = 0, []
     # The slice size bounds *all* concurrent tasks together. Only the
     # caller touches the bank, the random stream and the deposit target.
-    workers = min(
-        n_threads, _MAX_SCORE_WORKERS, max(1, min(n, records_per_slice) // _MIN_RECORDS_PER_WORKER)
-    )
+    limits = CONSTANTS.resources
+    batches = min(n, records_per_slice) // limits.held_min_records_per_worker
+    workers = min(n_threads, limits.held_max_score_workers, max(1, batches))
     executor = ThreadPoolExecutor(workers - 1) if workers > 1 else nullcontext()
 
     def replay(d, scores):

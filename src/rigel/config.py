@@ -1108,6 +1108,14 @@ class ResourceConstants:
     #: measured optimum.
     held_records_per_slice: int = 1 << 18
 
+    #: Parallel scoring of held fragments amortizes the setup of each reference batch only
+    #: on sufficiently large slices. Always run at least one worker, including for the tail.
+    held_min_records_per_worker: int = 1 << 15
+
+    #: Held scoring is limited by memory bandwidth. Bound the number of simultaneous
+    #: partitions of a slice, counting the caller. The total slice budget is unchanged.
+    held_max_score_workers: int = 4
+
     #: Read size when the index digests its input files.
     digest_chunk_bytes: int = 1 << 20
 

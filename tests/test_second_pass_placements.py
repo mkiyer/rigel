@@ -359,7 +359,16 @@ def test_a_frame_of_another_partition_is_refused(three_to_one):
         )
 
 
-def test_a_singleton_placement_beside_a_multipath_placement_keeps_its_mass(tmp_path):
+@pytest.mark.parametrize(
+    ("tag", "splice_strand", "probabilities"),
+    [
+        ("XS", 0.5, [0.74246, 0.12334, 0.13421]),
+        ("auto", 1.0, [0.85219, 0.07078, 0.07702]),
+    ],
+)
+def test_a_singleton_placement_beside_a_multipath_placement_keeps_its_mass(
+    tmp_path, tag, splice_strand, probabilities
+):
     """A multimapper with two paths on chr1 (spliced + genomic across a contested gap) and one genomic path on chr2:
     the joint whole-path prior puts all three candidates on one starts-per-base scale (spliced junction density on
     ``(chr1, spliced)``, unspliced crossing density on ``(chr1, genomic)``, contained density on ``(chr2, genomic)``),
@@ -396,7 +405,8 @@ def test_a_singleton_placement_beside_a_multipath_placement_keeps_its_mass(tmp_p
     reads.extend(pair("mixed", 0, 1500, "100M", 2000, "100M", multi=True))
     reads.extend(pair("mixed", 1, 1300, "100M", 1400, "100M", multi=True, secondary=True))
     bam = write_bam(tmp_path / "held.bam", reads, refs)
-    _, strand, buffer, payload = scan_and_buffer(bam, index, BamScanConfig(total_threads=1))
+    cfg = BamScanConfig(total_threads=1, sj_strand_tag=tag)
+    _, strand, buffer, payload = scan_and_buffer(bam, index, cfg)
     try:
         regions = RegionArrays.from_index(index)
         sj = build_sj_arrays(index)
@@ -410,13 +420,15 @@ def test_a_singleton_placement_beside_a_multipath_placement_keeps_its_mass(tmp_p
         assert t.density[0] > 0.0 and t.density[1] > 0.0 and t.density[2] == 0.0
         # Exact joint whole-path prior: implied splice uses sj density, genomic paths use bare-path abundance.
         pi = np.array([t.density[0], t.placement_abundance[1], t.placement_abundance[2]])
+        # All 30 untagged junction pairs agree with chr1's forward transcript in
+        # auto mode. Only the spliced path gains a factor of two. The two genomic
+        # alternatives keep the same odds, even though one has a spliced sibling.
+        np.testing.assert_array_equal(t.strand, [splice_strand, 0.5, 0.5])
         raw = pi * t.length_likelihood * t.strand
         expected = raw / raw.sum()
         np.testing.assert_allclose(scored.score, expected, rtol=1e-12, atol=0.0)
-        np.testing.assert_allclose(scored.score, [0.74246, 0.12334, 0.13421], rtol=0.0, atol=5e-6)
-        assert scored.score[2] > 0.1, (
-            "singleton placement must not be extinguished by sibling traffic"
-        )
+        np.testing.assert_allclose(scored.score, probabilities, rtol=0.0, atol=5e-6)
+        assert scored.score[2] > scored.score[1]
 
         _, _, region_types = build_region_partition_arrays(index)
         choices = choose_hypotheses(scored, payload, seed=13)

@@ -525,11 +525,15 @@ def test_the_drain_a_slice_at_a_time_is_the_whole_drain_bit_for_bit(
     across slices; the slice holding the whole bank is the whole path."""
     from _length_models import payload_fl_models
 
+    from rigel.config import CONSTANTS
     from rigel.second_pass import drain_held, score_held_fragments
 
     # Split even this ten-record fixture across workers. A short last
     # window exercises a nonempty tail smaller than the thread count.
-    monkeypatch.setattr("rigel.second_pass._MIN_RECORDS_PER_WORKER", 1)
+    limits = dataclasses.replace(CONSTANTS.resources, held_min_records_per_worker=1)
+    monkeypatch.setattr(
+        "rigel.second_pass.CONSTANTS", dataclasses.replace(CONSTANTS, resources=limits)
+    )
     _, whole, choices = _drained(scanned_two_contigs, seed=11)
     payload, region_types, sj, strand_model, regions = scanned_two_contigs
     kwargs = {
