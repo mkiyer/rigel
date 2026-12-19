@@ -368,7 +368,13 @@ void bind_deferred_bank(nb::module_& m) {
             "slice",
             [](const DeferredBank& b, int64_t r0, int64_t r1) {
                 if (r0 < 0 || r1 < r0) throw std::out_of_range("DeferredBank.slice: need 0 <= r0 <= r1");
-                return deferred_dict(b.slice(static_cast<size_t>(r0), static_cast<size_t>(r1)));
+                // The bank is immutable. Each caller owns its copy and touches Python only on export.
+                accumulator::DeferredFragments block;
+                {
+                    nb::gil_scoped_release release;
+                    block = b.slice(static_cast<size_t>(r0), static_cast<size_t>(r1));
+                }
+                return deferred_dict(std::move(block));
             },
             nb::arg("r0"), nb::arg("r1"),
             "Records [r0, r1) of the canonical order, as the arrays of one bank whose offsets start at 0.");

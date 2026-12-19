@@ -616,6 +616,44 @@ def test_the_drain_a_slice_at_a_time_is_the_whole_drain_bit_for_bit(
     assert sliced.n_undecided == score_held_fragments(payload, **kwargs).n_undecided
 
 
+def test_workers_read_disjoint_records_before_ordered_replay(scanned_two_contigs, monkeypatch):
+    from threading import get_ident
+
+    from _length_models import payload_fl_models
+    from rigel import second_pass
+    from rigel.config import CONSTANTS
+    from rigel.scan_payload import NativeDeferred
+
+    payload, region_types, sj, strand_model, regions = scanned_two_contigs
+    n = payload.deferred.n_fragments
+    limits = dataclasses.replace(CONSTANTS.resources, held_min_records_per_worker=1)
+    monkeypatch.setattr(second_pass, "CONSTANTS", dataclasses.replace(CONSTANTS, resources=limits))
+    caller = get_ident()
+    reads = []
+    original = NativeDeferred.slice
+
+    def observe(bank, start, stop):
+        reads.append((start, stop, get_ident()))
+        return original(bank, start, stop)
+
+    monkeypatch.setattr(NativeDeferred, "slice", observe)
+    second_pass.drain_held(
+        payload,
+        fl_models=payload_fl_models(payload),
+        rna_sense_frac=strand_model.p_r1_sense,
+        regions=regions,
+        sj=sj,
+        region_types=region_types,
+        seed=11,
+        records_per_slice=n,
+        n_threads=2,
+    )
+    first, last = sorted(reads)
+    assert first == (0, (n + 1) // 2, caller)
+    assert last[:2] == (first[1], n)
+    assert last[2] != caller
+
+
 class _Uniforms:
     """A generator that hands out fixed uniforms in order, as ``rng.random`` would its own."""
 

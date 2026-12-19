@@ -1188,8 +1188,8 @@ def drain_held(
     draw = _Draw(np.random.default_rng(seed))
     sink = _DrainSink(payload, region_types, sj)
     n_undecided, kept = 0, []
-    # The slice size bounds *all* concurrent tasks together. Only the
-    # caller touches the bank, the random stream and the deposit target.
+    # The slice size bounds all concurrent tasks together. Workers read disjoint
+    # records of the immutable bank. Only the caller draws and deposits.
     limits = CONSTANTS.resources
     batches = min(n, records_per_slice) // limits.held_min_records_per_worker
     workers = min(n_threads, limits.held_max_score_workers, max(1, batches))
@@ -1203,22 +1203,22 @@ def drain_held(
         if keep_choices:
             kept.append(choices)
 
+    def score(start, stop):
+        block = bank.slice(start, stop)
+        return block, scorer.score(block)
+
     def window(start, stop, pool):
-        # Release this window's futures and their score arrays before
-        # materialising any records from the next window.
+        # Release the futures and their blocks before reading the next window.
         if pool is None:
-            block = bank.slice(start, stop)
-            replay(block, scorer.score(block))
+            replay(*score(start, stop))
             return
         size = (stop - start + workers - 1) // workers
-        first = bank.slice(start, start + size)
-        pending = []
-        for i in range(start + size, stop, size):
-            block = bank.slice(i, min(i + size, stop))
-            pending.append((block, pool.submit(scorer.score, block)))
-        replay(first, scorer.score(first))
-        for block, future in pending:
-            replay(block, future.result())
+        pending = [
+            pool.submit(score, i, min(i + size, stop)) for i in range(start + size, stop, size)
+        ]
+        replay(*score(start, start + size))
+        for future in pending:
+            replay(*future.result())
 
     with executor as pool:
         for start in range(0, n, records_per_slice):

@@ -557,6 +557,28 @@ def test_the_handed_over_bank_orders_more_parts_than_sixteen_bits_address():
     assert np.array_equal(bank.materialise().start, 100 * np.arange(1, n_parts + 1))
 
 
+def test_concurrent_native_slices_own_their_arrays():
+    from concurrent.futures import ThreadPoolExecutor
+
+    n = 4097
+    bank = deferred_bank_of_parts(n)
+    with ThreadPoolExecutor(4) as pool:
+        first = pool.submit(bank.slice, 0, n)
+        bad = pool.submit(bank.slice, 0, n + 1)
+        second = pool.submit(bank.slice, 1, n)
+        with pytest.raises(IndexError, match="deferred bank"):
+            bad.result()
+        a, b = first.result(), second.result()
+
+    del bank
+    for name in a:
+        assert not np.shares_memory(a[name], b[name])
+    np.testing.assert_array_equal(a["start"], 100 * np.arange(1, n + 1))
+    np.testing.assert_array_equal(b["start"], a["start"][1:])
+    np.testing.assert_array_equal(b["hypothesis_offsets"], 2 * np.arange(n))
+    np.testing.assert_array_equal(b["hypothesis_introns"], a["hypothesis_introns"][2:])
+
+
 def test_the_start_count_invariant_holds_on_a_real_scan(every_bank_oracle):
     """``sum(region_start_count) == deposited`` — the accumulator's one non-tautological invariant.
 
