@@ -1,21 +1,21 @@
 """One BAM gives one answer whatever the scan's thread count, for the fragment buffer the EM reads and for the
 accumulator's tally alike.
 
-The scanner streams finalized chunks from its worker threads in completion order, so a fragment's buffer row depends
-on which worker finished first, and a permutation of a locus's units permutes which fragment gets which draw. The
-remedy is an ordering, not a seed: ``frag_id`` is assigned by the single reader thread in BAM order, and a locus's
-units are sorted by it once, where ``MultiLocus.unit_indices`` is built. Integer counts merge exactly. The scanner replays each
-floating-point addition in BAM order even when the workers finish out of order.
+Workers send completed chunks in varying orders. The reader numbers each fragment, the scan sums
+weights exactly and the EM puts units in canonical score order before it solves or samples.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import math
+from itertools import groupby
 
 import numpy as np
+import pysam
 import pytest
 
-from rigel._bam_impl.testing import deferred_bank_of_parts
+from rigel._bam_impl.testing import deferred_bank_of_parts, sum_scan_weights
 from rigel.config import BamScanConfig, EMConfig, PipelineConfig
 from rigel.pipeline import run_pipeline, scan_and_buffer
 from rigel.scan_payload import (
@@ -397,6 +397,64 @@ def _tally(result, n_workers: int) -> AccumulatorPayload:
     )
     assert payload is not None, "the scan produced no accumulator payload"
     return payload
+
+
+def test_scan_sums_round_once_in_every_order():
+    # Exercise every exponent, both ends of the allowed interval, carries
+    # across the 64-bit boundary and a tail just above a rounding midpoint.
+    rng = np.random.default_rng(54)
+    small = 2.0**-32
+    terms = np.ldexp(rng.uniform(1, 2, 3200), np.tile(np.arange(-32, 0), 100))
+    midpoint = [1.0, small, small + 2.0**-53]
+    above = midpoint[:2] + [math.nextafter(midpoint[2], math.inf)]
+    below = midpoint[:2] + [math.nextafter(midpoint[2], 0)]
+    assert math.fsum(above) > math.fsum(midpoint) == math.fsum(below)
+    for weights in ([], [0], [small], [1.0] * 4096, terms, midpoint, above, below):
+        expected = math.fsum(weights)
+        for order in (weights, reversed(weights), rng.permutation(weights)):
+            assert sum_scan_weights(order) == expected
+
+
+@pytest.mark.parametrize("bad", [-0.1, 2.0**-33, 1.01, math.inf, math.nan])
+def test_exact_scan_sum_rejects_out_of_domain_operands(bad):
+    with pytest.raises(ValueError, match="calibration weight"):
+        sum_scan_weights([bad])
+
+
+@pytest.mark.parametrize("assignment", ["fractional", "sample"])
+def test_permuting_read_pairs_preserves_the_scan_and_quantification(
+    every_bank_oracle, tmp_path, assignment
+):
+    result = every_bank_oracle
+    permuted = tmp_path / "permuted.bam"
+    with (
+        pysam.AlignmentFile(result.bam_path, "rb") as src,
+        pysam.AlignmentFile(permuted, "wb", template=src) as dest,
+    ):
+        groups = [list(records) for _, records in groupby(src, key=lambda r: r.query_name)]
+        assert len(groups) > 1000
+        rng = np.random.default_rng(851)
+        for i in rng.permutation(len(groups)):
+            for record in groups[i]:
+                dest.write(record)
+
+    def run(bam, workers, batch):
+        scan = BamScanConfig(total_threads=workers, bgzf_threads=0, read_name_batch_size=batch)
+        config = PipelineConfig(em=EMConfig(seed=1234, assignment_mode=assignment), scan=scan)
+        payload = scan_and_buffer(str(bam), result.index, scan)[-1]
+        fit = run_pipeline(bam, result.index, config=config).estimator
+        return payload, fit
+
+    before, ref = run(result.bam_path, 1, 64)
+    after, candidate = run(permuted, 4, 13)
+    for field in dataclasses.fields(AccumulatorPayload):
+        a = getattr(before, field.name)
+        if isinstance(a, np.ndarray):
+            np.testing.assert_array_equal(a, getattr(after, field.name), err_msg=field.name)
+    np.testing.assert_array_equal(ref.t_counts, candidate.t_counts)
+    np.testing.assert_array_equal(ref.em_counts, candidate.em_counts)
+    assert ref.gdna_em_count == candidate.gdna_em_count
+    assert ref.gdna_intergenic_em_count == candidate.gdna_intergenic_em_count
 
 
 def test_the_tally_is_bit_identical_at_1_2_4_and_8_workers(every_bank_oracle):

@@ -264,8 +264,7 @@ void Accumulator::arbitrate(const OfferedFragment& arbitrated, std::int64_t star
 }
 
 void Accumulator::apply(const FloatingDeposit& d) {
-    // Every deposit comes from a worker with this partition. Each addition uses the
-    // same field and double operand as the serial scan, including repeated visits.
+    // Direct deposits and final scan totals use the same column mapping.
     using Bank = FloatingDeposit::Bank;
     if (d.ref != ref_id_ || d.column >= kNStrandColumns)
         throw std::logic_error("Invalid reference or strand in a calibration deposit");

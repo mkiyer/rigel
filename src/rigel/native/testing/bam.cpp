@@ -11,6 +11,7 @@
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
 
+#include "calibration/exact_weight.h"
 #include "scan/accumulator_python.h"
 #include "scan/annotation_writer.h"
 #include "scan/labels.h"
@@ -154,6 +155,11 @@ DeferredBank deferred_bank_of_parts(int64_t n_parts) {
 }  // namespace
 
 void bind_testing(nb::module_ m) {
+    m.def("sum_scan_weights", [](nb::iterable weights) {
+        accumulator::ExactWeight sum;
+        for (nb::handle w : weights) sum.add(nb::cast<double>(w));
+        return sum.value();
+    });
     bind_inspected_accumulator(m);
     bind_accumulator_set(m);
     m.def("deferred_bank_of_parts", &deferred_bank_of_parts, nb::arg("n_parts"));

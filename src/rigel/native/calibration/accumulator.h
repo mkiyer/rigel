@@ -14,7 +14,7 @@
  * fragments crossing them. Each object stores a count, the reciprocal-opportunity sum and, on boundaries and sj, the
  * conserved mass.
  * Integer counts merge exactly across workers. Direct accumulator merges can re-associate sums of doubles.
- * The parallel BAM scanner instead replays individual floating-point additions in input order.
+ * The BAM scanner sums nonnegative deposits exactly before rounding once per bank entry.
  *
  * With A(w) the number of admissible start positions (w - 1 across a 0-bp boundary) and the deposit 1/A(w):
  *
@@ -178,7 +178,7 @@ struct ScoredHypothesis {
     std::int64_t length;    // L under this hypothesis
 };
 
-/// One addition to a calibration bank. A parallel scanner records the original operands
+/// One addition to a calibration bank. The scanner records the original operands
 /// for a single input batch, before any rounding from adding them to a running sum.
 /// The index and reference are stable across workers with the same partition.
 struct FloatingDeposit {
@@ -194,8 +194,8 @@ struct FloatingDeposit {
 /// Scratch for a fragment and optional additions for a scan batch. Each worker owns one instance. The vectors
 /// keep their capacity across fragments.
 struct DepositScratch {
-    // The parallel BAM scan flushes these additions at each read-name batch boundary.
-    // The one-worker path and direct accumulator callers update the banks immediately.
+    // The BAM scan flushes these additions at each read-name batch boundary.
+    // Direct accumulator callers update the banks immediately.
     bool defer_sums = false;
     std::vector<FloatingDeposit> additions;
     std::vector<std::pair<std::int64_t, std::int64_t>> introns;   // normalised: sorted, disjoint, clipped

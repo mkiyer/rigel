@@ -1,8 +1,9 @@
 // bam_scanner.cpp — the scan: the partition it deposits onto, the reader, the workers and the per-template work.
 #include "scan/bam_scanner.h"
 
+#include "calibration/exact_weight.h"
+
 #include <algorithm>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -189,75 +190,88 @@ void append_observed_introns(const std::vector<IntronBlock>& introns, std::vecto
 
 namespace {
 
-/// Completed batches may arrive out of order. Only their floating-point deposits
-/// need a serial order. Keep a bounded window of spare buffers and let the worker
-/// closing a gap apply all contiguous batches. An empty batch of additions still
-/// advances the sequence. No worker holds this lock during either queue operation.
-class OrderedSums {
-    using Deposits = std::vector<accumulator::FloatingDeposit>;
-    struct Slot {
-        bool ready = false;
-        Deposits values;
+/// One exact accumulator per floating-point channel and genomic object,
+/// shared by all workers. A worker submits a batch without holding a queue
+/// lock. The additions commute, so a slow batch cannot block later batches.
+class ScanSums {
+    using Deposit = accumulator::FloatingDeposit;
+    using Bank = Deposit::Bank;
+    struct Boundary {
+        accumulator::ExactWeight inverse, unspliced, spliced;
     };
-
-    AccumulatorSet& totals_;
-    std::vector<Slot> window_;
-    std::size_t next_ = 0;
+    struct Junction {
+        accumulator::ExactWeight inverse;
+        accumulator::ExactWeight mass[accumulator::kNStrandColumns];
+    };
+    struct Reference {
+        std::vector<Boundary> boundaries;
+        std::vector<Junction> junctions;
+    };
+    std::vector<Reference> refs_;
     std::mutex mutex_;
-    std::condition_variable space_;
-    bool stopped_ = false;
-
-    void apply(Deposits& values) {
-        for (const auto& d : values) totals_.at(d.ref).apply(d);
-        // Reuse ordinary batches. A single unusually large name group must
-        // not reserve its peak in every worker and window slot for the run.
-        constexpr std::size_t keep = 65536;
-        if (values.capacity() > keep) Deposits{}.swap(values);
-        else values.clear();
-        ++next_;
-    }
 
 public:
-    OrderedSums(AccumulatorSet& totals, std::size_t size) : totals_(totals), window_(size) {}
-
-    bool submit(std::size_t number, Deposits& values) {
-        std::unique_lock<std::mutex> lock(mutex_);
-        // The FIFO input has already handed every preceding batch to a worker.
-        // In particular, the worker with next_ always has room to make progress.
-        space_.wait(lock, [&] { return stopped_ || number - next_ < window_.size(); });
-        if (stopped_) return false;
-        if (number != next_) {
-            Slot& slot = window_[number % window_.size()];
-            slot.values.swap(values);
-            slot.ready = true;
-            return true;
+    explicit ScanSums(const AccumulatorSet& set) : refs_(set.n_refs()) {
+        for (std::size_t i = 0; i < refs_.size(); ++i) {
+            const auto& ref = set.at(static_cast<int32_t>(i));
+            refs_[i].boundaries.resize(ref.n_boundaries());
+            refs_[i].junctions.resize(ref.n_sj());
         }
-        apply(values);
-        while (window_[next_ % window_.size()].ready) {
-            Slot& slot = window_[next_ % window_.size()];
-            apply(slot.values);
-            slot.ready = false;
-        }
-        lock.unlock();
-        space_.notify_all();
-        return true;
     }
 
-    void stop() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        stopped_ = true;
-        space_.notify_all();
+    void submit(std::vector<Deposit>& values) {
+        if (!values.empty()) {
+            const std::lock_guard<std::mutex> guard(mutex_);
+            for (const auto& d : values) {
+                auto& ref = refs_.at(static_cast<std::size_t>(d.ref));
+                switch (d.bank) {
+                    case Bank::BoundaryInv: ref.boundaries.at(d.index).inverse.add(d.value); break;
+                    case Bank::BoundaryUnspliced: ref.boundaries.at(d.index).unspliced.add(d.value); break;
+                    case Bank::BoundarySpliced: ref.boundaries.at(d.index).spliced.add(d.value); break;
+                    case Bank::SjInv: ref.junctions.at(d.index).inverse.add(d.value); break;
+                    case Bank::SjMass:
+                        if (d.column >= accumulator::kNStrandColumns)
+                            throw std::logic_error("Invalid strand in a calibration deposit");
+                        ref.junctions.at(d.index).mass[d.column].add(d.value);
+                        break;
+                }
+            }
+        }
+        // Reuse ordinary batches without retaining an outlier's allocation.
+        if (values.capacity() > 65536) std::vector<Deposit>().swap(values);
+        else values.clear();
+    }
+
+    /// No workers remain. The ordinary floating-point banks are still
+    /// zero, so each value is rounded just once for the Python payload.
+    void finish(AccumulatorSet& set) const {
+        for (std::size_t r = 0; r < refs_.size(); ++r) {
+            const auto id = static_cast<int32_t>(r);
+            auto& dest = set.at(id);
+            const auto& ref = refs_[r];
+            for (std::size_t i = 0; i < ref.boundaries.size(); ++i) {
+                const auto& b = ref.boundaries[i];
+                dest.apply({id, Bank::BoundaryInv, 0, i, b.inverse.value()});
+                dest.apply({id, Bank::BoundaryUnspliced, 0, i, b.unspliced.value()});
+                dest.apply({id, Bank::BoundarySpliced, 0, i, b.spliced.value()});
+            }
+            for (std::size_t i = 0; i < ref.junctions.size(); ++i) {
+                const auto& j = ref.junctions[i];
+                dest.apply({id, Bank::SjInv, 0, i, j.inverse.value()});
+                for (std::uint8_t c = 0; c < accumulator::kNStrandColumns; ++c)
+                    dest.apply({id, Bank::SjMass, c, i, j.mass[c].value()});
+            }
+        }
     }
 };
 
 }  // namespace
 
 struct BamScanner::QnameBatch {
-    std::size_t number = 0;
     std::vector<QnameGroup> groups;
 };
 
-/// Workers send just the five floating-point channels to the ordered reduction.
+/// Workers send just the five floating-point channels to the exact reduction.
 /// Integer counters and held fragments stay private until the scan finishes.
 class BamScanner::Worker {
 public:
@@ -273,9 +287,8 @@ public:
 
     /// Take batches until the input closes, pushing each full chunk to ``output``; the last, partial chunk too unless
     /// the output was aborted.
-    void run(BoundedQueue<QnameBatch>& input, BoundedQueue<FragmentChunk>& output, OrderedSums* ordered) {
-        auto& sums = offer_scratch_.deposit;
-        sums.defer_sums = ordered != nullptr;
+    void run(BoundedQueue<QnameBatch>& input, BoundedQueue<FragmentChunk>& output, ScanSums& sums) {
+        offer_scratch_.deposit.defer_sums = true;
         QnameBatch batch;
         while (input.pop(batch)) {
             for (QnameGroup& group : batch.groups) {
@@ -285,7 +298,7 @@ public:
                 chunk_ = FragmentChunk();
                 reserve_chunk(chunk_, chunk_size_);
             }
-            if (ordered && !ordered->submit(batch.number, sums.additions)) return;
+            sums.submit(offer_scratch_.deposit.additions);
             batch.groups.clear();
         }
         if (chunk_.size() > 0) output.push(std::move(chunk_));
@@ -615,11 +628,9 @@ void BamScanner::read_bam(const std::string& bam_path, int n_decomp_threads, int
     const auto batch_size = static_cast<size_t>(qname_batch_size);
     QnameBatch batch;
     batch.groups.reserve(batch_size);
-    std::size_t number = 0;
     // Hand the current batch to the workers. A false return means cancellation.
     const auto send_batch = [&]() -> bool {
         if (batch.groups.empty()) return true;
-        batch.number = number++;
         if (!input.push(std::move(batch))) return false;
         batch = QnameBatch{};
         batch.groups.reserve(batch_size);
@@ -742,10 +753,8 @@ nb::dict BamScanner::scan(const std::string& bam_path, nb::callable chunk_callba
 
     BoundedQueue<QnameBatch> input(static_cast<size_t>(n_workers) * static_cast<size_t>(INPUT_BATCHES_PER_WORKER));
     BoundedQueue<FragmentChunk> output(static_cast<size_t>(n_workers) * static_cast<size_t>(OUTPUT_CHUNKS_PER_WORKER));
-    OrderedSums sums(*acc_set_, 2 * static_cast<std::size_t>(n_workers));
-    OrderedSums* ordered = n_workers > 1 ? &sums : nullptr;
+    ScanSums sums(*acc_set_);
     const auto cancel = [&] {
-        sums.stop();
         input.abort();
         output.abort();
     };
@@ -768,9 +777,9 @@ nb::dict BamScanner::scan(const std::string& bam_path, nb::callable chunk_callba
     };
     try {
         for (auto& worker : workers) {
-            worker_threads.emplace_back([&input, &output, &worker_error, &cancel, ordered, w = worker.get()] {
+            worker_threads.emplace_back([&input, &output, &worker_error, &cancel, &sums, w = worker.get()] {
                 try {
-                    w->run(input, output, ordered);
+                    w->run(input, output, sums);
                 } catch (...) {
                     worker_error.keep(std::current_exception());
                     cancel();
@@ -793,6 +802,7 @@ nb::dict BamScanner::scan(const std::string& bam_path, nb::callable chunk_callba
                 join_workers();
                 if (!input.is_aborted() && !output.is_aborted()) {
                     merge_workers(workers);
+                    sums.finish(*acc_set_);
                     output.close();
                 }
             } catch (...) {

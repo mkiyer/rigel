@@ -112,8 +112,16 @@ calibration, fragment lengths, row order and non-count fields. Run times in solv
 
 Read each absolute count difference sum separately. An isoform swap can cancel within a gene, and
 transcript, gene and nascent summaries overlap. Zero movement demonstrates repeatability for this input.
-To test accuracy, compare with known truth. To test input-order sensitivity, permute whole templates,
-preserve mate and alignment order within each template and record a new BAM digest.
+To test accuracy, compare with known truth. To test order sensitivity, use a name-collated BAM
+with one group per template. Keep its source digest and move complete groups within blocks.
+
+    python scripts/design/permute_bam.py "$bam" "$new_bam" --seed 10983 > permutation.json
+
+Run the same settings on both files. Compare all six tables as above. The scanner accumulates
+the binary64 weights in units of 2⁻⁸⁴ and rounds once per object. This covers every deposit
+because a length fits an int32 and at most two objects share a slice. The solver orders units
+by their numerical inputs. With a fixed seed, identical units may exchange sampled winners
+while preserving counts. Keep the inputs, reference, binary and architecture fixed.
 
 ## 0a. The test chromosome — where the message policy is developed
 
@@ -310,9 +318,8 @@ python -m pytest tests/ -q
 python -m pytest tests/ --update-golden        # regenerate tests/golden/ after an intended output change
 ```
 
-`CLAUDE.md` holds the standing pass count; any failure is a regression. The goldens run fractional with the EM on one
-thread and a pinned seed (`tests/test_golden_output.py`), but the scan's float sums vary in the last bits at its
-default thread budget (`TRAPS: the-deliverable-is-not-reproducible-by-default`): regenerate twice and diff.
+The goldens use fractional assignment, one EM thread and a pinned seed
+(`tests/test_golden_output.py`). Regenerate twice and diff after intentional numerical changes.
 `tests/scenarios_aligned/test_multimap_counting.py` holds identical paralogs to the total and the shape
 (`assert_identical_paralogs`: even, or a vertex, never between) with the EM run to convergence (`CONVERGED_EM`); never
 fix it by moving a seed (`TRAPS: identical-paralogs-are-bimodal`).

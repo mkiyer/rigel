@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The scanner accumulates all five mass and inverse-length channels exactly and rounds once on
+  export. Reordering templates or changing the thread count preserves those sums (#34).
+  Last-bit changes from 0.8.4 are expected. Rebuild scan and oracle caches together.
 - The EM solves a locus in a canonical order and returns annotations in input order. Permuting the
   same scored units preserves fitted counts and the sampled count tables for a fixed seed (#34).
   Sampled winners among identical units can trade places. The solver no longer stores a second matrix
