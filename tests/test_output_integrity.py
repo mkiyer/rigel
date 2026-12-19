@@ -4,6 +4,7 @@ output-directory locking under concurrent writers/readers/crashes, and full-prec
 from __future__ import annotations
 
 import errno
+import fcntl
 import json
 import os
 import signal
@@ -14,7 +15,6 @@ import textwrap
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -419,6 +419,16 @@ def test_quant_annotated_bam_through_symlinked_parent_replays_cleanly(tmp_path, 
     assert (real_dir / "tagged.bam").is_file()
 
 
+def _compete_with_writer(pool, bam, opts):
+    """Run the contender while the caller holds the lock. The pool outlives the lock so a
+    regression to blocking flock times out and unwinds instead of deadlocking pytest."""
+    from rigel.index import TranscriptIndex
+
+    with patch.object(TranscriptIndex, "load", side_effect=AssertionError("loaded while locked")):
+        with pytest.raises(SystemExit, match="locked"):
+            pool.submit(_quant, "--bam", bam, *opts).result(timeout=5)
+
+
 def test_exclusive_lock_spans_external_annotated_bam_pass(tmp_path):
     """The exclusive output-directory lock remains held through the optional annotated-BAM pass,
     so a concurrent writer targeting the same -o and external --annotated-bam cannot mix A's
@@ -443,43 +453,26 @@ def test_exclusive_lock_spans_external_annotated_bam_pass(tmp_path):
         tagged,
     ]
 
-    a_in_annotate = Event()
-    b_entered_begin = Event()
     real_write_ann = annotate.write_annotated_bam
-    real_begin_run = outputs.begin_run
-    b_blocked_during_annotate: list[bool] = []
 
-    def slow_annotate(*args, **kwargs):
-        if not a_in_annotate.is_set():
-            a_in_annotate.set()
-            b_blocked_during_annotate.append(not b_entered_begin.wait(0.3))
+    def compete_during_annotation(*args, **kwargs):
+        _compete_with_writer(pool, b, opts)
         return real_write_ann(*args, **kwargs)
 
-    def tracked_begin(output_dir):
-        if a_in_annotate.is_set():
-            b_entered_begin.set()
-        return real_begin_run(output_dir)
-
-    def run_b():
-        assert a_in_annotate.wait(10)
-        return _quant("--bam", b, *opts)
-
     with (
-        patch.object(annotate, "write_annotated_bam", slow_annotate),
-        patch.object(outputs, "begin_run", tracked_begin),
         ThreadPoolExecutor(max_workers=1) as pool,
+        patch.object(
+            annotate, "write_annotated_bam", side_effect=compete_during_annotation
+        ) as write,
     ):
-        fut_b = pool.submit(run_b)
         assert _quant("--bam", a, *opts) == 0
-        assert fut_b.result(timeout=20) == 0
+        write.assert_called_once()
 
-    assert b_blocked_during_annotate == [True]
-    # Both output_dir and external annotated BAM belong 100% to Sample B (gene B at offset 1000).
-    assert _summary_bam_stem(out) == "b"
-    assert _gene_counts(out) == {"A": pytest.approx(0.0), "B": pytest.approx(3.0)}
+    assert _summary_bam_stem(out) == "a"
+    assert _gene_counts(out) == {"A": pytest.approx(3.0), "B": pytest.approx(0.0)}
     with pysam.AlignmentFile(str(tagged), "rb") as fh:
         genes = {r.get_tag("ZG") for r in fh.fetch(until_eof=True) if r.has_tag("ZG")}
-    assert genes == {"B"}
+    assert genes == {"A"}
 
 
 # ---------------------------------------------------------------------------
@@ -549,14 +542,14 @@ def test_invalid_run_lock_is_refused(tmp_path, kind):
 
 def test_run_lock_replacement_during_acquisition_is_refused(tmp_path):
     lock = tmp_path / ".rigel.lock"
-    real_flock = outputs.fcntl.flock
+    real_flock = fcntl.flock
 
     def replaced(fd, mode):
         real_flock(fd, mode)
         lock.unlink()
         lock.touch()
 
-    with patch.object(outputs.fcntl, "flock", replaced):
+    with patch.object(fcntl, "flock", replaced):
         with pytest.raises(outputs.OutputLockError, match="replaced"):
             with outputs.exclusive_lock(tmp_path):
                 pytest.fail("replaced lock accepted")
@@ -596,56 +589,30 @@ def test_same_thread_interleaved_writer_cannot_mix_samples_or_deadlock(tmp_path)
     assert counts["B"] == pytest.approx(0.0)
 
 
-def test_concurrent_writers_in_threads_serialize_without_sample_mixing(tmp_path):
-    """Two concurrent writers targeting the same output_dir serialize cleanly under the exclusive lock:
-    writer B cannot enter begin_run while writer A is between _write_tables and summary.json."""
+def test_concurrent_writer_refused_between_tables_and_summary(tmp_path):
+    """A concurrent job must fail before it can overwrite the first writer's sample."""
     two_gene_index(tmp_path)
     a, b, out = tmp_path / "a.bam", tmp_path / "b.bam", tmp_path / "out"
     three_pairs(a, 0)
     three_pairs(b, 1000)
     opts = ["--index", tmp_path / "index", "--threads", 1, "-o", out]
 
-    a_wrote_tables = Event()
-    b_entered_begin = Event()
-    a_can_finish = Event()
     real_write_tables = quant_writer._write_tables
-    real_begin_run = outputs.begin_run
-    b_blocked_during_a = []
 
-    def tracked_write_tables(estimator, index, output_dir, tsv, *, prior_modes=None):
-        tables = real_write_tables(estimator, index, output_dir, tsv, prior_modes=prior_modes)
-        if not a_wrote_tables.is_set():
-            a_wrote_tables.set()
-            # Give B plenty of time to try to enter begin_run while A holds LOCK_EX.
-            b_blocked_during_a.append(not b_entered_begin.wait(0.3))
-            a_can_finish.wait(5)
+    def compete_after_tables(*args, **kwargs):
+        tables = real_write_tables(*args, **kwargs)
+        _compete_with_writer(pool, b, opts)
         return tables
 
-    def tracked_begin_run(output_dir):
-        if a_wrote_tables.is_set():
-            b_entered_begin.set()
-        return real_begin_run(output_dir)
-
-    def run_b():
-        assert a_wrote_tables.wait(10)
-        a_can_finish.set()
-        return _quant("--bam", b, *opts)
-
     with (
-        patch.object(quant_writer, "_write_tables", tracked_write_tables),
-        patch.object(outputs, "begin_run", tracked_begin_run),
         ThreadPoolExecutor(max_workers=1) as pool,
+        patch.object(quant_writer, "_write_tables", side_effect=compete_after_tables) as write,
     ):
-        fut_b = pool.submit(run_b)
         assert _quant("--bam", a, *opts) == 0
-        assert fut_b.result(timeout=20) == 0
+        write.assert_called_once()
 
-    assert b_blocked_during_a == [True]
-    # Final output is 100% generation B (consistent summary + counts + export).
-    assert _summary_bam_stem(out) == "b"
-    counts = _gene_counts(out)
-    assert counts["A"] == pytest.approx(0.0)
-    assert counts["B"] == pytest.approx(3.0)
+    assert _summary_bam_stem(out) == "a"
+    assert _gene_counts(out) == {"A": pytest.approx(3.0), "B": pytest.approx(0.0)}
     assert cli.export_command(cli.build_parser().parse_args(["export", str(out), "-f", "tsv"])) == 0
 
 
@@ -659,40 +626,20 @@ def test_concurrent_reader_keeps_one_generation_during_quant_rerun(tmp_path):
     opts = ["--index", tmp_path / "index", "--threads", 1, "-o", out]
     assert _quant("--bam", a, *opts) == 0
 
-    reader_loaded = Event()
-    writer_ready = Event()
-    writer_done = Event()
     real_load = report_build.load_substrate
-    real_write_quant = cli.write_quant_outputs
 
-    def slow_load(output_dir):
+    def compete_after_load(output_dir):
         sub = real_load(output_dir)
-        reader_loaded.set()
-        assert writer_ready.wait(10)
-        # While reader holds shared_lock, writer B must remain blocked on exclusive_lock.
-        writer_done.wait(0.3)
+        _compete_with_writer(pool, b, opts)
         return sub
-
-    def run_writer_b():
-        assert reader_loaded.wait(10)
-
-        def signal_ready(*args, **kwargs):
-            return real_write_quant(*args, **kwargs)
-
-        writer_ready.set()
-        with patch.object(cli, "write_quant_outputs", signal_ready):
-            rc = _quant("--bam", b, *opts)
-        writer_done.set()
-        return rc
 
     external_report = tmp_path / "external" / "sample_a.html"
     with (
-        patch.object(report_build, "load_substrate", slow_load),
         ThreadPoolExecutor(max_workers=1) as pool,
+        patch.object(report_build, "load_substrate", side_effect=compete_after_load) as load,
     ):
-        fut_b = pool.submit(run_writer_b)
         built = build_report(out, out_path=external_report)
-        assert fut_b.result(timeout=20) == 0
+        load.assert_called_once()
 
     # The report built concurrently with writer B must be 100% Sample A (title + gene table).
     html = built.read_text(encoding="utf-8")
@@ -706,7 +653,9 @@ def test_concurrent_reader_keeps_one_generation_during_quant_rerun(tmp_path):
     gene_rows = {row[1]: row[6] for row in payload["model"]["genes"]["rows"]}
     assert gene_rows == {"A": 3.0}
 
-    # After writer B finishes, a fresh substrate read gets 100% Sample B.
+    # After the reader releases the lock, a deliberate rerun may replace Sample A.
+    assert _summary_bam_stem(out) == "a"
+    assert _quant("--bam", b, *opts) == 0
     sub_b = load_substrate(out)
     assert sub_b.sample_name == "b"
     gq_b = dict(
@@ -726,37 +675,30 @@ def test_concurrent_export_holds_shared_lock_across_writer(tmp_path):
     opts = ["--index", tmp_path / "index", "--threads", 1, "-o", out]
     assert _quant("--bam", a, *opts) == 0
 
-    export_started = Event()
-    writer_finished = Event()
     real_read_feather = pd.read_feather
-    saw_writer_blocked: list[bool] = []
+    competed = False
 
-    def slow_read(path, *args, **kwargs):
+    def compete_during_export(path, *args, **kwargs):
+        nonlocal competed
         df = real_read_feather(path, *args, **kwargs)
-        if Path(path).name == "quant.feather" and not export_started.is_set():
-            export_started.set()
-            saw_writer_blocked.append(not writer_finished.wait(0.3))
+        if Path(path).name == "quant.feather" and not competed:
+            _compete_with_writer(pool, b, opts)
+            competed = True
         return df
 
-    def run_b():
-        assert export_started.wait(10)
-        rc = _quant("--bam", b, *opts)
-        writer_finished.set()
-        return rc
-
     with (
-        patch.object(pd, "read_feather", slow_read),
         ThreadPoolExecutor(max_workers=1) as pool,
+        patch.object(pd, "read_feather", compete_during_export),
     ):
-        fut_b = pool.submit(run_b)
         assert (
             cli.export_command(cli.build_parser().parse_args(["export", str(out), "-f", "tsv"]))
             == 0
         )
-        assert fut_b.result(timeout=20) == 0
 
-    assert saw_writer_blocked == [True]
-    # Writer B ran after export completed and retired A's TSV exports cleanly.
+    assert competed
+    assert (out / "gene_quant.tsv").is_file()
+    assert _summary_bam_stem(out) == "a"
+    assert _quant("--bam", b, *opts) == 0
     assert not (out / "gene_quant.tsv").exists()
     assert _summary_bam_stem(out) == "b"
     assert _gene_counts(out) == {"A": pytest.approx(0.0), "B": pytest.approx(3.0)}

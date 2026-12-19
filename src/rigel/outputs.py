@@ -13,17 +13,23 @@ schema version, and the rules that keep a directory one run's.
 from __future__ import annotations
 
 import errno
-import fcntl
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
 import stat
 import threading
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
+
+from ._locking import LOCK as LOCK, LockError, directory_lock
+
+OutputLockError = LockError
+
+logger = logging.getLogger(__name__)
 
 #: summary.json's layout version, which a consumer reads before parsing; ``rigel report`` reads this one only.
 SUMMARY_SCHEMA_VERSION = 12
@@ -34,8 +40,6 @@ CONFIG = "config.yaml"
 REPORT = "report.html"
 CONFIG_HEADER = "# Rigel run configuration\n"
 
-# The lock must keep its inode across reruns. Never add it to managed_paths().
-LOCK = ".rigel.lock"
 PENDING = ".rigel-pending-modes.json"
 
 #: The quantification tables every run writes, in the order written.
@@ -75,101 +79,110 @@ class OutputConflictError(OSError):
     """A run would overwrite an unrelated file or a non-regular directory entry."""
 
 
-class OutputLockError(OSError):
-    """Raised when an output-directory lock cannot be acquired (e.g. conflicting same-thread re-entry)."""
+# Recovery metadata belongs only to the thread doing the writes. The locks
+# themselves are shared across threads by directory_lock.
+_writers = threading.local()
+os.register_at_fork(after_in_child=lambda: _writers.__dict__.clear())
 
 
-_LOCK_STATE = threading.local()
-
-
-def _held_locks() -> tuple[dict[tuple[int, int], int], dict[tuple[int, int], int]]:
-    exclusive = getattr(_LOCK_STATE, "exclusive", None)
-    if exclusive is None:
-        exclusive = {}
-        _LOCK_STATE.exclusive = exclusive
-    shared = getattr(_LOCK_STATE, "shared", None)
-    if shared is None:
-        shared = {}
-        _LOCK_STATE.shared = shared
-    return exclusive, shared
-
-
-def _open_lock(path: Path, *, exclusive: bool) -> int | None:
-    # O_NONBLOCK avoids hanging on a FIFO during open. The flock itself remains blocking.
-    flags = (os.O_RDWR if exclusive else os.O_RDONLY) | os.O_NOFOLLOW | os.O_NONBLOCK
-    try:
-        return os.open(path, flags)
-    except FileNotFoundError:
-        if not exclusive and not is_complete(path.parent):
-            raise OutputLockError(
-                f"No {SUMMARY} in {path.parent}: it holds no complete run"
-            ) from None
-        try:
-            return os.open(path, flags | os.O_CREAT, 0o666)
-        except OSError as exc:
-            # A complete read-only run directory with no lock file cannot host a writer; let readers proceed.
-            if not exclusive and exc.errno in (errno.EACCES, errno.EROFS, errno.EPERM):
-                return None
-            raise
+def output_lock(output_dir: str | os.PathLike, *, exclusive: bool):
+    """Lock the run without queuing a writer behind an active operation."""
+    return directory_lock(Path(output_dir), exclusive=exclusive, kind="run", marker=SUMMARY)
 
 
 @contextmanager
-def output_lock(output_dir: str | os.PathLike, *, exclusive: bool):
-    """Take a blocking lock on a persistent, empty file in *output_dir*.
-
-    Directory flock can be host-local on NFS. Writers need a writable descriptor for an exclusive
-    network lock. Readers open an existing file read-only; on a read-only complete directory without
-    a lock file, readers proceed without creating one since no writer can lock or modify the directory.
-    Incompatible same-thread re-entry fails immediately. Closing the descriptor releases the lock,
-    including on process termination.
-    """
-    path = Path(output_dir) / LOCK
-    fd = None
-    try:
-        try:
-            fd = _open_lock(path, exclusive=exclusive)
-            if fd is None:
-                key = None
-            else:
-                st = os.fstat(fd)
-                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size:
-                    raise OutputLockError(
-                        f"Run lock {path} must be an empty regular file with one link"
-                    )
-                key = (st.st_dev, st.st_ino)
-                held_ex, held_sh = _held_locks()
-                if key in held_ex or (exclusive and key in held_sh):
-                    raise OutputLockError(
-                        f"Output directory {output_dir} is already locked by an active rigel operation"
-                    )
-                fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-                if not os.path.samestat(st, path.lstat()):
-                    raise OutputLockError(f"Run lock {path} was replaced during acquisition")
-        except OutputLockError:
-            raise
-        except OSError as exc:
-            raise OutputLockError(f"Cannot acquire run lock {path}: {exc}") from exc
-        if key is None:
-            yield
-            return
-        table = held_ex if exclusive else held_sh
-        table[key] = table.get(key, 0) + 1
+def exclusive_lock(output_dir: str | os.PathLike, *, annotated=None, inputs=()):
+    """Acquire the writer lock and associate only this run's destinations with its temporary files."""
+    with output_lock(output_dir, exclusive=True):
+        previous = getattr(_writers, "writer", None)
+        _writers.writer = _RunWriter(Path(output_dir), annotated, inputs)
         try:
             yield
         finally:
-            remaining = table.get(key, 0) - 1
-            if remaining <= 0:
-                table.pop(key, None)
-            else:
-                table[key] = remaining
-    finally:
-        if fd is not None:
-            os.close(fd)
+            _writers.writer = previous
 
 
-def exclusive_lock(output_dir: str | os.PathLike):
-    """Acquire an exclusive output-directory lock for writing a complete run."""
-    return output_lock(output_dir, exclusive=True)
+class _RunWriter:
+    """A hard link identifies a file interrupted during a locked write, without copying its contents.
+
+    A temporary-looking name alone proves nothing. Require both links, the same writer lock, destination,
+    random name, inode and user. Never follow a link or trust a destination from an earlier run. Device
+    numbers can change across hosts, so compare them only between the two entries on the current host.
+    """
+
+    def __init__(self, root: Path, annotated, inputs):
+        self.root = root.resolve()
+        self.lock = (self.root / LOCK).lstat()
+        self.targets = {*managed_paths(self.root), self.root / PENDING}
+        if annotated is not None:
+            self.targets.add(destination_path(annotated))
+        self.inputs = [p for p in (*inputs, annotated) if p is not None]
+
+    def marker(self, temporary: Path, st: os.stat_result) -> Path:
+        fields = (str(self.root), self.lock.st_ino, str(temporary), st.st_ino, st.st_uid)
+        key = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+        return temporary.with_name(f".rigel-stage-{key}")
+
+    @contextmanager
+    def writing(self, temporary: Path):
+        st = temporary.lstat()
+        marker = self.marker(temporary, st)
+        try:
+            os.link(temporary, marker, follow_symlinks=False)
+        except OSError:
+            # Publication also works on filesystems without hard links. A later retry will leave
+            # unmarked files alone, just as it does with legacy temporary files.
+            yield
+            return
+        try:
+            yield
+        finally:
+            try:
+                if os.path.samestat(marker.lstat(), st):
+                    marker.unlink()
+            except FileNotFoundError:
+                pass
+
+    def recover(self, out: Path) -> None:
+        if self.root != out.resolve() or not os.path.samestat(
+            (self.root / LOCK).lstat(), self.lock
+        ):
+            return
+        for directory in {p.parent for p in self.targets}:
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        name = re.fullmatch(
+                            r"\.(.+)\.[0-9a-f]{12}\.tmp", entry.name, flags=re.DOTALL
+                        )
+                        if name and directory / name[1] in self.targets:
+                            self._recover_one(directory / entry.name)
+            except OSError:
+                # Listing the directory is optional. A write-only directory can still host a run.
+                continue
+
+    def _recover_one(self, temporary: Path) -> None:
+        try:
+            st = temporary.lstat()
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 2 or st.st_uid != os.geteuid():
+                return
+            marker = self.marker(temporary, st)
+            if not os.path.samestat(st, marker.lstat()):
+                return
+            if any(paths_collide(temporary, p) for p in self.inputs):
+                return
+            # Check both entries again before removing either one.
+            if not os.path.samestat(st, temporary.lstat()) or not os.path.samestat(
+                st, marker.lstat()
+            ):
+                return
+            marker.unlink()
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            # An inaccessible pair must not prevent recovery of unrelated entries.
+            logger.warning("Could not recover interrupted write %s: %s", temporary, exc)
 
 
 def shared_lock(output_dir: str | os.PathLike):
@@ -395,11 +408,40 @@ def begin_run(output_dir) -> dict[Path, int]:
     derivative it may have left so nothing of another run survives beside this one's."""
     out = Path(output_dir)
     paths, prior_modes, digest = _inspect_run_dir(out)
+    writer = getattr(_writers, "writer", None)
+    if writer is not None:
+        writer.recover(out)
     if prior_modes:
         _write_pending(out, prior_modes, digest)
-    for path in paths:
+    # Persist retirement before removing any file the old marker certifies.
+    # Otherwise a power loss can leave a complete-looking, partial generation.
+    marker, *products = paths
+    try:
+        marker.unlink()
+    except FileNotFoundError:
+        pass
+    else:
+        _sync_directory(out)
+    for path in products:
         path.unlink(missing_ok=True)
     return prior_modes
+
+
+def _sync_directory(directory: Path) -> None:
+    """Persist a rename where directory sync is supported and the directory readable."""
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    except PermissionError:
+        # A directory can allow writes and search but not listing.
+        return
+    try:
+        try:
+            os.fsync(fd)
+        except OSError as exc:
+            if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+                raise
+    finally:
+        os.close(fd)
 
 
 def publish(
@@ -446,10 +488,21 @@ def publish(
         except FileExistsError:
             continue
     try:
-        write(temporary)
-        if prior_permissions is not None:
-            temporary.chmod(temporary.stat().st_mode & prior_permissions)
+        writer = getattr(_writers, "writer", None)
+        track = writer is not None and destination_path(path) in writer.targets
+        with writer.writing(destination_path(temporary)) if track else nullcontext():
+            write(temporary)
+            # Writers may replace the sibling. Flush the finished file, including
+            # any mode change, before exposing it under the product name.
+            fd = os.open(temporary, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                if prior_permissions is not None:
+                    os.fchmod(fd, os.fstat(fd).st_mode & prior_permissions)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         os.replace(temporary, path)
+        _sync_directory(path.parent)
     finally:
         temporary.unlink(missing_ok=True)
 

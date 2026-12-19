@@ -1067,10 +1067,17 @@ spans), `loci.feather`, `fragment_lengths.feather`, `calibration_track.feather`,
   ambiguity class or a withheld pair's reason (ZC), the winning placement (ZH), the candidates (ZN), the record's own
   splice type (ZS) and the locus (ZL). The first pass computes a `template_digest` over template coordinates, flags,
   NM tags and aligned base counts (`bam_record.cpp`), and pass 2 refuses an input BAM mutated between passes.
-- **Atomic output integrity and cross-host NFS locking (`outputs.py`, `cli.py`, `report/build.py`).** Run directories
-  coordinate concurrent writers and readers (`quant`, `export`, `report`) through a persistent empty regular lock file
-  (`.rigel.lock`, `O_NOFOLLOW | O_NONBLOCK`, `S_ISREG`, `st_nlink == 1`, `st_size == 0`, post-`flock` `samestat`) rather
-  than directory `flock`, which is host-local on NFS. `quant_command` runs read-only `preflight_run` (leaving refused
+- **Run and index locking** (`_locking.py`, `outputs.py`, `index.py`). Builders and writers take exclusive
+  locks. Index loads, exports and reports take shared locks. A persistent, empty, singly linked regular file
+  (`.rigel.lock`) supports mounts where directory locks are host-local. Open with `O_NOFOLLOW | O_NONBLOCK`,
+  take `flock` with `LOCK_NB` and recheck the directory entry against the descriptor. A process keeps one
+  descriptor per device and inode, counts readers and rejects conflicts locally. This also preserves a
+  process-scoped server lock when one of several readers leaves. A forked child drops inherited descriptors.
+  Cross-host exclusion requires a filesystem that propagates locks. A read-only legacy directory without
+  a lock file is safe only if it stays immutable.
+- **Output integrity** (`outputs.py`, `cli.py`, `report/build.py`). For a new output path,
+  `quant_command` waits until the index has loaded to create and lock it, refusing a path that has appeared in
+  the meantime. For an existing directory, it runs read-only `preflight_run` (leaving refused
   legacy `0.8.2` or handwritten directories untouched without creating `.rigel.lock`), acquires `exclusive_lock`, and
   re-verifies `preflight_run` **before `TranscriptIndex.load`**, holding the exclusive lock through publication and
   optional annotation so legacy directories, lock contention, or unreadable/colleague-owned recovery journals exit
@@ -1079,10 +1086,20 @@ spans), `loci.feather`, `fragment_lengths.feather`, `calibration_track.feather`,
   refusing symlink/invalid locks and active writers. Under the exclusive lock, `begin_run` inspects every managed entry
   with `lstat` before unlinking anything, refuses symlinks, directories and special files, requires a matching
   `config_sha256` from a schema-12 `summary.json` before retiring an existing generated `config.yaml` and persists
-  the verified digest before retiring the marker. It records each new digest from the temporary YAML before
+  the verified digest before retiring the marker. Where available, a directory sync separates marker
+  retirement from product removal. It records each new digest from the temporary YAML before
   publication. Only if the marker is absent may the journal verify the generated file. A missing digest or a
   changed file stops retirement. The run also persists restrictive POSIX permission ceilings
   through failed runs in a reserved, atomically published `0600` recovery journal (`.rigel-pending-modes.json`,
   validated strictly and merged only toward narrower access until retired after `summary.json` commits), carries
   `retired_modes` in `summary.json`, and updates `annotated_bam_published` in `summary.json` only after a verified
   annotated BAM is atomically published.
+- While a `quant` callback writes a temporary sibling, the exclusive writer takes a second hard link
+  to that inode where supported. Its name binds the resolved run directory, lock inode, destination,
+  random temporary name, file inode and owner. A retry checks the pair under the same lock and only
+  for managed products or the currently requested annotated BAM. It checks both entries with `lstat`,
+  requires exactly two links to the same regular file owned by this user and protects current input paths.
+  The writer syncs the finished file and its permissions, drops the second link, publishes with a
+  rename and syncs the parent directory where supported. A crash before linking or after unlinking can
+  leave an unverified temporary file. A retry leaves those files alone, including legacy files. This
+  mechanism assumes cooperating writers and stable inode numbers across clients.

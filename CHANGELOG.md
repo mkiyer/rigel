@@ -5,6 +5,20 @@ All notable changes to Rigel will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `quant`, `report` and `export` refuse incompatible run locks immediately. A second writer can no longer wait
+  for the first to finish and silently replace its outputs. `quant` also refuses a new destination if another job
+  created it during index loading (#141). Index builders and loaders also coordinate through a persistent
+  regular file. Shared readers in one process retain the lock until the last reader exits.
+- `index` and `quant` check the destination or its nearest existing parent before expensive work. This catches
+  files, dangling symlinks and unwritable directories, including retries into existing runs (#144, #145).
+- A `quant` retry can recover interrupted writes under the same lock using a second hard link on supported
+  filesystems. Recovery of an annotated BAM requires the same destination. Unverified files are left alone (#145).
+  The writer syncs each finished file before renaming it and syncs directories where supported.
+
 ## [0.8.3] - 2026-12-15
 
 ### A read spliced within a junction's microhomology is read as the genome proves it (#117)

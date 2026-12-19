@@ -116,7 +116,7 @@ def test_no_reserved_directory_side_effects_on_spill(tmp_path, run):
 
 
 def test_new_builder_outputs_alias_after_symlink_dotdot(tmp_path):
-    script = Path("scripts/build_rrna_gtf.py").resolve()
+    script = Path(__file__).resolve().parents[1] / "scripts" / "build_rrna_gtf.py"
     ref = tmp_path / "gen.fa"
     ref.write_text(">chr1\nACTG\n")
     rrna = tmp_path / "rrna.fa"

@@ -7,7 +7,6 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -210,6 +209,22 @@ def test_legacy_or_unverified_config_fails_before_index_load(run, kind):
     assert sorted(p.name for p in out.iterdir()) == entries_before
 
 
+def test_new_output_appears_during_index_load(run):
+    """A faster writer can finish and release the lock before this job even finishes loading."""
+    out, args = run
+    load = TranscriptIndex.load
+
+    def race(path):
+        index = load(path)
+        out.mkdir()
+        return index
+
+    with patch.object(TranscriptIndex, "load", side_effect=race):
+        with pytest.raises(SystemExit, match="appeared"):
+            quant(*args)
+    assert not list(out.iterdir())
+
+
 def test_active_lock_contention_prevents_index_load(run, tmp_path):
     out, args = run
     assert quant(*args) == 0
@@ -233,7 +248,7 @@ def test_active_lock_contention_prevents_index_load(run, tmp_path):
     finally:
         lock_file.chmod(0o644)
 
-    # Cross-process exclusive lock blocks BEFORE TranscriptIndex.load until released.
+    # An independent writer holds the kernel lock. Every contender must exit before release.
     acquired = tmp_path / "holder_acquired.flag"
     release = tmp_path / "holder_release.flag"
     holder_code = (
@@ -254,25 +269,85 @@ def test_active_lock_contention_prevents_index_load(run, tmp_path):
             assert time.monotonic() < deadline
             time.sleep(0.02)
 
-        load_called = Event()
-        real_load = TranscriptIndex.load
-
-        def spy_load(*a, **kw):
-            load_called.set()
-            return real_load(*a, **kw)
-
-        with (
-            patch.object(TranscriptIndex, "load", side_effect=spy_load),
-            ThreadPoolExecutor(max_workers=1) as pool,
-        ):
-            fut = pool.submit(quant, *args)
-            assert not load_called.wait(0.3), "TranscriptIndex.load ran while lock was held"
-            release.write_text("go")
-            assert fut.result(timeout=20) == 0
-            assert load_called.is_set()
+        parser = cli.build_parser()
+        report = parser.parse_args(["report", str(out)])
+        export = parser.parse_args(["export", str(out), "-f", "tsv"])
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            try:
+                with patch.object(TranscriptIndex, "load") as load_spy:
+                    with pytest.raises(SystemExit, match="locked"):
+                        pool.submit(quant, *args).result(timeout=5)
+                    load_spy.assert_not_called()
+                assert pool.submit(cli.report_command, report).result(timeout=5) == 1
+                assert pool.submit(cli.export_command, export).result(timeout=5) == 1
+                assert proc.poll() is None
+                assert not (out / "report.html").exists()
+                assert not (out / "quant.tsv").exists()
+            finally:
+                # Release before joining the thread even if flock unexpectedly blocked.
+                release.write_text("go")
     finally:
-        release.write_text("go")
+        release.touch()
         proc.wait(timeout=5)
+
+    assert quant(*args) == 0
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_unwritable_rerun_stops_before_index_load(run, complete):
+    out, args = run
+    if complete:
+        assert quant(*args) == 0
+    else:
+        out.mkdir()
+        (out / outputs.LOCK).touch()
+    before = {p.name: p.read_bytes() for p in out.iterdir()}
+    out.chmod(0o555)
+    try:
+        if os.access(out, os.W_OK):
+            pytest.skip("privileged user can write through mode 0555")
+        with patch.object(TranscriptIndex, "load") as load_spy:
+            with pytest.raises(SystemExit, match="not writable"):
+                quant(*args)
+            load_spy.assert_not_called()
+        assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+    finally:
+        out.chmod(0o755)
+
+
+@pytest.mark.parametrize(
+    "kind", ["file", "broken_link", "broken_parent", "file_parent", "readonly", "readonly_parent"]
+)
+def test_bad_index_destination_refused_before_build(tmp_path, kind):
+    fasta, gtf = tmp_path / "test.fa", tmp_path / "test.gtf"
+    fasta.touch()
+    gtf.touch()
+    dest = tmp_path / "destination"
+    if kind in ("file", "file_parent"):
+        dest.write_text("keep")
+    elif kind in ("broken_link", "broken_parent"):
+        dest.symlink_to(tmp_path / "missing")
+    else:
+        dest.mkdir()
+        dest.chmod(0o555)
+    target = dest / "sub" / "index" if kind.endswith("_parent") else dest
+    args = cli.build_parser().parse_args(
+        ["index", "--fasta", str(fasta), "--gtf", str(gtf), "--no-mappability", "-o", str(target)]
+    )
+    try:
+        if kind.startswith("readonly") and os.access(dest, os.W_OK):
+            pytest.skip("privileged user can write through mode 0555")
+        with patch.object(TranscriptIndex, "build") as build:
+            with pytest.raises(SystemExit, match="Output (path|directory)"):
+                cli.index_command(args)
+            build.assert_not_called()
+        if dest.is_file():
+            assert dest.read_text() == "keep"
+        if dest.is_dir():
+            assert not list(dest.iterdir())
+    finally:
+        if dest.is_dir():
+            dest.chmod(0o755)
 
 
 @pytest.mark.parametrize(

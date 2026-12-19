@@ -1,0 +1,229 @@
+"""Ownership and retry rules for interrupted quantification, including abrupt process exit."""
+
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from rigel import outputs
+
+
+def _interrupt(root, target, death=signal.SIGKILL, *, annotated=False):
+    """Terminate an independent writer inside its callback. No Python cleanup can run."""
+    program = """
+from pathlib import Path
+import os, sys
+from rigel import outputs
+
+root, target = map(Path, sys.argv[1:3])
+def write(tmp):
+    tmp.write_bytes(b'unfinished')
+    print(tmp, flush=True)
+    os.kill(os.getpid(), int(sys.argv[3]))
+
+options = {'annotated': target} if sys.argv[4] == 'yes' else {}
+with outputs.exclusive_lock(root, **options):
+    outputs.publish(target, write)
+"""
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            program,
+            root,
+            target,
+            str(int(death)),
+            "yes" if annotated else "no",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert proc.returncode == -death, proc.stderr
+    temp = Path(proc.stdout.strip().splitlines()[-1])
+    assert temp.read_bytes() == b"unfinished"
+    return temp
+
+
+def _begin(root, **kwargs):
+    with outputs.exclusive_lock(root, **kwargs):
+        outputs.begin_run(root)
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGKILL])
+def test_retry_recovers_only_its_own_interrupted_writes(tmp_path, signum):
+    """An unrelated file with a plausible name and an ordinary hard link must both survive."""
+    target = tmp_path / "quant.feather"
+    old = tmp_path / ".quant.feather.abcdef123456.tmp"
+    old.write_bytes(b"old")
+    other = tmp_path / "unrelated"
+    os.link(old, other)
+    temp = _interrupt(tmp_path, target, signum)
+    assert not target.exists()
+    _begin(tmp_path)
+    assert not temp.exists()
+    assert set(tmp_path.iterdir()) == {old, other, tmp_path / outputs.LOCK}
+    assert old.read_bytes() == other.read_bytes() == b"old"
+
+
+@pytest.mark.parametrize("change", ["marker", "temp", "symlink", "third_link", "input", "new_lock"])
+def test_an_unverifiable_pair_is_left_alone(tmp_path, change):
+    temp = _interrupt(tmp_path, tmp_path / "quant.feather")
+    (marker,) = tmp_path.glob(".rigel-stage-*")
+    assert temp.samefile(marker)
+    other = tmp_path / "other"
+    other.write_bytes(b"other")
+    protected = []
+    if change == "marker":
+        marker.unlink()
+        marker.write_bytes(b"unrelated")
+    elif change == "temp":
+        temp.unlink()
+        temp.write_bytes(b"reused")
+    elif change == "symlink":
+        temp.unlink()
+        temp.symlink_to(other)
+    elif change == "third_link":
+        os.link(temp, tmp_path / "third")
+    elif change == "input":
+        alias = tmp_path / "input"
+        alias.symlink_to(marker)
+        protected = [alias]
+    else:
+        (tmp_path / outputs.LOCK).rename(tmp_path / "old-lock")
+    before = {p: p.read_bytes() for p in tmp_path.iterdir()}
+    _begin(tmp_path, inputs=protected)
+    for path, content in before.items():
+        assert path.read_bytes() == content
+
+
+@pytest.mark.parametrize("external", [True, False])
+def test_recovery_requires_the_same_annotation_target_and_writer(tmp_path, external):
+    out = tmp_path / "out"
+    out.mkdir()
+    parent = tmp_path if external else out
+    tagged = parent / "a.b[1]*.bam"
+    tagged.write_bytes(b"prior complete annotation")
+    temp = _interrupt(out, tagged, annotated=True)
+    _begin(out)
+    _begin(out, annotated=parent / "different.bam")
+    other = tmp_path / "other"
+    other.mkdir()
+    _begin(other, annotated=tagged)
+    assert temp.read_bytes() == b"unfinished"
+    alias = tmp_path / "alias"
+    alias.symlink_to(out, target_is_directory=True)
+    _begin(alias, annotated=tagged)
+    assert not temp.exists()
+    assert not list(parent.glob(".rigel-stage-*"))
+    assert tagged.read_bytes() == b"prior complete annotation"
+
+
+def test_writes_without_hard_link_support_still_publish(tmp_path, monkeypatch):
+    def reject(*args, **kwargs):
+        raise PermissionError("no hard links")
+
+    monkeypatch.setattr(outputs.os, "link", reject)
+    with outputs.exclusive_lock(tmp_path):
+        outputs.publish(tmp_path / outputs.SUMMARY, lambda p: p.write_text("complete"))
+    assert {p.name for p in tmp_path.iterdir()} == {outputs.SUMMARY, outputs.LOCK}
+    assert (tmp_path / outputs.SUMMARY).read_text() == "complete"
+
+
+def test_failed_write_preserves_prior_bytes_and_releases_links(tmp_path):
+    target = tmp_path / "quant.feather"
+    target.write_bytes(b"prior")
+
+    def fail(p):
+        p.write_bytes(b"partial")
+        raise ValueError("boom")
+
+    with outputs.exclusive_lock(tmp_path), pytest.raises(ValueError, match="boom"):
+        outputs.publish(target, fail)
+    assert target.read_bytes() == b"prior"
+    assert set(tmp_path.iterdir()) == {target, tmp_path / outputs.LOCK}
+
+
+def test_retry_after_kill_during_real_quant_annotation(tmp_path):
+    """The CLI keeps its writer context through the optional, potentially very large, BAM pass."""
+    import json
+
+    from _two_genes import three_pairs, two_gene_index
+
+    from rigel import cli
+
+    two_gene_index(tmp_path)
+    bam = tmp_path / "A.bam"
+    three_pairs(bam, 0)
+    out = tmp_path / "run"
+    tagged = tmp_path / "retained.bam"
+    tagged.write_bytes(b"prior")
+    args = [
+        "quant",
+        "--bam",
+        str(bam),
+        "--index",
+        str(tmp_path / "index"),
+        "--threads",
+        "1",
+        "-o",
+        str(out),
+        "--annotated-bam",
+        str(tagged),
+    ]
+    program = """
+import os, signal, sys
+from pathlib import Path
+from rigel import annotate, cli
+
+def stop(writer, bam, output, *args, **kwargs):
+    Path(output).write_bytes(b'unfinished')
+    os.kill(os.getpid(), signal.SIGKILL)
+
+annotate._annotate = stop
+cli.quant_command(cli.build_parser().parse_args(sys.argv[1:]))
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", program, *args], capture_output=True, text=True, timeout=90
+    )
+    assert proc.returncode == -signal.SIGKILL, proc.stderr
+    assert tagged.read_bytes() == b"prior"
+    (temp,) = tmp_path.glob(".retained.bam.*.tmp")
+    (marker,) = tmp_path.glob(".rigel-stage-*")
+    assert temp.samefile(marker)
+    assert not json.loads((out / outputs.SUMMARY).read_text())["annotated_bam_published"]
+    assert cli.quant_command(cli.build_parser().parse_args(args)) == 0
+    assert json.loads((out / outputs.SUMMARY).read_text())["annotated_bam_published"]
+    assert tagged.read_bytes() != b"prior"
+    assert not temp.exists() and not marker.exists()
+    assert not list(out.glob(".rigel-stage-*"))
+
+
+def test_one_inaccessible_pair_does_not_block_recovery_of_the_rest(tmp_path, monkeypatch):
+    files = [
+        _interrupt(tmp_path, tmp_path / name) for name in ("quant.feather", "gene_quant.feather")
+    ]
+    markers = list(tmp_path.glob(".rigel-stage-*"))
+    assert len(markers) == 2
+    unlink = Path.unlink
+    removed = []
+
+    def fail_first(path, *args, **kwargs):
+        if path in markers or path in files:
+            removed.append(path)
+            if len(removed) == 1:
+                raise PermissionError("cannot remove marker")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_first)
+    _begin(tmp_path)
+    assert len(removed) == 3
+    assert removed[0] in markers and removed[1] in markers and removed[2] in files
+    assert removed[0].exists()
+    assert not removed[1].exists() and not removed[2].exists()
+    assert sum(path.exists() for path in files) == 1
+    _begin(tmp_path)
+    assert not any(path.exists() for path in files + markers)

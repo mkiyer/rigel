@@ -1,0 +1,136 @@
+"""Nonblocking process and cross-host locks for Rigel directories.
+
+A directory flock can be host-local. Use one persistent regular file and never
+unlink it. On filesystems emulating flock with process-associated record locks,
+closing a second descriptor can release the first lock. Keep one descriptor per
+inode, including for nested or concurrent readers in this process.
+"""
+
+from __future__ import annotations
+
+import errno
+import fcntl
+import os
+import stat
+import threading
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+LOCK = ".rigel.lock"
+
+
+class LockError(OSError):
+    """The requested directory cannot be locked safely."""
+
+
+@dataclass
+class _Lease:
+    key: tuple[int, int]
+    fd: int
+    exclusive: bool
+    users: int = 1
+
+
+_guard = threading.Lock()
+_held: dict[tuple[int, int], _Lease] = {}
+
+
+def _after_fork() -> None:
+    # A child must contend with the parent, and must not keep its locks alive.
+    for lease in _held.values():
+        os.close(lease.fd)
+    _held.clear()
+    _guard.release()
+
+
+os.register_at_fork(
+    before=_guard.acquire, after_in_parent=_guard.release, after_in_child=_after_fork
+)
+
+
+def _identity(st: os.stat_result, path: Path, kind: str) -> tuple[int, int]:
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size:
+        raise LockError(f"{kind} lock {path} must be an empty regular file with one link")
+    return st.st_dev, st.st_ino
+
+
+def _acquire(path: Path, kind: str, exclusive: bool, marker: str | None) -> _Lease | None:
+    """Called under _guard. Never reopen an inode already held by this process."""
+    busy = f"{kind} directory {path.parent} is already locked by an active rigel operation"
+    flags = (os.O_RDWR if exclusive else os.O_RDONLY) | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        if (
+            not exclusive
+            and marker is not None
+            and (not (path.parent / marker).is_file() or (path.parent / marker).is_symlink())
+        ):
+            raise LockError(f"No {marker} in {path.parent}: it holds no complete run") from None
+        flags |= os.O_CREAT
+    else:
+        held = _held.get(_identity(st, path, kind))
+        if held is not None:
+            if exclusive or held.exclusive:
+                raise LockError(busy)
+            held.users += 1
+            return held
+    try:
+        fd = os.open(path, flags, 0o666)
+    except OSError as exc:
+        # A reader may need to open an immutable, legacy directory with no lock.
+        if (
+            not exclusive
+            and flags & os.O_CREAT
+            and exc.errno in (errno.EACCES, errno.EROFS, errno.EPERM)
+            and not os.path.lexists(path)
+        ):
+            return None
+        raise
+    try:
+        key = _identity(os.fstat(fd), path, kind)
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        try:
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES):
+                raise LockError(busy) from exc
+            if exc.errno in (errno.ENOSYS, errno.ENOTSUP, errno.ENOLCK):
+                raise LockError(
+                    f"Filesystem locking unavailable for {path} ({exc}). "
+                    "Use a filesystem with cross-host file locking enabled."
+                ) from exc
+            raise
+        if key != _identity(path.lstat(), path, kind):
+            raise LockError(f"{kind} lock {path} was replaced during acquisition")
+        lease = _Lease(key, fd, exclusive)
+        _held[key] = lease
+        return lease
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+@contextmanager
+def directory_lock(directory: Path, *, exclusive: bool, kind: str, marker: str | None = None):
+    """Try once. Hold the mutex only during lookup, acquisition and final close."""
+    path = directory / LOCK
+    try:
+        with _guard:
+            lease = _acquire(path, kind, exclusive, marker)
+    except LockError:
+        raise
+    except OSError as exc:
+        raise LockError(f"Cannot acquire {kind} lock {path}: {exc}") from exc
+    try:
+        yield
+    finally:
+        if lease is not None:
+            with _guard:
+                # The child may unwind an inherited context after a fork.
+                if _held.get(lease.key) is lease:
+                    lease.users -= 1
+                    if lease.users == 0:
+                        del _held[lease.key]
+                        os.close(lease.fd)

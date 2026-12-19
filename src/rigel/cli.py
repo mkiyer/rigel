@@ -86,6 +86,7 @@ def index_command(args: argparse.Namespace) -> int:
             "explicitly, e.g. on a synthetic genome)."
         )
 
+    _check_output_directory(output_dir)
     try:
         TranscriptIndex.build(
             fasta_file=fasta,
@@ -128,7 +129,7 @@ def quant_command(args: argparse.Namespace) -> int:
     except (ValueError, TypeError, OSError) as exc:
         sys.exit(f"Error: {exc}")
     config_path = Path(args.config) if args.config else None
-    _validate_quant_io(
+    inputs = _validate_quant_io(
         bam_path,
         index_dir,
         output_dir,
@@ -136,6 +137,11 @@ def quant_command(args: argparse.Namespace) -> int:
         annotated=pipeline_config.annotated_bam_path,
         spill_dir=pipeline_config.scan.spill_dir,
     )
+
+    def writer():
+        return outputs.exclusive_lock(
+            output_dir, annotated=pipeline_config.annotated_bam_path, inputs=inputs
+        )
 
     # Acquire the exclusive output lock and validate retireability BEFORE loading the index or scanning
     # reads so incompatible (e.g. 0.8.2) directories, lock contention, or unreadable recovery journals
@@ -149,11 +155,9 @@ def quant_command(args: argparse.Namespace) -> int:
                 # refused legacy (e.g. 0.8.2) or user directory stays completely untouched.
                 if not os.path.lexists(lock_path):
                     outputs.preflight_run(output_dir)
-                lock_stack.enter_context(outputs.exclusive_lock(output_dir))
+                lock_stack.enter_context(writer())
                 locked = True
                 outputs.preflight_run(output_dir)
-            else:
-                _check_creatable_output_dir(output_dir)
 
             logging.info(f"[START] Loading index from {index_dir}")
             try:
@@ -166,17 +170,22 @@ def quant_command(args: argparse.Namespace) -> int:
             )
 
             if not locked:
+                # Another writer may have finished and released its lock while we loaded the index.
+                # Only a directory that existed at preflight is a candidate for a deliberate rerun.
                 try:
-                    output_dir.mkdir(parents=True, exist_ok=True)
+                    output_dir.mkdir(parents=True)
+                except FileExistsError:
+                    sys.exit(
+                        f"Error: Output directory {output_dir} appeared while loading the index"
+                    )
                 except OSError as exc:
                     sys.exit(f"Error: {exc}")
-                lock_stack.enter_context(outputs.exclusive_lock(output_dir))
-                locked = True
+                lock_stack.enter_context(writer())
                 outputs.preflight_run(output_dir)
 
             # The tables are written before the optional annotated-BAM pass, so a failure there loses nothing.
             # The exclusive output-directory lock remains held across cleanup, table publication, and any
-            # optional annotation pass so concurrent writers serialize cleanly and readers never mix generations.
+            # optional annotation pass so conflicting jobs fail and readers never mix generations.
             summary = None
 
             def _publish_outputs(result) -> None:
@@ -201,11 +210,23 @@ def quant_command(args: argparse.Namespace) -> int:
     return 0
 
 
-def _check_creatable_output_dir(output_dir: Path) -> None:
-    """Fail fast before index load if a new output directory cannot be created."""
-    ancestor = outputs.destination_path(output_dir).parent
-    while not ancestor.exists() and ancestor != ancestor.parent:
+def _check_output_directory(output_dir: Path) -> None:
+    """Check a destination or its nearest existing parent before expensive work, without creating it."""
+    if output_dir.is_symlink() and not output_dir.exists():
+        sys.exit(f"Error: Output path is a broken symbolic link: {output_dir}")
+    if output_dir.exists():
+        if not output_dir.is_dir():
+            sys.exit(f"Error: Output path exists and is not a directory: {output_dir}")
+        if not os.access(output_dir, os.W_OK | os.X_OK):
+            sys.exit(f"Error: Output directory {output_dir} is not writable")
+        return
+    # Check the unresolved path first. resolve() alone can turn a dangling
+    # ancestor symlink into a creatable path under a different directory.
+    ancestor = output_dir.parent
+    while not os.path.lexists(ancestor) and ancestor != ancestor.parent:
         ancestor = ancestor.parent
+    if ancestor.is_dir():
+        ancestor = ancestor.resolve()
     if not ancestor.is_dir() or not os.access(ancestor, os.W_OK | os.X_OK):
         sys.exit(f"Error: Output directory {output_dir} cannot be created under {ancestor}")
 
@@ -245,12 +266,9 @@ def _validate_quant_io(
     config_path: Path | None = None,
     annotated=None,
     spill_dir: Path | None = None,
-) -> None:
-    """Validate all inputs and output destinations together before loading the index or cleaning any file."""
-    if output_dir.is_symlink() and not output_dir.exists():
-        sys.exit(f"Error: Output path is a broken symbolic link: {output_dir}")
-    if output_dir.exists() and not output_dir.is_dir():
-        sys.exit(f"Error: Output path exists and is not a directory: {output_dir}")
+) -> list[Path]:
+    """Validate all destinations and return the inputs to protect from interrupted-write cleanup."""
+    _check_output_directory(output_dir)
     if output_dir.resolve().is_relative_to(index_dir.resolve()):
         sys.exit(
             f"Error: Output directory {output_dir} cannot be inside index directory {index_dir}"
@@ -309,6 +327,7 @@ def _validate_quant_io(
         config_path=config_path,
         index_entries=index_entries,
     )
+    return [bam_path, *index_entries] + ([config_path] if config_path is not None else [])
 
 
 def _check_annotated_bam_target(

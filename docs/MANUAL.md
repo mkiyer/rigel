@@ -1068,12 +1068,20 @@ rigel quant --bam sample.bam --index index/ -o results/ --emit-locus-stats  # ->
 - **Summary schema `11 → 12`:** `summary.json` increments `schema_version` to `12`. Retain an older Rigel environment if you need to re-render HTML reports from archived schema-11 runs.
 - **Shared and read-only output directories.** `quant`, `report` and `export` coordinate through the persistent regular
   file `.rigel.lock`. On NFS, verify cross-client file locks on the deployment mount. Keep the lock in place. `rigel quant`
-  runs output preflight (managed-entry `lstat`, `.rigel-pending-modes.json` validation, `config.yaml` digest check) and
-  acquires `.rigel.lock` **before loading the index**, so legacy `0.8.2` directories, lock contention, or unreadable
-  recovery files fail immediately with a concise error (leaving refused `0.8.2` directories untouched, with no stray
-  `.rigel.lock`). `rigel report` and `rigel export` support read-only run directories (with or without `.rigel.lock`)
-  when writing to a writable external `-o` destination, while still refusing symlink/non-regular locks and active
-  writers.
+  checks existing directories and acquires the lock **before loading the index**. Refused legacy directories
+  remain untouched. `rigel report` and `rigel export` support read-only run directories (with or without
+  `.rigel.lock`) when writing to a writable external `-o` destination. They refuse symlink and non-regular locks.
+- **Concurrent jobs.** Give each sample, job and array task a distinct `-o`. In 0.8.4 a conflicting command
+  exits immediately with an error. If another job creates a new `quant` destination during index loading, the
+  run also stops. A later rerun into a completed directory still replaces its results.
+- **Shared indices.** From 0.8.4 the index also uses `.rigel.lock`. Multiple jobs can load it together.
+  Give readers access to the lock file. Finish any build before starting jobs with older Rigel versions.
+  A legacy directory without a lock file must stay immutable when readers cannot create the file.
+- **Interrupted writes.** On filesystems that support hard links, Rigel links each temporary product to a hidden `.rigel-stage-*` entry while `quant` writes it. Both names
+  share one copy. A retry under the same writer lock can reclaim a verified pair left by a killed
+  writer. For a separate annotated BAM, request the same `--annotated-bam` path on the retry.
+  Unpaired files, older temporary files and files left outside the linked write interval need manual
+  review. Keep the lock and both links intact. Avoid deleting by wildcard.
 - **Safe retries.** Rigel verifies the generated header and exact bytes of `config.yaml` against the schema-12
   `summary.json` up front before loading the index. If an interruption left no marker, the private
   `.rigel-pending-modes.json` journal can supply the expected digest. The journal also preserves restrictive POSIX

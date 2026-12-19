@@ -22,12 +22,10 @@ optional TSV mirrors, to an output directory:
 
 import bisect
 import collections
-import fcntl
 import itertools
 import json
 import logging
 import os
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
@@ -36,6 +34,7 @@ import numpy as np
 import pandas as pd
 import pysam
 
+from ._locking import directory_lock
 from .config import CONSTANTS, GtfParseMode, IndexConfig
 from .types import AnnotatedInterval, Interval, IntervalType, Strand
 from .transcript import Transcript
@@ -139,17 +138,6 @@ class IndexLoadError(RuntimeError):
     """An index :meth:`TranscriptIndex.load` refuses: no manifest, another format version, a missing file, or a
     transcript table whose ``t_index`` is not its row order or whose ``g_index`` does not number the genes 0..n−1. The
     message names the rebuild."""
-
-
-@contextmanager
-def _index_lock(index_dir: str | Path, operation: int):
-    """Lock the existing directory so readers need only read permission and legacy indexes work."""
-    fd = os.open(index_dir, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(fd, operation)
-        yield
-    finally:
-        os.close(fd)
 
 
 def load_manifest(index_dir: str | Path) -> dict | None:
@@ -1492,7 +1480,7 @@ class TranscriptIndex:
 
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
-        with _index_lock(output_dir, fcntl.LOCK_EX):
+        with directory_lock(output_dir, exclusive=True, kind="index"):
             # The manifest is published last, so removing an old one before the first write leaves an
             # interrupted rebuild with none, which `load` refuses, rather than an old manifest over a
             # mix of old and new files.
@@ -1555,7 +1543,7 @@ class TranscriptIndex:
         A file that cannot be read or decoded is refused as an :class:`IndexLoadError` naming the index and its
         rebuild, never a raw parser error."""
         try:
-            with _index_lock(index_dir, fcntl.LOCK_SH):
+            with directory_lock(Path(index_dir), exclusive=False, kind="index"):
                 index = cls._load(str(index_dir))
                 if include_aliases:
                     index.aliases_by_transcript = _load_aliases(Path(index_dir))
