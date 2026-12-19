@@ -30,7 +30,7 @@ BOUNDARY_SPLICED = np.array([0.0, 6.0])
 SJ_FLUX = np.array([13.0])  # sj_count [9, 4]
 
 
-def _run(config=None, sj=None, strand=None):
+def _run(config=None, sj=None, strand=None, diagnostics=None):
     payload, ra = make_synthetic_payload()
     return calibrate(
         payload=payload,
@@ -39,6 +39,7 @@ def _run(config=None, sj=None, strand=None):
         gdna_fl_pmf=spike_pmf(),
         rna_fl_pmf=spike_pmf(),  # a valid pmf; these tests pin mechanics, not the splice fraction
         config=config or CalibrationConfig(),
+        diagnostics=diagnostics,
         sj=make_synthetic_sj() if sj is None else sj,
         boundary_flags=np.zeros(int(payload.n_boundaries), np.uint16),
     )
@@ -180,6 +181,28 @@ def test_an_empty_spliced_census_calibrates_as_unstranded():
     result = _run(strand=_strand_models_from([], []))
     assert result.rna_sense_frac == 0.5
     assert strand_discriminability(result.rna_sense_frac, 0) == 0.0
+
+
+@pytest.mark.parametrize("sense", [0.4, 0.6])
+@pytest.mark.parametrize("refits", [0, 2])
+def test_silent_strand_channel_uses_half_throughout_calibration(sense, refits):
+    """Sampling noise around one half cannot give any composition information once the channel is off."""
+    from rigel.calibration.diagnostics import CalibrationDiagnostics
+    from rigel.calibration.strand_balance import fit_strand_balance
+
+    model = make_strand_models(sense, 40)
+    balance = fit_strand_balance(model)
+    assert balance.rna_sense_frac != 0.5 and not balance.live
+    config = CalibrationConfig(calib_refit_iters=refits)
+    diagnostics = CalibrationDiagnostics()
+    observed = _run(config, strand=model, diagnostics=diagnostics)
+    assert diagnostics.rna_sense_frac == balance.rna_sense_frac
+    neutral = _run(config, strand=make_strand_models(0.5, 40))
+    for axis in ("region", "boundary"):
+        for family in ("gdna", "rna_pos", "rna_neg"):
+            field = f"{family}_frac_{axis}"
+            np.testing.assert_array_equal(getattr(observed, field), getattr(neutral, field))
+    assert observed.rna_sense_frac == neutral.rna_sense_frac == 0.5
 
 
 def test_kappa_matches_strand_balance():

@@ -3,7 +3,8 @@
 κ is the sense rate of the genuine junctions over annotated spliced unique mappers: the ``StrandModel``'s
 :attr:`~rigel.strand_model.StrandModel.p_r1_sense` reads the per-sj table with splice artifacts and reversed junctions
 removed (:func:`rigel.junction_fit.genuine_sense_fraction`), and ``rna_sense_frac = (n_same + 1) / (n_obs + 2)`` here
-is that fit's κ. It strand-cleans the count density and parameterises the per-region strand likelihood. With no
+is that fit's κ. The calibration solve uses κ only on a live strand channel. Otherwise it uses ½ in both the
+initial beliefs and the sweeps, including message transfer. The fitted value remains in the diagnostics. With no
 spliced read the ``Beta(1, 1)`` prior gives κ = ½ and ``fallback_used`` is set; calibration reads such a library as
 unstranded, with a dead strand channel (:func:`strand_discriminability`), never as an error.
 

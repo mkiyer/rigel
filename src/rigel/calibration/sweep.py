@@ -187,8 +187,10 @@ def solve_chain(
     """
     if diagnostics is not None:
         check_diagnostic_size(chain.n_slots, n_grid)
-    kappa = float(strand.rna_sense_frac)
-    disc = strand_discriminability(kappa, float(strand.n_observations))
+    # A dead channel has constant likelihood, including at depth where even a small
+    # sampling fluctuation in the fitted fraction would otherwise dominate the posterior.
+    kappa = strand.channel_kappa
+    disc = strand_discriminability(kappa, strand.n_observations)
     # the library: the policy's reductions over the whole chain, from observations and geometry alone; the only
     # information a message may carry across a locus boundary
     view = ChainView(

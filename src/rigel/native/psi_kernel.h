@@ -1181,6 +1181,10 @@ inline double slot_cube(const Grid& g, const SlotInputs& s, bool ambig, double* 
     S.log_w.assign(static_cast<size_t>(K) * C, 0.0);
     double* log_w = S.log_w.data();
     tilt_grid(g, s, ambig, n, tau, log_w, S.tilt);
+    // With no strand information p is identically 1/2, even at intermediate tilts. Evaluate
+    // once per slot, avoiding both logarithms and roundoff in the reconstructed p at every cell.
+    const bool neutral = g.kappa == 0.5;
+    const double constant = neutral ? strand_term(s.u_pos, n, 0.5) : 0.0;
     // ψ before the delivered level row and the weights: strand + the Jeffreys arms + the fitted arm at the cell's
     // density + an intron's abundance row and the delivered composition row
     for (int k = 0; k < K; ++k) {
@@ -1193,8 +1197,12 @@ inline double slot_cube(const Grid& g, const SlotInputs& s, bool ambig, double* 
             const double tv = tau[at];
             f_pos[at] = f_act * (1.0 + tv) / 2.0;
             f_neg[at] = f_act * (1.0 - tv) / 2.0;
-            const double p = 0.5 * fg + g.kappa * f_pos[at] + (1.0 - g.kappa) * f_neg[at];
-            psi[at] = strand_term(s.u_pos, n, p) + base;
+            if (neutral) {
+                psi[at] = constant + base;
+            } else {
+                const double p = 0.5 * fg + g.kappa * f_pos[at] + (1.0 - g.kappa) * f_neg[at];
+                psi[at] = strand_term(s.u_pos, n, p) + base;
+            }
         }
     }
     double delivered_at_one = 0.0;

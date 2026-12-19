@@ -725,7 +725,7 @@ scalars:
     "gdna_capture_weight":        <float>,       // library weight on every capture reading, in [0, 1] (gDNA visibility * RNA-share odds); 0 = no capture read
     "gdna_capture_saturation":    <float>,       // saturated gDNA enrichment over the uncaptured baseline (>= 1; 1 when flat)
     "junction_capture_cap":       <float>,       // the cap on a splice junction's capture over the uncaptured baseline; >= saturation
-    "fraction_rna_sense":         <float>,       // kappa: sense-strand RNA fraction
+    "fraction_rna_sense":         <float>,       // sense fraction used by calibration, 0.5 when unstranded
     "n_regions":                  <int>,         // number of calibration regions
     "n_boundaries":               <int>,         // number of contiguous boundaries between adjacent regions
     "n_sj":                       <int>          // number of splice junctions
@@ -910,7 +910,7 @@ theory is in `docs/EQUATIONS.md` and the design in `docs/DESIGN.md`.
 ### What calibration produces
 
 - **Library scalars**, in `summary.json` → `calibration`: `gdna_density_global`,
-  `fraction_rna_sense` (the sense fraction κ), the physical intergenic gDNA density `gdna_bulk_density`
+  `fraction_rna_sense` (the sense fraction used by the solver, 0.5 when the strand channel is off), the physical intergenic gDNA density `gdna_bulk_density`
   (used as the intergenic background rate for multimappers), the library capture weight `gdna_capture_weight`, the
   saturated enrichment over the uncaptured background `gdna_capture_saturation`, and the cap on a splice
   junction's capture, `junction_capture_cap`. The junction fit behind

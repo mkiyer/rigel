@@ -369,7 +369,7 @@ def _policy(config, strand: StrandBalance):
     κ."""
     if config.message_policy == "silent":
         return SilentPolicy()
-    return TransferPolicy(kappa=strand.rna_sense_frac)
+    return TransferPolicy(kappa=strand.channel_kappa)
 
 
 def _init_belief(s: _SweepInputs):
@@ -378,7 +378,7 @@ def _init_belief(s: _SweepInputs):
     belief = init_beliefs(
         s.geometry,
         s.statics,
-        rna_sense_frac=s.strand.rna_sense_frac,
+        rna_sense_frac=s.strand.channel_kappa,
         n_grid=lattice_points(s.config.sweep_logodds_window, s.config.sweep_logodds_step),
         logodds_window=s.config.sweep_logodds_window,
         n_threads=int(s.config.n_threads),
@@ -589,7 +589,7 @@ def _result(
             rna_neg_frac_boundary=boundaries.rna_neg_frac,
             gdna_density_global=_gdna_density_global(regions, boundaries, region_eff, boundary_eff),
             **cap_fields,
-            rna_sense_frac=s.strand.rna_sense_frac,
+            rna_sense_frac=s.strand.channel_kappa,
             n_regions=n_regions,
             n_boundaries=n_boundaries,
             n_sj=int(substrate.n_sj),
@@ -750,9 +750,10 @@ def _log_summary(
             )
     # the pipeline logs the axes and the density; the junctions' own sense fraction is logged here, beside κ
     logger.debug(
-        "calibration: sj sense_frac=%.3f (rna_sense_frac %.3f)",
+        "calibration: sj sense_frac=%.3f (fitted %.3f, channel %.3f)",
         sj_sense_frac,
         strand.rna_sense_frac,
+        strand.channel_kappa,
     )
 
 
