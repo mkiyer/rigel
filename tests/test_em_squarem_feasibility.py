@@ -46,6 +46,34 @@ def _extrap(s0, r, v, step):
 # ── 1. Strict support preservation ───────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("vbem", [True, False])
+@pytest.mark.parametrize("death", [1, 2])
+def test_plain_step_sets_support_for_the_jump(vbem, death):
+    """A component removed during either plain step cannot affect extrapolation of the survivors."""
+    floor = VBEM_FLOOR if vbem else 0.0
+    # The remaining two components contract by a factor 7/8, giving step 8.
+    states = np.array([[0.75, 0.25], [0.71875, 0.28125], [0.69140625, 0.30859375]])
+    live, step = em_test.extrapolate(*states, vbem)
+    assert step == pytest.approx(8.0)
+    lost = np.array([0.25, 0.03125 if death == 2 else floor, floor])
+    augmented = np.column_stack([lost, states])
+    jump, actual = em_test.extrapolate(*augmented, vbem)
+    assert actual == step
+    assert jump[0] == floor
+    np.testing.assert_array_equal(jump[1:], live)
+    if death == 1:
+        assert _extrap(*_rv(*augmented)[:3], step)[0] == pytest.approx(0.25 * (step - 1) ** 2)
+
+
+@pytest.mark.parametrize("vbem", [True, False])
+def test_zero_intergenic_count_is_not_a_dead_component(vbem):
+    # All three states have a live transcript. An acceleration past M=0 must backtrack.
+    states = np.array([[1.0, 1.0], [1.0, 0.375], [1.0, 0.0]])
+    candidate, step = em_test.extrapolate(*states, vbem, n_all=1.0)
+    assert step == 1
+    np.testing.assert_array_equal(candidate, states[2])
+
+
 def test_map_geometric_decay_preserves_strict_support():
     """Successive MAP states (.5,.5) -> (.25,.75) -> (.125,.875) give unconstrained step = 2.0, which lands
     on (0, 1) and kills live component 0 if equality to the floor is accepted."""

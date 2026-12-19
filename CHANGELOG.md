@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- SQUAREM leaves a component at the floor if the two plain EM steps took it there. A newly lost
+  component can no longer lengthen the jump or regain mass from the extrapolation itself (#147).
 - A pair with a known junction fully explained by microhomology can be counted as a contiguous molecule when
   the far mate lies beyond the transcript. Both mates must still fit one valid fragment (#142). Count a
   newly rescued 5′-clipped copy of an existing full alignment once when both mates agree. Regenerate scan

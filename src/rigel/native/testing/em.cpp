@@ -1,6 +1,7 @@
 // testing/em.cpp — `_em_impl.testing`: the EM's kernels bound for the tests, which production never calls.
 //
 //   apply_grouped_prior_update   one grouped prior update (`em_prior.h`), for its conservation identity
+//   extrapolate                 the production proposal from two plain steps
 //   backtracked_squarem_step     SQUAREM step-length backtracking (`em_squarem.h`)
 //   clamp_or_rollback            candidate state clamping / full-vector rollback on non-finite (`em_squarem.h`)
 //   normalise_map_counts         MAP probability-share normalisation (`em_squarem.h`)
@@ -127,6 +128,25 @@ void rigel::bind_testing(nb::module_ m) {
           nb::arg("has_gdna_candidate"), nb::arg("carried_floor") = 0.0,
           "One grouped prior update; returns out_counts. Empty carried_state / rna_prior_weight mean nullptr.");
     m.def("fast_exp", &fast_exp, nb::arg("inputs"), "fast_exp over an array: the NEON lanes, then the scalar tail.");
+    m.def("extrapolate",
+          [](f64_1d state0, f64_1d state1, f64_1d state2, bool vbem, double n_all) {
+              const size_t n = state0.shape(0);
+              if (n > static_cast<size_t>(std::numeric_limits<int>::max()) || n < (n_all > 0 ? 2u : 1u) ||
+                  state1.shape(0) != n || state2.shape(0) != n)
+                  throw std::invalid_argument("extrapolate: invalid state dimensions");
+              const auto copy = [n](f64_1d x) { return std::vector<double>(x.data(), x.data() + n); };
+              const rigel::IntergenicTerm ig{n_all > 0 ? static_cast<int>(n) - 1 : -1, 0.0, n_all};
+              const std::vector<rigel::EmEquivClass> rows;
+              rigel::EStep estep(rows, nullptr);
+              const rigel::AggregatePrior prior;
+              const rigel::LocusEM em{estep, nullptr, nullptr, prior, ig, static_cast<int>(n), vbem, nullptr};
+              std::vector<double> r(n), v(n), candidate(n);
+              rigel::SquaremStats stats;
+              rigel::extrapolate(em, copy(state0), copy(state1), copy(state2), r, v, candidate, stats);
+              return nb::make_tuple(rigel::vec_to_ndarray(std::move(candidate)), stats.step_scale_max);
+          },
+          nb::arg("state0"), nb::arg("state1"), nb::arg("state2"), nb::arg("vbem"), nb::arg("n_all") = 0.0,
+          "Return the production jump and step length before stabilisation; a positive n_all adds a final M slot.");
     m.def("backtracked_squarem_step",
           [](double step, f64_1d state0, f64_1d r_vec, f64_1d v_vec, f64_1d state2, double floor, int ig_idx,
              double ig_upper, bool normalise) {

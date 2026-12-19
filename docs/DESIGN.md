@@ -1009,9 +1009,9 @@ free clip would read it as a false tie (issue #140).
 ### 9.6 The solver and whole counts
 
 - VBEM by default (`EMConfig.mode`), SQUAREM-accelerated, from the coverage-weighted warm start projected through the
-  calibration prior. **The accelerator never decides the answer**: a jump that would carry a live component below the
-  floor is shortened toward the plain step, never clamped (`backtracked_squarem_step`;
-  `tests/test_em_start_independence.py`), because a clamp is permanent.
+  calibration prior. The two plain steps set the support. Extrapolation excludes components that reached the
+  floor and keeps them there. A jump that would remove a live component is shortened toward the plain step
+  (`backtracked_squarem_step`). The intergenic data count can reach zero without losing its place.
 - **VBEM's start-dependence is an accepted limit**: the digamma penalises a small component, so components sharing
   ambiguous fragments race and the start picks the winner; the start is fixed, so one input gives one answer. The
   iteration budget can stop the EM short of convergence (issue #34).

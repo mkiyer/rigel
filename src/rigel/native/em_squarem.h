@@ -82,7 +82,7 @@ inline double squarem_extrapolated_entry(double s0, double r, double v, double s
 // extrapolated entry are finite, every locus component `state2` keeps strictly above the floor stays strictly above it
 // (also after MAP renormalisation when `normalise` is true), the locus mass is positive and finite with a finite
 // reciprocal, and any intergenic slot lies in [0, ig_upper] (allowing a legitimate 0). A locus component `state2`
-// itself takes to or below the floor does not hold the step back, provided its extrapolated entry stays finite.
+// itself takes to or below the floor stays there. Only the live entries enter the normalisation.
 // `backtracks` counts the halvings.
 inline double backtracked_squarem_step(
     double step,
@@ -126,7 +126,7 @@ inline double backtracked_squarem_step(
                 has_live = true;
                 min_live = std::min(min_live, e);
             }
-            locus_sum += (e > floor) ? e : floor;
+            locus_sum += state2[i] > floor ? e : floor;
         }
         if (feasible && has_locus) {
             if (!(std::isfinite(locus_sum) && locus_sum > 0.0)) {
@@ -405,8 +405,19 @@ inline void extrapolate(const LocusEM& em, const std::vector<double>& state0, co
                         const std::vector<double>& state2, std::vector<double>& r_vec, std::vector<double>& v_vec,
                         std::vector<double>& extrap, SquaremStats& stats) {
     const size_t nc = state0.size();
+    // The two plain steps determine support. For a component a → floor → floor
+    // the unprojected polynomial is floor + (a − floor) · (step − 1)².
+    // Freeze it before estimating the step and before normalising the proposal.
+    // The intergenic data count is not a mixture component and may cross zero.
+    const auto dead = [&](size_t i) {
+        return i < static_cast<size_t>(em.n_locus()) && state2[i] <= em.floor();
+    };
     double sv2 = 0.0, srv = 0.0;
     for (size_t i = 0; i < nc; ++i) {
+        if (dead(i)) {
+            r_vec[i] = v_vec[i] = 0.0;
+            continue;
+        }
         r_vec[i] = state1[i] - state0[i];
         v_vec[i] = (state2[i] - state1[i]) - r_vec[i];
         sv2 += v_vec[i] * v_vec[i];
@@ -433,11 +444,10 @@ inline void extrapolate(const LocusEM& em, const std::vector<double>& state0, co
     } else {
         const double step2 = step * step;
         for (size_t i = 0; i < nc; ++i) {
-            extrap[i] = squarem_extrapolated_entry(state0[i], r_vec[i], v_vec[i], step, step2);
+            extrap[i] = dead(i) ? em.floor() : squarem_extrapolated_entry(state0[i], r_vec[i], v_vec[i], step, step2);
         }
     }
-    // Only a component the plain step itself carried to the floor can land below it here. Any non-finite entry rolls
-    // the entire candidate back to `state2`.
+    // Any non-finite entry rolls the entire candidate back to the plain double step.
     const int nonfinite = clamp_or_rollback(extrap, state2, em.n_locus(), em.floor());
     stats.nonfinite += nonfinite;
     if (nonfinite == 0) {
