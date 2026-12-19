@@ -25,6 +25,7 @@ inline const char* hit_verdict_label(int32_t verdict) {
         case HIT_STRAND:         return "strand";
         case HIT_OUTWARD:        return "outward";
         case HIT_LENGTH:         return "length";
+        case HIT_OVERSIZED:      return "oversized";
         case HIT_MISSING_MATE:   return "missing_mate";
         case HIT_CONTRADICTORY:  return "contradictory";
         case HIT_NOVEL_JUNCTION: return "novel_junction";

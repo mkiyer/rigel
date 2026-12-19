@@ -3,7 +3,7 @@
 A read pair (a template) is a run of records sharing a read name, filtered records included. Its outcome, decided in
 this order: excluded (every record unmapped, QC-failed or a skipped duplicate); withheld, by reason (`off_index` >
 `chimeric` > `unannotated_splice` > `unpaired`, and `unpaired` by the furthest check any hit reached, `missing_mate` <
-`reference` < `strand` < `outward` < `length`); excluded by the multimap option; or placed, unique or multimapping by
+`reference` < `strand` < `outward` < `length` < `oversized`); excluded by the multimap option; or placed, unique or multimapping by
 its usable hits. A record is filtered, used (its alignment is a location of a usable hit), unused (in a placed
 template, in no usable hit) or unplaced (every eligible record of a template with any other outcome). So
 
@@ -268,6 +268,7 @@ def test_an_unpaired_read_pair_is_withheld_for_the_furthest_check_any_hit_reache
         "n_placed_unique",
         "n_records_unused",
         "n_withheld_unpaired_length",
+        "n_withheld_unpaired_oversized",
     ],
 )
 def test_counts_that_do_not_reconcile_stop_the_run(index, tmp_path, field):
@@ -318,6 +319,41 @@ def _annotated(tmp_path, index, records, **scan):
             }
             for r in f.fetch(until_eof=True)
         }
+
+
+@pytest.mark.parametrize("include_multimap", [False, True])
+def test_an_oversized_hit_does_not_displace_a_usable_hit(index, tmp_path, include_multimap):
+    # Only the secondary alignment of 'mixed' fits. The same primary pair alone is withheld.
+    records = []
+    for name, nh in (("mixed", 2), ("alone", 1)):
+        records.extend(
+            [
+                _record(name, R1_FWD, 7000, "50M", 7200, nh=nh, nm=65535),
+                _record(name, R2_REV, 7200, "50M", 7000, nh=nh, nm=1),
+            ]
+        )
+    records.extend(_pair("mixed", 1010, "50M", 1100, "50M", secondary=True, nh=2))
+    stats, _, buffer, _ = scan_and_buffer(
+        _bam(tmp_path, records),
+        index,
+        BamScanConfig(total_threads=1, include_multimap=include_multimap),
+    )
+    assert stats.n_placed_unique == stats.n_fragments == 1
+    assert stats.n_read_pairs == 2 and stats.n_excluded_by_option == 0
+    assert stats.n_records_used == stats.n_records_unused == stats.n_records_unplaced == 2
+    assert stats.n_hits_rejected_oversized == 2
+    assert stats.n_withheld_unpaired == stats.n_withheld_unpaired_oversized == 1
+    assert stats.n_unique_unspliced_mismatches == 0 and stats.n_unique_unspliced_bases == 100
+    assert [int(n) for chunk in buffer.iter_chunks_consuming() for n in chunk.num_hits] == [1]
+    tags = _annotated(tmp_path, index, records, include_multimap=include_multimap)
+    assert len(tags) == 6
+    for (name, flag, _, _), row in tags.items():
+        if name == "alone":
+            assert row["ZC"] == "unpaired"
+        elif flag & SECONDARY:
+            assert row["ZC"] not in {"unpaired", "unused_alignment"}
+        else:
+            assert row["ZC"] == "unused_alignment" and row["ZH"] == 0
 
 
 def _key(name, pos, ref="chr1", pick=lambda r: True):

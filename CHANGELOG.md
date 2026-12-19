@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bracketed solve for its window and anchors steep profiles at the high end (#134, #138).
 - Calibration refines concentrated conditional posteriors between the original grid
   points. The original grid still determines the odds of the no-RNA hypothesis (#129).
+- An alignment exceeding the short-read buffer limits is counted as `oversized`.
+  The scanner and annotated BAM keep any other usable alignment of the pair (#148).
 - Annotated BAMs retain the order of filtered records within each template. Rigel replaces
   existing assignment tags and checks the final compressed write.
 - The scanner accumulates all five mass and inverse-length channels exactly and rounds once on

@@ -74,7 +74,8 @@ static constexpr int32_t HIT_UNSUPPORTED    = 8;  // each junction held, but no 
 // Or it lies where Rigel can place nothing:
 static constexpr int32_t HIT_OFF_INDEX      = 9;   // both mates on one reference the index does not hold
 static constexpr int32_t HIT_CHIMERIC       = 10;  // a mate aligned in pieces: its record carries SA, or a 5' hard clip
-static constexpr int32_t N_HIT_VERDICTS     = 11;
+static constexpr int32_t HIT_OVERSIZED     = 11;  // merged aligned bases, NM or soft clips exceed uint16
+static constexpr int32_t N_HIT_VERDICTS    = 12;
 
 /// A molecule the annotated-path rule withheld: its template, left with no usable hit, is an unannotated splice.
 inline bool is_unannotated_splice(int32_t verdict) {
@@ -84,7 +85,7 @@ inline bool is_unannotated_splice(int32_t verdict) {
 // Why a template is withheld: it has candidate hits and none is usable (`judge_template`). The label is the annotated
 // BAM's ZC and the stats export's name.
 static constexpr int32_t WITHHELD_NONE               = 0;
-static constexpr int32_t WITHHELD_UNPAIRED           = 1;  // none of its hits is a molecule
+static constexpr int32_t WITHHELD_UNPAIRED           = 1;  // no hit yields a representable molecule
 static constexpr int32_t WITHHELD_UNANNOTATED_SPLICE = 2;  // the annotated-path rule withheld one of its hits
 static constexpr int32_t WITHHELD_OFF_INDEX          = 3;  // one of its hits lies on a reference outside the index
 static constexpr int32_t WITHHELD_CHIMERIC           = 4;  // one of its hits has a mate aligned in pieces

@@ -100,9 +100,10 @@ struct JudgeScratch {
 
 /// Judge one template and book it on ``ledger``. Its hits are found by geometry (`template_hits`) and each is judged
 /// (`hit_verdict`, into ``js.verdicts``): a hit is usable when its two mates can be one molecule and one annotated
-/// transcript holds every junction it observes. A template with no usable hit is withheld, by precedence off the
-/// index, else chimeric, else an unannotated splice, else unpaired. A usable spliced hit that proves no splice is read
-/// unspliced (`read_unspliced_if_unevidenced`), and each reading is then kept once (`keep_readings_once`): of hits
+/// transcript holds every observed junction. A hit too large for the fragment buffer is rejected before counting
+/// multiplicity. With no usable hit a template is withheld as off the index, chimeric, an unannotated splice or
+/// unpaired, in that order. A usable spliced hit that proves no splice is read unspliced
+/// (`read_unspliced_if_unevidenced`), and each reading is then kept once (`keep_readings_once`): of hits
 /// that read alike one, and of a proven splice and its twin stopped short of it the splice. The multimap option
 /// excludes a template with more than one usable hit; any other is placed, its records' statuses into ``js.used``
 /// (`records_used`). The ledger takes its outcome, its records and its part of the digest. Both passes judge here, so

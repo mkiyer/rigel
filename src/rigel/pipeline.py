@@ -179,6 +179,7 @@ def _log_hit_verdicts(stats: PipelineStats) -> None:
         "one strand": stats.n_hits_rejected_strand,
         "facing outward": stats.n_hits_rejected_outward,
         "too long on every path": stats.n_hits_rejected_length,
+        "over 65,535 aligned bases, NM edits or clipped bases": stats.n_hits_rejected_oversized,
         "junctions that contradict": stats.n_hits_rejected_contradictory,
         "a novel junction": stats.n_hits_rejected_novel_junction,
         "junctions no one transcript over both mates holds": stats.n_hits_rejected_unsupported,
@@ -222,6 +223,7 @@ def check_scan_accounting(stats: PipelineStats) -> None:
         + stats.n_withheld_unpaired_strand
         + stats.n_withheld_unpaired_outward
         + stats.n_withheld_unpaired_length
+        + stats.n_withheld_unpaired_oversized
     )
     placed = stats.n_placed_unique + stats.n_placed_multimapping
     pairs = stats.n_excluded + withheld + stats.n_excluded_by_option + placed

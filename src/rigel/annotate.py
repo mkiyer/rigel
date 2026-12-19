@@ -227,6 +227,7 @@ SAME_AS_THE_SCAN = (
     "n_withheld_unpaired_strand",
     "n_withheld_unpaired_outward",
     "n_withheld_unpaired_length",
+    "n_withheld_unpaired_oversized",
     "n_excluded_by_option",
     "n_placed_unique",
     "n_placed_multimapping",

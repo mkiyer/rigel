@@ -249,8 +249,15 @@ The scan pairs mates itself, for any aligner, by geometry alone; STAR's HI is no
 - **Off the index**: a hit on a reference the index does not hold has no partition, transcript or length there.
   **Chimeric**: Rigel does not quantify chimeras; a location that is one piece of an alignment in pieces (SA, a 5′ hard
   clip, an unnamed supplementary record) is unusable (issue #16).
+- **Fragment buffer limits.** After resolving contiguous alternatives, count a hit as `oversized` if its total
+  `NM`, its total number of soft-clipped bases, or its merged aligned length exceeds 65,535. Compute the sums
+  in 64 bits. When the blocks fit even with overlap, their union fits too. Otherwise merge the blocks as for
+  resolution and measure the union. A deletion contributes to an aligned block. An intron skipped by the
+  alignment contributes no bases. Each candidate's exonic base count and junction mismatches are bounded by
+  the aligned union. Both scan and annotation apply this test before collapsing equivalent hits or deciding
+  multiplicity.
 
-A failing hit is dropped with its reason; a template left with none is withheld.
+Drop each failing hit with its reason. Withhold a template with no usable hit.
 
 ### 3.3 One outcome per read pair, one status per record
 

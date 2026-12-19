@@ -101,6 +101,7 @@ REASONS = (
     "strand",
     "outward",
     "length",
+    "oversized",
     "contradictory",
     "novel_junction",
     "unsupported",

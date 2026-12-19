@@ -357,6 +357,7 @@ def _read_pair_summary(stats) -> dict:
             "strand": stats.n_withheld_unpaired_strand,
             "outward": stats.n_withheld_unpaired_outward,
             "length": stats.n_withheld_unpaired_length,
+            "oversized": stats.n_withheld_unpaired_oversized,
         },
         "excluded_by_option": stats.n_excluded_by_option,
         "placed": {
@@ -382,6 +383,7 @@ def _fragment_summary(stats) -> dict:
             "strand": stats.n_hits_rejected_strand,
             "outward": stats.n_hits_rejected_outward,
             "length": stats.n_hits_rejected_length,
+            "oversized": stats.n_hits_rejected_oversized,
             "contradictory": stats.n_hits_rejected_contradictory,
             "novel_junction": stats.n_hits_rejected_novel_junction,
             "unsupported": stats.n_hits_rejected_unsupported,

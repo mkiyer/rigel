@@ -32,7 +32,7 @@ void PairLedger::export_to(nb::dict& out) const {
     out["n_excluded"] = n_excluded;
     for (int32_t w = WITHHELD_NONE + 1; w < N_WITHHELD; w++)
         out[("n_withheld_" + std::string(withheld_label(w))).c_str()] = withheld[w];
-    for (int32_t v : {HIT_MISSING_MATE, HIT_REFERENCE, HIT_STRAND, HIT_OUTWARD, HIT_LENGTH})
+    for (int32_t v : {HIT_MISSING_MATE, HIT_REFERENCE, HIT_STRAND, HIT_OUTWARD, HIT_LENGTH, HIT_OVERSIZED})
         out[("n_withheld_unpaired_" + std::string(hit_verdict_label(v))).c_str()] = unpaired_reason[v];
     out["n_excluded_by_option"] = n_excluded_by_option;
     out["n_placed_unique"] = n_placed_unique;
@@ -510,6 +510,16 @@ bool clipped_copy(const ParsedAlignment& full, const ParsedAlignment& clipped, s
     return true;
 }
 
+// Called only after the pair rule has found both mates. Sum in a wide type before
+// testing the fragment buffer's limits, including two NM tags near INT32_MAX.
+int64_t pair_nm(const Hit& h) {
+    return static_cast<int64_t>(h.r1->nm) + h.r2->nm;
+}
+
+int64_t pair_clip(const Hit& h) {
+    return static_cast<int64_t>(h.r1->clip_lead) + h.r1->clip_trail + h.r2->clip_lead + h.r2->clip_trail;
+}
+
 /// Keep each reading of a template once. Two usable hits read alike when each mate lies on the same reference and
 /// strand in both and some way to read it unspliced (`unspliced_readings`; itself, for a mate with no junction) is the
 /// same in both, at least one written spliced and neither proven (a spliced hit not read unspliced). Only for a hit
@@ -547,9 +557,7 @@ void keep_readings_once(TemplateHits& th, JudgeScratch& js, const FragmentResolv
         y.spliced = crossings > 0;
         y.proven = y.spliced && !x.unspliced;
         y.rank = std::make_tuple(y.proven ? 0 : 1, x.unspliced ? 1 : 0, y.proven ? -crossings : 0,
-                                 static_cast<int64_t>(x.r1->nm) + x.r2->nm,
-                                 static_cast<int64_t>(x.r1->clip_lead) + x.r1->clip_trail + x.r2->clip_lead +
-                                     x.r2->clip_trail,
+                                 pair_nm(x), pair_clip(x),
                                  (x.r1->is_secondary() || x.r2->is_secondary()) ? 1 : 0);
         order.push_back(h);
     }
@@ -623,10 +631,11 @@ int32_t withheld_outcome(const std::vector<int32_t>& verdicts) {
 }
 
 /// Why an unpaired template's mates are not one molecule: the furthest check of the pair rule any of its hits reached,
-/// in the order the rule asks them, `HIT_MISSING_MATE` < `HIT_REFERENCE` < `HIT_STRAND` < `HIT_OUTWARD` < `HIT_LENGTH`.
+/// in the order the rule asks them, `HIT_MISSING_MATE` < `HIT_REFERENCE` < `HIT_STRAND` < `HIT_OUTWARD` < `HIT_LENGTH` < `HIT_OVERSIZED`.
 /// A template with no hit at all has no mate.
 int32_t unpaired_reason(const std::vector<int32_t>& verdicts) {
-    static_assert(HIT_REFERENCE < HIT_STRAND && HIT_STRAND < HIT_OUTWARD && HIT_OUTWARD < HIT_LENGTH,
+    static_assert(HIT_REFERENCE < HIT_STRAND && HIT_STRAND < HIT_OUTWARD && HIT_OUTWARD < HIT_LENGTH &&
+                      HIT_LENGTH < HIT_OVERSIZED,
                   "the pair rule's checks are numbered in the order it asks them");
     int32_t reason = HIT_MISSING_MATE;
     for (int32_t v : verdicts)
@@ -659,12 +668,6 @@ int64_t aligned_bases(const std::vector<uint32_t>& cigar) {
     return n;
 }
 
-/// Saturating non-negative sum into int32: avoids signed overflow UB while keeping out-of-range totals above uint16.
-int32_t saturating_add_i32(int32_t a, int64_t b) {
-    const int64_t sum = static_cast<int64_t>(a) + b;
-    return static_cast<int32_t>(std::min<int64_t>(sum, std::numeric_limits<int32_t>::max()));
-}
-
 AssembledFragment build_fragment(const Hit& hit) {
     AssembledFragment frag;
     std::vector<ExonBlock> blocks;
@@ -677,8 +680,6 @@ AssembledFragment build_fragment(const Hit& hit) {
         } else {
             for (const auto& [start, end] : rec->exons) blocks.push_back({rec->ref_id, start, end, strand});
         }
-        frag.nm = saturating_add_i32(frag.nm, rec->nm);
-        frag.clip = saturating_add_i32(frag.clip, static_cast<int64_t>(rec->clip_lead) + rec->clip_trail);
         if (rec->has_nm) frag.aligned_with_nm += aligned_bases(rec->cigar);
     }
     // Overlapping and abutting blocks merge within each reference and strand
@@ -695,6 +696,27 @@ AssembledFragment build_fragment(const Hit& hit) {
     std::sort(frag.exons.begin(), frag.exons.end(), exon_block_less);
     observed_junctions(hit, frag.introns);
     return frag;
+}
+
+// All three compact base counts (aligned, exonic, junction mismatches) are bounded by
+// the union of the aligned blocks. D contributes to that union, N does not. Most hits
+// fit even counting overlaps twice. Only a borderline hit needs the exact merge here.
+bool fits_fragment_buffer(const Hit& hit) {
+    constexpr int64_t limit = std::numeric_limits<uint16_t>::max();
+    if (pair_nm(hit) > limit || pair_clip(hit) > limit) return false;
+    int64_t bases = 0;
+    if (hit.unspliced) {
+        for (const auto& [start, end] : hit.blocks) bases += end - start;
+    } else {
+        for (const ParsedAlignment* mate : {hit.r1, hit.r2})
+            for (const auto& [start, end] : mate->exons) bases += end - start;
+    }
+    if (bases <= limit) return true;
+
+    const AssembledFragment merged = build_fragment(hit);
+    bases = 0;
+    for (const ExonBlock& block : merged.exons) bases += block.end - block.start;
+    return bases <= limit;
 }
 
 }  // namespace
@@ -723,6 +745,7 @@ TemplateJudgment judge_template(std::vector<ParsedAlignment>& records, int64_t f
                 verdict = HIT_USABLE;
             }
         }
+        if (verdict == HIT_USABLE && !fits_fragment_buffer(hit)) verdict = HIT_OVERSIZED;
         js.verdicts.push_back(verdict);
     }
 
@@ -761,6 +784,8 @@ TemplateJudgment judge_template(std::vector<ParsedAlignment>& records, int64_t f
 void resolve_hit(const Hit& hit, const FragmentResolver& resolver, ResolverScratch& scratch, AssembledFragment& frag,
                  ResolvedFragment& resolved) {
     frag = build_fragment(hit);
+    frag.nm = static_cast<int32_t>(pair_nm(hit));
+    frag.clip = static_cast<int32_t>(pair_clip(hit));
     resolver.resolve(frag.exons, frag.introns, resolved, scratch);
 }
 

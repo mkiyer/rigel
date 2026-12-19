@@ -92,9 +92,8 @@ def test_aborted_scan_propagates_callback_exception_cleanly(tmp_path):
         scanner.scan(str(bam), boom, 2, 2, 0, 4)
 
 
-def test_aborted_scan_propagates_worker_u16_overflow_without_masking(tmp_path):
-    """When a worker throws (e.g. NM exceeding uint16, including large pair sums near INT32_MAX),
-    the worker error propagates without signed overflow wrapping or merge_workers UB."""
+def test_pair_mismatch_sum_above_int32_does_not_wrap(tmp_path):
+    """Neither a negative sum nor a truncated low word can represent this hit."""
     bam = tmp_path / "huge_nm.bam"
     # Two mates each with NM = 2_000_000_000: previously wrapped in int32!
     recs = [
@@ -116,8 +115,9 @@ def test_aborted_scan_propagates_worker_u16_overflow_without_masking(tmp_path):
     _write_bam(bam, recs)
 
     scanner = _installed_scanner(_simple_resolver())
-    with pytest.raises(RuntimeError, match="cannot store value"):
-        scanner.scan(str(bam), lambda _chunk: None, 10, 2, 0, 4)
+    result = scanner.scan(str(bam), lambda _chunk: None, 10, 2, 0, 4)
+    assert result["stats"]["n_hits_rejected_oversized"] == 1
+    assert result["stats"]["n_withheld_unpaired_oversized"] == 1
 
 
 # ---------------------------------------------------------------------------
