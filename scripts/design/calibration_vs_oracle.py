@@ -18,6 +18,10 @@ nothing else. Within one object and one genome strand, and among unspliced fragm
 which of them are gDNA is a binomial draw at the true share; spliced fragments are certain RNA and carry none. The
 floor averages Σ|X − E X| over draws of those cells. The share is the realised one, so the floor is approximate.
 
+With ``--by-context``, also decompose the incidence errors by region type and
+unordered boundary flanks. Each stratum gets its analytic chance floor under
+the same binomial model. The historical seeded ranking stays unchanged.
+
 Usage::
 
     python scripts/design/calibration_vs_oracle.py                           # the whole ladder
@@ -143,7 +147,8 @@ def chance_floor(true_gdna: np.ndarray, total: np.ndarray, seed: int = _CHANCE_S
 # ── one condition ────────────────────────────────────────────────────────────────────────────────
 
 
-def score_axis_row(p_arm, o_arm, axis: str, cells: tuple[np.ndarray, np.ndarray]) -> dict:
+def score_axis_row(p_arm, o_arm, axis: str, cells: tuple[np.ndarray, np.ndarray],
+                   *, regions: RegionArrays | None = None) -> dict:
     """``P`` against ``O`` on one axis: the ``AxisScore``, the signed per-object histogram over the objects with
     mass, the gate that RNA mirrors gDNA per object, and the chance floor over ``cells``, the oracle's
     (true gDNA, total) per object and strand."""
@@ -163,6 +168,19 @@ def score_axis_row(p_arm, o_arm, axis: str, cells: tuple[np.ndarray, np.ndarray]
     if not np.array_equal(np.asarray(cell_gdna, np.float64).sum(axis=1), go):
         raise RuntimeError(f"the chance floor's {axis} cells do not sum to O's gDNA per object")
     row["chance_floor"] = chance_floor(cell_gdna, cell_total)
+    if regions is not None:
+        from _calibration_context import contexts, strand_chance_errors
+
+        floor = strand_chance_errors(cell_gdna, cell_total)
+        breakdown = {}
+        for label, mask in contexts(regions, axis):
+            part = OA.score_axis(gp[mask], rp[mask], go[mask], ro[mask])
+            breakdown[label] = {
+                **dataclasses.asdict(part),
+                "true_gdna": float(go[mask].sum()),
+                "chance_exact": float(floor[mask].sum()),
+            }
+        row["by_context"] = breakdown
     return row
 
 
@@ -195,7 +213,7 @@ def boundary_fragment_scores(p_arm, o_arm, total_mass, gdna_mass) -> dict:
 
 
 def measure_condition(index, region_arrays, pipeline_config, suite: Path, oracle_cache: Path,
-                      condition: str) -> dict:
+                      condition: str, *, by_context: bool = False) -> dict:
     """calibrate once, build P and O, gate them, and score. One JSON-able row."""
     start = time.perf_counter()
     cache = read_panel_cache(suite, condition, index)
@@ -231,7 +249,11 @@ def measure_condition(index, region_arrays, pipeline_config, suite: Path, oracle
         "seconds": time.perf_counter() - start,
         "library_f_gdna_P": OA.library_f_gdna(p_arm),
         "library_f_gdna_O": OA.library_f_gdna(o_arm),
-        "axes": {axis: score_axis_row(p_arm, o_arm, axis, cells[axis]) for axis in AXES},
+        "axes": {
+            axis: score_axis_row(p_arm, o_arm, axis, cells[axis],
+                                 regions=region_arrays if by_context else None)
+            for axis in AXES
+        },
         "boundary_fragments": boundary_fragment_scores(
             p_arm, o_arm, substrate.boundary_unspliced.mass, gdna_part.boundary_unspliced.mass
         ),
@@ -391,6 +413,24 @@ def _print_boundary_fragments(rows: list[dict]) -> None:
                   f"{b['estimate']['abs_err']:>14,.1f} {b['pooled_oracle']['abs_err']:>14,.1f}")
 
 
+def _print_contexts(rows: list[dict]) -> None:
+    """Present exact strata separately so the historical ranking stays comparable."""
+    if not any("by_context" in row["axes"]["region"] for row in rows):
+        return
+    print()
+    print("  OBJECT INCIDENCES BY ANNOTATION CONTEXT")
+    print("     Exact expectation under the independent strand draws. Ranking retains the seeded draws.")
+    print(f"    {'condition':<44} {'context':<24} {'error':>12} {'over':>12} {'under':>12} "
+          f"{'chance':>12} {'excess':>12}")
+    for row in rows:
+        for axis in AXES:
+            for label, part in row["axes"][axis].get("by_context", {}).items():
+                error, floor = part["abs_err"], part["chance_exact"]
+                print(f"    {row['condition']:<44} {label:<24} {error:>12,.1f} "
+                      f"{part['over_call']:>12,.1f} {part['under_call']:>12,.1f} "
+                      f"{floor:>12,.1f} {error - floor:>12,.1f}")
+
+
 def _print_ranking(rows: list[dict]) -> None:
     """④: the conditions ranked by total Σ|Δ|, worst first, with the worst in-scope one named."""
     print()
@@ -443,6 +483,7 @@ def report(rows: list[dict]) -> None:
     _print_pool_ledger(rows, selections)
     _print_composition(selections)
     _print_boundary_fragments(rows)
+    _print_contexts(rows)
     _print_library_fraction(selections)
     _print_histograms(rows, selections)
     _print_ranking(rows)
@@ -653,6 +694,8 @@ def main() -> int:
                     help="defaults to <suite>/oracle_cache when that directory exists")
     ap.add_argument("--work-dir", type=Path, default=SCRATCH / "rigel_cal_vs_oracle")
     ap.add_argument("--json", type=Path, default=None, help="write the per-condition rows and exit")
+    ap.add_argument("--by-context", action="store_true",
+                    help="split the error by region and boundary type with analytic chance floors")
     ap.add_argument("--jobs", type=int, default=1)
     add_set_option(ap, "override one PipelineConfig field on BOTH arms, typed from the field; repeatable "
                        "(e.g. --set calibration.sweep_logodds_step=0.1)")
@@ -676,6 +719,7 @@ def main() -> int:
             Path(__file__).resolve(), names, args.jobs, args.work_dir,
             lambda out, shard: ["--suite", str(args.suite), "--index", str(args.index),
                                 "--oracle-cache", str(cache), "--json", str(out), "--conditions", *shard,
+                                *(["--by-context"] if args.by_context else []),
                                 *set_args(args.settings)],
         )
         order = {name: i for i, name in enumerate(names)}
@@ -695,7 +739,8 @@ def main() -> int:
     rows = []
     for name in names:
         rows.append(
-            measure_condition(index, region_arrays, pipeline_config, args.suite, cache, name)
+            measure_condition(index, region_arrays, pipeline_config, args.suite, cache, name,
+                              by_context=args.by_context)
         )
         if args.json is None:
             print(f"  scored {name}  ({rows[-1]['seconds']:.1f} s)", flush=True)
