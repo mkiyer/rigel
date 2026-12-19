@@ -880,6 +880,7 @@ def run_locus_em_partitioned(
     intergenic_rate: float = 0.0,
     annotations: "AnnotationTable | None" = None,
     emit_locus_stats: bool = False,
+    consume_coverage: bool = False,
 ) -> None:
     """Run the per-locus batch EM and record lean per-locus results.
 
@@ -915,6 +916,7 @@ def run_locus_em_partitioned(
         intergenic_rate=intergenic_rate,
         emit_locus_stats=emit_locus_stats,
         emit_assignments=annotations is not None,
+        consume_coverage=consume_coverage,
     )
     total_gdna_em, rna_arr, gdna_arr = em_result[0], em_result[1], em_result[2]
     if annotations is not None:
@@ -1070,6 +1072,7 @@ def quant_from_buffer(
         intergenic_rate=intergenic_gdna_rate(calibration, region_arrays),
         annotations=annotations,
         emit_locus_stats=emit_locus_stats,
+        consume_coverage=True,
     )
     del partitions
     return estimator

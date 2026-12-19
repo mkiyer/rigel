@@ -125,7 +125,8 @@ inline int unit_candidates(const LocusSubProblem& sub, const PartitionView& pv, 
     int k = 0;
     for (int64_t j = p_start; j < p_end; ++j)  // every candidate is one of the locus's transcripts (read_partitions)
         buf[static_cast<size_t>(k++)] = {local_map[static_cast<size_t>(pv.t_indices[j])],
-                                         pv.log_liks[j], pv.coverage_wts[j], pv.count_cols[j]};
+                                         pv.log_liks[j], pv.coverage_wts ? pv.coverage_wts[j] : 0.0f,
+                                         pv.count_cols[j]};
     if (terms.gdna) buf[static_cast<size_t>(k++)] = {sub.gdna_idx, pv.gdna_log_liks[ui], 1.0f, 0};
     if (terms.intergenic)
         buf[static_cast<size_t>(k++)] = {sub.ig_idx, pv.intergenic_log_liks[ui], 1.0f, 0};

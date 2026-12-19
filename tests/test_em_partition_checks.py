@@ -200,3 +200,92 @@ def _run_named(partition):
         est.em_counts.copy(),
         np.asarray(est.gdna_intergenic_em_count),
     )
+
+
+def test_temporaries_returned_by_array_attributes_live_through_the_native_call():
+    # A property is allowed to produce a fresh array on each read. Check
+    # liveness while reading a later partition, before native access.
+    import weakref
+
+    held = []
+
+    class FreshArrays:
+        def __init__(self, candidates):
+            self.data = vars(_named(_locus([candidates] * 5)))
+
+        def __getattr__(self, name):
+            if name not in self.data:
+                raise AttributeError(name)
+            assert all(ref() is not None for ref in held)
+            arr = self.data[name].copy()
+            held.append(weakref.ref(arr))
+            return arr
+
+    parts = [FreshArrays([0, 1]), FreshArrays([2, 3])]
+    est = AbundanceEstimator(4, em_config=EMConfig(n_threads=2))
+    total, rna, _ = est.run_batch_locus_em_partitioned(
+        parts,
+        [np.array(ids, dtype=np.int32) for ids in ([0, 1], [2, 3])],
+        np.full(2, 5.0),
+    )
+    assert total + rna.sum() == pytest.approx(10)
+    assert len(held) == 16
+    assert all(ref() is None for ref in held)
+
+
+@pytest.mark.parametrize("threads", [1, 2, 5])
+def test_parallel_validation_reports_the_same_first_failure_before_consuming(threads):
+    part = _named(_locus([[0, 1]] * 31))
+    part.count_cols[1] = 42
+    part.t_indices[-1] = 2
+    est = AbundanceEstimator(4, em_config=EMConfig(n_threads=threads))
+    with pytest.raises(ValueError, match="locus 0 has count column 42"):
+        est.run_batch_locus_em_partitioned(
+            [part],
+            [np.array([0, 1], np.int32)],
+            np.array([5.0]),
+            consume_coverage=True,
+        )
+    assert part.coverage_weights is not None
+    assert not est.em_counts.any()
+
+
+@pytest.mark.parametrize("threads", [1, 3])
+@pytest.mark.parametrize("assignment", ["fractional", "sample"])
+def test_one_shot_coverage_release_preserves_counts_and_per_unit_annotations(threads, assignment):
+    import weakref
+
+    part = _named(_locus([[0, 1], [1], [0]] * 23))
+    weights = weakref.ref(part.coverage_weights)
+    part.coverage_weights[::3] = 0.125
+
+    def solve(consume):
+        cfg = EMConfig(n_threads=threads, mode="map-newton", assignment_mode=assignment, seed=7)
+        est = AbundanceEstimator(4, em_config=cfg)
+        values = est.run_batch_locus_em_partitioned(
+            [part],
+            [np.array([0, 1], np.int32)],
+            np.array([5.0]),
+            emit_assignments=True,
+            emit_class_mass=True,
+            consume_coverage=consume,
+        )
+        return est.em_counts, *values
+
+    expected = solve(False)
+    assert weights() is part.coverage_weights
+    actual = solve(True)
+    assert part.coverage_weights is None
+    assert weights() is None
+    for observed, reference in zip(actual, expected, strict=True):
+        np.testing.assert_array_equal(observed, reference)
+
+
+def test_a_failing_array_property_preserves_its_exception():
+    class Broken:
+        @property
+        def offsets(self):
+            raise RuntimeError("failed to load offsets")
+
+    with pytest.raises(RuntimeError, match="failed to load offsets"):
+        _run_named(Broken())

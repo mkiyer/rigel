@@ -156,24 +156,42 @@ struct LocusScratch {
     explicit LocusScratch(int n_transcripts) : local_map(static_cast<size_t>(n_transcripts), -1) {}
 };
 
-// The loci's partitions (each a `LocusPartition`, its arrays read by name) and transcript lists, as views, each
-// checked here once so the EM reads every candidate unguarded: it holds a unit; its offsets start at 0 and never
-// fall; its candidate and unit arrays are as long as its offsets say; its transcripts are among the
-// `n_transcripts_total`, in ascending order; every candidate is one of its transcripts, a unit's in ascending order
-// (the scorer emits them so), so a unit's candidates are in component order as they stand; and every count column is
-// one of the `n_cols`. Every array must be of its exact dtype: the views
-// outlive the casts that checked them.
-std::vector<PartitionView> read_partitions(nb::list partitions, nb::list locus_transcript_indices,
-                                           int n_transcripts_total, int n_cols) {
+// Keep each ndarray itself alive until the last native read. Retaining
+// only the Python partition is insufficient when an attribute supplies
+// a temporary array. The native views remain cheap, non-owning spans.
+struct PartitionArrays {
+    nb::object source;
+    Array1<int64_t> offsets;
+    Array1<int32_t> t_indices;
+    Array1<float> log_liks, coverage;
+    Array1<uint8_t> count_cols, gdna_excluded;
+    Array1<float> gdna_log_liks, intergenic_log_liks;
+    Array1<int32_t> transcripts;
+};
+
+struct PartitionBatch {
+    std::vector<PartitionView> views;
+    std::vector<PartitionArrays> arrays;
+    std::vector<int64_t> named_by;
+};
+
+// Check the layout and establish transcript ownership under the GIL.
+// Candidate membership and column validation run over these pinned
+// arrays on the solver pool, before any result is written.
+PartitionBatch read_partitions(nb::list partitions, nb::list locus_transcript_indices, int n_transcripts_total) {
     using i64 = Array1<int64_t>;
     using i32 = Array1<int32_t>;
     using f32 = Array1<float>;
     using u8 = Array1<uint8_t>;
-    std::vector<PartitionView> views(nb::len(partitions));
+    PartitionBatch inputs;
+    auto& views = inputs.views;
+    views.resize(nb::len(partitions));
+    inputs.arrays.reserve(views.size());
     if (nb::len(locus_transcript_indices) != views.size())
         throw std::invalid_argument("batch_locus_em_partitioned: one transcript list per locus partition");
     // the locus that holds each transcript: loci are disjoint, and a candidate is checked against its own locus's list
-    std::vector<int64_t> named_by(static_cast<size_t>(std::max(n_transcripts_total, 0)), -1);
+    auto& named_by = inputs.named_by;
+    named_by.assign(static_cast<size_t>(n_transcripts_total), -1);
     for (size_t i = 0; i < views.size(); ++i) {
         const auto refuse = [i](const std::string& what) {
             throw std::invalid_argument("batch_locus_em_partitioned: locus " + std::to_string(i) + " " + what);
@@ -181,7 +199,14 @@ std::vector<PartitionView> read_partitions(nb::list partitions, nb::list locus_t
         // by name: the four float arrays are two pairs of one shape and dtype, which a position would not tell apart
         const nb::object partition = partitions[i];
         const auto field = [&](const char* name) {
-            nb::object value = nb::getattr(partition, name, nb::none());
+            // Fetch once. A descriptor may construct its value, and a
+            // failing descriptor must retain its original exception.
+            nb::object value = nb::none();
+            try {
+                value = nb::getattr(partition, name);
+            } catch (const nb::python_error& error) {
+                if (!error.matches(PyExc_AttributeError)) throw;
+            }
             if (value.is_none()) refuse(std::string("has no array ") + name);
             return value;
         };
@@ -223,19 +248,8 @@ std::vector<PartitionView> read_partitions(nb::list partitions, nb::list locus_t
             named_by[static_cast<size_t>(t)] = static_cast<int64_t>(i);
             if (k > 0 && t < transcripts.data()[k - 1]) refuse("names its transcripts out of ascending order");
         }
-        for (int64_t u = 0, j = 0; u < n_units; ++u) {
-            for (; j < off[u + 1]; ++j) {
-                const int32_t t = t_indices.data()[j];
-                if (t < 0 || t >= n_transcripts_total || named_by[static_cast<size_t>(t)] != static_cast<int64_t>(i))
-                    refuse("has candidate transcript " + std::to_string(t) + ", which is not one of its transcripts");
-                // the EM reads a unit's candidates in component order straight off the partition
-                if (j > off[u] && t <= t_indices.data()[j - 1])
-                    refuse("has a unit whose candidates are not in ascending transcript order");
-                if (count_cols.data()[j] >= n_cols)
-                    refuse("has count column " + std::to_string(count_cols.data()[j]) + ", past its " +
-                           std::to_string(n_cols) + " columns");
-            }
-        }
+        inputs.arrays.push_back({partition, offsets, t_indices, log_liks, coverage_wts, count_cols,
+                                 gdna_excluded, gdna_log_liks, intergenic_log_liks, transcripts});
         PartitionView& v = views[i];
         v.offsets = off;
         v.t_indices = t_indices.data();
@@ -250,7 +264,47 @@ std::vector<PartitionView> read_partitions(nb::list partitions, nb::list locus_t
         v.transcript_indices = transcripts.data();
         v.n_transcripts = static_cast<int>(transcripts.shape(0));
     }
-    return views;
+    return inputs;
+}
+
+// Split even a single fused locus across all workers. Keep the earliest
+// failure per worker and report the same first invalid candidate as a
+// serial walk, independent of scheduling.
+void check_candidates(const PartitionBatch& inputs, int n_cols, ThreadPool* pool) {
+    const int workers = pool ? pool->n_threads() : 1;
+    using Failure = std::pair<size_t, std::string>;
+    std::vector<Failure> failures(workers, {inputs.views.size(), {}});
+    const auto check = [&](int tid) {
+        for (size_t i = 0; i < inputs.views.size(); ++i) {
+            const auto& v = inputs.views[i];
+            const int64_t lo = v.n_units * tid / workers;
+            const int64_t hi = v.n_units * (tid + 1) / workers;
+            const auto fail = [&](std::string what) { failures[tid] = {i, std::move(what)}; };
+            for (int64_t u = lo; u < hi; ++u) {
+                for (int64_t j = v.offsets[u]; j < v.offsets[u + 1]; ++j) {
+                    const int32_t t = v.t_indices[j];
+                    if (t < 0 || static_cast<size_t>(t) >= inputs.named_by.size() ||
+                        inputs.named_by[t] != static_cast<int64_t>(i))
+                        return fail("has candidate transcript " + std::to_string(t) +
+                                    ", which is not one of its transcripts");
+                    if (j > v.offsets[u] && t <= v.t_indices[j - 1])
+                        return fail("has a unit whose candidates are not in ascending transcript order");
+                    if (v.count_cols[j] >= n_cols)
+                        return fail("has count column " + std::to_string(v.count_cols[j]) + ", past its " +
+                                    std::to_string(n_cols) + " columns");
+                }
+            }
+        }
+    };
+    if (pool) pool->run_parallel(check);
+    else check(0);
+
+    const auto first = std::min_element(failures.begin(), failures.end(), [](const Failure& a, const Failure& b) {
+        return a.first < b.first;
+    });
+    if (first->first < inputs.views.size())
+        throw std::invalid_argument("batch_locus_em_partitioned: locus " + std::to_string(first->first) +
+                                    " " + first->second);
 }
 
 // An undefined assignment code is refused: it would index the per-unit draw only ASSIGN_SAMPLE fills.
@@ -299,7 +353,7 @@ std::vector<int> schedule_loci(const std::vector<PartitionView>& views, int n_th
 
 // The batch: every locus's inputs, the accumulators the assignment adds into, and each locus's totals.
 struct BatchEM {
-    const std::vector<PartitionView>& views;
+    PartitionBatch& inputs;
     const double* gdna_prior;      // per locus, pseudo-fragments
     const double* rna_prior;
     const double* gdna_eff_len;    // per locus, the gDNA component's capture-contracted effective length
@@ -329,11 +383,11 @@ struct BatchEM {
     // thread (a mega-locus), or is nullptr. The candidates stay on the partition, read a unit at a time (`LocusRows`),
     // and the classes are freed before the assignment: a locus holding most of a deep library's units is held as its
     // partition and its distinct rows, never as a second copy of every candidate.
-    void solve(int li, LocusScratch& scratch, ThreadPool* pool, bool mega) {
+    void solve(int li, LocusScratch& scratch, ThreadPool* pool, bool mega, bool release_warm) {
         auto now = [&] { return emit_locus_stats ? hrclock::now() : hrclock::time_point{}; };
         const auto t0 = now();
         const size_t l_idx = static_cast<size_t>(li);
-        const PartitionView& pv = views[l_idx];
+        PartitionView& pv = inputs.views[l_idx];
         LocusSubProblem& sub = scratch.sub;
         extract_locus_sub_problem(sub, pv, gdna_eff_len[l_idx], t_unambig_totals.data(), t_eff_len,
                                   t_rna_prior_weight, std::isfinite(log_intergenic_rate));
@@ -342,6 +396,14 @@ struct BatchEM {
         const IntergenicTerm ig = intergenic_term(sub, log_intergenic_rate);
         auto warm = sub.unambig_totals;
         std::vector<EmEquivClass> ec_data = build_equiv_classes(rows, ig.idx, warm);
+        // Neither the solver nor the assignment uses the initial vote.
+        // The largest partition can hold gigabytes of coverage weights.
+        // Release it before allocating curvature and posterior buffers.
+        pv.coverage_wts = nullptr;
+        if (release_warm) {
+            nb::gil_scoped_acquire lock;
+            inputs.arrays[l_idx].coverage = Array1<float>();
+        }
         const auto t_classes = now();
 
         const AggregatePrior prior{gdna_prior[l_idx], rna_prior[l_idx], sub.gdna_idx,
@@ -435,21 +497,32 @@ struct BatchEM {
     // Every locus: the mega-loci first, one at a time with the E-step on the pool, then the rest pulled one at a time
     // by the pool's threads. One at a time because the order is heaviest first: a chunk would put the heaviest on one
     // worker. Which worker runs a locus changes no number: each locus has its own stream and its own totals.
-    void solve_all(int n_threads) {
+    void solve_all(int n_threads, bool consume_coverage) {
         int mega_end = 0;
-        const std::vector<int> order = schedule_loci(views, n_threads, mega_end);
+        const std::vector<int> order = schedule_loci(inputs.views, n_threads, mega_end);
         const size_t n_loci = order.size();
         const int n_transcripts = sinks.n_transcripts;
         std::unique_ptr<ThreadPool> pool = n_threads > 1 ? std::make_unique<ThreadPool>(n_threads) : nullptr;
+        check_candidates(inputs, sinks.n_cols, pool.get());
+        if (consume_coverage) {
+            // Only the internal one-shot pipeline transfers ownership.
+            // Drop Python references after validation. The ndarray handles
+            // keep storage live until warm initialization has finished.
+            nb::gil_scoped_acquire lock;
+            for (auto& a : inputs.arrays) nb::setattr(a.source, "coverage_weights", nb::none());
+        }
         {
             LocusScratch scratch(n_transcripts);
-            for (int i = 0; i < mega_end; ++i) solve(order[static_cast<size_t>(i)], scratch, pool.get(), true);
+            for (int i = 0; i < mega_end; ++i)
+                solve(order[static_cast<size_t>(i)], scratch, pool.get(), true, consume_coverage);
         }
         std::atomic<size_t> next{static_cast<size_t>(mega_end)};
         auto worker = [&](int) {
             LocusScratch scratch(n_transcripts);
             for (size_t i; (i = next.fetch_add(1, std::memory_order_relaxed)) < n_loci;)
-                solve(order[i], scratch, nullptr, false);
+                // Keep Python reference management on the calling thread.
+                // Small concurrent loci release their arrays at batch exit.
+                solve(order[i], scratch, nullptr, false, consume_coverage && !pool);
         };
         if (pool) pool->run_parallel(worker);
         else worker(0);
@@ -516,7 +589,8 @@ nb::tuple batch_locus_em_partitioned(
     nb::object run_stats,
     bool use_newton,
     bool emit_class_mass,
-    bool use_sparse)
+    bool use_sparse,
+    bool consume_coverage)
 {
     check_assignment_mode(assignment_mode);
     if (use_sparse && !use_newton)
@@ -544,8 +618,8 @@ nb::tuple batch_locus_em_partitioned(
     per_transcript(em_counts_out.shape(0), "em_counts_out");
     if (em_counts_out.shape(1) != n_cols_sz)
         throw std::invalid_argument("batch_locus_em_partitioned: em_counts_out's columns are not unambig_counts'");
-    const std::vector<PartitionView> views =
-        read_partitions(partitions, locus_transcript_indices, n_transcripts_total, n_cols);
+    PartitionBatch inputs = read_partitions(partitions, locus_transcript_indices, n_transcripts_total);
+    const auto& views = inputs.views;
     const size_t n_loci = views.size();
     if (n_loci > static_cast<size_t>(std::numeric_limits<int>::max()))
         throw std::overflow_error("batch_locus_em_partitioned: n_loci exceeds int limit");
@@ -597,7 +671,7 @@ nb::tuple batch_locus_em_partitioned(
     // Every unit's class masses, in the per-unit annotation's row order, when the caller sorts the transcripts.
     std::vector<double> class_mass(classes ? static_cast<size_t>(N_EM_CLASSES) * total_units_sz : 0, 0.0);
 
-    BatchEM batch{views,
+    BatchEM batch{inputs,
                   locus_gdna_prior_count.data(),
                   locus_rna_prior_count.data(),
                   locus_gdna_eff_lens.data(),
@@ -629,7 +703,7 @@ nb::tuple batch_locus_em_partitioned(
                   std::vector<map_fit::EvidenceStats>(use_sparse ? n_loci : 0)};
     {
         nb::gil_scoped_release release;
-        batch.solve_all(thread_budget(n_threads));
+        batch.solve_all(thread_budget(n_threads), consume_coverage);
     }
 
     if (!run_stats.is_none()) {
@@ -739,7 +813,7 @@ NB_MODULE(_em_impl, m) {
           nb::arg("run_stats").none() = nb::none(),
           nb::arg("use_newton") = false,
           nb::arg("emit_class_mass") = true,
-          nb::arg("use_sparse") = false,
+          nb::arg("use_sparse") = false, nb::arg("consume_coverage") = false,
           "Run locus EM from per-locus partition data.\n\n"
           "Accepts one partition per locus (a LocusPartition), each array read by its name.\n"
           "If supplied, run_stats receives the number of loci that reached the iteration limit.\n"

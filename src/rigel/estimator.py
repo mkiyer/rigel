@@ -458,6 +458,7 @@ class AbundanceEstimator:
         emit_locus_stats: bool = False,
         emit_assignments: bool = False,
         emit_class_mass: bool = False,
+        consume_coverage: bool = False,
     ) -> tuple[float, np.ndarray, np.ndarray, ...]:
         """Run locus-level EM from pre-partitioned data.
 
@@ -497,6 +498,10 @@ class AbundanceEstimator:
             row sums to 1 (0 for a unit no component can emit), and under fractional assignment
             the columns add up to the pools. Its rows are the units in the per-unit annotation's
             order, each locus's units in its partition's order. It changes no count.
+        consume_coverage : bool
+            For one-shot partitions only. After validation, transfer each partition's
+            coverage weights to the solver and clear the field. Such partitions cannot
+            be reused, even if a later computation fails.
 
         Returns
         -------
@@ -561,6 +566,7 @@ class AbundanceEstimator:
             run_stats=run_stats,
             use_newton=newton,
             use_sparse=sparse,
+            consume_coverage=consume_coverage,
             emit_class_mass=emit_class_mass,
         )
         self.iteration_limit_loci += run_stats["iteration_limit"]

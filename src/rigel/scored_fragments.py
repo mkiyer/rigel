@@ -84,7 +84,7 @@ class LocusPartition:
     t_indices: np.ndarray  # int32 — global transcript indices
     log_liks: np.ndarray  # float32
     count_cols: np.ndarray  # uint8
-    coverage_weights: np.ndarray  # float32
+    coverage_weights: np.ndarray | None  # float32 until a one-shot warm start consumes it
 
     # Per-unit arrays
     gdna_excluded: np.ndarray  # uint8 (bool viewed as uint8 for C++)
