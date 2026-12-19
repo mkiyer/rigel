@@ -1454,6 +1454,30 @@ def test_fractional_readout_uses_continuous_likelihoods():
         assert efficiency == pytest.approx(1.0 + moved * (conditional_fold - 1.0), rel=1e-12)
 
 
+def test_fractional_readout_distinguishes_both_background_laws():
+    """Each background wins once. All three log likelihoods curve between integer counts."""
+    law = CE._Law(2.0, 2.0, 0.25, 4.0, 2.0, 1, True)
+    k = np.array([8.5, 12.5])
+    got = CE._read(law, k, np.ones_like(k), np.ones(k.size, dtype=bool))
+    spread_mean = 2.0 * math.exp(math.sqrt(math.log1p(0.5)))
+
+    def nb(count, mean):
+        # Size two gives Gamma(k+2) / (Gamma(2) Gamma(k+1)) = k+1.
+        return (count + 1) * (2 / (2 + mean)) ** 2 * (mean / (2 + mean)) ** count
+
+    for count, efficiency in zip(k, got):
+        background = nb(count, 2.0)
+        poisson = math.exp(-spread_mean) * spread_mean**count / math.gamma(count + 1)
+        assert (poisson > background) == (count == 8.5)
+        null = max(background, poisson)
+        captured = nb(count, 8.0)
+        assert captured > null
+        moved = (captured - null) / (3 * null + captured)
+        conditional_fold = (2 + count) / (2 / 4 + 2)
+        expected = 1 + moved * (conditional_fold - 1)
+        assert efficiency == pytest.approx(expected, rel=1e-12)
+
+
 def test_ecm_background_stays_unimodal_with_a_dispersed_captured_start():
     """The best unrestricted first background update has dispersion above one.
     Starting the captured dispersion at four leaves room for that violation."""
