@@ -482,19 +482,20 @@ void bind_annotation_writer(nb::module_& m) {
                 Array1<uint8_t> tx_flags, Array1<float> posterior,
                 Array1<int8_t> frag_class, Array1<int32_t> n_candidates,
                 Array1<int32_t> locus_id, const std::vector<std::string>& t_ids,
-                const std::vector<std::string>& g_ids, const std::vector<std::string>& g_names) {
+                const std::vector<std::string>& g_ids, const std::vector<std::string>& g_names,
+                bool parallel_compression) {
                  const size_t n = frag_ids.shape(0);
                  for (const size_t len : {best_tid.shape(0), best_gid.shape(0), tx_flags.shape(0), posterior.shape(0),
                                           frag_class.shape(0), n_candidates.shape(0), locus_id.shape(0)})
                      if (len != n) throw std::invalid_argument("write: the annotation arrays are not one length");
                  const Writer::Annotations annotations{frag_ids,   best_tid,     best_gid, tx_flags, posterior,
                                                        frag_class, n_candidates, locus_id, static_cast<int64_t>(n)};
-                 return w.write(bam_path, output_path, annotations, t_ids, g_ids, g_names);
+                 return w.write(bam_path, output_path, annotations, t_ids, g_ids, g_names, parallel_compression);
              },
              nb::arg("bam_path"), nb::arg("output_path"), nb::arg("ann_frag_ids"), nb::arg("ann_best_tid"),
              nb::arg("ann_best_gid"), nb::arg("ann_tx_flags"), nb::arg("ann_posterior"), nb::arg("ann_frag_class"),
              nb::arg("ann_n_candidates"), nb::arg("ann_locus_id"), nb::arg("t_ids"),
-             nb::arg("g_ids"), nb::arg("g_names"),
+             nb::arg("g_ids"), nb::arg("g_names"), nb::arg("parallel_compression") = false,
              "Stamp annotation tags and write BAM.\n\n"
              "Parameters\n"
              "----------\n"
@@ -505,7 +506,9 @@ void bind_annotation_writer(nb::module_& m) {
              "ann_frag_ids .. ann_locus_id : ndarray\n"
              "    Annotation arrays, one entry per fragment, all one length.\n"
              "t_ids, g_ids, g_names : list[str]\n"
-             "    Transcript / gene ID / gene name lookup arrays.\n\n"
+             "    Transcript / gene ID / gene name lookup arrays.\n"
+             "parallel_compression : bool\n"
+             "    Use a BGZF worker and an output thread. The caller stamps records in input order.\n\n"
              "Returns\n"
              "-------\n"
              "dict\n"

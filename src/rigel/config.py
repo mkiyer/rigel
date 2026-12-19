@@ -1204,6 +1204,10 @@ class ResourceConstants:
     annotation_table_padding: int = 1024
     annotation_table_min_capacity: int = 4096
 
+    #: The caller judges templates. Threaded BGZF adds one compression worker and
+    #: an output thread. Keep the synchronous path below this total thread budget.
+    annotation_parallel_min_threads: int = 3
+
     #: GTF parsing logs progress every this many exon features.
     gtf_log_interval: int = 100_000
 

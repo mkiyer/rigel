@@ -34,6 +34,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .config import CONSTANTS
 from .outputs import publish
 
 logger = logging.getLogger(__name__)
@@ -309,7 +310,14 @@ def write_annotated_bam(
 
     def _write(path) -> None:
         # The writer takes strings; an unnamed gene (NaN in the index) is written `.`
-        written.update(_annotate(writer, bam_path, str(path), annotations, n, index))
+        parallel = (
+            scan.resolved_total_threads() >= CONSTANTS.resources.annotation_parallel_min_threads
+        )
+        written.update(
+            _annotate(
+                writer, bam_path, str(path), annotations, n, index, parallel_compression=parallel
+            )
+        )
         _check_against_the_scan(written, stats, str(path))
 
     publish(Path(output_path), _write)
@@ -322,7 +330,14 @@ def write_annotated_bam(
 
 
 def _annotate(
-    writer, bam_path: str, output_path: str, annotations: AnnotationTable, n: int, index
+    writer,
+    bam_path: str,
+    output_path: str,
+    annotations: AnnotationTable,
+    n: int,
+    index,
+    *,
+    parallel_compression: bool,
 ) -> dict:
     """One pass of the native writer over the BAM, its summary returned."""
     return writer.write(
@@ -339,6 +354,7 @@ def _annotate(
         _tag_strings(index.t_df["t_id"].values),
         _tag_strings(index.g_df["g_id"].values),
         _tag_strings(index.g_df["g_name"].values),
+        parallel_compression=parallel_compression,
     )
 
 

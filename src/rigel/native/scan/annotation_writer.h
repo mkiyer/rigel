@@ -41,7 +41,7 @@ public:
     /// them, counted as the scan counts them, the digest of its read pairs, and the records written.
     nanobind::dict write(const std::string& bam_path, const std::string& output_path, const Annotations& annotations,
                          const std::vector<std::string>& t_ids, const std::vector<std::string>& g_ids,
-                         const std::vector<std::string>& g_names) const;
+                         const std::vector<std::string>& g_names, bool parallel_compression) const;
 
 private:
     const FragmentResolver* resolver_;

@@ -391,13 +391,24 @@ class TestAnnotationWriterWithFragIdIndex:
             assert rec_tags["ZW"] == pytest.approx(0.85, abs=1e-3)
             assert rec_tags["ZL"] == 22
 
-    def test_write_annotated_bam_pipeline_parity(self, tmp_path):
+    @pytest.mark.parametrize(("budget", "parallel"), [(1, False), (2, False), (3, True), (8, True)])
+    def test_write_annotated_bam_pipeline_parity(self, tmp_path, monkeypatch, budget, parallel):
         """Full ``run_pipeline`` + ``write_annotated_bam`` produces identical tags whether fed via the pipeline
         or directly through ``write_annotated_bam`` with an equivalent table."""
         index = two_gene_index(tmp_path)
         in_bam = tmp_path / "pairs.bam"
         three_pairs(in_bam, offset=0)
 
+        from rigel import annotate
+
+        modes = []
+        original = annotate._annotate
+
+        def record_mode(*args, **kwargs):
+            modes.append(kwargs["parallel_compression"])
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(annotate, "_annotate", record_mode)
         pipe_bam = tmp_path / "pipe_annotated.bam"
         scan_cfg = BamScanConfig(sj_strand_tag="XS", total_threads=1)
         pr = run_pipeline(
@@ -436,9 +447,55 @@ class TestAnnotationWriterWithFragIdIndex:
             tbl,
             index,
             stats=pr.stats,
-            scan=scan_cfg,
+            scan=BamScanConfig(sj_strand_tag="XS", total_threads=budget),
             locus_id_per_transcript=np.full(len(index.t_df), -1, dtype=np.int32),
         )
         assert summary["n_read_pairs"] == pr.stats.n_read_pairs
         assert summary["n_records_written"] == pr.stats.total
+        assert modes == [False, parallel]
         assert self._read_pair_tags(direct_bam) == pipe_tags
+
+
+def _write_with_file_limit(root):
+    """Set the limit only in this child, after building an ordinary complete BAM."""
+    import resource
+    import signal
+
+    from rigel.outputs import publish
+
+    index = two_gene_index(root)
+    source, dest = root / "pairs.bam", root / "annotated.bam"
+    three_pairs(source, offset=0)
+    writer = BamAnnotationWriter(index.resolver, "XS", True, True, 1000, 0)
+    empty = [np.empty(0, dtype=t) for t in ("i8", "i4", "i4", "u1", "f4", "i1", "i4", "i4")]
+
+    def write(path):
+        writer.write(str(source), str(path), *empty, [], [], [], parallel_compression=True)
+
+    publish(dest, write)
+    complete = dest.read_bytes()
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    _, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (len(complete) - 1, hard))
+    with pytest.raises(RuntimeError, match="Failed to (write|close)"):
+        publish(dest, write)
+    assert dest.read_bytes() == complete
+
+
+def test_late_compression_error_keeps_previous_bam(tmp_path):
+    """A successful last record does not imply the last BGZF block reached disk."""
+    import multiprocessing
+    import signal
+
+    if not hasattr(signal, "SIGXFSZ"):
+        pytest.skip("requires a POSIX file-size limit")
+    worker = multiprocessing.get_context("spawn").Process(
+        target=_write_with_file_limit, args=(tmp_path,)
+    )
+    worker.start()
+    worker.join(timeout=45)
+    if worker.is_alive():
+        worker.kill()
+        worker.join()
+        pytest.fail("threaded BAM output did not stop after disk write failure")
+    assert worker.exitcode == 0

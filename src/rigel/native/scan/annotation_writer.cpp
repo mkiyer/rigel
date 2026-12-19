@@ -309,7 +309,7 @@ public:
                    const BamAnnotationWriter::Annotations& annotations, const std::vector<std::string>& t_ids,
                    const std::vector<std::string>& g_ids, const std::vector<std::string>& g_names,
                    const FragmentResolver& resolver, ResolverPolicy policy, SJTagMode sj_tag_mode,
-                   bool skip_duplicates, bool include_multimap);
+                   bool skip_duplicates, bool include_multimap, bool parallel_compression);
 
     nb::dict run();
 
@@ -369,9 +369,13 @@ BamHeader read_header(htsFile* fp, const std::string& path) {
     return hdr;
 }
 
-HtsFile open_output(const std::string& path, const bam_hdr_t* hdr) {
+HtsFile open_output(const std::string& path, const bam_hdr_t* hdr, bool parallel_compression) {
     HtsFile out(hts_open(path.c_str(), "wb"));
     if (!out) throw std::runtime_error("Failed to open output: " + path);
+    // One BGZF worker is enough to overlap compression with the
+    // ordered walk. Check the final flush at close before publication.
+    if (parallel_compression && hts_set_threads(out.get(), 1) != 0)
+        throw std::runtime_error("Failed to configure BAM compression: " + path);
     if (sam_hdr_write(out.get(), hdr) < 0) throw std::runtime_error("Failed to write header: " + path);
     return out;
 }
@@ -381,7 +385,7 @@ AnnotationPass::AnnotationPass(const std::string& bam_path, const std::string& o
                                const std::vector<std::string>& t_ids, const std::vector<std::string>& g_ids,
                                const std::vector<std::string>& g_names, const FragmentResolver& resolver,
                                ResolverPolicy policy, SJTagMode sj_tag_mode, bool skip_duplicates,
-                               bool include_multimap)
+                               bool include_multimap, bool parallel_compression)
     : bam_path_(bam_path),
       output_path_(output_path),
       ann_(annotations),
@@ -393,7 +397,7 @@ AnnotationPass::AnnotationPass(const std::string& bam_path, const std::string& o
       include_multimap_(include_multimap),
       in_(open_input(bam_path)),
       hdr_(read_header(in_.get(), bam_path)),
-      out_(open_output(output_path, hdr_.get())),
+      out_(open_output(output_path, hdr_.get(), parallel_compression)),
       parser_(hdr_.get(), resolver, sj_tag_mode),
       scratch_(resolver.n_transcripts(), policy),
       row_of_(ann_.frag_ids.data(), ann_.size) {}
@@ -767,9 +771,9 @@ void AnnotationPass::emit(bam1_t* record) {
 nb::dict BamAnnotationWriter::write(const std::string& bam_path, const std::string& output_path,
                                     const Annotations& annotations, const std::vector<std::string>& t_ids,
                                     const std::vector<std::string>& g_ids,
-                                    const std::vector<std::string>& g_names) const {
+                                    const std::vector<std::string>& g_names, bool parallel_compression) const {
     AnnotationPass pass(bam_path, output_path, annotations, t_ids, g_ids, g_names, *resolver_, policy_,
-                        sj_tag_mode_, skip_duplicates_, include_multimap_);
+                        sj_tag_mode_, skip_duplicates_, include_multimap_, parallel_compression);
     return pass.run();
 }
 

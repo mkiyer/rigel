@@ -896,15 +896,17 @@ calibration keys.
 
 Produced by `--annotated-bam PATH`. Requires a second pass over the BAM.
 
-The output is a BAM with exactly the same records as the input (no drops, no duplications), collated —
-every qname in one contiguous run. Filtered records (QC-failed, unmapped or a skipped duplicate) are written
-through unchanged without annotation tags. Rigel's tags replace any tag of the same name the aligner wrote
-(HISAT2's `ZS:i`, for one). The quantification tables are written before this pass begins. The pass re-reads the
-BAM and re-judges every read pair as the scan did, and checks that it saw what the scan saw: its count of each
-outcome and status, and a digest of its read pairs and of every record's alignment (reference, position, flags,
-CIGAR, junctions, clips and the tags read). The BAM is written beside its path and moved into place only once the
-check passes; on any difference it is deleted and the run stops with an error, leaving an annotated BAM already at the
-path as it was. The input BAM must not change between the two passes.
+Rigel writes each input record once, in its original order within each read name. Filtered records
+(QC failed, unmapped or a skipped duplicate) pass through unchanged. On eligible records Rigel
+replaces any aligner tag of the same name, including HISAT2's `ZS:i`. With a scan budget of at least
+three threads, the caller checks and tags the records while one BGZF worker compresses blocks
+and an output thread writes them. Smaller budgets use synchronous compression.
+
+The quantification tables are written before this pass begins. Rigel compares the outcome and status
+counts and the digest of the read pairs and alignments against the original scan. The digest covers
+reference, position, flags, CIGAR, junctions, clips and the tags read. The write uses a temporary
+file beside the destination. Rigel publishes it only after a successful close and agreement with
+the scan. On failure the previous BAM stays in place. Keep the input BAM unchanged between passes.
 
 | Tag | Type | Description |
 |-----|------|-------------|
