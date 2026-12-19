@@ -628,9 +628,9 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
 
     if (fractional) {
         units.for_each([&](int64_t ui, int k, const int32_t* comps, const uint8_t* cols, const double* post) {
-            if (out.class_mass != nullptr) add_class_mass(sub, ig, comps, post, k, out, unit_offset + ui);
+            if (out.class_mass != nullptr) add_class_mass(sub, ig, comps, post, k, out, unit_offset + rows.source(ui));
             if (k == 0) return;
-            if (out.winner_tid != nullptr) annotate_unit(sub, ig, post, comps, k, -1, true, out, unit_offset + ui);
+            if (out.winner_tid != nullptr) annotate_unit(sub, ig, post, comps, k, -1, true, out, unit_offset + rows.source(ui));
             scatter_unit(sub, ig, comps, cols, post, k, -1, true, out, res);
         });
         return res;
@@ -638,14 +638,14 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
 
     WholeCountDraw draw(units, sub.n_components);
     units.for_each([&](int64_t ui, int k, const int32_t* comps, const uint8_t*, const double* post) {
-        if (out.class_mass != nullptr) add_class_mass(sub, ig, comps, post, k, out, unit_offset + ui);
+        if (out.class_mass != nullptr) add_class_mass(sub, ig, comps, post, k, out, unit_offset + rows.source(ui));
         draw.add_unit(k, comps, post);
     });
     const std::vector<int> choice = draw.run(rng, res.stranded, res.unrepaired);
     units.for_each([&](int64_t ui, int k, const int32_t* comps, const uint8_t* cols, const double* post) {
         if (k == 0) return;
         const int winner = choice[static_cast<size_t>(ui)];   // SAMPLE's candidate position within the unit
-        if (out.winner_tid != nullptr) annotate_unit(sub, ig, post, comps, k, winner, false, out, unit_offset + ui);
+        if (out.winner_tid != nullptr) annotate_unit(sub, ig, post, comps, k, winner, false, out, unit_offset + rows.source(ui));
         scatter_unit(sub, ig, comps, cols, post, k, winner, false, out, res);
     });
     return res;

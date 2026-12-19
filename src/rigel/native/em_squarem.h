@@ -41,36 +41,6 @@ inline double digamma(double x) {
     return result;
 }
 
-// The warm start's counts, projected by the grouped prior: each component's deterministic count plus each ambiguous
-// unit's coverage-weighted shares. The intergenic slot, which SQUAREM seeds itself, starts at 0 and takes no share.
-inline void compute_grouped_warm_start(
-    const std::vector<EmEquivClass>& ec_data,
-    const double* unambig_totals,
-    const AggregatePrior& aggregate_prior,
-    double*       warm_counts_out,
-    int           n_components_all,
-    int           ig_idx)
-{
-    const int n_components = ig_idx >= 0 ? ig_idx : n_components_all;
-    std::fill(warm_counts_out, warm_counts_out + n_components_all, 0.0);
-    std::vector<double> warm_raw(static_cast<size_t>(n_components_all), 0.0);
-    std::copy(unambig_totals, unambig_totals + n_components, warm_raw.begin());
-    // the coverage shares, each unit's weights already normalised within its candidate set (`build_equiv_classes`)
-    for (const auto& ec : ec_data) {
-        const int k = ec.k;
-        if (k <= 0 || ec.n <= 0) continue;
-        const size_t stride = static_cast<size_t>(k);
-        const int32_t* cidx = ec.comp_idx.data();
-        const double* wt = ec.wt_flat.data();
-        for (int64_t i = 0; i < ec.n; ++i) {
-            const double* row_wt = wt + static_cast<size_t>(i) * stride;
-            for (int j = 0; j < k; ++j)
-                if (cidx[j] != ig_idx) warm_raw[static_cast<size_t>(cidx[j])] += row_wt[j];
-        }
-    }
-    apply_grouped_prior_update(warm_raw.data(), nullptr, aggregate_prior, warm_counts_out, n_components);
-}
-
 inline double squarem_extrapolated_entry(double s0, double r, double v, double step, double step2) {
     return s0 + 2.0 * step * r + step2 * v;
 }

@@ -17,7 +17,6 @@
 #include <cstring>
 #include <limits>
 #include <numeric>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -31,121 +30,54 @@ namespace rigel {
 struct EmEquivClass {
     std::vector<int32_t> comp_idx;   // k component indices
     std::vector<float>   ll_flat;    // n*k log-likelihoods (row-major), each distinct row once, as the scorer's floats
-    std::vector<double>  wt_flat;    // n*k coverage shares: each unit's coverage weights normalised over its
-                                     // candidates (the intergenic slot excluded), summed over the units a row holds
     std::vector<double>  row_units;  // n: the units each row stands for
-    int64_t n;  // number of distinct rows in this class
-    int k;      // number of components per unit
+    int64_t n = 0;  // number of distinct rows in this class
+    int k = 0;      // number of components per unit
 };
 
-// The 64-bit FNV-1a hash (Fowler–Noll–Vo): it starts at the offset basis and folds in one word per step.
-constexpr uint64_t FNV1A_OFFSET_BASIS = 14695981039346656037ULL;
-constexpr uint64_t FNV1A_PRIME = 1099511628211ULL;
-inline uint64_t fnv1a_step(uint64_t h, uint64_t word) noexcept { return (h ^ word) * FNV1A_PRIME; }
-
-// FNV-1a hash of a candidate component set.
-struct VecHash {
-    size_t operator()(const std::vector<int32_t>& v) const noexcept {
-        uint64_t h = FNV1A_OFFSET_BASIS;
-        for (int32_t val : v) h = fnv1a_step(h, static_cast<uint32_t>(val));
-        return static_cast<size_t>(h);
-    }
-};
-
-// FNV-1a hash of a row of floats, by their bit patterns.
-inline uint64_t row_hash(const float* row, int k) {
-    uint64_t h = FNV1A_OFFSET_BASIS;
-    for (int j = 0; j < k; ++j) {
-        uint32_t bits;
-        std::memcpy(&bits, row + j, sizeof bits);
-        h = fnv1a_step(h, bits);
-    }
-    return h;
-}
-
-// The units of a locus grouped by their (sorted) candidate set, in comp_idx order; within a class, units whose
-// log-likelihood rows are bit-identical share one row, in first-seen order, with their count in row_units and their
-// coverage shares summed. ig_idx is the intergenic component (-1 for none), which takes no coverage share. `rows` reads
-// a unit's candidates off the partition (`LocusRows`), so the locus's candidates are never copied whole: only the
-// classes' distinct rows are held.
-template <class Rows>
-inline std::vector<EmEquivClass> build_equiv_classes(const Rows& rows, int ig_idx) {
-    const int64_t n_units = rows.n_units();
-    if (n_units == 0) return {};
-
+// Consecutive units in LocusRows share a candidate set and, within it,
+// identical log-likelihoods are adjacent. Only the last row can match.
+// Fold coverage directly into the warm counts, before discarding duplicates.
+// No per-unit hash table or matrix of warm-start weights is needed.
+inline std::vector<EmEquivClass> build_equiv_classes(const LocusRows& rows, int ig_idx,
+                                                     std::vector<double>& warm_counts) {
+    std::vector<EmEquivClass> result;
     std::vector<LocalCandidate> buf;
-    std::unordered_map<std::vector<int32_t>, std::vector<int32_t>, VecHash> class_map;
-    class_map.reserve(static_cast<size_t>(n_units));
-    for (int64_t u = 0; u < n_units; ++u) {
+    std::vector<int32_t> key;
+    std::vector<float> ll;
+    for (int64_t u = 0; u < rows.n_units(); ++u) {
         const int k = rows(u, buf);
         if (k == 0) continue;
-        std::vector<int32_t> key(static_cast<size_t>(k));
-        for (int j = 0; j < k; ++j) key[static_cast<size_t>(j)] = buf[static_cast<size_t>(j)].local_comp;
-        class_map[std::move(key)].push_back(static_cast<int32_t>(u));
-    }
-
-    std::vector<EmEquivClass> result;
-    result.reserve(class_map.size());
-    std::unordered_map<uint64_t, std::vector<int32_t>> rows_by_hash;
-    std::vector<double> share;
-    std::vector<float> ll_row;
-    for (auto& [key, unit_list] : class_map) {
-        const int k = static_cast<int>(key.size());
-        const size_t stride = static_cast<size_t>(k);
-        EmEquivClass ec;
-        ec.comp_idx = key;
-        ec.k = k;
-        ec.ll_flat.reserve(unit_list.size() * stride);
-        ec.wt_flat.reserve(unit_list.size() * stride);
-        rows_by_hash.clear();
-        share.assign(stride, 0.0);
-        ll_row.resize(stride);
-        int64_t n = 0;
-        for (int32_t u : unit_list) {
-            rows(static_cast<int64_t>(u), buf);
-            for (int j = 0; j < k; ++j)
-                ll_row[static_cast<size_t>(j)] = static_cast<float>(buf[static_cast<size_t>(j)].log_lik);
-            const float* ll = ll_row.data();
-            // the unit's coverage weights normalised over its candidates, the intergenic slot excluded
-            double row_sum = 0.0;
-            for (int j = 0; j < k; ++j)
-                if (key[static_cast<size_t>(j)] != ig_idx) row_sum += buf[static_cast<size_t>(j)].cov_wt;
-            const double inv_row_sum = 1.0 / (row_sum == 0.0 ? 1.0 : row_sum);
-            for (int j = 0; j < k; ++j)
-                share[static_cast<size_t>(j)] =
-                    key[static_cast<size_t>(j)] == ig_idx ? 0.0 : buf[static_cast<size_t>(j)].cov_wt * inv_row_sum;
-
-            auto& bucket = rows_by_hash[row_hash(ll, k)];
-            int64_t row = -1;
-            for (int32_t r : bucket) {
-                if (std::memcmp(ec.ll_flat.data() + static_cast<size_t>(r) * stride, ll,
-                                sizeof(float) * stride) == 0) {
-                    row = r;
-                    break;
-                }
-            }
-            if (row < 0) {
-                row = n++;
-                bucket.push_back(static_cast<int32_t>(row));
-                ec.ll_flat.insert(ec.ll_flat.end(), ll, ll + k);
-                ec.wt_flat.insert(ec.wt_flat.end(), share.begin(), share.end());
-                ec.row_units.push_back(1.0);
-            } else {
-                double* wt = ec.wt_flat.data() + static_cast<size_t>(row) * stride;
-                for (int j = 0; j < k; ++j) wt[j] += share[static_cast<size_t>(j)];
-                ec.row_units[static_cast<size_t>(row)] += 1.0;
+        key.resize(buf.size());
+        ll.resize(buf.size());
+        double total = 0.0;
+        for (size_t j = 0; j < buf.size(); ++j) {
+            key[j] = buf[j].local_comp;
+            ll[j] = static_cast<float>(buf[j].log_lik);
+            if (key[j] != ig_idx) total += buf[j].cov_wt;
+        }
+        if (total > 0.0) {
+            const double scale = 1.0 / total;
+            for (const auto& c : buf) {
+                if (c.local_comp != ig_idx) warm_counts[static_cast<size_t>(c.local_comp)] += c.cov_wt * scale;
             }
         }
-        ec.n = n;
-        result.push_back(std::move(ec));
-    }
 
-    // Sort the classes by comp_idx. `unordered_map` iterates in no fixed order, and the E-step's column sums
-    // depend on addition order in floating point, so an unstable order gives ULP differences that SQUAREM
-    // amplifies. Rows within a class need no sort: `build_multi_loci` orders each locus's units by `frag_id`
-    // (BAM order), so `unit_list`, and the first-seen order of the distinct rows, is already canonical.
-    std::sort(result.begin(), result.end(),
-              [](const EmEquivClass& a, const EmEquivClass& b) { return a.comp_idx < b.comp_idx; });
+        if (result.empty() || result.back().comp_idx != key) {
+            result.emplace_back();
+            result.back().comp_idx = key;
+            result.back().k = k;
+        }
+        auto& ec = result.back();
+        if (ec.n > 0 && std::memcmp(ec.ll_flat.data() + ec.ll_flat.size() - ll.size(), ll.data(),
+                                    sizeof(float) * ll.size()) == 0) {
+            ec.row_units.back() += 1.0;
+        } else {
+            ec.ll_flat.insert(ec.ll_flat.end(), ll.begin(), ll.end());
+            ec.row_units.push_back(1.0);
+            ++ec.n;
+        }
+    }
     return result;
 }
 

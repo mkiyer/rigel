@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The EM solves a locus in a canonical order and returns annotations in input order. Permuting the
+  same scored units preserves fitted counts and the sampled count tables for a fixed seed (#34).
+  Sampled winners among identical units can trade places. The solver no longer stores a second matrix
+  of coverage weights for initialization (#39).
 - SQUAREM leaves a component at the floor if the two plain EM steps took it there. A newly lost
   component can no longer lengthen the jump or regain mass from the extrapolation itself (#147).
 - The EM uses bounded S3 acceleration with a plain-step residual check. Solver profiles report

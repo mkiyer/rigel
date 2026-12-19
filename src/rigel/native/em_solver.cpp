@@ -300,7 +300,8 @@ struct BatchEM {
         const LocusRows rows(sub, pv, scratch.local_map);
         const auto t_extract = now();
         const IntergenicTerm ig = intergenic_term(sub, log_intergenic_rate);
-        std::vector<EmEquivClass> ec_data = build_equiv_classes(rows, ig.idx);
+        auto warm = sub.unambig_totals;
+        std::vector<EmEquivClass> ec_data = build_equiv_classes(rows, ig.idx, warm);
         const auto t_classes = now();
 
         const AggregatePrior prior{gdna_prior[l_idx], rna_prior[l_idx], sub.gdna_idx,
@@ -308,10 +309,8 @@ struct BatchEM {
                                    sub.component_rna_prior_weight.empty() ? nullptr
                                                                           : sub.component_rna_prior_weight.data()};
         std::vector<double> init_counts(static_cast<size_t>(sub.n_components));
-        compute_grouped_warm_start(ec_data, sub.unambig_totals.data(), prior, init_counts.data(), sub.n_components,
-                                   ig.idx);
-        // The coverage shares serve the warm start alone; SQUAREM reads the likelihoods
-        for (EmEquivClass& ec : ec_data) std::vector<double>().swap(ec.wt_flat);
+        apply_grouped_prior_update(warm.data(), nullptr, prior, init_counts.data(),
+                                   ig.idx >= 0 ? ig.idx : sub.n_components);
         const auto t_warm = now();
         const EMResult em = run_squarem(ec_data, sub.log_eff_len.data(), sub.unambig_totals.data(), prior,
                                         init_counts.data(), sub.n_components, max_iterations, convergence_delta,

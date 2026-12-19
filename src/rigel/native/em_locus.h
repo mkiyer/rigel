@@ -10,7 +10,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
+#include <numeric>
 #include <vector>
 
 #include "constants.h"
@@ -135,12 +137,62 @@ inline int unit_candidates(const LocusSubProblem& sub, const PartitionView& pv, 
     return k;
 }
 
+// Compare row contents, including signed zeros and non-finite bit patterns,
+// without relying on a floating-point ordering of NaNs. The actual order of
+// unequal scores is immaterial. Equal scores must be consecutive and the
+// order must be independent of the input and of machine byte order.
+inline uint32_t score_bits(float score) noexcept {
+    uint32_t bits;
+    static_assert(sizeof(bits) == sizeof(score));
+    std::memcpy(&bits, &score, sizeof(bits));
+    return bits;
+}
+
+// One int32 per unit. Group by candidate set, then by likelihood, then by
+// warm-start and assignment inputs. Equal keys are interchangeable for counts.
+// Keep their original relative order for the per-record assignment stream.
+inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const PartitionView& pv) {
+    std::vector<int32_t> order(static_cast<size_t>(pv.n_units));
+    std::iota(order.begin(), order.end(), 0);
+    const auto less = [&](int32_t a, int32_t b) {
+        const int64_t x = pv.offsets[a], y = pv.offsets[b];
+        const int64_t n = pv.offsets[a + 1] - x, m = pv.offsets[b + 1] - y;
+        if (n != m) return n < m;
+        for (int64_t j = 0; j < n; ++j) {
+            if (pv.t_indices[x + j] != pv.t_indices[y + j]) return pv.t_indices[x + j] < pv.t_indices[y + j];
+        }
+        const UnitTerms ta = unit_terms(sub, pv, a), tb = unit_terms(sub, pv, b);
+        if (ta.gdna != tb.gdna) return ta.gdna < tb.gdna;
+        if (ta.intergenic != tb.intergenic) return ta.intergenic < tb.intergenic;
+        for (int64_t j = 0; j < n; ++j) {
+            const auto l = score_bits(pv.log_liks[x + j]), r = score_bits(pv.log_liks[y + j]);
+            if (l != r) return l < r;
+        }
+        if (ta.gdna) {
+            const auto l = score_bits(pv.gdna_log_liks[a]), r = score_bits(pv.gdna_log_liks[b]);
+            if (l != r) return l < r;
+        }
+        if (ta.intergenic) {
+            const auto l = score_bits(pv.intergenic_log_liks[a]), r = score_bits(pv.intergenic_log_liks[b]);
+            if (l != r) return l < r;
+        }
+        for (int64_t j = 0; j < n; ++j) {
+            const auto l = score_bits(pv.coverage_wts[x + j]), r = score_bits(pv.coverage_wts[y + j]);
+            if (l != r) return l < r;
+            if (pv.count_cols[x + j] != pv.count_cols[y + j]) return pv.count_cols[x + j] < pv.count_cols[y + j];
+        }
+        return a < b;
+    };
+    if (!std::is_sorted(order.begin(), order.end(), less)) std::sort(order.begin(), order.end(), less);
+    return order;
+}
+
 // A locus's units' candidates read off its partition a unit at a time, as `unit_candidates` gives them. The caller's
 // `local_map` holds the locus's transcripts while this lives and is -1 everywhere again when it goes.
 class LocusRows {
 public:
     LocusRows(const LocusSubProblem& sub, const PartitionView& pv, std::vector<int32_t>& local_map)
-        : sub_(sub), pv_(pv), local_map_(local_map) {
+        : sub_(sub), pv_(pv), local_map_(local_map), order_(canonical_units(sub, pv)) {
         for (int i = 0; i < pv.n_transcripts; ++i) local_map_[static_cast<size_t>(pv.transcript_indices[i])] = i;
     }
     ~LocusRows() {
@@ -150,29 +202,33 @@ public:
     LocusRows& operator=(const LocusRows&) = delete;
 
     int64_t n_units() const noexcept { return pv_.n_units; }
+    int64_t source(int64_t ui) const noexcept { return order_[static_cast<size_t>(ui)]; }
     /// How many candidates unit `ui` has, as `operator()` would give them.
     int count(int64_t ui) const {
-        const UnitTerms terms = unit_terms(sub_, pv_, ui);
-        const int n_transcripts = static_cast<int>(pv_.offsets[ui + 1] - pv_.offsets[ui]);
-        return n_transcripts + (terms.gdna ? 1 : 0) + (terms.intergenic ? 1 : 0);
+        const UnitTerms t = terms(ui);
+        return n_transcripts(ui) + (t.gdna ? 1 : 0) + (t.intergenic ? 1 : 0);
     }
     /// Unit `ui`'s candidates into `buf`, in component order; returns how many.
     int operator()(int64_t ui, std::vector<LocalCandidate>& buf) const {
-        return unit_candidates(sub_, pv_, ui, local_map_, buf);
+        return unit_candidates(sub_, pv_, source(ui), local_map_, buf);
     }
     /// Unit `ui`'s candidate at position j, of `operator()`'s order, as a local component: read off the partition,
     /// with `n_transcripts` the unit's transcripts and `terms` its `unit_terms`.
     int32_t component(int64_t ui, int j, int n_transcripts, UnitTerms terms) const {
-        if (j < n_transcripts) return local_map_[static_cast<size_t>(pv_.t_indices[pv_.offsets[ui] + j])];
+        if (j < n_transcripts) return local_map_[static_cast<size_t>(pv_.t_indices[pv_.offsets[source(ui)] + j])];
         return j == n_transcripts && terms.gdna ? sub_.gdna_idx : sub_.ig_idx;
     }
-    int n_transcripts(int64_t ui) const { return static_cast<int>(pv_.offsets[ui + 1] - pv_.offsets[ui]); }
-    UnitTerms terms(int64_t ui) const { return unit_terms(sub_, pv_, ui); }
+    int n_transcripts(int64_t ui) const {
+        const int64_t i = source(ui);
+        return static_cast<int>(pv_.offsets[i + 1] - pv_.offsets[i]);
+    }
+    UnitTerms terms(int64_t ui) const { return unit_terms(sub_, pv_, source(ui)); }
 
 private:
     const LocusSubProblem& sub_;
     const PartitionView& pv_;
     std::vector<int32_t>& local_map_;
+    std::vector<int32_t> order_;
 };
 
 // The per-component arrays: each transcript's global index, unambiguous total, RNA prior weight (empty when the caller

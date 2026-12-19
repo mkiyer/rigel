@@ -10,6 +10,7 @@ and units with an intergenic place, and one of two annotated transcripts.
 
 from __future__ import annotations
 
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -111,7 +112,7 @@ def test_each_units_masses_are_a_distribution_in_the_annotations_row_order(mode)
 
 def test_under_fractional_assignment_the_columns_are_the_pools():
     """The class columns add up to what the EM booked: the annotated transcripts' and the spans' counts, each locus's
-    gDNA exactly (one gDNA candidate per unit, added in the same order), and the intergenic term's mass."""
+    gDNA and the intergenic term's mass. The EM sums in canonical order and emits masses in input order."""
     est, out = _run("fractional", emit_class_mass=True)
     total_gdna, _, locus_gdna, *_, mass = out
     counts = est.em_counts.sum(axis=1)
@@ -124,10 +125,8 @@ def test_under_fractional_assignment_the_columns_are_the_pools():
     )
     first = np.cumsum([0] + _fixture()[2])
     for li in range(len(locus_gdna)):
-        booked = 0.0
-        for p in mass[first[li] : first[li + 1], GDNA]:  # in unit order, as the solver adds them
-            booked += float(p)
-        assert booked == locus_gdna[li]
+        terms = mass[first[li] : first[li + 1], GDNA]
+        assert math.fsum(terms) == pytest.approx(locus_gdna[li], rel=_gamma(len(terms)), abs=0)
     assert mass[:, IG].sum() == pytest.approx(est.gdna_intergenic_em_count, rel=_gamma(n))
     assert mass[:, GDNA].sum() == pytest.approx(total_gdna, rel=_gamma(n))
 
