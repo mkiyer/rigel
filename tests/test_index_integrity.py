@@ -12,6 +12,7 @@ touched), and an index whose rebuild stopped part-way. The third gates the dupli
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -650,6 +651,213 @@ def test_an_empty_gtf_rebuild_leaves_the_existing_index_loadable(tmp_path: Path)
 
     assert {p.name: p.read_bytes() for p in idx_dir.iterdir()} == files_before
     assert TranscriptIndex.load(idx_dir).num_transcripts == n_transcripts
+
+
+@pytest.mark.parametrize("name", ["transcripts.tsv", "regions.feather", "manifest.json"])
+def test_index_publication_protects_build_inputs(tmp_path, name):
+    """A disabled mirror still gets unlinked. Even that destination must be checked."""
+    fasta, gtf = _mini_sources(tmp_path)
+    out = tmp_path / "idx"
+    out.mkdir()
+    source = gtf.rename(out / name)
+    original = source.read_bytes()
+    with pytest.raises(ValueError, match="collides with.*gtf"):
+        TranscriptIndex.build(fasta, source, out, write_tsv=False)
+    assert list(out.iterdir()) == [source]
+    assert source.read_bytes() == original
+
+
+def test_index_publication_allows_input_symlinks_and_retires_only_managed_mirrors(tmp_path):
+    fasta, gtf = _mini_sources(tmp_path)
+    link = tmp_path / "annotation.gtf"
+    link.symlink_to(gtf)
+    out = tmp_path / "idx"
+    TranscriptIndex.build(fasta, link, out, write_tsv=True)
+    unrelated = out / "other.tsv"
+    unrelated.write_text("keep me")
+    assert (out / "transcripts.tsv").is_file()
+    TranscriptIndex.build(fasta, link, out, write_tsv=False)
+    assert list(out.glob("*.tsv")) == [unrelated]
+    assert unrelated.read_text() == "keep me"
+    assert TranscriptIndex.load(out).num_transcripts == 5
+
+
+def test_index_publication_protects_existing_fasta_index_through_hard_link(tmp_path):
+    fasta, gtf = _mini_sources(tmp_path)
+    mirror = tmp_path / "regions.tsv"
+    mirror.hardlink_to(Path(f"{fasta}.fai"))
+    with pytest.raises(ValueError, match=r"collides with.*fasta\.fai"):
+        TranscriptIndex.build(fasta, gtf, tmp_path, write_tsv=False)
+    assert mirror.samefile(f"{fasta}.fai")
+
+
+def test_index_publication_requires_a_readable_directory_before_loading_the_genome(
+    tmp_path, monkeypatch
+):
+    from rigel import index
+
+    fasta, gtf = _mini_sources(tmp_path)
+    out = tmp_path / "idx"
+    out.mkdir()
+    access = os.access
+
+    def write_only(path, mode):
+        if Path(path) == out and mode & os.R_OK:
+            return False
+        return access(path, mode)
+
+    monkeypatch.setattr(os, "access", write_only)
+    monkeypatch.setattr(index, "_read_genome", lambda *_: pytest.fail("late check"))
+    with pytest.raises(OSError, match="readable"):
+        TranscriptIndex.build(fasta, gtf, out)
+    assert not list(out.iterdir())
+
+
+def test_index_publication_protects_the_cli_config(tmp_path):
+    from rigel.cli import build_parser
+
+    fasta, gtf = _mini_sources(tmp_path)
+    config = tmp_path / "edges.tsv"
+    config.write_text("index:\n  no_tsv: true\n")
+    args = build_parser().parse_args(
+        [
+            "index",
+            "--config",
+            str(config),
+            "--fasta",
+            str(fasta),
+            "--gtf",
+            str(gtf),
+            "--no-mappability",
+            "-o",
+            str(tmp_path),
+        ]
+    )
+    with pytest.raises(SystemExit, match=r"Error: .*collides with.*--config"):
+        args.func(args)
+    assert config.read_text() == "index:\n  no_tsv: true\n"
+
+
+@pytest.mark.parametrize("entry", ["broken_link", "directory", "fifo"])
+def test_index_publication_preflights_even_a_disabled_mirror(tmp_path, entry):
+    fasta, gtf = _mini_sources(tmp_path)
+    out = tmp_path / "idx"
+    TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    previous = {p: p.read_bytes() for p in out.iterdir()}
+    mirror = out / "unobservable.tsv"
+    if entry == "broken_link":
+        mirror.symlink_to(tmp_path / "absent")
+    elif entry == "directory":
+        mirror.mkdir()
+    else:
+        os.mkfifo(mirror)
+    inode = mirror.lstat().st_ino
+    with pytest.raises(OSError, match=r"non-regular.*unobservable\.tsv"):
+        TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    assert mirror.lstat().st_ino == inode
+    assert {p: p.read_bytes() for p in previous} == previous
+    assert TranscriptIndex.load(out).num_transcripts == 5
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_index_publication_does_not_overwrite_a_concurrent_generation(
+    tmp_path, monkeypatch, existing
+):
+    """Another builder finishes during the long read, before this builder can take its lock."""
+    from rigel import index
+
+    fasta, gtf = _mini_sources(tmp_path)
+    out = tmp_path / "idx"
+    if existing:
+        TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+
+    digest = index.source_record
+
+    def competing_build(path):
+        if Path(path) == gtf:
+            monkeypatch.setattr(index, "source_record", digest)
+            TranscriptIndex.build(fasta, gtf, out, write_tsv=True)
+        return digest(path)
+
+    monkeypatch.setattr(index, "source_record", competing_build)
+    with pytest.raises(OSError, match="changed during"):
+        TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    winner = TranscriptIndex.load(out)
+    assert winner.manifest["build_flags"]["write_tsv"]
+    assert (out / "transcripts.tsv").is_file()
+
+
+def test_index_publication_rechecks_after_reading_the_genome(tmp_path, monkeypatch):
+    from rigel import index
+
+    fasta, gtf = _mini_sources(tmp_path)
+    out = tmp_path / "idx"
+    TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    original = (out / "manifest.json").read_bytes()
+    digest = index.source_record
+
+    def late_obstacle(path):
+        if Path(path) == gtf:
+            (out / "edges.tsv").mkdir()
+        return digest(path)
+
+    monkeypatch.setattr(index, "source_record", late_obstacle)
+    with pytest.raises(OSError, match=r"non-regular.*edges\.tsv"):
+        TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    assert (out / "manifest.json").read_bytes() == original
+
+
+def test_index_publication_retires_the_manifest_durably_before_the_first_write(
+    tmp_path, monkeypatch
+):
+    from rigel import outputs
+
+    fasta, gtf = _mini_sources(tmp_path)
+    out = tmp_path / "idx"
+    TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    marker = out / "manifest.json"
+    first = out / REF_LENGTHS_FEATHER
+    previous = first.stat().st_ino
+
+    def fail_sync(directory):
+        assert directory == out and not marker.exists()
+        raise OSError("interrupted directory sync")
+
+    monkeypatch.setattr(outputs, "_sync_directory", fail_sync)
+    with pytest.raises(OSError, match="interrupted directory sync"):
+        TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    assert not marker.exists()
+    assert first.stat().st_ino == previous
+
+
+def test_index_publication_preserves_private_manifest_permissions(tmp_path):
+    fasta, gtf = _mini_sources(tmp_path)
+    out = tmp_path / "idx"
+    TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    marker = out / "manifest.json"
+    marker.chmod(0o400)
+    TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    assert marker.stat().st_mode & 0o777 == 0o400
+
+
+def test_index_publication_refuses_a_gtf_that_changed_after_parsing(tmp_path, monkeypatch):
+    """The digest of a replacement annotation cannot identify the transcripts already in memory."""
+    from rigel import index
+
+    fasta, gtf = _mini_sources(tmp_path)
+    out = tmp_path / "idx"
+    TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    previous = (out / "manifest.json").read_bytes()
+
+    def parse_then_edit(*args, **kwargs):
+        transcripts = read_transcripts(*args, **kwargs)
+        gtf.write_text("# replaced during index construction\n")
+        return transcripts
+
+    monkeypatch.setattr(index, "read_transcripts", parse_then_edit)
+    with pytest.raises(ValueError, match="gtf.*changed"):
+        TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    assert (out / "manifest.json").read_bytes() == previous
 
 
 def test_an_interrupted_rebuild_leaves_no_manifest(tmp_path: Path, monkeypatch):

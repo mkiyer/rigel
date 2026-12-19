@@ -48,6 +48,80 @@ with outputs.exclusive_lock(root, **options):
     return temp
 
 
+def test_index_publication_recovers_only_proven_temporary_files(tmp_path):
+    """An uncatchable exit mid-table must not accumulate temporary siblings across retries."""
+    from _index_builder import MINI_GTF, write_fasta
+
+    from rigel.index import TranscriptIndex
+
+    fasta = write_fasta(tmp_path / "genome.fa", {"chr1": 2000})
+    gtf = tmp_path / "genes.gtf"
+    gtf.write_text(MINI_GTF)
+    root = tmp_path / "index"
+    TranscriptIndex.build(fasta, gtf, root, write_tsv=False)
+    foreign = root / ".ref_lengths.feather.abcdef123456.tmp"
+    foreign.write_bytes(b"keep")
+
+    program = """
+import os, signal, sys
+from pathlib import Path
+import pandas as pd
+from rigel.index import TranscriptIndex
+
+def stop(self, path, **kwargs):
+    Path(path).write_bytes(b"unfinished table")
+    print(path, flush=True)
+    os.kill(os.getpid(), signal.SIGKILL)
+
+pd.DataFrame.to_feather = stop
+TranscriptIndex.build(*sys.argv[1:], write_tsv=False)
+"""
+    child = subprocess.run(
+        [sys.executable, "-c", program, fasta, gtf, root],
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert child.returncode == -signal.SIGKILL, child.stderr
+    interrupted = Path(child.stdout.strip().splitlines()[-1])
+    assert interrupted.read_bytes() == b"unfinished table"
+    assert not (root / "manifest.json").exists()
+
+    # Temporarily repurposing the interrupted file as a source protects both names.
+    interrupted.write_text(MINI_GTF)
+    TranscriptIndex.build(fasta, interrupted, root, write_tsv=False)
+    assert interrupted.read_text() == MINI_GTF
+
+    # The CLI's YAML can be a symlink to one of the same two links.
+    from rigel.cli import build_parser
+
+    config = tmp_path / "build.yaml"
+    config.symlink_to(interrupted)
+    interrupted.write_text("no_tsv: true")
+    args = build_parser().parse_args(
+        [
+            "index",
+            "--fasta",
+            str(fasta),
+            "--gtf",
+            str(gtf),
+            "-o",
+            str(root),
+            "--no-mappability",
+            "--config",
+            str(config),
+        ]
+    )
+    assert args.func(args) == 0
+    assert config.read_text() == "no_tsv: true"
+
+    TranscriptIndex.build(fasta, gtf, root, write_tsv=False)
+    assert not interrupted.exists()
+    assert not list(root.glob(".rigel-stage-*"))
+    assert foreign.read_bytes() == b"keep"
+    assert TranscriptIndex.load(root).num_transcripts == 5
+
+
 def _begin(root, **kwargs):
     with outputs.exclusive_lock(root, **kwargs):
         outputs.begin_run(root)

@@ -183,6 +183,14 @@ def store_build(tmp_path, monkeypatch):
     return build
 
 
+def test_index_publication_keeps_products_out_of_the_store_via_symlink(tmp_path, store_build):
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "store", target_is_directory=True)
+    with pytest.raises(ValueError, match="inside alignable_zarr"):
+        store_build(_store(), link / "index")
+    assert not (link / "index").exists()
+
+
 def test_nested_zarr_error_names_the_store_directory(tmp_path, monkeypatch):
     """Alignable opens an output directory. A misleading doubled path can hide this distinction."""
     inner = tmp_path / "store" / "mappability.zarr"

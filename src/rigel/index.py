@@ -26,6 +26,7 @@ import itertools
 import json
 import logging
 import os
+import stat
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -35,7 +36,7 @@ import numpy as np
 import pandas as pd
 import pysam
 
-from ._locking import LockError, directory_lock
+from ._locking import LOCK, LockError, directory_lock
 from .config import CONSTANTS, GtfParseMode, IndexConfig
 from .types import AnnotatedInterval, Interval, IntervalType, Strand
 from .transcript import Transcript
@@ -1007,6 +1008,77 @@ def build_index_artifacts(
 # ---------------------------------------------------------------------------
 
 
+# Include every mirror even with --no-tsv, since rebuilding removes stale ones.
+_INDEX_MIRRORS = {
+    REF_LENGTHS_FEATHER: REF_LENGTHS_TSV,
+    TRANSCRIPTS_FEATHER: TRANSCRIPTS_TSV,
+    TRANSCRIPT_ALIASES_FEATHER: TRANSCRIPT_ALIASES_TSV,
+    SJ_FEATHER: SJ_TSV,
+    INTERVALS_FEATHER: INTERVALS_TSV,
+    REGIONS_FEATHER: REGIONS_TSV,
+    EDGES_FEATHER: EDGES_TSV,
+    UNOBSERVABLE_FEATHER: UNOBSERVABLE_TSV,
+}
+_INDEX_PRODUCTS = (MANIFEST_JSON, *_INDEX_MIRRORS, *_INDEX_MIRRORS.values())
+
+
+def _file_version(info: os.stat_result | None) -> tuple[int, ...] | None:
+    """Reads can change atime. Compare the file identity, size and modification metadata."""
+    if info is None:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@dataclass(frozen=True, slots=True)
+class _BuildSnapshot:
+    sources: dict[str, os.stat_result]
+    manifest: os.stat_result | None
+
+    def verify(self, previous: "_BuildSnapshot", output_dir: Path) -> None:
+        # Another writer can finish during parsing, before this writer takes its lock.
+        if _file_version(self.manifest) != _file_version(previous.manifest):
+            raise OSError(
+                f"Index {output_dir} changed during construction. Check the new index before retrying."
+            )
+        for key, info in self.sources.items():
+            if _file_version(info) != _file_version(previous.sources[key]):
+                raise ValueError(f"{key} input changed during index construction")
+
+    @property
+    def manifest_mode(self) -> int | None:
+        return stat.S_IMODE(self.manifest.st_mode) if self.manifest is not None else None
+
+
+def _inspect_build(output_dir: Path, inputs: dict[str, Path]) -> _BuildSnapshot:
+    """Validate every destination and capture the versions of inputs and any earlier index."""
+    if output_dir.exists() and not os.access(output_dir, os.R_OK | os.W_OK | os.X_OK):
+        raise PermissionError(
+            f"Index directory {output_dir} must be readable, writable and searchable"
+        )
+    sources = {key: path.stat() for key, path in inputs.items()}
+    for key, info in sources.items():
+        if stat.S_ISDIR(info.st_mode) and output_dir.resolve().is_relative_to(
+            inputs[key].resolve()
+        ):
+            raise ValueError(f"Index directory {output_dir} is inside {key} input {inputs[key]}")
+
+    manifest = None
+    for name in (LOCK, *_INDEX_PRODUCTS):
+        path = output_dir / name
+        try:
+            entry = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(entry.st_mode):
+            raise OSError(f"Refusing to replace non-regular index entry {path}")
+        for key, info in sources.items():
+            if os.path.samestat(entry, info):
+                raise ValueError(f"Index entry {path} collides with {key} input {inputs[key]}")
+        if name == MANIFEST_JSON:
+            manifest = entry
+    return _BuildSnapshot(sources, manifest)
+
+
 @dataclass(frozen=True, slots=True)
 class _TableWriter:
     """Publishes each index table atomically as Feather, with its TSV mirror when enabled (removing stale mirrors
@@ -1016,14 +1088,14 @@ class _TableWriter:
     compression: str
     write_tsv: bool
 
-    def __call__(self, df: pd.DataFrame, feather_name: str, tsv_name: str) -> None:
+    def __call__(self, df: pd.DataFrame, feather_name: str) -> None:
         from .outputs import publish
 
         publish(
             self.output_dir / feather_name,
             lambda tmp: df.to_feather(tmp, compression=self.compression),
         )
-        tsv_path = self.output_dir / tsv_name
+        tsv_path = self.output_dir / _INDEX_MIRRORS[feather_name]
         if self.write_tsv:
             publish(tsv_path, lambda tmp: df.to_csv(tmp, sep="\t", index=False))
         else:
@@ -1100,7 +1172,7 @@ def _build_manifest(
     return manifest
 
 
-def _publish_manifest(output_dir: Path, manifest: dict) -> None:
+def _publish_manifest(output_dir: Path, manifest: dict, prior_mode: int | None) -> None:
     """Publish ``manifest.json`` atomically via a temporary sibling rename."""
     from .outputs import publish
 
@@ -1108,7 +1180,7 @@ def _publish_manifest(output_dir: Path, manifest: dict) -> None:
         with open(tmp, "w") as fh:
             json.dump(manifest, fh, indent=2, sort_keys=True)
 
-    publish(output_dir / MANIFEST_JSON, _dump)
+    publish(output_dir / MANIFEST_JSON, _dump, prior_mode=prior_mode)
 
 
 # ---------------------------------------------------------------------------
@@ -1116,15 +1188,7 @@ def _publish_manifest(output_dir: Path, manifest: dict) -> None:
 # ---------------------------------------------------------------------------
 
 #: The files every index has, checked before any is read. The alias table is optional and read only on demand.
-_REQUIRED_FILES = (
-    REF_LENGTHS_FEATHER,
-    TRANSCRIPTS_FEATHER,
-    REGIONS_FEATHER,
-    EDGES_FEATHER,
-    INTERVALS_FEATHER,
-    SJ_FEATHER,
-    UNOBSERVABLE_FEATHER,
-)
+_REQUIRED_FILES = tuple(name for name in _INDEX_MIRRORS if name != TRANSCRIPT_ALIASES_FEATHER)
 
 #: The transcript table's integer columns, each held at its narrowest safe dtype.
 _TRANSCRIPT_INT_DTYPES = {
@@ -1460,6 +1524,7 @@ class TranscriptIndex:
         collapse_duplicate_transcripts: bool = IndexConfig.collapse_duplicate_transcripts,
         end_tolerance: int = IndexConfig.end_tolerance,
         alignable_zarr_path: str | Path | None = None,
+        resolved_config_path: str | Path | None = None,
     ) -> None:
         """Build the rigel reference index and write to disk.
 
@@ -1496,6 +1561,9 @@ class TranscriptIndex:
         alignable_zarr_path : path, optional
             Path to an alignable Zarr store built for the same genome and aligner, whose zero set is the
             unobservable mask (`rigel.observable`).  When ``None``, the mask is the FASTA's unknown runs.
+        resolved_config_path : path, optional
+            Protect this file during publication and cleanup. The caller has already resolved its
+            settings into the arguments above. The builder does not read options from this path.
         """
         IndexConfig(
             feather_compression=feather_compression,
@@ -1504,6 +1572,18 @@ class TranscriptIndex:
             collapse_duplicate_transcripts=collapse_duplicate_transcripts,
             end_tolerance=end_tolerance,
         )
+
+        output_dir = Path(output_dir)
+        sources = {"fasta": fasta_file, "gtf": gtf_file, "alignable_zarr": alignable_zarr_path}
+        inputs = {key: Path(value) for key, value in sources.items() if value is not None}
+        if resolved_config_path is not None:
+            inputs["--config"] = Path(resolved_config_path)
+        # pysam may create a missing FASTA index on first use.
+        for suffix in (".fai", ".gzi"):
+            sidecar = Path(f"{fasta_file}{suffix}")
+            if sidecar.exists():
+                inputs[f"fasta{suffix}"] = sidecar
+        initial = _inspect_build(output_dir, inputs)
 
         genome = _read_genome(fasta_file, alignable_zarr_path)
         logger.info(f"[START] Reading transcripts from {gtf_file}")
@@ -1539,7 +1619,7 @@ class TranscriptIndex:
         )
         ref_lengths_df = pd.DataFrame(list(genome.ref_lengths.items()), columns=["ref", "length"])
         manifest = _build_manifest(
-            {"fasta": fasta_file, "gtf": gtf_file, "alignable_zarr": alignable_zarr_path},
+            sources,
             # Every parameter of `build` must appear here; a test checks this set against build's signature
             {
                 "collapse_duplicate_transcripts": collapse_duplicate_transcripts,
@@ -1551,23 +1631,28 @@ class TranscriptIndex:
             genome,
         )
 
-        output_dir = Path(output_dir)
+        from .outputs import retire_marker, writer_lock
+
         output_dir.mkdir(parents=True, exist_ok=True)
-        with directory_lock(output_dir, exclusive=True, kind="index"):
-            # The manifest is published last, so removing an old one before the first write leaves an
-            # interrupted rebuild with none, which `load` refuses, rather than an old manifest over a
-            # mix of old and new files.
-            (output_dir / MANIFEST_JSON).unlink(missing_ok=True)
+        targets = [output_dir / name for name in _INDEX_PRODUCTS]
+        with writer_lock(
+            output_dir, kind="index", targets=targets, inputs=inputs.values()
+        ) as writer:
+            # Recheck after the long read, under the lock, before retiring the previous index.
+            current = _inspect_build(output_dir, inputs)
+            current.verify(initial, output_dir)
+            writer.recover(output_dir)
+            retire_marker(output_dir / MANIFEST_JSON)
             write = _TableWriter(output_dir, feather_compression, write_tsv)
-            write(ref_lengths_df, REF_LENGTHS_FEATHER, REF_LENGTHS_TSV)
-            write(t_df, TRANSCRIPTS_FEATHER, TRANSCRIPTS_TSV)
-            write(aliases_df, TRANSCRIPT_ALIASES_FEATHER, TRANSCRIPT_ALIASES_TSV)
-            write(sj_df, SJ_FEATHER, SJ_TSV)
-            write(iv_df, INTERVALS_FEATHER, INTERVALS_TSV)
-            write(regions_df, REGIONS_FEATHER, REGIONS_TSV)
-            write(edges_df, EDGES_FEATHER, EDGES_TSV)
-            write(genome.mask, UNOBSERVABLE_FEATHER, UNOBSERVABLE_TSV)
-            _publish_manifest(output_dir, manifest)
+            write(ref_lengths_df, REF_LENGTHS_FEATHER)
+            write(t_df, TRANSCRIPTS_FEATHER)
+            write(aliases_df, TRANSCRIPT_ALIASES_FEATHER)
+            write(sj_df, SJ_FEATHER)
+            write(iv_df, INTERVALS_FEATHER)
+            write(regions_df, REGIONS_FEATHER)
+            write(edges_df, EDGES_FEATHER)
+            write(genome.mask, UNOBSERVABLE_FEATHER)
+            _publish_manifest(output_dir, manifest, current.manifest_mode)
         logger.info(f"Index written to {output_dir}")
 
     # -- load (classmethod) ---------------------------------------------------
