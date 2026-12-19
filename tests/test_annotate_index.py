@@ -256,6 +256,40 @@ class TestAnnotationWriterWithFragIdIndex:
             list(index.g_df["g_id"].values),
         )
 
+    def test_filtered_records_are_not_moved_ahead_of_their_mates(self, tmp_path):
+        index = two_gene_index(tmp_path)
+        src = tmp_path / "pairs.bam"
+        three_pairs(src, offset=0)
+        mixed = tmp_path / "mixed.bam"
+        # Keep a serial ID on every record, including a duplicate after
+        # each eligible record and a read name with no eligible record.
+        serial = 0
+        with (
+            pysam.AlignmentFile(str(src), "rb") as inp,
+            pysam.AlignmentFile(str(mixed), "wb", template=inp) as out,
+        ):
+            for rec in inp.fetch(until_eof=True):
+                for duplicate in (False, True):
+                    rec.is_duplicate = duplicate
+                    rec.set_tag("XI", serial)
+                    out.write(rec)
+                    serial += 1
+                if rec.query_name == "pair1" and rec.is_read2:
+                    rec.query_name = "only_duplicates"
+                    rec.set_tag("XI", serial)
+                    out.write(rec)
+                    serial += 1
+
+        dest = tmp_path / "annotated.bam"
+        summary = self._write_with_arrays(index, mixed, dest, [], [], [], [], [], [])
+        assert summary["n_read_pairs"] == 4
+        assert summary["n_records_written"] == serial
+        with pysam.AlignmentFile(str(dest), "rb") as bam:
+            rows = list(bam.fetch(until_eof=True))
+        assert [r.get_tag("XI") for r in rows] == list(range(serial))
+        for r in rows:
+            assert r.has_tag("ZT") == (not r.is_duplicate)
+
     def test_dense_out_of_order_and_duplicate_last_wins(self, tmp_path):
         index = two_gene_index(tmp_path)
         in_bam = tmp_path / "pairs.bam"

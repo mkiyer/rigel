@@ -314,12 +314,13 @@ public:
     nb::dict run();
 
 private:
+    void emit(bam1_t* record);
     void close_pair();
-    void write_template();
-    void write_unplaced(int32_t flags, const char* frag_class);
-    void write_placed(const TemplateJudgment& judgment);
+    void stamp_template();
+    void stamp_unplaced(int32_t flags, const char* frag_class);
+    void stamp_placed(const TemplateJudgment& judgment);
     FragmentTags tags_of(int64_t frag_id, bool& annotated) const;
-    void write_record(size_t index, const FragmentTags& tags, int32_t primary, const char* splice_label);
+    void stamp_record(size_t index, const FragmentTags& tags, int32_t primary, const char* splice_label);
 
     const std::string& bam_path_;
     const std::string& output_path_;
@@ -336,8 +337,10 @@ private:
     HtsFile out_;
     RecordParser parser_;
 
-    // The current read pair's eligible records, raw for writing and parsed for judging
-    std::vector<BamRecord> raw_;
+    // Preserve physical order, including filtered records between mates.
+    // eligible_ borrows the owned BAMs corresponding to records_ only.
+    std::vector<BamRecord> pending_;
+    std::vector<bam1_t*> eligible_;
     std::vector<ParsedAlignment> records_;
     size_t name_hash_ = 0;
     int64_t frag_id_ = 0;
@@ -406,20 +409,23 @@ nb::dict AnnotationPass::run() {
             if (pair_open) close_pair();
             ledger_.n_read_pairs++;
         }
-        // A filtered record is written through as-is, without annotation tags, so the output keeps every input record.
-        // The scan skips it too, so it gets no frag_id. (An unpaired record the scan did not filter stops the scan.)
-        if (is_filtered(b->core.flag, skip_duplicates_)) {
-            if (sam_write1(out_.get(), hdr_.get(), b.get()) < 0)
-                throw std::runtime_error("Failed to write filtered BAM record");
-            ledger_.filtered++;
-            n_records_written_++;
-            continue;
+        const bool filtered = is_filtered(b->core.flag, skip_duplicates_);
+        if (filtered) {
+            ++ledger_.filtered;
+            // A prefix (including an entirely filtered run) needs no buffering.
+            if (pending_.empty()) {
+                emit(b.get());
+                continue;
+            }
         }
+        BamRecord copy(bam_dup1(b.get()));
+        if (!copy) throw std::bad_alloc();
+        pending_.push_back(std::move(copy));
+        if (filtered) continue;
+
         require_paired_record(b.get());
         if (records_.empty()) name_hash_ = runs.name_hash();
-        BamRecord dup(bam_dup1(b.get()));
-        if (!dup) throw std::bad_alloc();
-        raw_.push_back(std::move(dup));
+        eligible_.push_back(pending_.back().get());
         // The scan's own parser, so the annotated BAM sees the evidence the scan saw
         records_.push_back(parser_.parse(b.get(), &record_counts_));
     }
@@ -445,29 +451,31 @@ void AnnotationPass::close_pair() {
         ledger_.n_excluded++;
         return;
     }
-    write_template();
-    frag_id_++;
-    raw_.clear();
+    stamp_template();
+    ++frag_id_;
+    for (const auto& record : pending_) emit(record.get());
     records_.clear();
+    eligible_.clear();
+    pending_.clear();
 }
 
 /// The scan's judgment, replayed: a withheld template is written unresolved, its class the outcome's label; one the
 /// multimap option excludes is written as dropped; a placed one with its annotation.
-void AnnotationPass::write_template() {
+void AnnotationPass::stamp_template() {
     const TemplateJudgment judgment = judge_template(records_, frag_id_, name_hash_, include_multimap_, resolver_,
                                                      scratch_, judge_, ledger_);
     n_nm_conflicting_ += judgment.hits.n_nm_conflicting;
-    if (judgment.placed()) write_placed(judgment);
-    else if (judgment.outcome == PAIR_EXCLUDED_BY_OPTION) write_unplaced(AF_MULTIMAPPER_DROP, ".");
-    else write_unplaced(AF_UNRESOLVED, withheld_label(judgment.outcome));
+    if (judgment.placed()) stamp_placed(judgment);
+    else if (judgment.outcome == PAIR_EXCLUDED_BY_OPTION) stamp_unplaced(AF_MULTIMAPPER_DROP, ".");
+    else stamp_unplaced(AF_UNRESOLVED, withheld_label(judgment.outcome));
 }
 
-void AnnotationPass::write_unplaced(int32_t flags, const char* frag_class) {
+void AnnotationPass::stamp_unplaced(int32_t flags, const char* frag_class) {
     FragmentTags tags;
     tags.flags = flags;
     tags.posterior = 0.0f;
     tags.frag_class = frag_class;
-    for (size_t i = 0; i < records_.size(); ++i) write_record(i, tags, 0, "unknown");
+    for (size_t i = 0; i < records_.size(); ++i) stamp_record(i, tags, 0, "unknown");
 }
 
 /// A placed read pair: every usable hit is resolved up front, then physical R1 and R2 records are paired by global
@@ -476,7 +484,7 @@ void AnnotationPass::write_unplaced(int32_t flags, const char* frag_class) {
 /// single-mate record's extra partner, a one-mate hit or a leftover alias) takes its best-matching usable hit's stamp
 /// and upgrades a genuinely shared partner when the winning hit would otherwise have no record on that mate side.
 /// Unused records are stamped ``unused_alignment``. Each input record is emitted once, in input order.
-void AnnotationPass::write_placed(const TemplateJudgment& judgment) {
+void AnnotationPass::stamp_placed(const TemplateJudgment& judgment) {
     const std::vector<int32_t>& verdicts = judge_.verdicts;
     const std::vector<char>& used = judge_.used;
     const auto first_usable =
@@ -567,7 +575,7 @@ void AnnotationPass::write_placed(const TemplateJudgment& judgment) {
             const size_t row = rows[i], column = columns[j];
             const UsableHitInfo* info = hit_for_records(row, column);
             if (!info) return MatchWeight{};
-            return -edge_weight(pair_match_score(raw_[row].get(), raw_[column].get()), info->primary);
+            return -edge_weight(pair_match_score(eligible_[row], eligible_[column]), info->primary);
         };
         const auto match = hungarian_min_cost(rows.size(), columns.size(), cost);
         for (size_t i = 0; i < rows.size(); ++i) {
@@ -609,7 +617,7 @@ void AnnotationPass::write_placed(const TemplateJudgment& judgment) {
                 other_rep = static_cast<size_t>(mate - records_.data());
                 score = -1;
                 for (size_t other : pool[other_rep])
-                    score = std::max(score, pair_match_score(raw_[i].get(), raw_[other].get()));
+                    score = std::max(score, pair_match_score(eligible_[i], eligible_[other]));
             }
             const int pri = info.primary ? 1 : 0;
             if (!best_info || score > best_score || (score == best_score && pri > best_primary)) {
@@ -635,7 +643,7 @@ void AnnotationPass::write_placed(const TemplateJudgment& judgment) {
         bool found = false;
         for (size_t x : pool[c.other_rep]) {
             if (!stamps[x].assigned) continue;
-            const int s = pair_match_score(raw_[c.rec_idx].get(), raw_[x].get());
+            const int s = pair_match_score(eligible_[c.rec_idx], eligible_[x]);
             if (s > best_score) {
                 best_score = s;
                 best_x = x;
@@ -671,7 +679,7 @@ void AnnotationPass::write_placed(const TemplateJudgment& judgment) {
                 const size_t rep2 = static_cast<size_t>(info.hit->r2 - records_.data());
                 for (size_t x1 : pool[rep1]) {
                     for (size_t x2 : pool[rep2]) {
-                        const int sc = pair_match_score(raw_[x1].get(), raw_[x2].get());
+                        const int sc = pair_match_score(eligible_[x1], eligible_[x2]);
                         if (!best_win || sc > best_score) {
                             best_win = &info;
                             best_r1 = x1;
@@ -705,9 +713,9 @@ void AnnotationPass::write_placed(const TemplateJudgment& judgment) {
     unused_tags.frag_class = "unused_alignment";
     for (size_t i = 0; i < records_.size(); ++i) {
         if (stamps[i].assigned)
-            write_record(i, tags, stamps[i].primary, stamps[i].splice_label);
+            stamp_record(i, tags, stamps[i].primary, stamps[i].splice_label);
         else
-            write_record(i, unused_tags, 0, "unknown");
+            stamp_record(i, unused_tags, 0, "unknown");
     }
 }
 
@@ -732,9 +740,9 @@ FragmentTags AnnotationPass::tags_of(int64_t frag_id, bool& annotated) const {
     return tags;
 }
 
-/// Stamp the record at ``index`` (the fragment's tags, then the hit's ZH and ZS) and write it.
-void AnnotationPass::write_record(size_t index, const FragmentTags& tags, int32_t primary, const char* splice_label) {
-    bam1_t* r = raw_[index].get();
+/// Stamp the record at ``index`` (the fragment's tags, then the hit's ZH and ZS).
+void AnnotationPass::stamp_record(size_t index, const FragmentTags& tags, int32_t primary, const char* splice_label) {
+    bam1_t* r = eligible_[index];
     set_tag_str(r, "ZT", tags.transcript);
     set_tag_str(r, "ZG", tags.gene);
     set_tag_str(r, "ZR", tags.gene_name);
@@ -747,7 +755,10 @@ void AnnotationPass::write_record(size_t index, const FragmentTags& tags, int32_
     set_tag_int(r, "ZN", tags.n_candidates);
     set_tag_str(r, "ZS", splice_label);
     set_tag_int(r, "ZL", tags.locus);
-    if (sam_write1(out_.get(), hdr_.get(), r) < 0) throw std::runtime_error("Failed to write BAM record");
+}
+
+void AnnotationPass::emit(bam1_t* record) {
+    if (sam_write1(out_.get(), hdr_.get(), record) < 0) throw std::runtime_error("Failed to write BAM record");
     ++n_records_written_;
 }
 
