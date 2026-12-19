@@ -74,16 +74,14 @@ class EMConfig:
         per expressed member. Each refit has the same iteration budget.
         The SQUAREM delta applies only to EM.
     iterations : int
-        The EM's budget in EM steps (default 1000). The EM runs accelerated (SQUAREM) iterations of three steps each,
-        ``max(iterations // 3, 1)`` of them at most (333 at the default), and stops sooner once the state changes by
-        less than ``convergence_delta``. The default is a measured early stop, not a convergence guarantee: where a
-        locus reaches it the likelihood is flat, and VBEM moves mass between near-identical components with no gain in
-        fit. Against truth the answer improves until about 200–333 SQUAREM iterations and declines slowly after; run to
-        convergence, one simulator row's transcript error rises 2.5 % and its gene error 7.9 %, at nine times the solve
-        time. VBEM has no objective, so no stop is a certificate.
+        Budget per fit (default 1000). SQUAREM runs at most
+        ``max(iterations // 3, 1)`` iterations of three updates each. Its early stop
+        limits time spent on weakly identified components. Reaching the limit
+        says nothing about the accuracy of the split between those components.
     convergence_delta : float
-        The EM stops once the L1 change of the component shares between two SQUAREM iterations falls below this
-        (default 1e-6).
+        SQUAREM stops when both the change across the iteration and the change
+        in the plain update that produced the accepted state are below this
+        threshold (default 1e-6). Both use L1 distance in normalized shares.
     assignment_mode : {"sample", "fractional"}
         Post-EM fragment assignment (default ``"sample"``). ``"sample"`` gives every fragment to one
         component, count first: each component's fractional count is rounded within its EM locus, then

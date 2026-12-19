@@ -269,9 +269,8 @@ def _solve_and_audit(
     st = est.locus_stats[0]
     max_sq = max(iterations // 3, 1)
     n_iters = int(st["squarem_iterations"])
-    assert st["squarem_stop_reason"] == (
-        "tolerance" if st["squarem_final_delta"] < tol else "iteration_limit"
-    )
+    within_tolerance = st["squarem_final_delta"] < tol and st["squarem_incoming_residual"] < tol
+    assert st["squarem_stop_reason"] == ("tolerance" if within_tolerance else "iteration_limit")
     if st["squarem_stop_reason"] == "iteration_limit":
         assert n_iters == max_sq
     assert math.isfinite(st["em_fixed_point_residual"])

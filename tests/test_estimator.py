@@ -1110,6 +1110,49 @@ def _estimator(n_t: int, *, mode: str = "vbem") -> AbundanceEstimator:
     return est
 
 
+@pytest.mark.parametrize("mode,advantage,rejected", [("vbem", 0.0625, True), ("map", 1.0, False)])
+def test_profile_distinguishes_the_incoming_step_from_the_next_step(mode, advantage, rejected):
+    """For five identical votes, replay one accelerated iteration on a single RNA share."""
+    from scipy.special import digamma, expit, logit
+
+    est = AbundanceEstimator(
+        num_transcripts=2,
+        em_config=EMConfig(mode=mode, iterations=3, convergence_delta=1.0, n_threads=1),
+    )
+    est.run_batch_locus_em_partitioned(
+        partitions=[_partition(n_units=5, log_liks=(0.0, -advantage))],
+        locus_transcript_indices=[np.array([0, 1], dtype=np.int32)],
+        gdna_prior_count=np.zeros(1),
+        emit_locus_stats=True,
+    )
+    (row,) = est.locus_stats
+
+    def step(p):
+        log_odds = digamma(5 * p) - digamma(5 * (1 - p)) if mode == "vbem" else logit(p)
+        return expit(log_odds + advantage)
+
+    first = step(0.5)
+    second = step(first)
+    s = row["squarem_step_scale_mean"]
+    assert s > 1 and row["squarem_iterations"] == 1
+    proposal = 0.5 + 2 * s * (first - 0.5) + s**2 * (second - 2 * first + 0.5)
+    assert 0 < proposal < 1
+    assert (abs(step(proposal) - proposal) > abs(second - first)) == rejected
+    assert row["squarem_rejected_count"] == int(rejected)
+    incoming = first if rejected else proposal
+    accepted = step(incoming)
+    # Each share has a complementary share, hence the factor of two.
+    assert row["squarem_final_delta"] == pytest.approx(2 * abs(accepted - 0.5), abs=1e-10)
+    assert row["squarem_incoming_residual"] == pytest.approx(
+        2 * abs(accepted - incoming), abs=1e-10
+    )
+    assert row["em_fixed_point_residual"] == pytest.approx(
+        2 * abs(step(accepted) - accepted), abs=1e-10
+    )
+    assert row["squarem_stop_reason"] == "tolerance"
+    assert est.iteration_limit_loci == 0
+
+
 @pytest.mark.parametrize("profile", [False, True])
 @pytest.mark.parametrize("delta,limited", [(0.0, 1), (10.0, 0)])
 def test_iteration_limit_count_is_available_without_profiling(profile, delta, limited):
@@ -1172,6 +1215,7 @@ def test_aliases_and_certificates_are_specific_to_the_newton_fit(profile, mode):
     if profile:
         (row,) = est.locus_stats
         assert row["squarem_stop_reason"] == "not_run"
+        assert row["squarem_incoming_residual"] is None
         assert row["map_stop_reason"] == "certified"
         assert row["map_gap"] <= 1e-4
 

@@ -272,7 +272,7 @@ Every flag is also documented by `rigel <subcommand> --help`.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--em-convergence-delta D` | `1e-6` | Convergence threshold for EM parameter updates |
+| `--em-convergence-delta D` | `1e-6` | SQUAREM requires both the change over the iteration and the final plain update into the accepted state to be smaller than `D`. Measured in L1 distance between normalized shares. |
 | `--calib-refit-iters N` | `3` | Number of times calibration re-solves after refitting its population gDNA prior. `0` gives the prior-free first solve only, and with it no capture correction: no gDNA landscape is fitted, so every capture efficiency is 1. |
 | `--capture-gate {standard,robust}` | `standard` | The experimental `robust` test limits the influence of a single conflicting interval on the capture decision. |
 | `--sweep-block-slots N` | `1000` | Calibration's working set: the chain is solved one locus block at a time, the pieces between intergenic regions merged up to this many slots per block. Performance only — the answer is the same for every value; smaller blocks use less memory per sweep. |
@@ -731,12 +731,13 @@ Optional per-locus EM convergence and timing profile, emitted only with `--emit-
 | `is_mega_locus` | True if scheduled on the multi-threaded mega-locus path |
 | `squarem_step_scale_mean` | Mean SQUAREM acceleration step length `α` |
 | `squarem_step_scale_max` | Maximum SQUAREM acceleration step length `α` |
-| `squarem_backtrack_count` | Number of SQUAREM backtracking fallbacks |
-| `squarem_nonfinite_count` | Number of non-finite SQUAREM extrapolation rollbacks |
-| `squarem_grouped_stabilization_fail_count` | Number of grouped-prior stabilization retries |
+| `squarem_backtrack_count` | Number of times the excess step above 1 was halved. |
+| `squarem_nonfinite_count` | Number of non-finite entries detected during extrapolation and stabilization. |
+| `squarem_grouped_stabilization_fail_count` | Number of non-finite entries in the stabilizing updates. |
 | `squarem_stop_reason` | `tolerance`, `iteration_limit` or `not_run` when the experimental solver handled the fit. |
-| `squarem_final_delta` | Final relative parameter change at EM termination |
-| `em_fixed_point_residual` | Fixed-point residual from one plain EM step at termination (computed only when `--emit-locus-stats` is active) |
+| `squarem_final_delta` | L1 change over the last SQUAREM iteration, including the change in the fraction assigned within the locus when intergenic placements compete. |
+| `squarem_incoming_residual` | L1 change in the plain update that produced the accepted state. A rejected proposal uses the second plain update. Null when SQUAREM did not run. |
+| `em_fixed_point_residual` | L1 change of one extra EM update from the returned state. Profiling computes this without changing the fit. |
 | `assignment_stranded` | Fragments stranded during initial sampled draw before Dinic repair |
 | `assignment_unrepaired` | Stranded fragments remaining after Dinic repair |
 | `gdna_em_effective_length` | Exposure-adjusted EM effective length of the locus gDNA component |
@@ -770,7 +771,7 @@ the current version is **12**. Top-level keys:
 | Key | Contents |
 |-----|----------|
 | `schema_version` | Manifest schema version (currently `12`) |
-| `iteration_limit_loci` | Number of loci exhausting the selected solver’s budget. |
+| `iteration_limit_loci` | Number of loci with an `iteration_limit` stop in the selected solver or its EM fallback. A tolerance stop on the last iteration does not count. |
 | `map_stops` | With either Newton mode, the number of loci by optimizer stop reason, also available without locus profiles. |
 | `sparse_loci`, `sparse_transcripts` | With `map-sparse`, locus status totals and transcript totals for seeds, unresolved seeds, protected members and accepted exclusions. |
 | `unstranded_capture_warning` | True when calibration detects capture without usable strand evidence. gDNA can be underestimated. Optional in schema 12, added in 0.8.4. |
@@ -1324,14 +1325,17 @@ Spans that overlap with ends further apart stay separate, and the EM cannot tell
 nascent RNA on any one of them. Read nascent RNA per gene, or per family of overlapping spans (Overlapping spans,
 under `nascent_quant`).
 
-**The split between near-identical transcripts is where the EM stopped**
-([issue #34](https://github.com/mkiyer/rigel/issues/34)). The EM runs at most `--em-iterations` steps (default
-1,000), an early stop measured against truth: run longer, the answer drifted further from the truth at many times the
-cost. A locus that reaches the cap has a nearly flat likelihood there. Its split among transcripts that differ by a
-few bases is where the solve stopped, not a converged answer. Genes and the three pools are stable.
+**Near-identical transcripts can share nearly all their evidence**
+([issue #34](https://github.com/mkiyer/rigel/issues/34)). Small changes in the evidence or the iteration
+budget can shift substantial counts between isoforms. A split can also affect genes when the copies
+belong to different genes. Compare the group total and the individual estimates. Extending the VBEM
+budget can increase error even when the fixed-point residual decreases.
 
-`--emit-locus-stats` writes `locus_stats.feather`, whose `squarem_iterations` column names the loci that reached the
-cap: a third of `--em-iterations`.
+Check `iteration_limit_loci` in `summary.json`. For individual loci run with `--emit-locus-stats`.
+In `locus_stats.feather`, use `squarem_stop_reason` to distinguish `iteration_limit` from `tolerance`.
+The last allowed iteration can still meet tolerance. With either experimental Newton mode, check
+`map_stop_reason` first. A certified fit bounds the remaining improvement in its objective. Several
+different allocations of the same reads can still attain that objective.
 
 **A gDNA read the aligner splices counts as RNA** ([issue #140](https://github.com/mkiyer/rigel/issues/140)). A spliced
 fragment is certified RNA. An aligner can splice a genomic-DNA read without also reporting its contiguous alignment.
@@ -1719,14 +1723,10 @@ There is deliberately no cutoff on one fragment's posterior: a minor isoform can
 fragment it shares and still have produced dozens of them, and only its total says it is real.
 
 **Can a transcript's EM component die and never recover?**
-Yes, and only the EM's own step may do it. A component at the floor (`EM_LOG_EPSILON` ≈ 1e-300 in
-`src/rigel/native/constants.h`) receives zero responsibility in the E-step and no share of the prior,
-so it stays dead unless it holds fragments no other component can explain. Rigel accelerates the EM
-with SQUAREM, which jumps ahead along the EM's path; a jump that would carry a still-live component
-below the floor is shortened toward the plain EM step instead of being cut off there, in VBEM and
-MAP-EM alike. VBEM keeps a mild dependence on where it starts, accepted as a known limit: where
-fragments are genuinely ambiguous, which of several near-equivalent explanations it settles on can
-depend on its starting point. Rigel always
-starts from the same coverage-weighted point, so one input and one version give the EM one answer at any thread
-count, and the alternatives measured no more accurate against simulated truth; a change that moves only the starting
-point, as a new version may, can move such fragments between isoforms, unspliced RNA and gDNA.
+
+Yes. Under the default evidence-based prior, RNA at the floor receives no responsibility where another
+live component explains the read, and no share of the prior. The floor is `1e-300` for VBEM and zero
+for MAP-EM. A transcript can still have evidence of its own, for example a uniquely explained read.
+The two plain EM updates determine which components survive. SQUAREM preserves that support when
+it extrapolates and shortens jumps that would remove a live component. With weak evidence the VBEM
+split can still depend on its coverage-weighted starting point.

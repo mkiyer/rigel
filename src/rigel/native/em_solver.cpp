@@ -126,6 +126,7 @@ struct LocusProfile {
         d["squarem_stop_reason"] = !ran_squarem ? "not_run" :
                                     (squarem.converged ? "tolerance" : "iteration_limit");
         d["squarem_final_delta"] = squarem.final_delta;
+        d["squarem_incoming_residual"] = ran_squarem ? nb::cast(squarem.incoming_residual) : nb::none();
         d["em_fixed_point_residual"] = squarem.fixed_point_residual;
         d["estep_threads_used"] = estep_threads_used;
         d["is_mega_locus"] = is_mega_locus;

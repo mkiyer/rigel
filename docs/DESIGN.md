@@ -1022,20 +1022,17 @@ free clip would read it as a false tie (issue #140).
   within the three-step budget. `squarem_rejected_count` counts these rejections separately from
   step halvings. A tolerance stop requires small outer displacement and small incoming residual.
   The optional profile measures a fresh residual at the returned state.
-- **VBEM's start-dependence is an accepted limit**: the digamma penalises a small component, so components sharing
-  ambiguous fragments race and the start picks the winner; the start is fixed, so one input gives one answer. The
-  iteration budget can stop the EM short of convergence (issue #34).
-- **VBEM is 0.8.0's estimator** (the owner, 2026-11-24). MAP solved to a certificate, with the transcripts the data
-  can do without removed, beat it by 3.5–6.3 % of annotated transcript error per in-scope stratum on four replicate
-  libraries of the simulator, but that gain rests on the simulator's sparse truth and is unmeasured on aligned input (issue #86).
-  Annotated aliases stay separate components (issue #87).
-- **The iteration cap stays at 1,000 EM steps (333 SQUAREM iterations), a measured early stop** (the owner,
-  2026-11-24; issue #34). Where a locus stops at the cap, the likelihood is flat and VBEM drifts mass between
-  near-identical components with no gain in fit. Against truth the answer improves until about 200–333 iterations and
-  declines slowly after: run to convergence, one simulator row's transcript error rises 2.5 % and its gene error
-  7.9 %, at nine times the solve time. VBEM has no objective, so no stop can be a certificate. On a capped locus a
-  near-tie's split is where the solve stopped; genes and pools are stable. The repair is a certified MAP solve
-  (issue #86).
+- **VBEM remains the default.** The digamma update suppresses small components. The initial votes
+  can determine how a locus splits fragments between similar transcripts. The default 1,000-step
+  budget allows 333 iterations. In an earlier simulation, extending the run increased transcript
+  error by 2.5 % and gene error by 7.9 % at nine times the solve time. A small residual describes
+  the iteration. It gives no guarantee of estimation accuracy (issue #34).
+- **Experimental alternatives.** `map-newton` fits nonnegative rates, including the intergenic
+  alternative when present. It bounds the possible objective improvement on the full support.
+  `map-sparse` also tests whether the data support excluding annotated transcripts. Its tests
+  charge the accepted set of removals against the full fit, with protected groups and a work limit.
+  See `EQUATIONS.md` §§15.4–15.5 for the bounds and `MANUAL.md` for interpreting the statuses.
+  A certificate concerns the specified objective. Neither uniqueness nor a low count error follows.
 - **A locus is solved the same at every thread count and lane width.** A locus holding a thread's fair share of the
   work runs its E-step, its weights, its assignment's posteriors and its repair's layering on every thread, and the
   E-step's lane kernel computes two columns at once, or four where the processor has AVX2. No sum changes order: a
@@ -1044,10 +1041,13 @@ free clip would read it as a false tie (issue #140).
   multiply-add. So on a portable build neither the thread count nor the processor moves a bit
   (`tests/test_em_thread_count.py`, `tests/test_em_lanes.py`).
 
-- **Per-locus EM stop diagnostics (`--emit-locus-stats`).** When profiling is enabled, `LocusEM` records
-  `squarem_stop_reason` (`converged`, `max_iters`, `empty`), `squarem_final_delta`, and `em_fixed_point_residual`
-  (one extra plain EM evaluation at termination) in `locus_stats.feather`. When profiling is off, no diagnostic work
-  runs and output counts are bit-identical.
+- **Stop diagnostics.** `summary.json` counts loci that reached the iteration limit without
+  meeting the stop criterion. With `--emit-locus-stats`, a SQUAREM `tolerance` stop requires both
+  `squarem_final_delta` and `squarem_incoming_residual` below the configured threshold. The incoming
+  residual is `||z − y||₁` on rejection. A further plain update measures `em_fixed_point_residual`
+  at the returned state without advancing it. `squarem_stop_reason` is `iteration_limit` on budget
+  exhaustion and `not_run` when a Newton fit supplied the estimate. Check `map_stop_reason`
+  for certification or a fallback to MAP-EM. The summary counters work without profiling.
 
 > **Whole counts are the default (`assignment_mode = "sample"`), fractional an option; there is no argmax mode and no
 > cutoff on one fragment's posterior.** `sample` rounds each component's fractional count within its locus by largest

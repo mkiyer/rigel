@@ -121,6 +121,7 @@ struct SquaremStats {
     int iterations = 0;            // SQUAREM iterations completed
     bool converged = false;
     double final_delta = 0.0;
+    double incoming_residual = 0.0;   // plain update that produced the accepted state
     double fixed_point_residual = 0.0;  // only computed for a requested profile
     double step_scale_sum = 0.0, step_scale_max = 0.0;
     int step_scale_count = 0;
@@ -266,8 +267,7 @@ struct LocusEM {
         for (int i = 0; i < n; ++i) data += em_totals[i];
         apply_grouped_prior_update(em_totals, state, prior, next, n, floor());
         if (vbem) {
-            // Keep dead components on the VBEM floor so SQUAREM sees r = v = 0 on them instead of extrapolating
-            // floor * (step - 1)^2 > floor when step > 2; leave NaN untouched so clamp_or_rollback counts it.
+            // Encode zero mass at the VBEM floor. Leave NaN for clamp_or_rollback.
             for (int i = 0; i < n; ++i) {
                 if (next[i] < VBEM_SQUAREM_PRIOR_FLOOR) next[i] = VBEM_SQUAREM_PRIOR_FLOOR;
             }
@@ -513,7 +513,7 @@ inline std::vector<double> seed_uncovered_viable_rows(
 }
 
 // The EM from the warm start's counts to convergence under SQUAREM: two plain steps, the extrapolation, and a
-// stabilising step per iteration, until the state changes by less than convergence_delta.
+// stabilising step per iteration. Both the outer movement and the last accepted plain step must meet tolerance.
 inline EMResult run_squarem(
     const std::vector<EmEquivClass>& ec_data,
     const double* log_eff_len,
@@ -563,6 +563,7 @@ inline EMResult run_squarem(
         std::swap(state0, next);
         stats.iterations = iter + 1;
         stats.final_delta = delta;
+        stats.incoming_residual = residual;
         stats.converged = delta < convergence_delta && residual < convergence_delta;
         if (stats.converged) break;
     }
