@@ -199,6 +199,18 @@ class Problem {
         return std::isfinite(value.value);
     }
 
+    // Deterministic observations contribute log rates even when the
+    // sparse row matrix contains only background-eligible fragments.
+    bool add_counts(const Vector& x, const Vector& counts, std::vector<Sum>& slopes, Sum& value) const {
+        for (int i = 0; i < n_; ++i) {
+            if (!(counts[i] > 0)) continue;
+            if (!(x[i] > 0)) return false;
+            value.add(counts[i] * std::log(x[i]));
+            slopes[i].add(counts[i] / x[i]);
+        }
+        return true;
+    }
+
     // Tighten a supporting plane on a fixed-mass simplex. Exchange
     // mass between the largest and smallest feasible slopes, taking a
     // scalar Newton step in this direction. This can add or remove an
@@ -225,6 +237,11 @@ class Problem {
         }
         if (!(high > low) || from < 0 || to < 0) return false;
         double limit = y[from], curvature = 0;
+        for (int i : {from, to}) {
+            const double count = sub_.unambig_totals[i];
+            if (count > 0) curvature += (count / y[i]) / y[i];
+        }
+        if (sub_.unambig_totals[from] > 0) limit *= 0.95;
         if (from == dna_ || to == dna_) {
             if (gdna_ > 0) curvature += (gdna_ / dna) / dna;
             if (rna_ > 0) curvature += (rna_ / rna) / rna;
@@ -256,8 +273,8 @@ class Problem {
         return true;
     }
 
-    // Some completely unanchored fits compete with another mode near
-    // zero mass. For any trial y, the tangent of the data log terms is
+    // With intergenic competition, even a stationary solution can
+    // have a loose Jensen bound. The tangent of the data log terms is
     // an upper bound at every competing x. After maximising over shares
     // it is convex in mass (a supremum of affine functions), so only
     // the endpoints of an interval need to be checked. A probe that
@@ -265,14 +282,14 @@ class Problem {
     // to cover every interval gives no certificate. The incumbent
     // omits the same row constants as y.
     double mass_gap(const Vector& x, double incumbent, const std::vector<bool>& allowed,
-                    Vector* restart = nullptr) {
-        if (weighted_ || anchored_ > 0 || !std::isfinite(incumbent)) return INF;
+                    Vector& restart) {
+        if (weighted_ || anchored_ >= observations_ || !std::isfinite(incumbent)) return INF;
         const double mass = rate_sum(x, n_);
         const int k = static_cast<int>(std::count(allowed.begin(), allowed.end(), true));
         if (!k) return INF;
         Vector y(n_ + 1, 1.0);
         std::vector<Sum> slopes(n_);
-        std::vector<std::pair<double, double>> stack{{0, observations_}};
+        std::vector<std::pair<double, double>> stack{{anchored_, observations_}};
         double gap = 0;
         // Bound both subdivisions and total work. A steep one-sided
         // share prior can require thousands of cheap probes on a tiny
@@ -299,6 +316,7 @@ class Problem {
                 Sum data;
                 double c;
                 if (!data_terms(y, slopes, data, c, false)) return INF;
+                if (!add_counts(y, sub_.unambig_totals, slopes, data)) return INF;
                 double best = 0;
                 for (int i = 0; i < dna_; ++i)
                     if (allowed[i]) best = std::max(best, slopes[i].value);
@@ -306,15 +324,18 @@ class Problem {
                 const double prior = (gdna_ > 0 ? gdna_ * std::log(share) : 0) +
                                      (rna_ > 0 ? rna_ * std::log1p(-share) : 0);
                 const double gain = (data.value - incumbent) - mid + prior;
-                if (gain > MAX_GAP) {
-                    if (restart) *restart = y;
+                // A feasible improvement larger than the verification
+                // target can never be covered by subdivision. Reuse
+                // that probe before refining the interval any further.
+                if (gain > FIT_GAP) {
+                    restart = std::move(y);
                     return INF;
                 }
                 const Tangent bound{best, slopes[dna_].value, rna_, gdna_};
                 const double upper = data.value - incumbent + (c - observations_) +
                                      std::max(bound.maximum(lo), bound.maximum(hi));
                 if (!std::isfinite(upper)) return INF;
-                if (upper <= MAX_GAP * 0.1) {
+                if (upper <= FIT_GAP) {
                     gap = std::max(gap, upper);
                     covered = true;
                     break;
@@ -324,7 +345,7 @@ class Problem {
                 // between the endpoint and midpoint bounds already
                 // exceeds tolerance, try narrower intervals first.
                 const double at_mid = data.value - incumbent + (c - observations_) + bound.maximum(mid);
-                if (upper - at_mid + gain > MAX_GAP * 0.1 || !exchange(y, slopes, allowed)) break;
+                if (upper - at_mid + gain > FIT_GAP || !exchange(y, slopes, allowed)) break;
             }
             if (!covered) {
                 stack.emplace_back(lo, mid);
@@ -337,7 +358,8 @@ class Problem {
     // At zero mass every observation is intergenic. The optimal
     // shares in the limiting model maximize the prior independently.
     // Accept this boundary only with a bound over all positive masses.
-    bool all_background(Fit& fit, const std::vector<bool>& allowed) {
+    // Otherwise keep any strictly better probe as the initial iterate.
+    bool try_boundary(Fit& fit, const std::vector<bool>& allowed) {
         if (anchored_ > 0 || weighted_) return false;
         std::vector<Sum> slopes(n_);
         Sum value, tail;
@@ -364,7 +386,7 @@ class Problem {
         double gap = bound.verify(prior);
         const double t = bound.peak();
         if (!std::isfinite(gap) && (1 - t) * best + t * slopes[dna_].value <= 1)
-            gap = mass_gap(Vector(n_, 0), value.value + prior, allowed);
+            gap = mass_gap(Vector(n_, 0), value.value + prior, allowed, fit.rate);
         gap += roundoff(observations_ + prior_);
         const double objective = constant_ + value.value + prior;
         if (!(gap <= MAX_GAP) || !std::isfinite(objective)) return false;
@@ -376,26 +398,33 @@ class Problem {
         return true;
     }
 
-    // With no anchored observations the conditional maximizer of the
-    // Poisson mass can be very small. Profile the scale at fixed shares.
-    // For likelihood b + m t, its score contribution is 1/(b/t + m).
+    // A strong share prior can slow the Newton step along the scale
+    // direction even though its value is independent of the mass.
+    // When it outweighs the anchors, profile mass at fixed shares.
+    // An anchored observation contributes 1/m to the score. A row
+    // with likelihood b + m t contributes 1/(b/t + m).
     void profile_mass(Vector& x) const {
-        if (anchored_ != 0.0) return;
+        if (anchored_ == observations_ || (anchored_ > 0 && prior_ <= anchored_)) return;
         const double mass = rate_sum(x, n_);
+        double forced = rate_sum(sub_.unambig_totals, n_);
         std::vector<std::pair<double, double>> terms;
         for (const auto& m : matrices_) {
             const double* row = m.q.data();
             for (double w : m.ec.row_units) {
-                double z = 0;
-                for (int j = 0; j < m.width; ++j) z += row[j] * x[m.ec.comp_idx[j]];
-                if (z > 0) terms.emplace_back(w, mass * (row[m.width] / z));
+                if (m.width == m.ec.k || row[m.width] == 0) {
+                    forced += w;
+                } else {
+                    double z = 0;
+                    for (int j = 0; j < m.width; ++j) z += row[j] * x[m.ec.comp_idx[j]];
+                    if (z > 0) terms.emplace_back(w, mass * (row[m.width] / z));
+                }
                 row += m.ec.k;
             }
         }
-        double lo = 0, hi = observations_;
+        double lo = forced, hi = observations_;
         for (int pass = 0; pass < 52; ++pass) {
             const double mid = (lo + hi) * 0.5;
-            double slope = 0;
+            double slope = forced / mid;
             for (auto [w, ratio] : terms) slope += w / (mid + ratio);
             if (slope > 1.0) lo = mid;
             else hi = mid;
@@ -425,13 +454,9 @@ class Problem {
         const double cost = 1.0 + prior_ / mass;
         const double pooled = rna_ > 0 ? rna_ / rna : 0;
         if (rna_ > 0) value.add(rna_ * std::log(rna));
+        if (!add_counts(x, direct_, sums, value)) return false;
         double best = 0;
         for (int i = 0; i < n_; ++i) {
-            if (direct_[i] > 0) {
-                if (!(x[i] > 0)) return false;
-                value.add(direct_[i] * std::log(x[i]));
-                sums[i].add(direct_[i] / x[i]);
-            }
             if (i < dna_) {
                 if (allowed[i]) best_rna = std::max(best_rna, sums[i].value);
                 if (pooled > 0) sums[i].add(pooled);
@@ -442,7 +467,7 @@ class Problem {
         }
         stats.objective = value.value + constant_;
         stats.gap = gap_bound(observations_, prior_, anchored_, mass, c, best);
-        if (n_ > BLOCK_WIDTH && stats.gap > MAX_GAP * 0.1) {
+        if (n_ > BLOCK_WIDTH && stats.gap > FIT_GAP) {
             // In a large locus one rare transcript can dominate the
             // maximum slope. For any competing optimum y of mass m,
             // s.y <= cost*m + sum_i cap_i * (s_i - cost)_+.
@@ -458,7 +483,7 @@ class Problem {
             const PoolBound bound{observations_, anchored_, mass, c, best_rna, std::max(dna, 0.0), rna_, gdna_};
             stats.gap = std::min(stats.gap, bound.verify(bound.prior(x[dna_] / mass)));
         }
-        if (!std::isfinite(stats.gap) && stats.iterations > 0) {
+        if (stats.gap > MAX_GAP && stats.iterations > 0 && anchored_ < observations_ && !weighted_) {
             double residual = 0;
             for (int i = 0; i < n_; ++i) {
                 if (!allowed[i]) continue;
@@ -466,7 +491,7 @@ class Problem {
             }
             if (residual < 1e-10 * cost) {
                 stats.stop = Stop::stationary;
-                stats.gap = mass_gap(x, value.value, allowed, &restart);
+                stats.gap = std::min(stats.gap, mass_gap(x, value.value, allowed, restart));
             }
         }
         stats.gap += roundoff(observations_ + prior_);
@@ -773,17 +798,19 @@ private:
                  const std::vector<bool>& allowed, double reject_below) {
         Fit fit;
         if (!valid_ || observations_ <= 0.0) return fit;
-        if (all_background(fit, allowed)) return fit;
+        if (try_boundary(fit, allowed)) return fit;
         Vector& x = fit.rate;
-        // Include one constant coordinate for the intergenic term. A
-        // supported component missed by the warm start begins inside the
-        // feasible set. The initial vote is discarded after initialization.
-        x.resize(n_ + 1, 1.0);
-        for (int i = 0; i < n_; ++i)
-            x[i] = allowed[i] ? (warm[i] > 0.0 ? warm[i] : 1.0) : 0.0;
-        const double mass = rate_sum(x, n_);
-        if (!(mass > 0.0) || !std::isfinite(mass)) return fit;
-        for (int i = 0; i < n_; ++i) x[i] *= observations_ / mass;
+        // A positive-mass probe that beats the zero-mass mode is a
+        // feasible start outside its basin. Otherwise use the usual
+        // interior vote with one constant intergenic coordinate.
+        if (x.empty()) {
+            x.resize(n_ + 1, 1.0);
+            for (int i = 0; i < n_; ++i)
+                x[i] = allowed[i] ? (warm[i] > 0.0 ? warm[i] : 1.0) : 0.0;
+            const double mass = rate_sum(x, n_);
+            if (!(mass > 0.0) || !std::isfinite(mass)) return fit;
+            for (int i = 0; i < n_; ++i) x[i] *= observations_ / mass;
+        }
         Vector gradient(n_), step(x.size(), 0.0), restart;
         auto& stats = fit.stats;
         for (;;) {
@@ -791,7 +818,7 @@ private:
             if (!evaluate(x, allowed, gradient, stats, restart)) return fit;
             // Reserve most of the objective budget for a symmetric
             // representation of numerical ties, when present.
-            if (stats.gap <= MAX_GAP * 0.1) break;
+            if (stats.gap <= FIT_GAP) break;
             // For pricing, an upper bound below the required value
             // already proves that the restricted fit is too expensive.
             if (stats.objective + stats.gap < reject_below) break;

@@ -10,6 +10,8 @@
 namespace rigel::map_fit {
 
 inline constexpr double MAX_GAP = 1e-4;  // nats over the entire locus
+// Solve to a tighter bound before resolving interchangeable labels.
+inline constexpr double FIT_GAP = MAX_GAP * 0.1;
 inline constexpr double INF = std::numeric_limits<double>::infinity();
 
 // Allow for rounding in the score, mass and one-dimensional bound.
@@ -103,13 +105,13 @@ struct PoolBound {
             const double best_data = data(slope_dna > slope_rna ? hi : lo);
             const double upper = best_data + (prior(t) - current_prior);
             if (!std::isfinite(upper)) return INF;
-            if (upper <= MAX_GAP * 0.1) {
+            if (upper <= FIT_GAP) {
                 gap = std::max(gap, upper);
                 continue;
             }
             const double mid = (lo + hi) * 0.5;
             const double lower = data(mid) + (prior(mid) - current_prior);
-            if (mid == lo || mid == hi || !(lower <= MAX_GAP * 0.1)) return INF;
+            if (mid == lo || mid == hi || !(lower <= FIT_GAP)) return INF;
             stack.emplace_back(lo, mid);
             stack.emplace_back(mid, hi);
         }

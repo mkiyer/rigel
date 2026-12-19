@@ -268,6 +268,59 @@ def test_mostly_intergenic_rows_do_not_amplify_one_dna_outlier():
     np.testing.assert_array_equal(counts, [0, 0, len(ll)])
 
 
+@pytest.mark.parametrize(
+    ("rna", "dna", "dna_prior", "warm"),
+    [
+        (np.linspace(0.010, 0.023, 7), 14.75, 0.016, 1.0),
+        (0.016 * np.exp(np.linspace(-2, 0, 5)), 7.42, 0.019, 0.5),
+    ],
+)
+def test_single_ambiguous_row_can_have_a_better_interior_mode(rna, dna, dna_prior, warm):
+    # At the prior share even the best transcript gives a negative
+    # radial derivative at zero. More gDNA makes a second mode viable.
+    # For a single row all RNA can go to the best coefficient.
+    ll = np.log([[*rna, dna]])
+    prior = (dna_prior, 1 - dna_prior)
+    bg = [0.0]
+    optimum, expected = _reference(ll[:, -2:], [0], prior, bg, np.ones(2), None)
+    profile, counts = _fit(
+        ll, np.zeros(len(rna)), prior=prior, background=bg, warm=warm, budget=150
+    )
+    assert profile["map_stop_reason"] == "certified", profile
+    assert 0 <= profile["map_gap"] <= 1e-4
+    assert -1e-7 <= optimum - profile["map_objective"] <= profile["map_gap"] + 1e-7
+    np.testing.assert_allclose([counts[:-2].sum(), *counts[-2:]], expected, rtol=0, atol=1e-3)
+
+
+@pytest.mark.parametrize("slope", [0.2, 0.33, 0.45])
+def test_partial_background_can_certify_an_anchored_optimum(slope):
+    # One row forces positive mass, but the other two allow background.
+    # The pooled prior and the anchored row prefer opposite pools.
+    ll = np.log([[0.009, 1], [0.00005, slope], [0.0001, 0.1]])
+    prior = (0.1, 2.9)
+    bg = [-np.inf, 0, 0]
+    optimum, expected = _reference(ll, [0], prior, bg, np.ones(2), None)
+    profile, counts = _fit(ll, [0], prior=prior, background=bg, budget=150)
+    assert profile["map_stop_reason"] == "certified", profile
+    assert 0 <= profile["map_gap"] <= 1e-4
+    assert -1e-7 <= optimum - profile["map_objective"] <= profile["map_gap"] + 1e-7
+    np.testing.assert_allclose(counts, expected, rtol=0, atol=1e-3)
+
+
+@pytest.mark.parametrize("prior", [(1.9, 0.1), (15.2, 0.8)])
+def test_mass_certificate_counts_direct_observations_once(prior):
+    # Direct RNA sets the lower mass bound and contributes a separate
+    # log-rate term, even though all four ambiguous rows admit background.
+    ll = np.log(np.tile([0.015, 0.05], (4, 1)))
+    bg = np.zeros(len(ll))
+    optimum, expected = _reference(ll, [1], prior, bg, np.ones(2), None)
+    profile, counts = _fit(ll, [1], prior=prior, background=bg, budget=150)
+    assert profile["map_stop_reason"] == "certified", profile
+    assert 0 <= profile["map_gap"] <= 1e-4
+    assert -1e-7 <= optimum - profile["map_objective"] <= profile["map_gap"] + 1e-7
+    np.testing.assert_allclose(counts, expected, rtol=0, atol=1e-3)
+
+
 def test_zero_mass_stationarity_under_a_dna_prior_does_not_certify_the_wrong_basin():
     # At zero the prior puts the entire share on DNA and its radial
     # derivative is negative. The expressed RNA mode is much better.

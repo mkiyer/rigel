@@ -1395,16 +1395,36 @@ of the exact share prior on the interval, attained at the projected prior mean. 
 intervals. Exhausting the subdivision budget leaves the first bound in force. A stationary point
 alone cannot establish the global bound.
 
-If every row can be intergenic, the grouped fit can also certify intervals in total mass.
-At a trial point `y`, tangent-bound only the data log terms by their value at `y` plus the
-gradient dotted with `x−y`. At given mass and DNA share, assign RNA to the largest data slope
-for an upper bound. Maximising that affine function plus the exact share prior over the DNA
+**Intervals in total mass.** With grouped priors and some intergenic competition,
+the fit can also certify subintervals of `[H,N]`. Let `D` contain all data log terms,
+including the deterministic counts. At a positive trial point `y`, the tangent bound is
+
+    D(x) ≤ D(y) + ∇D(y)·x + C(y) − N.
+
+Here `y·∇D(y) = N − C(y)` because each direct count contributes its full weight.
+At a given mass and DNA share, assigning all RNA to the largest data slope gives an
+upper bound. Add the exact share prior and subtract the mass. Maximising over the DNA
 share gives a convex function of mass, since every fixed share gives an affine function.
-The larger endpoint therefore bounds the interval. Subdivide where needed, exchanging mass
-between the highest and lowest feasible slopes to find better tangents. Every tangent is valid
-regardless of convergence. A feasible probe that improves on a stationary fit by more than
-the tolerance can restart the optimization within the remaining iteration budget. An
-unresolved interval precludes a global claim.
+The larger endpoint therefore bounds the interval. Exchange mass between feasible
+coordinates to find tighter tangents and subdivide unresolved intervals. Each tangent
+is valid even if the exchange step has yet to converge.
+
+A probe more than `10⁻⁵` nats above the incumbent rules out covering its interval
+at the internal fitting target. Keep that probe as a starting point when evaluating
+the zero-mass boundary or as a restart within the remaining iterations of a stationary fit.
+An unresolved interval leaves any earlier valid bound in force.
+
+**Conditional mass.** For fixed shares `θ`, the share prior is constant. Set
+`t_u = a_u·θ`. The derivative in total mass is
+
+    ∂F(mθ)/∂m = H/m + Σ_{b_u>0, t_u>0} w_u/(m + b_u/t_u) − 1.
+
+This derivative is nonincreasing. When `H=0` or `0<H<P` and background competes,
+solve for a positive root by bisection between the forced count and `N`. In this
+regime the curvature of the log prior can make a joint step slow along the scale
+direction. Treat rows with a zero background coefficient after numerical truncation
+as forced for this step. The global certificate retains the original domain and the
+allowance for discarded terms. A zero-mass limit still needs a global bound.
 
 **Steps and label ambiguity.** Start supported candidates inside the feasible region.
 Construct each local quadratic from the negative Hessian of `L`. The common gradient cost
