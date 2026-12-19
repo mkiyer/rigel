@@ -635,6 +635,8 @@ class AbundanceEstimator:
         count : fragment count assigned to this transcript
         alias_id, alias_count : for the Newton fits, the representative transcript ID and
             total assigned count of each numerical tie group. Ungrouped rows have "." and zero.
+        end_group_id, end_group_count : for the Newton fits, the representative
+            transcript ID and total assigned count of each near-end group
         evidence_id, evidence_count : in map-sparse, representative and total of an
             exchangeable group under the one-nat removal test
         removed_by_evidence : in map-sparse, a label excluded from the final refit
@@ -712,6 +714,9 @@ class AbundanceEstimator:
         )
         if self.em_config.mode in ("map-newton", "map-sparse"):
             df["alias_id"], df["alias_count"] = _group_totals(self.map_groups, t_ids, count)
+            df["end_group_id"], df["end_group_count"] = _group_totals(
+                index.end_groups, t_ids, count
+            )
         if self.em_config.mode == "map-sparse":
             df["evidence_id"], df["evidence_count"] = _group_totals(
                 self.sparse_groups, t_ids, count

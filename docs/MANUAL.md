@@ -610,6 +610,15 @@ assigned count, and repeats the first member's transcript ID and the sum for the
 Ungrouped rows have `.` and zero. Sum `count` for library totals. A tie can span genes and
 does not assert sequence identity. See [the objective and stopping rule](EQUATIONS.md#15-a-multimappers-places).
 
+The Newton modes also report `end_group_id` and `end_group_count`. Two annotated transcripts
+are linked if their reference, strand and entire intron chain match and their starts and ends
+are each within the index's `--end-tolerance` (20 bp by default). Groups are connected sets
+of links. A chain of links can span more than that tolerance. Single-exon transcripts have an
+empty chain. Synthetic spans are excluded. Every member repeats the lexicographically smallest
+transcript ID and the sum of assigned counts. Singletons get `.` and zero. These sample-independent
+labels are computed from the loaded index, with no change to transcript geometry, effective
+lengths or gene totals. Similar ends alone cannot prove sequence identity or exchangeability.
+
 With `map-sparse`, Rigel tests whether each eligible annotated transcript can be removed
 within a one-nat budget. This is an experimental sensitivity analysis. It can suppress weak
 true signal. `evidence_id` and `evidence_count` report the representative and total for a

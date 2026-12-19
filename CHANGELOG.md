@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Two opt-in estimators for studying near-identical isoforms and large loci (#34, #79, #86).
+  `map-newton` fits nonnegative rates and reports the objective gap and stop reason. `map-sparse`
+  additionally tests joint transcript removals against the original likelihood and prior.
+  VBEM remains the default. The new modes distinguish near-end groups in the index from numerical
+  ties in the sample. Neither report changes transcript boundaries (#87).
+- A read-level audit for paired real-library DNA titrations. `scripts/design/source_mass.py`
+  checks a replay against the frozen output before recording assignments by source.
+
 ### Fixed
 
 - The scanner accumulates all five mass and inverse-length channels exactly and rounds once on

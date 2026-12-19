@@ -59,6 +59,7 @@ class MockIndex:
         if t_gnames is None:
             t_gnames = [g_names[g] for g in t_to_g]
 
+        self.end_groups = np.full(num_transcripts, -1, dtype=np.int32)
         self.t_df = pd.DataFrame(
             {
                 "t_id": t_ids,
@@ -1146,7 +1147,9 @@ def test_aliases_and_certificates_are_specific_to_the_newton_fit(profile, mode):
     assert len(result) == 3
     assert est.iteration_limit_loci == 0
     assert (est.locus_stats is not None) == profile
-    df = est.get_counts_df(_make_index())
+    index = _make_index()
+    index.end_groups[:] = [-1, 1, 1]
+    df = est.get_counts_df(index)
     np.testing.assert_allclose(df["count"], [8, 8, 0])
     if mode == "map-sparse":
         assert est.sparse_loci["retained"] == sum(est.sparse_loci.values()) == 1
@@ -1158,12 +1161,14 @@ def test_aliases_and_certificates_are_specific_to_the_newton_fit(profile, mode):
         assert {"evidence_id", "evidence_count", "removed_by_evidence"}.isdisjoint(df.columns)
     if mode not in ("map-newton", "map-sparse"):
         assert est.map_stops == {}
-        assert {"alias_id", "alias_count"}.isdisjoint(df.columns)
+        assert {"alias_id", "alias_count", "end_group_id", "end_group_count"}.isdisjoint(df.columns)
         return
 
     assert est.map_stops["certified"] == sum(est.map_stops.values()) == 1
     assert list(df["alias_id"]) == ["t0", "t0", "."]
     np.testing.assert_allclose(df["alias_count"], [16, 16, 0])
+    assert list(df["end_group_id"]) == [".", "t1", "t1"]
+    np.testing.assert_allclose(df["end_group_count"], [0, 8, 8])
     if profile:
         (row,) = est.locus_stats
         assert row["squarem_stop_reason"] == "not_run"
