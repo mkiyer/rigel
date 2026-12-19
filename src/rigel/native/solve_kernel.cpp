@@ -319,7 +319,7 @@ void own_evidence(const Sweep& W, const Block& b, Arena& A) {
         const double tau_row = A.intron_ptr[i] != nullptr ? row_precision(A.intron_ptr[i], W.lam, W.K) : 0.0;
         const double tau = tau_strand + tau_row;
         A.tau_lam[i] = tau;
-        as_bool(A.has_own)[i] = tau_strand > 0.0;
+        as_bool(A.has_own)[i] = tau_strand > rigel::OWN_EVIDENCE_EPS;
         as_bool(A.own_ev)[i] = tau > rigel::OWN_EVIDENCE_EPS;
     }
 }

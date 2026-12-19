@@ -27,6 +27,7 @@ from rigel.calibration.region_chain import REGION
 from rigel.calibration.simplex_logodds import CubeRows
 
 from rigel._solve_impl.testing import (
+    OWN_EVIDENCE_EPS,
     RULE_CODES,
     outside_flank,
     transfer_pass,
@@ -589,7 +590,7 @@ def _prepared(pol, ctx, library=None) -> Prepared:
 def _ctx_of(si) -> BlockContext:
     """The actual backbone context, including observed own-evidence availability."""
     chain, statics, geometry, _, ra = si["args"]
-    kw = si["kw"]
+    kw = dict(si["kw"], background=None)  # transfer_prepare tests the strand claim in isolation
     cap = SweepDiagnostics()
     SW.solve_chain(*si["args"], **kw, policy=SilentPolicy(), diagnostics=cap)
     structure = SW.slot_structure(chain, ra)
@@ -598,7 +599,7 @@ def _ctx_of(si) -> BlockContext:
         n_grid=int(kw["n_grid"]),
         logodds_window=float(kw["logodds_window"]),
         strand_live=kw["strand"].live,
-        has_own_composition=np.asarray(cap.tau_lam, np.float64) > 0.0,
+        has_own_composition=np.asarray(cap.tau_lam, np.float64) > OWN_EVIDENCE_EPS,
     )
 
 

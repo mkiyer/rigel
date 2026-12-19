@@ -228,6 +228,25 @@ def test_perturbation_no_node_ever_hears_its_own_claim_back(sweep_inputs):
     assert checked >= 1, "no perturbed claim travelled anywhere — the gate could not have fired"
 
 
+def test_negligible_positive_precision_sends_no_strand_claim(sweep_inputs, monkeypatch):
+    """Keep the protocol live, with too little evidence at any slot to send a strand claim."""
+    from dataclasses import replace
+
+    # Isolate strand information. An intron can send its abundance row independently.
+    inputs = dict(sweep_inputs, kw=dict(sweep_inputs["kw"], background=None))
+    policy, _, _ = _full_policy(inputs)
+    ctx = _ctx_of(inputs)
+    silent = replace(ctx, has_own_composition=np.zeros(ctx.n_slots, bool))
+    expected = _drive_the_backbone(_prepared(policy, silent), silent)
+    assert not np.allclose(_drive_the_backbone(_prepared(policy, ctx), ctx), expected)
+
+    monkeypatch.setattr(SW, "strand_discriminability", lambda kappa, n: 1e-18)
+    cap = SweepDiagnostics()
+    SW.solve_chain(*inputs["args"], **inputs["kw"], policy=policy, diagnostics=cap)
+    assert 0.0 < np.max(cap.tau_lam) < R.OWN_EVIDENCE_EPS
+    np.testing.assert_allclose(cap.lam_rows, expected, rtol=0, atol=1e-10)
+
+
 def test_a_dead_strand_channel_carries_no_own_claim(sweep_inputs):
     """Where a node's strand channel is dead (``own.tau_lam == 0``), its own strand-borne claim is absent (an exon's and
     a boundary's alike), so nothing of its own travels; a policy built without strand parameters carries no strand claim

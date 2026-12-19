@@ -93,7 +93,7 @@ inline int read_column(int col, double kappa) { return kappa >= 0.5 ? col : 1 - 
 // One slot's reference-free strand composition evidence at the message-free fg_loc, `disc` the protocol's
 // discriminability (0: the channel is dead):
 //   I_strand = N·disc·[f_g(1−f_g)]² / (4 p(1−p)),   p = κ + f_g(½ − κ)
-// A single-strand node holds its own composition claim where it is positive.
+// Only single-strand nodes with precision above OWN_EVIDENCE_EPS send a strand claim.
 inline double strand_evidence(double u_pos, double u_neg, double fg_loc, double kappa, double disc) {
     using rigel::OWN_EVIDENCE_EPS;
     const double n_str = u_pos + u_neg;
