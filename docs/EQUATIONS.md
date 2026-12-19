@@ -609,9 +609,12 @@ nats of its maximum on the domain, at `τ_m = clip(τ̂, −1, 1)`:
 
     [τ_lo, τ_hi] = {τ ∈ [−1, 1] : L(λ, τ) ≥ L(λ, τ_m) − T}
 
-an interval because `L` is concave. An end inside the domain is found by `WINDOW_BISECTIONS` bisections on `L` itself,
-for a peak inside, on and beyond the boundary alike (at `|τ̂| ≥ 1` the bisection runs on the inward reach `r = 1 ∓ τ`,
-and the angular span `2·arcsin(√(r/2))` avoids `1 − cos` cancellation). `K_t` uniform θ nodes over
+an interval because `L` is concave. Measure distance `r` from the constrained mode along either side of this
+interval. The loss `D(r) = L(λ, τ_m) − L(λ, τ_m ± r)` increases from zero. Keep a domain endpoint if its loss
+is at most `T`. Otherwise start at the positive root of `D′(0) r + D″(0) r²/2 = T`, including the linear term
+when the mode is constrained. Safeguarded Newton steps solve `D(r) = T` using the binomial itself, with bisection
+whenever a proposal leaves the bracket. At `|τ̂| ≥ 1` the inward reach `r` gives the angular span
+`2·arcsin(√(r/2))` directly, avoiding cancellation. `K_t` uniform θ nodes over
 `[arcsin τ_lo, arcsin τ_hi]` take trapezoid weights, written into ψ as `log h(slot, λ)` plus `log ½` at the ends. In θ
 the integrand is smooth and even about `±π/2`, so the trapezoid rule is spectrally accurate at an interior window end
 (`e^{−T}` of the peak) and at a domain end (the periodic rule's `½` on the reflected window). `log h` carries the

@@ -378,6 +378,31 @@ def test_flat_delivered_profile_matches_bare_marginal():
 # ── 2. Endpoint cancellation at |τ̂| ≥ 1 ──────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize(
+    ("pos", "neg", "kappa"),
+    [
+        (1.5, 1.5, 1.0),  # drop close to the clipped probability at each end
+        (1.0, 3.0, 0.99),  # no crossing
+        (41.0, 3.0, 1.0),  # an asymmetric window with only one crossing
+        (190.0, 10.0, 0.95),  # unconstrained mode on or near a vertex
+        (1100.5, 789.25, 0.02),  # antisense, fractional evidence
+        (4.75e6, 4.75e6, 0.51),
+        (6.7e6, 2.8e6, 0.99),
+        (0.0, 9.5e6, 1.0),
+        (9.5e6, 0.0, 1.0),
+    ],
+)
+def test_strand_window_nodes_match_bracketed_binomial_edges(pos, neg, kappa):
+    """Exercise the production θ nodes, including vertices where a small τ error can widen the window."""
+    lam = np.array([-24.0, -10.0, -2.0, 0.0, 2.0, 6.0, 10.0])
+    _, _, _, tau = psi_cube([pos], [neg], [True], [True], kappa=kappa, lam=lam, ambig=True)
+    for j, fg in enumerate(expit(lam)):
+        _, lo, hi = _strand_window(pos, pos + neg, fg, kappa, -math.log(np.finfo(float).eps))
+        nodes = tau[0, j, :-2]  # exclude the two tilt atoms
+        np.testing.assert_allclose(nodes[[0, -1]], [lo, hi], rtol=0.0, atol=1.0e-10)
+        assert np.all(np.diff(nodes) > 0.0)
+
+
 @pytest.mark.parametrize("strand_sign", [1, -1], ids=["upper_plus_one", "lower_minus_one"])
 def test_endpoint_window_avoids_cancellation_at_kappa_one(strand_sign):
     """At κ = 1.0 with all N = 500,000 fragments on one strand, |τ̂| > 1 across every λ with f_g > 0, and

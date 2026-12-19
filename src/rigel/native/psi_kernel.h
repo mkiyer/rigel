@@ -148,7 +148,7 @@ struct Arm {
 // ---- the θ window for one (slot, λ) --------------------------------------------------------------------
 // At fixed λ the strand term is the binomial log-likelihood at p = ½ + aτ (a = (1 − f_g)(κ − ½)): concave in τ, its
 // maximum at τ̂ = d/a (d = u₊/n − ½) held to the domain. The window is where the term lies within T of that maximum,
-// each edge found by bisection on the term itself, and the whole domain where the slot has no strand information.
+// each edge found by safeguarded Newton steps on the term, and the whole domain where the slot has no strand information.
 // Where the maximum sits at an end of the domain (|τ̂| ≥ 1) the window is the inward reach r from that end, with
 // angular span 2·arcsin(√(r/2)).
 struct TiltWindow {
@@ -157,58 +157,61 @@ struct TiltWindow {
     int reach_side;  // +1 if τ̂ ≥ 1 (right half), −1 if τ̂ ≤ −1 (left half), 0 if interior
 };
 
-// Bisection steps for a window edge: an interval of length at most 2 halved to below one ulp of it.
-constexpr int WINDOW_BISECTIONS = 56;
+// Distance from the constrained mode to a T_NATS drop, along p = p0 + step*r. With a mode at a
+// vertex we must keep r itself, as forming 1 - τ can erase a narrow window. The loss is convex
+// and increasing along each ray. Start at the positive root of slope*r + curvature*r²/2 = T_NATS.
+// Retain the bracket even on Newton steps, falling back to bisection at a clipped probability
+// or if Newton runs out of room. At most 56 halvings suffice for the original width of two.
+inline double tilt_reach(double u_pos, double n, double p0, double step, double limit, double threshold) {
+    if (strand_term(u_pos, n, p0 + step * limit) >= threshold) return limit;
+    constexpr double edge = transfer_rows::STRAND_PROB_EDGE;
+    const double peak = std::clamp(p0, edge, 1.0 - edge);
+    const double a = step / peak, b = step / (1.0 - peak);
+    const double slope = std::max(0.0, (n - u_pos) * b - u_pos * a);
+    const double curvature = u_pos * a * a + (n - u_pos) * b * b;
+    const double start = (2.0 * T_NATS) / (slope + std::sqrt(slope * slope + 2.0 * T_NATS * curvature));
+    double lo = 0.0, hi = limit;
+    double r = start > lo && start < hi ? start : 0.5 * limit;
+    constexpr int newton_steps = 8;
+    const double tol = 4.0 * std::numeric_limits<double>::epsilon() * std::max(T_NATS, std::abs(threshold));
+    for (int it = 0; it < newton_steps + 56; ++it) {
+        const double p = p0 + step * r;
+        const double residual = strand_term(u_pos, n, p) - threshold;
+        if (std::abs(residual) <= tol) return r;
+        if (residual > 0.0) lo = r; else hi = r;
+        if (it < newton_steps && p > edge && p < 1.0 - edge) {
+            const double next = r + (residual * p * (1.0 - p)) / (step * (n * p - u_pos));
+            if (next > lo && next < hi) {
+                r = next;
+                continue;
+            }
+        }
+        r = 0.5 * (lo + hi);
+        if (r == lo || r == hi) break;
+    }
+    return hi;
+}
 
 inline TiltWindow compute_tilt_window(double u_pos, double n, double fg, double kappa) {
-    const bool counted = n > 0.0;
     const double a = (1.0 - fg) * (kappa - 0.5);
-    if (!counted || a == 0.0) return TiltWindow{PI, -1.0, 0.0, -1.0, 0};
+    if (!(n > 0.0) || a == 0.0) return TiltWindow{PI, -1.0, 0.0, -1.0, 0};
     const double tau_hat = (u_pos / n - 0.5) / a;
     if (!std::isfinite(tau_hat)) return TiltWindow{PI, -1.0, 0.0, -1.0, 0};
-    auto term = [&](double tv) { return strand_term(u_pos, n, 0.5 + a * tv); };
-    const double thresh = term(std::clamp(tau_hat, -1.0, 1.0)) - T_NATS;
-    if (tau_hat >= 1.0) {
-        if (term(-1.0) >= thresh) return TiltWindow{PI, -1.0, 0.0, std::sqrt(2.0), 1};
-        double lo_r = 0.0, hi_r = 2.0;
-        for (int it = 0; it < WINDOW_BISECTIONS; ++it) {
-            const double mid = 0.5 * (lo_r + hi_r);
-            if (strand_term(u_pos, n, 0.5 + a - a * mid) >= thresh) lo_r = mid; else hi_r = mid;
-        }
-        const double r = std::clamp(hi_r, 0.0, 2.0);
+    const double mode = std::clamp(tau_hat, -1.0, 1.0);
+    const double p0 = 0.5 + a * mode;
+    const double threshold = strand_term(u_pos, n, p0) - T_NATS;
+    if (std::abs(mode) == 1.0) {
+        const int side = mode > 0.0 ? 1 : -1;
+        const double r = tilt_reach(u_pos, n, p0, -side * a, 2.0, threshold);
+        if (r == 2.0) return TiltWindow{PI, -1.0, 0.0, std::sqrt(2.0), side};
         const double phi = 2.0 * std::asin(std::sqrt(0.5 * r));
-        return TiltWindow{phi, std::cos(phi), std::sin(phi), std::sqrt(r), 1};
+        return side > 0 ? TiltWindow{phi, std::cos(phi), std::sin(phi), std::sqrt(r), side}
+                        : TiltWindow{phi, -1.0, 0.0, std::sqrt(r), side};
     }
-    if (tau_hat <= -1.0) {
-        if (term(1.0) >= thresh) return TiltWindow{PI, -1.0, 0.0, std::sqrt(2.0), -1};
-        double lo_r = 0.0, hi_r = 2.0;
-        for (int it = 0; it < WINDOW_BISECTIONS; ++it) {
-            const double mid = 0.5 * (lo_r + hi_r);
-            if (strand_term(u_pos, n, 0.5 - a + a * mid) >= thresh) lo_r = mid; else hi_r = mid;
-        }
-        const double r = std::clamp(hi_r, 0.0, 2.0);
-        const double phi = 2.0 * std::asin(std::sqrt(0.5 * r));
-        return TiltWindow{phi, -1.0, 0.0, std::sqrt(r), -1};
-    }
-    const double t_best = std::clamp(tau_hat, -1.0, 1.0);
-    double tau_lo = -1.0;
-    if (term(-1.0) < thresh) {
-        double lo = -1.0, hi = t_best;
-        for (int it = 0; it < WINDOW_BISECTIONS; ++it) {
-            const double mid = 0.5 * (lo + hi);
-            if (term(mid) >= thresh) hi = mid; else lo = mid;
-        }
-        tau_lo = lo;
-    }
-    double tau_hi = 1.0;
-    if (term(1.0) < thresh) {
-        double lo = t_best, hi = 1.0;
-        for (int it = 0; it < WINDOW_BISECTIONS; ++it) {
-            const double mid = 0.5 * (lo + hi);
-            if (term(mid) >= thresh) lo = mid; else hi = mid;
-        }
-        tau_hi = hi;
-    }
+    const double left = tilt_reach(u_pos, n, p0, -a, 1.0 + mode, threshold);
+    const double right = tilt_reach(u_pos, n, p0, a, 1.0 - mode, threshold);
+    const double tau_lo = left == 1.0 + mode ? -1.0 : mode - left;
+    const double tau_hi = right == 1.0 - mode ? 1.0 : mode + right;
     const double th_lo = std::asin(std::clamp(tau_lo, -1.0, 1.0));
     const double th_hi = std::asin(std::clamp(tau_hi, -1.0, 1.0));
     const double span = std::max(th_hi - th_lo, WINDOW_MIN_SPAN);
