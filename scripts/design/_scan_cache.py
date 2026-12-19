@@ -44,10 +44,12 @@ import os
 import re
 import typing
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
 
+from rigel._locking import directory_lock
 from rigel.calibration.region_arrays import RegionArrays
 from rigel.calibration.signature import RegionType
 from rigel.calibration.splice_graph import (
@@ -572,13 +574,14 @@ def write_scan_cache(
     }
     manifest_text = json.dumps(manifest, indent=2, sort_keys=True, default=str)
 
-    # Retire any prior manifest before rewriting the array archives so an interrupted overwrite never leaves an old
-    # manifest beside new arrays; then publish the array archives and finally the new manifest as completion marker.
+    # publish() replaces one file atomically. Hold the directory lock across all
+    # three replacements and leave no completion marker after an interrupted build.
     cache_dir.mkdir(parents=True, exist_ok=True)
-    (cache_dir / MANIFEST_JSON).unlink(missing_ok=True)
-    _savez_atomic(cache_dir / PAYLOAD_NPZ, arrays)
-    _savez_atomic(cache_dir / STRAND_NPZ, strand_arrays)
-    publish(cache_dir / MANIFEST_JSON, lambda tmp: tmp.write_text(manifest_text))
+    with directory_lock(cache_dir, exclusive=True, kind="scan cache"):
+        (cache_dir / MANIFEST_JSON).unlink(missing_ok=True)
+        _savez_atomic(cache_dir / PAYLOAD_NPZ, arrays)
+        _savez_atomic(cache_dir / STRAND_NPZ, strand_arrays)
+        publish(cache_dir / MANIFEST_JSON, lambda tmp: tmp.write_text(manifest_text))
     return cache_dir
 
 
@@ -593,6 +596,18 @@ def read_manifest(cache_dir: Path) -> dict:
     if not isinstance(manifest, dict):
         raise ScanCacheKeyError(f"corrupt {MANIFEST_JSON} in {cache_dir}: expected JSON object")
     return manifest
+
+
+@contextmanager
+def _checked_manifest(cache_dir: Path, index: TranscriptIndex, bam, scan_config):
+    """Keep the validated manifest and any archives loaded with it in one generation."""
+    # A missing directory is a cache miss. Lock contention is a distinct error and
+    # must reach the caller without triggering a rebuild.
+    cache_dir.stat()
+    with directory_lock(cache_dir, exclusive=False, kind="scan cache"):
+        manifest = read_manifest(cache_dir)
+        _check_manifest(manifest, index, bam, scan_config)
+        yield manifest
 
 
 def check_scan_cache(
@@ -610,10 +625,9 @@ def check_scan_cache(
     the BAM at the recorded path is compared, if it is still there. A caller that holds settings should pass them,
     or a cache scanned under other settings reads as valid.
     """
-    manifest = read_manifest(Path(cache_dir))
-    _check_manifest(manifest, index, bam, scan_config)
-    if parent_dir is not None:
-        check_parent(manifest, read_manifest(parent_dir))
+    with _checked_manifest(Path(cache_dir), index, bam, scan_config) as manifest:
+        if parent_dir is not None:
+            check_parent(manifest, read_manifest(parent_dir))
 
 
 def check_parent(part: dict, parent: dict) -> None:
@@ -738,19 +752,18 @@ def read_scan_cache(
     Pass *scan_config* whenever you have one: without it a cache scanned under other settings loads silently.
     """
     cache_dir = Path(cache_dir)
-    manifest = read_manifest(cache_dir)
-    _check_manifest(manifest, index, bam, scan_config)
-    payload_scalars = manifest["payload_scalars"]
-    if not isinstance(payload_scalars, dict):
-        raise ScanCacheKeyError("cached payload 'payload_scalars' must be a dict")
+    with _checked_manifest(cache_dir, index, bam, scan_config) as manifest:
+        payload_scalars = manifest["payload_scalars"]
+        if not isinstance(payload_scalars, dict):
+            raise ScanCacheKeyError("cached payload 'payload_scalars' must be a dict")
 
-    try:
-        with np.load(cache_dir / PAYLOAD_NPZ) as data:
-            arrays = {name: data[name] for name in data.files}
-        with np.load(cache_dir / STRAND_NPZ) as data:
-            strand = {name: data[name] for name in data.files}
-    except (zipfile.BadZipFile, EOFError, ValueError) as exc:
-        raise ScanCacheKeyError(f"corrupt cache archive in {cache_dir}: {exc}") from exc
+        try:
+            with np.load(cache_dir / PAYLOAD_NPZ) as data:
+                arrays = {name: data[name] for name in data.files}
+            with np.load(cache_dir / STRAND_NPZ) as data:
+                strand = {name: data[name] for name in data.files}
+        except (zipfile.BadZipFile, EOFError, ValueError) as exc:
+            raise ScanCacheKeyError(f"corrupt cache archive in {cache_dir}: {exc}") from exc
     payload = _payload_from_parts(arrays, payload_scalars)
     if payload.graph_hash != manifest["graph_hash"]:
         raise ScanCacheKeyError(

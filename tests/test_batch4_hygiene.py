@@ -93,7 +93,7 @@ class TestScanCacheAtomicWrites:
         self, scanned_fixture, tmp_path, monkeypatch
     ):
         """`payload.npz` and `strand.npz` must be published via `publish` before `manifest.json`
-        (the completion marker), leaving only the three canonical files behind."""
+        (the completion marker), leaving the three data files and their persistent lock."""
         index, bam, scan, payload, strand_model = scanned_fixture
         cache_dir = tmp_path / "ordered"
         published: list[str] = []
@@ -115,8 +115,10 @@ class TestScanCacheAtomicWrites:
 
         assert published == [PAYLOAD_NPZ, STRAND_NPZ, MANIFEST_JSON]
         assert sorted(p.name for p in cache_dir.iterdir()) == sorted(
-            [MANIFEST_JSON, PAYLOAD_NPZ, STRAND_NPZ]
+            [MANIFEST_JSON, PAYLOAD_NPZ, STRAND_NPZ, ".rigel.lock"]
         )
+        lock = cache_dir / ".rigel.lock"
+        assert lock.is_file() and not lock.is_symlink() and lock.stat().st_size == 0
 
     @pytest.mark.parametrize("fail_target", [PAYLOAD_NPZ, STRAND_NPZ, MANIFEST_JSON])
     def test_failed_mid_write_retires_manifest_and_leaves_no_tmp_siblings(
@@ -234,6 +236,8 @@ class TestScanCacheAtomicWrites:
             scan_config=scan,
         )
         prior_payload = (cache_dir / PAYLOAD_NPZ).read_bytes()
+        lock = cache_dir / ".rigel.lock"
+        original_lock = lock.stat()
         seen_types: list[bool] = []
 
         def crashing_savez(file_obj, **kwargs):
@@ -254,7 +258,10 @@ class TestScanCacheAtomicWrites:
 
         assert seen_types == [True]
         assert (cache_dir / PAYLOAD_NPZ).read_bytes() == prior_payload
-        assert sorted(p.name for p in cache_dir.iterdir()) == sorted([PAYLOAD_NPZ, STRAND_NPZ])
+        assert sorted(p.name for p in cache_dir.iterdir()) == sorted(
+            [PAYLOAD_NPZ, STRAND_NPZ, ".rigel.lock"]
+        )
+        assert lock.stat().st_ino == original_lock.st_ino
 
 
 # ── scan cache payload validation ────────────────────────────────────────────────────────────────

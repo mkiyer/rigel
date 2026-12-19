@@ -1035,3 +1035,82 @@ def test_changed_gene_assignment_invalidates_a_scan(scanned, tmp_path, monkeypat
     monkeypatch.setattr(index, "t_to_g_arr", assignment)
     with pytest.raises(ScanCacheKeyError, match="resolver"):
         read_scan_cache(cache, index)
+
+
+class TestConcurrentScanCacheAccess:
+    def test_reader_keeps_one_generation_after_manifest_check(self, scanned, tmp_path, monkeypatch):
+        """Pause at the last check before array loads and try replacing the strand archive."""
+        from rigel._locking import LockError
+
+        index, bam, scan, payload, model = scanned
+        cache, _ = round_trip(scanned, tmp_path)
+        other = dataclasses.replace(model, exonic=dataclasses.replace(model.exonic, pos_pos=9999))
+        check = scan_cache._check_manifest
+        attempted = []
+
+        def overwrite():
+            write_scan_cache(
+                cache, payload=payload, strand_model=other, index=index, bam=bam, scan_config=scan
+            )
+
+        def after_check(*args):
+            check(*args)
+            try:
+                overwrite()
+            except LockError:
+                attempted.append("busy")
+            else:
+                attempted.append("replaced")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(scan_cache, "_check_manifest", after_check)
+            read = read_scan_cache(cache, index, scan)
+        assert read.strand_model.exonic == model.exonic
+        assert attempted == ["busy"]
+        overwrite()
+        assert read_scan_cache(cache, index, scan).strand_model.exonic == other.exonic
+
+    def test_partial_publication_excludes_readers_and_writers(self, scanned, tmp_path, monkeypatch):
+        """While one archive is new and the other is old, all competing operations must fail fast."""
+        from rigel._locking import LockError
+
+        index, bam, scan, payload, model = scanned
+        cache, _ = round_trip(scanned, tmp_path)
+        save = scan_cache._savez_atomic
+        checks = []
+
+        def rewrite():
+            write_scan_cache(
+                cache, payload=payload, strand_model=model, index=index, bam=bam, scan_config=scan
+            )
+
+        def after_archive(path, arrays):
+            save(path, arrays)
+            if path.name == scan_cache.PAYLOAD_NPZ:
+                monkeypatch.setattr(scan_cache, "_savez_atomic", save)
+                with pytest.raises(LockError, match="already locked"):
+                    rewrite()
+                with pytest.raises(LockError, match="already locked"):
+                    read_scan_cache(cache, index)
+                with pytest.raises(LockError, match="already locked"):
+                    check_scan_cache(cache, index)
+                checks.append(path.name)
+
+        monkeypatch.setattr(scan_cache, "_savez_atomic", after_archive)
+        rewrite()
+        assert checks == [scan_cache.PAYLOAD_NPZ]
+        read_scan_cache(cache, index, scan)
+
+    def test_nested_readers_and_a_missing_cache(self, scanned, tmp_path):
+        from rigel._locking import directory_lock
+
+        index = scanned[0]
+        missing = tmp_path / "absent"
+        for read in (check_scan_cache, read_scan_cache):
+            with pytest.raises(FileNotFoundError):
+                read(missing, index)
+            assert not missing.exists()
+        cache, _ = round_trip(scanned, tmp_path)
+        with directory_lock(cache, exclusive=False, kind="scan cache"):
+            check_scan_cache(cache, index)
+            read_scan_cache(cache, index)

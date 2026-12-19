@@ -82,6 +82,16 @@ the transcript-to-gene assignments. A different binary can invalidate a cache ev
 Rigel version. Regenerate earlier whole scans, origin partitions and slot certificates together.
 Use `--force` for changes to Python fragment selection outside the key.
 
+Each scan cache and each origin partition keeps its own `.rigel.lock`. Readers hold
+a shared lock from the manifest check until both array archives are in memory.
+A writer holds the exclusive lock while replacing the three files. Leave the lock in
+place after a failure. Contention stops the operation immediately. Keep archived
+directories without a writable lock immutable, and avoid concurrent updates from
+older tools that ignore the lock. Finish all partitions before certifying their sum.
+On shared mounts, require cross-host locking and close-to-open consistency. Test
+with two clients, including a reader that first observed an absent manifest before
+a writer completed a retry. It must immediately see the newly published scan.
+
 Readers compare a panel's current BAM when present. Every partition must match its parent scan
 even if the panel has been archived without BAMs. An offline check can verify consistency between
 manifests but cannot validate the original bytes. For comparisons across builds, keep separate

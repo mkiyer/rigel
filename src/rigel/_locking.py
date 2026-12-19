@@ -55,6 +55,16 @@ def _identity(st: os.stat_result, path: Path, kind: str) -> tuple[int, int]:
     return st.st_dev, st.st_ino
 
 
+def _refresh(directory: Path) -> None:
+    """Revalidate names after handover on NFS clients with close-to-open consistency.
+
+    A cached negative lookup can hide the previous owner's new completion marker.
+    A stat on the directory can itself be cached. Open the directory without
+    enumerating entries or touching the lock file descriptor.
+    """
+    os.close(os.open(directory, os.O_RDONLY | os.O_DIRECTORY))
+
+
 def _acquire(path: Path, kind: str, exclusive: bool, marker: str | None) -> _Lease | None:
     """Called under _guard. Never reopen an inode already held by this process."""
     busy = f"{kind} directory {path.parent} is already locked by an active rigel operation"
@@ -102,6 +112,7 @@ def _acquire(path: Path, kind: str, exclusive: bool, marker: str | None) -> _Lea
                     "Use a filesystem with cross-host file locking enabled."
                 ) from exc
             raise
+        _refresh(path.parent)
         if key != _identity(path.lstat(), path, kind):
             raise LockError(f"{kind} lock {path} was replaced during acquisition")
         lease = _Lease(key, fd, exclusive)
@@ -117,6 +128,8 @@ def directory_lock(directory: Path, *, exclusive: bool, kind: str, marker: str |
     """Try once. Hold the mutex only during lookup, acquisition and final close."""
     path = directory / LOCK
     try:
+        # The persistent lock itself may be new on another client.
+        _refresh(directory)
         with _guard:
             lease = _acquire(path, kind, exclusive, marker)
     except LockError:
