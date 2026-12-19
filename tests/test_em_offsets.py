@@ -474,6 +474,88 @@ def test_scatter_and_partition_offset_refusals():
         scatter_units_f32(u_vals, [np.array([-1], dtype=np.int32)], 1)
 
 
+@pytest.mark.parametrize(
+    ("units", "offsets"),
+    [
+        ([0, 1], [0, 1, 5]),  # two rows write the same destination
+        ([0, 1], [0, 3, 6]),  # a hole between rows
+        ([0, 1], [1, 3, 6]),  # nonzero origin
+        ([0, 1], [0, 2, 6]),  # unused tail
+        ([0, 2], [0, 2, 3]),  # a nonempty destination for an empty row
+        ([], [1]),
+        ([0], [0, np.iinfo(np.int64).max]),
+    ],
+)
+def test_candidate_destinations_are_an_exact_partition(units, offsets):
+    src = np.arange(5, dtype=np.float32)
+    spans = np.array([0, 2, 5, 5], dtype=np.int64)
+    with pytest.raises(ValueError, match="destination partition offset"):
+        scatter_candidates_f32(
+            src, spans, [np.array(units, dtype=np.int64)], [np.array(offsets, dtype=np.int64)], 1
+        )
+
+
+def test_candidate_gather_preserves_repeated_and_empty_rows():
+    src = np.arange(5, dtype=np.float32)
+    spans = np.array([0, 2, 5, 5], dtype=np.int64)
+    units = [np.array([1, 2, 0, 1], dtype=np.int32), np.empty(0, dtype=np.int64)]
+    offsets = build_partition_offsets(spans, units, 2)
+    gathered = scatter_candidates_f32(src, spans, units, offsets, 2)
+    np.testing.assert_array_equal(offsets[0], [0, 3, 3, 5, 8])
+    np.testing.assert_array_equal(gathered[0], [2, 3, 4, 0, 1, 2, 3, 4])
+    np.testing.assert_array_equal(gathered[1], np.empty(0, dtype=np.float32))
+
+
+@pytest.mark.parametrize("dtype", [np.int32, np.int64])
+def test_parallel_partition_keeps_whole_rows_and_empty_ranges(dtype):
+    # Ragged candidate lists cross all the thread boundaries. Test an uneven
+    # division, repeated units, a run of empty rows and a second large locus.
+    n = 4 * 32768 + 3
+    width = np.arange(n, dtype=np.int64) % 6
+    width[: n // 3] = 0
+    width[-1] = 9001
+    offsets = np.r_[0, width.cumsum()]
+    values = np.arange(offsets[-1], dtype=np.float32)
+    units = np.arange(n, dtype=dtype)
+    tail = units[::-1].copy()
+    tail[-1] = n - 1
+    groups = [units[:1], units, tail, units[:0]]
+    local = build_partition_offsets(offsets, groups, len(groups))
+    scores = units.astype(np.float32)
+    expected = scatter_candidates_f32(values, offsets, groups, local, len(groups))
+    np.testing.assert_array_equal(expected[1], values)
+    for threads in (2, 3, 4):
+        out = scatter_candidates_f32(values, offsets, groups, local, len(groups), n_threads=threads)
+        single = scatter_units_f32(scores, groups, len(groups), n_threads=threads)
+        for i, group in enumerate(groups):
+            np.testing.assert_array_equal(out[i], expected[i])
+            np.testing.assert_array_equal(single[i], scores[group])
+
+
+def test_parallel_scatter_joins_before_propagating_bad_rows():
+    n = 3 * 32768 + 1
+    offsets = np.arange(n + 1, dtype=np.int64)
+    units = [np.arange(n, dtype=np.int32)]
+    values = np.arange(n, dtype=np.float32)
+    with pytest.raises(ValueError, match="n_threads"):
+        scatter_units_f32(values, units, 1, n_threads=-1)
+    with pytest.raises(ValueError, match="n_threads"):
+        scatter_candidates_f32(values, offsets, units, [offsets], 1, n_threads=-1)
+    for cut in (n // 3, 2 * n // 3, n - 1):
+        broken = offsets.copy()
+        broken[cut] = np.iinfo(np.int64).min
+        with pytest.raises(ValueError, match="destination partition offset"):
+            scatter_candidates_f32(values, offsets, units, [broken], 1, n_threads=3)
+    units[0][-1] = n
+    with pytest.raises(ValueError, match="unit index"):
+        scatter_units_f32(values, units, 1, n_threads=3)
+    with pytest.raises(ValueError, match="unit index"):
+        scatter_candidates_f32(values, offsets, units, [offsets], 1, n_threads=3)
+    units[0][-1] = n - 1
+    out = scatter_candidates_f32(values, offsets, units, [offsets], 1, n_threads=3)
+    np.testing.assert_array_equal(out[0], values)
+
+
 def test_batch_em_empty_offsets_and_shape_refusals():
     """batch_locus_em_partitioned refuses 0-length offsets and per-transcript axis mismatches cleanly."""
     empty_part = em_partition(

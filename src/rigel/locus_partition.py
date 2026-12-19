@@ -21,6 +21,8 @@ from .scored_fragments import LocusPartition, ScoredFragments
 def partition_and_free(
     em_data: ScoredFragments,
     multi_loci: list,
+    *,
+    n_threads: int = 1,
 ) -> dict[int, LocusPartition]:
     """Scatter the global CSR into per-locus partitions, freeing each global array once scattered.
 
@@ -30,6 +32,8 @@ def partition_and_free(
         Global CSR arrays. All data arrays are set to None after scatter.
     multi_loci : list[MultiLocus]
         MultiLocus objects with ``unit_indices`` arrays.
+    n_threads : int
+        Thread budget for copying large loci within a column, as for the EM.
 
     Returns
     -------
@@ -54,7 +58,7 @@ def partition_and_free(
     for attr, scatter_fn in CAND_ARRAYS:
         global_arr = getattr(em_data, attr)
         cand_results[attr] = scatter_fn(
-            global_arr, em_data.offsets, locus_units, offsets_list, n_loci
+            global_arr, em_data.offsets, locus_units, offsets_list, n_loci, n_threads
         )
         setattr(em_data, attr, None)
         del global_arr
@@ -80,7 +84,7 @@ def partition_and_free(
             continue
         if global_arr.dtype in (np.bool_, np.int8):
             global_arr = global_arr.view(np.uint8)
-        unit_results[attr] = scatter_fn(global_arr, locus_units, n_loci)
+        unit_results[attr] = scatter_fn(global_arr, locus_units, n_loci, n_threads)
         setattr(em_data, attr, None)
         del global_arr
 

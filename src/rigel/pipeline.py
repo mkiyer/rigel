@@ -1093,7 +1093,7 @@ def quant_from_buffer(
         em_data.frag_ids = None
 
     priors = assemble_priors(calibration, region_arrays, multi_loci)
-    partitions = partition_and_free(em_data, multi_loci)
+    partitions = partition_and_free(em_data, multi_loci, n_threads=em_config.n_threads)
     if controls is not None:
         controls.exclude_gdna(multi_loci, partitions)
     # Scatter has consumed every locus's global unit_indices; drop them before peak EM memory.

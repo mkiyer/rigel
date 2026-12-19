@@ -493,9 +493,10 @@ def test_pipeline_with_and_without_annotated_bam_are_bit_identical(
 
         real_partition = lp_mod.partition_and_free
 
-        def _spy_partition(em_data, multi_loci):
+        def _spy_partition(em_data, multi_loci, *, n_threads):
+            assert n_threads == 2
             seen_inputs.append((em_data.frag_ids is None, em_data.frag_class is None))
-            return real_partition(em_data, multi_loci)
+            return real_partition(em_data, multi_loci, n_threads=n_threads)
 
         monkeypatch.setattr(lp_mod, "partition_and_free", _spy_partition)
 

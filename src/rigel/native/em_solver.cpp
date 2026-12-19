@@ -783,20 +783,20 @@ NB_MODULE(_em_impl, m) {
     m.def("build_partition_offsets", &build_partition_offsets, nb::arg("g_offsets"), nb::arg("locus_units"),
           nb::arg("n_loci"), "Build per-locus CSR offsets from global offsets and locus unit lists.");
     m.def("scatter_candidates_f32", &scatter_candidates<float>, nb::arg("global_arr"), nb::arg("g_offsets"),
-          nb::arg("locus_units"), nb::arg("partition_offsets"), nb::arg("n_loci"),
+          nb::arg("locus_units"), nb::arg("partition_offsets"), nb::arg("n_loci"), nb::arg("n_threads") = 1,
           "Scatter per-candidate float32 array into per-locus arrays.");
     m.def("scatter_candidates_i32", &scatter_candidates<int32_t>, nb::arg("global_arr"), nb::arg("g_offsets"),
-          nb::arg("locus_units"), nb::arg("partition_offsets"), nb::arg("n_loci"),
+          nb::arg("locus_units"), nb::arg("partition_offsets"), nb::arg("n_loci"), nb::arg("n_threads") = 1,
           "Scatter per-candidate int32 array into per-locus arrays.");
     m.def("scatter_candidates_u8", &scatter_candidates<uint8_t>, nb::arg("global_arr"), nb::arg("g_offsets"),
-          nb::arg("locus_units"), nb::arg("partition_offsets"), nb::arg("n_loci"),
+          nb::arg("locus_units"), nb::arg("partition_offsets"), nb::arg("n_loci"), nb::arg("n_threads") = 1,
           "Scatter per-candidate uint8 array into per-locus arrays.");
-    m.def("scatter_units_f32", &scatter_units<float>, nb::arg("global_arr"), nb::arg("locus_units"), nb::arg("n_loci"),
-          "Scatter per-unit float32 array into per-locus arrays.");
+    m.def("scatter_units_f32", &scatter_units<float>, nb::arg("global_arr"), nb::arg("locus_units"),
+          nb::arg("n_loci"), nb::arg("n_threads") = 1, "Scatter per-unit float32 array into per-locus arrays.");
     m.def("scatter_units_u8", &scatter_units<uint8_t>, nb::arg("global_arr"), nb::arg("locus_units"),
-          nb::arg("n_loci"), "Scatter per-unit uint8 array into per-locus arrays.");
+          nb::arg("n_loci"), nb::arg("n_threads") = 1, "Scatter per-unit uint8 array into per-locus arrays.");
     m.def("scatter_units_i64", &scatter_units<int64_t>, nb::arg("global_arr"), nb::arg("locus_units"),
-          nb::arg("n_loci"), "Scatter per-unit int64 array into per-locus arrays.");
+          nb::arg("n_loci"), nb::arg("n_threads") = 1, "Scatter per-unit int64 array into per-locus arrays.");
 
     m.def("batch_locus_em_partitioned", &batch_locus_em_partitioned,
           nb::arg("partitions"),
