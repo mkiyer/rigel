@@ -69,10 +69,12 @@ void psi_cube(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, double
 // (unconverged_rows, max_splits_used) under `max_splits` (defaults to GK_MAX_SPLITS).
 nb::tuple psi_tilt_stats(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, double kappa, Vec lam,
                          IdxVec cube_slot, Mat cube_pos, BoolVec cube_has_pos, Mat cube_neg, BoolVec cube_has_neg,
-                         Vec cube_u, Vec cube_total, Vec cube_opportunity, Vec cube_rho, int n_tilt, int max_splits) {
+                         Vec cube_u, Vec cube_total, Vec cube_opportunity, Vec cube_rho, int n_tilt, int max_splits,
+                         bool details) {
     const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, kappa, lam, nb::none(), nb::none(), cube_slot, cube_pos,
                        cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total, cube_opportunity, cube_rho, n_tilt);
     P::JointTiltScratch W;
+    nb::list rows;
     const int K = in.K();
     for (int i = 0; i < in.slots(); ++i) {
         const P::SlotInputs s = in.slot(i);
@@ -81,9 +83,13 @@ nb::tuple psi_tilt_stats(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_
         if (!std::isfinite(log_sr) || !P::prep_delivered_slot(*s.row, W)) continue;
         const double n = s.u_pos + s.u_neg;
         for (int k = 0; k < K; ++k) {
-            P::gk7_integrate(in.grid, s, n, k, log_sr, W, max_splits);
+            const auto r = P::gk7_integrate(in.grid, s, n, k, log_sr, W, max_splits);
+            if (details) {
+                rows.append(nb::make_tuple(i, k, r.converged, r.splits_used, r.peak, r.mass, r.m_pos, r.m_neg));
+            }
         }
     }
+    if (details) return nb::make_tuple(W.unconverged_rows, W.max_splits_used, rows);
     return nb::make_tuple(W.unconverged_rows, W.max_splits_used);
 }
 
@@ -501,8 +507,8 @@ void rigel::bind_testing(nb::module_ t) {
           nb::arg("allow_neg"), nb::arg("kappa"), nb::arg("lam"), nb::arg("cube_slot"), nb::arg("cube_pos"),
           nb::arg("cube_has_pos"), nb::arg("cube_neg"), nb::arg("cube_has_neg"), nb::arg("cube_u"),
           nb::arg("cube_total"), nb::arg("cube_opportunity"), nb::arg("cube_rho"), nb::arg("n_tilt"),
-          nb::arg("max_splits") = P::GK_MAX_SPLITS,
-          "Return (unconverged_rows, max_splits_used) for gk7_integrate over delivered AMBIG rows.");
+          nb::arg("max_splits") = P::GK_MAX_SPLITS, nb::arg("details") = false,
+          "Return unconverged rows and maximum splits. With details, also return per-row tilt integrals.");
     t.def("dc_upper_bound", &P::dc_upper_bound, nb::arg("left_half"), nb::arg("xa"), nb::arg("xb"), nb::arg("Sa"),
           nb::arg("psa"), nb::arg("pba"), nb::arg("Sb"), nb::arg("psb"), nb::arg("pbb"), nb::arg("ss"), nb::arg("sb"),
           nb::arg("has_strand"), nb::arg("u_pos"), nb::arg("n"), nb::arg("a"),

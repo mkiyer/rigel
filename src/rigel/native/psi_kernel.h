@@ -384,6 +384,41 @@ struct KnotSeg {
     bool left_half;          // true: τ = x² − 1 (1+τ = x²); false: τ = 1 − x² (1−τ = x²)
 };
 
+// Reserve one eighth of the requested tolerance for rounding each logarithmic
+// displacement. Beyond this slope a one-ulp argument error alone can spend it.
+constexpr double STEEP_SLOPE = GK_RTOL / (8.0 * std::numeric_limits<double>::epsilon());
+
+inline bool steep_profile(const KnotSeg& s) {
+    return std::abs(s.ss) > STEEP_SLOPE || std::abs(s.sb) > STEEP_SLOPE;
+}
+
+// Anchor each log profile at its higher endpoint, keeping distances da = x-a and
+// db = b-x separately. Forming a rounded x first can erase a whole Kronrod offset.
+// For the large side, (2-(x+d)^2)/(2-x^2) = 1 - d*(2*x+d)/(2-x^2).
+struct ProfileValues {
+    double small, big;
+};
+
+inline ProfileValues from_endpoints(const KnotSeg& s, double da, double db) {
+    ProfileValues p{s.as, s.ab};
+    if (s.ss > 0.0) {
+        p.small = s.psb + s.ss * std::log1p(-db / s.b);
+    } else if (s.ss < 0.0) {
+        p.small = s.a > 0.0 ? s.psa + s.ss * std::log1p(da / s.a) : s.as + s.ss * std::log(da);
+    }
+    if (s.sb != 0.0) {
+        const double x = s.sb > 0.0 ? s.a : s.b;
+        const double d = s.sb > 0.0 ? da : -db;
+        const double ref = s.sb > 0.0 ? s.pba : s.pbb;
+        p.big = ref + s.sb * std::log1p(-d * (2.0 * x + d) / (2.0 - x * x));
+    }
+    return p;
+}
+
+inline double kronrod_offset(int i) {
+    return i < 3 ? -GK7_X[i] : (i > 3 ? GK7_X[6 - i] : 0.0);
+}
+
 struct GKPanel {
     KnotSeg seg;
     double peak;     // max evaluated J on [a, b] (real achieved value, never inflated by a loose ub)
@@ -739,7 +774,8 @@ inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, int 
                     psb = adv_s ? sp[js + 1] : NEG_INF;
                 } else {
                     const double sl = sslopes[js];
-                    as = sp[js] + sl * (c_k - row.u[js]);
+                    const int anchor = sl > 0.5 * STEEP_SLOPE ? js + 1 : js;
+                    as = sp[anchor] + sl * (c_k - row.u[anchor]);
                     ss = 2.0 * sl;
                     psb = adv_s ? sp[js + 1] : (as + ss * std::log(xb));
                     if (!std::isfinite(psa)) psa = (xa > 0.0) ? (as + ss * std::log(xa)) : sp[js];
@@ -758,7 +794,8 @@ inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, int 
                     pbb = adv_b ? bp[jb] : NEG_INF;
                 } else {
                     const double sl = bslopes[jb];
-                    ab = bp[jb] + sl * (c_k - row.u[jb]);
+                    const int anchor = sl > STEEP_SLOPE ? jb + 1 : jb;
+                    ab = bp[anchor] + sl * (c_k - row.u[anchor]);
                     sb = sl;
                     pbb = adv_b ? bp[jb] : (ab + sb * std::log(2.0 - xb * xb));
                     if (!std::isfinite(pba)) pba = ab + sb * std::log(2.0 - xa * xa);
@@ -799,31 +836,43 @@ inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, int 
         const double mid2 = mid * mid, rem_mid = 2.0 - mid2;
 
         double xs[7], Js[7];
-        xs[3] = mid;
-        Js[3] = eval_strand(seg.left_half, mid2) + c0 +
-                (seg.ss != 0.0 ? seg.ss * std::log(mid) : 0.0) +
-                (seg.sb != 0.0 ? seg.sb * std::log(rem_mid) : 0.0);
-        double node_max = Js[3];
-        for (int i = 0; i < 3; ++i) {
-            const double dx = half * GK7_X[i];
-            const double xm = mid - dx, xp = mid + dx;
-            const double x1_2 = xm * xm, x2_2 = xp * xp;
-            double J1 = eval_strand(seg.left_half, x1_2) + c0;
-            double J2 = eval_strand(seg.left_half, x2_2) + c0;
-            if (seg.ss != 0.0) {
-                J1 += seg.ss * std::log(xm);
-                J2 += seg.ss * std::log(xp);
+        double node_max;
+        if (steep_profile(seg)) {
+            node_max = NEG_INF;
+            for (int i = 0; i < 7; ++i) {
+                const double off = kronrod_offset(i);
+                const auto p = from_endpoints(seg, half * (1.0 + off), half * (1.0 - off));
+                xs[i] = mid + half * off;
+                Js[i] = eval_strand(seg.left_half, xs[i] * xs[i]) + p.small + p.big;
+                node_max = std::max(node_max, Js[i]);
             }
-            if (seg.sb != 0.0) {
-                J1 += seg.sb * std::log(2.0 - x1_2);
-                J2 += seg.sb * std::log(2.0 - x2_2);
+        } else {
+            xs[3] = mid;
+            Js[3] = eval_strand(seg.left_half, mid2) + c0 +
+                    (seg.ss != 0.0 ? seg.ss * std::log(mid) : 0.0) +
+                    (seg.sb != 0.0 ? seg.sb * std::log(rem_mid) : 0.0);
+            node_max = Js[3];
+            for (int i = 0; i < 3; ++i) {
+                const double dx = half * GK7_X[i];
+                const double xm = mid - dx, xp = mid + dx;
+                const double x1_2 = xm * xm, x2_2 = xp * xp;
+                double J1 = eval_strand(seg.left_half, x1_2) + c0;
+                double J2 = eval_strand(seg.left_half, x2_2) + c0;
+                if (seg.ss != 0.0) {
+                    J1 += seg.ss * std::log(xm);
+                    J2 += seg.ss * std::log(xp);
+                }
+                if (seg.sb != 0.0) {
+                    J1 += seg.sb * std::log(2.0 - x1_2);
+                    J2 += seg.sb * std::log(2.0 - x2_2);
+                }
+                xs[i] = xm;
+                Js[i] = J1;
+                xs[6 - i] = xp;
+                Js[6 - i] = J2;
+                if (J1 > node_max) node_max = J1;
+                if (J2 > node_max) node_max = J2;
             }
-            xs[i] = xm;
-            Js[i] = J1;
-            xs[6 - i] = xp;
-            Js[6 - i] = J2;
-            if (J1 > node_max) node_max = J1;
-            if (J2 > node_max) node_max = J2;
         }
 
         double kz = 0.0, gz = 0.0, ks = 0.0, gs = 0.0;
@@ -908,12 +957,21 @@ inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, int 
         size_t worst = W.panels.size();
         double worst_score = 0.0;
         bool any_peak_gap = false;
+        // A peak gap on an unsplittable panel still prevents convergence.
+        // When the entire log integral is far from zero, even the spacing of
+        // representable log values can exceed the error target (or the gap).
+        const double resolution = eps * std::abs(J_ref);
+        bool blocked_peak = false;
+
         const bool need_err = !(z_tot > 0.0 && ez_tot <= GK_RTOL * z_tot && ep_tot <= GK_RTOL * mp_scale &&
                                 en_tot <= GK_RTOL * mn_scale);
         for (size_t i = 0; i < W.panels.size(); ++i) {
             const auto& p = W.panels[i];
-            if (p.seg.b - p.seg.a <= MIN_PANEL_ULP * eps * std::max(1.0, p.seg.b)) continue;
             const bool live_gap = p.peak_gap && p.seg.ub >= J_lb - T_NATS;
+            if (p.seg.b - p.seg.a <= MIN_PANEL_ULP * eps || (live_gap && p.seg.ub - p.peak <= resolution)) {
+                blocked_peak |= live_gap;
+                continue;
+            }
             if (live_gap) {
                 const double score = p.seg.ub;
                 if (!any_peak_gap || score > worst_score) {
@@ -935,9 +993,16 @@ inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, int 
                 }
             }
         }
-        if (!any_peak_gap && !need_err) {
-            converged = true;
-            break;
+        if (!any_peak_gap) {
+            if (blocked_peak) break;
+            if (!need_err) {
+                converged = resolution < GK_RTOL;
+                break;
+            }
+            // Further refinement below the log-value resolution cannot
+            // establish the requested tolerance. Return the best estimate.
+            if (resolution >= GK_RTOL && ez_tot <= resolution * z_scale &&
+                ep_tot <= resolution * mp_scale && en_tot <= resolution * mn_scale) break;
         }
         // If either the split cap or the machine-epsilon panel width floor (worst == W.panels.size()) stops
         // refinement before reaching GK_RTOL, the row returns its best accumulated G3-K7 (peak, mass, m_pos, m_neg)
@@ -949,8 +1014,14 @@ inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, int 
         const double xm = 0.5 * (seg.a + seg.b);
         const double xm2 = xm * xm;
         const double Sm = eval_strand(seg.left_half, xm2);
-        const double psm = seg.ss != 0.0 ? (seg.as + seg.ss * std::log(xm)) : seg.as;
-        const double pbm = seg.sb != 0.0 ? (seg.ab + seg.sb * std::log(2.0 - xm2)) : seg.ab;
+        ProfileValues mid_profile;
+        if (steep_profile(seg)) {
+            mid_profile = from_endpoints(seg, xm - seg.a, seg.b - xm);
+        } else {
+            mid_profile.small = seg.ss != 0.0 ? (seg.as + seg.ss * std::log(xm)) : seg.as;
+            mid_profile.big = seg.sb != 0.0 ? (seg.ab + seg.sb * std::log(2.0 - xm2)) : seg.ab;
+        }
+        const auto [psm, pbm] = mid_profile;
         const double Jm = Sm + psm + pbm;
         if (Jm > J_lb) J_lb = Jm;
         const KnotSeg sl{seg.a, xm, seg.Sa, seg.psa, seg.pba, Sm, psm, pbm,
@@ -1014,6 +1085,7 @@ inline void joint_tilt_row(const Grid& g, const SlotInputs& s, double n, int k,
 
     // Collect the 7 Kronrod nodes (ascending in τ) across every live accepted panel.
     W.nodes.clear();
+    bool steep = false;
     for (const auto& p : W.panels) {
         if (p.peak < gk.peak - T_NATS) continue;
         const KnotSeg& seg = p.seg;
@@ -1021,14 +1093,22 @@ inline void joint_tilt_row(const Grid& g, const SlotInputs& s, double n, int k,
         const double pre = TWO_OVER_PI * half;
         for (int idx = 0; idx < 7; ++idx) {
             const int ord = seg.left_half ? idx : (6 - idx);
-            const double off = ord < 3 ? -GK7_X[ord] : (ord > 3 ? GK7_X[6 - ord] : 0.0);
+            const double off = kronrod_offset(ord);
             const double w_k = ord <= 3 ? GK7_WK[ord] : GK7_WK[6 - ord];
             const double x = mid + half * off;
             const double x2 = x * x;
             const double tv = std::clamp(seg.left_half ? (x2 - 1.0) : (1.0 - x2), -1.0, 1.0);
-            double jv = (has_strand ? strand_term(s.u_pos, n, 0.5 + a * tv) : s_const) + seg.as + seg.ab;
-            if (seg.ss != 0.0) jv += seg.ss * std::log(x);
-            if (seg.sb != 0.0) jv += seg.sb * std::log(2.0 - x2);
+            const double strand = has_strand ? strand_term(s.u_pos, n, 0.5 + a * tv) : s_const;
+            double jv;
+            if (steep_profile(seg)) {
+                steep = true;
+                const auto v = from_endpoints(seg, half * (1.0 + off), half * (1.0 - off));
+                jv = strand + v.small + v.big;
+            } else {
+                jv = strand + seg.as + seg.ab;
+                if (seg.ss != 0.0) jv += seg.ss * std::log(x);
+                if (seg.sb != 0.0) jv += seg.sb * std::log(2.0 - x2);
+            }
             if (!std::isfinite(jv)) continue;
             W.nodes.push_back({tv, jv, (pre * w_k) / std::sqrt(2.0 - x2)});
         }
@@ -1038,6 +1118,23 @@ inline void joint_tilt_row(const Grid& g, const SlotInputs& s, double n, int k,
         if (W.hard_support) std::fill_n(wk, Kt, NEG_INF);
         return;
     }
+
+    // The diagnostic cube adds the delivered row again at the stored (rounded)
+    // tilt. Subtract that same value when turning exact panel mass into a weight.
+    auto stored_joint = [&](const JointTiltScratch::Node& node) {
+        if (!steep) return node.joint;
+        const auto& row = *s.row;
+        double v = has_strand ? strand_term(s.u_pos, n, 0.5 + a * node.tau) : s_const;
+        for (int sign : {1, -1}) {
+            const double* prof = sign > 0 ? row.pos : row.neg;
+            if (!prof) continue;
+            const double u = g.log_half_f_act[k] + std::log1p(sign * node.tau) + log_sr;
+            const auto& slopes = sign > 0 ? W.slopes_pos : W.slopes_neg;
+            const auto& finite = sign > 0 ? W.finite_pos : W.finite_neg;
+            v += eval_profile_at(u, row.u, prof, slopes, finite, row.knots, W.uniform_u, W.inv_du);
+        }
+        return std::isfinite(v) ? v : node.joint;
+    };
 
     const size_t groups = static_cast<size_t>(Kt / 2);
     if (W.nodes.size() < groups) {
@@ -1086,13 +1183,13 @@ inline void joint_tilt_row(const Grid& g, const SlotInputs& s, double n, int k,
         const double log_mass = peak + std::log(total);
         if (hi->tau == mean || hi->tau == lo->tau) {
             tk[first] = tk[first + 1] = hi->tau;
-            wk[first] = wk[first + 1] = (log_mass - hi->joint) - LOG_2;
+            wk[first] = wk[first + 1] = (log_mass - stored_joint(*hi)) - LOG_2;
         } else {
             const double q = (mean - lo->tau) / (hi->tau - lo->tau);
             tk[first] = lo->tau;
             tk[first + 1] = hi->tau;
-            wk[first] = (log_mass - lo->joint) + std::log1p(-q);
-            wk[first + 1] = (log_mass - hi->joint) + std::log(q);
+            wk[first] = (log_mass - stored_joint(*lo)) + std::log1p(-q);
+            wk[first + 1] = (log_mass - stored_joint(*hi)) + std::log(q);
         }
     }
     if (Kt % 2) {

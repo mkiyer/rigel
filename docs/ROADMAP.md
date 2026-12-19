@@ -336,8 +336,8 @@ Other open items tracked in GitHub Issues
   its own as uncaptured; four borrowing schemes were refused (`DESIGN.md` §7.2), so recovery belongs in the cap fit.
 - **Second-pass multimapper deposits per object (issue #1):** recording deposits per object would remove residual
   uncaptured STAR multimapper inflation without relying on the RNA-share weight.
-- **Platform slope on hostile θ quadrature cliffs (issue #138):** adaptive quadrature runs to its split cap on some hostile
-  cliffs at a platform-dependent slope; flagged unconverged and bounded by the cap.
+- Recheck issue #138 on native Apple Silicon. The development kernel anchors steep profiles at their high endpoints
+  and records nonconvergence at the panel width or log precision limit. Linux tests cover slopes through 10¹⁸.
 
 After 0.8.4, in order:
 

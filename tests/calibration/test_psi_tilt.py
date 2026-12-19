@@ -1449,11 +1449,96 @@ def test_empty_posterior_reads_upper_lattice_endpoint():
     assert float(out.gdna_frac[0]) == pytest.approx(expected_fg, rel=0.0, abs=1e-15)
 
 
-def test_gk7_convergence_tracking_records_split_cap_and_width_floor():
+def _tilt_integrals(grid, rows):
+    return psi_tilt_stats(
+        u_pos=np.array([200.0]),
+        u_neg=np.array([200.0]),
+        allow_pos=np.array([True]),
+        allow_neg=np.array([True]),
+        kappa=0.5,
+        lam=grid,
+        **rows.kernel_args(),
+        n_tilt=TILT_NODES,
+        max_splits=256,
+        details=True,
+    )
+
+
+@pytest.mark.parametrize("slope", [1e11, 1e12, 1e13, 1e14])
+@pytest.mark.parametrize("positive", [True, False])
+def test_steep_tent_integrals_and_compressed_nodes(slope, positive):
+    """An independent limit in log-rate coordinates checks all four interior positions."""
+    grid = np.array([-4.0, -0.5, 0.0, 0.5, 4.0])
+    profile = -slope * abs(grid)
+    profiles = (profile, None) if positive else (None, profile)
+    rows = cube_rows_of({0: (*profiles, 400.0, 100.0, 1.0)}, grid)
+    unresolved, splits, results = _tilt_integrals(grid, rows)
+    # The last row has its maximum below -2.6e11 nats, too large in
+    # magnitude for the requested log tolerance even at one ulp.
+    assert len(results) == 5 and unresolved == 1 and not results[-1][2]
+    assert splits < 128
+    log_mass = []
+    for k, (_, index, converged, _, peak, mass, pos, neg) in enumerate(results[:-1]):
+        assert k == index and converged and mass > 0.0
+        # At u = 0, tau = (exp(lambda)-1)/2 on the positive strand.
+        # The Jacobian dtheta/du equals sqrt((1+tau)/(1-tau)). The
+        # symmetric tent integrates to 2/slope with relative O(slope^-2)
+        # corrections from curvature over the width of this peak.
+        tau = 0.5 * math.expm1(grid[k])
+        jacobian = math.sqrt((1 + tau) / (1 - tau))
+        expected = -400 * math.log(2.0) + math.log(2 * jacobian / (math.pi * slope))
+        log_mass.append(peak + math.log(mass))
+        assert log_mass[-1] == pytest.approx(expected, abs=1e-7)
+        assert (pos if positive else neg) / mass == pytest.approx(1 + tau, abs=1e-10)
+        assert (pos + neg) / mass == pytest.approx(2.0, abs=1e-13)
+
+    psi, _, _, _ = psi_cube(
+        [200.0], [200.0], [True], [True], kappa=0.5, lam=grid, cube_rows=rows, ambig=True
+    )
+    # The same unknown normalizer is subtracted from every delivered cube cell.
+    compressed = lse(psi[0, :-1, :-2], axis=1) - jeffreys_arms(grid[:-1])
+    np.testing.assert_allclose(
+        compressed - compressed[0], np.subtract(log_mass, log_mass[0]), rtol=0, atol=1e-7
+    )
+
+
+def test_asymmetric_tent_close_to_tilt_endpoint():
+    """Check the rapidly changing arcsine Jacobian near +1 by direct integration in log rate."""
+    # At lambda = 0 and total/opportunity = 4, u = log(1+tau). This
+    # peak is close enough to log(2) that a constant Jacobian would fail.
+    gap = 1e-7
+    center = math.log(2.0) - gap
+    grid = np.array([-4.0, -0.5, 0.0, center, 4.0])
+    lower, upper = 4e10, 1e10
+    profile = np.minimum(lower * (grid - center), upper * (center - grid))
+    rows = cube_rows_of({0: (profile, None, 400.0, 100.0, 1.0)}, grid)
+    _, _, results = _tilt_integrals(grid, rows)
+    _, _, ok, _, peak, mass, *_ = results[2]
+    assert ok
+
+    def integrand(y):
+        scale = lower if y < 0.0 else upper
+        return math.exp(-abs(y)) / (scale * math.sqrt(math.expm1(gap - y / scale)))
+
+    reference, _ = quad(integrand, -50.0, 50.0, epsabs=0.0, epsrel=1e-10, points=[0.0])
+    expected = -400 * math.log(2.0) + math.log(reference / math.pi)
+    assert peak + math.log(mass) == pytest.approx(expected, abs=1e-7)
+
+
+@pytest.mark.parametrize("slope", [1e15, 1e16, 1e17, 1e18])
+def test_tilt_precision_floor_terminates_without_claiming_convergence(slope):
+    grid = np.array([-4.0, -0.5, 0.0, 0.5, 4.0])
+    rows = cube_rows_of({0: (-slope * abs(grid), None, 400.0, 100.0, 1.0)}, grid)
+    unresolved, splits, results = _tilt_integrals(grid, rows)
+    assert unresolved > 0 and not results[-1][2]
+    assert splits < 256
+    for _, _, _, _, peak, mass, *_ in results:
+        assert math.isfinite(peak) and mass > 0.0
+
+
+def test_gk7_convergence_tracking_records_split_cap():
     """gk7_integrate must converge (unconverged_rows == 0) on ultra-steep slope-1e9 cliffs and
-    cubic interior peaks under GK_MAX_SPLITS, and must explicitly record unconverged_rows > 0
-    both when the split cap is exhausted and when a hostile feature hits the machine-epsilon
-    panel width floor."""
+    cubic interior peaks under GK_MAX_SPLITS and explicitly report a split cap."""
     # 1. Ultra-steep slope-1e9 tent peak (unstranded)
     grid_cliff = np.array([-4.0, -0.5, 0.0, 0.5, 4.0], dtype=np.float64)
     p_cliff = -1.0e9 * np.abs(grid_cliff)
@@ -1486,28 +1571,7 @@ def test_gk7_convergence_tracking_records_split_cap_and_width_floor():
     assert unconv_capped > 0
     assert max_splits_capped == 2
 
-    # 2. Sub-ULP hostile cliff (slope 1e15): hits the MIN_PANEL_ULP * eps width floor before
-    # converging and must also increment unconverged_rows rather than stopping silently. At
-    # 1e15 the floor stops refinement at the same split count on x86-64 and arm64; at some
-    # steeper slopes refinement runs to the split cap instead, at a slope that differs by
-    # platform, and is still recorded as unconverged by the cap case above.
-    p_hostile = -1.0e15 * np.abs(grid_cliff)
-    rows_hostile = cube_rows_of({0: (p_hostile, None, 400.0, 100.0, 1.0)}, grid_cliff)
-    unconv_floor, max_splits_floor = psi_tilt_stats(
-        u_pos=np.array([200.0]),
-        u_neg=np.array([200.0]),
-        allow_pos=np.array([True]),
-        allow_neg=np.array([True]),
-        kappa=0.50,
-        lam=grid_cliff,
-        **rows_hostile.kernel_args(),
-        n_tilt=TILT_NODES,
-        max_splits=256,
-    )
-    assert unconv_floor > 0
-    assert max_splits_floor < 256
-
-    # 3. Cubic interior maximum (bp = -10, bm = -2000, kappa = 1.0)
+    # 2. Cubic interior maximum (bp = -10, bm = -2000, kappa = 1.0)
     u_edge = math.log(0.15)
     grid_cubic = np.array([-4.0, u_edge, 0.0, 2.0, 4.0], dtype=np.float64)
     prof_pos = -10.0 * grid_cubic
