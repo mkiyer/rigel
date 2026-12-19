@@ -1114,3 +1114,31 @@ class TestConcurrentScanCacheAccess:
         with directory_lock(cache, exclusive=False, kind="scan cache"):
             check_scan_cache(cache, index)
             read_scan_cache(cache, index)
+
+
+def test_build_refuses_same_size_replacement_during_scan(scanned, tmp_path, monkeypatch):
+    import build_scan_cache as builder
+
+    index, original, *_ = scanned
+    bam, cache = tmp_path / "current.bam", tmp_path / "scan"
+    shutil.copyfile(original, bam)
+    builder.cache_one(index, bam, cache)
+    before = {p.name: p.read_bytes() for p in cache.iterdir()}
+    scan = builder.scan_and_buffer
+
+    def replace_after_scan(*args):
+        result = scan(*args)
+        metadata = bam.stat()
+        replacement = bam.with_suffix(".new")
+        content = bytearray(bam.read_bytes())
+        content[0] ^= 1
+        replacement.write_bytes(content)
+        os.utime(replacement, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+        replacement.replace(bam)
+        return result
+
+    monkeypatch.setattr(builder, "scan_and_buffer", replace_after_scan)
+    with pytest.raises(ScanCacheKeyError, match="bytes differ"):
+        builder.cache_one(index, bam, cache)
+    assert {p.name: p.read_bytes() for p in cache.iterdir()} == before
+    read_scan_cache(cache, index, builder.SCAN, bam=original)

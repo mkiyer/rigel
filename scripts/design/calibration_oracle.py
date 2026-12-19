@@ -513,7 +513,7 @@ def build_one(index, suite: Path, condition: str, work_dir: Path, force: bool = 
     kw = calibration_inputs(cache, index, lift_out=lift)
     OA.load_or_build_oracle(
         bam, index, config, Path(work_dir) / f"w_{condition}", condition, kw["payload"],
-        Path(suite) / "oracle_cache", lift, force=force,
+        Path(suite) / "oracle_cache", lift, force=force, scanned_bam=cache.provenance["bam"],
     )
 
 

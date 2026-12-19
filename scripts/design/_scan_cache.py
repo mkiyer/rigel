@@ -208,8 +208,8 @@ def bam_identity(bam: str | Path) -> dict:
     }
 
 
-def check_bam_identity(recorded, bam: str | Path | None) -> None:
-    """Refuse *bam* unless its bytes are the ones the cache was scanned from.
+def check_bam_identity(recorded, bam: str | Path | None) -> dict:
+    """Return the current identity only if *bam* still holds the bytes scanned.
 
     A manifest without an identity is refused before *bam* is looked at, so *bam* may be None then. A different
     size refuses at once; otherwise the digest decides, so a copy under a new time still matches and different bytes
@@ -227,10 +227,12 @@ def check_bam_identity(recorded, bam: str | Path | None) -> None:
             f"the BAM at {path} has {stat.st_size:,} bytes; the cache was scanned from {recorded['size']:,}. "
             f"Re-scan."
         )
-    if bam_identity(path)["blake2b"] != recorded["blake2b"]:
+    current = bam_identity(path)
+    if current["blake2b"] != recorded["blake2b"]:
         raise ScanCacheKeyError(
             f"the BAM at {path} is not the one this cache was scanned from: its bytes differ. Re-scan."
         )
+    return current
 
 
 def _payload_field_types() -> dict[str, type]:
@@ -523,8 +525,14 @@ def write_scan_cache(
     index: TranscriptIndex,
     bam: str,
     scan_config,
+    scanned_bam: dict | None = None,
 ) -> Path:
-    """Persist one scan's calibration inputs under *cache_dir*, keyed to this index and config."""
+    """Persist one scan's calibration inputs under *cache_dir*, keyed to this index and config.
+
+    Builders pass the identity measured before scanning or splitting. Check it
+    before retiring any previous generation, and use the same observation in
+    the manifest. Direct imports of an existing payload may lack this record.
+    """
     cache_dir = Path(cache_dir)
 
     # The cache holds pass one, so the drain can re-run at any seed after loading.
@@ -569,7 +577,7 @@ def write_scan_cache(
         if dataclasses.is_dataclass(scan_config)
         else dict(scan_config),
         # ── provenance: what this cache is of ────────────────────────────────────────────────────
-        "bam": bam_identity(bam),
+        "bam": bam_identity(bam) if scanned_bam is None else check_bam_identity(scanned_bam, bam),
         "payload_scalars": scalars,
     }
     manifest_text = json.dumps(manifest, indent=2, sort_keys=True, default=str)

@@ -81,6 +81,10 @@ the two deployed native binaries (`_bam_impl` and `_resolve_impl`), the indexed 
 the transcript-to-gene assignments. A different binary can invalidate a cache even at the same
 Rigel version. Regenerate earlier whole scans, origin partitions and slot certificates together.
 Use `--force` for changes to Python fragment selection outside the key.
+Keep input files immutable during each build. Builders take the BAM identity before scanning,
+check it again before publishing each partition and refuse changed bytes even when the
+replacement has the same name, size and modification time. This detects replacement at
+those checkpoints. It cannot detect a temporary change undone between two checks.
 
 Each scan cache and each origin partition keeps its own `.rigel.lock`. Readers hold
 a shared lock from the manifest check until both array archives are in memory.

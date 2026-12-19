@@ -60,6 +60,7 @@ from _shared import (  # noqa: E402
 
 from _oracle import OracleTruth  # noqa: E402
 from _oracle_arms import load_or_build_oracle  # noqa: E402
+from _scan_cache import bam_identity  # noqa: E402
 
 import rigel.calibration.priors as PRIORS  # noqa: E402
 from rigel.calibration.calibrate import calibrate  # noqa: E402
@@ -269,6 +270,7 @@ def measure_condition(bam, index, pipeline_config, work_dir, tag, *, oracle_cach
     scan = pipeline_config.scan
     ra = RegionArrays.from_index(index)
 
+    source = bam_identity(bam)
     stats, strand_model, buffer, payload = scan_and_buffer(bam, index, scan)
     n_held = int(payload.deferred.n_fragments)
     # drained at the production seed; the oracle partitions replay the whole's choices, and sum-to-full checks it
@@ -279,7 +281,7 @@ def measure_condition(bam, index, pipeline_config, work_dir, tag, *, oracle_cach
     # sum-to-full is re-run on the loaded parts, cached or rebuilt; it raises if the lift breaks a bank
     oracle = load_or_build_oracle(
         bam, index, pipeline_config, work_dir, tag, payload,
-        Path(work_dir) / "oracle_cache" if oracle_cache is None else oracle_cache, lift=lift,
+        Path(work_dir) / "oracle_cache" if oracle_cache is None else oracle_cache, lift=lift, scanned_bam=source,
     )
 
     cal, multi_loci, p_arm = _calibrate_and_prior(
