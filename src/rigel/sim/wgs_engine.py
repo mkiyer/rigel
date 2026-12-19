@@ -4,7 +4,7 @@
 and, optionally, a query-grouped oracle BAM whose read names carry each fragment's origin (:mod:`.read_name`).
 ``simulate_and_write`` first draws every fragment count, RNA from one multinomial over the transcript and nascent
 rows and gDNA from one over the genomic references, at each fragment length; then it writes the reads, serially or
-in forked shards. The run is a function of the seed: each shard's seed comes from the same stream, so a given
+in parallel shards. The run is a function of the seed: each shard's seed comes from the same stream, so a given
 worker count reproduces exactly.
 """
 
@@ -13,11 +13,13 @@ from __future__ import annotations
 import contextlib
 import gzip
 import logging
-import multiprocessing
 import shutil
 from collections import defaultdict
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
 import numpy as np
@@ -952,7 +954,7 @@ class WholeGenomeSimulator:
         n_workers: int = 1,
     ) -> tuple[Path, Path, Path | None]:
         """Draw *n_rna* RNA fragments (:meth:`_accumulate_rna_counts`) and *n_gdna* gDNA fragments, then write them.
-        With *n_workers* > 1 the writing is sharded across forked workers and the shards concatenated. Returns
+        With *n_workers* > 1 the writing is sharded across independent workers and the shards concatenated. Returns
         ``(r1_path, r2_path, bam_path or None)``.
         """
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -1059,7 +1061,7 @@ class WholeGenomeSimulator:
         gdna_counts: dict[tuple[int, int], int],
         n_workers: int,
     ) -> None:
-        """Write in *n_workers* forked shards, the rows and chunks spread by fragment count (greedy LPT) and each
+        """Write in *n_workers* parallel shards, the rows and chunks spread by fragment count (greedy LPT) and each
         shard seeded from this simulator's stream, then concatenate the shards in order."""
 
         def by_row(item):
@@ -1075,9 +1077,7 @@ class WholeGenomeSimulator:
             list(gdna_counts.items()), n_workers, weight=lambda item: item[1]
         )
 
-        shard_dir = output_dir / f".{prefix}_shards"
-        shard_dir.mkdir(parents=True, exist_ok=True)
-        try:
+        with TemporaryDirectory(dir=output_dir, prefix=f".{prefix}_shards.") as shard_dir:
             base_seed = int(self._rng.integers(0, 2**31 - 1))
             oracle_bam = bam_path is not None
             tasks = [
@@ -1086,7 +1086,7 @@ class WholeGenomeSimulator:
                     annotated_shards[k],
                     nascent_shards[k],
                     gdna_shards[k],
-                    str(shard_dir),
+                    shard_dir,
                     prefix,
                     oracle_bam,
                     base_seed + k,
@@ -1094,33 +1094,20 @@ class WholeGenomeSimulator:
                 for k in range(n_workers)
             ]
 
-            # Ensure all needed gDNA sequences sit in the copy-on-write cache, then close the FASTA handle before
-            # forking so workers never inherit a live htslib file descriptor.
-            needed_refs = [self.genomic_refs[ref_idx] for ref_idx, _ in gdna_counts]
-            if needed_refs:
-                self._genome.preload(needed_refs)
-            had_fasta = self.fasta is not None and not self.fasta.closed
-            global _WORKER_SIM
-            try:
-                if had_fasta:
-                    self.fasta.close()
-                    self.fasta = None
-                    self._genome._fasta = None
-
-                # Forked children inherit self through a module global: it cannot be pickled (pysam handles).
-                _WORKER_SIM = self
-                ctx = multiprocessing.get_context("fork")
-                with ctx.Pool(n_workers) as pool:
-                    results: list[tuple[str, str, str | None]] = pool.map(_shard_task, tasks)
-            finally:
-                _WORKER_SIM = None
-                if had_fasta:
-                    self.fasta = pysam.FastaFile(str(self._fasta_path))
-                    self._genome._fasta = self.fasta
+            # Only the parent reads FASTA. Share the populated arrays and the immutable
+            # capture landscape. Each writer owns its random stream, htslib header, quality
+            # cache and output handles. Collect in shard order, even if completion differs.
+            self._genome.preload([self.genomic_refs[i] for i, _ in gdna_counts])
+            with ThreadPoolExecutor(max_workers=n_workers) as pool:
+                jobs = []
+                for task in tasks:
+                    writer = copy(self)
+                    writer._bam_header = self._bam_header.copy()
+                    writer._quals_cache = {}
+                    jobs.append(pool.submit(writer._run_shard, *task))
+                results = [job.result() for job in jobs]
 
             _concat_shards(results, r1_path, r2_path, bam_path)
-        finally:
-            shutil.rmtree(shard_dir, ignore_errors=True)
 
     def _run_shard(
         self,
@@ -1139,7 +1126,7 @@ class WholeGenomeSimulator:
         r1_path = Path(f"{shard}.R1.fq.gz")
         r2_path = Path(f"{shard}.R2.fq.gz")
         bam_path = Path(f"{shard}.bam") if oracle_bam else None
-        # one compressor thread per file: the shards are the parallelism, each a process of its own
+        # one compressor thread per file: the shards are the parallelism, each with its own handles
         self._write_files(
             r1_path, r2_path, bam_path, annotated_items, nascent_items, gdna_items, threads=1
         )
@@ -1153,19 +1140,8 @@ class WholeGenomeSimulator:
 
 
 # ═══════════════════════════════════════════════════════════════════
-# Parallel-shard helpers (module-level for fork-based multiprocessing)
+# Parallel-shard helpers
 # ═══════════════════════════════════════════════════════════════════
-
-
-# Set in the parent before the Pool forks, so children share the sequence cache copy-on-write.
-_WORKER_SIM: WholeGenomeSimulator | None = None
-
-
-def _shard_task(args):
-    """Pool worker entry. Dispatches to the inherited simulator's _run_shard."""
-    if _WORKER_SIM is None:
-        raise RuntimeError("Worker simulator not initialized (fork inheritance failed)")
-    return _WORKER_SIM._run_shard(*args)
 
 
 def _shard_by_count(items, n_shards, *, weight):

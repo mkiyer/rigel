@@ -58,7 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   computing masked effective lengths (#148).
 - The wheel smoke test runs on both Python 3.12 and 3.13. Conda builds isolate work and package
   files under `CONDA_BLD_PATH` or the temporary directory. The recipe update tolerates untracked
-  notes in `docs/dev/` and rejects malformed source digests.
+  local development notes and rejects malformed source digests.
+- Simulation shards share preloaded sequences with independent random streams and BAM headers.
+  They can run safely in a multithreaded parent. Cleanup only removes the current run's temporary files.
 
 ### Added
 

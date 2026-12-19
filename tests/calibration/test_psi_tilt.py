@@ -808,13 +808,18 @@ def test_unstranded_ultra_steep_cliff_resolves_peak_mass(slope):
     # Exact integral of exp(-slope * |log(0.8 * (1 + sin theta))|) / pi around theta* = asin(0.25).
     th_star = math.asin(0.25)
     du_dth = math.cos(th_star) / 1.25
-    half_w = 50.0 / (slope * du_dth)
+    scale = slope * du_dth
 
-    def tent_exp(th: float) -> float:
-        return math.exp(-slope * abs(math.log(0.8 * (1.0 + math.sin(th)))))
+    def tent_exp(x: float) -> float:
+        # Integrate in units of the peak width. At theta* + d the log argument
+        # differs from 1 by (cos(d) − 1 + sqrt(15) sin(d)) / 5. Retain that tiny
+        # difference before multiplying by slopes as large as 1e9.
+        d = x / scale
+        offset = (math.sqrt(15) * math.sin(d) - 2 * math.sin(d / 2) ** 2) / 5
+        return math.exp(-slope * abs(math.log1p(offset))) / scale
 
-    val_l, _ = quad(tent_exp, th_star - half_w, th_star, epsabs=0.0, epsrel=1e-9, limit=200)
-    val_r, _ = quad(tent_exp, th_star, th_star + half_w, epsabs=0.0, epsrel=1e-9, limit=200)
+    val_l, _ = quad(tent_exp, -50.0, 0.0, epsabs=0.0, epsrel=1e-9, limit=200)
+    val_r, _ = quad(tent_exp, 0.0, 50.0, epsabs=0.0, epsrel=1e-9, limit=200)
     st_const = float(
         strand_loglik_mixture(
             500.0,

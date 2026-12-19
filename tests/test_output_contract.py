@@ -53,7 +53,8 @@ def test_an_annotated_bam_naming_a_file_the_run_reads_or_writes_is_refused(run, 
     quant, out, index, _ = run
     quant(0)
     before = (out / "summary.json").read_bytes()
-    path = sorted(Path(index.index_dir).iterdir())[0] if target == "index" else out / target
+    path = Path(index.index_dir) / "manifest.json" if target == "index" else out / target
+    assert path.is_file()
     with pytest.raises(SystemExit, match="a file this run reads or writes"):
         quant(0, "--annotated-bam", str(path))
     assert (out / "summary.json").read_bytes() == before
