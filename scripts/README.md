@@ -169,6 +169,13 @@ The script reads both outputs back, checks strictly increasing keys, and verifie
 order-independent sum of pair hashes. It records ordered SHA-256 digests of the decoded interleaved input
 and output. Changing the seed creates another ordering of the same library, never another replicate.
 
+For a blinded comparison, add `--mask-names`. Both mates receive `p` and the same 32 hexadecimal
+digits of the ordering key, then `/1` or `/2`. This removes simulator labels, header comments and
+names repeated on the `+` line. Preserve the original truth separately. The seed and original
+template name reproduce each key, so use this option only for blinding simulated data. The
+manifest records the raw and masked input digests. The order-independent check compares the
+masked pairs before and after the sort.
+
 Compare unscaled assigned fragments against realized **annotated** counts. Supply one library at
 a time, using the index and truth directory that generated it. The last two tools are optional.
 

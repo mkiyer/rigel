@@ -130,3 +130,93 @@ def test_failed_manifest_write_cannot_publish_a_partial_pair(tmp_path, monkeypat
     with pytest.raises(OSError, match="out of space"):
         pairs.shuffle(a, b, dest, 4, 1)
     assert not dest.exists()
+
+
+def test_masking_removes_annotations_and_preserves_every_pair(tmp_path):
+    seed = 248
+    ids = range(29)
+    keys = {
+        i: hashlib.blake2b(
+            f"T{i}".encode(), key=seed.to_bytes(8, "big"), digest_size=16
+        ).hexdigest()
+        for i in ids
+    }
+    expected = sorted(ids, key=keys.__getitem__)
+
+    def masked(i, mate):
+        return f"@p{keys[i]}/{mate}\nGCA{mate}\n+\nIII@\n".encode()
+
+    for n, order in ((1, ids), (9, ids[::-1])):
+        a, b = _library(tmp_path, order)
+        out = tmp_path / f"out-{n}"
+        meta = pairs.shuffle(a, b, out, seed, n, mask_names=True)
+        assert meta == json.loads((out / "manifest.json").read_text())
+        assert meta["mask_names"] is True
+        assert meta["pairs"] == len(ids)
+        for mate in (1, 2):
+            path = out / f"R{mate}.fastq.gz"
+            assert gzip.decompress(path.read_bytes()) == b"".join(masked(i, mate) for i in expected)
+            assert path.read_bytes() == (tmp_path / "out-1" / path.name).read_bytes()
+        for key, seq, formatter in [
+            ("input", order, _record),
+            ("masked_input", order, masked),
+            ("output", expected, masked),
+        ]:
+            raw = b"".join(formatter(i, m) for i in seq for m in (1, 2))
+            assert meta[f"{key}_interleaved_sha256"] == hashlib.sha256(raw).hexdigest()
+        fingerprint = sum(
+            int.from_bytes(hashlib.sha256(masked(i, 1) + masked(i, 2)).digest(), "big") for i in ids
+        )
+        assert meta["pair_sha256_sum_mod_2^256"] == f"{fingerprint % (1 << 256):064x}"
+
+
+def test_mask_unsuffixed_names_and_comments_on_both_mates(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.write_bytes(b"@test secret RNA\r\nTGCC\r\n+test\r\nI@@I\r\n")
+    b.write_bytes(b"@test other\nGCC\n+test other\nI@I\n")
+    out = tmp_path / "out"
+    pairs.shuffle(a, b, out, 3, mask_names=True)
+    digest = (
+        hashlib.blake2b(b"test", key=(3).to_bytes(8, "big"), digest_size=16).hexdigest().encode()
+    )
+    assert (
+        gzip.decompress((out / "R1.fastq.gz").read_bytes())
+        == b"@p" + digest + b"/1\nTGCC\r\n+\nI@@I\r\n"
+    )
+    assert (
+        gzip.decompress((out / "R2.fastq.gz").read_bytes()) == b"@p" + digest + b"/2\nGCC\n+\nI@I\n"
+    )
+
+
+def test_masked_cli_checks_the_written_bases(tmp_path, monkeypatch, capsys):
+    import sys
+
+    a, b = _library(tmp_path, [1, 2])
+    dest = tmp_path / "visible"
+    args = ["shuffle_pairs", str(a), str(b), "--seed", "1", "--mask-names", "--out", str(dest)]
+    monkeypatch.setattr(sys, "argv", args)
+    pairs.main()
+    assert json.loads(capsys.readouterr().out)["mask_names"] is True
+    assert not gzip.decompress((dest / "R1.fastq.gz").read_bytes()).startswith(b"@T")
+    original = pairs._read
+
+    def damaged(path):
+        if path.name == "R2.fastq.gz":
+            data = gzip.decompress(path.read_bytes())
+            path.write_bytes(gzip.compress(data.replace(b"GCA", b"TCA", 1)))
+        return original(path)
+
+    monkeypatch.setattr(pairs, "_read", damaged)
+    dest = tmp_path / "damaged"
+    args[-1] = str(dest)
+    with pytest.raises(SystemExit, match="2"):
+        pairs.main()
+    assert "contents changed" in capsys.readouterr().err
+    assert not dest.exists()
+
+
+def test_mask_duplicate_names_still_refused(tmp_path):
+    a, b = _library(tmp_path, [4, 0, 4])
+    with pytest.raises(ValueError, match="duplicate"):
+        pairs.shuffle(a, b, tmp_path / "out", 5, mask_names=True)
+    assert not (tmp_path / "out").exists()

@@ -78,7 +78,13 @@ class _Audit:
         return f"{self.checksum % (1 << 256):064x}"
 
 
-def shuffle(left, right, out, seed, buckets=64):
+def _masked(record, name, mate):
+    """Remove comments and repeated names on separator lines. Preserve bases and qualities."""
+    _, bases, _, quality = record.split(b"\n", 3)
+    return b"@" + name + mate + b"\n" + bases + b"\n+\n" + quality
+
+
+def shuffle(left, right, out, seed, buckets=64, *, mask_names=False):
     """Create a fresh directory. Validate the sorted, compressed records before publication."""
     if not 1 <= buckets <= 256 or not 0 <= seed < 2**64:
         raise ValueError("use 1..256 buckets and an unsigned 64-bit seed")
@@ -89,6 +95,11 @@ def shuffle(left, right, out, seed, buckets=64):
     def rank(name):
         return hashlib.blake2b(name, key=key, digest_size=16).digest()
 
+    def sort_key(name):
+        # A masked name already encodes the rank in fixed-width order.
+        return name if mask_names else rank(name)
+
+    raw_input = hashlib.sha256() if mask_names else None
     before, after = _Audit(), _Audit()
     with tempfile.TemporaryDirectory(dir=out.parent) as stage:
         r1, r2 = Path(stage) / "R1.fastq.gz", Path(stage) / "R2.fastq.gz"
@@ -97,14 +108,21 @@ def shuffle(left, right, out, seed, buckets=64):
             with ExitStack() as stack, _read(left) as a, _read(right) as b:
                 files = [stack.enter_context(p.open("xb")) for p in paths]
                 for name, first, second in _pairs(a, b):
+                    digest = rank(name)
+                    if raw_input is not None:
+                        raw_input.update(first)
+                        raw_input.update(second)
+                        label = b"p" + digest.hex().encode("ascii")
+                        first = _masked(first, label, b"/1")
+                        second = _masked(second, label, b"/2")
                     before.update(first, second)
-                    files[rank(name)[0] * buckets // 256].write(first + second)
+                    files[digest[0] * buckets // 256].write(first + second)
             if not before.count:
                 raise ValueError("empty library")
             with _write(r1) as a, _write(r2) as b:
                 for path in paths:
                     with path.open("rb") as stream:
-                        rows = sorted((rank(n), x, y) for n, x, y in _pairs(stream, stream))
+                        rows = sorted((sort_key(n), x, y) for n, x, y in _pairs(stream, stream))
                     for _, first, second in rows:
                         a.write(first)
                         b.write(second)
@@ -114,7 +132,7 @@ def shuffle(left, right, out, seed, buckets=64):
         previous = b""
         with _read(r1) as a, _read(r2) as b:
             for name, first, second in _pairs(a, b):
-                current = rank(name)
+                current = sort_key(name)
                 if current <= previous:
                     raise ValueError("duplicate template, hash collision or incorrect output order")
                 previous = current
@@ -130,6 +148,10 @@ def shuffle(left, right, out, seed, buckets=64):
             "input_interleaved_sha256": before.ordered.hexdigest(),
             "output_interleaved_sha256": after.ordered.hexdigest(),
         }
+        if raw_input is not None:
+            result["mask_names"] = True
+            result["masked_input_interleaved_sha256"] = before.ordered.hexdigest()
+            result["input_interleaved_sha256"] = raw_input.hexdigest()
         # Prepare the marker beside the validated mates. Claim the output
         # directory exclusively, then expose the complete marker last.
         marker = Path(stage) / "manifest.json"
@@ -147,9 +169,14 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new directory under an existing parent")
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--buckets", type=int, default=64, help="1..256 scratch files (default 64)")
+    parser.add_argument(
+        "--mask-names", action="store_true",
+        help="Replace simulated template names and comments with the pair's rank in hexadecimal",
+    )
     args = parser.parse_args()
     try:
-        print(json.dumps(shuffle(args.r1, args.r2, args.out, args.seed, args.buckets)))
+        result = shuffle(args.r1, args.r2, args.out, args.seed, args.buckets, mask_names=args.mask_names)
+        print(json.dumps(result))
     except (ValueError, OSError, EOFError) as e:
         parser.error(str(e))
 
