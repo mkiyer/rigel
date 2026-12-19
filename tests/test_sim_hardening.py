@@ -4,13 +4,14 @@
 - probe-relative contiguity when projecting probes across alternative splice sites;
 - upper-tail precision in ``window_law``, pure-gDNA runs with short transcripts,
   linear-time ``_run_landscape``, zero-mass ``sample_starts``, empty BED12 ``blockCount``,
-  and fork-safe ``_write_sharded`` cleanup.
+  and failure-safe ``_write_sharded`` cleanup.
 """
 
 from __future__ import annotations
 
 import gzip
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pysam
@@ -444,7 +445,7 @@ def test_capture_sampler_alt_splice_binds_better_part_never_sum(tmp_path, strand
     assert sampler.fragment_weight("transcript", 1, 180, 70, 40) == pytest.approx(21.0)
 
 
-# ── 4. window_law upper tail, pure-gDNA short transcripts, _run_landscape, sample_starts, BED12, fork ──
+# ── 4. window_law upper tail, pure-gDNA short transcripts, _run_landscape, sample_starts, BED12, sharding ──
 
 
 def test_window_law_preserves_upper_tail_on_standard_window():
@@ -585,9 +586,52 @@ def test_bed12_empty_block_count_rejected_cleanly(tmp_path):
         )
 
 
+def test_concurrent_sharded_runs_preserve_seed_and_parent_stream(tmp_path):
+    """Independent simulators can write concurrently without sharing handles or RNG state."""
+    genome = MutableGenome(10_000, seed=13, name="chr1")
+    fasta = write_fasta_sequences(tmp_path / "genome.fa", {"chr1": genome.seq})
+
+    def generate(label, seed):
+        sim = WholeGenomeSimulator(
+            fasta,
+            [_make_transcript("T1", [(1_000, 3_000)], abundance=10.0)],
+            SimulationParams(
+                sim_seed=seed,
+                frag_mean=200,
+                frag_std=20,
+                frag_min=100,
+                frag_max=300,
+                read_length=50,
+            ),
+            GDNASimConfig(frag_mean=200, frag_std=20, frag_min=100, frag_max=300),
+            genomic_refs=["chr1"],
+        )
+        try:
+            r1, r2, bam = sim.simulate_and_write(
+                tmp_path / label, n_rna=100, n_gdna=100, n_workers=3
+            )
+            with (
+                gzip.open(r1) as first,
+                gzip.open(r2) as second,
+                pysam.AlignmentFile(bam) as oracle,
+            ):
+                pairs = (first.read(), second.read())
+                records = [record.to_string() for record in oracle]
+            assert len(records) == 400
+            assert all(fastq.count(b"\n") == 800 for fastq in pairs)
+            return pairs, records, sim._rng.random()
+        finally:
+            sim.close()
+
+    expected = [generate("a", 42), generate("b", 67)]
+    assert expected[0] != expected[1]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        actual = list(pool.map(generate, ("c", "d"), (42, 67)))
+    assert actual == expected
+
+
 def test_write_sharded_cleans_shards_on_worker_error_and_keeps_parent_fasta_valid(tmp_path):
-    """A sharded run closes the FASTA before fork, restores it in the parent afterward, and
-    removes ``.{prefix}_shards`` even when a worker raises."""
+    """Only the parent accesses FASTA. Each run cleans up its own shards even on error."""
     g = MutableGenome(10_000, seed=13, name="chr1")
     fasta = write_fasta_sequences(tmp_path / "genome.fa", {"chr1": g.seq})
     tx = _make_transcript("T1", [(1_000, 3_000)], abundance=10.0)
@@ -601,14 +645,19 @@ def test_write_sharded_cleans_shards_on_worker_error_and_keeps_parent_fasta_vali
         genomic_refs=["chr1"],
     )
     try:
+        parent_fasta = sim.fasta
         out_ok = tmp_path / "ok"
         sim.simulate_and_write(out_ok, n_rna=100, n_gdna=100, oracle_bam=True, n_workers=2)
-        assert not (out_ok / ".sim_shards").exists()
+        assert not list(out_ok.glob(".sim_shards*"))
+        assert sim.fasta is parent_fasta
         assert sim.fasta is not None and not sim.fasta.closed
         assert sim.fasta.fetch("chr1", 0, 10) == g.seq[:10]
 
         # Force a worker failure after writing a shard file and verify cleanup + parent FASTA recovery
         out_fail = tmp_path / "fail"
+        unrelated = out_fail / ".sim_shards"
+        unrelated.mkdir(parents=True)
+        (unrelated / "keep").touch()
         orig_write_files = sim._write_files
 
         def failing_write_files(r1_path, *args, **kwargs):
@@ -622,7 +671,9 @@ def test_write_sharded_cleans_shards_on_worker_error_and_keeps_parent_fasta_vali
         finally:
             sim._write_files = orig_write_files
 
-        assert not (out_fail / ".sim_shards").exists(), "shard directory leaked after worker error"
+        assert (unrelated / "keep").exists()
+        assert not list(out_fail.glob(".sim_shards.*"))
+        assert sim.fasta is parent_fasta
         assert sim.fasta is not None and not sim.fasta.closed
         assert sim.fasta.fetch("chr1", 0, 10) == g.seq[:10]
     finally:

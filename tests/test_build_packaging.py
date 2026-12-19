@@ -389,7 +389,7 @@ def test_post_release_accepts_only_untracked_local_notes(tmp_path, other):
     notes.mkdir(parents=True)
     (notes / "notes.md").write_text("private\n")
     if other == "staged":
-        _git(repo, "add", "docs/dev/notes.md")
+        _git(repo, "add", str(notes / "notes.md"))
     elif other == "tracked":
         (repo / "conda/meta.yaml").write_text("changed\n")
     elif other == "untracked":
