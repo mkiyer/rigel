@@ -25,6 +25,7 @@ from _oracle import (  # noqa: E402
     OracleTruth,
     split_by_origin,
     split_rna_by_transcript_strand,
+    split_workspace,
 )
 from rigel.calibration.region_chain import BOUNDARY, REGION  # noqa: E402
 from rigel.pipeline import scan_and_buffer  # noqa: E402
@@ -148,7 +149,8 @@ def slot_truth(oracle_dir: Path, scan_manifest: dict) -> dict[str, np.ndarray]:
     behind until ``calibration_oracle.py`` re-certifies it, and read against the new scan it would score the new
     estimate against the old truth."""
     path = Path(oracle_dir) / "slot_truth.npz"
-    truth = dict(np.load(path, allow_pickle=False))
+    with np.load(path, allow_pickle=False) as data:
+        truth = dict(data)
     recorded = str(truth["scan_key"]) if "scan_key" in truth else None
     expected = scan_cache_key(scan_manifest)
     if recorded != expected:
@@ -173,6 +175,14 @@ def certified_gdna(oracle_dir: Path, scan_manifest: dict) -> dict[str, np.ndarra
     return out
 
 
+def _cache_part(path, destination, index, scan, bam, source):
+    """Persist a pass-one partition under the identity of its unsplit parent."""
+    _stats, model, _buffer, payload = scan_and_buffer(path, index, scan)
+    write_scan_cache(destination, payload=payload, strand_model=model, index=index,
+                     bam=bam, scan_config=scan, scanned_bam=source)
+    return payload
+
+
 def load_or_build_oracle(bam, index, pipeline_config, work_dir, tag, full_payload, cache_root,
                          lift=None, force=False, *, scanned_bam=None):
     """Read the partitions or rebuild them, checking conservation against the drained whole.
@@ -192,13 +202,10 @@ def load_or_build_oracle(bam, index, pipeline_config, work_dir, tag, full_payloa
             pass  # Missing or stale partition. Rebuild from the same parent below.
 
     if truth is None:
-        paths, read_counts = split_by_origin(bam, Path(work_dir), tag)
-        parts = {}
-        for origin in ORIGINS:
-            _stats, strand_model, _buf, payload = scan_and_buffer(paths[origin], index, scan)
-            parts[origin] = payload
-            write_scan_cache(Path(cache_root) / tag / origin, payload=payload, strand_model=strand_model,
-                             index=index, bam=bam, scan_config=scan, scanned_bam=source)
+        root = Path(cache_root) / tag
+        with split_workspace(work_dir) as scratch:
+            paths, read_counts = split_by_origin(bam, Path(scratch), tag)
+            parts = {k: _cache_part(paths[k], root / k, index, scan, bam, source) for k in ORIGINS}
         truth = OracleTruth.from_cached_parts(full_payload, parts, lift, read_counts)
 
     # The three-way cache can be complete while the per-strand one is not.
@@ -217,11 +224,11 @@ def ensure_rna_strand_cache(bam, index, scan, work_dir, tag, cache_root, force=F
             return
         except (FileNotFoundError, KeyError, ScanCacheKeyError):
             pass
-    paths, _counts = split_rna_by_transcript_strand(bam, Path(work_dir), tag)
-    for key in RNA_STRAND_ORIGINS:
-        _stats, strand_model, _buf, payload = scan_and_buffer(paths[key], index, scan)
-        write_scan_cache(Path(cache_root) / tag / key, payload=payload, strand_model=strand_model, index=index,
-                         bam=bam, scan_config=scan, scanned_bam=scanned_bam)
+    root = Path(cache_root) / tag
+    with split_workspace(work_dir) as scratch:
+        paths, _counts = split_rna_by_transcript_strand(bam, Path(scratch), tag)
+        for key in RNA_STRAND_ORIGINS:
+            _cache_part(paths[key], root / key, index, scan, bam, scanned_bam)
 
 
 def library_f_gdna(result) -> float:

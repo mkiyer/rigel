@@ -1076,7 +1076,7 @@ class TestConcurrentScanCacheAccess:
 
         index, bam, scan, payload, model = scanned
         cache, _ = round_trip(scanned, tmp_path)
-        save = scan_cache._savez_atomic
+        save = scan_cache.publish_npz
         checks = []
 
         def rewrite():
@@ -1087,7 +1087,7 @@ class TestConcurrentScanCacheAccess:
         def after_archive(path, arrays):
             save(path, arrays)
             if path.name == scan_cache.PAYLOAD_NPZ:
-                monkeypatch.setattr(scan_cache, "_savez_atomic", save)
+                monkeypatch.setattr(scan_cache, "publish_npz", save)
                 with pytest.raises(LockError, match="already locked"):
                     rewrite()
                 with pytest.raises(LockError, match="already locked"):
@@ -1096,7 +1096,7 @@ class TestConcurrentScanCacheAccess:
                     check_scan_cache(cache, index)
                 checks.append(path.name)
 
-        monkeypatch.setattr(scan_cache, "_savez_atomic", after_archive)
+        monkeypatch.setattr(scan_cache, "publish_npz", after_archive)
         rewrite()
         assert checks == [scan_cache.PAYLOAD_NPZ]
         read_scan_cache(cache, index, scan)

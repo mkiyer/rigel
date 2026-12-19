@@ -134,7 +134,9 @@ from _shared import (  # noqa: E402
     stratum,
 )
 
+from _scan_cache import publish_npz  # noqa: E402
 from rigel.native import EM_CLASSES, EM_WINNER_INTERGENIC  # noqa: E402
+from rigel.outputs import output_lock, publish  # noqa: E402
 
 #: The class-mass columns, by the native names: annotated transcripts, synthetic spans, the locus's gDNA, intergenic.
 ANN, NAS, GDNA, IG = (EM_CLASSES.index(c) for c in ("annotated", "nascent", "gdna", "intergenic"))
@@ -690,17 +692,17 @@ def record_bam(arm: str, bam: Path, index, pipeline_config, work_dir: Path, summ
     bam_sha256 = _sha256(bam)
     build_sha256 = _build_sha256()
     work_dir.mkdir(parents=True, exist_ok=True)
-    annotated = work_dir / f".{condition}.{os.getpid()}.annotated.bam"
     start = time.perf_counter()
-    restore, fired = install_record_arm(qa, qa_arm)
-    try:
-        result, units, em_mass, t = capture_run(bam, index, pipeline_config, annotated)
-        quant = result.estimator.get_counts_df(index)
-        lib = qa.score_library(result, quant, summary)
-        pairs = read_pairs(_bam_records(annotated), pipeline_config.scan.skip_duplicates)
-    finally:
-        restore()
-        annotated.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory(dir=work_dir) as scratch:
+        annotated = Path(scratch) / "annotated.bam"
+        restore, fired = install_record_arm(qa, qa_arm)
+        try:
+            result, units, em_mass, t = capture_run(bam, index, pipeline_config, annotated)
+            quant = result.estimator.get_counts_df(index)
+            lib = qa.score_library(result, quant, summary)
+            pairs = read_pairs(_bam_records(annotated), pipeline_config.scan.skip_duplicates)
+        finally:
+            restore()
     if _file_revision(bam) != revision:
         raise SystemExit(f"⛔ {condition}: input BAM changed while recording")
     if fired["n"] == 0:
@@ -804,24 +806,26 @@ def _check_identity(a: dict, b: dict, *, legacy_report: bool = False) -> None:
 def _check_conditions(names: list[str]) -> None:
     if not names or len(set(names)) != len(names):
         raise SystemExit("⛔ expected one or more distinct conditions, each recorded and scored once")
+    if any(not name or name.startswith(".") or Path(name).name != name for name in names):
+        raise SystemExit("⛔ condition names must be visible file names within the record directory")
 
 
 def write_record(out: Path, condition: str, arrays: dict, row: dict) -> None:
     """``<out>/<condition>.npz`` (an accepted record's arrays) and ``<out>/<condition>.json`` (its row, with the
     arrays' digest); a refused record writes only its row, and removes an earlier record's arrays."""
-    out.mkdir(parents=True, exist_ok=True)
+    _check_conditions([condition])
+    # Parallel shards own distinct conditions. Keep their locks outside the
+    # record glob and use the persistent file protocol shared with older builds.
+    locks = out / ".locks" / condition
+    locks.mkdir(parents=True, exist_ok=True)
     npz, meta = out / f"{condition}.npz", out / f"{condition}.json"
-    if row["accepted"]:
-        tmp = out / f".{condition}.{os.getpid()}.npz"
-        with tmp.open("wb") as fh:
-            np.savez_compressed(fh, **arrays)
-        tmp.replace(npz)
-        row = {**row, "fragments_file": npz.name, "fragments_sha256": _sha256(npz)}
-    else:
-        npz.unlink(missing_ok=True)
-    tmp = out / f".{condition}.{os.getpid()}.json"
-    tmp.write_text(json.dumps(row, indent=1))
-    tmp.replace(meta)
+    with output_lock(locks, exclusive=True):
+        if row["accepted"]:
+            publish_npz(npz, arrays)
+            row = {**row, "fragments_file": npz.name, "fragments_sha256": _sha256(npz)}
+        else:
+            npz.unlink(missing_ok=True)
+        publish(meta, lambda tmp: tmp.write_text(json.dumps(row, indent=1)))
 
 
 # ── the pair ─────────────────────────────────────────────────────────────────────────────────────
@@ -835,10 +839,14 @@ def load_record(rec_dir: Path, condition: str) -> dict:
     if meta.get("condition") != condition or meta.get("fragments_file") != f"{condition}.npz":
         raise SystemExit(f"⛔ {rec_dir / condition}: condition or fragment filename differs from its record")
     npz = rec_dir / meta["fragments_file"]
-    if _sha256(npz) != meta["fragments_sha256"]:
-        raise SystemExit(f"⛔ {npz}: its digest is not the one its record holds; it was written by another run")
-    with np.load(npz) as z:
-        return {"meta": meta, **{k: z[k] for k in ("key", "kind", "status", "mass")}}
+    # Keep the descriptor open across verification and decoding. An atomic
+    # replacement by another process must not substitute an unchecked archive.
+    with npz.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != meta["fragments_sha256"]:
+            raise SystemExit(f"⛔ {npz}: its digest is not the one its record holds; it was written by another run")
+        stream.seek(0)
+        with np.load(stream) as z:
+            return {"meta": meta, **{k: z[k] for k in ("key", "kind", "status", "mass")}}
 
 
 def _stamp(meta: dict) -> dict:
@@ -1151,7 +1159,7 @@ def report(rows: list[dict], markdown: Path | None = None) -> None:
         md += [f"### {title}", "", "| " + " | ".join(head) + " |", "|---|" + "---:|" * (len(head) - 1),
                *("| " + " | ".join(row) + " |" for row in body), ""]
     markdown.parent.mkdir(parents=True, exist_ok=True)
-    markdown.write_text("\n".join(md))
+    publish(markdown, lambda tmp: tmp.write_text("\n".join(md)))
     print(f"\n  ⭐ markdown -> {markdown}")
 
 
@@ -1512,7 +1520,7 @@ def main() -> int:
                              "were made under")
         rows = pair_dirs(*args.pair, args.conditions)
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        publish(args.out, lambda tmp: tmp.write_text("".join(json.dumps(r) + "\n" for r in rows)))
         print(f"  ⭐ {len(rows)} pairs -> {args.out}")
         report(rows, args.markdown)
         return 0

@@ -49,7 +49,6 @@ from pathlib import Path
 
 import numpy as np
 
-from rigel._locking import directory_lock
 from rigel.calibration.region_arrays import RegionArrays
 from rigel.calibration.signature import RegionType
 from rigel.calibration.splice_graph import (
@@ -505,7 +504,7 @@ def _strand_from_arrays(data) -> object:
     return StrandModels(**built)
 
 
-def _savez_atomic(path: Path, arrays: dict[str, np.ndarray]) -> None:
+def publish_npz(path: Path, arrays: dict[str, object]) -> None:
     """Write *arrays* to *path* atomically via an open binary file handle on a temporary sibling so
     ``np.savez_compressed`` never appends ``.npz`` to the temporary name and a failed write leaves any prior file
     untouched."""
@@ -515,6 +514,14 @@ def _savez_atomic(path: Path, arrays: dict[str, np.ndarray]) -> None:
             np.savez_compressed(handle, **arrays)
 
     publish(path, _write)
+
+
+def _cache_lock(directory: Path, *, exclusive: bool):
+    # Paired comparisons also import the helpers under 0.8.3, which predates
+    # directory_lock. Only the cache operations need the newer lock protocol.
+    from rigel._locking import directory_lock
+
+    return directory_lock(directory, exclusive=exclusive, kind="scan cache")
 
 
 def write_scan_cache(
@@ -585,10 +592,10 @@ def write_scan_cache(
     # publish() replaces one file atomically. Hold the directory lock across all
     # three replacements and leave no completion marker after an interrupted build.
     cache_dir.mkdir(parents=True, exist_ok=True)
-    with directory_lock(cache_dir, exclusive=True, kind="scan cache"):
+    with _cache_lock(cache_dir, exclusive=True):
         (cache_dir / MANIFEST_JSON).unlink(missing_ok=True)
-        _savez_atomic(cache_dir / PAYLOAD_NPZ, arrays)
-        _savez_atomic(cache_dir / STRAND_NPZ, strand_arrays)
+        publish_npz(cache_dir / PAYLOAD_NPZ, arrays)
+        publish_npz(cache_dir / STRAND_NPZ, strand_arrays)
         publish(cache_dir / MANIFEST_JSON, lambda tmp: tmp.write_text(manifest_text))
     return cache_dir
 
@@ -612,7 +619,7 @@ def _checked_manifest(cache_dir: Path, index: TranscriptIndex, bam, scan_config)
     # A missing directory is a cache miss. Lock contention is a distinct error and
     # must reach the caller without triggering a rebuild.
     cache_dir.stat()
-    with directory_lock(cache_dir, exclusive=False, kind="scan cache"):
+    with _cache_lock(cache_dir, exclusive=False):
         manifest = read_manifest(cache_dir)
         _check_manifest(manifest, index, bam, scan_config)
         yield manifest

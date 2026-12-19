@@ -32,7 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   assignments. Panel readers check the current BAM after relocation. Oracle partitions must match the same
   parent scan even when archived offline. Rebuild pre-existing scan and oracle caches together (#81).
   Cache readers and writers share a directory lock so a rebuild cannot replace either array
-  archive between the manifest check and loading the data.
+  archive between the manifest check and loading the data. Builders reject a replacement BAM
+  before publishing a scan or partition against the wrong input.
+- Benchmark jobs isolate their temporary BAMs across hosts. Paired readers load the archive
+  they verified, and separate conditions can be recorded concurrently.
 - Benchmark truth reads each condition's recorded capture configuration. Custom probe designs are reported
   separately. The effective-length cache now checks genome and probe contents, exon geometry, duplicate
   aliases, reference lengths and the genomic reference set (#81).

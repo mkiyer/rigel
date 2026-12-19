@@ -16,8 +16,10 @@ Gate: ``tests/calibration/test_oracle.py``.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import pysam
@@ -60,6 +62,12 @@ _SPLICED_COUNTS = ("boundary_spliced_count", "sj_count")
 _SPLICED_MASS = ("boundary_spliced_mass", "sj_mass")
 
 
+def split_workspace(parent: Path) -> TemporaryDirectory:
+    """Each job owns its split BAMs, even for the same condition on different hosts."""
+    Path(parent).mkdir(parents=True, exist_ok=True)
+    return TemporaryDirectory(dir=parent, prefix="oracle-")
+
+
 def split_by_origin(bam: str, out_dir: Path, tag: str) -> tuple[dict[str, str], dict[str, int]]:
     """Split a name-sorted BAM into per-origin BAMs. Both mates share a qname and so an origin and a file; iteration
     order (hence name-sort) is preserved. Every read is written to exactly one partition, and the total is asserted to
@@ -69,15 +77,13 @@ def split_by_origin(bam: str, out_dir: Path, tag: str) -> tuple[dict[str, str], 
     paths = {k: str(out_dir / f"{tag}.{k}.bam") for k in ORIGINS}
     counts = {k: 0 for k in ORIGINS}
     n_in = 0
-    with pysam.AlignmentFile(bam, "rb") as fin:
-        w = {k: pysam.AlignmentFile(paths[k], "wb", template=fin) for k in ORIGINS}
+    with pysam.AlignmentFile(bam, "rb") as fin, ExitStack() as files:
+        writers = {k: files.enter_context(pysam.AlignmentFile(paths[k], "wb", template=fin)) for k in ORIGINS}
         for r in fin:
             n_in += 1
             k = parse_origin(r.query_name).kind  # raises on any unclassifiable read (no silent drop)
-            w[k].write(r)
+            writers[k].write(r)
             counts[k] += 1
-        for x in w.values():
-            x.close()
     if sum(counts.values()) != n_in:
         raise AssertionError(f"oracle split dropped reads: in={n_in} out={sum(counts.values())}")
     return paths, counts
@@ -93,8 +99,8 @@ def split_rna_by_transcript_strand(bam: str, out_dir, tag: str):
     paths = {k: str(out_dir / f"{tag}.{k}.bam") for k in RNA_STRAND_ORIGINS}
     counts = {k: 0 for k in RNA_STRAND_ORIGINS}
     n_rna = 0
-    with pysam.AlignmentFile(bam, "rb") as fin:
-        writers = {k: pysam.AlignmentFile(paths[k], "wb", template=fin) for k in RNA_STRAND_ORIGINS}
+    with pysam.AlignmentFile(bam, "rb") as fin, ExitStack() as files:
+        writers = {k: files.enter_context(pysam.AlignmentFile(paths[k], "wb", template=fin)) for k in RNA_STRAND_ORIGINS}
         for record in fin:
             origin = parse_origin(record.query_name)
             if origin.kind == "gdna":
@@ -104,8 +110,6 @@ def split_rna_by_transcript_strand(bam: str, out_dir, tag: str):
             writers[key].write(record)
             counts[key] += 1
             n_rna += 1
-        for writer in writers.values():
-            writer.close()
     if sum(counts.values()) != n_rna:
         raise AssertionError("the RNA strand split dropped reads")
     return paths, counts
@@ -279,9 +283,10 @@ class OracleTruth:
         independently drained partitions would not sum to the drained whole. The drained frame is
         :meth:`from_cached_parts`, which replays the whole's choices (:func:`lift_choices`).
         """
-        paths, read_counts = split_by_origin(bam, work_dir, tag)
-        full = _scan_payload(bam, index, cfg)
-        parts = {k: _scan_payload(paths[k], index, cfg) for k in ORIGINS}
+        with split_workspace(work_dir) as scratch:
+            paths, read_counts = split_by_origin(bam, Path(scratch), tag)
+            full = _scan_payload(bam, index, cfg)
+            parts = {k: _scan_payload(paths[k], index, cfg) for k in ORIGINS}
         return cls.from_parts(full, parts, read_counts)
 
     @classmethod

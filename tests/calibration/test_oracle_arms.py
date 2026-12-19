@@ -410,5 +410,24 @@ def test_oracle_refuses_replacement_during_split(toy, tmp_path, monkeypatch, spl
             str(bam), index, config, tmp_path / "work", "test", full, cache
         )
     assert not other.exists()
+    assert list((tmp_path / "work").iterdir()) == []
     for manifest in cache.glob("test/*/manifest.json"):
         assert read_manifest(manifest.parent)["bam"] == source
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_oracle_uses_private_split_files(toy, tmp_path, cached):
+    from _oracle import OracleTruth
+
+    work, cache = tmp_path / "work", tmp_path / "cache"
+    work.mkdir()
+    sibling = work / "test.gdna.bam"
+    sibling.write_bytes(b"a concurrent job")
+    bam, index, config = str(toy.bam_path), toy.index, PipelineConfig()
+    if cached:
+        *_, full = scan_and_buffer(bam, index, config.scan)
+        _oracle_arms.load_or_build_oracle(bam, index, config, work, "test", full, cache)
+    else:
+        OracleTruth.from_bam(bam, index, config, work, "test")
+    assert list(work.iterdir()) == [sibling]
+    assert sibling.read_bytes() == b"a concurrent job"

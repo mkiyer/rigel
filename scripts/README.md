@@ -139,7 +139,10 @@ preserve the sequenced molecules. Use replicate libraries to assess sampling unc
 Use `scripts/design/paired_score.py` when both fits assign source probabilities to the same simulated
 templates. Its `--record` step uses fractional assignment and one thread per process. `--jobs` distributes
 distinct conditions across processes. Budget memory and temporary space for an annotated BAM per process.
-The working directory for each arm must be separate. Keep outputs and temporary files on scratch.
+Give each arm its own output directory. Workers use private directories for temporary BAMs and
+coordinate writes through a persistent file under `.locks/<condition>/`. Leave these locks in place.
+Pairing checks the digest and loads the arrays through one open file. Keep outputs and temporary
+files on scratch. A released 0.8.3 installation can still record a comparison arm.
 
 ```bash
 for arm in base no_capture; do

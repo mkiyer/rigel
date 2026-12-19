@@ -470,14 +470,11 @@ def test_a_missing_or_stale_oracle_cache_aborts(toy, tmp_path):
 
 
 def test_an_oracle_part_records_the_bam_it_was_split_from(toy, tmp_path):
-    """An oracle part is scanned from a split file in a scratch directory named for its condition, which the next build
-    of a same-named condition, in any panel, overwrites. The part is a function of the BAM it was split from, so its
-    cache records that BAM, and a reused split file is refused.
-    """
+    """Every partition belongs to the unsplit input even after its private files are gone."""
     import _oracle_arms
 
     from rigel.pipeline import scan_and_buffer
-    from _scan_cache import read_scan_cache
+    from _scan_cache import ScanCacheKeyError, read_scan_cache
 
     bam, cfg = str(toy.bam_path), PipelineConfig()
     scan = cfg.scan
@@ -485,14 +482,16 @@ def test_an_oracle_part_records_the_bam_it_was_split_from(toy, tmp_path):
     orc, work = tmp_path / "oracle_cache", tmp_path / "w"
     _oracle_arms.load_or_build_oracle(bam, toy.index, cfg, work, "t", payload, orc)
     parts = sorted(m.parent for m in orc.glob("t/*/manifest.json"))
-    splits = sorted(work.glob("*.bam"))
-    assert parts and splits
-    for split in splits:  # what another condition's build with this tag leaves at the same paths
-        split.write_bytes(b"another condition's reads")
+    assert {p.name for p in parts} == {"gdna", "annotated", "nascent", "rna_pos", "rna_neg"}
+    assert not list(work.iterdir())
     for part in parts:
         recorded = json.loads((part / "manifest.json").read_text())["bam"]
         assert recorded["path"] == str(Path(bam).resolve()), part.name
+        legacy = work / f"t.{part.name}.bam"
+        legacy.write_bytes(b"another condition's reads")
         read_scan_cache(part, toy.index, scan)
+        with pytest.raises(ScanCacheKeyError, match="BAM"):
+            read_scan_cache(part, toy.index, scan, bam=legacy)
 
 
 # ── Gate 7: the ruler arm hands the EM the lengths it names, and its noop is inert ──────────────────

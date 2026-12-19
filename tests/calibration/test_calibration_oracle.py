@@ -142,3 +142,24 @@ def test_an_uneven_panel_is_not_held_to_a_uniform_gdna_field():
         co.gdna_scope_verdicts(reason, n_g, eff_g, label, ref, gdna_refs)
     )
     assert skipped["ok"] and skipped["vacuous"] and reason in skipped["note"]
+
+
+def test_interrupted_certification_preserves_the_last_table(tmp_path, monkeypatch):
+    out = tmp_path / "slot_truth.npz"
+    out.write_bytes(b"previous generation")
+    monkeypatch.setattr(
+        sys, "argv", ["calibration_oracle.py", "--condition", "c", "--out", str(out)]
+    )
+    monkeypatch.setattr(co.TranscriptIndex, "load", lambda path: object())
+    monkeypatch.setattr(co, "derive", lambda *args: ({}, {}))
+    monkeypatch.setattr(co, "report", lambda *args: (True, True))
+
+    def fail(stream, **kwargs):
+        stream.write(b"partial")
+        raise OSError("no space")
+
+    monkeypatch.setattr(np, "savez_compressed", fail)
+    with pytest.raises(OSError, match="no space"):
+        co.main()
+    assert list(tmp_path.iterdir()) == [out]
+    assert out.read_bytes() == b"previous generation"
