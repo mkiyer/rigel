@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "em_alias.h"
 #include "em_gap.h"
 #include "em_newton.h"
 #include "em_squarem.h"
@@ -54,6 +55,7 @@ struct Fit {
 
 class Problem {
     friend class LocalPrices;
+    enum class Start { coverage, fitted };
     // Initial updates for wide systems. Revisit weak rates once more
     // when the search starts regrouping the most mobile coordinates.
     static constexpr int WARM_STEPS = 9;
@@ -669,110 +671,20 @@ class Problem {
         return false;
     }
 
-    // Sum the squared change in row likelihood relative to the whole
-    // mixture, including rows in which only one of the two appears.
-    struct Column {
-        size_t matrix;
-        int j;
-    };
-    using Occurrences = std::vector<Column>;
-
-    bool interchangeable(const Occurrences& a, const Occurrences& b, double count, double tilt) const {
-        if (count * tilt > MAX_GAP) return false;
-        Sum distance;
-        size_t u = 0, v = 0;
-        while (u < a.size() || v < b.size()) {
-            const size_t left = u < a.size() ? a[u].matrix : matrices_.size();
-            const size_t right = v < b.size() ? b[v].matrix : matrices_.size();
-            const auto& m = matrices_[std::min(left, right)];
-            const int i = left <= right ? a[u++].j : -1;
-            const int j = right <= left ? b[v++].j : -1;
-            const double* row = m.q.data();
-            for (size_t r = 0; r < m.inv.size(); ++r) {
-                const double delta = ((i < 0 ? 0 : row[i]) - (j < 0 ? 0 : row[j])) * m.inv[r] * count;
-                distance.add(m.ec.row_units[r] * delta * delta);
-                if (distance.value > 2 * MAX_GAP) return false;
-                row += m.ec.k;
-            }
-        }
-        // For |d| <= r < 1, d - log(1+d) <= d²/(2(1-r)).
-        // Each row has weight at least one. The norm therefore bounds
-        // every relative change under a full transfer in either direction.
-        const double radius = std::sqrt(distance.value);
-        return radius < 1 && count * tilt + distance.value / (2 * (1 - radius)) <= MAX_GAP;
-    }
-
-    // Avoid putting thousands of fragments on one of two essentially
-    // indistinguishable labels on the strength of rounding a float32
-    // score. Only equal-yield annotated components with no direct counts
-    // qualify. Check the actual joint loss against the locus certificate.
-    void resolve_ties(Fit& fit, const Vector& gradient, const LocusSubProblem& sub,
-                      const uint8_t* synthetic, const std::vector<bool>& allowed) {
-        if (dna_ < 2) return;
-        auto& x = fit.rate;
-        const auto& id = sub.local_to_global_t;
-        const auto& length = sub.log_eff_len;
-        std::vector<Occurrences> columns(dna_);
-        for (size_t u = 0; u < matrices_.size(); ++u) {
-            const auto& m = matrices_[u];
-            for (int j = 0; j < m.width; ++j) {
-                const int i = m.ec.comp_idx[j];
-                if (i < dna_ && allowed[i] && direct_[i] == 0 && (!synthetic || !synthetic[id[i]]))
-                    columns[i].push_back({u, j});
-            }
-        }
-
-        UnionFind sets(dna_);
-        bool found = false;
-        for (int i = 0; i < dna_; ++i) {
-            if (!(x[i] > 0) || columns[i].empty()) continue;
-            // Candidate pairs must share the most informative row of
-            // at least one expressed member. This avoids a dense scan.
-            const Matrix* anchor = nullptr;
-            double best = 0;
-            for (auto [u, j] : columns[i]) {
-                const auto& m = matrices_[u];
-                for (size_t r = 0; r < m.inv.size(); ++r) {
-                    const double slope = m.q[r * m.ec.k + j] * m.inv[r];
-                    if (slope > best) {
-                        best = slope;
-                        anchor = &m;
-                    }
-                }
-            }
-            if (!anchor) continue;
-            for (int k : anchor->ec.comp_idx) {
-                if (k >= dna_ || i == k || columns[k].empty() || length[i] != length[k]) continue;
-                if (sets.find(i) == sets.find(k)) continue;
-                const double tilt = std::abs(gradient[i] - gradient[k]);
-                if (interchangeable(columns[i], columns[k], std::max(1.0, x[i] + x[k]), tilt)) {
-                    sets.unite(i, k);
-                    found = true;
-                }
-            }
-        }
-        if (!found) return;
-
-        Vector total(dna_, 0), step(x.size(), 0);
-        std::vector<int> size(dna_, 0), first(dna_, -1);
-        for (int i = 0; i < dna_; ++i) {
-            const int root = sets.find(i);
-            if (!size[root]++) first[root] = id[i];
-            total[root] += x[i];
-        }
-        for (int i = 0; i < dna_; ++i) {
-            const int root = sets.find(i);
-            if (size[root] > 1) step[i] = total[root] / size[root] - x[i];
-        }
-        const double gain = improvement(x, step, 1);
+    // Pairwise screens are only proposals. Check the combined move
+    // against the original likelihood, including the remaining gap.
+    void resolve_ties(Fit& fit, const Vector& gradient, const IndirectRNA& columns) {
+        if (!columns.has_pair()) return;
+        auto split = columns.propose(fit.rate, gradient, rate_caps(), observations_);
+        if (split.rate.empty()) return;
+        Vector step(fit.rate.size(), 0);
+        for (int i = 0; i < dna_; ++i) step[i] = split.rate[i] - fit.rate[i];
+        const double gain = improvement(fit.rate, step, 1);
         if (!std::isfinite(gain) || fit.stats.gap - gain > MAX_GAP) return;
-        for (int i = 0; i < dna_; ++i) {
-            const int root = sets.find(i);
-            if (size[root] <= 1) continue;
-            x[i] = total[root] / size[root];
-            fit.aliases.emplace_back(id[i], first[root]);
-            ++fit.stats.tied;
-        }
+
+        std::copy(split.rate.begin(), split.rate.end(), fit.rate.begin());
+        fit.aliases = std::move(split.aliases);
+        fit.stats.tied = static_cast<int>(fit.aliases.size());
         fit.stats.gap = std::max(0.0, fit.stats.gap - gain);
         fit.stats.objective += gain;
         fit.stats.tie_loss = -gain;
@@ -811,7 +723,7 @@ public:
         if (rna_ > 0 && std::none_of(allowed.begin(), allowed.begin() + dna_, [](bool v) { return v; }))
             return Fit::impossible();
 
-        Fit fit = optimize(warm, budget, synthetic, allowed, reject_below);
+        Fit fit = optimize(warm, budget, synthetic, allowed, reject_below, Start::fitted);
         if (fit.valid) return fit;
 
         // Distinguish a missing explainer from numerical failure. A
@@ -834,23 +746,26 @@ public:
     }
 
     Fit solve(const Vector& warm, int budget, const uint8_t* synthetic) {
-        return optimize(warm, budget, synthetic, live_, -INF);
+        return optimize(warm, budget, synthetic, live_, -INF, Start::coverage);
     }
 
 private:
     Fit optimize(const Vector& warm, int budget, const uint8_t* synthetic,
-                 const std::vector<bool>& allowed, double reject_below) {
+                 const std::vector<bool>& allowed, double reject_below, Start start) {
         Fit fit;
         if (!valid_ || observations_ <= 0.0) return fit;
         if (try_boundary(fit, allowed)) return fit;
+        const IndirectRNA columns(matrices_, sub_, allowed, direct_, synthetic);
         Vector& x = fit.rate;
         // A positive-mass probe that beats the zero-mass mode is a
         // feasible start outside its basin. Otherwise use the usual
         // interior vote with one constant intergenic coordinate.
         if (x.empty()) {
             x.resize(n_ + 1, 1.0);
+            std::copy_n(warm.begin(), n_, x.begin());
+            if (start == Start::coverage) columns.balance_vote(x);
             for (int i = 0; i < n_; ++i)
-                x[i] = allowed[i] ? (warm[i] > 0.0 ? warm[i] : 1.0) : 0.0;
+                x[i] = allowed[i] ? (x[i] > 0.0 ? x[i] : 1.0) : 0.0;
             const double mass = rate_sum(x, n_);
             if (!(mass > 0.0) || !std::isfinite(mass)) return fit;
             for (int i = 0; i < n_; ++i) x[i] *= observations_ / mass;
@@ -904,7 +819,7 @@ private:
         }
         if (stats.gap <= MAX_GAP) {
             stats.stop = Stop::certified;
-            resolve_ties(fit, gradient, sub_, synthetic, allowed);
+            resolve_ties(fit, gradient, columns);
         }
         x.resize(static_cast<size_t>(n_));
         fit.valid = true;

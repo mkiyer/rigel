@@ -644,8 +644,13 @@ transcript and nascent span, plus a gDNA component where `has_gdna`.
 The experimental `map-newton` and `map-sparse` modes add `alias_id` and `alias_count` to the annotated transcript
 table. They identify numerical ties at this locus in this sample. Each member keeps its own
 assigned count, and repeats the first member's transcript ID and the sum for the group.
-Ungrouped rows have `.` and zero. Sum `count` for library totals. A tie can span genes and
-does not assert sequence identity. See [the objective and stopping rule](EQUATIONS.md#15-a-multimappers-places).
+Ungrouped rows have `.` and zero. Sum `count` for library totals.
+For labels without direct evidence, the initial fit shares the starting vote evenly
+when the labels always occur together. The fit still uses their separate likelihoods.
+For numerically equal effective lengths, a label with a better slope and no weaker
+length-adjusted score on any of the other's rows can take its fitted mass before tie
+splitting. This transfer alone leaves labels ungrouped. Ties can span genes and
+do not imply sequence identity. See [the objective and stopping rule](EQUATIONS.md#15-a-multimappers-places).
 
 The Newton modes also report `end_group_id` and `end_group_count`. Two annotated transcripts
 are linked if their reference, strand and entire intron chain match and their starts and ends
@@ -711,7 +716,7 @@ Optional per-locus EM convergence and timing profile, emitted only with `--emit-
 | `map_stop_reason` | In experimental mode, `certified` means the objective bound is at most 0.0001 nats. `iteration_limit`, `stalled` and `stationary` give no such guarantee. `log_space_fallback` delegates to MAP-EM and its SQUAREM stop reason. |
 | `map_objective`, `map_gap` | Fitted log objective up to constants and an upper bound on the possible improvement in nats. Unavailable bounds are null. |
 | `map_iterations`, `map_backtracks`, `map_us` | Optimizer updates, rejected line-search trials and elapsed microseconds. |
-| `map_tied_transcripts`, `map_tie_loss` | Annotated members of numerical tie groups and the objective change charged to splitting them, in nats. |
+| `map_tied_transcripts`, `map_tie_loss` | Members of numerical tie groups and the net objective loss in nats after dominance transfers and tie splits. A negative loss indicates improvement. |
 | `sparse_status` | `removed` accepts a joint refit. `retained`, `inconclusive`, `over_budget`, `work_limit` and `uncertified` keep the full fit. |
 | `sparse_seeds`, `sparse_unresolved` | Eligible positive labels and the number of seeds whose individual or joint test stayed unresolved. A locus can also have accepted removals. |
 | `sparse_refits`, `sparse_local_tests` | Full restriction attempts and local tests. |

@@ -25,6 +25,7 @@ def _fit(
     report=None,
     synthetic=None,
     sparse=False,
+    omit_impossible=False,
 ):
     # Last column of ll is gDNA. Only RNA is a deterministic candidate.
     ll = np.asarray(ll, dtype=np.float32)
@@ -38,12 +39,14 @@ def _fit(
     coverage = (
         np.ones((n, k - 1), np.float32) if warm is None else np.broadcast_to(warm, (n, k - 1))
     )
+    keep = np.isfinite(ll[:, :-1]) if omit_impossible else np.ones((n, k - 1), dtype=bool)
+    offsets = np.r_[0, np.cumsum(keep.sum(axis=1), dtype=np.int64)]
     partition = em_partition(
-        np.arange(n + 1, dtype=np.int64) * (k - 1),
-        np.tile(ids, n),
-        ll[:, :-1].flatten(),
-        np.asarray(coverage, np.float32).flatten(),
-        np.zeros(n * (k - 1), np.uint8),
+        offsets,
+        np.broadcast_to(ids, keep.shape)[keep],
+        ll[:, :-1][keep],
+        np.asarray(coverage, np.float32)[keep],
+        np.zeros(offsets[-1], np.uint8),
         np.zeros(n, np.uint8),
         ll[:, -1].copy(),
         ig,
@@ -382,6 +385,194 @@ def test_symmetric_aliases_spend_only_the_reported_locus_budget():
         exact = ll[0, 0].item() - 9999 + 10000 * (math.log(10000) - 1)
         assert exact - profile["map_objective"] <= profile["map_gap"] + 1e-9
         assert 0 <= profile["map_gap"] <= 1e-4
+
+
+@pytest.mark.parametrize("sparse", [False, True])
+def test_numerical_tie_charges_only_the_step_to_the_middle(sparse):
+    # The cost of putting all mass on the other label exceeds the gap
+    # budget. The cost of reaching the midpoint still fits comfortably.
+    n = 192
+    penalty = np.float32(2**-20)
+    ll = np.tile([0.0, 0.0, -np.inf], (n, 1)).astype(np.float32)
+    ll[:144, 1] = -penalty
+    exact = n * (math.log(n) - 1)
+    loss = -144 * math.log1p(0.5 * math.expm1(-float(penalty)))
+    expected = 48 / 2 + 144 / (1 + math.exp(-float(penalty)))
+    for swap in (False, True):
+        columns = [1, 0, 2] if swap else [0, 1, 2]
+        for warm in ([1, 0], [0, 1], [1, 1]):
+            report = {}
+            profile, counts = _fit(
+                ll[:, columns], [0, 0], prior=(0, 0), warm=warm, sparse=sparse, report=report
+            )
+            assert profile["map_stop_reason"] == "certified"
+            assert profile["map_tied_transcripts"] == 2
+            np.testing.assert_array_equal(report["map_groups"], [0, 0])
+            assert exact - profile["map_objective"] == pytest.approx(loss, abs=1e-10)
+            assert loss - 1e-10 <= profile["map_gap"] <= 1e-4
+            assert counts[int(swap)] == pytest.approx(expected, abs=1e-9)
+            assert counts[1 - int(swap)] == pytest.approx(n - expected, abs=1e-9)
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 2, 0), (2, 0, 1)])
+def test_uniformly_ordered_labels_are_grouped_against_the_best(order):
+    # Neighboring log scores differ by only 2^-21. The third component
+    # is twice as far from the best one. Its near-zero starting share
+    # cannot turn that difference into a numerical tie.
+    ll = np.tile([0.0, -(2**-21), -(2**-20), -np.inf], (200, 1))
+    inverse = np.argsort(order)
+    for initial in ([1, 0, 0], [0, 0, 1], [1, 1, 1]):
+        stats = {}
+        profile, counts = _fit(
+            ll[:, [*order, 3]],
+            [0] * 3,
+            prior=(0, 0),
+            warm=np.array(initial)[list(order)],
+            report=stats,
+        )
+        assert profile["map_stop_reason"] == "certified"
+        assert profile["map_tied_transcripts"] == 2
+        first, second, third = stats["map_groups"][inverse]
+        assert first == second >= 0 and third == -1
+        left, right, other = counts[inverse]
+        assert abs(left - right) < 1e-4
+        assert other < 2
+        exact = 200 * (math.log(200) - 1)
+        assert exact - profile["map_objective"] <= profile["map_gap"] + 1e-10
+        assert 0 <= profile["map_gap"] <= 1e-4
+
+
+@pytest.mark.parametrize("sparse", [False, True])
+def test_uniformly_weaker_equal_yield_copy_does_not_keep_the_starting_vote(sparse):
+    # One losing vote costs less than the stopping tolerance. Assigning
+    # half the fragments to this copy would cost much more.
+    n = 2400
+    ll = np.tile([0, -(2**-22), -np.inf], (n, 1))
+    for warm in ([1, 0], [0, 1], [1, 1], [1, 1 / 1000]):
+        profile, counts = _fit(ll, [0, 0], prior=(0, 0), warm=warm, sparse=sparse)
+        assert profile["map_stop_reason"] == "certified"
+        assert profile["map_tied_transcripts"] == 0
+        assert profile["map_objective"] == pytest.approx(n * (math.log(n) - 1), abs=1e-9)
+        np.testing.assert_array_equal(counts, [n, 0, 0, 0])
+
+
+def test_certified_vote_can_still_leave_mass_on_a_dominated_label():
+    # The last unit is overwhelmingly DNA, with the first label a
+    # possible alternative. Different candidate sets keep the original
+    # (2399, 1, 1) vote. Its gap is already below the stopping target.
+    n = 2400
+    ll = np.tile([0, -(2**-22), -np.inf], (n + 1, 1))
+    ll[-1] = [-100, -np.inf, 0]
+    warm = np.tile([n - 1, 1], (n + 1, 1))
+    warm[-1] = 0
+    profile, counts = _fit(ll, [0, 0], prior=(0, 0), warm=warm, omit_impossible=True)
+    assert profile["map_stop_reason"] == "certified"
+    assert profile["map_iterations"] == 0
+    assert profile["map_tied_transcripts"] == 0
+    assert profile["map_tie_loss"] < 0
+    np.testing.assert_allclose(counts, [n, 0, 1, 0], rtol=0, atol=1e-10)
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (1, 2, 0), (2, 0, 1)])
+def test_weak_competitors_cannot_bridge_distinct_alternatives(order):
+    # The last unit keeps the leading label's starting vote separate.
+    # One opposing row prevents a dominance transfer. Each adjacent
+    # score difference is small, but the extremes are too far apart.
+    step = 2**-21
+    ll = np.tile([0, -step, -2 * step, -np.inf], (201, 1))
+    ll[-2] = [-step, 0, 0, -np.inf]
+    ll[-1] = [-100, -np.inf, -np.inf, 0]
+    warm = np.tile([198, 1, 1], (201, 1))
+    warm[-1] = 0
+    report = {}
+    profile, counts = _fit(
+        ll[:, [*order, 3]],
+        [0] * 3,
+        prior=(0, 0),
+        warm=warm[:, list(order)],
+        report=report,
+        omit_impossible=True,
+    )
+    assert profile["map_stop_reason"] == "certified"
+    assert profile["map_iterations"] == 0
+    assert profile["map_tied_transcripts"] == 2
+    inverse = np.argsort(order)
+    first, second, third = report["map_groups"][inverse]
+    assert first == second >= 0 and third == -1
+    a, b, c = counts[inverse]
+    assert abs(a - b) < 1e-4
+    assert c == pytest.approx(1, abs=1e-5)
+
+
+def test_one_opposing_row_prevents_a_dominance_transfer():
+    # The equal start already certifies. Giving both rows to the
+    # leading slope also fits the budget, but hurts the second row.
+    a, b = float(np.float32(0.02)), float(np.float32(0.019999))
+    ll = [[0, -a, -np.inf], [-b, 0, -np.inf]]
+    profile, counts = _fit(ll, [0, 0], prior=(0, 0))
+    assert profile["map_stop_reason"] == "certified"
+    assert profile["map_iterations"] == 0
+    assert profile["map_tied_transcripts"] == 0
+    expected = 1 / (1 + math.exp(-a)) + 1 / (1 + math.exp(b))
+    np.testing.assert_allclose(counts, [expected, 2 - expected, 0, 0], rtol=0, atol=1e-12)
+
+
+def _witnesses(k, repeats, boost):
+    # In each block, exactly one RNA likelihood is higher by exp(boost).
+    rows = np.column_stack([np.eye(k) * boost, np.full(k, -np.inf)])
+    return np.repeat(rows, repeats, axis=0)
+
+
+def test_weak_distinguishing_rows_do_not_preserve_an_arbitrary_start():
+    # The likelihood is strictly concave on the simplex and invariant
+    # to permuting the labels. Its unique optimum has equal shares,
+    # but even a very different split can pass the gap check.
+    k, repeats = 8, 1000
+    ll = _witnesses(k, repeats, 0.0004)
+    for warm in (np.ones(k), np.eye(k)[0], np.eye(k)[-1]):
+        profile, counts = _fit(ll, np.zeros(k), prior=(0, 0), warm=warm)
+        assert profile["map_stop_reason"] == "certified"
+        np.testing.assert_allclose(counts[:k], repeats, rtol=0, atol=1e-7)
+
+
+def test_length_roundoff_does_not_break_an_affordable_split():
+    # One extra witness weakly favors the leading label. The joint
+    # loss at equal rates is still below the locus tolerance.
+    k = 6
+    ll = _witnesses(k, 1000, 2**-16)
+    ll = np.vstack([ll, ll[0]])
+    for scale in (1, 1 + 2**-48, 1 - 2**-48):
+        report = {}
+        lengths = np.ones(k + 1)
+        lengths[0] = scale
+        profile, counts = _fit(ll, np.zeros(k), prior=(0, 0), lengths=lengths, report=report)
+        assert profile["map_stop_reason"] == "certified"
+        assert profile["map_tied_transcripts"] == k
+        assert profile["map_gap"] <= 1e-4
+        np.testing.assert_array_equal(report["map_groups"], np.zeros(k))
+        np.testing.assert_allclose(counts[:k], len(ll) / k, rtol=0, atol=1e-4)
+
+
+def test_substantially_different_lengths_are_not_numerical_aliases():
+    # The score offset nearly cancels the length ratio. Both coefficients
+    # round to one. Eligibility also requires compatible exposures.
+    ll = np.tile([0, 1, -np.inf], (200, 1))
+    profile, _ = _fit(ll, [0, 0], prior=(0, 0), lengths=[1, math.e, 1])
+    assert profile["map_stop_reason"] == "certified"
+    assert profile["map_tied_transcripts"] == 0
+
+
+def test_tie_proposals_share_one_budget_across_the_locus():
+    # Each pair could use the allowance on its own. A simultaneous
+    # equal split would cost more than the whole locus can spend.
+    ll = np.full((288, 5), -np.inf)
+    ll[:144, :2] = ll[144:, 2:4] = [0, -(2**-20)]
+    stats = {}
+    profile, counts = _fit(ll, [0] * 4, prior=(0, 0), report=stats, omit_impossible=True)
+    assert profile["map_stop_reason"] == "certified"
+    assert profile["map_tied_transcripts"] == 0
+    np.testing.assert_array_equal(stats["map_groups"], [-1] * 4)
+    assert counts[0] + counts[2] > 287
 
 
 def test_ties_exclude_nascent_and_deterministic_components():

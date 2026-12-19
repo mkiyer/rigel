@@ -1338,8 +1338,8 @@ never pruned; `M` sits in SQUAREM's state at its slot (`M/N` under MAP, `M` unde
 no landscape, the intergenic regions' gDNA count over their contained support
 (`test_the_em_reaches_the_reference_fixed_point`).
 
-**15.4 Experimental nonnegative MAP fit** (`--em-mode map-newton`, `em_map.h`, `em_newton.h` and
-`em_gap.h`). Write `x = M θ` and `z_u = a_u·x + b_u`, where `a` includes the inverse effective lengths and
+**15.4 Experimental nonnegative MAP fit** (`--em-mode map-newton`, `em_map.h`, `em_newton.h`,
+`em_gap.h` and `em_alias.h`). Write `x = M θ` and `z_u = a_u·x + b_u`, where `a` includes the inverse effective lengths and
 `b` includes the intergenic rate. Use `w_u` for the number of copies of each likelihood row, `d_i` for
 deterministic counts, and `R` for the RNA components. On the support with finite evidence the objective is
 
@@ -1461,12 +1461,52 @@ rows' likelihoods. Check the slope and the change in the complete objective afte
 adjustment. Every allowed column, including those currently at zero, enters the bound.
 
 The reported numerical tolerance is `10⁻⁴` nats for the whole locus in double precision. It
-bounds objective loss, and places no bound on individual counts in flat directions. For two
-annotated columns with identical yield and no direct evidence, consider moving their pooled
-mass in either direction. If the vector of relative row changes has weighted norm `r<1`,
-the Taylor remainder summed over rows is at most `r²/(2(1−r))` because every row weight is at
-least one. Add the absolute first-order change to screen pairs. Split connected ties equally
-only when the measured joint change still leaves the entire fit within tolerance.
+bounds objective loss, and places no bound on individual counts in flat directions.
+
+**Initial shares.** In the unrestricted fit, average the initial coverage votes of
+indirect annotated transcripts that occur in exactly the same candidate sets. This
+preserves their combined vote. No transcript with a deterministic count or positive
+component prior participates. The sets describe co-occurrence only. A likelihood
+row can still distinguish any two members. Restricted refits keep their fitted start.
+
+**Numerical ties.** For each positive annotated rate with no direct evidence, take the
+row where its coefficient divided by the fitted row intensity is largest. Consider
+the `m` annotated columns with a positive coefficient there, no direct evidence and
+permission to enter the fit. Require the log effective lengths to differ from the
+anchor's by at most `10⁻⁵/N`. A change of `δ` to a single log length changes a row's
+log intensity by at most `|δ|`, even when that label explains the whole row. Thus
+rounding in either length alone up to this threshold costs at most the inner
+optimisation tolerance over all observations. All subsequent calculations use
+the original lengths.
+
+If a peer with the highest gradient strictly improves the slope and matches or beats
+the current label's length-adjusted score on **every** row where it occurs, propose
+transferring the full rate to that peer. Compare the score difference to the log
+length difference before exponential truncation. Neither
+label has direct observations or a component prior. Total RNA and total locus mass
+stay fixed, so all prior terms stay fixed. Each row intensity can only increase or
+stay constant. An arbitrarily small difference in the objective could otherwise leave
+many counts on a weaker label. A single opposing row disallows this transfer.
+
+Starting from the proposed recipient or the original label, screen pairs `i,j` on
+the same row for an equal split, at a transfer size
+
+    d = max(1, (1 − 1/m) max(U_i, U_j)).
+
+Here `U_i` is the rate bound derived above. Moving one of `m` rates in `[0,U]` to their
+mean can change it by at most `(1 − 1/m) U`. Using bounds for the pair avoids calling
+two alternatives indistinguishable simply because both currently have little mass.
+For a pair alone the scale is half the larger bound, with a one-unit minimum.
+
+Charge `d` times the difference between the largest eligible gradient on the row and
+the smaller of the pair's gradients. This covers the absolute first-order change in
+either direction and discourages chains of small differences far below the best slope.
+If the vector of relative row changes has weighted norm `r<1`, the Taylor remainder
+summed over rows is at most `r²/(2(1−r))` because every row weight is at least one.
+Link the pair if the sum fits the numerical tolerance. This is a screen only. A connected
+group may span several rows, have unequal rate bounds, or share the budget with other
+groups. Apply the transfers and split linked groups equally only when the measured
+joint change still leaves the entire fit within tolerance.
 The final assignment uses the original likelihoods. Tests compare the objective to independent
 constrained optimisation, exhaustive grids, boundary optima and perturbed alias pairs.
 
