@@ -13,11 +13,11 @@ def _run(order, mode, assignment, threads):
     # Equal likelihoods with distinct coverage and count columns still need separate assignments.
     candidates = ((0, 2), (1, 3), (0, 1, 2), (2,), (), (0, 2), (0, 2))
     rng = np.random.default_rng(7831)
-    n = 1024
+    n = len(order)
     coverage = np.exp2(rng.integers(-60, 1, (n, 3))).astype(np.float32)
     # Distinguish otherwise exchangeable units so sampled winners can also
     # be compared per record. Multipliers in [0.5,1) preserve the exponent.
-    identity = 1 - (np.arange(n, dtype=np.float32) + 1) / 2048
+    identity = 1 - (np.arange(n, dtype=np.float32) + 1) / (2 * n)
     coverage[:, 0] *= identity
     rows = [candidates[i % len(candidates)] for i in order]
     ids = np.concatenate([np.asarray(row, np.int32) for row in rows])
@@ -64,7 +64,14 @@ def _run(order, mode, assignment, threads):
     stats = {
         k: v
         for k, v in est.locus_stats[0].items()
-        if not k.endswith("_us") and k not in ("estep_threads_used", "is_mega_locus")
+        if not k.endswith("_us")
+        and k
+        not in (
+            "estep_threads_used",
+            "assignment_threads_used",
+            "map_threads_used",
+            "is_mega_locus",
+        )
     }
     inverse = np.argsort(order)
     return (
@@ -76,7 +83,7 @@ def _run(order, mode, assignment, threads):
     )
 
 
-@pytest.mark.parametrize("mode", ["map", "vbem"])
+@pytest.mark.parametrize("mode", ["map", "vbem", "map-newton"])
 @pytest.mark.parametrize("assignment", ["fractional", "sample"])
 def test_permuting_units_preserves_counts_and_puts_annotations_back(mode, assignment):
     ref = _run(np.arange(1024), mode, assignment, 1)
@@ -86,3 +93,14 @@ def test_permuting_units_preserves_counts_and_puts_annotations_back(mode, assign
         assert ref[0] == got[0]
         for a, b in zip(ref[1:], got[1:], strict=True):
             np.testing.assert_array_equal(a, b)
+
+
+def test_merging_uneven_runs_reproduces_serial_order():
+    # Force three independently sorted runs, including an odd tail.
+    n = 50_003
+    ref = _run(np.arange(n), "map-newton", "sample", 1)
+    order = np.random.default_rng(7421).permutation(n)
+    got = _run(order, "map-newton", "sample", 3)
+    assert ref[0] == got[0]
+    for a, b in zip(ref[1:], got[1:], strict=True):
+        np.testing.assert_array_equal(a, b)

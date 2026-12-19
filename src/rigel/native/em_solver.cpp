@@ -88,6 +88,7 @@ struct LocusProfile {
         if (newton) {
             d["map_us"] = map_us;
             d["assignment_threads_used"] = assignment_threads_used;
+            d["map_threads_used"] = assignment_threads_used;
             d["map_iterations"] = map.iterations;
             d["map_backtracks"] = map.backtracks;
             d["map_objective"] = !ran_squarem && std::isfinite(map.objective) ? nb::cast(map.objective) : nb::none();
@@ -316,7 +317,7 @@ struct BatchEM {
         LocusSubProblem& sub = scratch.sub;
         extract_locus_sub_problem(sub, pv, gdna_eff_len[l_idx], t_unambig_totals.data(), t_eff_len,
                                   t_rna_prior_weight, std::isfinite(log_intergenic_rate));
-        const LocusRows rows(sub, pv, scratch.local_map);
+        const LocusRows rows(sub, pv, scratch.local_map, pool);
         const auto t_extract = now();
         const IntergenicTerm ig = intergenic_term(sub, log_intergenic_rate);
         auto warm = sub.unambig_totals;
@@ -335,7 +336,7 @@ struct BatchEM {
         auto t_after_map = t_warm;
         const EMResult em = [&]() {
             if (use_newton) {
-                map_fit::Problem problem(ec_data, sub, prior, ig);
+                map_fit::Problem problem(ec_data, sub, prior, ig, pool);
                 auto fit = problem.solve(init_counts, max_iterations, sinks.t_is_synthetic,
                                          map_groups.empty() ? nullptr : map_groups.data());
                 map = fit.stats;

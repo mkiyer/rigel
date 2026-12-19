@@ -1347,6 +1347,17 @@ of the exact share prior on the interval, attained at the projected prior mean. 
 intervals. Exhausting the subdivision budget leaves the first bound in force. A stationary point
 alone cannot establish the global bound.
 
+If every row can be intergenic, the grouped fit can also certify intervals in total mass.
+At a trial point `y`, tangent-bound only the data log terms by their value at `y` plus the
+gradient dotted with `x−y`. At given mass and DNA share, assign RNA to the largest data slope
+for an upper bound. Maximising that affine function plus the exact share prior over the DNA
+share gives a convex function of mass, since every fixed share gives an affine function.
+The larger endpoint therefore bounds the interval. Subdivide where needed, exchanging mass
+between the highest and lowest feasible slopes to find better tangents. Every tangent is valid
+regardless of convergence. A feasible probe that improves on a stationary fit by more than
+the tolerance can restart the optimization within the remaining iteration budget. An
+unresolved interval precludes a global claim.
+
 **Steps and label ambiguity.** Start supported candidates inside the feasible region. Build
 damped quadratic models from the negative Hessian of `L`. The tangent of `−P log M` enters the
 gradient. Change the active bounds as the one-sided derivatives change sign. Large loci use

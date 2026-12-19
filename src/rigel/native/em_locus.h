@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "constants.h"
+#include "thread_pool.h"
 
 namespace rigel {
 
@@ -144,7 +145,8 @@ inline uint32_t score_bits(float score) noexcept {
 // One int32 per unit. Group by candidate set, then by likelihood, then by
 // warm-start and assignment inputs. Equal keys are interchangeable for counts.
 // Keep their original relative order for the per-record assignment stream.
-inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const PartitionView& pv) {
+inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const PartitionView& pv,
+                                              ThreadPool* pool) {
     std::vector<int32_t> order(static_cast<size_t>(pv.n_units));
     std::iota(order.begin(), order.end(), 0);
     const auto less = [&](int32_t a, int32_t b) {
@@ -176,7 +178,31 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
         }
         return a < b;
     };
-    if (!std::is_sorted(order.begin(), order.end(), less)) std::sort(order.begin(), order.end(), less);
+    if (std::is_sorted(order.begin(), order.end(), less)) return order;
+    // The final key (input position) makes this a total order. Sorting
+    // disjoint runs then merging them gives the same permutation as one
+    // serial sort, even for identical rows or an odd number of workers.
+    const size_t n = order.size();
+    constexpr size_t min_run = 16384;
+    if (!pool || n < 2 * min_run) {
+        std::sort(order.begin(), order.end(), less);
+        return order;
+    }
+    const size_t workers = static_cast<size_t>(pool->n_threads());
+    const size_t run = std::max(min_run, (n + workers - 1) / workers);
+    pool->run_parallel([&](int tid) {
+        const size_t lo = tid * run;
+        if (lo < n)
+            std::sort(order.begin() + lo, order.begin() + std::min(n, lo + run), less);
+    });
+    for (size_t span = run; span < n; span *= 2) {
+        pool->run_parallel([&](int tid) {
+            const size_t lo = 2 * tid * span;
+            if (lo + span >= n) return;
+            std::inplace_merge(order.begin() + lo, order.begin() + lo + span,
+                               order.begin() + std::min(n, lo + 2 * span), less);
+        });
+    }
     return order;
 }
 
@@ -184,8 +210,9 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
 // `local_map` holds the locus's transcripts while this lives and is -1 everywhere again when it goes.
 class LocusRows {
 public:
-    LocusRows(const LocusSubProblem& sub, const PartitionView& pv, std::vector<int32_t>& local_map)
-        : sub_(sub), pv_(pv), local_map_(local_map), order_(canonical_units(sub, pv)) {
+    LocusRows(const LocusSubProblem& sub, const PartitionView& pv, std::vector<int32_t>& local_map,
+              ThreadPool* pool = nullptr)
+        : sub_(sub), pv_(pv), local_map_(local_map), order_(canonical_units(sub, pv, pool)) {
         for (int i = 0; i < pv.n_transcripts; ++i) local_map_[static_cast<size_t>(pv.transcript_indices[i])] = i;
     }
     ~LocusRows() {

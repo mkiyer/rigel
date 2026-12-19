@@ -630,7 +630,7 @@ Optional per-locus EM convergence and timing profile, emitted only with `--emit-
 | `map_tied_transcripts`, `map_tie_loss` | Annotated members of numerical tie groups and the objective change charged to splitting them, in nats. |
 | `squarem_rejected_count` | Proposals rejected by the residual safeguard. |
 | `squarem_iterations` | SQUAREM iterations executed (capped at `max(1, em_iterations // 3)`) |
-| `estep_threads_used` | Worker threads for the E-step. The experimental solver reports assignment concurrency separately in `assignment_threads_used`. |
+| `estep_threads_used` | Worker threads for the E-step. The experimental solver reports the worker budgets for likelihood evaluation and assignment separately in `map_threads_used` and `assignment_threads_used`. |
 | `is_mega_locus` | True if scheduled on the multi-threaded mega-locus path |
 | `squarem_step_scale_mean` | Mean SQUAREM acceleration step length `α` |
 | `squarem_step_scale_max` | Maximum SQUAREM acceleration step length `α` |

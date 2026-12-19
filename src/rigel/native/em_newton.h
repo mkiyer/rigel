@@ -8,12 +8,10 @@
 #include <numeric>
 #include <vector>
 
-#include "em_estep.h"
+#include "em_matrix.h"
 #include "union_find.h"
 
 namespace rigel::map_fit {
-
-using Vector = std::vector<double>;
 
 // Approximate the curvature of very wide systems, keeping the original
 // objective and its full gradient. A step still has to improve the whole

@@ -142,6 +142,20 @@ def test_full_objective_and_posterior_match_an_independent_optimizer(seed):
     np.testing.assert_allclose(observed, expected, rtol=0, atol=1e-3)
 
 
+@pytest.mark.parametrize("n, alternative", [(98, -np.inf), (2500, -228.0)])
+def test_a_step_cannot_starve_the_only_plausible_candidate_for_one_row(n, alternative):
+    # The first column is critical for just one observation. Dropping it can
+    # improve the other rows enough to hide the loss. With a finite, tiny
+    # alternative the next derivative can be as large as exp(228).
+    ll = np.tile([-3.0, 0, -np.inf], (n, 1))
+    ll[0, :2] = [0, alternative]
+    profile, counts = _fit(ll, [0, 0], prior=(0, 0), budget=50)
+    u = np.exp(alternative)
+    optimum = 1 / (1 - np.exp(-3)) - (n - 1) * u / (1 - u)
+    assert profile["map_stop_reason"] == "certified"
+    assert counts[0] == pytest.approx(optimum, abs=1e-4)
+
+
 def test_cold_boundary_optimum_has_no_floor_mass():
     # All 400 ambiguous units prefer the first component. Maximizing
     # 400 log(theta_1 + exp(-3) theta_2 + exp(-4) theta_g) puts all there.
@@ -202,6 +216,52 @@ def test_unanchored_bound_competes_against_every_point_in_a_dense_grid(seed):
         value += np.log(b + m * ((1 - t) * rna + t * dna))
     assert profile["map_stop_reason"] == "certified", profile
     assert value.max() <= profile["map_objective"] + profile["map_gap"] + 1e-9
+
+
+def test_better_verification_probe_restarts_a_stationary_fit_within_budget():
+    # At the RNA-only solution every feasible first derivative is
+    # nonpositive. Moving into both pools can still improve the objective.
+    ll = [[math.log(1.25), -12.0], [-12.0, math.log(3.0)]]
+    prior = (0.0, 0.5)
+    bg = np.zeros(2)
+    local, _ = _fit(ll, [0], prior=prior, background=bg, warm=1e6, budget=1)
+    assert local["map_iterations"] == 1
+    assert local["map_stop_reason"] != "certified"
+    assert local["map_gap"] is None
+
+    profile, counts = _fit(ll, [0], prior=prior, background=bg, warm=1e6)
+    optimum, expected = _reference(ll, [0], prior, bg, np.ones(2), None)
+    assert profile["map_stop_reason"] == "certified"
+    assert optimum > local["map_objective"] + 0.07
+    assert -1e-7 <= optimum - profile["map_objective"] <= profile["map_gap"] + 1e-7
+    np.testing.assert_allclose(counts, expected, rtol=0, atol=1e-3)
+
+
+def test_mostly_intergenic_rows_do_not_amplify_one_dna_outlier():
+    # Eleven rows all admit intergenic background. A single row has a
+    # substantial DNA slope, but the joint optimum is at zero locus mass.
+    slopes = np.array(
+        [
+            [0.035, 0.08],
+            [0.002, 0],
+            [0.020, 0],
+            [0.356, 10.384],
+            [0, 0.021],
+            [0.124, 0.08],
+            [0, 0.001],
+            [0, 0],
+            [0, 0.013],
+            [0, 0.001],
+            [0.053, 0.005],
+        ]
+    )
+    prior = (0.12, 6.54)
+    with np.errstate(divide="ignore"):
+        ll = np.log(slopes)
+    stats, counts = _fit(ll, [0], prior=prior, background=np.zeros(len(ll)))
+    assert stats["map_stop_reason"] == "certified"
+    assert stats["map_objective"] == pytest.approx(sum(p * math.log(p / sum(prior)) for p in prior))
+    np.testing.assert_array_equal(counts, [0, 0, len(ll)])
 
 
 def test_zero_mass_stationarity_under_a_dna_prior_does_not_certify_the_wrong_basin():

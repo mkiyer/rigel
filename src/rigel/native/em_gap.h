@@ -12,6 +12,13 @@ namespace rigel::map_fit {
 inline constexpr double MAX_GAP = 1e-4;  // nats over the entire locus
 inline constexpr double INF = std::numeric_limits<double>::infinity();
 
+// Allow for rounding in the score, mass and one-dimensional bound.
+// At very large counts a double can no longer resolve the requested
+// tolerance. Report that limitation instead of a zero gap.
+inline double roundoff(double total) {
+    return 64 * std::numeric_limits<double>::epsilon() * total;
+}
+
 // Let T=N+P, L=sum of the positive log terms and x the proposed rates,
 // M=sum(x). Its full objective is L(x)-M-P log M. All competing optima
 // have mass m between the number of observations with no background
@@ -24,6 +31,7 @@ inline constexpr double INF = std::numeric_limits<double>::infinity();
 inline double gap_bound(double n, double prior, double anchored, double mass, double c, double b) {
     if (!(mass > 0.0) || !(b > 0.0) || !std::isfinite(b) || !std::isfinite(c)) return INF;
     const double total = n + prior;
+    if (!std::isfinite(total) || !std::isfinite(mass)) return INF;
     const auto bound = [&](double m) {
         if (m == 0.0 && prior > 0.0) return INF;
         const double delta = std::fma(b, m, c - total);
@@ -94,17 +102,52 @@ struct PoolBound {
             const double t = std::clamp(peak(), lo, hi);
             const double best_data = data(slope_dna > slope_rna ? hi : lo);
             const double upper = best_data + (prior(t) - current_prior);
+            if (!std::isfinite(upper)) return INF;
             if (upper <= MAX_GAP * 0.1) {
                 gap = std::max(gap, upper);
                 continue;
             }
             const double mid = (lo + hi) * 0.5;
-            if (mid == lo || mid == hi || data(mid) + (prior(mid) - current_prior) > MAX_GAP * 0.1)
-                return INF;
+            const double lower = data(mid) + (prior(mid) - current_prior);
+            if (mid == lo || mid == hi || !(lower <= MAX_GAP * 0.1)) return INF;
             stack.emplace_back(lo, mid);
             stack.emplace_back(mid, hi);
         }
         return gap;
+    }
+};
+
+// Maximise the tangent of the data terms plus the exact grouped prior.
+// At mass m the better pool has slope advantage a >= 0. If u is the
+// fraction in the other pool, the stationary condition is
+//   a m u² - (a m + P)u + p_other = 0.
+// The smaller root also covers the one-sided optima for zero weights.
+// Evaluate it in rationalised form to avoid cancellation.
+struct Tangent {
+    double slope_rna, slope_dna;
+    double prior_rna, prior_dna;
+
+    double maximum(double m) const {
+        const bool dna = slope_dna > slope_rna;
+        const double high = dna ? slope_dna : slope_rna;
+        const double low = dna ? slope_rna : slope_dna;
+        const double p = dna ? prior_dna : prior_rna;
+        const double q = dna ? prior_rna : prior_dna;
+        const double advantage = m * (high - low);
+        const double disc = std::hypot(advantage - q + p, 2 * std::sqrt(p) * std::sqrt(q));
+        // With no log penalty in the better pool the solution can
+        // be exactly one. Handle it directly rather than forming a
+        // ratio of two independently rounded copies of 2q.
+        double u = 0;
+        if (q > 0) {
+            u = p > 0 ? 2 * q / (advantage + p + q + disc)
+                      : (advantage > q ? q / advantage : 1);
+        }
+        if (!(u >= 0 && u <= 1) || !std::isfinite(advantage)) return INF;
+        double upper = m * ((high - 1) * (1 - u) + (low - 1) * u);
+        if (q > 0) upper += q * std::log(u);
+        if (p > 0) upper += p * std::log1p(-u);
+        return std::isfinite(upper) ? upper : INF;
     }
 };
 
