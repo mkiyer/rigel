@@ -1,5 +1,6 @@
 // bam_module.cpp — the rigel._bam_impl module (built against htslib): the scan, the annotated-BAM pass, and the
 // per-reference accumulator the second pass and the scan cache rebuild.
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -290,6 +291,11 @@ void bind_accumulator(nb::module_& m) {
                  accumulator::DepositScratch& scratch = binding_scratch();
                  std::vector<int64_t> lengths, path_offsets{0}, path_ids;
                  std::vector<int8_t> path_kinds;
+                 const size_t n = placements.shape(0);
+                 lengths.reserve(n);
+                 path_offsets.reserve(n + 1);
+                 path_ids.reserve(n);
+                 path_kinds.reserve(n);
                  std::vector<accumulator::PlaceMass> masses;
                  for (size_t i = 0; i < placements.shape(0); ++i) {
                      const int64_t p = placements.data()[i];
@@ -318,14 +324,20 @@ void bind_accumulator(nb::module_& m) {
                  if (hypotheses.shape(0) != placements.shape(0))
                      throw std::invalid_argument("deposit_held: one hypothesis per placement");
                  accumulator::DepositScratch& scratch = binding_scratch();
-                 nb::dict counts;
+                 // Convert totals at the end, avoiding a Python dictionary lookup per record.
+                 using Outcome = accumulator::DepositOutcome;
+                 std::array<int64_t, static_cast<size_t>(Outcome::kDeferredPlacements) + 1> totals{};
                  for (size_t i = 0; i < placements.shape(0); ++i) {
                      const int64_t p = placements.data()[i];
                      const int64_t h = hypotheses.data()[i];
                      const auto [h0, h1] = bank.hypotheses_of(p);
                      if (h < h0 || h >= h1) throw std::out_of_range("deposit_held: a hypothesis of another placement");
-                     const char* key = accumulator::outcome_key(a.deposit(bank.offer(p, h, h + 1), scratch));
-                     counts[key] = (counts.contains(key) ? nb::cast<int64_t>(counts[key]) : int64_t{0}) + 1;
+                     const auto outcome = a.deposit(bank.offer(p, h, h + 1), scratch);
+                     ++totals.at(static_cast<size_t>(outcome));
+                 }
+                 nb::dict counts;
+                 for (size_t i = 0; i < totals.size(); ++i) {
+                     if (totals[i]) counts[accumulator::outcome_key(static_cast<Outcome>(i))] = totals[i];
                  }
                  return counts;
              },

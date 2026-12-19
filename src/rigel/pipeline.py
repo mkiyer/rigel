@@ -560,6 +560,7 @@ def drain_side_buffer(
     regions: "RegionArrays",
     seed: int,
     lift: dict | None = None,
+    n_threads: int = 1,
 ):
     """The second pass: score the held fragments, draw one hypothesis each, and re-deposit them.
 
@@ -606,6 +607,7 @@ def drain_side_buffer(
         seed=seed,
         records_per_slice=CONSTANTS.resources.held_records_per_slice,
         keep_choices=lift is not None,
+        n_threads=n_threads,
     )
     drained = result.payload
     if lift is not None:
@@ -1132,6 +1134,7 @@ def run_pipeline(
             strand_models,
             regions=region_arrays,
             seed=config.second_pass_seed,
+            n_threads=scan.resolved_total_threads(),
         )
         calibration, fl_models = _calibrate(
             calibration_payload, index, region_arrays, strand_models, config.calibration

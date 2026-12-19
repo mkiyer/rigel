@@ -503,7 +503,7 @@ def test_the_drain_credits_the_sj_on_the_right_contig(scanned_two_contigs):
 
 def test_the_drain_is_reproducible_and_the_seed_is_what_moves_it(scanned_two_contigs):
     """Same payload, same seed: byte-identical on every channel. The drain runs after the worker merge over a
-    canonically sorted bank and never sees a thread; this keeps it so."""
+    canonically sorted bank. Its draw follows the bank order."""
     _b, first, choices_a = _drained(scanned_two_contigs, seed=11)
     _b, again, choices_b = _drained(scanned_two_contigs, seed=11)
     assert np.array_equal(choices_a, choices_b)
@@ -514,9 +514,10 @@ def test_the_drain_is_reproducible_and_the_seed_is_what_moves_it(scanned_two_con
     assert first.drain == again.drain
 
 
+@pytest.mark.parametrize("n_threads", [1, 2, 4])
 @pytest.mark.parametrize("records_per_slice", [1, 2, 3, 7, 10])
 def test_the_drain_a_slice_at_a_time_is_the_whole_drain_bit_for_bit(
-    scanned_two_contigs, records_per_slice
+    scanned_two_contigs, records_per_slice, n_threads, monkeypatch
 ):
     """The pipeline drains the side buffer a slice at a time (``drain_held``) so a deep library's bank is never
     scored whole; that is a memory choice only if every bit is the whole drain's. A slice of one record carries the
@@ -526,6 +527,9 @@ def test_the_drain_a_slice_at_a_time_is_the_whole_drain_bit_for_bit(
 
     from rigel.second_pass import drain_held, score_held_fragments
 
+    # Split even this ten-record fixture across workers. A short last
+    # window exercises a nonempty tail smaller than the thread count.
+    monkeypatch.setattr("rigel.second_pass._MIN_RECORDS_PER_WORKER", 1)
     _, whole, choices = _drained(scanned_two_contigs, seed=11)
     payload, region_types, sj, strand_model, regions = scanned_two_contigs
     kwargs = {
@@ -540,6 +544,7 @@ def test_the_drain_a_slice_at_a_time_is_the_whole_drain_bit_for_bit(
         region_types=region_types,
         seed=11,
         records_per_slice=records_per_slice,
+        n_threads=n_threads,
         keep_choices=True,
     )
     assert np.array_equal(sliced.choices, choices), (

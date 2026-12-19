@@ -20,7 +20,10 @@ accumulators from the payload, so a cached scan can be drained at any seed witho
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass
+from threading import Lock
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -430,6 +433,22 @@ def combine_factors(
     return scores, bool(undecided[0])
 
 
+def _reference_batches(refs: np.ndarray):
+    """Group flat indices by reference, retaining the deposit order within each.
+
+    Scan the references once after sorting. A mask per reference would reread
+    every placement on every contig, including the rarest decoys.
+    """
+    order = np.argsort(refs, kind="stable")
+    keys = refs[order]
+    first = 0
+    for stop in np.flatnonzero(keys[1:] != keys[:-1]) + 1:
+        yield int(keys[first]), order[first:stop]
+        first = int(stop)
+    if first < len(keys):
+        yield int(keys[first]), order[first:]
+
+
 def resolve_intron_lookups(
     payload, accumulators, deferred=None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -467,9 +486,7 @@ def resolve_intron_lookups(
 
     refs = np.asarray(d.ref, dtype=np.int64)[placement_of]
     bounds = np.asarray(payload.region_bounds, dtype=np.int64)
-    for ref in np.unique(refs):
-        here = refs == ref
-        ref = int(ref)
+    for ref, here in _reference_batches(refs):
         lo = int(payload.ref_region_bound_offsets[ref])
         hi = int(payload.ref_region_bound_offsets[ref + 1])
         s_here, e_here = starts[here], ends[here]
@@ -505,10 +522,17 @@ class _Accumulators:
         self._region_types = region_types
         self._sj = sj
         self.built: dict[int, NativeAccumulator] = {}
+        self._lock = Lock()
 
     def __getitem__(self, ref: int) -> NativeAccumulator:
-        if ref in self.built:
+        # Scoring tasks share the immutable lookup tables. Build each
+        # reference at most once, even for simultaneous first use.
+        with self._lock:
+            if ref not in self.built:
+                self.built[ref] = self._make(ref)
             return self.built[ref]
+
+    def _make(self, ref: int) -> NativeAccumulator:
         payload, sj = self._payload, self._sj
         region_bound_lo = int(payload.ref_region_bound_offsets[ref])
         region_bound_hi = int(payload.ref_region_bound_offsets[ref + 1])
@@ -546,7 +570,6 @@ class _Accumulators:
             ),
             sj_strand=np.ascontiguousarray(sj.strand[slot_lo:slot_hi], dtype=np.int8),
         )
-        self.built[ref] = accumulator
         return accumulator
 
 
@@ -794,13 +817,10 @@ class _HeldScorer:
         length = np.zeros(d.n_hypotheses, dtype=np.int64)
         n_objects = np.zeros(d.n_placements, dtype=np.int64)
         batches = []
-        for ref in np.unique(d.ref):
-            ref = int(ref)
-            placements = np.flatnonzero(d.ref == ref)
+        sizes = np.diff(d.hypothesis_offsets)
+        for ref, placements in _reference_batches(d.ref):
             lengths, offsets, kinds, ids = self.accumulators[ref].held_reads(placements, bank)
-            length[
-                _expand(d.hypothesis_offsets[placements], np.diff(d.hypothesis_offsets)[placements])
-            ] = lengths
+            length[_expand(d.hypothesis_offsets[placements], sizes[placements])] = lengths
             n_objects[placements] = np.diff(offsets)
             kinds = np.asarray(kinds)
             base = np.select(
@@ -1065,10 +1085,9 @@ class _DrainSink:
         placement = np.searchsorted(d.hypothesis_offsets, chosen, side="right") - 1
         bank = _held_bank(d)
         ref = d.ref[placement]
-        for r in np.unique(ref):
-            mine = ref == r
+        for r, mine in _reference_batches(ref):
             for outcome, k in (
-                self.accumulators[int(r)].deposit_held(placement[mine], chosen[mine], bank).items()
+                self.accumulators[r].deposit_held(placement[mine], chosen[mine], bank).items()
             ):
                 if outcome == "deferred_undetermined_gap":
                     raise AssertionError(
@@ -1137,6 +1156,12 @@ class HeldDrain:
     choices: np.ndarray | None
 
 
+# Small slices spend most of their time setting up per-reference batches.
+# Larger slices saturate memory bandwidth well before a full node is busy.
+_MIN_RECORDS_PER_WORKER = 1 << 15
+_MAX_SCORE_WORKERS = 4
+
+
 def drain_held(
     payload: AccumulatorPayload,
     *,
@@ -1148,6 +1173,7 @@ def drain_held(
     seed: int,
     records_per_slice: int,
     keep_choices: bool = False,
+    n_threads: int = 1,
 ) -> HeldDrain:
     """Score, draw and drain the side buffer a slice of ``records_per_slice`` records at a time.
 
@@ -1159,20 +1185,50 @@ def drain_held(
     """
     if records_per_slice < 1:
         raise ValueError(f"records_per_slice must be >= 1; got {records_per_slice}")
+    if n_threads < 1:
+        raise ValueError(f"n_threads must be >= 1; got {n_threads}")
     bank = payload.deferred
     n = bank.n_fragments
     scorer = _HeldScorer.build(payload, fl_models, rna_sense_frac, regions, sj)
     draw = _Draw(np.random.default_rng(seed))
     sink = _DrainSink(payload, region_types, sj)
     n_undecided, kept = 0, []
-    for r0 in range(0, n, records_per_slice):
-        d = bank.slice(r0, min(r0 + records_per_slice, n))
-        scores = scorer.score(d)
+    # The slice size bounds *all* concurrent tasks together. Only the
+    # caller touches the bank, the random stream and the deposit target.
+    workers = min(
+        n_threads, _MAX_SCORE_WORKERS, max(1, min(n, records_per_slice) // _MIN_RECORDS_PER_WORKER)
+    )
+    executor = ThreadPoolExecutor(workers - 1) if workers > 1 else nullcontext()
+
+    def replay(d, scores):
+        nonlocal n_undecided
         choices = draw(scores.score, d.record_hypothesis_offsets)
         sink.deposit(d, choices)
         n_undecided += scores.n_undecided
         if keep_choices:
             kept.append(choices)
+
+    def window(start, stop, pool):
+        # Release this window's futures and their score arrays before
+        # materialising any records from the next window.
+        if pool is None:
+            block = bank.slice(start, stop)
+            replay(block, scorer.score(block))
+            return
+        size = (stop - start + workers - 1) // workers
+        first = bank.slice(start, start + size)
+        pending = []
+        for i in range(start + size, stop, size):
+            block = bank.slice(i, min(i + size, stop))
+            pending.append((block, pool.submit(scorer.score, block)))
+        replay(first, scorer.score(first))
+        for block, future in pending:
+            replay(block, future.result())
+
+    with executor as pool:
+        for start in range(0, n, records_per_slice):
+            window(start, min(start + records_per_slice, n), pool)
+
     if not keep_choices:
         every_choice = None
     elif kept:
