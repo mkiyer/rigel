@@ -85,8 +85,9 @@ jobs:
         uses: pypa/cibuildwheel@v2.22
         env:
           CIBW_ARCHS: ${{ matrix.cibw_archs }}
-          # Build for CPython 3.12+ only (stable ABI)
-          CIBW_BUILD: "cp312-*"
+          # Build once for the stable ABI. Exercise the compatible wheel
+          # again in CPython 3.13, including the native kernel below.
+          CIBW_BUILD: "cp312-* cp313-*"
           CIBW_SKIP: "*-musllinux_*"
           # Use manylinux_2_28 images: pyarrow 14+ only ships manylinux_2_28
           # binary wheels, so the manylinux2014 (glibc 2.17) container cannot

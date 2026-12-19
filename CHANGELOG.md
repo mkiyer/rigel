@@ -43,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Calibration uses reentrant gamma calls, checks its integration grid and joins workers at each sweep.
   Posterior assignment now uses standard atomics. Uncaptured runs no longer price capture shares when
   computing masked effective lengths (#148).
+- The wheel smoke test runs on both Python 3.12 and 3.13. Conda builds isolate work and package
+  files under `CONDA_BLD_PATH` or the temporary directory. The recipe update tolerates untracked
+  notes in `docs/dev/` and rejects malformed source digests.
 
 ### Added
 

@@ -368,8 +368,52 @@ fi
 
     env = os.environ.copy()
     env["PATH"] = f"{stub_bin}:{env.get('PATH', '')}"
+    env["CONDA_BLD_PATH"] = str(tmp_path / "scratch")
     env["STUB_BUILD_OUTPUTS"] = ":".join(build_outputs)
     return repo, upload_log, prebuild_log, env
+
+
+@_checkout_only
+def test_publish_exercises_stable_abi_on_both_python_versions():
+    steps = yaml.safe_load(PUBLISH_WORKFLOW.read_text())["jobs"]["wheels"]["steps"]
+    env = next(s["env"] for s in steps if s.get("name") == "Build wheels")
+    assert {"cp312-*", "cp313-*"}.issubset(env["CIBW_BUILD"].split())
+    assert "conserved_cut_shares(" in env["CIBW_TEST_COMMAND"]
+    assert "rigel --version" in env["CIBW_TEST_COMMAND"]
+
+
+@pytest.mark.parametrize("other", [None, "staged", "tracked", "untracked", "bad_digest"])
+def test_post_release_accepts_only_untracked_local_notes(tmp_path, other):
+    repo, _, _, env = _setup_conda_publish_repo(tmp_path, "post")
+    notes = repo / "docs" / "dev"
+    notes.mkdir(parents=True)
+    (notes / "notes.md").write_text("private\n")
+    if other == "staged":
+        _git(repo, "add", "docs/dev/notes.md")
+    elif other == "tracked":
+        (repo / "conda/meta.yaml").write_text("changed\n")
+    elif other == "untracked":
+        (repo / "other.txt").touch()
+    digest = "bad" if other == "bad_digest" else "a" * 64
+    reply = {"urls": [{"packagetype": "sdist", "digests": {"sha256": digest}}]}
+    _write_executable(tmp_path / "post_bin/curl", f"#!/bin/bash\necho '{json.dumps(reply)}'\n")
+    before = (repo / "conda/meta.yaml").read_bytes()
+    res = subprocess.run(
+        ["bash", str(POST_RELEASE_SH), "0.8.2", "--skip-conda-publish"],
+        cwd=repo,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if other is None:
+        assert res.returncode == 0, res.stderr
+        assert "nothing to commit" in res.stdout
+    else:
+        assert res.returncode != 0
+        assert ("Invalid sdist" if other == "bad_digest" else "dirty") in res.stderr
+    assert (repo / "conda/meta.yaml").read_bytes() == before
 
 
 def test_real_conda_publish_rejects_placeholder_sha256(tmp_path):
@@ -424,6 +468,9 @@ def test_real_conda_publish_isolates_build_and_uploads_exact_version(tmp_path):
     uploads = upload_log.read_text().splitlines()
     assert len(uploads) == 1
     assert "upload --user testuser " in uploads[0]
+    artifact = pathlib.Path(uploads[0].split("testuser ", 1)[1])
+    assert artifact.is_relative_to(tmp_path / "scratch")
+    assert artifact.read_bytes() == b"built"
     assert uploads[0].endswith("linux-64/rigel-0.8.2-fresh_0.conda")
 
 

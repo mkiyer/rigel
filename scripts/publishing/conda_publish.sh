@@ -50,9 +50,15 @@ fi
 info "Building rigel ${VERSION}"
 
 # ── Build ───────────────────────────────────────────────────────────────
-ARTIFACT_ROOT="${PWD}/conda-build-artifacts"
-mkdir -p "$ARTIFACT_ROOT"
-OUTPUT_DIR=$(mktemp -d "${ARTIFACT_ROOT}/run-XXXXXXXX")
+# Keep both build environments and finished packages outside the checkout.
+# A fresh output directory prevents a concurrent build from supplying the upload.
+BUILD_ROOT="${CONDA_BLD_PATH:-${TMPDIR:-/tmp}}"
+mkdir -p "$BUILD_ROOT"
+BUILD_ROOT=$(cd "$BUILD_ROOT" && pwd -P)
+RUN_DIR=$(mktemp -d "$BUILD_ROOT/rigel-XXXXXXXX")
+OUTPUT_DIR="$RUN_DIR/packages"
+mkdir "$OUTPUT_DIR"
+info "Build directory: $RUN_DIR"
 echo ""
 echo "Building conda package from conda/meta.yaml…"
 echo "────────────────────────────────────────────"
@@ -64,6 +70,7 @@ conda-build conda/ \
     --channel conda-forge \
     --channel bioconda \
     --python 3.12 \
+    --croot "$RUN_DIR/build" \
     --output-folder "$OUTPUT_DIR" \
     --no-anaconda-upload
 

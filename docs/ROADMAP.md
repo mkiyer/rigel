@@ -11,7 +11,7 @@ performance is judged is `SUCCESS.md`; the changelog is git.
 microhomology rule (issue #117; index format 14), calibration's binomial strand term (`8b65f1e7`), the two-component
 negative-binomial capture reader (issue #118, closing issues #121, #123–#128, #136, #139 and items 1–2 of #133), blinded
 cross-capture transfer provenance (issue #135), output/NFS/BAM/EM hardening (`summary.json` schema 12), and the opt-in
-rRNA reference builder `scripts/build_rrna_gtf.py` (issue #122). Main holds nothing unreleased on top of it.
+rRNA reference builder `scripts/build_rrna_gtf.py` (issue #122). See the changelog for unreleased changes.
 
 **Two-component negative-binomial capture reader (`DESIGN.md` §7.2, `EQUATIONS.md` §11; issue #118).** Replaces both
 0.8.2's whole-library reader (issue #92) and `main`'s earlier 64-level shifting-grid reader (`r2`). It fits genic gDNA
@@ -289,9 +289,22 @@ mix were read beside 0.8.2's recorded rows. It ships stated, in `docs/MANUAL.md`
 9.70 % (issue #91), and stranded captured libraries worse than 0.8.2 on genes. Bar 2's controls keep nonzero gDNA
 estimates, and four measured bar 3 spreads increased.
 
-### 0.8.4 queue
+### 0.8.4 candidate
 
-Tracked immediately after 0.8.3:
+The patch release keeps the 0.8.3 model, index format 14 and summary schema 12. It addresses output
+and index safety, deterministic parallel accumulation, native concurrency, diagnostics and reproducible
+benchmarking. Check the six non-timing tables against a one-thread 0.8.3 control at fixed BAM order
+and seed. See `TESTING.md` §0. Install each candidate in a separate environment and rebuild its caches.
+
+### 0.9.0 investigations
+
+Separate the solver, gene-end rescue and capture changes so each can be scored against the frozen
+candidate and its immediate parent. Require order and schedule stress tests, a truth panel with
+near-identical isoforms and matched RNA-only controls for real-read DNA titrations. Retain the
+uncaptured controls when evaluating capture sensitivity.
+
+Additional calibration experiments
+
 1. **Relaxed capture dispersion floor (`φ_c ≥ φ_bg · ρ_bg / ρ_c`).** The 0.8.3 law enforces `φ_c ≥ φ_bg`, which binds on
    full-depth and 10 % VCaP (`1.405 / 1.405`, `2.925 / 2.924`). Relaxing to `φ_c ≥ φ_bg · ρ_bg / ρ_c` keeps the
    large-count log-likelihood-ratio slope nonnegative (without guaranteeing global monotonicity at all opportunities)
@@ -303,15 +316,11 @@ Tracked immediately after 0.8.3:
 4. **Local background for copy-number variation and aneuploidy (issue #132).** Separate regional copy-number segments
    (`0.5×–4×`) and focal amplifications from hybrid capture (`cnv/g05_off` currently reads `w = 0.127–0.152` on both
    seeds, and synthetic discrete CNV segments without capture can read `0.42–1.00`).
-5. **Regular-file NFS upgrade for `_index_lock` (`src/rigel/index.py`).** Bring index build locking onto the same
-   persistent regular-file `.rigel.lock` NFS contract shipped for `rigel quant` in 0.8.3. Until then, build format-14
-   indexes in fresh versioned directories rather than rebuilding in-place across NFS hosts with active readers.
-
-Also open for 0.8.4+ (tracked in GitHub Issues):
+Other open items tracked in GitHub Issues
 - **Calibration 5 % gDNA target under capture (issue #91):** stranded capture-ON Bar 1 remains above 5 %.
 - **Unstranded capture (issue #4):** unsupported stratum; emits a runtime warning when capture is detected.
 - **Capture-reader cleanups (issue #133):** the duplicate NB code and per-call thread pools (items 1–2) went in 0.8.3.
-  The rest stays open for 0.8.4, the strand-only first-solve audit among it; the two-component reader replaced some of
+  The rest stays open, the strand-only first-solve audit among it; the two-component reader replaced some of
   the code the other items name, so each is to be read again against it.
 - **Binomial strand term wall time (issue #134):** a closed-form start for the θ window search can recover the 11–28 %
   calibration overhead at 12 threads without changing numbers.

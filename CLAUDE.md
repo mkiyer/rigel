@@ -10,8 +10,8 @@ Rigel is a Bayesian RNA-seq transcript quantifier that separates RNA from genomi
 2. A **calibration** stage splits each region's unspliced count into gDNA and RNA.
 3. A per-locus EM assigns RNA to transcripts.
 
-The PyPI package is `rigel-rnaseq`. The import and CLI are `rigel`. The version on disk is 0.8.3
-(`pyproject.toml`), released 2026-12-15 (tag `v0.8.3`). Main holds nothing unreleased on top of it.
+The PyPI package is `rigel-rnaseq`. The import and CLI are `rigel`. The development build is 0.8.4rc1
+(`pyproject.toml`). The last release is 0.8.3 (2026-12-15). See `CHANGELOG.md` for unreleased changes.
 
 ## Axiom 0: RNA is RNA
 
@@ -194,8 +194,9 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-**The working-tree baseline is 5,332 passed, 0 failed, 0 skipped, 5,332 collected on x86-64** (full suite,
-2026-12-15, on CI's Ubuntu runners, which read the same count as Armis2). **On Apple Silicon it is 5,186 passed, 0 failed, 74 skipped, 5,260 collected**
+**The working-tree baseline is 5,519 passed, 0 failed, 0 skipped, 5,519 collected on x86-64** (full suite,
+2026-12-17, Armis2). At release, Ubuntu CI observed 5,332 passed, 0 failed, 0 skipped (2026-12-15).
+**On Apple Silicon the last recorded release run was 5,186 passed, 0 failed, 74 skipped, 5,260 collected**
 (full suite, 2026-12-15). The E-step's lane kernel exists only on x86,
 so `tests/test_em_lanes.py` runs its 72 width cases there and skips them on arm64; the other 2 skips are
 `tests/test_build_packaging.py`'s, which need CMake and Ninja on the PATH. The adaptive quadrature comparisons
@@ -215,6 +216,9 @@ Each instrument's module docstring and `--help` are its manual. `docs/SUCCESS.md
 | | the question it answers |
 |---|---|
 | `design/preflight.py` | Can this session run and regenerate everything? `--full` adds every `--self-test` |
+| `design/paired_bounds.py` | Bound a paired difference in gene or transcript error under every assignment of realized counts to identical sequences. `--baseline` compares the changes on the same RNA |
+| `design/compare_repeats.py` | Check two runs on the same BAM by ID. Report prior shifts, count movement and locus stop changes. |
+| `design/compare_counts.py` | Compare Rigel, Salmon and kallisto with realized counts. `--by-gene` separates within-gene cancellation from gene error. `--transcriptome` adds sensitivity to exact sequence ties |
 | `design/quant_accuracy.py` | How accurate is the tool end to end, against truth? Read in a pinned A/B pair. `--arm no_capture` is the line a capture reader must beat; `--report … --markdown` renders the release report; `--bam` runs on an aligner's input (the STAR rung) |
 | `design/paired_score.py` | Does one arm forecast each fragment's source better than another? The Brier score of P(gDNA) and its CORP miscalibration on identical read names, per stratum, closed on `quant_accuracy.py`'s pools. `--record` one arm per process (a second build under its own interpreter; `--arm no_capture` for the line a capture-ON row is read beside), then `--pair` the two records |
 | `design/calibration_vs_oracle.py` | Is the calibration result right against an oracle calibration? `--set` prices a config value on both arms. It cannot see the capture-contracted length: read `ruler_vs_truth.py` beside every capture-ON arm |
@@ -225,6 +229,7 @@ Each instrument's module docstring and `--help` are its manual. `docs/SUCCESS.md
 | `design/build_scan_cache.py` | Scan once, calibrate many times. After a change to which fragments are offered, `--force` |
 | `design/rename_identity.py` | Is a refactor or speed-up numerically the same? Bit-identical, or within `--rtol`, against frozen references in `$RIGEL_RUNS/arms/` |
 | `sim/panel.py` | Build, simulate, cache, align (the STAR rung), score and report a panel from one YAML. `status` names the next stage |
+| `sim/shuffle_pairs.py` | Deterministic permutation of intact simulated FASTQ pairs with a read-back check. Reuse the permutation across workflows |
 | `sim/build_test_reference.py` | Renders the test chromosome from `test_chr.yaml` (`docs/TESTING.md` §0a) |
 | `sim/configs/gdna_ladder.yaml` | The 16-condition panel the tool is ranked on |
 | `sim/configs/flgap_rna_long.yaml`, `flgap_rna_short.yaml` | The fl-gap side panels; read both, per stratum, beside the ladder |

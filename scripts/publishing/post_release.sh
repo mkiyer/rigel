@@ -65,9 +65,11 @@ BRANCH=$(git rev-parse --abbrev-ref HEAD)
 
 git tag -l "$TAG" | grep -q . || warn "Tag $TAG does not exist locally — did release.sh run?"
 
-# Working tree must be clean (we're going to commit).
-if [[ -n "$(git status --porcelain)" ]]; then
-    die "Working tree is dirty. Commit or stash before running post_release."
+# Local notes under docs/dev may remain untracked. Reject *all* tracked
+# changes, including staged notes that would ride along in the recipe commit.
+untracked=$(git ls-files --others --exclude-standard -- . ':(exclude)docs/dev/**')
+if [[ -n "$untracked" ]] || ! git diff --quiet || ! git diff --cached --quiet; then
+    die "Working tree is dirty. Only untracked notes under docs/dev/ may remain."
 fi
 
 # ── Poll PyPI ────────────────────────────────────────────────────────────
@@ -99,6 +101,7 @@ for item in data.get("urls", []):
         sys.exit(0)
 sys.exit(1)
 ') || die "Could not find sdist SHA256 in PyPI response"
+[[ "$SHA256" =~ ^[a-f0-9]{64}$ ]] || die "Invalid sdist SHA256 in PyPI response"
 info "sha256: ${SHA256}"
 
 # ── Patch conda/meta.yaml ────────────────────────────────────────────────
