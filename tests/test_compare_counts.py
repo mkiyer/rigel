@@ -175,6 +175,18 @@ def test_sequence_sensitivity_preserves_raw_scores_and_partial_overlaps(library,
     assert library.totals(estimate, library.sequence_groups(fasta))["sequence_l1"] == 17
 
 
+def test_gene_classes_preserve_the_count_index_and_reject_permutations(library, tmp_path):
+    fasta = tmp_path / "transcripts.fa"
+    fasta.write_text(">NA\nACT\n>a\nACT\n>b\nACT\n>alias\nACT\n")
+    estimate = pd.DataFrame({"transcript_id": ["NA"], "count": [12]})
+    groups = library.sequence_groups(fasta)
+    expected = library.by_gene(estimate).index
+    pd.testing.assert_index_equal(groups.genes.index, expected, exact=True)
+    wrong = compare.SequenceGroups(groups.transcripts, groups.genes.iloc[::-1])
+    with pytest.raises(ValueError, match="Sequence classes and count targets"):
+        library.totals(estimate, wrong)
+
+
 def test_identical_gene_repertoires_can_have_different_id_errors(library, tmp_path):
     fasta = tmp_path / "transcripts.fa"
     fasta.write_text(">NA\nACT\n>a\nACT\n>b\nACT\n>alias\nACT\n")
