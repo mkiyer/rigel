@@ -9,6 +9,8 @@ read name mis-joined on real records is refused.
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -140,6 +142,26 @@ def test_the_record_files_round_trip_and_a_changed_file_is_refused(shipped, tmp_
     (tmp_path / "other" / f"{CONDITION}.npz").replace(tmp_path / f"{CONDITION}.npz")
     with pytest.raises(SystemExit, match="digest"):
         PS.load_record(tmp_path, CONDITION)
+
+
+def test_offsetting_locus_errors_are_refused_even_if_the_library_closes(toy, tmp_path, monkeypatch):
+    original = PS.compose
+
+    def shifted(run, pairs):
+        # Transfer mass only in the solver-side ledger, leaving every
+        # read, posterior and library total unchanged.
+        totals = dict(run.locus_totals)
+        a, b = sorted(totals)[:2]
+        for locus, delta in ((a, 1e-6), (b, -1e-6)):
+            dna, rna = totals[locus]
+            totals[locus] = (dna + delta, rna)
+        return original(dataclasses.replace(run, locus_totals=totals), pairs)
+
+    monkeypatch.setattr(PS, "compose", shifted)
+    _, row = _record(toy, tmp_path)
+    assert not row["accepted"]
+    assert row["checks"]["locus_gdna_over_bound"] == 2
+    assert row["checks"]["closure_over_bound"] == 0
 
 
 def test_a_swapped_class_on_a_real_run_is_refused(toy, tmp_path, monkeypatch):

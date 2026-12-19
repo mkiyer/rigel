@@ -57,8 +57,8 @@ Numerical Algorithms, 2nd ed., §3.1 and §4.2; ``u = 2^-53``, ``γ(m) = m u / (
   ids to read names;
 - each EM unit's masses sum to 1 within ``γ(3n + 2)`` for its ``n`` candidates, or to exactly 0;
 - the winner's class holds the winner's float32 posterior, so the masses are the annotation's rows;
-- each locus's gDNA equals the solver's exactly (the same additions in the same order), its RNA and the intergenic
-  term within two evaluations' bound;
+- each locus's gDNA and RNA and the intergenic term agree within the two-order bound. The solver scatters
+  posteriors back to input order after accumulating in canonical order. Record exact gDNA differences too;
 - the closure: the four class sums equal the pools ``quant_accuracy.py`` reports for the same run (``score_library``:
   ``annotated_est``, ``nascent_est``, ``gdna_est``, ``n_intergenic_gdna``), each within two evaluations' bound at the
   check's own term count. This holds under fractional assignment.
@@ -519,14 +519,20 @@ def compose(run: Run, pairs: ReadPairs):
     # -- per locus, the solver's totals ------------------------------------------------------------------------------------
     lids = np.array(sorted(run.locus_totals), np.int64)
     n_l = int(max(lids.max(initial=-1), run.em_lid.max(initial=-1))) + 1
-    by_g = np.bincount(run.em_lid, weights=run.em_mass[:, GDNA], minlength=n_l)  # in unit order, as the solver adds
+    by_g = np.bincount(run.em_lid, weights=run.em_mass[:, GDNA], minlength=n_l)
     by_r = np.bincount(run.em_lid, weights=run.em_mass[:, ANN] + run.em_mass[:, NAS], minlength=n_l)
     nat_g = np.array([run.locus_totals[i][0] for i in lids])
     nat_r = np.array([run.locus_totals[i][1] for i in lids])
     terms = (np.bincount(run.em_lid, weights=run.em_ncand, minlength=n_l)
              + np.bincount(run.em_lid, minlength=n_l) + 1)[lids]
+    # Each unit has at most one DNA component. Zero terms do not round a sum and
+    # the first nonzero term adds exactly to zero. A singleton still checks exactly.
+    positive = np.bincount(run.em_lid[run.em_mass[:, GDNA] > 0], minlength=n_l)[lids]
+    dna_bound = two_order_bound(np.maximum(positive - 1, 0), by_g[lids], nat_g)
     checks["locus_gdna_not_exact"] = int(np.sum(by_g[lids] != nat_g))
-    checks["locus_rna_over_bound"] = int(np.sum(np.abs(by_r[lids] - nat_r) > two_order_bound(terms, by_r[lids], nat_r)))
+    checks["locus_gdna_over_bound"] = int(np.sum(~np.isfinite(dna_bound) | (np.abs(by_g[lids] - nat_g) > dna_bound)))
+    rna_bound = two_order_bound(terms, by_r[lids], nat_r)
+    checks["locus_rna_over_bound"] = int(np.sum(~np.isfinite(rna_bound) | (np.abs(by_r[lids] - nat_r) > rna_bound)))
     checks["units_outside_every_locus"] = int(np.sum(~np.isin(run.em_lid, lids)))
     ig_em = float(run.em_mass[:, IG].sum())
     ig_bound = float(two_order_bound(int(run.em_ncand.sum()) + lids.size + 1, ig_em, run.intergenic_em))
@@ -564,7 +570,7 @@ def accepted(checks: dict) -> bool:
             "routed_rows_of_no_kind", "deterministic_flag_not_its_class", "zf_not_the_tables_flag",
             "zf_inconsistent_within_a_read_pair", "zf_on_a_filtered_record", "withheld_with_another_zf",
             "ledger_mismatches", "conservation_over_bound", "negative_mass", "winner_above_its_class",
-            "locus_gdna_not_exact", "locus_rna_over_bound", "units_outside_every_locus", "closure_over_bound",
+            "locus_gdna_over_bound", "locus_rna_over_bound", "units_outside_every_locus", "closure_over_bound",
             "read_names_repeated", "scores_check_over_bound")
     ig = checks.get("intergenic_em", {})
     return all(checks.get(k, 1) == 0 for k in zero) and ig.get("diff", 1.0) <= ig.get("bound", 0.0)
