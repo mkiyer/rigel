@@ -28,6 +28,7 @@
 #include "em_assign.h"
 #include "em_estep.h"
 #include "em_locus.h"
+#include "em_map.h"
 #include "em_prior.h"
 #include "em_scatter.h"
 #include "em_squarem.h"
@@ -58,9 +59,12 @@ struct LocusProfile {
     int64_t ec_total_elements = 0; // sum of n*k across all ECs: the E-step's entries, each distinct row once
     int max_ec_width = 0;        // max k across ECs
     int64_t max_ec_depth = 0;    // max n (distinct rows) across ECs
-    int estep_threads_used = 0;
+    int estep_threads_used = 0, assignment_threads_used = 0;
     bool is_mega_locus = false;
     SquaremStats squarem;
+    bool newton = false;
+    map_fit::Stats map;
+    double map_us = 0.0;
     LocusAssignment assignment;
     double gdna_eff_len = 1.0;
     // The marginal data log-likelihood at the converged theta (which fixed point is the MLE). With an intergenic term
@@ -80,6 +84,18 @@ struct LocusProfile {
 
     nb::dict to_dict() const {
         nb::dict d;
+        const bool ran_squarem = !newton || map.stop == map_fit::Stop::log_space_fallback;
+        if (newton) {
+            d["map_us"] = map_us;
+            d["assignment_threads_used"] = assignment_threads_used;
+            d["map_iterations"] = map.iterations;
+            d["map_backtracks"] = map.backtracks;
+            d["map_objective"] = !ran_squarem && std::isfinite(map.objective) ? nb::cast(map.objective) : nb::none();
+            d["map_gap"] = !ran_squarem && std::isfinite(map.gap) ? nb::cast(map.gap) : nb::none();
+            d["map_tied_transcripts"] = map.tied;
+            d["map_tie_loss"] = map.tie_loss;
+            d["map_stop_reason"] = map_fit::name(map.stop);
+        }
         d["locus_idx"] = locus_idx;
         d["n_rna_components"] = n_transcripts;
         d["n_em_fragments"] = n_units;
@@ -89,7 +105,8 @@ struct LocusProfile {
         d["max_ec_width"] = max_ec_width;
         d["max_ec_depth"] = max_ec_depth;
         d["squarem_iterations"] = squarem.iterations;
-        d["squarem_stop_reason"] = squarem.converged ? "tolerance" : "iteration_limit";
+        d["squarem_stop_reason"] = !ran_squarem ? "not_run" :
+                                    (squarem.converged ? "tolerance" : "iteration_limit");
         d["squarem_final_delta"] = squarem.final_delta;
         d["em_fixed_point_residual"] = squarem.fixed_point_residual;
         d["estep_threads_used"] = estep_threads_used;
@@ -273,7 +290,7 @@ struct BatchEM {
     std::vector<double> t_unambig_totals;   // per transcript, over its count columns
     int max_iterations, assignment_mode;
     double convergence_delta;
-    bool use_vbem;
+    bool use_vbem, use_newton;
     uint64_t rng_seed;
     double log_intergenic_rate;
     bool emit_locus_stats;
@@ -284,6 +301,8 @@ struct BatchEM {
     // One byte per locus, independent writes. No timers, extra E-step or
     // Python dictionaries are needed to report the run's stop count.
     std::vector<uint8_t> iteration_limit;
+    std::vector<int32_t> map_groups;
+    std::vector<map_fit::Stop> map_stops;
 
     // One locus, end to end: extract, classes, warm start, SQUAREM, assignment. `pool` runs the E-step on every
     // thread (a mega-locus), or is nullptr. The candidates stay on the partition, read a unit at a time (`LocusRows`),
@@ -312,13 +331,34 @@ struct BatchEM {
         apply_grouped_prior_update(warm.data(), nullptr, prior, init_counts.data(),
                                    ig.idx >= 0 ? ig.idx : sub.n_components);
         const auto t_warm = now();
-        const EMResult em = run_squarem(ec_data, sub.log_eff_len.data(), sub.unambig_totals.data(), prior,
-                                        init_counts.data(), sub.n_components, max_iterations, convergence_delta,
-                                        use_vbem, pool, ig, emit_locus_stats);
+        map_fit::Stats map;
+        auto t_after_map = t_warm;
+        const EMResult em = [&]() {
+            if (use_newton) {
+                map_fit::Problem problem(ec_data, sub, prior, ig);
+                auto fit = problem.solve(init_counts, max_iterations, sinks.t_is_synthetic,
+                                         map_groups.empty() ? nullptr : map_groups.data());
+                map = fit.stats;
+                if (fit.valid)
+                    return map_fit::read_out(std::move(fit), ec_data, sub, prior, ig, emit_locus_stats);
+                map.stop = map_fit::Stop::log_space_fallback;
+                t_after_map = now();
+            }
+            return run_squarem(ec_data, sub.log_eff_len.data(), sub.unambig_totals.data(), prior,
+                               init_counts.data(), sub.n_components, max_iterations, convergence_delta,
+                               use_vbem, pool, ig, emit_locus_stats);
+        }();
         const auto t_em = now();
-        iteration_limit[l_idx] = !em.stats.converged;
+        const bool ran_squarem = !use_newton || map.stop == map_fit::Stop::log_space_fallback;
+        if (use_newton) {
+            map_stops[l_idx] = map.stop;
+            if (!ran_squarem) t_after_map = t_em;
+        }
+        iteration_limit[l_idx] = ran_squarem ? !em.stats.converged : map.stop == map_fit::Stop::iteration_limit;
         LocusProfile* prof = emit_locus_stats ? &profiles[l_idx] : nullptr;
         if (prof != nullptr) {
+            prof->newton = use_newton;
+            prof->map = map;
             // what the profile reads of the classes, before they go
             prof->describe_classes(ec_data);
             std::vector<double> lw(static_cast<size_t>(sub.n_components));
@@ -342,7 +382,8 @@ struct BatchEM {
         prof->n_transcripts = pv.n_transcripts;
         prof->n_units = pv.n_units;
         prof->n_components = sub.n_components;
-        prof->estep_threads_used = pool != nullptr ? pool->n_threads() : 1;
+        prof->assignment_threads_used = pool != nullptr ? pool->n_threads() : 1;
+        prof->estep_threads_used = ran_squarem ? prof->assignment_threads_used : 1;
         prof->is_mega_locus = mega;
         prof->squarem = em.stats;
         prof->assignment = assigned;
@@ -350,7 +391,8 @@ struct BatchEM {
         prof->extract_us = us(t0, t_extract);
         prof->build_ec_us = us(t_extract, t_classes);
         prof->warm_start_us = us(t_classes, t_warm);
-        prof->squarem_us = us(t_warm, t_em);
+        prof->map_us = us(t_warm, t_after_map);
+        prof->squarem_us = us(t_after_map, t_em);
         prof->assign_us = us(t_profiled, t_assign);
         prof->total_us = us(t0, t_assign);
     }
@@ -436,9 +478,13 @@ nb::tuple batch_locus_em_partitioned(
     bool emit_assignments,
     double intergenic_rate,             // fragments per start in the efficiencies' unit; 0 reads no intergenic term
     u8_1d t_is_synthetic_arr,          // per transcript, or empty: with it, every unit's class masses are returned
-    nb::object run_stats)
+    nb::object run_stats,
+    bool use_newton,
+    bool emit_class_mass)
 {
     check_assignment_mode(assignment_mode);
+    if (use_newton && use_vbem)
+        throw std::invalid_argument("Newton solves the MAP objective only");
     // The count matrix is the transcript axis and the column axis; every per-transcript array is checked against it
     // here, once, so the EM reads and writes every one unguarded.
     const size_t n_transcripts_sz = unambig_counts.shape(0);
@@ -496,7 +542,7 @@ nb::tuple batch_locus_em_partitioned(
     int64_t total_units = 0;
     std::vector<int64_t> unit_offsets = first_units(views, total_units);
     const bool annotate = emit_assignments && total_units > 0;
-    const bool classes = t_is_synthetic_arr.size() != 0 && total_units > 0;
+    const bool classes = emit_class_mass && t_is_synthetic_arr.size() != 0 && total_units > 0;
     if ((annotate || classes) &&
         static_cast<uint64_t>(total_units) > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
         throw std::overflow_error("batch_locus_em_partitioned: total unit count exceeds size_t");
@@ -521,7 +567,7 @@ nb::tuple batch_locus_em_partitioned(
                   max_iterations,
                   assignment_mode,
                   convergence_delta,
-                  use_vbem,
+                  use_vbem, use_newton,
                   rng_seed,
                   intergenic_rate > 0.0 ? std::log(intergenic_rate) : NEG_INF,
                   emit_locus_stats,
@@ -529,19 +575,31 @@ nb::tuple batch_locus_em_partitioned(
                                   n_transcripts_total, n_cols, annotate ? winner_tid.data() : nullptr,
                                   annotate ? winner_post.data() : nullptr, annotate ? n_candidates.data() : nullptr,
                                   classes ? class_mass.data() : nullptr,
-                                  classes ? t_is_synthetic_arr.data() : nullptr},
+                                  t_is_synthetic_arr.size() ? t_is_synthetic_arr.data() : nullptr},
                   std::move(unit_offsets),
                   std::vector<double>(n_loci, 0.0),
                   std::vector<double>(n_loci, 0.0),
                   std::vector<double>(n_loci, 0.0),
                   std::vector<LocusProfile>(emit_locus_stats ? n_loci : 0),
-                  std::vector<uint8_t>(n_loci, 0)};
+                  std::vector<uint8_t>(n_loci, 0),
+                  std::vector<int32_t>(use_newton && !run_stats.is_none() ? n_transcripts_sz : 0, -1),
+                  std::vector<map_fit::Stop>(use_newton ? n_loci : 0)};
     {
         nb::gil_scoped_release release;
         batch.solve_all(thread_budget(n_threads));
     }
 
     if (!run_stats.is_none()) {
+        if (use_newton) {
+            run_stats["map_groups"] = vec_to_ndarray(std::move(batch.map_groups));
+            nb::dict stops;
+            using map_fit::Stop;
+            for (Stop reason : {Stop::certified, Stop::iteration_limit, Stop::stalled, Stop::stationary,
+                                Stop::log_space_fallback}) {
+                stops[map_fit::name(reason)] = std::count(batch.map_stops.begin(), batch.map_stops.end(), reason);
+            }
+            run_stats["map_stops"] = std::move(stops);
+        }
         const auto& limited = batch.iteration_limit;
         run_stats["iteration_limit"] = std::count(limited.begin(), limited.end(), 1);
     }
@@ -611,6 +669,8 @@ NB_MODULE(_em_impl, m) {
           nb::arg("intergenic_rate") = 0.0,
           nb::arg("t_is_synthetic"),
           nb::arg("run_stats").none() = nb::none(),
+          nb::arg("use_newton") = false,
+          nb::arg("emit_class_mass") = true,
           "Run locus EM from per-locus partition data.\n\n"
           "Accepts one partition per locus (a LocusPartition), each array read by its name.\n"
           "If supplied, run_stats receives the number of loci that reached the iteration limit.\n"

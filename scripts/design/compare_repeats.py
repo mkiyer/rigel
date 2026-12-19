@@ -36,7 +36,7 @@ def _table(path: Path, key: str, fields: list[str]) -> pd.DataFrame:
         if column in {"locus_id", "locus_idx"}:
             if len(values) and not pd.api.types.is_integer_dtype(values.dtype):
                 raise ValueError(f"{path.name} requires integer {column}")
-        elif column.endswith("_id") or column == "squarem_stop_reason":
+        elif column.endswith(("_id", "_stop_reason")):
             data[column] = values.astype("string")
             if data[column].str.strip().eq("").any():
                 raise ValueError(f"{path.name} has blank {column}")
@@ -95,7 +95,16 @@ def _load(directory: Path) -> tuple[dict, dict, dict[str, pd.DataFrame]]:
 
     # With no fitted loci the writer emits no profile, even when requested.
     if args["emit_locus_stats"] and totals["n_loci"] > 0:
-        stats = _table(directory / "locus_stats.feather", "locus_idx", ["squarem_stop_reason"])
+        path = directory / "locus_stats.feather"
+        fields = ["squarem_stop_reason"]
+        if "map_stops" in summary:
+            fields.append("map_stop_reason")
+        stats = _table(path, "locus_idx", fields)
+        # The fallback really ran SQUAREM. Use its stop reason there.
+        stopped = stats["squarem_stop_reason"]
+        if "map_stop_reason" in stats:
+            stopped = stopped.mask(stopped.eq("not_run"), stats["map_stop_reason"])
+        stats["stop"] = stopped
         if not stats.index.equals(loci.index):
             raise ValueError("Locus statistics do not cover the fitted loci")
         tables["stats"] = stats
@@ -147,8 +156,8 @@ def compare(
     changed = priors.index[priors.ne(0).any(axis=1)]
     stops = None
     if "stats" in x and "stats" in y:
-        u = x["stats"]["squarem_stop_reason"]
-        v = y["stats"]["squarem_stop_reason"]
+        u = x["stats"]["stop"]
+        v = y["stats"]["stop"]
         capped = u.index[u.eq("iteration_limit") | v.eq("iteration_limit")]
         stops = {"different": int(u.ne(v).sum()), "at_limit_in_either": len(capped)}
 
@@ -183,7 +192,7 @@ def compare(
                 "gene_counts": [float(z["gene"].at[gene, "count"]) for z in (x, y)],
                 "prior_changed": locus in changed,
                 "stop_reasons": [
-                    z["stats"].at[locus, "squarem_stop_reason"]
+                    z["stats"].at[locus, "stop"]
                     if "stats" in z and locus != -1
                     else None
                     for z in (x, y)

@@ -229,6 +229,7 @@ def _summary(result, index, command: dict, tables: dict, fl_summary: dict) -> di
             and not fit_strand_balance(result.strand_models).live
         ),
         "iteration_limit_loci": result.estimator.iteration_limit_loci,
+        **({"map_stops": result.estimator.map_stops} if result.estimator.map_stops else {}),
         "gdna_em_effective_length": _series_summary(tables["loci"], "gdna_em_effective_length"),
         "fragment_length": fl_summary,
         "length_tables": _length_tables_summary(result.length_tables),

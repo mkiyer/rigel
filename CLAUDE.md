@@ -217,6 +217,7 @@ Each instrument's module docstring and `--help` are its manual. `docs/SUCCESS.md
 |---|---|
 | `design/preflight.py` | Can this session run and regenerate everything? `--full` adds every `--self-test` |
 | `design/paired_bounds.py` | Bound a paired difference in gene or transcript error under every assignment of realized counts to identical sequences. `--baseline` compares the changes on the same RNA |
+| `design/permute_bam.py` | Permute complete query-name groups in bounded blocks for an input-order test. Record source and output hashes. |
 | `design/compare_repeats.py` | Check two runs on the same BAM by ID. Report prior shifts, count movement and locus stop changes. |
 | `design/compare_counts.py` | Compare Rigel, Salmon and kallisto with realized counts. `--by-gene` separates within-gene cancellation from gene error. `--transcriptome` adds sensitivity to exact sequence ties |
 | `design/quant_accuracy.py` | How accurate is the tool end to end, against truth? Read in a pinned A/B pair. `--arm no_capture` is the line a capture reader must beat; `--report … --markdown` renders the release report; `--bam` runs on an aligner's input (the STAR rung) |

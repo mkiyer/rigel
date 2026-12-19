@@ -250,8 +250,8 @@ Every flag is also documented by `rigel <subcommand> --help`.
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--seed N` | `0` | Seed of the `sample` assignment's draw; another seed is another draw from the same posterior. |
-| `--em-iterations N` | `1000` | EM budget in EM steps, at least 1. The EM runs accelerated (SQUAREM) steps of three EM updates each, up to a third of this budget and at least one, until it converges. The default is a measured early stop: against truth the answer improves until about 200–333 accelerated steps and declines slowly after. |
-| `--em-mode {vbem,map}` | `vbem` | EM variant. `vbem` = Variational Bayes EM (digamma soft updates); `map` = MAP-EM: each step adds the calibration's gDNA and RNA pseudocounts to the components' fragment counts and normalises. |
+| `--em-iterations N` | `1000` | Budget of at least one step. EM runs up to `max(1, N // 3)` accelerated iterations of three updates each. For `map-newton` the budget counts optimizer updates. |
+| `--em-mode {vbem,map,map-newton}` | `vbem` | `vbem` uses digamma soft updates. `map` runs grouped MAP-EM. Experimental `map-newton` uses nonnegative rates and an objective bound in nats. |
 | `--assignment-mode {sample,fractional}` | `sample` | Post-EM fragment assignment. `sample` gives every fragment to one transcript (or gDNA), count first: each transcript's fractional count is rounded within its EM locus, then each fragment is drawn from its own posterior toward the transcripts still short of their count, so whole counts equal the rounded fractional counts (within one of each where that rounding cannot be reached). `fractional` keeps each fragment's posterior weights. |
 
 **Performance**
@@ -604,6 +604,12 @@ transcript and nascent span, plus a gDNA component where `has_gdna`.
 | `has_gdna` | True if the locus has a gDNA component: some unspliced fragment in it can be gDNA |
 | `gdna_em_effective_length` | Exposure-adjusted EM effective length of the locus gDNA component |
 
+The experimental `map-newton` mode adds `alias_id` and `alias_count` to the annotated transcript
+table. They identify numerical ties at this locus in this sample. Each member keeps its own
+assigned count, and repeats the first member's transcript ID and the sum for the group.
+Ungrouped rows have `.` and zero. Sum `count` for library totals. A tie can span genes and
+does not assert sequence identity. See [the objective and stopping rule](EQUATIONS.md#15-a-multimappers-places).
+
 ### locus_stats.feather
 
 Optional per-locus EM convergence and timing profile, emitted only with `--emit-locus-stats` (one row per EM locus):
@@ -618,15 +624,20 @@ Optional per-locus EM convergence and timing profile, emitted only with `--emit-
 | `ec_total_elements` | Total candidate entries across all equivalence classes (`Σ n_c · k_c`) |
 | `max_ec_width` | Maximum candidate count `k` of any equivalence class in the locus |
 | `max_ec_depth` | Maximum unit multiplicity `n` of any equivalence class in the locus |
+| `map_stop_reason` | In experimental mode, `certified` means the objective bound is at most 0.0001 nats. `iteration_limit`, `stalled` and `stationary` give no such guarantee. `log_space_fallback` delegates to MAP-EM and its SQUAREM stop reason. |
+| `map_objective`, `map_gap` | Fitted log objective up to constants and an upper bound on the possible improvement in nats. Unavailable bounds are null. |
+| `map_iterations`, `map_backtracks`, `map_us` | Optimizer updates, rejected line-search trials and elapsed microseconds. |
+| `map_tied_transcripts`, `map_tie_loss` | Annotated members of numerical tie groups and the objective change charged to splitting them, in nats. |
+| `squarem_rejected_count` | Proposals rejected by the residual safeguard. |
 | `squarem_iterations` | SQUAREM iterations executed (capped at `max(1, em_iterations // 3)`) |
-| `estep_threads_used` | Worker threads used for the locus E-step and assignment |
+| `estep_threads_used` | Worker threads for the E-step. The experimental solver reports assignment concurrency separately in `assignment_threads_used`. |
 | `is_mega_locus` | True if scheduled on the multi-threaded mega-locus path |
 | `squarem_step_scale_mean` | Mean SQUAREM acceleration step length `α` |
 | `squarem_step_scale_max` | Maximum SQUAREM acceleration step length `α` |
 | `squarem_backtrack_count` | Number of SQUAREM backtracking fallbacks |
 | `squarem_nonfinite_count` | Number of non-finite SQUAREM extrapolation rollbacks |
 | `squarem_grouped_stabilization_fail_count` | Number of grouped-prior stabilization retries |
-| `squarem_stop_reason` | EM termination reason (`converged`, `max_iters`, or `empty`) |
+| `squarem_stop_reason` | `tolerance`, `iteration_limit` or `not_run` when the experimental solver handled the fit. |
 | `squarem_final_delta` | Final relative parameter change at EM termination |
 | `em_fixed_point_residual` | Fixed-point residual from one plain EM step at termination (computed only when `--emit-locus-stats` is active) |
 | `assignment_stranded` | Fragments stranded during initial sampled draw before Dinic repair |
@@ -662,7 +673,8 @@ the current version is **12**. Top-level keys:
 | Key | Contents |
 |-----|----------|
 | `schema_version` | Manifest schema version (currently `12`) |
-| `iteration_limit_loci` | Number of EM loci that exhausted the step budget before meeting the requested tolerance, with or without detailed locus profiling. Optional in schema 12, added in 0.8.4. |
+| `iteration_limit_loci` | Number of loci exhausting the selected solver’s budget. |
+| `map_stops` | With `map-newton`, the number of loci by optimizer stop reason, also available without locus profiles. |
 | `unstranded_capture_warning` | True when calibration detects capture without usable strand evidence. gDNA can be underestimated. Optional in schema 12, added in 0.8.4. |
 | `rigel_version`, `timestamp` | Version and run time |
 | `command` | Subcommand, resolved arguments (the BAM, index and output paths absolute), config-file path |

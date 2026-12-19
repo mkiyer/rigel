@@ -1311,6 +1311,59 @@ never pruned; `M` sits in SQUAREM's state at its slot (`M/N` under MAP, `M` unde
 no landscape, the intergenic regions' gDNA count over their contained support
 (`test_the_em_reaches_the_reference_fixed_point`).
 
+**15.4 Experimental nonnegative MAP fit** (`--em-mode map-newton`, `em_map.h`, `em_newton.h` and
+`em_gap.h`). Write `x = M θ` and `z_u = a_u·x + b_u`, where `a` includes the inverse effective lengths and
+`b` includes the intergenic rate. Use `w_u` for the number of copies of each likelihood row, `d_i` for
+deterministic counts, and `R` for the RNA components. On the support with finite evidence the objective is
+
+    L(x) = Σ_u w_u log z_u + Σ_i d_i log x_i + P_g log x_g + P_R log Σ_{i∈R} x_i
+    F(x) = L(x) − M − P log M,   M = Σ_i x_i,   P = P_g + P_R.
+
+This omits constants independent of the rates. A positive deterministic count protects its coordinate.
+An absent pool gets no prior. With explicit RNA allocation weights, replace the last log term of `L`
+by the weighted sum of log rates with the same total weight. At any positive optimum the radial
+score gives `M = N − Σ_u w_u b_u/z_u`, with `N = Σ w_u + Σ d_i`. Thus every optimal mass lies between
+`H = Σ d_i + Σ_{b_u=0} w_u` and `N`. If `H=0`, competition includes the zero-mass limit, where the
+prior selects the limiting shares. At fixed mass the problem is concave. The term `−P log M` can
+break joint concavity when the mass varies.
+
+**Global bound.** For any competing rates `y` of mass `m`, apply Jensen's inequality to the log
+ratios in `L(y) − L(x)` with weights divided by `T=N+P`. Let `B` be the largest component of
+`∇L(x)` on the allowed support and `C=Σ_u w_u b_u/z_u`. Then
+
+    F(y) − F(x) ≤ T log((C + B m)/T) + M − m − P log(m/M).
+
+Maximise the right side at the endpoints and the larger real interior root, if any, of
+`m² − (N − C/B)m + PC/B = 0`. With `H=N` only one evaluation is needed. Row scaling keeps
+the largest coefficient equal to one. If a smaller coefficient falls below the exponential
+cutoff, bound its contribution to the numerator by `(N+1)·10⁻³⁰⁰` per affected row before
+multiplying by `w_u/z_u`. The retained likelihood at the current point gives a lower bound.
+
+For grouped priors, a second bound applies Jensen to the data terms alone. Given DNA share `t`,
+replace `B` by the convex combination of the maximum RNA data slope and the DNA data slope.
+Call this value `v`. The optimal mass for this bound is `max(H, N−C/v)` for positive `v`, else `H`.
+The data bound is monotone in `t`. On each interval take its larger endpoint and the maximum
+of the exact share prior on the interval, attained at the projected prior mean. Bisect unresolved
+intervals. Exhausting the subdivision budget leaves the first bound in force. A stationary point
+alone cannot establish the global bound.
+
+**Steps and label ambiguity.** Start supported candidates inside the feasible region. Build
+damped quadratic models from the negative Hessian of `L`. The tangent of `−P log M` enters the
+gradient. Change the active bounds as the one-sided derivatives change sign. Large loci use
+blocks of at most 64 components with cross-block updates, regrouping the largest remaining steps.
+Accept a Newton step only after checking the full objective. All allowed columns enter the
+bound, including ones currently at zero.
+
+The reported numerical tolerance is `10⁻⁴` nats for the whole locus in double precision. It
+bounds objective loss, and places no bound on individual counts in flat directions. For two
+annotated columns with identical yield and no direct evidence, consider moving their pooled
+mass in either direction. If the vector of relative row changes has weighted norm `r<1`,
+the Taylor remainder summed over rows is at most `r²/(2(1−r))` because every row weight is at
+least one. Add the absolute first-order change to screen pairs. Split connected ties equally
+only when the measured joint change still leaves the entire fit within tolerance.
+The final assignment uses the original likelihoods. Tests compare the objective to independent
+constrained optimisation, exhaustive grids, boundary optima and perturbed alias pairs.
+
 ---
 
 ## 16. A hit's sequence

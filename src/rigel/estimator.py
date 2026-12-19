@@ -379,6 +379,8 @@ class AbundanceEstimator:
         # Per-locus profiling stats (populated if emit_locus_stats=True)
         self.locus_stats: list[dict] | None = None
         self.iteration_limit_loci = 0
+        self.map_stops: dict[str, int] = {}
+        self.map_groups: np.ndarray | None = None
 
     @property
     def effective_lengths(self) -> np.ndarray:
@@ -494,6 +496,7 @@ class AbundanceEstimator:
         # The EM's per-transcript effective lengths. The C++ EM subtracts log L_t per component in the E-step and in
         # assign_posteriors, in place of any per-fragment length correction.
         t_eff_lens = np.ascontiguousarray(self._t_eff_len_em, dtype=np.float64)
+        newton = self.em_config.mode == "map-newton"
         run_stats = {}
         (
             total_gdna_em,
@@ -525,11 +528,21 @@ class AbundanceEstimator:
             emit_assignments,
             float(intergenic_rate),
             np.ascontiguousarray(self._synthetic_mask, dtype=np.uint8)
-            if emit_class_mass
+            if emit_class_mass or newton
             else np.zeros(0, dtype=np.uint8),
             run_stats=run_stats,
+            use_newton=newton,
+            emit_class_mass=emit_class_mass,
         )
         self.iteration_limit_loci += run_stats["iteration_limit"]
+        if newton:
+            for reason, number in run_stats["map_stops"].items():
+                self.map_stops[reason] = self.map_stops.get(reason, 0) + number
+            groups = np.asarray(run_stats["map_groups"])
+            if self.map_groups is None:
+                self.map_groups = groups.copy()
+            else:
+                np.copyto(self.map_groups, groups, where=groups >= 0)
         self._gdna_em_total += float(total_gdna_em)
         self._gdna_intergenic_em_total += float(total_intergenic_em)
 
@@ -584,6 +597,8 @@ class AbundanceEstimator:
         is_basic, is_mane : GENCODE flags
         is_single_exon : bool, the transcript has one exon
         count : fragment count assigned to this transcript
+        alias_id, alias_count : for map-newton, the representative transcript ID and
+            total assigned count of each numerical tie group. Ungrouped rows have "." and zero.
         count_unambig : uniquely-assigned count
         count_em : EM-assigned count
         count_spliced : spliced fragment count
@@ -656,6 +671,19 @@ class AbundanceEstimator:
                 "posterior_mean": pmean,
             }
         )
+        if self.em_config.mode == "map-newton":
+            labels = np.full(self.num_transcripts, ".", dtype=object)
+            totals = np.zeros(self.num_transcripts)
+            if self.map_groups is not None:
+                members = self.map_groups >= 0
+                representative = self.map_groups[members]
+                labels[members] = t_ids[representative]
+                totals[members] = np.bincount(representative, weights=count[members])[
+                    representative
+                ]
+            df["alias_id"] = labels
+            df["alias_count"] = totals
+
         # Drop the synthetic spans (they are the nascent table's rows)
         df = df[~is_synthetic].reset_index(drop=True)
         for col in df.select_dtypes(include="category").columns:

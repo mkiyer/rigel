@@ -61,6 +61,17 @@ if a requested comparison differs. Use `--allow-setting-changes` to compare thre
 the list of changed settings. Both directories are read under shared locks. A zero-locus run can omit
 the profiling table. Record the inputs and executable hashes separately (see `docs/TESTING.md` §0).
 
+For a template-order stress test, start with one run per query name in a collated BAM.
+Shuffle those runs using a fixed seed. The receipt includes the number of groups that moved.
+
+```bash
+python scripts/design/permute_bam.py "$bam" "$new_bam" --seed 10983 > permutation.json
+```
+
+Use a new output path. The default block size is 32,768 templates. Every template stays
+in its original block, with all its alignments in order. Keep quantification settings fixed
+and compare the six scientific tables. Shuffles of one library share the same observations.
+
 ## Comparing tools on simulated FASTQs
 
 Some tools learn adapter sequences or insert lengths from the first reads. Simulated reads can be grouped

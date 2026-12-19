@@ -48,7 +48,7 @@ def _check_integer(where: str, value, least: int, most: int | None = None) -> No
 
 
 #: Each named choice set once: a config validates against it and the CLI offers it (``typing.get_args``).
-EMMode = Literal["vbem", "map"]
+EMMode = Literal["vbem", "map", "map-newton"]
 AssignmentMode = Literal["sample", "fractional"]
 FeatherCompression = Literal["lz4", "zstd", "uncompressed"]
 GtfParseMode = Literal["strict", "warn-skip"]
@@ -64,8 +64,11 @@ class EMConfig:
     seed : int
         Seed of the ``sample`` assignment's draw (default 0); another seed is another draw from the same
         posterior. Fixed, never a clock, so the draw repeats from run to run.
-    mode : {"vbem", "map"}
+    mode : {"vbem", "map", "map-newton"}
         Algorithm variant (default ``"vbem"``).
+        Experimental map-newton maximizes the grouped MAP objective with nonnegative
+        rate updates. Its iteration budget counts optimizer updates. It uses a locus
+        objective gap in nats for stopping. The SQUAREM delta applies only to EM.
     iterations : int
         The EM's budget in EM steps (default 1000). The EM runs accelerated (SQUAREM) iterations of three steps each,
         ``max(iterations // 3, 1)`` of them at most (333 at the default), and stops sooner once the state changes by

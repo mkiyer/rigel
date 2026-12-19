@@ -1,0 +1,260 @@
+"""Independent checks on the native nonnegative Poisson mixture optimizer."""
+
+import math
+
+import numpy as np
+import pytest
+from _em_harness import em_partition
+from scipy.optimize import minimize
+
+from rigel import _em_impl
+
+
+def _fit(
+    ll,
+    direct,
+    *,
+    prior=(2.0, 3.0),
+    background=None,
+    warm=None,
+    lengths=None,
+    threads=1,
+    budget=75,
+    mode=0,
+    weights=None,
+    report=None,
+    synthetic=None,
+):
+    # Last column of ll is gDNA. Only RNA is a deterministic candidate.
+    ll = np.asarray(ll, dtype=np.float32)
+    n, k = ll.shape
+    ids = np.arange(k - 1, dtype=np.int32)
+    ig = (
+        np.full(n, -np.inf, np.float32)
+        if background is None
+        else np.asarray(background, np.float32)
+    )
+    coverage = (
+        np.ones((n, k - 1), np.float32) if warm is None else np.broadcast_to(warm, (n, k - 1))
+    )
+    partition = em_partition(
+        np.arange(n + 1, dtype=np.int64) * (k - 1),
+        np.tile(ids, n),
+        ll[:, :-1].flatten(),
+        np.asarray(coverage, np.float32).flatten(),
+        np.zeros(n * (k - 1), np.uint8),
+        np.zeros(n, np.uint8),
+        ll[:, -1].copy(),
+        ig,
+    )
+    counts = np.zeros((k - 1, 6))
+    unambig = np.zeros_like(counts)
+    unambig[:, 0] = direct
+    length = np.ones(k) if lengths is None else np.asarray(lengths, float)
+    pw = np.array([], dtype=float) if weights is None else np.asarray(weights, float)
+    result = _em_impl.batch_locus_em_partitioned(
+        [partition],
+        [ids],
+        np.array([prior[0]], dtype=float),
+        np.array([prior[1]], dtype=float),
+        length[-1:].copy(),
+        unambig,
+        length[:-1].copy(),
+        pw,
+        counts,
+        np.zeros(k - 1),
+        np.zeros(k - 1),
+        budget,
+        1e-6,
+        False,
+        mode,
+        774,
+        threads,
+        True,
+        True,
+        1.0,
+        np.zeros(0, np.uint8) if synthetic is None else np.asarray(synthetic, np.uint8),
+        run_stats=report,
+        use_newton=True,
+        emit_class_mass=False,
+    )
+    estimates = np.r_[counts.sum(axis=1), result[0], result[7]]
+    assert estimates.sum() == pytest.approx(n, rel=1e-11)
+    assert (estimates >= 0).all()
+    return result[3][0], estimates
+
+
+def _reference(ll, direct, prior, background, lengths, weights):
+    # Optimize over shares and total separately. Use double log likelihoods
+    # from the same rounded float32 inputs as the scanner supplies.
+    q = np.exp(np.array(ll, np.float32).astype(float)) / lengths
+    b = np.exp(np.array(background, np.float32).astype(float))
+    direct = np.array(direct, float)
+    k = q.shape[1]
+    n = len(q) + direct.sum()
+
+    def objective(params):
+        theta = params[:-1]
+        total = params[-1]
+        rates = theta * total
+        f = np.log(q @ rates + b).sum() + np.log(rates[:-1]) @ direct - total
+        f += prior[0] * math.log(theta[-1])
+        if weights is None:
+            f += prior[1] * math.log(theta[:-1].sum())
+        else:
+            f += prior[1] * np.average(np.log(theta[:-1]), weights=weights)
+        return -f
+
+    ans = minimize(
+        objective,
+        np.r_[np.ones(k) / k, n],
+        bounds=[(1e-10, 1.0)] * k + [(direct.sum(), n)],
+        constraints=[{"type": "eq", "fun": lambda x: x[:-1].sum() - 1}],
+        method="SLSQP",
+        options={"ftol": 1e-11, "maxiter": 400},
+    )
+    assert ans.success, ans.message
+    rates = ans.x[:-1] * ans.x[-1]
+    den = q @ rates + b
+    return -ans.fun, np.r_[(q * rates / den[:, None]).sum(axis=0), (b / den).sum()]
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_full_objective_and_posterior_match_an_independent_optimizer(seed):
+    rng = np.random.default_rng(seed)
+    ll = rng.normal(size=(37, 5))
+    direct = rng.integers(1, 8, size=4)
+    bg = rng.normal(-2, 1, len(ll))
+    bg[:21] = -np.inf
+    if seed % 2:
+        bg[:] = -np.inf
+    prior = (1.5, 3.75)
+    weights = rng.random(4) if seed % 4 < 2 else None
+    lengths = rng.uniform(1, 17, 5)
+    optimum, expected = _reference(ll, direct, prior, bg, lengths, weights)
+    profile, observed = _fit(
+        ll, direct, prior=prior, background=bg, lengths=lengths, weights=weights
+    )
+    assert profile["map_stop_reason"] == "certified", profile
+    gap = profile["map_gap"]
+    assert 0 <= gap <= 1e-4
+    assert -1e-7 <= optimum - profile["map_objective"] <= gap + 1e-7
+    np.testing.assert_allclose(observed, expected, rtol=0, atol=1e-3)
+
+
+def test_cold_boundary_optimum_has_no_floor_mass():
+    # All 400 ambiguous units prefer the first component. Maximizing
+    # 400 log(theta_1 + exp(-3) theta_2 + exp(-4) theta_g) puts all there.
+    ll = np.tile([0.0, -3.0, -4.0], (400, 1))
+    for warm in ([0, 1], [1, 0], [0, 0]):
+        profile, counts = _fit(ll, [0, 0], prior=(0, 0), warm=warm)
+        assert profile["map_stop_reason"] == "certified"
+        np.testing.assert_array_equal(counts, [400, 0, 0, 0])
+
+
+def test_nearly_tied_columns_are_robust_to_row_order_and_threads():
+    rng = np.random.default_rng(78)
+    ll = rng.normal(size=(200, 5)).astype(np.float32)
+    ll[:, 1] = ll[:, 0] + 1e-5
+    for mode in (0, 1):
+        ref, expected = _fit(ll, [1, 0, 1, 2], mode=mode)
+        assert ref["map_stop_reason"] == "certified"
+        alt, counts = _fit(rng.permutation(ll), [1, 0, 1, 2], threads=4, mode=mode)
+        for k in ("map_gap", "map_objective", "map_iterations"):
+            assert alt[k] == ref[k]
+        np.testing.assert_array_equal(counts, expected)
+
+
+def test_an_exhausted_budget_does_not_claim_a_certificate():
+    ll = np.random.default_rng(14).normal(size=(88, 5))
+    p, _ = _fit(ll, [1, 5, 1, 3], budget=1)
+    assert p["map_stop_reason"] == "iteration_limit"
+    assert p["map_gap"] > 1e-4
+
+
+@pytest.mark.parametrize("prior", [(0, 0), (5, 0), (3, 2)])
+def test_entirely_intergenic_fit_is_an_actual_boundary(prior):
+    # Every candidate contributes less than 0.02 per unit. Even before
+    # the negative curvature, the data slope at zero is below one.
+    ll = np.tile([-5, -6, -4.5], (5, 1))
+    profile, counts = _fit(ll, [0, 0], prior=prior, background=np.zeros(5))
+    assert profile["map_stop_reason"] == "certified"
+    assert profile["map_gap"] <= 1e-4
+    np.testing.assert_array_equal(counts, [0, 0, 0, 5])
+    value = sum(p * math.log(p / sum(prior)) for p in prior if p)
+    assert profile["map_objective"] == pytest.approx(value, abs=1e-10)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_unanchored_bound_competes_against_every_point_in_a_dense_grid(seed):
+    rng = np.random.default_rng(seed)
+    ll = rng.uniform(-3, 1, size=(8, 2)).astype(np.float32)
+    bg = rng.uniform(-1, 1, size=len(ll)).astype(np.float32)
+    prior = rng.uniform(0.1, 2, size=2)
+    profile, _ = _fit(ll, [0], prior=prior, background=bg, budget=150)
+    # All rows permit intergenic competition. The search domain includes
+    # m=0 and the exact optimal prior share at the boundary.
+    t = np.r_[np.linspace(0.0001, 0.9999, 401), prior[0] / sum(prior)]
+    m = np.linspace(0, len(ll), 201)[:, None]
+    means = np.exp(ll.astype(float))
+    value = -m + prior[0] * np.log(t) + prior[1] * np.log1p(-t)
+    for (rna, dna), b in zip(means, np.exp(bg.astype(float)), strict=True):
+        value += np.log(b + m * ((1 - t) * rna + t * dna))
+    assert profile["map_stop_reason"] == "certified", profile
+    assert value.max() <= profile["map_objective"] + profile["map_gap"] + 1e-9
+
+
+def test_zero_mass_stationarity_under_a_dna_prior_does_not_certify_the_wrong_basin():
+    # At zero the prior puts the entire share on DNA and its radial
+    # derivative is negative. The expressed RNA mode is much better.
+    profile, counts = _fit(np.tile([4, -10], (20, 1)), [0], prior=(1, 0), background=np.zeros(20))
+    assert profile["map_stop_reason"] == "certified", profile
+    assert counts[0] > 19
+    assert profile["map_objective"] > 70
+
+
+def test_symmetric_aliases_spend_only_the_reported_locus_budget():
+    # One rounded float32 score is the only difference. An arbitrary
+    # favored warm start must not dictate the final allocation.
+    ll = np.tile([-1, -1, -8], (10000, 1)).astype(np.float32)
+    ll[0, 0] = np.nextafter(ll[0, 0], np.float32(0))
+    for warm in ([1, 0], [0, 1], [1, 1]):
+        stats = {}
+        profile, counts = _fit(ll, [0, 0], prior=(0, 0), warm=warm, report=stats)
+        assert profile["map_stop_reason"] == "certified"
+        assert profile["map_tied_transcripts"] == 2
+        np.testing.assert_array_equal(stats["map_groups"], [0, 0])
+        np.testing.assert_allclose(counts, [5000, 5000, 0, 0], rtol=0, atol=1e-5)
+        exact = ll[0, 0].item() - 9999 + 10000 * (math.log(10000) - 1)
+        assert exact - profile["map_objective"] <= profile["map_gap"] + 1e-9
+        assert 0 <= profile["map_gap"] <= 1e-4
+
+
+def test_ties_exclude_nascent_and_deterministic_components():
+    ll = np.tile([-1, -1, -5], (100, 1))
+    for kwargs in ({"synthetic": [0, 1], "direct": [0, 0]}, {"direct": [1, 0]}):
+        stats = {}
+        profile, _ = _fit(ll, prior=(0, 0), report=stats, **kwargs)
+        assert profile["map_tied_transcripts"] == 0
+        np.testing.assert_array_equal(stats["map_groups"], [-1, -1])
+
+
+def test_a_single_informative_row_is_preserved():
+    ll = np.tile([0.0, 0.0, -4.0], (1500, 1))
+    ll[0, 1] = -0.01
+    profile, counts = _fit(ll, [0, 0], prior=(0, 0))
+    assert profile["map_tied_transcripts"] == 0
+    assert counts[0] > 1499 and counts[1] < 1
+
+
+@pytest.mark.parametrize("width", [65, 129, 257])
+def test_wide_classes_return_the_known_symmetric_solution(width):
+    # The RNA columns are a permutation orbit with equal, positive
+    # deterministic support. The unique maximum has equal RNA shares.
+    ll = np.column_stack([np.eye(width) * 3, np.full(width, -1000)])
+    profile, counts = _fit(
+        ll, np.ones(width), prior=(0, 0), warm=np.linspace(0, 3, width), budget=180
+    )
+    assert profile["map_stop_reason"] == "certified", profile
+    np.testing.assert_allclose(counts[:-2], 1.0, atol=1e-4)
+    np.testing.assert_array_equal(counts[-2:], [0.0, 0.0])

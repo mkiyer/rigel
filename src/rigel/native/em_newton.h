@@ -1,0 +1,307 @@
+// em_newton.h — the local, nonnegative quadratic steps of the MAP fit.
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <numeric>
+#include <vector>
+
+#include "em_estep.h"
+#include "union_find.h"
+
+namespace rigel::map_fit {
+
+using Vector = std::vector<double>;
+
+// Approximate the curvature of very wide systems, keeping the original
+// objective and its full gradient. A step still has to improve the whole
+// locus. At width 64 a dense double argument occupies 32 KiB.
+inline constexpr int BLOCK_WIDTH = 64;
+
+struct Block {
+    std::vector<int> index;  // local to locus
+    Vector h;                // negative log-term Hessian, lower triangle
+
+    int size() const { return static_cast<int>(index.size()); }
+    double at(int i, int j) const {
+        if (i < j) std::swap(i, j);
+        return h[static_cast<size_t>(i * size() + j)];
+    }
+
+    // Solve LL' d = rhs by Cholesky factorisation in the lower triangle.
+    // Nonpositive pivots or overflow ask the caller for more damping.
+    static bool solve(Vector& a, Vector& rhs) {
+        const int n = static_cast<int>(rhs.size());
+        for (int i = 0; i < n; ++i) {
+            double* row = a.data() + i * n;
+            for (int j = 0; j <= i; ++j) {
+                const double* other = a.data() + j * n;
+                double s = row[j];
+                for (int k = 0; k < j; ++k) s -= row[k] * other[k];
+                if (i == j) {
+                    if (!(s > 0.0) || !std::isfinite(s)) return false;
+                    row[j] = std::sqrt(s);
+                } else {
+                    row[j] = s / other[j];
+                    rhs[i] -= row[j] * rhs[j];
+                }
+            }
+            rhs[i] /= row[i];
+        }
+        for (int i = n - 1; i >= 0; --i) {
+            for (int j = i + 1; j < n; ++j) rhs[i] -= a[j * n + i] * rhs[j];
+            rhs[i] /= a[i * n + i];
+            if (!std::isfinite(rhs[i])) return false;
+        }
+        return true;
+    }
+
+    // Minimize the damped model on a face. Add violated bounds and
+    // release any that were pinned too early. A bound is optimal only
+    // when its one-sided derivative has the right sign in the new fit.
+    bool direction(const Vector& x, const Vector& g, const std::vector<bool>& allowed,
+                   const Vector& lower, double damping, Vector& step) const {
+        std::vector<int> free;
+        Vector penalty(size());
+        for (int j = 0; j < size(); ++j) {
+            const int i = index[j];
+            step[i] = 0;
+            if (allowed[i] && (x[i] > 0 || g[i] > 0)) free.push_back(j);
+            penalty[j] = damping * std::max(at(j, j), 1.0 / std::max(x[i], 1.0));
+        }
+        if (free.empty()) return true;
+        Vector a, rhs, trial(size());
+        for (int pivot = 0; pivot <= 3 * size(); ++pivot) {
+            const int n = static_cast<int>(free.size());
+            a.resize(static_cast<size_t>(n * n));
+            rhs.resize(free.size());
+            for (int r = 0; r < n; ++r) {
+                const int j = free[r], i = index[j];
+                rhs[r] = g[i];
+                for (int k = 0; k < size(); ++k)
+                    if (step[index[k]] != 0.0) rhs[r] -= at(j, k) * step[index[k]];
+                for (int c = 0; c <= r; ++c) a[r * n + c] = at(j, free[c]);
+                a[r * n + r] += penalty[j];
+            }
+            if (!solve(a, rhs)) return false;
+            int kept = 0;
+            for (int r = 0; r < n; ++r) {
+                const int i = index[free[r]];
+                if (rhs[r] < lower[i]) step[i] = lower[i];
+                else free[kept++] = free[r];
+            }
+            free.resize(static_cast<size_t>(kept));
+            if (kept < n) continue;
+            std::vector<bool> active(size(), true);
+            for (int j = 0; j < size(); ++j) trial[j] = step[index[j]];
+            for (int r = 0; r < n; ++r) {
+                active[free[r]] = false;
+                trial[free[r]] = rhs[r];
+            }
+            int release = -1;
+            double worst = 1e-12;
+            for (int j = 0; j < size(); ++j) {
+                if (!active[j] || !allowed[index[j]]) continue;
+                double slope = g[index[j]] - penalty[j] * trial[j];
+                for (int k = 0; k < size(); ++k) slope -= at(j, k) * trial[k];
+                if (slope > worst) {
+                    worst = slope;
+                    release = j;
+                }
+            }
+            if (release < 0) {
+                for (int j = 0; j < size(); ++j) step[index[j]] = trial[j];
+                return true;
+            }
+            step[index[release]] = 0.0;
+            free.push_back(release);
+        }
+        return false;
+    }
+};
+
+// Keep strongly coupled transcripts together. A wide locus uses a
+// sequence of small Cholesky solves. Interactions across blocks are
+// exchanged in each sweep, including the common gDNA term. The RNA
+// prior has a rank-one Hessian, so only its total step is exchanged.
+class Curvature {
+    struct Link {
+        int other;
+        double value;
+    };
+    std::vector<Block> blocks_;
+    std::vector<const EmEquivClass*> ordered_;
+    std::vector<int> block_, local_;
+    std::vector<std::vector<Link>> links_;
+    size_t budget_ = 0;
+    double pooled_ = 0;
+    std::vector<int> columns_;
+    Vector gram_, values_;
+
+    void add(int i, int j, double value) {
+        if (block_[i] == block_[j]) {
+            auto& b = blocks_[block_[i]];
+            b.h[local_[i] * b.size() + local_[j]] += value;
+        } else if (budget_ && value != 0.0) {
+            links_[i].push_back({j, value});
+            links_[j].push_back({i, value});
+            --budget_;
+        }
+    }
+
+    // Fold all rows with the same support into one small Gram matrix.
+    void accumulate(const EmEquivClass& ec, const Vector& q, const Vector& inv) {
+        const int n = static_cast<int>(columns_.size());
+        if (n == 0) return;
+        gram_.assign(static_cast<size_t>(n * n), 0);
+        values_.resize(n);
+        const double* row = q.data();
+        for (size_t u = 0; u < inv.size(); ++u) {
+            for (int j = 0; j < n; ++j) values_[j] = row[columns_[j]] * inv[u];
+            for (int j = 0; j < n; ++j) {
+                double* dest = gram_.data() + j * n;
+                const double factor = values_[j] * ec.row_units[u];
+                for (int i = 0; i <= j; ++i) dest[i] += factor * values_[i];
+            }
+            row += ec.k;
+        }
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i <= j; ++i)
+                add(ec.comp_idx[columns_[j]], ec.comp_idx[columns_[i]], gram_[j * n + i]);
+    }
+
+public:
+    Curvature(const std::vector<EmEquivClass>& rows, int n)
+        : block_(n), local_(n), links_(n) {
+        if (n <= BLOCK_WIDTH) return;
+        std::vector<std::pair<double, size_t>> order;
+        order.reserve(rows.size());
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const auto& counts = rows[i].row_units;
+            order.emplace_back(-std::accumulate(counts.begin(), counts.end(), 0.0), i);
+        }
+        std::sort(order.begin(), order.end());
+        for (const auto& item : order) ordered_.push_back(&rows[item.second]);
+    }
+
+    // Repartition after each change in active support, allowing an
+    // entire gene to use one block as inactive isoforms fall away.
+    void reset(const std::vector<bool>& free, const Vector& previous, int iteration) {
+        blocks_.clear();
+        pooled_ = 0;
+        budget_ = block_.size() * 256;
+        for (auto& v : links_) v.clear();
+        const int n = static_cast<int>(block_.size());
+        UnionFind sets(n);
+        if (std::count(free.begin(), free.end(), true) <= BLOCK_WIDTH) {
+            for (int i = 1; i < n; ++i) sets.unite(0, i);
+        } else {
+            std::vector<int> sizes(n, 1);
+            // When a nearly flat direction straddles a block boundary,
+            // put the most mobile coordinates into a common solve.
+            if (iteration >= 16) {
+                std::vector<int> moving;
+                for (int i = 0; i < n; ++i)
+                    if (free[i] && previous[i] != 0) moving.push_back(i);
+                const size_t keep = std::min<size_t>(BLOCK_WIDTH, moving.size());
+                std::partial_sort(moving.begin(), moving.begin() + keep, moving.end(), [&](int i, int j) {
+                    const double a = std::abs(previous[i]), b = std::abs(previous[j]);
+                    return a != b ? a > b : i < j;
+                });
+                for (size_t i = 1; i < keep; ++i) sets.unite(moving.front(), moving[i]);
+                if (keep) sizes[sets.find(moving.front())] = static_cast<int>(keep);
+            }
+            for (const auto* ec : ordered_) {
+                int a = -1;
+                for (int i : ec->comp_idx) {
+                    if (i >= n - 1 || !free[i]) continue;
+                    const int b = sets.find(i);
+                    if (a < 0 || sizes[a] + sizes[b] > BLOCK_WIDTH) {
+                        a = b;
+                    } else if (a != b) {
+                        const int total = sizes[a] + sizes[b];
+                        sets.unite(a, b);
+                        a = sets.find(a);
+                        sizes[a] = total;
+                    }
+                }
+            }
+        }
+        std::vector<int> label(n, -1);
+        for (int i = 0; i < n; ++i) {
+            if (!free[i]) continue;
+            int& id = label[sets.find(i)];
+            if (id < 0) {
+                id = static_cast<int>(blocks_.size());
+                blocks_.emplace_back();
+            }
+            block_[i] = id;
+            local_[i] = blocks_[id].size();
+            blocks_[id].index.push_back(i);
+        }
+        for (auto& b : blocks_) b.h.resize(b.index.size() * b.index.size());
+    }
+    void diagonal(int i, double value) { add(i, i, value); }
+    void pooled_rna(double value, int gdna) {
+        pooled_ = value;
+        for (auto& b : blocks_) {
+            for (int i = 0; i < b.size() && b.index[i] < gdna; ++i)
+                for (int j = 0; j <= i; ++j) b.h[i * b.size() + j] += value;
+        }
+    }
+    void add_rows(const EmEquivClass& ec, int width, const Vector& q, const Vector& inv,
+                  const std::vector<bool>& free) {
+        // A single class can be arbitrarily wide. Preserve each within-
+        // block matrix in full even when cross terms would exceed budget.
+        columns_.clear();
+        for (int j = 0; j < width; ++j) {
+            if (free[ec.comp_idx[j]]) columns_.push_back(j);
+        }
+        if (columns_.size() <= 2 * BLOCK_WIDTH) {
+            accumulate(ec, q, inv);
+            return;
+        }
+        std::vector<int> active = columns_;
+        std::stable_sort(active.begin(), active.end(), [&](int i, int j) {
+            return block_[ec.comp_idx[i]] < block_[ec.comp_idx[j]];
+        });
+        columns_.clear();
+        for (int j : active) {
+            if (!columns_.empty() && block_[ec.comp_idx[columns_.back()]] != block_[ec.comp_idx[j]]) {
+                accumulate(ec, q, inv);
+                columns_.clear();
+            }
+            columns_.push_back(j);
+        }
+        accumulate(ec, q, inv);
+    }
+    bool direction(const Vector& x, const Vector& g, const std::vector<bool>& free,
+                   const Vector& lower, double damping, Vector& step) const {
+        std::fill(step.begin(), step.end(), 0);
+        Vector residual(g), previous(step);
+        const int gdna = static_cast<int>(block_.size()) - 1;
+        double rna = 0;
+        for (int sweep = 0; sweep < 5; ++sweep) {
+            previous = step;
+            for (const auto& b : blocks_) {
+                for (int i : b.index) if (i < gdna) rna -= step[i];
+                for (int i : b.index) {
+                    double total = i < gdna ? pooled_ * rna : 0;
+                    for (const auto& edge : links_[i]) total += edge.value * step[edge.other];
+                    residual[i] = g[i] - total;
+                }
+                if (!b.direction(x, residual, free, lower, damping, step)) return false;
+                for (int i : b.index) if (i < gdna) rna += step[i];
+            }
+            if (blocks_.size() == 1) break;
+            double change = 0;
+            for (int i = 0; i <= gdna; ++i) change = std::max(change, std::abs(previous[i] - step[i]));
+            if (sweep > 0 && change <= 1e-10) break;
+        }
+        return true;
+    }
+};
+
+}  // namespace rigel::map_fit
