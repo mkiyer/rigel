@@ -66,6 +66,7 @@ class Problem {
     bool weighted_ = false;
     bool valid_ = true;
     Curvature curvature_;
+    Vector caps_;
 
     // Scale each row once so every positive coefficient is at most one.
     // The background is a fixed rate, represented by one extra x entry
@@ -141,6 +142,37 @@ class Problem {
         }
     }
 
+    // The gradient of the positive log terms at any optimum, times
+    // the component rate, equals its assigned count plus its share of
+    // the prior. The common price 1 + P/M is at least 1 + P/N.
+    //
+    // Each assigned count is bounded by the component's incident count.
+    // A pooled RNA prior is split in proportion to assigned RNA, whose
+    // total is at least the count of rows with no non-RNA option. With
+    // no such rows a single transcript may take the entire RNA prior.
+    // Restrictions can only remove explainers, so these bounds continue
+    // to apply to every feasible refit on the same rows and priors.
+    const Vector& rate_caps() {
+        if (!caps_.empty()) return caps_;
+        caps_ = direct_;  // includes any fixed component-specific priors
+        double forced = rate_sum(direct_, dna_);
+        for (const auto& m : matrices_) {
+            const auto& ec = m.ec;
+            const double count = std::accumulate(ec.row_units.begin(), ec.row_units.end(), 0.0);
+            if (ec.comp_idx.back() < dna_) forced += count;
+            for (int j = 0; j < m.width; ++j) caps_[ec.comp_idx[j]] += count;
+        }
+        const double price = 1 + prior_ / observations_;
+        for (int i = 0; i < n_; ++i) {
+            if (i < dna_ && rna_ > 0) {
+                const double share = forced > caps_[i] ? caps_[i] / forced : 1.0;
+                caps_[i] += rna_ * share;
+            }
+            caps_[i] = std::min(observations_, caps_[i] / price);
+        }
+        return caps_;
+    }
+
     // All workers return per-class sums. The serial reduction is over
     // classes in canonical order, including when the thread count is one.
     bool data_terms(const Vector& x, std::vector<Sum>& sums, Sum& value, double& c, bool remember) {
@@ -169,7 +201,7 @@ class Problem {
     // RNA component in one step. It is only a choice of the next probe,
     // so its objective need not improve for the certificate to hold.
     bool exchange(Vector& y, const std::vector<Sum>& slopes, const std::vector<bool>& allowed) const {
-        const double rna = std::accumulate(y.begin(), y.begin() + dna_, 0.0);
+        const double rna = rate_sum(y, dna_);
         const double dna = y[dna_];
         if ((rna_ > 0 && !(rna > 0)) || (gdna_ > 0 && !(dna > 0))) return false;
         double high = -INF, low = INF;
@@ -231,7 +263,7 @@ class Problem {
     double mass_gap(const Vector& x, double incumbent, const std::vector<bool>& allowed,
                     Vector* restart = nullptr) {
         if (weighted_ || anchored_ > 0 || !std::isfinite(incumbent)) return INF;
-        const double mass = std::accumulate(x.begin(), x.begin() + n_, 0.0);
+        const double mass = rate_sum(x, n_);
         const int k = static_cast<int>(std::count(allowed.begin(), allowed.end(), true));
         if (!k) return INF;
         Vector y(n_ + 1, 1.0);
@@ -345,7 +377,7 @@ class Problem {
     // For likelihood b + m t, its score contribution is 1/(b/t + m).
     void profile_mass(Vector& x) const {
         if (anchored_ != 0.0) return;
-        const double mass = std::accumulate(x.begin(), x.begin() + n_, 0.0);
+        const double mass = rate_sum(x, n_);
         std::vector<std::pair<double, double>> terms;
         for (const auto& m : matrices_) {
             const double* row = m.q.data();
@@ -373,7 +405,7 @@ class Problem {
     // out of the model. The line search always evaluates the full objective.
     bool evaluate(const Vector& x, const std::vector<bool>& allowed, Vector& gradient,
                   Stats& stats, Vector& restart) {
-        const double rna = std::accumulate(x.begin(), x.begin() + dna_, 0.0);
+        const double rna = rate_sum(x, dna_);
         const double mass = rna + x[dna_];
         if (!(mass > 0) || (rna_ > 0 && !(rna > 0))) return false;
         std::vector<Sum> sums(n_);
@@ -407,6 +439,18 @@ class Problem {
         }
         stats.objective = value.value + constant_;
         stats.gap = gap_bound(observations_, prior_, anchored_, mass, c, best);
+        if (n_ > BLOCK_WIDTH && stats.gap > MAX_GAP * 0.1) {
+            // In a large locus one rare transcript can dominate the
+            // maximum slope. For any competing optimum y of mass m,
+            // s.y <= cost*m + sum_i cap_i * (s_i - cost)_+.
+            // Apply the same global bound to this second affine majorant.
+            const auto& cap = rate_caps();
+            Sum excess;
+            for (int i = 0; i < n_; ++i)
+                if (allowed[i] && gradient[i] > 0) excess.add(gradient[i] * cap[i]);
+            const double upper = gap_bound(observations_, prior_, anchored_, mass, c + excess.value, cost);
+            stats.gap = std::min(stats.gap, upper);
+        }
         if (stats.gap > MAX_GAP && !weighted_ && anchored_ < observations_) {
             const PoolBound bound{observations_, anchored_, mass, c, best_rna, std::max(dna, 0.0), rna_, gdna_};
             stats.gap = std::min(stats.gap, bound.verify(bound.prior(x[dna_] / mass)));
@@ -429,8 +473,8 @@ class Problem {
     // Compute a difference, avoiding cancellation of two large log
     // likelihoods when only a few almost-identical transcripts move.
     double improvement(const Vector& x, const Vector& step, double fraction) {
-        const double rna = std::accumulate(x.begin(), x.begin() + dna_, 0.0);
-        const double dr = std::accumulate(step.begin(), step.begin() + dna_, 0.0);
+        const double rna = rate_sum(x, dna_);
+        const double dr = rate_sum(step, dna_);
         const double dm = fraction * (dr + step[dna_]);
         Sum gain;
         if (!(rna + x[dna_] + dm > 0.0)) return -INF;
@@ -488,7 +532,7 @@ class Problem {
             free[c] = allowed[c] && (x[c] > 0 || gradient[c] > 0);
         curvature_.reset(free, step, stats.iterations);
         if (rna_ > 0) {
-            const double rna = std::accumulate(x.begin(), x.begin() + dna_, 0.0);
+            const double rna = rate_sum(x, dna_);
             curvature_.pooled_rna(rna_ / rna / rna, dna_);
         }
         for (int c = 0; c < n_; ++c)
@@ -510,7 +554,7 @@ class Problem {
                     // With no intergenic competition the optimal Poisson
                     // mass is known exactly. Profiling it can only help.
                     if (anchored_ == observations_) {
-                        const double mass = std::accumulate(x.begin(), x.begin() + n_, 0.0);
+                        const double mass = rate_sum(x, n_);
                         for (int i = 0; i < n_; ++i) x[i] *= observations_ / mass;
                     }
                     return true;
@@ -701,7 +745,7 @@ private:
         x.resize(n_ + 1, 1.0);
         for (int i = 0; i < n_; ++i)
             x[i] = allowed[i] ? (warm[i] > 0.0 ? warm[i] : 1.0) : 0.0;
-        const double mass = std::accumulate(x.begin(), x.begin() + n_, 0.0);
+        const double mass = rate_sum(x, n_);
         if (!(mass > 0.0) || !std::isfinite(mass)) return fit;
         for (int i = 0; i < n_; ++i) x[i] *= observations_ / mass;
         Vector gradient(n_), step(x.size(), 0.0), restart;
@@ -727,7 +771,7 @@ private:
             if (n_ > BLOCK_WIDTH && stats.iterations < 5) {
                 // A few cheap EM updates move the interior start closer
                 // to the active face before fitting the Newton model.
-                const double mass = std::accumulate(x.begin(), x.begin() + n_, 0.0);
+                const double mass = rate_sum(x, n_);
                 const double cost = 1.0 + prior_ / mass;
                 double assigned = 0;
                 for (int i = 0; i < n_; ++i) {

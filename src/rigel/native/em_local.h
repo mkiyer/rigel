@@ -22,19 +22,20 @@ struct LocalPrice {
 class LocalPrices {
     Problem& problem_;
     const int dna_;
-    Vector base_, cap_, slope_;
+    Vector base_, slope_;
+    const Vector& cap_;
     double mass_ = 0, rna_ = 0, fixed_ = 0, u_ = 0;
     std::vector<std::vector<size_t>> incidence_;
     Vector excess_;  // contributions of untouched components to the slope bound
 
 public:
     LocalPrices(Problem& problem, const Fit& fit)
-        : problem_(problem), dna_(problem.dna_), base_(fit.rate) {}
+        : problem_(problem), dna_(problem.dna_), base_(fit.rate), cap_(problem.rate_caps()) {}
 
     bool prepare() {
         const double n = problem_.observations_;
         if (problem_.weighted_ || problem_.anchored_ < 0.5 * n) return false;
-        rna_ = std::accumulate(base_.begin(), base_.begin() + dna_, 0.0);
+        rna_ = rate_sum(base_, dna_);
         if (!(rna_ > 0)) return false;
         mass_ = rna_ + base_[dna_];
         base_.push_back(1);  // the fixed background
@@ -42,37 +43,16 @@ public:
         Sum value;
         if (!problem_.data_terms(base_, terms, value, fixed_, true)) return false;
         slope_.resize(problem_.n_);
-        cap_ = problem_.direct_;
         incidence_.resize(dna_);
-        double forced = std::accumulate(cap_.begin(), cap_.begin() + dna_, 0.0);
         for (int i = 0; i < dna_; ++i) {
             slope_[i] = terms[i].value;
-            if (cap_[i] > 0) slope_[i] += cap_[i] / base_[i];
+            if (problem_.direct_[i] > 0) slope_[i] += problem_.direct_[i] / base_[i];
         }
         slope_[dna_] = terms[dna_].value;
 
         for (size_t j = 0; j < problem_.matrices_.size(); ++j) {
-            const auto& ec = problem_.matrices_[j].ec;
-            const double count = std::accumulate(ec.row_units.begin(), ec.row_units.end(), 0.0);
-            bool mandatory = true;
-            for (int i : ec.comp_idx) {
-                if (i < dna_) {
-                    incidence_[i].push_back(j);
-                    cap_[i] += count;
-                } else {
-                    mandatory = false;
-                }
-            }
-            if (mandatory) forced += count;
-        }
-        // At any optimum x_i = r_i (1 + P_R/r_R) / (1 + P/M),
-        // where r denotes assigned data counts. r_i cannot exceed its
-        // incident count, r_R >= forced and M <= N.
-        if (forced > 0) {
-            const double factor = (1 + problem_.rna_ / forced) / (1 + problem_.prior_ / n);
-            for (double& c : cap_) c = std::min(n, factor * c);
-        } else {
-            std::fill(cap_.begin(), cap_.end(), n);
+            for (int i : problem_.matrices_[j].ec.comp_idx)
+                if (i < dna_) incidence_[i].push_back(j);
         }
         u_ = (1 + problem_.prior_ / mass_) - problem_.rna_ / rna_;
         // Take the common RNA slope implied by the two pool totals.

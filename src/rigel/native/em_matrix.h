@@ -24,6 +24,14 @@ struct Sum {
     }
 };
 
+// Rates on a fused locus range from sub-fragment changes to millions
+// of fragments. Their sum enters both the objective and its upper bound.
+inline double rate_sum(const Vector& rates, int size) {
+    Sum total;
+    for (int i = 0; i < size; ++i) total.add(rates[i]);
+    return total.value;
+}
+
 // A matrix owns all contributions from one equivalence class. One worker
 // evaluates it end to end. Only the calling thread merges contributions,
 // in class order, regardless of how many workers are available.

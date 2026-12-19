@@ -1339,7 +1339,28 @@ the largest coefficient equal to one. If a smaller coefficient falls below the e
 cutoff, bound its contribution to the numerator by `(N+1)·10⁻³⁰⁰` per affected row before
 multiplying by `w_u/z_u`. The retained likelihood at the current point gives a lower bound.
 
-For grouped priors, a second bound applies Jensen to the data terms alone. Given DNA share `t`,
+**Component bounds.** A large slope on a rare label need not apply to all `N` observations.
+At an optimum let `r_i` include assigned and deterministic counts, `A_i` count every observation
+that could contribute to `r_i`, and `p_i` be a component-specific prior count, including `P_g`
+for DNA. For RNA let `W` count observations that cannot use DNA or background. A grouped
+RNA prior allocates its count in proportion to the assigned RNA at the optimum. This follows
+by multiplying each RNA score equation by its rate and summing over the pool. Thus at an
+optimum we have
+
+    y_i (1 + P/m) = r_i + p_i + pooled_i
+    U_i = min(N, (A_i + p_i + pooled_max_i)/(1 + P/N)) ≥ y_i.
+
+Use `pooled_max_i = P_R min(1, A_i/W)` for pooled RNA, with the full `P_R` when `W=0`.
+All other components use zero. These bounds hold at every feasible restricted optimum.
+The zero-mass limit satisfies them as well. For `b=1+P/M`, the original Jensen numerator
+at a competing optimum is bounded above by
+
+    C + ∇L(x)·y ≤ C + Σ_i U_i max(0, ∇L(x)_i − b) + b m.
+
+Use the same scalar maximization with this intercept and slope and retain the tighter
+of the two upper bounds. No transcript is excluded by this calculation.
+
+For grouped priors, another bound applies Jensen to the data terms alone. Given DNA share `t`,
 replace `B` by the convex combination of the maximum RNA data slope and the DNA data slope.
 Call this value `v`. The optimal mass for this bound is `max(H, N−C/v)` for positive `v`, else `H`.
 The data bound is monotone in `t`. On each interval take its larger endpoint and the maximum
@@ -1407,13 +1428,7 @@ only a few RNA coordinates. Cache the original likelihoods and update the object
 full data gradient by differences on affected rows. The following bound still considers all
 allowed competitors, including changes in DNA and in every untouched transcript.
 
-At a competing optimum let `r_i` denote assigned data mass including direct counts, `r_R`
-the RNA total, `A_i` the number of observations supporting column `i` and `W` the number
-forced to RNA. With grouped priors the first-order conditions give the RNA bound
-
-    y_i = r_i (1 + P_R/r_R) / (1 + P/m) ≤ U_i = min(N, A_i (1 + P_R/W)/(1 + P/N)).
-
-Use `N` if `W=0`. For data slopes `s_i` at the trial and a fixed nonnegative reference
+Use the component bounds `U_i` above. For data slopes `s_i` at the trial and a fixed nonnegative reference
 slope `u`, the RNA contribution to the Jensen numerator is at most
 `u Σ_R y_i + Σ_R U_i max(0, s_i − u)`. Add that sum of positive residuals to the background
 term to form `c`. For DNA share `t`, set `b = (1−t)u + t s_g`. The profiled data bound is

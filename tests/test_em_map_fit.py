@@ -322,3 +322,47 @@ def test_wide_classes_return_the_known_symmetric_solution(width):
     assert profile["map_stop_reason"] == "certified", profile
     np.testing.assert_allclose(counts[:-2], 1.0, atol=1e-4)
     np.testing.assert_array_equal(counts[-2:], [0.0, 0.0])
+
+
+@pytest.mark.parametrize("prior_kind", ["none", "pooled", "weighted"])
+def test_wide_locus_bounds_a_rare_exchange_independently_of_unrelated_depth(prior_kind):
+    # Two transcripts have one direct observation each and share one
+    # pair with likelihoods 2:1. All other observations are deterministic.
+    # A single DNA-only row keeps both pools live.
+    direct = np.r_[1, 1, np.full(64, 10_000)]
+    ll = np.full((2, len(direct) + 1), -np.inf)
+    ll[0, :2] = [math.log(2), 0.0]
+    ll[1, -1] = 0.0
+    n = direct.sum() + 2
+    dna_prior = 0 if prior_kind == "none" else 2
+    rna_prior = 0 if prior_kind == "none" else direct.sum()
+    weights = direct if prior_kind == "weighted" else None
+    opts = dict(
+        prior=(dna_prior, rna_prior),
+        weights=weights,
+        warm=np.r_[0, 1, np.zeros(len(direct) - 2)],
+    )
+    first, _ = _fit(ll, direct, **opts, budget=1)
+    final, _ = _fit(ll, direct, **opts)
+
+    # Solve analytically for the rate ratio u in the pair. With a beta
+    # count per label, maximize log(1 + u) + beta * log(u * (1 - u)).
+    beta = 2 if weights is not None else 1
+    a = 2 * beta + 1
+    u = (1 - beta + math.sqrt((beta - 1) ** 2 + 4 * beta * a)) / (2 * a)
+    dna = n * (1 + dna_prior) / (n + dna_prior + rna_prior)
+    rna = np.r_[a * u, a * (1 - u), beta * direct[2:]]
+    rna *= (n - dna) / rna.sum()
+    optimum = np.log(rna) @ direct + math.log(2 * rna[0] + rna[1]) + math.log(dna) - n
+    optimum += dna_prior * math.log(dna / n)
+    if weights is not None:
+        optimum += rna_prior * np.average(np.log(rna / n), weights=weights)
+    else:
+        optimum += rna_prior * math.log1p(-dna / n)
+
+    # The rare exchange can affect only a few fragments even before
+    # convergence. A bound using the largest slope times N is enormous.
+    assert 0 < first["map_gap"] < 5
+    assert 0 < optimum - first["map_objective"] <= first["map_gap"] + 1e-7
+    assert final["map_stop_reason"] == "certified"
+    assert -1e-7 <= optimum - final["map_objective"] <= final["map_gap"] + 1e-7
