@@ -263,6 +263,28 @@ void Accumulator::arbitrate(const OfferedFragment& arbitrated, std::int64_t star
     if (any_spliced != nullptr) *any_spliced = any;
 }
 
+void Accumulator::apply(const FloatingDeposit& d) {
+    // Every deposit comes from a worker with this partition. Each addition uses the
+    // same field and double operand as the serial scan, including repeated visits.
+    using Bank = FloatingDeposit::Bank;
+    if (d.ref != ref_id_ || d.column >= kNStrandColumns)
+        throw std::logic_error("Invalid reference or strand in a calibration deposit");
+    switch (d.bank) {
+        case Bank::BoundaryInv:       boundaries_.at(d.index).unspliced_inv_length_sum += d.value; break;
+        case Bank::BoundaryUnspliced: boundaries_.at(d.index).unspliced_mass += d.value; break;
+        case Bank::BoundarySpliced:   boundaries_.at(d.index).spliced_mass += d.value; break;
+        case Bank::SjInv:             sj_.at(d.index).inv_length_sum += d.value; break;
+        case Bank::SjMass:            sj_.at(d.index).mass[d.column] += d.value; break;
+    }
+}
+
+void Accumulator::add(DepositScratch& scratch, FloatingDeposit::Bank bank, std::size_t index, double value,
+                      std::size_t column) {
+    const FloatingDeposit d{ref_id_, bank, static_cast<std::uint8_t>(column), index, value};
+    if (scratch.defer_sums) scratch.additions.push_back(d);
+    else apply(d);
+}
+
 DepositOutcome Accumulator::deposit_survivor(const OfferedFragment& fragment, const GapHypothesis& chosen,
                                              const int column, const std::int64_t start, const std::int64_t end,
                                              DepositScratch& scratch) {
@@ -302,7 +324,7 @@ DepositOutcome Accumulator::deposit_survivor(const OfferedFragment& fragment, co
     for (const std::int32_t id : scratch.sj_ids) {
         SpliceJunction& sj = sj_[static_cast<std::size_t>(id)];
         sj.count[col] += 1u;
-        sj.inv_length_sum += inv_boundary;
+        add(scratch, FloatingDeposit::Bank::SjInv, static_cast<std::size_t>(id), inv_boundary);
     }
 
     // ── contained: the whole path lies inside one region ────────────────────────────────────────────
@@ -324,7 +346,7 @@ DepositOutcome Accumulator::deposit_survivor(const OfferedFragment& fragment, co
 }
 
 std::int64_t Accumulator::deposit_crossings(bool spliced, std::size_t col, std::int64_t length, double inv_boundary,
-                                            const DepositScratch& scratch) {
+                                            DepositScratch& scratch) {
     std::int64_t n_crossed = 0;
     std::int64_t sole_boundary = -1;
     for_each_segment(scratch, [&](const PathSegment& segment) {
@@ -336,17 +358,17 @@ std::int64_t Accumulator::deposit_crossings(bool spliced, std::size_t col, std::
                 boundary.spliced_count[col] += 1u;
             } else {
                 boundary.unspliced_count[col] += 1u;
-                boundary.unspliced_inv_length_sum += inv_boundary;
+                add(scratch, FloatingDeposit::Bank::BoundaryInv, static_cast<std::size_t>(bound - 1), inv_boundary);
             }
         }
         for_each_mass_share(segment, length, scratch.sj_id_at_gap, [&](std::int8_t kind, std::int64_t id, double share) {
             if (kind == kPlaceBoundary) {
-                Boundary& boundary = boundaries_[static_cast<std::size_t>(id)];
-                if (spliced) boundary.spliced_mass += share;
-                else         boundary.unspliced_mass += share;
+                using Bank = FloatingDeposit::Bank;
+                add(scratch, spliced ? Bank::BoundarySpliced : Bank::BoundaryUnspliced,
+                    static_cast<std::size_t>(id), share);
             } else {
                 // `count`'s column, so `mass[c] / count[c]` is a per-strand mean.
-                sj_[static_cast<std::size_t>(id)].mass[col] += share;
+                add(scratch, FloatingDeposit::Bank::SjMass, static_cast<std::size_t>(id), share, col);
             }
         });
         if (last > first) {

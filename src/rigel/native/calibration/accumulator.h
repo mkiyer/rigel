@@ -13,8 +13,8 @@
  * joined across the mate gap, broken by introns. Regions count the fragments contained in them, boundaries the
  * fragments crossing them. Each object stores a count, the reciprocal-opportunity sum and, on boundaries and sj, the
  * conserved mass.
- * Counts are integers and fractions are double: integer banks merge bit-identically across workers; double banks
- * are re-associated by the merge and agree to rounding.
+ * Integer counts merge exactly across workers. Direct accumulator merges can re-associate sums of doubles.
+ * The parallel BAM scanner instead replays individual floating-point additions in input order.
  *
  * With A(w) the number of admissible start positions (w - 1 across a 0-bp boundary) and the deposit 1/A(w):
  *
@@ -178,9 +178,26 @@ struct ScoredHypothesis {
     std::int64_t length;    // L under this hypothesis
 };
 
-/// Reusable scratch so `deposit` allocates nothing on the per-fragment path. One instance per worker; the vectors
+/// One addition to a calibration bank. A parallel scanner records the original operands
+/// for a single input batch, before any rounding from adding them to a running sum.
+/// The index and reference are stable across workers with the same partition.
+struct FloatingDeposit {
+    enum class Bank : std::uint8_t { BoundaryInv, BoundaryUnspliced, BoundarySpliced, SjInv, SjMass };
+
+    std::int32_t ref;
+    Bank         bank;
+    std::uint8_t column;
+    std::size_t  index;
+    double       value;
+};
+
+/// Scratch for a fragment and optional additions for a scan batch. Each worker owns one instance. The vectors
 /// keep their capacity across fragments.
 struct DepositScratch {
+    // The parallel BAM scan flushes these additions at each read-name batch boundary.
+    // The one-worker path and direct accumulator callers update the banks immediately.
+    bool defer_sums = false;
+    std::vector<FloatingDeposit> additions;
     std::vector<std::pair<std::int64_t, std::int64_t>> introns;   // normalised: sorted, disjoint, clipped
     std::vector<std::pair<std::int64_t, std::int64_t>> segments;  // the path, introns cut out
     std::vector<std::int32_t>                         sj_ids;     // annotated splice junctions used
@@ -270,7 +287,10 @@ public:
     /// `min(max(searchsorted(region_bounds, p, 'right') - 1, 0), n_region_bounds - 2)`.
     std::int64_t region_of_pos(std::int64_t position) const noexcept;
 
-    /// Deposit one fragment. Allocates nothing: `scratch` is reused across calls.
+    /// Add one term from a batch compiled against the same partition.
+    void apply(const FloatingDeposit& d);
+
+    /// Deposit one fragment. The optional list of additions keeps its capacity between batches.
     DepositOutcome deposit(const OfferedFragment& fragment, DepositScratch& scratch);
 
     /// `admit`'s refusals: the fragment has no genome strand, or it clips to nothing.
@@ -332,6 +352,9 @@ private:
     void record_gap_resolution(const OfferedFragment& fragment,
                                const std::vector<ScoredHypothesis>& survivors) noexcept;
 
+    void add(DepositScratch& scratch, FloatingDeposit::Bank bank, std::size_t index, double value,
+             std::size_t column = 0);
+
     /// Write out the one surviving hypothesis: L, the pools and every channel of every object the path touches.
     /// The last step of `deposit`.
     DepositOutcome deposit_survivor(const OfferedFragment& fragment, const GapHypothesis& chosen, int column,
@@ -340,7 +363,7 @@ private:
     /// The crossings and the conserved mass of the path in `scratch`, segment by segment, into the banks; returns the
     /// boundary it crosses when it crosses exactly one, else -1.
     std::int64_t deposit_crossings(bool spliced, std::size_t column, std::int64_t length, double inv_boundary,
-                                   const DepositScratch& scratch);
+                                   DepositScratch& scratch);
 
     /// Resolve each of the path's introns (`scratch.introns`) to an annotated sj under `sj_strand`: per intron into
     /// `scratch.sj_id_at_gap` (-1 where unannotated), the hits into `scratch.sj_ids`. True when the path uses one, so

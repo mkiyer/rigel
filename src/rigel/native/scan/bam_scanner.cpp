@@ -2,6 +2,7 @@
 #include "scan/bam_scanner.h"
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -129,6 +130,11 @@ void BamScanner::set_regions(Array1<int64_t> region_bounds, Array1<int64_t> ref_
 }
 
 void BamScanner::set_sj(Array1<int64_t> offsets, Array1<int64_t> boundary_right, Array1<int8_t> sj_strand) {
+    // Chunk callbacks can run while workers still refer to this partition.
+    // scan() is single-use and sets scanned_ before starting any thread.
+    if (scanned_) {
+        throw std::runtime_error("set_sj: cannot change junctions after scan has started");
+    }
     if (!acc_set_) {
         throw std::runtime_error(
             "set_sj: call set_regions first — the sj CSR is keyed by region_bound index, so "
@@ -181,12 +187,78 @@ void append_observed_introns(const std::vector<IntronBlock>& introns, std::vecto
 
 }  // namespace
 
+namespace {
+
+/// Completed batches may arrive out of order. Only their floating-point deposits
+/// need a serial order. Keep a bounded window of spare buffers and let the worker
+/// closing a gap apply all contiguous batches. An empty batch of additions still
+/// advances the sequence. No worker holds this lock during either queue operation.
+class OrderedSums {
+    using Deposits = std::vector<accumulator::FloatingDeposit>;
+    struct Slot {
+        bool ready = false;
+        Deposits values;
+    };
+
+    AccumulatorSet& totals_;
+    std::vector<Slot> window_;
+    std::size_t next_ = 0;
+    std::mutex mutex_;
+    std::condition_variable space_;
+    bool stopped_ = false;
+
+    void apply(Deposits& values) {
+        for (const auto& d : values) totals_.at(d.ref).apply(d);
+        // Reuse ordinary batches. A single unusually large name group must
+        // not reserve its peak in every worker and window slot for the run.
+        constexpr std::size_t keep = 65536;
+        if (values.capacity() > keep) Deposits{}.swap(values);
+        else values.clear();
+        ++next_;
+    }
+
+public:
+    OrderedSums(AccumulatorSet& totals, std::size_t size) : totals_(totals), window_(size) {}
+
+    bool submit(std::size_t number, Deposits& values) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        // The FIFO input has already handed every preceding batch to a worker.
+        // In particular, the worker with next_ always has room to make progress.
+        space_.wait(lock, [&] { return stopped_ || number - next_ < window_.size(); });
+        if (stopped_) return false;
+        if (number != next_) {
+            Slot& slot = window_[number % window_.size()];
+            slot.values.swap(values);
+            slot.ready = true;
+            return true;
+        }
+        apply(values);
+        while (window_[next_ % window_.size()].ready) {
+            Slot& slot = window_[next_ % window_.size()];
+            apply(slot.values);
+            slot.ready = false;
+        }
+        lock.unlock();
+        space_.notify_all();
+        return true;
+    }
+
+    void stop() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopped_ = true;
+        space_.notify_all();
+    }
+};
+
+}  // namespace
+
 struct BamScanner::QnameBatch {
+    std::size_t number = 0;
     std::vector<QnameGroup> groups;
 };
 
-/// One worker's state and its work on one template. It shares nothing mutable with the scanner or the other workers:
-/// its stats, strand observations and accumulator set are merged once the BAM is read.
+/// Workers send just the five floating-point channels to the ordered reduction.
+/// Integer counters and held fragments stay private until the scan finishes.
 class BamScanner::Worker {
 public:
     Worker(const FragmentResolver& resolver, ResolverPolicy policy, const ScanPartition& partition,
@@ -201,7 +273,9 @@ public:
 
     /// Take batches until the input closes, pushing each full chunk to ``output``; the last, partial chunk too unless
     /// the output was aborted.
-    void run(BoundedQueue<QnameBatch>& input, BoundedQueue<FragmentChunk>& output) {
+    void run(BoundedQueue<QnameBatch>& input, BoundedQueue<FragmentChunk>& output, OrderedSums* ordered) {
+        auto& sums = offer_scratch_.deposit;
+        sums.defer_sums = ordered != nullptr;
         QnameBatch batch;
         while (input.pop(batch)) {
             for (QnameGroup& group : batch.groups) {
@@ -211,6 +285,7 @@ public:
                 chunk_ = FragmentChunk();
                 reserve_chunk(chunk_, chunk_size_);
             }
+            if (ordered && !ordered->submit(batch.number, sums.additions)) return;
             batch.groups.clear();
         }
         if (chunk_.size() > 0) output.push(std::move(chunk_));
@@ -540,9 +615,11 @@ void BamScanner::read_bam(const std::string& bam_path, int n_decomp_threads, int
     const auto batch_size = static_cast<size_t>(qname_batch_size);
     QnameBatch batch;
     batch.groups.reserve(batch_size);
-    // Hand the current batch to the workers; false when the queue was aborted.
+    std::size_t number = 0;
+    // Hand the current batch to the workers. A false return means cancellation.
     const auto send_batch = [&]() -> bool {
         if (batch.groups.empty()) return true;
+        batch.number = number++;
         if (!input.push(std::move(batch))) return false;
         batch = QnameBatch{};
         batch.groups.reserve(batch_size);
@@ -621,8 +698,8 @@ namespace {
 
 /// The main thread's part: hand each finished chunk to Python, holding the GIL only while calling back. An exception
 /// aborts both queues, so the reader and the workers stop, and is returned.
-template <class InputQueue>
-std::exception_ptr hand_chunks_to_python(BoundedQueue<FragmentChunk>& output, InputQueue& input,
+template <class Cancel>
+std::exception_ptr hand_chunks_to_python(BoundedQueue<FragmentChunk>& output, const Cancel& cancel,
                                          nb::callable& chunk_callback) {
     try {
         FragmentChunk chunk;
@@ -632,8 +709,7 @@ std::exception_ptr hand_chunks_to_python(BoundedQueue<FragmentChunk>& output, In
             chunk_callback(chunk.finalize());
         }
     } catch (...) {
-        input.abort();
-        output.abort();
+        cancel();
         return std::current_exception();
     }
     return nullptr;
@@ -666,6 +742,13 @@ nb::dict BamScanner::scan(const std::string& bam_path, nb::callable chunk_callba
 
     BoundedQueue<QnameBatch> input(static_cast<size_t>(n_workers) * static_cast<size_t>(INPUT_BATCHES_PER_WORKER));
     BoundedQueue<FragmentChunk> output(static_cast<size_t>(n_workers) * static_cast<size_t>(OUTPUT_CHUNKS_PER_WORKER));
+    OrderedSums sums(*acc_set_, 2 * static_cast<std::size_t>(n_workers));
+    OrderedSums* ordered = n_workers > 1 ? &sums : nullptr;
+    const auto cancel = [&] {
+        sums.stop();
+        input.abort();
+        output.abort();
+    };
     std::vector<std::unique_ptr<Worker>> workers;
     for (int i = 0; i < n_workers; i++)
         workers.push_back(std::make_unique<Worker>(*resolver_, policy_, partition_, include_multimap_, chunk_size));
@@ -680,19 +763,17 @@ nb::dict BamScanner::scan(const std::string& bam_path, nb::callable chunk_callba
     // A thread that fails to start: the ones already running return from their aborted queues and are joined before
     // the failure propagates, since a joinable thread destroyed in the unwinding would end the process.
     const auto abandon_start = [&] {
-        input.abort();
-        output.abort();
+        cancel();
         join_workers();
     };
     try {
         for (auto& worker : workers) {
-            worker_threads.emplace_back([&input, &output, &worker_error, w = worker.get()] {
+            worker_threads.emplace_back([&input, &output, &worker_error, &cancel, ordered, w = worker.get()] {
                 try {
-                    w->run(input, output);
+                    w->run(input, output, ordered);
                 } catch (...) {
                     worker_error.keep(std::current_exception());
-                    input.abort();
-                    output.abort();
+                    cancel();
                 }
             });
         }
@@ -716,8 +797,7 @@ nb::dict BamScanner::scan(const std::string& bam_path, nb::callable chunk_callba
                 }
             } catch (...) {
                 reader_error = std::current_exception();
-                input.abort();
-                output.abort();
+                cancel();
                 join_workers();
             }
         });
@@ -725,7 +805,7 @@ nb::dict BamScanner::scan(const std::string& bam_path, nb::callable chunk_callba
         abandon_start();
         throw;
     }
-    const std::exception_ptr main_error = hand_chunks_to_python(output, input, chunk_callback);
+    const std::exception_ptr main_error = hand_chunks_to_python(output, cancel, chunk_callback);
     reader.join();
 
     // The reader's exception first (an unreadable BAM is the root cause of what followed), then a worker's, then the

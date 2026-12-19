@@ -325,3 +325,132 @@ def test_each_pass_refuses_settings_it_cannot_resolve_under(built, policy, said)
     for native_pass in (BamScanner, BamAnnotationWriter):
         with pytest.raises(ValueError, match=said):
             native_pass(built.index.resolver, "ts", True, True, *policy)
+
+
+@pytest.mark.parametrize("workers, batch", [(2, 1), (3, 7), (4, 23), (5, 500)])
+def test_parallel_calibration_follows_single_worker_addition_order(built, workers, batch):
+    """Keep BAM order fixed while changing workers, chunks, decompression and batch size."""
+    import numpy as np
+
+    from rigel.pipeline import _native_scanner
+
+    def scan(n, size, chunk, bgzf):
+        scanner = _native_scanner(built.index, BamScanConfig(sj_strand_tag="ts"))
+        return scanner.scan(
+            str(built.bam_path),
+            chunk_callback=lambda raw: None,
+            n_workers=n,
+            chunk_size=chunk,
+            qname_batch_size=size,
+            n_decomp_threads=bgzf,
+        )["calibration"]
+
+    serial = scan(1, 512, 100, 0)
+    assert serial["sj_inv_length_sum"].sum() > 0
+    assert 0 < serial["deposited_lengths"].sum() == serial["region_start_count"].sum()
+    for chunk, bgzf in [(1, 0), (13, 1), (501, 0)]:
+        parallel = scan(workers, batch, chunk, bgzf)
+        for key in (
+            "region_contained_count",
+            "region_start_count",
+            "boundary_unspliced_count",
+            "boundary_unspliced_inv_length_sum",
+            "boundary_spliced_count",
+            "boundary_unspliced_mass",
+            "boundary_spliced_mass",
+            "sj_count",
+            "sj_inv_length_sum",
+            "sj_mass",
+            "pool_lengths",
+            "deposited_lengths",
+        ):
+            np.testing.assert_array_equal(serial[key], parallel[key], err_msg=key, strict=True)
+
+
+@pytest.mark.parametrize("after", [1, 50])
+def test_parallel_scan_callback_error_wakes_workers(built, after):
+    """The callback may abort while the reader, workers or ordered sums are waiting."""
+    from rigel.pipeline import _native_scanner
+
+    scanner = _native_scanner(built.index, BamScanConfig(sj_strand_tag="ts"))
+    seen = 0
+
+    def fail(_):
+        nonlocal seen
+        seen += 1
+        if seen == after:
+            raise RuntimeError("stop this scan")
+
+    with pytest.raises(RuntimeError, match="stop this scan"):
+        scanner.scan(
+            str(built.bam_path),
+            chunk_callback=fail,
+            n_workers=4,
+            chunk_size=1,
+            qname_batch_size=1,
+            n_decomp_threads=0,
+        )
+    assert seen == after
+
+
+def test_parallel_scan_reader_error_wakes_workers(built, tmp_path):
+    from rigel.pipeline import _native_scanner
+
+    damaged = tmp_path / "bad-block.bam"
+    data = bytearray(built.bam_path.read_bytes())
+    middle = len(data) // 2
+    data[middle : middle + 4096] = bytes(4096)
+    damaged.write_bytes(data)
+    scanner = _native_scanner(built.index, BamScanConfig(sj_strand_tag="ts"))
+    with pytest.raises(RuntimeError, match="truncated or corrupt"):
+        scanner.scan(
+            str(damaged),
+            chunk_callback=lambda raw: None,
+            n_workers=4,
+            chunk_size=1,
+            qname_batch_size=1,
+            n_decomp_threads=0,
+        )
+
+
+@pytest.mark.parametrize("workers", [1, 4])
+def test_scan_freezes_the_junction_table_before_callbacks(built, workers):
+    """Setters must leave the worker partition and destination banks intact."""
+    import numpy as np
+
+    from rigel.calibration.splice_graph import build_sj_arrays
+    from rigel.pipeline import _native_scanner
+
+    scanner = _native_scanner(built.index, BamScanConfig(sj_strand_tag="ts"))
+    sj = build_sj_arrays(built.index)
+    args = (
+        np.ascontiguousarray(sj.offsets, dtype=np.int64),
+        np.ascontiguousarray(sj.boundary_right, dtype=np.int64),
+        np.ascontiguousarray(sj.strand, dtype=np.int8),
+    )
+    # Reinstalling before the scan remains supported.
+    scanner.set_sj(*args)
+    seen = False
+
+    def callback(raw):
+        nonlocal seen
+        if seen:
+            return
+        seen = True
+        # Mismatched lengths also leave the old binary safe to test. The scanner
+        # must reject the operation before reading or validating the new table.
+        with pytest.raises(RuntimeError, match="cannot change junctions"):
+            scanner.set_sj(args[0], args[1], np.zeros(len(args[1]) + 1, dtype=np.int8))
+
+    result = scanner.scan(
+        str(built.bam_path),
+        chunk_callback=callback,
+        n_workers=workers,
+        chunk_size=3,
+        qname_batch_size=3,
+        n_decomp_threads=0,
+    )
+    assert seen
+    assert result["calibration"]["sj_inv_length_sum"].sum() > 0
+    with pytest.raises(RuntimeError, match="cannot change junctions"):
+        scanner.set_sj(*args)

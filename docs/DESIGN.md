@@ -279,9 +279,10 @@ object it crosses, sj included. No spliced fragment is ever contained, and no le
 
 - **The deposit weight is 1/opportunity**, never 1/length: model-free unconditionally at a boundary or sj, at a region
   only within `w ≤ ℓ`, so no region bank takes it (`TRAPS: a-cancellation-is-conditional-on-its-support`).
-- **Numbers and strands**: a count is an integer and a fraction float64. Count banks reproduce exactly; fraction banks
-  vary by about 1e-15 with the per-worker merge, and bit-identity there is not a goal
-  (`TRAPS: integer-channels-reproduce`). Everything is stored by GENOME strand (`kNStrandColumns`, + then −); sense is
+- **Numbers and strands.** Each scan worker keeps integer counts locally. Workers record individual additions
+  to the five float64 banks and the scanner applies them in input order. A window of twice the worker count
+  bounds the number of completed batches awaiting replay. Empty batches also advance the sequence. Changing
+  the worker count thus preserves the serial sums for a fixed BAM. Everything is stored by GENOME strand (`kNStrandColumns`, + then −); sense is
   derived, never stored; `align_strand` and `sj_strand` are independent.
 
 ### 3.5 Fragment length — one definition

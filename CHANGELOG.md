@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `quant` retry can recover interrupted writes under the same lock using a second hard link on supported
   filesystems. Recovery of an annotated BAM requires the same destination. Unverified files are left alone (#145).
   The writer syncs each finished file before renaming it and syncs directories where supported.
+- Parallel scans now reproduce the serial calibration sums for the same BAM. Earlier versions could assign
+  near-tied isoforms differently when worker scheduling alone changed (#34). The solver can still be sensitive
+  to changes in the input ordering or build. Regenerate scan caches before comparing versions.
 
 ## [0.8.3] - 2026-12-15
 

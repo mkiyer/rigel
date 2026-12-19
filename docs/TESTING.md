@@ -280,7 +280,7 @@ fix it by moving a seed (`TRAPS: identical-paralogs-are-bimodal`).
 | identity | holds | gate |
 |---|---|---|
 | C++ against the executable specification | byte-identical | `tests/native/test_accumulator_spec.py` |
-| one BAM at 1/2/4/8 workers | count banks bit-identical, float64 mass banks within n·ε | `tests/test_scan_order_independence.py` |
+| one BAM at 1/2/4/8 workers | all tally banks bit-identical, including float64 mass and inverse lengths | `tests/test_scan_order_independence.py` |
 | `Σ region_start_count == deposited`; `deposited + deferred + dropped_* == offered` | exact | the same |
 | the origin partitions sum to the full payload | exact on counts, within the representation on float64 | `scripts/design/_oracle.py` |
 

@@ -4,9 +4,8 @@ accumulator's tally alike.
 The scanner streams finalized chunks from its worker threads in completion order, so a fragment's buffer row depends
 on which worker finished first, and a permutation of a locus's units permutes which fragment gets which draw. The
 remedy is an ordering, not a seed: ``frag_id`` is assigned by the single reader thread in BAM order, and a locus's
-units are sorted by it once, where ``MultiLocus.unit_indices`` is built. The tally's uint32 count banks merge exactly
-in any order, since integer addition is associative; its float64 fraction and mass banks agree to within a tolerance
-derived from the deposit count, because the per-worker merge re-associates their sums.
+units are sorted by it once, where ``MultiLocus.unit_indices`` is built. Integer counts merge exactly. The scanner replays each
+floating-point addition in BAM order even when the workers finish out of order.
 """
 
 from __future__ import annotations
@@ -313,9 +312,7 @@ def test_the_thread_split_is_derived_from_the_budget_and_an_explicit_one_wins():
 
 # ── The tally: the same BAM gives the same accumulator payload at any worker count ──────────────
 #
-# The count banks are uint32 integers and integer addition is associative, so they merge bit for
-# bit. The fraction and mass banks are float64 and the per-worker merge re-associates their sums,
-# so they agree only to within the float64 representation. This exercises the scanner's worker
+# Every array must agree byte for byte. This exercises the scanner's worker
 # path, which a direct test of ``Accumulator.merge_from`` cannot: each worker builds its own
 # ``AccumulatorSet`` from the scanner's members, and the chunk-to-worker split is data-dependent, so
 # a worker whose set was constructed differently (the sj installed on the template but not on the
@@ -324,10 +321,6 @@ def test_the_thread_split_is_derived_from_the_budget_and_an_explicit_one_wins():
 
 
 TALLY_SEED = 20260730
-
-
-#: Derived from the machine, never fitted.
-EPS = float(np.finfo(np.float64).eps)
 
 
 @pytest.fixture
@@ -439,7 +432,7 @@ def test_the_tally_is_bit_identical_at_1_2_4_and_8_workers(every_bank_oracle):
     )
     # The side buffer is the one bank this is not free for, and it is read the same way — off its own
     # fields, so an array added to it joins this gate too. Every other bank is a sum, compared below
-    # exactly (counts) or within the derived tolerance (float64). The deferred queue is a list:
+    # exactly. The deferred queue is a list:
     # concatenating per-worker queues gives a different byte sequence at 1, 2, 4 and 8 workers with
     # identical contents, so the C++ export sorts on the record's own content, which this checks.
     deferred_keys = [f.name for f in dataclasses.fields(baseline.deferred.materialise())]
@@ -448,9 +441,6 @@ def test_the_tally_is_bit_identical_at_1_2_4_and_8_workers(every_bank_oracle):
         "is bit-identical for free. The fixture must produce an undetermined gap."
     )
 
-    n_deposits = int(np.asarray(baseline.region_start_count).sum())
-    assert n_deposits > 0, "nothing was deposited, so this comparison could not have differed"
-
     for n_workers in (2, 4, 8):
         other = _tally(every_bank_oracle, n_workers)
         assert other.graph_hash == baseline.graph_hash, f"{n_workers} workers: different index"
@@ -458,28 +448,8 @@ def test_the_tally_is_bit_identical_at_1_2_4_and_8_workers(every_bank_oracle):
             expected = np.asarray(getattr(baseline, key))
             actual = np.asarray(getattr(other, key))
             assert actual.dtype == expected.dtype, f"{n_workers} workers: {key} dtype"
-            # One convention, two standards. A count is an integer and integer addition is
-            # associative, so a count bank must be bit-identical at any worker count and is asserted
-            # with no tolerance. A fraction is float64 and float addition is not associative: the
-            # per-worker merge re-associates the sum, so those banks agree only to the representation.
-            # The budget is derived from the deposit count, never fitted, and a count bank that needed
-            # it would fail here.
-            if expected.dtype == np.float64:
-                # The budget is `n_deposits * EPS`: each cell accumulates at most one addition per
-                # deposited fragment, and re-associating `n` round-to-nearest additions moves the sum
-                # by at most `n` ulp. Derived from the fragment count, not the array size, which is
-                # unrelated.
-                assert np.allclose(actual, expected, rtol=n_deposits * EPS, atol=0.0), (
-                    f"{n_workers} workers: {key} differs by MORE than the float64 representation — "
-                    f"that is a merge defect, not re-association"
-                )
-            else:
-                assert np.array_equal(actual, expected), (
-                    f"{n_workers} workers: {key} is not bit-identical to the single-worker run — "
-                    f"{int(np.count_nonzero(actual != expected))} of {expected.size} cells differ. "
-                    f"This bank is an INTEGER count and integer addition is associative, so a "
-                    f"difference here is a real merge defect."
-                )
+            assert actual.shape == expected.shape, f"{n_workers} workers: {key} shape"
+            assert actual.tobytes() == expected.tobytes(), f"{n_workers} workers: {key}"
         for key in deferred_keys:
             expected = getattr(baseline.deferred.materialise(), key)
             actual = getattr(other.deferred.materialise(), key)

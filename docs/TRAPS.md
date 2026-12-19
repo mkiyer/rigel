@@ -330,8 +330,8 @@ one name, or two docstrings of one quantity, diverge silently.
 **a-hash-that-misses-its-artifact.** Make a cache key cover what it caches: compute hashes on demand, check nothing
 excluded from a key reaches the blob, and make an overridable input's derived value a `@property`, not a field.
 
-**integer-channels-reproduce.** Keep counts integral, so they reproduce across worker counts, and hold float64
-fractions to a derived tolerance; sort an order-observable bank on its own content before it crosses the ABI.
+**integer-channels-reproduce.** Keep counts integral. Apply floating-point deposits in input order across workers.
+A tiny rounding change can switch which isoform survives inference. Sort deferred records by content before handoff.
 
 **a-kernel-edit-moves-ulps-under-fma-contraction.** Compare arms on one binary at one thread count against that
 binary's shipped arm: `_em_impl` builds with `-ffp-contract=fast`, so an unrelated edit moves ulps the EM amplifies.
