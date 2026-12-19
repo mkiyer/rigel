@@ -762,7 +762,7 @@ def score_fragments(
         place_efficiencies=place_efficiencies,
     )
     # routing consumes the buffer; the router and the scorer go with this frame
-    return router.route(buffer, log_every)
+    return router.route(buffer, log_every, n_threads=estimator.em_config.n_threads)
 
 
 def _assign_locus_ids(estimator: AbundanceEstimator, multi_loci: list) -> None:

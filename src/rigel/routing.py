@@ -90,7 +90,9 @@ class FragmentRouter:
         self.annotations = annotations
         self.place_efficiencies = place_efficiencies
 
-    def route(self, buffer: FragmentBuffer, log_every: int) -> ScoredFragments:
+    def route(
+        self, buffer: FragmentBuffer, log_every: int, *, n_threads: int = 1
+    ) -> ScoredFragments:
         """Score and route every buffered fragment in one pass, consuming the buffer's chunks in order.
 
         A deterministic-unique fragment (spliced-annotated and ``FRAG_UNAMBIG``) is assigned directly in C++; every
@@ -100,7 +102,10 @@ class FragmentRouter:
 
         emit_annotations = self.annotations is not None
         scorer = StreamingScorer(
-            self.scorer, self.estimator.unambig_counts, emit_annotations=emit_annotations
+            self.scorer,
+            self.estimator.unambig_counts,
+            emit_annotations=emit_annotations,
+            n_threads=n_threads,
         )
         n_processed = 0
         n_total = buffer.total_fragments

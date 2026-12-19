@@ -140,6 +140,72 @@ def _mixed_scoring_chunk() -> dict[str, np.ndarray]:
     }
 
 
+def _repeated_scoring_chunk(repeats):
+    src = _mixed_scoring_chunk()
+    chunk = {name: np.tile(v, repeats) for name, v in src.items() if name != "t_offsets"}
+    chunk["frag_id"] += np.repeat(8 * np.arange(repeats), len(src["frag_id"]))
+    sizes = np.tile(np.diff(src["t_offsets"]), repeats)
+    chunk["t_offsets"] = np.concatenate(([0], np.cumsum(sizes))).astype(np.int32)
+    return chunk
+
+
+def _scoring_slice(chunk, start, stop):
+    offsets = chunk["t_offsets"][start : stop + 1]
+    result = {"t_offsets": offsets - offsets[0]}
+    for key, v in chunk.items():
+        if key in ("t_indices", "frag_lengths", "exon_bp", "junction_mismatches"):
+            result[key] = v[offsets[0] : offsets[-1]]
+        elif key != "t_offsets":
+            result[key] = v[start:stop]
+    return result
+
+
+@pytest.mark.parametrize("annotations", [False, True])
+def test_parallel_scoring_preserves_every_output_across_split_multimappers(annotations):
+    # Each cut after row 5 separates the genic and intergenic hits of one
+    # multimapper. The next call must continue that group on the caller.
+    chunk = _repeated_scoring_chunk(17037)
+    n = len(chunk["frag_id"])
+    chunk["log_weight"] = np.linspace(-1, 0, n, dtype=np.float32)
+    scorer = _make_native_scorer()
+
+    def run(threads, cuts):
+        counts = np.full((4, 6), 0.25)
+        stream = StreamingScorer(scorer, counts, annotations, n_threads=threads)
+        for a, b in zip(cuts[:-1], cuts[1:], strict=True):
+            stream.score_chunk(_scoring_slice(chunk, a, b))
+        return dict(stream.finish(), counts=counts)
+
+    expected = run(1, [0, n])
+    assert expected["n_em_multimapper"] == 17037
+    assert expected["n_deterministic"] == 17037
+    for threads in (2, 3, 8):
+        actual = run(threads, [0, 6, 8226, 32766, n - 4, n - 4, n])
+        assert actual.keys() == expected.keys()
+        for name, values in expected.items():
+            if isinstance(values, np.ndarray):
+                assert actual[name].dtype == values.dtype
+                assert actual[name].tobytes() == values.tobytes(), name
+            else:
+                assert actual[name] == values, name
+
+
+def test_scoring_keeps_one_oversized_multimapper_whole():
+    chunk = _repeated_scoring_chunk(15000)
+    chunk["fragment_classes"][:] = FRAG_MULTIMAPPER
+    chunk["frag_id"][:] = 9
+    stream = StreamingScorer(_make_native_scorer(), np.zeros((4, 6)), n_threads=4)
+    stream.score_chunk(chunk)
+    out = stream.finish()
+    assert out["n_em_multimapper"] == 1
+    assert out["frag_ids"].tolist() == [9]
+
+
+def test_scorer_refuses_negative_thread_count():
+    with pytest.raises(ValueError, match="n_threads"):
+        StreamingScorer(_make_native_scorer(), np.zeros((4, 6)), n_threads=-1)
+
+
 def test_scored_fragments_and_locus_partition_drop_splice_type():
     sf_fields = {f.name for f in dataclasses.fields(ScoredFragments)}
     lp_fields = {f.name for f in dataclasses.fields(LocusPartition)}

@@ -10,6 +10,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <nanobind/nanobind.h>
@@ -18,6 +19,7 @@
 #include "constants.h"
 #include "ndarray_util.h"
 #include "testing/bind_testing.h"
+#include "thread_pool.h"
 
 namespace nb = nanobind;
 
@@ -491,6 +493,38 @@ private:
         bool emit_annotations = true;
         ScoreStats stats;
         MultimapperGroup mm;
+
+        // Only the caller writes the count matrix. Workers record the cells
+        // in input order, including repeated increments of the same cell.
+        std::vector<size_t> count_cells;
+
+        void append(const FillState& block) {
+            const auto add = [](auto& to, const auto& from) { to.insert(to.end(), from.begin(), from.end()); };
+            add(ti, block.ti);
+            add(ll, block.ll);
+            add(ct, block.ct);
+            add(cw, block.cw);
+            for (size_t i = 1; i < block.offsets.size(); ++i) offsets.push_back(cand_cur + block.offsets[i]);
+            cand_cur += block.cand_cur;
+            add(gdna_excluded, block.gdna_excluded);
+            add(gdna_ll, block.gdna_ll);
+            add(ig_ll, block.ig_ll);
+            add(fid, block.fid);
+            add(fclass, block.fclass);
+            add(det_ti, block.det_ti);
+            add(det_fid, block.det_fid);
+            add(gated_fid, block.gated_fid);
+            add(gated_fclass, block.gated_fclass);
+            add(intergenic_fid, block.intergenic_fid);
+            for (size_t cell : block.count_cells) ua_counts[cell] += 1.0;
+            stats.deterministic += block.stats.deterministic;
+            stats.em_unambig += block.stats.em_unambig;
+            stats.em_ambig_same += block.stats.em_ambig_same;
+            stats.em_ambig_opp += block.stats.em_ambig_opp;
+            stats.gated += block.stats.gated;
+            stats.multimapper += block.stats.multimapper;
+            stats.intergenic += block.stats.intergenic;
+        }
     };
 
     // The count column of a fragment of splice type `stype` and exon strand `exon_str` on transcript `t_idx`: two per
@@ -729,7 +763,9 @@ private:
             gate(st, cp.f_id[i], cp.fc[i]);
             return;
         }
-        st.ua_counts[static_cast<size_t>(t_idx) * st.ua_ncols + count_col(cp.s_type[i], cp.e_str[i], t_idx)] += 1.0;
+        const size_t cell = static_cast<size_t>(t_idx) * st.ua_ncols + count_col(cp.s_type[i], cp.e_str[i], t_idx);
+        if (st.ua_counts) st.ua_counts[cell] += 1.0;
+        else st.count_cells.push_back(cell);
         if (st.emit_annotations) {
             st.det_ti.push_back(t_idx);
             st.det_fid.push_back(cp.f_id[i]);
@@ -774,10 +810,10 @@ private:
         else ++st.stats.em_ambig_opp;
     }
 
-    // Scores one chunk's fragments into the output. A multimapper's alignments join its open group, which the next
+    // Scores one range of fragments into the output. A multimapper's alignments join its open group, which the next
     // fragment of another identity closes; a fragment with no candidate is skipped and not counted as gated.
-    void score_chunk_impl(const ChunkPtrs& cp, FillState& st) const {
-        for (int i = 0; i < cp.N; ++i) {
+    void score_range(const ChunkPtrs& cp, int first, int last, FillState& st) const {
+        for (int i = first; i < last; ++i) {
             if (cp.fc[i] == FRAG_MULTIMAPPER) {
                 if (cp.f_id[i] != st.mm.fid) {
                     flush_mm_group(st);
@@ -801,12 +837,69 @@ class StreamingScorer {
     const NativeFragmentScorer& scorer_;
     NativeFragmentScorer::FillState st_;
     bool finished_ = false;
+    int n_threads_;
+
+    // Stop between fragments. Bound temporary output by rows and candidates
+    // per worker, except that an arbitrarily long multimapper stays whole.
+    static int block_end(const NativeFragmentScorer::ChunkPtrs& cp, int start, int rows) {
+        constexpr int MAX_CANDIDATES = 1 << 17;
+        int stop = start + std::min(rows, cp.N - start);
+        if (cp.t_off[stop] - cp.t_off[start] > MAX_CANDIDATES) {
+            const auto* next = std::upper_bound(cp.t_off + start + 1, cp.t_off + stop,
+                                                cp.t_off[start] + MAX_CANDIDATES);
+            stop = std::max(start + 1, static_cast<int>(next - cp.t_off) - 1);
+        }
+        while (stop < cp.N && cp.fc[stop - 1] == FRAG_MULTIMAPPER && cp.fc[stop] == FRAG_MULTIMAPPER &&
+               cp.f_id[stop - 1] == cp.f_id[stop])
+            ++stop;
+        return stop;
+    }
+
+    void score(const NativeFragmentScorer::ChunkPtrs& cp) {
+        constexpr int MIN_ROWS = 4096;
+        constexpr int MAX_ROWS = 16384;
+        const int n = std::min({n_threads_, cp.N / MIN_ROWS, 32});
+        if (n < 2) {
+            scorer_.score_range(cp, 0, cp.N, st_);
+            return;
+        }
+
+        // The first block continues the previous chunk's open group in st_.
+        // All other blocks start on a new fragment and use private outputs.
+        // Only the very last group can carry over to the next chunk.
+        rigel::ThreadPool pool(n);
+        std::vector<int> split(n + 1);
+        for (int first = 0; first < cp.N;) {
+            const int rows = std::clamp((cp.N - first) / n, MIN_ROWS, MAX_ROWS);
+            split[0] = first;
+            int blocks = 0;
+            while (blocks < n && split[blocks] < cp.N) {
+                split[blocks + 1] = block_end(cp, split[blocks], rows);
+                ++blocks;
+            }
+            std::vector<NativeFragmentScorer::FillState> parts(blocks - 1);
+            pool.run_parallel([&](int tid) {
+                if (tid >= blocks) return;
+                auto& out = tid == 0 ? st_ : parts[tid - 1];
+                if (tid != 0) {
+                    out.ua_ncols = st_.ua_ncols;
+                    out.emit_annotations = st_.emit_annotations;
+                }
+                scorer_.score_range(cp, split[tid], split[tid + 1], out);
+                if (split[tid + 1] < cp.N) scorer_.flush_mm_group(out);
+            });
+            for (const auto& part : parts) st_.append(part);
+            first = split[blocks];
+            if (first == cp.N && !parts.empty()) st_.mm = std::move(parts.back().mm);
+        }
+    }
 
 public:
     // The count matrix is checked here, once: one row per transcript and one column per (splice type, strand), so a
     // deterministic count lands in it unguarded.
-    StreamingScorer(NativeFragmentScorer& scorer, f64_2d_out unambig_counts, bool emit_annotations = true)
-        : scorer_(scorer) {
+    StreamingScorer(NativeFragmentScorer& scorer, f64_2d_out unambig_counts, bool emit_annotations, int n_threads)
+        : scorer_(scorer), n_threads_(rigel::thread_budget(n_threads)) {
+        if (n_threads < 0) throw std::invalid_argument("StreamingScorer: n_threads must be non-negative");
         if (unambig_counts.shape(0) != scorer.t_strand_.size() ||
             unambig_counts.shape(1) != 2 * rigel::NUM_SPLICE_TYPES)
             throw std::invalid_argument("StreamingScorer: unambig_counts is not (n_transcripts, 2 x splice types)");
@@ -891,7 +984,12 @@ public:
         cp.clip   = clip_arr.data();
         cp.lw     = lw_ptr;
         cp.N      = static_cast<int>(n_rows);
-        scorer_.score_chunk_impl(cp, st_);
+        try {
+            score(cp);
+        } catch (...) {
+            finished_ = true;  // partial output cannot be resumed or published
+            throw;
+        }
     }
 
     // Everything the pass produced, each by its name (`routing._Routed`'s fields), handed to numpy without a copy.
@@ -961,9 +1059,9 @@ NB_MODULE(_scoring_impl, m) {
              nb::arg("pruning_max_ll_delta"));
 
     nb::class_<StreamingScorer>(m, "StreamingScorer")
-        .def(nb::init<NativeFragmentScorer&, f64_2d_out, bool>(),
+        .def(nb::init<NativeFragmentScorer&, f64_2d_out, bool, int>(),
              nb::arg("scorer"), nb::arg("unambig_counts").noconvert(),
-             nb::arg("emit_annotations") = true,
+             nb::arg("emit_annotations") = true, nb::arg("n_threads") = 1,
              nb::keep_alive<1, 2>(), nb::keep_alive<1, 3>())
         .def("score_chunk", &StreamingScorer::score_chunk, nb::arg("arrays"))
         .def("finish", &StreamingScorer::finish);
