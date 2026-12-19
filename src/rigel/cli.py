@@ -114,6 +114,7 @@ def quant_command(args: argparse.Namespace) -> int:
     annotated BAM, checked against the scan. Every setting is checked before the index loads, and every refusal is an
     error, not a traceback.
     """
+    from .config import RNAOnlyError
     from .index import IndexLoadError, TranscriptIndex
     from .pipeline import BamInputError, run_pipeline
 
@@ -135,6 +136,7 @@ def quant_command(args: argparse.Namespace) -> int:
         output_dir,
         config_path=config_path,
         annotated=pipeline_config.annotated_bam_path,
+        rna_only_input=args.rna_only_input,
         spill_dir=pipeline_config.scan.spill_dir,
     )
 
@@ -205,7 +207,12 @@ def quant_command(args: argparse.Namespace) -> int:
                 # after the verified BAM has moved into place, while we still hold the writer lock.
                 summary["annotated_bam_published"] = True
                 publish_summary(output_dir / outputs.SUMMARY, summary)
-    except (BamInputError, outputs.OutputLockError, outputs.OutputConflictError) as exc:
+    except (
+        BamInputError,
+        RNAOnlyError,
+        outputs.OutputLockError,
+        outputs.OutputConflictError,
+    ) as exc:
         sys.exit(f"Error: {exc}")
     return 0
 
@@ -264,6 +271,7 @@ def _validate_quant_io(
     output_dir: Path,
     *,
     config_path: Path | None = None,
+    rna_only_input: Path | None = None,
     annotated=None,
     spill_dir: Path | None = None,
 ) -> list[Path]:
@@ -299,6 +307,10 @@ def _validate_quant_io(
                 f"Error: Output product {managed} collides with input BAM {bam_path}: "
                 "choose another output directory"
             )
+        if rna_only_input is not None and outputs.paths_collide(managed, rna_only_input):
+            sys.exit(
+                f"Error: Output product {managed} collides with --rna-only-manifest {rna_only_input}"
+            )
         # Preserve replay from the run's own out/config.yaml; protect --config from colliding with any other output.
         if (
             config_path is not None
@@ -326,8 +338,11 @@ def _validate_quant_io(
         output_dir,
         config_path=config_path,
         index_entries=index_entries,
+        rna_only_input=rna_only_input,
     )
-    return [bam_path, *index_entries] + ([config_path] if config_path is not None else [])
+    inputs = [bam_path, *index_entries]
+    inputs.extend(p for p in (config_path, rna_only_input) if p is not None)
+    return inputs
 
 
 def _check_annotated_bam_target(
@@ -337,6 +352,7 @@ def _check_annotated_bam_target(
     output_dir: Path,
     *,
     config_path: Path | None = None,
+    rna_only_input: Path | None = None,
     index_entries: list[Path] | None = None,
 ) -> None:
     """Refuse, before the run, an annotated BAM the second pass could not write, a final-component symlink, or one
@@ -386,8 +402,7 @@ def _check_annotated_bam_target(
         *outputs.managed_paths(output_dir),
         *entries,
     ]
-    if config_path is not None:
-        protected.append(config_path)
+    protected.extend(p for p in (config_path, rna_only_input) if p is not None)
     for path in protected:
         if outputs.paths_collide(target, path):
             sys.exit(
@@ -474,6 +489,23 @@ def write_quant_outputs(
     )
 
 
+def _resolved_options(args: argparse.Namespace) -> dict:
+    """Serializable option values shared by the command record and configuration replay."""
+    quant: dict = {}
+    for dest in _OPTION_DESTS:
+        val = getattr(args, dest)
+        if dest == "rna_only_manifest" and val is not None:
+            val = val.to_dict()
+        elif dest == "annotated_bam":
+            val = str(outputs.destination_path(val)) if val else None
+        elif dest == "tmpdir":
+            val = str(Path(val).resolve()) if val else None
+        elif dest == "sj_strand_tag" and not isinstance(val, str):
+            val = list(val) if val else val
+        quant[dest] = val
+    return quant
+
+
 def _command_arguments(args: argparse.Namespace, output_dir: Path) -> dict:
     """The command's arguments: the paths normalized, then every tunable option as the run resolved it."""
     arguments: dict = {
@@ -481,15 +513,7 @@ def _command_arguments(args: argparse.Namespace, output_dir: Path) -> dict:
         "index_dir": str(Path(args.index_dir).resolve()),
         "output_dir": str(output_dir.resolve()),
     }
-    for dest in _OPTION_DESTS:
-        val = getattr(args, dest)
-        if dest == "annotated_bam":
-            val = str(outputs.destination_path(val)) if val else None
-        elif dest == "tmpdir":
-            val = str(Path(val).resolve()) if val else None
-        elif dest == "sj_strand_tag" and not isinstance(val, str):
-            val = list(val) if val else val
-        arguments[dest] = val
+    arguments.update(_resolved_options(args))
     return arguments
 
 
@@ -518,17 +542,9 @@ def write_config_yaml(
         for key in ("bam_file", "index_dir", "output_dir")
         if getattr(args, key) is not None
     }
-    quant: dict = {}
-    for dest in _OPTION_DESTS:
-        val = getattr(args, dest)
-        if dest == "annotated_bam":
-            val = str(outputs.destination_path(val)) if val else None
-        elif dest == "tmpdir":
-            val = str(Path(val).resolve()) if val else None
-        elif dest == "sj_strand_tag":
-            tags = _cli_to_config(val, "sj_tag")
-            val = list(tags) if isinstance(tags, tuple) else tags.split(",")
-        quant[dest] = val
+    quant = _resolved_options(args)
+    tags = _cli_to_config(quant["sj_strand_tag"], "sj_tag")
+    quant["sj_strand_tag"] = list(tags) if isinstance(tags, tuple) else tags.split(",")
     data["quant"] = quant
     data["tsv"] = bool(args.tsv)
 
@@ -787,6 +803,7 @@ PARAM_SPECS: tuple[ParamSpec, ...] = (
     # -- Top-level PipelineConfig --
     ParamSpec("annotated_bam", "annotated_bam_path"),
     ParamSpec("emit_locus_stats", "emit_locus_stats"),
+    ParamSpec("rna_only_manifest", "rna_only_manifest"),
 )
 
 #: Each tunable option once, in table order: ``threads`` fans out to three config fields but is one option.
@@ -912,6 +929,20 @@ def resolve_quant_args(args: argparse.Namespace) -> None:
             setattr(args, key, default_val if yaml_val is None else yaml_val)
         if isinstance(default_val, bool) and not isinstance(getattr(args, key), bool):
             raise TypeError(f"{key} must be true or false; got {getattr(args, key)!r}")
+
+    # Embed the declaration itself in config.yaml and summary.json, so that
+    # replay cannot silently pick up a changed control list.
+    from .config import RNAOnlyManifest
+
+    declaration = args.rna_only_manifest
+    if isinstance(declaration, RNAOnlyManifest):
+        return
+    args.rna_only_input = None
+    if isinstance(declaration, str):
+        args.rna_only_input = Path(declaration)
+        args.rna_only_manifest = RNAOnlyManifest.load(args.rna_only_input)
+    elif declaration is not None:
+        args.rna_only_manifest = RNAOnlyManifest.from_dict(declaration)
 
 
 def build_index_defaults() -> dict:
@@ -1224,6 +1255,13 @@ def _add_quant_model_options(grp, qd: dict) -> None:
         type=int,
         help=f"Seed of the sampled assignment's draw (default: {qd['seed']}); another seed is another draw from "
         "the same posterior.",
+    )
+    grp.add_argument(
+        "--rna-only-manifest",
+        metavar="JSON",
+        help="Experimental. Exclude DNA at isolated external RNA controls after calibration. "
+        "Supply a JSON object with the index's fasta_sha256 and a list named contigs. "
+        "Only use for controls known to contain no DNA.",
     )
     grp.add_argument(
         "--em-iterations",

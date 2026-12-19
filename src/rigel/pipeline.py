@@ -38,6 +38,7 @@ from .index import TranscriptIndex
 from .native import EM_WINNER_GDNA, EM_WINNER_INTERGENIC
 from .native import BamScanner as _NativeBamScanner
 from .native import UnpairedRecordError
+from .rna_controls import RNAOnlyControls
 from .routing import FragmentRouter
 from .scoring import build_scorer, sequence_is_priced, sequence_log_penalties
 from .stats import PipelineStats
@@ -744,6 +745,8 @@ def score_fragments(
     log_every: int,
     annotations,
     place_efficiencies,
+    *,
+    controls: RNAOnlyControls | None = None,
 ) -> "ScoredFragments":
     """Build the scorer, route the buffer, and return ScoredFragments. A hit's sequence is priced at the mismatch
     rate the scan read on the library's unique unspliced hits."""
@@ -767,7 +770,9 @@ def score_fragments(
         place_efficiencies=place_efficiencies,
     )
     # routing consumes the buffer; the router and the scorer go with this frame
-    return router.route(buffer, log_every, n_threads=estimator.em_config.n_threads)
+    return router.route(
+        buffer, log_every, n_threads=estimator.em_config.n_threads, controls=controls
+    )
 
 
 def _assign_locus_ids(estimator: AbundanceEstimator, multi_loci: list) -> None:
@@ -1008,6 +1013,7 @@ def quant_from_buffer(
     log_every: int = BamScanConfig.log_every,
     annotations: "AnnotationTable | None" = None,
     emit_locus_stats: bool = False,
+    controls: RNAOnlyControls | None = None,
 ) -> AbundanceEstimator:
     """Quantify buffered fragments: calibration prior → per-locus EM.
 
@@ -1048,6 +1054,7 @@ def quant_from_buffer(
         annotations,
         # each multimapper's place weighs its candidates by its capture, a junction's at the lengths' own cap
         place_efficiencies(calibration, region_arrays, index, junction_cap),
+        controls=controls,
     )
 
     multi_loci = build_multi_loci(em_data, index)
@@ -1063,6 +1070,8 @@ def quant_from_buffer(
 
     priors = assemble_priors(calibration, region_arrays, multi_loci)
     partitions = partition_and_free(em_data, multi_loci)
+    if controls is not None:
+        controls.exclude_gdna(multi_loci, partitions)
     # Scatter has consumed every locus's global unit_indices; drop them before peak EM memory.
     empty_units = np.empty(0, dtype=np.int32)
     multi_loci = [replace(loc, unit_indices=empty_units) for loc in multi_loci]
@@ -1122,6 +1131,11 @@ def run_pipeline(
         config = PipelineConfig()
     bam_path = str(bam_path)
     check_annotated_bam_path(bam_path, config.annotated_bam_path)
+    controls = (
+        RNAOnlyControls.bind(config.rna_only_manifest, index)
+        if config.rna_only_manifest is not None
+        else None
+    )
     scan = config.scan
     stats, strand_models, buffer, calibration_payload = scan_and_buffer(bam_path, index, scan)
     with buffer:
@@ -1173,6 +1187,7 @@ def run_pipeline(
             log_every=scan.log_every,
             annotations=annotations,
             emit_locus_stats=config.emit_locus_stats,
+            controls=controls,
         )
 
     # The genome-wide gDNA track for the QC report and the bedGraph: the per-region calibration solution

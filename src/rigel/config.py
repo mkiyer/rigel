@@ -491,6 +491,74 @@ class IndexConfig:
 # ======================================================================
 
 
+class RNAOnlyError(ValueError):
+    """An RNA-only control declaration is invalid or cannot be applied safely."""
+
+
+@dataclass(frozen=True)
+class RNAOnlyManifest:
+    """External RNA controls known to have no DNA in this sample, bound to the indexed FASTA.
+
+    The assertion concerns entire reference sequences. Neither a name prefix nor
+    an inferred strand is enough to establish it.
+    """
+
+    fasta_sha256: str
+    contigs: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        import re
+
+        if not isinstance(self.fasta_sha256, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", self.fasta_sha256
+        ):
+            raise RNAOnlyError("RNA-only fasta_sha256 must be 64 lowercase hex digits.")
+        if (
+            not isinstance(self.contigs, tuple)
+            or not self.contigs
+            or any(
+                not isinstance(name, str) or not name or any(c.isspace() for c in name)
+                for name in self.contigs
+            )
+        ):
+            raise RNAOnlyError("RNA-only contigs must be a nonempty list of reference names.")
+        if len(set(self.contigs)) != len(self.contigs):
+            raise RNAOnlyError("Duplicate RNA-only contig.")
+
+    def to_dict(self) -> dict:
+        return {"fasta_sha256": self.fasta_sha256, "contigs": list(self.contigs)}
+
+    @classmethod
+    def from_dict(cls, value: object) -> RNAOnlyManifest:
+        if not isinstance(value, dict) or set(value) != {"fasta_sha256", "contigs"}:
+            raise RNAOnlyError(
+                "An RNA-only manifest must contain exactly fasta_sha256 and contigs."
+            )
+        if not isinstance(value["contigs"], list):
+            raise RNAOnlyError("RNA-only contigs must be a list.")
+        return cls(value["fasta_sha256"], tuple(value["contigs"]))
+
+    @classmethod
+    def load(cls, path: Path) -> RNAOnlyManifest:
+        """Read a strict JSON object. Reject duplicate keys even when their values agree."""
+        import json
+
+        def unique(pairs):
+            data = {}
+            for key, value in pairs:
+                if key in data:
+                    raise RNAOnlyError(f"Duplicate key {key!r} in RNA-only manifest.")
+                data[key] = value
+            return data
+
+        try:
+            return cls.from_dict(
+                json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+            )
+        except ValueError as exc:
+            raise RNAOnlyError(f"{path}: {exc}") from exc
+
+
 @dataclass(frozen=True)
 class PipelineConfig:
     """Top-level pipeline configuration composing all sub-configs.
@@ -508,9 +576,14 @@ class PipelineConfig:
     second_pass_seed: int = 0
     annotated_bam_path: str | Path | None = None
     emit_locus_stats: bool = False
+    rna_only_manifest: RNAOnlyManifest | None = None
 
     def __post_init__(self) -> None:
         _check_field_types(self)
+        if self.rna_only_manifest is not None and not isinstance(
+            self.rna_only_manifest, RNAOnlyManifest
+        ):
+            raise TypeError("PipelineConfig.rna_only_manifest must be an RNAOnlyManifest or None.")
         if self.annotated_bam_path is not None and not isinstance(
             self.annotated_bam_path, (str, os.PathLike)
         ):
@@ -525,6 +598,8 @@ class PipelineConfig:
         from dataclasses import asdict
 
         d = asdict(self)
+        if self.rna_only_manifest is not None:
+            d["rna_only_manifest"] = self.rna_only_manifest.to_dict()
         # Convert Path objects to strings
         if d.get("annotated_bam_path") is not None:
             d["annotated_bam_path"] = str(d["annotated_bam_path"])

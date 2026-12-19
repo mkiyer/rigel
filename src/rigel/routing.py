@@ -12,6 +12,7 @@ import numpy as np
 from .buffer import FragmentBuffer, FRAG_MULTIMAPPER, FRAG_UNAMBIG
 from .calibration.capture_eff_length import place_log_weights
 from .estimator import AbundanceEstimator
+from .rna_controls import RNAOnlyControls
 from .scored_fragments import ScoredFragments
 from .index import TranscriptIndex
 from .stats import PipelineStats
@@ -91,7 +92,12 @@ class FragmentRouter:
         self.place_efficiencies = place_efficiencies
 
     def route(
-        self, buffer: FragmentBuffer, log_every: int, *, n_threads: int = 1
+        self,
+        buffer: FragmentBuffer,
+        log_every: int,
+        *,
+        n_threads: int = 1,
+        controls: RNAOnlyControls | None = None,
     ) -> ScoredFragments:
         """Score and route every buffered fragment in one pass, consuming the buffer's chunks in order.
 
@@ -110,6 +116,8 @@ class FragmentRouter:
         n_processed = 0
         n_total = buffer.total_fragments
         for chunk in buffer.iter_chunks_consuming():
+            if controls is not None:
+                controls.check_chunk(chunk)
             scorer.score_chunk(self._scoring_arrays(chunk))
             n_processed += chunk.size
             if n_processed % log_every < chunk.size:

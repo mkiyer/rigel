@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Experimental `--rna-only-manifest` excludes gDNA at isolated external RNA controls after
+  calibration. The manifest identifies the indexed FASTA and names the control contigs.
 - Two opt-in estimators for studying near-identical isoforms and large loci (#34, #79, #86).
   `map-newton` fits nonnegative rates and reports the objective gap and stop reason. `map-sparse`
   additionally tests joint transcript removals against the original likelihood and prior.

@@ -250,6 +250,7 @@ Every flag is also documented by `rigel <subcommand> --help`.
 |------|---------|-------------|
 | `--seed N` | `0` | Seed of the `sample` assignment's draw; another seed is another draw from the same posterior. |
 | `--em-iterations N` | `1000` | Budget of at least one step. EM runs up to `max(1, N // 3)` accelerated iterations of three updates each. For the Newton modes the budget counts updates per fit. |
+| `--rna-only-manifest JSON` | off | Experimental post-calibration gDNA exclusion for [external RNA controls](#external-rna-controls). |
 | `--em-mode {vbem,map,map-newton,map-sparse}` | `vbem` | `vbem` uses digamma soft updates. `map` runs grouped MAP-EM. Experimental `map-newton` uses nonnegative rates and an objective bound in nats. Experimental `map-sparse` also tests removal of annotated transcripts. |
 | `--assignment-mode {sample,fractional}` | `sample` | Post-EM fragment assignment. `sample` gives every fragment to one transcript (or gDNA), count first: each transcript's fractional count is rounded within its EM locus, then each fragment is drawn from its own posterior toward the transcripts still short of their count, so whole counts equal the rounded fractional counts (within one of each where that rounding cannot be reached). `fractional` keeps each fragment's posterior weights. |
 
@@ -277,6 +278,39 @@ Every flag is also documented by `rigel <subcommand> --help`.
 | `--pruning-min-posterior P` | `1e-4` | Minimum posterior for candidate pruning, in [0, 1), against the best candidate at the same alignment (a multimapper's alignments are pruned each on its own, so every one stays in the EM). Lower keeps more candidates; `0` disables pruning. |
 | `--intron-overhang-tolerance K` | `3` | Intron-overhang tolerance (bp) at annotated introns: how many bases an aligned read end may lie inside an intron, at the edge of a gap the reads did not sequence or at a fragment's outer end, as when an aligner runs a read a base or two across a splice site. An annotated intron in an unsequenced gap may overlap up to K aligned bases at either end and still count as lying in the gap, and a transcript is contradicted only by an intron holding more than K aligned bases, unless they are a read's run into it from an exon within the junction's microhomology (the bases the exon across shares with the intron, as far as that exon reaches); such a run also lets an intron at a gap's edge count as lying in the gap. Along a witness transcript it decides whether two mates are one molecule; it also shapes the candidates' lengths and the gap hypotheses calibration arbitrates, so it changes calibration's tally. Junctions are matched exactly. |
 | `--emit-locus-stats` / `--no-emit-locus-stats` | off | Write per-locus EM convergence profiling (iteration counts, timing, equivalence-class stats) to `locus_stats.feather` |
+
+#### External RNA controls
+
+Use `rigel quant --rna-only-manifest controls.json` only for dedicated spike-in
+contigs known to have no DNA in this sample. Leave it off for controls of
+unknown purity, DNA controls, endogenous genes and genomic rRNA copies. The
+policy is experimental. A mistaken declaration counts contaminating DNA as RNA.
+
+Copy `sources.fasta.sha256` from the index's `manifest.json` into
+`fasta_sha256` and list the exact contig names. This JSON example uses a
+placeholder checksum.
+
+```json
+{
+  "fasta_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "contigs": ["ERCC-00002", "ERCC-00003"]
+}
+```
+
+Each contig must have exactly one annotated single-exon transcript spanning
+its full length. A listed control can be absent from the sample. Rigel rejects
+a mismatched reference, duplicate names, a retained fragment with multiple
+usable placements involving a control, or a control locus without an isolated
+finite RNA explanation for every EM unit. Alignments missing from the BAM or
+discarded at input cannot be checked. Include alternative alignments and
+check sequence uniqueness before using the policy.
+
+The restriction acts after calibration. It removes the gDNA candidate in the
+selected EM loci, including in the optional BAM assignments. The upstream
+genome-wide calibration track can still report DNA there. Normalized abundances
+can change through their shared denominator. Both `summary.json` and
+`config.yaml` store the resolved declaration. Replaying the saved configuration
+does not depend on the original JSON file.
 
 ### rigel sim
 
