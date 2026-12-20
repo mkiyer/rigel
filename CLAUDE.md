@@ -221,6 +221,7 @@ Each instrument's module docstring and `--help` are its manual. `docs/SUCCESS.md
 | `design/preflight.py` | Can this session run and regenerate everything? `--full` adds every `--self-test` |
 | `design/paired_bounds.py` | Bound a paired difference in gene or transcript error under every assignment of realized counts to identical sequences. `--baseline` compares the changes on the same RNA |
 | `design/permute_bam.py` | Permute complete query-name groups in bounded blocks for an input-order test. Record source and output hashes. |
+| `design/check_shared_storage.py` | Do readers, writers and interrupted output recovery work across two Slurm nodes on each shared mount? |
 | `design/compare_repeats.py` | Check two runs on the same BAM by ID. Report prior shifts, count movement and locus stop changes. |
 | `design/compare_splits.py` | How much of the change in transcript error comes from gene totals and how much from isoform proportions? Score both orders for two fits on one library |
 | `design/split_evidence.py` | Bound the MAP objective loss when redistributing a fixed rate between two retained transcripts on one locus. |

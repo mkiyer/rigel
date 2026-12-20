@@ -160,7 +160,8 @@ A green preflight verifies dependencies and cache identity. It does not score th
   0.8.3 at the same seed and settings. Include the ladder, the STAR alignments, repeated
   libraries and a deep whole-genome run. Exercise shared reads, conflicting writers and
   interrupted publication from separate hosts on the actual storage mounts. A process-local
-  lock test alone cannot establish correctness on a shared filesystem.
+  lock test alone cannot establish correctness on a shared filesystem. Run the
+  [two-node probe](../scripts/README.md#shared-storage-on-slurm) on each mount.
 * **0.9.** First check order sensitivity within a single build as above. Then compare
   versions on fixed inputs using truth. Report gene and transcript error by stratum.
   For VBEM compare stopping reasons and a longer iteration budget. For experimental MAP,

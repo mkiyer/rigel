@@ -17,6 +17,25 @@ against this file, in both directions, and checks that every script imports and 
 
 - `build_rrna_gtf.py` — Genome-agnostic de novo rRNA supplemental GTF builder (Python stdlib + `minimap2`). Aligns canonical rRNA precursor/subunit sequence(s) against any genome FASTA in streaming tiles, detects full-length and assembly-truncated (contig-end / `N`-gap) copies on either strand, projects nested subunits via exact CIGAR alignments, deduplicates against an existing user GTF, and emits single-exon `rRNA` + `rRNA_antisense` GTF records alongside a companion `.manifest.json`. Gate: `tests/test_build_rrna_gtf.py`.
 
+## Shared storage on Slurm
+
+From a batch script allocated two nodes with one task per node, run the following once.
+Use the interpreter with the candidate installed. Both nodes must see the same interpreter,
+checkout, working directory and parent directories. Choose a shared working directory
+for the batch job and keep logs there.
+
+```bash
+python scripts/design/check_shared_storage.py "$shared_scratch" "$second_mount"
+```
+
+The script launches one job step per parent. It creates a private temporary directory,
+checks shared readers and conflicting writers on both hosts, and checks contention in a
+second thread. A child kills itself during publication of an empty file. The second host
+must acquire the writer lock, find the interrupted staging link and recover cleanly. A
+pass requires distinct hosts, hard links and a conflict response within five seconds.
+Only the temporary directory is used. No existing run or index is required. A pass covers
+the exercised paths. Recheck real index and scan cache updates on private copies as well.
+
 ## Resource comparisons on Slurm
 
 Start a fresh `profiling/measure_command.py` process for each stage. It uses the first
