@@ -501,11 +501,10 @@ def _solve(s: _SweepInputs, diagnostics: SweepDiagnostics | None):
     and their two-root ambiguity is what phase 2 resolves. Phase 2 runs ``calib_refit_iters`` times: fit the
     landscape on the previous solve's deconvolved gDNA (:func:`_fit_gdna_hyperprior`), reset the belief in full so an
     over-confident region cannot resist the prior, and solve again with the landscape as ψ's gDNA arm. Each refit's
-    landscape starts the next one's E-step. The messages never read the prior, so on the same grid every refit
-    recomputes the same messages; caching them would hold memory through calibration behind a key that must name
-    every input the layer reads. The final solve's tilt integrals are kept instead: a λ row's integral reads none of
-    what a refit changes, and one :class:`~rigel.native.TiltCache` for the whole calibration reads a slot's rows back
-    where its inputs are the kept ones bit for bit. Phase 3 solves once more under the last landscape with the no-RNA
+    landscape starts the next one's E-step. The local fit that gates a strand claim uses the current
+    landscape, so the same grid alone cannot guarantee identical messages across refits. Each sweep recomputes the
+    messages and reuses a slot's tilt integrals only when their inputs, including the delivered RNA levels, match
+    bit for bit in the calibration's :class:`~rigel.native.TiltCache`. Phase 3 solves once more under the last landscape with the no-RNA
     hypothesis (:func:`_solve_with_no_rna`), and its belief is the answer.
 
     The landscape is ``None`` if no refit fitted one. The even-odds sweep uses the last fitted landscape directly.

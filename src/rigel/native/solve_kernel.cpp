@@ -278,13 +278,15 @@ P::SlotInputs slot_inputs(const Sweep& W, const Block& b, const Arena& A, int i,
 }
 
 // Each intron's abundance row on the grid: a non-exon region that admits a strand, read against the background. No
-// row where the background is off, nor at any other slot.
+// row where the background is off. At count zero every lattice point and
+// the endpoint have the same price, hence a flat row with zero precision.
 void intron_rows(const Sweep& W, const Block& b, Arena& A) {
     const int K = W.K;
     for (int i = 0; i < b.n; ++i) {
         const double* r = nullptr;
         A.intron_at_one[i] = 0.0;
-        if (W.background != nullptr && !b.obs.is_bnd[i] && !b.obs.is_exon[i] && (b.obs.fp[i] || b.obs.fn[i])) {
+        if (W.background && A.sums.n_u[i] > 0.0 && !b.obs.is_bnd[i] && !b.obs.is_exon[i] &&
+            (b.obs.fp[i] || b.obs.fn[i])) {
             double* dest = A.intron.data() + static_cast<size_t>(i) * K;
             const bool need_endpoint = W.atom && W.atom[b.start + i] > P::NEG_INF;
             A.intron_at_one[i] = intron_row(*W.background, A.sums.n_u[i], b.obs.a_g[i], W.lam, K, dest,
@@ -295,13 +297,14 @@ void intron_rows(const Sweep& W, const Block& b, Arena& A) {
     }
 }
 
-// The self-solve: every solvable slot (a live strand and an unspliced fragment) on its own cube gives fg_loc; any
-// other slot keeps the incoming belief.
+// Only strand_evidence on a single live strand with nonzero discriminability
+// reads the local fit. Diagnostics also report it on the other solvable slots.
 void self_solve(const Sweep& W, const Block& b, Arena& A) {
     for (int i = 0; i < b.n; ++i) {
         as_bool(A.solvable)[i] = (b.obs.fp[i] || b.obs.fn[i]) && A.sums.n_u[i] > 0.0;
         A.fg_loc[i] = b.belief.fg[i];
         if (!as_bool(A.solvable)[i]) continue;
+        if (!W.want_capture && (W.disc == 0.0 || b.obs.fp[i] == b.obs.fn[i])) continue;
         double f_g, f_p, f_n, v_g;
         P::solve_slot(*W.grid, slot_inputs(W, b, A, i, nullptr, nullptr), A.psi, f_g, f_p, f_n, v_g);
         A.fg_loc[i] = f_g;

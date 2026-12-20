@@ -26,7 +26,7 @@ from rigel.calibration.gdna_density import background_law
 from rigel.calibration.messages.silent import SilentPolicy
 from rigel.calibration.messages.transfer import TransferPolicy
 from rigel.calibration.region_geometry import init_beliefs
-from rigel.calibration.signature import BIT_EXON_POS, BIT_INTRON_POS
+from rigel.calibration.signature import BIT_EXON_POS, BIT_INTRON_NEG, BIT_INTRON_POS
 from rigel.calibration.strand_balance import StrandBalance
 from rigel.calibration.sweep import solve_chain
 from rigel.config import CalibrationConfig
@@ -158,6 +158,76 @@ def test_an_unstranded_intron_reads_its_gdna_against_the_background():
     assert fg == pytest.approx(0.2, abs=0.03), fg
     assert float(np.asarray(cap.tau_lam)[INTRON_SLOT]) > float(R.OWN_EVIDENCE_EPS)
     assert abs(float(without.f_g[INTRON_SLOT]) - 0.5) < 0.1, without.f_g[INTRON_SLOT]
+
+
+@pytest.mark.parametrize("kappa", [0.05, 0.5, 0.95])
+def test_diagnostics_recover_unused_local_fits_without_changing_the_sweep(kappa):
+    # Single-strand, overlapping and empty introns all receive the same background.
+    both = BIT_INTRON_POS | BIT_INTRON_NEG
+    sigs = [0] * N_INTERGENIC + [BIT_INTRON_POS, both, BIT_INTRON_NEG] + [0] * N_INTERGENIC
+    pos = np.full(len(sigs), 10.0)
+    neg = pos.copy()
+    pos[INTRON - 1 : INTRON + 2] = [90, 250, 0]
+    neg[INTRON - 1 : INTRON + 2] = [10, 150, 0]
+    parts = make_chain_parts(
+        sigs,
+        region_size_bp=L,
+        region_pos=pos,
+        region_neg=neg,
+        boundary_pos=7.0,
+        boundary_neg=1.0,
+    )
+    law = _law(parts)
+    assert law.informative
+    belief = init_beliefs(
+        parts.geometry, parts.statics, rna_sense_frac=kappa, n_grid=51, logodds_window=8.0
+    )
+
+    def sweep(diagnostics):
+        odds = np.full(parts.chain.n_slots, np.nan)
+        out = solve_chain(
+            parts.chain,
+            parts.statics,
+            parts.geometry,
+            belief,
+            parts.region_arrays,
+            strand=StrandBalance(kappa, 10_000, False),
+            n_grid=51,
+            logodds_window=8.0,
+            background=law,
+            policy=TransferPolicy(kappa=kappa),
+            atom=np.zeros_like(odds),
+            atom_out=odds,
+            diagnostics=diagnostics,
+        )
+        return out, odds
+
+    cap = SweepDiagnostics()
+    reference, expected = sweep(cap)
+    actual, odds = sweep(None)
+    # Both strands admit RNA here. The local fit is still observable in diagnostics.
+    assert cap.fg_loc[INTRON_SLOT] != belief.f_g[INTRON_SLOT]
+    assert cap.tau_lam[INTRON_SLOT] > 0
+    empty = INTRON_SLOT + 2
+    assert cap.tau_lam[empty] == 0 and np.isnan(expected[empty])
+    assert np.isfinite(expected[INTRON_SLOT])
+    np.testing.assert_array_equal(odds, expected)
+    for name in ("f_pos", "f_neg", "f_g", "var_gdna", "has_composition"):
+        np.testing.assert_array_equal(getattr(actual, name), getattr(reference, name))
+
+
+def test_zero_unspliced_count_carries_no_intron_abundance_claim():
+    parts, _ = _gene(rho_g=0.05, intron_gdna=0, intron_rna=0, kappa=0.95, boundary_rna=8)
+    law = _law(parts)
+    assert law.informative
+    policy = TransferPolicy(kappa=0.95)
+    actual, cap = _solve(parts, kappa=0.95, background=law, policy=policy)
+    expected, ref = _solve(parts, kappa=0.95, background=None, policy=policy)
+    # The same messages must cross this slot with and without the abundance model.
+    assert cap.tau_lam[INTRON_SLOT] == 0
+    np.testing.assert_array_equal(cap.lam_rows, ref.lam_rows)
+    for name in ("f_pos", "f_neg", "f_g", "var_gdna", "has_composition"):
+        np.testing.assert_array_equal(getattr(actual, name), getattr(expected, name))
 
 
 def test_a_peak_between_lattice_nodes_is_kept():
