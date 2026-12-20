@@ -10,6 +10,7 @@ read name mis-joined on real records is refused.
 from __future__ import annotations
 
 import dataclasses
+import os
 
 import numpy as np
 import pytest
@@ -279,18 +280,45 @@ def test_same_name_and_read_keys_do_not_establish_bam_identity(shipped, toy):
         PS.pair_records(a, b)
 
 
-def test_replaced_bam_during_recording_is_refused(toy, tmp_path, monkeypatch):
-    original = PS._file_revision
-    calls = []
+@pytest.mark.parametrize("action", ["metadata", "replace", "rewrite", "missing"])
+def test_bam_revision_during_recording(toy, tmp_path, monkeypatch, action):
+    """A fresh NFS file can change ctime after closing. A same-size edit can restore mtime."""
+    bam = tmp_path / "reads.bam"
+    content = toy.bam_path.read_bytes()
+    bam.write_bytes(content)
+    original = PS.capture_run
 
-    def changed(p):
-        calls.append(p)
-        return (*original(p), len(calls))
+    def change_after_read(*args):
+        result = original(*args)
+        before = bam.stat()
+        if action == "missing":
+            bam.unlink()
+        elif action == "metadata":
+            bam.chmod(0o400)
+        else:
+            if action == "replace":
+                other = tmp_path / "replacement"
+                other.write_bytes(content)
+                other.replace(bam)
+            else:
+                bam.write_bytes(bytes([content[0] ^ 1]) + content[1:])
+            os.utime(bam, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return result
 
-    monkeypatch.setattr(PS, "_file_revision", changed)
-    with pytest.raises(SystemExit, match="input BAM changed"):
-        _record(toy, tmp_path)
-    assert list((tmp_path / "work").iterdir()) == []
+    monkeypatch.setattr(PS, "capture_run", change_after_read)
+    work = tmp_path / "work"
+
+    def record():
+        return PS.record_bam("arm", bam, toy.index, PS.protocol_config([]), work, {}, CONDITION)
+
+    if action == "metadata":
+        _, row = record()
+        assert row["accepted"]
+        assert row["bam_sha256"] == PS._sha256(toy.bam_path)
+    else:
+        with pytest.raises(SystemExit, match="input BAM changed"):
+            record()
+    assert list(work.iterdir()) == []
 
 
 def test_two_builds_of_one_version_are_distinct(shipped):

@@ -191,6 +191,29 @@ def test_index_publication_keeps_products_out_of_the_store_via_symlink(tmp_path,
     assert not (link / "index").exists()
 
 
+def test_index_publication_rechecks_nested_store_contents(tmp_path, monkeypatch, store_build):
+    """Modifying one chunk leaves the enclosing store's directory timestamps alone."""
+    from rigel import index
+
+    chunk = tmp_path / "store" / "chr1" / "c" / "0"
+    chunk.parent.mkdir(parents=True)
+    chunk.write_bytes(b"original")
+    out = tmp_path / "idx"
+    store_build(_store(), out)
+    before = (out / MANIFEST_JSON).read_bytes()
+    build = index._build_manifest
+
+    def edit_chunk(*args, **kwargs):
+        result = build(*args, **kwargs)
+        chunk.write_bytes(b"modified")
+        return result
+
+    monkeypatch.setattr(index, "_build_manifest", edit_chunk)
+    with pytest.raises(ValueError, match="alignable_zarr input changed"):
+        store_build(_store(), out)
+    assert (out / MANIFEST_JSON).read_bytes() == before
+
+
 def test_nested_zarr_error_names_the_store_directory(tmp_path, monkeypatch):
     """Alignable opens an output directory. A misleading doubled path can hide this distinction."""
     inner = tmp_path / "store" / "mappability.zarr"
