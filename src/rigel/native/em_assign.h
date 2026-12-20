@@ -20,6 +20,7 @@
 
 #include "constants.h"
 #include "em_locus.h"
+#include "em_sum.h"
 #include "thread_pool.h"
 
 namespace rigel {
@@ -551,7 +552,7 @@ inline void add_class_mass(const LocusSubProblem& sub, const IntergenicTerm& ig,
 // separates the two), its gDNA, and the intergenic term outside the locus; and SAMPLE's units the draw stranded and
 // the repair could not place.
 struct LocusAssignment {
-    double rna = 0.0, gdna = 0.0, intergenic = 0.0;
+    CompensatedSum rna, gdna, intergenic;
     int64_t stranded = 0, unrepaired = 0;
 };
 
@@ -584,27 +585,50 @@ inline void annotate_unit(const LocusSubProblem& sub, const IntergenicTerm& ig, 
     out.winner_post[idx] = static_cast<float>(posteriors[winner]);
 }
 
+// Corrections for the two confidence sums and (in fractional mode)
+// the count columns. Index by the locus's compact transcript numbers
+// even when the output arrays span the entire reference.
+class TranscriptSums {
+public:
+    const bool fractional;
+
+private:
+    const AssignmentSinks& out_;
+    const size_t stride_;
+    std::vector<double> errors_;
+
+public:
+    TranscriptSums(const AssignmentSinks& out, int n, bool is_fractional)
+        : fractional(is_fractional), out_(out),
+          stride_(2 + (fractional ? static_cast<size_t>(out.n_cols) : 0)),
+          errors_(n * stride_, 0.0) {}
+
+    void add(size_t local, size_t global, uint8_t col, double posterior) {
+        double* error = errors_.data() + local * stride_;
+        compensated_add(out_.posterior_mass[global], error[0], posterior);
+        compensated_add(out_.posterior_sq_sum[global], error[1], posterior * posterior);
+        double& count = out_.em_counts[global * static_cast<size_t>(out_.n_cols) + col];
+        if (fractional) compensated_add(count, error[2 + col], posterior);
+        else count += 1.0;
+    }
+};
+
 // A unit's posterior (FRACTIONAL) or its drawn candidate (SAMPLE) scattered into the accumulators and the locus's
 // assigned mass.
 inline void scatter_unit(const LocusSubProblem& sub, const IntergenicTerm& ig, const int32_t* comps,
-                         const uint8_t* count_cols, const double* posteriors, int seg_len, int winner, bool fractional,
-                         const AssignmentSinks& out, LocusAssignment& res) {
-    const size_t n_cols = static_cast<size_t>(out.n_cols);
+                         const uint8_t* count_cols, const double* posteriors, int seg_len, int winner,
+                         TranscriptSums& counts, LocusAssignment& res) {
     for (int j = 0; j < seg_len; ++j) {
-        const double p = fractional ? posteriors[j] : (j == winner ? 1.0 : 0.0);
+        const double p = counts.fractional ? posteriors[j] : (j == winner ? 1.0 : 0.0);
         if (p == 0.0) continue;
         const int32_t comp = comps[j];
         if (comp < sub.n_t) {
-            const size_t global_t = static_cast<size_t>(sub.local_to_global_t[static_cast<size_t>(comp)]);
-            const size_t col = static_cast<size_t>(count_cols[j]);
-            out.em_counts[global_t * n_cols + col] += p;
-            res.rna += p;
-            out.posterior_sq_sum[global_t] += posteriors[j] * posteriors[j];
-            out.posterior_mass[global_t] += posteriors[j];
+            counts.add(comp, sub.local_to_global_t[comp], count_cols[j], posteriors[j]);
+            res.rna.add(p);
         } else if (comp == ig.idx) {
-            res.intergenic += p;
+            res.intergenic.add(p);
         } else {
-            res.gdna += p;
+            res.gdna.add(p);
         }
     }
 }
@@ -624,6 +648,7 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
     map_log_weights(theta, sub.log_eff_len.data(), sub.n_components, ig, data_count, log_weights.data());
     const bool fractional = assignment_mode == ASSIGN_FRACTIONAL;
     LocusAssignment res;
+    TranscriptSums counts(out, sub.n_t, fractional);
     UnitPosteriors units(rows, log_weights, pool);
 
     if (fractional) {
@@ -631,7 +656,7 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
             if (out.class_mass != nullptr) add_class_mass(sub, ig, comps, post, k, out, unit_offset + rows.source(ui));
             if (k == 0) return;
             if (out.winner_tid != nullptr) annotate_unit(sub, ig, post, comps, k, -1, true, out, unit_offset + rows.source(ui));
-            scatter_unit(sub, ig, comps, cols, post, k, -1, true, out, res);
+            scatter_unit(sub, ig, comps, cols, post, k, -1, counts, res);
         });
         return res;
     }
@@ -646,7 +671,7 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
         if (k == 0) return;
         const int winner = choice[static_cast<size_t>(ui)];   // SAMPLE's candidate position within the unit
         if (out.winner_tid != nullptr) annotate_unit(sub, ig, post, comps, k, winner, false, out, unit_offset + rows.source(ui));
-        scatter_unit(sub, ig, comps, cols, post, k, winner, false, out, res);
+        scatter_unit(sub, ig, comps, cols, post, k, winner, counts, res);
     });
     return res;
 }

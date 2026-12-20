@@ -9,20 +9,13 @@
 
 #include "em_estep.h"
 #include "em_gap.h"
+#include "em_sum.h"
 
 namespace rigel::map_fit {
 
 using Vector = std::vector<double>;
 
-struct Sum {
-    double value = 0, error = 0;
-    void add(double term) {
-        const double y = term - error;
-        const double next = value + y;
-        error = (next - value) - y;
-        value = next;
-    }
-};
+using Sum = CompensatedSum;
 
 // Rates on a fused locus range from sub-fragment changes to millions
 // of fragments. Their sum enters both the objective and its upper bound.

@@ -33,6 +33,7 @@
 #include "em_prior.h"
 #include "em_scatter.h"
 #include "em_squarem.h"
+#include "em_sum.h"
 #include "ndarray_util.h"
 #include "thread_pool.h"
 #include "testing/bind_testing.h"
@@ -481,9 +482,9 @@ struct BatchEM {
         const LocusAssignment assigned = assign_posteriors(sub, rows, em.theta.data(), ig, em.data_count,
                                                            assignment_mode, rng, sinks, unit_offsets[l_idx], pool);
         const auto t_assign = now();
-        locus_rna[l_idx] = assigned.rna;
-        locus_gdna[l_idx] = assigned.gdna;
-        locus_ig[l_idx] = assigned.intergenic;
+        locus_rna[l_idx] = assigned.rna.value;
+        locus_gdna[l_idx] = assigned.gdna.value;
+        locus_ig[l_idx] = assigned.intergenic.value;
         if (prof == nullptr) return;
 
         auto us = [](auto a, auto b) { return std::chrono::duration<double, std::micro>(b - a).count(); };
@@ -763,9 +764,11 @@ nb::tuple batch_locus_em_partitioned(
     }
     // Summed in locus order once the solve is done, never as the workers finish: an arrival-order sum re-associates
     // from run to run, so the reported total would not be one number.
-    double total_gdna = 0.0, total_ig = 0.0;
-    for (size_t li = 0; li < n_loci; ++li) total_gdna += batch.locus_gdna[li];
-    for (size_t li = 0; li < n_loci; ++li) total_ig += batch.locus_ig[li];
+    CompensatedSum total_gdna, total_ig;
+    for (size_t li = 0; li < n_loci; ++li) {
+        total_gdna.add(batch.locus_gdna[li]);
+        total_ig.add(batch.locus_ig[li]);
+    }
     // In locus order, so two runs write the same rows in the same order.
     nb::list stats;
     for (const LocusProfile& p : batch.profiles)
@@ -775,9 +778,9 @@ nb::tuple batch_locus_em_partitioned(
         class_masses = vec_to_ndarray(std::move(class_mass),
                                       {total_units_sz, static_cast<size_t>(N_EM_CLASSES)});
     }
-    return nb::make_tuple(total_gdna, vec_to_ndarray(std::move(batch.locus_rna)),
+    return nb::make_tuple(total_gdna.value, vec_to_ndarray(std::move(batch.locus_rna)),
                           vec_to_ndarray(std::move(batch.locus_gdna)), stats, annotation(winner_tid),
-                          annotation(winner_post), annotation(n_candidates), total_ig, class_masses);
+                          annotation(winner_post), annotation(n_candidates), total_ig.value, class_masses);
 }
 
 }  // namespace

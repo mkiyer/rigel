@@ -185,3 +185,69 @@ def test_units_with_identical_rows_share_one_row_of_the_e_step():
     entries_distinct, distinct = _stats_and_counts(nudged)
     assert entries_distinct == 228
     np.testing.assert_allclose(merged, distinct, rtol=1e-3, atol=1e-3)
+
+
+@pytest.mark.parametrize("mode", ["fractional", "sample"])
+def test_deep_assignment_reconciles_the_same_posteriors(mode):
+    # Repeated fractional terms expose rounding error in every output pool.
+    n = 100_003
+    p = em_partition(
+        np.arange(0, 2 * n + 1, 2, dtype=np.int64),
+        np.tile(np.array([0, 1], np.int32), n),
+        np.zeros(2 * n, np.float32),
+        np.ones(2 * n, np.float32),
+        np.zeros(2 * n, np.uint8),
+        np.zeros(n, np.uint8),
+        np.zeros(n, np.float32),
+        np.zeros(n, np.float32),
+    )
+    est = AbundanceEstimator(
+        2,
+        em_config=EMConfig(mode="map-newton", assignment_mode=mode, n_threads=1, seed=7),
+        is_synthetic=np.array([False, True]),
+    )
+    total, rna, dna, *_, mass = est.run_batch_locus_em_partitioned(
+        [p],
+        [np.array([0, 1], np.int32)],
+        np.array([1.0]),
+        rna_prior_count=np.array([2.0]),
+        intergenic_rate=n * 0.21,
+        emit_class_mass=True,
+    )
+    # Compare the same posterior terms, independent of the solver's accuracy.
+    expected = np.array([math.fsum(column) for column in mass.T])
+    assert (expected > 0).all()
+    actual = [*est.em_counts.sum(axis=1), total, est.gdna_intergenic_em_count]
+    np.testing.assert_allclose(est.posterior_mean(), mass[0, [ANN, NAS]], rtol=1e-14, atol=0)
+    if mode == "sample":
+        assert sum(actual) == n
+        np.testing.assert_array_equal(actual, np.floor(actual))
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=1)
+        return
+    np.testing.assert_allclose(actual, expected, rtol=1e-14, atol=0)
+    np.testing.assert_allclose(
+        [rna[0], dna[0]], [expected[ANN] + expected[NAS], expected[GDNA]], rtol=1e-14, atol=0
+    )
+
+
+def test_fractional_totals_reconcile_across_loci():
+    # The between-locus reduction sees repeated fractional values even when
+    # every individual locus holds just one unit.
+    n = 2049
+    est = AbundanceEstimator(
+        n,
+        em_config=EMConfig(mode="map-newton", assignment_mode="fractional", n_threads=2),
+        is_synthetic=np.zeros(n, dtype=bool),
+    )
+    parts = [_locus([([i], (0.0,), 0.0, 0.0)]) for i in range(n)]
+    total, _, dna, *_, mass = est.run_batch_locus_em_partitioned(
+        parts,
+        [p.t_indices for p in parts],
+        np.ones(n),
+        rna_prior_count=np.full(n, 2.0),
+        intergenic_rate=0.21,
+        emit_class_mass=True,
+    )
+    assert min(total, est.gdna_intergenic_em_count) > 0
+    assert total == pytest.approx(math.fsum(dna), rel=1e-15, abs=0)
+    assert est.gdna_intergenic_em_count == pytest.approx(math.fsum(mass[:, IG]), rel=1e-15, abs=0)
