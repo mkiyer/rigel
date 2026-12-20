@@ -313,6 +313,60 @@ last. If only one fit assigns a gene any counts, use its proportions at both end
 Report both orders and their average. Check read-level feasibility separately before
 using such a hybrid as an estimate.
 
+### Regression cases for support and effective length
+
+Use the ladder and the two fragment-length panels in [TESTING.md](../TESTING.md).
+Within each comparison fix the same 10 million pairs, simulated alignments, stranded
+setting (`ss_0.99`), seed zero, one thread and fractional assignments. Retain all targets
+in the totals. Use the versioned gene IDs below in the output of
+[compare_splits.py](../../scripts/design/compare_splits.py) for closer inspection.
+
+| Gene | Gene ID | What to check |
+|---|---|---|
+| MTMR3 | `ENSG00000100330.16` | Record absolute errors for the dominant `ENST00000333027.7`, the shorter `ENST00000406629.1` and the whole gene. Inspect the overlapping nascent spans. |
+| IFNAR2 | `ENSG00000159110.22` | A better gene total can hide a worse isoform split. Retain both errors. |
+| IFNAR2-IL10RB | `ENSG00000249624.10` | Keep the readthrough separate even when its locus is shared with IFNAR2. |
+| CACNA1I | `ENSG00000100346.18` | Check the length ratio of `ENST00000404898.5` to `ENST00000407673.5` and counts assigned to the silent alternative at 50% DNA with longer RNA. |
+
+**Support.** Start with the small warm-start cases in
+[test_em_squarem_feasibility.py](../../tests/test_em_squarem_feasibility.py).
+Then run `gdna_g05_ss_0.99_nascent_mid_capture_on` on the ladder. Capture the solver
+input at `69a73500`, which uses the 0.8.3 update. Compare the original, the same
+update with revival blocked at the second ordinary step's floor, and a version
+also omitting such components from step sizing. Hold all other inputs and the
+acceleration formula fixed. Include ordinary EM from the same initial state.
+
+At the original budget select every locus with a revived component still live or
+at least 0.001 fragment of total absolute RNA count change under the first intervention.
+Reproduce each selected locus exactly before extending the budget. Check the residual
+after an additional ordinary step and record both the state and the assigned counts.
+Hold other loci at the original estimates when computing whole-gene losses.
+
+In the 5% replay, all four variants met the residual bound of 10⁻¹⁰ for all 152
+selected loci. Blocking revival alone still raised transcript error by 2,066 fragments
+and gene error by 257. MTMR3 contributed increases of 1,890 and 385 respectively.
+IFNAR2 gained 20 fragments of gene accuracy and lost 296 of transcript accuracy.
+Repeat on the 1.17-million-pair zero-DNA sparse control. On the same six selected loci its
+521-fragment transcript penalty at 1,000 iterations fell below 0.001 after convergence.
+These differences are diagnostics for this input. A new method need not reproduce them.
+
+**Relative opportunity.** Repeat at 50% DNA on the equal-length ladder and both
+fragment-length panels. Compute all start opportunities, including for silent transcripts.
+In a diagnostic replay at `66b4a7e6`, give the four genes the simulated yield ratios
+within each gene, retaining its sum of fitted lengths. Separately replace only the
+estimated DNA counts with the simulated origin counts. Fit the junction cap again,
+then repeat with the original cap. Compare each result with the untouched fit, an
+identical-input control and ordinary relative lengths. Check all neighbors in each
+affected locus. Use matched budgets, priors, placements, DNA lengths and coverage.
+
+At 50% DNA with longer RNA, the fitted CACNA1I ratio was 1.938 and the simulated
+yield ratio was 1.702. Supplying the DNA origin counts and recomputing the cap
+gave 2.008. Check width effects by enumerating the same RNA transcript under both
+generating fragment length distributions. Divide the mass of each placement among
+its crossed cuts. Require equal weights at the same genomic coordinates, width
+and probe overlap on a contained region. Keep the known probe locations and
+origin labels out of the estimator.
+
 ### Distinguish a near-end switch from a sequence copy
 
 Select nested same-gene pairs that differ at one end by 1–2, 3–5, 6–10 or 11–20

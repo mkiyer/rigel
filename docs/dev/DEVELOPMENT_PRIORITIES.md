@@ -1,7 +1,7 @@
 # Rigel development priorities after 0.8.3
 
 The [issue tracker](https://github.com/mkiyer/rigel/issues) had 148 issues and 127 issue comments
-on 2026-12-19 at 20:17 UTC. The tables below cover all 67 open issues once each. No open issue
+on 2026-12-20 at 03:48 UTC. The tables below cover all 67 open issues once each. No open issue
 had a release-blocker label or an assigned milestone. This ordering reflects risk to counts,
 whether the defect can invalidate another experiment, and the strength of the evidence.
 The two candidate lines are local. A change here does not close its upstream issue.
@@ -78,11 +78,11 @@ independent mathematical review before changing defaults.
 | [83](https://github.com/mkiyer/rigel/issues/83) | Can measured exposure from an independent donor improve isoform estimates? Use matched, mismatched and zero-DNA controls. Hold each template’s gene, DNA and nascent allocations fixed and redistribute only among its observed isoform candidates. Keep the ordinary-length control. |
 | [1](https://github.com/mkiyer/rigel/issues/1) | Does false gDNA trigger capture? Separate the zero-DNA, fully annotated control from shadow transcription, and log both gate output and downstream changes. |
 | [146](https://github.com/mkiyer/rigel/issues/146) | Is gate evidence concentrated on a few short, high-expression exons? Hold them out of fitting only, keep their truth in scoring and include a true sparse panel. |
-| [147](https://github.com/mkiyer/rigel/issues/147) | Hold the solver input fixed. Trace a single component from two ordinary updates through extrapolation and stabilization. Compare strict residuals with a long ordinary solve and perturb one proposal at a time. Protect cases where suppression worsens transcript error. |
+| [147](https://github.com/mkiyer/rigel/issues/147) | Hold the solver input fixed. Trace a single component from two ordinary updates through extrapolation and stabilization. Compare strict residuals with a long ordinary solve and perturb one proposal at a time. Include the [MTMR3 and zero-DNA controls](BENCHMARK_PLAN.md#regression-cases-for-support-and-effective-length) to separate persistent changes from budget effects. |
 | [86](https://github.com/mkiyer/rigel/issues/86) | Can evidence-based removal reduce unsupported isoform mass? Start with a fixed MAP comparison and test expressed low-abundance and true-zero isoforms separately. |
 | [135](https://github.com/mkiyer/rigel/issues/135) | Masking the incoming negative-strand level raised MTMR3 transcript error on the released code. Preserve the opposite-face control. Track CACNA1I separately at 0.3% and 0.5% DNA. Check that an intervention cannot move any fragment outside its gene or its candidate set. |
 | [118](https://github.com/mkiyer/rigel/issues/118) | How sparse can probes be before the new reader misses true capture? Sweep panel coverage and gDNA independently with an uncaptured twin. Recheck the residual after the reader replacement. |
-| [119](https://github.com/mkiyer/rigel/issues/119) | Do short unobserved exons depress the junction cap? Compare known probe support, missing support and an explicit measured-neutral control. |
+| [119](https://github.com/mkiyer/rigel/issues/119) | Do short unobserved exons depress the junction cap? Hold out entire intervals. Check the fitted junction proportion, relative length error and final assignments. A better held-out proportion can coexist with worse lengths. |
 | [89](https://github.com/mkiyer/rigel/issues/89) | How much nascent mass reaches annotated genes in low-DNA capture? Track source-resolved assignments and gene inflation. Nascent share remains a stress test. |
 | [10](https://github.com/mkiyer/rigel/issues/10) | Does repeat mapping remove the true DNA placement? Compare oracle, STAR with one and many reported loci, and a matched masked reference. Distinguish missing, wrong-only and retained-origin cases. |
 | [120](https://github.com/mkiyer/rigel/issues/120) | What does a short anchor tell calibration? Compare equivalent CIGARs on each side of the homology limit and inspect the exon–intron booking. |
@@ -115,7 +115,7 @@ independent mathematical review before changing defaults.
 | [33](https://github.com/mkiyer/rigel/issues/33) | Contrast junction-spanning and exon-only baits on the same isoform mixture. Report where gDNA alone cannot identify the effect. |
 | [2](https://github.com/mkiyer/rigel/issues/2) | Hold targeted expression constant while adding off-target RNA. Compare the fitted weight and local gene errors. |
 | [3](https://github.com/mkiyer/rigel/issues/3) | Compare probes inside and outside the annotation at matched captured depth. Trace movement of the global background. |
-| [19](https://github.com/mkiyer/rigel/issues/19) | Reverse the length gap and compare oracle vs aligned input before deciding whether the contrast is estimable. |
+| [19](https://github.com/mkiyer/rigel/issues/19) | Reverse the length gap. Compare the same RNA templates under both length distributions, then compare simulated to aligned placements. Check both genes and isoforms. |
 | [20](https://github.com/mkiyer/rigel/issues/20) | Trace shrinkage over depth at equal, shorter and longer DNA fragments with a held-out comparison. |
 | [27](https://github.com/mkiyer/rigel/issues/27) | Vary only the strand-specific length distribution. Preserve the equal-length control. |
 | [13](https://github.com/mkiyer/rigel/issues/13) | Sweep near-coincident synthetic span endpoints and compare counts and ambiguity across the tolerance. |

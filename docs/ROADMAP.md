@@ -340,6 +340,14 @@ by 60,329 but MTMR3 increased by 67,299. These are paired comparisons on the sam
 reads with the capture adjustment disabled as the control. Recheck the entire dose range and
 the allocation within each gene before attributing the effect to one calibration message.
 
+In the 50% DNA simulation with longer RNA fragments, supplying the true relative yields
+within MTMR3, CACNA1I, IFNAR2 and IFNAR2-IL10RB reduced the sum of transcript errors for those
+genes by 68,469 fragments. Their gene error increased by 1,427. Both VBEM runs at `66b4a7e6`
+converged on all three affected loci within 10,000 iterations. The comparison fixes the
+sum of the fitted lengths in each gene and keeps the remaining model inputs unchanged.
+It tests sensitivity to relative lengths. A method for estimating them still needs
+separate validation.
+
 ### Additional calibration experiments
 
 1. **Relaxed capture dispersion floor (`φ_c ≥ φ_bg · ρ_bg / ρ_c`).** The 0.8.3 law enforces `φ_c ≥ φ_bg`, which binds on
