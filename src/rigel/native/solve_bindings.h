@@ -31,6 +31,16 @@ using IdxMat = nb::ndarray<int32_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using KindMat = nb::ndarray<int8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using FlagVec = nb::ndarray<uint16_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
+// C-contiguity alone does not guarantee natural alignment.
+template <typename... Args>
+auto aligned_data(const nb::ndarray<Args...>& a) {
+    using Scalar = typename nb::ndarray<Args...>::Scalar;
+    auto* data = a.data();
+    if (a.size() && (!data || reinterpret_cast<uintptr_t>(data) % alignof(Scalar)))
+        throw std::invalid_argument("unaligned solver array");
+    return data;
+}
+
 // An array the kernel writes into, or whose data it keeps past the cast: the caller's own array, never a converted
 // copy.
 template <class A, class H>
@@ -45,7 +55,7 @@ inline void check_grid(const Vec& lam, const char* who) {
         throw std::invalid_argument(std::string(who) + ": the log-odds lattice needs at least two nodes");
     if (K > std::numeric_limits<int>::max())
         throw std::invalid_argument(std::string(who) + ": the log-odds lattice exceeds int capacity");
-    const double* p = lam.data();
+    const double* p = aligned_data(lam);
     for (int64_t k = 0; k < K; ++k) {
         if (!std::isfinite(p[k]))
             throw std::invalid_argument(std::string(who) + ": the log-odds lattice must be finite");
@@ -62,8 +72,8 @@ inline void check_arm_curve(const Vec& log_rho, const Vec& logP, const char* who
     const size_t G = log_rho.shape(0);
     if (G > static_cast<size_t>(std::numeric_limits<int>::max()))
         throw std::invalid_argument(std::string(who) + ": the gDNA arm's curve exceeds int capacity");
-    const double* xr = log_rho.data();
-    const double* yp = logP.data();
+    const double* xr = aligned_data(log_rho);
+    const double* yp = aligned_data(logP);
     for (size_t i = 0; i < G; ++i) {
         if (!std::isfinite(xr[i]))
             throw std::invalid_argument(std::string(who) + ": the gDNA arm's log_rho must be finite");

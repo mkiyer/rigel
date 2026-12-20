@@ -13,7 +13,7 @@ import pysam
 import pytest
 
 from rigel.config import BamScanConfig, EMConfig, PipelineConfig
-from rigel.pipeline import BamInputError, run_pipeline
+from rigel.pipeline import BamInputError, run_pipeline, scan_and_buffer
 from rigel.sim import ReadSimConfig, Scenario
 
 SEED = 11
@@ -59,6 +59,26 @@ def _reheader(src, dst, edit):
         with pysam.AlignmentFile(str(dst), "wb", header=header) as fout:
             for r in fin.fetch(until_eof=True):
                 fout.write(r)
+
+
+@pytest.mark.parametrize(
+    "pos,cigar",
+    [(2**31 + 7, "10I"), (2**31 + 7, "10S"), (2**31 - 4, "10M")],
+)
+def test_scanner_checks_both_ends_of_wide_coordinates(built, tmp_path, pos, cigar):
+    # htslib can supply wider positions from text SAM. An insertion or
+    # clip never advances the reference, so an end check alone misses it.
+    with pysam.AlignmentFile(built.bam_path, "rb") as source:
+        ref, length = source.references[0], source.lengths[0]
+    path = tmp_path / "wide.sam"
+    path.write_text(
+        "@HD\tVN:1.6\tSO:queryname\n"
+        f"@SQ\tSN:{ref}\tLN:{length}\n"
+        f"q\t99\t{ref}\t{pos}\t60\t{cigar}\t=\t215\t0\tAAAAAAAAAA\t*\tNH:i:1\tNM:i:0\n"
+        f"q\t147\t{ref}\t215\t60\t10M\t=\t112\t0\tAAAAAAAAAA\t*\tNH:i:1\tNM:i:0\n"
+    )
+    with pytest.raises(OverflowError, match="coordinate exceeds int32"):
+        scan_and_buffer(str(path), built.index, BamScanConfig(total_threads=1))
 
 
 def test_a_coordinate_sorted_bam_is_refused(built, tmp_path):

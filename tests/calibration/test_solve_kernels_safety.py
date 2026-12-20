@@ -662,6 +662,94 @@ def test_solver_spacing_allows_irregular_delivered_profile():
     assert np.all(np.isfinite(kw["out_fg"]))
 
 
+@pytest.mark.parametrize(
+    "solve,valid",
+    [(psi_solve, _valid_psi_solve_kwargs), (solve_blocks, _valid_solve_blocks_kwargs)],
+)
+@pytest.mark.parametrize("offset", [0, 1, -1])
+def test_solver_outputs_must_be_disjoint_before_any_write(solve, valid, offset):
+    kw = valid()
+    n = kw["out_fg"].size
+    storage = np.full(n + 2, -1.0)
+    kw["out_fg"] = storage[1 : n + 1]
+    kw["out_var"] = storage[1 + offset : 1 + offset + n]
+    with pytest.raises(ValueError, match="overlaps"):
+        solve(**kw)
+    assert (storage == -1).all()
+
+
+@pytest.mark.parametrize(
+    "solve,valid",
+    [(psi_solve, _valid_psi_solve_kwargs), (solve_blocks, _valid_solve_blocks_kwargs)],
+)
+def test_solver_accepts_adjacent_outputs_and_shared_inputs(solve, valid):
+    kw = valid()
+    n = kw["out_fg"].size
+    storage = np.full(2 * n, np.nan)
+    kw["out_fg"], kw["out_var"] = storage[:n], storage[n:]
+    if solve is psi_solve:
+        kw["u_neg"] = kw["u_pos"]
+    else:
+        kw["eff_rna"] = kw["eff_gdna"]
+    solve(**kw)
+    assert np.isfinite(storage).all()
+
+
+@pytest.mark.parametrize(
+    "field", ["cnt", "flags", "out_has_composition", "lam_rows", "tau_lam", "gdna"]
+)
+def test_sweep_refuses_overlapping_buffers_across_shapes_and_types(field):
+    kw = _valid_solve_blocks_kwargs()
+    n, k = kw["out_fg"].size, kw["lam"].size
+    kw["diagnostics"] = {
+        "fg_loc": np.zeros(n),
+        "tau_lam": np.zeros(n),
+        "lam_rows": np.zeros((n, k)),
+    }
+    if field == "flags":
+        kw[field] = kw["out_fg"].view(np.uint16)[-n:]
+    elif field == "out_has_composition":
+        kw[field] = kw["out_fg"].view(bool)[-n:]
+    elif field == "gdna":
+        kw[field] = (np.arange(n, dtype=float), kw["out_fg"])
+    else:
+        source = kw.get(field, kw["diagnostics"].get(field))
+        kw["out_fg"] = source.ravel()[-n:]
+    with pytest.raises(ValueError, match="overlaps"):
+        solve_blocks(**kw)
+
+
+@pytest.mark.parametrize("field", ["u_pos", "row_logprior", "gdna", "slots"])
+def test_psi_refuses_writes_to_input_storage(field):
+    kw = _valid_psi_solve_kwargs()
+    n = kw["out_fg"].size
+    if field == "row_logprior":
+        kw[field] = np.zeros((n, kw["lam"].size))
+        kw["out_fg"] = kw[field][-1, -n:]
+    elif field == "gdna":
+        kw[field] = (np.arange(n, dtype=float), np.zeros(n), np.ones(n), kw["out_fg"])
+    else:
+        kw["out_fg"] = kw[field].view(np.float64)
+    with pytest.raises(ValueError, match="overlaps"):
+        psi_solve(**kw)
+
+
+@pytest.mark.parametrize(
+    "solve,valid",
+    [(psi_solve, _valid_psi_solve_kwargs), (solve_blocks, _valid_solve_blocks_kwargs)],
+)
+@pytest.mark.parametrize("field", ["lam", "out_fpos"])
+def test_solver_rejects_unaligned_contiguous_arrays(solve, valid, field):
+    kw = valid()
+    x = kw[field]
+    a = np.ndarray(x.shape, dtype=x.dtype, buffer=bytearray(x.nbytes + 1), offset=1)
+    a[:] = x
+    assert a.flags.c_contiguous and not a.flags.aligned
+    kw[field] = a
+    with pytest.raises(ValueError, match="unaligned"):
+        solve(**kw)
+
+
 def test_psi_solve_refuses_invalid_slots_shapes_and_grids():
     psi_solve(**_valid_psi_solve_kwargs())
 

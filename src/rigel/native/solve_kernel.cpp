@@ -18,7 +18,6 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -48,6 +47,46 @@ using rigel::bool_ndarray;
 using rigel::vec_to_ndarray;
 
 namespace {
+
+// A contiguous array can start at an arbitrary byte offset. Compare byte
+// ranges, including across different dtypes, before workers touch the data.
+struct Buffer {
+    uintptr_t begin = 0, end = 0;
+
+    template <typename... Args>
+    Buffer(const nb::ndarray<Args...>& a) {
+        if (!a.is_valid() || !a.size()) return;
+        using Scalar = typename nb::ndarray<Args...>::Scalar;
+        begin = reinterpret_cast<uintptr_t>(aligned_data(a));
+        if (a.size() > (std::numeric_limits<uintptr_t>::max() - begin) / sizeof(Scalar))
+            throw std::invalid_argument("solver array exceeds addressable memory");
+        end = begin + a.size() * sizeof(Scalar);
+    }
+
+    bool overlaps(Buffer other) const { return begin < other.end && other.begin < end; }
+};
+
+// Inputs may share storage. Every written byte belongs to one output and
+// must stay separate from all inputs, including a neighbour's halo.
+class OutputBuffers {
+    std::vector<Buffer> writes_;
+
+public:
+    OutputBuffers(std::initializer_list<Buffer> outputs) {
+        writes_.reserve(outputs.size());
+        for (Buffer output : outputs) {
+            check({output});
+            writes_.push_back(output);
+        }
+    }
+
+    void check(std::initializer_list<Buffer> inputs) const {
+        for (Buffer input : inputs)
+            for (Buffer output : writes_)
+                if (input.overlaps(output))
+                    throw std::invalid_argument("solver output overlaps another array");
+    }
+};
 
 // After check_grid has validated shape and monotonicity, enforce the common cell width used for
 // reference mass and posterior integration. Delivered profiles may have arbitrary increasing knots.
@@ -98,8 +137,12 @@ void psi_solve(IdxVec slots, Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec al
                Vec cube_opportunity, Vec cube_rho, int n_tilt, Vec out_fg, Vec out_fpos, Vec out_fneg, Vec out_var,
                int n_threads) {
     if (n_tilt < 2) throw std::invalid_argument("psi_solve: the tilt needs at least two nodes");
+    const OutputBuffers buffers{out_fg, out_fpos, out_fneg, out_var};
+    buffers.check({slots, u_pos, u_neg, allow_pos, allow_neg, lam, cube_slot, cube_pos, cube_has_pos,
+                   cube_neg, cube_has_neg, cube_u, cube_total, cube_opportunity, cube_rho});
     const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, kappa, lam, gdna, row_logprior, cube_slot, cube_pos,
                        cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total, cube_opportunity, cube_rho, n_tilt);
+    buffers.check({in.arm.log_rho, in.arm.logP, in.arm.mass, in.arm.eff, in.priors.rows});
     check_solver_spacing(lam, "psi_solve");
     const int64_t m = in.slots();
     if (static_cast<int64_t>(out_fg.shape(0)) != m || static_cast<int64_t>(out_fpos.shape(0)) != m ||
@@ -646,18 +689,18 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
     check_n2(sj_count_hi, "sj_count_hi");
     check_n2(route_rate_lo, "route_rate_lo");
     check_n2(route_rate_hi, "route_rate_hi");
-    const int64_t* lp = left.data();
-    const int64_t* rp = right.data();
+    const int64_t* lp = aligned_data(left);
+    const int64_t* rp = aligned_data(right);
     for (int64_t i = 0; i < n; ++i) {
         if (lp[i] < -1 || lp[i] >= n || rp[i] < -1 || rp[i] >= n)
             throw std::invalid_argument("solve_blocks: neighbour index outside [-1, n) at slot " + std::to_string(i));
         if (lp[i] == i || rp[i] == i)
             throw std::invalid_argument("solve_blocks: self-loop neighbour at slot " + std::to_string(i));
     }
-    const int64_t* bl = blocks.data();
+    const int64_t* bl = aligned_data(blocks);
     std::vector<std::pair<int64_t, int64_t>> owned;
     owned.reserve(static_cast<size_t>(B));
-    for (int q = 0; q < B; ++q) {
+    for (int64_t q = 0; q < B; ++q) {
         const int64_t start = bl[3 * q], stop = bl[3 * q + 1], end = bl[3 * q + 2];
         if (start < 0 || start > stop || stop > end || end > n)
             throw std::invalid_argument("solve_blocks: invalid block bounds [" + std::to_string(start) + ", " +
@@ -697,44 +740,40 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
         bg_ptr = &bg;
     }
     Outputs out{out_fpos.data(), out_fneg.data(), out_fg.data(), out_var.data(), out_has_composition.data()};
+    // Keep the array owners alive across GIL release, even if the caller
+    // changes the diagnostics dictionary while a sweep is running.
+    Vec fg_loc, tau_lam;
+    Mat lam_rows;
     const bool want_capture = !diagnostics.is_none();
     if (want_capture) {
-        nb::dict cd = nb::cast<nb::dict>(diagnostics);
-        Vec fg_loc_arr = exact<Vec>(cd["fg_loc"]);
-        Vec tau_lam_arr = exact<Vec>(cd["tau_lam"]);
-        check_len(fg_loc_arr.shape(0), "diagnostics['fg_loc']");
-        check_len(tau_lam_arr.shape(0), "diagnostics['tau_lam']");
-        out.fg_loc = fg_loc_arr.data();
-        out.tau_lam = tau_lam_arr.data();
+        const nb::dict cd = nb::cast<nb::dict>(diagnostics);
+        fg_loc = exact<Vec>(cd["fg_loc"]);
+        tau_lam = exact<Vec>(cd["tau_lam"]);
+        check_len(fg_loc.shape(0), "diagnostics['fg_loc']");
+        check_len(tau_lam.shape(0), "diagnostics['tau_lam']");
+        out.fg_loc = fg_loc.data();
+        out.tau_lam = tau_lam.data();
         if (!cd["lam_rows"].is_none()) {
-            Mat lam_rows_arr = exact<Mat>(cd["lam_rows"]);
-            if (static_cast<int64_t>(lam_rows_arr.shape(0)) != n || static_cast<int64_t>(lam_rows_arr.shape(1)) != K)
+            lam_rows = exact<Mat>(cd["lam_rows"]);
+            if (static_cast<int64_t>(lam_rows.shape(0)) != n || static_cast<int64_t>(lam_rows.shape(1)) != K)
                 throw std::invalid_argument("solve_blocks: diagnostics['lam_rows'] must have shape (n, K)");
-            out.lam_rows = lam_rows_arr.data();
+            out.lam_rows = lam_rows.data();
         }
     }
-    // the atom's two arrays are the caller's own, one value per slot: the kernel keeps the one's data and writes into
-    // the other
-    auto per_slot = [n](const nb::object& h) -> double* {
-        if (h.is_none()) return nullptr;
-        const Vec values = exact<Vec>(h);
+    auto per_slot = [n](const nb::object& h) -> Vec {
+        if (h.is_none()) return {};
+        Vec values = exact<Vec>(h);
         if (static_cast<int64_t>(values.shape(0)) != n)
             throw std::invalid_argument("solve_blocks: the no-RNA atom and its posterior odds are one value per slot");
-        return values.data();
+        return values;
     };
-    double* atom_ptr = per_slot(atom);
-    double* out_atom_ptr = per_slot(out_atom);
-    // a block reads belief and the atom on its halo while its neighbours write out: an output that overlaps an input
-    // is a race
-    const auto overlap = [n](const double* a, const double* b) {
-        const std::less<const double*> lt;
-        return a != nullptr && b != nullptr && lt(a, b + n) && lt(b, a + n);
-    };
-    using Ptrs = std::initializer_list<const double*>;
-    for (const double* w : Ptrs{out_fpos.data(), out_fneg.data(), out_fg.data(), out_var.data(), out_atom_ptr})
-        for (const double* r : Ptrs{belief_fpos.data(), belief_fneg.data(), belief_fg.data(), atom_ptr})
-            if (overlap(w, r))
-                throw std::invalid_argument("solve_blocks: an output array overlaps a belief or atom input array");
+    const Vec prior = per_slot(atom), posterior = per_slot(out_atom);
+    const OutputBuffers buffers{out_fpos, out_fneg, out_fg, out_var, out_has_composition,
+                                posterior, fg_loc, tau_lam, lam_rows};
+    buffers.check({is_boundary, is_exon, free_pos, free_neg, exon_pos, exon_neg, terminal, left, right,
+                   flags, cnt, spliced, sj_count, sj_count_lo, sj_count_hi, route_rate_lo, route_rate_hi,
+                   eff_gdna, eff_rna, belief_fpos, belief_fneg, belief_fg, blocks, lam, prior});
+    for (const auto& part : arm) buffers.check({part});
     const P::Grid grid(lam.data(), K, kappa, n_tilt, &curve);
     const Sweep W{ChainArrays{is_boundary.data(), is_exon.data(), free_pos.data(), free_neg.data(), exon_pos.data(),
                               exon_neg.data(), terminal.data(), flags.data(), cnt.data(), spliced.data(),
@@ -742,7 +781,8 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
                               route_rate_hi.data(), eff_gdna.data(), eff_rna.data()},
                   left.data(), right.data(), Belief{belief_fpos.data(), belief_fneg.data(), belief_fg.data()},
                   kappa, disc, lam.data(), K, policy, rho_gdna, rho_rna, split_live, &grid, want_capture, bg_ptr,
-                  atom_ptr, out_atom_ptr, kept.is_none() ? nullptr : nb::cast<tilt_cache::TiltCache*>(kept)};
+                  prior.is_valid() ? prior.data() : nullptr, posterior.is_valid() ? posterior.data() : nullptr,
+                  kept.is_none() ? nullptr : nb::cast<tilt_cache::TiltCache*>(kept)};
     std::vector<BlockResult> results(B);
     const int T = pool_threads(n_threads, B);
     std::vector<Arena> arenas(T);
