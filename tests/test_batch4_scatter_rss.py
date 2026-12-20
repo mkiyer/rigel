@@ -339,14 +339,15 @@ def test_packed_coverage_accepts_no_candidates():
 
 @pytest.mark.parametrize("mode", ["map", "vbem", "map-newton", "map-sparse"])
 @pytest.mark.parametrize("assignment", ["fractional", "sample"])
-@pytest.mark.parametrize("score_width", [None, 2, 129])
+@pytest.mark.parametrize("score_width", [None, 2, 64, 129])
 def test_packed_columns_match_dense_for_tied_rows(mode, assignment, score_width):
     from _em_harness import _make_locus_em_data
     from rigel.native import PackedCoverage, PackedLikelihoods
 
     # First use identical likelihoods so only coverage breaks the sorting
     # ties. Also exercise runs of equal scores interrupted by mismatches.
-    # At width 129, each row crosses two word boundaries and starts
+    # Width 64 aligns rows with words, with both explicit and implicit
+    # coverage values in each. At width 129, each row crosses two word boundaries and starts
     # one bit later than its predecessor. All coverage weights equal one.
     use_scores = score_width is not None
     width = score_width or 2
@@ -356,6 +357,8 @@ def test_packed_columns_match_dense_for_tied_rows(mode, assignment, score_width)
     chunk["genomic_start"][:] = 160
     if width == 2:
         chunk["genomic_start"].reshape(repeats, -1)[:, 2] = np.arange(repeats) % 80
+    elif width == 64:
+        chunk["genomic_start"][::7] = 9
 
     if use_scores:
         chunk["t_indices"][chunk["t_indices"] == 2] = 3  # all candidates on the same strand
@@ -404,6 +407,9 @@ def test_packed_columns_match_dense_for_tied_rows(mode, assignment, score_width)
     dense, packed = partition(False), partition(True)
     assert packed.coverage_weights.nbytes < dense.coverage_weights.nbytes // 2
     expected = solve(dense, False)
+    if width == 64:
+        rows = dense.coverage_weights.reshape(-1, width)
+        assert (rows.min(axis=1) == 1).all() and (rows.max(axis=1) > 1).all()
     if width == 129:
         assert np.all(dense.coverage_weights == 1)
         assert np.unique(dense.log_liks.reshape(-1, width), axis=0).shape[0] > 64
@@ -416,9 +422,16 @@ def test_packed_columns_match_dense_for_tied_rows(mode, assignment, score_width)
         assert votes[0] > votes[1]
         np.testing.assert_allclose(expected[0].sum(axis=1), votes, rtol=1e-12)
 
-    for consume in (False, True):
+    def check(consume):
         for actual, want in zip(solve(packed, consume), expected, strict=True):
             np.testing.assert_array_equal(actual, want, strict=True)
+
+    check(False)
+    check(True)
+    if use_scores:
+        # Likelihoods can also be compact when coverage is dense.
+        packed.coverage_weights = dense.coverage_weights
+        check(True)
 
 
 @pytest.mark.parametrize("column", ["log_liks", "coverage_weights"])

@@ -84,6 +84,29 @@ public:
         return (mask >> (i % 64)) & 1 ? values_[rank(i)] : 1.0f;
     }
 
+    // Scan a row with one prefix count, even when it starts inside a run.
+    // The owning partition supplies a dense column instead when unpacked.
+    class Reader {
+        const PackedColumn* packed_;
+        const float* dense_;
+        size_t position_;
+        size_t explicit_count_;
+
+    public:
+        Reader(const PackedColumn* packed, const float* dense, size_t start) noexcept
+            : packed_(packed), dense_(dense), position_(start),
+              explicit_count_(packed ? packed->rank(start) : 0) {}
+
+        float next() noexcept {
+            if (!packed_) return dense_ ? dense_[position_++] : 0.0f;
+            const size_t i = position_++;
+            const bool stored = (packed_->groups_[i / 64].mask >> (i % 64)) & 1;
+            explicit_count_ += stored;
+            // The first element of every nonempty run column is explicit.
+            return (runs || stored) ? packed_->values_[explicit_count_ - 1] : 1.0f;
+        }
+    };
+
     bool all_ones(size_t start, size_t n) const noexcept {
         static_assert(!runs);
         while (n) {
@@ -125,7 +148,6 @@ public:
         }
         return 0;
     }
-
 
     // Reorder whole rows without expanding their values. Both a source
     // and a destination word can end inside a row. Copy the mask up to
