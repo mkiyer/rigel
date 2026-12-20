@@ -714,6 +714,10 @@ public:
     const std::vector<bool>& support() const { return live_; }
     bool required(int i) const { return direct_[i] > 0; }
 
+    std::vector<bool> span_copies(const uint8_t* synthetic) const {
+        return IndirectRNA(matrices_, sub_, live_, direct_, nullptr).span_copies(synthetic);
+    }
+
     // The same data, scaling and prior apply to every restricted fit.
     // A direct observation or a positive component-specific prior makes
     // its component compulsory. A grouped prior requires at least one

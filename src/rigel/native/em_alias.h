@@ -1,4 +1,4 @@
-// em_alias.h — initial votes and numerical ties among annotated RNA.
+// em_alias.h — initial votes and observational ties among indirect RNA.
 #pragma once
 
 #include <algorithm>
@@ -81,7 +81,8 @@ class IndirectRNA {
 
 public:
     // One entry per class, regardless of its row count or multiplicity.
-    // Only indirect annotated RNA can share a vote or a fitted rate.
+    // Exclude direct counts and component priors in all cases. Supply
+    // the synthetic mask for the annotation-only vote and fitted split.
     IndirectRNA(const std::vector<Matrix>& matrices, const LocusSubProblem& sub,
                 const std::vector<bool>& allowed, const Vector& direct, const uint8_t* synthetic)
         : matrices_(matrices), sub_(sub), dna_(sub.gdna_idx) {
@@ -101,6 +102,33 @@ public:
     }
 
     bool has_pair() const { return labels_.size() > 1; }
+
+    // A permanent span can take an annotation's entire rate if both are
+    // indirect and have exactly the same column, including row admissions.
+    std::vector<bool> span_copies(const uint8_t* synthetic) const {
+        std::vector<bool> matched(dna_);
+        const auto& id = sub_.local_to_global_t;
+        const auto& length = sub_.log_eff_len;
+        for (int i : labels_) {
+            if (!synthetic[id[i]]) continue;
+            // A copy must occur in every class. Search the narrowest one.
+            const auto& span = columns_[i];
+            const auto narrowest = std::min_element(span.begin(), span.end(), [&](Column a, Column b) {
+                return matrices_[a.matrix].width < matrices_[b.matrix].width;
+            });
+            const auto& m = matrices_[narrowest->matrix];
+            for (int j = 0; j < m.width; ++j) {
+                const int k = m.ec.comp_idx[j];
+                if (k >= dna_ || matched[k] || synthetic[id[k]] || length[k] != length[i]) continue;
+                const auto& other = columns_[k];
+                // Mutual weak dominance uses the original scores. Equality
+                // after exponential underflow alone would be insufficient.
+                if (span.size() == other.size() && dominates(span, other, 0) && dominates(other, span, 0))
+                    matched[k] = true;
+            }
+        }
+        return matched;
+    }
 
     // Coverage only seeds the full fit. Share the vote among labels
     // that always occur together so a nearly flat objective cannot

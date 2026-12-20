@@ -157,6 +157,7 @@ public:
             for (int i : seeds) single[i] = test({i});
         }
 
+        const auto span_copy = problem_.span_copies(synthetic_);
         UnionFind sets(dna_);
         std::vector<bool> candidate(dna_), protected_group(dna_), blocked(dna_);
         for (int i : seeds) {
@@ -166,7 +167,9 @@ public:
             Test current = single[i];
             while (current.price == Price::replaceable && annotated(current.absorber)) {
                 const int j = current.absorber;
-                if (single[j].price == Price::supported) break;
+                // A span ends a chain. Its identical annotation must do
+                // the same, independent of how the refit divided the gain.
+                if (single[j].price == Price::supported || span_copy[j]) break;
                 if (single[j].price == Price::unresolved ||
                     std::find(chain.begin(), chain.end(), j) != chain.end()) {
                     current.price = Price::unresolved;

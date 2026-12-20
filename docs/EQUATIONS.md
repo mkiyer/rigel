@@ -1592,8 +1592,15 @@ infeasible. A failed solve alone cannot establish infeasibility.
 
 Start from each replaceable label with positive rate. Follow the largest rate increase on
 refitting. A decrease in total fitted mass counts as an increase in background. If the winner
-is another replaceable annotated label, add it to the restriction and repeat. Initially
-inactive labels cost zero alone but can absorb mass. A joint cost of at least one nat protects
+is an annotated transcript interchangeable with a nascent span, end this chain just
+as for the span itself. Require the same log effective length, admitted classes and
+original scores in every row, with no direct counts or component-specific priors on
+either label. Transferring any part of that gain to the span then preserves each row
+likelihood, total fitted mass and pooled RNA prior. This rule makes no claim about
+their true split. A positive annotation still faces its own removal test.
+
+For any other replaceable annotated winner, add it to the restriction and repeat.
+Initially inactive labels cost zero alone but can absorb mass. A joint cost of at least one nat protects
 the chain as a group. Chains wider than 40 are also grouped as a conservative work limit.
 Coalesce intersecting groups. Protect unresolved chains. Form the union of the remaining
 removable chains, excluding protected members. Refit the whole locus with that union excluded.

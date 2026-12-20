@@ -1,6 +1,7 @@
 """Evidence removal is a constrained likelihood comparison, never a count cutoff."""
 
 import math
+from itertools import permutations
 
 import numpy as np
 import pytest
@@ -83,6 +84,58 @@ def test_span_can_absorb_but_is_never_itself_priced():
     np.testing.assert_array_equal(report["sparse_groups"], [-1, -1])
     _, counts = _fit(ll, [0, 0], prior=(0, 0), synthetic=[1, 0], sparse=True)
     np.testing.assert_array_equal(counts, [10, 0, 0, 0])
+
+
+@pytest.mark.parametrize("order", list(permutations(range(3))))
+def test_identical_span_receiver_does_not_extend_the_removal_chain(order):
+    # The first annotation costs 0.5 nats. Either remaining label can
+    # explain the same observations. Their order cannot decide whether
+    # the second annotation is forcibly excluded from the refit.
+    ids = np.array(order)
+    scores = np.tile([0.0, -0.05, -0.05, -np.inf], (10, 1))[:, [*ids, 3]]
+    report = {}
+    p, counts = _fit(
+        scores,
+        [0, 0, 0],
+        prior=(0, 0),
+        synthetic=np.array([0, 0, 1])[ids],
+        sparse=True,
+        report=report,
+    )
+    assert p["sparse_status"] == "removed"
+    assert p["sparse_active_removed"] == 1
+    assert p["sparse_loss_upper"] == pytest.approx(0.5, abs=2e-4)
+    np.testing.assert_array_equal(report["sparse_removed"][ids.argsort()], [1, 0, 0])
+    # Equal starting rates and identical scores preserve the even split here.
+    np.testing.assert_allclose(counts[ids.argsort()], [0, 5, 5], atol=1e-5)
+
+
+@pytest.mark.parametrize("difference", ["length", "score", "row", "admission"])
+def test_a_distinct_span_does_not_end_the_removal_chain(difference):
+    scores = np.tile([0.0, -0.05, -0.05, -np.inf], (10, 1))
+    lengths = np.ones(4)
+    if difference == "length":
+        lengths[2] = 1.2
+    elif difference == "score":
+        scores[0, 2] = -1.0
+    else:
+        scores[0, 2] = -np.inf
+    # The two annotations now cost at least one nat together. Protect both,
+    # including the second label which started with zero mass.
+    report = {}
+    p, counts = _fit(
+        scores,
+        [0, 0, 0],
+        prior=(0, 0),
+        lengths=lengths,
+        synthetic=[0, 0, 1],
+        sparse=True,
+        omit_impossible=difference == "admission",
+        report=report,
+    )
+    assert p["sparse_status"] == "retained"
+    np.testing.assert_array_equal(report["sparse_groups"], [0, 0, -1])
+    np.testing.assert_allclose(counts, [10, 0, 0, 0, 0], atol=1e-5)
 
 
 def test_dna_can_absorb_unless_the_grouped_prior_requires_rna():
