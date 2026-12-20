@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <numeric>
 #include <utility>
@@ -157,15 +158,22 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
         const int64_t x = pv.offsets[a], y = pv.offsets[b];
         const int64_t n = pv.offsets[a + 1] - x, m = pv.offsets[b + 1] - y;
         if (n != m) return n < m;
-        for (int64_t j = 0; j < n; ++j) {
-            if (pv.t_indices[x + j] != pv.t_indices[y + j]) return pv.t_indices[x + j] < pv.t_indices[y + j];
-        }
+        // Equal candidate sets are common. Use a bulk equality test,
+        // but order different sets by integer value, never by byte order.
+        if (n && !std::equal(pv.t_indices + x, pv.t_indices + x + n, pv.t_indices + y))
+            return std::lexicographical_compare(pv.t_indices + x, pv.t_indices + x + n,
+                                                pv.t_indices + y, pv.t_indices + y + n);
         const UnitTerms ta = unit_terms(sub, pv, a), tb = unit_terms(sub, pv, b);
         if (ta.gdna != tb.gdna) return ta.gdna < tb.gdna;
         if (ta.intergenic != tb.intergenic) return ta.intergenic < tb.intergenic;
-        for (int64_t j = 0; j < n; ++j) {
-            const auto l = score_bits(pv.log_liks[x + j]), r = score_bits(pv.log_liks[y + j]);
-            if (l != r) return l < r;
+        if (const auto* scores = pv.log_liks.packed) {
+            const int cmp = scores->compare_runs(x, y, n);
+            if (cmp) return cmp < 0;
+        } else {
+            for (int64_t j = 0; j < n; ++j) {
+                const auto l = score_bits(pv.log_liks[x + j]), r = score_bits(pv.log_liks[y + j]);
+                if (l != r) return l < r;
+            }
         }
         if (ta.gdna) {
             const auto l = score_bits(pv.gdna_log_liks[a]), r = score_bits(pv.gdna_log_liks[b]);
@@ -175,10 +183,18 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
             const auto l = score_bits(pv.intergenic_log_liks[a]), r = score_bits(pv.intergenic_log_liks[b]);
             if (l != r) return l < r;
         }
-        for (int64_t j = 0; j < n; ++j) {
-            const auto l = score_bits(pv.coverage_wts[x + j]), r = score_bits(pv.coverage_wts[y + j]);
-            if (l != r) return l < r;
-            if (pv.count_cols[x + j] != pv.count_cols[y + j]) return pv.count_cols[x + j] < pv.count_cols[y + j];
+        // On two coverage plateaus the only remaining key is the
+        // unsigned byte label at each position, then the row number.
+        const auto* weights = pv.coverage_wts.packed;
+        if (n && weights && weights->all_ones(x, n) && weights->all_ones(y, n)) {
+            const int cmp = std::memcmp(pv.count_cols + x, pv.count_cols + y, n);
+            if (cmp) return cmp < 0;
+        } else {
+            for (int64_t j = 0; j < n; ++j) {
+                const auto l = score_bits(pv.coverage_wts[x + j]), r = score_bits(pv.coverage_wts[y + j]);
+                if (l != r) return l < r;
+                if (pv.count_cols[x + j] != pv.count_cols[y + j]) return pv.count_cols[x + j] < pv.count_cols[y + j];
+            }
         }
         return a < b;
     };

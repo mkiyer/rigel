@@ -39,6 +39,11 @@ class PackedColumn {
     std::vector<float> values_;
     size_t size_ = 0;
 
+    // A nonempty slice contained in one word. Align its first flag to bit zero.
+    uint64_t flags(size_t start, size_t count) const noexcept {
+        return (groups_[start / 64].mask >> (start % 64)) & (UINT64_MAX >> (64 - count));
+    }
+
     // The number of explicit values before candidate i. The sentinel
     // supports a slice ending exactly at the end of a full last group.
     size_t rank(size_t i) const noexcept {
@@ -79,6 +84,49 @@ public:
         return (mask >> (i % 64)) & 1 ? values_[rank(i)] : 1.0f;
     }
 
+    bool all_ones(size_t start, size_t n) const noexcept {
+        static_assert(!runs);
+        while (n) {
+            const size_t count = std::min(n, 64 - start % 64);
+            if (flags(start, count)) return false;
+            start += count;
+            n -= count;
+        }
+        return true;
+    }
+
+    // Lexicographic order of the original float bit patterns. After
+    // matching the first pair, visit just the positions where either row
+    // starts a run. Row boundaries need not coincide with word boundaries.
+    int compare_runs(size_t x, size_t y, size_t n) const noexcept {
+        static_assert(runs);
+        if (!n) return 0;
+        size_t a = rank(x + 1) - 1, b = rank(y + 1) - 1;
+        const auto first = score_bits(values_[a]), second = score_bits(values_[b]);
+        if (first != second) return first < second ? -1 : 1;
+        ++x;
+        ++y;
+        --n;
+        while (n) {
+            const size_t count = std::min({n, 64 - x % 64, 64 - y % 64});
+            const uint64_t left = flags(x, count), right = flags(y, count);
+            auto changes = left | right;
+            while (changes) {
+                const uint64_t bit = changes & -changes;  // earliest change in either row
+                a += (left & bit) != 0;
+                b += (right & bit) != 0;
+                const auto l = score_bits(values_[a]), r = score_bits(values_[b]);
+                if (l != r) return l < r ? -1 : 1;
+                changes &= changes - 1;
+            }
+            n -= count;
+            x += count;
+            y += count;
+        }
+        return 0;
+    }
+
+
     // Reorder whole rows without expanding their values. Both a source
     // and a destination word can end inside a row. Copy the mask up to
     // the nearer boundary. The explicit values for a row are contiguous
@@ -98,8 +146,7 @@ public:
             }
             while (n) {
                 const size_t count = std::min({n, 64 - src % 64, 64 - dst % 64});
-                const uint64_t bits = groups_[src / 64].mask >> (src % 64);
-                out.groups_[dst / 64].mask |= (bits & (UINT64_MAX >> (64 - count))) << (dst % 64);
+                out.groups_[dst / 64].mask |= flags(src, count) << (dst % 64);
                 src += count;
                 dst += count;
                 n -= count;
@@ -128,10 +175,9 @@ public:
     void copy(float* dst, size_t start, size_t n) const noexcept {
         size_t k = rank(start);
         while (n) {
-            const Group& group = groups_[start / 64];
             const size_t offset = start % 64;
             const size_t count = std::min(n, 64 - offset);
-            const uint64_t mask = group.mask >> offset;
+            const uint64_t mask = flags(start, count);
             if (mask == 0) {
                 std::fill_n(dst, count, runs ? values_[k - 1] : 1.0f);
             } else {

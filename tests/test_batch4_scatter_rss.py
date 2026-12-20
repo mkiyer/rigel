@@ -339,22 +339,27 @@ def test_packed_coverage_accepts_no_candidates():
 
 @pytest.mark.parametrize("mode", ["map", "vbem", "map-newton", "map-sparse"])
 @pytest.mark.parametrize("assignment", ["fractional", "sample"])
-@pytest.mark.parametrize("use_scores", [False, True])
-def test_packed_columns_match_dense_for_tied_rows(mode, assignment, use_scores):
+@pytest.mark.parametrize("score_width", [None, 2, 129])
+def test_packed_columns_match_dense_for_tied_rows(mode, assignment, score_width):
     from _em_harness import _make_locus_em_data
     from rigel.native import PackedCoverage, PackedLikelihoods
 
     # First use identical likelihoods so only coverage breaks the sorting
     # ties. Also exercise runs of equal scores interrupted by mismatches.
-    repeats = 193
+    # At width 129, each row crosses two word boundaries and starts
+    # one bit later than its predecessor. All coverage weights equal one.
+    use_scores = score_width is not None
+    width = score_width or 2
+    repeats = 193 if width == 2 else width * 32
     chunk = _repeated_scoring_chunk(repeats)
     chunk["frag_lengths"][:] = 80
     chunk["genomic_start"][:] = 160
-    chunk["genomic_start"].reshape(repeats, -1)[:, 2] = np.arange(repeats) % 80
+    if width == 2:
+        chunk["genomic_start"].reshape(repeats, -1)[:, 2] = np.arange(repeats) % 80
 
     if use_scores:
         chunk["t_indices"][chunk["t_indices"] == 2] = 3  # all candidates on the same strand
-        chunk["junction_mismatches"][::67] = 1
+        chunk["junction_mismatches"][::167] = 1
 
     def partition(pack):
         stream = StreamingScorer(
@@ -366,10 +371,12 @@ def test_packed_columns_match_dense_for_tied_rows(mode, assignment, use_scores):
         stream.score_chunk(chunk)
         scored = stream.finish()
         weights = scored["coverage_weights"]
-        data, loci, _ = _make_locus_em_data([[0, 1]] * (len(weights) // 2))
+        data, loci, _ = _make_locus_em_data([range(width)] * (len(weights) // width))
         data.coverage_weights = weights
         if use_scores:
             data.log_liks = scored["log_liks"]
+            # Alternate the last label to break otherwise exact ties.
+            data.count_cols[width - 1 :: 2 * width] = 1
         loci[0].unit_indices[:] = np.random.default_rng(37).permutation(data.n_units)
         part = partition_and_free(data, loci)[0]
         assert data.coverage_weights is None
@@ -379,10 +386,10 @@ def test_packed_columns_match_dense_for_tied_rows(mode, assignment, use_scores):
 
     def solve(part, consume):
         config = EMConfig(mode=mode, assignment_mode=assignment, n_threads=3, seed=17, iterations=5)
-        est = AbundanceEstimator(2, em_config=config)
+        est = AbundanceEstimator(width, em_config=config)
         result = est.run_batch_locus_em_partitioned(
             [part],
-            [np.arange(2, dtype=np.int32)],
+            [np.arange(width, dtype=np.int32)],
             np.zeros(1),
             emit_assignments=True,
             emit_class_mass=True,
@@ -397,6 +404,9 @@ def test_packed_columns_match_dense_for_tied_rows(mode, assignment, use_scores):
     dense, packed = partition(False), partition(True)
     assert packed.coverage_weights.nbytes < dense.coverage_weights.nbytes // 2
     expected = solve(dense, False)
+    if width == 129:
+        assert np.all(dense.coverage_weights == 1)
+        assert np.unique(dense.log_liks.reshape(-1, width), axis=0).shape[0] > 64
     if use_scores:
         assert np.unique(dense.log_liks).size > 1
         assert packed.log_liks.nbytes < dense.log_liks.nbytes
