@@ -206,6 +206,16 @@ Collapsed duplicates are scored at the representative gene for every tool. RSEM 
 different original gene for a dropped alias. Its retained transcript IDs must match the index's
 gene assignments. Inspect missing targets, alignment losses and signed pool errors alongside these tables.
 
+Add `--end-groups` for a second transcript score. Each tool uses the same retained index.
+Transcripts on the same reference and strand with the same intron chain link when both ends
+are within the index's end tolerance. Links are transitive. `end_group_l1` sums absolute
+errors after pooling each connected component. Singletons and truth-only IDs keep their own
+errors. `end_groups` counts components of two or more annotated transcripts,
+`end_group_transcripts` counts their members and `cross_gene_end_groups` counts components
+spanning genes. These groups describe annotation geometry. Reads can still distinguish some
+members, so report transcript L1 alongside this score. It can be used with `--transcriptome`.
+Both sensitivity analyses require summary output and leave individual gene scores unchanged.
+
 One shared isoform can affect the gene ranking even when the other isoforms differ. To test this,
 use two of the same methods and paths as above. The example assumes `run` is a fresh scratch directory.
 

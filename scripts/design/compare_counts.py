@@ -6,6 +6,7 @@ abundance.tsv. Optionally add RSEM's isoforms.results and one featureCounts gene
 Redirect stdout to a TSV per library, adding --by-gene for the underlying rows.
 Use --transcriptome with the original oriented transcript FASTA for additional sensitivity scores
 that pool identical sequences and genes with identical sets of sequences, respectively.
+Use --end-groups to pool nearby ends with identical intron chains using the same index for all tools.
 
 For one gene let E and D be the summed excess and deficit of its transcripts. Then transcript
 absolute error E + D equals gene absolute error |E - D| plus twice min(E, D). The last term
@@ -27,6 +28,8 @@ import numpy as np
 import pandas as pd
 import pysam
 
+from rigel._locking import directory_lock
+from rigel.index import TranscriptIndex
 from rigel.outputs import is_complete, shared_lock
 
 
@@ -93,18 +96,30 @@ class SequenceGroups:
     genes: pd.Series
 
 
+def _target_table(index: Path, end_groups: bool) -> pd.DataFrame:
+    """Only the optional geometry score needs the full index. Label each singleton with its own ID."""
+    columns = ["t_id", "g_id", "is_synthetic"]
+    if not end_groups:
+        return pd.read_feather(index / "transcripts.feather", columns=columns)
+    reference = TranscriptIndex.load(index)
+    targets = reference.t_df[columns].copy()
+    labels = reference.end_groups
+    names = targets["t_id"].to_numpy()
+    targets["end_group"] = np.where(labels >= 0, names[labels], names)
+    return targets
+
+
 class CountComparison:
     """A fixed transcript-to-gene map and realized truth shared by all arms for one library."""
 
-    def __init__(self, index: Path, truth: Path):
-        targets = pd.read_feather(
-            index / "transcripts.feather", columns=["t_id", "g_id", "is_synthetic"]
-        )
+    def __init__(self, index: Path, truth: Path, *, end_groups: bool = False):
+        with directory_lock(index, exclusive=False, kind="index"):
+            targets = _target_table(index, end_groups)
+            aliases = pd.read_feather(index / "transcript_aliases.feather")
         targets = targets.loc[~targets["is_synthetic"]]
         ids = _ids(targets["t_id"], "Annotated targets")
         genes = _ids(targets["g_id"], "Target genes", unique=False)
         self.targets = pd.Series(genes.array, index=ids)
-        aliases = pd.read_feather(index / "transcript_aliases.feather")
         dropped = _ids(aliases["dropped_t_id"], "Dropped aliases")
         kept = _ids(aliases["kept_t_id"], "Alias representatives", unique=False)
         if not kept.isin(ids).all() or dropped.isin(ids).any():
@@ -137,6 +152,12 @@ class CountComparison:
         extra = ~ids.isin(tid)
         self.genes = pd.concat([pd.Series(gid.array, index=tid), self.targets[extra.to_numpy()]])
         self.genes.index.name = "transcript_id"
+        self.end_groups = None
+        if end_groups:
+            # A truth-only transcript has no reference geometry and remains a singleton.
+            labels = dict(zip(ids, targets["end_group"], strict=True))
+            union = self.genes.index
+            self.end_groups = pd.Series([labels.get(t, t) for t in union], index=union)
 
     def sequence_groups(self, fasta: Path) -> SequenceGroups:
         """Use full oriented sequences. Sharing a single isoform does not make two genes identical."""
@@ -237,24 +258,33 @@ class CountComparison:
         """Keep ID-based errors beside the optional sequence-based sensitivity analysis."""
         truth, est = self._paired(estimate)
         rows = self._ledger(truth, est)
-        return _totals(rows, groups, est - truth)
+        return self._totals(rows, groups, est - truth)
 
-
-def _totals(rows: pd.DataFrame, groups: SequenceGroups | None, tx_delta: pd.Series | None) -> pd.Series:
-    result = rows.sum()
-    if groups is None:
-        return result
-    if not groups.genes.index.equals(rows.index):
-        raise ValueError("Sequence classes and count targets disagree")
-    if tx_delta is not None:
-        if not groups.transcripts.index.equals(tx_delta.index):
+    def _totals(
+        self, rows: pd.DataFrame, groups: SequenceGroups | None, tx_delta: pd.Series | None
+    ) -> pd.Series:
+        result = rows.sum()
+        if self.end_groups is not None and tx_delta is not None:
+            labels = self.end_groups
+            result["end_group_l1"] = tx_delta.groupby(labels, sort=False).sum().abs().sum()
+            members = labels.duplicated(keep=False)
+            result["end_group_transcripts"] = members.sum()
+            result["end_groups"] = labels[members].nunique()
+            n_genes = self.genes[members].groupby(labels[members], sort=False).nunique()
+            result["cross_gene_end_groups"] = (n_genes > 1).sum()
+        if groups is None:
+            return result
+        if not groups.genes.index.equals(rows.index):
             raise ValueError("Sequence classes and count targets disagree")
-        result["sequence_l1"] = tx_delta.groupby(groups.transcripts, sort=False).sum().abs().sum()
-        result["tied_transcripts"] = groups.transcripts.duplicated(keep=False).sum()
-    net = rows.estimate - rows.truth
-    result["gene_set_l1"] = net.groupby(groups.genes, sort=False).sum().abs().sum()
-    result["tied_genes"] = groups.genes.duplicated(keep=False).sum()
-    return result
+        if tx_delta is not None:
+            if not groups.transcripts.index.equals(tx_delta.index):
+                raise ValueError("Sequence classes and count targets disagree")
+            result["sequence_l1"] = tx_delta.groupby(groups.transcripts, sort=False).sum().abs().sum()
+            result["tied_transcripts"] = groups.transcripts.duplicated(keep=False).sum()
+        net = rows.estimate - rows.truth
+        result["gene_set_l1"] = net.groupby(groups.genes, sort=False).sum().abs().sum()
+        result["tied_genes"] = groups.genes.duplicated(keep=False).sum()
+        return result
 
 
 def score_table(comparison: CountComparison, tool: str, path: Path, by_gene: bool, groups=None) -> pd.DataFrame:
@@ -277,7 +307,7 @@ def score_table(comparison: CountComparison, tool: str, path: Path, by_gene: boo
         ledger["transcript_gain_over_zero"] = ledger.truth - ledger.transcript_l1
     if by_gene:
         return ledger.reset_index()
-    return _totals(ledger, groups, tx_delta).to_frame().T
+    return comparison._totals(ledger, groups, tx_delta).to_frame().T
 
 
 def main() -> None:
@@ -293,8 +323,13 @@ def main() -> None:
     detail.add_argument(
         "--transcriptome", type=Path, help="include sensitivity scores on the full transcript FASTA"
     )
+    parser.add_argument(
+        "--end-groups", action="store_true", help="also score index-defined near-end groups"
+    )
     args = parser.parse_args()
-    comparison = CountComparison(args.index, args.truth)
+    if args.by_gene and args.end_groups:
+        parser.error("--end-groups can span genes and cannot be used with --by-gene")
+    comparison = CountComparison(args.index, args.truth, end_groups=args.end_groups)
     groups = comparison.sequence_groups(args.transcriptome) if args.transcriptome else None
     frames = []
     for tool in ("rigel", "salmon", "kallisto", "rsem", "featurecounts"):

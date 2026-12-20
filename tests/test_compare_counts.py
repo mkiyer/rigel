@@ -250,3 +250,136 @@ def test_rsem_duplicate_across_genes_maps_to_simulated_representative(library, t
     )
     with pytest.raises(ValueError, match="disagree about a gene"):
         compare.score_table(library, "rsem", path, True)
+
+
+@pytest.fixture()
+def end_library(tmp_path):
+    from _index_builder import write_fasta
+    from rigel.index import TranscriptIndex
+
+    # a and NA are 24 bases apart, connected only through b. y is 13 bases beyond NA.
+    records = []
+    for name, gene, start, strand in (
+        ("a", "g", 100, "+"),
+        ("z", "g", 100, "+"),
+        ("b", "g", 112, "+"),
+        ("NA", "silent", 124, "+"),
+        ("x", "opp", 124, "-"),
+        ("y", "silent", 137, "+"),
+    ):
+        exons = [(start, 400)] if name == "x" else [(start, 200), (301, 400)]
+        for lo, hi in exons:
+            records.append(
+                f"chr1\ttest\texon\t{lo}\t{hi}\t.\t{strand}\t.\t"
+                f'gene_id "{gene}"; transcript_id "{name}"; gene_name "{gene}"; gene_type "lncRNA";'
+            )
+    gtf = tmp_path / "test.gtf"
+    gtf.write_text("\n".join(records) + "\n")
+    fasta = write_fasta(tmp_path / "genome.fa", {"chr1": 1000})
+    TranscriptIndex.build(
+        fasta,
+        gtf,
+        tmp_path / "index",
+        write_tsv=False,
+        collapse_duplicate_transcripts=True,
+        end_tolerance=12,
+    )
+    (tmp_path / "truth_summary.json").write_text(json.dumps({"origin_counts": {"annotated": 16}}))
+    (tmp_path / "truth_abundances.tsv").write_text(
+        "transcript_id\tgene_id\tobserved_annotated_fragments\n"
+        "x\topp\t1\nshadow\tmissing\t3\nb\tg\t4\na\tg\t8\n"
+    )
+    (tmp_path / "sequences.fa").write_text(">a\nA\n>z\nA\n>b\nC\n>NA\nG\n>x\nT\n>y\nAA\n")
+    return tmp_path / "index"
+
+
+def test_end_groups_keep_unindexed_truth_and_do_not_depend_on_estimated_counts(
+    end_library, tmp_path
+):
+    estimate = pd.DataFrame({"transcript_id": ["NA", "z", "b"], "count": [7, 1, 4]})
+    plain = compare.CountComparison(end_library, tmp_path).totals(estimate)
+    grouped = compare.CountComparison(end_library, tmp_path, end_groups=True)
+    scores = grouped.totals(estimate, grouped.sequence_groups(tmp_path / "sequences.fa"))
+    pd.testing.assert_series_equal(scores.loc[plain.index], plain)
+    assert "end_group_l1" not in plain
+    assert scores.transcript_l1 == scores.gene_l1 == scores.sequence_l1 == 18
+    assert scores.end_group_l1 == 4  # x and the missing shadow
+    assert scores.end_groups == scores.cross_gene_end_groups == 1
+    assert scores.end_group_transcripts == 3
+    # The opposite strand cannot absorb the excess in this group.
+    second = grouped.totals(estimate.assign(count=[8, 1, 4]))
+    assert second.end_group_l1 == 5
+
+
+def test_no_nearby_ends_retains_every_error(mini_index, tmp_path):
+    from pathlib import Path
+
+    (tmp_path / "truth_summary.json").write_text(json.dumps({"origin_counts": {"annotated": 12}}))
+    (tmp_path / "truth_abundances.tsv").write_text(
+        "transcript_id\tgene_id\tobserved_annotated_fragments\nt1\tg1\t12\n"
+    )
+    comparison = compare.CountComparison(Path(mini_index.index_dir), tmp_path, end_groups=True)
+    scores = comparison.totals(pd.DataFrame({"transcript_id": ["t2"], "count": [12]}))
+    assert scores.end_group_l1 == scores.transcript_l1 == 24
+    assert scores.gene_l1 == 0
+    assert scores.end_group_transcripts == scores.end_groups == scores.cross_gene_end_groups == 0
+
+
+def test_end_group_comparison_cli(end_library, tmp_path, monkeypatch, capsys):
+    import io
+    import sys
+
+    (tmp_path / "summary.json").write_text("{}")
+    pd.DataFrame(
+        {"transcript_id": ["a", "b", "NA"], "gene_id": ["g", "g", "silent"], "count": [1, 4, 7]}
+    ).to_feather(tmp_path / "quant.feather")
+    (tmp_path / "salmon").write_text("Name\tNumReads\nNA\t7\na\t1\nb\t4\n")
+    (tmp_path / "kallisto").write_text("target_id\test_counts\nb\t4\nNA\t7\nz\t1\n")
+    (tmp_path / "rsem").write_text(
+        "transcript_id\tgene_id\texpected_count\na\tg\t1\nb\tg\t4\nNA\tsilent\t7\n"
+    )
+    (tmp_path / "fc").write_text("gene_id\tcount\ng\t5\nsilent\t7\n")
+    paths = dict(
+        index=end_library,
+        truth=tmp_path,
+        rigel=tmp_path,
+        featurecounts=tmp_path / "fc",
+        salmon=tmp_path / "salmon",
+        kallisto=tmp_path / "kallisto",
+        rsem=tmp_path / "rsem",
+    )
+    args = ["compare_counts", "--end-groups"]
+    for key, path in paths.items():
+        args.extend(["--" + key, str(path)])
+    monkeypatch.setattr(sys, "argv", [*args, "--transcriptome", str(tmp_path / "sequences.fa")])
+    compare.main()
+    result = pd.read_csv(io.StringIO(capsys.readouterr().out), sep="\t").set_index("tool")
+    assert result.index.tolist() == ["rigel", "salmon", "kallisto", "rsem", "featurecounts"]
+    assert result.gene_l1.eq(18).all()
+    for name in ("end_group_l1", "end_groups", "cross_gene_end_groups", "end_group_transcripts"):
+        assert pd.isna(result.loc["featurecounts", name])
+    tx = result.drop(index="featurecounts")
+    assert tx.end_group_l1.eq(4).all() and tx.sequence_l1.eq(18).all()
+    monkeypatch.setattr(sys, "argv", [*args, "--by-gene"])
+    with pytest.raises(SystemExit) as error:
+        compare.main()
+    assert error.value.code == 2
+    assert "--by-gene" in capsys.readouterr().err
+
+
+def test_comparison_keeps_target_and_alias_reads_under_one_lock(library, tmp_path, monkeypatch):
+    from rigel._locking import LockError, directory_lock
+
+    original = pd.read_feather
+    reads = []
+
+    def read(path, **kwargs):
+        reads.append(path.name)
+        with pytest.raises(LockError, match="locked"):
+            with directory_lock(tmp_path, exclusive=True, kind="index"):
+                pytest.fail("lost reader lock")
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(pd, "read_feather", read)
+    compare.CountComparison(tmp_path, tmp_path)
+    assert reads == ["transcripts.feather", "transcript_aliases.feather"]
