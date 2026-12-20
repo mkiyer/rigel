@@ -383,3 +383,109 @@ def test_comparison_keeps_target_and_alias_reads_under_one_lock(library, tmp_pat
     monkeypatch.setattr(pd, "read_feather", read)
     compare.CountComparison(tmp_path, tmp_path)
     assert reads == ["transcripts.feather", "transcript_aliases.feather"]
+
+
+def test_split_contrast_checks_both_orders_and_keeps_truth_only_labels(library):
+    from compare_splits import compare
+
+    # 9:3 at total 12 changes to 6:12 at total 18. Truth is 8:4.
+    before = pd.DataFrame({"transcript_id": ["b", "alias", "a", "NA"], "count": [3, 2, 7, 1]})
+    after = pd.DataFrame({"transcript_id": ["a", "b"], "count": [6, 12]})
+    a = compare(library, before, after)
+    assert set(a.index) == {"g", "silent", "missing", "n"}
+    assert a.index.name == "gene_id"
+    g = a.loc["g"]
+    assert (g.truth, g.before, g.after, g.movement) == (12, 12, 18, 12)
+    assert (g.transcript_l1_before, g.transcript_l1_after) == (2, 10)
+    assert (g.gene_l1_before, g.gene_l1_after) == (0, 6)
+    # Changing the split first yields 4:8 (error 8), changing the total
+    # first yields 13.5:4.5 (error 6). The two paths each add 8.
+    assert (g.split_first, g.mass_last) == (6, 2)
+    assert (g.mass_first, g.split_last) == (4, 4)
+    assert (g.split_effect, g.mass_effect, g.interaction) == (5, 3, -2)
+    assert a.loc["missing", "transcript_l1_after"] == 3
+    assert a.loc["missing", "movement"] == 0
+    assert a.loc["silent", "mass_effect"] == -1
+    assert a.loc["silent", "split_effect"] == 0
+    assert a.loc["n"].eq(0).all()
+    for data, suffix in [(before, "before"), (after, "after")]:
+        old = library.by_gene(data)
+        for field in ["gene_l1", "transcript_l1"]:
+            np.testing.assert_allclose(a[f"{field}_{suffix}"], old.loc[a.index, field])
+    b = compare(library, after, before)
+    for one, two in [
+        ("split_first", "split_last"),
+        ("mass_last", "mass_first"),
+        ("split_effect", "split_effect"),
+        ("mass_effect", "mass_effect"),
+    ]:
+        np.testing.assert_allclose(a[one], -b[two])
+    assert a.interaction.equals(b.interaction)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_missing_or_unchanged_split_has_no_attributed_effect(library, reverse):
+    from compare_splits import compare
+
+    measured = pd.DataFrame({"transcript_id": ["b", "a"], "count": [3.3, 7.9]})
+    for other in (measured.iloc[:0], measured.copy()):
+        endpoints = (other, measured) if reverse else (measured, other)
+        result = compare(library, *endpoints)
+        assert np.isfinite(result.to_numpy()).all()
+        for field in ["split_first", "split_last", "split_effect", "interaction"]:
+            assert result[field].eq(0).all()
+        delta = result.transcript_l1_after - result.transcript_l1_before
+        np.testing.assert_allclose(delta, result.mass_effect)
+
+
+def test_split_contrast_keeps_cancelling_transcript_errors(library):
+    from compare_splits import compare
+
+    old = pd.DataFrame({"transcript_id": ["a", "b"], "count": [8, 4]})
+    new = pd.DataFrame({"transcript_id": ["a"], "count": [12]})
+    result = compare(library, old, new)
+    assert result.mass_effect.eq(0).all()
+    assert result.split_effect.sum() == 8
+    assert result.gene_l1_after.equals(result.gene_l1_before)
+    for invalid in [pd.concat([new, new], ignore_index=True), new.assign(count=np.inf)]:
+        for a, b in [(old, invalid), (invalid, old)]:
+            with pytest.raises(ValueError):
+                compare(library, a, b)
+
+
+def test_split_contrast_cli(tmp_path, library, capsys, monkeypatch):
+    import io
+    import sys
+
+    from compare_splits import main
+
+    old = tmp_path / "quant.sf"
+    old.write_text("Name\tNumReads\na\t9\nb\t3\n")
+    new = tmp_path / "abundance.tsv"
+    new.write_text("target_id\test_counts\nb\t12\na\t6\n")
+    args = [
+        "compare_splits",
+        "--index",
+        str(tmp_path),
+        "--truth",
+        str(tmp_path),
+        "--before",
+        "salmon",
+        str(old),
+        "--after",
+        "kallisto",
+        str(new),
+    ]
+    monkeypatch.setattr(sys, "argv", args)
+    main()
+    result = pd.read_csv(io.StringIO(capsys.readouterr().out), sep="\t").set_index("gene_id")
+    assert result.loc["g", "split_effect"] == 5
+    assert result.loc["missing", "truth"] == 3
+    for i in [6, 9]:
+        bad = args.copy()
+        bad[i] = "featurecounts"
+        monkeypatch.setattr(sys, "argv", bad)
+        with pytest.raises(SystemExit) as error:
+            main()
+        assert error.value.code == 2
+        assert "featurecounts" in capsys.readouterr().err

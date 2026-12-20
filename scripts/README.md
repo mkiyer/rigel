@@ -216,6 +216,29 @@ spanning genes. These groups describe annotation geometry. Reads can still disti
 members, so report transcript L1 alongside this score. It can be used with `--transcriptome`.
 Both sensitivity analyses require summary output and leave individual gene scores unchanged.
 
+To trace a change in transcript error, choose two estimates of the same simulated library.
+Check read-set and reference digests before pairing them. Count tables alone cannot establish
+that the inputs match. Either side accepts `rigel`, `salmon`, `kallisto` or `rsem` with the
+corresponding path above. Two versions of one tool work as well.
+
+```bash
+python scripts/design/compare_splits.py --index "$index" --truth "$truth" \
+    --before rigel "$run/control" --after rigel "$run/trial" > "$run/splits.tsv"
+```
+
+For each gene, `movement` sums absolute count changes over transcripts. The two effects add
+to the change in transcript L1 error. A positive effect means more error.
+
+- `split_effect` changes the isoform proportions at a fixed gene total.
+- `mass_effect` changes the gene total at fixed proportions. This can differ from the
+  change in gene L1 because individual transcript errors can cancel.
+- Each effect averages the change when made first and when made last. `interaction`
+  is `split_last - split_first`. A large interaction means the order matters.
+
+When just one estimate gives a gene positive mass, both orders use that estimate's proportions.
+These arithmetic substitutions can imply infeasible read assignments. Check candidate support
+and per-read source probabilities before interpreting a change.
+
 One shared isoform can affect the gene ranking even when the other isoforms differ. To test this,
 use two of the same methods and paths as above. The example assumes `run` is a fresh scratch directory.
 
