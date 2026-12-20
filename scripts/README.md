@@ -174,6 +174,37 @@ The receipt counts records that moved within their own template by position, inc
 identical copies. Keep quantification settings fixed and use `--check-output` to compare each run
 to the original. These are repeated measurements of one library.
 
+## Does the solver depend on the unit of length?
+
+For a direct numerical check, run a name-collated BAM through the default scanner
+and calibration, then solve **the same scored candidates** five times.
+
+```bash
+python scripts/design/length_stability.py --index "$index" --bam "$bam" \
+    --mode vbem --iterations 1000 --threads 1 --max-span 1 > "$run/lengths.json"
+```
+
+The probe multiplies all annotated, nascent and gDNA EM lengths by the same
+factor and divides the intergenic rate by it. Each fixed-state candidate weight
+changes by a common factor, which cancels in the posterior. The factors are
+1, 1 ± 10⁻¹², ½ and 2. The last two change only the exponent for normal binary
+values. Fractional assignment avoids counting a posterior draw as a solver change.
+
+Each fit reports movement from the first fit. Each span is the full range across
+all five fits on one label. Read the maximum, the sum of ranges and the number
+at least one fragment wide separately for annotated transcripts, genes, nascent
+spans, locus gDNA and total intergenic EM mass. A sum of ranges can involve
+different endpoints on different labels. Use the stop counts and the number of
+loci that changed stop or update count to distinguish a small spread from evidence
+of convergence. A stable fit can still miss the true expression split.
+
+The command writes the report before exiting with status 1 if any range exceeds
+`--max-span`. Omit that option to measure without a threshold. A run without EM
+units cannot establish stability and exits with status 2. Repeat with
+`--iterations 10000` or another solver in a separate output file. Allow memory
+for retained coverage weights and the extra fit. Use a fresh process per BAM
+and record the input and build hashes alongside the JSON.
+
 ## Comparing tools on simulated FASTQs
 
 Some tools learn adapter sequences or insert lengths from the first reads. Simulated reads can be grouped
