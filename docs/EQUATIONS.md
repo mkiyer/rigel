@@ -544,9 +544,17 @@ none (issue #31). At `w_i = raw[i]`, `out[i] = 0` is absorbing: no prior revives
 with no warm-start evidence, while a flat `P/n` (`P` a fragment count) would lift every component past VBEM's
 activation point, reviving every shadow span.
 
-### 9b.2 The prior cancels exactly under MAP; under VBEM the digamma residual is left
+### 9b.2 Cancellation of the grouped RNA prior under MAP
 
-Under MAP `θ_i ∝ α_i` and `c = 1 + P/R` divides out of every within-RNA ratio. Under VBEM `θ_i ∝ exp ψ(α_i)`,
+Under MAP `θ_i ∝ α_i`. When the RNA prior is shared in proportion to the evidence,
+`c = 1 + P/R` divides out of every within-RNA ratio. With no locus gDNA candidate
+the prior contributes `P log 1 = 0`. Remove it before assigning a starting vote to
+a viable transcript with zero coverage. Multiplying only the positive votes by
+`c` would otherwise change their ratio to this starting vote. If the sum of
+explicit RNA weights exceeds `EM_LOG_EPSILON`, those weights determine the
+allocation of the prior instead.
+
+Under VBEM `θ_i ∝ exp ψ(α_i)`,
 
     ψ(c α_i) − ψ(α_i) = log c + (1 − 1/c)/(2 α_i) + O(α_i^{−2})
 
@@ -1210,6 +1218,14 @@ buffer (`floor_prov`) reused across directions:
 `TestWholeCounts`. In one locus fragment `u` has candidates `C_u` with posteriors `p_uc > 0`; `n_c = Σ_u p_uc`,
 `Σ_c n_c = m`. An ASSIGNMENT `z` sends each fragment to one candidate, with counts `N_c`.
 
+For the EM assignments the count table and the confidence statistic use separate
+reductions. In fractional mode a transcript receives `Σ p` counts. In sample mode it receives one
+count for each assigned fragment. In either mode the posterior mean is `Σ p² / Σ p` over
+the contributing fragments, using only the final winners in sample mode. A zero
+denominator leaves the mean undefined. Use compensated sums for each fractional
+column, both confidence sums and each pool. Combine locus gDNA and intergenic
+totals in locus order with separate corrections. This changes no draw or repair.
+
 **13.1 A rounding is always reachable.** In the network source → fragment (exactly 1) → candidate (0 to 1) → component
 (`⌊n_c⌋` to `⌈n_c⌉`) → sink the posterior matrix is a feasible flow; every bound is an integer and a network matrix is
 totally unimodular, so an integral flow exists: every `N_c ∈ {⌊n_c⌋, ⌈n_c⌉}`, the total exact.
@@ -1365,7 +1381,7 @@ no landscape, the intergenic regions' gDNA count over their contained support
 (`test_the_em_reaches_the_reference_fixed_point`).
 
 **15.4 Experimental nonnegative MAP fit** (`--em-mode map-newton`, `em_map.h`, `em_newton.h`,
-`em_gap.h` and `em_alias.h`). Write `x = M θ` and `z_u = a_u·x + b_u`, where `a` includes the inverse effective lengths and
+`em_eliminate.h`, `em_gap.h` and `em_alias.h`). Write `x = M θ` and `z_u = a_u·x + b_u`, where `a` includes the inverse effective lengths and
 `b` includes the intergenic rate. Use `w_u` for the number of copies of each likelihood row, `d_i` for
 deterministic counts, and `R` for the RNA components. On the support with finite evidence the objective is
 
@@ -1480,6 +1496,28 @@ total step. This keeps the rank-one correction from making the local factorizati
 Use blocks of up to 64 coordinates, prioritizing neighbors which contribute at least 1/64
 of a wide row's RNA coefficient sum. A single block can grow to 256 while regrouping the
 largest rate changes and scaled residuals. The partition guides the search only.
+
+**Sparse connections between blocks.** A chain of ambiguous pairs can carry the
+information from a few direct observations across many blocks. After 16 iterations
+a fit with more than one block can propose a joint step. With `n` rate coordinates
+and class widths `k`, require `k ≤ 5` and `Σ k(k−1)/2 ≤ 4n` over the classes.
+Form the negative Hessian `H` of the data and component terms on the free coordinates.
+For pooled RNA with total rate `R`, set `u_i = √P_R / R` for RNA and zero elsewhere.
+The extra curvature is `u uᵀ`. Eliminate the rate coordinates before the last variable
+in the augmented system
+
+    [ H   u ] [ d ]   [ ∇F ]
+    [ uᵀ −1 ] [ t ] = [  0 ].
+
+This gives `t = uᵀd` without forming every RNA pair. Scale the diagonal contributions
+by `1 + 8ε` for double-precision machine epsilon `ε`. For the all-ones vector `e`,
+the proposal omits the rank-one term `−(P/M²) eeᵀ` in `−∇²F`. These approximations
+affect only the direction. At each pivot choose the smallest remaining degree, then
+the smallest coordinate index. Limit the sum of squared degrees to `256n` per
+solve. Clamp violations to their lower bounds and allow one further solve with
+those coordinates fixed. A failed pivot, an exhausted budget or a rejected
+direction returns control to the block solver. Neither method partitions the objective
+or changes the shared gDNA rate.
 
 Before searching along a proposed step in a wide locus, limit withdrawals on rows that
 would lose more than 70% of their likelihood. Reducing a withdrawal can only improve other

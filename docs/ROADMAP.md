@@ -299,6 +299,8 @@ and index safety, deterministic parallel accumulation, native concurrency, diagn
 benchmarking. Check the six non-timing tables against a one-thread 0.8.3 control at fixed BAM order
 and seed. See `TESTING.md` §0. Install each candidate in a separate environment and rebuild its caches.
 
+The patch and development builds both passed the Linux checkout suite with GCC and Clang. Recheck on Apple Silicon.
+
 ### 0.9.0 development
 
 The development line revises splice detection and long-fragment scoring, sums scan weights
@@ -311,11 +313,32 @@ bounds. A certified fit can still give an inaccurate split between nearly identi
 transcripts. Check the per-transcript error, group totals, gene error and RNA and DNA
 pools separately. Include both assignment modes in the stability checks. See `TESTING.md` §0.
 
+An 8,192-transcript cycle with just one direct observation exposed slow transfer of evidence
+between solver blocks. The Newton modes can now take a joint step with bounded sparse
+elimination. The solver checks the full objective before accepting each step.
+Remove the direct observation and different allocations can attain the same optimum.
+
+A separate paired-end stress test uses 480 pairs of human transcripts that differ by 1–20
+bases at one end. Each pair visits five mixtures on the same underlying draws. For 123 pairs,
+every read string was identical across all five mixtures, including both pure cases. The
+1,000-iteration VBEM fit at `1f038ab9` improved the aggregate transcript error
+over 10,000 iterations of 0.8.3, but worsened it when only the shorter transcript was
+expressed. Retain both pure cases as separate checks before claiming an improvement.
+The example uses simulated uniform starts and does not measure how often this happens
+in human samples.
+
 Evaluate the experimental robust capture test on real and simulated focal amplifications,
 including uncaptured controls. Score real-read DNA titrations against exact RNA-only
 twins. Compare every tool on the same reference within each arm, with identical inputs
 and alignment settings wherever shared. Treat the titration as a test of drift. Only
 the added DNA has a known origin.
+
+In the 10-million-pair stranded simulation at 0.3% DNA, turning on the capture reader reduced
+absolute gene error by 84,139 fragments and added 641,967 to transcript error with
+the VBEM implementation at `b1a89a95`. CACNA1I accounted for 117,585 of the increase. At 1% DNA, total transcript error fell
+by 60,329 but MTMR3 increased by 67,299. These are paired comparisons on the same captured
+reads with the capture adjustment disabled as the control. Recheck the entire dose range and
+the allocation within each gene before attributing the effect to one calibration message.
 
 ### Additional calibration experiments
 

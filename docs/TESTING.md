@@ -166,6 +166,17 @@ A green preflight verifies dependencies and cache identity. It does not score th
   For VBEM compare stopping reasons and a longer iteration budget. For experimental MAP,
   report uncertified fits, objective gaps and any pruning separately. A small objective
   gap gives no bound on count error. Compare the matched controls with and without capture.
+  Include a locus with viable transcripts that have no starting votes. In MAP with
+  no gDNA candidate, varying a pooled RNA prior alone must preserve the fit. Positive
+  component weights must still change an ambiguous split.
+* **Large loci.** Compare a chain of ambiguous pairs with a known split to one
+  without a unique split. Move the links across solver blocks, include a pooled
+  RNA prior and check the full objective gap. Exercise both sides of the sparse
+  work limit. For long repeated fractional assignments, verify the class mass,
+  individual count columns and posterior means against independently summed
+  probabilities. Compare the pool totals with the locus-order reduction at one
+  and eight threads. See `test_em_map_fit.py`, `test_em_class_mass.py` and
+  `test_scan_order_independence.py` under `tests/`.
 * **Other tools.** Shuffle paired FASTQs together and mask simulated source labels.
   Reuse these exact reads and the same transcript models for each method. Report the
   alignment and quantification costs separately and together, and keep tool-specific

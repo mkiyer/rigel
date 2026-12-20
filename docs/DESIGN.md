@@ -1070,6 +1070,16 @@ free clip would read it as a false tie (issue #140).
   charge the accepted set of removals against the full fit, with protected groups and a work limit.
   See `EQUATIONS.md` §§15.4–15.5 for the bounds and `MANUAL.md` for interpreting the statuses.
   A certificate concerns the specified objective. Neither uniqueness nor a low count error follows.
+- **Linked transcripts.** Weak links can connect many otherwise small groups. Both
+  experimental Newton modes can solve for a joint direction across blocks when each
+  class is narrow and the graph is sparse. They bound the work of elimination and
+  fall back to block steps when new connections make it expensive. The full locus
+  still shares one gDNA rate. Each proposal faces the same likelihood check.
+- **Assigned mass.** Sum each fractional count column and both posterior statistics
+  with a separate rounding correction for each local transcript. Sum the RNA, gDNA
+  and intergenic assignments separately. Combine the gDNA and intergenic totals in
+  locus order after the workers finish. The extra storage scales with the number
+  of local transcripts. Sampled counts still use integer increments.
 - **A locus is solved the same at every thread count and lane width.** A locus holding a thread's fair share of the
   work runs its E-step, its weights, its assignment's posteriors and its repair's layering on every thread, and the
   E-step's lane kernel computes two columns at once, or four where the processor has AVX2. No sum changes order: a

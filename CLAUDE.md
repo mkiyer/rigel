@@ -82,10 +82,10 @@ number moves except which fragments the sampled repair moves.
 - the crash fix of issue #111 and cleanup of issues #116, #80, #81.
 
 Bar 1's stranded capture-ON 5 % row ships stated at **`9.70 %`** (`(84,231 − 35,709) / 500,004`, issue #91). Bar 5 holds
-on **24 / 24** genome-wide core rows against `v0.7.1` on both genes and transcripts. Primary `r2`-first per-stratum
-scores, separate `since-0.8.2` tables, real-library protocol cohorts (`K562`, `cfRNA`, `VCaP`), and the **0.8.4 queue**
-(relaxed dispersion floor `φ_c ≥ φ_bg · ρ_bg / ρ_c`, tilt-atom presence prior, `0 < k < 1` readout refinement, CNV local
-background `#132`, and `_index_lock` regular-file NFS upgrade) are in `docs/ROADMAP.md` and `docs/MANUAL.md`.
+on **24 / 24** genome-wide core rows against `v0.7.1` on both genes and transcripts. See `docs/ROADMAP.md`
+and `docs/MANUAL.md` for the original comparisons. The 0.8.4 candidate keeps the model fixed.
+The calibration experiments belong to 0.9 development. See the issue tracker for open problems and
+`docs/TESTING.md` for the experimental controls.
 
 An accuracy number is reported in fragments, never as a percent of a previous version: each pool's signed error, then
 gene absolute error, then transcript absolute error (the owner, 2026-12-10; `docs/SUCCESS.md`). The assessment and the
@@ -194,9 +194,10 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-**The development checkout passed 6,063 tests with zero failures and zero skips** at `1f038ab9`.
-The 0.8.4 candidate passed 5,608 at `37a078dc`. Both ran on x86-64 Linux with GCC and Clang,
-using `-W error` on Armis2 on 2026-12-19.
+On Armis2, GCC and Clang each passed the full checkout suite with `-W error` and no skips.
+On 2026-12-20 UTC the 0.8.4 candidate at `d984499e` passed 5,627 tests per compiler.
+The 0.9 development checkout at `a3d4a559` passed 6,100 per compiler.
+Both lines still require native Apple Silicon validation.
 At the 0.8.3 release Ubuntu CI observed 5,332 passed, 0 failed, 0 skipped (2026-12-15).
 **On Apple Silicon the last recorded release run was 5,186 passed, 0 failed, 74 skipped, 5,260 collected**
 (full suite, 2026-12-15). The E-step's lane kernel exists only on x86,

@@ -14,7 +14,7 @@ The two candidate lines are local. A change here does not close its upstream iss
    Include a second host in the interruption test. Exercise the native concurrency changes
    and capture mutation tests (#143) before accepting any count comparison. Keep the patch
    on index format 14, summary schema 12 and the existing model. Linux passed the clean
-   checkout tests. Native Apple Silicon validation remains open.
+   checkout tests. Recheck both candidates on Apple Silicon.
 2. **Resolve the transcript decision before changing the default estimator.** The 0.9
    development code prevents revival of a lost component (#147), bounds accelerated steps,
    accumulates scan weights exactly and solves canonically (#34). The optional MAP modes
@@ -23,7 +23,9 @@ The two candidate lines are local. A change here does not close its upstream iss
    panel at 5% DNA the Newton candidate stayed inside the provisional *gene* regression
    margin. Its transcript error still exceeded the release across the full panel even
    under the most favorable relabeling of identical sequences. Keep VBEM as the default.
-   Review end differences independently of exact copies (#87).
+   Review end differences independently of exact copies (#87). In a near-end replay,
+   the development VBEM fit improved the 50% mixture but worsened the pure short
+   case against 10,000 iterations of 0.8.3. A pooled score can conceal either.
 3. **Keep reference choice separate from changes to the estimator.** The real-read E5
    pilot (#122, #12) uses the same pairs under frozen GENCODE 50, mature sense 18S and
    28S, and the latter with sense 45S. It excludes antisense 45S. Keep 7SL separate.
@@ -78,14 +80,14 @@ independent mathematical review before changing defaults.
 | [146](https://github.com/mkiyer/rigel/issues/146) | Is gate evidence concentrated on a few short, high-expression exons? Hold them out of fitting only, keep their truth in scoring and include a true sparse panel. |
 | [147](https://github.com/mkiyer/rigel/issues/147) | Hold the solver input fixed. Trace a single component from two ordinary updates through extrapolation and stabilization. Compare strict residuals with a long ordinary solve and perturb one proposal at a time. Protect cases where suppression worsens transcript error. |
 | [86](https://github.com/mkiyer/rigel/issues/86) | Can evidence-based removal reduce unsupported isoform mass? Start with a fixed MAP comparison and test expressed low-abundance and true-zero isoforms separately. |
-| [135](https://github.com/mkiyer/rigel/issues/135) | Repeat on the released code before changing MTMR3. Perturb one directional input at a time, check the opposite face, and compare local DNA calibration with MTMR3 and CACNA1I transcript errors over adjacent doses. |
+| [135](https://github.com/mkiyer/rigel/issues/135) | Masking the incoming negative-strand level raised MTMR3 transcript error on the released code. Preserve the opposite-face control. Track CACNA1I separately at 0.3% and 0.5% DNA. Check that an intervention cannot move any fragment outside its gene or its candidate set. |
 | [118](https://github.com/mkiyer/rigel/issues/118) | How sparse can probes be before the new reader misses true capture? Sweep panel coverage and gDNA independently with an uncaptured twin. Recheck the residual after the reader replacement. |
 | [119](https://github.com/mkiyer/rigel/issues/119) | Do short unobserved exons depress the junction cap? Compare known probe support, missing support and an explicit measured-neutral control. |
 | [89](https://github.com/mkiyer/rigel/issues/89) | How much nascent mass reaches annotated genes in low-DNA capture? Track source-resolved assignments and gene inflation. Nascent share remains a stress test. |
 | [10](https://github.com/mkiyer/rigel/issues/10) | Does repeat mapping remove the true DNA placement? Compare oracle, STAR with one and many reported loci, and a matched masked reference. Distinguish missing, wrong-only and retained-origin cases. |
 | [120](https://github.com/mkiyer/rigel/issues/120) | What does a short anchor tell calibration? Compare equivalent CIGARs on each side of the homology limit and inspect the exon–intron booking. |
 | [78](https://github.com/mkiyer/rigel/issues/78) | Does one gDNA rate bias a fused locus? Log errors by component before and after a controlled bridge and a local-rate substitution. |
-| [79](https://github.com/mkiyer/rigel/issues/79) | Can the solver handle a locus containing most of a library? Sweep bridge multiplicity and record memory, residuals and error at equal compute. |
+| [79](https://github.com/mkiyer/rigel/issues/79) | Can the solver handle a locus containing most of a library? Check a sparse chain and an unanchored cycle beside wide fused loci. Sweep bridge multiplicity and record memory, residuals and error at equal compute. |
 | [39](https://github.com/mkiyer/rigel/issues/39) | Does the released memory work hold at depth? Measure resident memory, spill, I/O and stage times over nested depths, threads and a constrained memory budget. |
 | [37](https://github.com/mkiyer/rigel/issues/37) | Do optional diagnostics defeat the memory bound? Compare disabled, enabled and streaming summaries on the same deep input. |
 
@@ -126,7 +128,7 @@ independent mathematical review before changing defaults.
 
 | Issue | Disposition |
 |---|---|
-| [148](https://github.com/mkiyer/rigel/issues/148) | Split the audit. Reproduce concurrent log-gamma calls and numerical edge cases first, then handle unsupported system calls, durability and the equation correction independently. |
+| [148](https://github.com/mkiyer/rigel/issues/148) | Keep the concurrent log-gamma reproducer, fault tests for unsupported file operations and the equation check separate. Reconcile the remaining audit points against each release line. |
 | [80](https://github.com/mkiyer/rigel/issues/80) | Reproduce remaining items after the release fixes. Exercise the feasible-start law on long fragments and missing strand tags on multi-hit pairs. |
 | [88](https://github.com/mkiyer/rigel/issues/88) | Audit format cleanup against schema 12 and preserve explicit migration errors. |
 | [133](https://github.com/mkiyer/rigel/issues/133) | Reconcile completed reader cleanup against the remaining list. Preserve the one-sided slope test. |

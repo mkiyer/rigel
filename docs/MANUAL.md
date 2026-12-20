@@ -586,6 +586,12 @@ synthetic nascent spans are rows of `nascent_quant`.
 | `tpm_total_rna` | TPM over all RNA, annotated transcripts and nascent spans together; comparable to `tpm_total_rna` in `nascent_quant` |
 | `posterior_mean` | The EM's mean posterior for the transcript, Σp²/Σp over the fragments the EM weighed it for, p each fragment's posterior there (under `--assignment-mode sample` the fragments drawn to it). `NaN` (an empty field in the TSV) where the EM assigned it nothing: its fragments were all deterministic, it had none, or the EM gave it none |
 
+Rigel uses compensated sums for fractional counts and for both terms of
+`posterior_mean`. When checking a deep library, sum the full-precision columns
+with `math.fsum` before comparing totals. The summary rounds counts for display.
+Compare the sum of per-locus `count_gdna` to `quantification.count_gdna_em`.
+The summary’s `count_gdna` also includes the intergenic assignments.
+
 See [identical transcript sequences](#identical-transcript-sequences) for optional sequence groups.
 
 ### gene_quant.feather / gene_quant.tsv
@@ -1415,7 +1421,10 @@ gDNA was called RNA, against 1.4 % when every read sat at its true place.
 **One locus can hold most of an aligned library** ([issue #78](https://github.com/mkiyer/rigel/issues/78)). On
 STAR's alignments, multimapping reads link loci into one that held 61–78 % of a library's fragments. The EM reads one
 gDNA rate per locus, so inside that locus calibration's local gDNA estimates enter only through their sum. That
-locus is also the one that most often reaches the iteration cap. What this costs has not been measured.
+locus is also the one that most often reaches the iteration cap in these runs. The experimental
+Newton modes can propagate information across linked groups in one step when the graph is sparse.
+They still fit one gDNA rate. Use `map_stop_reason` to check convergence. The accuracy cost of
+pooling regions with different local gDNA rates remains uncertain.
 
 **The capture fit adds to calibration's time** ([issue #118](https://github.com/mkiyer/rigel/issues/118),
 [issue #134](https://github.com/mkiyer/rigel/issues/134)).

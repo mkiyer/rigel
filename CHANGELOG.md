@@ -57,6 +57,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of coverage weights for initialization. The index shares its splice graph across stages.
   Deferred fragments use compact columns, and workers score slices in parallel before
   replaying assignments in a fixed order (#39).
+- Fractional count columns, posterior statistics and pool totals use compensated sums.
+  Small contributions no longer accumulate the same rounding error across millions of
+  assignments. Sampled draws and repairs use the same rules.
+- When a locus has no gDNA candidate, MAP cancels the common RNA prior before initializing
+  transcripts with zero coverage. It still honors explicit component weights.
+- The experimental Newton modes can take joint steps across a sparse chain of transcript
+  groups. A work limit and the existing full-objective check guard each proposal (#79).
 - SQUAREM leaves a component at the floor if the two plain EM steps took it there. A newly lost
   component can no longer lengthen the jump or regain mass from the extrapolation itself (#147).
 - The EM uses bounded S3 acceleration with a plain-step residual check. Solver profiles report

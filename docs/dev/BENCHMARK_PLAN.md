@@ -31,6 +31,13 @@ the mean change exceeds 500 fragments per 200,000 RNA pairs. The paired bootstra
 100,000 draws from PCG64 with seed 26301. This flag screens for regression. A claim of
 superiority needs its own design.
 
+The numerical revision at `66b4a7e6` uses new seeds 27211–27222 with the same
+generator, controls, primary estimator and score definition. The bootstrap seed is 27401.
+The executable and scoring code were frozen before generation. Verify both mates
+against the outer insert coordinates. Check each complete expression vector and each
+draw of paired reads for reuse, including the prior development and verification sets. Keep the two sets of twelve
+differences separate even if their conclusions agree.
+
 Keep original estimates and truth for the main endpoint. When testing whether an answer
 depends on invisible labels, constrain the integer truth allocations to the same full-length
 spliced sequence totals. Use one allocation across all six libraries of an expression draw
@@ -270,6 +277,60 @@ additional inputs. Report the fraction with any transcript count change, changes
 at least 100 fragments on one transcript, and the largest change in each library. Keep all unchanged
 cases in the denominator. Score the same arms against realized truth. A bitwise repeatability test
 alone cannot choose a better estimator. Do not count technical repeats as new biological samples.
+
+### Distinguish numerical accuracy from identifiability
+
+Build a cycle of two-candidate fragments. Specify nonnegative rates first
+and derive the observations and direct counts so that the score equations hold.
+The achieved objective supplies a lower bound on the optimum for checking each
+reported gap. Use an even cycle with a single direct observation and the same cycle
+without that evidence. An alternating shift in the cycle can leave all row sums
+unchanged. Check that the group totals agree in that case. Require individual
+rates only where the design identifies them.
+
+Cross these controls with a shared DNA component, a pooled RNA prior and a fixed
+background. Use chains, stars and wide classes on opposite sides of the block
+and work limits. Check the active boundaries and compare the sum of per-unit
+assignments to counts and confidence statistics after several million repeats.
+Count separately every fit that reaches its iteration limit or cannot support
+a numerical certificate.
+
+### Trace a change in transcript accuracy
+
+Use the simulations with empirical truth and the same starting BAM. On each of the 24
+core cases record the complete inputs to the native solver from both upstream revisions.
+Replay the changes to support, acceleration, ordering and numerical implementation in
+sequence. Use both orders of the upstream change, first and last. Require exact
+reconstruction of both endpoint tables before interpreting a step. Sum the error
+differences in both orders and show the interaction. Keep simulated origin labels and
+count truth out of the native input.
+
+For a gene compare the sum of transcript absolute errors with its absolute gene error.
+The excess must equal twice the smaller of its total overcount and undercount. To isolate
+the effect on transcript error, replace one gene total at a time while preserving the
+fitted transcript proportions. Also replace the proportions first and change the total
+last. If only one fit assigns a gene any counts, use its proportions at both endpoints.
+Report both orders and their average. Check read-level feasibility separately before
+using such a hybrid as an estimate.
+
+### Distinguish a near-end switch from a sequence copy
+
+Select nested same-gene pairs that differ at one end by 1–2, 3–5, 6–10 or 11–20
+bases and have unique full-length sequences in the annotation. In each cell defined
+by extension size, end, strand and depth (300 or 3,000) use 15 pairs. Rotate each pair
+through long-label shares of 0%, 10%, 50%, 90% and 100%. Give three pairs each
+starting offset. For a shared molecule use the same ID and insert. On the longer
+transcript use the common start unless a uniform draw selects the extension. Verify
+the start law, mate sequences, order and identifiers at every visit.
+
+Count which groups allow an offset change without changing any paired read. Since
+five is prime, a nonzero rotation preserves the five ordered sets exactly only if they
+all agree. Require the original cell balance. Match each exchangeable pair to an
+available offset to minimize or maximize the loss difference using one common truth
+for the two estimators. Check by enumerating the remaining multiplicities of offsets
+and save a witness for each extreme. This sensitivity concerns the chosen rotations.
+It has no coverage probability. Show the actual losses by mixture as well as the
+aggregate on all targets, including those outside the pairs.
 
 ### Check unstable estimates on repeated sequences
 
