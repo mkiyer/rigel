@@ -887,7 +887,7 @@ def _payload_from_parts(arrays: dict, scalars: dict) -> AccumulatorPayload:
             raise ScanCacheKeyError(
                 f"cached payload {name!r} has shape {arr.shape} and dtype {arr.dtype}, expected 1D int64"
             )
-        if arr.shape[0] == 0 or int(arr[0]) != 0 or np.any(np.diff(arr) < 0):
+        if arr.shape[0] == 0 or int(arr[0]) != 0 or np.any(arr[1:] < arr[:-1]):
             raise ScanCacheKeyError(
                 f"cached payload {name!r} must be a non-decreasing CSR offset array starting at 0"
             )

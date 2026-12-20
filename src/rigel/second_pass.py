@@ -377,7 +377,7 @@ def combine_factors(
             or p_offsets.shape[0] < 2
             or int(p_offsets[0]) != 0
             or int(p_offsets[-1]) != n
-            or bool(np.any(np.diff(p_offsets) <= 0))
+            or np.any(p_offsets[1:] <= p_offsets[:-1])
         ):
             raise ValueError(
                 f"placement_offsets must be strictly increasing from 0 to {n}; got {p_offsets.tolist()}"

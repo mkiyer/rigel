@@ -346,9 +346,9 @@ class DeferredFragments:
                 f"{n_hypotheses} hypotheses, so it must have {n_hypotheses + 1}"
             )
         # Every placement must hold at least one hypothesis, and every deferred record at least two total.
-        h_per_place = np.diff(arrays["hypothesis_offsets"])
-        if h_per_place.size and int(h_per_place.min()) < 1:
-            bad_p = int(np.argmin(h_per_place))
+        empty = arrays["hypothesis_offsets"][1:] == arrays["hypothesis_offsets"][:-1]
+        if empty.any():
+            bad_p = int(empty.argmax())
             raise ValueError(
                 f"deferred placement {bad_p} carries 0 hypotheses; every placement must carry at least one."
             )
@@ -470,8 +470,10 @@ def _check_csr(
             f"deferred[{offsets_name!r}] must start at 0; offsets are cumulative and an empty "
             f"level is [0]"
         )
-    if np.any(np.diff(offsets) < 0):
-        bad = int(np.argmax(np.diff(offsets) < 0))
+    # Subtracting unvalidated signed offsets can wrap even when both endpoints are valid.
+    decreases = offsets[1:] < offsets[:-1]
+    if decreases.any():
+        bad = int(decreases.argmax())
         raise ValueError(
             f"deferred[{offsets_name!r}] decreases at {bad}; a CSR offset array cannot go backwards"
         )
@@ -811,6 +813,8 @@ def _offsets(cal: dict[str, Any], name: str, n_refs: int) -> np.ndarray:
     array = np.ascontiguousarray(cal[name], dtype=np.int64)
     if array.shape != (n_refs + 1,):
         raise ValueError(f"{name} has shape {array.shape}, expected ({n_refs + 1},)")
+    if not array.size or array[0] != 0 or np.any(array[1:] < array[:-1]):
+        raise ValueError(f"{name} must start at zero and never decrease")
     return array
 
 
