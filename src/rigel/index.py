@@ -966,11 +966,23 @@ _INDEX_MIRRORS = {
 _INDEX_PRODUCTS = (MANIFEST_JSON, *_INDEX_MIRRORS, *_INDEX_MIRRORS.values())
 
 
-def _file_version(info: os.stat_result | None) -> tuple[int, ...] | None:
-    """Reads can change atime. Compare the file identity, size and modification metadata."""
-    if info is None:
-        return None
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+def _unchanged(
+    before: os.stat_result | None, after: os.stat_result | None, record: dict | None
+) -> bool:
+    """Check identity first. NFS can advance ctime alone on a newly closed file."""
+    if before is None or after is None:
+        return before is after
+    if (
+        not os.path.samestat(before, after)
+        or before.st_size != after.st_size
+        or before.st_mtime_ns != after.st_mtime_ns
+    ):
+        return False
+    if not stat.S_ISDIR(after.st_mode) and before.st_ctime_ns == after.st_ctime_ns:
+        return True
+    # A same-size rewrite can restore mtime. Compare bytes on a ctime change.
+    # A directory's timestamps also miss edits inside a nested Zarr array.
+    return record is not None and source_record(record["path"]) == record
 
 
 @dataclass(frozen=True, slots=True)
@@ -978,14 +990,28 @@ class _BuildSnapshot:
     sources: dict[str, os.stat_result]
     manifest: os.stat_result | None
 
-    def verify(self, previous: "_BuildSnapshot", output_dir: Path) -> None:
+    def record(self, inputs: dict[str, Path], output_dir: Path) -> dict[str, dict]:
+        """Capture the manifest's source digests before parsing, and guard sidecars and any earlier index."""
+        # A CLI configuration supplied through a pipe has already been consumed.
+        records = {
+            key: source_record(path)
+            for key, path in inputs.items()
+            if key != "--config" or stat.S_ISREG(self.sources[key].st_mode)
+        }
+        if self.manifest is not None:
+            records[MANIFEST_JSON] = source_record(output_dir / MANIFEST_JSON)
+        return records
+
+    def verify(
+        self, previous: "_BuildSnapshot", output_dir: Path, records: dict[str, dict]
+    ) -> None:
         # Another writer can finish during parsing, before this writer takes its lock.
-        if _file_version(self.manifest) != _file_version(previous.manifest):
+        if not _unchanged(previous.manifest, self.manifest, records.get(MANIFEST_JSON)):
             raise OSError(
                 f"Index {output_dir} changed during construction. Check the new index before retrying."
             )
         for key, info in self.sources.items():
-            if _file_version(info) != _file_version(previous.sources[key]):
+            if not _unchanged(previous.sources[key], info, records.get(key)):
                 raise ValueError(f"{key} input changed during index construction")
 
     @property
@@ -1089,21 +1115,18 @@ def _read_genome(fasta_file: str | Path, alignable_zarr_path: str | Path | None)
 
 
 def _build_manifest(
-    sources: dict[str, str | Path | None],
+    sources: dict[str, dict | None],
     build_flags: dict,
     genome: _GenomeInputs,
 ) -> dict:
     """Build ``manifest.json``'s payload: everything needed to rebuild this index — each source's path, size and
     digest (``null`` for an alignable store not supplied), every flag with its default written out, so a rebuild need
     not know this version's defaults, and what the mask is and how much of the reference it holds."""
-    logger.info("[START] Digesting build sources for the manifest")
-    manifest = {
+    return {
         "format_version": INDEX_FORMAT_VERSION,
         "rigel_version": _rigel_version(),
         # `null`, never omitted: null says "no store was supplied", a missing key would say the field is unknown
-        "sources": {
-            name: None if path is None else source_record(path) for name, path in sources.items()
-        },
+        "sources": sources,
         "build_flags": build_flags,
         # the runs are `unobservable.feather`
         "observable": {
@@ -1112,8 +1135,6 @@ def _build_manifest(
             "observable_bases": genome.genome_bases - genome.masked_bases,
         },
     }
-    logger.info("[DONE] Sources digested")
-    return manifest
 
 
 def _publish_manifest(output_dir: Path, manifest: dict, prior_mode: int | None) -> None:
@@ -1523,6 +1544,9 @@ class TranscriptIndex:
             if sidecar.exists():
                 inputs[f"fasta{suffix}"] = sidecar
         initial = _inspect_build(output_dir, inputs)
+        logger.info("[START] Digesting build sources for the manifest")
+        records = initial.record(inputs, output_dir)
+        logger.info("[DONE] Sources digested")
 
         genome = _read_genome(fasta_file, alignable_zarr_path)
         logger.info(f"[START] Reading transcripts from {gtf_file}")
@@ -1558,7 +1582,7 @@ class TranscriptIndex:
         )
         ref_lengths_df = pd.DataFrame(list(genome.ref_lengths.items()), columns=["ref", "length"])
         manifest = _build_manifest(
-            sources,
+            {key: records.get(key) for key in sources},
             # Every parameter of `build` must appear here; a test checks this set against build's signature
             {
                 "collapse_duplicate_transcripts": collapse_duplicate_transcripts,
@@ -1579,7 +1603,7 @@ class TranscriptIndex:
         ) as writer:
             # Recheck after the long read, under the lock, before retiring the previous index.
             current = _inspect_build(output_dir, inputs)
-            current.verify(initial, output_dir)
+            current.verify(initial, output_dir, records)
             writer.recover(output_dir)
             retire_marker(output_dir / MANIFEST_JSON)
             write = _TableWriter(output_dir, feather_compression, write_tsv)

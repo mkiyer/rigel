@@ -860,6 +860,85 @@ def test_index_publication_refuses_a_gtf_that_changed_after_parsing(tmp_path, mo
     assert (out / "manifest.json").read_bytes() == previous
 
 
+def test_index_publication_does_not_reopen_an_already_parsed_config_stream(tmp_path, monkeypatch):
+    from rigel import index
+
+    fasta, gtf = _mini_sources(tmp_path)
+    config = tmp_path / "index.yaml"
+    os.mkfifo(config)
+    original = index.source_record
+
+    def digest(path):
+        assert Path(path) != config
+        return original(path)
+
+    monkeypatch.setattr(index, "source_record", digest)
+    TranscriptIndex.build(fasta, gtf, tmp_path / "idx", resolved_config_path=config)
+
+
+def test_index_publication_rechecks_content_on_a_metadata_change(tmp_path, monkeypatch):
+    """A fresh NFS file can acquire a new ctime with no change to its data or mtime."""
+    from rigel import index
+
+    fasta, gtf = _mini_sources(tmp_path)
+    out = tmp_path / "idx"
+    TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    marker = out / "manifest.json"
+    manifest = marker.read_bytes()
+    build = index._build_manifest
+
+    def touch_metadata(*args, **kwargs):
+        result = build(*args, **kwargs)
+        for path in (gtf, Path(f"{fasta}.fai"), marker):
+            before = path.stat()
+            path.chmod(0o400)
+            path.chmod(before.st_mode & 0o777)
+            assert path.stat().st_mtime_ns == before.st_mtime_ns
+        return result
+
+    monkeypatch.setattr(index, "_build_manifest", touch_metadata)
+    TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    assert marker.read_bytes() == manifest
+    assert TranscriptIndex.load(out).num_transcripts == 5
+
+
+@pytest.mark.parametrize("changed", ["gtf", "fasta", "fasta.fai", "manifest"])
+def test_index_publication_refuses_rewrites_with_restored_mtime(tmp_path, monkeypatch, changed):
+    from rigel import index
+
+    fasta, gtf = _mini_sources(tmp_path)
+    out = tmp_path / "idx"
+    TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    marker = out / "manifest.json"
+    original = marker.read_bytes()
+    old_inode = (out / TRANSCRIPTS_FEATHER).stat().st_ino
+    path = {
+        "gtf": gtf,
+        "fasta": fasta,
+        "fasta.fai": Path(f"{fasta}.fai"),
+        "manifest": marker,
+    }[changed]
+    build = index._build_manifest
+    content = path.read_bytes()
+    replacement = bytes([content[0] ^ 1]) + content[1:]
+
+    def rewrite(*args, **kwargs):
+        result = build(*args, **kwargs)
+        before = path.stat()
+        path.write_bytes(replacement)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return result
+
+    monkeypatch.setattr(index, "_build_manifest", rewrite)
+    error = OSError if changed == "manifest" else ValueError
+    with pytest.raises(error, match="changed during"):
+        TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    assert path.read_bytes() == replacement
+    if changed != "manifest":
+        assert marker.read_bytes() == original
+    assert (out / TRANSCRIPTS_FEATHER).stat().st_ino == old_inode
+
+
 def test_an_interrupted_rebuild_leaves_no_manifest(tmp_path: Path, monkeypatch):
     """The manifest is written last, so a rebuild that stops part-way must not leave the old one
     vouching for a mix of old and new files. The failure is injected at the first write, so an old
