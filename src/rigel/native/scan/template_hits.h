@@ -4,7 +4,10 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <stdexcept>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -98,6 +101,23 @@ struct JudgeScratch {
     std::vector<int32_t> twin_holders;
 };
 
+/// One template in the reader's batch or the annotation pass's own buffer.
+/// The record storage must outlive the judgment, whose hits point into it.
+struct TemplateRecords {
+    ParsedAlignment* const first;
+    const std::size_t count;
+
+    TemplateRecords(ParsedAlignment* data, std::size_t n) : first(data), count(n) {
+        // Mate counts and the index of a record's representative are signed 32-bit.
+        if (n > static_cast<std::size_t>(std::numeric_limits<int32_t>::max()))
+            throw std::overflow_error("too many records for one BAM template");
+    }
+
+    ParsedAlignment* begin() const { return first; }
+    ParsedAlignment* end() const { return first + count; }
+    ParsedAlignment& operator[](std::size_t k) const { return first[k]; }
+};
+
 /// Judge one template and book it on ``ledger``. Its hits are found by geometry (`template_hits`) and each is judged
 /// (`hit_verdict`, into ``js.verdicts``): a hit is usable when its two mates can be one molecule and one annotated
 /// transcript holds every observed junction. A hit too large for the fragment buffer is rejected before counting
@@ -108,7 +128,7 @@ struct JudgeScratch {
 /// excludes a template with more than one usable hit; any other is placed, its records' statuses into ``js.used``
 /// (`records_used`). The ledger takes its outcome, its records and its part of the digest. Both passes judge here, so
 /// the annotated BAM says what the scan counted.
-TemplateJudgment judge_template(std::vector<ParsedAlignment>& records, int64_t frag_id, size_t name_hash,
+TemplateJudgment judge_template(TemplateRecords records, int64_t frag_id, size_t name_hash,
                                 bool include_multimap, const FragmentResolver& resolver, ResolverScratch& scratch,
                                 JudgeScratch& js, PairLedger& ledger);
 

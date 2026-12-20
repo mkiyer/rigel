@@ -183,8 +183,8 @@ class RecordParser {
 public:
     RecordParser(const bam_hdr_t* hdr, const FragmentResolver& resolver, SJTagMode sj_tag_mode);
 
-    /// ``b`` parsed; ``counts`` takes what its tags and junctions held, when given.
-    ParsedAlignment parse(const bam1_t* b, RecordCounts* counts) const;
+    /// Overwrite every field, reusing the record's CIGAR, exon and junction storage.
+    void parse(const bam1_t* b, RecordCounts* counts, ParsedAlignment& rec) const;
 
 private:
     std::vector<int32_t> tid_to_ref_id_;

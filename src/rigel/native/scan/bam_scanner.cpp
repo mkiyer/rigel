@@ -164,12 +164,43 @@ void BamScanner::set_sj(Array1<int64_t> offsets, Array1<int64_t> boundary_right,
 
 namespace {
 
-/// A read pair's eligible records, parsed by the reader, with its frag_id and name hash: no raw record crosses a
-/// thread.
+/// A batch keeps all the eligible records in one array. A template occupies
+/// [the preceding end, end). No pointer into this array crosses a queue.
 struct QnameGroup {
+    size_t end;
+    int64_t frag_id;
+    size_t name_hash;
+};
+
+struct QnameBatch {
+    std::vector<QnameGroup> groups;
     std::vector<ParsedAlignment> records;
-    int64_t frag_id = 0;
-    size_t name_hash = 0;  // `std::hash` of the read name, for the digest both passes fold
+    size_t used = 0;
+
+    bool pending() const { return used != (groups.empty() ? 0 : groups.back().end); }
+
+    ParsedAlignment& append() {
+        if (used == records.size()) records.emplace_back();
+        return records[used++];
+    }
+
+    void reset() {
+        // A single repetitive template or long CIGAR must not set the
+        // retained size of every batch. Never truncate a live record.
+        constexpr size_t kMaxRecords = 8192;
+        constexpr size_t kMaxOps = 16;
+        if (records.capacity() > kMaxRecords) {
+            *this = {};
+            return;
+        }
+        for (size_t i = 0; i < used; ++i) {
+            auto& r = records[i];
+            if (r.cigar.capacity() > kMaxOps || r.exons.capacity() > kMaxOps || r.sjs.capacity() > kMaxOps)
+                r = {};
+        }
+        groups.clear();
+        used = 0;
+    }
 };
 
 /// Pre-size a worker's chunk: chunk_size fragment rows and 3/2 candidate-transcript rows per fragment. A capacity hint
@@ -269,8 +300,29 @@ public:
 
 }  // namespace
 
-struct BamScanner::QnameBatch {
-    std::vector<QnameGroup> groups;
+/// Batches in flight are bounded by the input queue, one per worker and one
+/// being filled. A worker hands its storage back after every consumer of the
+/// records has finished. Neither side waits for a spare batch.
+struct BamScanner::ReadBatches {
+    explicit ReadBatches(size_t capacity) : ready(capacity) {}
+    BoundedQueue<QnameBatch> ready;
+
+    QnameBatch take() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (spares.empty()) return {};
+        QnameBatch batch = std::move(spares.back());
+        spares.pop_back();
+        return batch;
+    }
+
+    void recycle(QnameBatch batch) {
+        std::lock_guard<std::mutex> lock(mutex);
+        spares.push_back(std::move(batch));
+    }
+
+private:
+    std::mutex mutex;
+    std::vector<QnameBatch> spares;
 };
 
 /// Workers send just the five floating-point channels to the exact reduction.
@@ -289,19 +341,22 @@ public:
 
     /// Take batches until the input closes, pushing each full chunk to ``output``; the last, partial chunk too unless
     /// the output was aborted.
-    void run(BoundedQueue<QnameBatch>& input, BoundedQueue<FragmentChunk>& output, ScanSums& sums) {
+    void run(ReadBatches& input, BoundedQueue<FragmentChunk>& output, ScanSums& sums) {
         offer_scratch_.deposit.defer_sums = true;
         QnameBatch batch;
-        while (input.pop(batch)) {
-            for (QnameGroup& group : batch.groups) {
-                scan_template(group);
+        while (input.ready.pop(batch)) {
+            size_t begin = 0;
+            for (const auto& group : batch.groups) {
+                scan_template(group, {batch.records.data() + begin, group.end - begin});
+                begin = group.end;
                 if (chunk_.size() < chunk_size_) continue;
                 if (!output.push(std::move(chunk_))) return;
                 chunk_ = FragmentChunk();
                 reserve_chunk(chunk_, chunk_size_);
             }
             sums.submit(offer_scratch_.deposit.additions);
-            batch.groups.clear();
+            batch.reset();
+            input.recycle(std::move(batch));
         }
         if (chunk_.size() > 0) output.push(std::move(chunk_));
     }
@@ -326,7 +381,7 @@ private:
         int32_t sj_strand;
     };
 
-    void scan_template(QnameGroup& group);
+    void scan_template(const QnameGroup& group, TemplateRecords records);
     void place_template(TemplateJudgment& judgment, int64_t frag_id);
     void train_strand(const ResolvedFragment& r);
     void collect_placement(const AssembledFragment& f, const ResolvedFragment& r);
@@ -357,10 +412,7 @@ private:
     std::vector<accumulator::PlaceMass> masses_;
 };
 
-void BamScanner::Worker::scan_template(QnameGroup& group) {
-    auto& records = group.records;
-    if (records.empty()) return;
-
+void BamScanner::Worker::scan_template(const QnameGroup& group, TemplateRecords records) {
     // NH counts a template's pair alignments, and an aligner writes a mate's record in each; a mate reported in fewer
     // records means the aligner truncated its output, or the template's records sit in two places in a BAM that is
     // not collated, each run read as a template (counted). A template none of whose primary or secondary records is
@@ -611,7 +663,7 @@ private:
 }  // namespace
 
 void BamScanner::read_bam(const std::string& bam_path, int n_decomp_threads, int qname_batch_size,
-                          BoundedQueue<QnameBatch>& input) {
+                          ReadBatches& input) {
     HtsFile fp(hts_open(bam_path.c_str(), "rb"));
     if (!fp) throw std::runtime_error("Failed to open BAM file: " + bam_path);
     if (n_decomp_threads > 0 && hts_set_threads(fp.get(), n_decomp_threads) != 0) {
@@ -626,30 +678,27 @@ void BamScanner::read_bam(const std::string& bam_path, int n_decomp_threads, int
     const auto batch_size = static_cast<size_t>(qname_batch_size);
     QnameBatch batch;
     batch.groups.reserve(batch_size);
-    // Hand the current batch to the workers. A false return means cancellation.
     const auto send_batch = [&]() -> bool {
         if (batch.groups.empty()) return true;
-        if (!input.push(std::move(batch))) return false;
-        batch = QnameBatch{};
+        if (!input.ready.push(std::move(batch))) return false;
+        batch = input.take();
         batch.groups.reserve(batch_size);
         return true;
     };
 
     ReadPairRuns runs;
     MateCheck mates;
-    QnameGroup group;
+    size_t name_hash = 0;
     int64_t frag_id = 0;
     // Close the read pair just read: one with an eligible record is a group, given the next frag_id; one without is
     // excluded. False when the queue was aborted.
     const auto close_pair = [&]() -> bool {
         stats_.n_read_pairs_lacking_mate += mates.close();
-        if (group.records.empty()) {
+        if (!batch.pending()) {
             stats_.pairs.n_excluded++;
             return true;
         }
-        group.frag_id = frag_id++;
-        batch.groups.push_back(std::move(group));
-        group = QnameGroup{};
+        batch.groups.push_back({batch.used, frag_id++, name_hash});
         return batch.groups.size() < batch_size || send_batch();
     };
 
@@ -668,8 +717,8 @@ void BamScanner::read_bam(const std::string& bam_path, int n_decomp_threads, int
             continue;
         }
         require_paired_record(b.get());
-        if (group.records.empty()) group.name_hash = runs.name_hash();
-        group.records.push_back(parser.parse(b.get(), &stats_.records));
+        if (!batch.pending()) name_hash = runs.name_hash();
+        parser.parse(b.get(), &stats_.records, batch.append());
     }
     if (read_ret < -1) throw read_error(bam_path, read_ret, stats_.total);
     if (runs.open() && !close_pair()) return;
@@ -749,11 +798,11 @@ nb::dict BamScanner::scan(const std::string& bam_path, nb::callable chunk_callba
     require_partition();
     scanned_ = true;
 
-    BoundedQueue<QnameBatch> input(static_cast<size_t>(n_workers) * static_cast<size_t>(INPUT_BATCHES_PER_WORKER));
+    ReadBatches input(static_cast<size_t>(n_workers) * static_cast<size_t>(INPUT_BATCHES_PER_WORKER));
     BoundedQueue<FragmentChunk> output(static_cast<size_t>(n_workers) * static_cast<size_t>(OUTPUT_CHUNKS_PER_WORKER));
     ScanSums sums(*acc_set_);
     const auto cancel = [&] {
-        input.abort();
+        input.ready.abort();
         output.abort();
     };
     std::vector<std::unique_ptr<Worker>> workers;
@@ -796,9 +845,9 @@ nb::dict BamScanner::scan(const std::string& bam_path, nb::callable chunk_callba
         reader = std::thread([&] {
             try {
                 read_bam(bam_path, n_decomp_threads, qname_batch_size, input);
-                input.close();
+                input.ready.close();
                 join_workers();
-                if (!input.is_aborted() && !output.is_aborted()) {
+                if (!input.ready.is_aborted() && !output.is_aborted()) {
                     merge_workers(workers);
                     sums.finish(*acc_set_);
                     output.close();

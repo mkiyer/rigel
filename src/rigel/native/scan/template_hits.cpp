@@ -115,9 +115,9 @@ struct MateRecords {
     std::vector<int32_t> no_base;
 };
 
-std::array<MateRecords, 2> sort_by_mate(const std::vector<ParsedAlignment>& records) {
+std::array<MateRecords, 2> sort_by_mate(TemplateRecords records) {
     std::array<MateRecords, 2> mates;
-    for (int32_t k = 0; k < static_cast<int32_t>(records.size()); ++k) {
+    for (int32_t k = 0; k < static_cast<int32_t>(records.count); ++k) {
         const ParsedAlignment& r = records[k];
         if (r.is_read1() == r.is_read2()) {
             throw UnpairedRecordError("record has invalid paired mate flags (must set exactly one of READ1 or READ2)");
@@ -141,7 +141,7 @@ std::array<MateRecords, 2> sort_by_mate(const std::vector<ParsedAlignment>& reco
 /// one alignment that disagree on NM are an input defect: counted, and the larger NM kept; the alignment's NM is known
 /// when any of them carries it. Combine junction strands just as for a junction seen on both mates. Missing tags
 /// give no strand and opposite tags contradict. Return the number of NM conflicts.
-int32_t choose_representatives(std::vector<ParsedAlignment>& records, MateRecords& mate,
+int32_t choose_representatives(TemplateRecords records, MateRecords& mate,
                                std::vector<int32_t>& alias_of) {
     int32_t n_nm_conflicting = 0;
     for (Location& l : mate.locations) {
@@ -184,7 +184,7 @@ int32_t choose_representatives(std::vector<ParsedAlignment>& records, MateRecord
 /// supplementary record and none of the mate's records carries SA, since the piece's alignment is then unknown. A
 /// supplementary record, or one with no aligned base, is no location: it is written with the mate's primary location,
 /// or its first.
-void mark_chimeric_and_strays(std::vector<ParsedAlignment>& records, const MateRecords& mate,
+void mark_chimeric_and_strays(TemplateRecords records, const MateRecords& mate,
                               std::vector<int32_t>& alias_of) {
     bool sa = false;
     for (int32_t k : mate.supplementary) sa |= records[k].has_sa;
@@ -217,9 +217,9 @@ int32_t location_verdict(const ParsedAlignment& a, const ParsedAlignment& b) {
 /// location pairs with each R2 location on the same BAM reference and opposite strand. With one mate unlocated, each
 /// location of the other is a one-mate hit (`HIT_MISSING_MATE`). With both mates located but no candidate, keep just
 /// one rejected combination. Only its verdict is observable. Follow withheld_outcome and then unpaired_reason.
-TemplateHits template_hits(std::vector<ParsedAlignment>& records) {
+TemplateHits template_hits(TemplateRecords records) {
     TemplateHits out;
-    out.alias_of.assign(records.size(), -1);
+    out.alias_of.assign(records.count, -1);
     std::array<MateRecords, 2> mates = sort_by_mate(records);
     for (MateRecords& mate : mates) out.n_nm_conflicting += choose_representatives(records, mate, out.alias_of);
     for (const MateRecords& mate : mates) mark_chimeric_and_strays(records, mate, out.alias_of);
@@ -645,15 +645,15 @@ int32_t unpaired_reason(const std::vector<int32_t>& verdicts) {
 
 /// Which records of a template are used, ``used[k]`` 1: those whose alignment is a location of a usable hit, an alias
 /// of the location included. A supplementary record, or one with no aligned base, joins no hit, so it is never used.
-void records_used(const std::vector<ParsedAlignment>& records, const TemplateHits& th,
+void records_used(TemplateRecords records, const TemplateHits& th,
                   const std::vector<int32_t>& verdicts, std::vector<char>& used) {
-    used.assign(records.size(), 0);
+    used.assign(records.count, 0);
     for (size_t h = 0; h < th.hits.size(); ++h) {
         if (verdicts[h] != HIT_USABLE) continue;
         for (const ParsedAlignment* r : {th.hits[h].r1, th.hits[h].r2})
-            if (r) used[r - records.data()] = 1;
+            if (r) used[r - records.first] = 1;
     }
-    for (size_t k = 0; k < records.size(); ++k)
+    for (size_t k = 0; k < records.count; ++k)
         if (th.alias_of[k] >= 0)
             used[k] = records[k].is_supplementary() || records[k].exons.empty() ? 0 : used[th.alias_of[k]];
 }
@@ -725,13 +725,15 @@ bool fits_fragment_buffer(const Hit& hit) {
 // The judgment
 // ================================================================
 
-TemplateJudgment judge_template(std::vector<ParsedAlignment>& records, int64_t frag_id, size_t name_hash,
+TemplateJudgment judge_template(TemplateRecords records, int64_t frag_id, size_t name_hash,
                                 bool include_multimap, const FragmentResolver& resolver, ResolverScratch& scratch,
                                 JudgeScratch& js, PairLedger& ledger) {
     TemplateJudgment j;
     uint64_t evidence = 0;
     for (const ParsedAlignment& r : records) evidence += record_digest(r);
     j.hits = template_hits(records);
+    if (j.hits.hits.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+        throw std::overflow_error("too many candidate hits for one BAM template");
     js.verdicts.clear();
     for (Hit& hit : j.hits.hits) {
         int32_t verdict = hit_verdict(hit, resolver, scratch, js.junctions);
@@ -749,7 +751,7 @@ TemplateJudgment judge_template(std::vector<ParsedAlignment>& records, int64_t f
         js.verdicts.push_back(verdict);
     }
 
-    const int64_t n_records = static_cast<int64_t>(records.size());
+    const int64_t n_records = static_cast<int64_t>(records.count);
     const int32_t withheld = withheld_outcome(js.verdicts);
     if (withheld != WITHHELD_NONE) {
         const int32_t reason = withheld == WITHHELD_UNPAIRED ? unpaired_reason(js.verdicts) : 0;

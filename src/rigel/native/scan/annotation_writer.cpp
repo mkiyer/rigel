@@ -443,7 +443,8 @@ nb::dict AnnotationPass::run() {
         if (records_.empty()) name_hash_ = runs.name_hash();
         eligible_.push_back(pending_.back().get());
         // The scan's own parser, so the annotated BAM sees the evidence the scan saw
-        records_.push_back(parser_.parse(b.get(), &record_counts_));
+        records_.emplace_back();
+        parser_.parse(b.get(), &record_counts_, records_.back());
     }
     if (read_ret < -1) throw read_error(bam_path_, read_ret, n_records_read_);
     if (runs.open()) close_pair();
@@ -478,7 +479,8 @@ void AnnotationPass::close_pair() {
 /// The scan's judgment, replayed: a withheld template is written unresolved, its class the outcome's label; one the
 /// multimap option excludes is written as dropped; a placed one with its annotation.
 void AnnotationPass::stamp_template() {
-    const TemplateJudgment judgment = judge_template(records_, frag_id_, name_hash_, include_multimap_, resolver_,
+    const TemplateRecords records{records_.data(), records_.size()};
+    const TemplateJudgment judgment = judge_template(records, frag_id_, name_hash_, include_multimap_, resolver_,
                                                      scratch_, judge_, ledger_);
     n_nm_conflicting_ += judgment.hits.n_nm_conflicting;
     if (judgment.placed()) stamp_placed(judgment);

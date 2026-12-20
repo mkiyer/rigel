@@ -217,8 +217,8 @@ RecordParser::RecordParser(const bam_hdr_t* hdr, const FragmentResolver& resolve
     for (int32_t i = 0; i < hdr->n_targets; i++) tid_to_ref_id_[i] = resolver.ref_id(hdr->target_name[i]);
 }
 
-ParsedAlignment RecordParser::parse(const bam1_t* b, RecordCounts* counts) const {
-    ParsedAlignment rec;
+void RecordParser::parse(const bam1_t* b, RecordCounts* counts, ParsedAlignment& rec) const {
+    rec.chimeric = false;  // Set by template judgement, possibly for a previous use of this slot.
     rec.flag = b->core.flag;
     rec.tid = b->core.tid;
     rec.ref_id = (rec.tid >= 0 && rec.tid < static_cast<int32_t>(tid_to_ref_id_.size())) ? tid_to_ref_id_[rec.tid] : -1;
@@ -241,7 +241,6 @@ ParsedAlignment RecordParser::parse(const bam1_t* b, RecordCounts* counts) const
     }
 
     if (counts) counts->n_sj_observed += static_cast<int64_t>(rec.sjs.size());
-    return rec;
 }
 
 }  // namespace rigel

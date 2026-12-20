@@ -170,13 +170,13 @@ public:
 
 private:
     class Worker;
-    struct QnameBatch;
+    struct ReadBatches;
 
     /// scan() needs both the partition and the junction table.
     void require_partition() const;
     /// The reader thread's work: the BAM's read pairs, each with an eligible record a group for the workers.
     void read_bam(const std::string& bam_path, int n_decomp_threads, int qname_batch_size,
-                  BoundedQueue<QnameBatch>& input);
+                  ReadBatches& input);
     /// Every worker's stats, strand observations and accumulator set, into the scanner's.
     void merge_workers(std::vector<std::unique_ptr<Worker>>& workers);
     nanobind::dict build_result();

@@ -70,11 +70,12 @@ def _installed_scanner(resolver: FragmentResolver) -> BamScanner:
 # ---------------------------------------------------------------------------
 
 
-def test_aborted_scan_propagates_callback_exception_cleanly(tmp_path):
+@pytest.mark.parametrize("stop_at", [1, 37])
+def test_aborted_scan_propagates_callback_exception_cleanly(tmp_path, stop_at):
     """When chunk_callback raises, the reader skips merge_workers and the callback error propagates."""
     bam = tmp_path / "reads.bam"
     recs = []
-    for i in range(40):
+    for i in range(160):
         q = f"r{i:03d}"
         recs.append({"qname": q, "flag": 0x1 | 0x40, "pos": 10, "cigar": [(0, 50)]})
         recs.append({"qname": q, "flag": 0x1 | 0x80 | 0x10, "pos": 100, "cigar": [(0, 50)]})
@@ -85,11 +86,71 @@ def test_aborted_scan_propagates_callback_exception_cleanly(tmp_path):
     class _CallbackSentinel(RuntimeError):
         pass
 
+    received = 0
+
     def boom(_chunk):
-        raise _CallbackSentinel("stop scan immediately")
+        nonlocal received
+        received += 1
+        if received == stop_at:
+            raise _CallbackSentinel("stop scan immediately")
 
     with pytest.raises(_CallbackSentinel, match="stop scan immediately"):
         scanner.scan(str(bam), boom, 2, 2, 0, 4)
+    assert received == stop_at
+
+
+def test_batch_boundaries_do_not_change_template_evidence(tmp_path):
+    """Switch record shapes across reused slots and compare with one fresh batch."""
+    bam = tmp_path / "mixed.bam"
+    left = {"flag": 0x41, "pos": 20, "cigar": [(0, 50)]}
+    right = {"flag": 0x91, "pos": 110, "cigar": [(0, 50)]}
+    spliced = {"pos": 175, "cigar": [(0, 25), (3, 200), (0, 25)]}
+    layouts = [
+        [left, right],
+        [left | spliced | {"tags": [("XS", "+"), ("NM", 3)]}, right | {"pos": 475}],
+        [right, left | {"cigar": [(4, 3), (0, 47)], "tags": [("NH", 4)]}],
+        [left | {"tags": [("SA", "chr1,10,+,50M,60,1;")]}, right],
+        [left],
+        [left | {"flag": 0x441}, right | {"flag": 0x491}],
+        [left, right, left | {"flag": 0x141, "pos": 35}],
+        [left | {"cigar": [(0, 4), (1, 1)] * 10}, right],
+        [left, right | {"cigar": [(0, 49), (5, 1)]}],
+        [left | {"tags": [("NH", "bad"), ("NM", 7)]}, right],
+        [left, right, right | {"flag": 0x891}],
+        [right, left],
+    ]
+    groups = layouts * 23 + [[left, right]]
+    # One template exceeds the batch retention limit. Its aliases and its
+    # last mate must all reach the worker before that storage is retired.
+    groups.insert(37, [left] + [left | {"flag": 0x141}] * 8192 + [right])
+    _write_bam(
+        bam,
+        [rec | {"qname": f"q{i:04}"} for i, group in enumerate(groups) for rec in group],
+    )
+
+    def scan(workers, batch):
+        scanner = _installed_scanner(_simple_resolver())
+        chunks = []
+        # A chunk of size one keeps each placed template's hits together.
+        result = scanner.scan(str(bam), chunks.append, 1, workers, 0, batch)
+        chunks.sort(key=lambda chunk: chunk["frag_id"][0])
+        cal = result["calibration"]
+        bank = cal["deferred"]
+        assert bank.n_records > 0
+        cal["deferred"] = bank.slice(0, bank.n_records)
+        return result, chunks
+
+    reference = scan(1, len(groups))
+    stats = reference[0]["stats"]
+    assert stats["n_read_pairs"] == len(groups)
+    assert stats["n_excluded"] == 23
+    assert sum(
+        stats[k] for k in ("filtered", "n_records_used", "n_records_unused", "n_records_unplaced")
+    ) == sum(map(len, groups))
+    assert stats["n_withheld_chimeric"] == 3 * 23
+    assert stats["n_placed_multimapping"] == 23
+    for workers, batch in ((1, 1), (4, 7)):
+        np.testing.assert_equal(scan(workers, batch), reference)
 
 
 def test_pair_mismatch_sum_above_int32_does_not_wrap(tmp_path):
