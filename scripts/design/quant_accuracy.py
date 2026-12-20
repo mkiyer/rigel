@@ -82,6 +82,7 @@ from _shared import (  # noqa: E402
 import rigel.calibration.priors as PRIORS  # noqa: E402
 from rigel.index import TranscriptIndex  # noqa: E402
 from rigel.pipeline import run_pipeline  # noqa: E402
+from rigel.quant_writer import _read_pair_summary  # noqa: E402
 from _scan_cache import ScanCacheKeyError, publish_npz, read_panel_cache  # noqa: E402
 
 #: ``oracle_alloc_seed`` hands the EM the true relative abundances as allocation weights and keeps the shipped
@@ -355,6 +356,30 @@ def score_library(result, quant: pd.DataFrame, truth_summary: dict) -> dict:
         "gdna_em_frac_est": gdna / total if total > 0 else float("nan"),
         "gdna_frac_true": t_g / (t_g + t_r) if (t_g + t_r) > 0 else float("nan"),
         "n_intergenic_gdna": intergenic,
+    }
+
+
+def pair_accounting(library: dict, stats) -> dict:
+    """Reconcile estimates with counted pairs. Errors against truth still use *every* simulated pair.
+
+    The scan withholds some alignments even on the simulator BAM. A scoring gate can
+    then reject all placements of a pair. Neither outcome puts mass in a count pool.
+    """
+    pairs = _read_pair_summary(stats)
+    if pairs["total"] != library["rna_true"] + library["gdna_true"]:
+        raise ValueError("BAM pair count differs from the simulator's origin counts")
+    placed = sum(pairs["placed"].values())
+    withheld = pairs["withheld"]
+    if (placed + sum(withheld.values()) + pairs["excluded"] + pairs["excluded_by_option"] != pairs["total"]
+            or sum(pairs["unpaired_by_reason"].values()) != withheld["unpaired"]
+            or placed != stats.n_fragments or not 0 <= stats.n_gated_out <= placed):
+        raise ValueError("Inconsistent read pair counts in scan or routing statistics")
+    counted = placed - stats.n_gated_out
+    return {
+        "read_pairs": pairs,
+        "n_gated_out": stats.n_gated_out,
+        "n_counted": counted,
+        "assignment_residual": library["rna_est"] + gdna_estimate(library) - counted,
     }
 
 
@@ -789,6 +814,7 @@ def run_condition(arm: str, suite: Path, index, condition: str, pipeline_config,
                       "gdna_unsupported_boundaries"):
             common["ruler_" + field] = fired[field]
     library = score_library(result, quant, summary)
+    library.update(pair_accounting(library, result.stats))
     if bam_name != ORACLE_BAM:
         library.update(aligned_library_truth(library, Path(bam), summary))
     return [

@@ -323,6 +323,16 @@ scores exactly. For each paired arm inspect `ruler_n_held` (zero), `ruler_truth_
 and `ruler_gdna_truth_delta` (maximum absolute candidate changes in bp) beside
 `ruler_max_abs_delta` and `ruler_gdna_max_abs_delta` (changes actually applied).
 
+Check the library row's `read_pairs` before interpreting changes in the pools.
+The scan can withhold even a simulator alignment, for instance when a fragment
+exceeds the length limit or has an unannotated splice. The sum of unique and
+multimapping pairs less `n_gated_out` gives `n_counted`. The unrounded
+`assignment_residual` is assigned RNA plus all DNA, including intergenic DNA,
+minus this independently counted total. Check it against the numerical tolerance
+of the experiment in every arm. Keep all simulated pairs in the accuracy score.
+On aligned input, the unaligned counts overlap the scan exclusions and must
+not be subtracted again.
+
 The original ruler changes RNA lengths only on references that supplied DNA.
 The paired arm prices **both** lengths on every reference, including spike-ins and
 zero-DNA conditions. It multiplies each fitted uncaptured length by the corresponding

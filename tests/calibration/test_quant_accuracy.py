@@ -287,6 +287,66 @@ def test_the_gene_row_collapses_isoform_ambiguity_and_sees_real_gene_error():
     )
 
 
+def test_pair_accounting_distinguishes_withheld_gated_and_intergenic():
+    from rigel.stats import PipelineStats
+
+    stats = PipelineStats(
+        n_read_pairs=15,
+        n_excluded=1,
+        n_excluded_by_option=2,
+        n_withheld_unpaired=1,
+        n_withheld_unpaired_length=1,
+        n_withheld_unannotated_splice=1,
+        n_placed_unique=7,
+        n_placed_multimapping=3,
+        n_fragments=10,
+        n_gated_out=2,
+        n_intergenic=1,
+    )
+    library = {
+        "rna_true": 11,
+        "gdna_true": 4,
+        "rna_est": 4.5,
+        "gdna_est": 2.25,
+        "n_intergenic_gdna": 1.25,  # One direct plus a quarter from a multimapper.
+    }
+    result = qa.pair_accounting(library, stats)
+    assert result["read_pairs"]["total"] == 15
+    assert result["read_pairs"]["withheld"]["unannotated_splice"] == 1
+    assert result["read_pairs"]["unpaired_by_reason"]["length"] == 1
+    assert result["n_gated_out"] == 2
+    assert result["n_counted"] == 8
+    assert result["assignment_residual"] == 0
+    # Preserve a genuine shortfall. Never infer how many reads were lost from the estimate.
+    less = qa.pair_accounting(library | {"rna_est": 3.5}, stats)
+    assert less["assignment_residual"] == -1
+    assert less["n_counted"] == 8
+    assert library["rna_true"] == 11 and library["gdna_true"] == 4
+    with pytest.raises(ValueError, match="origin"):
+        qa.pair_accounting(library | {"rna_true": 10}, stats)
+    for bad in (
+        {"n_placed_multimapping": 2},
+        {"n_withheld_unannotated_splice": 0},
+        {"n_withheld_unpaired_length": 0},
+        {"n_fragments": 11},
+        {"n_gated_out": 11},
+    ):
+        with pytest.raises(ValueError, match="pair"):
+            qa.pair_accounting(library, dataclasses.replace(stats, **bad))
+
+
+@pytest.mark.parametrize("assignment", ["sample", "fractional"])
+def test_pair_accounting_balances_real_pipeline_output(toy, assignment):
+    cfg = PipelineConfig(em=EMConfig(assignment_mode=assignment, n_threads=1))
+    result = qa.run_pipeline(str(toy.bam_path), toy.index, cfg)
+    frame = result.estimator.get_counts_df(toy.index)
+    truth = {"origin_counts": {"annotated": result.stats.n_read_pairs, "gdna": 0}}
+    library = qa.score_library(result, frame, truth)
+    accounted = qa.pair_accounting(library, result.stats)
+    assert accounted["n_counted"] > 0
+    assert accounted["assignment_residual"] == pytest.approx(0, abs=1e-9)
+
+
 def test_the_library_gdna_fraction_counts_intergenic_and_the_em_only_view_does_not():
     """``n_intergenic`` counts fragments that reached no locus; they never enter the EM, so ``gdna_em_count`` excludes
     them. Off capture gDNA is genome-uniform and more than half of it is intergenic, so a library gDNA fraction that
