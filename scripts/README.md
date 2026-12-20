@@ -284,6 +284,43 @@ include direct counts and rows with only one member of the pair, even when other
 compete. `inconclusive` gives no guarantee at this budget. Absent loci, different loci and
 missing support have separate statuses and blank bounds.
 
+Pairs can miss an ambiguity that involves both ends of a transcript. For example,
+two alternative starts and two alternative ends make four combinations. A read that
+identifies just one end may be compatible with two combinations, even if no two
+transcripts have the same set of reads.
+
+For a targeted check, supply a TSV headed `group` and `transcript_id`, with one
+retained annotated ID per line and at least four distinct IDs in each group.
+Keep the groups small. The search compares all pairs within a group and locus.
+
+```bash
+python scripts/design/split_evidence.py --index "$index" --bam "$bam" \
+    --groups "$run/sets.tsv" --loss-nats 1e-4 --threads 1 > "$run/exchanges.tsv"
+```
+
+The eligible transcripts have positive EM effective length, at least one finite
+score and no direct observations. Each result compares two mixtures, `first`
+with `second` and `third` with `fourth`. All four score columns are distinct.
+Within **each** mixture, allocate rate in proportion to the two reported lengths.
+The same two scores occur on each affected unit for both mixtures, counting
+missing candidates as impossible. Numbering, coverage votes and candidate
+ordering do not enter the comparison.
+
+If the length sums are `A` and `B`, the mixtures' contributions per unit of rate
+are proportional to `1/A` and `1/B`. Exchanging the same amount of rate between
+these mixtures preserves total mass and the pooled prior. With all other
+contributions fixed, each affected unit can lose at most `|log(A/B)|` nats.
+`loss_upper` uses the conservative bound `units × |A−B| / min(A,B)`. It uses
+exact sums of the stored lengths and rounds the bound upward. This is a bound
+on the mathematical objective given those inputs, before floating-point
+evaluation by the optimizer.
+
+`bounded` covers either direction of a single feasible exchange at the requested
+budget. It cannot say how much rate is available to withdraw. Do not add the
+exchanges together. `inconclusive` exceeds the budget, `no_pattern` found no
+such quartet, and `no_locus` identifies members outside a solved locus. None
+of these statuses establishes separate identification.
+
 One shared isoform can affect the gene ranking even when the other isoforms differ. To test this,
 use two of the same methods and paths as above. The example assumes `run` is a fresh scratch directory.
 
