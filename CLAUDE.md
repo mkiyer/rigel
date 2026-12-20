@@ -223,6 +223,7 @@ Each instrument's module docstring and `--help` are its manual. `docs/SUCCESS.md
 | `design/permute_bam.py` | Permute complete query-name groups in bounded blocks for an input-order test. Record source and output hashes. |
 | `design/check_shared_storage.py` | Do readers, writers and interrupted output recovery work across two Slurm nodes on each shared mount? |
 | `design/compare_repeats.py` | Check two runs on the same BAM by ID. Report prior shifts, count movement and locus stop changes. |
+| `design/end_information.py` | Bound the expected two-count error for nested ends under a proposed uniform-start design. |
 | `design/length_stability.py` | Does changing length units alter fractional counts or solver termination on identical evidence? |
 | `design/compare_splits.py` | How much of the change in transcript error comes from gene totals and how much from isoform proportions? Score both orders for two fits on one library |
 | `design/split_evidence.py` | Bound the MAP objective loss when redistributing a fixed rate between two retained transcripts on one locus. |

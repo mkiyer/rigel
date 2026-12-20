@@ -205,6 +205,71 @@ units cannot establish stability and exits with status 2. Repeat with
 for retained coverage weights and the extra fit. Use a fresh process per BAM
 and record the input and build hashes alongside the JSON.
 
+## How much evidence separates two nearby ends?
+
+`design/end_information.py` checks a proposed simulation before fitting a quantifier.
+Give each nested transcript pair a distinct `group`. Use the shorter spliced `length`,
+the extension `gap` at **one** end (in bases), and total fragment `depth` (a positive
+multiple of ten). For example, a single-row TSV can describe a 3 kb transcript
+with a one-base extension at depth 300.
+
+```bash
+printf 'group\tlength\tgap\tdepth\npair1\t3000\t1\t300\n' > "$run/design.tsv"
+python scripts/design/end_information.py "$run/design.tsv" \
+    --insert-mean 240 --insert-sd 32 --min-insert 200 --max-insert 380
+```
+
+The model rounds independent normal insert lengths to integers and clips both tails.
+Every allowed insert must fit the shorter transcript. The script uses signed 32-bit
+counts and enumerates at most one million distinct insert sizes. Fragment starts are
+uniform among legal positions. The total number of fragments is known. The five
+possible long fractions (0, 10, 50, 90 and 100 percent) have equal prior probability.
+Labels are shuffled. Each decision uses a single pair in one library, without names,
+ranks, other genes, dose information or repeated measurements.
+
+For short length `S`, extension `d` and insert `f`, a fragment from the longer
+transcript has probability `p(f) = d / (S + d - f + 1)` of crossing into the extension.
+Call this a mark. The output gives the average probability over inserts
+(`mark_probability`) and the chance of no marks in a pure long sample
+(`pure_long_no_marks`). For the example above that chance is 89.7%.
+
+**Interpreting the bounds.** Give an oracle every insert length, mark and position,
+including positions the sequence alone cannot identify. `oracle_lower_l1` and
+`marks_only_l1` bracket its smallest expected sum of absolute errors on the two
+counts. The lower bound applies to estimates made from this pair's reads alone under
+the same assumptions. The upper value is achievable when the oracle uses only the
+number of marks. Neither value guarantees a score for any individual draw. Leave
+the original accuracy endpoint unchanged, including in strata where estimation
+is difficult.
+
+<details>
+<summary>Why the bounds hold</summary>
+
+Let `P` be the insert law and `p` its average mark probability. Conditional on the
+long count `K`, the number of marks `M` is binomial with parameters `K, p`. Given
+`M`, the marked reads have a common distribution across hypotheses. An unmarked
+long read has insert law `Q(f) = P(f) (1 - p(f)) / (1 - p)`. The position given
+the insert and a common start is uniform under either origin.
+
+For two hypotheses `K, J` compatible with the marks, use the same random
+permutation to choose which unmarked fragments came from the long transcript.
+Conditional on this permutation, only `|K - J|` insert laws differ. Their joint
+affinity is `h^|K-J|`, where `h = sum_f sqrt(P(f) Q(f))`. By Cauchy–Schwarz the
+total variation distance is at most `sqrt(1 - h^(2|K-J|))`. Forgetting the
+permutation cannot increase the distance.
+
+For each cut between adjacent hypotheses, sum the joint probabilities with
+`M=m` on either side to obtain `a, b`. A posterior median simultaneously minimizes
+errors at all cuts. Its two-count loss contribution is twice the gap between
+hypotheses times `min(a,b)`. Sum over cuts and marker counts for the upper bound.
+Further observations leave at least this contribution times the overlap of
+the two conditional mixtures. By convexity, one minus the average pairwise
+distance bound, weighted by the conditional probabilities within each side,
+is a lower bound on that overlap. A cut with zero mass on one side contributes
+zero. With a single insert size the bounds coincide.
+
+</details>
+
 ## Comparing tools on simulated FASTQs
 
 Some tools learn adapter sequences or insert lengths from the first reads. Simulated reads can be grouped
