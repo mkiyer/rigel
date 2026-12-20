@@ -299,7 +299,11 @@ and index safety, deterministic parallel accumulation, native concurrency, diagn
 benchmarking. Check the six non-timing tables against a one-thread 0.8.3 control at fixed BAM order
 and seed. See `TESTING.md` §0. Install each candidate in a separate environment and rebuild its caches.
 
-The patch and development builds both passed the Linux checkout suite with GCC and Clang. Recheck on Apple Silicon.
+The patch matched all 486 scientific files across the 64 sampled, 16 fractional
+and deep K562 comparisons. The two-host storage tests passed on NFSv3. The
+[validation record](dev/VALIDATION.md) identifies the builds and checks. Both
+candidates still need a native Apple Silicon run. Follow the [issue priorities](dev/DEVELOPMENT_PRIORITIES.md)
+and [benchmark plan](dev/BENCHMARK_PLAN.md) for the remaining experiments.
 
 ### 0.9.0 development
 

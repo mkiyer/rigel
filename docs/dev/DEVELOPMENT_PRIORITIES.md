@@ -1,7 +1,7 @@
 # Rigel development priorities after 0.8.3
 
 The [issue tracker](https://github.com/mkiyer/rigel/issues) had 148 issues and 127 issue comments
-on 2026-12-20 at 03:48 UTC. The tables below cover all 67 open issues once each. No open issue
+on 2026-12-20 at 09:01 UTC. The tables below cover all 67 open issues once each. No open issue
 had a release-blocker label or an assigned milestone. This ordering reflects risk to counts,
 whether the defect can invalidate another experiment, and the strength of the evidence.
 The two candidate lines are local. A change here does not close its upstream issue.
@@ -11,10 +11,10 @@ The two candidate lines are local. A change here does not close its upstream iss
 1. **Protect outputs and the validity of comparisons.** Review the 0.8.4 changes to run,
    index and cache locking, interrupted publication and provenance (#141, #145, #81, #148).
    A reproduced NFS failure made a newly recovered manifest look missing to the next reader.
-   Include a second host in the interruption test. Exercise the native concurrency changes
-   and capture mutation tests (#143) before accepting any count comparison. Keep the patch
-   on index format 14, summary schema 12 and the existing model. Linux passed the clean
-   checkout tests. Recheck both candidates on Apple Silicon.
+   [Two-host recovery and the Linux patch checks](VALIDATION.md) passed on Armis2.
+   Retain the native concurrency and capture mutation tests (#143) in the release checks.
+   Keep index format 14, summary schema 12 and the existing model for the patch.
+   Recheck both candidates on Apple Silicon.
 2. **Resolve the transcript decision before changing the default estimator.** The 0.9
    development code prevents revival of a lost component (#147), bounds accelerated steps,
    accumulates scan weights exactly and solves canonically (#34). The optional MAP modes

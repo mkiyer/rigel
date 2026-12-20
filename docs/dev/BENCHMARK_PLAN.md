@@ -2,7 +2,8 @@
 
 This proposal separates a release check from discovery experiments and external validation. It uses
 [the existing release bars](../SUCCESS.md) and the [issue priorities](DEVELOPMENT_PRIORITIES.md).
-Every comparison should answer one question before opening another axis.
+The [validation record](VALIDATION.md) identifies the local builds and measured outcomes.
+Change one factor per paired comparison.
 
 ## Which comparisons have been used
 

@@ -23,6 +23,9 @@ gDNA bookings and observed evidence. Reproduction artifacts are indexed in the n
 
 ## What is here
 
+For development after 0.8.3, start with the [issue priorities](DEVELOPMENT_PRIORITIES.md),
+[study designs](BENCHMARK_PLAN.md) and [candidate validation](VALIDATION.md).
+
 For an external review of issue #92, the standalone packet covers the reference failure, proposed estimator and falsification tests. It includes the fixed-frame design, an audit of the reviewer’s claims, the pinned source and runnable blinded positional examples. [External review packet](capture_reference_review/README.md)
 
 The independent v3 review reproduces the submitted benchmarks, measures the proposed VCaP reference exclusions and tests whether an RNA transfer coefficient predicts capture on other genes. [v3 review](capture_v3_review/README.md) · [Implementation handoff](capture_v3_review/IMPLEMENTATION.md)
