@@ -1571,7 +1571,7 @@ def test_the_rna_prior_moves_no_components_share_of_the_rna_pool_under_map(shape
     factor stops being common, and since the withheld factor compounds once per M-step, on a tied
     two-component locus the held-out component loses essentially all of its mass.
 
-    The equality is exact: one common multiply leaves `theta` bit for bit where it was.
+    Cancel the common factor analytically so `theta` stays bit for bit where it was.
     """
     none, large = _counts_against_prior(_SHAPES[shape], mode="map")
     np.testing.assert_array_equal(
@@ -1694,10 +1694,9 @@ def _warm_start_partition(
     gdna_log_lik: float = -50.0,
     coverage: tuple[float, ...] | None = None,
 ):
-    """``gdna_log_lik`` defaults to a finite (but hopeless) value on purpose. With ``-inf`` no unit
-    carries a gDNA candidate, and ``apply_grouped_prior_update`` then discards the RNA prior along with
-    the gDNA one, so a fixture built that way measures a prior that was never applied. ``coverage`` is
-    every unit's coverage weight per transcript (1 each by default)."""
+    """The default finite gDNA term keeps both pools available. Use -inf
+    to exercise a locus with no DNA candidate. Coverage defaults to one
+    vote per transcript in each unit."""
     n_t = len(log_liks)
     offsets = np.arange(n_units + 1, dtype=np.int64) * n_t
     return em_partition(
@@ -1806,7 +1805,25 @@ def test_the_coverage_weights_change_the_seed_but_not_a_unique_fixed_point():
     np.testing.assert_allclose(late_flat, late_tilted, rtol=1e-6)
 
 
-def test_the_rna_prior_reaches_a_locus_with_no_gdna_candidate():
+@pytest.mark.parametrize("mode", ["map", "map-newton", "map-sparse"])
+@pytest.mark.parametrize("weight", [None, [0.0, 0.0]])
+def test_rna_only_map_keeps_cold_start_independent_of_pooled_prior(mode, weight):
+    # Both labels can explain every unit. Only one has coverage. Starting
+    # the other must use the same relative seed at both prior magnitudes.
+    part = _warm_start_partition(
+        n_units=100, log_liks=(0.0, 0.0), gdna_log_lik=-np.inf, coverage=(1.0, 0.0)
+    )
+
+    def fit(prior):
+        return _warm_start_run(
+            _warm_start_estimator(2, mode=mode), part, [0, 1], weight=weight, rna_prior=prior
+        )
+
+    np.testing.assert_array_equal(fit(0.0), fit(500.0))
+
+
+@pytest.mark.parametrize("mode", ["vbem", "map", "map-newton", "map-sparse"])
+def test_the_rna_prior_reaches_a_locus_with_no_gdna_candidate(mode):
     """Gating both pseudocounts on ``has_gdna`` would discard the whole RNA prior::
 
         gdna_prior = has_gdna ? ... : 0.0
@@ -1821,13 +1838,13 @@ def test_the_rna_prior_reaches_a_locus_with_no_gdna_candidate():
     flat = (0.0, 0.0)
     part = _warm_start_partition(n_units=100, log_liks=flat, gdna_log_lik=-np.inf)
     weighted = _warm_start_run(
-        _warm_start_estimator(2), part, [0, 1], weight=[3.0, 1.0], rna_prior=40.0
+        _warm_start_estimator(2, mode=mode), part, [0, 1], weight=[3.0, 1.0], rna_prior=40.0
     )
     assert weighted[0] / weighted[1] == pytest.approx(3.0, rel=0.05), (
         "the RNA prior was discarded at a locus with no gDNA candidate"
     )
     # and the shipped weights cancel there, which is what hides the defect by default
-    shipped = _warm_start_run(_warm_start_estimator(2), part, [0, 1], rna_prior=40.0)
+    shipped = _warm_start_run(_warm_start_estimator(2, mode=mode), part, [0, 1], rna_prior=40.0)
     assert shipped[0] == pytest.approx(shipped[1], rel=1e-9)
 
 

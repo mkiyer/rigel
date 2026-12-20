@@ -133,7 +133,7 @@ class Problem {
         }
         const double rna = nonnegative_finite(prior.rna_prior_fragments);
         const double* weights = prior.component_rna_prior_weight;
-        const double sum = weights ? rna_sum(weights, dna_, n_) : 0.0;
+        const double sum = prior_weight_sum(prior, n_);
         if (!live_[dna_] && !(sum > EM_LOG_EPSILON)) return;
         prior_ += rna;
         if (sum > EM_LOG_EPSILON) {

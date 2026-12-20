@@ -45,6 +45,11 @@ inline double rna_sum(const double* v, int gdna_index, int n_components, double 
     return s;
 }
 
+inline double prior_weight_sum(const AggregatePrior& prior, int n_components) {
+    const double* weights = prior.component_rna_prior_weight;
+    return weights ? rna_sum(weights, prior.gdna_index, n_components) : 0.0;
+}
+
 // Split the locus into gDNA and RNA, add the calibration prior to each, and share the RNA prior over the RNA
 // components in proportion to the evidence each already carries (or to the caller's allocation weight).
 //
@@ -72,7 +77,7 @@ inline void apply_grouped_prior_update(
     const double rna_carried =
         carried_state != nullptr ? rna_sum(carried_state, gdna_index, n_components, floor) : 0.0;
     const double* rna_prior_weight = aggregate_prior.component_rna_prior_weight;
-    const double rna_weight = rna_prior_weight != nullptr ? rna_sum(rna_prior_weight, gdna_index, n_components) : 0.0;
+    const double rna_weight = prior_weight_sum(aggregate_prior, n_components);
     const bool weighted = rna_weight > EM_LOG_EPSILON;
 
     // The gDNA pseudocount needs a gDNA component to land on.

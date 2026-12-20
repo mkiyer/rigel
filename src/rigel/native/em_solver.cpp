@@ -413,10 +413,15 @@ struct BatchEM {
         }
         const auto t_classes = now();
 
-        const AggregatePrior prior{gdna_prior[l_idx], rna_prior[l_idx], sub.gdna_idx,
-                                   sub.has_gdna_candidate,
-                                   sub.component_rna_prior_weight.empty() ? nullptr
-                                                                          : sub.component_rna_prior_weight.data()};
+        const double* weights = sub.component_rna_prior_weight.empty() ? nullptr
+                                                                        : sub.component_rna_prior_weight.data();
+        AggregatePrior prior{gdna_prior[l_idx], rna_prior[l_idx], sub.gdna_idx, sub.has_gdna_candidate, weights};
+        // With no DNA alternative the pooled RNA share is one. Cancel its
+        // common MAP factor before adding start votes for viable but cold
+        // transcripts. Scaling the other votes first would change their
+        // relative sizes. VBEM and informative component weights still use it.
+        if (!use_vbem && !prior.has_gdna_candidate && prior_weight_sum(prior, sub.n_components) <= EM_LOG_EPSILON)
+            prior.rna_prior_fragments = 0;
         std::vector<double> init_counts(static_cast<size_t>(sub.n_components));
         apply_grouped_prior_update(warm.data(), nullptr, prior, init_counts.data(),
                                    ig.idx >= 0 ? ig.idx : sub.n_components);
