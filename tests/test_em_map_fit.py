@@ -773,3 +773,48 @@ def test_pooled_prior_couples_a_long_chain_without_changing_the_known_split():
         - n
     )
     assert -1e-7 <= optimum - profile["map_objective"] <= profile["map_gap"] + 1e-7
+
+
+@pytest.mark.parametrize(
+    "left,right,flow,penalty",
+    [
+        ([4, 3], [3, 5, 2], [[6, 1, 0], [0, 1, 6]], 1e-4),
+        ([7, 1], [6, 7, 2], [[2, 4, 0], [0, 3, 6]], 1e-4),
+        ([5, 7], [3, 4, 1], [[2, 2, 0], [0, 6, 5]], 1e-3),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_overlapping_ends_reach_the_unique_feasible_split(left, right, flow, penalty, reverse):
+    # Each read identifies just one end of a transcript. Make the two
+    # unused combinations slightly longer. Pinning all violated bounds
+    # after a release used to cycle on these six-coordinate blocks.
+    flow = np.asarray(flow)
+    margins = np.r_[flow.sum(axis=1), flow.sum(axis=0)]
+    repeats = margins * np.array(left + right)
+    lengths = np.add.outer(left, right) + penalty * (flow == 0)
+    rows, cols = np.indices(flow.shape)
+    end = np.arange(len(margins))[:, None]
+    matches = (end == rows.ravel()) | (end == len(left) + cols.ravel())
+    ll = np.where(np.repeat(matches, repeats, axis=0), 0.0, -np.inf)
+    order = np.arange(flow.size)
+    if reverse:
+        order = order[::-1]
+    profile, counts = _fit(
+        np.column_stack((ll[:, order], np.full(len(ll), -np.inf))),
+        np.zeros(flow.size),
+        lengths=np.r_[lengths.ravel()[order], 1.0],
+        prior=(0, 0),
+        omit_impossible=True,
+        budget=30,
+    )
+
+    # For rate y times length L the penalty is L*y. The two end
+    # derivatives at the proposed margins sum to left[i] + right[j],
+    # equal to L on the support and strictly below it elsewhere.
+    # The four occupied edges form a tree, so the margins fix each y.
+    optimum = repeats @ np.log(margins) - repeats.sum()
+    assert profile["map_stop_reason"] == "certified"
+    assert -1e-9 <= optimum - profile["map_objective"] <= profile["map_gap"] + 1e-9
+    assert 0 <= profile["map_gap"] <= 1e-4
+    np.testing.assert_allclose(counts[:-2], (flow * lengths).ravel()[order], rtol=0, atol=1e-4)
+    np.testing.assert_array_equal(counts[-2:], [0, 0])

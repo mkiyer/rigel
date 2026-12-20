@@ -59,6 +59,49 @@ struct Block {
         return true;
     }
 
+    // Start by pinning all violations together. Once we have a feasible
+    // point and release a bound, the same rule can cycle. Instead walk
+    // towards the free minimizer and stop at the first blocking bound.
+    // Only that coordinate leaves the free set. The others can change
+    // direction after the next solve.
+    bool pin_bounds(std::vector<int>& free, const Vector& lower, const Vector& rhs,
+                    Vector& point, Vector& step) const {
+        const int n = static_cast<int>(free.size());
+        if (point.empty()) {
+            int kept = 0;
+            for (int r = 0; r < n; ++r) {
+                const int i = index[free[r]];
+                if (rhs[r] < lower[i]) step[i] = lower[i];
+                else free[kept++] = free[r];
+            }
+            free.resize(static_cast<size_t>(kept));
+            return kept < n;
+        }
+
+        double fraction = 1;
+        int hit = -1;
+        for (int r = 0; r < n; ++r) {
+            const int j = free[r];
+            const double limit = lower[index[j]];
+            if (rhs[r] >= limit) continue;
+            const double f = (point[j] - limit) / (point[j] - rhs[r]);
+            if (hit < 0 || f < fraction) {
+                fraction = f;
+                hit = r;
+            }
+        }
+        if (hit < 0) return false;
+        for (int r = 0; r < n; ++r) {
+            const int j = free[r];
+            // Protect simultaneous hits from rounding below the bound.
+            point[j] = std::max(lower[index[j]], (1 - fraction) * point[j] + fraction * rhs[r]);
+        }
+        const int j = free[hit];
+        point[j] = step[index[j]] = lower[index[j]];
+        free.erase(free.begin() + hit);
+        return true;
+    }
+
     // Minimize the damped model on a face. Add violated bounds and
     // release any that were pinned too early. A bound is optimal only
     // when its one-sided derivative has the right sign in the new fit.
@@ -73,7 +116,9 @@ struct Block {
             penalty[j] = damping * std::max(at(j, j), 1.0 / std::max(x[i], 1.0));
         }
         if (free.empty()) return true;
-        Vector a, rhs, trial(size());
+        // step holds only the pinned displacements during each solve.
+        // point keeps the last feasible displacement of the whole block.
+        Vector a, rhs, point;
         for (int pivot = 0; pivot <= 3 * size(); ++pivot) {
             const int n = static_cast<int>(free.size());
             a.resize(static_cast<size_t>(n * n));
@@ -87,33 +132,27 @@ struct Block {
                 a[r * n + r] += penalty[j];
             }
             if (!solve(a, rhs)) return false;
-            int kept = 0;
-            for (int r = 0; r < n; ++r) {
-                const int i = index[free[r]];
-                if (rhs[r] < lower[i]) step[i] = lower[i];
-                else free[kept++] = free[r];
-            }
-            free.resize(static_cast<size_t>(kept));
-            if (kept < n) continue;
+            if (pin_bounds(free, lower, rhs, point, step)) continue;
+            point.resize(size());
             std::vector<bool> active(size(), true);
-            for (int j = 0; j < size(); ++j) trial[j] = step[index[j]];
+            for (int j = 0; j < size(); ++j) point[j] = step[index[j]];
             for (int r = 0; r < n; ++r) {
                 active[free[r]] = false;
-                trial[free[r]] = rhs[r];
+                point[free[r]] = rhs[r];
             }
             int release = -1;
             double worst = 1e-12;
             for (int j = 0; j < size(); ++j) {
                 if (!active[j] || !allowed[index[j]]) continue;
-                double slope = g[index[j]] - penalty[j] * trial[j];
-                for (int k = 0; k < size(); ++k) slope -= at(j, k) * trial[k];
+                double slope = g[index[j]] - penalty[j] * point[j];
+                for (int k = 0; k < size(); ++k) slope -= at(j, k) * point[k];
                 if (slope > worst) {
                     worst = slope;
                     release = j;
                 }
             }
             if (release < 0) {
-                for (int j = 0; j < size(); ++j) step[index[j]] = trial[j];
+                for (int j = 0; j < size(); ++j) step[index[j]] = point[j];
                 return true;
             }
             step[index[release]] = 0.0;

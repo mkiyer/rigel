@@ -679,6 +679,13 @@ length-adjusted score on any of the other's rows can take its fitted mass before
 splitting. This transfer alone leaves labels ungrouped. Ties can span genes and
 do not imply sequence identity. See [the objective and stopping rule](EQUATIONS.md#15-a-multimappers-places).
 
+A certified fit bounds the loss in the objective across the locus. It cannot bound
+the error in a particular transcript's count. For example, reads may distinguish
+two starts and two ends without ever linking a start to an end. Different
+allocations among the four combinations can explain all the observations equally
+well, even when each pair of transcripts is distinguishable. A missing `alias_id`
+does not establish that a transcript can be quantified separately.
+
 The Newton modes also report `end_group_id` and `end_group_count`. Two annotated transcripts
 are linked if their reference, strand and entire intron chain match and their starts and ends
 are each within the index's `--end-tolerance` (20 bp by default). Groups are connected sets

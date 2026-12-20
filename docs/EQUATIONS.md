@@ -1497,6 +1497,20 @@ Use blocks of up to 64 coordinates, prioritizing neighbors which contribute at l
 of a wide row's RNA coefficient sum. A single block can grow to 256 while regrouping the
 largest rate changes and scaled residuals. The partition guides the search only.
 
+Within a block, start by fixing all violated lower bounds until a free solve
+gives a feasible displacement `p`. Check the one-sided derivatives at the
+bounds. Release the coordinate with the largest improving derivative above
+`10⁻¹²`. If the next free minimizer `q` violates a lower bound `b`, move to
+
+    p + α(q − p),   α = min_{j: q_j < b_j} (p_j − b_j)/(p_j − q_j).
+
+This step stays feasible. Fix the first blocking coordinate, keeping the
+other directions free to change on the next solve. Fixing every violation
+after a release can return to the same face and repeat until the pivot
+budget runs out. Allow at most `3k + 1` solves for a block of size `k`
+before retrying with more damping. As with any proposed direction, the
+acceptance and stopping tests use the full locus.
+
 **Sparse connections between blocks.** A chain of ambiguous pairs can carry the
 information from a few direct observations across many blocks. After 16 iterations
 a fit with more than one block can propose a joint step. With `n` rate coordinates
