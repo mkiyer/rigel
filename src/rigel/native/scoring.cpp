@@ -18,7 +18,9 @@
 #include <nanobind/ndarray.h>
 
 #include "constants.h"
+#include "em_scatter.h"
 #include "ndarray_util.h"
+#include "packed_coverage.h"
 #include "testing/bind_testing.h"
 #include "thread_pool.h"
 
@@ -808,6 +810,15 @@ class StreamingScorer {
     NativeFragmentScorer::FillState st_;
     bool finished_ = false;
     int n_threads_;
+    bool pack_coverage_;
+    rigel::PackedCoverage coverage_;
+
+    void collect_coverage() {
+        if (pack_coverage_) {
+            coverage_.append(st_.cw);
+            st_.cw.clear();
+        }
+    }
 
     // Stop between fragments. Bound temporary output by rows and candidates
     // per worker, except that an arbitrarily long multimapper stays whole.
@@ -867,8 +878,9 @@ class StreamingScorer {
 public:
     // The count matrix is checked here, once: one row per transcript and one column per (splice type, strand), so a
     // deterministic count lands in it unguarded.
-    StreamingScorer(NativeFragmentScorer& scorer, f64_2d_out unambig_counts, bool emit_annotations, int n_threads)
-        : scorer_(scorer), n_threads_(rigel::thread_budget(n_threads)) {
+    StreamingScorer(NativeFragmentScorer& scorer, f64_2d_out unambig_counts, bool emit_annotations, int n_threads,
+                    bool pack_coverage)
+        : scorer_(scorer), n_threads_(rigel::thread_budget(n_threads)), pack_coverage_(pack_coverage) {
         if (n_threads < 0) throw std::invalid_argument("StreamingScorer: n_threads must be non-negative");
         if (unambig_counts.shape(0) != scorer.t_strand_.size() ||
             unambig_counts.shape(1) != 2 * rigel::NUM_SPLICE_TYPES)
@@ -956,17 +968,19 @@ public:
         cp.N      = static_cast<int>(n_rows);
         try {
             score(cp);
+            collect_coverage();
         } catch (...) {
             finished_ = true;  // partial output cannot be resumed or published
             throw;
         }
     }
 
-    // Everything the pass produced, each by its name (`routing._Routed`'s fields), handed to numpy without a copy.
+    // Everything the pass produced, each by its name (`routing._Routed`'s fields), handed over without a copy.
     nb::dict finish() {
         if (finished_) throw std::runtime_error("StreamingScorer: finish called twice");
         finished_ = true;
         scorer_.flush_mm_group(st_);
+        collect_coverage();  // the last group may have emitted more candidates
         st_.mm = NativeFragmentScorer::MultimapperGroup{};
         NativeFragmentScorer::FillState& s = st_;
         const auto& n = s.stats;
@@ -976,7 +990,10 @@ public:
         out["t_indices"] = vec_to_ndarray(std::move(s.ti));
         out["log_liks"] = vec_to_ndarray(std::move(s.ll));
         out["count_cols"] = vec_to_ndarray(std::move(s.ct));
-        out["coverage_weights"] = vec_to_ndarray(std::move(s.cw));
+        if (pack_coverage_)
+            out["coverage_weights"] = nb::cast(std::move(coverage_));
+        else
+            out["coverage_weights"] = vec_to_ndarray(std::move(s.cw));
         out["gdna_excluded"] = vec_to_ndarray(std::move(s.gdna_excluded));
         out["gdna_log_liks"] = vec_to_ndarray(std::move(s.gdna_ll));
         out["intergenic_log_liks"] = vec_to_ndarray(std::move(s.ig_ll));
@@ -1028,10 +1045,24 @@ NB_MODULE(_scoring_impl, m) {
              nb::arg("t_ref_arr"),
              nb::arg("pruning_max_ll_delta"));
 
+    nb::class_<rigel::PackedCoverage>(m, "PackedCoverage")
+        .def("__len__", &rigel::PackedCoverage::size)
+        .def_prop_ro("nbytes", &rigel::PackedCoverage::nbytes);
+    m.def("scatter_coverage",
+          [](const rigel::PackedCoverage& weights, Array1<int64_t> offsets, nb::list units, nb::list destinations,
+             int n_loci, int n_threads) {
+              return rigel::scatter_segments<float>(
+                  weights.size(), offsets, units, destinations, n_loci, n_threads,
+                  [&](float* dst, size_t start, size_t n) { weights.copy(dst, start, n); });
+          },
+          nb::arg("weights"), nb::arg("offsets").noconvert(), nb::arg("units"), nb::arg("destinations"),
+          nb::arg("n_loci"), nb::arg("n_threads") = 1);
+
     nb::class_<StreamingScorer>(m, "StreamingScorer")
-        .def(nb::init<NativeFragmentScorer&, f64_2d_out, bool, int>(),
+        .def(nb::init<NativeFragmentScorer&, f64_2d_out, bool, int, bool>(),
              nb::arg("scorer"), nb::arg("unambig_counts").noconvert(),
              nb::arg("emit_annotations") = true, nb::arg("n_threads") = 1,
+             nb::arg("pack_coverage") = false,
              nb::keep_alive<1, 2>(), nb::keep_alive<1, 3>())
         .def("score_chunk", &StreamingScorer::score_chunk, nb::arg("arrays"))
         .def("finish", &StreamingScorer::finish);

@@ -8,6 +8,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .native import PackedCoverage
+
 
 @dataclass(slots=True)
 class ScoredFragments:
@@ -28,8 +30,8 @@ class ScoredFragments:
         (``native/scoring.cpp``).
     count_cols : np.ndarray
         uint8[n_candidates] — ``SpliceStrandCol`` index per candidate (0–5).
-    coverage_weights : np.ndarray
-        float32[n_candidates] — coverage weight per candidate.
+    coverage_weights : np.ndarray or PackedCoverage
+        The float32 weight per candidate. Packed weights omit exact ones until partitioning.
     gdna_excluded : np.ndarray
         bool[n_units] — True when the unit has no gDNA reading, at its locus or intergenic: gDNA can explain
         none of its alignments (each carries a sequenced junction; the scorer's ``gdna_can_explain``), or
@@ -57,7 +59,7 @@ class ScoredFragments:
     t_indices: np.ndarray
     log_liks: np.ndarray
     count_cols: np.ndarray
-    coverage_weights: np.ndarray
+    coverage_weights: np.ndarray | PackedCoverage
     gdna_excluded: np.ndarray
     gdna_log_liks: np.ndarray
     frag_ids: np.ndarray | None = None

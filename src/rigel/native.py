@@ -42,6 +42,8 @@ from ._resolve_impl import FragmentResolver
 # -- Scoring ----------------------------------------------------------------
 from ._scoring_impl import NativeFragmentScorer
 from ._scoring_impl import StreamingScorer
+from ._scoring_impl import PackedCoverage
+from ._scoring_impl import scatter_coverage
 
 # the fragment classes the scorer routes on, which rigel.buffer reads
 from ._scoring_impl import FRAG_UNAMBIG
@@ -111,6 +113,8 @@ __all__ = [
     # Scoring
     "NativeFragmentScorer",
     "StreamingScorer",
+    "PackedCoverage",
+    "scatter_coverage",
     "FRAG_UNAMBIG",
     "FRAG_AMBIG_SAME_STRAND",
     "FRAG_AMBIG_OPP_STRAND",

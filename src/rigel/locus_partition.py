@@ -7,7 +7,9 @@ to bound peak memory.
 import numpy as np
 
 from .native import (
+    PackedCoverage,
     build_partition_offsets,
+    scatter_coverage,
     scatter_candidates_f32,
     scatter_candidates_i32,
     scatter_candidates_u8,
@@ -46,16 +48,20 @@ def partition_and_free(
     # ---- Build per-locus CSR offsets ----
     offsets_list = build_partition_offsets(em_data.offsets, locus_units, n_loci)
 
-    # ---- Scatter per-candidate arrays (largest first) ----
-    # ``em_data.offsets`` must stay alive during this phase: every candidate scatter reads it.
-    CAND_ARRAYS = [
+    # Scatter dense columns before expanding coverage weights. Keeping them
+    # packed through the largest copies saves a full-library float column.
+    coverage = (
+        scatter_coverage
+        if isinstance(em_data.coverage_weights, PackedCoverage)
+        else scatter_candidates_f32
+    )
+    cand_results = {}
+    for attr, scatter_fn in (
         ("log_liks", scatter_candidates_f32),
-        ("coverage_weights", scatter_candidates_f32),
         ("t_indices", scatter_candidates_i32),
         ("count_cols", scatter_candidates_u8),
-    ]
-    cand_results = {}
-    for attr, scatter_fn in CAND_ARRAYS:
+        ("coverage_weights", coverage),
+    ):
         global_arr = getattr(em_data, attr)
         cand_results[attr] = scatter_fn(
             global_arr, em_data.offsets, locus_units, offsets_list, n_loci, n_threads

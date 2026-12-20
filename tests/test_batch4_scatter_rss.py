@@ -190,6 +190,89 @@ def test_parallel_scoring_preserves_every_output_across_split_multimappers(annot
                 assert actual[name] == values, name
 
 
+@pytest.mark.parametrize("threads", [1, 4])
+def test_packed_coverage_preserves_weights_across_scoring_chunks_and_partition_order(threads):
+    from rigel.native import PackedCoverage, build_partition_offsets, scatter_coverage
+
+    # The final multimapper is closed by finish(). Some internal groups
+    # straddle chunk boundaries and the empty chunk closes none of them.
+    chunk = _repeated_scoring_chunk(17037)
+    chunk["frag_lengths"][:] = 80
+    chunk["genomic_start"][:] = 160
+    chunk["genomic_start"][::7] = 9
+    n = len(chunk["frag_id"]) - 3
+    scorer = _make_native_scorer()
+
+    def run(pack):
+        stream = StreamingScorer(scorer, np.zeros((4, 6)), n_threads=threads, pack_coverage=pack)
+        cuts = (0, 6, 6, 513, n - 1, n)
+        for start, end in zip(cuts[:-1], cuts[1:], strict=True):
+            stream.score_chunk(_scoring_slice(chunk, start, end))
+        return stream.finish()
+
+    original = run(False)
+    compact = run(True)
+    expected = original["coverage_weights"]
+    packed = compact["coverage_weights"]
+    assert isinstance(packed, PackedCoverage)
+    assert len(packed) == expected.size
+    assert expected.min() == 1.0 < expected.max()
+    assert packed.nbytes < expected.nbytes // 2
+    offsets = original["offsets"]
+    np.testing.assert_array_equal(offsets, compact["offsets"])
+
+    ids = np.arange(offsets.size - 1, dtype=np.int32)
+    units = [ids[::2].copy(), ids[1::2][::-1].astype(np.int64)]
+    target = build_partition_offsets(offsets, units, 2)
+    actual = scatter_coverage(packed, offsets, units, target, 2, threads)
+    for rows, got in zip(units, actual, strict=True):
+        want = np.concatenate([expected[offsets[i] : offsets[i + 1]] for i in rows])
+        np.testing.assert_array_equal(got, want, strict=True)
+
+
+def test_packed_coverage_copy_starts_and_ends_inside_groups():
+    from rigel.native import build_partition_offsets, scatter_coverage
+
+    chunk = _repeated_scoring_chunk(120)
+    chunk["frag_lengths"][:] = 80
+    chunk["genomic_start"][::5] = 160
+    scorer = _make_native_scorer()
+    results = []
+    for pack in (False, True):
+        stream = StreamingScorer(scorer, np.zeros((4, 6)), pack_coverage=pack)
+        stream.score_chunk(chunk)
+        results.append(stream.finish()["coverage_weights"])
+    dense, packed = results
+    assert dense.size > 257 and len(packed) == dense.size
+    assert np.any(dense > 1.0) and np.any(dense == 1.0)
+    # Include empty rows, a multi-word slice and an incomplete last word.
+    offsets = np.array([0, 1, 63, 63, 64, 65, 257, dense.size], dtype=np.int64)
+    units = [np.array([6, 0, 4, 2, 5, 1, 3], dtype=np.int32)]
+    target = build_partition_offsets(offsets, units, 1)
+    (actual,) = scatter_coverage(packed, offsets, units, target, 1)
+    want = np.concatenate([dense[offsets[i] : offsets[i + 1]] for i in units[0]])
+    np.testing.assert_array_equal(actual, want, strict=True)
+    invalid = offsets.copy()
+    invalid[-1] += 1
+    with pytest.raises(ValueError, match="out of bounds"):
+        scatter_coverage(packed, invalid, units, target, 1)
+    target[0][-1] -= 1
+    with pytest.raises(ValueError, match="disagree"):
+        scatter_coverage(packed, offsets, units, target, 1)
+
+
+def test_packed_coverage_accepts_no_candidates():
+    from rigel.native import scatter_coverage
+
+    stream = StreamingScorer(_make_native_scorer(), np.zeros((4, 6)), pack_coverage=True)
+    packed = stream.finish()["coverage_weights"]
+    assert len(packed) == packed.nbytes == 0
+    offsets = np.zeros(2, dtype=np.int64)
+    units = [np.array([0], dtype=np.int64)]
+    (got,) = scatter_coverage(packed, offsets, units, [offsets], 1)
+    np.testing.assert_array_equal(got, np.empty(0, dtype=np.float32), strict=True)
+
+
 def test_scoring_keeps_one_oversized_multimapper_whole():
     chunk = _repeated_scoring_chunk(15000)
     chunk["fragment_classes"][:] = FRAG_MULTIMAPPER

@@ -113,9 +113,9 @@ template <typename T, class Fill> nb::object gathered_column(size_t n, Fill&& fi
 
 // A per-candidate global CSR array scattered into per-locus arrays: the segment of the locus's k-th unit u,
 // src[g_off[u], g_off[u+1]), is copied to dst + p_off[k]. One array per locus.
-template <typename T>
-nb::list scatter_candidates(Array1<T> global_arr, Array1<int64_t> g_offsets, nb::list locus_units,
-                            nb::list partition_offsets, int n_loci, int n_threads) {
+template <typename T, typename Copy>
+nb::list scatter_segments(size_t global_len, Array1<int64_t> g_offsets, nb::list locus_units,
+                          nb::list partition_offsets, int n_loci, int n_threads, const Copy& copy) {
     ScatterRows rows(n_threads);
     if (n_loci < 0 || static_cast<size_t>(n_loci) > nb::len(locus_units) ||
         static_cast<size_t>(n_loci) > nb::len(partition_offsets))
@@ -123,8 +123,6 @@ nb::list scatter_candidates(Array1<T> global_arr, Array1<int64_t> g_offsets, nb:
     if (g_offsets.shape(0) < 1)
         throw std::invalid_argument("scatter_candidates: g_offsets must have at least one entry");
     const size_t n_global_units = g_offsets.shape(0) - 1;
-    const size_t global_len = global_arr.shape(0);
-    const T* src = global_arr.data();
     const int64_t* goff = g_offsets.data();
     nb::list out;
     for (int li = 0; li < n_loci; ++li) {
@@ -159,13 +157,23 @@ nb::list scatter_candidates(Array1<T> global_arr, Array1<int64_t> g_offsets, nb:
                 rows.run(n_units, [&](size_t first, size_t last) {
                     for (size_t k = first; k < last; ++k) {
                         const size_t count = static_cast<size_t>(p_off[k + 1] - p_off[k]);
-                        if (count) std::memcpy(dst + p_off[k], src + goff[u_ptr[k]], count * sizeof(T));
+                        if (count) copy(dst + p_off[k], static_cast<size_t>(goff[u_ptr[k]]), count);
                     }
                 });
             });
         }));
     }
     return out;
+}
+
+template <typename T>
+nb::list scatter_candidates(Array1<T> global_arr, Array1<int64_t> g_offsets, nb::list locus_units,
+                            nb::list partition_offsets, int n_loci, int n_threads) {
+    const T* src = global_arr.data();
+    return scatter_segments<T>(global_arr.shape(0), g_offsets, locus_units, partition_offsets, n_loci, n_threads,
+                               [src](T* dst, size_t start, size_t n) {
+                                   std::memcpy(dst, src + start, n * sizeof(T));
+                               });
 }
 
 // A per-unit global array gathered into per-locus arrays: dst[k] = src[units[k]]. One array per locus.

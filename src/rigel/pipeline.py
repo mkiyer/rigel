@@ -772,9 +772,14 @@ def score_fragments(
     place_efficiencies,
     *,
     controls: RNAOnlyControls | None = None,
+    pack_coverage: bool = False,
 ) -> "ScoredFragments":
-    """Build the scorer, route the buffer, and return ScoredFragments. A hit's sequence is priced at the mismatch
-    rate the scan read on the library's unique unspliced hits."""
+    """Build the scorer and route the buffer.
+
+    Price each hit at the mismatch rate measured on unique unspliced hits.
+    Return dense columns by default. A caller proceeding to partition_and_free
+    can keep coverage packed until the units have been grouped by locus.
+    """
     mismatch_log_penalty, clip_log_penalty = sequence_log_penalties(stats.mismatch_rate)
     scorer = build_scorer(
         strand_models,
@@ -796,7 +801,11 @@ def score_fragments(
     )
     # routing consumes the buffer; the router and the scorer go with this frame
     return router.route(
-        buffer, log_every, n_threads=estimator.em_config.n_threads, controls=controls
+        buffer,
+        log_every,
+        n_threads=estimator.em_config.n_threads,
+        controls=controls,
+        pack_coverage=pack_coverage,
     )
 
 
@@ -1081,6 +1090,7 @@ def quant_from_buffer(
         # each multimapper's place weighs its candidates by its capture, a junction's at the lengths' own cap
         place_efficiencies(calibration, region_arrays, index, junction_cap, junctions=junctions),
         controls=controls,
+        pack_coverage=True,
     )
 
     multi_loci = build_multi_loci(em_data, index)
