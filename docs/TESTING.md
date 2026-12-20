@@ -356,6 +356,16 @@ several contiguous boundaries contributes one incidence at **each** boundary.
 `policy_benchmark.py` reports absolute errors in these incidences. The fragment
 ledger in `calibration_vs_oracle.py` reports conserved mass separately.
 
+Use `calibration_vs_oracle.py --by-context` to see two partitions of the
+same absolute error. `by_context` groups regions by annotation type and
+boundaries by their flanks. `by_origin` groups objects by the realized
+oracle counts of gDNA and RNA. In the JSON, each `by_origin` entry also
+contains its own `by_context` breakdown. Each table excludes empty objects and
+includes spliced RNA at boundaries. Only the unspliced counts contribute
+to the chance floor. A DNA-only object can lose DNA and an RNA-only object
+can gain it. A mixed object can do either. These labels describe the
+observed fragments, so they can change with sequencing depth.
+
 For the even-field check, link adjacent boundaries when a single unmasked
 placement has positive opportunity to cross both. Each contained region and
 each connected run of boundaries gets one score. Keep the raw per-slot flag

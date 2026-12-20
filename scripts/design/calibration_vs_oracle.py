@@ -19,8 +19,10 @@ which of them are gDNA is a binomial draw at the true share; spliced fragments a
 floor averages Σ|X − E X| over draws of those cells. The share is the realised one, so the floor is approximate.
 
 With ``--by-context``, also decompose the incidence errors by region type and
-unordered boundary flanks. Each stratum gets its analytic chance floor under
-the same binomial model. The historical seeded ranking stays unchanged.
+unordered boundary flanks, and separately by the oracle's gDNA-only, RNA-only
+and mixed objects. Spliced crossings enter the RNA count. Empty objects are
+excluded. The JSON also records each context within each origin group.
+Each group gets its analytic chance floor under the same binomial model. The historical seeded ranking stays unchanged.
 
 Usage::
 
@@ -87,13 +89,13 @@ from _oracle import OracleTruth, describe_gdna_ties  # noqa: E402
 AXES = OA.AXES
 
 
-#: Signed per-object error bucket edges in fragments, log-spaced, mirrored about an exact-zero bucket of its own.
+#: Signed per-object error bucket edges in incidences, log-spaced, mirrored about an exact-zero bucket of its own.
 _HIST_EDGES = (1e-9, 0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0)
 
 
 def signed_histogram(delta: np.ndarray) -> dict:
-    """The count and summed |error| per bucket of ``delta = gDNA_arm − gDNA_true`` (fragments, per object);
-    positive is an over-call."""
+    """The count and summed |error| per bucket of ``delta = gDNA_arm − gDNA_true`` (incidences per object).
+    Positive means overcalling gDNA."""
     d = np.asarray(delta, np.float64)
     edges = np.asarray(_HIST_EDGES, np.float64)
     out = {"n_objects": int(d.size), "buckets": []}
@@ -172,15 +174,28 @@ def score_axis_row(p_arm, o_arm, axis: str, cells: tuple[np.ndarray, np.ndarray]
         from _calibration_context import contexts, strand_chance_errors
 
         floor = strand_chance_errors(cell_gdna, cell_total)
-        breakdown = {}
-        for label, mask in contexts(regions, axis):
+
+        def score(mask):
             part = OA.score_axis(gp[mask], rp[mask], go[mask], ro[mask])
-            breakdown[label] = {
+            return {
                 **dataclasses.asdict(part),
                 "true_gdna": float(go[mask].sum()),
                 "chance_exact": float(floor[mask].sum()),
             }
-        row["by_context"] = breakdown
+
+        groups = dict(contexts(regions, axis))
+        row["by_context"] = {label: score(mask) for label, mask in groups.items()}
+        # Classify with the oracle on the same basis as the score. RNA
+        # includes spliced crossings here, even though they add no variance.
+        origins = {
+            "gDNA only": (go > 0) & (ro == 0),
+            "RNA only": (go == 0) & (ro > 0),
+            "mixed": (go > 0) & (ro > 0),
+        }
+        row["by_origin"] = {
+            name: {**score(part), "by_context": {label: score(part & m) for label, m in groups.items()}}
+            for name, part in origins.items()
+        }
     return row
 
 
@@ -339,11 +354,11 @@ def _print_pool_ledger(rows: list[dict], selections) -> None:
 
 
 def _print_composition(selections) -> None:
-    """①: P against O, mass-weighted, per axis."""
+    """① P against O, weighted by incidence count per axis."""
     for axis in AXES:
         print()
-        print(f"  ① COMPOSITION on the {axis.upper()} axis — P against O, mass-weighted")
-        print(f"    {'stratum':<38} {'objects':>9} {'mass':>14} {'Σ|Δ gDNA|':>14} "
+        print(f"  ① COMPOSITION on the {axis.upper()} axis — P against O, incidence-weighted")
+        print(f"    {'stratum':<38} {'objects':>9} {'incidences':>14} {'Σ|Δ gDNA|':>14} "
               f"{'mwae':>8} {'net':>14} {'over':>13} {'under':>13}")
         print("    " + "-" * 130)
         for title, sub in selections:
@@ -376,7 +391,7 @@ def _print_histograms(rows: list[dict], selections) -> None:
     for axis in AXES:
         print()
         print(f"  ③ ⭐⭐⭐ THE SIGNED ERROR DISTRIBUTION on the {axis.upper()} axis — zero IS the truth.")
-        print("     Δ = gDNA_shipped − gDNA_true, in FRAGMENTS, per object. + is an OVER-call (gDNA")
+        print("     Δ = gDNA_shipped − gDNA_true, in incidences per object. + is an OVER-call (gDNA")
         print("     claimed where the truth was RNA). Objects carrying no mass are excluded.")
         labels = [b["label"] for b in rows[0]["axes"][axis]["hist"]["buckets"]]
         print(f"    {'stratum':<38} " + " ".join(f"{lab:>13}" for lab in labels))
@@ -416,21 +431,25 @@ def _print_boundary_fragments(rows: list[dict]) -> None:
 
 
 def _print_contexts(rows: list[dict]) -> None:
-    """Present exact strata separately so the historical ranking stays comparable."""
-    if not any("by_context" in row["axes"]["region"] for row in rows):
-        return
-    print()
-    print("  OBJECT INCIDENCES BY ANNOTATION CONTEXT")
-    print("     Exact expectation under the independent strand draws. Ranking retains the seeded draws.")
-    print(f"    {'condition':<44} {'context':<24} {'error':>12} {'over':>12} {'under':>12} "
-          f"{'chance':>12} {'excess':>12}")
-    for row in rows:
-        for axis in AXES:
-            for label, part in row["axes"][axis].get("by_context", {}).items():
-                error, floor = part["abs_err"], part["chance_exact"]
-                print(f"    {row['condition']:<44} {label:<24} {error:>12,.1f} "
-                      f"{part['over_call']:>12,.1f} {part['under_call']:>12,.1f} "
-                      f"{floor:>12,.1f} {error - floor:>12,.1f}")
+    """Each breakdown partitions the same scores. Never add the two tables."""
+    for key, title in (("by_context", "ANNOTATION CONTEXT"), ("by_origin", "ORACLE COMPOSITION")):
+        if not any(key in r["axes"][a] for r in rows for a in AXES):
+            continue
+        print()
+        print(f"  OBJECT INCIDENCES BY {title}")
+        print("     Exact expectation under the independent strand draws. Ranking retains the seeded draws.")
+        if key == "by_origin":
+            print("     Boundary RNA includes spliced crossings. Empty objects are excluded.")
+        print(f"    {'condition':<44} {'axis':<9} {'group':<24} {'objects':>9} {'true gDNA':>12} "
+              f"{'error':>12} {'over':>12} {'under':>12} {'chance':>12} {'excess':>12}")
+        for row in rows:
+            for axis in AXES:
+                for label, part in row["axes"][axis].get(key, {}).items():
+                    error, floor = part["abs_err"], part["chance_exact"]
+                    print(f"    {row['condition']:<44} {axis:<9} {label:<24} "
+                          f"{part['n_scored']:>9,} {part['true_gdna']:>12,.0f} {error:>12,.1f} "
+                          f"{part['over_call']:>12,.1f} {part['under_call']:>12,.1f} "
+                          f"{floor:>12,.1f} {error - floor:>12,.1f}")
 
 
 def _print_ranking(rows: list[dict]) -> None:
@@ -697,7 +716,7 @@ def main() -> int:
     ap.add_argument("--work-dir", type=Path, default=SCRATCH / "rigel_cal_vs_oracle")
     ap.add_argument("--json", type=Path, default=None, help="write the per-condition rows and exit")
     ap.add_argument("--by-context", action="store_true",
-                    help="split the error by region and boundary type with analytic chance floors")
+                    help="split errors by annotation context and oracle composition, with analytic chance floors")
     ap.add_argument("--jobs", type=int, default=1)
     add_set_option(ap, "override one PipelineConfig field on BOTH arms, typed from the field; repeatable "
                        "(e.g. --set calibration.sweep_logodds_step=0.1)")
