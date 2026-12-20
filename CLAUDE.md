@@ -223,6 +223,7 @@ Each instrument's module docstring and `--help` are its manual. `docs/SUCCESS.md
 | `design/permute_bam.py` | Permute complete query-name groups in bounded blocks for an input-order test. Record source and output hashes. |
 | `design/compare_repeats.py` | Check two runs on the same BAM by ID. Report prior shifts, count movement and locus stop changes. |
 | `design/compare_splits.py` | How much of the change in transcript error comes from gene totals and how much from isoform proportions? Score both orders for two fits on one library |
+| `design/split_evidence.py` | Bound the MAP objective loss when redistributing a fixed rate between two retained transcripts on one locus. |
 | `design/compare_counts.py` | Compare Rigel, Salmon and kallisto with realized counts. `--by-gene` separates within-gene cancellation from gene error. `--transcriptome` scores exact sequence ties and `--end-groups` scores nearby ends |
 | `design/quant_accuracy.py` | How accurate is the tool end to end, against truth? Read in a pinned A/B pair. `--arm no_capture` is the line a capture reader must beat; `--report … --markdown` renders the release report; `--bam` runs on an aligner's input (the STAR rung) |
 | `design/source_mass.py` | How much WGS mass does a titration recover, and how much does the original RNA library move? Replay a frozen fractional run, compare all four output tables, and reconcile source-tagged read pairs before joining mixtures and twins. |

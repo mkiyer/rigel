@@ -239,6 +239,27 @@ When just one estimate gives a gene positive mass, both orders use that estimate
 These arithmetic substitutions can imply infeasible read assignments. Check candidate support
 and per-read source probabilities before interpreting a change.
 
+To check how tightly a library constrains two transcript rates, list distinct pairs of retained
+annotated IDs in a TSV headed `first` and `second`. Use a name-collated paired-end BAM.
+
+```bash
+python scripts/design/split_evidence.py --index "$index" --bam "$bam" \
+    --pairs "$run/pairs.tsv" --loss-nats 1 --threads 1 > "$run/evidence.tsv"
+```
+
+The script runs a fractional MAP Newton fit with default calibration and a pooled RNA prior.
+It checks one pair at a time using the scored candidates, effective lengths and direct counts.
+Hold the pair's total rate positive and all other rates fixed. From **any** starting split,
+moving to a first-member fraction in `[low, high]` loses at most the requested number of nats
+in the full MAP objective. This numerical bound uses the retained rows before any solver
+support restriction. It does not give a confidence level, a count range or a VBEM guarantee.
+
+`loss_to_first` and `loss_to_second` bound the loss of moving **all** the rate to the named
+member. `inf` means the bound cannot rule out unbounded loss. `first_only` and `second_only`
+include direct counts and rows with only one member of the pair, even when other transcripts
+compete. `inconclusive` gives no guarantee at this budget. Absent loci, different loci and
+missing support have separate statuses and blank bounds.
+
 One shared isoform can affect the gene ranking even when the other isoforms differ. To test this,
 use two of the same methods and paths as above. The example assumes `run` is a fresh scratch directory.
 
