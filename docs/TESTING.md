@@ -138,9 +138,12 @@ each quantification with its original using the same settings and binary.
     python scripts/design/compare_repeats.py "$first" "$permuted" --check-output
 
 This checks every byte in all six scientific tables and compares summary measurements, including
-the splice census. The solver profile is excluded because it contains timings. Counts alone can
-agree while a tied hit changes an observed junction to an implied splice. Also inspect
-`settings_changed` when varying the thread budget with `--allow-setting-changes`.
+the splice census. Counts alone can agree while a tied hit changes an observed junction to
+an implied splice. When both runs recorded locus statistics, add `--check-profile` to compare
+the diagnostic fields by locus. This catches changes in stopping decisions, residuals and
+support even when the six output tables agree. Timings, worker counts and the parallel
+schedule can differ. Inspect `settings_changed` when varying the thread budget with
+`--allow-setting-changes`.
 
 In the 0.9 development line the scanner accumulates the binary64 weights in units of 2⁻⁸⁴ and rounds once per object. This covers every deposit
 because a length fits an int32 and at most two objects share a slice. The solver orders units

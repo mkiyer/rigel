@@ -28,8 +28,27 @@ _LEVELS = {
 }
 
 
-def _table(path: Path, key: str, fields: list[str]) -> pd.DataFrame:
-    data = pd.read_feather(path, columns=[key, *fields])
+# Execution details vary across schedules even when every estimate is identical.
+# Ignore only named columns so a new solver diagnostic joins the check by default.
+_PROFILE_EXECUTION = {
+    "extract_us",
+    "build_ec_us",
+    "warm_start_us",
+    "squarem_us",
+    "map_us",
+    "assign_us",
+    "total_us",
+    "estep_threads_used",
+    "map_threads_used",
+    "assignment_threads_used",
+    "is_mega_locus",
+}
+
+
+def _table(path: Path, key: str, fields: list[str], *, read_all: bool = False) -> pd.DataFrame:
+    data = pd.read_feather(path, columns=None if read_all else [key, *fields])
+    if not data.columns.is_unique:
+        raise ValueError(f"{path.name} has duplicate column names")
     for column in [key, *fields]:
         values = data[column]
         if values.isna().any():
@@ -50,7 +69,9 @@ def _table(path: Path, key: str, fields: list[str]) -> pd.DataFrame:
     return data.set_index(key).sort_index()
 
 
-def _load(directory: Path) -> tuple[dict, dict, dict[str, pd.DataFrame]]:
+def _load(
+    directory: Path, *, check_profile: bool = False
+) -> tuple[dict, dict, dict[str, pd.DataFrame]]:
     summary = json.loads((directory / "summary.json").read_text())
     if summary["schema_version"] != outputs.SUMMARY_SCHEMA_VERSION:
         raise ValueError("Unsupported summary schema")
@@ -95,21 +116,32 @@ def _load(directory: Path) -> tuple[dict, dict, dict[str, pd.DataFrame]]:
             raise ValueError(f"{level} total disagrees with summary.json")
 
     # With no fitted loci the writer emits no profile, even when requested.
-    if args["emit_locus_stats"] and totals["n_loci"] > 0:
+    if check_profile and len(loci) and not args["emit_locus_stats"]:
+        raise ValueError("Run both quantifications with --emit-locus-stats to check profiles")
+    if args["emit_locus_stats"] and len(loci):
         path = directory / "locus_stats.feather"
         fields = ["squarem_stop_reason"]
         if "map_stops" in summary:
             fields.append("map_stop_reason")
-        stats = _table(path, "locus_idx", fields)
+        stats = _table(path, "locus_idx", fields, read_all=check_profile)
         # The fallback really ran SQUAREM. Use its stop reason there.
         stopped = stats["squarem_stop_reason"]
         if "map_stop_reason" in stats:
             stopped = stopped.mask(stopped.eq("not_run"), stats["map_stop_reason"])
-        stats["stop"] = stopped
         if not stats.index.equals(loci.index):
             raise ValueError("Locus statistics do not cover the fitted loci")
-        tables["stats"] = stats
+        tables["stats"] = stopped.to_frame("stop")
+        if check_profile:
+            tables["profile"] = stats
     return summary, args, tables
+
+
+def _profile_changes(left: pd.DataFrame, right: pd.DataFrame) -> list[str]:
+    """Compare all scientific columns by locus, including missing or newly added fields."""
+    fields = (set(left) | set(right)) - _PROFILE_EXECUTION
+    return sorted(
+        k for k in fields if k not in left or k not in right or not left[k].equals(right[k])
+    )
 
 
 def _movement(delta: pd.Series) -> dict:
@@ -174,6 +206,7 @@ def compare(
     top: int = 10,
     allow_setting_changes: bool = False,
     check_output: bool = False,
+    check_profile: bool = False,
 ) -> dict:
     """Use identifiers for alignment. Never infer missing labels or round fractional counts."""
     if top < 0:
@@ -183,8 +216,8 @@ def compare(
     # Hold the same shared locks as a Rigel reader. Materialize both snapshots
     # before comparing, so no read mixes two output generations.
     with outputs.shared_lock(first), outputs.shared_lock(second):
-        left, a, x = _load(first)
-        right, b, y = _load(second)
+        left, a, x = _load(first, check_profile=check_profile)
+        right, b, y = _load(second, check_profile=check_profile)
         changes = _output_changes(first, second, left, right) if check_output else None
     if left["read_pairs"]["total"] != right["read_pairs"]["total"]:
         raise ValueError("Input pair totals differ")
@@ -207,6 +240,9 @@ def compare(
 
     priors = (x["loci"] - y["loci"]).abs()
     changed = priors.index[priors.ne(0).any(axis=1)]
+    changed_profile = []
+    if check_profile and len(x["loci"]):
+        changed_profile = _profile_changes(x["profile"], y["profile"])
     stops = None
     if "stats" in x and "stats" in y:
         u = x["stats"]["stop"]
@@ -245,9 +281,7 @@ def compare(
                 "gene_counts": [float(z["gene"].at[gene, "count"]) for z in (x, y)],
                 "prior_changed": locus in changed,
                 "stop_reasons": [
-                    z["stats"].at[locus, "stop"]
-                    if "stats" in z and locus != -1
-                    else None
+                    z["stats"].at[locus, "stop"] if "stats" in z and locus != -1 else None
                     for z in (x, y)
                 ],
             }
@@ -280,6 +314,7 @@ def compare(
         "counts": counts,
         "largest_transcript_changes": examples,
         **({"output": changes} if check_output else {}),
+        **({"changed_profile_fields": changed_profile} if check_profile else {}),
     }
 
 
@@ -308,6 +343,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Require byte-identical non-profile Feather tables and identical scientific summary fields",
     )
+    parser.add_argument(
+        "--check-profile",
+        action="store_true",
+        help="Require identical per-locus diagnostics except timers and thread scheduling",
+    )
     args = parser.parse_args(argv)
     try:
         result = compare(
@@ -316,11 +356,14 @@ def main(argv: list[str] | None = None) -> int:
             top=args.top,
             allow_setting_changes=args.allow_setting_changes,
             check_output=args.check_output,
+            check_profile=args.check_profile,
         )
     except (KeyError, OSError, TypeError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2, allow_nan=False))
     if args.check_output and any(result["output"].values()):
+        return 1
+    if args.check_profile and result["changed_profile_fields"]:
         return 1
     if args.check_counts and any(v["changed"] for v in result["counts"].values()):
         return 1

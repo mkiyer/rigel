@@ -282,7 +282,8 @@ def test_no_locus_profile_when_no_locus_was_fitted(tmp_path):
         pd.read_feather(loci).iloc[:0].to_feather(loci)
         for table, count in (("quant", 3), ("gene_quant", 2), ("nascent_quant", 1)):
             _edit(out, table, "locus_id", [-1] * count)
-    report = repeat.compare(*dirs)
+    report = repeat.compare(*dirs, check_profile=True)
+    assert report["changed_profile_fields"] == []
     assert report["stops"] is None
     assert report["counts"]["transcript"]["l1"] == 0
 
@@ -349,3 +350,70 @@ def test_invalid_census_is_not_accepted_even_in_matching_files(tmp_path, field):
         marker.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="Invalid splice census"):
         repeat.compare(a, b, check_output=True)
+
+
+def test_profile_gate_checks_fits_beneath_equal_tables(tmp_path, capsys):
+    first, second = [
+        _complete_output(_run(tmp_path / name, threads=n)) for name, n in (("a", 1), ("b", 8))
+    ]
+    for n, root in [(1, first), (8, second)]:
+        path = root / "locus_stats.feather"
+        pd.read_feather(path).assign(
+            map_us=n * 1.5,
+            total_us=n * 2.0,
+            estep_threads_used=n,
+            map_threads_used=n,
+            assignment_threads_used=n,
+            is_mega_locus=n > 1,
+            em_fixed_point_residual=1.0e-8,
+            map_objective=np.nan,
+        ).to_feather(path)
+
+    args = [str(first), str(second), "--check-output", "--check-profile", "--allow-setting-changes"]
+    assert repeat.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["changed_profile_fields"] == []
+
+    _edit(second, "locus_stats", "em_fixed_point_residual", [np.nextafter(1.0e-8, np.inf)])
+    _edit(second, "locus_stats", "sparse_status", ["retained"])
+    _edit(second, "locus_stats", "squarem_stop_reason", ["iteration_limit"])
+    assert repeat.main(args) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert not any(report["output"].values())
+    assert report["stops"]["different"] == 1
+    assert report["changed_profile_fields"] == [
+        "em_fixed_point_residual",
+        "sparse_status",
+        "squarem_stop_reason",
+    ]
+
+
+def test_profile_gate_matches_by_locus_including_missing_objective(tmp_path):
+    a, b = [_run(tmp_path / name) for name in ("a", "b")]
+    for out in (a, b):
+        marker = out / "summary.json"
+        data = json.loads(marker.read_text())
+        data["quantification"]["n_loci"] = 2
+        marker.write_text(json.dumps(data))
+        rows = pd.read_feather(out / "loci.feather")
+        pd.concat([rows, rows.assign(locus_id=9)], ignore_index=True).to_feather(
+            out / "loci.feather"
+        )
+        stats = pd.DataFrame(
+            dict(
+                locus_idx=[6, 9],
+                squarem_stop_reason=["tolerance", "iteration_limit"],
+                map_objective=[-17.0, np.nan],
+            )
+        )
+        if out == b:
+            stats = stats.iloc[::-1].reset_index(drop=True)
+        stats.to_feather(out / "locus_stats.feather")
+    assert repeat.compare(a, b, check_profile=True)["changed_profile_fields"] == []
+    _edit(b, "locus_stats", "map_objective", [0.0, -17.0])
+    assert repeat.compare(a, b, check_profile=True)["changed_profile_fields"] == ["map_objective"]
+
+
+def test_profile_gate_refuses_unrecorded_fits(tmp_path):
+    a, b = [_run(tmp_path / name, stats=False) for name in ("a", "b")]
+    with pytest.raises(ValueError, match="--emit-locus-stats"):
+        repeat.compare(a, b, check_profile=True)

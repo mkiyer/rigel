@@ -151,8 +151,13 @@ the list of changed settings. For a stricter test use `--check-output`. It compa
 Feather files byte for byte and checks the scientific sections in `summary.json`, including the splice
 census. It excludes run metadata (time, command, configuration, its digest and the software version).
 A change in serialization can therefore fail this check even if counts agree. The comparison holds
-shared locks on both runs. A zero-locus run can omit
-the profiling table. Record the inputs and executable hashes separately (see `docs/TESTING.md` §0).
+shared locks on both runs. Record the input and executable hashes separately (see `docs/TESTING.md` §0).
+
+To check solver diagnostics too, collect both profiles with `--emit-locus-stats` and add
+`--check-profile` to the comparison. It reports `changed_profile_fields` and exits with status 1
+if a column was added, removed or changed at any locus. It aligns rows by locus, compares
+values without a tolerance and ignores timers, worker counts and `is_mega_locus`. A run
+without fitted loci needs no profiling table.
 
 For a template-order stress test, start with one run per query name in a collated BAM.
 Shuffle those runs using a fixed seed. The receipt includes the number of groups that moved.
