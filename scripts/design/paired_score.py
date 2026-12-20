@@ -688,7 +688,7 @@ def record_bam(arm: str, bam: Path, index, pipeline_config, work_dir: Path, summ
     qa = sibling("quant_accuracy.py")
     bam = Path(bam)
     bam_name = bam.name
-    revision = _file_revision(bam)
+    revision = bam.stat()
     bam_sha256 = _sha256(bam)
     build_sha256 = _build_sha256()
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -703,7 +703,7 @@ def record_bam(arm: str, bam: Path, index, pipeline_config, work_dir: Path, summ
             pairs = read_pairs(_bam_records(annotated), pipeline_config.scan.skip_duplicates)
         finally:
             restore()
-    if _file_revision(bam) != revision:
+    if not _same_bam(bam, revision, bam_sha256):
         raise SystemExit(f"⛔ {condition}: input BAM changed while recording")
     if fired["n"] == 0:
         raise RuntimeError(f"{condition} [{qa_arm}]: the arm's wrapper never ran, so the record is the shipped run's")
@@ -771,9 +771,17 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _file_revision(path: Path) -> tuple:
-    stat = path.stat()
-    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+def _same_bam(path: Path, before: os.stat_result, sha256: str) -> bool:
+    """Reject replacement and edits. A fresh NFS file can advance ctime alone after close."""
+    try:
+        after = path.stat()
+        if (not os.path.samestat(before, after) or before.st_size != after.st_size
+                or before.st_mtime_ns != after.st_mtime_ns):
+            return False
+        # An in-place rewrite can restore size and mtime. Only the digest resolves that ambiguity.
+        return before.st_ctime_ns == after.st_ctime_ns or _sha256(path) == sha256
+    except FileNotFoundError:
+        return False
 
 
 def _build_sha256() -> str:
