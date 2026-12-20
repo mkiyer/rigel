@@ -1,8 +1,8 @@
 """rigel.buffer — the columnar fragment buffer, with Arrow IPC spill to disk.
 
 The native scanner hands over finalized chunks of compact NumPy arrays (``inject_chunk``), variable-length transcript
-sets in CSR layout. When the in-memory chunks exceed *max_memory_bytes*, a background writer spills the oldest to disk
-as Arrow IPC (Feather v2) with LZ4. Scoring consumes the chunks once, in order (``iter_chunks_consuming``).
+sets in CSR layout. A background writer spills incoming chunks that exceed the remaining budget to disk as Arrow
+IPC (Feather v2) with LZ4. Scoring consumes the chunks once, in order (``iter_chunks_consuming``).
 """
 
 import logging
@@ -328,7 +328,7 @@ class FragmentBuffer:
     Parameters
     ----------
     max_memory_bytes : int
-        Memory for in-memory chunks before the oldest is spilled; 0 disables spilling.
+        Byte budget for resident chunks. Zero disables spilling.
     spill_dir : Path or None
         Directory for spilled chunk files; the system temp dir by default.
     """
@@ -341,10 +341,7 @@ class FragmentBuffer:
         self.max_memory_bytes = max_memory_bytes
         self._spill_dir = None if spill_dir is None else Path(spill_dir)
 
-        # The chunks in order: the spilled ones first, then the ones in memory. A spill takes the oldest chunk in
-        # memory and a new one joins at the end, so the spilled chunks are always the front `_n_queued` entries.
         self._chunks: deque[FinalizedChunk | PendingSpill] = deque()
-        self._n_queued = 0
         self._total_size = 0
         self._memory_bytes = 0
         self._n_spilled = 0
@@ -371,45 +368,35 @@ class FragmentBuffer:
     # -- Accepting chunks -----------------------------------------------------
 
     def inject_chunk(self, chunk: FinalizedChunk) -> None:
-        """Append a finalized chunk and spill if over memory budget."""
+        """Keep incoming chunks that fit. Spill the rest in arrival order."""
         self._raise_completed_spill_errors()
+        # Scoring consumes the earliest chunks first and grows a single set
+        # of candidate arrays. Keep those early chunks resident so their
+        # memory becomes available as the scorer builds the arrays.
+        nbytes = chunk.memory_bytes
+        if self.max_memory_bytes > 0 and self._memory_bytes + nbytes > self.max_memory_bytes:
+            self._chunks.append(self._spill(chunk, nbytes))
+        else:
+            self._chunks.append(chunk)
+            self._memory_bytes += nbytes
         self._total_size += chunk.size
-        self._memory_bytes += chunk.memory_bytes
-        self._chunks.append(chunk)
 
-        if self.max_memory_bytes > 0:
-            while self._memory_bytes > self.max_memory_bytes:
-                if not self._spill_oldest():
-                    break
-
-    def _spill_oldest(self) -> bool:
-        """Spill the oldest in-memory chunk to disk, the first after the spilled ones. Return True if spilled."""
-        i = self._n_queued
-        if i == len(self._chunks):
-            return False
-        chunk = self._chunks[i]
+    def _spill(self, chunk: FinalizedChunk, nbytes: int) -> PendingSpill:
         writer = self._ensure_spill_writer()
         path = writer.temp_dir / f"chunk_{self._n_spilled:04d}.arrow"
-        freed = chunk.memory_bytes
         pending = PendingSpill(
-            path=path,
-            done=threading.Event(),
-            memory_bytes=freed,
-            size=chunk.size,
+            path=path, done=threading.Event(), memory_bytes=nbytes, size=chunk.size
         )
         writer.submit(chunk, pending)
-        self._chunks[i] = pending
-        self._n_queued += 1
-        self._memory_bytes -= freed
         self._n_spilled += 1
         logger.info(
-            "Queued spill for chunk %d (%s fragments, %.1f MB) -> %s",
-            i,
+            "Queued spill %d (%s fragments, %.1f MB) -> %s",
+            self._n_spilled,
             f"{chunk.size:,}",
-            freed / 1024**2,
+            nbytes / 1024**2,
             path,
         )
-        return True
+        return pending
 
     def _ensure_spill_writer(self) -> _SpillWriter:
         if self._spill_writer is None:
@@ -462,7 +449,6 @@ class FragmentBuffer:
         while self._chunks:
             chunk_ref = self._chunks.popleft()
             if isinstance(chunk_ref, PendingSpill):
-                self._n_queued -= 1
                 path = self._wait_pending_spill(chunk_ref)
                 chunk = load_chunk(path)
                 path.unlink(missing_ok=True)

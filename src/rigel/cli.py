@@ -1359,10 +1359,9 @@ def _add_quant_performance_options(grp, qd: dict) -> None:
     grp.add_argument(
         "--scan-buffer-size",
         type=float,
-        help="Memory in GiB for the scanned fragments held for quantification before the oldest chunks "
-        f"spill to disk (default: {qd['scan_buffer_size']:g}); 0 disables spilling, holding every chunk in "
-        "memory. It bounds that buffer only, not the chunks the scan workers hold in flight. Increase if you have "
-        "ample RAM to reduce spill I/O.",
+        help=f"Memory in GiB for buffered fragments (default {qd['scan_buffer_size']:g}). "
+        "Incoming chunks that exceed the remaining space spill to disk. "
+        "Use 0 to keep all chunks in memory. The scan workers and writer can hold additional chunks.",
     )
     grp.add_argument(
         "--tmpdir",

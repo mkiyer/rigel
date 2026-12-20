@@ -282,7 +282,7 @@ Every flag is also documented by `rigel <subcommand> --help`.
 |------|---------|-------------|
 | `--threads N` | 0 (available CPUs) | Auto uses the Linux CPU affinity mask when available. Set an explicit budget on hosts without CPU binding. The scan shares it with BGZF decompression. Calibration and locus EM reuse it in turn. |
 | `--scan-bgzf-threads N` | derived | BGZF decompression threads reserved from `--threads` during scan. The default divides the budget by the measured ratio — one decompression thread keeps about eight scan workers fed — so 4 threads spend none on it, 8 spend one and 16 spend two. `0` disables htslib threaded decompression. |
-| `--scan-buffer-size GiB` | `2` | Memory for the scanned fragments held for quantification before the oldest chunks spill to disk; `0` disables spilling and holds every chunk in memory. It bounds that buffer only: beside it each scan worker holds up to three chunks (one it is filling, two finished in the scanner's queue), the spill writer up to two until they are written, and the index, the fragments the second pass holds, calibration and the EM take their own |
+| `--scan-buffer-size GiB` | `2` | Memory for resident chunks. A new chunk that does not fit spills to disk. Use `0` to hold every chunk in memory. Budget separately for the workers (up to three chunks each), the spill writer (up to two chunks), the index, the second pass, calibration and EM. |
 | `--tmpdir DIR` | system temp | Directory for buffer spill files |
 | `--scan-fragments-per-chunk N` | `1000000` | Buffered fragments per scan chunk before the native scanner hands off to the Python buffer |
 | `--scan-read-name-batch-size N` | `512` | (Advanced) Read-name groups per native scanner input-queue item |
@@ -1743,7 +1743,8 @@ at index time, and the unobservable genome is the reference's N runs.
 
 **How much memory does Rigel use?**
 The scanned fragments are held for quantification in a buffer of 2 GiB by default
-(`--scan-buffer-size`); past it the oldest chunks spill to disk under `--tmpdir`.
+(`--scan-buffer-size`). Incoming chunks that exceed the remaining space spill to disk under `--tmpdir`.
+Scoring reads chunks in arrival order, releasing the earliest resident chunks as its candidate arrays grow.
 Typical paired-end libraries (50–100M read pairs) fit within the default. The
 option bounds that buffer only. Beside it each scan worker holds up to three
 chunks of `--scan-fragments-per-chunk` fragments (one it is filling, two finished

@@ -604,9 +604,7 @@ class TestDiskSpill:
 
     @pytest.mark.parametrize("budget", [0, 1], ids=["no-spill", "spill-every-chunk"])
     def test_a_chunks_insertion_never_walks_the_earlier_chunks(self, mini_index, tmp_path, budget):
-        """A whole-genome scan hands over thousands of chunks: an insertion that walked the earlier ones (for a failed
-        spill, or for the oldest chunk still in memory) is quadratic in them. With spilling off and with every chunk
-        spilled, no insertion iterates the buffer's chunks; they come out in order and complete."""
+        """Checking earlier chunks for a failed spill at each insertion would take quadratic time."""
 
         class CountingDeque(collections.deque):
             walks = 0
@@ -628,12 +626,57 @@ class TestDiskSpill:
             buf.cleanup()
         assert _spill_dirs(tmp_path) == []
 
-    def test_reading_between_insertions_keeps_the_spilled_chunks_in_front(
-        self, mini_index, tmp_path
+    def test_resident_chunks_leave_before_the_first_spill_load(
+        self, mini_index, tmp_path, monkeypatch
     ):
-        """The spilled chunks are the buffer's front entries, the ones in memory after them. A chunk read off the
-        front between two insertions is one fewer spilled chunk there, so the next spill still takes the oldest chunk
-        in memory, and everything comes out in order."""
+        """At the first disk read the scorer is still growing its own candidate arrays."""
+        r = _resolve(mini_index, [_exon("chr1", 120, 180)])
+        with FragmentBuffer(max_memory_bytes=0) as sample:
+            _inject(sample, [r] * 5)
+            size = sample.memory_bytes
+        loads = []
+        original = buffer_mod.load_chunk
+
+        def record(path):
+            loads.append(buf.memory_bytes)
+            return original(path)
+
+        monkeypatch.setattr(buffer_mod, "load_chunk", record)
+        with FragmentBuffer(max_memory_bytes=2 * size, spill_dir=tmp_path) as buf:
+            _inject(buf, [r] * 20, chunk_size=5)
+            assert buf.memory_bytes == 2 * size
+            assert buf.n_spilled == 2
+            chunks = _consume(buf)
+            assert loads == [0, 0]
+            np.testing.assert_array_equal(
+                np.concatenate([x.frag_id for x in chunks]), np.arange(20)
+            )
+            assert buf.memory_bytes == 0
+        assert _spill_dirs(tmp_path) == []
+
+    def test_spilling_an_oversized_chunk_keeps_earlier_and_later_rows(self, mini_index, tmp_path):
+        """An oversized input leaves space for a later small chunk. Replay stays in arrival order."""
+        r = _resolve(mini_index, [_exon("chr1", 120, 180)])
+        with FragmentBuffer(max_memory_bytes=0) as sample:
+            _inject(sample, [r] * 2)
+            size = sample.memory_bytes
+        with FragmentBuffer(max_memory_bytes=2 * size, spill_dir=tmp_path) as buf:
+            _inject(buf, [r] * 2)
+            _inject(buf, [r] * 100, frag_ids=range(2, 102))
+            assert buf.memory_bytes == size
+            _inject(buf, [r] * 2, frag_ids=range(102, 104))
+            assert buf.n_spilled == 1
+            assert buf.memory_bytes == 2 * size
+            assert buf.total_fragments == 104
+            chunks = _consume(buf)
+            assert [chunk.size for chunk in chunks] == [2, 100, 2]
+            np.testing.assert_array_equal(
+                np.concatenate([x.frag_id for x in chunks]), np.arange(104)
+            )
+        assert _spill_dirs(tmp_path) == []
+
+    def test_reading_between_insertions_preserves_order(self, mini_index, tmp_path):
+        """Consume a spill, append another, then finish the same iterator."""
         buf = FragmentBuffer(max_memory_bytes=1, spill_dir=tmp_path)
         r = _resolve(mini_index, [_exon("chr1", 120, 180)])
         try:
