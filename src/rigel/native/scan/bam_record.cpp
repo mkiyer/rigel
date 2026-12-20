@@ -222,7 +222,11 @@ ParsedAlignment RecordParser::parse(const bam1_t* b, RecordCounts* counts) const
     rec.flag = b->core.flag;
     rec.tid = b->core.tid;
     rec.ref_id = (rec.tid >= 0 && rec.tid < static_cast<int32_t>(tid_to_ref_id_.size())) ? tid_to_ref_id_[rec.tid] : -1;
-    rec.ref_start = b->core.pos;
+    // htslib also accepts text alignments with wider coordinates. An
+    // insertion-only record never advances the reference in parse_cigar.
+    if (b->core.pos < -1 || b->core.pos > std::numeric_limits<int32_t>::max())
+        throw std::overflow_error("alignment start coordinate exceeds int32");
+    rec.ref_start = static_cast<int32_t>(b->core.pos);
     canonical_cigar(b, rec.cigar);
     rec.has_sa = bam_aux_get(b, "SA") != nullptr;
 

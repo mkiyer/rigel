@@ -50,9 +50,15 @@ class ChunkArena {
         bytes = (bytes + ALIGN - 1) / ALIGN * ALIGN;
         if (bytes > left_) {
             const size_t size = std::max(bytes, CHUNK_BYTES);
+            // Grow the ownership table first. It can throw, and a mapping
+            // without a table entry would be lost on allocation failure.
+            chunks_.emplace_back(nullptr, size);
             void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-            if (p == MAP_FAILED) throw std::bad_alloc();
-            chunks_.emplace_back(p, size);
+            if (p == MAP_FAILED) {
+                chunks_.pop_back();
+                throw std::bad_alloc();
+            }
+            chunks_.back().first = p;
             cur_ = static_cast<char*>(p);
             left_ = size;
             held_ += size;
@@ -149,20 +155,18 @@ class TiltCache {
         }
         if (!same_bits(r.u, lam_.data(), K)) return nullptr;  // a row on another grid than the lattice: not kept
         if (e == nullptr || e->has_pos != hp || e->has_neg != hn) {
-            const size_t bytes = sizeof(Entry) + sizeof(double) * K * (static_cast<size_t>(hp) + hn) +
-                                 sizeof(double) * 4 * K + 2 * static_cast<size_t>(K);
-            char* p = static_cast<char*>(arenas_[static_cast<size_t>(tid)].take(bytes));
-            e = new (p) Entry{};
-            p += sizeof(Entry);
-            e->pos = hp ? reinterpret_cast<double*>(p) : nullptr;
-            p += hp ? sizeof(double) * K : 0;
-            e->neg = hn ? reinterpret_cast<double*>(p) : nullptr;
-            p += hn ? sizeof(double) * K : 0;
-            e->rows.val = reinterpret_cast<double*>(p);
-            p += sizeof(double) * 4 * K;
-            e->rows.state = reinterpret_cast<uint8_t*>(p);
-            p += K;
-            e->rows.splits = reinterpret_cast<uint8_t*>(p);
+            // One aligned double array after the header, then two byte arrays.
+            static_assert(alignof(Entry) >= alignof(double));
+            const size_t n = static_cast<size_t>(K);
+            const size_t values = (4u + hp + hn) * n;
+            const size_t bytes = sizeof(Entry) + sizeof(double) * values + 2 * n;
+            e = new (arenas_[static_cast<size_t>(tid)].take(bytes)) Entry{};
+            auto* data = new (e + 1) double[values];
+            e->pos = hp ? data : nullptr;
+            e->neg = hn ? data + (hp ? n : 0) : nullptr;
+            e->rows.val = data + values - 4 * n;
+            e->rows.state = new (data + values) uint8_t[2 * n];
+            e->rows.splits = e->rows.state + n;
             by_slot_[static_cast<size_t>(at)] = e;
         }
         std::memcpy(e->scalars, sc, sizeof sc);
