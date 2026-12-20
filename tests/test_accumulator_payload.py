@@ -400,6 +400,29 @@ def test_a_truncated_deferred_csr_is_rejected_rather_than_indexed_off_the_end():
         _payload(deferred=widened)
 
 
+def test_a_wrapping_offset_cannot_hide_a_backwards_step():
+    # All four differences are positive in int64 arithmetic, even across max to min.
+    limit = np.iinfo(np.int64)
+    bank = _deferred_bank()
+    bank["observed_intron_offsets"] = np.array([0, limit.max, limit.min, -1, 0], np.int64)
+    with pytest.raises(ValueError, match="observed_intron_offsets.*decreases at 1"):
+        _payload(deferred=bank)
+
+
+def test_a_placement_with_no_hypothesis_is_rejected_even_when_the_record_has_two():
+    bank = _deferred_bank()
+    bank["placement_offsets"] = np.array([0, 2, 3, 4], np.int64)
+    bank["hypothesis_offsets"][1] = 0
+    with pytest.raises(ValueError, match="placement 0 carries 0 hypotheses"):
+        DeferredFragments.from_dict(bank)
+
+
+@pytest.mark.parametrize("offsets", [[1, 2, 3, 3], [0, 3, 2, 3]])
+def test_the_junction_partition_must_start_at_zero_and_never_decrease(offsets):
+    with pytest.raises(ValueError, match="ref_sj_offsets"):
+        _payload(ref_sj_offsets=np.asarray(offsets, np.int64))
+
+
 def test_a_deferred_record_with_fewer_than_two_hypotheses_is_rejected():
     """A fragment is deferred because two or more hypotheses survived.
 

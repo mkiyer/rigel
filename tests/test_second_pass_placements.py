@@ -823,6 +823,23 @@ def test_certified_spliced_crossings_keep_retained_gap_alive_and_bound_is_exact(
     assert int(payload.pool_lengths[POOL_RNA_SPLICED].sum()) == 5
 
 
+def test_combine_factors_checks_offset_order_before_expanding_runs(monkeypatch):
+    from rigel import second_pass
+
+    def should_not_score(*args, **kwargs):
+        pytest.fail("invalid placement offsets reached the scorer")
+
+    monkeypatch.setattr(second_pass, "_combine_joint", should_not_score)
+    limit = np.iinfo(np.int64)
+    with pytest.raises(ValueError, match="placement_offsets must be strictly increasing"):
+        second_pass.combine_factors(
+            density=np.ones(4),
+            length_likelihood=np.ones(4),
+            strand=np.ones(4),
+            placement_offsets=np.array([0, limit.max, limit.min, -1, 4], np.int64),
+        )
+
+
 @pytest.mark.parametrize("bad_density", [-0.1, np.nan, np.inf])
 def test_combine_factors_refuses_negative_or_nonfinite_density(bad_density):
     """Negative, NaN, or infinite path traffic must be refused even on ineligible candidates."""
