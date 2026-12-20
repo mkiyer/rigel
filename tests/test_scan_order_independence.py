@@ -183,9 +183,7 @@ def many_loci(tmp_path_factory):
 
 @pytest.mark.parametrize("em_threads", [1, 8])
 def test_the_reported_gdna_total_is_the_loci_summed_in_locus_order(many_loci, em_threads):
-    """The summary's gDNA count is the per-locus totals added in locus order once the solve is done, at
-    every thread count; an atomic sum taken as the EM's workers finish would re-associate from run to
-    run."""
+    """The solver combines fractional counts in locus order after the workers finish."""
     config = PipelineConfig(
         em=EMConfig(n_threads=em_threads, assignment_mode="fractional"),
         scan=BamScanConfig(sj_strand_tag="auto", total_threads=1),
@@ -193,13 +191,17 @@ def test_the_reported_gdna_total_is_the_loci_summed_in_locus_order(many_loci, em
     estimator = run_pipeline(many_loci.bam_path, many_loci.index, config=config).estimator
     per_locus = [float(r["count_gdna"]) for r in estimator.locus_results]
     assert sum(g > 0 for g in per_locus) >= 6, "too few loci carry gDNA for the order to matter"
-    in_locus_order = 0.0
-    for g in per_locus:
-        in_locus_order += g
-    assert estimator.gdna_em_count == in_locus_order, (
-        f"{em_threads} EM thread(s): the reported total {estimator.gdna_em_count!r} is not the per-locus "
-        f"totals summed in locus order ({in_locus_order!r})"
-    )
+    # Check the exact reduction order even when two ways of adding the
+    # counts would both be close enough to the true sum.
+    total = correction = 0.0
+    for count in per_locus:
+        term = count - correction
+        updated = total + term
+        correction = (updated - total) - term
+        total = updated
+    assert estimator.gdna_em_count == total
+    reference = math.fsum(per_locus)
+    assert abs(estimator.gdna_em_count - reference) <= math.ulp(reference)
 
 
 @pytest.mark.parametrize("mode", ["sample", "fractional"])
