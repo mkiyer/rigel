@@ -17,6 +17,7 @@ import pandas as pd
 
 import paired_score as ps
 from rigel import cli, outputs
+from rigel._locking import directory_lock
 from rigel.index import TranscriptIndex
 
 SOURCES = ("dna", "rna")
@@ -95,17 +96,19 @@ def replay(quant: Path, work: Path) -> tuple[pd.DataFrame, dict]:
     if cfg.em.assignment_mode != "fractional":
         raise ValueError("A posterior mass audit requires fractional assignment")
     bam, index_dir = Path(args.bam_file), Path(args.index_dir)
-    revision = ps._file_revision(bam)
+    revision = bam.stat()
     provenance = {
         "bam_sha256": ps._sha256(bam),
-        "index_manifest_sha256": ps._sha256(index_dir / "manifest.json"),
         "build_sha256": ps._build_sha256(),
         "config_sha256": digest,
         "summary_sha256": ps._sha256(quant / outputs.SUMMARY),
     }
-    index = TranscriptIndex.load(index_dir)
+    # Read the manifest and the tables from the same generation of the index.
+    with directory_lock(index_dir, exclusive=False, kind="index"):
+        index = TranscriptIndex.load(index_dir)
+        provenance["index_manifest_sha256"] = ps._sha256(index_dir / "manifest.json")
     result, units, masses, table = ps.capture_run(bam, index, cfg, annotated)
-    if ps._file_revision(bam) != revision:
+    if not ps._same_bam(bam, revision, provenance["bam_sha256"]):
         raise ValueError("Input BAM changed during the replay")
     est = result.estimator
     tx = est.get_counts_df(index)

@@ -76,3 +76,76 @@ def test_completion_marker_follows_the_verified_assignment_table(tmp_path, monke
     assert report["assignment_sha256"] == ps._sha256(out / "assignment.feather")
     with pytest.raises(FileExistsError):
         sm.audit(quant, out, tmp_path)
+
+
+@pytest.fixture
+def tagged_quant(tmp_path):
+    """Save a real command, including both library tags and the actual input paths."""
+    import pysam
+    from _two_genes import three_pairs, two_gene_index
+
+    from rigel import cli
+
+    index = two_gene_index(tmp_path)
+    source = tmp_path / "source.bam"
+    bam = tmp_path / "tagged.bam"
+    three_pairs(source, 0)
+    with (
+        pysam.AlignmentFile(source, "rb") as pairs,
+        pysam.AlignmentFile(bam, "wb", template=pairs) as tagged,
+    ):
+        for read in pairs:
+            prefix = "dna:" if read.query_name == "pair1" else "rna:"
+            read.query_name = prefix + read.query_name
+            tagged.write(read)
+    quant = tmp_path / "quant"
+    args = cli.build_parser().parse_args(
+        [
+            "quant",
+            "--bam",
+            str(bam),
+            "--index",
+            str(index.index_dir),
+            "--assignment-mode",
+            "fractional",
+            "--threads",
+            "1",
+            "--tmpdir",
+            str(tmp_path),
+            "-o",
+            str(quant),
+        ]
+    )
+    assert args.func(args) == 0
+    return bam, quant
+
+
+def test_replay_publishes_each_tagged_pair_and_the_original_input_digest(tagged_quant, tmp_path):
+    bam, quant = tagged_quant
+    out = tmp_path / "audit"
+    sm.audit(quant, out, tmp_path)
+    report = json.loads((out / "closure.json").read_text())
+    assert report["accepted"]
+    assert report["sources"] == {"rna": 2, "dna": 1}
+    assert report["inputs"]["bam_sha256"] == ps._sha256(bam)
+    assert report["inputs"]["index_manifest_sha256"] == ps._sha256(tmp_path / "index/manifest.json")
+    assignment = pd.read_feather(out / "assignment.feather")
+    assert assignment["source"].tolist() == ["rna", "dna", "rna"]
+
+
+def test_replay_rejects_a_replaced_bam_before_publication(tagged_quant, tmp_path, monkeypatch):
+    bam, quant = tagged_quant
+    original = ps.capture_run
+
+    def swap_bam(*args):
+        result = original(*args)
+        other = tmp_path / "other.bam"
+        other.write_bytes(bam.read_bytes())
+        other.replace(bam)
+        return result
+
+    monkeypatch.setattr(ps, "capture_run", swap_bam)
+    out = tmp_path / "audit"
+    with pytest.raises(ValueError, match="Input BAM changed"):
+        sm.audit(quant, out, tmp_path)
+    assert not out.exists()
