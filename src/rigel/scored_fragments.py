@@ -31,7 +31,7 @@ class ScoredFragments:
     count_cols : np.ndarray
         uint8[n_candidates] — ``SpliceStrandCol`` index per candidate (0–5).
     coverage_weights : np.ndarray or PackedCoverage
-        The float32 weight per candidate. Packed weights omit exact ones until partitioning.
+        The float32 weight per candidate. Packed weights omit exact ones.
     gdna_excluded : np.ndarray
         bool[n_units] — True when the unit has no gDNA reading, at its locus or intergenic: gDNA can explain
         none of its alignments (each carries a sequenced junction; the scorer's ``gdna_can_explain``), or
@@ -86,7 +86,7 @@ class LocusPartition:
     t_indices: np.ndarray  # int32 — global transcript indices
     log_liks: np.ndarray  # float32
     count_cols: np.ndarray  # uint8
-    coverage_weights: np.ndarray | None  # float32 until a one-shot warm start consumes it
+    coverage_weights: np.ndarray | PackedCoverage | None  # cleared after a one-shot warm start
 
     # Per-unit arrays
     gdna_excluded: np.ndarray  # uint8 (bool viewed as uint8 for C++)

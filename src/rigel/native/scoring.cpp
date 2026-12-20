@@ -1050,13 +1050,19 @@ NB_MODULE(_scoring_impl, m) {
         .def_prop_ro("nbytes", &rigel::PackedCoverage::nbytes);
     m.def("scatter_coverage",
           [](const rigel::PackedCoverage& weights, Array1<int64_t> offsets, nb::list units, nb::list destinations,
-             int n_loci, int n_threads) {
+             int n_loci, int n_threads, bool keep_packed) {
+              if (keep_packed)
+                  return rigel::scatter_column<float>(
+                      weights.size(), offsets, units, destinations, n_loci, n_threads,
+                      [&](const int64_t* out, size_t n, const auto& start, rigel::ScatterRows&) {
+                          return nb::cast(weights.gather(out, n, start));
+                      });
               return rigel::scatter_segments<float>(
                   weights.size(), offsets, units, destinations, n_loci, n_threads,
                   [&](float* dst, size_t start, size_t n) { weights.copy(dst, start, n); });
           },
           nb::arg("weights"), nb::arg("offsets").noconvert(), nb::arg("units"), nb::arg("destinations"),
-          nb::arg("n_loci"), nb::arg("n_threads") = 1);
+          nb::arg("n_loci"), nb::arg("n_threads") = 1, nb::arg("keep_packed") = false);
 
     nb::class_<StreamingScorer>(m, "StreamingScorer")
         .def(nb::init<NativeFragmentScorer&, f64_2d_out, bool, int, bool>(),

@@ -166,6 +166,7 @@ struct PartitionArrays {
     Array1<int64_t> offsets;
     Array1<int32_t> t_indices;
     Array1<float> log_liks, coverage;
+    nb::object packed_coverage;
     Array1<uint8_t> count_cols, gdna_excluded;
     Array1<float> gdna_log_liks, intergenic_log_liks;
     Array1<int32_t> transcripts;
@@ -215,7 +216,18 @@ PartitionBatch read_partitions(nb::list partitions, nb::list locus_transcript_in
         const auto offsets = nb::cast<i64>(field("offsets"), false);
         const auto t_indices = nb::cast<i32>(field("t_indices"), false);
         const auto log_liks = nb::cast<f32>(field("log_liks"), false);
-        const auto coverage_wts = nb::cast<f32>(field("coverage_weights"), false);
+        const auto weights = field("coverage_weights");
+        f32 coverage;
+        nb::object packed;
+        CoverageView coverage_view;
+        if (nb::isinstance<PackedCoverage>(weights)) {
+            packed = weights;
+            coverage_view.packed = nb::cast<const PackedCoverage*>(packed, false);
+        } else {
+            coverage = nb::cast<f32>(weights, false);
+            coverage_view.dense = coverage.data();
+        }
+        const size_t n_weights = coverage_view.packed ? coverage_view.packed->size() : coverage.shape(0);
         const auto count_cols = nb::cast<u8>(field("count_cols"), false);
         const auto gdna_excluded = nb::cast<u8>(field("gdna_excluded"), false);
         const auto gdna_log_liks = nb::cast<f32>(field("gdna_log_liks"), false);
@@ -235,7 +247,7 @@ PartitionBatch read_partitions(nb::list partitions, nb::list locus_transcript_in
             refuse("has more candidates than fit in size_t");
         const size_t n_candidates = static_cast<size_t>(off[n_units]);
         if (t_indices.shape(0) != n_candidates || log_liks.shape(0) != n_candidates ||
-            coverage_wts.shape(0) != n_candidates || count_cols.shape(0) != n_candidates)
+            n_weights != n_candidates || count_cols.shape(0) != n_candidates)
             refuse("has a candidate array whose length is not its offsets' last");
         if (gdna_excluded.shape(0) != units || gdna_log_liks.shape(0) != units || intergenic_log_liks.shape(0) != units)
             refuse("has a unit array whose length is not its unit count");
@@ -250,13 +262,13 @@ PartitionBatch read_partitions(nb::list partitions, nb::list locus_transcript_in
             named_by[static_cast<size_t>(t)] = static_cast<int64_t>(i);
             if (k > 0 && t < transcripts.data()[k - 1]) refuse("names its transcripts out of ascending order");
         }
-        inputs.arrays.push_back({partition, offsets, t_indices, log_liks, coverage_wts, count_cols,
+        inputs.arrays.push_back({partition, offsets, t_indices, log_liks, coverage, packed, count_cols,
                                  gdna_excluded, gdna_log_liks, intergenic_log_liks, transcripts});
         PartitionView& v = views[i];
         v.offsets = off;
         v.t_indices = t_indices.data();
         v.log_liks = log_liks.data();
-        v.coverage_wts = coverage_wts.data();
+        v.coverage_wts = coverage_view;
         v.count_cols = count_cols.data();
         v.gdna_excluded = gdna_excluded.data();
         v.gdna_log_liks = gdna_log_liks.data();
@@ -407,10 +419,11 @@ struct BatchEM {
         // Neither the solver nor the assignment uses the initial vote.
         // The largest partition can hold gigabytes of coverage weights.
         // Release it before allocating curvature and posterior buffers.
-        pv.coverage_wts = nullptr;
+        pv.coverage_wts = {};
         if (release_warm) {
             nb::gil_scoped_acquire lock;
             inputs.arrays[l_idx].coverage = Array1<float>();
+            inputs.arrays[l_idx].packed_coverage.reset();
         }
         const auto t_classes = now();
 
@@ -521,7 +534,7 @@ struct BatchEM {
         std::vector<int64_t>().swap(inputs.named_by);
         if (consume_coverage) {
             // Only the internal one-shot pipeline transfers ownership.
-            // Drop Python references after validation. The ndarray handles
+            // Drop partition references after validation. The pinned handles
             // keep storage live until warm initialization has finished.
             nb::gil_scoped_acquire lock;
             for (auto& a : inputs.arrays) nb::setattr(a.source, "coverage_weights", nb::none());

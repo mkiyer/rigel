@@ -113,9 +113,9 @@ template <typename T, class Fill> nb::object gathered_column(size_t n, Fill&& fi
 
 // A per-candidate global CSR array scattered into per-locus arrays: the segment of the locus's k-th unit u,
 // src[g_off[u], g_off[u+1]), is copied to dst + p_off[k]. One array per locus.
-template <typename T, typename Copy>
-nb::list scatter_segments(size_t global_len, Array1<int64_t> g_offsets, nb::list locus_units,
-                          nb::list partition_offsets, int n_loci, int n_threads, const Copy& copy) {
+template <typename T, typename Gather>
+nb::list scatter_column(size_t global_len, Array1<int64_t> g_offsets, nb::list locus_units,
+                        nb::list partition_offsets, int n_loci, int n_threads, const Gather& gather) {
     ScatterRows rows(n_threads);
     if (n_loci < 0 || static_cast<size_t>(n_loci) > nb::len(locus_units) ||
         static_cast<size_t>(n_loci) > nb::len(partition_offsets))
@@ -153,17 +153,27 @@ nb::list scatter_segments(size_t global_len, Array1<int64_t> g_offsets, nb::list
             });
             if (static_cast<uint64_t>(p_off[n_units]) > std::vector<T>().max_size())
                 throw std::overflow_error("scatter_candidates: destination partition offsets exceed array capacity");
-            return gathered_column<T>(static_cast<size_t>(p_off[n_units]), [&](T* dst) {
-                rows.run(n_units, [&](size_t first, size_t last) {
-                    for (size_t k = first; k < last; ++k) {
-                        const size_t count = static_cast<size_t>(p_off[k + 1] - p_off[k]);
-                        if (count) copy(dst + p_off[k], static_cast<size_t>(goff[u_ptr[k]]), count);
-                    }
-                });
-            });
+            const auto start = [&](size_t k) { return static_cast<size_t>(goff[u_ptr[k]]); };
+            return gather(p_off, n_units, start, rows);
         }));
     }
     return out;
+}
+
+template <typename T, typename Copy>
+nb::list scatter_segments(size_t global_len, Array1<int64_t> g_offsets, nb::list locus_units,
+                          nb::list partition_offsets, int n_loci, int n_threads, const Copy& copy) {
+    return scatter_column<T>(global_len, g_offsets, locus_units, partition_offsets, n_loci, n_threads,
+                             [&](const int64_t* offsets, size_t n, const auto& start, ScatterRows& rows) {
+        return gathered_column<T>(static_cast<size_t>(offsets[n]), [&](T* dst) {
+            rows.run(n, [&](size_t first, size_t last) {
+                for (size_t k = first; k < last; ++k) {
+                    const size_t count = static_cast<size_t>(offsets[k + 1] - offsets[k]);
+                    if (count) copy(dst + offsets[k], start(k), count);
+                }
+            });
+        });
+    });
 }
 
 template <typename T>

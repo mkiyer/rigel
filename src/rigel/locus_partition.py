@@ -4,6 +4,8 @@ The per-locus EM's inputs (unrelated to the region partition). Each global array
 to bound peak memory.
 """
 
+from functools import partial
+
 import numpy as np
 
 from .native import (
@@ -40,7 +42,8 @@ def partition_and_free(
     Returns
     -------
     dict[int, LocusPartition]
-        Mapping from multi-locus index to LocusPartition.
+        Mapping from multi-locus index to LocusPartition. The coverage weights
+        retain their input representation, packed or dense.
     """
     n_loci = len(multi_loci)
     locus_units = [locus.unit_indices for locus in multi_loci]
@@ -48,10 +51,9 @@ def partition_and_free(
     # ---- Build per-locus CSR offsets ----
     offsets_list = build_partition_offsets(em_data.offsets, locus_units, n_loci)
 
-    # Scatter dense columns before expanding coverage weights. Keeping them
-    # packed through the largest copies saves a full-library float column.
+    # Keep packed weights compact through both scatter and warm initialization.
     coverage = (
-        scatter_coverage
+        partial(scatter_coverage, keep_packed=True)
         if isinstance(em_data.coverage_weights, PackedCoverage)
         else scatter_candidates_f32
     )

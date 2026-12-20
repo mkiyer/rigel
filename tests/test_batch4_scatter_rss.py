@@ -247,15 +247,24 @@ def test_packed_coverage_copy_starts_and_ends_inside_groups():
     assert np.any(dense > 1.0) and np.any(dense == 1.0)
     # Include empty rows, a multi-word slice and an incomplete last word.
     offsets = np.array([0, 1, 63, 63, 64, 65, 257, dense.size], dtype=np.int64)
-    units = [np.array([6, 0, 4, 2, 5, 1, 3], dtype=np.int32)]
+    units = [np.array([6, 0, 4, 2, 5, 1, 3, 5, 6], dtype=np.int32)]
     target = build_partition_offsets(offsets, units, 1)
     (actual,) = scatter_coverage(packed, offsets, units, target, 1)
     want = np.concatenate([dense[offsets[i] : offsets[i + 1]] for i in units[0]])
     np.testing.assert_array_equal(actual, want, strict=True)
+    (repacked,) = scatter_coverage(packed, offsets, units, target, 1, keep_packed=True)
+    assert len(repacked) == want.size
+    # Request the last row first. Its first exception may belong to a word
+    # containing the end of the preceding row.
+    reverse = [np.arange(len(units[0]) - 1, -1, -1, dtype=np.int64)]
+    back = build_partition_offsets(target[0], reverse, 1)
+    (reversed_rows,) = scatter_coverage(repacked, target[0], reverse, back, 1)
+    expected = np.concatenate([dense[offsets[i] : offsets[i + 1]] for i in units[0][::-1]])
+    np.testing.assert_array_equal(reversed_rows, expected, strict=True)
     invalid = offsets.copy()
     invalid[-1] += 1
     with pytest.raises(ValueError, match="out of bounds"):
-        scatter_coverage(packed, invalid, units, target, 1)
+        scatter_coverage(packed, invalid, units, target, 1, keep_packed=True)
     target[0][-1] -= 1
     with pytest.raises(ValueError, match="disagree"):
         scatter_coverage(packed, offsets, units, target, 1)
@@ -271,6 +280,83 @@ def test_packed_coverage_accepts_no_candidates():
     units = [np.array([0], dtype=np.int64)]
     (got,) = scatter_coverage(packed, offsets, units, [offsets], 1)
     np.testing.assert_array_equal(got, np.empty(0, dtype=np.float32), strict=True)
+
+    (empty,) = scatter_coverage(packed, offsets, units, [offsets], 1, keep_packed=True)
+    assert len(empty) == empty.nbytes == 0
+
+
+@pytest.mark.parametrize("mode", ["map", "vbem", "map-newton", "map-sparse"])
+@pytest.mark.parametrize("assignment", ["fractional", "sample"])
+def test_packed_warm_start_matches_dense_for_tied_rows(mode, assignment):
+    from _em_harness import _make_locus_em_data
+    from rigel.native import PackedCoverage
+
+    # Feed the same weights to pairs of indistinguishable transcripts. Only
+    # coverage breaks the sorting ties and determines the unregularized MAP split.
+    repeats = 193
+    chunk = _repeated_scoring_chunk(repeats)
+    chunk["frag_lengths"][:] = 80
+    chunk["genomic_start"][:] = 160
+    chunk["genomic_start"].reshape(repeats, -1)[:, 2] = np.arange(repeats) % 80
+
+    def partition(pack):
+        stream = StreamingScorer(_make_native_scorer(), np.zeros((4, 6)), pack_coverage=pack)
+        stream.score_chunk(chunk)
+        weights = stream.finish()["coverage_weights"]
+        data, loci, _ = _make_locus_em_data([[0, 1]] * (len(weights) // 2))
+        data.coverage_weights = weights
+        loci[0].unit_indices[:] = np.random.default_rng(37).permutation(data.n_units)
+        part = partition_and_free(data, loci)[0]
+        assert data.coverage_weights is None
+        assert isinstance(part.coverage_weights, PackedCoverage if pack else np.ndarray)
+        return part
+
+    def solve(part, consume):
+        config = EMConfig(mode=mode, assignment_mode=assignment, n_threads=3, seed=17, iterations=5)
+        est = AbundanceEstimator(2, em_config=config)
+        result = est.run_batch_locus_em_partitioned(
+            [part],
+            [np.arange(2, dtype=np.int32)],
+            np.zeros(1),
+            emit_assignments=True,
+            emit_class_mass=True,
+            consume_coverage=consume,
+            unit_group=(np.arange(part.n_units) % 2).astype(np.uint8)
+            if assignment == "fractional"
+            else None,
+        )
+        assert (part.coverage_weights is None) == consume
+        return est.em_counts, *result
+
+    dense, packed = partition(False), partition(True)
+    assert packed.coverage_weights.nbytes < dense.coverage_weights.nbytes // 2
+    expected = solve(dense, False)
+    if mode == "map" and assignment == "fractional":
+        rows = dense.coverage_weights.reshape(-1, 2).astype(np.float64)
+        votes = (rows / rows.sum(axis=1, keepdims=True)).sum(axis=0)
+        assert votes[0] > votes[1]
+        np.testing.assert_allclose(expected[0].sum(axis=1), votes, rtol=1e-12)
+
+    for consume in (False, True):
+        for actual, want in zip(solve(packed, consume), expected, strict=True):
+            np.testing.assert_array_equal(actual, want, strict=True)
+
+
+def test_packed_length_is_checked_before_a_one_shot_transfer():
+    from _em_harness import _make_locus_em_data
+
+    data, loci, prior = _make_locus_em_data([[0]])
+    part = partition_and_free(data, loci)[0]
+    stream = StreamingScorer(_make_native_scorer(), np.zeros((4, 6)), pack_coverage=True)
+    empty = stream.finish()["coverage_weights"]
+    part.coverage_weights = empty
+    estimator = AbundanceEstimator(1, em_config=EMConfig(n_threads=1))
+    with pytest.raises(ValueError, match="candidate array"):
+        estimator.run_batch_locus_em_partitioned(
+            [part], [loci[0].transcript_indices], prior, consume_coverage=True
+        )
+    assert part.coverage_weights is empty
+    assert not estimator.em_counts.any()
 
 
 def test_scoring_keeps_one_oversized_multimapper_whole():

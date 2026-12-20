@@ -778,7 +778,7 @@ def score_fragments(
 
     Price each hit at the mismatch rate measured on unique unspliced hits.
     Return dense columns by default. A caller proceeding to partition_and_free
-    can keep coverage packed until the units have been grouped by locus.
+    can keep coverage packed until the solver has computed its initial vote.
     """
     mismatch_log_penalty, clip_log_penalty = sequence_log_penalties(stats.mismatch_rate)
     scorer = build_scorer(
