@@ -283,22 +283,25 @@ inline double row_precision(const double* row, const double* lam, int K) {
 
 // Copy src into dst shifted so its maximum is 0. An all-(-inf) row (every grid hypothesis impossible) has no finite
 // relative preference and maps to the flat 0 row rather than producing NaN from (-inf) - (-inf). NaN propagates.
-inline void norm_copy(const double* src, int K, double* dst) {
-    if (K <= 0) return;
+// Return the input maximum so callers can distinguish a normalized row
+// from a fallback for all-impossible or non-finite input.
+inline double norm_copy(const double* src, int K, double* dst) {
+    if (K <= 0) return rigel::NEG_INF;
     const double m = vmax(src, K);
     if (std::isnan(m)) {
         std::fill(dst, dst + K, m);
-        return;
+        return m;
     }
     if (m == rigel::NEG_INF) {
         std::fill(dst, dst + K, 0.0);
-        return;
+        return m;
     }
     if (!std::isfinite(m)) {
         if (dst != src) std::copy(src, src + K, dst);
-        return;
+        return m;
     }
     for (int j = 0; j < K; ++j) dst[j] = src[j] - m;
+    return m;
 }
 
 inline void norm_inplace(double* r, int K) { norm_copy(r, K, r); }
@@ -409,19 +412,13 @@ inline void blur_row_asymptotic(const double* norm_in, int K, double dlam, doubl
     norm_inplace(out, K);
 }
 
+// Flux evaluates an extended input but retains only its middle. It still
+// normalizes with the peak on the full domain before cropping.
 inline void blur_row_at_step(const double* row, int K, double dlam, double v, double* out,
-                             std::vector<double>& scratch) {
+                             std::vector<double>& scratch, int trim = 0) {
     if (K <= 0) return;
-    const double m0 = vmax(row, K);
-    if (std::isnan(m0)) {
-        std::fill(out, out + K, m0);
-        return;
-    }
-    if (m0 == rigel::NEG_INF) {
-        std::fill(out, out + K, 0.0);
-        return;
-    }
-    norm_copy(row, K, out);
+    const double m0 = norm_copy(row, K, out);
+    if (std::isnan(m0) || m0 == rigel::NEG_INF) return;
     if (v > 0.0 && K > 1 && dlam > 0.0 && std::isfinite(dlam)) {
         const int half = blur_radius(v, dlam);
         if (!std::isfinite(v) || half > BLUR_DIRECT_MAX_RADIUS) {
@@ -461,6 +458,11 @@ inline void blur_row_at_step(const double* row, int K, double dlam, double v, do
             const double s = sum[j];
             if (s >= std::numeric_limits<double>::min()) {
                 pr[j] = std::log(s);
+            } else if ((j < trim || j >= K - trim) && std::isfinite(m0)) {
+                // A normalized finite input has a unit peak. Its central
+                // weight alone is at least 1/W, so an underflowing sum in
+                // discarded padding cannot set the normalizer.
+                pr[j] = rigel::NEG_INF;
             } else {
                 // Preserve the same convolution below the normal probability
                 // range; a probability floor would erase relative evidence.
@@ -852,7 +854,7 @@ inline bool flux_level(const double* u, int K, double count, double rate, double
         for (int j = 0; j < static_cast<int>(M); ++j) S.extended_axis[j] = u[0] + (j - half) * step;
         poisson_level(S.extended_axis.data(), static_cast<int>(M), count, count / rate, rho_ref,
                       S.extended_source.data());
-        blur_row_at_step(S.extended_source.data(), static_cast<int>(M), step, v, S.extended_blur.data(), S.blur);
+        blur_row_at_step(S.extended_source.data(), static_cast<int>(M), step, v, S.extended_blur.data(), S.blur, half);
         std::copy(S.extended_blur.begin() + half, S.extended_blur.begin() + half + K, S.b.begin());
         lower_side(S.b.data(), K, out);
     } else {

@@ -67,3 +67,24 @@ def test_source_extension_preserves_the_original_convolution_spacing():
     reference -= reference.max()
     observed = rows.flux_level(grid, 1.0, 1.0, 1.0, variance)
     np.testing.assert_allclose(observed, reference, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("log_rate", [-5.0, 0.0, 5.0, 10.0])
+def test_flux_retains_deep_tails_even_when_the_peak_is_outside_the_table(log_rate):
+    # Use binary-exact spacing so direct blur sees the same step after extension.
+    step, variance, count = 0.25, 0.25, 800.0
+    grid = np.arange(-16, 17) * step
+    half = rows.blur_radius(variance, step)
+    extended = grid[0] + (np.arange(grid.size + 2 * half) - half) * step
+    rate = np.exp(log_rate)
+    source = rows.poisson_level(extended, count, count / rate, 1.0)
+    blurred = rows.blur_row(source, extended, variance)
+    retained = blurred[half:-half]
+    assert np.isfinite(blurred).all()
+    assert min(blurred[0], blurred[-1]) < -750.0
+    assert retained.min() < -750.0
+
+    actual = rows.flux_level(grid, count, rate, 1.0, variance)
+    np.testing.assert_array_equal(actual, rows.lower_side(retained))
+    direct = np.maximum.accumulate(poisson_blur(grid, count, count / rate, variance, step))
+    np.testing.assert_allclose(actual, direct - direct.max(), rtol=1e-12, atol=1e-9)
