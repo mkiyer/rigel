@@ -70,10 +70,11 @@ def test_completion_marker_follows_the_verified_assignment_table(tmp_path, monke
     quant.mkdir()
     (quant / "summary.json").write_text("{}")
     out = tmp_path / "audit"
-    monkeypatch.setattr(sm, "replay", lambda *_: sm.assignments(*_toy_pair()))
+    monkeypatch.setattr(sm, "replay", lambda *_: (*sm.assignments(*_toy_pair()), None))
     sm.audit(quant, out, tmp_path)
     report = json.loads((out / "closure.json").read_text())
     assert report["assignment_sha256"] == ps._sha256(out / "assignment.feather")
+    assert "targets_sha256" not in report and not (out / "targets.feather").exists()
     with pytest.raises(FileExistsError):
         sm.audit(quant, out, tmp_path)
 
@@ -149,3 +150,82 @@ def test_replay_rejects_a_replaced_bam_before_publication(tagged_quant, tmp_path
     with pytest.raises(ValueError, match="Input BAM changed"):
         sm.audit(quant, out, tmp_path)
     assert not out.exists()
+
+
+def test_replay_tallies_even_direct_assignments_by_target(tagged_quant, tmp_path):
+    _, quant = tagged_quant
+    out = tmp_path / "by_target"
+    sm.audit(quant, out, tmp_path, by_target=True)
+    check = json.loads((out / "closure.json").read_bytes())
+    path = out / "targets.feather"
+    assert check["targets_sha256"] == ps._sha256(path)
+    targets = pd.read_feather(path).set_index("target_id")
+    assert targets.index.is_unique
+    assert targets.loc["A", ["dna", "rna"]].tolist() == [1.0, 2.0]
+    assert targets.loc["B", ["dna", "rna"]].tolist() == [0.0, 0.0]
+    assert targets["is_synthetic"].sum() == 2
+    assert targets[["dna", "rna"]].sum().tolist() == [1.0, 2.0]
+
+
+@pytest.mark.parametrize("field", ["key", "eligible", "kind"])
+def test_replay_refuses_a_misaligned_source_vector(tagged_quant, tmp_path, monkeypatch, field):
+    _, quant = tagged_quant
+    out = tmp_path / "bad"
+    read_pairs = ps.read_pairs
+    calls = []
+
+    def changed(*args, **kw):
+        pairs = read_pairs(*args, **kw)
+        calls.append(len(pairs.key))
+        if len(calls) == 2:
+            values = getattr(pairs, field)
+            values[0] = int(values[0]) ^ 1
+        return pairs
+
+    monkeypatch.setattr(ps, "read_pairs", changed)
+    with pytest.raises(ValueError, match="pair order"):
+        sm.audit(quant, out, tmp_path, by_target=True)
+    assert calls == [3, 3] and not out.exists()
+
+
+def test_target_counts_reconcile_fractional_and_direct_rows():
+    run, pairs = _toy_pair()
+    # The first eligible pair is fractional. Only the second has a direct hit.
+    pairs.kind[0] = 0
+    frame, _ = sm.assignments(run, pairs)
+    mass = np.array([[0.5, 0], [0.125, 0]])
+    counts = sm.target_counts(run, pairs, frame, mass, np.array([1, 0]), np.array([1.5, 0.125]))
+    np.testing.assert_array_equal(counts, [[0.5, 1], [0.125, 0]])
+
+
+@pytest.mark.parametrize(
+    ("defect", "message"),
+    [
+        ("negative", "EM mass"),
+        ("missing", "EM mass"),
+        ("shape", "EM mass"),
+        ("wrong_source", "source"),
+        ("direct", "direct"),
+        ("total", "target"),
+    ],
+)
+def test_target_counts_require_both_margins_and_exact_direct_counts(defect, message):
+    run, pairs = _toy_pair()
+    frame, _ = sm.assignments(run, pairs)
+    mass = np.array([[0.0, 0.5], [0.0, 0.125]])
+    direct = np.array([1.0, 0.0])
+    total = np.array([1.5, 0.125])
+    if defect == "negative":
+        mass[0] = [-0.25, 0.75]
+    elif defect == "missing":
+        mass[1, 0] = np.nan
+    elif defect == "shape":
+        mass = mass[:, :1]
+    elif defect == "wrong_source":
+        mass = mass[:, ::-1]
+    elif defect == "direct":
+        direct += 1
+    elif defect == "total":
+        total[0] += 1e-10
+    with pytest.raises(ValueError, match=message):
+        sm.target_counts(run, pairs, frame, mass, direct, total)

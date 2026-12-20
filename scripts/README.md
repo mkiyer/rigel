@@ -371,6 +371,17 @@ the RNA rows by `key` and require identical key sets. Added WGS assignment and r
 the pre-existing library are separate terms in the net DNA change. Source tags identify the
 input libraries. They give no transcript-level ground truth.
 
+With a development build that supports `unit_group`, add `--by-target` to audit the
+transcript split. An extra pass reads the source tags and checks the order and eligibility
+against the annotated BAM. The fit never sees these tags. The audit groups the final
+fractional assignments by source, adds direct assignments, then checks each target total
+and each source's annotated and nascent sums. Verify `targets_sha256` in `closure.json`
+before using `targets.feather`. Its `dna` and `rna` columns are counts. Join `target_id`
+to `transcript_id` in the quant table for rows where `is_synthetic` is false, and to
+`nascent_id` in the nascent table for the remaining rows. Use the same reference in
+both runs. At each target the net change equals the DNA-library count in the mix plus
+the change in RNA-library counts. Compute that identity before taking absolute values.
+
 Use `scripts/design/paired_score.py` when both fits assign source probabilities to the same simulated
 templates. Its `--record` step uses fractional assignment and one thread per process. `--jobs` distributes
 distinct conditions across processes. Budget memory and temporary space for an annotated BAM per process.

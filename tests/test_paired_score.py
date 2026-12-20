@@ -472,3 +472,30 @@ def test_paired_scratch_never_borrows_a_pid_named_bam(toy, tmp_path):
     _record(toy, tmp_path)
     assert list(work.iterdir()) == [other_job]
     assert other_job.read_bytes() == b"another node"
+
+
+def test_group_audit_tracks_fragment_ids_across_loci(toy, tmp_path):
+    """Assign independent groups to eligible pairs before partitioning into loci."""
+    cfg = PS.protocol_config([])
+    pairs = PS.read_pairs(PS._bam_records(toy.bam_path), cfg.scan.skip_duplicates)
+    groups = np.random.default_rng(824).integers(2, size=pairs.eligible.sum(), dtype=np.uint8)
+    result, units, mass, _ = PS.capture_run(
+        toy.bam_path, toy.index, cfg, tmp_path / "a.bam", group_by_fragment=groups
+    )
+    fid = units["fid"]
+    assert len(np.unique(units["lid"])) > 1
+    assert np.any(fid != np.arange(len(fid)))
+    est = result.estimator
+    grouped = units["group_mass"]
+    np.testing.assert_allclose(grouped.sum(axis=1), est.em_counts.sum(axis=1), atol=0, rtol=2e-15)
+    spans = toy.index.t_df["is_synthetic"].to_numpy(dtype=bool)
+    for group in (0, 1):
+        values = mass[groups[fid] == group]
+        for mask, column in [(spans, PS.NAS), (~spans, PS.ANN)]:
+            total = grouped[mask, group].sum()
+            assert total > 0
+            assert total == pytest.approx(values[:, column].sum(), rel=2e-14, abs=0)
+    with pytest.raises(ValueError, match="outside the group vector"):
+        PS.capture_run(
+            toy.bam_path, toy.index, cfg, tmp_path / "b.bam", group_by_fragment=groups[:1]
+        )

@@ -621,15 +621,19 @@ def build_record(run: Run, pairs: ReadPairs) -> tuple[dict, dict]:
 # ── one arm on one condition ─────────────────────────────────────────────────────────────────────
 
 
-def capture_run(bam: Path, index, pipeline_config, annotated_bam: Path):
+def capture_run(bam: Path, index, pipeline_config, annotated_bam: Path, *,
+                group_by_fragment: np.ndarray | None = None):
     """Run the pipeline once with the annotated BAM written to ``annotated_bam``; return ``(result, units, class
     masses, table rows)``: the EM's units (fragment id, locus, winner, its posterior, candidate count) in the order of
     their class masses (``emit_class_mass``), and the annotation table's rows. Each hook passes its call through and
-    counts it; a run that fires the table hook other than once, or the EM's two hooks unequally, is refused."""
+    counts it; a run that fires the table hook other than once, or the EM's two hooks unequally, is refused.
+    Given binary groups in eligible fragment order, also store the two EM counts per transcript in
+    ``units["group_mass"]``. A run without an EM call still returns ``units=None``."""
     import rigel.pipeline as PL
     from rigel.estimator import AbundanceEstimator
 
     got = {"table": [], "mass": [], "units": []}
+    group_mass = None
     orig_table, orig_populate = PL._annotation_table, PL.populate_em_annotations
     orig_em = AbundanceEstimator.run_batch_locus_em_partitioned
 
@@ -638,10 +642,19 @@ def capture_run(bam: Path, index, pipeline_config, annotated_bam: Path):
         got["table"].append(t)
         return t
 
-    def em(self, *args, **kw):
-        if kw.get("emit_class_mass"):
-            raise RuntimeError("the pipeline asks for the class masses itself; the hook would take them twice")
-        out = orig_em(self, *args, **{**kw, "emit_class_mass": True})
+    def em(self, partitions, *args, **kw):
+        nonlocal group_mass
+        if kw.get("emit_class_mass") or kw.get("unit_group") is not None:
+            raise RuntimeError("the pipeline already asks for the posterior audit")
+        if group_by_fragment is not None:
+            fids = np.concatenate([p.frag_ids for p in partitions])
+            if np.any(fids < 0) or np.any(fids >= group_by_fragment.size):
+                raise ValueError("EM fragment outside the group vector")
+            kw["unit_group"] = group_by_fragment[fids]
+            del fids
+        out = orig_em(self, partitions, *args, **{**kw, "emit_class_mass": True})
+        if group_by_fragment is not None:
+            out, group_mass = out[:-1], out[-1]
         got["mass"].append(np.asarray(out[-1], np.float64))
         return out[:-1]
 
@@ -670,6 +683,8 @@ def capture_run(bam: Path, index, pipeline_config, annotated_bam: Path):
     em_mass = got["mass"][0] if got["mass"] else np.zeros((0, len(EM_CLASSES)))
     if units is not None and em_mass.shape[0] != units["fid"].size:
         raise RuntimeError(f"{em_mass.shape[0]} class-mass rows for {units['fid'].size} EM units")
+    if units is not None and group_by_fragment is not None:
+        units["group_mass"] = group_mass
     t = got["table"][0]
     n = t.size
     table_rows = {k: np.asarray(getattr(t, k)[:n]).copy()

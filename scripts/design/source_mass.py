@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import tempfile
 from pathlib import Path
 
@@ -68,7 +69,54 @@ def check_table(quant: Path, name: str, current: pd.DataFrame) -> None:
     )
 
 
-def replay(quant: Path, work: Path) -> tuple[pd.DataFrame, dict]:
+def target_counts(
+    run: ps.Run,
+    pairs: ps.ReadPairs,
+    frame: pd.DataFrame,
+    em: np.ndarray,
+    direct: np.ndarray,
+    total: np.ndarray,
+) -> np.ndarray:
+    """Reconcile the native split with each target and the independent read-pair ledger."""
+    from rigel.annotate import AF_ANNOTATED, AF_NASCENT
+
+    nt = len(run.is_synthetic)
+    if em.shape != (nt, len(SOURCES)) or not np.isfinite(em).all() or (em < 0).any():
+        raise ValueError("Invalid split EM mass")
+    # Only deterministic assignments can bypass EM and still have a transcript.
+    # An EM unit's winning transcript alone never supplies its fractional counts.
+    source = pairs.kind[pairs.eligible]
+    in_em = np.zeros(source.size, dtype=bool)
+    in_em[run.em_fid] = True
+    routed = ~in_em[run.t_fid] & np.isin(run.t_flags, (AF_ANNOTATED, AF_NASCENT))
+    routed_counts = np.zeros_like(em)
+    np.add.at(routed_counts, (run.t_tid[routed], source[run.t_fid[routed]]), 1)
+    if not np.array_equal(routed_counts.sum(axis=1), direct):
+        raise ValueError("Split counts disagree with the direct assignments")
+    counts = routed_counts + em
+    # Compensated EM sums are grouped by source here and by splice/strand
+    # column in the estimator. Allow 16 binary64 spacings at the target total.
+    if total.shape != (nt,) or not np.isfinite(total).all() or (total < 0).any():
+        raise ValueError("Invalid target total")
+    if np.any(np.abs(counts.sum(axis=1) - total) > 16 * np.spacing(total)):
+        raise ValueError("Split counts disagree with the frozen target totals")
+
+    # In the read ledger each class sums up to one term per candidate.
+    # Sum both sides accurately across independent rows.
+    height = int(run.em_ncand.max(initial=0)) + 16
+    for i, name in enumerate(SOURCES):
+        reads = pairs.kind == i
+        for mask, pool in [(run.is_synthetic, "nascent"), (~run.is_synthetic, "annotated")]:
+            a = math.fsum(counts[mask, i])
+            b = math.fsum(frame.loc[reads, pool])
+            if not abs(a - b) <= ps.two_order_bound(height, a, b):
+                raise ValueError(f"{pool} counts disagree for source {name}")
+    return counts
+
+
+def replay(
+    quant: Path, work: Path, by_target: bool = False
+) -> tuple[pd.DataFrame, dict, pd.DataFrame | None]:
     """Replay the saved command with all temporary writes directed to work."""
     config = quant / outputs.CONFIG
     summary = json.loads((quant / outputs.SUMMARY).read_text())
@@ -107,7 +155,14 @@ def replay(quant: Path, work: Path) -> tuple[pd.DataFrame, dict]:
     with directory_lock(index_dir, exclusive=False, kind="index"):
         index = TranscriptIndex.load(index_dir)
         provenance["index_manifest_sha256"] = ps._sha256(index_dir / "manifest.json")
-    result, units, masses, table = ps.capture_run(bam, index, cfg, annotated)
+    original = None
+    options = {}
+    if by_target:
+        original = ps.read_pairs(
+            ps._bam_records(bam), cfg.scan.skip_duplicates, kind_of=source_code
+        )
+        options["group_by_fragment"] = original.kind[original.eligible].astype(np.uint8)
+    result, units, masses, table = ps.capture_run(bam, index, cfg, annotated, **options)
     if not ps._same_bam(bam, revision, provenance["bam_sha256"]):
         raise ValueError("Input BAM changed during the replay")
     est = result.estimator
@@ -123,22 +178,44 @@ def replay(quant: Path, work: Path) -> tuple[pd.DataFrame, dict]:
         "intergenic": float(result.stats.n_intergenic) + float(est.gdna_intergenic_em_count),
     }
     pairs = ps.read_pairs(ps._bam_records(annotated), cfg.scan.skip_duplicates, kind_of=source_code)
+    if original is not None:
+        for attr in ("key", "eligible", "kind"):
+            if not np.array_equal(getattr(original, attr), getattr(pairs, attr)):
+                raise ValueError(f"Input and annotated pair order disagree on {attr}")
+        del original, options
     run = ps.captured_run(index, result, units, masses, table, pools)
     frame, report = assignments(run, pairs)
     report["inputs"] = provenance
-    return frame, report
+    targets = None
+    if by_target:
+        mass = np.zeros((index.num_transcripts, 2)) if units is None else units["group_mass"]
+        counts = target_counts(
+            run, pairs, frame, mass, est.unambig_counts.sum(axis=1), est.t_counts.sum(axis=1)
+        )
+        targets = pd.DataFrame(
+            {
+                "target_id": index.t_df["t_id"].to_numpy(),
+                "is_synthetic": run.is_synthetic,
+                **{name: counts[:, i] for i, name in enumerate(SOURCES)},
+            }
+        )
+    return frame, report, targets
 
 
-def audit(quant: Path, out: Path, scratch: Path) -> None:
+def audit(quant: Path, out: Path, scratch: Path, *, by_target: bool = False) -> None:
     """Publish a new measurement, writing the digest-bearing completion marker last."""
     if out.exists():
         raise FileExistsError(out)
     with outputs.shared_lock(quant), tempfile.TemporaryDirectory(dir=scratch) as work:
-        frame, report = replay(quant, Path(work))
+        frame, report, targets = replay(quant, Path(work), by_target)
     out.mkdir(parents=True)
     path = out / "assignment.feather"
     frame.to_feather(path, compression=outputs.TABLE_COMPRESSION)
     report["assignment_sha256"] = ps._sha256(path)
+    if targets is not None:
+        path = out / "targets.feather"
+        targets.to_feather(path, compression=outputs.TABLE_COMPRESSION)
+        report["targets_sha256"] = ps._sha256(path)
     (out / "closure.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     print(frame.groupby("source")[list(ps.EM_CLASSES)].sum().to_string())
 
@@ -154,8 +231,13 @@ def main() -> None:
     parser.add_argument(
         "--scratch", type=Path, required=True, help="Existing directory for temporary files"
     )
+    parser.add_argument(
+        "--by-target",
+        action="store_true",
+        help="Split annotated transcript and nascent span counts by input library (extra BAM pass)",
+    )
     args = parser.parse_args()
-    audit(args.quant, args.output, args.scratch)
+    audit(args.quant, args.output, args.scratch, by_target=args.by_target)
 
 
 if __name__ == "__main__":
