@@ -349,6 +349,37 @@ the existing gDNA placement weight under capture and off capture. Disabling it p
 The oracle checks the allowed genomic references and zero controls on every panel. Its within-reference uniformity
 check applies to even, capture-OFF conditions. Strand overdispersion is a separate simulator setting.
 
+### Interpreting the oracle field check
+
+A fragment contained in a region contributes one observation. A fragment that spans
+several contiguous boundaries contributes one incidence at **each** boundary.
+`policy_benchmark.py` reports absolute errors in these incidences. The fragment
+ledger in `calibration_vs_oracle.py` reports conserved mass separately.
+
+For the even-field check, link adjacent boundaries when a single unmasked
+placement has positive opportunity to cross both. Each contained region and
+each connected run of boundaries gets one score. Keep the raw per-slot flag
+rate as a diagnostic. For a run with count sum Y, let E be the summed individual
+opportunity and J the summed shared opportunity over unordered pairs of cuts.
+Under uniform Poisson starts at rate ρ, Y has mean ρE and variance ρ(E + 2J).
+Use the same variance calculation within each annotation class. The rate and
+length distribution are estimated, so these checks do not supply p-values.
+
+Require a squared mean of at least five times the variance to score a run or
+region. Flag absolute standardized deviations above four. A flag rate of
+0.001 or greater, an absolute class score above six, or a count at zero
+opportunity fails the density check. Never pool references to pass a check.
+One measurable region or run in one class fits its own rate and supplies no
+test of uniformity.
+
+In a new `slot_truth.npz`, `field_ref` and `field_verdict` record the reference
+IDs checked individually and their results (`passed`, `failed` or `untested`).
+Both arrays are empty when the field check is inapplicable to the whole panel
+condition. `field_tested` requires an applicable test on every genomic reference.
+`field_certified` additionally requires every test to pass. A skipped or failed
+field check leaves valid composition scores available. Re-certify older tables
+before using their density verdict.
+
 The standard panels also omit R1-sense libraries
 (`ReadSimConfig.r1_sense` exists, gated in `tests/calibration/test_strand_sense_convention.py`, but
 `run_condition_grid` in `scripts/sim/_sim_grid.py` does not expose it); gDNA on the spike-ins, so `taper_g = 1` is untested.

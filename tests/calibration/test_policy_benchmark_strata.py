@@ -60,3 +60,17 @@ def test_the_bars_are_returned_per_stratum():
         (("stranded", "capture OFF"), 1, 1),
         (("stranded", "capture ON"), 0, 1),
     }
+
+
+def test_policy_cli_names_the_crossing_unit(monkeypatch, capsys):
+    import sys
+
+    row = {"total": 14.0, "region": 2.0, "boundary": 12.0, "seconds": 0.0}
+    monkeypatch.setattr(sys, "argv", ["policy_benchmark.py", "--policies", "silent"])
+    monkeypatch.setattr(pb, "_conditions", lambda *args: [STRANDED_OFF])
+    monkeypatch.setattr(pb.TranscriptIndex, "load", lambda *args: object())
+    monkeypatch.setattr(pb, "score_condition", lambda *a, **kw: {"silent": row})
+    assert pb.main() == 0
+    report = capsys.readouterr().out.lower()
+    assert "incidences" in report and "each boundary" in report
+    assert "in fragments" not in report

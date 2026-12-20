@@ -110,7 +110,7 @@ def score_condition(index, panel_dir, condition, policies, by_class=False, setti
     truth_dir = panel_dir / "oracle_cache" / condition
     cache = read_panel_cache(panel_dir, condition, index)
     # the drained frame: `calibration_inputs` drains at the production seed and builds the production fl
-    # models, the frame `slot_truth.npz` is certified in, so estimate and truth count the same fragments
+    # models, the frame `slot_truth.npz` is certified in, so estimate and truth count the same incidences
     kw = calibration_inputs(cache, index)
     OA = sibling("_oracle_arms.py")
     truth = OA.certified_gdna(truth_dir, cache.provenance)
@@ -154,12 +154,12 @@ def _print_totals(table: dict, condition: str, policies: list[str], width: int) 
 
 
 def _print_by_class(table: dict, policies: list[str]) -> None:
-    print("\nby NODE CLASS — slots, mass, then each policy's |err| and its share of that policy's row:")
+    print("\nby NODE CLASS — slots, incidences, then each policy's |err| and its share of that policy's row:")
     for condition, rows in table.items():
         print(f"\n{condition}")
         names = [k for k in sorted(rows[policies[0]]["classes"])]
         names.sort(key=lambda k: -rows[policies[-1]]["classes"][k][2])
-        print(f"   {'class':<38}{'slots':>8}{'mass':>12}" + "".join(f"{p:>12}{'share':>7}" for p in policies))
+        print(f"   {'class':<38}{'slots':>8}{'incidences':>12}" + "".join(f"{p:>12}{'share':>7}" for p in policies))
         for k in names:
             n, mass, _ = rows[policies[0]]["classes"][k]
             cells = "".join(
@@ -254,7 +254,8 @@ def main() -> int:
     header = f"{'condition':<{width}}  " + "  ".join(f"{p:>12}" for p in args.policies)
     if "silent" in args.policies:
         header += "   vs silent"
-    print(f"⭐ {args.panel} panel — whole-library |gDNA estimate − truth|, in FRAGMENTS")
+    print(f"{args.panel} panel — sum of absolute gDNA errors in object incidences")
+    print("A contained fragment counts once. An unspliced crossing counts at each boundary it spans.")
     for spec in args.settings:
         print(f"⭐ --set {spec} on every policy")
     print("   unstranded rows are where a policy must WIN; stranded rows are where it must do")

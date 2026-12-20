@@ -34,7 +34,8 @@ def test_panel_may_accept_only_the_density_gate_failing(
         argv.append("--allow-composition-only")
     monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(co.TranscriptIndex, "load", lambda path: object())
-    monkeypatch.setattr(co, "derive", lambda *args: ({}, {}))
+    applied = [{"gate": "gate gdna-field-uniformity", "ref": 0, "ok": field, "vacuous": False}]
+    monkeypatch.setattr(co, "derive", lambda *args: ({}, applied))
     monkeypatch.setattr(co, "report", lambda *args: (composition, field))
     assert co.main() == expected
     assert out.exists() == composition
@@ -163,3 +164,47 @@ def test_interrupted_certification_preserves_the_last_table(tmp_path, monkeypatc
         co.main()
     assert list(tmp_path.iterdir()) == [out]
     assert out.read_bytes() == b"previous generation"
+
+
+@pytest.mark.parametrize("reason", [None, "capture", "uneven"])
+def test_skipped_field_is_never_certified(tmp_path, monkeypatch, capsys, reason):
+    out = tmp_path / "truth.npz"
+    verdicts = co.uniformity_verdicts(reason, None, None, None, None, np.array([], dtype=int))
+    monkeypatch.setattr(
+        sys, "argv", ["calibration_oracle.py", "--condition", "c", "--out", str(out)]
+    )
+    monkeypatch.setattr(co.TranscriptIndex, "load", lambda path: object())
+    monkeypatch.setattr(co, "derive", lambda *args: ({}, verdicts))
+    assert co.main() == 0
+    with np.load(out, allow_pickle=False) as data:
+        assert not data["field_certified"] and not data["field_tested"]
+    log = capsys.readouterr().out
+    assert "COMPOSITION + FIELD" not in log
+    assert reason is None or reason in log
+
+
+def test_a_single_region_cannot_establish_reference_uniformity(tmp_path, monkeypatch):
+    path = tmp_path / "truth.npz"
+    label = np.array(["a", "b", "a"])
+    ref = np.array([3, 3, 7])
+    counts = np.array([100.0, 200.0, 5.0])
+    checks = co.uniformity_verdicts(None, counts, counts, label, ref, np.array([3, 7]))
+    assert checks[0]["ok"] and not checks[0]["vacuous"]
+    assert checks[1]["ok"] and checks[1]["vacuous"]
+    monkeypatch.setattr(
+        sys, "argv", ["calibration_oracle.py", "--condition", "c", "--out", str(path)]
+    )
+    monkeypatch.setattr(co.TranscriptIndex, "load", lambda path: object())
+    monkeypatch.setattr(co, "derive", lambda *args: ({}, checks))
+    assert co.main() == 0
+    with np.load(path, allow_pickle=False) as data:
+        assert not data["field_certified"]
+        assert not data["field_tested"]
+        np.testing.assert_array_equal(data["field_ref"], [3, 7])
+        np.testing.assert_array_equal(data["field_verdict"], ["passed", "untested"])
+
+
+def test_zero_opportunity_cannot_look_like_a_vacuous_pass(capsys):
+    check = co.gate_uniformity(np.ones(1), np.zeros(1), np.array(["only"]), np.ones(1, dtype=bool))
+    assert co.report("fail", [check]) == (True, False)
+    assert "zero opportunity" in capsys.readouterr().out

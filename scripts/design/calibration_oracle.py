@@ -7,15 +7,15 @@ transcript strand (``n_rna_pos`` / ``n_rna_neg``), and ``true_f_g``. No solver r
 
 - sum-to-full: the partitions reconstruct every bank of the full scan;
 - partition-projects-exactly: ``n_gdna + n_nascent + n_annotated == count`` at every slot;
-- gdna-field-uniformity (an even field only: capture-OFF, and no gDNA level field in the panel): each slot's gDNA
-  count is Poisson about ``rho_ref x E_g``, scored as a z per slot and a ratio-z per object class, which is how a
-  counting or divisor bug shows;
+- gdna-field-uniformity on an even field. Check each contained region and
+  each connected run of boundaries once. Use the joint placement variance
+  both there and for the class totals.
 - exact-zeros: a bank that must be empty is identically zero (an empty selection is vacuous, not a pass);
 - nascent-in-annotation: nascent RNA only where a transcript span admits RNA;
 - rna-strands-close: the strand split and the mature/nascent split partition the same reads.
 
-Composition certification (every gate but uniformity) makes ``true_f_g`` sound; field certification adds the
-uniformity gate, so a density ``n/E`` may be trusted too. ``--build`` first builds the origin-split caches (the
+Composition certification covers ``true_f_g``. Field certification additionally
+requires an applicable, passing uniformity check on every genomic reference. ``--build`` first builds the origin-split caches (the
 oracle BAM split by read-name origin, each part scanned by the production scanner), one condition per ``--jobs``
 worker at about 2 GB each, then certifies; ``panel.py cache`` runs it.
 
@@ -41,6 +41,7 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import numpy as np  # noqa: E402
 
+from _field_uniformity import CrossingRuns, crossing_runs  # noqa: E402
 from _oracle import RNA_STRAND_ORIGINS, OracleTruth, lift_drain_parts  # noqa: E402
 from _shared import DEFAULT_INDEX, DEFAULT_SUITE, ORACLE_BAM, SCRATCH, capture_config, capture_label, sibling  # noqa: E402
 
@@ -62,9 +63,8 @@ from rigel.index import TranscriptIndex  # noqa: E402
 from _scan_cache import calibration_inputs, publish_npz, read_panel_cache, read_scan_cache, scan_cache_key  # noqa: E402
 
 _EPS = 1.0e-12
-#: |z| above which gdna-field-uniformity flags a slot (~6e-5 false flags per slot); the gate reads the flag rate.
+#: The local flag threshold and minimum equivalent Poisson mean.
 _Z_FLAG = 4.0
-#: Slots below this Poisson expectation are not z-scored singly, where the normal approximation fails.
 _MIN_LAMBDA = 5.0
 
 
@@ -80,33 +80,68 @@ def gate_partition(count: np.ndarray, n_g, n_n, n_m, atol: float = 1e-6) -> dict
 
 
 def gate_uniformity(n_g: np.ndarray, eff_g: np.ndarray, classes: np.ndarray,
-                    select: np.ndarray) -> dict:
-    """gdna-field-uniformity: Poisson uniformity of the realized gDNA field against ``rho x E_g``, per class.
+                    select: np.ndarray, *, runs: CrossingRuns | None = None) -> dict:
+    """Check an even field on one reference. Synthetic independent slots need no runs.
 
-    A deposit-rule or divisor bug shows as one class off the shared rate, which the class ratio-z catches.
-    Vacuous when the selected field is empty.
+    Use one score per contained region or connected boundary run. The class
+    ratios still use every incidence. Both checks include the covariance
+    from shared starts. The estimated rate and length law make these
+    diagnostic thresholds, without a nominal significance level.
     """
-    sel = select & (eff_g > 0.0)
-    tot_n, tot_e = float(n_g[sel].sum()), float(eff_g[sel].sum())
-    if tot_n <= 0.0:
-        return {"gate": "gate gdna-field-uniformity", "ok": True, "vacuous": True}
-    rho = tot_n / tot_e
-    lam = rho * eff_g
-    zable = sel & (lam >= _MIN_LAMBDA)
-    z = (n_g[zable] - lam[zable]) / np.sqrt(lam[zable])
-    flag_rate = float(np.mean(np.abs(z) > _Z_FLAG)) if z.size else 0.0
+    if (not np.all(np.isfinite(n_g[select]) & (n_g[select] >= 0))
+            or not np.all(np.isfinite(eff_g[select]) & (eff_g[select] >= 0))):
+        raise ValueError("the gDNA field needs finite nonnegative counts and opportunities")
+    unsupported = float(n_g[select & (eff_g == 0)].sum())
+    sel = select & (eff_g > 0)
+    total = float(n_g[sel].sum())
+    gate = "gate gdna-field-uniformity"
+    if total == 0:
+        return {"gate": gate, "ok": unsupported == 0, "vacuous": unsupported == 0,
+                "unsupported": unsupported, "note": "no gDNA at positive opportunity"}
+
+    # With only one score the observation sets its own expectation.
+    # It can expose neither a class difference nor variation across runs.
+    labels = sorted(set(classes[sel].tolist()))
+    if not unsupported and len(labels) == 1:
+        n_groups = np.count_nonzero(sel) if runs is None else np.unique(runs.group[sel]).size
+        if n_groups == 1:
+            return {"gate": gate, "ok": True, "vacuous": True,
+                    "note": "only one measurable region or run and one class"}
+
+    rho = total / float(eff_g[sel].sum())
+    mean = rho * eff_g[sel]
+    counts = n_g[sel]
+    deep = mean >= _MIN_LAMBDA
+    raw_z = (counts[deep] - mean[deep]) / np.sqrt(mean[deep])
+    raw_rate = float(np.mean(np.abs(raw_z) > _Z_FLAG)) if raw_z.size else 0.0
+    if runs is None:
+        variance = mean
+    else:
+        def pool(x):
+            return np.bincount(runs.group[sel], weights=x)
+
+        variance = pool(mean + rho * runs.extra[sel])
+        counts, mean = pool(counts), pool(mean)
+        # Five incidences from a single repeated draw are still one draw.
+        # Require the same minimum precision as a Poisson mean of five.
+        deep = (variance > 0) & (mean**2 >= _MIN_LAMBDA * variance)
+    z = (counts[deep] - mean[deep]) / np.sqrt(variance[deep])
+    flagged = int(np.count_nonzero(np.abs(z) > _Z_FLAG))
+    rate = flagged / z.size if z.size else 0.0
+
     rows = []
-    ok = True
-    for cls in sorted(set(classes[sel].tolist())):
+    ok = unsupported == 0 and rate < 1e-3
+    for cls in labels:
         m = sel & (classes == cls)
         cn, ce = float(n_g[m].sum()), float(rho * eff_g[m].sum())
-        cz = (cn - ce) / np.sqrt(max(ce, _EPS))
+        var = ce if runs is None else ce + rho * runs.same_class[m].sum()
+        cz = (cn - ce) / np.sqrt(max(var, _EPS))
         rows.append({"class": cls, "n": cn, "expected": ce, "ratio": cn / max(ce, _EPS), "z": cz})
-        # class totals are large, so a real bias is hundreds of sigma; 6 allows for the shared rho-hat
         if abs(cz) > 6.0:
             ok = False
-    return {"gate": "gate gdna-field-uniformity", "ok": ok and flag_rate < 1e-3, "vacuous": False,
-            "rho": rho, "slot_flag_rate": flag_rate, "n_z_scored": int(z.size), "classes": rows}
+    return {"gate": gate, "ok": ok, "vacuous": False, "rho": rho, "classes": rows,
+            "unsupported": unsupported, "slot_flag_rate": raw_rate, "n_slots_scored": int(raw_z.size),
+            "flag_rate": rate, "n_flagged": flagged, "n_z_scored": int(z.size)}
 
 
 def gate_zero(n: np.ndarray, select: np.ndarray, what: str) -> dict:
@@ -307,17 +342,17 @@ def nonuniform_reason(manifest: Mapping, condition: str) -> str | None:
     return None
 
 
-def gdna_scope_verdicts(nonuniform: str | None, n_g, eff_g, label, ref, gdna_refs) -> list[dict]:
+def gdna_scope_verdicts(nonuniform: str | None, n_g, eff_g, label, ref, gdna_refs, *, runs=None) -> list[dict]:
     """Where gDNA may be: uniform over each genomic reference (an even field; ``nonuniform`` is
     :func:`nonuniform_reason`), and exactly zero on every other one (the spike-in backbone, and every reference in a
     zero-gDNA condition)."""
     return [
-        *uniformity_verdicts(nonuniform, n_g, eff_g, label, ref, gdna_refs),
+        *uniformity_verdicts(nonuniform, n_g, eff_g, label, ref, gdna_refs, runs=runs),
         gate_zero(n_g, ~np.isin(ref, gdna_refs), "gdna outside genomic refs"),
     ]
 
 
-def uniformity_verdicts(nonuniform: str | None, n_g, eff_g, label, ref, gdna_refs) -> list[dict]:
+def uniformity_verdicts(nonuniform: str | None, n_g, eff_g, label, ref, gdna_refs, *, runs=None) -> list[dict]:
     """gdna-field-uniformity on every reference that carries gDNA; not applicable where the field is uneven by design
     (``nonuniform`` names why), vacuous where there is no gDNA."""
     if nonuniform is not None:
@@ -325,7 +360,7 @@ def uniformity_verdicts(nonuniform: str | None, n_g, eff_g, label, ref, gdna_ref
                  "note": f"{nonuniform}; gate not applicable"}]
     out = []
     for r in gdna_refs:
-        v = gate_uniformity(n_g, eff_g, label, ref == r)
+        v = gate_uniformity(n_g, eff_g, label, ref == r, runs=runs)
         v["ref"] = int(r)
         out.append(v)
     if gdna_refs.size == 0:
@@ -357,6 +392,11 @@ def derive(index, suite: Path, condition: str) -> tuple[dict, list[dict]]:
     manifest = json.loads((Path(suite) / "manifest.json").read_text())
     gdna_refs = genomic_ref_ids(manifest, condition, index.ref_name_to_id)
 
+    nonuniform = nonuniform_reason(manifest, condition)
+    runs = None
+    if nonuniform is None and gdna_refs.size:
+        runs = crossing_runs(chain, region_arrays, kw["gdna_fl_pmf"], label)
+
     verdicts = [
         gate_partition(c["count"], n_g, n_n, n_m),
         gate_rna_strands_close(c["n_rna_pos"], c["n_rna_neg"], n_m, n_n),
@@ -366,7 +406,7 @@ def derive(index, suite: Path, condition: str) -> tuple[dict, list[dict]]:
          "n_ambiguous_origins": int(truth.n_ambiguous),
          "gdna_ties": truth.gdna_tie_report,
          "n_ambiguous_strands": n_amb_strand},
-        *gdna_scope_verdicts(nonuniform_reason(manifest, condition), n_g, eff_g, label, ref, gdna_refs),
+        *gdna_scope_verdicts(nonuniform, n_g, eff_g, label, ref, gdna_refs, runs=runs),
         gate_nascent_scope(n_n, np.asarray(statics.free_pos, bool) | np.asarray(statics.free_neg, bool)),
     ]
     mass = n_g + n_n + n_m
@@ -396,13 +436,18 @@ def report(condition: str, verdicts: list[dict]) -> tuple[bool, bool]:
         mark = "✔" if ok else "⛔"
         extra = ""
         if v.get("vacuous"):
-            extra = "  (VACUOUS — the selected field is empty; this is not a pass)"
-        elif v["gate"].startswith("gate gdna-field") and not v.get("vacuous"):
-            extra = (f"  rho={v['rho']:.6g}  slot flags {v['slot_flag_rate']:.2e} "
-                     f"over {v['n_z_scored']:,} z-scored slots")
+            mark = "–"
+            extra = f"  (skipped, {v.get('note', 'empty selection')})"
+        elif v["gate"].startswith("gate gdna-field"):
+            if v.get("unsupported"):
+                extra = f"  gDNA at zero opportunity {v['unsupported']:.6g}"
+            if "rho" in v:
+                extra += (f"  rho={v['rho']:.6g}  flagged {v['n_flagged']:,}/{v['n_z_scored']:,} "
+                          f"region or boundary-run scores ({v['flag_rate']:.2e})"
+                          f"  raw slot flag rate {v['slot_flag_rate']:.2e} over {v['n_slots_scored']:,} slots")
         ref_tag = f"  ref {v['ref']}" if "ref" in v else ""
         print(f"   {mark} {v['gate']:<34}{ref_tag}{extra}")
-        if v["gate"].startswith("gate gdna-field") and not v.get("vacuous"):
+        if v["gate"].startswith("gate gdna-field") and "classes" in v:
             for c in v["classes"]:
                 flag = "" if abs(c["z"]) <= 6.0 else "   ⛔ CLASS BIAS"
                 print(f"        {c['class']:<18} n {c['n']:>13,.0f}  expected {c['expected']:>13,.0f}"
@@ -589,9 +634,21 @@ def main() -> int:
         comp_ok, field_ok = report(c, verdicts)
         if comp_ok:
             out = args.out or (args.suite / "oracle_cache" / c / "slot_truth.npz")
-            table["field_certified"] = bool(field_ok)
+            field = [v for v in verdicts if v["gate"] == "gate gdna-field-uniformity" and "ref" in v]
+            tested = bool(field) and all(not v["vacuous"] for v in field)
+            table["field_tested"] = tested
+            table["field_certified"] = tested and field_ok
+            table["field_ref"] = np.array([v["ref"] for v in field], dtype=np.int64)
+            table["field_verdict"] = np.array([
+                "untested" if v["vacuous"] else "passed" if v["ok"] else "failed" for v in field
+            ], dtype="U8")
             publish_npz(out, {k: v for k, v in table.items() if k != "condition"})
-            level = "COMPOSITION + FIELD" if field_ok else "COMPOSITION only (⛔ field gate failed — densities not certified)"
+            if not field_ok:
+                level = "COMPOSITION only (field gate failed)"
+            elif not tested:
+                level = "COMPOSITION only (no complete field check)"
+            else:
+                level = "COMPOSITION + FIELD"
             print(f"   → table written [{level}]: {out}")
         if not comp_ok:
             bad += 1
