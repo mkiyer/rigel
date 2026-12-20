@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .native import PackedCoverage
+from .native import PackedCoverage, PackedLikelihoods
 
 
 @dataclass(slots=True)
@@ -23,11 +23,11 @@ class ScoredFragments:
         int64[n_units + 1] — CSR offsets into flat arrays.
     t_indices : np.ndarray
         int32[n_candidates] — candidate transcript indices.
-    log_liks : np.ndarray
+    log_liks : np.ndarray or PackedLikelihoods
         float32[n_candidates] — per candidate, ``log P_strand + log P_insert`` plus the overhang penalty
         (log-penalty × overhang bases) and its junction mismatches at the mismatch price; a multimapper's candidate
         also carries its hit's sequence price (NM and soft-clipped bases) and its place weight
-        (``native/scoring.cpp``).
+        (``native/scoring.cpp``). Packed scores store runs of identical float32 values.
     count_cols : np.ndarray
         uint8[n_candidates] — ``SpliceStrandCol`` index per candidate (0–5).
     coverage_weights : np.ndarray or PackedCoverage
@@ -57,7 +57,7 @@ class ScoredFragments:
 
     offsets: np.ndarray
     t_indices: np.ndarray
-    log_liks: np.ndarray
+    log_liks: np.ndarray | PackedLikelihoods
     count_cols: np.ndarray
     coverage_weights: np.ndarray | PackedCoverage
     gdna_excluded: np.ndarray
@@ -84,7 +84,7 @@ class LocusPartition:
 
     # Per-candidate arrays (indexed by offsets)
     t_indices: np.ndarray  # int32 — global transcript indices
-    log_liks: np.ndarray  # float32
+    log_liks: np.ndarray | PackedLikelihoods  # float32
     count_cols: np.ndarray  # uint8
     coverage_weights: np.ndarray | PackedCoverage | None  # cleared after a one-shot warm start
 
@@ -97,3 +97,9 @@ class LocusPartition:
     frag_class: np.ndarray | None = None  # uint8[n_units] — fragment class code
 
     intergenic_log_liks: np.ndarray | None = None  # float32[n_units]
+
+    def all_likelihoods_finite(self) -> bool:
+        """Check RNA support without expanding a packed column."""
+        if isinstance(self.log_liks, PackedLikelihoods):
+            return self.log_liks.all_finite()
+        return bool(np.isfinite(self.log_liks).all())

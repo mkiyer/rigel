@@ -468,8 +468,8 @@ class AbundanceEstimator:
         partitions : list[LocusPartition]
             One per locus: its candidates' CSR and its units' arrays, each read by its name (``offsets``,
             ``t_indices``, ``log_liks``, ``coverage_weights``, ``count_cols``, ``gdna_excluded``, ``gdna_log_liks``,
-            ``intergenic_log_liks``). Coverage weights may be a float32 array or the
-            scorer's lossless ``PackedCoverage`` for this partition.
+            ``intergenic_log_liks``). Candidate likelihood and coverage columns may be float32
+            arrays or the scorer's lossless ``PackedLikelihoods`` and ``PackedCoverage``.
         locus_transcript_indices : list[np.ndarray]
             List of int32 transcript index arrays, one per locus.
         gdna_prior_count : np.ndarray

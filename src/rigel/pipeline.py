@@ -773,12 +773,13 @@ def score_fragments(
     *,
     controls: RNAOnlyControls | None = None,
     pack_coverage: bool = False,
+    pack_likelihoods: bool = False,
 ) -> "ScoredFragments":
     """Build the scorer and route the buffer.
 
     Price each hit at the mismatch rate measured on unique unspliced hits.
     Return dense columns by default. A caller proceeding to partition_and_free
-    can keep coverage packed until the solver has computed its initial vote.
+    can keep likelihoods packed through assignment and coverage through the initial vote.
     """
     mismatch_log_penalty, clip_log_penalty = sequence_log_penalties(stats.mismatch_rate)
     scorer = build_scorer(
@@ -806,6 +807,7 @@ def score_fragments(
         n_threads=estimator.em_config.n_threads,
         controls=controls,
         pack_coverage=pack_coverage,
+        pack_likelihoods=pack_likelihoods,
     )
 
 
@@ -1091,6 +1093,7 @@ def quant_from_buffer(
         place_efficiencies(calibration, region_arrays, index, junction_cap, junctions=junctions),
         controls=controls,
         pack_coverage=True,
+        pack_likelihoods=True,
     )
 
     multi_loci = build_multi_loci(em_data, index)

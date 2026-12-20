@@ -20,7 +20,7 @@
 #include "constants.h"
 #include "em_scatter.h"
 #include "ndarray_util.h"
-#include "packed_coverage.h"
+#include "packed_columns.h"
 #include "testing/bind_testing.h"
 #include "thread_pool.h"
 
@@ -811,12 +811,18 @@ class StreamingScorer {
     bool finished_ = false;
     int n_threads_;
     bool pack_coverage_;
+    bool pack_likelihoods_;
     rigel::PackedCoverage coverage_;
+    rigel::PackedLikelihoods likelihoods_;
 
-    void collect_coverage() {
+    void collect_columns() {
         if (pack_coverage_) {
             coverage_.append(st_.cw);
             st_.cw.clear();
+        }
+        if (pack_likelihoods_) {
+            likelihoods_.append(st_.ll);
+            st_.ll.clear();
         }
     }
 
@@ -879,8 +885,9 @@ public:
     // The count matrix is checked here, once: one row per transcript and one column per (splice type, strand), so a
     // deterministic count lands in it unguarded.
     StreamingScorer(NativeFragmentScorer& scorer, f64_2d_out unambig_counts, bool emit_annotations, int n_threads,
-                    bool pack_coverage)
-        : scorer_(scorer), n_threads_(rigel::thread_budget(n_threads)), pack_coverage_(pack_coverage) {
+                    bool pack_coverage, bool pack_likelihoods)
+        : scorer_(scorer), n_threads_(rigel::thread_budget(n_threads)),
+          pack_coverage_(pack_coverage), pack_likelihoods_(pack_likelihoods) {
         if (n_threads < 0) throw std::invalid_argument("StreamingScorer: n_threads must be non-negative");
         if (unambig_counts.shape(0) != scorer.t_strand_.size() ||
             unambig_counts.shape(1) != 2 * rigel::NUM_SPLICE_TYPES)
@@ -968,7 +975,7 @@ public:
         cp.N      = static_cast<int>(n_rows);
         try {
             score(cp);
-            collect_coverage();
+            collect_columns();
         } catch (...) {
             finished_ = true;  // partial output cannot be resumed or published
             throw;
@@ -980,7 +987,7 @@ public:
         if (finished_) throw std::runtime_error("StreamingScorer: finish called twice");
         finished_ = true;
         scorer_.flush_mm_group(st_);
-        collect_coverage();  // the last group may have emitted more candidates
+        collect_columns();  // the last group may have emitted more candidates
         st_.mm = NativeFragmentScorer::MultimapperGroup{};
         NativeFragmentScorer::FillState& s = st_;
         const auto& n = s.stats;
@@ -988,7 +995,10 @@ public:
         // the EM units: their candidates (CSR), then one entry per unit
         out["offsets"] = vec_to_ndarray(std::move(s.offsets));
         out["t_indices"] = vec_to_ndarray(std::move(s.ti));
-        out["log_liks"] = vec_to_ndarray(std::move(s.ll));
+        if (pack_likelihoods_)
+            out["log_liks"] = nb::cast(std::move(likelihoods_));
+        else
+            out["log_liks"] = vec_to_ndarray(std::move(s.ll));
         out["count_cols"] = vec_to_ndarray(std::move(s.ct));
         if (pack_coverage_)
             out["coverage_weights"] = nb::cast(std::move(coverage_));
@@ -1016,6 +1026,44 @@ public:
         return out;
     }
 };
+
+template <typename Column>
+static void bind_column(nb::module_& m, const char* type, const char* scatter, const char* field) {
+    nb::class_<Column>(m, type)
+        .def("__len__", &Column::size)
+        .def("all_finite", &Column::all_finite)
+        .def("take", [](const Column& col, Array1<int64_t> indices) {
+            // Read only the nominated candidates, even in a very large locus.
+            if (indices.shape(0) && reinterpret_cast<uintptr_t>(indices.data()) % alignof(int64_t))
+                throw std::invalid_argument("unaligned packed column indices");
+            const int64_t size = static_cast<int64_t>(col.size());
+            std::vector<float> values;
+            values.reserve(indices.shape(0));
+            for (size_t i = 0; i < indices.shape(0); ++i) {
+                int64_t j = indices.data()[i];
+                if (j < 0) j += size;
+                if (j < 0 || j >= size) throw nb::index_error("packed column index out of range");
+                values.push_back(col[static_cast<size_t>(j)]);
+            }
+            return vec_to_ndarray(std::move(values));
+        }, nb::arg("indices").noconvert())
+        .def_prop_ro("nbytes", &Column::nbytes);
+    m.def(scatter,
+          [](const Column& values, Array1<int64_t> offsets, nb::list units, nb::list destinations,
+             int n_loci, int n_threads, bool keep_packed) {
+              if (keep_packed)
+                  return rigel::scatter_column<float>(
+                      values.size(), offsets, units, destinations, n_loci, n_threads,
+                      [&](const int64_t* out, size_t n, const auto& start, rigel::ScatterRows&) {
+                          return nb::cast(values.gather(out, n, start));
+                      });
+              return rigel::scatter_segments<float>(
+                  values.size(), offsets, units, destinations, n_loci, n_threads,
+                  [&](float* dst, size_t start, size_t n) { values.copy(dst, start, n); });
+          },
+          nb::arg(field), nb::arg("offsets").noconvert(), nb::arg("units"), nb::arg("destinations"),
+          nb::arg("n_loci"), nb::arg("n_threads") = 1, nb::arg("keep_packed") = false);
+}
 
 NB_MODULE(_scoring_impl, m) {
     m.doc() = "The fragment scorer: per-fragment candidate likelihoods, streamed chunk by chunk into the EM's units.";
@@ -1045,30 +1093,14 @@ NB_MODULE(_scoring_impl, m) {
              nb::arg("t_ref_arr"),
              nb::arg("pruning_max_ll_delta"));
 
-    nb::class_<rigel::PackedCoverage>(m, "PackedCoverage")
-        .def("__len__", &rigel::PackedCoverage::size)
-        .def_prop_ro("nbytes", &rigel::PackedCoverage::nbytes);
-    m.def("scatter_coverage",
-          [](const rigel::PackedCoverage& weights, Array1<int64_t> offsets, nb::list units, nb::list destinations,
-             int n_loci, int n_threads, bool keep_packed) {
-              if (keep_packed)
-                  return rigel::scatter_column<float>(
-                      weights.size(), offsets, units, destinations, n_loci, n_threads,
-                      [&](const int64_t* out, size_t n, const auto& start, rigel::ScatterRows&) {
-                          return nb::cast(weights.gather(out, n, start));
-                      });
-              return rigel::scatter_segments<float>(
-                  weights.size(), offsets, units, destinations, n_loci, n_threads,
-                  [&](float* dst, size_t start, size_t n) { weights.copy(dst, start, n); });
-          },
-          nb::arg("weights"), nb::arg("offsets").noconvert(), nb::arg("units"), nb::arg("destinations"),
-          nb::arg("n_loci"), nb::arg("n_threads") = 1, nb::arg("keep_packed") = false);
+    bind_column<rigel::PackedCoverage>(m, "PackedCoverage", "scatter_coverage", "weights");
+    bind_column<rigel::PackedLikelihoods>(m, "PackedLikelihoods", "scatter_likelihoods", "log_liks");
 
     nb::class_<StreamingScorer>(m, "StreamingScorer")
-        .def(nb::init<NativeFragmentScorer&, f64_2d_out, bool, int, bool>(),
+        .def(nb::init<NativeFragmentScorer&, f64_2d_out, bool, int, bool, bool>(),
              nb::arg("scorer"), nb::arg("unambig_counts").noconvert(),
              nb::arg("emit_annotations") = true, nb::arg("n_threads") = 1,
-             nb::arg("pack_coverage") = false,
+             nb::arg("pack_coverage") = false, nb::arg("pack_likelihoods") = false,
              nb::keep_alive<1, 2>(), nb::keep_alive<1, 3>())
         .def("score_chunk", &StreamingScorer::score_chunk, nb::arg("arrays"))
         .def("finish", &StreamingScorer::finish);

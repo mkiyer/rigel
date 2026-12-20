@@ -10,8 +10,10 @@ import numpy as np
 
 from .native import (
     PackedCoverage,
+    PackedLikelihoods,
     build_partition_offsets,
     scatter_coverage,
+    scatter_likelihoods,
     scatter_candidates_f32,
     scatter_candidates_i32,
     scatter_candidates_u8,
@@ -42,7 +44,7 @@ def partition_and_free(
     Returns
     -------
     dict[int, LocusPartition]
-        Mapping from multi-locus index to LocusPartition. The coverage weights
+        Mapping from multi-locus index to LocusPartition. Likelihoods and coverage
         retain their input representation, packed or dense.
     """
     n_loci = len(multi_loci)
@@ -51,7 +53,12 @@ def partition_and_free(
     # ---- Build per-locus CSR offsets ----
     offsets_list = build_partition_offsets(em_data.offsets, locus_units, n_loci)
 
-    # Keep packed weights compact through both scatter and warm initialization.
+    # Keep compact columns packed when gathering rows in locus order.
+    likelihoods = (
+        partial(scatter_likelihoods, keep_packed=True)
+        if isinstance(em_data.log_liks, PackedLikelihoods)
+        else scatter_candidates_f32
+    )
     coverage = (
         partial(scatter_coverage, keep_packed=True)
         if isinstance(em_data.coverage_weights, PackedCoverage)
@@ -59,7 +66,7 @@ def partition_and_free(
     )
     cand_results = {}
     for attr, scatter_fn in (
-        ("log_liks", scatter_candidates_f32),
+        ("log_liks", likelihoods),
         ("t_indices", scatter_candidates_i32),
         ("count_cols", scatter_candidates_u8),
         ("coverage_weights", coverage),

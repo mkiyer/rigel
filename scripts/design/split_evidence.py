@@ -149,7 +149,7 @@ def _column(part, label, lengths, direct) -> _Column:
     if not math.isfinite(length) or length < 0 or not math.isfinite(count) or count < 0:
         raise ValueError("invalid effective length or direct count")
     where = np.flatnonzero(part.t_indices == label)
-    scores = part.log_liks[where].astype(np.float64)
+    scores = part.log_liks.take(where).astype(np.float64)
     rows = np.searchsorted(part.offsets, where, side="right") - 1
     if np.any(np.diff(rows) <= 0) or np.isnan(scores).any() or np.isposinf(scores).any():
         raise ValueError("repeated candidate or invalid log score")

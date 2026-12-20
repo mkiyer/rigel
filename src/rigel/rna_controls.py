@@ -92,7 +92,7 @@ class RNAOnlyControls:
                 and not np.isneginf(part.intergenic_log_liks).all()
             ):
                 raise RNAOnlyError(f"Intergenic alternative at RNA-only control locus {lid}.")
-            if not np.all(np.diff(part.offsets) == 1) or not np.isfinite(part.log_liks).all():
+            if not np.all(np.diff(part.offsets) == 1) or not part.all_likelihoods_finite():
                 raise RNAOnlyError(f"Missing RNA support at RNA-only control locus {lid}.")
             partitions[lid] = replace(part, gdna_excluded=np.ones_like(part.gdna_excluded))
             n_loci += 1

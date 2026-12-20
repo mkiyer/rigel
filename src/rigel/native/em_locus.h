@@ -11,14 +11,13 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 #include <numeric>
 #include <utility>
 #include <vector>
 
 #include "constants.h"
-#include "packed_coverage.h"
+#include "packed_columns.h"
 #include "thread_pool.h"
 
 namespace rigel {
@@ -53,11 +52,12 @@ inline void map_log_weights(const double* theta, const double* log_eff_len, int 
     if (ig.idx >= 0) out[ig.idx] = intergenic_log_weight(ig, data_count);
 }
 
-// Coverage affects only the canonical tie break and the warm-start vote.
-// An empty view after the vote lets the assignment skip both representations.
-struct CoverageView {
+// A non-owning view. The owning partition pins either representation.
+// Coverage is cleared after the canonical sort and warm-start vote.
+template <typename Packed>
+struct ColumnView {
     const float* dense = nullptr;
-    const PackedCoverage* packed = nullptr;
+    const Packed* packed = nullptr;
 
     float operator[](size_t i) const noexcept {
         if (packed) return (*packed)[i];
@@ -69,8 +69,8 @@ struct CoverageView {
 struct PartitionView {
     const int64_t* offsets;
     const int32_t* t_indices;
-    const float*   log_liks;
-    CoverageView   coverage_wts;
+    ColumnView<PackedLikelihoods> log_liks;
+    ColumnView<PackedCoverage> coverage_wts;
     const uint8_t* count_cols;
     const uint8_t* gdna_excluded;
     const float*   gdna_log_liks;
@@ -144,17 +144,6 @@ inline int unit_candidates(const LocusSubProblem& sub, const PartitionView& pv, 
     if (terms.intergenic)
         buf[static_cast<size_t>(k++)] = {sub.ig_idx, pv.intergenic_log_liks[ui], 1.0f, 0};
     return k;
-}
-
-// Compare row contents, including signed zeros and non-finite bit patterns,
-// without relying on a floating-point ordering of NaNs. The actual order of
-// unequal scores is immaterial. Equal scores must be consecutive and the
-// order must be independent of the input and of machine byte order.
-inline uint32_t score_bits(float score) noexcept {
-    uint32_t bits;
-    static_assert(sizeof(bits) == sizeof(score));
-    std::memcpy(&bits, &score, sizeof(bits));
-    return bits;
 }
 
 // One int32 per unit. Group by candidate set, then by likelihood, then by

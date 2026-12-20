@@ -191,6 +191,58 @@ def test_parallel_scoring_preserves_every_output_across_split_multimappers(annot
 
 
 @pytest.mark.parametrize("threads", [1, 4])
+def test_packed_likelihoods_restore_original_bits_after_repeated_slices(threads):
+    from rigel.native import PackedLikelihoods, build_partition_offsets, scatter_likelihoods
+
+    chunk = _repeated_scoring_chunk(17003)
+    chunk["log_weight"] = np.linspace(-0.7, 0.0, len(chunk["frag_id"]), dtype=np.float32)
+    n = len(chunk["frag_id"])
+    scorer = _make_native_scorer()
+
+    def score(pack):
+        stream = StreamingScorer(scorer, np.zeros((4, 6)), n_threads=threads, pack_likelihoods=pack)
+        # Split a multimapper across chunks and leave the last group open.
+        cuts = (0, 6, 6, 12913, n - 1, n)
+        for start, end in zip(cuts[:-1], cuts[1:], strict=True):
+            stream.score_chunk(_scoring_slice(chunk, start, end))
+        return stream.finish()
+
+    dense = score(False)
+    result = score(True)
+    scores = dense["log_liks"]
+    packed = result["log_liks"]
+    assert isinstance(packed, PackedLikelihoods)
+    assert len(packed) == len(scores)
+    assert packed.all_finite() == np.isfinite(scores).all()
+    for indices in ([], [0, 65, -len(scores), 64, 63, 63, -1]):
+        selected = np.array(indices, dtype=np.int64)
+        np.testing.assert_array_equal(packed.take(selected), scores.take(selected), strict=True)
+    for bad in (len(scores), -len(scores) - 1, np.iinfo(np.int64).min, np.iinfo(np.int64).max):
+        with pytest.raises(IndexError):
+            packed.take(np.array([0, bad], dtype=np.int64))
+    with pytest.raises(TypeError):
+        packed.take(np.array([0.5], dtype=np.float64))
+    unaligned = np.ndarray(1, dtype=np.int64, buffer=bytearray(9), offset=1)
+    with pytest.raises(ValueError, match="unaligned"):
+        packed.take(unaligned)
+    np.testing.assert_array_equal(result["offsets"], dense["offsets"])
+    # A copy can begin in the middle of a run. Reorder overlapping slices
+    # a second time, without retaining the original storage.
+    boundaries = np.array([0, 1, 1, 63, 64, 65, 513, len(scores)], dtype=np.int64)
+    first = [np.array([3, 0, 6, 5, 2, 5, 3, 1], dtype=np.int32)]
+    mid = build_partition_offsets(boundaries, first, 1)
+    (copy,) = scatter_likelihoods(packed, boundaries, first, mid, 1, threads, keep_packed=True)
+    raw = np.concatenate([scores[boundaries[i] : boundaries[i + 1]] for i in first[0]])
+    del result, packed
+    more = [np.arange(len(first[0]) - 1, -1, -1, dtype=np.int64)]
+    dest = build_partition_offsets(mid[0], more, 1)
+    (actual,) = scatter_likelihoods(copy, mid[0], more, dest, 1, threads)
+    expected = np.concatenate([raw[mid[0][i] : mid[0][i + 1]] for i in more[0]])
+    assert actual.dtype == expected.dtype == np.float32
+    assert actual.tobytes() == expected.tobytes()
+
+
+@pytest.mark.parametrize("threads", [1, 4])
 def test_packed_coverage_preserves_weights_across_scoring_chunks_and_partition_order(threads):
     from rigel.native import PackedCoverage, build_partition_offsets, scatter_coverage
 
@@ -287,28 +339,42 @@ def test_packed_coverage_accepts_no_candidates():
 
 @pytest.mark.parametrize("mode", ["map", "vbem", "map-newton", "map-sparse"])
 @pytest.mark.parametrize("assignment", ["fractional", "sample"])
-def test_packed_warm_start_matches_dense_for_tied_rows(mode, assignment):
+@pytest.mark.parametrize("use_scores", [False, True])
+def test_packed_columns_match_dense_for_tied_rows(mode, assignment, use_scores):
     from _em_harness import _make_locus_em_data
-    from rigel.native import PackedCoverage
+    from rigel.native import PackedCoverage, PackedLikelihoods
 
-    # Feed the same weights to pairs of indistinguishable transcripts. Only
-    # coverage breaks the sorting ties and determines the unregularized MAP split.
+    # First use identical likelihoods so only coverage breaks the sorting
+    # ties. Also exercise runs of equal scores interrupted by mismatches.
     repeats = 193
     chunk = _repeated_scoring_chunk(repeats)
     chunk["frag_lengths"][:] = 80
     chunk["genomic_start"][:] = 160
     chunk["genomic_start"].reshape(repeats, -1)[:, 2] = np.arange(repeats) % 80
 
+    if use_scores:
+        chunk["t_indices"][chunk["t_indices"] == 2] = 3  # all candidates on the same strand
+        chunk["junction_mismatches"][::67] = 1
+
     def partition(pack):
-        stream = StreamingScorer(_make_native_scorer(), np.zeros((4, 6)), pack_coverage=pack)
+        stream = StreamingScorer(
+            _make_native_scorer(),
+            np.zeros((4, 6)),
+            pack_coverage=pack,
+            pack_likelihoods=pack and use_scores,
+        )
         stream.score_chunk(chunk)
-        weights = stream.finish()["coverage_weights"]
+        scored = stream.finish()
+        weights = scored["coverage_weights"]
         data, loci, _ = _make_locus_em_data([[0, 1]] * (len(weights) // 2))
         data.coverage_weights = weights
+        if use_scores:
+            data.log_liks = scored["log_liks"]
         loci[0].unit_indices[:] = np.random.default_rng(37).permutation(data.n_units)
         part = partition_and_free(data, loci)[0]
         assert data.coverage_weights is None
         assert isinstance(part.coverage_weights, PackedCoverage if pack else np.ndarray)
+        assert isinstance(part.log_liks, PackedLikelihoods if pack and use_scores else np.ndarray)
         return part
 
     def solve(part, consume):
@@ -331,7 +397,10 @@ def test_packed_warm_start_matches_dense_for_tied_rows(mode, assignment):
     dense, packed = partition(False), partition(True)
     assert packed.coverage_weights.nbytes < dense.coverage_weights.nbytes // 2
     expected = solve(dense, False)
-    if mode == "map" and assignment == "fractional":
+    if use_scores:
+        assert np.unique(dense.log_liks).size > 1
+        assert packed.log_liks.nbytes < dense.log_liks.nbytes
+    elif mode == "map" and assignment == "fractional":
         rows = dense.coverage_weights.reshape(-1, 2).astype(np.float64)
         votes = (rows / rows.sum(axis=1, keepdims=True)).sum(axis=0)
         assert votes[0] > votes[1]
@@ -342,20 +411,23 @@ def test_packed_warm_start_matches_dense_for_tied_rows(mode, assignment):
             np.testing.assert_array_equal(actual, want, strict=True)
 
 
-def test_packed_length_is_checked_before_a_one_shot_transfer():
+@pytest.mark.parametrize("column", ["log_liks", "coverage_weights"])
+def test_packed_length_is_checked_before_a_one_shot_transfer(column):
     from _em_harness import _make_locus_em_data
 
     data, loci, prior = _make_locus_em_data([[0]])
     part = partition_and_free(data, loci)[0]
-    stream = StreamingScorer(_make_native_scorer(), np.zeros((4, 6)), pack_coverage=True)
-    empty = stream.finish()["coverage_weights"]
-    part.coverage_weights = empty
+    stream = StreamingScorer(
+        _make_native_scorer(), np.zeros((4, 6)), pack_coverage=True, pack_likelihoods=True
+    )
+    empty = stream.finish()[column]
+    setattr(part, column, empty)
     estimator = AbundanceEstimator(1, em_config=EMConfig(n_threads=1))
     with pytest.raises(ValueError, match="candidate array"):
         estimator.run_batch_locus_em_partitioned(
             [part], [loci[0].transcript_indices], prior, consume_coverage=True
         )
-    assert part.coverage_weights is empty
+    assert getattr(part, column) is empty and part.coverage_weights is not None
     assert not estimator.em_counts.any()
 
 

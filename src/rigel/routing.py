@@ -12,7 +12,7 @@ import numpy as np
 from .buffer import FragmentBuffer, FRAG_MULTIMAPPER, FRAG_UNAMBIG
 from .calibration.capture_eff_length import place_log_weights
 from .estimator import AbundanceEstimator
-from .native import PackedCoverage
+from .native import PackedCoverage, PackedLikelihoods
 from .rna_controls import RNAOnlyControls
 from .scored_fragments import ScoredFragments
 from .index import TranscriptIndex
@@ -29,7 +29,7 @@ class _Routed(NamedTuple):
 
     offsets: np.ndarray
     t_indices: np.ndarray
-    log_liks: np.ndarray
+    log_liks: np.ndarray | PackedLikelihoods
     count_cols: np.ndarray
     coverage_weights: np.ndarray | PackedCoverage
     gdna_excluded: np.ndarray
@@ -100,11 +100,12 @@ class FragmentRouter:
         n_threads: int = 1,
         controls: RNAOnlyControls | None = None,
         pack_coverage: bool = False,
+        pack_likelihoods: bool = False,
     ) -> ScoredFragments:
         """Score and route every buffered fragment in one pass, consuming the buffer's chunks in order.
 
         A deterministic-unique fragment (spliced-annotated and ``FRAG_UNAMBIG``) is assigned directly in C++; every
-        other genic fragment becomes an EM unit. A quant run keeps coverage weights packed until scatter.
+        other genic fragment becomes an EM unit. A quant run keeps the score and coverage columns packed.
         """
         from .native import StreamingScorer
 
@@ -115,6 +116,7 @@ class FragmentRouter:
             emit_annotations=emit_annotations,
             n_threads=n_threads,
             pack_coverage=pack_coverage,
+            pack_likelihoods=pack_likelihoods,
         )
         n_processed = 0
         n_total = buffer.total_fragments

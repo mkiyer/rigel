@@ -1,19 +1,35 @@
-// packed_coverage.h — exact, random-access storage for the scorer's coverage column.
+// packed_columns.h — lossless random access to streamed float32 columns.
 #pragma once
 
 #include <algorithm>
 #include <bitset>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace rigel {
 
-// On the plateau of a transcript's coverage profile the weight is exactly
-// one. For each group of 64 candidates keep a bit for every exception and
-// a starting offset into their original float values. A unit can start in
-// the middle of a group, and a locus can request its units in any order.
-class PackedCoverage {
+// The scorer and canonical sorter must agree on equality, even for
+// signed zero and non-finite bit patterns.
+inline uint32_t score_bits(float score) noexcept {
+    uint32_t bits;
+    static_assert(sizeof(bits) == sizeof(score));
+    std::memcpy(&bits, &score, sizeof(bits));
+    return bits;
+}
+
+enum class Packing { OmitOnes, RunStarts };
+
+// One flag per candidate, plus a base index per 64 flags. Coverage on
+// the plateau is exactly one, so record only exceptions. Consecutive
+// transcripts often give a fragment the same likelihood, so record
+// the first value and every change. Both support arbitrary row order.
+template <Packing Mode>
+class PackedColumn {
+    static constexpr bool runs = Mode == Packing::RunStarts;
+
     struct Group {
         size_t first;
         uint64_t mask;
@@ -23,7 +39,7 @@ class PackedCoverage {
     std::vector<float> values_;
     size_t size_ = 0;
 
-    // The number of explicit weights before candidate i. The sentinel
+    // The number of explicit values before candidate i. The sentinel
     // supports a slice ending exactly at the end of a full last group.
     size_t rank(size_t i) const noexcept {
         if (i == size_) return values_.size();
@@ -38,35 +54,48 @@ public:
         return groups_.size() * sizeof(Group) + values_.size() * sizeof(float);
     }
 
-    void append(const std::vector<float>& weights) {
-        for (float w : weights) {
+    bool all_finite() const noexcept {
+        // Implicit elements repeat a stored value or equal one.
+        return std::all_of(values_.begin(), values_.end(), [](float v) { return std::isfinite(v); });
+    }
+
+    void append(const std::vector<float>& values) {
+        for (float v : values) {
             const auto bit = size_ % 64;
             if (bit == 0) groups_.push_back({values_.size(), 0});
-            if (w != 1.0f) {
+            const bool store = runs ? values_.empty() || score_bits(v) != score_bits(values_.back())
+                                    : v != 1.0f;
+            if (store) {
                 groups_.back().mask |= uint64_t{1} << bit;
-                values_.push_back(w);
+                values_.push_back(v);
             }
             ++size_;
         }
     }
 
     float operator[](size_t i) const noexcept {
+        if constexpr (runs) return values_[rank(i + 1) - 1];
         const auto mask = groups_[i / 64].mask;
         return (mask >> (i % 64)) & 1 ? values_[rank(i)] : 1.0f;
     }
 
-    // Reorder whole rows without expanding their weights. Both a source
+    // Reorder whole rows without expanding their values. Both a source
     // and a destination word can end inside a row. Copy the mask up to
     // the nearer boundary. The explicit values for a row are contiguous
     // even if its bits span many words.
     template <class Start>
-    PackedCoverage gather(const int64_t* offsets, size_t rows, const Start& start) const {
-        PackedCoverage out;
+    PackedColumn gather(const int64_t* offsets, size_t rows, const Start& start) const {
+        PackedColumn out;
         out.size_ = static_cast<size_t>(offsets[rows]);
         out.groups_.resize((out.size_ + 63) / 64);
         for (size_t k = 0; k < rows; ++k) {
             size_t src = start(k), dst = static_cast<size_t>(offsets[k]);
             size_t n = static_cast<size_t>(offsets[k + 1] - offsets[k]);
+            // A slice can start mid-run. Make every nonempty row
+            // independent of its new predecessor, even for repeated rows.
+            if constexpr (runs) {
+                if (n) out.groups_[dst / 64].mask |= uint64_t{1} << (dst % 64);
+            }
             while (n) {
                 const size_t count = std::min({n, 64 - src % 64, 64 - dst % 64});
                 const uint64_t bits = groups_[src / 64].mask >> (src % 64);
@@ -86,25 +115,31 @@ public:
         out.values_.reserve(total);
         for (size_t k = 0; k < rows; ++k) {
             const size_t src = start(k), n = static_cast<size_t>(offsets[k + 1] - offsets[k]);
-            const size_t lo = rank(src), hi = rank(src + n);
+            if (!n) continue;
+            // For a run, include the value that covers the first element.
+            const size_t lo = runs ? rank(src + 1) - 1 : rank(src);
+            const size_t hi = rank(src + n);
             if (hi > lo) out.values_.insert(out.values_.end(), values_.data() + lo, values_.data() + hi);
         }
         return out;
     }
 
-    // The scatter validates the entire interval before copying any row.
+    // Expand only for callers requesting an ordinary array.
     void copy(float* dst, size_t start, size_t n) const noexcept {
+        size_t k = rank(start);
         while (n) {
             const Group& group = groups_[start / 64];
             const size_t offset = start % 64;
             const size_t count = std::min(n, 64 - offset);
             const uint64_t mask = group.mask >> offset;
             if (mask == 0) {
-                std::fill_n(dst, count, 1.0f);
+                std::fill_n(dst, count, runs ? values_[k - 1] : 1.0f);
             } else {
-                size_t k = rank(start);
-                for (size_t i = 0; i < count; ++i)
-                    dst[i] = (mask >> i) & 1 ? values_[k++] : 1.0f;
+                for (size_t i = 0; i < count; ++i) {
+                    const bool stored = (mask >> i) & 1;
+                    k += stored;
+                    dst[i] = (runs || stored) ? values_[k - 1] : 1.0f;
+                }
             }
             start += count;
             dst += count;
@@ -112,5 +147,8 @@ public:
         }
     }
 };
+
+using PackedCoverage = PackedColumn<Packing::OmitOnes>;
+using PackedLikelihoods = PackedColumn<Packing::RunStarts>;
 
 }  // namespace rigel
