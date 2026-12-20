@@ -149,7 +149,7 @@ def sampler_truth(sampler: CaptureSampler, lengths, widths, pmf, off_target: flo
         L_true += pw * sampler.partition_array("transcript", rows, L, int(w))
         L_plain += pw * off_target * sampler.admissible_counts("transcript", rows, L, int(w))
     ok = L_plain > 0
-    factor = np.where(ok, L_true / np.maximum(L_plain, 1e-12), np.nan)
+    factor = np.divide(L_true, L_plain, out=np.full_like(L_plain, np.nan), where=ok)
     binding = float(sampler.config.binding_per_base)
     if sampler.enabled and binding > 0.0:
         known = sampler.admissible_counts("transcript", rows, L, 1)
@@ -177,7 +177,8 @@ class Sim:
     gdna_refs: frozenset
 
 
-def load_sim(index: TranscriptIndex, index_dir: Path, panel_dir: Path, condition: str) -> Sim:
+def load_sim(index: TranscriptIndex, index_dir: Path, panel_dir: Path, condition: str,
+             *, all_references: bool = False) -> Sim:
     """The condition's simulator, read from the panel manifest: its capture config on the panel's probes, each probe
     weighed by its sequence in the panel's genome, masked where that genome is unknown, and its RNA and gDNA
     fragment-length laws. A captured condition whose recorded capture config lacks a field of the simulator's, or
@@ -212,7 +213,11 @@ def load_sim(index: TranscriptIndex, index_dir: Path, panel_dir: Path, condition
             ref_lengths,
             fasta=fasta,
         )
-        sampler.mask_unknown_sequence(fasta, manifest.get("gdna", {}).get("genomic_refs") or [])
+        # The paired arm also evaluates potential DNA on references without DNA draws.
+        masked = ref_lengths if all_references else manifest.get("gdna", {}).get("genomic_refs") or []
+        if all_references and any(fasta.get_reference_length(r) != n for r, n in ref_lengths.items()):
+            raise ValueError("Index and simulator FASTA lengths differ")
+        sampler.mask_unknown_sequence(fasta, masked)
     params = type("Sim", (), {k: sim[k] for k in ("frag_mean", "frag_std", "frag_min", "frag_max")})
     widths, pmf = fl_pmf(params)
     gdna_defaults = GDNASimConfig()

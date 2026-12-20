@@ -1235,3 +1235,55 @@ def test_a_transcript_named_twice_is_refused():
     quant, truth = _extra_estimate()
     with pytest.raises(pd.errors.MergeError):
         qa.score_transcripts(pd.concat([quant, quant.iloc[:1]]), truth)
+
+
+@pytest.mark.parametrize("fixture", ["toy", "toy_zero"])
+def test_paired_ruler_reaches_both_lengths_and_retains_the_prior(
+    request, fixture, tmp_path, monkeypatch
+):
+    from _capture_truth import GdnaFactors
+    from rigel.calibration import capture_eff_length, priors
+    from rigel.calibration.region_arrays import RegionArrays
+    from rigel.pipeline import run_pipeline
+
+    sample = request.getfixturevalue(fixture)
+    index = sample.index
+    ra = RegionArrays.from_index(index)
+    # Use constant but distinct multipliers, so the answer per locus is independent
+    # of how its boundaries were shared. This toy has no fitted capture enrichment.
+    dna = GdnaFactors(np.full(ra.n_regions, 3.0), np.full(ra.n_boundaries, 3.0), 0, 0)
+    monkeypatch.setattr(qa, "gdna_capture_truth", lambda *args: dna)
+    monkeypatch.setattr(qa, "capture_truth_factor", lambda *args: np.full(len(index.t_df), 5.0))
+    original = (priors.assemble_priors, capture_eff_length.transcript_capture_eff_lengths)
+    cfg = PipelineConfig(emit_locus_stats=True)
+
+    def run(arm):
+        restore, fired = qa.install_condition_arm(arm, tmp_path, index, "c", cfg, None, None)
+        try:
+            result = run_pipeline(str(sample.bam_path), index, cfg)
+        finally:
+            restore()
+        assert original == (
+            priors.assemble_priors,
+            capture_eff_length.transcript_capture_eff_lengths,
+        )
+        if arm != "base":
+            qa.check_ruler_arm("c", arm, fired)
+            assert fired["held"] == 0 and fired["gdna_truth_delta"] > 0
+        return result.estimator.get_counts_df(index), result.estimator.get_loci_df(index), fired
+
+    base_tx, base_loc, _ = run("base")
+    tx, loc, fired = run("oracle_paired_ruler")
+    assert len(loc) == len(base_loc) > 0
+    np.testing.assert_allclose(tx.em_effective_length, base_tx.em_effective_length * 5)
+    np.testing.assert_allclose(loc.gdna_em_effective_length, base_loc.gdna_em_effective_length * 3)
+    np.testing.assert_array_equal(loc.count_gdna_prior, base_loc.count_gdna_prior)
+    noop_tx, noop_loc, noop = run("oracle_paired_ruler_noop")
+    pd.testing.assert_frame_equal(base_tx, noop_tx, check_exact=True)
+    pd.testing.assert_frame_equal(base_loc, noop_loc, check_exact=True)
+    with pytest.raises(RuntimeError, match="never ran"):
+        qa.check_ruler_arm("c", "oracle_paired_ruler", dict(fired, gdna=0))
+    with pytest.raises(RuntimeError, match="did not move"):
+        qa.check_ruler_arm("c", "oracle_paired_ruler", dict(fired, gdna_max_abs_delta=0.0))
+    with pytest.raises(RuntimeError, match="NOOP"):
+        qa.check_ruler_arm("c", "oracle_paired_ruler_noop", dict(noop, gdna_max_abs_delta=1e-9))

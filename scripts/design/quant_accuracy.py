@@ -6,12 +6,14 @@ simulator's per-transcript truth. Every other arm runs the same pipeline with on
 difference from ``base`` is what that one thing is worth:
 
 - ``oracle``: the ``LocusPriors`` built from the origin-split truth (needs the oracle cache);
-- ``oracle_ruler``: the simulator's capture-aware effective length in place of the shipped ruler's, the only arm
-  that reaches the lengths the EM divides by, on every reference the condition drew gDNA from;
+- ``oracle_ruler``: simulator RNA capture factors on references the condition drew gDNA from.
+- ``oracle_paired_ruler``: simulator RNA and gDNA capture factors on every reference. The fitted
+  fragment-length laws, placement scores and prior counts stay fixed. The DNA exposure on a reference
+  without gDNA draws is hypothetical. This is a diagnostic on uniform pre-capture fields.
 - ``oracle_alloc_seed``: the true per-transcript allocation weights, a capability proof, not a headroom claim;
 - ``no_capture``: every capture efficiency read as 1, the line a capture reader must beat: under it a row is worth
   what reading no capture at all is worth. It substitutes no truth, so it scores an aligner's BAM too;
-- ``noop`` and ``oracle_ruler_noop``: the full wrappers taking nothing; they must be byte-identical to ``base``.
+- ``noop`` and each ``_noop`` ruler: both projections run where applicable. All lengths stay at ``base``.
 
 One scorer serves every arm. The primary score is count against count: the truth is each condition's realised
 fragment count, never the pre-capture molar abundance, and no length model enters it. The TPM rows use the tool's
@@ -55,6 +57,8 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
+from _capture_truth import GdnaFactors, gdna_capture_factors  # noqa: E402
+from rigel.calibration.region_arrays import RegionArrays  # noqa: E402
 from _oracle import OracleTruth  # noqa: E402
 from _shared import (  # noqa: E402
     DEFAULT_INDEX,
@@ -103,8 +107,9 @@ from _scan_cache import ScanCacheKeyError, file_digest, publish_npz, read_panel_
 #: condition drew no gDNA from (an RNA-only spike-in, or every reference of a zero-gDNA condition) nothing measured
 #: capture: the kept gDNA length there is the uncaptured one, and a probed transcript at ``fl × factor`` would stand its
 #: whole capture factor above it, so the E-step would hand the gDNA component every fragment the two explain alike.
-#: There both arms keep the shipped length (``gdna_free_transcripts``), and the arm prices nothing.
-_RULER_ARMS = {"oracle_ruler": True, "oracle_ruler_noop": False}
+#: There the original ruler and its noop keep the shipped length (``gdna_free_transcripts``), and the arm prices nothing.
+_PAIRED_RULER_ARMS = {"oracle_paired_ruler": True, "oracle_paired_ruler_noop": False}
+_RULER_ARMS = {"oracle_ruler": True, "oracle_ruler_noop": False, **_PAIRED_RULER_ARMS}
 
 ARMS = ("base", "noop", "oracle", "oracle_alloc_seed", "no_capture") + tuple(_RULER_ARMS)
 
@@ -482,20 +487,15 @@ def anchor_capture_factor(factor, probed_frac, plain_length) -> np.ndarray:
     return np.where(ok, np.exp(logf - scale), 1.0)
 
 
-def capture_truth_factor(suite: Path, index, condition: str) -> np.ndarray:
-    """``float64[n_transcripts]``: the anchored capture factor on the index's axis for the condition's capture label.
-
-    Its cache key includes probe and genome contents, masks, the simulated fragment-length law and the complete
-    transcript geometry. Two transcripts with the same ID and length can intersect different probes.
-    Computing it integrates the sampler over every fragment length and takes minutes."""
+def _capture_key(manifest, index, condition: str, *, gdna=False) -> str:
+    """A capture label alone says nothing about probe contents, genome masks or exon coordinates."""
     import hashlib
 
-    label = capture_label(condition)
-    manifest = json.loads((Path(suite) / "manifest.json").read_text())
     capture = capture_config(manifest, condition)
     probes = capture.get("probes")
     index_dir = Path(index.index_dir)
     key_parts = {
+        "sampler": "positive-support-v2",
         "capture": capture,
         "probes_digest": file_digest(probes) if probes else None,
         "genome_digest": file_digest(manifest["genome"]),
@@ -507,7 +507,26 @@ def capture_truth_factor(suite: Path, index, condition: str) -> np.ndarray:
         "t_id": [str(x) for x in index.t_df["t_id"]],
         "length": [int(x) for x in index.t_df["length"]],
     }
-    key = hashlib.sha256(json.dumps(key_parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    if gdna:
+        key_parts.update(
+            scheme="conserved-gdna-v1",
+            gdna_fl={k: manifest.get("gdna", {}).get(k) for k in key_parts["fl"]},
+            regions=file_digest(index_dir / "regions.feather"),
+            mask=file_digest(index_dir / "unobservable.feather"),
+            ref_ids=index.ref_name_to_id,
+        )
+    return hashlib.sha256(json.dumps(key_parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def capture_truth_factor(suite: Path, index, condition: str) -> np.ndarray:
+    """``float64[n_transcripts]``: the anchored capture factor on the index's axis for the condition's capture label.
+
+    Its cache key includes probe and genome contents, masks, the simulated fragment-length law and the complete
+    transcript geometry. Two transcripts with the same ID and length can intersect different probes.
+    Computing it integrates the sampler over every fragment length and takes minutes."""
+    label = capture_label(condition)
+    manifest = json.loads((Path(suite) / "manifest.json").read_text())
+    key = _capture_key(manifest, index, condition)
     # Keep the familiar filenames for the two standard settings. Never interpolate user labels into paths.
     suffix = label if label in ("on", "off") else key
     path = Path(suite) / "oracle_cache" / f"capture_truth_{suffix}.npz"
@@ -521,6 +540,27 @@ def capture_truth_factor(suite: Path, index, condition: str) -> np.ndarray:
     return anchor_capture_factor(truth.factor, truth.probed_frac, truth.L_plain)
 
 
+def gdna_capture_truth(suite: Path, index, condition: str) -> GdnaFactors:
+    """Expected capture per object, including potential DNA on references with no gDNA draws."""
+    manifest = json.loads((suite / "manifest.json").read_text())
+    gdna = manifest.get("gdna", {})
+    if gdna.get("level_size") is not None:
+        raise ValueError("Paired lengths require a uniform pre-capture gDNA field (gdna.level_size unset)")
+    index_dir = Path(index.index_dir)
+    key = _capture_key(manifest, index, condition, gdna=True)
+    path = suite / "oracle_cache" / f"gdna_capture_{key}.npz"
+    if path.exists():
+        with np.load(path) as z:
+            if str(z["key"]) == key:
+                return GdnaFactors(z["region"], z["boundary"], int(z["unsupported_regions"]),
+                                   int(z["unsupported_boundaries"]))
+    sim = sibling("ruler_vs_truth.py").load_sim(index, index_dir, suite, condition, all_references=True)
+    factors = gdna_capture_factors(sim, index.ref_name_to_id, RegionArrays.from_index(index))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    publish_npz(path, dict(key=key, **dataclasses.asdict(factors)))
+    return factors
+
+
 def gdna_free_transcripts(manifest: dict, index, condition: str) -> np.ndarray:
     """``bool[n_transcripts]``: the transcripts on a reference *condition* drew no gDNA from, the RNA-only spike-ins and
     every reference of a zero-gDNA condition, read off the manifest (``calibration_oracle.genomic_ref_ids``), never off
@@ -530,12 +570,13 @@ def gdna_free_transcripts(manifest: dict, index, condition: str) -> np.ndarray:
     return ~np.isin(t_ref, refs)
 
 
-def install_ruler_arm(arm: str, factor: np.ndarray, held: np.ndarray):
+def install_ruler_arm(arm: str, factor: np.ndarray, held: np.ndarray, gdna: GdnaFactors | None = None):
     """Wrap the ruler so the EM divides by ``fl × factor``, and by the shipped length where ``held``. Returns
     ``(restore, fired)``.
 
     ``held`` marks the transcripts on a reference the condition drew no gDNA from (``gdna_free_transcripts``), where
-    the factor has no gDNA length on its own scale to stand beside. ``transcript_capture_eff_lengths`` is patched as a
+    the factor has no gDNA length on its own scale to stand beside. The paired arms hold nothing and also
+    override the gDNA length returned by ``assemble_priors``. ``transcript_capture_eff_lengths`` is patched as a
     module attribute, which works because ``pipeline.transcript_geometry`` imports it at call time. Both arms
     run the same wrapper: it runs the shipped ruler, builds the substitute, and records how far the substitute sits from
     the shipped lengths (``truth_delta``), how far the returned lengths do (``max_abs_delta``) and how many transcripts
@@ -543,30 +584,63 @@ def install_ruler_arm(arm: str, factor: np.ndarray, held: np.ndarray):
     """
     from rigel.calibration import capture_eff_length as CEL
 
+    if (arm in _PAIRED_RULER_ARMS) != (gdna is not None):
+        # A partial substitution would put the two lengths on different scales.
+        raise ValueError("Paired ruler arms alone require gDNA factors")
     substitute = _RULER_ARMS[arm]
+    orig_priors = PRIORS.assemble_priors
     factor = np.asarray(factor, dtype=np.float64)
     held = np.asarray(held, dtype=bool)
+    if factor.ndim != 1 or factor.shape != held.shape or (gdna is not None and held.any()):
+        raise ValueError("Check the transcript axis and held set. The paired ruler prices every reference.")
     orig_ruler = CEL.transcript_capture_eff_lengths
     fired = {"n": 0, "ruler": 0, "max_abs_delta": 0.0, "truth_delta": 0.0, "held": int(held.sum())}
+
+    def record(prefix, base, truth, out):
+        for key, values in (("truth_delta", truth), ("max_abs_delta", out)):
+            delta = float(np.abs(values - base).max(initial=0.0))
+            if not np.isfinite(delta):
+                raise ValueError(f"Nonfinite length difference in {arm}")
+            fired[prefix + key] = max(fired[prefix + key], delta)
 
     def ruler_wrapper(calibration, frame, fl_eff_lengths, junction_cap):
         shipped = orig_ruler(calibration, frame, fl_eff_lengths, junction_cap)
         base = np.asarray(shipped, dtype=np.float64)
+        if base.shape != factor.shape:
+            raise ValueError("Capture factors and fitted lengths have different transcript axes")
         # `factor` is anchored with the unprobed class at 1, matching calibration's canonical uncaptured-baseline unit.
         truth = np.where(held, base, np.asarray(fl_eff_lengths, dtype=np.float64) * factor)
         out = truth if substitute else shipped
         fired["n"] += 1
         fired["ruler"] += 1
-        fired["truth_delta"] = max(fired["truth_delta"], float(np.abs(truth - base).max()))
-        fired["max_abs_delta"] = max(
-            fired["max_abs_delta"], float(np.abs(np.asarray(out, dtype=np.float64) - base).max())
-        )
+        record("", base, truth, out)
         return out
 
+    def priors_wrapper(calibration, region_arrays, multi_loci):
+        shipped = orig_priors(calibration, region_arrays, multi_loci)
+        # Reuse the run's exact locus shares and fitted DNA support. Only the length
+        # escapes this private projection. Prior counts, rates and place scores stay fixed.
+        projection = dataclasses.replace(
+            calibration, gdna_capture_weight=1.0, gdna_capture_efficiency_region=gdna.region,
+            gdna_capture_efficiency_boundary=gdna.boundary,
+        )
+        truth = orig_priors(projection, region_arrays, multi_loci).gdna_eff_len
+        out = dataclasses.replace(shipped, gdna_eff_len=truth) if substitute else shipped
+        fired["gdna"] += 1
+        record("gdna_", shipped.gdna_eff_len, truth, out.gdna_eff_len)
+        return out
+
+    if gdna is not None:
+        fired.update(gdna=0, gdna_truth_delta=0.0, gdna_max_abs_delta=0.0,
+                     gdna_unsupported_regions=gdna.unsupported_regions,
+                     gdna_unsupported_boundaries=gdna.unsupported_boundaries)
+        PRIORS.assemble_priors = priors_wrapper
     CEL.transcript_capture_eff_lengths = ruler_wrapper
 
     def restore():
         CEL.transcript_capture_eff_lengths = orig_ruler
+        if gdna is not None:
+            PRIORS.assemble_priors = orig_priors
 
     return restore, fired
 
@@ -575,20 +649,20 @@ def check_ruler_arm(condition: str, arm: str, fired: dict) -> None:
     """Refuse a ruler arm that could not have measured what it names: the ruler must have run, the substituting
     arm must move the EM's lengths wherever the truth differs from the shipped ones (where it does not, the identity
     is the answer), and the noop must move nothing."""
-    if fired["ruler"] == 0:
-        raise RuntimeError(
-            f"{condition} [{arm}]: the ruler never ran, so this arm substituted nothing the EM read."
-        )
-    if _RULER_ARMS[arm] and fired["truth_delta"] > 0.0 and fired["max_abs_delta"] == 0.0:
-        raise RuntimeError(
-            f"{condition} [{arm}]: the truth differs from the shipped ruler by {fired['truth_delta']:.3g} "
-            "but the EM's lengths did not move — an arm that cannot move the quantity it names has not "
-            "measured it."
-        )
-    if not _RULER_ARMS[arm] and fired["max_abs_delta"] != 0.0:
-        raise RuntimeError(
-            f"{condition} [{arm}]: the NOOP arm moved the EM's lengths by {fired['max_abs_delta']:.3e}."
-        )
+    axes = [("", "ruler")]
+    if arm in _PAIRED_RULER_ARMS:
+        axes.append(("gdna_", "gdna"))
+    for prefix, axis in axes:
+        if not fired[axis]:
+            raise RuntimeError(f"{condition} [{arm}]: the {axis} length override never ran.")
+        moved = fired[prefix + "max_abs_delta"]
+        expected = fired[prefix + "truth_delta"]
+        if _RULER_ARMS[arm] and moved != expected:
+            raise RuntimeError(
+                f"{condition} [{arm}]: the {axis} lengths did not move as expected ({moved} vs {expected})."
+            )
+        if not _RULER_ARMS[arm] and moved != 0.0:
+            raise RuntimeError(f"{condition} [{arm}]: the NOOP arm moved {axis} lengths by {moved:.3e}.")
 
 
 def install_no_capture():
@@ -691,6 +765,10 @@ def install_condition_arm(arm: str, suite: Path, index, condition: str, pipeline
     if arm == "oracle_alloc_seed":
         # the shipped coverage seed is kept, so the arm varies one thing against `base`: the allocation
         return install_truth_weights(truth_weights(truth, index))
+    if arm in _PAIRED_RULER_ARMS:
+        dna = gdna_capture_truth(suite, index, condition)
+        factor = capture_truth_factor(suite, index, condition)
+        return install_ruler_arm(arm, factor, np.zeros_like(factor, dtype=bool), dna)
     if arm in _RULER_ARMS:
         # checked before the fall-through: `install_arm` has no fields for a ruler arm
         manifest = json.loads((Path(suite) / "manifest.json").read_text())
@@ -763,6 +841,10 @@ def run_condition(arm: str, suite: Path, index, condition: str, pipeline_config,
         common["ruler_max_abs_delta"] = float(fired["max_abs_delta"])
         common["ruler_truth_delta"] = float(fired["truth_delta"])
         common["ruler_n_held"] = int(fired["held"])
+    if arm in _PAIRED_RULER_ARMS:
+        for field in ("gdna_max_abs_delta", "gdna_truth_delta", "gdna_unsupported_regions",
+                      "gdna_unsupported_boundaries"):
+            common["ruler_" + field] = fired[field]
     library = score_library(result, quant, summary)
     if bam_name != ORACLE_BAM:
         library.update(aligned_library_truth(library, Path(bam), summary))
@@ -1287,12 +1369,14 @@ def _parse_args():
     return ap.parse_args()
 
 
-def _build_capture_truth(suite: Path, index_dir: Path, names: list[str]) -> None:
+def _build_capture_truth(suite: Path, index_dir: Path, names: list[str], *, paired=False) -> None:
     """The ruler arms' capture truth, once per capture label: it takes minutes per label and every condition
     shares it, so it is built here, before shards could race to build it."""
     truth_index = TranscriptIndex.load(str(index_dir))
     for label in sorted({capture_label(n) for n in names}):
         first = next(n for n in names if capture_label(n) == label)
+        if paired:
+            gdna_capture_truth(suite, truth_index, first)
         capture_truth_factor(suite, truth_index, first)
 
 
@@ -1353,7 +1437,7 @@ def main() -> int:
     check_input_bam(args.suite, names, args.arm, args.bam)
     cache = oracle_cache_dir(args.suite, args.oracle_cache)
     if args.arm in _RULER_ARMS:
-        _build_capture_truth(args.suite, args.index, names)
+        _build_capture_truth(args.suite, args.index, names, paired=args.arm in _PAIRED_RULER_ARMS)
     if args.jobs > 1 and len(names) > 1:
         return _run_sharded(args, names, cache)
     return _run_serial(args, names, cache)

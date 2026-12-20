@@ -313,6 +313,34 @@ price lives. `--scale` is the one-scale read-out of `SUCCESS.md`.
 stranded only, otherwise `test_reference.yaml`. They locate where the length's reference holds as gDNA fragments per
 probed piece fall; `ruler_vs_truth.py --panel-dir` scores each set. Its transcript number is not a calibration result.
 
+### Paired RNA and DNA capture factors on simulated data (#81)
+
+Use `quant_accuracy.py` on a private copy of the panel and its index. Each arm must see
+the same simulator alignments, config, seed and assignments. Pin scan, calibration
+and EM thread counts. Compare `base`, `oracle_ruler`, `oracle_paired_ruler` and
+`oracle_paired_ruler_noop` on the same conditions. The last must reproduce base
+scores exactly. For each paired arm inspect `ruler_n_held` (zero), `ruler_truth_delta`
+and `ruler_gdna_truth_delta` (maximum absolute candidate changes in bp) beside
+`ruler_max_abs_delta` and `ruler_gdna_max_abs_delta` (changes actually applied).
+
+The original ruler changes RNA lengths only on references that supplied DNA.
+The paired arm prices **both** lengths on every reference, including spike-ins and
+zero-DNA conditions. It multiplies each fitted uncaptured length by the corresponding
+simulator capture factor. For gDNA the calculation precedes projection onto the
+observed loci. It weights each admissible fragment start by the generating width
+law and splits crossing mass among the touched boundaries, including the two
+outer pieces and half of each interior piece on each side. The factor is captured
+mass divided by mass at the off-target weight. The calculation respects masks
+and the finite reference ends. Regions and boundaries with no generating
+support keep factor 1 and are counted under `ruler_gdna_unsupported_*`.
+
+This isolates the length substitution. The run retains the fitted fragment-length
+laws, calibration, prior counts, placement scores and intergenic rate. DNA exposure
+on references without DNA draws is hypothetical. The test requires positive
+off-target weight and a uniform pre-capture DNA field. Read gene error and DNA
+leakage alongside transcript error. These results depend on simulator knowledge
+and cannot justify a production capture policy on their own.
+
 ## 0d. The STAR rung — aligned input, where a scan change is decided
 
 Every ladder condition is also read from `<condition>/rustar_recommended.bam`: its reads aligned by `rustar` (STAR's
