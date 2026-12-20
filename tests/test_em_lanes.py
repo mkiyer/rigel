@@ -1,4 +1,4 @@
-"""The E-step's lane kernel gives the scalar code's bits at every width.
+"""Every architecture checks the E-step against weighted posteriors. On x86 all widths agree bitwise.
 
 An x86 build computes a class's rows two columns at a time (SSE2) or four (AVX2, where the processor has it). Each lane
 runs fast_exp's and the Kahan step's operations in the scalar code's order with no contraction, a row's maximum is
@@ -12,6 +12,7 @@ import platform
 
 import numpy as np
 import pytest
+from scipy.special import softmax
 from rigel._em_impl.testing import estep_class_sums, estep_lane_widths
 
 WIDTHS = estep_lane_widths()
@@ -41,6 +42,22 @@ def test_an_x86_build_has_the_lane_kernel():
         assert 2 in WIDTHS, (
             "an x86 build must run the E-step two lanes at a time, or this gate holds nothing"
         )
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_native_estep_matches_weighted_posteriors(shape):
+    """Width one includes NEON on arm64. Check it independently even with no wider kernel."""
+    for seed in range(3):
+        ll, comp_idx, row_units, log_weights = _class(*shape, seed=seed)
+        scores = ll.astype(np.float64) + log_weights[comp_idx]
+        supported = np.isfinite(scores).any(axis=1)
+        posterior = softmax(scores[supported], axis=1)
+        expected = (row_units[supported, None] * posterior).sum(axis=0)
+
+        actual = estep_class_sums(ll, comp_idx, row_units, log_weights, 1)
+        # Allow for fast_exp's polynomial and the order of the row sum. Keep exact zeros.
+        np.testing.assert_allclose(actual, expected, rtol=5e-14, atol=0, equal_nan=False)
+        assert actual.sum() == pytest.approx(row_units[supported].sum(), rel=5e-14, abs=0)
 
 
 @pytest.mark.parametrize("width", [w for w in WIDTHS if w > 1])
