@@ -9,10 +9,14 @@ No observed counts, fitted capture estimates or realised DNA levels enter the ra
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
+import json
+from pathlib import Path
 
 import numpy as np
 
+from _scan_cache import file_digest, publish_npz, transcript_model_digest
+from _shared import capture_config, sibling
 from rigel.calibration.effective_length import conserved_cut_shares, observable_contained_eff_length
 from rigel.calibration.region_arrays import RegionArrays, boundary_reaches, boundary_region_indices
 
@@ -23,6 +27,69 @@ class GdnaFactors:
     boundary: np.ndarray
     unsupported_regions: int
     unsupported_boundaries: int
+
+    def project(self, calibration):
+        """A private length projection. Only the efficiencies and their applicability change.
+
+        A fitted capture weight of zero requires exactly unit factors. Use weight one here
+        because these factors are supplied by the sampler even on a library with no gDNA.
+        """
+        return replace(
+            calibration, gdna_capture_weight=1.0, gdna_capture_efficiency_region=self.region,
+            gdna_capture_efficiency_boundary=self.boundary,
+        )
+
+
+def capture_key(manifest, index, condition: str, *, gdna=False) -> str:
+    """A capture label alone says nothing about probe contents, genome masks or exon coordinates."""
+    import hashlib
+
+    capture = capture_config(manifest, condition)
+    probes = capture.get("probes")
+    index_dir = Path(index.index_dir)
+    key_parts = {
+        "sampler": "positive-support-v2",
+        "capture": capture,
+        "probes_digest": file_digest(probes) if probes else None,
+        "genome_digest": file_digest(manifest["genome"]),
+        "genomic_refs": manifest.get("gdna", {}).get("genomic_refs"),
+        "models": transcript_model_digest(index),
+        "aliases": file_digest(index_dir / "transcript_aliases.feather"),
+        "ref_lengths": file_digest(index_dir / "ref_lengths.feather"),
+        "fl": {k: manifest["simulation"][k] for k in ("frag_mean", "frag_std", "frag_min", "frag_max")},
+        "t_id": [str(x) for x in index.t_df["t_id"]],
+        "length": [int(x) for x in index.t_df["length"]],
+    }
+    if gdna:
+        key_parts.update(
+            scheme="conserved-gdna-v1",
+            gdna_fl={k: manifest.get("gdna", {}).get(k) for k in key_parts["fl"]},
+            regions=file_digest(index_dir / "regions.feather"),
+            mask=file_digest(index_dir / "unobservable.feather"),
+            ref_ids=index.ref_name_to_id,
+        )
+    return hashlib.sha256(json.dumps(key_parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def gdna_capture_truth(suite: Path, index, condition: str) -> GdnaFactors:
+    """Expected capture per object, including potential DNA on references with no gDNA draws."""
+    manifest = json.loads((suite / "manifest.json").read_text())
+    gdna = manifest.get("gdna", {})
+    if gdna.get("level_size") is not None:
+        raise ValueError("Paired lengths require a uniform pre-capture gDNA field (gdna.level_size unset)")
+    index_dir = Path(index.index_dir)
+    key = capture_key(manifest, index, condition, gdna=True)
+    path = suite / "oracle_cache" / f"gdna_capture_{key}.npz"
+    if path.exists():
+        with np.load(path) as z:
+            if str(z["key"]) == key:
+                return GdnaFactors(z["region"], z["boundary"], int(z["unsupported_regions"]),
+                                   int(z["unsupported_boundaries"]))
+    sim = sibling("ruler_vs_truth.py").load_sim(index, index_dir, suite, condition, all_references=True)
+    factors = gdna_capture_factors(sim, index.ref_name_to_id, RegionArrays.from_index(index))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    publish_npz(path, dict(key=key, **asdict(factors)))
+    return factors
 
 
 def _support(ra, lengths, pmf):

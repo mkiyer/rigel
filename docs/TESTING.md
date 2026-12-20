@@ -394,6 +394,16 @@ to the chance floor. A DNA-only object can lose DNA and an RNA-only object
 can gain it. A mixed object can do either. These labels describe the
 observed fragments, so they can change with sequencing depth.
 
+Add `--capture-truth` on a uniform pre-capture simulation to compare fitted
+gDNA lengths with the oracle paired ruler in §0c before assigning shares to loci.
+The `capture_lengths` table uses the same fitted plain lengths throughout.
+It reports summed effective bp and absolute errors summed **before** cancellation,
+with factor 1 as the flat control. Boundary lengths use the conserved share of
+a start. The table includes objects with no observed reads. A reference with no
+DNA draws, including every reference on a zero-DNA rung, contributes only to
+the hypothetical rows. Interpret these numbers separately from errors in
+fragment counts and boundary incidences. The existing ranking is unchanged.
+
 For the even-field check, link adjacent boundaries when a single unmasked
 placement has positive opportunity to cross both. Each contained region and
 each connected run of boundaries gets one score. Keep the raw per-slot flag

@@ -165,3 +165,55 @@ def test_unenriched_low_probability_transcript_keeps_the_unit_factor():
     np.testing.assert_array_equal(plain, [1e-16, 0])
     assert factor[0] == 1
     assert np.isnan(factor[1])
+
+
+def test_capture_length_error_on_the_fitted_conserved_support(capsys):
+    """Opposite errors on two regions must survive aggregation. Crossings do not own a full start."""
+    import dataclasses
+
+    import calibration_vs_oracle as cvo
+    from _capture_truth import GdnaFactors
+
+    fit = dataclasses.replace(
+        cvo._toy_calibration(n_regions=4, n_boundaries=2),
+        gdna_region_eff_len=np.array([3.0, 6.0, 10.0, 0.0]),
+        gdna_boundary_eff_len=np.array([15.0, 10.0]),
+        gdna_boundary_conserved_len=np.array([0.5, 1.0]),
+        gdna_capture_efficiency_region=np.array([3.0, 1.0, 1.0, 1.0]),
+        gdna_capture_efficiency_boundary=np.array([5.0, 1.0]),
+    )
+    factors = GdnaFactors(np.array([1.0, 2.0, 4.0, 1.0]), np.array([2.0, 5.0]), 1, 0)
+    refs = np.array([0, 0, 1, 1])
+    result = cvo.capture_length_scores(fit, factors, refs, [0])
+    assert result["region"]["genomic"] == dict(
+        objects=2, plain_bp=9, fitted_bp=15, oracle_bp=15, abs_err_bp=12, flat_abs_err_bp=6
+    )
+    assert result["region"]["hypothetical"] == dict(
+        objects=2, plain_bp=10, fitted_bp=10, oracle_bp=40, abs_err_bp=30, flat_abs_err_bp=30
+    )
+    assert result["boundary"]["genomic"] == dict(
+        objects=1, plain_bp=0.5, fitted_bp=2.5, oracle_bp=1, abs_err_bp=1.5, flat_abs_err_bp=0.5
+    )
+    assert result["boundary"]["hypothetical"]["abs_err_bp"] == 4
+    assert result["unsupported_regions"] == 1
+    zero = cvo.capture_length_scores(fit, factors, refs, [])
+    assert zero["boundary"]["genomic"]["objects"] == 0
+    assert zero["boundary"]["hypothetical"]["abs_err_bp"] == 5.5
+    assert zero["region"]["hypothetical"]["abs_err_bp"] == 42
+    np.testing.assert_array_equal(fit.gdna_capture_efficiency_boundary, [5, 1])
+    cvo._print_capture_lengths([{"condition": "zero", "capture_lengths": zero}])
+    text = capsys.readouterr().out
+    assert "hypothetical" in text and "boundary" in text and "42.0" in text
+
+
+def test_length_projection_cannot_substitute_the_wrong_geometry():
+    import calibration_vs_oracle as cvo
+    from _capture_truth import GdnaFactors
+
+    cal = cvo._toy_calibration(n_regions=4, n_boundaries=2)
+    factors = GdnaFactors(np.ones(4), np.ones(2), 0, 0)
+    with pytest.raises(ValueError, match="partition"):
+        cvo.capture_length_scores(cal, factors, np.array([0, 0, 0, 0]), [0])
+    with pytest.raises(ValueError, match="boundary"):
+        bad = GdnaFactors(np.ones(4), np.ones(1), 0, 0)
+        cvo.capture_length_scores(cal, bad, np.array([0, 0, 1, 1]), [0])

@@ -2,8 +2,11 @@
 
 ``P = calibrate(...)`` off the cached scan is compared with ``O``, the same ``CalibrationResult`` with only its six
 deconvolved arrays replaced by the origin-split truth (`OracleTruth`, drained frame, sum-to-full gated); no EM and
-no re-scan. ``O`` keeps ``P``'s efficiencies and lengths, so the capture-contracted length is invisible here: read
-`ruler_vs_truth.py` beside a capture-ON arm. ``--set SECTION.FIELD=VALUE`` (repeatable) applies to both arms, so a
+no re-scan. ``O`` keeps ``P``'s efficiencies and lengths. With ``--capture-truth`` the report separately compares
+gDNA lengths on the same fitted supports under fitted, simulator and unit factors before projection onto loci.
+That calculation uses conserved boundary shares, includes unobserved objects and separates hypothetical DNA
+on references with no DNA draws. It does not alter count scores or their ranking.
+``--set SECTION.FIELD=VALUE`` (repeatable) applies to both count arms, so a
 run prices one config value. The report, per stratum and tagged in scope or deferred: the pool ledger in
 fragments, the composition per axis, the library gDNA fraction, the signed per-object error histogram, the
 conditions ranked worst first (take the worst in-scope row) with each one's chance floor, and a per-condition table.
@@ -56,6 +59,7 @@ from _shared import (  # noqa: E402
     SCRATCH,
     STRATA,
     add_set_option,
+    capture_label,
     check_override_fields,
     configured,
     oracle_cache_dir,
@@ -78,7 +82,8 @@ OA = sibling("_oracle_arms.py")
 CONSUMED_SECTIONS = frozenset({"calibration"})
 
 from rigel.calibration import calibrate  # noqa: E402
-from rigel.calibration.region_arrays import RegionArrays  # noqa: E402
+from rigel.calibration.region_arrays import RegionArrays, boundary_region_indices  # noqa: E402
+from _capture_truth import gdna_capture_truth  # noqa: E402
 from rigel.calibration.substrate import CalibrationSubstrate  # noqa: E402
 from rigel.config import PipelineConfig  # noqa: E402
 from rigel.index import TranscriptIndex  # noqa: E402
@@ -227,8 +232,47 @@ def boundary_fragment_scores(p_arm, o_arm, total_mass, gdna_mass) -> dict:
     return {"true_gdna": float(actual.sum()), "estimate": score(p_arm), "pooled_oracle": score(o_arm)}
 
 
+def capture_length_scores(calibration, factors, ref_ids, genomic_refs) -> dict:
+    """Price the fitted gDNA supports before projecting them onto the run's loci.
+
+    Each object's absolute error is in effective bp. The flat control has factor one.
+    A boundary owns only its conserved fraction of a crossing. Report the hypothetical
+    exposure on references with no DNA draws separately, even at zero contamination.
+    """
+    oracle = factors.project(calibration)
+    genomic = np.isin(ref_ids, genomic_refs)
+    left, _ = boundary_region_indices(ref_ids)
+    if len(genomic) != calibration.n_regions or len(left) != calibration.n_boundaries:
+        raise ValueError("Capture lengths require the calibration's region partition")
+
+    def score(mask, support, fitted, true):
+        rows = {}
+        for name, selected in (("genomic", mask), ("hypothetical", ~mask)):
+            plain = support[selected]
+            candidate = plain * fitted[selected]
+            target = plain * true[selected]
+            rows[name] = {
+                "objects": int(selected.sum()),
+                "plain_bp": float(plain.sum()),
+                "fitted_bp": float(candidate.sum()),
+                "oracle_bp": float(target.sum()),
+                "abs_err_bp": float(np.abs(candidate - target).sum()),
+                "flat_abs_err_bp": float(np.abs(plain - target).sum()),
+            }
+        return rows
+
+    return {
+        "region": score(genomic, calibration.gdna_region_eff_len,
+                        calibration.gdna_capture_efficiency_region, oracle.gdna_capture_efficiency_region),
+        "boundary": score(genomic[left], calibration.gdna_boundary_conserved_len,
+                          calibration.gdna_capture_efficiency_boundary, oracle.gdna_capture_efficiency_boundary),
+        "unsupported_regions": factors.unsupported_regions,
+        "unsupported_boundaries": factors.unsupported_boundaries,
+    }
+
+
 def measure_condition(index, region_arrays, pipeline_config, suite: Path, oracle_cache: Path,
-                      condition: str, *, by_context: bool = False) -> dict:
+                      condition: str, *, by_context: bool = False, capture_truth: bool = False) -> dict:
     """calibrate once, build P and O, gate them, and score. One JSON-able row."""
     start = time.perf_counter()
     cache = read_panel_cache(suite, condition, index)
@@ -274,6 +318,11 @@ def measure_condition(index, region_arrays, pipeline_config, suite: Path, oracle
             p_arm, o_arm, substrate.boundary_unspliced.mass, gdna_part.boundary_unspliced.mass
         ),
     }
+    if capture_truth:
+        manifest = json.loads((suite / "manifest.json").read_text())
+        refs = sibling("calibration_oracle.py").genomic_ref_ids(manifest, condition, index.ref_name_to_id)
+        factors = gdna_capture_truth(suite, index, condition)
+        row["capture_lengths"] = capture_length_scores(p_arm, factors, region_arrays.ref_id, refs)
     # ── the pool ledger, in fragments ──
     truth = pool_ledger(Path(suite) / condition)
     row["pools"] = {
@@ -430,6 +479,23 @@ def _print_boundary_fragments(rows: list[dict]) -> None:
                   f"{b['estimate']['abs_err']:>14,.1f} {b['pooled_oracle']['abs_err']:>14,.1f}")
 
 
+def _print_capture_lengths(rows: list[dict]) -> None:
+    if not any("capture_lengths" in r for r in rows):
+        return
+    print()
+    print("  gDNA CAPTURE LENGTHS ON FITTED SUPPORT (effective bp)")
+    print("     Hypothetical rows cover references without DNA draws. Flat assumes no capture.")
+    print(f"    {'condition':<44} {'axis':<9} {'scope':<13} {'objects':>9} {'oracle':>15} "
+          f"{'fitted':>15} {'abs error':>15} {'flat error':>15}")
+    for row in rows:
+        for axis in AXES:
+            for label, part in row.get("capture_lengths", {}).get(axis, {}).items():
+                if part["objects"]:
+                    print(f"    {row['condition']:<44} {axis:<9} {label:<13} {part['objects']:>9,} "
+                          f"{part['oracle_bp']:>15,.1f} {part['fitted_bp']:>15,.1f} "
+                          f"{part['abs_err_bp']:>15,.1f} {part['flat_abs_err_bp']:>15,.1f}")
+
+
 def _print_contexts(rows: list[dict]) -> None:
     """Each breakdown partitions the same scores. Never add the two tables."""
     for key, title in (("by_context", "ANNOTATION CONTEXT"), ("by_origin", "ORACLE COMPOSITION")):
@@ -505,6 +571,7 @@ def report(rows: list[dict]) -> None:
     _print_composition(selections)
     _print_boundary_fragments(rows)
     _print_contexts(rows)
+    _print_capture_lengths(rows)
     _print_library_fraction(selections)
     _print_histograms(rows, selections)
     _print_ranking(rows)
@@ -717,6 +784,8 @@ def main() -> int:
     ap.add_argument("--json", type=Path, default=None, help="write the per-condition rows and exit")
     ap.add_argument("--by-context", action="store_true",
                     help="split errors by annotation context and oracle composition, with analytic chance floors")
+    ap.add_argument("--capture-truth", action="store_true",
+                    help="compare gDNA lengths under fitted, simulator and unit factors on an even pre-capture field")
     ap.add_argument("--jobs", type=int, default=1)
     add_set_option(ap, "override one PipelineConfig field on BOTH arms, typed from the field; repeatable "
                        "(e.g. --set calibration.sweep_logodds_step=0.1)")
@@ -735,12 +804,19 @@ def main() -> int:
         raise SystemExit("⛔ --oracle-cache is required; this script refuses to invent a truth")
 
     if args.jobs > 1:
+        if args.capture_truth:
+            # Integrating all widths is expensive. Warm each setting once before workers start.
+            index = TranscriptIndex.load(str(args.index))
+            for name in {capture_label(n): n for n in names}.values():
+                gdna_capture_truth(args.suite, index, name)
+            del index
         # merged in ``names`` order, so a sharded run reports as a serial one
         merged = run_json_shards(
             Path(__file__).resolve(), names, args.jobs, args.work_dir,
             lambda out, shard: ["--suite", str(args.suite), "--index", str(args.index),
                                 "--oracle-cache", str(cache), "--json", str(out), "--conditions", *shard,
                                 *(["--by-context"] if args.by_context else []),
+                                *(["--capture-truth"] if args.capture_truth else []),
                                 *set_args(args.settings)],
         )
         order = {name: i for i, name in enumerate(names)}
@@ -761,7 +837,7 @@ def main() -> int:
     for name in names:
         rows.append(
             measure_condition(index, region_arrays, pipeline_config, args.suite, cache, name,
-                              by_context=args.by_context)
+                              by_context=args.by_context, capture_truth=args.capture_truth)
         )
         if args.json is None:
             print(f"  scored {name}  ({rows[-1]['seconds']:.1f} s)", flush=True)

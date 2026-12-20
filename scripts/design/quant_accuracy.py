@@ -57,8 +57,7 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from _capture_truth import GdnaFactors, gdna_capture_factors  # noqa: E402
-from rigel.calibration.region_arrays import RegionArrays  # noqa: E402
+from _capture_truth import GdnaFactors, capture_key, gdna_capture_truth  # noqa: E402
 from _oracle import OracleTruth  # noqa: E402
 from _shared import (  # noqa: E402
     DEFAULT_INDEX,
@@ -66,7 +65,6 @@ from _shared import (  # noqa: E402
     DEFERRED,
     ORACLE_BAM,
     add_set_option,
-    capture_config,
     capture_label,
     code_revision,
     config_overrides,
@@ -84,7 +82,7 @@ from _shared import (  # noqa: E402
 import rigel.calibration.priors as PRIORS  # noqa: E402
 from rigel.index import TranscriptIndex  # noqa: E402
 from rigel.pipeline import run_pipeline  # noqa: E402
-from _scan_cache import ScanCacheKeyError, file_digest, publish_npz, read_panel_cache, transcript_model_digest  # noqa: E402
+from _scan_cache import ScanCacheKeyError, publish_npz, read_panel_cache  # noqa: E402
 
 #: ``oracle_alloc_seed`` hands the EM the true relative abundances as allocation weights and keeps the shipped
 #: coverage seed. It is no headroom claim: truth-derived weights also hand over the true support (a zero weight is
@@ -487,37 +485,6 @@ def anchor_capture_factor(factor, probed_frac, plain_length) -> np.ndarray:
     return np.where(ok, np.exp(logf - scale), 1.0)
 
 
-def _capture_key(manifest, index, condition: str, *, gdna=False) -> str:
-    """A capture label alone says nothing about probe contents, genome masks or exon coordinates."""
-    import hashlib
-
-    capture = capture_config(manifest, condition)
-    probes = capture.get("probes")
-    index_dir = Path(index.index_dir)
-    key_parts = {
-        "sampler": "positive-support-v2",
-        "capture": capture,
-        "probes_digest": file_digest(probes) if probes else None,
-        "genome_digest": file_digest(manifest["genome"]),
-        "genomic_refs": manifest.get("gdna", {}).get("genomic_refs"),
-        "models": transcript_model_digest(index),
-        "aliases": file_digest(index_dir / "transcript_aliases.feather"),
-        "ref_lengths": file_digest(index_dir / "ref_lengths.feather"),
-        "fl": {k: manifest["simulation"][k] for k in ("frag_mean", "frag_std", "frag_min", "frag_max")},
-        "t_id": [str(x) for x in index.t_df["t_id"]],
-        "length": [int(x) for x in index.t_df["length"]],
-    }
-    if gdna:
-        key_parts.update(
-            scheme="conserved-gdna-v1",
-            gdna_fl={k: manifest.get("gdna", {}).get(k) for k in key_parts["fl"]},
-            regions=file_digest(index_dir / "regions.feather"),
-            mask=file_digest(index_dir / "unobservable.feather"),
-            ref_ids=index.ref_name_to_id,
-        )
-    return hashlib.sha256(json.dumps(key_parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
-
-
 def capture_truth_factor(suite: Path, index, condition: str) -> np.ndarray:
     """``float64[n_transcripts]``: the anchored capture factor on the index's axis for the condition's capture label.
 
@@ -526,7 +493,7 @@ def capture_truth_factor(suite: Path, index, condition: str) -> np.ndarray:
     Computing it integrates the sampler over every fragment length and takes minutes."""
     label = capture_label(condition)
     manifest = json.loads((Path(suite) / "manifest.json").read_text())
-    key = _capture_key(manifest, index, condition)
+    key = capture_key(manifest, index, condition)
     # Keep the familiar filenames for the two standard settings. Never interpolate user labels into paths.
     suffix = label if label in ("on", "off") else key
     path = Path(suite) / "oracle_cache" / f"capture_truth_{suffix}.npz"
@@ -538,27 +505,6 @@ def capture_truth_factor(suite: Path, index, condition: str) -> np.ndarray:
     path.parent.mkdir(parents=True, exist_ok=True)
     publish_npz(path, dict(key=key, factor=truth.factor, probed_frac=truth.probed_frac, L_plain=truth.L_plain))
     return anchor_capture_factor(truth.factor, truth.probed_frac, truth.L_plain)
-
-
-def gdna_capture_truth(suite: Path, index, condition: str) -> GdnaFactors:
-    """Expected capture per object, including potential DNA on references with no gDNA draws."""
-    manifest = json.loads((suite / "manifest.json").read_text())
-    gdna = manifest.get("gdna", {})
-    if gdna.get("level_size") is not None:
-        raise ValueError("Paired lengths require a uniform pre-capture gDNA field (gdna.level_size unset)")
-    index_dir = Path(index.index_dir)
-    key = _capture_key(manifest, index, condition, gdna=True)
-    path = suite / "oracle_cache" / f"gdna_capture_{key}.npz"
-    if path.exists():
-        with np.load(path) as z:
-            if str(z["key"]) == key:
-                return GdnaFactors(z["region"], z["boundary"], int(z["unsupported_regions"]),
-                                   int(z["unsupported_boundaries"]))
-    sim = sibling("ruler_vs_truth.py").load_sim(index, index_dir, suite, condition, all_references=True)
-    factors = gdna_capture_factors(sim, index.ref_name_to_id, RegionArrays.from_index(index))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    publish_npz(path, dict(key=key, **dataclasses.asdict(factors)))
-    return factors
 
 
 def gdna_free_transcripts(manifest: dict, index, condition: str) -> np.ndarray:
@@ -620,10 +566,7 @@ def install_ruler_arm(arm: str, factor: np.ndarray, held: np.ndarray, gdna: Gdna
         shipped = orig_priors(calibration, region_arrays, multi_loci)
         # Reuse the run's exact locus shares and fitted DNA support. Only the length
         # escapes this private projection. Prior counts, rates and place scores stay fixed.
-        projection = dataclasses.replace(
-            calibration, gdna_capture_weight=1.0, gdna_capture_efficiency_region=gdna.region,
-            gdna_capture_efficiency_boundary=gdna.boundary,
-        )
+        projection = gdna.project(calibration)
         truth = orig_priors(projection, region_arrays, multi_loci).gdna_eff_len
         out = dataclasses.replace(shipped, gdna_eff_len=truth) if substitute else shipped
         fired["gdna"] += 1
