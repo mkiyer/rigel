@@ -678,3 +678,98 @@ def test_wide_class_keeps_likely_pairs_together_across_block_boundaries(pairs):
     assert profile["map_stop_reason"] == "certified", profile
     np.testing.assert_allclose(counts[:-2], 1.0, atol=1e-4)
     np.testing.assert_array_equal(counts[-2:], 0)
+
+
+def _linked_pairs(groups, shifts):
+    # Each row joins A_i to B_(i+shift) with the same likelihood.
+    a = 2 * np.repeat(np.arange(groups), len(shifts))
+    b = (a + 1 + 2 * np.tile(shifts, groups)) % (2 * groups)
+    rows = np.full((len(a), 2 * groups + 1), -np.inf, dtype=np.float32)
+    rows[np.arange(len(a)), a] = 0.0
+    rows[np.arange(len(a)), b] = 0.0
+    return rows
+
+
+@pytest.mark.parametrize(
+    "groups,shifts",
+    [(257, [0, 1] * 16), (512, [0] * 7 + [1]), (256, [0, 1, 16])],
+    ids=["balanced", "weak-link", "cross-links"],
+)
+def test_one_direct_count_resolves_a_connected_network(groups, shifts):
+    # Each component occurs in h rows. At the optimum each A gets h ambiguous
+    # counts and each B gets zero. A_0 also gets one direct count. Every A
+    # derivative vanishes and every B derivative is nonpositive. Equal optima
+    # would have to agree on A_0 and all edge sums, hence on every rate.
+    rows = _linked_pairs(groups, shifts)
+    direct = np.zeros(2 * groups)
+    direct[0] = 1
+    order = np.random.default_rng(12531).permutation(len(direct))
+    warm = np.tile([1.0, 12.0], groups)
+    profile, counts = _fit(
+        np.column_stack([rows[:, order], rows[:, -1]]),
+        direct[order],
+        warm=warm[order],
+        prior=(0, 0),
+        omit_impossible=True,
+    )
+    h = len(shifts)
+    optimum = (groups - 1) * h * math.log(h) + (h + 1) * math.log(h + 1) - len(rows) - 1
+    assert profile["map_stop_reason"] == "certified", profile
+    assert -1e-7 <= optimum - profile["map_objective"] <= profile["map_gap"] + 1e-7
+    expected = np.tile([h, 0], groups)
+    np.testing.assert_allclose(counts[:-2], expected[order], atol=1e-3)
+
+
+@pytest.mark.parametrize("sparse", [False, True])
+def test_distinct_columns_can_still_admit_jointly_indistinguishable_allocations(sparse):
+    # Without an anchor the likelihood depends only on the sums A_i+B_i
+    # and A_i+B_(i+1). Any common shift of all A rates offset by the
+    # opposite shift of all B rates preserves those sums.
+    rows = _linked_pairs(4, [0] * 99 + [1])
+    for start in ([1.0, 1.0], [1.0, 12.0]):
+        profile, counts = _fit(
+            rows,
+            np.zeros(8),
+            warm=np.tile(start, 4),
+            prior=(0, 0),
+            sparse=sparse,
+            omit_impossible=True,
+        )
+        assert profile["map_stop_reason"] == "certified"
+        assert profile["map_tied_transcripts"] == 0
+        a, b = counts[:-2].reshape(4, 2).T
+        np.testing.assert_allclose(a + b, 100)
+        np.testing.assert_allclose(a + np.roll(b, -1), 100)
+        assert profile["map_objective"] == pytest.approx(len(rows) * (math.log(100) - 1))
+
+
+def test_pooled_prior_couples_a_long_chain_without_changing_the_known_split():
+    # Fractional direct evidence reproduces the prior-to-data ratio of a
+    # deep library while keeping the test matrix small.
+    groups, h, depth = 512, 8, 1 / 512
+    rows = _linked_pairs(groups, [0] * (h - 1) + [1])
+    rows[:, -1] = 0
+    k = 2 * groups
+    order = np.random.default_rng(12531).permutation(k)
+    profile, counts = _fit(
+        np.column_stack([rows[:, order], rows[:, -1]]),
+        np.full(k, depth),
+        warm=np.tile([1.0, 12.0], groups)[order],
+        lengths=np.r_[np.ones(k), groups],
+        prior=(groups * depth, groups * depth),
+        omit_impossible=True,
+    )
+    # Symmetry gives equal transcript rates. At DNA fraction d every
+    # ambiguous row has intensity N/g. The remaining terms in d are
+    # g * depth * (log d + 3 log(1-d)), maximized at d=1/4.
+    assert profile["map_stop_reason"] == "certified", profile
+    np.testing.assert_allclose(counts[:-2], 3 * h / 8, atol=1e-3)
+    assert counts[-2] == pytest.approx(len(rows) / 4, abs=1e-2)
+    n = len(rows) + k * depth
+    optimum = (
+        k * depth * math.log(0.75 * n / k)
+        + len(rows) * math.log(n / groups)
+        + groups * depth * math.log(0.25 * 0.75)
+        - n
+    )
+    assert -1e-7 <= optimum - profile["map_objective"] <= profile["map_gap"] + 1e-7

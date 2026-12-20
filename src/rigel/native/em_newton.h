@@ -6,9 +6,11 @@
 #include <cstddef>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <utility>
 #include <vector>
 
+#include "em_eliminate.h"
 #include "em_matrix.h"
 #include "union_find.h"
 
@@ -131,6 +133,7 @@ class Curvature {
         double value;
     };
     std::vector<Block> blocks_;
+    std::optional<SparseStep> joint_;
     std::vector<std::pair<int, int>> neighbors_;
     std::vector<const EmEquivClass*> ordered_;
     std::vector<int> block_, local_;
@@ -141,6 +144,7 @@ class Curvature {
     Vector gram_, values_;
 
     void add(int i, int j, double value) {
+        if (joint_) joint_->add(i, j, value);
         if (block_[i] == block_[j]) {
             auto& b = blocks_[block_[i]];
             b.h[local_[i] * b.size() + local_[j]] += value;
@@ -276,6 +280,11 @@ public:
             blocks_[id].index.push_back(i);
         }
         for (auto& b : blocks_) b.h.resize(b.index.size() * b.index.size());
+        // Keep the pooled term separate so even a very large prior
+        // cannot round a small data contribution out of the graph.
+        joint_.reset();
+        if (!motion.empty() && blocks_.size() > 1 && SparseStep::eligible(block_.size(), ordered_))
+            joint_.emplace(block_.size());
     }
     void diagonal(int i, double value) { add(i, i, value); }
     void pooled_rna(double value, int gdna) {
@@ -311,6 +320,10 @@ public:
         }
         accumulate(ec, q, inv);
     }
+    bool joint_direction(const Vector& g, const std::vector<bool>& free, const Vector& lower, Vector& step) const {
+        return joint_ && joint_->direction(pooled_, g, free, lower, step);
+    }
+
     bool direction(const Vector& x, const Vector& g, const std::vector<bool>& free,
                    const Vector& lower, double damping, double radial, Vector& step) const {
         std::fill(step.begin(), step.end(), 0);

@@ -646,13 +646,10 @@ class Problem {
         // A positive log count bars this coordinate from the boundary.
         Vector lower(n_);
         for (int c = 0; c < n_; ++c) lower[c] = direct_[c] > 0 ? -0.9 * x[c] : -x[c];
-        // Retry singular or poorly scaled systems with more regularization.
-        // The penalty shapes the step only. It never enters the objective.
-        for (double damping : {1e-10, 1e-6, 1e-2, 1.0, 100.0}) {
-            if (!curvature_.direction(x, gradient, free, lower, damping, radial, step)) continue;
+        const auto accept = [&] {
             if (n_ > BLOCK_WIDTH) limit_withdrawals(step);
             const double slope = std::inner_product(gradient.begin(), gradient.end(), step.begin(), 0.0);
-            if (!(slope > 0.0) || !std::isfinite(slope)) continue;
+            if (!(slope > 0.0) || !std::isfinite(slope)) return false;
             for (double f = 1.0; f >= 0x1p-20; f *= 0.5) {
                 const double gain = improvement(x, step, f);
                 if (std::isfinite(gain) && gain >= 1e-4 * f * slope) {
@@ -667,6 +664,14 @@ class Problem {
                 }
                 ++stats.backtracks;
             }
+            return false;
+        };
+        if (curvature_.joint_direction(gradient, free, lower, step) && accept()) return true;
+        // Retry singular or poorly scaled systems with more regularization.
+        // The penalty shapes the step only. It never enters the objective.
+        for (double damping : {1e-10, 1e-6, 1e-2, 1.0, 100.0}) {
+            if (!curvature_.direction(x, gradient, free, lower, damping, radial, step)) continue;
+            if (accept()) return true;
         }
         return false;
     }
