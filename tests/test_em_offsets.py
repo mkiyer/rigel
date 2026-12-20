@@ -651,3 +651,100 @@ def test_global_unit_indices_survive_all_partition_steps(index_dtype):
     np.testing.assert_array_equal(gathered[0], [5, 0, 1, 2, 3, 4])
     gathered_units = scatter_units_f32(frag_ids.astype(np.float32), [order], 1)
     np.testing.assert_array_equal(gathered_units[0], [10, 20, 30])
+
+
+@pytest.mark.parametrize("mode", ["vbem", "map", "map-newton", "map-sparse"])
+def test_unit_groups_partition_fractional_counts_without_changing_the_fit(mode):
+    """An independent tally records each unit in its own splice/strand column."""
+    parts, loci, sizes, nt, synthetic, gdna, rna = _multi_locus_fixture()
+    groups = np.random.default_rng(37).integers(2, size=sum(sizes), dtype=np.uint8)
+    for p, group in zip(parts, np.split(groups, np.cumsum(sizes)[:-1]), strict=True):
+        p.count_cols[:] = np.repeat(group, np.diff(p.offsets))
+
+    def fit(threads, mask):
+        est = AbundanceEstimator(
+            nt,
+            is_synthetic=synthetic,
+            em_config=EMConfig(mode=mode, n_threads=threads, assignment_mode="fractional"),
+        )
+        est.unambig_counts[::7, 0] = 2.0
+        out = est.run_batch_locus_em_partitioned(
+            parts,
+            loci,
+            gdna,
+            rna_prior_count=rna,
+            intergenic_rate=1.5,
+            emit_assignments=True,
+            emit_class_mass=True,
+            unit_group=mask,
+        )
+        return est, out
+
+    ref, without = fit(1, None)
+    same, with_groups = fit(4, groups)
+    flipped, other = fit(1, 1 - groups)
+    assert len(with_groups) == len(other) == len(without) + 1
+    assert all(np.any(ref.em_counts[:, i] > 0) for i in (0, 1))
+    for est, out in [(same, with_groups), (flipped, other)]:
+        for a, b in zip(without, out[:-1], strict=True):
+            np.testing.assert_array_equal(a, b)
+        np.testing.assert_array_equal(ref.em_counts, est.em_counts)
+        np.testing.assert_array_equal(ref.posterior_mean(), est.posterior_mean())
+    # The two columns are accumulated separately, excluding the anchor counts.
+    np.testing.assert_array_equal(with_groups[-1], ref.em_counts[:, :2])
+    np.testing.assert_array_equal(other[-1], ref.em_counts[:, 1::-1])
+
+
+def test_empty_unit_groups_return_zeros_for_all_transcripts():
+    est = AbundanceEstimator(7, em_config=EMConfig(assignment_mode="fractional"))
+    *_, mass, counts = est.run_batch_locus_em_partitioned(
+        [],
+        [],
+        np.zeros(0),
+        emit_class_mass=True,
+        unit_group=np.empty(0, np.uint8),
+    )
+    assert mass.shape == (0, 4)
+    np.testing.assert_array_equal(counts, np.zeros((7, 2)))
+
+
+@pytest.mark.parametrize(
+    ("mode", "emit", "bad", "match"),
+    [
+        ("fractional", True, "short", "one per unit"),
+        ("fractional", True, "long", "one per unit"),
+        ("fractional", True, "invalid", "0 or 1"),
+        ("fractional", True, "wrong_type", "uint8"),
+        ("fractional", True, "stride", "contiguous"),
+        ("fractional", True, "wrong_axis", "1-D"),
+        ("fractional", False, "", "emit_class_mass"),
+        ("sample", True, "", "fractional"),
+    ],
+)
+def test_unit_group_refusals_precede_consuming_the_partition(mode, emit, bad, match):
+    parts, loci, sizes, nt, _, gdna, _ = _multi_locus_fixture()
+    groups = np.zeros(sum(sizes), dtype=np.uint8)
+    if bad == "invalid":
+        groups[-1] = 2
+    elif bad == "short":
+        groups = groups[:-1]
+    elif bad == "long":
+        groups = np.append(groups, np.uint8(1))
+    elif bad == "wrong_type":
+        groups = groups.astype(float)
+    elif bad == "stride":
+        groups = groups[::-1]
+    elif bad == "wrong_axis":
+        groups = groups[:, None]
+    est = AbundanceEstimator(nt, em_config=EMConfig(assignment_mode=mode))
+    with pytest.raises(ValueError, match=match):
+        est.run_batch_locus_em_partitioned(
+            parts,
+            loci,
+            gdna,
+            emit_class_mass=emit,
+            unit_group=groups,
+            consume_coverage=True,
+        )
+    assert not est.em_counts.any()
+    assert all(p.coverage_weights is not None for p in parts)

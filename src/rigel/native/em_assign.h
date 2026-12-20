@@ -528,6 +528,10 @@ struct AssignmentSinks {
     int32_t* n_candidates;
     double*  class_mass;          // [unit][N_EM_CLASSES]
     const uint8_t* t_is_synthetic;
+    // Optional audit in fractional mode. Neither the group nor its sums
+    // participate in sorting, fitting or choosing an assignment.
+    const uint8_t* unit_group;
+    CompensatedSum* group_mass;   // [transcript][2], one writer per transcript
 };
 
 // A unit's posterior mass by class (`EM_CLASS_*`), from the posterior the assignment keeps (FRACTIONAL) or draws from
@@ -540,9 +544,10 @@ inline void add_class_mass(const LocusSubProblem& sub, const IntergenicTerm& ig,
         const int32_t comp = comps[j];
         int cls = comp == ig.idx ? EM_CLASS_INTERGENIC : EM_CLASS_GDNA;
         if (comp < sub.n_t) {
-            cls = out.t_is_synthetic[static_cast<size_t>(sub.local_to_global_t[static_cast<size_t>(comp)])]
-                      ? EM_CLASS_NASCENT
-                      : EM_CLASS_ANNOTATED;
+            const size_t t = static_cast<size_t>(sub.local_to_global_t[static_cast<size_t>(comp)]);
+            cls = out.t_is_synthetic[t] ? EM_CLASS_NASCENT : EM_CLASS_ANNOTATED;
+            if (out.group_mass != nullptr)
+                out.group_mass[2 * t + out.unit_group[at]].add(post[j]);
         }
         row[cls] += post[j];
     }

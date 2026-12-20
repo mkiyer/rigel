@@ -459,6 +459,7 @@ class AbundanceEstimator:
         emit_assignments: bool = False,
         emit_class_mass: bool = False,
         consume_coverage: bool = False,
+        unit_group: np.ndarray | None = None,
     ) -> tuple[float, np.ndarray, np.ndarray, ...]:
         """Run locus-level EM from pre-partitioned data.
 
@@ -502,12 +503,18 @@ class AbundanceEstimator:
             For one-shot partitions only. After validation, transfer each partition's
             coverage weights to the solver and clear the field. Such partitions cannot
             be reused, even if a later computation fails.
+        unit_group : np.ndarray, optional
+            Audit fractional assignments with ``emit_class_mass=True``. Supply a contiguous
+            uint8 vector of zeros and ones in the class masses' row order. The final
+            additional result has shape (n_transcripts, 2). It splits only *this batch's*
+            EM counts by group, including synthetic spans. It excludes direct assignments.
+            The labels are read only at posterior assignment.
 
         Returns
         -------
         tuple
             (total_gdna_em, locus_rna, locus_gdna[, winner_tid, winner_post, n_candidates][,
-            class_mass]): the EM's total gDNA count, then per locus its RNA count (annotated
+            class_mass][, group_mass]): the EM's total gDNA count, then per locus its RNA count (annotated
             transcripts plus synthetic nascent RNA spans) and its gDNA count.
         """
         n_transcripts = self.num_transcripts
@@ -568,6 +575,7 @@ class AbundanceEstimator:
             use_sparse=sparse,
             consume_coverage=consume_coverage,
             emit_class_mass=emit_class_mass,
+            unit_group=unit_group,
         )
         self.iteration_limit_loci += run_stats["iteration_limit"]
         if newton:
@@ -599,6 +607,8 @@ class AbundanceEstimator:
         if emit_class_mass:
             no_units = np.zeros((0, len(EM_CLASSES)), dtype=np.float64)
             result = (*result, no_units if class_mass is None else np.asarray(class_mass))
+        if unit_group is not None:
+            result = (*result, np.asarray(run_stats["group_mass"]))
         return result
 
     # ------------------------------------------------------------------

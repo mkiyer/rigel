@@ -612,7 +612,8 @@ nb::tuple batch_locus_em_partitioned(
     bool use_newton,
     bool emit_class_mass,
     bool use_sparse,
-    bool consume_coverage)
+    bool consume_coverage,
+    nb::object unit_group)
 {
     check_assignment_mode(assignment_mode);
     if (use_sparse && !use_newton)
@@ -688,6 +689,28 @@ nb::tuple batch_locus_em_partitioned(
     // Every unit's class masses, in the per-unit annotation's row order, when the caller sorts the transcripts.
     std::vector<double> class_mass(classes ? static_cast<size_t>(N_EM_CLASSES) * total_units_sz : 0, 0.0);
 
+    // Take a private, validated copy before releasing the GIL. These
+    // bytes index an output column in the original partition order.
+    std::vector<uint8_t> groups;
+    std::vector<CompensatedSum> group_mass;
+    if (!unit_group.is_none()) {
+        if (assignment_mode != ASSIGN_FRACTIONAL || !emit_class_mass ||
+            t_is_synthetic_arr.size() != n_transcripts_sz || run_stats.is_none())
+            throw std::invalid_argument("unit_group requires fractional assignment, emit_class_mass, "
+                                        "a synthetic mask and run_stats");
+        u8_1d labels;
+        if (!nb::try_cast(unit_group, labels, false))
+            throw std::invalid_argument("unit_group must be a contiguous 1-D uint8 array");
+        if (labels.shape(0) != static_cast<uint64_t>(total_units))
+            throw std::invalid_argument("unit_group must have one per unit");
+        if (total_units > 0) {
+            groups.assign(labels.data(), labels.data() + labels.shape(0));
+            if (std::any_of(groups.begin(), groups.end(), [](uint8_t x) { return x > 1; }))
+                throw std::invalid_argument("each unit_group label must be 0 or 1");
+        }
+        group_mass.resize(2 * n_transcripts_sz);
+    }
+
     BatchEM batch{inputs,
                   locus_gdna_prior_count.data(),
                   locus_rna_prior_count.data(),
@@ -706,7 +729,9 @@ nb::tuple batch_locus_em_partitioned(
                                   n_transcripts_total, n_cols, annotate ? winner_tid.data() : nullptr,
                                   annotate ? winner_post.data() : nullptr, annotate ? n_candidates.data() : nullptr,
                                   classes ? class_mass.data() : nullptr,
-                                  t_is_synthetic_arr.size() ? t_is_synthetic_arr.data() : nullptr},
+                                  t_is_synthetic_arr.size() ? t_is_synthetic_arr.data() : nullptr,
+                                  groups.empty() ? nullptr : groups.data(),
+                                  groups.empty() ? nullptr : group_mass.data()},
                   std::move(unit_offsets),
                   std::vector<double>(n_loci, 0.0),
                   std::vector<double>(n_loci, 0.0),
@@ -724,6 +749,12 @@ nb::tuple batch_locus_em_partitioned(
     }
 
     if (!run_stats.is_none()) {
+        if (!unit_group.is_none()) {
+            std::vector<double> sums;
+            sums.reserve(group_mass.size());
+            for (const auto& total : group_mass) sums.push_back(total.value);
+            run_stats["group_mass"] = vec_to_ndarray(std::move(sums), {n_transcripts_sz, 2});
+        }
         if (use_newton) {
             run_stats["map_groups"] = vec_to_ndarray(std::move(batch.map_groups));
             nb::dict stops;
@@ -833,9 +864,11 @@ NB_MODULE(_em_impl, m) {
           nb::arg("use_newton") = false,
           nb::arg("emit_class_mass") = true,
           nb::arg("use_sparse") = false, nb::arg("consume_coverage") = false,
+          nb::arg("unit_group").none() = nb::none(),
           "Run locus EM from per-locus partition data.\n\n"
           "Accepts one partition per locus (a LocusPartition), each array read by its name.\n"
           "If supplied, run_stats receives the number of loci that reached the iteration limit.\n"
+          "With unit_group, it also receives group_mass, fractional EM counts by transcript and group (0, 1).\n"
           "Returns (total_gdna_em, locus_rna, locus_gdna, locus_stats,\n"
           " out_winner_tid, out_winner_post, out_n_candidates, total_intergenic_em, class_masses).\n"
           "\n"
