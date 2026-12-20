@@ -387,6 +387,80 @@ def test_vbem_state_change_returns_inf_on_nonfinite_sum(before, after):
 # ── 6. End-to-end caller-level EM tests ──────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize(
+    "n,anchors,lengths,weight,death",
+    [
+        (200, 3, [1000, 1040, 300], 1e-5, 1),
+        (100, 4, [1000, 1200, 300], 0.002, 2),
+    ],
+)
+def test_vbem_preserves_plain_step_support_through_convergence(n, anchors, lengths, weight, death):
+    """One ambiguous class with a short third transcript that receives very little warm mass.
+
+    A jump that revives it can give it over 97% of the class even at a fixed point.
+    Compare against plain digamma updates from the same seed, including the final
+    fractional assignment, which uses the normalized state itself.
+    """
+    from scipy.special import digamma, softmax
+
+    lengths = np.array(lengths, dtype=np.float64)
+    direct = np.array([anchors, anchors, 0.0])
+    coverage = np.array([1, 1, weight], dtype=np.float32)
+    warm = coverage.astype(np.float64)
+    alpha = direct + n * warm / warm.sum()
+    for step in range(1, 10001):
+        # No calibration prior. A zero has log weight -inf and receives no evidence.
+        updated = direct + n * softmax(digamma(alpha) - np.log(lengths))
+        if step <= 2:
+            assert (updated[2] == 0) == (step >= death)
+        change = np.abs(updated - alpha).sum()
+        alpha = updated
+        if change < 1e-12:
+            break
+    else:
+        pytest.fail("ordinary VBEM did not converge")
+    rates = alpha / lengths
+    expected = n * rates / rates.sum()
+
+    locus = em_partition(
+        offsets=3 * np.arange(n + 1, dtype=np.int64),
+        t_indices=np.tile(np.arange(3, dtype=np.int32), n),
+        log_liks=np.zeros(n * 3, dtype=np.float32),
+        coverage_weights=np.tile(coverage, n),
+        count_cols=np.zeros(n * 3, dtype=np.uint8),
+        gdna_excluded=np.ones(n, dtype=np.uint8),
+        gdna_log_liks=np.full(n, -np.inf, dtype=np.float32),
+        intergenic_log_liks=np.full(n, -np.inf, dtype=np.float32),
+    )
+    estimator = AbundanceEstimator(
+        3,
+        geometry=TranscriptGeometry(effective_lengths=lengths, effective_lengths_em=lengths),
+        em_config=EMConfig(
+            mode="vbem",
+            assignment_mode="fractional",
+            n_threads=1,
+            iterations=10000,
+            convergence_delta=1e-12,
+        ),
+    )
+    estimator.unambig_counts[:, 0] = direct
+    estimator.run_batch_locus_em_partitioned(
+        [locus],
+        [np.arange(3, dtype=np.int32)],
+        np.zeros(1),
+        rna_prior_count=np.zeros(1),
+        gdna_eff_len=np.ones(1),
+        emit_locus_stats=True,
+    )
+    stats = estimator.locus_stats[0]
+    assert stats["squarem_stop_reason"] == "tolerance"
+    assert stats["em_fixed_point_residual"] < 1e-11
+    assert stats["squarem_step_scale_max"] > 2
+    actual = estimator.em_counts.sum(axis=1)
+    assert actual[2] == 0
+    np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-10)
+
+
 @pytest.mark.parametrize("mode", ["map", "vbem"])
 def test_end_to_end_intergenic_locus_converges_cleanly_with_m_near_zero(mode):
     """An intergenic-dominated locus converges cleanly under both MAP and VBEM with bounded M and 0 nonfinite."""
