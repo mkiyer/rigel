@@ -2082,7 +2082,9 @@ def test_the_frame_read_a_block_at_a_time_is_the_whole_frame_to_the_bit(
             transcript_capture_eff_lengths(cal, frame, fl, 500.0),
         )
 
-    whole = read()
+    with monkeypatch.context() as m:
+        m.setattr(CEL, "_compact_rows", lambda pieces, *_: pieces)
+        whole = read()
     monkeypatch.setattr(CEL, "CONSTANTS", replaced(CONSTANTS, "resources.share_block_rows", rows))
     blocked = read()
     assert whole[0] == 1 and blocked[0] > 1, "the frame was not cut into blocks"
@@ -2285,9 +2287,13 @@ def test_rna_captured_fraction_excludes_unresolved_exons(multiexon_index):
     assert rna_captured_fraction(cal_none_res, ra) == 0.0
 
 
-def test_fit_junction_cap_event_sweep_matches_brute_force_and_is_thread_bit_identical(block_index):
+@pytest.mark.parametrize("rows", [2, 10000])
+def test_fit_junction_cap_event_sweep_matches_brute_force_and_is_thread_bit_identical(
+    block_index, monkeypatch, rows
+):
     """The piecewise-linear event sweep in ``fit_junction_cap`` agrees with direct grid evaluation (including under
     carry with sub-unit cuts and flat plateaus) and is bit-identical across thread counts."""
+    from _constants import replaced
     from scipy.special import xlogy
 
     import rigel.calibration.capture_eff_length as CEL
@@ -2295,6 +2301,7 @@ def test_fit_junction_cap_event_sweep_matches_brute_force_and_is_thread_bit_iden
     from rigel.calibration.splice_graph import build_sj_geometry_arrays
     from rigel.config import CONSTANTS
 
+    monkeypatch.setattr(CEL, "CONSTANTS", replaced(CONSTANTS, "resources.share_block_rows", rows))
     idx = block_index
     ra = RegionArrays.from_index(idx)
     g = np.zeros(PMF.shape[0])
@@ -2343,8 +2350,16 @@ def test_fit_junction_cap_event_sweep_matches_brute_force_and_is_thread_bit_iden
     n_j = 0
     for block in frame_t1.blocks:
         CEL._region_terms(block, c, synthetic, n_regions, cover, region_term)
-        jparts.append(CEL._junction_cuts(block, n_j, sj_keys, n_regions, strand, synthetic, prices))
-        n_j += jparts[-1][0].shape[0]
+        cuts = CEL._junction_cuts(block, sj_keys, n_regions, strand, synthetic, prices)
+        # Independent full-frame reference. Convert block-local neighbours to
+        # global rows before concatenation, retaining the missing sentinel.
+        jparts.append(
+            cuts._replace(
+                leave_lo=np.where(cuts.leave_lo < 0, -1, cuts.leave_lo + n_j),
+                leave_hi=np.where(cuts.leave_hi < 0, -1, cuts.leave_hi + n_j),
+            )
+        )
+        n_j += cuts.sj.size
     sj, counted, summed, best, leave_lo, leave_hi, low, high, both, law_share, share, slope = (
         np.concatenate(part) for part in zip(*jparts, strict=True)
     )
@@ -2419,3 +2434,91 @@ def test_lean_transcript_frame_skips_unused_leaves_when_carrying(block_index):
         assert on_uncap.leave_lo_share.shape == on_uncap.cut_row.shape
         assert on_uncap.leave_hi_share.shape == on_uncap.cut_row.shape
         assert on_uncap.leave_both_share.shape == on_uncap.cut_row.shape
+
+
+def test_transcript_block_indices_fit_before_narrowing(block_index):
+    from rigel.calibration.capture_eff_length import _compact_rows
+
+    ra = RegionArrays.from_index(block_index)
+    pieces = transcript_pieces(block_index, ra)
+    limit = np.iinfo(np.int32).max
+    small = _compact_rows(pieces, limit, limit)
+    for key in ("t", "piece", "cut_row", "leave_lo", "leave_hi"):
+        column = getattr(small, key)
+        assert column.dtype == np.int32
+        np.testing.assert_array_equal(column, getattr(pieces, key))
+    assert _compact_rows(pieces, limit + 1, 2) is pieces
+    assert _compact_rows(pieces, 2, limit + 1) is pieces
+    huge = dataclasses.replace(pieces, t=np.broadcast_to(np.int64(1), (limit + 1,)))
+    assert _compact_rows(huge, 2, 2) is huge
+
+
+def test_packed_junction_keys_widen_int32_regions_before_multiplication():
+    from rigel.calibration.capture_eff_length import _sj_key
+    from rigel.types import Strand
+
+    low = np.array([65537, 1], dtype=np.int32)
+    high = np.array([70000, 70000], dtype=np.int32)
+    strand = np.array([int(Strand.POS)] * 2, dtype=np.int32)
+    expected = [(int(a) * 131072 + 70000) * len(Strand) + int(Strand.POS) for a in low]
+    np.testing.assert_array_equal(_sj_key(low, high, strand, 131071), expected)
+
+
+def test_no_splices_need_one_share_pass_and_no_leaving_arrays(block_index, monkeypatch):
+    import rigel.calibration.capture_eff_length as CEL
+
+    ra = RegionArrays.from_index(block_index)
+    idx = np.flatnonzero(block_index.t_df["is_synthetic"])[0]
+    pieces = transcript_pieces(block_index, ra, (idx, idx + 1))
+    assert pieces.cut_row.size and not pieces.is_junction.any()
+    calls = []
+    actual = CEL.conserved_cut_shares
+
+    def observe(*args, **kwargs):
+        calls.append(True)
+        return actual(*args, **kwargs)
+
+    monkeypatch.setattr(CEL, "conserved_cut_shares", observe)
+    narrow = CEL._compact_rows(pieces, idx + 1, ra.n_regions)
+    obj = object_shares(narrow, PMF)
+    assert len(calls) == 1
+    for a in (obj.leave_lo, obj.leave_hi):
+        np.testing.assert_array_equal(a, -1)
+        assert a.strides == (0,)
+    for a in (obj.leave_lo_share, obj.leave_hi_share, obj.leave_both_share):
+        assert a.shape == pieces.cut_row.shape and a.strides == (0,)
+        np.testing.assert_array_equal(a, 0.0)
+
+
+def test_cap_ceiling_includes_only_reached_neighbours():
+    """A shared junction in two blocks can read an excluded neighbour through both sides."""
+    from rigel.calibration.capture_eff_length import _JunctionCuts
+
+    one = np.ones(3)
+    none = np.full(3, -1, dtype=np.int64)
+    zero = np.zeros(3)
+    cuts = _JunctionCuts(
+        sj=np.array([0, -1, 1]),
+        counted=np.array([True, False, True]),
+        summed=np.array([7.0, 31.0, 75.0]),
+        best=np.array([6.0, 25.0, 75.0]),
+        leave_lo=none,
+        leave_hi=np.array([1, 2, -1]),
+        low=zero,
+        high=zero,
+        both=np.array([0.1, 0.0, 0.0]),
+        law_share=one,
+        share=one,
+        slope=one,
+    )
+    users = np.zeros(2, dtype=np.int64)
+    held = np.zeros(2)
+    ceiling = np.full(2, 10.0)
+    cuts.record(users, held, ceiling)
+    cuts._replace(both=zero, summed=np.array([12.0, 100.0, 75.0])).record(users, held, ceiling)
+    np.testing.assert_array_equal(users, [2, 2])
+    np.testing.assert_array_equal(held, [2.0, 2.0])
+    np.testing.assert_array_equal(ceiling, [31.0, 10.0])
+    selected = cuts.select(np.array([0, -1], dtype=np.int32))
+    np.testing.assert_array_equal(selected[0], [0])
+    np.testing.assert_array_equal(selected[4], [31.0])

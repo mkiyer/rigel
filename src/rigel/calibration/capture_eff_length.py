@@ -23,9 +23,9 @@ Gate: ``tests/calibration/test_capture_eff_length.py``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -133,11 +133,11 @@ class TranscriptFrame:
     (``blocks``, :func:`_blocks`), and every transcript's runs (``runs``). The junction cap's fit, the observable
     lengths and the capture-contracted lengths read the same frame. On a whole genome it is tens of millions of rows:
     a block's pieces are built (:func:`transcript_pieces`) and priced on each table read (:func:`object_shares`), its
-    lengths, reaches and homes dropped once its shares are priced, and every reader reads a block at a time, so
-    nothing frame-sized is ever built. A transcript's rows are all in its block, and every number a reader forms reads
-    its own transcript's rows alone, so the blocks give the whole frame's numbers to the bit. Built once, on first use,
-    and dropped once the lengths are. With capture off, a mask still needs the observable runs, but no
-    junction or region share is priced or retained."""
+    lengths and reaches dropped once priced. Blocks never split a transcript. Their local row indices can share a
+    compact representation across length tables. The cap fit first gathers evidence by junction across all blocks,
+    then joins just the participating cuts in the original transcript order. The frame is built on first use and
+    dropped once the lengths have been computed. With capture off, a mask still needs the observable runs, but
+    no junction or region share is priced or retained."""
 
     def __init__(
         self,
@@ -162,6 +162,7 @@ class TranscriptFrame:
         for first, end in _blocks(spans):
             pieces = transcript_pieces(self.index, self.region_arrays, (first, end), spans)
             if self._price_shares:
+                pieces = _compact_rows(pieces, end, self.region_arrays.n_regions)
                 rna = object_shares(pieces, self.tables.rna, self.n_threads, not has_carry)
                 carry = _carry_shares(pieces, rna, self.tables, self.n_threads)
                 blocks.append(FrameBlock(rna, carry))
@@ -434,6 +435,30 @@ def observable_fl_eff_lengths(frame: TranscriptFrame, rna_fl) -> np.ndarray:
     return eff
 
 
+def _compact_rows(pieces: TranscriptPieces, end: int, n_regions: int) -> TranscriptPieces:
+    """Store the row numbers shared across length tables in 32 bits when safe.
+
+    Transcript and region rows are global. A cut is between two pieces of
+    one block, so both its own index and the adjacent piece fit whenever
+    the block's pieces do. Preserve the signed -1 sentinel for a missing cut.
+    """
+    if max(end, n_regions, pieces.t.size) > np.iinfo(np.int32).max:
+        return pieces
+    if np.any(pieces.is_junction):
+        low = pieces.leave_lo.astype(np.int32, copy=False)
+        high = pieces.leave_hi.astype(np.int32, copy=False)
+    else:
+        low = high = np.broadcast_to(np.int32(-1), pieces.cut_row.shape)
+    return replace(
+        pieces,
+        t=pieces.t.astype(np.int32, copy=False),
+        piece=pieces.piece.astype(np.int32, copy=False),
+        cut_row=pieces.cut_row.astype(np.int32, copy=False),
+        leave_lo=low,
+        leave_hi=high,
+    )
+
+
 def object_shares(
     pieces: TranscriptPieces,
     pmf: np.ndarray,
@@ -448,11 +473,13 @@ def object_shares(
     cut = pieces.cut_row
     n = cut.shape[0]
     whole = np.empty(n, dtype=np.float64)
-    if need_leaves:
+    # No placement can leave a home across a junction in a block without
+    # splices. Preserve the per-cut shape without three more passes or arrays.
+    split = need_leaves and bool(np.any(pieces.is_junction))
+    if split:
         low, high, both = (np.empty(n, dtype=np.float64) for _ in range(3))
     else:
-        empty = np.zeros(0, dtype=np.float64)
-        low = high = both = empty
+        low = high = both = np.broadcast_to(0.0, (n if need_leaves else 0,))
     rows = CONSTANTS.resources.share_block_rows
     for lo in range(0, n, rows):
         hi = min(lo + rows, n)
@@ -468,7 +495,7 @@ def object_shares(
         # a placement leaves the cut's home where it holds more bases on a side than the home does: the share at the
         # template's reach less the share at the home's is the part that leaves
         whole[lo:hi] = share(pieces.through, pieces.rest)
-        if need_leaves:
+        if split:
             inside = share(pieces.home_lo, pieces.home_hi)
             low[lo:hi] = np.maximum(share(pieces.through, pieces.home_hi) - inside, 0.0)
             high[lo:hi] = np.maximum(share(pieces.home_lo, pieces.rest) - inside, 0.0)
@@ -506,7 +533,6 @@ def cut_efficiencies(
     if right_of is None:
         right_of = region_right_boundary(np.asarray(region_arrays.ref_id))
     A = objects.piece[objects.cut_row]
-    B = objects.piece[objects.cut_row + 1]
     # a cut's lower piece has its upper piece above it on its reference, so a boundary to its right
     below = right_of[A]
     if below.size and int(below.min()) < 0:
@@ -514,13 +540,14 @@ def cut_efficiencies(
             "a cut's lower piece is the last region of its reference: the transcript frame is corrupt"
         )
     out = c_boundary[below]
-    crossing = np.zeros(out.shape[0])
     j = np.flatnonzero(objects.is_junction)
-    if j.size:
-        out = out.copy()
-        out[j], crossing[j] = _junction_prices(
-            A[j], B[j], right_of, c_region, c_boundary, gdna_contained, junction_cap
-        )
+    if not j.size:
+        return out
+    crossing = np.zeros(out.shape[0])
+    B = objects.piece[objects.cut_row[j] + 1]
+    out[j], crossing[j] = _junction_prices(
+        A[j], B, right_of, c_region, c_boundary, gdna_contained, junction_cap
+    )
     law = objects if law is None else law
     return _best_part(
         out,
@@ -683,19 +710,17 @@ def fit_junction_cap(
         c_boundary,
         np.asarray(calibration.gdna_region_eff_len, dtype=np.float64),
     )
-    junction = []
-    n_junctions = 0
+    users = np.zeros(n_sj, dtype=np.int64)
+    held = np.zeros(n_sj)
+    ceiling = np.full(n_sj, saturation)
+    blocks = []
     for block in frame.blocks:
         _region_terms(block, c_region, synthetic, n_regions, cover, region_term)
-        junction.append(
-            _junction_cuts(block, n_junctions, sj_keys, n_regions, strand, synthetic, prices)
-        )
-        n_junctions += junction[-1][0].shape[0]
-    sj, counted, summed, best, leave_lo, leave_hi, low, high, both, law_share, share, slope = (
-        np.concatenate(part) for part in zip(*junction, strict=True)
-    )
-    del junction
-    users = np.bincount(sj[counted], minlength=n_sj)
+        # A placement never crosses into a different transcript. Keep the indices
+        # of neighbouring cuts local to the block.
+        blocks.append(_junction_cuts(block, sj_keys, n_regions, strand, synthetic, prices))
+        blocks[-1].record(users, held, ceiling)
+
     rna = np.asarray(calibration.count_rna_region, dtype=np.float64)
     own_rna = np.zeros(n_sj)
     own_term = np.zeros(n_sj)
@@ -705,47 +730,28 @@ def fit_junction_cap(
         own_term += np.where(own, region_term[side], 0.0)
     spliced = np.asarray(calibration.sj_conserved_mass, dtype=np.float64)
 
-    leave = [leave_lo, leave_hi]
-    leaving = (low, high, both)
-
-    # a junction is in the fit when the cap can move its term: its own price (conservation's sum above the saturated
-    # level and the best object beside it), or the crossing level of a junction its placements leave across (a sum
-    # above the saturated level)
-    moves = summed > np.maximum(saturation, best)
-    reads = [moves] + [
-        (to >= 0) & (part + leaving[2] > 0.0) & (summed[np.maximum(to, 0)] > saturation)
-        for to, part in zip(leave, leaving[:2], strict=True)
-    ]
-    moved = np.bincount(sj[counted], weights=np.logical_or.reduce(reads)[counted], minlength=n_sj)
-    held = np.bincount(sj[counted], weights=slope[counted], minlength=n_sj)
-    fit = (moved > 0) & (held > 0.0) & (own_term > 0.0) & (spliced + own_rna > 0.0)
-    in_fit = np.flatnonzero(counted & fit[np.maximum(sj, 0)])
-    if in_fit.size == 0:
+    fit = (ceiling > saturation) & (held > 0.0) & (own_term > 0.0) & (spliced + own_rna > 0.0)
+    n_fit = int(np.count_nonzero(fit))
+    if not n_fit:
         return saturation
-    # the grid ends at the largest sum the fit's junctions read, their own or one they leave across
-    read = np.zeros(summed.shape[0], dtype=bool)
-    read[in_fit[reads[0][in_fit]]] = True
-    for to, reaches in zip(leave, reads[1:], strict=True):
-        read[to[in_fit[reaches[in_fit]]]] = True
     levels = np.geomspace(
-        saturation, float(summed[read].max()), CONSTANTS.calibration.junction_cap_grid_points
+        saturation, float(ceiling[fit].max()), CONSTANTS.calibration.junction_cap_grid_points
     )
-    n_levels = levels.shape[0]
+    n_levels = levels.size
+    sj_remap = np.full(n_sj, -1, dtype=np.int32)
+    sj_remap[fit] = np.arange(n_fit, dtype=np.int32)
+    # Assemble the fitted cuts alone, in their original transcript order. The
+    # prices across each junction still include neighbours outside the fit.
+    fitted = [cuts.select(sj_remap) for cuts in blocks]
+    del blocks
+    sj_c, own_sum, own_best, sum_lo, sum_hi, lo_s, hi_s, both_s, l_sh, share_c, slope_c = (
+        np.concatenate(part) for part in zip(*fitted, strict=True)
+    )
+    del fitted
 
     # Exact piecewise-linear sweep over the cap grid: for every cut with own_sum >= 1 (or slope == share),
     # price(L) >= own(L) >= 1 for every grid level L >= saturation > 1, so term(L) = (share - slope) +
     # slope*price(L) decomposes into at most four linear ramps in L whose knots are placed on the grid once.
-    fit_idx = np.flatnonzero(fit)
-    n_fit = fit_idx.size
-    sj_remap = np.full(n_sj, -1, dtype=np.int32)
-    sj_remap[fit_idx] = np.arange(n_fit, dtype=np.int32)
-    sj_c = sj_remap[sj[in_fit]]
-
-    own_sum, own_best = summed[in_fit], best[in_fit]
-    sum_lo, sum_hi = (_across(summed, to)[in_fit] for to in leave)
-    lo_s, hi_s, both_s, l_sh = (part[in_fit] for part in (*leaving, law_share))
-    share_c, slope_c = share[in_fit], slope[in_fit]
-
     sub_unit = (own_sum < 1.0) & (slope_c != share_c)
     linear = ~sub_unit
 
@@ -919,28 +925,77 @@ def _region_terms(
         np.maximum.at(region_term, p_u, np.add.reduceat(w_a, idx))
 
 
+class _JunctionCuts(NamedTuple):
+    """One transcript block's cuts, in transcript order.
+
+    Each cut has a row on the splice-junction axis (``sj``, -1 for none).
+    Only annotated users on that axis count. The two bounds on price come
+    from :func:`_junction_parts`. A placement can leave through either
+    neighbouring junction. Those indices refer to cuts within this block,
+    including cuts which will be absent from the fit.
+    """
+
+    sj: np.ndarray
+    counted: np.ndarray
+    summed: np.ndarray
+    best: np.ndarray
+    leave_lo: np.ndarray
+    leave_hi: np.ndarray
+    low: np.ndarray
+    high: np.ndarray
+    both: np.ndarray
+    law_share: np.ndarray  # share on the law used to split low, high and both
+    share: np.ndarray  # initial share on the RNA table
+    slope: np.ndarray  # multiplier for excess above baseline
+
+    def record(self, users: np.ndarray, held: np.ndarray, ceiling: np.ndarray) -> None:
+        """Accumulate the user count, carried slope and largest movable price per junction."""
+        rows = self.sj[self.counted]
+        np.add.at(users, rows, 1)
+        np.add.at(held, rows, self.slope[self.counted])
+        # This cut's own price can rise only above its best adjacent object.
+        # Crossing a neighbour reads its sum regardless of that neighbour's best.
+        highest = np.where(self.summed > self.best, self.summed, 0.0)
+        for to, part in ((self.leave_lo, self.low), (self.leave_hi, self.high)):
+            reaches = part + self.both > 0.0
+            np.maximum(highest, _across(self.summed, to), where=reaches, out=highest)
+        np.maximum.at(ceiling, rows, highest[self.counted])
+
+    def select(self, remap: np.ndarray) -> tuple[np.ndarray, ...]:
+        """Gather fitted cuts, resolving neighbouring prices before dropping any cuts."""
+        row = np.flatnonzero(self.counted)
+        row = row[remap[self.sj[row]] >= 0]
+        return (
+            remap[self.sj[row]],
+            self.summed[row],
+            self.best[row],
+            _across(self.summed, self.leave_lo[row]),
+            _across(self.summed, self.leave_hi[row]),
+            self.low[row],
+            self.high[row],
+            self.both[row],
+            self.law_share[row],
+            self.share[row],
+            self.slope[row],
+        )
+
+
 def _junction_cuts(
-    block: FrameBlock, n_before: int, sj_keys, n_regions: int, strand, synthetic, prices
-) -> tuple:
-    """One block's junction cuts as the fit reads them, in order: ``(sj, counted, summed, best, leave_lo, leave_hi,
-    lo, hi, both, law_share, share, slope)`` — its row of the sj axis (:func:`_sj_rows`) and whether it counts there
-    (an annotated transcript's junction the axis holds), its own rule's two bounds (:func:`_junction_parts` on
-    ``prices``), the junction cuts its placements leave across (rows among every block's junction cuts, ``n_before``
-    before this block's; ``-1`` for none), the parts of its share that leave (:func:`_best_part`) and its share on the
-    law they are split on, its share, and the slope the ruler carries its excess at, ``share + slope·(p − 1)``
-    (:func:`_carried`)."""
+    block: FrameBlock, sj_keys, n_regions: int, strand, synthetic, prices
+) -> _JunctionCuts:
+    """Price the block on the ruler's law, carrying excess at its slope (:func:`_carried`)."""
     obj, carry = block.rna, block.carry
     law = obj if carry is None else carry[0]
     cuts = np.flatnonzero(obj.is_junction)
     at = np.full(obj.cut_row.shape[0], -1, dtype=np.int64)
-    at[cuts] = n_before + np.arange(cuts.shape[0])
+    at[cuts] = np.arange(cuts.size)
     below = obj.cut_row[cuts]
     A, B, t = obj.piece[below], obj.piece[below + 1], obj.t[below]
     sj = _sj_rows(sj_keys, (A, B, strand[t]), n_regions)
     slope = obj.cut_share[cuts]
     if carry is not None:
         slope = slope * _carry_factor(carry[0].cut_share[cuts], carry[1].cut_share[cuts])
-    return (
+    return _JunctionCuts(
         sj,
         ~synthetic[t] & (sj >= 0),
         *_junction_parts(A, B, *prices),
@@ -959,7 +1014,8 @@ def _junction_cuts(
 
 def _sj_key(lo, hi, strand, n_regions: int) -> np.ndarray:
     """One key per ``(low region, high region, strand)``."""
-    return (lo * (n_regions + 1) + hi) * len(Strand) + strand
+    # Packed keys need more bits than the individual region rows.
+    return (np.asarray(lo, dtype=np.int64) * (n_regions + 1) + hi) * len(Strand) + strand
 
 
 def _sj_keys(sj: tuple, n_regions: int) -> tuple[np.ndarray, np.ndarray]:
