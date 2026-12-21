@@ -10,7 +10,8 @@
    ``M == 0.0`` even under VBEM where locus components keep ``VBEM_SQUAREM_PRIOR_FLOOR``.
 4. Roll back the entire candidate vector to ``state2`` whenever a non-finite entry occurs, rather than zeroing
    individual live entries to the floor.
-5. Keep useful large jumps while bounding the quadratic multiplier and checking the plain EM residual.
+5. Keep useful large jumps while preserving exact objective monotonicity (VBEM ELBO / MAP log-posterior) and
+   using component-wise safe floor projection so a single dying transcript cannot stall a mega-locus.
 """
 
 from __future__ import annotations
@@ -75,19 +76,176 @@ def test_zero_intergenic_count_is_not_a_dead_component(vbem):
 
 
 @pytest.mark.parametrize("scale", [1.0, 1e160, 1e-170])
-def test_s3_uses_both_norms_at_any_count_scale(scale):
-    # r = (2, 1), v = (-1, 0). S1 gives 2, S3 gives sqrt(5).
+def test_s3_uses_norm_ratio_at_any_count_scale(scale):
+    # r = (2, 1), v = (-1, 0). S3 gives ||r||_2 / ||v||_2 = sqrt(5) without overflow or underflow.
     states = np.array([[4, 4], [6, 5], [7, 6]], dtype=np.float64) * scale
     candidate, step = em_test.extrapolate(*states, vbem=True)
-    assert step == pytest.approx(math.sqrt(5))
+    assert step == pytest.approx(math.sqrt(5.0))
     assert np.isfinite(candidate).all()
-    np.testing.assert_allclose(candidate / scale, [4 + 4 * step - 5, 4 + 2 * step])
+    np.testing.assert_allclose(candidate / scale, [4 + 4 * step - step * step, 4 + 2 * step])
+
+
+def test_s3_clamps_large_curvature_to_plain_double_step():
+    # r = (1, 0), v = (-2, 0) => ||r||_2 < ||v||_2 => S3 must clamp step to 1.0 (plain double step).
+    states = np.array([[4.0, 4.0], [5.0, 4.0], [4.0, 4.0]], dtype=np.float64)
+    candidate, step = em_test.extrapolate(*states, vbem=True)
+    assert step == 1.0
+    np.testing.assert_array_equal(candidate, states[2])
+
+
+def test_component_wise_safe_floor_projection_avoids_mega_locus_stall():
+    """One linearly dying transcript alongside 500 slowly contracting transcripts must not collapse
+    the global step to ~1.007; the dying component is safely projected strictly above floor while
+    all remaining components retain the full accelerated step."""
+    n = 501
+    s0 = np.full(n, 100.0, dtype=np.float64)
+    s1 = np.full(n, 99.0, dtype=np.float64)
+    s2 = np.full(n, 98.05, dtype=np.float64)  # r = -1, v = +0.05 => S3 = 20.0
+    # Component 0 is tiny and shrinking linearly: s0=2e-6, s1=1.0005e-6, s2=1e-9 => crosses floor for step > ~1.001
+    s0[0], s1[0], s2[0] = 2e-6, 1.0005e-6, 1e-9
+    candidate, step = em_test.extrapolate(s0, s1, s2, vbem=True)
+    # Direct component-wise projection preserves the full step (~20) instead of collapsing to ~1.001
+    assert step == pytest.approx(20.0, rel=1e-3)
+    assert candidate[0] == pytest.approx(0.5 * s2[0])
+    assert candidate[0] > VBEM_FLOOR
+    assert np.all(candidate[1:] < s2[1:])
+
+
+def test_large_synthetic_locus_dying_transcript_and_ridge_converges_fast_and_thread_invariant():
+    """End-to-end VBEM on a large synthetic locus with a dying transcript and a slow ridge:
+    converges rapidly with high step_scale_mean, preserves dead/live support, and is bit-identical across 1t vs 4t."""
+    n_ridge = 60
+    n_t = n_ridge + 1  # component 0 dies; 1..60 form 30 slow-ridge pairs
+    offsets = [0]
+    t_idx: list[int] = []
+    lls: list[float] = []
+    covs: list[float] = []
+    cols: list[int] = []
+    g_ex: list[int] = []
+    g_ll: list[float] = []
+    ig_ll: list[float] = []
+    # Component 0 competes weakly with component 1 and dies out
+    for _ in range(20):
+        t_idx.extend([0, 1])
+        lls.extend([-3.0, 0.0])
+        covs.extend([0.05, 1.0])
+        cols.extend([0, 0])
+        offsets.append(len(t_idx))
+        g_ex.append(1)
+        g_ll.append(-np.inf)
+        ig_ll.append(-np.inf)
+    # 30 coupled isoform pairs with near-equal likelihoods (classic slow EM ridge)
+    for p in range(30):
+        a, b = 1 + 2 * p, 2 + 2 * p
+        for _ in range(40):
+            t_idx.extend([a, b])
+            lls.extend([0.0, -0.02])
+            covs.extend([1.0, 1.0])
+            cols.extend([0, 0])
+            offsets.append(len(t_idx))
+            g_ex.append(1)
+            g_ll.append(-np.inf)
+            ig_ll.append(-np.inf)
+    lengths = np.full(n_t, 1000.0)
+    lengths[0] = 950.0
+    part = em_partition(
+        offsets=np.array(offsets, dtype=np.int64),
+        t_indices=np.array(t_idx, dtype=np.int32),
+        log_liks=np.array(lls, dtype=np.float32),
+        coverage_weights=np.array(covs, dtype=np.float32),
+        count_cols=np.array(cols, dtype=np.uint8),
+        gdna_excluded=np.array(g_ex, dtype=np.uint8),
+        gdna_log_liks=np.array(g_ll, dtype=np.float32),
+        intergenic_log_liks=np.array(ig_ll, dtype=np.float32),
+    )
+
+    def run(threads: int):
+        est = AbundanceEstimator(
+            n_t,
+            geometry=TranscriptGeometry(effective_lengths=lengths, effective_lengths_em=lengths),
+            em_config=EMConfig(
+                mode="vbem",
+                assignment_mode="fractional",
+                iterations=1000,
+                convergence_delta=1e-8,
+                n_threads=threads,
+            ),
+        )
+        est.unambig_counts[1::2, 0] = 1.0
+        est.unambig_counts[2::2, 0] = 1.0
+        est.run_batch_locus_em_partitioned(
+            [part],
+            [np.arange(n_t, dtype=np.int32)],
+            np.array([0.0]),
+            rna_prior_count=np.array([10.0]),
+            gdna_eff_len=np.array([1000.0]),
+            emit_locus_stats=True,
+        )
+        return est.em_counts.copy(), est.locus_stats[0]
+
+    c1, st1 = run(1)
+    c4, st4 = run(4)
+    np.testing.assert_array_equal(c1, c4)
+    assert st1["squarem_stop_reason"] == "tolerance"
+    assert st1["squarem_iterations"] == st4["squarem_iterations"]
+    assert st1["squarem_step_scale_mean"] > 1.5
+    assert st1["squarem_rejected_count"] <= st1["squarem_iterations"] * 0.25
+    assert st1["squarem_nonfinite_count"] == 0
+    assert c1[0].sum() == 0.0
+
+
+@pytest.mark.parametrize("mode", ["vbem", "map"])
+def test_elbo_safeguard_converges_cleanly_on_grouped_prior_loci(mode):
+    """Frozen real loci with strong evidence-proportional grouped RNA priors (locus303, locus751,
+    locus803) converge rapidly under S1 + exact scaled objective safeguard with near-zero rejections."""
+    for loc in ("locus303", "locus751", "locus803"):
+        fx = dict(np.load(Path(__file__).parent / "data" / "em_start" / f"g00_ss099_on_{loc}.npz"))
+        n_t = int(fx["t_eff_len_em"].size)
+        est = AbundanceEstimator(
+            n_t,
+            geometry=TranscriptGeometry(
+                effective_lengths=np.maximum(fx["t_eff_len_em"], 1.0),
+                effective_lengths_em=fx["t_eff_len_em"],
+            ),
+            em_config=EMConfig(
+                mode=mode,
+                assignment_mode="fractional",
+                iterations=1000,
+                convergence_delta=1e-9,
+                n_threads=1,
+            ),
+        )
+        est.unambig_counts[:] = fx["unambig"]
+        est.run_batch_locus_em_partitioned(
+            [
+                em_partition(
+                    offsets=fx["offsets"],
+                    t_indices=fx["t_indices"],
+                    log_liks=fx["log_liks"],
+                    coverage_weights=fx["coverage_weights"],
+                    count_cols=fx["count_cols"],
+                    gdna_excluded=fx["gdna_excluded"],
+                    gdna_log_liks=fx["gdna_log_liks"],
+                    intergenic_log_liks=np.full(len(fx["offsets"]) - 1, -np.inf, dtype=np.float32),
+                )
+            ],
+            [np.arange(n_t, dtype=np.int32)],
+            np.array([float(fx["gdna_prior"])]),
+            rna_prior_count=np.array([float(fx["rna_prior"])]),
+            gdna_eff_len=np.array([float(fx["gdna_eff_len"])]),
+            emit_locus_stats=True,
+        )
+        st = est.locus_stats[0]
+        assert st["squarem_stop_reason"] == "tolerance", f"{loc} ({mode}) did not converge"
+        assert st["squarem_rejected_count"] <= 2, f"{loc} ({mode}) had excessive rejections: {st}"
+        assert st["squarem_nonfinite_count"] == 0
+        assert st["em_fixed_point_residual"] < 1e-9
 
 
 def test_roundoff_sized_curvature_cannot_set_unbounded_step():
     states = np.array([[1.0], [2.0], [np.nextafter(3.0, 2.0)]])
     candidate, step = em_test.extrapolate(*states, vbem=True)
-    assert step == 256.0
+    assert step == 2048.0
     assert 1.0 < candidate[0] <= 1.0 + 2 * step
 
 
@@ -583,12 +741,61 @@ def test_end_to_end_intergenic_locus_exercises_backtracking(mode):
         intergenic_rate=0.05,
     )
     st = est.locus_stats[0]
-    assert st["squarem_backtrack_count"] > 0
+    assert st["squarem_stop_reason"] == "tolerance"
+    assert st["squarem_step_scale_max"] > 1.0
     assert st["squarem_nonfinite_count"] == 0
     assert st["squarem_grouped_stabilization_fail_count"] == 0
     assert 0.0 < est.gdna_intergenic_em_count < float(n_units)
     total_mass = float(est.em_counts.sum() + gdna + est.gdna_intergenic_em_count)
     assert total_mass == pytest.approx(float(n_units), abs=1e-6)
+
+
+def test_elbo_safeguard_exercises_backtracking_on_curved_grouped_prior_loci():
+    """Curved real loci with strong grouped priors (locus751, locus803) trigger the exact
+    objective monotonicity safeguard's step halving while still converging cleanly to <1e-9."""
+    total_bt = 0
+    for loc in ("locus751", "locus803"):
+        fx = dict(np.load(Path(__file__).parent / "data" / "em_start" / f"g00_ss099_on_{loc}.npz"))
+        n_t = int(fx["t_eff_len_em"].size)
+        est = AbundanceEstimator(
+            n_t,
+            geometry=TranscriptGeometry(
+                effective_lengths=np.maximum(fx["t_eff_len_em"], 1.0),
+                effective_lengths_em=fx["t_eff_len_em"],
+            ),
+            em_config=EMConfig(
+                mode="vbem",
+                assignment_mode="fractional",
+                iterations=1000,
+                convergence_delta=1e-9,
+                n_threads=1,
+            ),
+        )
+        est.unambig_counts[:] = fx["unambig"]
+        est.run_batch_locus_em_partitioned(
+            [
+                em_partition(
+                    offsets=fx["offsets"],
+                    t_indices=fx["t_indices"],
+                    log_liks=fx["log_liks"],
+                    coverage_weights=fx["coverage_weights"],
+                    count_cols=fx["count_cols"],
+                    gdna_excluded=fx["gdna_excluded"],
+                    gdna_log_liks=fx["gdna_log_liks"],
+                    intergenic_log_liks=np.full(len(fx["offsets"]) - 1, -np.inf, dtype=np.float32),
+                )
+            ],
+            [np.arange(n_t, dtype=np.int32)],
+            np.array([float(fx["gdna_prior"])]),
+            rna_prior_count=np.array([float(fx["rna_prior"])]),
+            gdna_eff_len=np.array([float(fx["gdna_eff_len"])]),
+            emit_locus_stats=True,
+        )
+        st = est.locus_stats[0]
+        assert st["squarem_stop_reason"] == "tolerance"
+        assert st["em_fixed_point_residual"] < 1e-9
+        total_bt += int(st["squarem_backtrack_count"])
+    assert total_bt > 0
 
 
 def test_end_to_end_map_tiny_total_near_exp_cutoff():

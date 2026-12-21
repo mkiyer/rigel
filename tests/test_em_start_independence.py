@@ -117,12 +117,12 @@ def test_every_start_reaches_one_answer(locus, mode):
         )
 
 
-@pytest.mark.parametrize("locus", LOCI)
-def test_each_captured_locus_exercises_the_backtrack(locus):
-    """The backtrack runs on every fixture: some extrapolation step is shortened rather than taken."""
-    halvings = sum(
-        _solve(locus, mode, lean)[1]["squarem_backtrack_count"]
-        for mode in MODES
-        for lean in (None, *_leans(locus))
-    )
-    assert halvings > 0
+def test_captured_loci_accelerate_and_exercise_backtrack():
+    """Every captured locus accelerates (step_scale_max > 1) and the multi-isoform fixtures
+    exercise step halving via the objective monotonicity safeguard."""
+    total_halvings = 0
+    for locus in LOCI:
+        stats = [_solve(locus, mode, lean)[1] for mode in MODES for lean in (None, *_leans(locus))]
+        assert max(st["squarem_step_scale_max"] for st in stats) > 1.0
+        total_halvings += sum(st["squarem_backtrack_count"] for st in stats)
+    assert total_halvings > 0

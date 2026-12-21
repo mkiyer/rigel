@@ -219,9 +219,12 @@ inline __attribute__((always_inline))
 #else
 inline
 #endif
-void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col_sums, EStepScratch& scratch) {
+void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col_sums, EStepScratch& scratch,
+                  double* out_lse = nullptr, double* out_emitted = nullptr) {
     static_assert(W == 1 || !RIGEL_HAS_NEON, "NEON builds run the E-step's NEON code, at W = 1");
     const int k = ec.k;
+    if (out_lse) *out_lse = 0.0;
+    if (out_emitted) *out_emitted = 0.0;
     if (k <= 0) return;
     if (ec.n <= 0) {
         std::fill(col_sums, col_sums + k, 0.0);
@@ -238,6 +241,16 @@ void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col
         sum[j] = 0.0;
         carry[j] = 0.0;
     }
+    const bool track_lse = out_lse != nullptr;
+    double lse_sum = 0.0, lse_carry = 0.0, emitted_sum = 0.0;
+    const auto add_lse = [&](double units, double mx, double rsum) {
+        if (!track_lse) return;
+        const double ly = units * (mx + std::log(rsum)) - lse_carry;
+        const double lt = lse_sum + ly;
+        lse_carry = (lt - lse_sum) - ly;
+        lse_sum = lt;
+        emitted_sum += units;
+    };
     // row i's Kahan step into every column
     const auto kahan = [&](const double* row, double scale) {
         int j = 0;
@@ -272,8 +285,11 @@ void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col
             }
             if (!std::isfinite(max_val)) continue;
             const double row_sum = exp_shifted_sum(row, k, max_val);
-            if (row_sum > 0.0 && std::isfinite(row_sum))
-                kahan(row, ec.row_units[static_cast<size_t>(i)] / row_sum);
+            if (row_sum > 0.0 && std::isfinite(row_sum)) {
+                const double units = ec.row_units[static_cast<size_t>(i)];
+                add_lse(units, max_val, row_sum);
+                kahan(row, units / row_sum);
+            }
         }
     } else {
 #if !RIGEL_HAS_NEON
@@ -323,21 +339,27 @@ void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col
                 for (int r = 0; r < R; ++r) row_sum[r] += in[r][j];
             for (int r = 0; r < nr; ++r) {
                 if (!std::isfinite(max_val[r])) continue;
-                if (row_sum[r] > 0.0 && std::isfinite(row_sum[r]))
-                    kahan(rows[r], ec.row_units[static_cast<size_t>(i0 + r)] / row_sum[r]);
+                if (row_sum[r] > 0.0 && std::isfinite(row_sum[r])) {
+                    const double units = ec.row_units[static_cast<size_t>(i0 + r)];
+                    add_lse(units, max_val[r], row_sum[r]);
+                    kahan(rows[r], units / row_sum[r]);
+                }
             }
         }
 #endif
     }
     for (int j = 0; j < k; ++j) col_sums[j] = sum[j];
+    if (out_lse) *out_lse = lse_sum;
+    if (out_emitted) *out_emitted = emitted_sum;
 }
 
 #if !RIGEL_HAS_NEON && defined(__x86_64__) && !defined(__AVX2__)
 // AVX2's four lanes where the processor has them (a portable build is compiled for SSE2's two): the same arithmetic,
 // so the same bits.
 __attribute__((target("avx2"))) inline void em_step_rows_avx2(const EmEquivClass& ec, const double* log_weights,
-                                                              double* col_sums, EStepScratch& scratch) {
-    em_step_rows<4>(ec, log_weights, col_sums, scratch);
+                                                              double* col_sums, EStepScratch& scratch,
+                                                              double* out_lse = nullptr, double* out_emitted = nullptr) {
+    em_step_rows<4>(ec, log_weights, col_sums, scratch, out_lse, out_emitted);
 }
 inline bool estep_has_avx2() {
     static const bool has = __builtin_cpu_supports("avx2");
@@ -347,16 +369,16 @@ inline bool estep_has_avx2() {
 
 // One class's column sums at the widest lanes the processor has.
 inline void em_step_kernel(const EmEquivClass& ec, const double* log_weights, double* col_sums,
-                           EStepScratch& scratch) {
+                           EStepScratch& scratch, double* out_lse = nullptr, double* out_emitted = nullptr) {
 #if RIGEL_HAS_NEON
-    em_step_rows<1>(ec, log_weights, col_sums, scratch);
+    em_step_rows<1>(ec, log_weights, col_sums, scratch, out_lse, out_emitted);
 #elif defined(__AVX2__)
-    em_step_rows<4>(ec, log_weights, col_sums, scratch);
+    em_step_rows<4>(ec, log_weights, col_sums, scratch, out_lse, out_emitted);
 #elif defined(__x86_64__)
-    if (estep_has_avx2()) em_step_rows_avx2(ec, log_weights, col_sums, scratch);
-    else em_step_rows<2>(ec, log_weights, col_sums, scratch);
+    if (estep_has_avx2()) em_step_rows_avx2(ec, log_weights, col_sums, scratch, out_lse, out_emitted);
+    else em_step_rows<2>(ec, log_weights, col_sums, scratch, out_lse, out_emitted);
 #else
-    em_step_rows<2>(ec, log_weights, col_sums, scratch);
+    em_step_rows<2>(ec, log_weights, col_sums, scratch, out_lse, out_emitted);
 #endif
 }
 
@@ -374,6 +396,8 @@ public:
         const size_t n_ec = ec_data.size();
         for (size_t i = 0; i < n_ec; ++i) slot_[i + 1] = slot_[i] + static_cast<size_t>(ec_data[i].k);
         sums_.resize(slot_[n_ec]);
+        class_lse_.resize(n_ec, 0.0);
+        class_emitted_.resize(n_ec, 0.0);
         int k_max = 0;
         for (const auto& ec : ec_data) k_max = std::max(k_max, ec.k);
         scratch_.assign(static_cast<size_t>(pool_ ? pool_->n_threads() : 1), EStepScratch(k_max));
@@ -384,10 +408,16 @@ public:
     }
 
     // Adds the posteriors' column sums into em_totals [n_components], zeroed by the caller.
-    void run(const double* log_weights, double* em_totals) {
+    // When compute_lse is true, also returns the exact canonical-order log-sum-exp total across all
+    // equivalence classes (and writes emitted unit count to out_emitted if non-null), bit-identical
+    // across thread counts.
+    double run(const double* log_weights, double* em_totals, bool compute_lse = false,
+               double* out_emitted = nullptr) {
         const size_t n_ec = ec_data_.size();
         auto run_class = [&](size_t i, int tid) {
-            em_step_kernel(ec_data_[i], log_weights, sums_.data() + slot_[i], scratch_[static_cast<size_t>(tid)]);
+            em_step_kernel(ec_data_[i], log_weights, sums_.data() + slot_[i], scratch_[static_cast<size_t>(tid)],
+                           compute_lse ? &class_lse_[i] : nullptr,
+                           compute_lse ? &class_emitted_[i] : nullptr);
         };
         auto add_class = [&](size_t i) {
             const int32_t* cidx = ec_data_[i].comp_idx.data();
@@ -419,6 +449,20 @@ public:
                 add_class(i);
             }
         }
+        if (!compute_lse) {
+            if (out_emitted) *out_emitted = 0.0;
+            return 0.0;
+        }
+        double total_lse = 0.0, lse_carry = 0.0, total_emitted = 0.0;
+        for (size_t i = 0; i < n_ec; ++i) {
+            const double ly = class_lse_[i] - lse_carry;
+            const double lt = total_lse + ly;
+            lse_carry = (lt - total_lse) - ly;
+            total_lse = lt;
+            total_emitted += class_emitted_[i];
+        }
+        if (out_emitted) *out_emitted = total_emitted;
+        return total_lse;
     }
 
 private:
@@ -481,6 +525,7 @@ private:
     std::vector<int> comp_start_;
     std::vector<size_t> slot_;   // [n_ec + 1]: class i's k sums are sums_[slot_[i], slot_[i + 1])
     std::vector<double> sums_;
+    std::vector<double> class_lse_, class_emitted_;
     std::vector<EStepScratch> scratch_;   // one per thread
     // threaded only: thread t runs thread_classes_[thread_start_[t], thread_start_[t + 1])
     std::vector<size_t> thread_start_;

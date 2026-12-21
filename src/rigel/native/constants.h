@@ -117,9 +117,16 @@ static constexpr int SQUAREM_BUDGET_DIVISOR = 3;
 // A SQUAREM step that would leave a component below the floor shrinks its excess over 1 by this factor and is tried
 // again: it halves.
 static constexpr double SQUAREM_BACKTRACK_SHRINK = 0.5;
-// Bound the quadratic multiplier by 2^16 while retaining jumps above 100
-// on slow, well-resolved modes. Feasibility and residual checks still apply.
-static constexpr double SQUAREM_MAX_STEP = 256.0;
+// Bound the quadratic multiplier safely against roundoff-sized curvature while
+// retaining large steps (~1000-2000) needed on flat, well-resolved ridges.
+// Feasibility and exact objective monotonicity safeguards still apply.
+static constexpr double SQUAREM_MAX_STEP = 2048.0;
+// Maximum global halvings for live-component floor violations before switching to component-wise safe floor projection.
+// Zero applies component-wise safe floor projection directly so a single dying transcript in a mega-locus never
+// collapses the global step for all surviving components; exact objective monotonicity still safeguards every step.
+static constexpr int SQUAREM_MAX_FLOOR_BACKTRACKS = 0;
+// Maximum halvings attempted when an extrapolated proposal decreases the variational/MAP objective.
+static constexpr int SQUAREM_MAX_ELBO_BACKTRACKS = 4;
 // VBEM's digamma shifts x up by ψ(x) = ψ(x + 1) − 1/x until x reaches this, where its asymptotic series is accurate.
 static constexpr double DIGAMMA_SERIES_FROM = 6.0;
 // The E-step's lane kernel exponentiates this many rows of a class, then adds their sums side by side: each sum is a

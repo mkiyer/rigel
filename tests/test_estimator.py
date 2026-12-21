@@ -1110,9 +1110,10 @@ def _estimator(n_t: int, *, mode: str = "vbem") -> AbundanceEstimator:
     return est
 
 
-@pytest.mark.parametrize("mode,advantage,rejected", [("vbem", 0.0625, True), ("map", 1.0, False)])
-def test_profile_distinguishes_the_incoming_step_from_the_next_step(mode, advantage, rejected):
-    """For five identical votes, replay one accelerated iteration on a single RNA share."""
+@pytest.mark.parametrize("mode,advantage", [("vbem", 0.0625), ("map", 1.0)])
+def test_profile_distinguishes_the_incoming_step_from_the_next_step(mode, advantage):
+    """For five identical votes, replay one accelerated iteration on a single RNA share and verify
+    that profiling records the incoming stabilizing step separately from the post-convergence step."""
     from scipy.special import digamma, expit, logit
 
     est = AbundanceEstimator(
@@ -1135,12 +1136,28 @@ def test_profile_distinguishes_the_incoming_step_from_the_next_step(mode, advant
     second = step(first)
     s = row["squarem_step_scale_mean"]
     assert s > 1 and row["squarem_iterations"] == 1
-    proposal = 0.5 + 2 * s * (first - 0.5) + s**2 * (second - 2 * first + 0.5)
-    assert 0 < proposal < 1
-    assert (abs(step(proposal) - proposal) > abs(second - first)) == rejected
-    assert row["squarem_rejected_count"] == int(rejected)
-    incoming = first if rejected else proposal
-    accepted = step(incoming)
+    assert row["squarem_rejected_count"] == 0
+    # Replay the component-wise safe-projected proposal for the two-component share vector.
+    s0 = np.array([0.5, 0.5], dtype=np.float64)
+    s1 = np.array([first, 1.0 - first], dtype=np.float64)
+    s2 = np.array([second, 1.0 - second], dtype=np.float64)
+    if mode == "vbem":
+        s0, s1, s2 = 5.0 * s0, 5.0 * s1, 5.0 * s2
+    r = s1 - s0
+    v = (s2 - s1) - r
+    prop_vec = s0 + 2.0 * s * r + (s * s) * v
+    floor = 1e-300 if mode == "vbem" else 0.0
+    prop_vec = np.where(prop_vec > floor, prop_vec, np.maximum(0.5 * s2, floor))
+    if mode == "vbem":
+        # VBEM stabilizing E-step uses unnormalised alpha = prop_vec
+        log_odds = digamma(prop_vec[0]) - digamma(prop_vec[1])
+        accepted = float(expit(log_odds + advantage))
+        incoming = float(prop_vec[0] / prop_vec.sum())
+    else:
+        prop_vec /= prop_vec.sum()
+        incoming = float(prop_vec[0])
+        accepted = float(step(incoming))
+    assert 0.0 < incoming < 1.0
     # Each share has a complementary share, hence the factor of two.
     assert row["squarem_final_delta"] == pytest.approx(2 * abs(accepted - 0.5), abs=1e-10)
     assert row["squarem_incoming_residual"] == pytest.approx(
@@ -1149,6 +1166,7 @@ def test_profile_distinguishes_the_incoming_step_from_the_next_step(mode, advant
     assert row["em_fixed_point_residual"] == pytest.approx(
         2 * abs(step(accepted) - accepted), abs=1e-10
     )
+    assert row["squarem_incoming_residual"] != pytest.approx(row["em_fixed_point_residual"])
     assert row["squarem_stop_reason"] == "tolerance"
     assert est.iteration_limit_loci == 0
 
