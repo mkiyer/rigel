@@ -139,6 +139,7 @@ def solve_chain(
     atom: np.ndarray | None = None,
     atom_out: np.ndarray | None = None,
     tilt_cache=None,
+    sj_flux: np.ndarray | None = None,
 ) -> RegionBelief:
     """One forward-backward sweep over the chain; returns the resolved :class:`RegionBelief`.
 
@@ -232,6 +233,8 @@ def solve_chain(
         out_atom=atom_out,
         diagnostics=buffers,
         tilt_cache=tilt_cache,
+        gdna_exon=_landscape_curve(getattr(gdna_prior, "exon_arm", None)),
+        sj_flux=None if sj_flux is None else np.ascontiguousarray(sj_flux, np.float64),
         n_threads=int(n_threads),
     )
     if tilt_cache is not None:

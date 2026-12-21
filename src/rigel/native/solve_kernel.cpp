@@ -212,6 +212,37 @@ double intron_row(const Background& bg, double count, double eff, const double* 
     return need_endpoint ? mixture(log_negbinom(count, mu, bg.size)) - m : 0.0;
 }
 
+// One exonic slot's spliced-flux upper-bound row over the λ lattice: given observed outer-junction spliced count
+// W_J >= 0, expected spliced count at 100% mature RNA `scale = (n_u / eff_rna) * A_J > 0`, and capture-invariant
+// gene nascent-to-gDNA ratio `r_nasc >= 0`, the implied expected mature spliced count at gDNA share f_g is
+//   mu(f_g) = max(0, (1 - f_g) - r_nasc * f_g) * scale.
+// Penalizes only excess predicted mature RNA (mu > W_J) under compound Negative Binomial overdispersion
+// s_eff = (s_0 * n_u) / (s_0 + n_u) (s_0 = 2.0) mixed with departure floor eps_sj = 0.03 (~3% unspliced /
+// retained-intron / alternative-UTR rate, bounding the penalty at -3.51 nats so it never overrides strong
+// landscape or strand evidence on highly expressed exons). Equals 0 whenever mu <= W_J, including at f_g = 1.
+constexpr double SJ_FLUX_BASE_SIZE = 5.0;
+constexpr double SJ_FLUX_DEPARTURE = 1.5e-2;
+
+void sj_flux_row(double w_j, double scale, double r_nasc, double n_u, const double* lam, int K, double* out) {
+    const double s_eff = (SJ_FLUX_BASE_SIZE * n_u) / (SJ_FLUX_BASE_SIZE + n_u);
+    const double ll_peak = w_j > 0.0 ? log_negbinom(w_j, w_j, s_eff) : 0.0;
+    const double log_stay = std::log1p(-SJ_FLUX_DEPARTURE);
+    const double log_dep = std::log(SJ_FLUX_DEPARTURE);
+    for (int k = 0; k < K; ++k) {
+        const double fg = P::sigmoid(lam[k]);
+        const double mature = std::max(0.0, (1.0 - fg) - r_nasc * fg);
+        const double mu = mature * scale;
+        if (!(mu > w_j)) {
+            out[k] = 0.0;
+        } else {
+            const double ll_rel = log_negbinom(w_j, mu, s_eff) - ll_peak;
+            const double a = log_stay + ll_rel;
+            const double hi = std::max(a, log_dep);
+            out[k] = hi + std::log(std::exp(a - hi) + std::exp(log_dep - hi));
+        }
+    }
+}
+
 
 // ---- the block pipeline ----
 
@@ -235,6 +266,8 @@ struct Sweep {  // the whole chain and the call's settings, read-only
     const P::Grid* grid;
     bool want_capture;
     const Background* background;  // the intergenic background's law, or nullptr: no intron abundance rows
+    // Per-slot spliced-flux upper-bound parameters (n, 4): [W_J, scale, r_nasc, silent_anchor], or nullptr.
+    const double* sj_flux = nullptr;
     // The no-RNA atom per slot, its log prior odds (-inf: the slot has none), or nullptr: no slot has one. Only the
     // final solve reads it; the self-solve and the messages are the same with and without.
     const double* atom = nullptr;
@@ -269,6 +302,9 @@ struct Arena {
     std::vector<double> intron;               // the block's intron abundance rows, (n, K)
     std::vector<double> intron_at_one;        // the corresponding endpoint, f_g = 1
     std::vector<const double*> intron_ptr;    // each slot's row, or nullptr
+    std::vector<double> sj;                   // the block's spliced-flux upper-bound rows, (n, K)
+    std::vector<const double*> sj_ptr;        // each slot's spliced-flux row, or nullptr
+    std::vector<uint8_t> sj_anchor;           // whether slot's spliced-flux row acts as a silent-exon anchor
     BuilderTables builders;
     ReceivedStore received[2];
     CubeStore cube;
@@ -282,11 +318,13 @@ struct Arena {
         for (auto* v : {&left, &right, &seq_f, &seq_b}) grow(*v, n);
         for (auto* v : {&fg_loc, &tau_lam}) grow(*v, n);
         grow(rows, static_cast<size_t>(n) * K);
-        for (auto* v : {&solvable, &has_own, &own_ev, &held, &empty_g, &empty_r}) grow(*v, n);
+        for (auto* v : {&solvable, &has_own, &own_ev, &held, &empty_g, &empty_r, &sj_anchor}) grow(*v, n);
         grow(row_ptr, n);
         grow(intron, static_cast<size_t>(n) * K);
         grow(intron_ptr, n);
         grow(intron_at_one, n);
+        grow(sj, static_cast<size_t>(n) * K);
+        grow(sj_ptr, n);
     }
 };
 
@@ -314,10 +352,43 @@ void link_block(const Sweep& W, const Block& b, Arena& A) {
 // Slot i's inputs to ψ, with the delivered composition and RNA level rows (or none).
 P::SlotInputs slot_inputs(const Sweep& W, const Block& b, const Arena& A, int i, const double* row_prior,
                           const P::Delivered* delivered) {
-    const bool built = W.grid->arm->built();  // the fitted gDNA arm
-    return P::SlotInputs{b.obs.cnt[2 * i], b.obs.cnt[2 * i + 1], b.obs.fp[i], b.obs.fn[i], built,
-                         built ? P::Arm::shift_of(A.sums.n_u[i], b.obs.a_g[i]) : 0.0, row_prior, delivered,
-                         A.intron_ptr[i]};
+    bool use_exon = false;
+    if (W.grid->arm_exon != nullptr && W.grid->arm_exon->built()) {
+        if (!b.obs.is_bnd[i]) {
+            use_exon = b.obs.is_exon[i];
+        } else {
+            const int64_t gl = W.left[b.start + i], gr = W.right[b.start + i];
+            use_exon = (gl >= 0 && W.obs.is_exon[gl]) || (gr >= 0 && W.obs.is_exon[gr]);
+        }
+    }
+    const P::Arm* active = W.grid->active_arm(use_exon);
+    const bool built = active != nullptr && active->built();
+    P::SlotInputs in{b.obs.cnt[2 * i], b.obs.cnt[2 * i + 1], b.obs.fp[i], b.obs.fn[i], built,
+                     built ? P::Arm::shift_of(A.sums.n_u[i], b.obs.a_g[i]) : 0.0, row_prior, delivered,
+                     A.intron_ptr[i]};
+    in.use_exon_arm = use_exon;
+    in.sj_row = A.sj_ptr[i];
+    in.sj_at_one = 0.0;
+    return in;
+}
+
+// Each exonic slot's spliced-flux upper-bound row on the λ grid, from `W.sj_flux` ([W_J, scale, r_nasc, anchor]).
+void sj_rows(const Sweep& W, const Block& b, Arena& A) {
+    const int K = W.K;
+    for (int i = 0; i < b.n; ++i) {
+        A.sj_ptr[i] = nullptr;
+        A.sj_anchor[i] = 0;
+        if (!W.sj_flux || !(A.sums.n_u[i] > 0.0) || !(b.obs.fp[i] || b.obs.fn[i])) continue;
+        const double* p = W.sj_flux + static_cast<size_t>(b.start + i) * 4;
+        const double w_j = p[0], scale = p[1], r_nasc = p[2], anchor = p[3];
+        if (!(scale > 0.0)) continue;
+        double* dest = A.sj.data() + static_cast<size_t>(i) * K;
+        sj_flux_row(w_j, scale, r_nasc, A.sums.n_u[i], W.lam, K, dest);
+        if (!is_flat(dest, K)) {
+            A.sj_ptr[i] = dest;
+            A.sj_anchor[i] = anchor > 0.0 ? 1 : 0;
+        }
+    }
 }
 
 // Each intron's abundance row on the grid: a non-exon region that admits a strand, read against the background. No
@@ -363,7 +434,10 @@ void own_evidence(const Sweep& W, const Block& b, Arena& A) {
             strand_evidence(b.obs.cnt[2 * i], b.obs.cnt[2 * i + 1], A.fg_loc[i], W.kappa, W.disc);
         const double tau_strand = single ? i_strand : 0.0;
         const double tau_row = A.intron_ptr[i] != nullptr ? row_precision(A.intron_ptr[i], W.lam, W.K) : 0.0;
-        const double tau = tau_strand + tau_row;
+        const double tau_sj = (A.sj_anchor[i] && A.sj_ptr[i] != nullptr)
+                                  ? row_precision(A.sj_ptr[i], W.lam, W.K)
+                                  : 0.0;
+        const double tau = tau_strand + tau_row + tau_sj;
         A.tau_lam[i] = tau;
         as_bool(A.has_own)[i] = tau_strand > rigel::OWN_EVIDENCE_EPS;
         as_bool(A.own_ev)[i] = tau > rigel::OWN_EVIDENCE_EPS;
@@ -436,7 +510,8 @@ std::pair<bool, int> message_layer(const Sweep& W, const Block& b, Arena& A) {
     CubeOut cube = A.cube.out(n, K);
     const auto delivered = solve_block(W.lam, K, n, R, G, rna, b.obs.fp, b.obs.fn, A.rows.data(), cube, S, A.bound,
                                        A.row);
-    for (int i = 0; i < n; ++i) as_bool(A.held)[i] = R[0].has_composition[i] || R[1].has_composition[i];
+    for (int i = 0; i < n; ++i)
+        as_bool(A.held)[i] = R[0].has_true_composition[i] || R[1].has_true_composition[i];
     return delivered;
 }
 
@@ -517,6 +592,7 @@ void solve_one_block(const Sweep& W, int64_t start, int64_t stop, int64_t end, O
     A.size(b.n, K);
     link_block(W, b, A);
     intron_rows(W, b, A);
+    sj_rows(W, b, A);
     self_solve(W, b, A);
     own_evidence(W, b, A);
     bool has_rows = false;
@@ -564,6 +640,7 @@ nb::list received_capture(ReceivedStore (&received)[2], int n_owned, int K) {
         nb::dict side;
         side["has_neighbour"] = bool_ndarray(std::move(rc.has_neighbour));
         side["has_composition"] = bool_ndarray(std::move(rc.has_composition));
+        side["has_true_composition"] = bool_ndarray(std::move(rc.has_true_composition));
         side["composition"] = vec_to_ndarray(std::move(rc.composition), {static_cast<size_t>(n_owned), static_cast<size_t>(K)});
         side["level_gdna"] = lane_capture(std::move(rc.lanes[0]), n_owned, K);
         side["level_rna_pos"] = lane_capture(std::move(rc.lanes[1]), n_owned, K);
@@ -637,7 +714,7 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
                       nb::object gdna,
                       nb::object background, Vec out_fpos, Vec out_fneg, Vec out_fg, Vec out_var, BoolVec out_has_composition,
                       nb::object atom, nb::object out_atom, nb::object diagnostics, int n_threads,
-                      nb::object kept) {
+                      nb::object kept, nb::object gdna_exon, nb::object sj_flux) {
     const int64_t n = static_cast<int64_t>(free_pos.shape(0));
     check_grid(lam, "solve_blocks");
     check_solver_spacing(lam, "solve_blocks");
@@ -724,6 +801,18 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
         curve.log_rho = arm[0].data(); curve.logP = arm[1].data();
         curve.G = static_cast<int>(arm[0].shape(0));
     }
+    P::Arm curve_exon;  // optional stratified captured-exon gDNA arm, or none
+    const std::vector<Vec> arm_ex = arm_tuple(gdna_exon, 2, "solve_blocks");
+    if (!arm_ex.empty()) {
+        curve_exon.log_rho = arm_ex[0].data(); curve_exon.logP = arm_ex[1].data();
+        curve_exon.G = static_cast<int>(arm_ex[0].shape(0));
+    }
+    Mat sj_flux_arr;
+    if (!sj_flux.is_none()) {
+        sj_flux_arr = exact<Mat>(sj_flux);
+        if (static_cast<int64_t>(sj_flux_arr.shape(0)) != n || sj_flux_arr.shape(1) != 4)
+            throw std::invalid_argument("solve_blocks: sj_flux must have shape (n, 4)");
+    }
     Background bg{};  // the intergenic background's law, or none
     const Background* bg_ptr = nullptr;
     if (!background.is_none()) {
@@ -774,13 +863,16 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
                    flags, cnt, spliced, sj_count, sj_count_lo, sj_count_hi, route_rate_lo, route_rate_hi,
                    eff_gdna, eff_rna, belief_fpos, belief_fneg, belief_fg, blocks, lam, prior});
     for (const auto& part : arm) buffers.check({part});
-    const P::Grid grid(lam.data(), K, kappa, n_tilt, &curve);
+    for (const auto& part : arm_ex) buffers.check({part});
+    if (sj_flux_arr.is_valid()) buffers.check({sj_flux_arr});
+    const P::Grid grid(lam.data(), K, kappa, n_tilt, &curve, curve_exon.built() ? &curve_exon : nullptr);
     const Sweep W{ChainArrays{is_boundary.data(), is_exon.data(), free_pos.data(), free_neg.data(), exon_pos.data(),
                               exon_neg.data(), terminal.data(), flags.data(), cnt.data(), spliced.data(),
                               sj_count.data(), sj_count_lo.data(), sj_count_hi.data(), route_rate_lo.data(),
                               route_rate_hi.data(), eff_gdna.data(), eff_rna.data()},
                   left.data(), right.data(), Belief{belief_fpos.data(), belief_fneg.data(), belief_fg.data()},
                   kappa, disc, lam.data(), K, policy, rho_gdna, rho_rna, split_live, &grid, want_capture, bg_ptr,
+                  sj_flux_arr.is_valid() ? sj_flux_arr.data() : nullptr,
                   prior.is_valid() ? prior.data() : nullptr, posterior.is_valid() ? posterior.data() : nullptr,
                   kept.is_none() ? nullptr : nb::cast<tilt_cache::TiltCache*>(kept)};
     std::vector<BlockResult> results(B);
@@ -819,6 +911,7 @@ NB_MODULE(_solve_impl, m) {
           nb::arg("out_fneg").noconvert(), nb::arg("out_fg").noconvert(), nb::arg("out_var").noconvert(),
           nb::arg("out_has_composition").noconvert(), nb::arg("atom").none(), nb::arg("out_atom").none(),
           nb::arg("diagnostics").none(), nb::arg("n_threads"), nb::arg("tilt_cache").none() = nb::none(),
+          nb::arg("gdna_exon").none() = nb::none(), nb::arg("sj_flux").none() = nb::none(),
           "Solve every locus block of the chain — the introns' abundance rows, the self-solve, the own evidence, the "
           "message layer, the final solve, the write-back, the assertions' counts — on a pool of threads, one block at "
           "a time; the belief and `has_composition` written in place on the owned slots; the counts and the capture "

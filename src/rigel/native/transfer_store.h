@@ -147,18 +147,20 @@ struct ReceivedStore {
         std::vector<uint8_t> present, has_witness;
         std::vector<double> profile, count, opportunity, rna_count, rna_count_var;
     };
-    std::vector<uint8_t> has_neighbour, has_composition;
+    std::vector<uint8_t> has_neighbour, has_composition, has_true_composition;
     std::vector<double> composition;
     Lane lanes[3];
 
     // The table's view over n nodes, its presence bits cleared and its neighbour bits read from nbr (-1: none).
     ReceivedView view(int n, int K, const int64_t* nbr) {
         const size_t nk = static_cast<size_t>(n) * K;
-        grow(has_neighbour, n); grow(has_composition, n); grow(composition, nk);
+        grow(has_neighbour, n); grow(has_composition, n); grow(has_true_composition, n); grow(composition, nk);
         std::fill_n(has_composition.begin(), n, 0);
+        std::fill_n(has_true_composition.begin(), n, 0);
         ReceivedView R;
         R.has_neighbour = as_bool(has_neighbour);
         R.has_composition = as_bool(has_composition);
+        R.has_true_composition = as_bool(has_true_composition);
         R.composition = composition.data();
         R.K = K;
         for (int l = 0; l < 3; ++l) {
@@ -183,6 +185,7 @@ struct ReceivedStore {
         ReceivedStore out;
         out.has_neighbour.assign(has_neighbour.begin(), has_neighbour.begin() + sn);
         out.has_composition.assign(has_composition.begin(), has_composition.begin() + sn);
+        out.has_true_composition.assign(has_true_composition.begin(), has_true_composition.begin() + sn);
         out.composition.assign(nk, 0.0);
         for (size_t i = 0; i < sn; ++i) {
             if (out.has_composition[i]) {

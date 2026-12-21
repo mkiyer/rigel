@@ -44,6 +44,8 @@ class DensityLandscape:
     #: the population's own rendered density on the same grid, without the pseudo-region of ignorance
     #: (:func:`fit_landscape`); ``-inf`` where no kernel puts mass. ψ reads ``logP``.
     logP_free: np.ndarray
+    #: optional stratified captured-exon gDNA arm (fitted only when a bimodal captured gDNA regime is verified)
+    exon_arm: "DensityLandscape | None" = None
 
     def required_logodds_window(self, mass, eff) -> float:
         """The λ bracket this prior's own support demands, derived with no constant.
@@ -69,7 +71,10 @@ class DensityLandscape:
         # f_i is a fraction, so clip into (0, 1): at f_i ≥ 1 the slot imposes nothing (L_i ≤ 0), and the lower clip
         # is a float guard, not a floor on the answer.
         f = np.clip(rho_floor * e[live] / m[live], _EPS, 1.0 - _EPS)
-        return float(max(0.0, np.max(np.log1p(-f) - np.log(f))))
+        req = float(max(0.0, np.max(np.log1p(-f) - np.log(f))))
+        if self.exon_arm is not None:
+            req = max(req, self.exon_arm.required_logodds_window(mass, eff))
+        return req
 
 
 def log_rate_grid(mass: np.ndarray, eff: np.ndarray) -> np.ndarray:

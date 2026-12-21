@@ -61,14 +61,14 @@ from .region_geometry import (
     region_gdna_geometry,
 )
 from .result import CalibrationResult
-from .rna_presence import atom_log_odds, certified, fit_presence, presence_class
+from .rna_presence import atom_log_odds, certified, fit_presence, presence_class, sj_flux_table
 from .signature import RegionType, coarse_type_array
 from .simplex_logodds import logodds_grid
 from .strand_balance import StrandBalance, fit_strand_balance
 from .substrate import CalibrationSubstrate
 from .sweep import chain_boundary_deconv, chain_region_deconv, solve_chain
 from ..config import CONSTANTS
-from ..native import TiltCache
+from ..native import TiltCache, negbin_rows
 from ..types import Strand
 
 if TYPE_CHECKING:
@@ -81,7 +81,89 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _fit_gdna_hyperprior(chain, belief, statics, mass_global, eff_global, *, prev=None):
+def _has_captured_gdna_regime(
+    chain: RegionChain,
+    statics: RegionStatics,
+    message_geometry: RegionGeometry,
+    background: BackgroundLaw,
+) -> bool:
+    """Belief-free check for a bimodal captured gDNA regime above the intergenic background.
+
+    Tests structurally pure ``EXON|INTERGENIC`` G1-locked boundaries (using lock-departure-adjusted
+    counts in ``message_geometry``) against ``background``: requires an informative background with
+    ``size >= 1.0`` and ``kept >= 20`` (ruling out 0% DNA libraries) plus at least 6 ``EXON|INTERGENIC``
+    G1 locks (at least 3 distinct genes, ruling out single-gene focal amplifications) exceeding
+    ``max(3, 5 * mu_bg)`` by > 4 nats under ``BackgroundLaw``.
+    """
+    if (
+        not background.informative
+        or not np.isfinite(background.log_rate)
+        or not np.isfinite(background.size)
+        or background.size < 1.0
+        or background.kept < 20.0
+    ):
+        return False
+    rho_bg = float(np.exp(background.log_rate))
+    if not (rho_bg > 0.0):
+        return False
+    is_bnd = np.asarray(chain.kind) == BOUNDARY
+    locked = is_bnd & ~np.asarray(statics.free_pos, dtype=bool) & ~np.asarray(statics.free_neg, dtype=bool)
+    if not locked.any():
+        return False
+    left = np.asarray(chain.left, np.int64)
+    right = np.asarray(chain.right, np.int64)
+    rtype = np.asarray(statics.region_type)
+    eff = np.asarray(message_geometry.eff_gdna, dtype=np.float64)
+    opp_floor = float(CONSTANTS.calibration.opportunity_floor)
+    b = np.flatnonzero(locked & (eff > opp_floor))
+    if b.size < 6:
+        return False
+    lo = left[b]
+    hi = right[b]
+    valid = (lo >= 0) & (hi >= 0)
+    b = b[valid]
+    if b.size < 6:
+        return False
+    t_lo = rtype[left[b]]
+    t_hi = rtype[right[b]]
+    exon_ig = ((t_lo == RegionType.EXON) & (t_hi == RegionType.INTERGENIC)) | (
+        (t_hi == RegionType.EXON) & (t_lo == RegionType.INTERGENIC)
+    )
+    b = b[exon_ig]
+    if b.size < 6:
+        return False
+    k = np.asarray(message_geometry.unspliced_count, dtype=np.float64)[b].sum(axis=1)
+    e = eff[b]
+    mu = rho_bg * e
+    cand = k >= np.maximum(3.0, 5.0 * mu)
+    if int(cand.sum()) < 6:
+        return False
+    kc = np.ascontiguousarray(k[cand], np.float64)
+    ec = np.ascontiguousarray(e[cand], np.float64)
+    floor = float(CONSTANTS.calibration.rate_log_floor)
+    ll_bg = negbin_rows(kc, ec, max(rho_bg, floor), float(background.size), floor, False, 1)
+    # Saturated NB log-likelihood at mu = k_i via rate = k_i / e_i: evaluate at each k_i with S = 1, rate = k_i.
+    # For NB(k; k, r), log NB(k; k, r) - log NB(k; mu, r) = k*log(k/mu) + (k+r)*log((mu+r)/(k+r)).
+    r = float(background.size)
+    mc = np.maximum(mu[cand], floor)
+    d_ll = kc * np.log(kc / mc) + (kc + r) * np.log((mc + r) / (kc + r))
+    # Verify ll_bg is finite and d_ll > 4.0 nats on >= 6 EXON|INTERGENIC locks.
+    n_elev = int(np.sum(np.isfinite(ll_bg) & (d_ll > 4.0)))
+    return n_elev >= 6
+
+
+def _fit_gdna_hyperprior(
+    chain,
+    belief,
+    statics,
+    mass_global,
+    eff_global,
+    *,
+    prev=None,
+    captured_regime: bool = False,
+    strand_live: bool = True,
+    certified_mask: np.ndarray | None = None,
+):
     """Select the training substrate from the chain and fit the :class:`DensityLandscape` on the deconvolved gDNA.
 
     The landscape is ψ's gDNA arm in the next refit; it changes the prior only, never the messages. Returns ``None``
@@ -130,6 +212,60 @@ def _fit_gdna_hyperprior(chain, belief, statics, mass_global, eff_global, *, pre
     sel &= np.asarray(belief.has_composition, dtype=bool)
     sel &= np.asarray(belief.var_gdna, dtype=np.float64) <= CONSTANTS.landscape.located_var
     sel |= anchor
+    domain = (
+        np.asarray(mass_global, dtype=np.float64)[domain_sel],
+        np.asarray(eff_global, dtype=np.float64)[domain_sel],
+    )
+    if captured_regime:
+        is_exon_slot = slot_type == RegionType.EXON
+        # Only long empty exons (eff >= 200 bp) act as uncaptured-exon anchors for exon_arm;
+        # tiny short exon slivers (e.g. 10-50 bp) frequently draw 0 Poisson reads even when captured.
+        anchor_ex = (
+            isr
+            & (eff_global >= 200.0)
+            & (mass_global <= constants.mass_floor)
+            & is_exon_slot
+        )
+        sel_bg = sel & ~is_exon_slot
+        ex_cand = sel & is_exon_slot
+        # On unstranded captured libraries with a substantial silent-exon pool (>= 50 exons and >= 30% of
+        # exon training substrate), exclude spliced-certified expressed exons from training exon_arm so
+        # expressed exons cannot bias exon_arm, while ensuring a single silent focal-amplification gene on a
+        # small panel cannot hijack exon_arm when few silent exons exist.
+        if (not strand_live) and (certified_mask is not None):
+            ex_uncert = ex_cand & ~np.asarray(certified_mask, dtype=bool)
+            n_unc = int(ex_uncert.sum())
+            if n_unc >= 50 and n_unc >= 0.30 * int(ex_cand.sum()):
+                ex_cand = ex_uncert
+        sel_ex = ex_cand | anchor_ex
+        if int(sel_bg.sum()) >= 2 and int(ex_cand.sum()) >= 10:
+            mass_bg = np.asarray(mass_global, dtype=np.float64)[sel_bg]
+            bg_land = fit_landscape(
+                np.asarray(belief.f_g, dtype=np.float64)[sel_bg] * mass_bg,
+                mass_bg,
+                np.asarray(eff_global, dtype=np.float64)[sel_bg],
+                np.asarray(belief.var_gdna, dtype=np.float64)[sel_bg],
+                anchor=anchor[sel_bg],
+                prev=prev,
+                domain=domain,
+            )
+            mass_ex = np.asarray(mass_global, dtype=np.float64)[sel_ex]
+            ex_prev = (
+                prev.exon_arm
+                if (prev is not None and prev.exon_arm is not None)
+                else bg_land
+            )
+            ex_land = fit_landscape(
+                np.asarray(belief.f_g, dtype=np.float64)[sel_ex] * mass_ex,
+                mass_ex,
+                np.asarray(eff_global, dtype=np.float64)[sel_ex],
+                np.asarray(belief.var_gdna, dtype=np.float64)[sel_ex],
+                anchor=anchor_ex[sel_ex],
+                prev=ex_prev,
+                domain=domain,
+            )
+            if bg_land is not None and ex_land is not None:
+                return replace(bg_land, exon_arm=ex_land)
     mass = np.asarray(mass_global, dtype=np.float64)[sel]
     return fit_landscape(
         np.asarray(belief.f_g, dtype=np.float64)[sel] * mass,
@@ -139,10 +275,7 @@ def _fit_gdna_hyperprior(chain, belief, statics, mass_global, eff_global, *, pre
         anchor=anchor[sel],
         # the previous refit's landscape: the E-step on the location-free kernels (`landscape.estep_kernels`)
         prev=prev,
-        domain=(
-            np.asarray(mass_global, dtype=np.float64)[domain_sel],
-            np.asarray(eff_global, dtype=np.float64)[domain_sel],
-        ),
+        domain=domain,
     )
 
 
@@ -181,6 +314,8 @@ class _SweepInputs:
     eff_global: np.ndarray
     background: BackgroundLaw
     departure: DepartureFit
+    captured_regime: bool = False
+    sj_flux: np.ndarray | None = None
 
 
 def _sweep_inputs(
@@ -219,6 +354,26 @@ def _sweep_inputs(
     departure = _departure(
         chain, statics, geometry, strand, background, config.intron_departure_prior
     )
+    background_final = replace(background, departure=departure.departure)
+    captured_regime = _has_captured_gdna_regime(
+        chain, statics, message_geometry, background_final
+    )
+    if captured_regime:
+        logger.info(
+            "calibration: EXON|INTERGENIC G1 locks verify a captured gDNA regime above the intergenic background; "
+            "stratifying DensityLandscape exon arm"
+        )
+    sj_flux = sj_flux_table(
+        chain,
+        statics,
+        message_geometry,
+        substrate,
+        sj,
+        rna_fl_pmf,
+        background_final,
+        captured_regime=captured_regime,
+        strand_live=strand.live,
+    )
     return _SweepInputs(
         chain=chain,
         statics=statics,
@@ -231,8 +386,10 @@ def _sweep_inputs(
         config=config,
         mass_global=mass_global,
         eff_global=eff_global,
-        background=replace(background, departure=departure.departure),
+        background=background_final,
         departure=departure,
+        captured_regime=captured_regime,
+        sj_flux=sj_flux,
     )
 
 
@@ -445,6 +602,7 @@ def _sweep(
         atom=atom,
         atom_out=atom_out,
         tilt_cache=tilt_cache,
+        sj_flux=s.sj_flux,
     )
 
 
@@ -466,7 +624,14 @@ def _solve_with_no_rna(
     solved = (np.asarray(s.statics.free_pos, bool) | np.asarray(s.statics.free_neg, bool)) & (
         count > 0.0
     )
-    eligible = solved & ~certified(s.chain, s.statics, s.geometry)
+    eligible = solved & ~certified(
+        s.chain,
+        s.statics,
+        s.geometry,
+        sj_flux=s.sj_flux,
+        captured_regime=s.captured_regime,
+        strand_live=s.strand.live,
+    )
     if not eligible.any():
         return _sweep(s, initial, landscape, diagnostics, tilt_cache=tilt_cache)
     log_odds = np.full(int(s.chain.n_slots), np.nan)
@@ -511,6 +676,18 @@ def _solve(s: _SweepInputs, diagnostics: SweepDiagnostics | None):
     Each sweep reads the same initial belief and returns new arrays. Only the answer fills ``diagnostics``."""
     initial = _init_belief(s)
     tilt_cache = TiltCache()
+    cert_mask = (
+        certified(
+            s.chain,
+            s.statics,
+            s.geometry,
+            sj_flux=s.sj_flux,
+            captured_regime=s.captured_regime,
+            strand_live=s.strand.live,
+        )
+        if (s.captured_regime and not s.strand.live)
+        else None
+    )
     landscape: DensityLandscape | None = None
     for it in range(int(s.config.calib_refit_iters)):
         belief = _sweep(s, initial, landscape, None, tilt_cache=tilt_cache)
@@ -521,6 +698,9 @@ def _solve(s: _SweepInputs, diagnostics: SweepDiagnostics | None):
             s.mass_global,
             s.eff_global,
             prev=landscape,
+            captured_regime=s.captured_regime,
+            strand_live=s.strand.live,
+            certified_mask=cert_mask,
         )
         if fitted is None:
             # the belief stands as solved under the previous landscape, so that landscape is the answer's

@@ -826,6 +826,299 @@ def _library_weights(
     return w, vis, rna_share, a_r
 
 
+def _genic_intervals(
+    genic_r: np.ndarray,
+    rid: np.ndarray,
+    lo: np.ndarray,
+    hi: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """Assign each contiguous run of genic regions on the same reference a unique interval id ``[0, n_iv)``,
+    mapping non-genic objects to ``-1``."""
+    n_r = int(genic_r.size)
+    if n_r == 0 or not np.any(genic_r):
+        return (
+            np.full(n_r, -1, dtype=np.int64),
+            np.full(int(lo.size), -1, dtype=np.int64),
+            0,
+        )
+    new_run = genic_r.copy()
+    new_run[1:] &= (~genic_r[:-1]) | (rid[1:] != rid[:-1])
+    iv_r = np.where(genic_r, np.cumsum(new_run, dtype=np.int64) - 1, -1)
+    n_iv = int(iv_r.max()) + 1
+    iv_b = np.where(iv_r[lo] >= 0, iv_r[lo], iv_r[hi])
+    return iv_r, iv_b, n_iv
+
+
+def _focal_outlier_candidates(
+    law: _Law | None,
+    r_h0: float,
+    phi_h0: float,
+    k_rows: np.ndarray,
+    S_rows: np.ndarray,
+    w_rows: np.ndarray,
+    iv_rows: np.ndarray,
+    n_iv: int,
+    passed: bool,
+    n_threads: int,
+    pool: CaptureLawPool | None,
+) -> tuple[list[int], np.ndarray]:
+    """Identify up to two candidate focal-amplification outlier intervals (< 5% of genic objects)
+    that dominate Vuong variance or captured mass, along with per-interval pooled rates."""
+    w_iv = np.bincount(iv_rows, weights=w_rows, minlength=n_iv)
+    k_iv = np.bincount(iv_rows, weights=w_rows * k_rows, minlength=n_iv)
+    S_iv = np.bincount(iv_rows, weights=w_rows * S_rows, minlength=n_iv)
+    rate_iv = np.where(S_iv > 0.0, k_iv / np.maximum(S_iv, _TINY), 0.0)
+    active = w_iv > 0.0
+    if int(active.sum()) < 3:
+        return [], rate_iv
+    W_tot = float(w_iv.sum())
+    if not (W_tot > 0.0):
+        return [], rate_iv
+    w_share = w_iv / W_tot
+    focal = active & (w_share < 0.05)
+    if not np.any(focal):
+        return [], rate_iv
+
+    cands: list[int] = []
+    if law is not None and law.share > float(CONSTANTS.calibration.mass_floor):
+        phi_bg = (1.0 / law.size) if (math.isfinite(law.size) and law.size > 0.0) else 0.0
+        phi_c = max(
+            (1.0 / law.shape) if (math.isfinite(law.shape) and law.shape > 0.0) else 0.0,
+            phi_bg,
+        )
+        cap_rate = law.captured_rate if law.captured_rate is not None else law.rate * law.fold
+        l0 = _log_nb_rows(
+            k_rows, S_rows, r_h0, phi_h0, interp_k=True, n_threads=n_threads, pool=pool
+        )
+        la1 = _log_nb_rows(
+            k_rows, S_rows, law.rate, phi_bg, interp_k=True, n_threads=n_threads, pool=pool
+        )
+        lb1 = _log_nb_rows(
+            k_rows, S_rows, cap_rate, phi_c, interp_k=True, n_threads=n_threads, pool=pool
+        )
+        sh = law.share
+        if sh >= 1.0:
+            l1 = lb1
+            gamma_cap = np.ones_like(l1)
+        else:
+            log_b = math.log(sh) + lb1
+            l1 = np.logaddexp(math.log1p(-sh) + la1, log_b)
+            with np.errstate(under="ignore", over="ignore"):
+                gamma_cap = np.exp(np.clip(log_b - l1, -700.0, 0.0))
+        delta_0 = l1 - l0
+        v2_iv = np.bincount(iv_rows, weights=w_rows * delta_0 * delta_0, minlength=n_iv)
+        v2_tot = float(v2_iv.sum())
+        if v2_tot > _TINY:
+            v2_share = np.where(focal, v2_iv / v2_tot, -1.0)
+            i_v2 = int(np.argmax(v2_share))
+            thr_v2 = 0.20 if passed else 0.10
+            if v2_share[i_v2] > thr_v2:
+                cands.append(i_v2)
+
+        ck_iv = np.bincount(iv_rows, weights=w_rows * gamma_cap * k_rows, minlength=n_iv)
+        ck_tot = float(ck_iv.sum())
+        if ck_tot > _TINY:
+            ck_share = np.where(focal & (rate_iv > 3.0 * law.rate), ck_iv / ck_tot, -1.0)
+            i_ck = int(np.argmax(ck_share))
+            if (
+                ck_share[i_ck] > 0.25
+                and ck_share[i_ck] > 5.0 * w_share[i_ck]
+                and i_ck not in cands
+            ):
+                cands.append(i_ck)
+
+    if not passed:
+        k_tot = float(k_iv.sum())
+        if k_tot > _TINY:
+            k_share = np.where(focal, k_iv / k_tot, -1.0)
+            i_k = int(np.argmax(k_share))
+            if k_share[i_k] > 0.20 and i_k not in cands:
+                cands.append(i_k)
+        # Also test the highest-rate focal interval (>= 10 gDNA reads) when a compact high-rate amplicon
+        # inflates H0 dispersion enough to mask genome-wide capture despite holding < 20% of total gDNA.
+        rate_cand = np.where(focal & (k_iv >= 10.0), rate_iv, -1.0)
+        i_r = int(np.argmax(rate_cand))
+        if rate_cand[i_r] > 0.0 and i_r not in cands:
+            cands.append(i_r)
+    return cands[:3], rate_iv
+
+
+def _shrink_within_gene(
+    law: _Law,
+    c_r: np.ndarray,
+    c_b: np.ndarray,
+    k_read_r: np.ndarray,
+    S_read_r: np.ndarray,
+    obs_r: np.ndarray,
+    vg_r: np.ndarray,
+    resolved: np.ndarray,
+    exon_r: np.ndarray,
+    iv_r: np.ndarray,
+    k_read_b: np.ndarray,
+    S_read_b: np.ndarray,
+    obs_b: np.ndarray,
+    vg_b: np.ndarray,
+    resolved_b: np.ndarray,
+    lo: np.ndarray,
+    hi: np.ndarray,
+    iv_b: np.ndarray,
+    n_iv: int,
+    n_threads: int,
+    pool: CaptureLawPool | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Empirical-Bayes within-gene capture efficiency shrinkage (#132) for resolved low-exposure
+    (``E[gDNA] < 30``) or deconvolution-unlocated (``obs > 0`` and ``var_gdna > located_var``)
+    exons and ``EXON|EXON`` boundaries inside genes with at least one other captured exon.
+
+    Gated by the exact Negative Binomial ``H_cap`` vs ``H_bg`` Bayes factor so true missing-probe
+    exons stay uncaptured while short exon slivers (``B4_capchain_ba``) and RNA-masked exons
+    (``B4_capsjterm_ab``, ``CACNA1I``) stop collapsing ``L_E + L_S -> L_U``.
+    """
+    if n_iv <= 0 or law.share <= 0.0 or not (law.rate > 0.0):
+        return c_r, c_b
+
+    floor = float(CONSTANTS.calibration.rate_log_floor)
+    low_exp_threshold = 30.0
+    phi_bg = (1.0 / law.size) if (math.isfinite(law.size) and law.size > 0.0) else 0.0
+    spread = math.exp(math.sqrt(math.log1p(phi_bg)))
+    phi_c = max(
+        (1.0 / law.shape) if (math.isfinite(law.shape) and law.shape > 0.0) else 0.0,
+        phi_bg,
+    )
+    rho_bg = float(law.rate)
+    cap_rate = law.captured_rate if law.captured_rate is not None else rho_bg * float(law.fold)
+    if not (cap_rate > spread * rho_bg):
+        return c_r, c_b
+
+    # Anchor exons already detected as captured by `_read`.
+    is_cap_ex = exon_r & resolved & (iv_r >= 0) & (c_r > spread)
+    if not np.any(is_cap_ex):
+        return c_r, c_b
+
+    n_cap_iv = np.bincount(iv_r[is_cap_ex], minlength=n_iv).astype(np.float64)
+    k_cap_iv = np.bincount(iv_r[is_cap_ex], weights=k_read_r[is_cap_ex], minlength=n_iv)
+    S_cap_iv = np.bincount(iv_r[is_cap_ex], weights=S_read_r[is_cap_ex], minlength=n_iv)
+    obs_cap_iv = np.bincount(iv_r[is_cap_ex], weights=obs_r[is_cap_ex], minlength=n_iv)
+    tot_rate_iv = np.where(S_cap_iv > 0.0, obs_cap_iv / np.maximum(S_cap_iv, floor), 0.0)
+
+    a_eff = _size_from_phi(phi_c)
+    a_prior = min(a_eff, 50.0) if math.isfinite(a_eff) else 50.0
+    rho_G = (a_prior + k_cap_iv) / np.maximum(a_prior / cap_rate + S_cap_iv, floor)
+    rho_G = np.maximum(rho_G, spread * rho_bg)
+    c_G = np.maximum(rho_G / rho_bg, 1.0)
+
+    # Empirical-Bayes within-gene probe-coverage prior pi_0 estimated from informative exons in captured genes.
+    in_cap_gene = exon_r & resolved & (iv_r >= 0) & (n_cap_iv[np.maximum(iv_r, 0)] > 0.0)
+    mu_cap_r = np.where(iv_r >= 0, rho_G[np.maximum(iv_r, 0)] * S_read_r, 0.0)
+    inf_ex = in_cap_gene & (is_cap_ex | (mu_cap_r >= 3.0))
+    n_inf_iv = np.bincount(iv_r[inf_ex], minlength=n_iv).astype(np.float64)
+    pi_0 = float(np.clip((n_cap_iv.sum() + 1.0) / (n_inf_iv.sum() + 2.0), 0.1, 0.99))
+    prior_conc = 2.0
+
+    def _apply(
+        c_out: np.ndarray,
+        idx: np.ndarray,
+        k_arr: np.ndarray,
+        S_arr: np.ndarray,
+        iv_arr: np.ndarray,
+        pi_arr: np.ndarray,
+    ) -> np.ndarray:
+        if idx.size == 0:
+            return c_out
+        out = c_out.copy()
+        iv_i = iv_arr[idx]
+        k_i = k_arr[idx]
+        S_i = S_arr[idx]
+        rho_i = rho_G[iv_i]
+        c_g_i = c_G[iv_i]
+
+        # Exact Negative Binomial H_cap vs H_bg Bayes factor evaluated at k_i:
+        # missing-probe exons (k_i ~ 0 with moderate/large mu_cap) yield log_bf << 0 -> p_cap <= 0.5 -> c = 1.0,
+        # while short captured exon slivers (mu_cap small) yield log_bf ~ 0 -> p_cap ~ pi_G -> c ~ c_G.
+        ll_cap = _log_nb_rows(
+            k_i,
+            np.maximum(rho_i * S_i, floor),
+            1.0,
+            phi_c,
+            interp_k=False,
+            n_threads=n_threads,
+            pool=pool,
+        )
+        ll_bg = np.maximum(
+            _log_nb_rows(
+                k_i, S_i, rho_bg, phi_bg, interp_k=False, n_threads=n_threads, pool=pool
+            ),
+            _log_nb_rows(
+                k_i, S_i, spread * rho_bg, 0.0, interp_k=False, n_threads=n_threads, pool=pool
+            ),
+        )
+        log_bf = ll_cap - ll_bg
+
+        logit_prior = np.log(pi_arr) - np.log1p(-pi_arr)
+        logits = np.clip(logit_prior + log_bf, -500.0, 500.0)
+        p_cap = 1.0 / (1.0 + np.exp(-logits))
+        # Bayes decision weight w_cap = max(0, 2*p_cap - 1): exactly 0 whenever H_bg beats H_cap
+        # (protecting missing-probe exons from linear 0.1 * 1000x = 100x inflation), and smoothly -> 1 as p_cap -> 1.
+        w_cap = np.maximum(0.0, 2.0 * p_cap - 1.0)
+
+        # Hierarchical within-gene exon shrinkage: once an object passes the H_cap vs H_bg Bayes factor,
+        # its capture efficiency within gene G shares gene G's probe efficiency much more tightly than
+        # genome-wide between-gene dispersion phi_c (a_within >= 100 prevents 2-sigma Poisson noise on
+        # low-exposure exons like B4_capsjterm_ab from distorting L_E + L_S vs L_U).
+        if not math.isfinite(a_eff):
+            c_cap_loc = c_g_i
+        else:
+            a_within = max(a_eff, 100.0)
+            c_cap_loc = (a_within + k_i) / np.maximum(a_within / c_g_i + rho_bg * S_i, floor)
+        c_cap_o = np.maximum(c_cap_loc, 1.0)
+        out[idx] = 1.0 + w_cap * np.maximum(c_cap_o - 1.0, 0.0)
+        return out
+
+    # 1. Exons: leave-one-out counts so only exons with >= 1 OTHER captured exon in the same gene shrink.
+    # For empty exons (obs_r == 0), skip shrinkage whenever the gene's captured-exon total-read rate predicts
+    # >= 3 total fragments (P(0 | captured) < 5%, e.g. uncaptured exons in sparse/junction panels), while still
+    # shrinking ultra-short empty exons (E_tot < 3) so junction-cap pricing stays calibrated.
+    n_cap_other = np.where(iv_r >= 0, n_cap_iv[np.maximum(iv_r, 0)] - is_cap_ex.astype(np.float64), 0.0)
+    n_inf_other = np.where(iv_r >= 0, n_inf_iv[np.maximum(iv_r, 0)] - inf_ex.astype(np.float64), 0.0)
+    e_tot_r = np.where(iv_r >= 0, tot_rate_iv[np.maximum(iv_r, 0)] * S_read_r, 0.0)
+    not_empty_miss_r = (obs_r > 0.0) | (e_tot_r < 3.0)
+    target_r = (
+        exon_r
+        & resolved
+        & not_empty_miss_r
+        & (iv_r >= 0)
+        & (n_cap_other >= 1.0)
+        & (mu_cap_r < low_exp_threshold)
+    )
+    idx_r = np.flatnonzero(target_r)
+    if idx_r.size > 0:
+        pi_r = np.clip(
+            (n_cap_other[idx_r] + prior_conc * pi_0) / (n_inf_other[idx_r] + prior_conc),
+            0.05,
+            0.99,
+        )
+        c_r = _apply(c_r, idx_r, k_read_r, S_read_r, iv_r, pi_r)
+
+    # 2. Internal EXON|EXON boundaries inside captured genes.
+    e_tot_b = np.where(iv_b >= 0, tot_rate_iv[np.maximum(iv_b, 0)] * S_read_b, 0.0)
+    not_empty_miss_b = (obs_b > 0.0) | (e_tot_b < 3.0)
+    ee_b = exon_r[lo] & exon_r[hi] & resolved_b & not_empty_miss_b & (iv_b >= 0)
+    if np.any(ee_b):
+        mu_cap_b = np.where(iv_b >= 0, rho_G[np.maximum(iv_b, 0)] * S_read_b, 0.0)
+        target_b = ee_b & (n_cap_iv[np.maximum(iv_b, 0)] >= 1.0) & (mu_cap_b < low_exp_threshold)
+        idx_b = np.flatnonzero(target_b)
+        if idx_b.size > 0:
+            iv_bi = iv_b[idx_b]
+            pi_b = np.clip(
+                (n_cap_iv[iv_bi] + prior_conc * pi_0) / (n_inf_iv[iv_bi] + prior_conc),
+                0.05,
+                0.99,
+            )
+            c_b = _apply(c_b, idx_b, k_read_b, S_read_b, iv_b, pi_b)
+
+    return c_r, c_b
+
+
 def fit_capture_reading(
     signature: np.ndarray,
     count_region: np.ndarray,
@@ -919,8 +1212,10 @@ def fit_capture_reading(
     k_rows = np.concatenate([k_read_r[live_r], k_read_b[live_b]])
     S_rows = np.concatenate([S_read_r[live_r], S_read_b[live_b]])
     w_rows = np.concatenate([np.ones(int(live_r.sum()), dtype=np.float64), conserved[live_b]])
+    iv_r, iv_b, n_iv = _genic_intervals(genic_r, rid, lo, hi)
+    iv_rows = np.concatenate([iv_r[live_r], iv_b[live_b]])
     keep = w_rows > 0.0
-    k_rows, S_rows, w_rows = k_rows[keep], S_rows[keep], w_rows[keep]
+    k_rows, S_rows, w_rows, iv_rows = k_rows[keep], S_rows[keep], w_rows[keep], iv_rows[keep]
     if (
         k_rows.size < 2
         or float(np.dot(w_rows, k_rows)) < half_fragment
@@ -929,14 +1224,74 @@ def fit_capture_reading(
         return flat("too little genic gDNA to read")
 
     # 1. Fit the 2-NB law and evaluate the library test on exact merged rows, reusing one worker pool.
+    #    If a single focal-amplification outlier interval (< 5% of genic objects) blocks genome-wide capture
+    #    or inflates rho_c (sitting > 4x above the clean captured mode), exclude it and refit (#83/#119).
     k_u, S_u, w_u = _merge_rows(k_rows, S_rows, w_rows)
     with CaptureLawPool(n_threads) as pool:
         law, r_h0, phi_h0 = _fit_law(k_u, S_u, w_u, n_threads=n_threads, pool=pool)
+        passed = (
+            law is not None
+            and law.share > 0.0
+            and _two_regimes(law, r_h0, phi_h0, k_u, S_u, w_u, n_threads, pool=pool)
+        )
+        excluded_ivs: set[int] = set()
+        act_k, act_S, act_w, act_iv = k_rows, S_rows, w_rows, iv_rows
+        for _ in range(3):
+            cands, rate_iv = _focal_outlier_candidates(
+                law, r_h0, phi_h0, act_k, act_S, act_w, act_iv, n_iv, passed, n_threads, pool
+            )
+            if not cands:
+                break
+            replaced = False
+            for bad_iv in cands:
+                if bad_iv in excluded_ivs:
+                    continue
+                m = act_iv != bad_iv
+                if (
+                    int(m.sum()) < 2
+                    or float(np.dot(act_w[m], act_k[m])) < half_fragment
+                    or float(np.dot(act_w[m], act_S[m])) <= opp_floor
+                ):
+                    continue
+                k_u2, S_u2, w_u2 = _merge_rows(act_k[m], act_S[m], act_w[m])
+                law2, r_h0_2, phi_h0_2 = _fit_law(
+                    k_u2, S_u2, w_u2, n_threads=n_threads, pool=pool
+                )
+                passed2 = (
+                    law2 is not None
+                    and law2.share > 0.0
+                    and _two_regimes(law2, r_h0_2, phi_h0_2, k_u2, S_u2, w_u2, n_threads, pool=pool)
+                )
+                if not passed2:
+                    continue
+                assert law2 is not None
+                cap_rate2 = (
+                    law2.captured_rate if law2.captured_rate is not None else law2.rate * law2.fold
+                )
+                # When the full fit failed, accepting a clean refit rescues genome-wide capture blocked by a
+                # focal amplicon. When the full fit already passed, only drop `bad_iv` if it genuinely sits
+                # > 4x above the clean captured mode (protecting sparse panels like `limits_g98_sparse`).
+                if (not passed) or (rate_iv[bad_iv] > 4.0 * cap_rate2):
+                    logger.info(
+                        "calibration: excluded focal outlier genic interval %d (rate %.4g vs captured %.4g) "
+                        "when fitting capture law",
+                        bad_iv,
+                        float(rate_iv[bad_iv]),
+                        float(cap_rate2),
+                    )
+                    excluded_ivs.add(bad_iv)
+                    act_k, act_S, act_w, act_iv = act_k[m], act_S[m], act_w[m], act_iv[m]
+                    law, r_h0, phi_h0, passed = law2, r_h0_2, phi_h0_2, True
+                    replaced = True
+                    break
+            if not replaced:
+                break
+
         if law is None:
             return flat("no background gDNA rate")
         if law.share <= 0.0:
             return flat("no object departs from the background", law)
-        if not _two_regimes(law, r_h0, phi_h0, k_u, S_u, w_u, n_threads, pool=pool):
+        if not passed:
             single = _Law(
                 r_h0, _size_from_phi(phi_h0), 0.0, law.fold, law.shape, law.n_steps, law.converged
             )
@@ -947,9 +1302,32 @@ def fit_capture_reading(
             )
             return flat("no measurable uncaptured background gDNA", no_bg)
 
-        # 2. Evidence-weighted arithmetic object reading
+        # 2. Evidence-weighted arithmetic object reading + within-gene empirical-Bayes shrinkage (#132)
         c_r = _read(law, k_read_r, S_read_r, genic_r, n_threads=n_threads, pool=pool)
         c_b = _read(law, k_read_b, S_read_b, genic_b, n_threads=n_threads, pool=pool)
+        c_r, c_b = _shrink_within_gene(
+            law,
+            c_r,
+            c_b,
+            k_read_r,
+            S_read_r,
+            obs_r,
+            vg_r,
+            resolved,
+            exon_r,
+            iv_r,
+            k_read_b,
+            S_read_b,
+            obs_b,
+            vg_b,
+            resolved_b,
+            lo,
+            hi,
+            iv_b,
+            n_iv,
+            n_threads,
+            pool,
+        )
     if not (np.any(c_r != 1.0) or np.any(c_b != 1.0)):
         return flat("no object departs from the background", law)
 

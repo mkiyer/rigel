@@ -206,7 +206,7 @@ nb::dict transfer_prepare(Vec lam, BoolVec is_boundary, BoolVec is_exon, BoolVec
 
 // A received table's dict (the harness's `Received.arrays()`), as the pass writes it in place.
 struct ReceivedArrays {
-    BoolVec has_nbr, has_comp;
+    BoolVec has_nbr, has_comp, has_true_comp;
     Mat comp;
     struct L { BoolVec present, has_wit; Mat profile; Vec count, opp, rna, rnav; } lanes[3];
     ReceivedView view;
@@ -216,6 +216,10 @@ struct ReceivedArrays {
         comp = exact<Mat>(d["composition"]);
         const char* names[3] = {"level_gdna", "level_rna_pos", "level_rna_neg"};
         view.has_neighbour = has_nbr.data(); view.has_composition = has_comp.data(); view.composition = comp.data();
+        if (d.contains("has_true_composition") && !d["has_true_composition"].is_none()) {
+            has_true_comp = exact<BoolVec>(d["has_true_composition"]);
+            view.has_true_composition = has_true_comp.data();
+        }
         view.K = static_cast<int>(comp.shape(1));
         for (int l = 0; l < 3; ++l) {
             nb::dict ld = nb::cast<nb::dict>(d[names[l]]);

@@ -103,9 +103,24 @@ def _expected_exon_rows(si, ctx, src, lam, strand_of_si=None):
                 n_u[b] > 0 and A_g[b] > 0 and A_r[b] > 0 and A_g[e] > 0 and A_r[e] > 0
             ):
                 continue
-            # First express the intron's density mixture on the boundary's count frame.
+            # First express the intron's density mixture on the boundary's count frame,
+            # applying the density-step blur when densities diverge beyond Poisson noise.
             shift = np.log(A_g[i] / A_r[i]) - np.log(A_g[b] / A_r[b])
             row_b = np.interp(lam + shift, lam, row_i)
+            row_b -= row_b.max()
+            if n_u[i] > 0 and n_u[b] > 0 and A_g[i] > 0 and A_g[b] > 0:
+                lr = (np.log(n_u[b]) - np.log(A_g[b])) - (np.log(n_u[i]) - np.log(A_g[i]))
+                v_ib = max(0.0, lr * lr - (1.0 / n_u[b] + 1.0 / n_u[i]))
+                if v_ib > 0.0:
+                    half_ib = R.blur_radius(v_ib, dlam)
+                    x_ib = np.arange(-half_ib, half_ib + 1) * dlam
+                    k_ib = np.exp(-0.5 * x_ib * x_ib / v_ib)
+                    k_ib /= k_ib.sum()
+                    p_ib = np.convolve(
+                        np.pad(np.exp(row_b), half_ib, mode="edge"), k_ib, mode="valid"
+                    )
+                    row_b = np.log(np.maximum(p_ib, 1e-300))
+                    row_b -= row_b.max()
             s = float((rr_hi if hi else rr_lo)[b])
             n_s = float((sc_hi if hi else sc_lo)[b])
             le = np.log(n_u[b] * sig / A_g[b] * A_g[e]) - np.log(

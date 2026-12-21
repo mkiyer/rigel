@@ -204,14 +204,14 @@ struct FacesOut {  // the composition rules as typed tables over (destination, s
         a_r_b[at] = arb; a_r_x[at] = arx; splice_rate[at] = sr;
     }
 
-    void shared_density(int64_t s, int64_t i, Scratch& S) {
+    void shared_density(int64_t s, int64_t i, Scratch& S, double w = 0.0) {
         // The same density mixture has different count odds on different component opportunities, so the
         // source profile is pulled back at lambda_src(lambda_dst); equal ratios leave it unchanged.
         if (!(c->a_g[s] > 0.0 && c->a_r[s] > 0.0 && c->a_g[i] > 0.0 && c->a_r[i] > 0.0)) return;
         const double shift = std::log(c->a_g[s] / c->a_r[s]) - std::log(c->a_g[i] / c->a_r[i]);
-        if (shift == 0.0) { set(s, i, FORWARD); return; }
+        if (shift == 0.0) { set(s, i, FORWARD, nullptr, nullptr, 0.0, 0.0, 0.0, 0.0, w); return; }
         for (int j = 0; j < c->K; ++j) S.a[j] = c->lam[j] + shift;
-        set(s, i, FORWARD, S.a.data());
+        set(s, i, FORWARD, S.a.data(), nullptr, 0.0, 0.0, 0.0, 0.0, w);
     }
 };
 
@@ -262,7 +262,25 @@ inline void splice_faces(const Chain& c, FacesOut& F, Scratch& S) {
         int64_t e, i;
         c.intron_exon_pair(b, e, i);
         if (e < 0) continue;
-        F.shared_density(i, b, S);
+        // Density-step variance between intron i and boundary b: zero when densities agree within
+        // Poisson counting noise; blurs cross-capture steps when capture lifts b above uncaptured i.
+        // Exception for i -> b only: when intron i has no own strand claim and its background-law
+        // intron_row places its mode at f_g = 1 (zero nascent RNA in i) while d_b >= d_i, capture
+        // cancels identically in f_g(b) = rho_g / (rho_g + rho_nasc) = 1 so i -> b stays unblurred.
+        double v_ib = 0.0;
+        double v_ib_fwd = 0.0;
+        if (c.n_u[i] > 0.0 && c.n_u[b] > 0.0 && c.a_g[i] > 0.0 && c.a_g[b] > 0.0) {
+            const double lr = (std::log(c.n_u[b]) - std::log(c.a_g[b]))
+                            - (std::log(c.n_u[i]) - std::log(c.a_g[i]));
+            v_ib = std::max(0.0, lr * lr - (1.0 / c.n_u[b] + 1.0 / c.n_u[i]));
+            const double* ir = c.intron_row != nullptr ? c.intron_row[i] : nullptr;
+            // Pure-gDNA intron: no own strand claim, informative intron_row, and f_g = 1 within 2 nats of peak
+            // (allows normal k_i > mu_bg Poisson fluctuation without triggering cross-capture blur on pure-gDNA introns).
+            const bool pure_gdna_intron =
+                !c.has_own[i] && ir != nullptr && !is_flat(ir, c.K) && ir[c.K - 1] >= -2.0;
+            v_ib_fwd = pure_gdna_intron ? 0.0 : v_ib;
+        }
+        F.shared_density(i, b, S, v_ib_fwd);
         if (boundary_shares_strand(c.fp[b], c.fn[b], c.fp[i], c.fn[i])) F.shared_density(b, i, S);
         const int hi = c.left[e] == b ? 1 : 0;
         if (!face_is_licensed(c.flags[b], c.fp[e], c.fn[e], c.fp[i], c.fn[i])) continue;
@@ -520,6 +538,7 @@ struct LevelsView {  // one lane's received table, written in place
 
 struct ReceivedView {  // what every node holds from one side: the backbone's neighbour bit, the composition, three lanes
     bool* has_neighbour; bool* has_composition; double* composition; LevelsView lanes[3]; int K;
+    bool* has_true_composition = nullptr;  // excludes one-sided EDGE/LEVEL bounds (landscape training gate)
     double* comp(int i) { return composition + static_cast<size_t>(i) * K; }
     const double* comp(int i) const { return composition + static_cast<size_t>(i) * K; }
 };
@@ -760,6 +779,11 @@ inline const double* faces_apply(const FacesView& F, int i, int side, const doub
             std::copy(S.a.begin(), S.a.end(), out);
         }
         norm_inplace(out, K);
+        const double w = F.width[at];
+        if (w > 0.0) {
+            std::copy(out, out + K, S.f.data());
+            blur_row(S.f.data(), K, lam, w, out, S.blur);
+        }
         return out;
     }
     if (k == EDGE) {
@@ -820,7 +844,8 @@ inline void pass_block(const double* lam, int K, const int64_t* seq, int n, int 
         const int s = static_cast<int>(nbr[i]);
         if (s < 0 || term[i]) continue;
         const int side = s < i ? 0 : 1;
-        if (F.kind[static_cast<size_t>(i) * 2 + side] != NONE) {
+        const int k = F.kind[static_cast<size_t>(i) * 2 + side];
+        if (k != NONE) {
             const double* own_s = own_mask[s] ? own + static_cast<size_t>(s) * K : nullptr;
             const double* held = R.has_composition[s] ? R.comp(s) : nullptr;
             const double* r = faces_apply(F, i, side, own_s, held, lam, K, S, out.data());
@@ -829,6 +854,18 @@ inline void pass_block(const double* lam, int K, const int64_t* seq, int n, int 
                 std::copy(r, r + K, dest);
                 norm_inplace(dest, K);
                 R.has_composition[i] = true;
+                if (R.has_true_composition != nullptr) {
+                    const bool own_true = (own_s != nullptr && !is_flat(own_s, K));
+                    bool true_comp = false;
+                    if (k == EDGE) {
+                        true_comp = false;
+                    } else if (k == LEVEL) {
+                        true_comp = own_true;
+                    } else {
+                        true_comp = own_true || R.has_true_composition[s];
+                    }
+                    R.has_true_composition[i] = true_comp;
+                }
             }
         }
         for (const LaneView& ln : lanes) {
