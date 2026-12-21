@@ -288,6 +288,9 @@ def _fit_nb_2nb(
     phi_hi: float,
     n_threads: int = 1,
     pool: CaptureLawPool | None = None,
+    phi_init: float | None = None,
+    warm_start: bool = False,
+    precomputed: tuple[float, float, np.ndarray] | None = None,
 ) -> tuple[float, float, float]:
     """Profile MLE of ``(rho, phi)`` for ``k_o ~ NB(rho * S_o, 1 / phi)`` with ``phi in [phi_lo, phi_hi]``."""
     p_start = phi_lo if (phi_lo > 0.0 and math.isfinite(_size_from_phi(phi_lo))) else 0.0
@@ -313,10 +316,29 @@ def _fit_nb_2nb(
         )
         return floor, p_start, ll0
 
+    pooled = wk / wS
+    rate_hint = rho_init if (math.isfinite(rho_init) and rho_init > 0.0) else pooled
+
     def prof(phi: float) -> tuple[float, float]:
-        return negbin_profile(
-            k, S, w, wk, wS, phi, floor, newton_steps, newton_tol, True, n_threads, pool=pool
+        nonlocal rate_hint
+        ll_v, r_v = negbin_profile(
+            k,
+            S,
+            w,
+            wk,
+            wS,
+            phi,
+            floor,
+            newton_steps,
+            newton_tol,
+            True,
+            n_threads,
+            pool=pool,
+            rate_init=rate_hint,
         )
+        if math.isfinite(r_v) and r_v > 0.0:
+            rate_hint = r_v
+        return ll_v, r_v
 
     best_ll, best_rho = prof(p_start)
     best_phi = p_start
@@ -324,11 +346,15 @@ def _fit_nb_2nb(
         return best_rho, best_phi, best_ll
 
     # Natural Fisher-information scale at phi = 0+ and exact Jensen-adjusted Dean-Lawless MoM probe
-    pooled = wk / wS
-    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
-        mu = pooled * S
-        max_mu = float(np.max(mu))
-        max_k = float(np.max(k))
+    if precomputed is not None:
+        max_k, max_S, k_frac_adj = precomputed
+        max_mu = pooled * max_S
+    else:
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            max_S = float(np.max(S))
+            max_mu = pooled * max_S
+            max_k = float(np.max(k))
+        k_frac_adj = None
     if not (math.isfinite(max_mu) and max_mu > 0.0):
         max_mu = 1.0
     if not (math.isfinite(max_k) and max_k >= 0.0):
@@ -337,7 +363,34 @@ def _fit_nb_2nb(
     if phi_hi <= phi_floor:
         return best_rho, best_phi, best_ll
 
+    lo_bound = max(p_start, phi_floor)
+
+    def _golden_refine(lo_p: float, hi_p: float) -> None:
+        nonlocal best_ll, best_rho, best_phi
+        if not (hi_p > lo_p):
+            return
+        lo, hi = math.log(lo_p), math.log(hi_p)
+        width = math.sqrt(fit_tol) * max(hi - lo, 1.0)
+        gr = (math.sqrt(5.0) - 1.0) / 2.0
+        c = hi - gr * (hi - lo)
+        d = lo + gr * (hi - lo)
+        fc, rc = prof(math.exp(c))
+        fd, rd = prof(math.exp(d))
+        while hi - lo > width:
+            if fc >= fd:
+                hi, d, fd, rd = d, c, fc, rc
+                c = hi - gr * (hi - lo)
+                fc, rc = prof(math.exp(c))
+            else:
+                lo, c, fc, rc = c, d, fd, rd
+                d = lo + gr * (hi - lo)
+                fd, rd = prof(math.exp(d))
+        for lp, lv, lr in ((c, fc, rc), (d, fd, rd)):
+            if lv > best_ll:
+                best_ll, best_rho, best_phi = lv, lr, math.exp(lp)
+
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        mu = pooled * S
         mu_norm = mu / max_mu
         sum_norm = float(np.dot(w, mu_norm * mu_norm))
         se_scale = (
@@ -348,8 +401,11 @@ def _fit_nb_2nb(
         sum_wmu2 = (max_mu * max_mu) * sum_norm
         phi_mom = 0.0
         if math.isfinite(sum_wmu2) and sum_wmu2 > _TINY:
-            frac = k - np.floor(k)
-            mom_num = float(np.dot(w, (k - mu) ** 2 - k + frac * (1.0 - frac)))
+            if k_frac_adj is None:
+                frac = k - np.floor(k)
+                mom_num = float(np.dot(w, (k - mu) ** 2 - k + frac * (1.0 - frac)))
+            else:
+                mom_num = float(np.dot(w, (k - mu) ** 2 + k_frac_adj))
             if math.isfinite(mom_num) and mom_num > 0.0:
                 phi_mom = mom_num / sum_wmu2
 
@@ -366,21 +422,63 @@ def _fit_nb_2nb(
     else:
         grid_list = [phi_hi]
 
-    if max(p_start, phi_floor) < phi_mom < phi_hi:
+    if lo_bound < phi_mom < phi_hi:
         grid_list.append(phi_mom)
         if phi_mom < g_lo:
-            left_mom = max(p_start, phi_floor, phi_mom * math.exp(-scan_step))
+            left_mom = max(lo_bound, phi_mom * math.exp(-scan_step))
             if left_mom < phi_mom:
                 grid_list.append(left_mom)
 
     grid = np.unique(np.asarray(grid_list, dtype=np.float64))
+
+    # Warm-started local bracket snapped directly onto the exact global `grid` lattice:
+    # avoids evaluating all 20–40 grid nodes while landing on the exact same bracket as a full scan.
+    if warm_start and phi_init is not None and math.isfinite(phi_init) and phi_init > 0.0 and grid.size >= 3:
+        center_idx = int(np.searchsorted(grid, phi_init))
+        if center_idx >= grid.size:
+            center_idx = grid.size - 1
+        elif center_idx > 0 and abs(math.log(grid[center_idx - 1]) - math.log(phi_init)) < abs(
+            math.log(grid[center_idx]) - math.log(phi_init)
+        ):
+            center_idx -= 1
+        evals: dict[int, tuple[float, float]] = {}
+
+        def _ev(idx: int) -> tuple[float, float]:
+            if idx not in evals:
+                evals[idx] = prof(float(grid[idx]))
+            return evals[idx]
+
+        bi = center_idx
+        v_bi = _ev(bi)
+        # Walk locally uphill along the exact global grid up to 4 steps until strictly bracketed.
+        for _ in range(4):
+            v_l = _ev(bi - 1) if bi > 0 else (-math.inf, 0.0)
+            v_r = _ev(bi + 1) if bi + 1 < grid.size else (-math.inf, 0.0)
+            if v_bi[0] >= v_l[0] and v_bi[0] >= v_r[0]:
+                if v_bi[0] > best_ll:
+                    best_ll, best_rho, best_phi = v_bi[0], v_bi[1], float(grid[bi])
+                if bi == 0:
+                    p_left = float(grid[0]) * math.exp(-scan_step)
+                    if p_left > lo_bound and v_bi[0] > best_ll:
+                        break  # let full path step left from grid[0]
+                    lo_p = max(lo_bound, p_left)
+                else:
+                    lo_p = float(grid[bi - 1])
+                hi_p = float(grid[min(grid.size - 1, bi + 1)])
+                _golden_refine(lo_p, hi_p)
+                return best_rho, best_phi, best_ll
+            if v_l[0] > v_r[0]:
+                bi, v_bi = bi - 1, v_l
+            else:
+                bi, v_bi = bi + 1, v_r
+
     vals = [prof(float(p)) for p in grid]
     bi = int(np.argmax([x[0] for x in vals]))
 
     # Step left from the grid floor if the optimum sits at the left edge above p_start
     while bi == 0 and vals[0][0] > best_ll:
         p_left = float(grid[0]) * math.exp(-scan_step)
-        if p_left <= max(p_start, phi_floor):
+        if p_left <= lo_bound:
             break
         v_left = prof(p_left)
         grid = np.concatenate(([p_left], grid))
@@ -398,28 +496,9 @@ def _fit_nb_2nb(
         if bi > 0:
             lo_p = float(grid[bi - 1])
         else:
-            lo_p = max(p_start, phi_floor, float(grid[0]) * math.exp(-scan_step))
+            lo_p = max(lo_bound, float(grid[0]) * math.exp(-scan_step))
         hi_p = float(grid[min(grid.size - 1, bi + 1)])
-        if hi_p > lo_p:
-            lo, hi = math.log(lo_p), math.log(hi_p)
-            width = math.sqrt(fit_tol) * max(hi - lo, 1.0)
-            gr = (math.sqrt(5.0) - 1.0) / 2.0
-            c = hi - gr * (hi - lo)
-            d = lo + gr * (hi - lo)
-            fc, rc = prof(math.exp(c))
-            fd, rd = prof(math.exp(d))
-            while hi - lo > width:
-                if fc >= fd:
-                    hi, d, fd, rd = d, c, fc, rc
-                    c = hi - gr * (hi - lo)
-                    fc, rc = prof(math.exp(c))
-                else:
-                    lo, c, fc, rc = c, d, fd, rd
-                    d = lo + gr * (hi - lo)
-                    fd, rd = prof(math.exp(d))
-            for lp, lv, lr in ((c, fc, rc), (d, fd, rd)):
-                if lv > best_ll:
-                    best_ll, best_rho, best_phi = lv, lr, math.exp(lp)
+        _golden_refine(lo_p, hi_p)
     return best_rho, best_phi, best_ll
 
 
@@ -446,6 +525,14 @@ def _run_ecm(
     phi_max = math.exp(float(c_land.capture_background_max_log_dispersion))
     max_steps = int(c_land.capture_fit_max_steps)
     tol = float(c_land.capture_fit_tolerance)
+    mid_share_tol = 1.0e-12
+
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        max_k = float(np.max(k)) if k.size else 0.0
+        max_S = float(np.max(S)) if S.size else 0.0
+        frac = k - np.floor(k)
+        k_frac_adj = frac * (1.0 - frac) - k
+    precomputed = (max_k, max_S, k_frac_adj)
 
     rho = rho0
     phi = max(min(phi0, 1.0), 0.0)
@@ -458,7 +545,7 @@ def _run_ecm(
     # The final accepted E-step already supplies all quantities for the next iteration.
     la = _log_nb_rows(k, S, rho, phi, interp_k=True, n_threads=n_threads, pool=pool)
     lb = _log_nb_rows(k, S, rho_c, phi_c, interp_k=True, n_threads=n_threads, pool=pool)
-    share = float(captured_share(la, lb, w, n_threads, pool=pool))
+    share = float(captured_share(la, lb, w, n_threads, pool=pool, tol=mid_share_tol))
     if share <= 0.0:
         ll = float(np.dot(w, la))
         w_cap, w_bg = np.zeros_like(w), w
@@ -472,6 +559,7 @@ def _run_ecm(
             converged = True
             break
         prev_ll = ll
+        use_warm = step >= 2
 
         # M-step background (unimodal: 0 <= phi_bg <= min(1.0, phi_c))
         if float(w_bg.sum()) > _TINY:
@@ -484,12 +572,19 @@ def _run_ecm(
                 phi_hi=min(1.0, phi_c),
                 n_threads=n_threads,
                 pool=pool,
+                phi_init=phi,
+                warm_start=use_warm,
+                precomputed=precomputed,
             )
             if new_rho * math.exp(math.sqrt(math.log1p(new_phi))) < rho_c:
                 cla = _log_nb_rows(
                     k, S, new_rho, new_phi, interp_k=True, n_threads=n_threads, pool=pool
                 )
-                csh = float(captured_share(cla, lb, w, n_threads, pool=pool))
+                csh = float(
+                    captured_share(
+                        cla, lb, w, n_threads, pool=pool, tol=mid_share_tol, share_init=share
+                    )
+                )
                 if csh <= 0.0:
                     cll, cwc, cwb = float(np.dot(w, cla)), np.zeros_like(w), w
                 else:
@@ -519,16 +614,33 @@ def _run_ecm(
                 phi_hi=phi_max,
                 n_threads=n_threads,
                 pool=pool,
+                phi_init=phi_c,
+                warm_start=use_warm,
+                precomputed=precomputed,
             )
             cand_rc = max(new_rc, _min_captured_rate(rho, phi))
             clb = _log_nb_rows(k, S, cand_rc, new_pc, interp_k=True, n_threads=n_threads, pool=pool)
-            csh = float(captured_share(la, clb, w, n_threads, pool=pool))
+            csh = float(
+                captured_share(
+                    la, clb, w, n_threads, pool=pool, tol=mid_share_tol, share_init=share
+                )
+            )
             if csh <= 0.0:
                 cll, cwc, cwb = float(np.dot(w, la)), np.zeros_like(w), w
             else:
                 cll, cwc, cwb = responsibilities(la, clb, w, csh, n_threads, pool=pool)
             if csh > 0.0 and cll >= ll:
                 rho_c, phi_c, lb, ll, share, w_cap, w_bg = cand_rc, new_pc, clb, cll, csh, cwc, cwb
+
+    # Final exact-precision polish on captured_share so the returned share and responsibilities
+    # achieve full 53-bit precision identical to unrelaxed bisection.
+    if share > 0.0:
+        exact_sh = float(captured_share(la, lb, w, n_threads, pool=pool, tol=0.0, share_init=share))
+        if exact_sh <= 0.0:
+            share, ll, w_cap, w_bg = 0.0, float(np.dot(w, la)), np.zeros_like(w), w
+        else:
+            share = exact_sh
+            ll, w_cap, w_bg = responsibilities(la, lb, w, share, n_threads, pool=pool)
 
     phi_cap_eff = max(phi_c, phi)
     bg_count = float(np.dot(w_bg, k))

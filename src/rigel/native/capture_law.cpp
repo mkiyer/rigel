@@ -68,6 +68,44 @@ void over_chunks(rigel::ThreadPool* pool, size_t n, Fn&& fn) {
     });
 }
 
+// The likelihood's score in the share and its curvature: Σ w s and −Σ w s², s each row's share_score.
+struct Score {
+    double score = 0.0, curvature = 0.0;
+};
+
+// The counted rows' and empty rows' parts of a sum, kept apart as the score adds them.
+struct Pair {
+    double counted = 0.0, empty = 0.0;
+};
+
+// Reusable per-pool scratch buffers so ECM iterations avoid repeated 24–48 MB zero-init page faults.
+struct CaptureScratch {
+    std::vector<Pair> part_a, part_b;
+    std::vector<double> ed, resp_partial;
+    std::vector<uint8_t> above;
+    std::vector<Score> score_partial;
+
+    void release() noexcept {
+        std::vector<Pair>().swap(part_a);
+        std::vector<Pair>().swap(part_b);
+        std::vector<double>().swap(ed);
+        std::vector<double>().swap(resp_partial);
+        std::vector<uint8_t>().swap(above);
+        std::vector<Score>().swap(score_partial);
+    }
+};
+
+// Allocate an uninitialised float64 NumPy buffer so parallel workers first-touch their own pages.
+template <typename Fill>
+nb::object parallel_f64_ndarray(size_t n, Fill&& fill) {
+    std::unique_ptr<double[]> buf(new double[n]);
+    double* raw = buf.get();
+    fill(raw);
+    nb::capsule owner(raw, [](void* p) noexcept { delete[] static_cast<double*>(p); });
+    buf.release();
+    return nb::ndarray<nb::numpy, double>(raw, {n}, owner).cast();
+}
+
 // A per-fit reusable worker pool for the capture law's row kernels.
 //
 // Workers are started lazily on the first parallel-sized call and joined deterministically by close() / context exit
@@ -85,6 +123,7 @@ public:
         std::lock_guard<std::mutex> lk(call_mtx_);
         closed_.store(true, std::memory_order_release);
         pool_.reset();
+        scratch_.release();
     }
 
     int n_threads() const noexcept { return budget_; }
@@ -98,14 +137,14 @@ public:
         }
         const int want = pool_size(budget_, n, 1);
         if (want <= 1) {
-            body(nullptr);
+            body(nullptr, scratch_);
             return;
         }
         if (!pool_ || pool_->n_threads() < want) {
             pool_.reset();
             pool_ = std::make_unique<rigel::ThreadPool>(want);
         }
-        body(pool_.get());
+        body(pool_.get(), scratch_);
     }
 
 private:
@@ -121,6 +160,7 @@ private:
     std::mutex call_mtx_;
     std::atomic<bool> closed_{false};
     std::unique_ptr<rigel::ThreadPool> pool_;
+    CaptureScratch scratch_;
 };
 
 template <typename Body>
@@ -129,12 +169,13 @@ void with_runner(CaptureLawPool* pool, int n_threads, size_t n, Body&& body) {
         pool->with_pool(n, std::forward<Body>(body));
         return;
     }
+    CaptureScratch local_scratch;
     const int want = pool_size(n_threads, n, 1);
     if (want <= 1) {
-        body(nullptr);
+        body(nullptr, local_scratch);
     } else {
         rigel::ThreadPool local(want);
-        body(&local);
+        body(&local, local_scratch);
     }
 }
 
@@ -176,6 +217,87 @@ inline double log_negbinom_interp(double k, double mu, double size) {
     return lo + f * step;
 }
 
+// Fast path for log_negbinom_interp when s = size is finite and precomputed (inv_s = 1/s, log_s = log(s),
+// lgamma_s = log_gamma(s)). Bit-identical to log_negbinom_interp for k == 0 and 0 < k < 1, and avoids repeated
+// log(s) and lgamma(s) evaluations across millions of rows.
+inline double log_negbinom_interp_pre(double k, double mu, double s, double inv_s, double log_s, double lgamma_s) {
+    if (!(k >= 0.0) || !std::isfinite(k) || !(mu > 0.0) || !std::isfinite(mu)) {
+        return log_negbinom_interp(k, mu, s);
+    }
+    if (k == 0.0) {
+        if (mu <= s) {
+            const double q = mu / s;
+            if (q < 1.0e-8) return -mu * (1.0 - 0.5 * q);
+            return -s * std::log1p(q);
+        }
+        return -s * (std::log(mu) - log_s + std::log1p(s / mu));
+    }
+    if (k < 1.0) {
+        double lo, step;
+        if (mu <= s) {
+            const double q = mu / s;
+            const double lp1 = std::log1p(q);
+            lo = (q < 1.0e-8) ? (-mu * (1.0 - 0.5 * q)) : (-s * lp1);
+            step = std::log(mu) - lp1;
+        } else {
+            const double lp1 = std::log1p(s / mu);
+            lo = -s * (std::log(mu) - log_s + lp1);
+            step = log_s - lp1;
+        }
+        return lo + k * step;
+    }
+    const double kf = std::floor(k);
+    const double f = k - kf;
+    double lo;
+    if (kf >= 12.0 && s >= 12.0) {
+        lo = transfer_rows::log_negbinom(kf, mu, s);
+    } else if (s >= 12.0 && kf <= 0.1 * s) {
+        lo = transfer_rows::log_negbinom(kf, mu, s);
+    } else if (kf + 1.0 >= 12.0 && std::fabs(s - 1.0) <= 0.1 * (kf + 1.0)) {
+        const double delta = transfer_rows::lgamma_diff_shifted(kf + 1.0, s - 1.0);
+        const double log_r = (mu <= s) ? std::log1p(mu * inv_s) : (std::log(mu) - log_s + std::log1p(s / mu));
+        const double r_l1p = (mu <= s && mu * inv_s < 1.0e-8) ? (mu * (1.0 - 0.5 * (mu * inv_s))) : (s * log_r);
+        const double l1p_sm = (s <= mu) ? std::log1p(s / mu) : (log_s - std::log(mu) + std::log1p(mu * inv_s));
+        lo = delta + (s - 1.0) * std::log(kf + 1.0) - lgamma_s - r_l1p - kf * l1p_sm;
+    } else {
+        const double l1p_ms = (mu <= s) ? std::log1p(mu / s) : (std::log(mu) - log_s + std::log1p(s / mu));
+        const double r_l1p = (mu <= s && (mu / s) < 1.0e-8) ? (mu * (1.0 - 0.5 * (mu / s))) : (s * l1p_ms);
+        const double l1p_sm = (s <= mu) ? std::log1p(s / mu) : (log_s - std::log(mu) + std::log1p(mu / s));
+        lo = transfer_rows::log_gamma(kf + s) - lgamma_s - transfer_rows::log_gamma(kf + 1.0) - r_l1p - kf * l1p_sm;
+    }
+    if (!(f > 0.0) || !std::isfinite(lo)) return lo;
+    double step;
+    if (kf <= s) {
+        const double t_mu = (mu <= s) ? (std::log(mu) - std::log1p(mu / s))
+                                      : (log_s - std::log1p(s / mu));
+        step = t_mu + std::log1p(kf / s) - std::log(kf + 1.0);
+    } else {
+        const double l1p_sm = (s <= mu) ? std::log1p(s / mu) : (log_s - std::log(mu) + std::log1p(mu / s));
+        step = -l1p_sm + std::log1p(s / kf) - std::log1p(1.0 / kf);
+    }
+    return lo + f * step;
+}
+
+inline double log_negbinom_pre(double k, double mu, double s, double inv_s, double log_s, double lgamma_s) {
+    if (k == 0.0 && mu > 0.0 && std::isfinite(mu)) {
+        if (mu <= s) {
+            const double q = mu / s;
+            if (q < 1.0e-8) return -mu * (1.0 - 0.5 * q);
+            return -s * std::log1p(q);
+        }
+        return -s * (std::log(mu) - log_s + std::log1p(s / mu));
+    }
+    if (k > 0.0 && std::isfinite(k) && mu > 0.0 && std::isfinite(mu) &&
+        !(k >= 12.0 && s >= 12.0) && !(s >= 12.0 && k <= 0.1 * s) &&
+        !(k + 1.0 >= 12.0 && std::fabs(s - 1.0) <= 0.1 * (k + 1.0))) {
+        const double l1p_ms = (mu <= s) ? std::log1p(mu / s) : (std::log(mu) - log_s + std::log1p(s / mu));
+        const double r_l1p = (mu <= s && (mu / s) < 1.0e-8) ? (mu * (1.0 - 0.5 * (mu / s))) : (s * l1p_ms);
+        const double l1p_sm = (s <= mu) ? std::log1p(s / mu) : (log_s - std::log(mu) + std::log1p(mu / s));
+        return transfer_rows::log_gamma(k + s) - lgamma_s - transfer_rows::log_gamma(k + 1.0) - r_l1p - k * l1p_sm;
+    }
+    return transfer_rows::log_negbinom(k, mu, s);
+}
+
 // Each row's log NegBinom(k; rate · S, size), its mean floored at rate_floor; with interp_k=true, the exact Jensen
 // expectation between floor(k) and floor(k) + 1.
 nb::object negbin_rows(Vec k, Vec S, double rate, double size, double rate_floor, bool interp_k, int n_threads,
@@ -186,20 +308,34 @@ nb::object negbin_rows(Vec k, Vec S, double rate, double size, double rate_floor
     check_size(size, who);
     check_rate_floor(rate_floor, who);
     const double *pk = k.data(), *pS = S.data();
-    std::vector<double> out(n);
-    {
+    const bool finite_s = std::isfinite(size);
+    const double inv_s = finite_s ? (1.0 / size) : 0.0;
+    const double log_s = finite_s ? std::log(size) : 0.0;
+    const double lgamma_s = finite_s ? transfer_rows::log_gamma(size) : 0.0;
+    return parallel_f64_ndarray(n, [&](double* out) {
         nb::gil_scoped_release release;
-        with_runner(pool, n_threads, n, [&](rigel::ThreadPool* tp) {
+        with_runner(pool, n_threads, n, [&](rigel::ThreadPool* tp, CaptureScratch&) {
             over_chunks(tp, n, [&](size_t, size_t first, size_t end) {
-                for (size_t i = first; i < end; ++i) {
-                    const double lam = std::max(rate * pS[i], rate_floor);
-                    out[i] = interp_k ? log_negbinom_interp(pk[i], lam, size)
-                                      : transfer_rows::log_negbinom(pk[i], lam, size);
+                if (finite_s) {
+                    if (interp_k) {
+                        for (size_t i = first; i < end; ++i)
+                            out[i] = log_negbinom_interp_pre(pk[i], std::max(rate * pS[i], rate_floor), size, inv_s,
+                                                             log_s, lgamma_s);
+                    } else {
+                        for (size_t i = first; i < end; ++i)
+                            out[i] = log_negbinom_pre(pk[i], std::max(rate * pS[i], rate_floor), size, inv_s, log_s,
+                                                      lgamma_s);
+                    }
+                } else {
+                    for (size_t i = first; i < end; ++i) {
+                        const double lam = std::max(rate * pS[i], rate_floor);
+                        out[i] = interp_k ? log_negbinom_interp(pk[i], lam, size)
+                                          : transfer_rows::log_negbinom(pk[i], lam, size);
+                    }
                 }
             });
         });
-    }
-    return rigel::vec_to_ndarray(std::move(out));
+    });
 }
 
 // The weighted negative-binomial log-likelihood Σ w log NegBinom(k; rate · S, 1 / phi) at the rate that maximises it
@@ -209,7 +345,7 @@ nb::object negbin_rows(Vec k, Vec S, double rate, double size, double rate_floor
 // by the score's sign and evaluated via overflow-free min/max ratios.
 std::pair<double, double> negbin_profile(Vec k, Vec S, Vec w, double wk, double wS, double phi, double rate_floor,
                                          int newton_steps, double newton_tol, bool interp_k, int n_threads,
-                                         CaptureLawPool* pool) {
+                                         CaptureLawPool* pool, double rate_init = 0.0) {
     const char* who = "negbin_profile";
     const size_t n = k.shape(0);
     check_rows(n, S, who, "S");
@@ -219,12 +355,11 @@ std::pair<double, double> negbin_profile(Vec k, Vec S, Vec w, double wk, double 
     nb::gil_scoped_release release;
     const size_t chunks = n_chunks(n);
     std::pair<double, double> result{0.0, kTiny};
-    with_runner(pool, n_threads, n, [&](rigel::ThreadPool* tp) {
-        // the counted rows' and the empty rows' parts of a sum, kept apart as the score adds them
-        struct Pair {
-            double counted = 0.0, empty = 0.0;
-        };
-        std::vector<Pair> part_a(chunks), part_b(chunks);
+    with_runner(pool, n_threads, n, [&](rigel::ThreadPool* tp, CaptureScratch& scratch) {
+        auto& part_a = scratch.part_a;
+        auto& part_b = scratch.part_b;
+        part_a.resize(chunks);
+        part_b.resize(chunks);
         const double kInf = std::numeric_limits<double>::infinity();
         const double pooled = (wS > 0.0) ? (wk / wS) : kTiny;
         const double s = (phi > 0.0) ? (1.0 / phi) : kInf;
@@ -247,33 +382,31 @@ std::pair<double, double> negbin_profile(Vec k, Vec S, Vec w, double wk, double 
             result = {ll.empty + ll.counted, r};
             return;
         }
-        double log_rate = std::log(std::max(pooled, kTiny));
+        const double init_r = (rate_init > 0.0 && std::isfinite(rate_init)) ? rate_init : pooled;
+        double log_rate = std::log(std::max(init_r, kTiny));
         double below = -kInf, above = kInf, reach = 1.0;  // the bracket on the root, and the reach before it closes
-        for (int step = 0; step < newton_steps; ++step) {
-            const double r = std::exp(log_rate);
-            if (!std::isfinite(r) || !(r > 0.0)) {
-                if (log_rate > 0.0) {
-                    above = log_rate;
-                    log_rate = std::isfinite(below) ? 0.5 * (below + above) : (log_rate - reach);
-                } else {
-                    below = log_rate;
-                    log_rate = std::isfinite(above) ? 0.5 * (below + above) : (log_rate + reach);
-                }
-                if (std::isfinite(below) && std::isfinite(above) && (above - below) <= newton_tol) break;
-                continue;
-            }
-            over_chunks(tp, n, [&](size_t c, size_t first, size_t end) {
+        const double inv_s = 1.0 / s;
+        const double log_s = std::log(s);
+        const double lgamma_s = transfer_rows::log_gamma(s);
+
+        auto eval_newton_chunks = [&](size_t c_begin, size_t c_end, double r, double r_over_s) {
+            const bool use_ros = std::isfinite(r_over_s) && r_over_s > 0.0;
+            for (size_t c = c_begin; c < c_end; ++c) {
+                const size_t first = c * kChunkRows;
+                const size_t end = std::min(n, first + kChunkRows);
                 Pair g1, g2;  // Σ w*(k*(1-p) - s*p) and Σ w*(k*(1-p)*p + s*p*(1-p)), counted and empty rows apart
                 for (size_t i = first; i < end; ++i) {
-                    if (!(pw[i] > 0.0)) continue;
-                    const double mean = pS[i] * r;
+                    const double wi = pw[i];
+                    if (!(wi > 0.0)) continue;
+                    const double Si = pS[i];
+                    const double mean = Si * r;
                     double p, one_minus_p, mu_omp;
                     if (!std::isfinite(mean)) {
                         p = 1.0;
                         one_minus_p = 0.0;
                         mu_omp = s;
                     } else if (mean <= s) {
-                        const double u = mean / s;
+                        const double u = use_ros ? (Si * r_over_s) : (mean / s);
                         one_minus_p = 1.0 / (1.0 + u);
                         p = u * one_minus_p;
                         mu_omp = mean * one_minus_p;
@@ -283,20 +416,54 @@ std::pair<double, double> negbin_profile(Vec k, Vec S, Vec w, double wk, double 
                         one_minus_p = v * p;
                         mu_omp = s * p;
                     }
-                    if (pk[i] > 0.0) {
+                    const double ki = pk[i];
+                    if (ki > 0.0) {
                         const double k_omp = (one_minus_p > 0.0 || !std::isfinite(mean))
-                                                 ? (pk[i] * one_minus_p)
-                                                 : ((pk[i] / mean) * mu_omp);
-                        g1.counted += pw[i] * (k_omp - mu_omp);
-                        g2.counted += pw[i] * (k_omp * p + mu_omp * one_minus_p);
+                                                 ? (ki * one_minus_p)
+                                                 : ((ki / mean) * mu_omp);
+                        g1.counted += wi * (k_omp - mu_omp);
+                        g2.counted += wi * (k_omp * p + mu_omp * one_minus_p);
                     } else {
-                        g1.empty += pw[i] * mu_omp;
-                        g2.empty += pw[i] * (mu_omp * one_minus_p);
+                        g1.empty += wi * mu_omp;
+                        g2.empty += wi * (mu_omp * one_minus_p);
                     }
                 }
                 part_a[c] = g1;
                 part_b[c] = g2;
-            });
+            }
+        };
+
+        auto eval_ll_chunks = [&](size_t c_begin, size_t c_end, double r) {
+            for (size_t c = c_begin; c < c_end; ++c) {
+                const size_t first = c * kChunkRows;
+                const size_t end = std::min(n, first + kChunkRows);
+                Pair ll;
+                if (interp_k) {
+                    for (size_t i = first; i < end; ++i) {
+                        const double wi = pw[i];
+                        if (!(wi > 0.0)) continue;
+                        const double lam = std::max(r * pS[i], rate_floor);
+                        const double ki = pk[i];
+                        const double lp = log_negbinom_interp_pre(ki, lam, s, inv_s, log_s, lgamma_s);
+                        if (ki > 0.0) ll.counted += wi * lp;
+                        else ll.empty += wi * lp;
+                    }
+                } else {
+                    for (size_t i = first; i < end; ++i) {
+                        const double wi = pw[i];
+                        if (!(wi > 0.0)) continue;
+                        const double lam = std::max(r * pS[i], rate_floor);
+                        const double ki = pk[i];
+                        const double lp = log_negbinom_pre(ki, lam, s, inv_s, log_s, lgamma_s);
+                        if (ki > 0.0) ll.counted += wi * lp;
+                        else ll.empty += wi * lp;
+                    }
+                }
+                part_a[c] = ll;
+            }
+        };
+
+        auto advance_newton = [&](double& cur_r, double& cur_ros) -> bool {
             Pair t1, t2;
             for (size_t c = 0; c < chunks; ++c) {
                 t1.counted += part_a[c].counted, t1.empty += part_a[c].empty;
@@ -304,7 +471,7 @@ std::pair<double, double> negbin_profile(Vec k, Vec S, Vec w, double wk, double 
             }
             const double g1 = t1.counted - t1.empty;
             const double g2 = 0.0 - t2.counted - t2.empty;
-            if (!std::isfinite(g1) || g1 == 0.0) break;
+            if (!std::isfinite(g1) || g1 == 0.0) return true;
             if (g1 > 0.0) below = log_rate;
             else above = log_rate;
             const bool have_newton = std::isfinite(g2) && g2 < 0.0;
@@ -312,7 +479,7 @@ std::pair<double, double> negbin_profile(Vec k, Vec S, Vec w, double wk, double 
             if (std::isfinite(below) && std::isfinite(above)) {
                 if ((above - below) <= newton_tol) {
                     log_rate = 0.5 * (below + above);
-                    break;
+                    return true;
                 }
                 next = have_newton ? (log_rate - g1 / g2) : 0.5 * (below + above);
                 if (!(next > below && next < above)) next = 0.5 * (below + above);
@@ -324,21 +491,47 @@ std::pair<double, double> negbin_profile(Vec k, Vec S, Vec w, double wk, double 
             }
             const double move = next - log_rate;
             log_rate = next;
-            if (std::abs(move) <= newton_tol) break;
+            if (std::abs(move) <= newton_tol) return true;
+            cur_r = std::exp(log_rate);
+            cur_ros = cur_r * inv_s;
+            return false;
+        };
+
+        for (int step = 0; step < newton_steps; ++step) {
+            double r = std::exp(log_rate);
+            if (!std::isfinite(r) || !(r > 0.0)) {
+                if (log_rate > 0.0) {
+                    above = log_rate;
+                    log_rate = std::isfinite(below) ? 0.5 * (below + above) : (log_rate - reach);
+                } else {
+                    below = log_rate;
+                    log_rate = std::isfinite(above) ? 0.5 * (below + above) : (log_rate + reach);
+                }
+                if (std::isfinite(below) && std::isfinite(above) && (above - below) <= newton_tol) break;
+                continue;
+            }
+            double ros = r * inv_s;
+            if (tp == nullptr) {
+                eval_newton_chunks(0, chunks, r, ros);
+            } else {
+                const size_t threads = static_cast<size_t>(tp->n_threads());
+                tp->run_parallel([&](int t) {
+                    const size_t tt = static_cast<size_t>(t);
+                    eval_newton_chunks(chunks * tt / threads, chunks * (tt + 1) / threads, r, ros);
+                });
+            }
+            if (advance_newton(r, ros)) break;
         }
         const double r = std::max(std::exp(std::min(log_rate, kMaxExpArg)), kTiny);
-        over_chunks(tp, n, [&](size_t c, size_t first, size_t end) {
-            Pair ll;
-            for (size_t i = first; i < end; ++i) {
-                if (!(pw[i] > 0.0)) continue;
-                const double lam = std::max(r * pS[i], rate_floor);
-                const double lp = interp_k ? log_negbinom_interp(pk[i], lam, s)
-                                           : transfer_rows::log_negbinom(pk[i], lam, s);
-                if (pk[i] > 0.0) ll.counted += pw[i] * lp;
-                else ll.empty += pw[i] * lp;
-            }
-            part_a[c] = ll;
-        });
+        if (tp == nullptr) {
+            eval_ll_chunks(0, chunks, r);
+        } else {
+            const size_t threads = static_cast<size_t>(tp->n_threads());
+            tp->run_parallel([&](int t) {
+                const size_t tt = static_cast<size_t>(t);
+                eval_ll_chunks(chunks * tt / threads, chunks * (tt + 1) / threads, r);
+            });
+        }
         Pair ll;
         for (const Pair& p : part_a) ll.counted += p.counted, ll.empty += p.empty;
         result = {ll.empty + ll.counted, r};
@@ -351,29 +544,29 @@ inline double share_score(bool above, double ed, double share) {
     return above ? (1.0 - ed) / ((1.0 - share) * ed + share) : (ed - 1.0) / ((1.0 - share) + share * ed);
 }
 
-// The likelihood's score in the share and its curvature: Σ w s and −Σ w s², s each row's share_score.
-struct Score {
-    double score = 0.0, curvature = 0.0;
-};
-
 // The share in [0, 1] that maximises Σ w log((1 − share) + share e^d) over the rows, d = log b − log a: 0 when the
 // likelihood falls from the smallest positive share, 1 when it still rises at 1, and otherwise the root of its score,
-// which falls in the share, closed to adjacent doubles. Each iterate is a Newton step on the score, or the bracket's
-// midpoint where that step leaves the bracket or shrinks it too slowly; once the steps stall, the iterate moves one
-// double toward the root.
-double captured_share(Vec log_a, Vec log_b, Vec w, int n_threads, CaptureLawPool* pool) {
+// which falls in the share, closed to adjacent doubles (or within `tol` when `tol > 0`). Each iterate is a Newton step
+// on the score, or the bracket's midpoint where that step leaves the bracket or shrinks it too slowly; once the steps
+// stall, the iterate moves one double toward the root.
+double captured_share(Vec log_a, Vec log_b, Vec w, int n_threads, CaptureLawPool* pool, double tol = 0.0,
+                      double share_init = 0.5) {
     const size_t n = log_a.shape(0);
     check_rows(n, log_b, "captured_share", "log_b");
     check_rows(n, w, "captured_share", "w");
     const double *pa = log_a.data(), *pb = log_b.data(), *pw = w.data();
     nb::gil_scoped_release release;
     double result = 0.0;
-    with_runner(pool, n_threads, n, [&](rigel::ThreadPool* tp) {
-        std::vector<double> ed(n);
-        std::vector<uint8_t> above(n);
-        std::vector<Score> partial(n_chunks(n));
+    with_runner(pool, n_threads, n, [&](rigel::ThreadPool* tp, CaptureScratch& scratch) {
+        auto& ed = scratch.ed;
+        auto& above = scratch.above;
+        auto& partial = scratch.score_partial;
+        ed.resize(n);
+        above.resize(n);
+        partial.resize(n_chunks(n));
         over_chunks(tp, n, [&](size_t, size_t first, size_t end) {
             for (size_t i = first; i < end; ++i) {
+                if (!(pw[i] > 0.0)) continue;
                 if (pa[i] == pb[i]) {
                     ed[i] = 1.0;
                     above[i] = 0;
@@ -408,12 +601,15 @@ double captured_share(Vec log_a, Vec log_b, Vec w, int n_threads, CaptureLawPool
             result = 1.0;
             return;
         }
-        double lo = kTiny, hi = 1.0, x = 0.5 * (lo + hi), step = hi - lo, last = step;
+        double lo = kTiny, hi = 1.0;
+        double x = (std::isfinite(share_init) && share_init > lo && share_init < hi) ? share_init : 0.5 * (lo + hi);
+        double step = hi - lo, last = step;
         for (;;) {
             const Score f = at(x);
             (f.score > 0.0 ? lo : hi) = x;
             const double mid = 0.5 * (lo + hi);
             if (!(lo < mid && mid < hi)) break;
+            if (tol > 0.0 && (hi - lo) <= tol) break;
             const double newton = x - f.score / f.curvature;
             const bool use_newton = newton > lo && newton < hi && 2.0 * std::abs(newton - x) <= std::abs(last);
             last = step;
@@ -446,14 +642,19 @@ nb::tuple responsibilities(Vec log_a, Vec log_b, Vec w, double share, int n_thre
     check_rows(n, w, "responsibilities", "w");
     if (!(share > 0.0 && share <= 1.0)) throw std::invalid_argument("responsibilities: share must be in (0, 1]");
     const double *pa = log_a.data(), *pb = log_b.data(), *pw = w.data();
-    std::vector<double> captured(n), background(n);
+    std::unique_ptr<double[]> cap_buf(new double[n]);
+    std::unique_ptr<double[]> bg_buf(new double[n]);
+    double* captured = cap_buf.get();
+    double* background = bg_buf.get();
     double loglik = 0.0;
     {
         nb::gil_scoped_release release;
         const bool whole = share >= 1.0;
         const double log_share = std::log(share), log_rest = std::log1p(-share);
-        std::vector<double> partial(n_chunks(n));
-        with_runner(pool, n_threads, n, [&](rigel::ThreadPool* tp) {
+        const size_t chunks = n_chunks(n);
+        with_runner(pool, n_threads, n, [&](rigel::ThreadPool* tp, CaptureScratch& scratch) {
+            auto& partial = scratch.resp_partial;
+            partial.resize(chunks);
             over_chunks(tp, n, [&](size_t c, size_t first, size_t end) {
                 double sum = 0.0;
                 for (size_t i = first; i < end; ++i) {
@@ -480,11 +681,16 @@ nb::tuple responsibilities(Vec log_a, Vec log_b, Vec w, double share, int n_thre
                 }
                 partial[c] = sum;
             });
+            for (double p : partial) loglik += p;
         });
-        for (double p : partial) loglik += p;
     }
-    return nb::make_tuple(loglik, rigel::vec_to_ndarray(std::move(captured)),
-                          rigel::vec_to_ndarray(std::move(background)));
+    nb::capsule cap_owner(captured, [](void* p) noexcept { delete[] static_cast<double*>(p); });
+    cap_buf.release();
+    nb::capsule bg_owner(background, [](void* p) noexcept { delete[] static_cast<double*>(p); });
+    bg_buf.release();
+    return nb::make_tuple(loglik,
+                          nb::ndarray<nb::numpy, double>(captured, {n}, cap_owner).cast(),
+                          nb::ndarray<nb::numpy, double>(background, {n}, bg_owner).cast());
 }
 
 }  // namespace
@@ -526,18 +732,21 @@ void bind_capture_law(nb::module_& m) {
         .def(
             "negbin_profile",
             [](CaptureLawPool& self, Vec k, Vec S, Vec w, double wk, double wS, double phi, double rate_floor,
-               int newton_steps, double newton_tol, bool interp_k) {
-                return negbin_profile(k, S, w, wk, wS, phi, rate_floor, newton_steps, newton_tol, interp_k, 1, &self);
+               int newton_steps, double newton_tol, bool interp_k, double rate_init) {
+                return negbin_profile(k, S, w, wk, wS, phi, rate_floor, newton_steps, newton_tol, interp_k, 1, &self,
+                                      rate_init);
             },
             nb::arg("k"), nb::arg("S"), nb::arg("w"), nb::arg("wk"), nb::arg("wS"), nb::arg("phi"),
             nb::arg("rate_floor"), nb::arg("newton_steps"), nb::arg("newton_tol"), nb::arg("interp_k"),
+            nb::arg("rate_init") = 0.0,
             "Run negbin_profile on this pool.")
         .def(
             "captured_share",
-            [](CaptureLawPool& self, Vec log_a, Vec log_b, Vec w) {
-                return captured_share(log_a, log_b, w, 1, &self);
+            [](CaptureLawPool& self, Vec log_a, Vec log_b, Vec w, double tol, double share_init) {
+                return captured_share(log_a, log_b, w, 1, &self, tol, share_init);
             },
-            nb::arg("log_a"), nb::arg("log_b"), nb::arg("w"), "Run captured_share on this pool.")
+            nb::arg("log_a"), nb::arg("log_b"), nb::arg("w"), nb::arg("tol") = 0.0, nb::arg("share_init") = 0.5,
+            "Run captured_share on this pool.")
         .def(
             "responsibilities",
             [](CaptureLawPool& self, Vec log_a, Vec log_b, Vec w, double share) {
@@ -554,10 +763,11 @@ void bind_capture_law(nb::module_& m) {
     m.def("negbin_profile", &negbin_profile, nb::arg("k"), nb::arg("S"), nb::arg("w"), nb::arg("wk"), nb::arg("wS"),
           nb::arg("phi"), nb::arg("rate_floor"), nb::arg("newton_steps"), nb::arg("newton_tol"),
           nb::arg("interp_k"), nb::arg("n_threads") = 1, nb::arg("pool").none() = nb::none(),
+          nb::arg("rate_init") = 0.0,
           "(ll, rate): the rows' weighted negative-binomial log-likelihood at dispersion phi and the rate that "
           "maximises it there (phi <= 0 or subnormal: the Poisson at the pooled rate wk / wS).");
     m.def("captured_share", &captured_share, nb::arg("log_a"), nb::arg("log_b"), nb::arg("w"), nb::arg("n_threads") = 1,
-          nb::arg("pool").none() = nb::none(),
+          nb::arg("pool").none() = nb::none(), nb::arg("tol") = 0.0, nb::arg("share_init") = 0.5,
           "The captured regime's maximum-likelihood share from each row's log a (background) and log b (captured) at "
           "weights w.");
     m.def("responsibilities", &responsibilities, nb::arg("log_a"), nb::arg("log_b"), nb::arg("w"), nb::arg("share"),

@@ -395,6 +395,8 @@ def _sweep(
     presence: np.ndarray | None = None,
     atom_out: np.ndarray | None = None,
     tilt_cache=None,
+    base_belief=None,
+    changed_slots: np.ndarray | None = None,
 ):
     """One sweep of the chain from ``belief`` under the composition prior ``prior`` (``None``: the prior-free pass).
 
@@ -427,6 +429,10 @@ def _sweep(
         # the lattice's own step: the configured one, to the rounding of the point count
         lam, _ = logodds_grid(n_grid, window)
         atom = atom_log_odds(presence, float(lam[1] - lam[0]))
+    extra = {}
+    if base_belief is not None and changed_slots is not None:
+        extra["base_belief"] = base_belief
+        extra["changed_slots"] = changed_slots
     return solve_chain(
         s.chain,
         s.statics,
@@ -445,6 +451,7 @@ def _sweep(
         atom=atom,
         atom_out=atom_out,
         tilt_cache=tilt_cache,
+        **extra,
     )
 
 
@@ -470,12 +477,13 @@ def _solve_with_no_rna(
     if not eligible.any():
         return _sweep(s, initial, landscape, diagnostics, tilt_cache=tilt_cache)
     log_odds = np.full(int(s.chain.n_slots), np.nan)
-    _sweep(
+    presence_even = np.where(eligible, 0.5, 1.0)
+    belief_even = _sweep(
         s,
         initial,
         landscape,
         None,
-        presence=np.where(eligible, 0.5, 1.0),
+        presence=presence_even,
         atom_out=log_odds,
         tilt_cache=tilt_cache,
     )
@@ -490,7 +498,28 @@ def _solve_with_no_rna(
         float(held.min()) if held.size else 1.0,
         float(held.max()) if held.size else 1.0,
     )
-    return _sweep(s, initial, landscape, diagnostics, presence=presence, tilt_cache=tilt_cache)
+    changed_slots = None
+    if diagnostics is None:
+        # Sweeps 4 and 5 share identical landscape, background, and message_geometry; only the
+        # atom prior shifts by delta_atom = log((1 - eps) / eps) on eligible slots. Anywhere both
+        # Sweep 4 and Sweep 5 posterior log-odds stay below -45, sigmoid(-log_odds) == 1.0 to all
+        # 53 float64 bits, so Sweep 4's belief is bit-identical to Sweep 5.
+        with np.errstate(divide="ignore", invalid="ignore"):
+            delta_atom = np.where(eligible & (presence < 1.0), np.log1p(-presence) - np.log(presence), -np.inf)
+            log_odds_5 = log_odds + delta_atom
+        both_slab_one = (log_odds < -45.0) & (log_odds_5 < -45.0)
+        both_atom_one = (log_odds > 750.0) & (log_odds_5 > 750.0)
+        changed_slots = eligible & (presence != 0.5) & ~(both_slab_one | both_atom_one)
+    return _sweep(
+        s,
+        initial,
+        landscape,
+        diagnostics,
+        presence=presence,
+        tilt_cache=tilt_cache,
+        base_belief=belief_even if changed_slots is not None else None,
+        changed_slots=changed_slots,
+    )
 
 
 def _solve(s: _SweepInputs, diagnostics: SweepDiagnostics | None):

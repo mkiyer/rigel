@@ -139,6 +139,8 @@ def solve_chain(
     atom: np.ndarray | None = None,
     atom_out: np.ndarray | None = None,
     tilt_cache=None,
+    base_belief: RegionBelief | None = None,
+    changed_slots: np.ndarray | None = None,
 ) -> RegionBelief:
     """One forward-backward sweep over the chain; returns the resolved :class:`RegionBelief`.
 
@@ -200,6 +202,70 @@ def solve_chain(
     library = policy.library(view)
     lam, _ = logodds_grid(int(n_grid), float(logodds_window))
     terminal = view.terminal
+    use_partial = (
+        base_belief is not None
+        and changed_slots is not None
+        and diagnostics is None
+        and atom_out is None
+    )
+    if use_partial:
+        changed_idx = np.flatnonzero(changed_slots)
+        if changed_idx.size == 0:
+            return base_belief
+        n_slots = int(chain.n_slots)
+        left_arr = np.asarray(chain.left, dtype=np.int64)
+        cut = np.asarray(terminal, dtype=bool) | (left_arr < 0)
+        cut[0] = True
+        cuts = np.flatnonzero(cut)
+        locus_ids = np.unique(np.searchsorted(cuts, changed_idx, side="right") - 1)
+        starts = cuts[locus_ids]
+        stops = np.where(locus_ids + 1 < cuts.size, cuts[np.minimum(locus_ids + 1, cuts.size - 1)], n_slots)
+        changed_slot_total = int((stops - starts).sum())
+        if changed_slot_total < int(0.75 * n_slots):
+            ends = np.where((stops < n_slots) & (left_arr[np.minimum(stops, n_slots - 1)] >= 0), stops + 1, stops)
+            blocks_arr = np.column_stack((starts, stops, ends)).astype(np.int64, copy=False)
+            out = {
+                k: np.ascontiguousarray(getattr(base_belief, k), dtype=np.float64).copy()
+                for k in ("f_pos", "f_neg", "f_g", "var_gdna")
+            }
+            has_composition = np.ascontiguousarray(base_belief.has_composition, dtype=bool).copy()
+            # Only pass tilt_cache if at least one changed locus has a both-strand slot, so
+            # tilt_cache.rows_reused from the preceding full sweep isn't overwritten with 0.
+            ambig = np.asarray(view.free_pos, dtype=bool) & np.asarray(view.free_neg, dtype=bool)
+            ambig_prefix = np.zeros(n_slots + 1, dtype=np.int64)
+            np.cumsum(ambig, out=ambig_prefix[1:])
+            has_ambig = bool(np.any(ambig_prefix[stops] > ambig_prefix[starts]))
+            res = solve_blocks(
+                **_chain_arrays(view, terminal),
+                belief_fpos=np.ascontiguousarray(belief.f_pos, np.float64),
+                belief_fneg=np.ascontiguousarray(belief.f_neg, np.float64),
+                belief_fg=np.ascontiguousarray(belief.f_g, np.float64),
+                blocks=blocks_arr,
+                kappa=kappa,
+                disc=float(disc),
+                lam=lam,
+                n_tilt=int(TILT_NODES),
+                policy=POLICY_KERNEL[policy.name],
+                **_library_args(library),
+                gdna=_landscape_curve(gdna_prior),
+                background=None
+                if background is None or not background.informative
+                else (float(background.log_rate), float(background.size), float(background.departure)),
+                out_fpos=out["f_pos"],
+                out_fneg=out["f_neg"],
+                out_fg=out["f_g"],
+                out_var=out["var_gdna"],
+                out_has_composition=has_composition,
+                atom=None if atom is None else np.ascontiguousarray(atom, np.float64),
+                out_atom=None,
+                diagnostics=None,
+                tilt_cache=tilt_cache if has_ambig else None,
+                n_threads=int(n_threads),
+            )
+            n_owned = stops - starts
+            delivered = {k: np.asarray(res[k], bool) for k in ("rows_delivered", "cube_delivered")}
+            AssertionCounts.of_blocks(res["assertions"], res["counts"], delivered, n_owned)
+            return RegionBelief(**out, has_composition=has_composition)
     blocks = locus_blocks(chain, terminal, block_slots)
     out = {
         k: np.ascontiguousarray(getattr(belief, k), dtype=np.float64).copy()
