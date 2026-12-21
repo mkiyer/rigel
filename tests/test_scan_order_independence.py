@@ -297,10 +297,10 @@ def test_the_thread_split_is_derived_from_the_budget_and_an_explicit_one_wins():
     for total, expect in (
         (1, (1, 0)),
         (2, (2, 0)),
-        (4, (3, 1)),
-        (8, (6, 2)),
-        (16, (12, 4)),
-        (64, (48, 16)),
+        (4, (4, 0)),
+        (8, (7, 1)),
+        (16, (14, 2)),
+        (64, (56, 8)),
     ):
         got = BamScanConfig(total_threads=total).resolved_scan_threads()
         assert got == expect, f"budget {total} split {got}, expected {expect}"

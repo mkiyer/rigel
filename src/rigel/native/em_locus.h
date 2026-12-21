@@ -9,11 +9,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <thread>
 #include <utility>
@@ -25,8 +27,9 @@
 
 namespace rigel {
 
-// Lightweight atomic barrier for fusing multiple phases inside one ThreadPool::run_parallel call.
-// Spins briefly for low latency on dedicated cores and yields on oversubscribed hosts.
+// Hybrid barrier for fusing phases inside one ThreadPool::run_parallel call.
+// Spins briefly for low latency on balanced barriers, then sleeps on a condition variable
+// so long stragglers never trigger sched_yield() kernel storms or starve turbo headroom.
 class FastBarrier {
 public:
     explicit FastBarrier(int n) : n_(n) {}
@@ -36,27 +39,31 @@ public:
         const uint64_t my_epoch = epoch_.load(std::memory_order_relaxed);
         if (arrived_.fetch_add(1, std::memory_order_acq_rel) + 1 == n_) {
             arrived_.store(0, std::memory_order_relaxed);
-            epoch_.store(my_epoch + 1, std::memory_order_release);
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                epoch_.store(my_epoch + 1, std::memory_order_release);
+            }
+            cv_.notify_all();
             return;
         }
-        int spins = 0;
-        while (epoch_.load(std::memory_order_acquire) == my_epoch) {
-            if (++spins < 64) {
+        for (int spins = 0; spins < 512; ++spins) {
+            if (epoch_.load(std::memory_order_acquire) != my_epoch) return;
 #if defined(__x86_64__) || defined(__i386__)
-                __builtin_ia32_pause();
+            __builtin_ia32_pause();
 #elif defined(__aarch64__)
-                asm volatile("yield" ::: "memory");
+            asm volatile("yield" ::: "memory");
 #endif
-            } else {
-                std::this_thread::yield();
-            }
         }
+        std::unique_lock<std::mutex> lk(mtx_);
+        cv_.wait(lk, [&] { return epoch_.load(std::memory_order_acquire) != my_epoch; });
     }
 
 private:
     int n_;
     std::atomic<int> arrived_{0};
     std::atomic<uint64_t> epoch_{0};
+    std::mutex mtx_;
+    std::condition_variable cv_;
 };
 
 // The intergenic term: a fixed rate no locus parameter carries. A multimapper's place with no transcript candidate is

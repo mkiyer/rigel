@@ -30,6 +30,7 @@ namespace nb = nanobind;
 namespace {
 
 using Vec = rigel::Array1<double>;
+using MutVec = nb::ndarray<double, nb::ndim<1>, nb::c_contig>;
 
 // Rows per chunk: a chunk's partial sum is formed in row order and the chunks' in chunk order, whatever the threads.
 constexpr size_t kChunkRows = 1024;
@@ -299,9 +300,9 @@ inline double log_negbinom_pre(double k, double mu, double s, double inv_s, doub
 }
 
 // Each row's log NegBinom(k; rate · S, size), its mean floored at rate_floor; with interp_k=true, the exact Jensen
-// expectation between floor(k) and floor(k) + 1.
+// expectation between floor(k) and floor(k) + 1. When `out_obj` is provided, writes directly into it without allocating.
 nb::object negbin_rows(Vec k, Vec S, double rate, double size, double rate_floor, bool interp_k, int n_threads,
-                       CaptureLawPool* pool) {
+                       CaptureLawPool* pool, nb::object out_obj = nb::none()) {
     const char* who = "negbin_rows";
     const size_t n = k.shape(0);
     check_rows(n, S, who, "S");
@@ -312,7 +313,7 @@ nb::object negbin_rows(Vec k, Vec S, double rate, double size, double rate_floor
     const double inv_s = finite_s ? (1.0 / size) : 0.0;
     const double log_s = finite_s ? std::log(size) : 0.0;
     const double lgamma_s = finite_s ? transfer_rows::log_gamma(size) : 0.0;
-    return parallel_f64_ndarray(n, [&](double* out) {
+    auto compute = [&](double* out) {
         nb::gil_scoped_release release;
         with_runner(pool, n_threads, n, [&](rigel::ThreadPool* tp, CaptureScratch&) {
             over_chunks(tp, n, [&](size_t, size_t first, size_t end) {
@@ -335,7 +336,15 @@ nb::object negbin_rows(Vec k, Vec S, double rate, double size, double rate_floor
                 }
             });
         });
-    });
+    };
+    if (!out_obj.is_none()) {
+        MutVec out_arr = nb::cast<MutVec>(out_obj);
+        if (out_arr.shape(0) != n)
+            throw std::invalid_argument("negbin_rows: out is not aligned with the rows");
+        compute(out_arr.data());
+        return out_obj;
+    }
+    return parallel_f64_ndarray(n, compute);
 }
 
 // The weighted negative-binomial log-likelihood Σ w log NegBinom(k; rate · S, 1 / phi) at the rate that maximises it
@@ -635,17 +644,32 @@ inline double log_add_exp(double x, double y) {
 // The E-step at the share: each row's density (1 − share) a + share b, the log-likelihood Σ w log of it, and the row's
 // weight split by its captured and background responsibilities γ_cap = share b / ((1 − share) a + share b) and
 // γ_bg = (1 − share) a / ((1 − share) a + share b), each computed directly in log space so neither tail cancels.
-// Returns (loglik, w_captured, w_background).
-nb::tuple responsibilities(Vec log_a, Vec log_b, Vec w, double share, int n_threads, CaptureLawPool* pool) {
+// Returns (loglik, w_captured, w_background). Optional `out_cap` and `out_bg` write directly into caller-owned arrays.
+nb::tuple responsibilities(Vec log_a, Vec log_b, Vec w, double share, int n_threads, CaptureLawPool* pool,
+                           nb::object out_cap_obj = nb::none(), nb::object out_bg_obj = nb::none()) {
     const size_t n = log_a.shape(0);
     check_rows(n, log_b, "responsibilities", "log_b");
     check_rows(n, w, "responsibilities", "w");
     if (!(share > 0.0 && share <= 1.0)) throw std::invalid_argument("responsibilities: share must be in (0, 1]");
     const double *pa = log_a.data(), *pb = log_b.data(), *pw = w.data();
-    std::unique_ptr<double[]> cap_buf(new double[n]);
-    std::unique_ptr<double[]> bg_buf(new double[n]);
-    double* captured = cap_buf.get();
-    double* background = bg_buf.get();
+    const bool reuse_out = !out_cap_obj.is_none() && !out_bg_obj.is_none();
+    std::unique_ptr<double[]> cap_buf, bg_buf;
+    double* captured = nullptr;
+    double* background = nullptr;
+    MutVec cap_view, bg_view;
+    if (reuse_out) {
+        cap_view = nb::cast<MutVec>(out_cap_obj);
+        bg_view = nb::cast<MutVec>(out_bg_obj);
+        if (cap_view.shape(0) != n || bg_view.shape(0) != n)
+            throw std::invalid_argument("responsibilities: output buffers are not aligned with the rows");
+        captured = cap_view.data();
+        background = bg_view.data();
+    } else {
+        cap_buf.reset(new double[n]);
+        bg_buf.reset(new double[n]);
+        captured = cap_buf.get();
+        background = bg_buf.get();
+    }
     double loglik = 0.0;
     {
         nb::gil_scoped_release release;
@@ -683,6 +707,9 @@ nb::tuple responsibilities(Vec log_a, Vec log_b, Vec w, double share, int n_thre
             });
             for (double p : partial) loglik += p;
         });
+    }
+    if (reuse_out) {
+        return nb::make_tuple(loglik, out_cap_obj, out_bg_obj);
     }
     nb::capsule cap_owner(captured, [](void* p) noexcept { delete[] static_cast<double*>(p); });
     cap_buf.release();
@@ -724,10 +751,12 @@ void bind_capture_law(nb::module_& m) {
         .def_prop_ro("closed", &CaptureLawPool::closed, "Whether close() has been called.")
         .def(
             "negbin_rows",
-            [](CaptureLawPool& self, Vec k, Vec S, double rate, double size, double rate_floor, bool interp_k) {
-                return negbin_rows(k, S, rate, size, rate_floor, interp_k, 1, &self);
+            [](CaptureLawPool& self, Vec k, Vec S, double rate, double size, double rate_floor, bool interp_k,
+               nb::object out) {
+                return negbin_rows(k, S, rate, size, rate_floor, interp_k, 1, &self, out);
             },
             nb::arg("k"), nb::arg("S"), nb::arg("rate"), nb::arg("size"), nb::arg("rate_floor"), nb::arg("interp_k"),
+            nb::arg("out").none() = nb::none(),
             "Run negbin_rows on this pool.")
         .def(
             "negbin_profile",
@@ -749,14 +778,16 @@ void bind_capture_law(nb::module_& m) {
             "Run captured_share on this pool.")
         .def(
             "responsibilities",
-            [](CaptureLawPool& self, Vec log_a, Vec log_b, Vec w, double share) {
-                return responsibilities(log_a, log_b, w, share, 1, &self);
+            [](CaptureLawPool& self, Vec log_a, Vec log_b, Vec w, double share, nb::object out_cap, nb::object out_bg) {
+                return responsibilities(log_a, log_b, w, share, 1, &self, out_cap, out_bg);
             },
             nb::arg("log_a"), nb::arg("log_b"), nb::arg("w"), nb::arg("share"),
+            nb::arg("out_cap").none() = nb::none(), nb::arg("out_bg").none() = nb::none(),
             "Run responsibilities on this pool.");
 
     m.def("negbin_rows", &negbin_rows, nb::arg("k"), nb::arg("S"), nb::arg("rate"), nb::arg("size"),
           nb::arg("rate_floor"), nb::arg("interp_k"), nb::arg("n_threads") = 1, nb::arg("pool").none() = nb::none(),
+          nb::arg("out").none() = nb::none(),
           "Each row's log NegBinom(k; rate · S, size) (inf: the Poisson), its mean floored at rate_floor, optionally "
           "Jensen-interpolated between floor(k) and floor(k) + 1 when interp_k is true, on n_threads threads (0: every "
           "core) or an existing CaptureLawPool.");
@@ -772,6 +803,7 @@ void bind_capture_law(nb::module_& m) {
           "weights w.");
     m.def("responsibilities", &responsibilities, nb::arg("log_a"), nb::arg("log_b"), nb::arg("w"), nb::arg("share"),
           nb::arg("n_threads") = 1, nb::arg("pool").none() = nb::none(),
+          nb::arg("out_cap").none() = nb::none(), nb::arg("out_bg").none() = nb::none(),
           "(loglik, w_captured, w_background): the two regimes' log-likelihood at the share, and each row's weight "
           "split by its captured responsibility.");
 }

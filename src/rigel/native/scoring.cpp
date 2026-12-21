@@ -883,6 +883,7 @@ class StreamingScorer {
     bool finished_ = false;
     int n_threads_;
     std::unique_ptr<rigel::ThreadPool> pool_;
+    std::vector<NativeFragmentScorer::FillState> parts_;
     bool pack_coverage_;
     bool pack_likelihoods_;
     rigel::PackedCoverage coverage_;
@@ -992,19 +993,23 @@ class StreamingScorer {
                 split[blocks + 1] = block_end(cp, split[blocks], rows);
                 ++blocks;
             }
-            std::vector<NativeFragmentScorer::FillState> parts(blocks - 1);
+            const size_t n_parts = static_cast<size_t>(blocks - 1);
+            if (parts_.size() < n_parts) parts_.resize(n_parts);
             pool->run_parallel([&](int tid) {
                 if (tid >= blocks) return;
-                auto& out = tid == 0 ? st_ : parts[tid - 1];
+                auto& out = tid == 0 ? st_ : parts_[static_cast<size_t>(tid - 1)];
                 if (tid != 0) {
                     out.ua_ncols = st_.ua_ncols;
                     out.emit_annotations = st_.emit_annotations;
+                    out.stats = {};
+                    out.mm.reset();
                 }
                 scorer_.score_range(cp, split[tid], split[tid + 1], out);
                 if (split[tid + 1] < cp.N) scorer_.flush_mm_group(out);
             });
             drain_state(st_);
-            for (auto& part : parts) {
+            for (size_t p = 0; p < n_parts; ++p) {
+                auto& part = parts_[p];
                 drain_state(part);
                 st_.stats.deterministic += part.stats.deterministic;
                 st_.stats.em_unambig += part.stats.em_unambig;
@@ -1015,7 +1020,7 @@ class StreamingScorer {
                 st_.stats.intergenic += part.stats.intergenic;
             }
             first = split[blocks];
-            if (first == cp.N && !parts.empty()) st_.mm = std::move(parts.back().mm);
+            if (first == cp.N && n_parts > 0) st_.mm = std::move(parts_[n_parts - 1].mm);
         }
     }
 
@@ -1164,6 +1169,7 @@ public:
         scorer_.flush_mm_group(st_);
         drain_state(st_);  // the last group may have emitted more candidates
         st_.mm = NativeFragmentScorer::MultimapperGroup{};
+        std::vector<NativeFragmentScorer::FillState>().swap(parts_);
         rigel::ThreadPool* pool = pool_.get();
         const auto& n = st_.stats;
         nb::dict out;
