@@ -99,6 +99,9 @@ struct JudgeScratch {
     std::vector<IntronBlock> splice;
     std::vector<int32_t> holders;
     std::vector<int32_t> twin_holders;
+    // Exact counts of same-reference opposite-strand pairs pruned by the O(M1 + M2) coordinate window.
+    int64_t skipped_outward = 0;
+    int64_t skipped_length = 0;
 };
 
 /// One template in the reader's batch or the annotation pass's own buffer.

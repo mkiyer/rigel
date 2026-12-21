@@ -213,12 +213,30 @@ int32_t location_verdict(const ParsedAlignment& a, const ParsedAlignment& b) {
     return HIT_USABLE;
 }
 
+inline int64_t alignment_skips(const ParsedAlignment& r) noexcept {
+    int64_t s = 0;
+    const auto& ex = r.exons;
+    for (size_t i = 1; i < ex.size(); ++i) {
+        if (ex[i].first > ex[i - 1].second) s += static_cast<int64_t>(ex[i].first) - ex[i - 1].second;
+    }
+    return s;
+}
+
 /// A template's candidate hits, found by geometry alone (the aligner's own pairing, STAR's HI, is not read). Each R1
 /// location pairs with each R2 location on the same BAM reference and opposite strand. With one mate unlocated, each
 /// location of the other is a one-mate hit (`HIT_MISSING_MATE`). With both mates located but no candidate, keep just
 /// one rejected combination. Only its verdict is observable. Follow withheld_outcome and then unpaired_reason.
-TemplateHits template_hits(TemplateRecords records) {
+///
+/// For repetitive multimapping templates (`r1.size() * r2.size() > 8`), groups locations by `(tid, strand)` and uses
+/// an exact O(M1 + M2) coordinate window on sorted reverse-mate endpoints to count outward (`a >= b`) and guaranteed
+/// over-length (`b - r_skips > a + f_skips + max_len` and `r_lo >= max_tx_end(f)`) pairs directly without running
+/// `validate_pair` on them. Output hit order, verdicts, and rejected counts are 100% bit-identical to the O(M1*M2)
+/// full cross-product.
+TemplateHits template_hits(TemplateRecords records, const FragmentResolver& resolver, ResolverScratch& scratch,
+                           JudgeScratch& js) {
     TemplateHits out;
+    js.skipped_outward = 0;
+    js.skipped_length = 0;
     out.alias_of.assign(records.count, -1);
     std::array<MateRecords, 2> mates = sort_by_mate(records);
     for (MateRecords& mate : mates) out.n_nm_conflicting += choose_representatives(records, mate, out.alias_of);
@@ -231,25 +249,229 @@ TemplateHits template_hits(TemplateRecords records) {
         for (const Location& l : r2) out.hits.push_back({nullptr, &records[l.rep]});
         return out;
     }
-    Hit rejected;
-    std::tuple<bool, bool, bool> best{};
-    for (const Location& l1 : r1) {
-        ParsedAlignment& a = records[l1.rep];
-        for (const Location& l2 : r2) {
-            ParsedAlignment& b = records[l2.rep];
-            if (a.tid == b.tid && a.is_reverse() != b.is_reverse()) {
-                out.hits.push_back({&a, &b});
-            } else if (out.hits.empty()) {
+
+    const size_t n1 = r1.size(), n2 = r2.size();
+    if (n1 <= 8 && n2 <= 8 && n1 * n2 <= 16) {
+        Hit rejected;
+        std::tuple<bool, bool, bool> best{};
+        for (const Location& l1 : r1) {
+            ParsedAlignment& a = records[l1.rep];
+            for (const Location& l2 : r2) {
+                ParsedAlignment& b = records[l2.rep];
+                if (a.tid == b.tid && a.is_reverse() != b.is_reverse()) {
+                    out.hits.push_back({&a, &b});
+                } else if (out.hits.empty()) {
+                    const int32_t v = location_verdict(a, b);
+                    const auto rank = std::make_tuple(v == HIT_OFF_INDEX, v == HIT_CHIMERIC, v == HIT_STRAND);
+                    if (!rejected.r1 || rank > best) {
+                        best = rank;
+                        rejected = {&a, &b};
+                    }
+                }
+            }
+        }
+        if (out.hits.empty()) out.hits.push_back(rejected);
+        return out;
+    }
+
+    // Group R1 and R2 locations by (tid, is_reverse) so opposite-strand same-tid buckets pair in O(M1 + M2).
+    struct LocEntry {
+        int32_t tid;
+        uint8_t rev;
+        size_t orig_idx;
+        ParsedAlignment* ptr;
+    };
+    std::vector<LocEntry> g1(n1), g2(n2);
+    for (size_t i = 0; i < n1; ++i) {
+        ParsedAlignment* p = &records[r1[i].rep];
+        g1[i] = {p->tid, static_cast<uint8_t>(p->is_reverse()), i, p};
+    }
+    for (size_t j = 0; j < n2; ++j) {
+        ParsedAlignment* p = &records[r2[j].rep];
+        g2[j] = {p->tid, static_cast<uint8_t>(p->is_reverse()), j, p};
+    }
+    const auto by_tid_rev = [](const LocEntry& x, const LocEntry& y) noexcept {
+        if (x.tid != y.tid) return x.tid < y.tid;
+        if (x.rev != y.rev) return x.rev < y.rev;
+        return x.orig_idx < y.orig_idx;
+    };
+    std::sort(g1.begin(), g1.end(), by_tid_rev);
+    std::sort(g2.begin(), g2.end(), by_tid_rev);
+
+    struct KeptPair {
+        size_t i1, i2;
+        ParsedAlignment* r1;
+        ParsedAlignment* r2;
+    };
+    std::vector<KeptPair> kept;
+    const int64_t max_len = scratch.policy.max_fragment_length;
+    uint64_t total_same_tid_opp_strand = 0;
+
+    auto process_bucket = [&](const LocEntry* f_beg, const LocEntry* f_end, bool f_is_r1,
+                              const LocEntry* r_beg, const LocEntry* r_end) {
+        const size_t nf = static_cast<size_t>(f_end - f_beg);
+        const size_t nr = static_cast<size_t>(r_end - r_beg);
+        if (nf == 0 || nr == 0) return;
+        total_same_tid_opp_strand += static_cast<uint64_t>(nf) * static_cast<uint64_t>(nr);
+        if (total_same_tid_opp_strand > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()))
+            throw std::overflow_error("too many candidate hits for one BAM template");
+
+        auto emit_pair = [&](const LocEntry& f, const LocEntry& r) {
+            if (f_is_r1) kept.push_back({f.orig_idx, r.orig_idx, f.ptr, r.ptr});
+            else kept.push_back({r.orig_idx, f.orig_idx, r.ptr, f.ptr});
+        };
+
+        if (nf * nr <= 16) {
+            for (size_t i = 0; i < nf; ++i)
+                for (size_t j = 0; j < nr; ++j) emit_pair(f_beg[i], r_beg[j]);
+            return;
+        }
+
+        // Separate any chimeric or off-index locations so location_verdict handles them verbatim.
+        std::vector<const LocEntry*> f_ok, f_special, r_ok, r_special;
+        f_ok.reserve(nf);
+        r_ok.reserve(nr);
+        for (size_t i = 0; i < nf; ++i) {
+            const ParsedAlignment* p = f_beg[i].ptr;
+            if (p->ref_id < 0 || p->chimeric) f_special.push_back(&f_beg[i]);
+            else f_ok.push_back(&f_beg[i]);
+        }
+        for (size_t j = 0; j < nr; ++j) {
+            const ParsedAlignment* p = r_beg[j].ptr;
+            if (p->ref_id < 0 || p->chimeric) r_special.push_back(&r_beg[j]);
+            else r_ok.push_back(&r_beg[j]);
+        }
+        for (const LocEntry* f : f_special) {
+            for (size_t j = 0; j < nr; ++j) emit_pair(*f, r_beg[j]);
+        }
+        for (const LocEntry* r : r_special) {
+            for (const LocEntry* f : f_ok) emit_pair(*f, *r);
+        }
+        if (f_ok.empty() || r_ok.empty()) return;
+
+        struct RevInfo {
+            int64_t b;
+            int64_t b_minus_skip;
+            int32_t r_lo;
+            const LocEntry* entry;
+        };
+        const size_t mr = r_ok.size();
+        std::vector<RevInfo> revs(mr);
+        for (size_t j = 0; j < mr; ++j) {
+            const ParsedAlignment* p = r_ok[j]->ptr;
+            const int64_t b = static_cast<int64_t>(p->exons.back().second) + p->clip_trail;
+            const int64_t sk = alignment_skips(*p);
+            revs[j] = {b, b - sk, p->exons.front().first, r_ok[j]};
+        }
+        std::sort(revs.begin(), revs.end(), [](const RevInfo& x, const RevInfo& y) noexcept {
+            return x.b < y.b;
+        });
+
+        std::vector<int32_t> suf_min_r_lo(mr);
+        std::vector<int64_t> suf_min_bms(mr);
+        suf_min_r_lo[mr - 1] = revs[mr - 1].r_lo;
+        suf_min_bms[mr - 1] = revs[mr - 1].b_minus_skip;
+        for (size_t j = mr - 1; j > 0; --j) {
+            suf_min_r_lo[j - 1] = std::min(revs[j - 1].r_lo, suf_min_r_lo[j]);
+            suf_min_bms[j - 1] = std::min(revs[j - 1].b_minus_skip, suf_min_bms[j]);
+        }
+
+        for (const LocEntry* fe : f_ok) {
+            const ParsedAlignment* fp = fe->ptr;
+            const int64_t a = static_cast<int64_t>(fp->exons.front().first) - fp->clip_lead;
+            const int64_t f_skips = alignment_skips(*fp);
+            // 1. Exact HIT_OUTWARD: all reverse mates with b <= a.
+            const size_t lo_idx = static_cast<size_t>(
+                std::upper_bound(revs.begin(), revs.end(), a,
+                                 [](int64_t val, const RevInfo& r) noexcept { return val < r.b; }) -
+                revs.begin());
+            js.skipped_outward += static_cast<int64_t>(lo_idx);
+            if (lo_idx == mr) continue;
+
+            // 2. Exact HIT_LENGTH: suffix where every reverse mate has both
+            //    b - r_skips > a + f_skips + max_len AND r_lo >= max_tx_end(f).
+            const int32_t max_tx_end = resolver.max_overlapping_transcript_end(
+                fp->ref_id, fp->exons.front().first, fp->exons.back().second, scratch);
+            size_t hi_idx = mr;
+            if (max_tx_end != std::numeric_limits<int32_t>::max()) {
+                const int64_t len_thresh = a + f_skips + max_len;
+                const size_t j1 = static_cast<size_t>(
+                    std::upper_bound(suf_min_bms.begin() + static_cast<ptrdiff_t>(lo_idx), suf_min_bms.end(),
+                                     len_thresh) -
+                    suf_min_bms.begin());
+                const size_t j2 = static_cast<size_t>(
+                    std::lower_bound(suf_min_r_lo.begin() + static_cast<ptrdiff_t>(lo_idx), suf_min_r_lo.end(),
+                                     max_tx_end) -
+                    suf_min_r_lo.begin());
+                hi_idx = std::max(j1, j2);
+            }
+            js.skipped_length += static_cast<int64_t>(mr - hi_idx);
+            for (size_t j = lo_idx; j < hi_idx; ++j) emit_pair(*fe, *revs[j].entry);
+        }
+    };
+
+    // Merge-walk g1 and g2 by tid, pairing (tid, 0) with (tid, 1) and (tid, 1) with (tid, 0).
+    size_t p1 = 0, p2 = 0;
+    while (p1 < n1 && p2 < n2) {
+        if (g1[p1].tid < g2[p2].tid) {
+            const int32_t t = g1[p1].tid;
+            while (p1 < n1 && g1[p1].tid == t) ++p1;
+            continue;
+        }
+        if (g2[p2].tid < g1[p1].tid) {
+            const int32_t t = g2[p2].tid;
+            while (p2 < n2 && g2[p2].tid == t) ++p2;
+            continue;
+        }
+        const int32_t t = g1[p1].tid;
+        const size_t a0 = p1;
+        while (p1 < n1 && g1[p1].tid == t && g1[p1].rev == 0) ++p1;
+        const size_t a1 = p1;
+        while (p1 < n1 && g1[p1].tid == t) ++p1;
+        const size_t a2 = p1;
+
+        const size_t b0 = p2;
+        while (p2 < n2 && g2[p2].tid == t && g2[p2].rev == 0) ++p2;
+        const size_t b1 = p2;
+        while (p2 < n2 && g2[p2].tid == t) ++p2;
+        const size_t b2 = p2;
+
+        // R1 forward [a0, a1) x R2 reverse [b1, b2)
+        process_bucket(g1.data() + a0, g1.data() + a1, true, g2.data() + b1, g2.data() + b2);
+        // R2 forward [b0, b1) x R1 reverse [a1, a2)
+        process_bucket(g2.data() + b0, g2.data() + b1, false, g1.data() + a1, g1.data() + a2);
+    }
+
+    if (total_same_tid_opp_strand == 0) {
+        // No same-tid opposite-strand pair exists; keep the single highest-rank rejected pair.
+        Hit rejected;
+        std::tuple<bool, bool, bool> best{};
+        for (const Location& l1 : r1) {
+            ParsedAlignment& a = records[l1.rep];
+            for (const Location& l2 : r2) {
+                ParsedAlignment& b = records[l2.rep];
                 const int32_t v = location_verdict(a, b);
                 const auto rank = std::make_tuple(v == HIT_OFF_INDEX, v == HIT_CHIMERIC, v == HIT_STRAND);
                 if (!rejected.r1 || rank > best) {
                     best = rank;
                     rejected = {&a, &b};
+                    if (v == HIT_OFF_INDEX) {
+                        out.hits.push_back(rejected);
+                        return out;
+                    }
                 }
             }
         }
+        out.hits.push_back(rejected);
+        return out;
     }
-    if (out.hits.empty()) out.hits.push_back(rejected);
+
+    // Preserve exact original (r1_idx, r2_idx) hit order.
+    std::sort(kept.begin(), kept.end(), [](const KeptPair& x, const KeptPair& y) noexcept {
+        return x.i1 != y.i1 ? x.i1 < y.i1 : x.i2 < y.i2;
+    });
+    out.hits.reserve(kept.size());
+    for (const KeptPair& kp : kept) out.hits.push_back({kp.r1, kp.r2});
     return out;
 }
 
@@ -731,7 +953,7 @@ TemplateJudgment judge_template(TemplateRecords records, int64_t frag_id, size_t
     TemplateJudgment j;
     uint64_t evidence = 0;
     for (const ParsedAlignment& r : records) evidence += record_digest(r);
-    j.hits = template_hits(records);
+    j.hits = template_hits(records, resolver, scratch, js);
     if (j.hits.hits.size() > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
         throw std::overflow_error("too many candidate hits for one BAM template");
     js.verdicts.clear();
@@ -754,7 +976,13 @@ TemplateJudgment judge_template(TemplateRecords records, int64_t frag_id, size_t
     const int64_t n_records = static_cast<int64_t>(records.count);
     const int32_t withheld = withheld_outcome(js.verdicts);
     if (withheld != WITHHELD_NONE) {
-        const int32_t reason = withheld == WITHHELD_UNPAIRED ? unpaired_reason(js.verdicts) : 0;
+        int32_t reason = withheld == WITHHELD_UNPAIRED ? unpaired_reason(js.verdicts) : 0;
+        if (withheld == WITHHELD_UNPAIRED) {
+            if (js.skipped_outward > 0 && (reason == HIT_MISSING_MATE || HIT_OUTWARD > reason))
+                reason = HIT_OUTWARD;
+            if (js.skipped_length > 0 && (reason == HIT_MISSING_MATE || HIT_LENGTH > reason))
+                reason = HIT_LENGTH;
+        }
         ledger.withheld[withheld]++;
         if (withheld == WITHHELD_UNPAIRED) ledger.unpaired_reason[reason]++;
         ledger.n_records_unplaced += n_records;

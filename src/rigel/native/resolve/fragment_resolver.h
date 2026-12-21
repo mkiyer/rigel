@@ -148,6 +148,11 @@ public:
     int32_t pair_holders(const std::vector<IntronBlock>& junctions, int32_t f_lo, int32_t f_hi, int32_t r_lo,
                          int32_t r_hi, ResolverScratch& scratch, std::vector<int32_t>& holders) const;
 
+    /// Maximum genomic end of any annotated transcript overlapping [start, end) on `ref_id`.
+    /// Returns INT32_MIN when no transcript overlaps (so no pair with a downstream mate can share a transcript),
+    /// or INT32_MAX when no interval index is installed.
+    int32_t max_overlapping_transcript_end(int32_t ref_id, int32_t start, int32_t end, ResolverScratch& scratch) const;
+
     // ── resolution ─────────────────────────────────────────────────────────────────────────────────────────────
 
     /// Resolve one fragment into ``out``: its candidate transcripts (a candidate need not be compatible with the

@@ -358,6 +358,25 @@ void FragmentResolver::transcripts_overlapping(int32_t ref_id, int32_t start, in
     sort_unique(out);
 }
 
+int32_t FragmentResolver::max_overlapping_transcript_end(int32_t ref_id, int32_t start, int32_t end,
+                                                         ResolverScratch& scratch) const {
+    if (!cr_) return std::numeric_limits<int32_t>::max();
+    int32_t max_end = std::numeric_limits<int32_t>::min();
+    if (ref_id < 0 || ref_id >= static_cast<int32_t>(id_to_ref_.size())) return max_end;
+    const int64_t n = cr_overlap(cr_, id_to_ref_[ref_id].c_str(), start, end, &scratch.buf.ptr, &scratch.buf.cap);
+    for (int64_t k = 0; k < n; ++k) {
+        const int32_t label = cr_label(cr_, scratch.buf.ptr[k]);
+        if (iv_type_[label] != ITYPE_TRANSCRIPT) continue;
+        for (int32_t i = t_set_offsets_[label]; i < t_set_offsets_[label + 1]; ++i) {
+            const int32_t t = t_set_data_[i];
+            if (!in_exon_index(t)) continue;
+            const int32_t last = exon_offsets_[t + 1] - 1;
+            if (last >= exon_offsets_[t]) max_end = std::max(max_end, exon_ends_[last]);
+        }
+    }
+    return max_end;
+}
+
 // ================================================================
 // The annotated junctions
 // ================================================================

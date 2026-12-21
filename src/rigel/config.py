@@ -1135,9 +1135,9 @@ class ResourceConstants:
     diagnostic_max_cells: int = 32 * 1024 * 1024
 
     #: Scan workers one BGZF decompression thread keeps fed on a name-sorted BAM: the budget is split by this ratio
-    #: (``BamScanConfig.resolved_scan_threads``), so a 4-thread run spends none on decompression and a 16-thread run
-    #: spends two.
-    scan_workers_per_bgzf_thread: int = 8
+    #: (``BamScanConfig.resolved_scan_threads``), so an 8-thread run spends two on decompression and a 16-thread run
+    #: spends four.
+    scan_workers_per_bgzf_thread: int = 4
 
     #: Chunks the scan buffer's spill writer holds queued at once. Each stays in memory until it is written, so the
     #: buffer's memory can exceed ``BamScanConfig.buffer_size_bytes`` by up to this many chunks, and the scan waits
