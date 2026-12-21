@@ -193,7 +193,9 @@ def read_pairs(path: Path, index) -> list[tuple[str, str, int, int]]:
             raise ValueError(f"{path} needs a TSV header of first and second")
         for row in reader:
             if len(row) != 2 or row[0] == row[1] or any(name not in ids for name in row):
-                raise ValueError(f"{path}:{reader.line_num} needs two distinct retained annotated IDs")
+                raise ValueError(
+                    f"{path}:{reader.line_num} needs two distinct retained annotated IDs"
+                )
             key = frozenset(row)
             if key in seen:
                 raise ValueError(f"{path}:{reader.line_num} repeats a transcript pair")
@@ -209,9 +211,19 @@ def _report(estimator, parts, pairs, budget):
     loci = estimator.locus_id_per_transcript
     for a, b, i, j in pairs:
         row = dict(
-            first=a, second=b, first_locus=loci[i], second_locus=loci[j], loss_nats=budget,
-            status="", shared=None, first_only=None, second_only=None,
-            loss_to_first=None, loss_to_second=None, low=None, high=None,
+            first=a,
+            second=b,
+            first_locus=loci[i],
+            second_locus=loci[j],
+            loss_nats=budget,
+            status="",
+            shared=None,
+            first_only=None,
+            second_only=None,
+            loss_to_first=None,
+            loss_to_second=None,
+            low=None,
+            high=None,
         )
         if min(loci[i], loci[j]) < 0:
             row["status"] = "no_locus"
@@ -224,7 +236,11 @@ def _report(estimator, parts, pairs, budget):
         if loci[i] not in parts:
             raise RuntimeError(f"missing partition for locus {loci[i]}")
         pair = evidence(
-            parts[loci[i]], i, j, estimator._t_eff_len_em, estimator.unambig_counts,
+            parts[loci[i]],
+            i,
+            j,
+            estimator._t_eff_len_em,
+            estimator.unambig_counts,
         )
         if pair is None:
             row["status"] = "no_support"
@@ -233,8 +249,11 @@ def _report(estimator, parts, pairs, budget):
 
         # Moving all mass to the first member can lose only on rows favouring the second.
         row.update(
-            shared=pair.shared, first_only=pair.first.exclusive, second_only=pair.second.exclusive,
-            loss_to_first=pair.second.cost(1), loss_to_second=pair.first.cost(1),
+            shared=pair.shared,
+            first_only=pair.first.exclusive,
+            second_only=pair.second.exclusive,
+            loss_to_first=pair.second.cost(1),
+            loss_to_second=pair.first.cost(1),
         )
         interval = pair.interval(budget)
         if interval is None:
@@ -254,7 +273,9 @@ def read_groups(path: Path, index) -> dict[str, dict[str, int]]:
             raise ValueError(f"{path} needs a TSV header of group and transcript_id")
         for row in reader:
             if len(row) != 2 or not row[0].strip() or row[1] not in ids:
-                raise ValueError(f"{path}:{reader.line_num} needs a group and retained annotated ID")
+                raise ValueError(
+                    f"{path}:{reader.line_num} needs a group and retained annotated ID"
+                )
             group, name = row
             labels = groups.setdefault(group, {})
             if name in labels:
@@ -273,8 +294,7 @@ def _quartets(columns: dict[str, _Column]):
     # impose the same condition. Store just one bit per distinct subset.
     events = heapq.merge(*(col.events(name) for name, col in columns.items()))
     patterns = {
-        frozenset(label for _, _, label in items)
-        for _, items in groupby(events, itemgetter(0, 1))
+        frozenset(label for _, _, label in items) for _, items in groupby(events, itemgetter(0, 1))
     }
     bits = dict.fromkeys(columns, 0)
     for j, pattern in enumerate(patterns):
@@ -331,10 +351,22 @@ def _group_report(estimator, parts, groups, budget):
                     if col.supported and col.direct == 0:
                         columns[name] = col
             base = dict(
-                group=group, locus=locus, members=len(members), eligible=len(columns),
-                loss_nats=budget, status="no_locus" if locus < 0 else "no_pattern",
-                first=None, second=None, third=None, fourth=None, length_first=None,
-                length_second=None, length_third=None, length_fourth=None, units=None, loss_upper=None,
+                group=group,
+                locus=locus,
+                members=len(members),
+                eligible=len(columns),
+                loss_nats=budget,
+                status="no_locus" if locus < 0 else "no_pattern",
+                first=None,
+                second=None,
+                third=None,
+                fourth=None,
+                length_first=None,
+                length_second=None,
+                length_third=None,
+                length_fourth=None,
+                units=None,
+                loss_upper=None,
             )
             found = False
             for a, b, c, d in _quartets(columns):
@@ -343,10 +375,18 @@ def _group_report(estimator, parts, groups, budget):
                 upper = _loss_bound(lengths, n)
                 found = True
                 yield dict(
-                    base, first=a, second=b, third=c, fourth=d,
-                    length_first=lengths[0], length_second=lengths[1],
-                    length_third=lengths[2], length_fourth=lengths[3],
-                    units=n, loss_upper=upper, status="bounded" if upper <= budget else "inconclusive",
+                    base,
+                    first=a,
+                    second=b,
+                    third=c,
+                    fourth=d,
+                    length_first=lengths[0],
+                    length_second=lengths[1],
+                    length_third=lengths[2],
+                    length_fourth=lengths[3],
+                    units=n,
+                    loss_upper=upper,
+                    status="bounded" if upper <= budget else "inconclusive",
                 )
             if not found:
                 yield base
@@ -358,7 +398,7 @@ def config(threads: int):
     return PipelineConfig(
         scan=BamScanConfig(total_threads=threads),
         calibration=CalibrationConfig(n_threads=threads),
-        em=EMConfig(assignment_mode="fractional", mode="map-newton", n_threads=threads),
+        em=EMConfig(assignment_mode="fractional", mode="vbem", n_threads=threads),
     )
 
 
@@ -391,13 +431,17 @@ def measure(bam, index, cfg, targets, budget, *, report=_report):
 def main(argv=None) -> None:
     from rigel.index import IndexLoadError, TranscriptIndex
 
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("--index", required=True, type=Path)
     parser.add_argument("--bam", required=True, type=Path, help="name-collated paired-end BAM")
     targets = parser.add_mutually_exclusive_group(required=True)
     targets.add_argument("--pairs", type=Path, help="TSV with columns first and second")
     targets.add_argument("--groups", type=Path, help="TSV with columns group and transcript_id")
-    parser.add_argument("--loss-nats", required=True, type=float, help="nonnegative objective loss budget")
+    parser.add_argument(
+        "--loss-nats", required=True, type=float, help="nonnegative objective loss budget"
+    )
     parser.add_argument("--threads", default=1, type=int)
     args = parser.parse_args(argv)
     if not math.isfinite(args.loss_nats) or args.loss_nats < 0:
@@ -416,7 +460,9 @@ def main(argv=None) -> None:
         _, rows = measure(args.bam, index, cfg, labels, args.loss_nats, report=report)
     except (IndexLoadError, OSError, ValueError, csv.Error) as error:
         parser.error(str(error))
-    writer = csv.DictWriter(sys.stdout, fieldnames=rows[0].keys(), delimiter="\t", lineterminator="\n")
+    writer = csv.DictWriter(
+        sys.stdout, fieldnames=rows[0].keys(), delimiter="\t", lineterminator="\n"
+    )
     writer.writeheader()
     writer.writerows(rows)
 

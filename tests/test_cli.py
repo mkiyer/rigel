@@ -776,22 +776,16 @@ class TestResolveQuant:
 class TestConfigRoundTrip:
     """Registry-driven CLI ↔ config round-trip."""
 
-    def test_capture_gate_is_opt_in_and_cli_takes_precedence(self, tmp_path):
-        from rigel.cli import build_pipeline_config
+    def test_removed_experimental_em_modes_and_capture_gate_are_rejected(self):
+        from rigel.config import EMConfig
 
-        def gate(*options):
-            args = _parse_quant(*options)
-            resolve_quant_args(args)
-            return build_pipeline_config(args).calibration.capture_gate
-
-        cfg = tmp_path / "gate.yaml"
-        cfg.write_text("capture_gate: robust\n")
-        assert gate() == "standard"
-        assert gate("--config", str(cfg)) == "robust"
-        assert gate("--config", str(cfg), "--capture-gate", "standard") == "standard"
-        cfg.write_text("capture_gate: arbitrary\n")
-        with pytest.raises(ValueError, match="capture_gate"):
-            gate("--config", str(cfg))
+        for bad_mode in ("map-newton", "map-sparse"):
+            with pytest.raises(ValueError, match="Unknown EM mode"):
+                EMConfig(mode=bad_mode)
+            with pytest.raises(SystemExit):
+                _parse_quant("--em-mode", bad_mode)
+        with pytest.raises(SystemExit):
+            _parse_quant("--capture-gate", "robust")
 
     def test_default_config_round_trip(self):
         """No CLI/YAML overrides → config matches PipelineConfig() defaults."""

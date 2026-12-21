@@ -164,7 +164,7 @@ def test_declaration_is_protected_input(reference, tmp_path, target):
     assert manifest.read_bytes() == body
 
 
-@pytest.mark.parametrize("mode,assignment", [("vbem", "sample"), ("map-newton", "fractional")])
+@pytest.mark.parametrize("mode,assignment", [("vbem", "sample"), ("map", "fractional")])
 def test_declared_control_replay_and_contamination(reference, tmp_path, mode, assignment):
     inputs, manifest = _inputs(reference, tmp_path)
     out = tmp_path / "out"

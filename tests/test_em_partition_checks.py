@@ -291,7 +291,7 @@ def test_one_shot_coverage_release_preserves_counts_and_per_unit_annotations(thr
     part.coverage_weights[::3] = 0.125
 
     def solve(consume):
-        cfg = EMConfig(n_threads=threads, mode="map-newton", assignment_mode=assignment, seed=7)
+        cfg = EMConfig(n_threads=threads, mode="vbem", assignment_mode=assignment, seed=7)
         est = AbundanceEstimator(4, em_config=cfg)
         values = est.run_batch_locus_em_partitioned(
             [part],

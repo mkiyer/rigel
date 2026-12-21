@@ -83,7 +83,7 @@ def _run(order, mode, assignment, threads):
     )
 
 
-@pytest.mark.parametrize("mode", ["map", "vbem", "map-newton", "map-sparse"])
+@pytest.mark.parametrize("mode", ["map", "vbem"])
 @pytest.mark.parametrize("assignment", ["fractional", "sample"])
 def test_permuting_units_preserves_counts_and_puts_annotations_back(mode, assignment):
     ref = _run(np.arange(1024), mode, assignment, 1)
@@ -98,9 +98,9 @@ def test_permuting_units_preserves_counts_and_puts_annotations_back(mode, assign
 def test_parallel_prefix_buckets_reproduce_serial_order():
     # Empty transcript lists and different first transcripts share one partition.
     n = 50_003
-    ref = _run(np.arange(n), "map-newton", "sample", 1)
+    ref = _run(np.arange(n), "vbem", "sample", 1)
     order = np.random.default_rng(7421).permutation(n)
-    got = _run(order, "map-newton", "sample", 3)
+    got = _run(order, "vbem", "sample", 3)
     assert ref[0] == got[0]
     for a, b in zip(ref[1:], got[1:], strict=True):
         np.testing.assert_array_equal(a, b)

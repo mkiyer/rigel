@@ -1178,8 +1178,8 @@ def test_iteration_limit_count_is_available_without_profiling(profile, delta, li
 
 
 @pytest.mark.parametrize("profile", [False, True])
-@pytest.mark.parametrize("mode", ["vbem", "map", "map-newton", "map-sparse"])
-def test_aliases_and_certificates_are_specific_to_the_newton_fit(profile, mode):
+@pytest.mark.parametrize("mode", ["vbem", "map"])
+def test_vbem_and_map_emit_clean_count_columns_and_iteration_limit(profile, mode):
     est = _estimator(3, mode=mode)
     result = est.run_batch_locus_em_partitioned(
         partitions=[_partition(n_units=16, log_liks=(0.0, 0.0))],
@@ -1191,40 +1191,24 @@ def test_aliases_and_certificates_are_specific_to_the_newton_fit(profile, mode):
     assert est.iteration_limit_loci == 0
     assert (est.locus_stats is not None) == profile
     index = _make_index()
-    index.end_groups[:] = [-1, 1, 1]
     df = est.get_counts_df(index)
     np.testing.assert_allclose(df["count"], [8, 8, 0])
-    if mode == "map-sparse":
-        assert est.sparse_loci["retained"] == sum(est.sparse_loci.values()) == 1
-        assert list(df["evidence_id"]) == ["t0", "t0", "."]
-        np.testing.assert_allclose(df["evidence_count"], [16, 16, 0])
-        assert not df["removed_by_evidence"].any()
-    else:
-        assert est.sparse_loci == {}
-        assert {"evidence_id", "evidence_count", "removed_by_evidence"}.isdisjoint(df.columns)
-    if mode not in ("map-newton", "map-sparse"):
-        assert est.map_stops == {}
-        assert {"alias_id", "alias_count", "end_group_id", "end_group_count"}.isdisjoint(df.columns)
-        return
-
-    assert est.map_stops["certified"] == sum(est.map_stops.values()) == 1
-    assert list(df["alias_id"]) == ["t0", "t0", "."]
-    np.testing.assert_allclose(df["alias_count"], [16, 16, 0])
-    assert list(df["end_group_id"]) == [".", "t1", "t1"]
-    np.testing.assert_allclose(df["end_group_count"], [0, 8, 8])
-    if profile:
-        (row,) = est.locus_stats
-        assert row["squarem_stop_reason"] == "not_run"
-        assert row["squarem_incoming_residual"] is None
-        assert row["map_stop_reason"] == "certified"
-        assert row["map_gap"] <= 1e-4
+    assert {
+        "alias_id",
+        "alias_count",
+        "end_group_id",
+        "end_group_count",
+        "evidence_id",
+        "evidence_count",
+        "removed_by_evidence",
+    }.isdisjoint(df.columns)
 
 
 @pytest.mark.parametrize("emit", [False, True])
 def test_synthetic_mask_is_independent_of_class_mass_output(emit):
     est = AbundanceEstimator(
         num_transcripts=2,
-        em_config=EMConfig(mode="map-newton", assignment_mode="fractional"),
+        em_config=EMConfig(mode="vbem", assignment_mode="fractional"),
         is_synthetic=np.array([False, True]),
     )
     result = est.run_batch_locus_em_partitioned(
@@ -1234,16 +1218,16 @@ def test_synthetic_mask_is_independent_of_class_mass_output(emit):
         emit_class_mass=emit,
     )
     assert len(result) == (4 if emit else 3)
-    np.testing.assert_array_equal(est.map_groups, [-1, -1])
     if emit:
         np.testing.assert_allclose(result[-1], np.tile([0.5, 0.5, 0, 0], (5, 1)))
 
 
 @pytest.mark.parametrize("profile", [False, True])
-def test_newton_iteration_limit_is_reported_across_batches(profile):
-    est = AbundanceEstimator(num_transcripts=2, em_config=EMConfig(mode="map-newton", iterations=1))
-    # With identical rows alone a single projected step can reach
-    # the optimum. Anchor both columns to force an interior solution.
+def test_squarem_iteration_limit_is_reported_across_batches(profile):
+    est = AbundanceEstimator(
+        num_transcripts=2,
+        em_config=EMConfig(mode="vbem", iterations=1, convergence_delta=1e-12),
+    )
     est.unambig_counts[:, _UNSPLICED_SENSE] = [4.0, 3.0]
     for n in (1, 2):
         est.run_batch_locus_em_partitioned(
@@ -1252,9 +1236,9 @@ def test_newton_iteration_limit_is_reported_across_batches(profile):
             gdna_prior_count=np.zeros(1),
             emit_locus_stats=profile,
         )
-        assert est.iteration_limit_loci == est.map_stops["iteration_limit"] == n
+        assert est.iteration_limit_loci == n
         if profile:
-            assert all(row["map_stop_reason"] == "iteration_limit" for row in est.locus_stats)
+            assert all(row["squarem_stop_reason"] == "iteration_limit" for row in est.locus_stats)
 
 
 def test_equal_rna_likelihoods_split_evenly():
@@ -1805,7 +1789,7 @@ def test_the_coverage_weights_change_the_seed_but_not_a_unique_fixed_point():
     np.testing.assert_allclose(late_flat, late_tilted, rtol=1e-6)
 
 
-@pytest.mark.parametrize("mode", ["map", "map-newton", "map-sparse"])
+@pytest.mark.parametrize("mode", ["map"])
 @pytest.mark.parametrize("weight", [None, [0.0, 0.0]])
 def test_rna_only_map_keeps_cold_start_independent_of_pooled_prior(mode, weight):
     # Both labels can explain every unit. Only one has coverage. Starting
@@ -1822,7 +1806,7 @@ def test_rna_only_map_keeps_cold_start_independent_of_pooled_prior(mode, weight)
     np.testing.assert_array_equal(fit(0.0), fit(500.0))
 
 
-@pytest.mark.parametrize("mode", ["vbem", "map", "map-newton", "map-sparse"])
+@pytest.mark.parametrize("mode", ["vbem", "map"])
 def test_the_rna_prior_reaches_a_locus_with_no_gdna_candidate(mode):
     """Gating both pseudocounts on ``has_gdna`` would discard the whole RNA prior::
 

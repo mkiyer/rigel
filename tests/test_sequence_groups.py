@@ -183,7 +183,7 @@ def inputs(reference, tmp_path):
     return ["--index", directory, "--bam", bam, "--threads", 1]
 
 
-@pytest.mark.parametrize("mode", ["vbem", "map-newton", "map-sparse"])
+@pytest.mark.parametrize("mode", ["vbem", "map"])
 def test_cli_exact_replay_and_no_fit_change(reference, inputs, tmp_path, mode):
     _, fasta, key = reference
     out = tmp_path / "out"

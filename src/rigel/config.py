@@ -48,12 +48,11 @@ def _check_integer(where: str, value, least: int, most: int | None = None) -> No
 
 
 #: Each named choice set once: a config validates against it and the CLI offers it (``typing.get_args``).
-EMMode = Literal["vbem", "map", "map-newton", "map-sparse"]
+EMMode = Literal["vbem", "map"]
 AssignmentMode = Literal["sample", "fractional"]
 FeatherCompression = Literal["lz4", "zstd", "uncompressed"]
 GtfParseMode = Literal["strict", "warn-skip"]
 MessagePolicy = Literal["transfer", "silent"]
-CaptureGate = Literal["standard", "robust"]
 
 
 @dataclass(frozen=True)
@@ -65,14 +64,9 @@ class EMConfig:
     seed : int
         Seed of the ``sample`` assignment's draw (default 0); another seed is another draw from the same
         posterior. Fixed, never a clock, so the draw repeats from run to run.
-    mode : {"vbem", "map", "map-newton", "map-sparse"}
-        Algorithm variant (default ``"vbem"``).
-        Experimental map-newton maximizes the grouped MAP objective with nonnegative
-        rate updates. Its iteration budget counts optimizer updates. It uses a locus
-        objective gap in nats for stopping. Experimental map-sparse uses the same
-        fit and tests removal of redundant annotated transcripts at one nat
-        per expressed member. Each refit has the same iteration budget.
-        The SQUAREM delta applies only to EM.
+    mode : {"vbem", "map"}
+        Algorithm variant (default ``"vbem"``). ``"vbem"`` uses Variational Bayes EM with
+        digamma-based soft updates; ``"map"`` runs grouped MAP-EM under SQUAREM.
     iterations : int
         Budget per fit (default 1000). SQUAREM runs at most
         ``max(iterations // 3, 1)`` iterations of three updates each. Its early stop
@@ -404,16 +398,8 @@ class CalibrationConfig:
     #: regions are not a gDNA reference.
     intron_departure_prior: float = 0.01
 
-    #: The library-wide capture decision. The experimental robust gate limits a single genic
-    #: interval's contribution to the negative tail of the model-comparison statistic.
-    capture_gate: CaptureGate = "standard"
-
     def __post_init__(self) -> None:
         _check_field_types(self)
-        if self.capture_gate not in get_args(CaptureGate):
-            raise ValueError(
-                f"unknown capture_gate {self.capture_gate!r}, expected one of {get_args(CaptureGate)}"
-            )
         if self.message_policy not in get_args(MessagePolicy):
             raise ValueError(
                 f"unknown message_policy {self.message_policy!r} — expected one of {get_args(MessagePolicy)}"

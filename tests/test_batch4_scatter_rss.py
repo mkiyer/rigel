@@ -337,7 +337,7 @@ def test_packed_coverage_accepts_no_candidates():
     assert len(empty) == empty.nbytes == 0
 
 
-@pytest.mark.parametrize("mode", ["map", "vbem", "map-newton", "map-sparse"])
+@pytest.mark.parametrize("mode", ["map", "vbem"])
 @pytest.mark.parametrize("assignment", ["fractional", "sample"])
 @pytest.mark.parametrize("score_width", [None, 2, 64, 129])
 def test_packed_columns_match_dense_for_tied_rows(mode, assignment, score_width):

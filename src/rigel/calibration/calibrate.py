@@ -691,7 +691,6 @@ def _capture_fields(
         var_gdna_boundary,
         ref_id=s.region_arrays.ref_id,
         boundary_conserved_share=cut_shares,
-        gate=s.config.capture_gate,
         n_threads=int(s.config.n_threads),
     )
     return dict(

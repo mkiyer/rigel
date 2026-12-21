@@ -826,7 +826,6 @@ PARAM_SPECS: tuple[ParamSpec, ...] = (
     ParamSpec("calib_refit_iters", "calibration.calib_refit_iters"),
     ParamSpec("sweep_block_slots", "calibration.sweep_block_slots"),
     ParamSpec("intron_departure_prior", "calibration.intron_departure_prior"),
-    ParamSpec("capture_gate", "calibration.capture_gate"),
     # -- Fan-out: total threads → the EM's, the scan's and calibration's budgets --
     ParamSpec("threads", "em.n_threads"),
     ParamSpec("threads", "scan.total_threads"),
@@ -1313,7 +1312,7 @@ def _add_quant_model_options(grp, qd: dict) -> None:
         type=int,
         help=f"EM budget in EM steps, at least 1 (default: {qd['em_iterations']}, a measured early stop). The EM runs "
         "accelerated (SQUAREM) steps of three EM updates each, up to a third of this budget and at least one, until "
-        "it converges. For the Newton modes the budget counts optimizer updates per fit.",
+        "it converges.",
     )
     grp.add_argument(
         "--em-mode",
@@ -1321,11 +1320,7 @@ def _add_quant_model_options(grp, qd: dict) -> None:
         help=f"EM algorithm variant (default: {qd['em_mode']}). "
         "'vbem' uses Variational Bayes EM with digamma-based soft "
         "updates. 'map' uses MAP-EM: each step adds the calibration's gDNA and RNA "
-        "pseudocounts to the components' fragment counts and normalises. "
-        "'map-newton' is experimental. It fits nonnegative MAP rates and reports "
-        "objective bounds and numerically tied transcript groups. Experimental "
-        "'map-sparse' also tests whether other components can explain an annotated "
-        "transcript's reads within a one-nat likelihood budget.",
+        "pseudocounts to the components' fragment counts and normalises.",
     )
     grp.add_argument(
         "--assignment-mode",
@@ -1385,14 +1380,6 @@ def _add_quant_performance_options(grp, qd: dict) -> None:
 
 
 def _add_quant_advanced_options(grp, qd: dict) -> None:
-    from .config import CaptureGate
-
-    grp.add_argument(
-        "--capture-gate",
-        choices=list(get_args(CaptureGate)),
-        help=f"Library capture test (default {qd['capture_gate']}). Experimental 'robust' limits the influence "
-        "of a single conflicting interval. It can improve gene counts while worsening isoform estimates.",
-    )
     grp.add_argument(
         "--em-convergence-delta",
         type=float,

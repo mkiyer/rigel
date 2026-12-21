@@ -203,7 +203,7 @@ def test_deep_assignment_reconciles_the_same_posteriors(mode):
     )
     est = AbundanceEstimator(
         2,
-        em_config=EMConfig(mode="map-newton", assignment_mode=mode, n_threads=1, seed=7),
+        em_config=EMConfig(mode="vbem", assignment_mode=mode, n_threads=1, seed=7),
         is_synthetic=np.array([False, True]),
     )
     total, rna, dna, *_, mass = est.run_batch_locus_em_partitioned(
@@ -236,7 +236,7 @@ def test_fractional_totals_reconcile_across_loci():
     n = 2049
     est = AbundanceEstimator(
         n,
-        em_config=EMConfig(mode="map-newton", assignment_mode="fractional", n_threads=2),
+        em_config=EMConfig(mode="vbem", assignment_mode="fractional", n_threads=2),
         is_synthetic=np.zeros(n, dtype=bool),
     )
     parts = [_locus([([i], (0.0,), 0.0, 0.0)]) for i in range(n)]

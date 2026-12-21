@@ -22,7 +22,7 @@ def test_span_includes_both_directions():
     assert stability.movement(np.array([]), [])["worst"] is None
 
 
-@pytest.mark.parametrize("mode", ["vbem", "map", "map-newton", "map-sparse"])
+@pytest.mark.parametrize("mode", ["vbem", "map"])
 def test_probe_reuses_rows_and_rescales_all_three_terms(monkeypatch, mode):
     ids = pd.DataFrame(
         dict(

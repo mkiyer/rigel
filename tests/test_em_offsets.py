@@ -653,7 +653,7 @@ def test_global_unit_indices_survive_all_partition_steps(index_dtype):
     np.testing.assert_array_equal(gathered_units[0], [10, 20, 30])
 
 
-@pytest.mark.parametrize("mode", ["vbem", "map", "map-newton", "map-sparse"])
+@pytest.mark.parametrize("mode", ["vbem", "map"])
 def test_unit_groups_partition_fractional_counts_without_changing_the_fit(mode):
     """An independent tally records each unit in its own splice/strand column."""
     parts, loci, sizes, nt, synthetic, gdna, rna = _multi_locus_fixture()
