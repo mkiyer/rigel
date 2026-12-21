@@ -644,8 +644,8 @@ def em_loci(index: TranscriptIndex, panel_dir: Path, condition: str, config):
         cap["ruler"] = np.asarray(out, dtype=np.float64).copy()
         return out
 
-    def priors_hook(calibration, region_arrays, multi_loci):
-        pri = orig_priors(calibration, region_arrays, multi_loci)
+    def priors_hook(calibration, region_arrays, multi_loci, **kwargs):
+        pri = orig_priors(calibration, region_arrays, multi_loci, **kwargs)
         cap.update(calibration=calibration, region_arrays=region_arrays, multi_loci=multi_loci, priors=pri)
         raise _StopAfterPriors
 

@@ -149,9 +149,9 @@ def capture_priors(buffer, index, strand_models, tables, region_arrays, stats, c
     captured: dict = {}
     original = PRIORS.assemble_priors
 
-    def _wrapper(cal, ra, multi_loci):
+    def _wrapper(cal, ra, multi_loci, **kwargs):
         captured["multi_loci"] = multi_loci
-        captured["priors"] = original(cal, ra, multi_loci)
+        captured["priors"] = original(cal, ra, multi_loci, **kwargs)
         raise _StopAfterPriors
 
     PRIORS.assemble_priors = _wrapper
@@ -173,26 +173,28 @@ def capture_priors(buffer, index, strand_models, tables, region_arrays, stats, c
     return captured["multi_loci"], captured["priors"]
 
 
-def oracle_priors(oracle: OracleTruth, calibration, region_arrays, multi_loci):
+def oracle_priors(oracle: OracleTruth, calibration, region_arrays, multi_loci, *, prior_kwargs: dict | None = None):
     """O, the prior a perfect deconvolution would produce, and the ``noop`` gate beside it. Returns ``(O, noop)``.
 
     ``override_masses`` swaps the six mass arrays for the origin-split truth. ``noop`` re-injects the shipped
     masses through the identical ``dataclasses.replace`` and must come back byte-identical.
     """
+    kw = {} if prior_kwargs is None else prior_kwargs
     override = oracle.override_masses(region_arrays)
     check_override_fields(override)
     o = PRIORS.assemble_priors(
-        dataclasses.replace(calibration, **override), region_arrays, multi_loci
+        dataclasses.replace(calibration, **override), region_arrays, multi_loci, **kw
     )
     noop = PRIORS.assemble_priors(
         dataclasses.replace(calibration, **{f: getattr(calibration, f) for f in OVERRIDE_FIELDS}),
         region_arrays,
         multi_loci,
+        **kw,
     )
     return o, noop
 
 
-def share_priors(oracle: OracleTruth, calibration, region_arrays, multi_loci):
+def share_priors(oracle: OracleTruth, calibration, region_arrays, multi_loci, *, prior_kwargs: dict | None = None):
     """S, the O arm with the gDNA count's crossing term converted by gDNA's own true per-boundary share.
 
     ``assemble_priors`` converts the crossing term by one pooled share, ``q = mass / count`` off the mixture, so
@@ -200,11 +202,12 @@ def share_priors(oracle: OracleTruth, calibration, region_arrays, multi_loci):
     it. This runs the shipped function with ``boundary_mass_per_crossing`` set to gDNA's true share, measured off
     the origin split (``OracleTruth.component_shares``).
     """
+    kw = {} if prior_kwargs is None else prior_kwargs
     shares = oracle.component_shares()
     truth_cal = dataclasses.replace(calibration, **oracle.override_masses(region_arrays))
     return PRIORS.assemble_priors(
         dataclasses.replace(truth_cal, boundary_mass_per_crossing=shares["gdna"]),
-        region_arrays, multi_loci,
+        region_arrays, multi_loci, **kw,
     ), shares
 
 
@@ -227,6 +230,7 @@ class ConditionResult:
     region_arrays: object = None
     multi_loci: list = None
     calibration: object = None
+    prior_kwargs: dict = None
 
 
 def _calibrate_and_prior(payload, strand_model, buffer, stats, index, ra, pipeline_config):
@@ -288,8 +292,9 @@ def measure_condition(bam, index, pipeline_config, work_dir, tag, *, oracle_cach
     cal, multi_loci, p_arm = _calibrate_and_prior(
         payload, strand_model, buffer, stats, index, ra, pipeline_config
     )
-    o_arm, noop = oracle_priors(oracle, cal, ra, multi_loci)
-    s_arm, _shares = share_priors(oracle, cal, ra, multi_loci)
+    prior_kwargs = {"strand_blocks": PRIORS.locus_strand_blocks(multi_loci, index), "sj_strand": None}
+    o_arm, noop = oracle_priors(oracle, cal, ra, multi_loci, prior_kwargs=prior_kwargs)
+    s_arm, _shares = share_priors(oracle, cal, ra, multi_loci, prior_kwargs=prior_kwargs)
 
     noop_identical = {
         f: bool(np.array_equal(getattr(noop, f), getattr(p_arm, f))) for f in PRIOR_FIELDS
@@ -316,6 +321,7 @@ def measure_condition(bam, index, pipeline_config, work_dir, tag, *, oracle_cach
         region_arrays=ra,
         multi_loci=multi_loci,
         calibration=cal,
+        prior_kwargs=prior_kwargs,
     )
 
 

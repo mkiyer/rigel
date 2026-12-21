@@ -15,7 +15,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ..types import Strand
 from .region_arrays import boundary_region_indices, overlapping_region_runs
+from .signature import BIT_EXON_NEG, BIT_EXON_POS
 
 if TYPE_CHECKING:
     from ..locus import MultiLocus
@@ -34,25 +36,13 @@ class LocusPriors:
     gdna_eff_len: np.ndarray  # capture-contracted effective length of the gDNA component
 
 
-def region_locus_shares(
+def _blocks_region_shares(
     region_arrays: "RegionArrays",
-    multi_loci: "list[MultiLocus]",
+    blocks: list[tuple[int, int, int, int]],
     n_loci: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """``(region_idx, locus_idx, share)``: each region's fractional overlap with each ``MultiLocus`` block, in region
-    then locus order.
-
-    The overlaps are normalised across the loci a region touches; a region overlapping no locus (intergenic) emits
-    nothing. They are returned as triples so the boundary projection (:func:`boundary_locus_shares`) reuses them
-    rather than re-deriving the overlap. Each block overlaps one contiguous run of regions (`overlapping_region_runs`).
-    """
+    """``(region_idx, locus_idx, share)`` from ``(ref_id, start, end, locus_id)`` intervals, normalized per region."""
     empty = (np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64))
-    blocks = [
-        (int(blk.ref_id), int(blk.start), int(blk.end), int(ml.multi_locus_id))
-        for ml in multi_loci
-        for blk in ml.loci
-        if blk.end > blk.start
-    ]
     if n_loci == 0 or not blocks:
         return empty
     ref, b_start, b_end, lid = (np.array(column, dtype=np.int64) for column in zip(*blocks))
@@ -69,12 +59,35 @@ def region_locus_shares(
     r_len = ends[region] - starts[region]
     overlap = np.minimum(b_end[block], ends[region]) - np.maximum(b_start[block], starts[region])
     kept = (r_len > 0) & (overlap > 0)
+    if not np.any(kept):
+        return empty
     # each (region, locus) pair's overlap fraction, summed over the locus's blocks, then normalised over the region
     keys, pair = np.unique(region[kept] * np.int64(n_loci) + lid[block[kept]], return_inverse=True)
     fraction = np.bincount(pair, weights=overlap[kept] / r_len[kept])
     pair_region, pair_locus = keys // n_loci, keys % n_loci
     total = np.bincount(pair_region, weights=fraction, minlength=region_arrays.n_regions)
     return pair_region, pair_locus, fraction / total[pair_region]
+
+
+def region_locus_shares(
+    region_arrays: "RegionArrays",
+    multi_loci: "list[MultiLocus]",
+    n_loci: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``(region_idx, locus_idx, share)``: each region's fractional overlap with each ``MultiLocus`` block, in region
+    then locus order.
+
+    The overlaps are normalised across the loci a region touches; a region overlapping no locus (intergenic) emits
+    nothing. They are returned as triples so the boundary projection (:func:`boundary_locus_shares`) reuses them
+    rather than re-deriving the overlap. Each block overlaps one contiguous run of regions (`overlapping_region_runs`).
+    """
+    blocks = [
+        (int(blk.ref_id), int(blk.start), int(blk.end), int(ml.multi_locus_id))
+        for ml in multi_loci
+        for blk in ml.loci
+        if blk.end > blk.start
+    ]
+    return _blocks_region_shares(region_arrays, blocks, n_loci)
 
 
 def boundary_locus_shares(
@@ -163,10 +176,53 @@ def sum_by_locus(
     return out
 
 
+def locus_strand_blocks(
+    multi_loci: "list[MultiLocus]",
+    index,
+) -> tuple[list[tuple[int, int, int, int]], list[tuple[int, int, int, int]]]:
+    """Per-strand merged genomic blocks ``(blocks_pos, blocks_neg)`` as ``(ref_id, start, end, locus_id)`` tuples.
+
+    Each locus's ``+``-strand transcripts (and strandless/ambiguous ones) form its positive-strand footprint, and its
+    ``-``-strand transcripts (and strandless/ambiguous ones) form its negative-strand footprint, so a small nested span
+    at one end of a locus does not expose the rest of the locus to opposite-strand RNA from an overlapping locus.
+    """
+    from ..locus import _TranscriptSpans
+
+    spans = _TranscriptSpans.from_index(index)
+    t_strands = np.asarray(index.t_to_strand_arr, dtype=np.uint8)
+    blocks_pos: list[tuple[int, int, int, int]] = []
+    blocks_neg: list[tuple[int, int, int, int]] = []
+    for ml in multi_loci:
+        t_idx = ml.transcript_indices
+        if t_idx.size == 0:
+            continue
+        lid = int(ml.multi_locus_id)
+        st = t_strands[t_idx]
+        pos_t = t_idx[(st == 0) | ((st & int(Strand.POS)) != 0)]
+        neg_t = t_idx[(st == 0) | ((st & int(Strand.NEG)) != 0)]
+        if pos_t.size:
+            p_loci, _ = spans.footprint(pos_t)
+            for blk in p_loci:
+                if blk.end > blk.start:
+                    blocks_pos.append((int(blk.ref_id), int(blk.start), int(blk.end), lid))
+        if neg_t.size:
+            n_loci_blks, _ = spans.footprint(neg_t)
+            for blk in n_loci_blks:
+                if blk.end > blk.start:
+                    blocks_neg.append((int(blk.ref_id), int(blk.start), int(blk.end), lid))
+    return blocks_pos, blocks_neg
+
+
 def assemble_priors(
     calibration: "CalibrationResult",
     region_arrays: "RegionArrays",
     multi_loci: "list[MultiLocus]",
+    *,
+    strand_blocks: tuple[
+        list[tuple[int, int, int, int]], list[tuple[int, int, int, int]]
+    ]
+    | None = None,
+    sj_strand: np.ndarray | None = None,
 ) -> LocusPriors:
     """Build the per-locus EM prior inputs from the calibration result.
 
@@ -249,12 +305,106 @@ def assemble_priors(
     gdna_locus = by_region(calibration.count_gdna_region) + by_boundary(gdna_boundary)
 
     # every fragment on the same objects: the regions' and boundaries' whole masses by the gDNA count's own shares,
-    # and the sj mass, which only the sj axis holds
-    fragment_locus = (
-        by_region(calibration.region_conserved_mass)
-        + by_boundary(calibration.boundary_conserved_mass)
-        + sum_by_locus(j_idx, j_lid, j_w, calibration.sj_conserved_mass, n_loci)
-    )
+    # and the sj mass, which only the sj axis holds. When ``strand_blocks`` is supplied, RNA on each strand is routed
+    # strictly to loci whose transcripts on that strand overlap the object, preventing expressed nested opposite-strand
+    # genes from inflating an overlapping silent locus's RNA share; gDNA stays unstranded.
+    if strand_blocks is None:
+        fragment_locus = (
+            by_region(calibration.region_conserved_mass)
+            + by_boundary(calibration.boundary_conserved_mass)
+            + sum_by_locus(j_idx, j_lid, j_w, calibration.sj_conserved_mass, n_loci)
+        )
+    else:
+        blocks_pos, blocks_neg = strand_blocks
+        n_reg = int(region_arrays.n_regions)
+
+        r_pos = _blocks_region_shares(region_arrays, blocks_pos, n_loci)
+        r_neg = _blocks_region_shares(region_arrays, blocks_neg, n_loci)
+        e_pos = boundary_locus_shares(region_arrays, r_pos, n_loci)
+        e_neg = boundary_locus_shares(region_arrays, r_neg, n_loci)
+        j_pos = _edge_locus_shares(
+            calibration.sj_src_region, calibration.sj_dst_region, r_pos, n_reg, n_loci
+        )
+        j_neg = _edge_locus_shares(
+            calibration.sj_src_region, calibration.sj_dst_region, r_neg, n_reg, n_loci
+        )
+
+        # Region RNA split by solved strand shares (fallback to unstranded when both strand fracs are 0)
+        rna_r = np.asarray(calibration.count_rna_region, dtype=np.float64)
+        fp_r = np.asarray(calibration.rna_pos_frac_region, dtype=np.float64)
+        fn_r = np.asarray(calibration.rna_neg_frac_region, dtype=np.float64)
+        fsum_r = fp_r + fn_r
+        has_sf_r = fsum_r > 0.0
+        w_pos_r = np.divide(fp_r, fsum_r, out=np.zeros_like(fp_r), where=has_sf_r)
+        w_neg_r = np.divide(fn_r, fsum_r, out=np.zeros_like(fn_r), where=has_sf_r)
+        rna_r_pos = np.where(has_sf_r, rna_r * w_pos_r, 0.0)
+        rna_r_neg = np.where(has_sf_r, rna_r * w_neg_r, 0.0)
+        rna_r_amb = np.where(has_sf_r, 0.0, rna_r)
+
+        # Boundary unspliced + spliced RNA split by strand shares / flanking exon strand bits
+        q_spl = np.asarray(calibration.boundary_spliced_mass_per_crossing, dtype=np.float64)
+        spl_b = np.asarray(calibration.count_rna_spliced_boundary, dtype=np.float64)
+        unspl_rna_b = (
+            np.maximum(np.asarray(calibration.count_rna_boundary, dtype=np.float64) - spl_b, 0.0)
+            * q
+        )
+        spl_mass_b = spl_b * q_spl
+        fp_b = np.asarray(calibration.rna_pos_frac_boundary, dtype=np.float64)
+        fn_b = np.asarray(calibration.rna_neg_frac_boundary, dtype=np.float64)
+        fsum_b = fp_b + fn_b
+        has_sf_b = fsum_b > 0.0
+        w_pos_b = np.divide(fp_b, fsum_b, out=np.zeros_like(fp_b), where=has_sf_b)
+        w_neg_b = np.divide(fn_b, fsum_b, out=np.zeros_like(fn_b), where=has_sf_b)
+        rna_b_pos = np.where(has_sf_b, unspl_rna_b * w_pos_b, 0.0)
+        rna_b_neg = np.where(has_sf_b, unspl_rna_b * w_neg_b, 0.0)
+        rna_b_amb = np.where(has_sf_b, 0.0, unspl_rna_b)
+
+        lo_b, hi_b = boundary_region_indices(np.asarray(region_arrays.ref_id))
+        sig = np.asarray(region_arrays.signature)
+        ex_pos_b = ((sig[lo_b] & BIT_EXON_POS) != 0) | ((sig[hi_b] & BIT_EXON_POS) != 0)
+        ex_neg_b = ((sig[lo_b] & BIT_EXON_NEG) != 0) | ((sig[hi_b] & BIT_EXON_NEG) != 0)
+        only_pos_b = ex_pos_b & ~ex_neg_b
+        only_neg_b = ex_neg_b & ~ex_pos_b
+        both_ex_b = ex_pos_b & ex_neg_b
+        rna_b_pos = (
+            rna_b_pos
+            + np.where(only_pos_b, spl_mass_b, 0.0)
+            + np.where(both_ex_b & has_sf_b, spl_mass_b * w_pos_b, 0.0)
+        )
+        rna_b_neg = (
+            rna_b_neg
+            + np.where(only_neg_b, spl_mass_b, 0.0)
+            + np.where(both_ex_b & has_sf_b, spl_mass_b * w_neg_b, 0.0)
+        )
+        rna_b_amb = rna_b_amb + np.where(
+            (~only_pos_b & ~only_neg_b) & ~(both_ex_b & has_sf_b), spl_mass_b, 0.0
+        )
+
+        # SJ conserved mass split by splice-junction genomic strand
+        sj_mass = np.asarray(calibration.sj_conserved_mass, dtype=np.float64)
+        if sj_strand is not None and sj_mass.size:
+            ss = np.asarray(sj_strand, dtype=np.int8)
+            sj_pos = np.where(ss == int(Strand.POS), sj_mass, 0.0)
+            sj_neg = np.where(ss == int(Strand.NEG), sj_mass, 0.0)
+            sj_amb = np.where((ss != int(Strand.POS)) & (ss != int(Strand.NEG)), sj_mass, 0.0)
+            rna_sj_locus = (
+                sum_by_locus(j_pos[0], j_pos[1], j_pos[2], sj_pos, n_loci)
+                + sum_by_locus(j_neg[0], j_neg[1], j_neg[2], sj_neg, n_loci)
+                + sum_by_locus(j_idx, j_lid, j_w, sj_amb, n_loci)
+            )
+        else:
+            rna_sj_locus = sum_by_locus(j_idx, j_lid, j_w, sj_mass, n_loci)
+
+        fragment_locus = (
+            gdna_locus
+            + sum_by_locus(r_pos[0], r_pos[1], r_pos[2], rna_r_pos, n_loci)
+            + sum_by_locus(r_neg[0], r_neg[1], r_neg[2], rna_r_neg, n_loci)
+            + by_region(rna_r_amb)
+            + sum_by_locus(e_pos[0], e_pos[1], e_pos[2], rna_b_pos, n_loci)
+            + sum_by_locus(e_neg[0], e_neg[1], e_neg[2], rna_b_neg, n_loci)
+            + by_boundary(rna_b_amb)
+            + rna_sj_locus
+        )
 
     # the gDNA effective length: gDNA's conserved shares of the count's own objects at their efficiencies
     region_s = np.asarray(calibration.gdna_region_eff_len, dtype=np.float64)
@@ -290,4 +440,184 @@ def intergenic_gdna_rate(calibration: "CalibrationResult", region_arrays: "Regio
     return count / support if support > 0.0 else 0.0
 
 
-__all__ = ["LocusPriors", "assemble_priors", "intergenic_gdna_rate"]
+def apply_local_gdna_density(
+    calibration: "CalibrationResult",
+    region_arrays: "RegionArrays",
+    multi_loci: "list[MultiLocus]",
+    em_data,
+    index,
+    *,
+    min_prior_strength: float = 10.0,
+    min_tau2: float = 0.05,
+) -> None:
+    """Fold calibration's empirical-Bayes local block gDNA density ``log(eta_b)`` into ``em_data.gdna_log_liks``
+    for heterogeneous multi-block loci (``#78``), conserving each locus's total capture-weighted gDNA effective length.
+
+    For each multi-block locus ``L`` with blocks ``b`` having calibrated gDNA counts ``G_b`` and flat-density
+    expectations ``mu_b = (G_L / L_L) * L_b``, the across-block Gamma-Poisson dispersion ``tau2`` is estimated by
+    Pearson's method of moments: ``tau2 = (sum((G_b - mu_b)^2 / mu_b) - (B_live - 1)) / G_L``.
+
+    * Uniform-gDNA loci (``tau2 <= min_tau2``), ``0%``-gDNA loci, and single-block loci keep ``eta_b == 1.0``
+      identically (zero noise overfitting on flat fields).
+    * Heterogeneous multi-block / fused mega loci (``tau2 > min_tau2``, e.g. CNV, capture heterogeneity, or
+      ``#78`` multimapper bridges) shrink each block toward ``1.0`` with empirical-Bayes prior precision
+      ``alpha_L = max(min_prior_strength, 1 / tau2)`` (clamped to ``[0.1, 10.0]`` and normalized within the locus
+      so ``sum_b eta_b L_b == L_locus``), applied to every unspliced EM unit whose candidates lie in block ``b``.
+    """
+    n_loci = len(multi_loci)
+    if n_loci == 0 or em_data.n_units == 0 or em_data.n_candidates == 0:
+        return
+    if not any(len(ml.loci) >= 2 for ml in multi_loci):
+        return
+
+    # Flatten every locus's blocks so region/boundary overlap shares match locus-level projection identically
+    all_blocks: list[tuple[int, int, int, int]] = []
+    block_locus_list: list[int] = []
+    mb_locus_ids: set[int] = set()
+    # Map (locus_id) -> list of (ref_id, start, end, block_id) for multi-block transcript lookup
+    mb_blocks_by_locus: dict[int, list[tuple[int, int, int, int]]] = {}
+    for ml in multi_loci:
+        lid = int(ml.multi_locus_id)
+        is_mb = len(ml.loci) >= 2
+        if is_mb:
+            mb_locus_ids.add(lid)
+            mb_blocks_by_locus[lid] = []
+        for blk in ml.loci:
+            if blk.end <= blk.start:
+                continue
+            bid = len(all_blocks)
+            tup = (int(blk.ref_id), int(blk.start), int(blk.end), bid)
+            all_blocks.append(tup)
+            block_locus_list.append(lid)
+            if is_mb:
+                mb_blocks_by_locus[lid].append(tup)
+    n_blocks = len(all_blocks)
+    if n_blocks == 0:
+        return
+
+    r_idx, r_bid, r_w = _blocks_region_shares(region_arrays, all_blocks, n_blocks)
+    e_idx, e_bid, e_w = boundary_locus_shares(region_arrays, (r_idx, r_bid, r_w), n_blocks)
+
+    q = np.asarray(calibration.boundary_mass_per_crossing, dtype=np.float64)
+    gdna_boundary = np.asarray(calibration.count_gdna_boundary, dtype=np.float64) * q
+    g_blk = sum_by_locus(r_idx, r_bid, r_w, calibration.count_gdna_region, n_blocks) + sum_by_locus(
+        e_idx, e_bid, e_w, gdna_boundary, n_blocks
+    )
+    region_s = np.asarray(calibration.gdna_region_eff_len, dtype=np.float64)
+    boundary_m = np.asarray(calibration.gdna_boundary_conserved_len, dtype=np.float64)
+    c_region = np.asarray(calibration.gdna_capture_efficiency_region, dtype=np.float64)
+    c_boundary = np.asarray(calibration.gdna_capture_efficiency_boundary, dtype=np.float64)
+    l_blk = sum_by_locus(r_idx, r_bid, r_w, region_s * c_region, n_blocks) + sum_by_locus(
+        e_idx, e_bid, e_w, boundary_m * c_boundary, n_blocks
+    )
+
+    block_locus = np.asarray(block_locus_list, dtype=np.int64)
+    g_loc = np.bincount(block_locus, weights=g_blk, minlength=n_loci)
+    l_loc = np.bincount(block_locus, weights=l_blk, minlength=n_loci)
+
+    # Empirical-Bayes relative gDNA density per block via Gamma-Poisson method of moments,
+    # normalized per locus to conserve L_locus; uniform loci (tau2 <= min_tau2) stay identically 1.0.
+    block_log_eta = np.zeros(n_blocks, dtype=np.float64)
+    any_nonzero = False
+    for lid, b_list in mb_blocks_by_locus.items():
+        if len(b_list) < 2:
+            continue
+        gl = float(g_loc[lid])
+        ll = float(l_loc[lid])
+        if gl <= 0.0 or ll <= 0.0:
+            continue
+        bids = np.array([t[3] for t in b_list], dtype=np.int64)
+        gb = g_blk[bids]
+        lb = l_blk[bids]
+        mu = (gl / ll) * lb
+        live = mu > 0.0
+        n_live = int(np.count_nonzero(live))
+        if n_live < 2:
+            continue
+        chi2 = float(np.sum(((gb[live] - mu[live]) ** 2) / mu[live]))
+        tau2 = (chi2 - float(n_live - 1)) / gl
+        if tau2 <= min_tau2:
+            continue
+        alpha_loc = max(min_prior_strength, 1.0 / tau2)
+        eta = np.clip((gb + alpha_loc) / (mu + alpha_loc), 0.1, 10.0)
+        denom = float(np.dot(eta, lb))
+        if denom > 0.0:
+            eta = eta * (ll / denom)
+            log_eta = np.log(eta)
+            if np.any(np.abs(log_eta) > 1e-9):
+                block_log_eta[bids] = log_eta
+                any_nonzero = True
+    if not any_nonzero:
+        return
+
+    # Map every transcript in a multi-block locus to its containing block id
+    t_block_id = np.full(int(index.num_transcripts), -1, dtype=np.int32)
+    ref_cat = index.t_df["ref"].cat
+    cat_to_rid = np.array(
+        [index.ref_name_to_id.get(str(name), -1) for name in ref_cat.categories.values],
+        dtype=np.int64,
+    )
+    t_rids = cat_to_rid[ref_cat.codes.values]
+    t_starts = index.t_df["start"].to_numpy(np.int64)
+    for ml in multi_loci:
+        lid = int(ml.multi_locus_id)
+        if lid not in mb_blocks_by_locus or len(mb_blocks_by_locus[lid]) < 2:
+            continue
+        # Group this locus's blocks by ref_id for O(log B) lookup
+        by_ref: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        tmp_ref: dict[int, list[tuple[int, int, int]]] = {}
+        for ref_id, bs, be, bid in mb_blocks_by_locus[lid]:
+            tmp_ref.setdefault(ref_id, []).append((bs, be, bid))
+        for ref_id, items in tmp_ref.items():
+            items.sort()
+            by_ref[ref_id] = (
+                np.array([x[0] for x in items], dtype=np.int64),
+                np.array([x[1] for x in items], dtype=np.int64),
+                np.array([x[2] for x in items], dtype=np.int32),
+            )
+        t_idx = ml.transcript_indices
+        tr = t_rids[t_idx]
+        ts = t_starts[t_idx]
+        for ref_id, (starts_arr, ends_arr, bids_arr) in by_ref.items():
+            m = tr == ref_id
+            if not np.any(m):
+                continue
+            pos = np.searchsorted(starts_arr, ts[m], side="right") - 1
+            pos = np.clip(pos, 0, len(bids_arr) - 1)
+            ok = (ts[m] >= starts_arr[pos]) & (ts[m] < ends_arr[pos])
+            if np.any(ok):
+                t_block_id[t_idx[m][ok]] = bids_arr[pos[ok]]
+
+    # Vectorized single-block check across all non-empty EM units
+    offsets = np.asarray(em_data.offsets, dtype=np.int64)
+    nonempty = offsets[:-1] < offsets[1:]
+    if not np.any(nonempty):
+        return
+    ne_units = np.flatnonzero(nonempty)
+    s_ne = offsets[:-1][ne_units]
+    cand_blocks = t_block_id[em_data.t_indices]
+    b_min = np.minimum.reduceat(cand_blocks, s_ne)
+    b_max = np.maximum.reduceat(cand_blocks, s_ne)
+
+    gex = em_data.gdna_excluded
+    gll = em_data.gdna_log_liks
+    same_mb = (
+        (b_min == b_max)
+        & (b_min >= 0)
+        & (gex[ne_units] == 0)
+        & np.isfinite(gll[ne_units])
+    )
+    if not np.any(same_mb):
+        return
+    u_upd = ne_units[same_mb]
+    shift = block_log_eta[b_min[same_mb]]
+    gll[u_upd] = (gll[u_upd].astype(np.float64) + shift).astype(np.float32)
+
+
+__all__ = [
+    "LocusPriors",
+    "apply_local_gdna_density",
+    "assemble_priors",
+    "intergenic_gdna_rate",
+    "locus_strand_blocks",
+]

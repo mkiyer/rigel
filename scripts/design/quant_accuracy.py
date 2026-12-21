@@ -173,12 +173,13 @@ def install_arm(arm: str, oracle: OracleTruth | None):
 
     fired = {"n": 0}
 
-    def wrapper(calibration, region_arrays, multi_loci):
-        shipped = original(calibration, region_arrays, multi_loci)
+    def wrapper(calibration, region_arrays, multi_loci, **kwargs):
+        shipped = original(calibration, region_arrays, multi_loci, **kwargs)
         o = original(
             dataclasses.replace(calibration, **oracle.override_masses(region_arrays)),
             region_arrays,
             multi_loci,
+            **kwargs,
         )
         fired["n"] += 1
         if not fields:
@@ -587,12 +588,12 @@ def install_ruler_arm(arm: str, factor: np.ndarray, held: np.ndarray, gdna: Gdna
         record("", base, truth, out)
         return out
 
-    def priors_wrapper(calibration, region_arrays, multi_loci):
-        shipped = orig_priors(calibration, region_arrays, multi_loci)
+    def priors_wrapper(calibration, region_arrays, multi_loci, **kwargs):
+        shipped = orig_priors(calibration, region_arrays, multi_loci, **kwargs)
         # Reuse the run's exact locus shares and fitted DNA support. Only the length
         # escapes this private projection. Prior counts, rates and place scores stay fixed.
         projection = gdna.project(calibration)
-        truth = orig_priors(projection, region_arrays, multi_loci).gdna_eff_len
+        truth = orig_priors(projection, region_arrays, multi_loci, **kwargs).gdna_eff_len
         out = dataclasses.replace(shipped, gdna_eff_len=truth) if substitute else shipped
         fired["gdna"] += 1
         record("gdna_", shipped.gdna_eff_len, truth, out.gdna_eff_len)

@@ -1107,7 +1107,17 @@ def quant_from_buffer(
     if annotations is None:
         em_data.frag_ids = None
 
-    priors = assemble_priors(calibration, region_arrays, multi_loci)
+    from .calibration.priors import apply_local_gdna_density, locus_strand_blocks
+
+    sj_strand = junctions.strand if junctions is not None else None
+    priors = assemble_priors(
+        calibration,
+        region_arrays,
+        multi_loci,
+        strand_blocks=locus_strand_blocks(multi_loci, index),
+        sj_strand=sj_strand,
+    )
+    apply_local_gdna_density(calibration, region_arrays, multi_loci, em_data, index)
     partitions = partition_and_free(em_data, multi_loci, n_threads=em_config.n_threads)
     if controls is not None:
         controls.exclude_gdna(multi_loci, partitions)
