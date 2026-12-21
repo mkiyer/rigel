@@ -51,6 +51,29 @@ struct SplitMix64 {
 
 // One unit's posterior over its k candidates at the components' log-weights, into post[0, k). A unit no component can
 // emit keeps all zeros and is assigned nothing, in either mode.
+inline void unit_posterior_raw(const int32_t* comps, const float* lls, int k,
+                               const std::vector<double>& log_weights, double* post) {
+    std::fill(post, post + k, 0.0);
+    double max_val = NEG_INF;
+    for (int j = 0; j < k; ++j) {
+        const double val = static_cast<double>(lls[j]) + log_weights[static_cast<size_t>(comps[j])];
+        if (std::isnan(val)) return;
+        if (val > max_val) max_val = val;
+    }
+    if (!std::isfinite(max_val)) return;
+    double sum_exp = 0.0;
+    for (int j = 0; j < k; ++j) {
+        post[j] = std::exp(static_cast<double>(lls[j]) + log_weights[static_cast<size_t>(comps[j])] - max_val);
+        sum_exp += post[j];
+    }
+    if (sum_exp > 0.0 && std::isfinite(sum_exp)) {
+        double inv = 1.0 / sum_exp;
+        for (int j = 0; j < k; ++j) post[j] *= inv;
+    } else {
+        std::fill(post, post + k, 0.0);
+    }
+}
+
 inline void unit_posterior(const LocalCandidate* c, int k, const std::vector<double>& log_weights, double* post) {
     std::fill(post, post + k, 0.0);
     double max_val = NEG_INF;
@@ -73,6 +96,69 @@ inline void unit_posterior(const LocalCandidate* c, int k, const std::vector<dou
     }
 }
 
+// Per-thread posterior evaluator reusing exact posteriors across consecutive identical
+// canonical rows (same components and float bit patterns -> bit-identical posteriors).
+struct CachedUnitEval {
+    std::vector<int32_t> comps, prev_comps;
+    std::vector<float> lls, prev_lls;
+    std::vector<uint8_t> cols;
+    std::vector<double> post, prev_post;
+    int prev_k = -1;
+
+    void reset() noexcept { prev_k = -1; }
+
+    int eval(const LocusRows& rows, const std::vector<double>& log_weights, int64_t ui) {
+        const PartitionView& pv = rows.partition();
+        const LocusSubProblem& sub = rows.sub();
+        const int32_t* lmap = rows.local_map().data();
+        const int64_t src = rows.source(ui);
+        const int64_t p_start = pv.offsets[src], p_end = pv.offsets[src + 1];
+        const int n_tx = static_cast<int>(p_end - p_start);
+        const UnitTerms terms = unit_terms(sub, pv, src);
+        const int k = n_tx + (terms.gdna ? 1 : 0) + (terms.intergenic ? 1 : 0);
+        comps.resize(static_cast<size_t>(k));
+        lls.resize(static_cast<size_t>(k));
+        cols.resize(static_cast<size_t>(k));
+        post.resize(static_cast<size_t>(k));
+        if (k == 0) {
+            prev_k = 0;
+            return 0;
+        }
+        auto likelihood = pv.log_liks.reader(static_cast<size_t>(p_start));
+        int pos = 0;
+        for (int j = 0; j < n_tx; ++j) {
+            comps[static_cast<size_t>(pos)] = lmap[static_cast<size_t>(pv.t_indices[p_start + j])];
+            lls[static_cast<size_t>(pos)] = likelihood.next();
+            cols[static_cast<size_t>(pos)] = pv.count_cols[p_start + j];
+            ++pos;
+        }
+        if (terms.gdna) {
+            comps[static_cast<size_t>(pos)] = sub.gdna_idx;
+            lls[static_cast<size_t>(pos)] = pv.gdna_log_liks[src];
+            cols[static_cast<size_t>(pos)] = 0;
+            ++pos;
+        }
+        if (terms.intergenic) {
+            comps[static_cast<size_t>(pos)] = sub.ig_idx;
+            lls[static_cast<size_t>(pos)] = pv.intergenic_log_liks[src];
+            cols[static_cast<size_t>(pos)] = 0;
+            ++pos;
+        }
+        if (k == prev_k &&
+            std::memcmp(comps.data(), prev_comps.data(), static_cast<size_t>(k) * sizeof(int32_t)) == 0 &&
+            std::memcmp(lls.data(), prev_lls.data(), static_cast<size_t>(k) * sizeof(float)) == 0) {
+            std::memcpy(post.data(), prev_post.data(), static_cast<size_t>(k) * sizeof(double));
+            return k;
+        }
+        unit_posterior_raw(comps.data(), lls.data(), k, log_weights, post.data());
+        prev_k = k;
+        prev_comps.assign(comps.begin(), comps.end());
+        prev_lls.assign(lls.begin(), lls.end());
+        prev_post.assign(post.begin(), post.end());
+        return k;
+    }
+};
+
 // A locus's units at the converged weights: each unit's candidates' components and count columns off the partition
 // (`LocusRows`), and its posterior (`unit_posterior`). A posterior reads only its unit's row and the weights, so it
 // is the same bits wherever it is computed. `for_each` hands every unit to its caller in unit order; with a pool, the
@@ -92,9 +178,9 @@ public:
     void for_each(Fn&& fn) {
         const int64_t n = n_units();
         if (pool_ == nullptr) {
-            Unit u;
+            CachedUnitEval u;
             for (int64_t ui = 0; ui < n; ++ui) {
-                const int k = u.load(rows_, log_weights_, ui);
+                const int k = u.eval(rows_, log_weights_, ui);
                 fn(ui, k, u.comps.data(), u.cols.data(), u.post.data());
             }
             return;
@@ -119,13 +205,16 @@ public:
             };
             pool_->run_parallel([&](int tid) {
                 const int lo = start(tid), hi = start(tid + 1);
-                Unit& u = threads_[static_cast<size_t>(tid)];
+                CachedUnitEval& u = threads_[static_cast<size_t>(tid)];
+                u.reset();
                 for (int b = lo; b < hi; ++b) {
-                    const int k = u.load(rows_, log_weights_, first + b);
+                    const int k = u.eval(rows_, log_weights_, first + b);
                     const int64_t o = offsets_[static_cast<size_t>(b)];
-                    std::copy(u.comps.begin(), u.comps.begin() + k, comps_.begin() + o);
-                    std::copy(u.cols.begin(), u.cols.begin() + k, cols_.begin() + o);
-                    std::copy(u.post.begin(), u.post.begin() + k, post_.begin() + o);
+                    if (k > 0) {
+                        std::memcpy(comps_.data() + o, u.comps.data(), static_cast<size_t>(k) * sizeof(int32_t));
+                        std::memcpy(cols_.data() + o, u.cols.data(), static_cast<size_t>(k) * sizeof(uint8_t));
+                        std::memcpy(post_.data() + o, u.post.data(), static_cast<size_t>(k) * sizeof(double));
+                    }
                 }
             });
             for (int b = 0; b < size; ++b) {
@@ -137,30 +226,10 @@ public:
     }
 
 private:
-    // One unit's candidates and posterior, a thread's own
-    struct Unit {
-        std::vector<LocalCandidate> buf;
-        std::vector<int32_t> comps;
-        std::vector<uint8_t> cols;
-        std::vector<double> post;
-        int load(const LocusRows& rows, const std::vector<double>& log_weights, int64_t ui) {
-            const int k = rows(ui, buf);
-            comps.resize(static_cast<size_t>(k));
-            cols.resize(static_cast<size_t>(k));
-            post.resize(static_cast<size_t>(k));
-            for (int j = 0; j < k; ++j) {
-                comps[static_cast<size_t>(j)] = buf[static_cast<size_t>(j)].local_comp;
-                cols[static_cast<size_t>(j)] = buf[static_cast<size_t>(j)].count_col;
-            }
-            unit_posterior(buf.data(), k, log_weights, post.data());
-            return k;
-        }
-    };
-
     const LocusRows& rows_;
     const std::vector<double>& log_weights_;
     ThreadPool* pool_;
-    std::vector<Unit> threads_;
+    std::vector<CachedUnitEval> threads_;
     std::vector<int64_t> offsets_;
     std::vector<int32_t> comps_;
     std::vector<uint8_t> cols_;
@@ -657,6 +726,108 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
     UnitPosteriors units(rows, log_weights, pool);
 
     if (fractional) {
+        if (pool != nullptr && pool->n_threads() > 1 && rows.n_units() >= 16384) {
+            // Parallel fractional assignment: Phase 1 evaluates posteriors (reusing consecutive
+            // identical rows), writes disjoint per-unit annotations & class_mass, and partitions
+            // transcript updates by owner stripe `comp % T` in exact canonical order; Phase 2
+            // reduces each stripe and the 3 locus totals in exact canonical (ui, j) order.
+            const int n_threads = pool->n_threads();
+            const size_t T = static_cast<size_t>(n_threads);
+            const int64_t n = rows.n_units();
+            struct StripeEntry {
+                int32_t local;
+                uint8_t col;
+                uint8_t grp;
+                double post;
+            };
+            std::vector<CachedUnitEval> evals(T);
+            std::vector<std::vector<std::vector<StripeEntry>>> stripes(
+                T, std::vector<std::vector<StripeEntry>>(T));
+            std::vector<std::vector<double>> rna_vals(T), gdna_vals(T), ig_vals(T);
+            FastBarrier barrier(n_threads);
+            const bool want_group = out.class_mass != nullptr && out.group_mass != nullptr;
+
+            for (int64_t first = 0; first < n; first += POSTERIOR_BLOCK_UNITS) {
+                const int64_t last = std::min<int64_t>(n, first + POSTERIOR_BLOCK_UNITS);
+                const int64_t size = last - first;
+                pool->run_parallel([&](int tid) {
+                    const size_t t = static_cast<size_t>(tid);
+                    const int64_t lo = first + (size / n_threads) * tid +
+                                       std::min<int64_t>(tid, size % n_threads);
+                    const int64_t hi = first + (size / n_threads) * (tid + 1) +
+                                       std::min<int64_t>(tid + 1, size % n_threads);
+                    CachedUnitEval& u = evals[t];
+                    u.reset();
+                    auto& my_stripes = stripes[t];
+                    for (size_t s = 0; s < T; ++s) my_stripes[s].clear();
+                    auto& my_rna = rna_vals[t];
+                    auto& my_gdna = gdna_vals[t];
+                    auto& my_ig = ig_vals[t];
+                    my_rna.clear();
+                    my_gdna.clear();
+                    my_ig.clear();
+
+                    for (int64_t ui = lo; ui < hi; ++ui) {
+                        const int k = u.eval(rows, log_weights, ui);
+                        const int64_t at = unit_offset + rows.source(ui);
+                        const int32_t* comps = u.comps.data();
+                        const uint8_t* cols = u.cols.data();
+                        const double* post = u.post.data();
+                        if (out.class_mass != nullptr) {
+                            double* row = out.class_mass + static_cast<size_t>(N_EM_CLASSES) * static_cast<size_t>(at);
+                            for (int j = 0; j < k; ++j) {
+                                const int32_t comp = comps[j];
+                                int cls = comp == ig.idx ? EM_CLASS_INTERGENIC : EM_CLASS_GDNA;
+                                if (comp < sub.n_t) {
+                                    const size_t g = static_cast<size_t>(sub.local_to_global_t[static_cast<size_t>(comp)]);
+                                    cls = out.t_is_synthetic[g] ? EM_CLASS_NASCENT : EM_CLASS_ANNOTATED;
+                                }
+                                row[cls] += post[j];
+                            }
+                        }
+                        if (k == 0) continue;
+                        if (out.winner_tid != nullptr)
+                            annotate_unit(sub, ig, post, comps, k, -1, true, out, at);
+                        const uint8_t grp = want_group ? out.unit_group[at] : 0;
+                        for (int j = 0; j < k; ++j) {
+                            const double p = post[j];
+                            const int32_t comp = comps[j];
+                            if (comp < sub.n_t) {
+                                if (p != 0.0 || want_group)
+                                    my_stripes[static_cast<size_t>(comp) % T].push_back({comp, cols[j], grp, p});
+                                if (p != 0.0) my_rna.push_back(p);
+                            } else if (p != 0.0) {
+                                if (comp == ig.idx) my_ig.push_back(p);
+                                else my_gdna.push_back(p);
+                            }
+                        }
+                    }
+
+                    barrier.arrive_and_wait();
+
+                    for (size_t w = 0; w < T; ++w) {
+                        for (const StripeEntry& e : stripes[w][t]) {
+                            const size_t global = static_cast<size_t>(sub.local_to_global_t[static_cast<size_t>(e.local)]);
+                            if (want_group) out.group_mass[2 * global + e.grp].add(e.post);
+                            if (e.post != 0.0) counts.add(static_cast<size_t>(e.local), global, e.col, e.post);
+                        }
+                    }
+                    if (tid == 0) {
+                        for (size_t w = 0; w < T; ++w)
+                            for (double p : rna_vals[w]) res.rna.add(p);
+                    }
+                    if (tid == (1 % n_threads)) {
+                        for (size_t w = 0; w < T; ++w)
+                            for (double p : gdna_vals[w]) res.gdna.add(p);
+                    }
+                    if (tid == (2 % n_threads)) {
+                        for (size_t w = 0; w < T; ++w)
+                            for (double p : ig_vals[w]) res.intergenic.add(p);
+                    }
+                });
+            }
+            return res;
+        }
         units.for_each([&](int64_t ui, int k, const int32_t* comps, const uint8_t* cols, const double* post) {
             if (out.class_mass != nullptr) add_class_mass(sub, ig, comps, post, k, out, unit_offset + rows.source(ui));
             if (k == 0) return;

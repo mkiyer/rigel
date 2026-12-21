@@ -379,12 +379,12 @@ struct BatchEM {
         PartitionView& pv = inputs.views[l_idx];
         LocusSubProblem& sub = scratch.sub;
         extract_locus_sub_problem(sub, pv, gdna_eff_len[l_idx], t_unambig_totals.data(), t_eff_len,
-                                  t_rna_prior_weight, std::isfinite(log_intergenic_rate));
+                                  t_rna_prior_weight, std::isfinite(log_intergenic_rate), pool);
         const LocusRows rows(sub, pv, scratch.local_map, pool);
         const auto t_extract = now();
         const IntergenicTerm ig = intergenic_term(sub, log_intergenic_rate);
         auto warm = sub.unambig_totals;
-        std::vector<EmEquivClass> ec_data = build_equiv_classes(rows, ig.idx, warm);
+        std::vector<EmEquivClass> ec_data = build_equiv_classes(rows, ig.idx, warm, pool);
         // Neither the solver nor the assignment uses the initial vote.
         // The largest partition can hold gigabytes of coverage weights.
         // Release it before allocating curvature and posterior buffers.

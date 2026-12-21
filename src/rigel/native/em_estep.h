@@ -38,37 +38,93 @@ struct EmEquivClass {
 // Consecutive units in LocusRows share a candidate set and, within it,
 // identical log-likelihoods are adjacent. Only the last row can match.
 // Fold coverage directly into the warm counts, before discarding duplicates.
-// No per-unit hash table or matrix of warm-start weights is needed.
-inline std::vector<EmEquivClass> build_equiv_classes(const LocusRows& rows, int ig_idx,
-                                                     std::vector<double>& warm_counts) {
-    std::vector<EmEquivClass> result;
-    std::vector<LocalCandidate> buf;
+// When `pool` is supplied and `rows.buckets()` holds independent canonical
+// buckets, build ECs per bucket in parallel and reduce `warm_counts` per
+// component in exact canonical EC order (100% bit-identical across thread counts).
+namespace detail {
+
+struct WarmChunk {
+    int64_t count;    // >0: `count` consecutive uniform-coverage units adding `uniform` each
+                      // ==0: 1 non-uniform unit with weights at `non_uniform[offset .. offset + k_non_ig)`
+    double uniform;
+    size_t offset;
+};
+
+struct EcWarm {
+    std::vector<WarmChunk> chunks;
+    std::vector<double> non_uniform;
+};
+
+inline bool same_unit_comp_set(const LocusRows& rows, int64_t u1, int64_t u2) noexcept {
+    const PartitionView& pv = rows.partition();
+    const LocusSubProblem& sub = rows.sub();
+    const int64_t i1 = rows.source(u1), i2 = rows.source(u2);
+    const int64_t s1 = pv.offsets[i1], n1 = pv.offsets[i1 + 1] - s1;
+    const int64_t s2 = pv.offsets[i2], n2 = pv.offsets[i2 + 1] - s2;
+    if (n1 != n2) return false;
+    const UnitTerms t1 = unit_terms(sub, pv, i1), t2 = unit_terms(sub, pv, i2);
+    if (t1.gdna != t2.gdna || t1.intergenic != t2.intergenic) return false;
+    return n1 == 0 || std::equal(pv.t_indices + s1, pv.t_indices + s1 + n1, pv.t_indices + s2);
+}
+
+inline void build_ec_slice(const LocusRows& rows, int64_t lo, int64_t hi, int ig_idx,
+                           std::vector<EmEquivClass>& result,
+                           std::vector<EcWarm>* warms_out,
+                           std::vector<double>* direct_warm) {
+    const PartitionView& pv = rows.partition();
+    const LocusSubProblem& sub = rows.sub();
+    const int32_t* lmap = rows.local_map().data();
+    const auto* cw_packed = pv.coverage_wts.packed;
+
     std::vector<int32_t> key;
     std::vector<float> ll;
-    for (int64_t u = 0; u < rows.n_units(); ++u) {
-        const int k = rows(u, buf);
+    std::vector<float> cov;
+
+    for (int64_t u = lo; u < hi; ++u) {
+        const int64_t ui = rows.source(u);
+        const int64_t p_start = pv.offsets[ui], p_end = pv.offsets[ui + 1];
+        const int n_tx = static_cast<int>(p_end - p_start);
+        const UnitTerms terms = unit_terms(sub, pv, ui);
+        const int k = n_tx + (terms.gdna ? 1 : 0) + (terms.intergenic ? 1 : 0);
         if (k == 0) continue;
-        key.resize(buf.size());
-        ll.resize(buf.size());
-        double total = 0.0;
-        for (size_t j = 0; j < buf.size(); ++j) {
-            key[j] = buf[j].local_comp;
-            ll[j] = buf[j].log_lik;
-            if (key[j] != ig_idx) total += buf[j].cov_wt;
-        }
-        if (total > 0.0) {
-            const double scale = 1.0 / total;
-            for (const auto& c : buf) {
-                if (c.local_comp != ig_idx) warm_counts[static_cast<size_t>(c.local_comp)] += c.cov_wt * scale;
+
+        bool same_ec = !result.empty() && result.back().k == k;
+        if (same_ec) {
+            const int32_t* prev = result.back().comp_idx.data();
+            for (int j = 0; j < n_tx; ++j) {
+                if (lmap[static_cast<size_t>(pv.t_indices[p_start + j])] != prev[j]) {
+                    same_ec = false;
+                    break;
+                }
+            }
+            if (same_ec) {
+                int pos = n_tx;
+                if (terms.gdna && prev[pos++] != sub.gdna_idx) same_ec = false;
+                if (same_ec && terms.intergenic && prev[pos] != sub.ig_idx) same_ec = false;
             }
         }
-
-        if (result.empty() || result.back().comp_idx != key) {
+        if (!same_ec) {
+            key.resize(static_cast<size_t>(k));
+            int pos = 0;
+            for (int j = 0; j < n_tx; ++j)
+                key[static_cast<size_t>(pos++)] = lmap[static_cast<size_t>(pv.t_indices[p_start + j])];
+            if (terms.gdna) key[static_cast<size_t>(pos++)] = sub.gdna_idx;
+            if (terms.intergenic) key[static_cast<size_t>(pos++)] = sub.ig_idx;
             result.emplace_back();
             result.back().comp_idx = key;
             result.back().k = k;
+            if (warms_out) warms_out->emplace_back();
         }
+
         auto& ec = result.back();
+        ll.resize(static_cast<size_t>(k));
+        {
+            auto likelihood = pv.log_liks.reader(static_cast<size_t>(p_start));
+            int pos = 0;
+            for (int j = 0; j < n_tx; ++j) ll[static_cast<size_t>(pos++)] = likelihood.next();
+            if (terms.gdna) ll[static_cast<size_t>(pos++)] = pv.gdna_log_liks[ui];
+            if (terms.intergenic) ll[static_cast<size_t>(pos++)] = pv.intergenic_log_liks[ui];
+        }
         if (ec.n > 0 && std::memcmp(ec.ll_flat.data() + ec.ll_flat.size() - ll.size(), ll.data(),
                                     sizeof(float) * ll.size()) == 0) {
             ec.row_units.back() += 1.0;
@@ -77,7 +133,192 @@ inline std::vector<EmEquivClass> build_equiv_classes(const LocusRows& rows, int 
             ec.row_units.push_back(1.0);
             ++ec.n;
         }
+
+        // Fold coverage weights into warm_counts (or per-EC deferred warm record).
+        const int32_t* cidx = ec.comp_idx.data();
+        const int k_non_ig = (k > 0 && cidx[k - 1] == ig_idx) ? k - 1 : k;
+        if (k_non_ig == 0) continue;
+
+        const bool cov_ones = (n_tx == 0) ||
+                              (cw_packed && cw_packed->all_ones(static_cast<size_t>(p_start),
+                                                                static_cast<size_t>(n_tx)));
+        if (cov_ones) {
+            const double scale = 1.0 / static_cast<double>(k_non_ig);
+            if (direct_warm) {
+                double* w = direct_warm->data();
+                for (int j = 0; j < k_non_ig; ++j) w[static_cast<size_t>(cidx[j])] += scale;
+            } else {
+                EcWarm& ew = warms_out->back();
+                if (!ew.chunks.empty() && ew.chunks.back().count > 0 && ew.chunks.back().uniform == scale) {
+                    ++ew.chunks.back().count;
+                } else {
+                    ew.chunks.push_back({1, scale, 0});
+                }
+            }
+        } else {
+            cov.resize(static_cast<size_t>(k_non_ig));
+            auto coverage = pv.coverage_wts.reader(static_cast<size_t>(p_start));
+            double total = 0.0;
+            const int n_read = std::min(n_tx, k_non_ig);
+            for (int j = 0; j < n_read; ++j) {
+                const float c = coverage.next();
+                cov[static_cast<size_t>(j)] = c;
+                total += c;
+            }
+            for (int j = n_read; j < k_non_ig; ++j) {
+                cov[static_cast<size_t>(j)] = 1.0f;
+                total += 1.0f;
+            }
+            if (total > 0.0) {
+                const double scale = 1.0 / total;
+                if (direct_warm) {
+                    double* w = direct_warm->data();
+                    for (int j = 0; j < k_non_ig; ++j)
+                        w[static_cast<size_t>(cidx[j])] += cov[static_cast<size_t>(j)] * scale;
+                } else {
+                    EcWarm& ew = warms_out->back();
+                    const size_t off = ew.non_uniform.size();
+                    ew.non_uniform.resize(off + static_cast<size_t>(k_non_ig));
+                    for (int j = 0; j < k_non_ig; ++j)
+                        ew.non_uniform[off + static_cast<size_t>(j)] =
+                            static_cast<double>(cov[static_cast<size_t>(j)]) * scale;
+                    ew.chunks.push_back({0, 0.0, off});
+                }
+            }
+        }
     }
+}
+
+}  // namespace detail
+
+inline std::vector<EmEquivClass> build_equiv_classes(const LocusRows& rows, int ig_idx,
+                                                     std::vector<double>& warm_counts,
+                                                     ThreadPool* pool = nullptr) {
+    const auto& buckets = rows.buckets();
+    if (!pool || pool->n_threads() <= 1 || buckets.empty()) {
+        std::vector<EmEquivClass> result;
+        detail::build_ec_slice(rows, 0, rows.n_units(), ig_idx, result, nullptr, &warm_counts);
+        return result;
+    }
+
+    // Build independent EC-aligned slices covering [0, n_units) in exact canonical order.
+    // Split large buckets at EC boundaries so no single mega-family stalls one worker.
+    const int n_threads = pool->n_threads();
+    const size_t P = static_cast<size_t>(n_threads);
+    struct Slice { int64_t lo, hi; };
+    std::vector<Slice> slices;
+    slices.reserve(buckets.size());
+    constexpr size_t SPLIT_THRESHOLD = 65536;
+    const size_t max_sub = 2 * P;
+    for (const auto& [start, count] : buckets) {
+        const int64_t b_lo = static_cast<int64_t>(start);
+        const int64_t b_hi = b_lo + static_cast<int64_t>(count);
+        if (count <= SPLIT_THRESHOLD) {
+            slices.push_back({b_lo, b_hi});
+            continue;
+        }
+        const int64_t step = static_cast<int64_t>((count + max_sub - 1) / max_sub);
+        int64_t cur = b_lo;
+        while (cur < b_hi) {
+            int64_t next = std::min(b_hi, cur + step);
+            while (next < b_hi && detail::same_unit_comp_set(rows, next - 1, next)) ++next;
+            slices.push_back({cur, next});
+            cur = next;
+        }
+    }
+
+    const size_t n_slices = slices.size();
+    std::vector<std::vector<EmEquivClass>> slice_ecs(n_slices);
+    std::vector<std::vector<detail::EcWarm>> slice_warms(n_slices);
+    std::vector<size_t> order(n_slices);
+    std::iota(order.begin(), order.end(), static_cast<size_t>(0));
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        return (slices[a].hi - slices[a].lo) > (slices[b].hi - slices[b].lo);
+    });
+
+    std::atomic<size_t> cursor{0};
+    pool->run_parallel([&](int) {
+        for (;;) {
+            const size_t idx = cursor.fetch_add(1, std::memory_order_relaxed);
+            if (idx >= n_slices) return;
+            const size_t s = order[idx];
+            detail::build_ec_slice(rows, slices[s].lo, slices[s].hi, ig_idx,
+                                   slice_ecs[s], &slice_warms[s], nullptr);
+        }
+    });
+
+    size_t total_ec = 0;
+    for (const auto& v : slice_ecs) total_ec += v.size();
+    std::vector<EmEquivClass> result;
+    result.reserve(total_ec);
+    std::vector<detail::EcWarm> all_warms;
+    all_warms.reserve(total_ec);
+    for (size_t s = 0; s < n_slices; ++s) {
+        for (auto& ec : slice_ecs[s]) result.push_back(std::move(ec));
+        for (auto& ew : slice_warms[s]) all_warms.push_back(std::move(ew));
+        slice_ecs[s].clear();
+        slice_warms[s].clear();
+    }
+
+    // Reduce warm_counts in parallel per component, visiting every component's ECs in exact
+    // ascending EC order to reproduce serial IEEE-754 addition order bit-for-bit.
+    const size_t n_comp = warm_counts.size();
+    if (n_comp > 0 && !result.empty()) {
+        std::vector<size_t> comp_off(n_comp + 1, 0);
+        for (size_t e = 0; e < total_ec; ++e) {
+            if (all_warms[e].chunks.empty()) continue;
+            const auto& cidx = result[e].comp_idx;
+            const int k_non_ig = (!cidx.empty() && cidx.back() == ig_idx) ? result[e].k - 1 : result[e].k;
+            for (int j = 0; j < k_non_ig; ++j) ++comp_off[static_cast<size_t>(cidx[static_cast<size_t>(j)]) + 1];
+        }
+        for (size_t c = 0; c < n_comp; ++c) comp_off[c + 1] += comp_off[c];
+        struct CompEcRef { uint32_t ec; uint32_t col; };
+        std::vector<CompEcRef> refs(comp_off[n_comp]);
+        std::vector<size_t> at(comp_off.begin(), comp_off.end() - 1);
+        for (size_t e = 0; e < total_ec; ++e) {
+            if (all_warms[e].chunks.empty()) continue;
+            const auto& cidx = result[e].comp_idx;
+            const int k_non_ig = (!cidx.empty() && cidx.back() == ig_idx) ? result[e].k - 1 : result[e].k;
+            for (int j = 0; j < k_non_ig; ++j) {
+                const size_t c = static_cast<size_t>(cidx[static_cast<size_t>(j)]);
+                refs[at[c]++] = {static_cast<uint32_t>(e), static_cast<uint32_t>(j)};
+            }
+        }
+        at.clear();
+
+        const size_t total_refs = comp_off[n_comp];
+        std::vector<size_t> comp_cuts(P + 1, n_comp);
+        comp_cuts[0] = 0;
+        for (size_t t = 1; t < P; ++t) {
+            const size_t target = (total_refs / P) * t + (total_refs % P) * t / P;
+            comp_cuts[t] = static_cast<size_t>(
+                std::lower_bound(comp_off.begin(), comp_off.end(), target) - comp_off.begin());
+        }
+        pool->run_parallel([&](int tid) {
+            const size_t t = static_cast<size_t>(tid);
+            const size_t c_lo = comp_cuts[t], c_hi = comp_cuts[t + 1];
+            double* w_out = warm_counts.data();
+            for (size_t c = c_lo; c < c_hi; ++c) {
+                const size_t r_lo = comp_off[c], r_hi = comp_off[c + 1];
+                if (r_lo == r_hi) continue;
+                double acc = w_out[c];
+                for (size_t r = r_lo; r < r_hi; ++r) {
+                    const detail::EcWarm& ew = all_warms[refs[r].ec];
+                    const size_t col = refs[r].col;
+                    for (const detail::WarmChunk& ch : ew.chunks) {
+                        if (ch.count > 0) {
+                            const double d = ch.uniform;
+                            for (int64_t rep = 0; rep < ch.count; ++rep) acc += d;
+                        } else {
+                            acc += ew.non_uniform[ch.offset + col];
+                        }
+                    }
+                }
+                w_out[c] = acc;
+            }
+        });
+    }
+
     return result;
 }
 
@@ -296,6 +537,52 @@ void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col
         using V = estep_lanes::Ops<W>;
         constexpr int R = ESTEP_ROW_GROUP;
         const int kw = k - k % W;
+        // Fast path for single-row equivalence classes (common for distinct fragment lengths):
+        // skips R-way redundant row sums and Kahan zero/carry initialization bit-identically.
+        if (ec.n == 1) {
+            double* row = scratch.row.data();
+            double mx = NEG_INF;
+            int j = 0;
+            if (kw > 0) {
+                typename V::d m = V::splat(NEG_INF);
+                for (; j < kw; j += W) {
+                    const typename V::d v = V::load(ll + j) + V::load(w + j);
+                    V::store(row + j, v);
+                    m = v > m ? v : m;
+                }
+                for (int lane = 0; lane < W; ++lane) mx = std::max(mx, m[lane]);
+            }
+            for (; j < k; ++j) {
+                const double val = static_cast<double>(ll[j]) + w[j];
+                row[j] = val;
+                if (val > mx) mx = val;
+            }
+            if (!std::isfinite(mx)) {
+                std::fill(col_sums, col_sums + k, 0.0);
+                return;
+            }
+            for (j = 0; j < kw; j += W) {
+                const typename V::d x = V::load(row + j) - V::splat(mx);
+                if (V::all(x < V::splat(detail::EXP_CUTOFF))) V::store(row + j, V::splat(0.0));
+                else V::store(row + j, V::fast_exp(x));
+            }
+            for (; j < k; ++j) row[j] = fast_exp_scalar(row[j] - mx);
+            double rsum = 0.0;
+            for (j = 0; j < k; ++j) rsum += row[j];
+            if (rsum > 0.0 && std::isfinite(rsum)) {
+                const double units = ec.row_units[0];
+                add_lse(units, mx, rsum);
+                const double scale = units / rsum;
+                j = 0;
+                for (; j < kw; j += W) V::store(col_sums + j, V::load(row + j) * V::splat(scale));
+                for (; j < k; ++j) col_sums[j] = row[j] * scale;
+            } else {
+                std::fill(col_sums, col_sums + k, 0.0);
+            }
+            if (out_lse) *out_lse = lse_sum;
+            if (out_emitted) *out_emitted = emitted_sum;
+            return;
+        }
         double* rows[R];
         for (int r = 0; r < R; ++r) rows[r] = scratch.row.data() + static_cast<size_t>(r) * stride;
         for (int64_t i0 = 0; i0 < ec.n; i0 += R) {
@@ -330,13 +617,20 @@ void em_step_rows(const EmEquivClass& ec, const double* log_weights, double* col
                 }
                 for (; j < k; ++j) row[j] = fast_exp_scalar(row[j] - mx);
             }
-            // the group's sums side by side, each in column order as exp_shifted_sum adds it (a group short of R rows
-            // sums its first row again in the unused places)
-            const double* in[R];
-            for (int r = 0; r < R; ++r) in[r] = rows[r < nr ? r : 0];
+            // the group's sums side by side, each in column order as exp_shifted_sum adds it
             double row_sum[R] = {};
-            for (int j = 0; j < k; ++j)
-                for (int r = 0; r < R; ++r) row_sum[r] += in[r][j];
+            if (nr == R) {
+                for (int j = 0; j < k; ++j)
+                    for (int r = 0; r < R; ++r) row_sum[r] += rows[r][j];
+            } else {
+                for (int r = 0; r < nr; ++r) {
+                    if (!std::isfinite(max_val[r])) continue;
+                    double s = 0.0;
+                    const double* rp = rows[r];
+                    for (int j = 0; j < k; ++j) s += rp[j];
+                    row_sum[r] = s;
+                }
+            }
             for (int r = 0; r < nr; ++r) {
                 if (!std::isfinite(max_val[r])) continue;
                 if (row_sum[r] > 0.0 && std::isfinite(row_sum[r])) {
@@ -391,7 +685,7 @@ class EStep {
 public:
     // pool: the locus's threads, or nullptr to run on the caller's thread alone.
     EStep(const std::vector<EmEquivClass>& ec_data, ThreadPool* pool)
-        : ec_data_(ec_data), pool_(pool), slot_(ec_data.size() + 1, 0)
+        : ec_data_(ec_data), pool_(pool), barrier_(pool ? pool->n_threads() : 1), slot_(ec_data.size() + 1, 0)
     {
         const size_t n_ec = ec_data.size();
         for (size_t i = 0; i < n_ec; ++i) slot_[i + 1] = slot_[i] + static_cast<size_t>(ec_data[i].k);
@@ -425,15 +719,14 @@ public:
             for (int j = 0; j < ec_data_[i].k; ++j) em_totals[cidx[j]] += s[j];
         };
         if (pool_) {
+            // Single ThreadPool launch: Phase 1 computes per-class column sums, FastBarrier
+            // synchronizes workers without OS futex wakeups, Phase 2 reduces per-component totals
+            // in exact ascending class order (100% bit-identical to serial add_class).
             pool_->run_parallel([&](int tid) {
                 const size_t t = static_cast<size_t>(tid);
                 for (size_t c = thread_start_[t]; c < thread_start_[t + 1]; ++c)
                     run_class(thread_classes_[c], tid);
-            });
-            // each component's slots in class order, its total formed as add_class forms it, a range of components to
-            // a thread
-            pool_->run_parallel([&](int tid) {
-                const size_t t = static_cast<size_t>(tid);
+                barrier_.arrive_and_wait();
                 for (int c = comp_start_[t]; c < comp_start_[t + 1]; ++c) {
                     const size_t c_idx = static_cast<size_t>(c);
                     double total = em_totals[c];
@@ -520,6 +813,7 @@ private:
 
     const std::vector<EmEquivClass>& ec_data_;
     ThreadPool* pool_;
+    FastBarrier barrier_;
     // threaded only: each component's slots (CSR), and thread t's components [comp_start_[t], comp_start_[t + 1])
     std::vector<int64_t> comp_offsets_, comp_slots_;
     std::vector<int> comp_start_;

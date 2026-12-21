@@ -97,6 +97,9 @@ public:
             : packed_(packed), dense_(dense), position_(start),
               explicit_count_(packed ? packed->rank(start) : 0) {}
 
+        Reader(const PackedColumn* packed, const float* dense, size_t start, size_t explicit_count) noexcept
+            : packed_(packed), dense_(dense), position_(start), explicit_count_(explicit_count) {}
+
         float next() noexcept {
             if (!packed_) return dense_ ? dense_[position_++] : 0.0f;
             const size_t i = position_++;
@@ -106,6 +109,16 @@ public:
             return (runs || stored) ? packed_->values_[explicit_count_ - 1] : 1.0f;
         }
     };
+
+    size_t rank_at(size_t i) const noexcept { return rank(i); }
+
+    // Index in values_ covering position i (RunStarts mode only, i < size_).
+    size_t run_index(size_t i) const noexcept {
+        static_assert(runs);
+        return rank(i + 1) - 1;
+    }
+
+    float value_at(size_t idx) const noexcept { return values_[idx]; }
 
     bool all_ones(size_t start, size_t n) const noexcept {
         static_assert(!runs);
@@ -118,15 +131,11 @@ public:
         return true;
     }
 
-    // Lexicographic order of the original float bit patterns. After
-    // matching the first pair, visit just the positions where either row
-    // starts a run. Row boundaries need not coincide with word boundaries.
-    int compare_runs(size_t x, size_t y, size_t n) const noexcept {
+    // Compare elements [1..n-1] of two runs whose element 0 already matched,
+    // given precomputed run indices `a = run_index(x)` and `b = run_index(y)`.
+    int compare_runs_tail(size_t x, size_t a, size_t y, size_t b, size_t n) const noexcept {
         static_assert(runs);
-        if (!n) return 0;
-        size_t a = rank(x + 1) - 1, b = rank(y + 1) - 1;
-        const auto first = score_bits(values_[a]), second = score_bits(values_[b]);
-        if (first != second) return first < second ? -1 : 1;
+        if (n <= 1) return 0;
         ++x;
         ++y;
         --n;
@@ -147,6 +156,18 @@ public:
             y += count;
         }
         return 0;
+    }
+
+    // Lexicographic order of the original float bit patterns. After
+    // matching the first pair, visit just the positions where either row
+    // starts a run. Row boundaries need not coincide with word boundaries.
+    int compare_runs(size_t x, size_t y, size_t n) const noexcept {
+        static_assert(runs);
+        if (!n) return 0;
+        const size_t a = rank(x + 1) - 1, b = rank(y + 1) - 1;
+        const auto first = score_bits(values_[a]), second = score_bits(values_[b]);
+        if (first != second) return first < second ? -1 : 1;
+        return compare_runs_tail(x, a, y, b, n);
     }
 
     // Reorder whole rows without expanding their values. Both a source
