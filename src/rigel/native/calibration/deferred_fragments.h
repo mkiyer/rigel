@@ -124,8 +124,8 @@ private:
 class DeferredBank {
 public:
     DeferredBank() = default;
-    /// Take `parts` and order their records canonically; each part's spare capacity is released first.
-    explicit DeferredBank(std::vector<DeferredFragments> parts);
+    /// Take `parts` and order their records canonically using up to `n_threads` threads.
+    explicit DeferredBank(std::vector<DeferredFragments> parts, int n_threads = 1);
 
     std::size_t n_records() const noexcept { return order_.size(); }
     std::size_t n_placements() const noexcept { return n_placements_; }

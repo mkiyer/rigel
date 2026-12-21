@@ -85,11 +85,20 @@ struct HeldBank {
         check_offsets(hypothesis_offsets, static_cast<int64_t>(hypothesis_sj_strand.shape(0)), "hypothesis_offsets");
         check_offsets(hypothesis_intron_offsets, static_cast<int64_t>(hypothesis_introns.shape(0) / 2),
                       "hypothesis_intron_offsets");
-        // every coordinate as the per-record bindings cast it, refused where it would not fit
-        for (const Array1<int64_t>* introns : {&observed_introns, &hypothesis_introns})
-            for (size_t i = 0; i < introns->shape(0); ++i)
-                if (introns->data()[i] < INT32_MIN || introns->data()[i] > INT32_MAX)
+        const int64_t* obs_ptr = observed_introns.data();
+        const size_t obs_n = observed_introns.shape(0);
+        const int64_t* hyp_ptr = hypothesis_introns.data();
+        const size_t hyp_n = hypothesis_introns.shape(0);
+        {
+            nb::gil_scoped_release release;
+            // every coordinate as the per-record bindings cast it, refused where it would not fit
+            for (size_t i = 0; i < obs_n; ++i)
+                if (obs_ptr[i] < INT32_MIN || obs_ptr[i] > INT32_MAX)
                     throw std::overflow_error("held bank: an intron coordinate exceeds int32");
+            for (size_t i = 0; i < hyp_n; ++i)
+                if (hyp_ptr[i] < INT32_MIN || hyp_ptr[i] > INT32_MAX)
+                    throw std::overflow_error("held bank: an intron coordinate exceeds int32");
+        }
     }
 
     int64_t n_placements() const { return static_cast<int64_t>(start.shape(0)); }
@@ -100,8 +109,9 @@ struct HeldBank {
         return {hypothesis_offsets.data()[p], hypothesis_offsets.data()[p + 1]};
     }
 
-    /// Placement `p` offered with hypotheses `[h0, h1)`; the pointers stay valid until the next call.
-    const accumulator::OfferedFragment& offer(int64_t p, int64_t h0, int64_t h1) {
+    /// Placement `p` offered with hypotheses `[h0, h1)` into caller-owned `out_storage` (thread-safe, GIL-free).
+    const accumulator::OfferedFragment& offer(int64_t p, int64_t h0, int64_t h1,
+                                              accumulator::OfferedStorage& out_storage) const {
         const accumulator::HeldArrays bank{start.data(),
                                            end.data(),
                                            align_strand.data(),
@@ -114,7 +124,12 @@ struct HeldBank {
                                            nullptr,
                                            nullptr};
         return accumulator::rebuild_offered(bank, static_cast<size_t>(p), static_cast<size_t>(h0),
-                                            static_cast<size_t>(h1), storage);
+                                            static_cast<size_t>(h1), out_storage);
+    }
+
+    /// Placement `p` offered with hypotheses `[h0, h1)`; the pointers stay valid until the next call.
+    const accumulator::OfferedFragment& offer(int64_t p, int64_t h0, int64_t h1) {
+        return offer(p, h0, h1, storage);
     }
 };
 
@@ -253,7 +268,10 @@ void bind_accumulator(nb::module_& m) {
                  if (ends.shape(0) != n || sj_strand.shape(0) != n)
                      throw std::invalid_argument("sj_edge_ids: starts, ends and sj_strand must be aligned per intron");
                  std::vector<int64_t> out(n);
-                 a.sj_edge_ids(starts.data(), ends.data(), sj_strand.data(), n, out.data());
+                 {
+                     nb::gil_scoped_release release;
+                     a.sj_edge_ids(starts.data(), ends.data(), sj_strand.data(), n, out.data());
+                 }
                  return vec_to_ndarray(std::move(out));
              },
              nb::arg("starts"), nb::arg("ends"), nb::arg("sj_strand"),
@@ -287,30 +305,35 @@ void bind_accumulator(nb::module_& m) {
         // observed path (`placement_masses`' kinds and ref-local ids, CSR over the batch). Returns
         // `(lengths, path_offsets, path_kinds, path_ids)`.
         .def("held_reads",
-             [](const Accumulator& a, Array1<int64_t> placements, HeldBank& bank) {
-                 accumulator::DepositScratch& scratch = binding_scratch();
+             [](const Accumulator& a, Array1<int64_t> placements, const HeldBank& bank) {
+                 const size_t n = placements.shape(0);
+                 const int64_t* p_ptr = placements.data();
                  std::vector<int64_t> lengths, path_offsets{0}, path_ids;
                  std::vector<int8_t> path_kinds;
-                 const size_t n = placements.shape(0);
-                 lengths.reserve(n);
-                 path_offsets.reserve(n + 1);
-                 path_ids.reserve(n);
-                 path_kinds.reserve(n);
-                 std::vector<accumulator::PlaceMass> masses;
-                 for (size_t i = 0; i < placements.shape(0); ++i) {
-                     const int64_t p = placements.data()[i];
-                     const auto [h0, h1] = bank.hypotheses_of(p);
-                     const accumulator::OfferedFragment all = bank.offer(p, h0, h1);
-                     for (int64_t k = 0; k < h1 - h0; ++k)
-                         lengths.push_back(a.length_under(all, static_cast<size_t>(k), scratch));
-                     accumulator::OfferedFragment bare = all;  // the path binding offers no hypothesis
-                     bare.n_hypotheses = 0;
-                     a.placement_masses(bare, scratch, masses);
-                     for (const auto& x : masses) {
-                         path_kinds.push_back(x.kind);
-                         path_ids.push_back(x.index);
+                 {
+                     nb::gil_scoped_release release;
+                     accumulator::DepositScratch scratch;
+                     accumulator::OfferedStorage storage;
+                     lengths.reserve(n);
+                     path_offsets.reserve(n + 1);
+                     path_ids.reserve(n);
+                     path_kinds.reserve(n);
+                     std::vector<accumulator::PlaceMass> masses;
+                     for (size_t i = 0; i < n; ++i) {
+                         const int64_t p = p_ptr[i];
+                         const auto [h0, h1] = bank.hypotheses_of(p);
+                         const accumulator::OfferedFragment all = bank.offer(p, h0, h1, storage);
+                         for (int64_t k = 0; k < h1 - h0; ++k)
+                             lengths.push_back(a.length_under(all, static_cast<size_t>(k), scratch));
+                         accumulator::OfferedFragment bare = all;  // the path binding offers no hypothesis
+                         bare.n_hypotheses = 0;
+                         a.placement_masses(bare, scratch, masses);
+                         for (const auto& x : masses) {
+                             path_kinds.push_back(x.kind);
+                             path_ids.push_back(x.index);
+                         }
+                         path_offsets.push_back(static_cast<int64_t>(path_ids.size()));
                      }
-                     path_offsets.push_back(static_cast<int64_t>(path_ids.size()));
                  }
                  return nb::make_tuple(vec_to_ndarray(std::move(lengths)), vec_to_ndarray(std::move(path_offsets)),
                                        vec_to_ndarray(std::move(path_kinds)), vec_to_ndarray(std::move(path_ids)));
@@ -320,20 +343,28 @@ void bind_accumulator(nb::module_& m) {
         // `placements[i]` deposited with hypothesis `hypotheses[i]` (flat ids) alone, as `deposit` would. Returns
         // the count of each outcome by its key.
         .def("deposit_held",
-             [](Accumulator& a, Array1<int64_t> placements, Array1<int64_t> hypotheses, HeldBank& bank) {
-                 if (hypotheses.shape(0) != placements.shape(0))
+             [](Accumulator& a, Array1<int64_t> placements, Array1<int64_t> hypotheses, const HeldBank& bank) {
+                 const size_t n = placements.shape(0);
+                 if (hypotheses.shape(0) != n)
                      throw std::invalid_argument("deposit_held: one hypothesis per placement");
-                 accumulator::DepositScratch& scratch = binding_scratch();
+                 const int64_t* p_ptr = placements.data();
+                 const int64_t* h_ptr = hypotheses.data();
                  // Convert totals at the end, avoiding a Python dictionary lookup per record.
                  using Outcome = accumulator::DepositOutcome;
                  std::array<int64_t, static_cast<size_t>(Outcome::kDeferredPlacements) + 1> totals{};
-                 for (size_t i = 0; i < placements.shape(0); ++i) {
-                     const int64_t p = placements.data()[i];
-                     const int64_t h = hypotheses.data()[i];
-                     const auto [h0, h1] = bank.hypotheses_of(p);
-                     if (h < h0 || h >= h1) throw std::out_of_range("deposit_held: a hypothesis of another placement");
-                     const auto outcome = a.deposit(bank.offer(p, h, h + 1), scratch);
-                     ++totals.at(static_cast<size_t>(outcome));
+                 {
+                     nb::gil_scoped_release release;
+                     accumulator::DepositScratch scratch;
+                     accumulator::OfferedStorage storage;
+                     for (size_t i = 0; i < n; ++i) {
+                         const int64_t p = p_ptr[i];
+                         const int64_t h = h_ptr[i];
+                         const auto [h0, h1] = bank.hypotheses_of(p);
+                         if (h < h0 || h >= h1)
+                             throw std::out_of_range("deposit_held: a hypothesis of another placement");
+                         const auto outcome = a.deposit(bank.offer(p, h, h + 1, storage), scratch);
+                         ++totals.at(static_cast<size_t>(outcome));
+                     }
                  }
                  nb::dict counts;
                  for (size_t i = 0; i < totals.size(); ++i) {

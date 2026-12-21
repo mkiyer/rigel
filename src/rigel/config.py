@@ -1173,7 +1173,7 @@ class ResourceConstants:
 
     #: Held scoring is limited by memory bandwidth. Bound the number of simultaneous
     #: partitions of a slice, counting the caller. The total slice budget is unchanged.
-    held_max_score_workers: int = 4
+    held_max_score_workers: int = 16
 
     #: Read size when the index digests its input files.
     digest_chunk_bytes: int = 1 << 20

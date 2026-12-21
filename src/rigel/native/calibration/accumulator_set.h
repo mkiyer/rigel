@@ -83,7 +83,7 @@ public:
     DeferredFragments total_deferred();
     /// Every held record, of this set and of every set merged into it, as one bank in canonical order. The banks are
     /// moved out, not copied, so the set holds none afterwards: the scan's export, called once.
-    DeferredBank      take_deferred();
+    DeferredBank      take_deferred(int n_threads = 1);
 
     void merge_from(const AccumulatorSet& other);
     /// Merge `other`'s tallies and take its held records whole: its banks join this set's as parts of the bank

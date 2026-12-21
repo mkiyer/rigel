@@ -20,8 +20,8 @@ accumulators from the payload, so a cached scan can be drained at any seed witho
 
 from __future__ import annotations
 
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 from dataclasses import dataclass
 from threading import Lock
 from typing import TYPE_CHECKING
@@ -1183,11 +1183,11 @@ def drain_held(
     sink = _DrainSink(payload, region_types, sj)
     n_undecided, kept = 0, []
     # The slice size bounds all concurrent tasks together. Workers read disjoint
-    # records of the immutable bank. Only the caller draws and deposits.
+    # records of the immutable bank. Only the caller draws and deposits, overlapped
+    # continuously via a bounded sliding queue so workers never stall on window barriers.
     limits = CONSTANTS.resources
     batches = min(n, records_per_slice) // limits.held_min_records_per_worker
     workers = min(n_threads, limits.held_max_score_workers, max(1, batches))
-    executor = ThreadPoolExecutor(workers - 1) if workers > 1 else nullcontext()
 
     def replay(d, scores):
         nonlocal n_undecided
@@ -1201,22 +1201,29 @@ def drain_held(
         block = bank.slice(start, stop)
         return block, scorer.score(block)
 
-    def window(start, stop, pool):
-        # Release the futures and their blocks before reading the next window.
-        if pool is None:
-            replay(*score(start, stop))
-            return
-        size = (stop - start + workers - 1) // workers
-        pending = [
-            pool.submit(score, i, min(i + size, stop)) for i in range(start + size, stop, size)
-        ]
-        replay(*score(start, start + size))
-        for future in pending:
-            replay(*future.result())
-
-    with executor as pool:
+    if workers <= 1 or n == 0:
         for start in range(0, n, records_per_slice):
-            window(start, min(start + records_per_slice, n), pool)
+            replay(*score(start, min(start + records_per_slice, n)))
+    else:
+        sub_size = max(1, (min(n, records_per_slice) + workers - 1) // workers)
+        ranges = [(i, min(i + sub_size, n)) for i in range(0, n, sub_size)]
+        max_bg = min(workers - 1, len(ranges) - 1)
+        with ThreadPoolExecutor(max_workers=workers - 1) as pool:
+            inflight: deque = deque()
+            next_idx = 1
+            while len(inflight) < max_bg and next_idx < len(ranges):
+                inflight.append(pool.submit(score, *ranges[next_idx]))
+                next_idx += 1
+            # Caller scores the first slice while background workers run in parallel.
+            replay(*score(*ranges[0]))
+            while inflight:
+                fut = inflight.popleft()
+                block, sc = fut.result()
+                if next_idx < len(ranges):
+                    inflight.append(pool.submit(score, *ranges[next_idx]))
+                    next_idx += 1
+                replay(block, sc)
+                del block, sc
 
     if not keep_choices:
         every_choice = None

@@ -797,6 +797,7 @@ nb::dict BamScanner::scan(const std::string& bam_path, nb::callable chunk_callba
     }
     require_partition();
     scanned_ = true;
+    last_sort_threads_ = std::max(1, n_workers + n_decomp_threads);
 
     ReadBatches input(static_cast<size_t>(n_workers) * static_cast<size_t>(INPUT_BATCHES_PER_WORKER));
     BoundedQueue<FragmentChunk> output(static_cast<size_t>(n_workers) * static_cast<size_t>(OUTPUT_CHUNKS_PER_WORKER));
