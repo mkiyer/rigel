@@ -174,44 +174,78 @@ public:
     // and a destination word can end inside a row. Copy the mask up to
     // the nearer boundary. The explicit values for a row are contiguous
     // even if its bits span many words.
-    template <class Start>
-    PackedColumn gather(const int64_t* offsets, size_t rows, const Start& start) const {
+    template <class Start, class Run>
+    PackedColumn gather_parallel(const int64_t* offsets, size_t rows, const Start& start, Run&& run) const {
         PackedColumn out;
         out.size_ = static_cast<size_t>(offsets[rows]);
-        out.groups_.resize((out.size_ + 63) / 64);
-        for (size_t k = 0; k < rows; ++k) {
-            size_t src = start(k), dst = static_cast<size_t>(offsets[k]);
-            size_t n = static_cast<size_t>(offsets[k + 1] - offsets[k]);
-            // A slice can start mid-run. Make every nonempty row
-            // independent of its new predecessor, even for repeated rows.
-            if constexpr (runs) {
-                if (n) out.groups_[dst / 64].mask |= uint64_t{1} << (dst % 64);
-            }
-            while (n) {
-                const size_t count = std::min({n, 64 - src % 64, 64 - dst % 64});
-                out.groups_[dst / 64].mask |= flags(src, count) << (dst % 64);
-                src += count;
-                dst += count;
-                n -= count;
-            }
-        }
+        const size_t n_groups = (out.size_ + 63) / 64;
+        out.groups_.resize(n_groups);
+        if (rows == 0 || out.size_ == 0) return out;
 
-        // Allocate the exact space once, including when a caller repeats rows.
+        // Phase 1: partition destination 64-bit group words across workers (disjoint writes, zero atomics).
+        run(n_groups, [&](size_t g_lo, size_t g_hi) {
+            if (g_lo >= g_hi) return;
+            const size_t bit_lo = g_lo * 64;
+            const size_t bit_hi = std::min(out.size_, g_hi * 64);
+            // First row k with offsets[k + 1] > bit_lo.
+            const int64_t* it = std::upper_bound(offsets + 1, offsets + rows + 1, static_cast<int64_t>(bit_lo));
+            size_t k = static_cast<size_t>(it - (offsets + 1));
+            for (; k < rows; ++k) {
+                const size_t row_dst0 = static_cast<size_t>(offsets[k]);
+                const size_t row_dst1 = static_cast<size_t>(offsets[k + 1]);
+                if (row_dst0 >= bit_hi) break;
+                if (row_dst0 == row_dst1) continue;
+                const size_t row_src0 = start(k);
+                const size_t seg_lo = std::max(row_dst0, bit_lo);
+                const size_t seg_hi = std::min(row_dst1, bit_hi);
+                size_t dst = seg_lo;
+                size_t src = row_src0 + (seg_lo - row_dst0);
+                size_t n = seg_hi - seg_lo;
+                if constexpr (runs) {
+                    if (seg_lo == row_dst0) out.groups_[dst / 64].mask |= uint64_t{1} << (dst % 64);
+                }
+                while (n) {
+                    const size_t count = std::min({n, 64 - src % 64, 64 - dst % 64});
+                    out.groups_[dst / 64].mask |= flags(src, count) << (dst % 64);
+                    src += count;
+                    dst += count;
+                    n -= count;
+                }
+            }
+        });
+
+        // Prefix sum of explicit bit counts per 64-bit group word.
         size_t total = 0;
         for (Group& g : out.groups_) {
             g.first = total;
             total += std::bitset<64>(g.mask).count();
         }
-        out.values_.reserve(total);
-        for (size_t k = 0; k < rows; ++k) {
-            const size_t src = start(k), n = static_cast<size_t>(offsets[k + 1] - offsets[k]);
-            if (!n) continue;
-            // For a run, include the value that covers the first element.
-            const size_t lo = runs ? rank(src + 1) - 1 : rank(src);
-            const size_t hi = rank(src + n);
-            if (hi > lo) out.values_.insert(out.values_.end(), values_.data() + lo, values_.data() + hi);
-        }
+        out.values_.resize(total);
+        if (total == 0) return out;
+
+        // Phase 2: copy explicit values for each row in parallel using exact destination rank(offsets[k]).
+        float* val_dst = out.values_.data();
+        const float* val_src = values_.data();
+        run(rows, [&](size_t r_lo, size_t r_hi) {
+            for (size_t k = r_lo; k < r_hi; ++k) {
+                const size_t dst0 = static_cast<size_t>(offsets[k]);
+                const size_t n = static_cast<size_t>(offsets[k + 1] - offsets[k]);
+                if (!n) continue;
+                const size_t src = start(k);
+                const size_t lo = runs ? rank(src + 1) - 1 : rank(src);
+                const size_t hi = rank(src + n);
+                if (hi > lo) {
+                    const size_t out_pos = out.rank(dst0);
+                    std::memcpy(val_dst + out_pos, val_src + lo, (hi - lo) * sizeof(float));
+                }
+            }
+        });
         return out;
+    }
+
+    template <class Start>
+    PackedColumn gather(const int64_t* offsets, size_t rows, const Start& start) const {
+        return gather_parallel(offsets, rows, start, [](size_t n, const auto& fn) { fn(0, n); });
     }
 
     // Expand only for callers requesting an ordinary array.

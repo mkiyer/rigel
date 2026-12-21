@@ -107,6 +107,7 @@ struct ColumnView {
 };
 
 // One locus's partition: its candidate CSR and per-unit arrays, and its transcripts.
+// Optionally indexes a read-only global CSR zero-copy via `unit_indices_32` / `unit_indices_64`.
 struct PartitionView {
     const int64_t* offsets;
     const int32_t* t_indices;
@@ -116,10 +117,20 @@ struct PartitionView {
     const uint8_t* gdna_excluded;
     const float*   gdna_log_liks;
     const float*   intergenic_log_liks;  // per unit; -inf where a unit has no intergenic place
+    const int32_t* unit_indices_32 = nullptr;
+    const int64_t* unit_indices_64 = nullptr;
     int64_t n_units;
     int64_t n_candidates;
+    int64_t n_global_units = 0;
+    int64_t n_global_candidates = 0;
     const int32_t* transcript_indices;   // the locus's transcripts (`Locus.transcript_indices`)
     int n_transcripts;
+
+    inline int64_t map_unit(int64_t u) const noexcept {
+        if (unit_indices_32) return static_cast<int64_t>(unit_indices_32[u]);
+        if (unit_indices_64) return unit_indices_64[u];
+        return u;
+    }
 };
 
 struct LocalCandidate {
@@ -161,8 +172,9 @@ struct UnitTerms {
 };
 
 inline UnitTerms unit_terms(const LocusSubProblem& sub, const PartitionView& pv, int64_t ui) {
-    return {pv.gdna_excluded[ui] == 0 && std::isfinite(static_cast<double>(pv.gdna_log_liks[ui])),
-            sub.ig_idx >= 0 && std::isfinite(static_cast<double>(pv.intergenic_log_liks[ui]))};
+    const int64_t gu = pv.map_unit(ui);
+    return {pv.gdna_excluded[gu] == 0 && std::isfinite(static_cast<double>(pv.gdna_log_liks[gu])),
+            sub.ig_idx >= 0 && std::isfinite(static_cast<double>(pv.intergenic_log_liks[gu]))};
 }
 
 // Unit ui's candidates in buf, as local components: its transcripts that belong to the locus, then the gDNA component
@@ -173,7 +185,8 @@ inline UnitTerms unit_terms(const LocusSubProblem& sub, const PartitionView& pv,
 // Returns how many there are.
 inline int unit_candidates(const LocusSubProblem& sub, const PartitionView& pv, int64_t ui,
                            const std::vector<int32_t>& local_map, std::vector<LocalCandidate>& buf) {
-    const int64_t p_start = pv.offsets[ui], p_end = pv.offsets[ui + 1];
+    const int64_t gu = pv.map_unit(ui);
+    const int64_t p_start = pv.offsets[gu], p_end = pv.offsets[gu + 1];
     const UnitTerms terms = unit_terms(sub, pv, ui);
     buf.resize(static_cast<size_t>(p_end - p_start) + (terms.gdna ? 1u : 0u) + (terms.intergenic ? 1u : 0u));
     auto likelihood = pv.log_liks.reader(static_cast<size_t>(p_start));
@@ -182,9 +195,9 @@ inline int unit_candidates(const LocusSubProblem& sub, const PartitionView& pv, 
     for (int64_t j = p_start; j < p_end; ++j)  // every candidate is one of the locus's transcripts (read_partitions)
         buf[static_cast<size_t>(k++)] = {local_map[static_cast<size_t>(pv.t_indices[j])],
                                          likelihood.next(), coverage.next(), pv.count_cols[j]};
-    if (terms.gdna) buf[static_cast<size_t>(k++)] = {sub.gdna_idx, pv.gdna_log_liks[ui], 1.0f, 0};
+    if (terms.gdna) buf[static_cast<size_t>(k++)] = {sub.gdna_idx, pv.gdna_log_liks[gu], 1.0f, 0};
     if (terms.intergenic)
-        buf[static_cast<size_t>(k++)] = {sub.ig_idx, pv.intergenic_log_liks[ui], 1.0f, 0};
+        buf[static_cast<size_t>(k++)] = {sub.ig_idx, pv.intergenic_log_liks[gu], 1.0f, 0};
     return k;
 }
 
@@ -274,8 +287,9 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
     if (n_units == 0) return {};
 
     const auto less = [&](int32_t a, int32_t b) {
-        const int64_t x = pv.offsets[a], y = pv.offsets[b];
-        const int64_t n = pv.offsets[a + 1] - x, m = pv.offsets[b + 1] - y;
+        const int64_t ga = pv.map_unit(a), gb = pv.map_unit(b);
+        const int64_t x = pv.offsets[ga], y = pv.offsets[gb];
+        const int64_t n = pv.offsets[ga + 1] - x, m = pv.offsets[gb + 1] - y;
         if (n != m) return n < m;
         // Equal candidate sets are common. Use a bulk equality test,
         // but order different sets by integer value, never by byte order.
@@ -297,11 +311,11 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
             }
         }
         if (ta.gdna) {
-            const auto l = score_bits(pv.gdna_log_liks[a]), r = score_bits(pv.gdna_log_liks[b]);
+            const auto l = score_bits(pv.gdna_log_liks[ga]), r = score_bits(pv.gdna_log_liks[gb]);
             if (l != r) return l < r;
         }
         if (ta.intergenic) {
-            const auto l = score_bits(pv.intergenic_log_liks[a]), r = score_bits(pv.intergenic_log_liks[b]);
+            const auto l = score_bits(pv.intergenic_log_liks[ga]), r = score_bits(pv.intergenic_log_liks[gb]);
             if (l != r) return l < r;
         }
         // On two coverage plateaus the only remaining key is the
@@ -339,8 +353,9 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
     const size_t bins = overflow_base + 8;
     const int64_t range = pv.n_transcripts ? int64_t{1} + pv.transcript_indices[pv.n_transcripts - 1] : 1;
     const auto bucket = [&](size_t unit) -> uint16_t {
-        const int64_t start = pv.offsets[unit];
-        const int64_t width = pv.offsets[unit + 1] - start;
+        const int64_t gu = pv.map_unit(static_cast<int64_t>(unit));
+        const int64_t start = pv.offsets[gu];
+        const int64_t width = pv.offsets[gu + 1] - start;
         if (width == 0) return 0;
         if (width <= MAX_FINE_WIDTH) {
             const size_t sl = static_cast<size_t>((static_cast<int64_t>(pv.t_indices[start]) *
@@ -475,12 +490,13 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
             }
         }
         if (ta & 2) {
-            const auto l = score_bits(pv.gdna_log_liks[a.unit]), r = score_bits(pv.gdna_log_liks[b.unit]);
+            const auto l = score_bits(pv.gdna_log_liks[pv.map_unit(a.unit)]),
+                       r = score_bits(pv.gdna_log_liks[pv.map_unit(b.unit)]);
             if (l != r) return l < r;
         }
         if (ta & 1) {
-            const auto l = score_bits(pv.intergenic_log_liks[a.unit]),
-                       r = score_bits(pv.intergenic_log_liks[b.unit]);
+            const auto l = score_bits(pv.intergenic_log_liks[pv.map_unit(a.unit)]),
+                       r = score_bits(pv.intergenic_log_liks[pv.map_unit(b.unit)]);
             if (l != r) return l < r;
         }
         if ((a.flags & 4) && (b.flags & 4)) {
@@ -501,28 +517,31 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
     };
 
     auto fill_w0 = [&](int32_t u) noexcept -> Width0Rec {
+        const int64_t gu = pv.map_unit(u);
         const UnitTerms tm = unit_terms(sub, pv, u);
         return {static_cast<uint8_t>((tm.gdna ? 2u : 0u) | (tm.intergenic ? 1u : 0u)),
-                tm.gdna ? score_bits(pv.gdna_log_liks[u]) : 0u,
-                tm.intergenic ? score_bits(pv.intergenic_log_liks[u]) : 0u, u};
+                tm.gdna ? score_bits(pv.gdna_log_liks[gu]) : 0u,
+                tm.intergenic ? score_bits(pv.intergenic_log_liks[gu]) : 0u, u};
     };
     auto fill_w1 = [&](int32_t u) noexcept -> Width1Rec {
-        const int64_t x = pv.offsets[u];
+        const int64_t gu = pv.map_unit(u);
+        const int64_t x = pv.offsets[gu];
         const UnitTerms tm = unit_terms(sub, pv, u);
         const float ll = ll_packed ? (*ll_packed)[static_cast<size_t>(x)] : (ll_dense ? ll_dense[x] : 0.0f);
         const float cw = pv.coverage_wts[static_cast<size_t>(x)];
         return {pv.t_indices[x],
                 score_bits(ll),
-                tm.gdna ? score_bits(pv.gdna_log_liks[u]) : 0u,
-                tm.intergenic ? score_bits(pv.intergenic_log_liks[u]) : 0u,
+                tm.gdna ? score_bits(pv.gdna_log_liks[gu]) : 0u,
+                tm.intergenic ? score_bits(pv.intergenic_log_liks[gu]) : 0u,
                 score_bits(cw),
                 u,
                 static_cast<uint8_t>((tm.gdna ? 2u : 0u) | (tm.intergenic ? 1u : 0u)),
                 pv.count_cols[x]};
     };
     auto fill_rec = [&](int32_t u) noexcept -> UnitRec {
-        const int64_t x = pv.offsets[u];
-        const int32_t w = static_cast<int32_t>(pv.offsets[u + 1] - x);
+        const int64_t gu = pv.map_unit(u);
+        const int64_t x = pv.offsets[gu];
+        const int32_t w = static_cast<int32_t>(pv.offsets[gu + 1] - x);
         const UnitTerms tm = unit_terms(sub, pv, u);
         size_t run_idx = 0;
         uint32_t ll0 = 0;
@@ -674,12 +693,13 @@ public:
     /// Unit `ui`'s candidate at position j, of `operator()`'s order, as a local component: read off the partition,
     /// with `n_transcripts` the unit's transcripts and `terms` its `unit_terms`.
     int32_t component(int64_t ui, int j, int n_transcripts, UnitTerms terms) const {
-        if (j < n_transcripts) return local_map_[static_cast<size_t>(pv_.t_indices[pv_.offsets[source(ui)] + j])];
+        if (j < n_transcripts)
+            return local_map_[static_cast<size_t>(pv_.t_indices[pv_.offsets[pv_.map_unit(source(ui))] + j])];
         return j == n_transcripts && terms.gdna ? sub_.gdna_idx : sub_.ig_idx;
     }
     int n_transcripts(int64_t ui) const {
-        const int64_t i = source(ui);
-        return static_cast<int>(pv_.offsets[i + 1] - pv_.offsets[i]);
+        const int64_t gi = pv_.map_unit(source(ui));
+        return static_cast<int>(pv_.offsets[gi + 1] - pv_.offsets[gi]);
     }
     UnitTerms terms(int64_t ui) const { return unit_terms(sub_, pv_, source(ui)); }
 
@@ -746,13 +766,14 @@ inline void extract_locus_sub_problem(LocusSubProblem& sub, const PartitionView&
             bool lig = false, lgdna = false;
             int64_t lcnt = 0;
             for (int64_t ui = lo; ui < hi; ++ui) {
-                const bool g = pv.gdna_excluded[ui] == 0 &&
-                               std::isfinite(static_cast<double>(pv.gdna_log_liks[ui]));
+                const int64_t gu = pv.map_unit(ui);
+                const bool g = pv.gdna_excluded[gu] == 0 &&
+                               std::isfinite(static_cast<double>(pv.gdna_log_liks[gu]));
                 const bool ig = allow_intergenic &&
-                                std::isfinite(static_cast<double>(pv.intergenic_log_liks[ui]));
+                                std::isfinite(static_cast<double>(pv.intergenic_log_liks[gu]));
                 lig = lig || ig;
                 lgdna = lgdna || g;
-                if (pv.offsets[ui + 1] > pv.offsets[ui] || g || ig) ++lcnt;
+                if (pv.offsets[gu + 1] > pv.offsets[gu] || g || ig) ++lcnt;
             }
             t_ig[t] = lig ? 1 : 0;
             t_gdna[t] = lgdna ? 1 : 0;
@@ -765,13 +786,14 @@ inline void extract_locus_sub_problem(LocusSubProblem& sub, const PartitionView&
         }
     } else {
         for (int64_t ui = 0; ui < pv.n_units; ++ui) {
-            const bool g = pv.gdna_excluded[ui] == 0 &&
-                           std::isfinite(static_cast<double>(pv.gdna_log_liks[ui]));
+            const int64_t gu = pv.map_unit(ui);
+            const bool g = pv.gdna_excluded[gu] == 0 &&
+                           std::isfinite(static_cast<double>(pv.gdna_log_liks[gu]));
             const bool ig = allow_intergenic &&
-                            std::isfinite(static_cast<double>(pv.intergenic_log_liks[ui]));
+                            std::isfinite(static_cast<double>(pv.intergenic_log_liks[gu]));
             any_intergenic = any_intergenic || ig;
             has_gdna = has_gdna || g;
-            if (pv.offsets[ui + 1] > pv.offsets[ui] || g || ig) ++n_with_cands;
+            if (pv.offsets[gu + 1] > pv.offsets[gu] || g || ig) ++n_with_cands;
         }
     }
 

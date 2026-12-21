@@ -59,8 +59,9 @@ inline bool same_unit_comp_set(const LocusRows& rows, int64_t u1, int64_t u2) no
     const PartitionView& pv = rows.partition();
     const LocusSubProblem& sub = rows.sub();
     const int64_t i1 = rows.source(u1), i2 = rows.source(u2);
-    const int64_t s1 = pv.offsets[i1], n1 = pv.offsets[i1 + 1] - s1;
-    const int64_t s2 = pv.offsets[i2], n2 = pv.offsets[i2 + 1] - s2;
+    const int64_t g1 = pv.map_unit(i1), g2 = pv.map_unit(i2);
+    const int64_t s1 = pv.offsets[g1], n1 = pv.offsets[g1 + 1] - s1;
+    const int64_t s2 = pv.offsets[g2], n2 = pv.offsets[g2 + 1] - s2;
     if (n1 != n2) return false;
     const UnitTerms t1 = unit_terms(sub, pv, i1), t2 = unit_terms(sub, pv, i2);
     if (t1.gdna != t2.gdna || t1.intergenic != t2.intergenic) return false;
@@ -82,7 +83,8 @@ inline void build_ec_slice(const LocusRows& rows, int64_t lo, int64_t hi, int ig
 
     for (int64_t u = lo; u < hi; ++u) {
         const int64_t ui = rows.source(u);
-        const int64_t p_start = pv.offsets[ui], p_end = pv.offsets[ui + 1];
+        const int64_t gu = pv.map_unit(ui);
+        const int64_t p_start = pv.offsets[gu], p_end = pv.offsets[gu + 1];
         const int n_tx = static_cast<int>(p_end - p_start);
         const UnitTerms terms = unit_terms(sub, pv, ui);
         const int k = n_tx + (terms.gdna ? 1 : 0) + (terms.intergenic ? 1 : 0);
@@ -122,8 +124,8 @@ inline void build_ec_slice(const LocusRows& rows, int64_t lo, int64_t hi, int ig
             auto likelihood = pv.log_liks.reader(static_cast<size_t>(p_start));
             int pos = 0;
             for (int j = 0; j < n_tx; ++j) ll[static_cast<size_t>(pos++)] = likelihood.next();
-            if (terms.gdna) ll[static_cast<size_t>(pos++)] = pv.gdna_log_liks[ui];
-            if (terms.intergenic) ll[static_cast<size_t>(pos++)] = pv.intergenic_log_liks[ui];
+            if (terms.gdna) ll[static_cast<size_t>(pos++)] = pv.gdna_log_liks[gu];
+            if (terms.intergenic) ll[static_cast<size_t>(pos++)] = pv.intergenic_log_liks[gu];
         }
         if (ec.n > 0 && std::memcmp(ec.ll_flat.data() + ec.ll_flat.size() - ll.size(), ll.data(),
                                     sizeof(float) * ll.size()) == 0) {

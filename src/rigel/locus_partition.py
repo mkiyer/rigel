@@ -4,6 +4,7 @@ The per-locus EM's inputs (unrelated to the region partition). Each global array
 to bound peak memory.
 """
 
+from dataclasses import dataclass
 from functools import partial
 
 import numpy as np
@@ -125,3 +126,107 @@ def partition_and_free(
         )
 
     return partitions
+
+
+_DEFAULT_PARTITION_AND_FREE = partition_and_free
+
+
+@dataclass(slots=True)
+class LocusView:
+    """Zero-copy view of one locus into the shared read-only global ``ScoredFragments`` CSR.
+
+    Recognised directly by ``_em_impl.batch_locus_em_partitioned`` via ``unit_indices`` so
+    per-candidate arrays (``t_indices``, ``log_liks``, ``count_cols``, ``coverage_weights``)
+    are never copied into per-locus allocations.
+    """
+
+    locus_id: int
+    n_units: int
+    n_candidates: int
+    n_gdna_eligible: int
+    unit_indices: np.ndarray
+    offsets: np.ndarray
+    t_indices: np.ndarray
+    log_liks: object
+    count_cols: np.ndarray
+    coverage_weights: object
+    gdna_excluded: np.ndarray
+    gdna_log_liks: np.ndarray
+    intergenic_log_liks: np.ndarray
+    _global_frag_ids: np.ndarray | None = None
+    _global_frag_class: np.ndarray | None = None
+
+    @property
+    def frag_ids(self) -> np.ndarray | None:
+        if self._global_frag_ids is None:
+            return None
+        return np.ascontiguousarray(self._global_frag_ids[self.unit_indices], dtype=np.int64)
+
+    @property
+    def frag_class(self) -> np.ndarray | None:
+        if self._global_frag_class is None:
+            return None
+        return np.ascontiguousarray(self._global_frag_class[self.unit_indices], dtype=np.uint8)
+
+
+def view_and_free(
+    em_data: ScoredFragments,
+    multi_loci: list,
+) -> dict[int, LocusView]:
+    """Build zero-copy ``LocusView`` objects over ``em_data`` and release ``em_data``'s references."""
+    offsets = em_data.offsets
+    t_indices = em_data.t_indices
+    log_liks = em_data.log_liks
+    count_cols = em_data.count_cols
+    coverage_weights = em_data.coverage_weights
+    gdna_excluded = em_data.gdna_excluded
+    if gdna_excluded.dtype in (np.bool_, np.int8):
+        gdna_excluded = gdna_excluded.view(np.uint8)
+    gdna_log_liks = em_data.gdna_log_liks
+    intergenic_log_liks = em_data.intergenic_log_liks
+    if intergenic_log_liks is None:
+        intergenic_log_liks = np.full(len(gdna_log_liks), -np.inf, dtype=np.float32)
+    frag_ids = em_data.frag_ids
+    frag_class = em_data.frag_class
+    if frag_class is not None and frag_class.dtype in (np.bool_, np.int8):
+        frag_class = frag_class.view(np.uint8)
+
+    # Clear all references on em_data so only the LocusView objects own the global CSR.
+    for attr in (
+        "offsets",
+        "t_indices",
+        "log_liks",
+        "count_cols",
+        "coverage_weights",
+        "gdna_excluded",
+        "gdna_log_liks",
+        "intergenic_log_liks",
+        "frag_ids",
+        "frag_class",
+    ):
+        setattr(em_data, attr, None)
+
+    cand_counts = np.diff(offsets)
+    eligible = (gdna_excluded == 0) & np.isfinite(gdna_log_liks)
+    views: dict[int, LocusView] = {}
+    for li, locus in enumerate(multi_loci):
+        u = locus.unit_indices
+        views[li] = LocusView(
+            locus_id=li,
+            n_units=int(u.shape[0]),
+            n_candidates=int(cand_counts[u].sum()),
+            n_gdna_eligible=int(np.count_nonzero(eligible[u])),
+            unit_indices=u,
+            offsets=offsets,
+            t_indices=t_indices,
+            log_liks=log_liks,
+            count_cols=count_cols,
+            coverage_weights=coverage_weights,
+            gdna_excluded=gdna_excluded,
+            gdna_log_liks=gdna_log_liks,
+            intergenic_log_liks=intergenic_log_liks,
+            _global_frag_ids=frag_ids,
+            _global_frag_class=frag_class,
+        )
+    del cand_counts, eligible
+    return views

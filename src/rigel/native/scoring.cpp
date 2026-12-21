@@ -802,6 +802,78 @@ private:
     }
 };
 
+// Fixed-block segmented array: grows in >=32 MiB mmap-backed blocks without 2x doubling reallocations,
+// then streams into a single exact-sized NumPy array while immediately releasing each source block
+// so physical RSS overhead during finish() stays bounded to one block (~32 MiB).
+template <typename T, size_t BlockBytes = (32u << 20)>
+class SegmentedVec {
+    static constexpr size_t kBlockElems = std::max<size_t>(BlockBytes / sizeof(T), 1024);
+    std::vector<std::unique_ptr<T[]>> blocks_;
+    size_t size_ = 0;
+
+public:
+    size_t size() const noexcept { return size_; }
+
+    void push_back(T v) {
+        const size_t idx = size_ % kBlockElems;
+        if (idx == 0) blocks_.emplace_back(new T[kBlockElems]);
+        blocks_.back()[idx] = v;
+        ++size_;
+    }
+
+    void append(const T* src, size_t n) {
+        size_t copied = 0;
+        while (copied < n) {
+            const size_t idx = size_ % kBlockElems;
+            if (idx == 0) blocks_.emplace_back(new T[kBlockElems]);
+            const size_t avail = kBlockElems - idx;
+            const size_t take = std::min(avail, n - copied);
+            std::memcpy(blocks_.back().get() + idx, src + copied, take * sizeof(T));
+            size_ += take;
+            copied += take;
+        }
+    }
+
+    void append(const std::vector<T>& v) {
+        if (!v.empty()) append(v.data(), v.size());
+    }
+
+    void append_shifted(const std::vector<T>& offsets, T base) {
+        const size_t n = offsets.size();
+        for (size_t i = 1; i < n; ++i) push_back(base + offsets[i]);
+    }
+
+    nb::object to_ndarray(rigel::ThreadPool* pool = nullptr) {
+        const size_t total = size_;
+        std::unique_ptr<T[]> dst(new T[total]);
+        T* raw = dst.get();
+        size_t pos = 0;
+        const size_t n_blocks = blocks_.size();
+        for (size_t b = 0; b < n_blocks; ++b) {
+            const size_t take = std::min(kBlockElems, total - pos);
+            const T* src = blocks_[b].get();
+            if (pool && pool->n_threads() > 1 && take * sizeof(T) >= (4u << 20)) {
+                const size_t P = static_cast<size_t>(pool->n_threads());
+                pool->run_parallel([&](int tid) {
+                    const size_t t = static_cast<size_t>(tid);
+                    const size_t lo = (take / P) * t + std::min(t, take % P);
+                    const size_t hi = (take / P) * (t + 1) + std::min(t + 1, take % P);
+                    if (hi > lo) std::memcpy(raw + pos + lo, src + lo, (hi - lo) * sizeof(T));
+                });
+            } else if (take > 0) {
+                std::memcpy(raw + pos, src, take * sizeof(T));
+            }
+            blocks_[b].reset();
+            pos += take;
+        }
+        blocks_.clear();
+        size_ = 0;
+        nb::capsule owner(raw, [](void* p) noexcept { delete[] static_cast<T*>(p); });
+        dst.release();
+        return nb::ndarray<nb::numpy, T>(raw, {total}, owner).cast();
+    }
+};
+
 // Scores one chunk per score_chunk() call, so Python can free each chunk's arrays as soon as it returns; a multimapper
 // group holds no reference into an earlier chunk. finish() closes the last group and returns the CSR arrays. The
 // scorer and the unambiguous counts are kept alive by the binding for as long as this object lives.
@@ -810,20 +882,74 @@ class StreamingScorer {
     NativeFragmentScorer::FillState st_;
     bool finished_ = false;
     int n_threads_;
+    std::unique_ptr<rigel::ThreadPool> pool_;
     bool pack_coverage_;
     bool pack_likelihoods_;
     rigel::PackedCoverage coverage_;
     rigel::PackedLikelihoods likelihoods_;
 
-    void collect_columns() {
-        if (pack_coverage_) {
-            coverage_.append(st_.cw);
-            st_.cw.clear();
-        }
-        if (pack_likelihoods_) {
-            likelihoods_.append(st_.ll);
-            st_.ll.clear();
-        }
+    // Segmented global outputs eliminate 4->8 GiB std::vector doubling copies during deep library scoring.
+    SegmentedVec<int32_t> ti_;
+    SegmentedVec<float> ll_;
+    SegmentedVec<uint8_t> ct_;
+    SegmentedVec<float> cw_;
+    SegmentedVec<int64_t> offsets_;
+    int64_t cand_total_ = 0;
+    SegmentedVec<uint8_t> gdna_excluded_;
+    SegmentedVec<float> gdna_ll_, ig_ll_;
+    SegmentedVec<int64_t> fid_;
+    SegmentedVec<int8_t> fclass_;
+    SegmentedVec<int32_t> det_ti_;
+    SegmentedVec<int64_t> det_fid_;
+    SegmentedVec<int64_t> gated_fid_;
+    SegmentedVec<int8_t> gated_fclass_;
+    SegmentedVec<int64_t> intergenic_fid_;
+
+    void drain_state(NativeFragmentScorer::FillState& s) {
+        ti_.append(s.ti);
+        ct_.append(s.ct);
+        if (pack_likelihoods_) likelihoods_.append(s.ll);
+        else ll_.append(s.ll);
+        if (pack_coverage_) coverage_.append(s.cw);
+        else cw_.append(s.cw);
+        offsets_.append_shifted(s.offsets, cand_total_);
+        cand_total_ += s.cand_cur;
+        gdna_excluded_.append(s.gdna_excluded);
+        gdna_ll_.append(s.gdna_ll);
+        ig_ll_.append(s.ig_ll);
+        fid_.append(s.fid);
+        fclass_.append(s.fclass);
+        det_ti_.append(s.det_ti);
+        det_fid_.append(s.det_fid);
+        gated_fid_.append(s.gated_fid);
+        gated_fclass_.append(s.gated_fclass);
+        intergenic_fid_.append(s.intergenic_fid);
+        for (size_t cell : s.count_cells) st_.ua_counts[cell] += 1.0;
+
+        s.ti.clear();
+        s.ll.clear();
+        s.ct.clear();
+        s.cw.clear();
+        s.offsets.resize(1);
+        s.offsets[0] = 0;
+        s.cand_cur = 0;
+        s.gdna_excluded.clear();
+        s.gdna_ll.clear();
+        s.ig_ll.clear();
+        s.fid.clear();
+        s.fclass.clear();
+        s.det_ti.clear();
+        s.det_fid.clear();
+        s.gated_fid.clear();
+        s.gated_fclass.clear();
+        s.intergenic_fid.clear();
+        s.count_cells.clear();
+    }
+
+    rigel::ThreadPool* ensure_pool() {
+        if (n_threads_ <= 1) return nullptr;
+        if (!pool_) pool_ = std::make_unique<rigel::ThreadPool>(n_threads_);
+        return pool_.get();
     }
 
     // Stop between fragments. Bound temporary output by rows and candidates
@@ -848,24 +974,26 @@ class StreamingScorer {
         const int n = std::min({n_threads_, cp.N / MIN_ROWS, 32});
         if (n < 2) {
             scorer_.score_range(cp, 0, cp.N, st_);
+            drain_state(st_);
             return;
         }
 
         // The first block continues the previous chunk's open group in st_.
         // All other blocks start on a new fragment and use private outputs.
         // Only the very last group can carry over to the next chunk.
-        rigel::ThreadPool pool(n);
-        std::vector<int> split(n + 1);
+        rigel::ThreadPool* pool = ensure_pool();
+        const int pool_n = std::min(n, pool->n_threads());
+        std::vector<int> split(pool_n + 1);
         for (int first = 0; first < cp.N;) {
-            const int rows = std::clamp((cp.N - first) / n, MIN_ROWS, MAX_ROWS);
+            const int rows = std::clamp((cp.N - first) / pool_n, MIN_ROWS, MAX_ROWS);
             split[0] = first;
             int blocks = 0;
-            while (blocks < n && split[blocks] < cp.N) {
+            while (blocks < pool_n && split[blocks] < cp.N) {
                 split[blocks + 1] = block_end(cp, split[blocks], rows);
                 ++blocks;
             }
             std::vector<NativeFragmentScorer::FillState> parts(blocks - 1);
-            pool.run_parallel([&](int tid) {
+            pool->run_parallel([&](int tid) {
                 if (tid >= blocks) return;
                 auto& out = tid == 0 ? st_ : parts[tid - 1];
                 if (tid != 0) {
@@ -875,7 +1003,17 @@ class StreamingScorer {
                 scorer_.score_range(cp, split[tid], split[tid + 1], out);
                 if (split[tid + 1] < cp.N) scorer_.flush_mm_group(out);
             });
-            for (const auto& part : parts) st_.append(part);
+            drain_state(st_);
+            for (auto& part : parts) {
+                drain_state(part);
+                st_.stats.deterministic += part.stats.deterministic;
+                st_.stats.em_unambig += part.stats.em_unambig;
+                st_.stats.em_ambig_same += part.stats.em_ambig_same;
+                st_.stats.em_ambig_opp += part.stats.em_ambig_opp;
+                st_.stats.gated += part.stats.gated;
+                st_.stats.multimapper += part.stats.multimapper;
+                st_.stats.intergenic += part.stats.intergenic;
+            }
             first = split[blocks];
             if (first == cp.N && !parts.empty()) st_.mm = std::move(parts.back().mm);
         }
@@ -895,6 +1033,7 @@ public:
         st_.ua_counts = unambig_counts.data();
         st_.ua_ncols = static_cast<int>(unambig_counts.shape(1));
         st_.emit_annotations = emit_annotations;
+        offsets_.push_back(0);
     }
 
     // One chunk's arrays, by name (`FinalizedChunk.to_scoring_arrays`); `log_weight`, each row's place weight, is
@@ -939,22 +1078,15 @@ public:
         const int32_t* t_off = t_off_arr.data();
         if (t_off[0] != 0)
             throw std::invalid_argument("StreamingScorer: t_offsets must start at 0");
-        for (size_t i = 0; i < n_rows; ++i) {
-            if (t_off[i + 1] < t_off[i])
-                throw std::invalid_argument("StreamingScorer: t_offsets must be non-decreasing");
-            if (s_type_arr.data()[i] >= rigel::NUM_SPLICE_TYPES)
-                throw std::invalid_argument("StreamingScorer: splice_type out of range");
-        }
         const size_t n_cand = static_cast<size_t>(t_off[n_rows]);
+        if (t_off[n_rows] < 0)
+            throw std::invalid_argument("StreamingScorer: t_offsets must be non-decreasing");
         if (t_ind_arr.shape(0) != n_cand || f_len_arr.shape(0) != n_cand || e_bp_arr.shape(0) != n_cand ||
             j_mm_arr.shape(0) != n_cand)
             throw std::invalid_argument("StreamingScorer: candidate arrays must match t_offsets[-1]");
         const size_t n_t = scorer_.t_strand_.size();
         const int32_t* t_ind = t_ind_arr.data();
-        for (size_t k = 0; k < n_cand; ++k) {
-            if (t_ind[k] < 0 || static_cast<size_t>(t_ind[k]) >= n_t)
-                throw std::invalid_argument("StreamingScorer: candidate transcript index out of range");
-        }
+        const uint8_t* s_type = s_type_arr.data();
 
         NativeFragmentScorer::ChunkPtrs cp{};
         cp.t_off  = t_off;
@@ -962,7 +1094,7 @@ public:
         cp.f_len  = f_len_arr.data();
         cp.e_bp   = e_bp_arr.data();
         cp.j_mm   = j_mm_arr.data();
-        cp.s_type = s_type_arr.data();
+        cp.s_type = s_type;
         cp.e_str  = e_str_arr.data();
         cp.fc     = fc_arr.data();
         cp.f_id   = f_id_arr.data();
@@ -973,13 +1105,56 @@ public:
         cp.clip   = clip_arr.data();
         cp.lw     = lw_ptr;
         cp.N      = static_cast<int>(n_rows);
-        try {
-            score(cp);
-            collect_columns();
-        } catch (...) {
-            finished_ = true;  // partial output cannot be resumed or published
-            throw;
+
+        int err_kind = 0;  // 1: t_off decreasing, 2: splice_type, 3: t_ind
+        {
+            nb::gil_scoped_release release;
+            rigel::ThreadPool* pool = (n_threads_ > 1 && (n_rows >= 65536 || n_cand >= 262144)) ? ensure_pool() : nullptr;
+            if (pool) {
+                const size_t P = static_cast<size_t>(pool->n_threads());
+                std::vector<int> errs(P, 0);
+                pool->run_parallel([&](int tid) {
+                    const size_t t = static_cast<size_t>(tid);
+                    const size_t r0 = (n_rows / P) * t + std::min(t, n_rows % P);
+                    const size_t r1 = (n_rows / P) * (t + 1) + std::min(t + 1, n_rows % P);
+                    int e = 0;
+                    for (size_t i = r0; i < r1; ++i) {
+                        if (t_off[i + 1] < t_off[i]) { e = 1; break; }
+                        if (s_type[i] >= rigel::NUM_SPLICE_TYPES) { e = 2; break; }
+                    }
+                    if (!e) {
+                        const size_t c0 = (n_cand / P) * t + std::min(t, n_cand % P);
+                        const size_t c1 = (n_cand / P) * (t + 1) + std::min(t + 1, n_cand % P);
+                        for (size_t k = c0; k < c1; ++k) {
+                            if (t_ind[k] < 0 || static_cast<size_t>(t_ind[k]) >= n_t) { e = 3; break; }
+                        }
+                    }
+                    errs[t] = e;
+                });
+                for (int e : errs) if (e && (!err_kind || e < err_kind)) err_kind = e;
+            } else {
+                for (size_t i = 0; i < n_rows; ++i) {
+                    if (t_off[i + 1] < t_off[i]) { err_kind = 1; break; }
+                    if (s_type[i] >= rigel::NUM_SPLICE_TYPES) { err_kind = 2; break; }
+                }
+                if (!err_kind) {
+                    for (size_t k = 0; k < n_cand; ++k) {
+                        if (t_ind[k] < 0 || static_cast<size_t>(t_ind[k]) >= n_t) { err_kind = 3; break; }
+                    }
+                }
+            }
+            if (!err_kind) {
+                try {
+                    score(cp);
+                } catch (...) {
+                    finished_ = true;  // partial output cannot be resumed or published
+                    throw;
+                }
+            }
         }
+        if (err_kind == 1) throw std::invalid_argument("StreamingScorer: t_offsets must be non-decreasing");
+        if (err_kind == 2) throw std::invalid_argument("StreamingScorer: splice_type out of range");
+        if (err_kind == 3) throw std::invalid_argument("StreamingScorer: candidate transcript index out of range");
     }
 
     // Everything the pass produced, each by its name (`routing._Routed`'s fields), handed over without a copy.
@@ -987,34 +1162,35 @@ public:
         if (finished_) throw std::runtime_error("StreamingScorer: finish called twice");
         finished_ = true;
         scorer_.flush_mm_group(st_);
-        collect_columns();  // the last group may have emitted more candidates
+        drain_state(st_);  // the last group may have emitted more candidates
         st_.mm = NativeFragmentScorer::MultimapperGroup{};
-        NativeFragmentScorer::FillState& s = st_;
-        const auto& n = s.stats;
+        rigel::ThreadPool* pool = pool_.get();
+        const auto& n = st_.stats;
         nb::dict out;
         // the EM units: their candidates (CSR), then one entry per unit
-        out["offsets"] = vec_to_ndarray(std::move(s.offsets));
-        out["t_indices"] = vec_to_ndarray(std::move(s.ti));
+        out["offsets"] = offsets_.to_ndarray(pool);
+        out["t_indices"] = ti_.to_ndarray(pool);
         if (pack_likelihoods_)
             out["log_liks"] = nb::cast(std::move(likelihoods_));
         else
-            out["log_liks"] = vec_to_ndarray(std::move(s.ll));
-        out["count_cols"] = vec_to_ndarray(std::move(s.ct));
+            out["log_liks"] = ll_.to_ndarray(pool);
+        out["count_cols"] = ct_.to_ndarray(pool);
         if (pack_coverage_)
             out["coverage_weights"] = nb::cast(std::move(coverage_));
         else
-            out["coverage_weights"] = vec_to_ndarray(std::move(s.cw));
-        out["gdna_excluded"] = vec_to_ndarray(std::move(s.gdna_excluded));
-        out["gdna_log_liks"] = vec_to_ndarray(std::move(s.gdna_ll));
-        out["intergenic_log_liks"] = vec_to_ndarray(std::move(s.ig_ll));
-        out["frag_ids"] = vec_to_ndarray(std::move(s.fid));
-        out["frag_classes"] = vec_to_ndarray(std::move(s.fclass));
+            out["coverage_weights"] = cw_.to_ndarray(pool);
+        out["gdna_excluded"] = gdna_excluded_.to_ndarray(pool);
+        out["gdna_log_liks"] = gdna_ll_.to_ndarray(pool);
+        out["intergenic_log_liks"] = ig_ll_.to_ndarray(pool);
+        out["frag_ids"] = fid_.to_ndarray(pool);
+        out["frag_classes"] = fclass_.to_ndarray(pool);
         // the fragments routed without the EM: deterministic, gated, and the multimappers left only intergenic places
-        out["det_tids"] = vec_to_ndarray(std::move(s.det_ti));
-        out["det_fids"] = vec_to_ndarray(std::move(s.det_fid));
-        out["gated_fids"] = vec_to_ndarray(std::move(s.gated_fid));
-        out["gated_classes"] = vec_to_ndarray(std::move(s.gated_fclass));
-        out["intergenic_fids"] = vec_to_ndarray(std::move(s.intergenic_fid));
+        out["det_tids"] = det_ti_.to_ndarray(pool);
+        out["det_fids"] = det_fid_.to_ndarray(pool);
+        out["gated_fids"] = gated_fid_.to_ndarray(pool);
+        out["gated_classes"] = gated_fclass_.to_ndarray(pool);
+        out["intergenic_fids"] = intergenic_fid_.to_ndarray(pool);
+        pool_.reset();
         // the routing counts
         out["n_deterministic"] = n.deterministic;
         out["n_em_unambig"] = n.em_unambig;
@@ -1054,8 +1230,9 @@ static void bind_column(nb::module_& m, const char* type, const char* scatter, c
               if (keep_packed)
                   return rigel::scatter_column<float>(
                       values.size(), offsets, units, destinations, n_loci, n_threads,
-                      [&](const int64_t* out, size_t n, const auto& start, rigel::ScatterRows&) {
-                          return nb::cast(values.gather(out, n, start));
+                      [&](const int64_t* out, size_t n, const auto& start, rigel::ScatterRows& rows) {
+                          return nb::cast(values.gather_parallel(
+                              out, n, start, [&](size_t work, const auto& fn) { rows.run(work, fn); }));
                       });
               return rigel::scatter_segments<float>(
                   values.size(), offsets, units, destinations, n_loci, n_threads,

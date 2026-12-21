@@ -942,7 +942,12 @@ def run_locus_em_partitioned(
     parts = [partitions[loc.multi_locus_id] for loc in multi_loci]
     ids = [loc.multi_locus_id for loc in multi_loci]
     n_gdna_eligible = np.array(
-        [np.count_nonzero((p.gdna_excluded == 0) & np.isfinite(p.gdna_log_liks)) for p in parts],
+        [
+            p.n_gdna_eligible
+            if hasattr(p, "n_gdna_eligible")
+            else np.count_nonzero((p.gdna_excluded == 0) & np.isfinite(p.gdna_log_liks))
+            for p in parts
+        ],
         dtype=np.float64,
     )
     gdna_prior, rna_prior = em_pseudocounts(
@@ -1062,10 +1067,10 @@ def quant_from_buffer(
     against the fragment count (``em_pseudocounts``). Returns the populated
     ``AbundanceEstimator``.
     """
+    from . import locus_partition as _lp
     from .calibration.capture_eff_length import place_efficiencies
     from .calibration.priors import assemble_priors, intergenic_gdna_rate
     from .locus import build_multi_loci
-    from .locus_partition import partition_and_free
 
     # The scorer's two tables: one shared law unless the data show a difference capture cannot make. The
     # transcripts' geometry and RNA's normaliser read the same tables; calibration and the priors keep `gdna_pmf`.
@@ -1108,9 +1113,12 @@ def quant_from_buffer(
         em_data.frag_ids = None
 
     priors = assemble_priors(calibration, region_arrays, multi_loci)
-    partitions = partition_and_free(em_data, multi_loci, n_threads=em_config.n_threads)
-    if controls is not None:
-        controls.exclude_gdna(multi_loci, partitions)
+    if controls is None and _lp.partition_and_free is _lp._DEFAULT_PARTITION_AND_FREE:
+        partitions = _lp.view_and_free(em_data, multi_loci)
+    else:
+        partitions = _lp.partition_and_free(em_data, multi_loci, n_threads=em_config.n_threads)
+        if controls is not None:
+            controls.exclude_gdna(multi_loci, partitions)
     # Scatter has consumed every locus's global unit_indices; drop them before peak EM memory.
     empty_units = np.empty(0, dtype=np.int32)
     multi_loci = [replace(loc, unit_indices=empty_units) for loc in multi_loci]

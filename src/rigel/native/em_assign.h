@@ -112,7 +112,8 @@ struct CachedUnitEval {
         const LocusSubProblem& sub = rows.sub();
         const int32_t* lmap = rows.local_map().data();
         const int64_t src = rows.source(ui);
-        const int64_t p_start = pv.offsets[src], p_end = pv.offsets[src + 1];
+        const int64_t gu = pv.map_unit(src);
+        const int64_t p_start = pv.offsets[gu], p_end = pv.offsets[gu + 1];
         const int n_tx = static_cast<int>(p_end - p_start);
         const UnitTerms terms = unit_terms(sub, pv, src);
         const int k = n_tx + (terms.gdna ? 1 : 0) + (terms.intergenic ? 1 : 0);
@@ -134,13 +135,13 @@ struct CachedUnitEval {
         }
         if (terms.gdna) {
             comps[static_cast<size_t>(pos)] = sub.gdna_idx;
-            lls[static_cast<size_t>(pos)] = pv.gdna_log_liks[src];
+            lls[static_cast<size_t>(pos)] = pv.gdna_log_liks[gu];
             cols[static_cast<size_t>(pos)] = 0;
             ++pos;
         }
         if (terms.intergenic) {
             comps[static_cast<size_t>(pos)] = sub.ig_idx;
-            lls[static_cast<size_t>(pos)] = pv.intergenic_log_liks[src];
+            lls[static_cast<size_t>(pos)] = pv.intergenic_log_liks[gu];
             cols[static_cast<size_t>(pos)] = 0;
             ++pos;
         }
