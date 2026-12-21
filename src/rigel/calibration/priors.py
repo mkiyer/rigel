@@ -588,30 +588,40 @@ def apply_local_gdna_density(
             if np.any(ok):
                 t_block_id[t_idx[m][ok]] = bids_arr[pos[ok]]
 
-    # Vectorized single-block check across all non-empty EM units
-    offsets = np.asarray(em_data.offsets, dtype=np.int64)
-    nonempty = offsets[:-1] < offsets[1:]
-    if not np.any(nonempty):
-        return
-    ne_units = np.flatnonzero(nonempty)
-    s_ne = offsets[:-1][ne_units]
-    cand_blocks = t_block_id[em_data.t_indices]
-    b_min = np.minimum.reduceat(cand_blocks, s_ne)
-    b_max = np.maximum.reduceat(cand_blocks, s_ne)
-
+    # Chunked single-block check across non-empty EM units so peak transient RSS stays O(chunk)
+    # (~20 MiB) instead of materializing a full O(n_candidates) int32 gather (~4+ GiB at 81M depth).
+    offsets = em_data.offsets
+    t_indices = em_data.t_indices
     gex = em_data.gdna_excluded
     gll = em_data.gdna_log_liks
-    same_mb = (
-        (b_min == b_max)
-        & (b_min >= 0)
-        & (gex[ne_units] == 0)
-        & np.isfinite(gll[ne_units])
-    )
-    if not np.any(same_mb):
-        return
-    u_upd = ne_units[same_mb]
-    shift = block_log_eta[b_min[same_mb]]
-    gll[u_upd] = (gll[u_upd].astype(np.float64) + shift).astype(np.float32)
+    n_units = int(len(offsets) - 1)
+    chunk_units = 250_000
+    for u0 in range(0, n_units, chunk_units):
+        u1 = min(u0 + chunk_units, n_units)
+        off_c = np.asarray(offsets[u0 : u1 + 1], dtype=np.int64)
+        c0 = int(off_c[0])
+        c1 = int(off_c[-1])
+        if c1 <= c0:
+            continue
+        nonempty = off_c[:-1] < off_c[1:]
+        if not np.any(nonempty):
+            continue
+        ne_loc = np.flatnonzero(nonempty)
+        s_ne = off_c[:-1][ne_loc] - c0
+        cand_blocks = t_block_id[t_indices[c0:c1]]
+        b_min = np.minimum.reduceat(cand_blocks, s_ne)
+        b_max = np.maximum.reduceat(cand_blocks, s_ne)
+        u_ne = u0 + ne_loc
+        same_mb = (
+            (b_min == b_max)
+            & (b_min >= 0)
+            & (gex[u_ne] == 0)
+            & np.isfinite(gll[u_ne])
+        )
+        if np.any(same_mb):
+            u_upd = u_ne[same_mb]
+            shift = block_log_eta[b_min[same_mb]]
+            gll[u_upd] = (gll[u_upd].astype(np.float64) + shift).astype(np.float32)
 
 
 __all__ = [
