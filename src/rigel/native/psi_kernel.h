@@ -237,18 +237,28 @@ struct SlotInputs {
 };
 
 struct Grid {
-    const double* lam; int K;
+    const double* lam = nullptr; int K = 0;
     // σ(λ); the two Jeffreys arms ½ log f_g + ½ log(1 − f_g); log of the clipped σ(λ), the fitted arm's abscissa;
     // log σ(λ); log(½ (1 − σ(λ))) for delivered RNA level offsets
     std::vector<double> fg, jeffreys, log_frac, log_fg, log_half_f_act;
-    double kappa;
-    int n_tilt;
-    const Arm* arm;       // the fitted gDNA arm (uncaptured/pooled), built or not
-    const Arm* arm_exon;  // optional stratified captured-exon gDNA arm, or nullptr
-    double log_reference_coverage;  // the finite lattice's Jeffreys mass in units of the full Beta integral
+    double kappa = 0.5;
+    int n_tilt = 0;
+    const Arm* arm = nullptr;       // the fitted gDNA arm (uncaptured/pooled), built or not
+    const Arm* arm_exon = nullptr;  // optional stratified captured-exon gDNA arm, or nullptr
+    double log_reference_coverage = 0.0;  // the finite lattice's Jeffreys mass in units of the full Beta integral
+    Grid() = default;
     explicit Grid(const double* lam_, int K_, double kappa_, int n_tilt_, const Arm* arm_,
-                  const Arm* arm_exon_ = nullptr)
-        : lam(lam_), K(K_), kappa(kappa_), n_tilt(n_tilt_), arm(arm_), arm_exon(arm_exon_) {
+                  const Arm* arm_exon_ = nullptr) {
+        reset(lam_, K_, kappa_, n_tilt_, arm_, arm_exon_);
+    }
+    void reset(const double* lam_, int K_, double kappa_, int n_tilt_, const Arm* arm_,
+               const Arm* arm_exon_ = nullptr) {
+        lam = lam_;
+        K = K_;
+        kappa = kappa_;
+        n_tilt = n_tilt_;
+        arm = arm_;
+        arm_exon = arm_exon_;
         if (K < 2 || lam == nullptr)
             throw std::invalid_argument("psi: the log-odds lattice needs at least two nodes");
         if (n_tilt < 2)
@@ -477,6 +487,9 @@ struct Scratch {
     };
     std::vector<LiveRow> live_rows;
     JointTiltScratch tilt;
+    // Reusable buffers for refine_slab to avoid per-slot heap allocations.
+    Grid refine_grid;
+    std::vector<double> refine_lam, refine_next_lam, refine_prior, refine_intron, refine_sj;
     double atom_logodds = rigel::NEG_INF;  // the last solve's log posterior odds of the atom against the lattice
 };
 
@@ -1691,59 +1704,63 @@ inline Readout read_slab(const Grid& g, Scratch& S, double w_pos, double atom_lo
 // Bracket all occupied cells, including other modes, with one guard node on either
 // side. Do not crop a peak against a domain edge. Subdivision retains the original
 // knots exactly, including sharp corners in a transferred log likelihood.
-inline std::vector<double> local_grid(const std::vector<double>& post, const double* lam, double peak_cut) {
+inline void fill_local_grid(const std::vector<double>& post, const double* lam, double peak_cut,
+                            std::vector<double>& grid) {
+    grid.clear();
     constexpr double tail_mass = 1e-12;
-    if (*std::max_element(post.begin(), post.end()) < peak_cut) return {};
+    if (*std::max_element(post.begin(), post.end()) < peak_cut) return;
     const int K = static_cast<int>(post.size());
     int left = 0, right = K - 1;
     double lt = post[left], rt = post[right];
     while (left + 1 < K && lt + post[left + 1] <= tail_mass) lt += post[++left];
     while (right > 0 && rt + post[right - 1] <= tail_mass) rt += post[--right];
     const int width = right - left;
-    if (lt > tail_mass || rt > tail_mass || width < 2 || width > (K - 1) / 2) return {};
+    if (lt > tail_mass || rt > tail_mass || width < 2 || width > (K - 1) / 2) return;
 
     // At the default spacing 32 subintervals resolve a 0.2-logit cell to 0.00625.
     // Limit storage even for a wide or multimodal posterior on a custom grid.
     const int parts = std::min(32, 512 / width);
-    if (parts < 2) return {};
-    std::vector<double> grid;
-    grid.reserve(width * parts + 1);
+    if (parts < 2) return;
+    grid.reserve(static_cast<size_t>(width) * static_cast<size_t>(parts) + 1);
     grid.push_back(lam[left]);
     for (int i = left; i < right; ++i) {
         const double step = (lam[i + 1] - lam[i]) / parts;
         for (int t = 1; t < parts; ++t) {
             const double x = lam[i] + step * t;
-            if (!(x > grid.back() && x < lam[i + 1])) return {};
+            if (!(x > grid.back() && x < lam[i + 1])) {
+                grid.clear();
+                return;
+            }
             grid.push_back(x);
         }
         grid.push_back(lam[i + 1]);
     }
-    return grid;
 }
 
 inline void refine_slab(const Grid& g, const SlotInputs& s, Scratch& S, Readout& out) {
     // Restrict extra work to peaks with at least 40% of the conditional mass on one
     // node. Subsequent passes aim to bring the largest node below 10% of the mass.
-    auto lam = local_grid(S.post_lam, g.lam, 0.4);
-    std::vector<double> prior, intron, sj;
+    fill_local_grid(S.post_lam, g.lam, 0.4, S.refine_lam);
     auto resample = [&](const double* row, std::vector<double>& buf) -> const double* {
         if (!row) return nullptr;
-        buf.resize(lam.size());
-        interp_profile(lam.data(), lam.size(), g.lam, row, g.K, buf.data());
+        buf.resize(S.refine_lam.size());
+        interp_profile(S.refine_lam.data(), S.refine_lam.size(), g.lam, row, g.K, buf.data());
         return buf.data();
     };
     // Bound work even if hard support leaves just one occupied node on every pass.
-    for (int pass = 0; pass < 4 && !lam.empty(); ++pass) {
-        const Grid fine(lam.data(), static_cast<int>(lam.size()), g.kappa, g.n_tilt, g.arm, g.arm_exon);
+    for (int pass = 0; pass < 4 && !S.refine_lam.empty(); ++pass) {
+        S.refine_grid.reset(
+            S.refine_lam.data(), static_cast<int>(S.refine_lam.size()), g.kappa, g.n_tilt, g.arm, g.arm_exon);
         SlotInputs local = s;
-        local.row_prior = resample(s.row_prior, prior);
-        local.intron_row = resample(s.intron_row, intron);
-        local.sj_row = resample(s.sj_row, sj);
+        local.row_prior = resample(s.row_prior, S.refine_prior);
+        local.intron_row = resample(s.intron_row, S.refine_intron);
+        local.sj_row = resample(s.sj_row, S.refine_sj);
         local.atom = NEG_INF;
-        const auto refined = marginalize(fine, local, S, nullptr);
+        const auto refined = marginalize(S.refine_grid, local, S, nullptr);
         if (!refined.valid || S.post_lam.front() > 1e-10 || S.post_lam.back() > 1e-10) return;
-        out = read_slab(fine, S, refined.w_pos, S.atom_logodds);
-        lam = local_grid(S.post_lam, fine.lam, 0.1);
+        out = read_slab(S.refine_grid, S, refined.w_pos, S.atom_logodds);
+        fill_local_grid(S.post_lam, S.refine_grid.lam, 0.1, S.refine_next_lam);
+        S.refine_lam.swap(S.refine_next_lam);
     }
 }
 

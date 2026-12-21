@@ -131,6 +131,7 @@ class TiltCache {
             kappa_ = kappa;
             by_slot_.assign(static_cast<size_t>(n), nullptr);
         }
+        lam_ptr_ = lam;
         if (static_cast<int>(arenas_.size()) < T) arenas_.resize(static_cast<size_t>(T));
         reused_.assign(static_cast<size_t>(T), 0);
         computed_.assign(static_cast<size_t>(T), 0);
@@ -142,18 +143,19 @@ class TiltCache {
     P::RowStore* rows_for(int64_t at, const P::SlotInputs& s, int tid) {
         const P::Delivered& r = *s.row;
         const int K = K_;
+        const bool grid_match = (r.u == lam_ptr_) || same_bits(r.u, lam_.data(), K);
+        if (!grid_match) return nullptr;  // a row on another grid than the lattice: not kept
         double sc[N_SCALARS];
         scalars_of(s, sc);
         const bool hp = r.pos != nullptr, hn = r.neg != nullptr;
         Entry* e = by_slot_[static_cast<size_t>(at)];
         if (e != nullptr && same_bits(sc, e->scalars, N_SCALARS) && e->ap == s.ap && e->an == s.an &&
             e->has_pos == hp && e->has_neg == hn && (!hp || same_bits(r.pos, e->pos, K)) &&
-            (!hn || same_bits(r.neg, e->neg, K)) && same_bits(r.u, lam_.data(), K)) {
+            (!hn || same_bits(r.neg, e->neg, K))) {
             e->rows.tally = &reused_[static_cast<size_t>(tid)];
             e->rows.fresh = &computed_[static_cast<size_t>(tid)];
             return &e->rows;
         }
-        if (!same_bits(r.u, lam_.data(), K)) return nullptr;  // a row on another grid than the lattice: not kept
         if (e == nullptr || e->has_pos != hp || e->has_neg != hn) {
             // One aligned double array after the header, then two byte arrays.
             static_assert(alignof(Entry) >= alignof(double));
@@ -211,6 +213,7 @@ class TiltCache {
         for (auto& a : arenas_) a.release();
         std::fill(by_slot_.begin(), by_slot_.end(), nullptr);
         lam_.clear();
+        lam_ptr_ = nullptr;
         K_ = 0;
         kappa_ = std::numeric_limits<double>::quiet_NaN();
     }
@@ -221,6 +224,7 @@ class TiltCache {
         return s;
     }
     std::vector<double> lam_;
+    const double* lam_ptr_ = nullptr;
     int K_ = 0;
     double kappa_ = std::numeric_limits<double>::quiet_NaN();
     std::vector<Entry*> by_slot_;

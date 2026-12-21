@@ -155,6 +155,8 @@ struct PartitionArrays {
     Array1<uint8_t> count_cols, gdna_excluded;
     Array1<float> gdna_log_liks, intergenic_log_liks;
     Array1<int32_t> transcripts;
+    Array1<int32_t> unit_indices_32;
+    Array1<int64_t> unit_indices_64;
 };
 
 struct PartitionBatch {
@@ -207,8 +209,36 @@ PartitionBatch read_partitions(nb::list partitions, nb::list locus_transcript_in
         const auto gdna_log_liks = nb::cast<f32>(field("gdna_log_liks"), false);
         const auto intergenic_log_liks = nb::cast<f32>(field("intergenic_log_liks"), false);
         const auto transcripts = nb::cast<i32>(locus_transcript_indices[i], false);
+
+        // Optional zero-copy unit_indices (LocusView indexing global CSR directly).
+        nb::object ui_obj = nb::none();
+        try {
+            ui_obj = nb::getattr(partition, "unit_indices");
+        } catch (const nb::python_error& error) {
+            if (!error.matches(PyExc_AttributeError)) throw;
+        }
+        Array1<int32_t> ui32;
+        Array1<int64_t> ui64;
+        const int32_t* ui32_ptr = nullptr;
+        const int64_t* ui64_ptr = nullptr;
+        bool has_view = false;
+        size_t units = 0;
+        if (!ui_obj.is_none()) {
+            has_view = true;
+            if (nb::try_cast(ui_obj, ui32, false)) {
+                ui32_ptr = ui32.data();
+                units = ui32.shape(0);
+            } else {
+                ui64 = nb::cast<i64>(ui_obj, false);
+                ui64_ptr = ui64.data();
+                units = ui64.shape(0);
+            }
+            if (units < 1) refuse("holds no unit");
+        }
+
         if (offsets.shape(0) < 2) refuse("holds no unit");
-        const size_t units = offsets.shape(0) - 1;
+        const size_t global_units = offsets.shape(0) - 1;
+        if (!has_view) units = global_units;
         if (units > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
             refuse("holds more units than the int32 per-locus index limit");
         const int64_t n_units = static_cast<int64_t>(units);
@@ -216,15 +246,25 @@ PartitionBatch read_partitions(nb::list partitions, nb::list locus_transcript_in
         if (off[0] != 0) refuse("has offsets that do not start at 0");
         // Pin the final bound here. Workers check both ends of every
         // range before touching its candidates, even at shard boundaries.
-        if (off[n_units] < 0) refuse("has offsets that fall");
-        if (static_cast<uint64_t>(off[n_units]) > std::numeric_limits<size_t>::max())
+        if (off[global_units] < 0) refuse("has offsets that fall");
+        if (static_cast<uint64_t>(off[global_units]) > std::numeric_limits<size_t>::max())
             refuse("has more candidates than fit in size_t");
-        const size_t n_candidates = static_cast<size_t>(off[n_units]);
-        if (t_indices.shape(0) != n_candidates || log_liks.size != n_candidates ||
-            coverage.size != n_candidates || count_cols.shape(0) != n_candidates)
+        const size_t n_global_candidates = static_cast<size_t>(off[global_units]);
+        if (t_indices.shape(0) != n_global_candidates || log_liks.size != n_global_candidates ||
+            coverage.size != n_global_candidates || count_cols.shape(0) != n_global_candidates)
             refuse("has a candidate array whose length is not its offsets' last");
-        if (gdna_excluded.shape(0) != units || gdna_log_liks.shape(0) != units || intergenic_log_liks.shape(0) != units)
+        if (gdna_excluded.shape(0) != global_units || gdna_log_liks.shape(0) != global_units ||
+            intergenic_log_liks.shape(0) != global_units)
             refuse("has a unit array whose length is not its unit count");
+        int64_t locus_n_candidates = static_cast<int64_t>(n_global_candidates);
+        if (has_view) {
+            try {
+                locus_n_candidates = nb::cast<int64_t>(nb::getattr(partition, "n_candidates"));
+            } catch (const nb::python_error& error) {
+                if (!error.matches(PyExc_AttributeError)) throw;
+                locus_n_candidates = n_units;
+            }
+        }
         for (size_t k = 0; k < transcripts.shape(0); ++k) {
             const int32_t t = transcripts.data()[k];
             if (t < 0 || t >= n_transcripts_total)
@@ -237,7 +277,7 @@ PartitionBatch read_partitions(nb::list partitions, nb::list locus_transcript_in
             if (k > 0 && t < transcripts.data()[k - 1]) refuse("names its transcripts out of ascending order");
         }
         inputs.arrays.push_back({partition, offsets, t_indices, log_liks, coverage, count_cols,
-                                 gdna_excluded, gdna_log_liks, intergenic_log_liks, transcripts});
+                                 gdna_excluded, gdna_log_liks, intergenic_log_liks, transcripts, ui32, ui64});
         PartitionView& v = views[i];
         v.offsets = off;
         v.t_indices = t_indices.data();
@@ -247,8 +287,12 @@ PartitionBatch read_partitions(nb::list partitions, nb::list locus_transcript_in
         v.gdna_excluded = gdna_excluded.data();
         v.gdna_log_liks = gdna_log_liks.data();
         v.intergenic_log_liks = intergenic_log_liks.data();
+        v.unit_indices_32 = ui32_ptr;
+        v.unit_indices_64 = ui64_ptr;
         v.n_units = n_units;
-        v.n_candidates = off[n_units];
+        v.n_candidates = locus_n_candidates;
+        v.n_global_units = static_cast<int64_t>(global_units);
+        v.n_global_candidates = static_cast<int64_t>(n_global_candidates);
         v.transcript_indices = transcripts.data();
         v.n_transcripts = static_cast<int>(transcripts.shape(0));
     }
@@ -269,8 +313,11 @@ void check_candidates(const PartitionBatch& inputs, int n_cols, ThreadPool* pool
             const int64_t hi = v.n_units * (tid + 1) / workers;
             const auto fail = [&](std::string what) { failures[tid] = {i, std::move(what)}; };
             for (int64_t u = lo; u < hi; ++u) {
-                const int64_t begin = v.offsets[u], end = v.offsets[u + 1];
-                if (begin < 0 || end < begin || end > v.n_candidates)
+                const int64_t gu = v.map_unit(u);
+                if (gu < 0 || gu >= v.n_global_units)
+                    return fail("has a unit index outside the global offsets");
+                const int64_t begin = v.offsets[gu], end = v.offsets[gu + 1];
+                if (begin < 0 || end < begin || end > v.n_global_candidates)
                     return fail("has offsets that fall or exceed the candidate array");
                 // Reserve two local component slots for gDNA and background.
                 if (end - begin > std::numeric_limits<int>::max() - 2)
@@ -379,12 +426,12 @@ struct BatchEM {
         PartitionView& pv = inputs.views[l_idx];
         LocusSubProblem& sub = scratch.sub;
         extract_locus_sub_problem(sub, pv, gdna_eff_len[l_idx], t_unambig_totals.data(), t_eff_len,
-                                  t_rna_prior_weight, std::isfinite(log_intergenic_rate));
+                                  t_rna_prior_weight, std::isfinite(log_intergenic_rate), pool);
         const LocusRows rows(sub, pv, scratch.local_map, pool);
         const auto t_extract = now();
         const IntergenicTerm ig = intergenic_term(sub, log_intergenic_rate);
         auto warm = sub.unambig_totals;
-        std::vector<EmEquivClass> ec_data = build_equiv_classes(rows, ig.idx, warm);
+        std::vector<EmEquivClass> ec_data = build_equiv_classes(rows, ig.idx, warm, pool);
         // Neither the solver nor the assignment uses the initial vote.
         // The largest partition can hold gigabytes of coverage weights.
         // Release it before allocating curvature and posterior buffers.

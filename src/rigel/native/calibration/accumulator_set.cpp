@@ -249,11 +249,11 @@ DeferredFragments AccumulatorSet::total_deferred() {
     return bank.slice(0, bank.n_records());
 }
 
-DeferredBank AccumulatorSet::take_deferred() {
+DeferredBank AccumulatorSet::take_deferred(int n_threads) {
     std::vector<DeferredFragments> parts = std::exchange(taken_, {});
     for (Accumulator& a : accs_) parts.push_back(a.take_deferred());
     parts.push_back(std::exchange(deferred_, DeferredFragments{}));
-    return DeferredBank(std::move(parts));
+    return DeferredBank(std::move(parts), n_threads);
 }
 
 // ============================================================================

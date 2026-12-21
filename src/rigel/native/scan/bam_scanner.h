@@ -192,6 +192,7 @@ private:
     BamScanStats stats_;
     StrandObservations strand_obs_;
     bool scanned_ = false;  // scan() was called, whether or not it finished
+    int last_sort_threads_ = 1;
 };
 
 }  // namespace rigel

@@ -1135,7 +1135,7 @@ class ResourceConstants:
     diagnostic_max_cells: int = 32 * 1024 * 1024
 
     #: Scan workers one BGZF decompression thread keeps fed on a name-sorted BAM: the budget is split by this ratio
-    #: (``BamScanConfig.resolved_scan_threads``), so a 4-thread run spends none on decompression and a 16-thread run
+    #: (``BamScanConfig.resolved_scan_threads``), so an 8-thread run spends one on decompression and a 16-thread run
     #: spends two.
     scan_workers_per_bgzf_thread: int = 8
 
@@ -1173,7 +1173,7 @@ class ResourceConstants:
 
     #: Held scoring is limited by memory bandwidth. Bound the number of simultaneous
     #: partitions of a slice, counting the caller. The total slice budget is unchanged.
-    held_max_score_workers: int = 4
+    held_max_score_workers: int = 16
 
     #: Read size when the index digests its input files.
     digest_chunk_bytes: int = 1 << 20

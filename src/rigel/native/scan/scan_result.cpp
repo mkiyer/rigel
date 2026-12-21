@@ -211,7 +211,12 @@ nb::dict BamScanner::build_result() {
     cal["qc"] = qc_dict(set.total_counters());
     // The side buffer stays native, its records where the workers wrote them and read in canonical order a slice
     // at a time (`DeferredBank`): a deep library's bank is held once, never merged, sorted and exported whole.
-    cal["deferred"] = nb::cast(set.take_deferred());
+    accumulator::DeferredBank deferred_bank;
+    {
+        nb::gil_scoped_release release;
+        deferred_bank = set.take_deferred(last_sort_threads_);
+    }
+    cal["deferred"] = nb::cast(std::move(deferred_bank));
     cal["gap_resolution"] = gap_census_dict(set.total_gap_census());
     cal["n_strand_columns"] = static_cast<int>(kNStrandColumns);
     cal["max_length"] = partition_.max_length;
