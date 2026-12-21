@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import stat
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -1022,6 +1023,45 @@ _INDEX_MIRRORS = {
 _INDEX_PRODUCTS = (MANIFEST_JSON, *_INDEX_MIRRORS, *_INDEX_MIRRORS.values())
 
 
+def _directory_stat_manifest(path: Path) -> tuple[tuple[str, os.stat_result], ...]:
+    """Snapshot relative paths and stat metadata for every regular file under *path*."""
+    resolved = path.resolve()
+    files = sorted(p for p in resolved.rglob("*") if p.is_file())
+    return tuple((str(p.relative_to(resolved)), p.stat()) for p in files)
+
+
+def _dir_unchanged(
+    before: os.stat_result | None,
+    after: os.stat_result | None,
+    before_entries: tuple[tuple[str, os.stat_result], ...],
+    after_entries: tuple[tuple[str, os.stat_result], ...],
+    record: dict | None,
+) -> bool:
+    """Compare a directory input via its per-file stat manifest before falling back to re-hashing."""
+    if before is None or after is None:
+        return before is after
+    if (
+        not os.path.samestat(before, after)
+        or before.st_mtime_ns != after.st_mtime_ns
+        or len(before_entries) != len(after_entries)
+    ):
+        return False
+    ctime_changed = before.st_ctime_ns != after.st_ctime_ns
+    for (b_rel, b_st), (a_rel, a_st) in zip(before_entries, after_entries, strict=True):
+        if (
+            b_rel != a_rel
+            or not os.path.samestat(b_st, a_st)
+            or b_st.st_size != a_st.st_size
+            or b_st.st_mtime_ns != a_st.st_mtime_ns
+        ):
+            return False
+        if b_st.st_ctime_ns != a_st.st_ctime_ns:
+            ctime_changed = True
+    if not ctime_changed:
+        return True
+    return record is not None and source_record(record["path"]) == record
+
+
 def _unchanged(
     before: os.stat_result | None, after: os.stat_result | None, record: dict | None
 ) -> bool:
@@ -1037,7 +1077,6 @@ def _unchanged(
     if not stat.S_ISDIR(after.st_mode) and before.st_ctime_ns == after.st_ctime_ns:
         return True
     # A same-size rewrite can restore mtime. Compare bytes on a ctime change.
-    # A directory's timestamps also miss edits inside a nested Zarr array.
     return record is not None and source_record(record["path"]) == record
 
 
@@ -1045,6 +1084,7 @@ def _unchanged(
 class _BuildSnapshot:
     sources: dict[str, os.stat_result]
     manifest: os.stat_result | None
+    dir_entries: dict[str, tuple[tuple[str, os.stat_result], ...]] = field(default_factory=dict)
 
     def record(self, inputs: dict[str, Path], output_dir: Path) -> dict[str, dict]:
         """Capture the manifest's source digests before parsing, and guard sidecars and any earlier index."""
@@ -1067,7 +1107,19 @@ class _BuildSnapshot:
                 f"Index {output_dir} changed during construction. Check the new index before retrying."
             )
         for key, info in self.sources.items():
-            if not _unchanged(previous.sources[key], info, records.get(key)):
+            if key == "--config" and not stat.S_ISREG(previous.sources[key].st_mode):
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                unchanged = _dir_unchanged(
+                    previous.sources[key],
+                    info,
+                    previous.dir_entries.get(key, ()),
+                    self.dir_entries.get(key, ()),
+                    records.get(key),
+                )
+            else:
+                unchanged = _unchanged(previous.sources[key], info, records.get(key))
+            if not unchanged:
                 raise ValueError(f"{key} input changed during index construction")
 
     @property
@@ -1082,11 +1134,14 @@ def _inspect_build(output_dir: Path, inputs: dict[str, Path]) -> _BuildSnapshot:
             f"Index directory {output_dir} must be readable, writable and searchable"
         )
     sources = {key: path.stat() for key, path in inputs.items()}
+    dir_entries: dict[str, tuple[tuple[str, os.stat_result], ...]] = {}
     for key, info in sources.items():
-        if stat.S_ISDIR(info.st_mode) and output_dir.resolve().is_relative_to(
-            inputs[key].resolve()
-        ):
-            raise ValueError(f"Index directory {output_dir} is inside {key} input {inputs[key]}")
+        if stat.S_ISDIR(info.st_mode):
+            if output_dir.resolve().is_relative_to(inputs[key].resolve()):
+                raise ValueError(
+                    f"Index directory {output_dir} is inside {key} input {inputs[key]}"
+                )
+            dir_entries[key] = _directory_stat_manifest(inputs[key])
 
     manifest = None
     for name in (LOCK, *_INDEX_PRODUCTS):
@@ -1102,7 +1157,7 @@ def _inspect_build(output_dir: Path, inputs: dict[str, Path]) -> _BuildSnapshot:
                 raise ValueError(f"Index entry {path} collides with {key} input {inputs[key]}")
         if name == MANIFEST_JSON:
             manifest = entry
-    return _BuildSnapshot(sources, manifest)
+    return _BuildSnapshot(sources, manifest, dir_entries)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1604,64 +1659,80 @@ class TranscriptIndex:
             sidecar = Path(f"{fasta_file}{suffix}")
             if sidecar.exists():
                 inputs[f"fasta{suffix}"] = sidecar
-        initial = _inspect_build(output_dir, inputs)
-        logger.info("[START] Digesting build sources for the manifest")
-        records = initial.record(inputs, output_dir)
-        logger.info("[DONE] Sources digested")
-
-        genome = _read_genome(fasta_file, alignable_zarr_path)
-        logger.info(f"[START] Reading transcripts from {gtf_file}")
-        transcripts = read_transcripts(
-            gtf_file,
-            gtf_parse_mode=gtf_parse_mode,
-            collapse_duplicate_transcripts=collapse_duplicate_transcripts,
-            ref_lengths=genome.ref_lengths,
-        )
-        if not transcripts:
-            raise ValueError(f"GTF {gtf_file} yields no transcripts; an index needs at least one")
-        logger.info(f"[DONE] Read {len(transcripts)} transcripts")
-
-        # Build and validate every table and digest every input before creating/mutating output_dir
-        # or unlinking an existing manifest.json.
-        _add_nascent_spans(transcripts, end_tolerance)
-        t_df = transcripts_to_dataframe(transcripts)
-        TranscriptIndex._build_gene_table(t_df)
-        aliases_df = pd.DataFrame(
-            [(alias, t.t_id) for t in transcripts for alias in t.aliases],
-            columns=["dropped_t_id", "kept_t_id"],
-            dtype=object,
-        )
-        logger.info("[START] Building splice junctions")
-        sj_df = build_splice_sj([t for t in transcripts if not t.is_synthetic])
-        sj_df = sj_df.join(junction_microhomology(fasta_file, sj_df))
-        logger.info(f"[DONE] Found {len(sj_df)} splice junctions")
-
-        logger.info("[START] Building genomic intervals + the splice graph")
-        iv_df, regions_df, edges_df = build_index_artifacts(transcripts, genome.ref_lengths)
-        logger.info(
-            f"[DONE] {len(iv_df)} genomic intervals, {len(regions_df)} regions, {len(edges_df)} boundaries"
-        )
-        ref_lengths_df = pd.DataFrame(list(genome.ref_lengths.items()), columns=["ref", "length"])
-        manifest = _build_manifest(
-            {key: records.get(key) for key in sources},
-            # Every parameter of `build` must appear here; a test checks this set against build's signature
-            {
-                "collapse_duplicate_transcripts": collapse_duplicate_transcripts,
-                "feather_compression": feather_compression,
-                "gtf_parse_mode": gtf_parse_mode,
-                "end_tolerance": end_tolerance,
-                "write_tsv": write_tsv,
-            },
-            genome,
-        )
-
         from .outputs import retire_marker, writer_lock
 
-        output_dir.mkdir(parents=True, exist_ok=True)
+        initial = _inspect_build(output_dir, inputs)
         targets = [output_dir / name for name in _INDEX_PRODUCTS]
-        with writer_lock(
-            output_dir, kind="index", targets=targets, inputs=inputs.values()
-        ) as writer:
+        with ExitStack() as stack:
+            writer = None
+            if output_dir.exists():
+                # Acquire the exclusive lock early on an existing directory so contention
+                # fails fast before multi-minute FASTA/Zarr/GTF parsing.
+                writer = stack.enter_context(
+                    writer_lock(output_dir, kind="index", targets=targets, inputs=inputs.values())
+                )
+                initial = _inspect_build(output_dir, inputs)
+
+            logger.info("[START] Digesting build sources for the manifest")
+            records = initial.record(inputs, output_dir)
+            logger.info("[DONE] Sources digested")
+
+            genome = _read_genome(fasta_file, alignable_zarr_path)
+            logger.info(f"[START] Reading transcripts from {gtf_file}")
+            transcripts = read_transcripts(
+                gtf_file,
+                gtf_parse_mode=gtf_parse_mode,
+                collapse_duplicate_transcripts=collapse_duplicate_transcripts,
+                ref_lengths=genome.ref_lengths,
+            )
+            if not transcripts:
+                raise ValueError(
+                    f"GTF {gtf_file} yields no transcripts; an index needs at least one"
+                )
+            logger.info(f"[DONE] Read {len(transcripts)} transcripts")
+
+            # Build and validate every table and digest every input before creating/mutating output_dir
+            # or unlinking an existing manifest.json.
+            _add_nascent_spans(transcripts, end_tolerance)
+            t_df = transcripts_to_dataframe(transcripts)
+            TranscriptIndex._build_gene_table(t_df)
+            aliases_df = pd.DataFrame(
+                [(alias, t.t_id) for t in transcripts for alias in t.aliases],
+                columns=["dropped_t_id", "kept_t_id"],
+                dtype=object,
+            )
+            logger.info("[START] Building splice junctions")
+            sj_df = build_splice_sj([t for t in transcripts if not t.is_synthetic])
+            sj_df = sj_df.join(junction_microhomology(fasta_file, sj_df))
+            logger.info(f"[DONE] Found {len(sj_df)} splice junctions")
+
+            logger.info("[START] Building genomic intervals + the splice graph")
+            iv_df, regions_df, edges_df = build_index_artifacts(transcripts, genome.ref_lengths)
+            logger.info(
+                f"[DONE] {len(iv_df)} genomic intervals, {len(regions_df)} regions, {len(edges_df)} boundaries"
+            )
+            ref_lengths_df = pd.DataFrame(
+                list(genome.ref_lengths.items()), columns=["ref", "length"]
+            )
+            manifest = _build_manifest(
+                {key: records.get(key) for key in sources},
+                # Every parameter of `build` must appear here; a test checks this set against build's signature
+                {
+                    "collapse_duplicate_transcripts": collapse_duplicate_transcripts,
+                    "feather_compression": feather_compression,
+                    "gtf_parse_mode": gtf_parse_mode,
+                    "end_tolerance": end_tolerance,
+                    "write_tsv": write_tsv,
+                },
+                genome,
+            )
+
+            if writer is None:
+                output_dir.mkdir(parents=True, exist_ok=True)
+                writer = stack.enter_context(
+                    writer_lock(output_dir, kind="index", targets=targets, inputs=inputs.values())
+                )
+
             # Recheck after the long read, under the lock, before retiring the previous index.
             current = _inspect_build(output_dir, inputs)
             current.verify(initial, output_dir, records)

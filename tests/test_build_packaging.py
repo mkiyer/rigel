@@ -334,6 +334,7 @@ case "${{1:-}}" in
         ;;
     upload)
         printf '%s\\n' "$*" >> "{upload_log}"
+        cp "${{@: -1}}" "{upload_log}.payload"
         ;;
     *)
         exit 1
@@ -470,8 +471,10 @@ def test_real_conda_publish_isolates_build_and_uploads_exact_version(tmp_path):
     assert "upload --user testuser " in uploads[0]
     artifact = pathlib.Path(uploads[0].split("testuser ", 1)[1])
     assert artifact.is_relative_to(tmp_path / "scratch")
-    assert artifact.read_bytes() == b"built"
+    assert pathlib.Path(f"{upload_log}.payload").read_bytes() == b"built"
     assert uploads[0].endswith("linux-64/rigel-0.8.2-fresh_0.conda")
+    # trap cleans RUN_DIR on exit so scratch does not accumulate build trees.
+    assert not list((tmp_path / "scratch").glob("rigel-*"))
 
 
 def test_real_conda_publish_fails_when_zero_matching_artifacts(tmp_path):
@@ -496,6 +499,13 @@ def test_real_conda_publish_fails_when_zero_matching_artifacts(tmp_path):
     assert res.returncode != 0
     assert "not found" in res.stderr
     assert not upload_log.exists()
+    assert not list((tmp_path / "scratch").glob("rigel-*"))
+
+
+def test_pyproject_sdist_excludes_internal_script_trees():
+    pyproject = tomllib.loads(PYPROJECT.read_text())
+    excluded = set(pyproject["tool"]["scikit-build"]["sdist"]["exclude"])
+    assert {"scripts/design", "scripts/profiling"} <= excluded
 
 
 def test_real_conda_publish_fails_when_multiple_matching_artifacts(tmp_path):

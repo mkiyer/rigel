@@ -61,7 +61,7 @@ Changelog = "https://github.com/mkiyer/rigel/blob/main/CHANGELOG.md"
 minimum-version = "build-system.requires"
 
 # The sdist carries the package and its build, not the development sandbox, editor or agent settings, or images
-sdist.exclude = ["docs/dev", "docs/images", ".claude", ".vscode", ".github", "CLAUDE.md"]
+sdist.exclude = ["docs/dev", "docs/images", "scripts/design", "scripts/profiling", ".claude", ".vscode", ".github", "CLAUDE.md"]
 
 # Setuptools-style build caching in a local directory
 build-dir = "build/{wheel_tag}"

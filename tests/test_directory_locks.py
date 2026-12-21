@@ -88,7 +88,7 @@ assert os.waitstatus_to_exitcode(os.waitpid(child,0)[1]) == 0
 
 
 @pytest.mark.parametrize("kind", ["index", "run"])
-@pytest.mark.parametrize("err", [errno.ENOSYS, errno.ENOLCK, errno.ENOTSUP])
+@pytest.mark.parametrize("err", [errno.ENOSYS, errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP])
 def test_unsupported_lock_never_proceeds(tmp_path, monkeypatch, kind, err):
     def unavailable(*args):
         raise OSError(err, "locking disabled")
@@ -97,6 +97,48 @@ def test_unsupported_lock_never_proceeds(tmp_path, monkeypatch, kind, err):
     with pytest.raises(LockError, match="cross-host file locking"):
         with directory_lock(tmp_path, exclusive=True, kind=kind):
             pytest.fail("continued without a lock")
+
+
+def test_shared_readonly_index_with_unreadable_lock_allows_load(tmp_path):
+    """A shared non-writable index whose .rigel.lock is mode 0600 (unreadable to another user)
+    falls back cleanly for readers while still refusing writers and invalid symlink locks."""
+    from _index_builder import MINI_GTF, write_fasta
+
+    from rigel.index import TranscriptIndex
+
+    fasta = write_fasta(tmp_path / "genome.fa", {"chr1": 2000})
+    gtf = tmp_path / "genes.gtf"
+    gtf.write_text(MINI_GTF)
+    idx_dir = tmp_path / "idx"
+    TranscriptIndex.build(fasta, gtf, idx_dir, write_tsv=False)
+    lock_file = idx_dir / outputs.LOCK
+    assert lock_file.is_file()
+    try:
+        lock_file.chmod(0o000)
+        idx_dir.chmod(0o555)
+        if os.access(idx_dir, os.W_OK) or os.access(lock_file, os.R_OK):
+            pytest.skip("privileged user bypasses 0555/0000 permissions")
+        loaded = TranscriptIndex.load(idx_dir)
+        assert loaded.num_transcripts == 5
+        with pytest.raises(LockError):
+            with directory_lock(idx_dir, exclusive=True, kind="index"):
+                pytest.fail("exclusive writer should not bypass unreadable lock")
+    finally:
+        idx_dir.chmod(0o755)
+        if lock_file.exists():
+            lock_file.chmod(0o644)
+
+
+@pytest.mark.parametrize(
+    "err",
+    [errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EROFS, errno.EBADF],
+)
+def test_sync_directory_ignores_portable_unsupported_errnos(tmp_path, monkeypatch, err):
+    def unsupported_fsync(fd):
+        raise OSError(err, "directory fsync unsupported")
+
+    monkeypatch.setattr(os, "fsync", unsupported_fsync)
+    outputs._sync_directory(tmp_path)
 
 
 def test_index_uses_the_same_reader_writer_contract(tmp_path):

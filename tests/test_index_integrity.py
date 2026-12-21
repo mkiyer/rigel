@@ -759,17 +759,12 @@ def test_index_publication_preflights_even_a_disabled_mirror(tmp_path, entry):
     assert TranscriptIndex.load(out).num_transcripts == 5
 
 
-@pytest.mark.parametrize("existing", [True, False])
-def test_index_publication_does_not_overwrite_a_concurrent_generation(
-    tmp_path, monkeypatch, existing
-):
-    """Another builder finishes during the long read, before this builder can take its lock."""
+def test_index_publication_does_not_overwrite_a_concurrent_generation(tmp_path, monkeypatch):
+    """When output_dir does not exist yet, a faster builder that creates and publishes it during parsing is detected."""
     from rigel import index
 
     fasta, gtf = _mini_sources(tmp_path)
     out = tmp_path / "idx"
-    if existing:
-        TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
 
     digest = index.source_record
 
@@ -785,6 +780,90 @@ def test_index_publication_does_not_overwrite_a_concurrent_generation(
     winner = TranscriptIndex.load(out)
     assert winner.manifest["build_flags"]["write_tsv"]
     assert (out / "transcripts.tsv").is_file()
+
+
+def test_index_build_acquires_lock_early_on_existing_directory(tmp_path, monkeypatch):
+    """Rebuilding into an already-locked existing directory fails fast before FASTA/Zarr/GTF parsing."""
+    from rigel import index
+    from rigel._locking import LockError, directory_lock
+
+    fasta, gtf = _mini_sources(tmp_path)
+    out = tmp_path / "idx"
+    TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+
+    monkeypatch.setattr(index, "_read_genome", lambda *_: pytest.fail("parsed genome despite lock"))
+    monkeypatch.setattr(
+        index, "read_transcripts", lambda *_, **__: pytest.fail("parsed GTF despite lock")
+    )
+    with directory_lock(out, exclusive=True, kind="index"):
+        with pytest.raises(LockError, match="locked"):
+            TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+
+
+def test_index_build_hashes_directory_input_only_once_and_detects_nested_edits(
+    tmp_path, monkeypatch
+):
+    """Directory inputs (unpacked alignable .zarr stores) are hashed once, not re-hashed under the lock,
+    while nested modifications and mtime-restored rewrites are still detected."""
+    from rigel import index, observable
+
+    fasta, gtf = _mini_sources(tmp_path)
+    zarr_dir = tmp_path / "store.zarr"
+    (zarr_dir / "chr1").mkdir(parents=True)
+    leaf = zarr_dir / "chr1" / "0"
+    leaf.write_bytes(b"chunk-bytes-v1")
+
+    empty_mask = pd.DataFrame(
+        {
+            "ref": pd.Series([], dtype="object"),
+            "start": pd.Series([], dtype="int32"),
+            "end": pd.Series([], dtype="int32"),
+        }
+    )
+    monkeypatch.setattr(
+        observable,
+        "mask_from_store",
+        lambda *_args, **_kwargs: (empty_mask, {"rule": "test", "read_length": 100}),
+    )
+
+    real_record = index.source_record
+    zarr_calls = 0
+
+    def counting_record(path):
+        nonlocal zarr_calls
+        if Path(path).resolve() == zarr_dir.resolve():
+            zarr_calls += 1
+        return real_record(path)
+
+    monkeypatch.setattr(index, "source_record", counting_record)
+    out = tmp_path / "idx"
+    TranscriptIndex.build(fasta, gtf, out, write_tsv=False, alignable_zarr_path=zarr_dir)
+    assert zarr_calls == 1
+
+    # Nested edit during construction is caught without re-hashing unchanged trees.
+    build_manifest = index._build_manifest
+
+    def mutate_nested(*args, **kwargs):
+        res = build_manifest(*args, **kwargs)
+        leaf.write_bytes(b"chunk-bytes-v2-longer")
+        return res
+
+    monkeypatch.setattr(index, "_build_manifest", mutate_nested)
+    with pytest.raises(ValueError, match="alignable_zarr input changed"):
+        TranscriptIndex.build(fasta, gtf, out, write_tsv=False, alignable_zarr_path=zarr_dir)
+
+    # Same-size nested rewrite with restored mtime (ctime advances) falls back to hashing and rejects.
+    def rewrite_same_mtime(*args, **kwargs):
+        res = build_manifest(*args, **kwargs)
+        before = leaf.stat()
+        payload = leaf.read_bytes()
+        leaf.write_bytes(bytes([payload[0] ^ 1]) + payload[1:])
+        os.utime(leaf, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return res
+
+    monkeypatch.setattr(index, "_build_manifest", rewrite_same_mtime)
+    with pytest.raises(ValueError, match="alignable_zarr input changed"):
+        TranscriptIndex.build(fasta, gtf, out, write_tsv=False, alignable_zarr_path=zarr_dir)
 
 
 def test_index_publication_rechecks_after_reading_the_genome(tmp_path, monkeypatch):
@@ -867,12 +946,23 @@ def test_index_publication_does_not_reopen_an_already_parsed_config_stream(tmp_p
     config = tmp_path / "index.yaml"
     os.mkfifo(config)
     original = index.source_record
+    build_manifest = index._build_manifest
 
     def digest(path):
         assert Path(path) != config
         return original(path)
 
+    def touch_fifo(*args, **kwargs):
+        res = build_manifest(*args, **kwargs)
+        # Advance FIFO metadata (ctime/mtime) as happens when a pipe writer closes.
+        mode = config.stat().st_mode & 0o777
+        config.chmod(mode ^ 0o004)
+        config.chmod(mode)
+        os.utime(config, None)
+        return res
+
     monkeypatch.setattr(index, "source_record", digest)
+    monkeypatch.setattr(index, "_build_manifest", touch_fifo)
     TranscriptIndex.build(fasta, gtf, tmp_path / "idx", resolved_config_path=config)
 
 

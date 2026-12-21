@@ -130,29 +130,63 @@ class _Writer:
         self.inputs = tuple(p for p in inputs if p is not None)
 
     def marker(self, temporary: Path, st: os.stat_result) -> Path:
-        fields = (str(self.root), self.lock.st_ino, str(temporary), st.st_ino, st.st_uid)
+        # Hash path relative to self.root rather than mount-specific absolute paths
+        # so recovery works across containers/hosts mounting the same tree at different prefixes.
+        try:
+            rel = os.path.relpath(temporary, self.root)
+        except ValueError:
+            rel = temporary.name
+        fields = (self.lock.st_ino, rel, st.st_ino, st.st_uid)
         key = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
         return temporary.with_name(f".rigel-stage-{key}")
 
     @contextmanager
     def writing(self, temporary: Path):
         st = temporary.lstat()
-        marker = self.marker(temporary, st)
+        marker: Path | None = self.marker(temporary, st)
+        linked = False
         try:
             os.link(temporary, marker, follow_symlinks=False)
+            linked = True
         except OSError:
             # Publication also works on filesystems without hard links. A later retry will leave
             # unmarked files alone, just as it does with legacy temporary files.
-            yield
-            return
-        try:
-            yield
-        finally:
+            marker = None
+
+        def _unlink_marker() -> None:
+            nonlocal marker
+            if marker is None:
+                return
             try:
                 if os.path.samestat(marker.lstat(), st):
                     marker.unlink()
             except FileNotFoundError:
                 pass
+            marker = None
+
+        def refresh() -> None:
+            """Re-link the stage marker if the callback replaced *temporary* with a new inode."""
+            nonlocal st, marker
+            if not linked:
+                return
+            new_st = temporary.lstat()
+            if os.path.samestat(new_st, st):
+                return
+            _unlink_marker()
+            if not stat.S_ISREG(new_st.st_mode):
+                return
+            new_marker = self.marker(temporary, new_st)
+            try:
+                os.link(temporary, new_marker, follow_symlinks=False)
+            except OSError:
+                return
+            st = new_st
+            marker = new_marker
+
+        try:
+            yield refresh
+        finally:
+            _unlink_marker()
 
     def recover(self, out: Path) -> None:
         if self.root != out.resolve() or not os.path.samestat(
@@ -160,6 +194,8 @@ class _Writer:
         ):
             return
         for directory in {p.parent for p in self.targets}:
+            temps: list[Path] = []
+            stage_markers: list[Path] = []
             try:
                 with os.scandir(directory) as entries:
                     for entry in entries:
@@ -167,10 +203,42 @@ class _Writer:
                             r"\.(.+)\.[0-9a-f]{12}\.tmp", entry.name, flags=re.DOTALL
                         )
                         if name and directory / name[1] in self.targets:
-                            self._recover_one(directory / entry.name)
+                            temp = directory / entry.name
+                            temps.append(temp)
+                            self._recover_one(temp)
+                        elif entry.name.startswith(".rigel-stage-"):
+                            stage_markers.append(directory / entry.name)
             except OSError:
                 # Listing the directory is optional. A write-only directory can still host a run.
                 continue
+            if stage_markers and temps:
+                self._recover_orphan_markers(stage_markers, temps)
+
+    def _recover_orphan_markers(self, stage_markers: list[Path], temps: list[Path]) -> None:
+        """Remove empty st_nlink==1 placeholder markers left if a callback replaced *temporary* before crashing."""
+        for stage in stage_markers:
+            try:
+                mst = stage.lstat()
+                if (
+                    not stat.S_ISREG(mst.st_mode)
+                    or mst.st_nlink != 1
+                    or mst.st_size != 0
+                    or mst.st_uid != os.geteuid()
+                ):
+                    continue
+                if any(paths_collide(stage, p) for p in self.inputs):
+                    continue
+                if any(
+                    self.marker(temp, mst) == stage
+                    and not any(paths_collide(temp, p) for p in self.inputs)
+                    for temp in temps
+                ):
+                    if os.path.samestat(mst, stage.lstat()):
+                        stage.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                logger.warning("Could not recover orphan stage marker %s: %s", stage, exc)
 
     def _recover_one(self, temporary: Path) -> None:
         try:
@@ -453,7 +521,13 @@ def _sync_directory(directory: Path) -> None:
         try:
             os.fsync(fd)
         except OSError as exc:
-            if exc.errno not in (errno.EINVAL, errno.ENOTSUP):
+            if exc.errno not in (
+                errno.EINVAL,
+                errno.ENOTSUP,
+                errno.EOPNOTSUPP,
+                errno.EROFS,
+                errno.EBADF,
+            ):
                 raise
     finally:
         os.close(fd)
@@ -505,8 +579,10 @@ def publish(
     try:
         writer = getattr(_writers, "writer", None)
         track = writer is not None and destination_path(path) in writer.targets
-        with writer.writing(destination_path(temporary)) if track else nullcontext():
+        with writer.writing(destination_path(temporary)) if track else nullcontext() as refresh:
             write(temporary)
+            if refresh is not None:
+                refresh()
             # Writers may replace the sibling. Flush the finished file, including
             # any mode change, before exposing it under the product name.
             fd = os.open(temporary, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -516,7 +592,7 @@ def publish(
                 os.fsync(fd)
             finally:
                 os.close(fd)
-        os.replace(temporary, path)
+            os.replace(temporary, path)
         _sync_directory(path.parent)
     finally:
         temporary.unlink(missing_ok=True)

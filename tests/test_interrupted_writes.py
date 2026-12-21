@@ -301,3 +301,88 @@ def test_one_inaccessible_pair_does_not_block_recovery_of_the_rest(tmp_path, mon
     assert sum(path.exists() for path in files) == 1
     _begin(tmp_path)
     assert not any(path.exists() for path in files + markers)
+
+
+def test_callback_replacing_temporary_refreshes_marker_and_leaves_no_orphans(tmp_path):
+    """Callbacks that atomically replace the temporary sibling refresh the stage marker cleanly
+    and leave no orphaned st_nlink==1 markers after normal publication or abrupt interruption."""
+    target = tmp_path / "quant.feather"
+
+    def replace_write(tmp: Path) -> None:
+        other = tmp.with_name(tmp.name + ".swap")
+        other.write_bytes(b"replaced-payload")
+        os.replace(other, tmp)
+
+    with outputs.exclusive_lock(tmp_path):
+        outputs.publish(target, replace_write)
+    assert target.read_bytes() == b"replaced-payload"
+    assert not list(tmp_path.glob(".rigel-stage-*"))
+    assert target.lstat().st_nlink == 1
+
+    # SIGKILL right after the callback replaces temporary (before refresh) leaves an empty
+    # st_nlink==1 placeholder marker that recovery cleans up cleanly.
+    program = """
+from pathlib import Path
+import os, signal, sys
+from rigel import outputs
+
+root, target = map(Path, sys.argv[1:3])
+def write(tmp):
+    other = tmp.with_name(tmp.name + '.swap')
+    other.write_bytes(b'replaced-unfinished')
+    os.replace(other, tmp)
+    os.kill(os.getpid(), signal.SIGKILL)
+
+with outputs.exclusive_lock(root):
+    outputs.publish(target, write)
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", program, tmp_path, tmp_path / "gene_quant.feather"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == -signal.SIGKILL, proc.stderr
+    assert len(list(tmp_path.glob(".rigel-stage-*"))) == 1
+    _begin(tmp_path)
+    assert not list(tmp_path.glob(".rigel-stage-*"))
+
+
+def test_stage_marker_is_unlinked_after_os_replace(tmp_path, monkeypatch):
+    """The hard-link stage marker must survive until after os.replace() exposes the product."""
+    target = tmp_path / "quant.feather"
+    real_replace = os.replace
+    markers_at_replace: list[int] = []
+
+    def observe_replace(src, dst):
+        markers_at_replace.append(len(list(tmp_path.glob(".rigel-stage-*"))))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", observe_replace)
+    with outputs.exclusive_lock(tmp_path):
+        outputs.publish(target, lambda p: p.write_bytes(b"ok"))
+    assert markers_at_replace == [1]
+    assert not list(tmp_path.glob(".rigel-stage-*"))
+    assert target.lstat().st_nlink == 1
+
+
+def test_stage_marker_hash_is_independent_of_mount_prefix(tmp_path):
+    """Hashing relative paths instead of str(self.root) allows recovery across container mount prefixes."""
+    mount_a = tmp_path / "host_a" / "out"
+    mount_b = tmp_path / "container_b" / "nested" / "out"
+    mount_a.mkdir(parents=True)
+    mount_b.mkdir(parents=True)
+    lock_a = mount_a / outputs.LOCK
+    lock_a.touch()
+    # Hard-link the same lock inode into mount_b to emulate the same filesystem mounted at a different path.
+    os.link(lock_a, mount_b / outputs.LOCK)
+    temp_a = mount_a / ".quant.feather.abcdef012345.tmp"
+    temp_a.write_bytes(b"data")
+    temp_b = mount_b / ".quant.feather.abcdef012345.tmp"
+    os.link(temp_a, temp_b)
+
+    writer_a = outputs._Writer(mount_a, [mount_a / "quant.feather"], [])
+    writer_b = outputs._Writer(mount_b, [mount_b / "quant.feather"], [])
+    assert (
+        writer_a.marker(temp_a, temp_a.lstat()).name == writer_b.marker(temp_b, temp_b.lstat()).name
+    )

@@ -56,6 +56,7 @@ BUILD_ROOT="${CONDA_BLD_PATH:-${TMPDIR:-/tmp}}"
 mkdir -p "$BUILD_ROOT"
 BUILD_ROOT=$(cd "$BUILD_ROOT" && pwd -P)
 RUN_DIR=$(mktemp -d "$BUILD_ROOT/rigel-XXXXXXXX")
+trap 'rm -rf "$RUN_DIR"' EXIT
 OUTPUT_DIR="$RUN_DIR/packages"
 mkdir "$OUTPUT_DIR"
 info "Build directory: $RUN_DIR"

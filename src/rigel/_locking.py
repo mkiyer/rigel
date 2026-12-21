@@ -89,14 +89,14 @@ def _acquire(path: Path, kind: str, exclusive: bool, marker: str | None) -> _Lea
     try:
         fd = os.open(path, flags, 0o666)
     except OSError as exc:
-        # A reader may need to open an immutable, legacy directory with no lock.
-        if (
-            not exclusive
-            and flags & os.O_CREAT
-            and exc.errno in (errno.EACCES, errno.EROFS, errno.EPERM)
-            and not os.path.lexists(path)
-        ):
-            return None
+        # A reader may need to open an immutable, legacy directory with no lock, or a shared
+        # non-writable directory whose existing lock file is unreadable (e.g. mode 0600).
+        if not exclusive and exc.errno in (errno.EACCES, errno.EROFS, errno.EPERM):
+            if flags & os.O_CREAT and not os.path.lexists(path):
+                return None
+            if not (flags & os.O_CREAT) and not os.access(path.parent, os.W_OK):
+                _refresh(path.parent)
+                return None
         raise
     try:
         key = _identity(os.fstat(fd), path, kind)
@@ -106,7 +106,7 @@ def _acquire(path: Path, kind: str, exclusive: bool, marker: str | None) -> _Lea
         except OSError as exc:
             if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES):
                 raise LockError(busy) from exc
-            if exc.errno in (errno.ENOSYS, errno.ENOTSUP, errno.ENOLCK):
+            if exc.errno in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOLCK):
                 raise LockError(
                     f"Filesystem locking unavailable for {path} ({exc}). "
                     "Use a filesystem with cross-host file locking enabled."
