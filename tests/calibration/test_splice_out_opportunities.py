@@ -47,7 +47,6 @@ def test_alternative_splice_faces_preserve_each_component_opportunity(
 ):
     case = _density_case(gdna_length, rna_length, junction_rate, kind="alternative")
     _check_map(case, source, destination)
-    assert case.prepared.faces.at(source, destination).width == pytest.approx(0.0, abs=1e-12)
 
 
 @pytest.mark.parametrize("gdna_length,rna_length", GAPS)

@@ -559,6 +559,19 @@ def test_the_handed_over_bank_orders_more_parts_than_sixteen_bits_address():
     assert np.array_equal(bank.materialise().start, 100 * np.arange(1, n_parts + 1))
 
 
+@pytest.mark.parametrize("threads", [1, 2, 4, 7])
+def test_the_held_bank_has_one_order_at_every_thread_count(threads):
+    """Past one task's worth of records each thread sorts a share of the bank and the shares are merged. The draw reads
+    the records in that order, so a merge that slips changes the counts with the thread count. The parts come scattered,
+    so every share spans the whole order, and seven records at each placement, which only their mismatches tell apart,
+    lie in different shares."""
+    n, copies = 40_000, 7
+    bank = NativeDeferred(deferred_bank_of_parts(n, threads, copies, 7919)).materialise()
+    place = np.arange(n)
+    np.testing.assert_array_equal(bank.start, 100 * (place // copies + 1))
+    np.testing.assert_array_equal(bank.nm, place % copies)
+
+
 def test_concurrent_native_slices_own_their_arrays():
     from concurrent.futures import ThreadPoolExecutor
 

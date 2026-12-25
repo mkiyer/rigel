@@ -36,7 +36,7 @@ import numpy as np
 import pysam
 import pytest
 from _bam_builder import R1_FWD, R2_REV, SECONDARY, record, write_bam
-from _em_harness import em_partition
+from _em_harness import dense, em_partition
 from _index_builder import build_index
 
 from rigel.buffer import FRAG_MULTIMAPPER, FRAG_UNAMBIG
@@ -265,6 +265,8 @@ class Hit:
         None  # its genomic start; none given: a place of its own, apart from the group's others
     )
     exon_bp: int = 100  # each candidate's exonic bases, of 100: fewer is overhang
+    # the fragment length each candidate implies, parallel to ``t``; none given: 200 for every candidate
+    frag_lengths: tuple[int, ...] = ()
     # each candidate's junction mismatches, parallel to ``t``; none given: 0 for every candidate
     junction_mismatches: tuple[int, ...] = ()
 
@@ -277,13 +279,14 @@ class _Chunk:
         hits = [h for _f, _c, h in rows]
         self.size = len(hits)
         offsets = np.concatenate([[0], np.cumsum([len(h.t) for h in hits])])
-        n_cand = int(offsets[-1])
         frag_ids = [f for f, _c, _h in rows]
         fclass = [c for _f, c, _h in rows]
         self._arrays = {
             "t_offsets": np.asarray(offsets, dtype=np.int32),
             "t_indices": np.asarray([t for h in hits for t in h.t], dtype=np.int32),
-            "frag_lengths": np.full(n_cand, 200, dtype=np.int32),
+            "frag_lengths": np.asarray(
+                [n for h in hits for n in (h.frag_lengths or (200,) * len(h.t))], dtype=np.int32
+            ),
             "exon_bp": np.asarray([h.exon_bp for h in hits for _ in h.t], dtype=np.uint16),
             "junction_mismatches": np.asarray(
                 [d for h in hits for d in (h.junction_mismatches or (0,) * len(h.t))],
@@ -425,6 +428,23 @@ def _intergenic(em):
     return out
 
 
+def test_a_length_past_the_length_laws_end_is_impossible():
+    """The scan keeps no molecule longer than the law's last length, so a longer one is none of the library's, however
+    much of the law lies there. Read at the last entry, a pair across an intron of many kilobases would be as likely
+    gDNA as one at the limit, and so would the transcript that keeps the intron."""
+    pmf = np.zeros(1001)
+    pmf[250], pmf[1000] = 0.75, 0.25
+    fl = FragmentLengthModel.from_pmf(pmf, 1000)
+    last = math.log(0.25) + math.log(0.5)
+    assert _term(1000, fl=fl) == pytest.approx(last, abs=1e-6)
+    for beyond in (1001, 5000, 2_000_000):
+        em = _route(
+            [[Hit((0, 1), footprint=beyond, frag_lengths=(250, beyond))]], [FRAG_UNAMBIG], fl=fl
+        )
+        assert em.gdna_excluded[0] and em.gdna_log_liks[0] == -np.inf
+        assert em.t_indices.tolist() == [0]
+
+
 def test_gdna_sums_over_two_places_never_their_mean():
     em = _route([[Hit((0,), footprint=250), Hit((1,), footprint=300, nm=1)]])
     expected = np.logaddexp(_term(250), _term(300, nm=1))
@@ -509,7 +529,7 @@ def test_the_intergenic_term_is_kept_wherever_its_place_survives():
         )  # the place's term itself: a unique one's is pruned beyond
         assert float(_intergenic(em)[0]) == pytest.approx(term, abs=1e-5), footprint
         assert not em.gdna_excluded[0]
-        beyond += float(np.max(em.log_liks)) - term > delta
+        beyond += float(np.max(dense(em.log_liks))) - term > delta
     assert beyond
 
 
@@ -570,7 +590,7 @@ def test_every_candidate_at_a_place_carries_that_places_weight():
         Hit((), footprint=300),
     ]
     base, em = _route([unweighted]), _route([weighted])
-    by_t = lambda e: dict(zip(e.t_indices.tolist(), e.log_liks.tolist()))  # noqa: E731
+    by_t = lambda e: dict(zip(e.t_indices.tolist(), dense(e.log_liks).tolist()))  # noqa: E731
     assert by_t(em)[0] - by_t(base)[0] == pytest.approx(math.log(3.0), abs=1e-5)
     assert by_t(em)[1] - by_t(base)[1] == pytest.approx(math.log(0.5), abs=1e-5)
     expected = np.logaddexp(_term(250) + math.log(3.0), _term(250) + math.log(0.5))
@@ -580,7 +600,7 @@ def test_every_candidate_at_a_place_carries_that_places_weight():
 
 def _rna(em, t=0):
     """Transcript ``t``'s term in the unit."""
-    return dict(zip(em.t_indices.tolist(), em.log_liks.tolist()))[t]
+    return dict(zip(em.t_indices.tolist(), dense(em.log_liks).tolist()))[t]
 
 
 def test_a_transcript_sums_over_its_distinct_places():
@@ -669,7 +689,8 @@ def test_a_unique_fragment_is_untouched_by_a_place_weight():
     for hit_kw, fclass in ((dict(t=(0, 1)), FRAG_UNAMBIG), (dict(t=(0,)), FRAG_UNAMBIG)):
         plain = _route([[Hit(**hit_kw)]], [fclass])
         weighted = _route([[Hit(**hit_kw, log_weight=math.log(5.0))]], [fclass])
-        for name in ("log_liks", "gdna_log_liks", "gdna_excluded", "t_indices", "offsets"):
+        assert np.array_equal(dense(plain.log_liks), dense(weighted.log_liks))
+        for name in ("gdna_log_liks", "gdna_excluded", "t_indices", "offsets"):
             assert np.array_equal(getattr(plain, name), getattr(weighted, name)), name
 
 
@@ -1045,7 +1066,7 @@ def test_scaling_a_places_weight_and_its_transcripts_length_together_changes_not
     results, scores = [], []
     for a in (1.0, 1e6):
         scored = _route([[Hit((0,), SpliceType.SPLICED_ANNOT, log_weight=math.log(a)), Hit(())]])
-        scores.append(float(scored.log_liks[0]))
+        scores.append(float(dense(scored.log_liks)[0]))
         em = AbundanceEstimator(
             1,
             geometry=TranscriptGeometry(
@@ -1057,7 +1078,7 @@ def test_scaling_a_places_weight_and_its_transcripts_length_together_changes_not
         part = em_partition(
             np.arange(n_units + 1, dtype=np.int64),
             np.zeros(n_units, dtype=np.int32),
-            np.full(n_units, scored.log_liks[0], dtype=np.float32),
+            np.full(n_units, dense(scored.log_liks)[0], dtype=np.float32),
             np.ones(n_units, dtype=np.float32),
             np.full(n_units, int(SpliceStrandCol.SPLICED_ANNOT_SENSE), dtype=np.uint8),
             np.full(n_units, scored.gdna_excluded[0], dtype=np.uint8),
@@ -1110,10 +1131,10 @@ def _problem(name):
 
 
 def _reference(p, *, mode, gdna_prior, rna_prior):
-    """``Σ_u`` of the final assignment's RNA, locus gDNA and background posteriors at the fixed point, by plain
-    iteration of the model's equations: the E-step at weights ``θ_c / L_c`` (VBEM: ``exp(ψ(α_c) − ψ(Σα)) / L_c``) and
-    ``λ / M``, the grouped update on the counts (gDNA its count plus ``P_g``; RNA's total plus ``P_R`` shared by each
-    component's count), ``M`` the locus's own data count; the assignment read at ``θ̄ = α / Σα`` under VBEM."""
+    """``Σ_u`` of the RNA, locus gDNA and background posteriors at the fixed point, by plain iteration of the model's
+    equations: the E-step at weights ``θ_c / L_c`` (VBEM: ``exp(ψ(α_c) − ψ(Σα)) / L_c``) and ``λ / M``, the grouped
+    update on the counts (gDNA its count plus ``P_g``; RNA's total plus ``P_R`` shared by each component's count), ``M``
+    the locus's own data count."""
     from scipy.special import digamma
 
     q = np.exp(np.column_stack([p.rna, p.gdna]).astype(np.float64))
@@ -1144,7 +1165,7 @@ def _reference(p, *, mode, gdna_prior, rna_prior):
         weights = (
             state / L if mode == "map" else np.exp(digamma(floored) - digamma(state.sum())) / L
         )
-        r, _ = posteriors(weights, m)
+        r, r_bg = posteriors(weights, m)
         counts = det + r.sum(0)
         new = grouped(counts)
         new = new / new.sum() if mode == "map" else new
@@ -1155,7 +1176,6 @@ def _reference(p, *, mode, gdna_prior, rna_prior):
             break
     else:
         raise AssertionError("the reference did not converge")
-    r, r_bg = posteriors(state / state.sum() / L, m)
     return float(r[:, :n_t].sum()), float(r[:, n_t].sum()), float(r_bg.sum())
 
 
@@ -1198,9 +1218,9 @@ def _native(p, *, mode, gdna_prior, rna_prior):
 @pytest.mark.parametrize("name", ["mixed", "no locus gDNA", "strong certain RNA", "sparse"])
 def test_the_em_reaches_the_reference_fixed_point(name, mode, prior):
     """The shipped solver, SQUAREM over ``(θ, M)`` in one state, lands where plain iteration of the model's equations
-    does, under MAP and under the shipped VBEM, with the grouped prior or none: the RNA, locus-gDNA and background
-    totals of the final assignment, for a mixed locus, one with no locus gDNA candidate, one dominated by certain RNA
-    and a sparse one."""
+    does, under MAP and under the shipped VBEM, with the grouped prior or none: the final assignment's RNA, locus-gDNA and
+    background totals are the fixed point's own, for a mixed locus, one with no locus gDNA candidate, one dominated by
+    certain RNA and a sparse one."""
     p = _problem(name)
     gdna_prior, rna_prior = prior
     got = _native(p, mode=mode, gdna_prior=gdna_prior, rna_prior=rna_prior)

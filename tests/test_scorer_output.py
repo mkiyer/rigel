@@ -1,30 +1,32 @@
-"""Tests for Batch 4 Worktree 1: partition-scatter RSS reductions, pipeline buffer lifetimes, and candidate-weighted
-EM locus scheduling."""
+"""What the scorer hands the EM: its output across chunks and threads, the packed score and coverage columns, the
+loci's views of them, and the order the EM takes the loci in."""
 
 from __future__ import annotations
-
-import dataclasses
 
 import numpy as np
 import pandas as pd
 import pytest
+from _em_harness import dense, em_partition
 
 from rigel.annotate import AnnotationTable
 from rigel.config import BamScanConfig, EMConfig, PipelineConfig
 from rigel.estimator import AbundanceEstimator
 from rigel.locus import Locus, MultiLocus
-from rigel.locus_partition import partition_and_free
+from rigel.locus_partition import view_and_free
+from rigel._scoring_impl.testing import CANDIDATES_PER_TASK, ROWS_PER_TASK
 from rigel.native import (
     FRAG_AMBIG_OPP_STRAND,
     FRAG_AMBIG_SAME_STRAND,
     FRAG_MULTIMAPPER,
     FRAG_UNAMBIG,
     NativeFragmentScorer,
+    PackedCoverage,
+    PackedLikelihoods,
     StreamingScorer,
 )
 from rigel.pipeline import run_pipeline
 from rigel.routing import FragmentRouter
-from rigel.scored_fragments import LocusPartition, ScoredFragments
+from rigel.scored_fragments import ScoredFragments
 from rigel.sim import GDNAConfig, ReadSimConfig, Scenario
 from rigel.splice import SpliceType
 from rigel.stats import PipelineStats
@@ -42,7 +44,7 @@ def _make_native_scorer(n_transcripts: int = 4, *, oh_gate: bool = True) -> Nati
         clip_log_penalty=-1.0,
         fl_log_prob=None,
         gdna_fl_log_prob=None,
-        t_strand_arr=np.array([1, 1, -1, 1][:n_transcripts], dtype=np.int8),
+        t_strand_arr=np.resize(np.array([1, 1, -1, 1], dtype=np.int8), n_transcripts),
         t_length_arr=500 * one,
         exon_offsets=np.arange(n_transcripts + 1, dtype=np.int32),
         exon_starts=np.zeros(n_transcripts, dtype=np.int32),
@@ -160,6 +162,27 @@ def _scoring_slice(chunk, start, stop):
     return result
 
 
+def _scored(chunk, *, threads, cuts, annotations, n_transcripts=4):
+    """Everything the scorer hands over for ``chunk``, given to it in the pieces between ``cuts``."""
+    counts = np.full((n_transcripts, 6), 0.25)
+    scorer = _make_native_scorer(n_transcripts)
+    stream = StreamingScorer(scorer, counts, annotations, n_threads=threads)
+    for a, b in zip(cuts[:-1], cuts[1:], strict=True):
+        stream.score_chunk(_scoring_slice(chunk, a, b))
+    out = dict(stream.finish(), counts=counts)
+    return out | {name: dense(out[name]) for name in ("log_liks", "coverage_weights")}
+
+
+def _assert_same_output(actual, expected):
+    assert actual.keys() == expected.keys()
+    for name, values in expected.items():
+        if isinstance(values, np.ndarray):
+            assert actual[name].dtype == values.dtype
+            assert actual[name].tobytes() == values.tobytes(), name
+        else:
+            assert actual[name] == values, name
+
+
 @pytest.mark.parametrize("annotations", [False, True])
 def test_parallel_scoring_preserves_every_output_across_split_multimappers(annotations):
     # Each cut after row 5 separates the genic and intergenic hits of one
@@ -167,57 +190,79 @@ def test_parallel_scoring_preserves_every_output_across_split_multimappers(annot
     chunk = _repeated_scoring_chunk(17037)
     n = len(chunk["frag_id"])
     chunk["log_weight"] = np.linspace(-1, 0, n, dtype=np.float32)
-    scorer = _make_native_scorer()
-
-    def run(threads, cuts):
-        counts = np.full((4, 6), 0.25)
-        stream = StreamingScorer(scorer, counts, annotations, n_threads=threads)
-        for a, b in zip(cuts[:-1], cuts[1:], strict=True):
-            stream.score_chunk(_scoring_slice(chunk, a, b))
-        return dict(stream.finish(), counts=counts)
-
-    expected = run(1, [0, n])
+    expected = _scored(chunk, threads=1, cuts=[0, n], annotations=annotations)
     assert expected["n_em_multimapper"] == 17037
     assert expected["n_deterministic"] == 17037
     for threads in (2, 3, 8):
-        actual = run(threads, [0, 6, 8226, 32766, n - 4, n - 4, n])
-        assert actual.keys() == expected.keys()
-        for name, values in expected.items():
-            if isinstance(values, np.ndarray):
-                assert actual[name].dtype == values.dtype
-                assert actual[name].tobytes() == values.tobytes(), name
-            else:
-                assert actual[name] == values, name
+        cuts = [0, 6, 8226, 32766, n - 4, n - 4, n]
+        actual = _scored(chunk, threads=threads, cuts=cuts, annotations=annotations)
+        _assert_same_output(actual, expected)
 
 
-@pytest.mark.parametrize("threads", [1, 4])
-def test_packed_likelihoods_restore_original_bits_after_repeated_slices(threads):
-    from rigel.native import PackedLikelihoods, build_partition_offsets, scatter_likelihoods
+def test_parallel_scoring_cuts_rows_of_many_candidates_between_fragments():
+    """A repeat's rows fill a task with candidates long before they fill it with rows, so a task ends by its candidates:
+    between two fragments, never inside a multimapper, and past the limit only for a fragment that alone exceeds it."""
+    rng = np.random.default_rng(4)
+    n_t, n = 24, ROWS_PER_TASK + 4000
+    assert n_t * ROWS_PER_TASK > 2 * CANDIDATES_PER_TASK
+    # multimappers of up to 40 hits, and one whose hits alone pass a task's limit
+    hits = rng.integers(1, 40, n)
+    hits[20] = CANDIDATES_PER_TASK // n_t + 50
+    frag_id = np.repeat(np.arange(n), hits)[:n].astype(np.int64)
+    multi = np.bincount(frag_id)[frag_id] > 1
+    chunk = {
+        "t_offsets": (n_t * np.arange(n + 1)).astype(np.int32),
+        "t_indices": np.tile(np.arange(n_t, dtype=np.int32), n),
+        "frag_lengths": rng.integers(150, 400, n * n_t).astype(np.int32),
+        "exon_bp": np.full(n * n_t, 100, np.uint16),
+        "junction_mismatches": np.zeros(n * n_t, np.uint16),
+        "splice_type": np.full(n, int(SpliceType.UNSPLICED), np.uint8),
+        "align_strand": rng.integers(1, 3, n).astype(np.uint8),
+        "fragment_classes": np.where(multi, FRAG_MULTIMAPPER, FRAG_AMBIG_OPP_STRAND).astype(
+            np.uint8
+        ),
+        "frag_id": frag_id,
+        "read_length": np.full(n, 100, np.uint16),
+        "genomic_footprint": np.full(n, 200, np.int32),
+        "genomic_start": rng.integers(0, 300, n).astype(np.int32),
+        "nm": rng.integers(0, 3, n).astype(np.uint16),
+        "clip": np.zeros(n, np.uint16),
+        "log_weight": np.linspace(-1, 0, n, dtype=np.float32),
+    }
+    kw = dict(cuts=[0, n], annotations=True, n_transcripts=n_t)
+    expected = _scored(chunk, threads=1, **kw)
+    assert expected["n_em_multimapper"] == np.unique(frag_id[multi]).size
+    for threads in (2, 5):
+        _assert_same_output(_scored(chunk, threads=threads, **kw), expected)
 
-    chunk = _repeated_scoring_chunk(17003)
-    chunk["log_weight"] = np.linspace(-0.7, 0.0, len(chunk["frag_id"]), dtype=np.float32)
-    n = len(chunk["frag_id"])
-    scorer = _make_native_scorer()
 
-    def score(pack):
-        stream = StreamingScorer(scorer, np.zeros((4, 6)), n_threads=threads, pack_likelihoods=pack)
-        # Split a multimapper across chunks and leave the last group open.
-        cuts = (0, 6, 6, 12913, n - 1, n)
-        for start, end in zip(cuts[:-1], cuts[1:], strict=True):
-            stream.score_chunk(_scoring_slice(chunk, start, end))
-        return stream.finish()
+def _runs(rng, n):
+    """Values in runs of a few to a few hundred, with every float a score can be: both zeros, infinities, a NaN."""
+    ends = np.cumsum(rng.geometric(1 / 40, n))
+    values = np.append(rng.normal(-3, 2, n), [0.0, -0.0, 0.0, np.inf, -np.inf, np.nan])
+    return values.astype(np.float32)[rng.permutation(len(values))][np.searchsorted(ends, range(n))]
 
-    dense = score(False)
-    result = score(True)
-    scores = dense["log_liks"]
-    packed = result["log_liks"]
-    assert isinstance(packed, PackedLikelihoods)
-    assert len(packed) == len(scores)
-    assert packed.all_finite() == np.isfinite(scores).all()
-    for indices in ([], [0, 65, -len(scores), 64, 63, 63, -1]):
-        selected = np.array(indices, dtype=np.int64)
-        np.testing.assert_array_equal(packed.take(selected), scores.take(selected), strict=True)
-    for bad in (len(scores), -len(scores) - 1, np.iinfo(np.int64).min, np.iinfo(np.int64).max):
+
+def _plateau(rng, n):
+    """Coverage weights: one but for exceptions, alone and in stretches, some the next float to one."""
+    values = np.where(rng.random(n) < 0.97, 1.0, rng.uniform(1, 9, n)).astype(np.float32)
+    values[n // 3 : n // 3 + 200] = np.nextafter(np.float32(1), np.float32(2))
+    return values
+
+
+@pytest.mark.parametrize("column, make", [(PackedLikelihoods, _runs), (PackedCoverage, _plateau)])
+@pytest.mark.parametrize("n", [1, 63, 64, 65, 20_000])
+def test_a_packed_column_restores_every_bit(column, make, n):
+    values = make(np.random.default_rng(n), n)
+    packed = column(values)
+    assert len(packed) == n
+    assert dense(packed).tobytes() == values.tobytes()
+    if n == 20_000:
+        assert packed.nbytes < values.nbytes // 2
+    chosen = np.array([0, -n, n - 1, n // 2, n // 2, -1], dtype=np.int64)
+    assert packed.take(chosen).tobytes() == values.take(chosen).tobytes()
+    assert packed.take(np.array([], dtype=np.int64)).shape == (0,)
+    for bad in (n, -n - 1, np.iinfo(np.int64).min, np.iinfo(np.int64).max):
         with pytest.raises(IndexError):
             packed.take(np.array([0, bad], dtype=np.int64))
     with pytest.raises(TypeError):
@@ -225,232 +270,110 @@ def test_packed_likelihoods_restore_original_bits_after_repeated_slices(threads)
     unaligned = np.ndarray(1, dtype=np.int64, buffer=bytearray(9), offset=1)
     with pytest.raises(ValueError, match="unaligned"):
         packed.take(unaligned)
-    np.testing.assert_array_equal(result["offsets"], dense["offsets"])
-    # A copy can begin in the middle of a run. Reorder overlapping slices
-    # a second time, without retaining the original storage.
-    boundaries = np.array([0, 1, 1, 63, 64, 65, 513, len(scores)], dtype=np.int64)
-    first = [np.array([3, 0, 6, 5, 2, 5, 3, 1], dtype=np.int32)]
-    mid = build_partition_offsets(boundaries, first, 1)
-    (copy,) = scatter_likelihoods(packed, boundaries, first, mid, 1, threads, keep_packed=True)
-    raw = np.concatenate([scores[boundaries[i] : boundaries[i + 1]] for i in first[0]])
-    del result, packed
-    more = [np.arange(len(first[0]) - 1, -1, -1, dtype=np.int64)]
-    dest = build_partition_offsets(mid[0], more, 1)
-    (actual,) = scatter_likelihoods(copy, mid[0], more, dest, 1, threads)
-    expected = np.concatenate([raw[mid[0][i] : mid[0][i + 1]] for i in more[0]])
-    assert actual.dtype == expected.dtype == np.float32
-    assert actual.tobytes() == expected.tobytes()
 
 
-@pytest.mark.parametrize("threads", [1, 4])
-def test_packed_coverage_preserves_weights_across_scoring_chunks_and_partition_order(threads):
-    from rigel.native import PackedCoverage, build_partition_offsets, scatter_coverage
-
-    # The final multimapper is closed by finish(). Some internal groups
-    # straddle chunk boundaries and the empty chunk closes none of them.
-    chunk = _repeated_scoring_chunk(17037)
-    chunk["frag_lengths"][:] = 80
-    chunk["genomic_start"][:] = 160
-    chunk["genomic_start"][::7] = 9
-    n = len(chunk["frag_id"]) - 3
-    scorer = _make_native_scorer()
-
-    def run(pack):
-        stream = StreamingScorer(scorer, np.zeros((4, 6)), n_threads=threads, pack_coverage=pack)
-        cuts = (0, 6, 6, 513, n - 1, n)
-        for start, end in zip(cuts[:-1], cuts[1:], strict=True):
-            stream.score_chunk(_scoring_slice(chunk, start, end))
-        return stream.finish()
-
-    original = run(False)
-    compact = run(True)
-    expected = original["coverage_weights"]
-    packed = compact["coverage_weights"]
-    assert isinstance(packed, PackedCoverage)
-    assert len(packed) == expected.size
-    assert expected.min() == 1.0 < expected.max()
-    assert packed.nbytes < expected.nbytes // 2
-    offsets = original["offsets"]
-    np.testing.assert_array_equal(offsets, compact["offsets"])
-
-    ids = np.arange(offsets.size - 1, dtype=np.int32)
-    units = [ids[::2].copy(), ids[1::2][::-1].astype(np.int64)]
-    target = build_partition_offsets(offsets, units, 2)
-    actual = scatter_coverage(packed, offsets, units, target, 2, threads)
-    for rows, got in zip(units, actual, strict=True):
-        want = np.concatenate([expected[offsets[i] : offsets[i + 1]] for i in rows])
-        np.testing.assert_array_equal(got, want, strict=True)
-
-
-def test_packed_coverage_copy_starts_and_ends_inside_groups():
-    from rigel.native import build_partition_offsets, scatter_coverage
-
-    chunk = _repeated_scoring_chunk(120)
-    chunk["frag_lengths"][:] = 80
-    chunk["genomic_start"][::5] = 160
-    scorer = _make_native_scorer()
-    results = []
-    for pack in (False, True):
-        stream = StreamingScorer(scorer, np.zeros((4, 6)), pack_coverage=pack)
-        stream.score_chunk(chunk)
-        results.append(stream.finish()["coverage_weights"])
-    dense, packed = results
-    assert dense.size > 257 and len(packed) == dense.size
-    assert np.any(dense > 1.0) and np.any(dense == 1.0)
-    # Include empty rows, a multi-word slice and an incomplete last word.
-    offsets = np.array([0, 1, 63, 63, 64, 65, 257, dense.size], dtype=np.int64)
-    units = [np.array([6, 0, 4, 2, 5, 1, 3, 5, 6], dtype=np.int32)]
-    target = build_partition_offsets(offsets, units, 1)
-    (actual,) = scatter_coverage(packed, offsets, units, target, 1)
-    want = np.concatenate([dense[offsets[i] : offsets[i + 1]] for i in units[0]])
-    np.testing.assert_array_equal(actual, want, strict=True)
-    (repacked,) = scatter_coverage(packed, offsets, units, target, 1, keep_packed=True)
-    assert len(repacked) == want.size
-    # Request the last row first. Its first exception may belong to a word
-    # containing the end of the preceding row.
-    reverse = [np.arange(len(units[0]) - 1, -1, -1, dtype=np.int64)]
-    back = build_partition_offsets(target[0], reverse, 1)
-    (reversed_rows,) = scatter_coverage(repacked, target[0], reverse, back, 1)
-    expected = np.concatenate([dense[offsets[i] : offsets[i + 1]] for i in units[0][::-1]])
-    np.testing.assert_array_equal(reversed_rows, expected, strict=True)
-    invalid = offsets.copy()
-    invalid[-1] += 1
-    with pytest.raises(ValueError, match="out of bounds"):
-        scatter_coverage(packed, invalid, units, target, 1, keep_packed=True)
-    target[0][-1] -= 1
-    with pytest.raises(ValueError, match="disagree"):
-        scatter_coverage(packed, offsets, units, target, 1)
-
-
-def test_packed_coverage_accepts_no_candidates():
-    from rigel.native import scatter_coverage
-
-    stream = StreamingScorer(_make_native_scorer(), np.zeros((4, 6)), pack_coverage=True)
-    packed = stream.finish()["coverage_weights"]
-    assert len(packed) == packed.nbytes == 0
-    offsets = np.zeros(2, dtype=np.int64)
-    units = [np.array([0], dtype=np.int64)]
-    (got,) = scatter_coverage(packed, offsets, units, [offsets], 1)
-    np.testing.assert_array_equal(got, np.empty(0, dtype=np.float32), strict=True)
-
-    (empty,) = scatter_coverage(packed, offsets, units, [offsets], 1, keep_packed=True)
-    assert len(empty) == empty.nbytes == 0
+def test_a_scorer_that_saw_no_fragment_hands_over_empty_columns():
+    out = StreamingScorer(_make_native_scorer(), np.zeros((4, 6))).finish()
+    for name, column in (("log_liks", PackedLikelihoods), ("coverage_weights", PackedCoverage)):
+        assert isinstance(out[name], column)
+        assert len(out[name]) == out[name].nbytes == 0
 
 
 @pytest.mark.parametrize("mode", ["map", "vbem"])
 @pytest.mark.parametrize("assignment", ["fractional", "sample"])
-@pytest.mark.parametrize("score_width", [None, 2, 64, 129])
-def test_packed_columns_match_dense_for_tied_rows(mode, assignment, score_width):
-    from _em_harness import _make_locus_em_data
-    from rigel.native import PackedCoverage, PackedLikelihoods
+@pytest.mark.parametrize("width", [2, 64, 129])
+def test_a_row_reads_the_same_wherever_it_starts_in_a_word(mode, assignment, width):
+    """A packed column keeps 64 candidates' flags to a word, so where a unit's row starts decides which words the EM's
+    sort, warm start and posteriors read it from. The same units laid out in another order, behind another locus's
+    rows of odd length, must give the same answer to the last bit. The units tie in likelihood by the dozen, so the
+    order they sort in also reads their coverage and then their count columns."""
+    rng = np.random.default_rng(width)
+    n = 193 if width == 2 else 96
+    scores = np.repeat(rng.normal(-1, 0.3, (8, 1)), width, axis=1)
+    scores[2:, width // 2 :] -= 0.5
+    scores[4:, width - 1] -= 0.25
+    scores = scores.astype(np.float32)[rng.integers(0, 8, n)]
+    coverage = np.stack([_plateau(rng, width + 600)[:width] for _ in range(6)])
+    coverage[0] = 1.0
+    coverage = coverage[rng.integers(0, 6, n)]
+    columns = rng.integers(0, 6, (n, width), dtype=np.uint8)
 
-    # First use identical likelihoods so only coverage breaks the sorting
-    # ties. Also exercise runs of equal scores interrupted by mismatches.
-    # Width 64 aligns rows with words, with both explicit and implicit
-    # coverage values in each. At width 129, each row crosses two word boundaries and starts
-    # one bit later than its predecessor. All coverage weights equal one.
-    use_scores = score_width is not None
-    width = score_width or 2
-    repeats = 193 if width == 2 else width * 32
-    chunk = _repeated_scoring_chunk(repeats)
-    chunk["frag_lengths"][:] = 80
-    chunk["genomic_start"][:] = 160
-    if width == 2:
-        chunk["genomic_start"].reshape(repeats, -1)[:, 2] = np.arange(repeats) % 80
-    elif width == 64:
-        chunk["genomic_start"][::7] = 9
-
-    if use_scores:
-        chunk["t_indices"][chunk["t_indices"] == 2] = 3  # all candidates on the same strand
-        chunk["junction_mismatches"][::167] = 1
-
-    def partition(pack):
-        stream = StreamingScorer(
-            _make_native_scorer(),
-            np.zeros((4, 6)),
-            pack_coverage=pack,
-            pack_likelihoods=pack and use_scores,
+    def solve(order, lead):
+        """The units stored in ``order`` after ``lead`` rows of one candidate that belong to the other locus."""
+        rows = lead + width * np.arange(n + 1)
+        whole = em_partition(
+            np.concatenate([np.arange(lead), rows]).astype(np.int64),
+            np.concatenate([np.full(lead, width), np.tile(np.arange(width), n)]).astype(np.int32),
+            np.concatenate([np.linspace(-9, -8, lead, dtype=np.float32), scores[order].ravel()]),
+            np.concatenate([np.full(lead, 2.5, np.float32), coverage[order].ravel()]),
+            np.concatenate([np.zeros(lead, np.uint8), columns[order].ravel()]),
+            np.ones(lead + n, np.uint8),
+            np.full(lead + n, -np.inf, np.float32),
+            np.full(lead + n, -np.inf, np.float32),
         )
-        stream.score_chunk(chunk)
-        scored = stream.finish()
-        weights = scored["coverage_weights"]
-        data, loci, _ = _make_locus_em_data([range(width)] * (len(weights) // width))
-        data.coverage_weights = weights
-        if use_scores:
-            data.log_liks = scored["log_liks"]
-            # Alternate the last label to break otherwise exact ties.
-            data.count_cols[width - 1 :: 2 * width] = 1
-        loci[0].unit_indices[:] = np.random.default_rng(37).permutation(data.n_units)
-        part = partition_and_free(data, loci)[0]
-        assert data.coverage_weights is None
-        assert isinstance(part.coverage_weights, PackedCoverage if pack else np.ndarray)
-        assert isinstance(part.log_liks, PackedLikelihoods if pack and use_scores else np.ndarray)
-        return part
-
-    def solve(part, consume):
-        config = EMConfig(mode=mode, assignment_mode=assignment, n_threads=3, seed=17, iterations=5)
-        est = AbundanceEstimator(width, em_config=config)
+        whole.unit_indices = (lead + np.argsort(order)).astype(np.int32)  # the units' own order
+        whole.n_units, whole.n_candidates = n, n * width
+        est = AbundanceEstimator(
+            width + 1,
+            em_config=EMConfig(
+                mode=mode, assignment_mode=assignment, n_threads=3, seed=17, iterations=5
+            ),
+        )
         result = est.run_batch_locus_em_partitioned(
-            [part],
+            [whole],
             [np.arange(width, dtype=np.int32)],
             np.zeros(1),
             emit_assignments=True,
             emit_class_mass=True,
-            consume_coverage=consume,
-            unit_group=(np.arange(part.n_units) % 2).astype(np.uint8)
-            if assignment == "fractional"
-            else None,
         )
-        assert (part.coverage_weights is None) == consume
         return est.em_counts, *result
 
-    dense, packed = partition(False), partition(True)
-    assert packed.coverage_weights.nbytes < dense.coverage_weights.nbytes // 2
-    expected = solve(dense, False)
-    if width == 64:
-        rows = dense.coverage_weights.reshape(-1, width)
-        assert (rows.min(axis=1) == 1).all() and (rows.max(axis=1) > 1).all()
-    if width == 129:
-        assert np.all(dense.coverage_weights == 1)
-        assert np.unique(dense.log_liks.reshape(-1, width), axis=0).shape[0] > 64
-    if use_scores:
-        assert np.unique(dense.log_liks).size > 1
-        assert packed.log_liks.nbytes < dense.log_liks.nbytes
-    elif mode == "map" and assignment == "fractional":
-        rows = dense.coverage_weights.reshape(-1, 2).astype(np.float64)
-        votes = (rows / rows.sum(axis=1, keepdims=True)).sum(axis=0)
-        assert votes[0] > votes[1]
-        np.testing.assert_allclose(expected[0].sum(axis=1), votes, rtol=1e-12)
-
-    def check(consume):
-        for actual, want in zip(solve(packed, consume), expected, strict=True):
-            np.testing.assert_array_equal(actual, want, strict=True)
-
-    check(False)
-    check(True)
-    if use_scores:
-        # Likelihoods can also be compact when coverage is dense.
-        packed.coverage_weights = dense.coverage_weights
-        check(True)
+    expected = solve(np.arange(n), 0)
+    assert expected[0].sum() == pytest.approx(n, rel=1e-12)
+    for lead in (1, 37, 63, 64):
+        for got, want in zip(solve(rng.permutation(n), lead), expected, strict=True):
+            np.testing.assert_array_equal(got, want, strict=True)
 
 
-@pytest.mark.parametrize("column", ["log_liks", "coverage_weights"])
-def test_packed_length_is_checked_before_a_one_shot_transfer(column):
+def test_the_first_vote_reads_the_packed_coverage():
+    """Two transcripts no likelihood separates, and one EM step from the coverage-weighted start under MAP without a
+    prior: each unit is shared by its two weights alone, whatever word they lie in."""
+    rng = np.random.default_rng(3)
+    n = 400
+    weights = np.stack([_plateau(rng, n), np.ones(n, np.float32)], axis=1)
+    weights[::7] = rng.uniform(1, 4, (len(weights[::7]), 2))
+    part = em_partition(
+        np.arange(0, 2 * n + 1, 2, dtype=np.int64),
+        np.tile(np.array([0, 1], np.int32), n),
+        np.zeros(2 * n),
+        weights.ravel(),
+        np.zeros(2 * n, np.uint8),
+        np.ones(n, np.uint8),
+        np.full(n, -np.inf, np.float32),
+        np.full(n, -np.inf, np.float32),
+    )
+    est = AbundanceEstimator(
+        2,
+        em_config=EMConfig(mode="map", assignment_mode="fractional", n_threads=1, iterations=5),
+    )
+    est.run_batch_locus_em_partitioned([part], [np.array([0, 1], np.int32)], np.zeros(1))
+    votes = (weights / weights.sum(axis=1, keepdims=True, dtype=np.float64)).sum(axis=0)
+    assert votes[0] > votes[1]
+    np.testing.assert_allclose(est.em_counts.sum(axis=1), votes, rtol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "name, column", [("log_liks", PackedLikelihoods), ("coverage_weights", PackedCoverage)]
+)
+def test_a_packed_columns_length_is_checked(name, column):
     from _em_harness import _make_locus_em_data
 
     data, loci, prior = _make_locus_em_data([[0]])
-    part = partition_and_free(data, loci)[0]
-    stream = StreamingScorer(
-        _make_native_scorer(), np.zeros((4, 6)), pack_coverage=True, pack_likelihoods=True
-    )
-    empty = stream.finish()[column]
-    setattr(part, column, empty)
+    part = view_and_free(data, loci)[0]
+    setattr(part, name, column(np.empty(0, np.float32)))
     estimator = AbundanceEstimator(1, em_config=EMConfig(n_threads=1))
     with pytest.raises(ValueError, match="candidate array"):
-        estimator.run_batch_locus_em_partitioned(
-            [part], [loci[0].transcript_indices], prior, consume_coverage=True
-        )
-    assert getattr(part, column) is empty and part.coverage_weights is not None
+        estimator.run_batch_locus_em_partitioned([part], [loci[0].transcript_indices], prior)
     assert not estimator.em_counts.any()
 
 
@@ -470,20 +393,6 @@ def test_scorer_refuses_negative_thread_count():
         StreamingScorer(_make_native_scorer(), np.zeros((4, 6)), n_threads=-1)
 
 
-def test_scored_fragments_and_locus_partition_drop_splice_type():
-    sf_fields = {f.name for f in dataclasses.fields(ScoredFragments)}
-    lp_fields = {f.name for f in dataclasses.fields(LocusPartition)}
-    assert "splice_type" not in sf_fields
-    assert "splice_type" not in lp_fields
-
-    scorer = _make_native_scorer()
-    unambig = np.zeros((4, 6), dtype=np.float64)
-    ss = StreamingScorer(scorer, unambig)
-    ss.score_chunk(_mixed_scoring_chunk())
-    out = ss.finish()
-    assert "splice_types" not in out
-
-
 def test_streaming_scorer_emit_annotations_false_skips_annotation_arrays_and_keeps_exact_csr():
     scorer = _make_native_scorer()
     chunk = _mixed_scoring_chunk()
@@ -492,11 +401,13 @@ def test_streaming_scorer_emit_annotations_false_skips_annotation_arrays_and_kee
     s_with = StreamingScorer(scorer, ua_with, emit_annotations=True)
     s_with.score_chunk(chunk)
     out_with = s_with.finish()
+    out_with |= {name: dense(out_with[name]) for name in ("log_liks", "coverage_weights")}
 
     ua_without = np.zeros((4, 6), dtype=np.float64)
     s_without = StreamingScorer(scorer, ua_without, emit_annotations=False)
     s_without.score_chunk(chunk)
     out_without = s_without.finish()
+    out_without |= {name: dense(out_without[name]) for name in ("log_liks", "coverage_weights")}
 
     # Non-vacuity: every outcome actually fired in the fixture
     assert out_with["n_deterministic"] == 1
@@ -589,77 +500,54 @@ def test_streaming_scorer_finish_preserves_contents_across_vector_growth():
     assert out["n_em_unambig"] == n_rows
 
 
-def test_partition_and_free_skips_none_annotation_arrays_and_scatters_present_ones():
-    def _build_em(with_annotations: bool) -> ScoredFragments:
-        return ScoredFragments(
-            offsets=np.array([0, 1, 3, 4], dtype=np.int64),
-            t_indices=np.array([0, 1, 2, 0], dtype=np.int32),
-            log_liks=np.array([-1.0, -2.0, -3.0, -0.5], dtype=np.float32),
-            count_cols=np.array([0, 2, 2, 1], dtype=np.uint8),
-            coverage_weights=np.array([1.0, 1.2, 1.3, 1.1], dtype=np.float32),
-            gdna_excluded=np.array([False, True, False], dtype=np.bool_),
-            gdna_log_liks=np.array([-4.0, -np.inf, -5.0], dtype=np.float32),
-            intergenic_log_liks=np.array([-np.inf, -np.inf, -6.0], dtype=np.float32),
-            frag_ids=np.array([100, 200, 300], dtype=np.int64) if with_annotations else None,
-            frag_class=np.array([0, 1, 3], dtype=np.int8) if with_annotations else None,
-            n_units=3,
-            n_candidates=4,
-        )
-
+@pytest.mark.parametrize("annotations", [False, True])
+def test_a_locus_view_names_its_own_units_and_shares_every_array(annotations):
+    arrays = dict(
+        offsets=np.array([0, 1, 3, 4, 5, 6], dtype=np.int64),
+        t_indices=np.array([0, 1, 2, 0, 0, 0], dtype=np.int32),
+        log_liks=PackedLikelihoods(
+            np.array([-1.0, -2.0, -3.0, -0.5, -0.7, -0.9], dtype=np.float32)
+        ),
+        count_cols=np.array([0, 2, 2, 1, 1, 1], dtype=np.uint8),
+        coverage_weights=PackedCoverage(np.array([1.0, 1.2, 1.3, 1.1, 1.4, 1.5], dtype=np.float32)),
+        # the fourth unit's one gDNA place is intergenic: gDNA is not excluded, and none of it is the locus's. The last
+        # lies where gDNA could be and is known to be RNA
+        gdna_log_liks=np.array([-4.0, -np.inf, -5.0, -np.inf, -4.5], dtype=np.float32),
+        intergenic_log_liks=np.array([-np.inf, -np.inf, -6.0, -6.0, -np.inf], dtype=np.float32),
+    )
+    em_data = ScoredFragments(
+        **arrays,
+        gdna_excluded=np.array([False, True, False, False, True]),
+        frag_ids=np.array([100, 200, 300, 400, 500], dtype=np.int64) if annotations else None,
+        frag_class=np.array([0, 1, 3, 3, 0], dtype=np.int8) if annotations else None,
+        n_units=5,
+        n_candidates=6,
+    )
     loci = [
         MultiLocus(
-            multi_locus_id=0,
-            transcript_indices=np.array([0], dtype=np.int32),
-            unit_indices=np.array([2, 0], dtype=np.int32),
+            multi_locus_id=i,
+            transcript_indices=np.array(transcripts, dtype=np.int32),
+            unit_indices=np.array(units, dtype=np.int32),
             span_bp=1000,
-            loci=(Locus("chr1", 0, 0, 1000),),
-        ),
-        MultiLocus(
-            multi_locus_id=1,
-            transcript_indices=np.array([1, 2], dtype=np.int32),
-            unit_indices=np.array([1], dtype=np.int32),
-            span_bp=1000,
-            loci=(Locus("chr1", 0, 2000, 3000),),
-        ),
+            loci=(Locus("chr1", 0, 2000 * i, 2000 * i + 1000),),
+        )
+        for i, (transcripts, units) in enumerate([([0], [2, 0, 3, 4]), ([1, 2], [1])])
     ]
-
-    em_none = _build_em(with_annotations=False)
-    parts_none = partition_and_free(em_none, loci)
-    for li in (0, 1):
-        assert parts_none[li].frag_ids is None
-        assert parts_none[li].frag_class is None
-
-    em_ann = _build_em(with_annotations=True)
-    parts_ann = partition_and_free(em_ann, loci)
-    assert em_ann.frag_ids is None
-    assert em_ann.frag_class is None
-    np.testing.assert_array_equal(parts_ann[0].frag_ids, np.array([300, 100], dtype=np.int64))
-    np.testing.assert_array_equal(
-        parts_ann[0].frag_class.view(np.int8), np.array([3, 0], dtype=np.int8)
-    )
-    np.testing.assert_array_equal(parts_ann[1].frag_ids, np.array([200], dtype=np.int64))
-    np.testing.assert_array_equal(
-        parts_ann[1].frag_class.view(np.int8), np.array([1], dtype=np.int8)
-    )
-
-    # Every non-annotation array is bit-identical between the two partitions
-    for li in (0, 1):
-        for attr in (
-            "offsets",
-            "t_indices",
-            "log_liks",
-            "count_cols",
-            "coverage_weights",
-            "gdna_excluded",
-            "gdna_log_liks",
-            "intergenic_log_liks",
-        ):
-            np.testing.assert_array_equal(
-                getattr(parts_none[li], attr),
-                getattr(parts_ann[li], attr),
-                err_msg=f"locus {li} {attr}",
-            )
-        assert set(parts_none[li].gdna_excluded.tolist()) <= {0, 1}
+    views = view_and_free(em_data, loci)
+    assert em_data.offsets is em_data.log_liks is em_data.frag_ids is None  # released
+    assert [(v.n_units, v.n_candidates, v.n_gdna_eligible) for v in views.values()] == [
+        (4, 4, 2),
+        (1, 2, 0),
+    ]
+    for i, view in views.items():
+        assert view.unit_indices is loci[i].unit_indices
+        assert all(getattr(view, name) is array for name, array in arrays.items())
+        assert view.gdna_excluded.tolist() == [0, 1, 0, 0, 1]
+        assert view.gdna_excluded.dtype == np.uint8
+    ids = [None if v.frag_ids is None else v.frag_ids.tolist() for v in views.values()]
+    classes = [None if v.frag_class is None else v.frag_class.tolist() for v in views.values()]
+    assert ids == ([[300, 100, 400, 500], [200]] if annotations else [None, None])
+    assert classes == ([[3, 0, 3, 0], [1]] if annotations else [None, None])
 
 
 def test_gdna_excluded_zero_copy_bool_view_from_router():
@@ -720,8 +608,8 @@ def test_pipeline_with_and_without_annotated_bam_are_bit_identical(
     tmp_path, assignment_mode, monkeypatch
 ):
     """End-to-end run_pipeline without annotated BAM produces bit-identical counts and stats to a run
-    with annotated BAM, and releases frag_ids/frag_class before partition_and_free."""
-    sc = Scenario("batch4_ann_parity", genome_length=8000, seed=31, work_dir=tmp_path / "sim")
+    with annotated BAM, and releases frag_ids/frag_class before the loci are partitioned."""
+    sc = Scenario("annotation_parity", genome_length=8000, seed=31, work_dir=tmp_path / "sim")
     sc.add_gene(
         "g1",
         "+",
@@ -755,14 +643,13 @@ def test_pipeline_with_and_without_annotated_bam_are_bit_identical(
         seen_inputs: list[tuple[bool, bool]] = []
         import rigel.locus_partition as lp_mod
 
-        real_partition = lp_mod.partition_and_free
+        real_partition = lp_mod.view_and_free
 
-        def _spy_partition(em_data, multi_loci, *, n_threads):
-            assert n_threads == 2
+        def _spy_partition(em_data, multi_loci):
             seen_inputs.append((em_data.frag_ids is None, em_data.frag_class is None))
-            return real_partition(em_data, multi_loci, n_threads=n_threads)
+            return real_partition(em_data, multi_loci)
 
-        monkeypatch.setattr(lp_mod, "partition_and_free", _spy_partition)
+        monkeypatch.setattr(lp_mod, "view_and_free", _spy_partition)
 
         cfg_plain = PipelineConfig(
             em=EMConfig(seed=31, n_threads=2, assignment_mode=assignment_mode),
@@ -831,10 +718,7 @@ def test_schedule_loci_weights_by_n_candidates_and_is_thread_count_invariant():
     t_idx0 = np.arange(n_t0, dtype=np.int32)
     t_idx1 = np.arange(n_t0, n_total_t, dtype=np.int32)
 
-    p0 = LocusPartition(
-        locus_id=0,
-        n_units=n_u0,
-        n_candidates=n_u0,
+    p0 = em_partition(
         offsets=np.arange(n_u0 + 1, dtype=np.int64),
         t_indices=np.arange(n_u0, dtype=np.int32),
         log_liks=np.zeros(n_u0, dtype=np.float32),
@@ -847,10 +731,7 @@ def test_schedule_loci_weights_by_n_candidates_and_is_thread_count_invariant():
 
     rng = np.random.default_rng(123)
     ll1 = rng.normal(0.0, 0.5, size=n_u1 * n_t1).astype(np.float32)
-    p1 = LocusPartition(
-        locus_id=1,
-        n_units=n_u1,
-        n_candidates=n_u1 * n_t1,
+    p1 = em_partition(
         offsets=np.arange(0, (n_u1 + 1) * n_t1, n_t1, dtype=np.int64),
         t_indices=np.tile(t_idx1, n_u1).astype(np.int32),
         log_liks=ll1,
@@ -905,10 +786,7 @@ def test_schedule_loci_gives_gdna_only_locus_unit_work():
     """A locus with n_candidates == 0 and n_units > 0 (gDNA-only units) gets positive work = n_units
     and is promoted to mega-locus when it dominates under n_threads=2."""
     # Locus 0: 10 units with 1 RNA candidate each -> work = max(10, 10) = 10
-    p0 = LocusPartition(
-        locus_id=0,
-        n_units=10,
-        n_candidates=10,
+    p0 = em_partition(
         offsets=np.arange(11, dtype=np.int64),
         t_indices=np.zeros(10, dtype=np.int32),
         log_liks=np.zeros(10, dtype=np.float32),
@@ -919,10 +797,7 @@ def test_schedule_loci_gives_gdna_only_locus_unit_work():
         intergenic_log_liks=np.full(10, -np.inf, dtype=np.float32),
     )
     # Locus 1: 50 gDNA-only units (0 RNA candidates) -> work = max(0, 50) = 50
-    p1 = LocusPartition(
-        locus_id=1,
-        n_units=50,
-        n_candidates=0,
+    p1 = em_partition(
         offsets=np.zeros(51, dtype=np.int64),
         t_indices=np.empty(0, dtype=np.int32),
         log_liks=np.empty(0, dtype=np.float32),

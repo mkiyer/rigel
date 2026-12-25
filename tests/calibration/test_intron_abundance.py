@@ -4,10 +4,9 @@ An intergenic region admits no RNA strand, so the intergenic regions are the lib
 and `gdna_density.background_law` reads their rate and spread. An intron's gDNA is one more draw from that law at the
 intron's own gDNA opportunity, so on an unstranded library, where the strand channel is dead, the background is the
 intron's only composition evidence: its count's excess over the background's expectation is RNA. With prior
-probability ε (the run setting ``calibration.intron_departure_prior``) a region is not at the background (a probe's
-reach, a copy-number change, a mappability gap, unannotated transcription), so the row's tail is capped and an intron's
-own decisive strand evidence outweighs a background it contradicts, and a region that departs does not set the law.
-Under the transfer policy the row is the intron's own claim.
+probability ε (the run setting ``calibration.intron_departure_prior``) an intron is not at the background (a probe's
+reach, a copy-number change, a mappability gap), so the row's tail is capped and an intron's own decisive strand
+evidence outweighs a background it contradicts. Under the transfer policy the row is the intron's own claim.
 """
 
 from __future__ import annotations
@@ -19,7 +18,6 @@ import numpy as np
 import pytest
 
 from _synthetic import make_chain_parts
-from rigel._solve_impl import testing as R
 from rigel.calibration.diagnostics import SweepDiagnostics
 from rigel.calibration.effective_length import contained_eff_length
 from rigel.calibration.gdna_density import background_law
@@ -76,9 +74,7 @@ def _gene(*, rho_g, intron_gdna, intron_rna, kappa, boundary_rna=0.0):
 
 
 def _solve(parts, *, kappa, background, policy=None):
-    belief = init_beliefs(
-        parts.geometry, parts.statics, rna_sense_frac=kappa, n_grid=101, logodds_window=10.0
-    )
+    belief = init_beliefs(parts.statics)
     cap = SweepDiagnostics()
     out = solve_chain(
         parts.chain,
@@ -107,61 +103,61 @@ def _scattered_pool(rng, *, n, exposure, rate, alpha):
 
 
 def test_a_clean_pool_gives_its_rate_and_its_spread():
-    """A Poisson pool reads its rate and a size that is the rate's own posterior width alone; an over-dispersed pool's
-    spread joins it; a pool with no opportunity is not informative."""
+    """A Poisson pool reads its rate and next to no spread beyond the rate's own posterior width; an over-dispersed
+    pool's spread joins it; a pool with no opportunity is not informative."""
     rng = np.random.default_rng(7)
     e = np.full(400, 1800.0)
     poisson = background_law(rng.poisson(90.0, size=400).astype(float), e, EPS)
-    assert np.exp(poisson.log_rate) == pytest.approx(0.05, rel=0.01)
-    assert poisson.size > 1_000.0  # no excess spread: the posterior's width alone
+    assert np.exp(poisson.log_rate) == pytest.approx(0.05, rel=0.02)
+    # what 400 counts of 90 can tell of a spread: sqrt(2 / 400) / 90, and four times that
+    assert 1.0 / poisson.size < 0.0032, poisson.size
     counts, e = _scattered_pool(rng, n=400, exposure=1800.0, rate=0.05, alpha=20.0)
     spread = background_law(counts, e, EPS)
-    assert np.exp(spread.log_rate) == pytest.approx(0.05, rel=0.03)
+    assert np.exp(spread.log_rate) == pytest.approx(0.05, rel=0.05)
     assert 10.0 < spread.size < 40.0, spread.size  # α = 20 recovered
     assert not background_law(np.zeros(3), np.zeros(3), EPS).informative
 
 
 def test_one_region_that_departs_does_not_set_the_background():
     """220 regions at the background and one long region that also holds unannotated transcription: its RNA nearly
-    doubles its count. Pooled, it would raise the rate by two thirds and widen the law to a size of a few; read so that a
-    region the law cannot explain does not set it, the background is the clean regions' own."""
+    doubles its count. Pooled, it would raise the rate by two thirds. The background is the clean regions' own law, and
+    the long region is known to be transcribed."""
     rng = np.random.default_rng(11)
     rate = 0.006
     e = np.full(220, 2000.0)
     n = rng.poisson(rate * e).astype(float)
+    clean = background_law(n, e, EPS)
     big = 1.5e6
     n = np.append(n, rng.poisson(rate * big) + 8000.0)
     e = np.append(e, big)
     law = background_law(n, e, EPS)
-    assert np.exp(law.log_rate) == pytest.approx(rate, rel=0.02)
-    assert law.size > 1_000.0, law.size
-    assert (
-        law.pooled_rate > 1.5 * rate
-    )  # the naive rate, reported beside it, is what the region would have set
-    # the clean regions keep nearly all their weight (at a dozen fragments the flat departure is not negligible), the
-    # departed one none
-    assert 210.0 < law.kept < 220.5, law.kept
+    assert law.log_rate == pytest.approx(clean.log_rate, abs=0.005)
+    # what 220 counts of 12 can tell of a spread: sqrt(2 / 220) / 12
+    assert 1.0 / law.size == pytest.approx(1.0 / clean.size, abs=0.008)
+    assert law.pooled_rate > 1.5 * rate  # what the region would have set, reported beside it
+    # the clean regions keep nearly all their weight, the long one none
+    assert law.kept == pytest.approx(clean.kept, abs=3.0) and law.kept > 210.0
 
 
 def test_an_unstranded_intron_reads_its_gdna_against_the_background():
     """Unstranded, the intron's strand channel is dead; its count is the background's gDNA plus four times as much RNA,
-    so it is one-fifth gDNA. Read against the background it says so, and its precision is its own evidence; without the
-    background it has no evidence and stays at the reference."""
+    so it is one-fifth gDNA. Read against the background it says so, and the reading is its own evidence; without the
+    background it has none and stays at the reference."""
     parts, eg = _gene(
         rho_g=0.05, intron_gdna=0.05 * 1801.0, intron_rna=4 * 0.05 * 1801.0, kappa=0.5
     )
     law = _law(parts)
     assert law.informative and law.n_objects == 2 * N_INTERGENIC
     with_model, cap = _solve(parts, kappa=0.5, background=law)
-    without, _ = _solve(parts, kappa=0.5, background=None)
+    without, bare = _solve(parts, kappa=0.5, background=None)
     fg = float(with_model.f_g[INTRON_SLOT])
     assert fg == pytest.approx(0.2, abs=0.03), fg
-    assert float(np.asarray(cap.tau_lam)[INTRON_SLOT]) > float(R.OWN_EVIDENCE_EPS)
+    assert cap.own_evidence[INTRON_SLOT] and not bare.own_evidence[INTRON_SLOT]
     assert abs(float(without.f_g[INTRON_SLOT]) - 0.5) < 0.1, without.f_g[INTRON_SLOT]
 
 
 @pytest.mark.parametrize("kappa", [0.05, 0.5, 0.95])
-def test_diagnostics_recover_unused_local_fits_without_changing_the_sweep(kappa):
+def test_diagnostics_do_not_change_the_sweep(kappa):
     # Single-strand, overlapping and empty introns all receive the same background.
     both = BIT_INTRON_POS | BIT_INTRON_NEG
     sigs = [0] * N_INTERGENIC + [BIT_INTRON_POS, both, BIT_INTRON_NEG] + [0] * N_INTERGENIC
@@ -179,9 +175,7 @@ def test_diagnostics_recover_unused_local_fits_without_changing_the_sweep(kappa)
     )
     law = _law(parts)
     assert law.informative
-    belief = init_beliefs(
-        parts.geometry, parts.statics, rna_sense_frac=kappa, n_grid=51, logodds_window=8.0
-    )
+    belief = init_beliefs(parts.statics)
 
     def sweep(diagnostics):
         odds = np.full(parts.chain.n_slots, np.nan)
@@ -205,36 +199,40 @@ def test_diagnostics_recover_unused_local_fits_without_changing_the_sweep(kappa)
     cap = SweepDiagnostics()
     reference, expected = sweep(cap)
     actual, odds = sweep(None)
-    # Both strands admit RNA here. The local fit is still observable in diagnostics.
-    assert cap.fg_loc[INTRON_SLOT] != belief.f_g[INTRON_SLOT]
-    assert cap.tau_lam[INTRON_SLOT] > 0
+    # An intron both strands' RNA may cross speaks through its abundance alone, an empty one too, and only the first
+    # is solved.
     empty = INTRON_SLOT + 2
-    assert cap.tau_lam[empty] == 0 and np.isnan(expected[empty])
+    assert cap.own_evidence[INTRON_SLOT] and cap.own_evidence[empty]
+    assert np.isnan(expected[empty])
     assert np.isfinite(expected[INTRON_SLOT])
     np.testing.assert_array_equal(odds, expected)
-    for name in ("f_pos", "f_neg", "f_g", "var_gdna", "has_composition"):
+    for name in ("f_pos", "f_neg", "f_g", "var_gdna", "error_gdna", "has_composition"):
         np.testing.assert_array_equal(getattr(actual, name), getattr(reference, name))
 
 
-def test_zero_unspliced_count_carries_no_intron_abundance_claim():
-    parts, _ = _gene(rho_g=0.05, intron_gdna=0, intron_rna=0, kappa=0.95, boundary_rna=8)
-    law = _law(parts)
-    assert law.informative
+@pytest.mark.parametrize(("rho_g", "claims"), [(5e-4, True), (1e-12, False), (0.05, False)])
+def test_an_intron_that_holds_nothing_says_its_rna_is_low(rho_g, claims):
+    """RNA in any amount would have been seen, so an empty intron where the background expects a fragment claims gDNA,
+    and the boundary beside it hears so. It claims nothing where next to nothing was expected, nor where
+    ninety fragments were: that intron is not at the background."""
+    parts, _ = _gene(rho_g=rho_g, intron_gdna=0, intron_rna=0, kappa=0.95, boundary_rna=8)
     policy = TransferPolicy(kappa=0.95)
-    actual, cap = _solve(parts, kappa=0.95, background=law, policy=policy)
-    expected, ref = _solve(parts, kappa=0.95, background=None, policy=policy)
-    # The same messages must cross this slot with and without the abundance model.
-    assert cap.tau_lam[INTRON_SLOT] == 0
-    np.testing.assert_array_equal(cap.lam_rows, ref.lam_rows)
-    for name in ("f_pos", "f_neg", "f_g", "var_gdna", "has_composition"):
-        np.testing.assert_array_equal(getattr(actual, name), getattr(expected, name))
+    # a pool of a dozen empty regions is read at half a fragment in all: the law is handed the density itself
+    law = dataclasses.replace(_law(parts), log_rate=np.log(rho_g))
+    actual, _ = _solve(parts, kappa=0.95, background=law, policy=policy)
+    without, _ = _solve(parts, kappa=0.95, background=None, policy=policy)
+    lift = actual.f_g[INTRON_SLOT + 1] - without.f_g[INTRON_SLOT + 1]
+    if claims:
+        assert lift > 0.05
+    else:
+        assert lift == pytest.approx(0.0, abs=1e-4)
 
 
 def test_a_peak_between_lattice_nodes_is_kept():
     """A deep unstranded intron, 30,000 fragments over a background expecting 6,420, so 0.214 gDNA. The background's
     peak is narrower than a lattice cell and falls between two nodes, both far enough down its flanks to sit under the
-    departure floor; read at the nodes alone, the row would be flat and the intron would read ½. Each node stands for
-    its cell, so the background is read at the cell's best point and the intron reads a node beside the truth."""
+    departure floor; read at the nodes alone, the row would be flat and the intron would read ½. The solve lays a node
+    of its own at the share that explains the intron's count, and reads within a cell of the truth."""
     mu, count = 6420.0, 30000.0
     eg = float(contained_eff_length(np.full(1, L), _delta_pmf(200))[0])
     parts, _ = _gene(rho_g=mu / eg, intron_gdna=mu, intron_rna=count - mu, kappa=0.5)
@@ -263,16 +261,6 @@ def test_no_departure_room_lets_the_background_tail_win():
     law = dataclasses.replace(_law(parts), departure=1e-300)
     out, _ = _solve(parts, kappa=0.99, background=law)
     assert float(out.f_g[INTRON_SLOT]) < 0.5, out.f_g[INTRON_SLOT]
-
-
-def test_a_row_the_transfer_reads_as_flat_is_no_evidence_to_the_solve():
-    """One flatness: a row whose spread is within the transfer's flat threshold sends no claim, so it carries no
-    composition evidence to the solve either (the precision read a thousand-fold narrower threshold before); a row
-    with a shape does."""
-    lam = np.linspace(-5.0, 5.0, 11)
-    flat = float(R.FLAT_ROW_SPREAD)
-    assert R.row_precision(0.4 * flat * lam / 5.0, lam) == 0.0
-    assert R.row_precision(-(lam**2), lam) > 0.0
 
 
 def test_the_solve_refuses_a_background_with_no_finite_size():

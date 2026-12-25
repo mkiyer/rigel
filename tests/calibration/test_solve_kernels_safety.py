@@ -8,7 +8,8 @@ from decimal import Decimal, getcontext
 import numpy as np
 import pytest
 from _synthetic import make_chain_parts
-from rigel._solve_impl import POLICY_SILENT, psi_solve, solve_blocks
+from _transfer_harness import Received
+from rigel._solve_impl import POLICY_SILENT, solve_blocks
 from rigel._solve_impl import testing as R
 from scipy.special import expit, logsumexp, ndtri, polygamma
 
@@ -209,9 +210,7 @@ def test_intron_abundance_solve_blocks_stable_at_huge_background_size():
         region_pos=np.array([10.0, 10.0, 100.0, 50.0, 100.0, 10.0, 10.0]),
         region_neg=np.array([10.0, 10.0, 100.0, 50.0, 100.0, 10.0, 10.0]),
     )
-    belief = init_beliefs(
-        parts.geometry, parts.statics, rna_sense_frac=0.5, n_grid=65, logodds_window=8.0
-    )
+    belief = init_beliefs(parts.statics)
     law_1e8 = gdna_density.BackgroundLaw(
         log_rate=math.log(20.0 / 1800.0),
         size=1e8,
@@ -384,12 +383,12 @@ def test_blur_radius_and_broad_kernels_are_bounded_and_continuous():
     np.testing.assert_array_equal(fl_inf, np.zeros_like(grid))
 
 
-def test_terminus_rules_clamps_tiny_f_pred_without_inf_or_nan():
-    """At a terminus boundary where the inside exon is vastly denser than the boundary,
-    f_b / r_mode can underflow below FRACTION_EDGE (or to 0); terminus_rules must keep v_level finite."""
+def test_a_level_crosses_into_a_vastly_denser_exon_without_inf_or_nan():
+    """At a terminus boundary whose inside exon is 1e200 times denser than the boundary, no gDNA share on the grid brings
+    the one's level to the other's; the level still arrives as a finite lower limit, too wide to say anything."""
     lam = np.linspace(-8.0, 8.0, 65)
     # 3 slots: outside exon (0), TSS+ boundary (1), inside exon (2)
-    # Both b=1 and i=2 have valid interior strand modes (p between 0.5 and kappa=0.99).
+    left, right = np.array([-1, 0, 1], np.int64), np.array([1, 2, -1], np.int64)
     tables = R.transfer_prepare(
         lam=lam,
         is_boundary=np.array([False, True, False]),
@@ -399,10 +398,9 @@ def test_terminus_rules_clamps_tiny_f_pred_without_inf_or_nan():
         exon_pos=np.array([True, False, True]),
         exon_neg=np.array([False, False, False]),
         terminal=np.array([False, False, False]),
-        left=np.array([-1, 0, 1], np.int64),
-        right=np.array([1, 2, -1], np.int64),
+        left=left,
+        right=right,
         flags=np.array([0, SG.FLAG_TSS_POS, 0], np.uint16),
-        # Inside exon has 1e200x higher density than boundary -> f_b / r_mode underflows to 0
         cnt=np.array([[75.0, 25.0], [75.0, 25.0], [7.5e200, 2.5e200]], np.float64),
         spliced=np.zeros((3, 2), np.float64),
         sj_count=np.zeros((3, 2), np.float64),
@@ -418,31 +416,12 @@ def test_terminus_rules_clamps_tiny_f_pred_without_inf_or_nan():
         rho_rna=1.0,
         split_live=True,
     )
-    faces = tables["faces"]
-    assert faces["kind"][2, 0] == R.RULE_CODES["level"]
-    v_level = float(faces["var"][2, 0])
-    assert math.isfinite(v_level) and v_level > 0.0
-    bound_idx = int(faces["row2"][2, 0])
-    assert bound_idx >= 0
-    bound_row = faces["rows"][bound_idx]
-    assert np.all(np.isfinite(bound_row))
-    # Log-space evaluation preserves the exact non-flat bound shape instead of overflowing to 0.0
-    log_scale = math.log(1e201) - math.log(1e-150)
-    log_d = math.log(1.0)
-    x_ref = (
-        np.maximum(
-            np.where(lam < 0.0, lam - np.log1p(np.exp(lam)), -np.log1p(np.exp(-lam))) + log_scale,
-            math.log(1e-300),
-        )
-        - log_d
-    )
-    expected_bound = -0.5 * np.maximum(x_ref, 0.0) ** 2 / v_level
-    expected_bound -= expected_bound.max()
-    assert np.ptp(bound_row) > R.FLAT_ROW_SPREAD
-    np.testing.assert_allclose(bound_row, expected_bound, atol=1e-12, rtol=1e-12)
-    map_idx = int(faces["row"][2, 0])
-    assert map_idx >= 0
-    assert np.all(np.isfinite(faces["rows"][map_idx]))
+    received = Received.empty(3, lam.size)
+    R.transfer_pass(tables, received.as_kernel(), np.array([2]), left, np.zeros(3, bool))
+    assert not received.has_composition[2] and received.level_gdna.present[2]
+    row = received.level_gdna.profile[2]
+    assert np.all(np.isfinite(row)) and np.all(np.diff(row) >= 0.0)
+    assert np.ptp(row) < 0.01
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════════════════
@@ -477,12 +456,8 @@ def _valid_solve_blocks_kwargs(n: int = 5, K: int = 11):
         "route_rate_hi": z2.copy(),
         "eff_gdna": np.full(n, 100.0, np.float64),
         "eff_rna": np.full(n, 100.0, np.float64),
-        "belief_fpos": np.full(n, 0.5, np.float64),
-        "belief_fneg": z1.copy(),
-        "belief_fg": np.full(n, 0.5, np.float64),
         "blocks": np.array([[0, n, n]], np.int64),
         "kappa": 0.95,
-        "disc": 0.8,
         "lam": np.linspace(-5.0, 5.0, K),
         "n_tilt": 5,
         "policy": POLICY_SILENT,
@@ -495,6 +470,7 @@ def _valid_solve_blocks_kwargs(n: int = 5, K: int = 11):
         "out_fneg": z1.copy(),
         "out_fg": np.full(n, 0.5, np.float64),
         "out_var": z1.copy(),
+        "out_error": z1.copy(),
         "out_has_composition": b_false.copy(),
         "atom": None,
         "out_atom": None,
@@ -575,8 +551,7 @@ def test_solve_blocks_refuses_invalid_shapes_grids_neighbors_and_blocks():
     # Invalid diagnostics buffer shapes
     kw = _valid_solve_blocks_kwargs()
     kw["diagnostics"] = {
-        "fg_loc": np.zeros(4),
-        "tau_lam": np.zeros(5),
+        "own_evidence": np.zeros(4, bool),
         "lam_rows": np.zeros((5, 11)),
     }
     with pytest.raises(ValueError):
@@ -584,8 +559,7 @@ def test_solve_blocks_refuses_invalid_shapes_grids_neighbors_and_blocks():
 
     kw = _valid_solve_blocks_kwargs()
     kw["diagnostics"] = {
-        "fg_loc": np.zeros(5),
-        "tau_lam": np.zeros(5),
+        "own_evidence": np.zeros(5, bool),
         "lam_rows": np.zeros((5, 10)),
     }
     with pytest.raises(ValueError):
@@ -598,118 +572,55 @@ def test_solve_blocks_refuses_invalid_shapes_grids_neighbors_and_blocks():
         solve_blocks(**kw)
 
 
-def _valid_psi_solve_kwargs(m: int = 4, K: int = 11):
-    lam = np.linspace(-5.0, 5.0, K)
-    return {
-        "slots": np.arange(m, dtype=np.int64),
-        "u_pos": np.full(m, 5.0),
-        "u_neg": np.full(m, 5.0),
-        "allow_pos": np.ones(m, bool),
-        "allow_neg": np.zeros(m, bool),
-        "kappa": 0.95,
-        "lam": lam,
-        "gdna": None,
-        "row_logprior": None,
-        "cube_slot": np.zeros(0, np.int64),
-        "cube_pos": np.zeros((0, K), np.float64),
-        "cube_has_pos": np.zeros(0, bool),
-        "cube_neg": np.zeros((0, K), np.float64),
-        "cube_has_neg": np.zeros(0, bool),
-        "cube_u": lam,
-        "cube_total": np.zeros(0, np.float64),
-        "cube_opportunity": np.zeros(0, np.float64),
-        "cube_rho": np.zeros(0, np.float64),
-        "n_tilt": 5,
-        "out_fg": np.zeros(m),
-        "out_fpos": np.zeros(m),
-        "out_fneg": np.zeros(m),
-        "out_var": np.zeros(m),
-        "n_threads": 1,
-    }
-
-
-@pytest.mark.parametrize(
-    "solve,valid",
-    [(psi_solve, _valid_psi_solve_kwargs), (solve_blocks, _valid_solve_blocks_kwargs)],
-)
 @pytest.mark.parametrize("scale", [1.0, 1e-14])
-def test_solver_spacing_rejects_unequal_logodds_cells(solve, valid, scale):
-    kw = valid()
+def test_solver_spacing_rejects_unequal_logodds_cells(scale):
+    kw = _valid_solve_blocks_kwargs()
     grid = kw["lam"].copy() * scale
     grid[1] += 0.25 * scale
     assert np.all(np.diff(grid) > 0)
     kw["lam"] = grid
     with pytest.raises(ValueError, match="evenly spaced"):
-        solve(**kw)
+        solve_blocks(**kw)
 
 
-def test_solver_spacing_allows_irregular_delivered_profile():
-    """Only the integration grid must have constant spacing. The level profile supports arbitrary knots."""
-    kw = _valid_psi_solve_kwargs(K=101)
-    u = np.linspace(-1.0, 1.0, 101)
-    kw.update(
-        cube_slot=np.array([0], np.int64),
-        cube_pos=np.zeros((1, 101)),
-        cube_neg=np.zeros((1, 101)),
-        cube_has_pos=np.array([True]),
-        cube_has_neg=np.array([False]),
-        cube_u=4.0 * (u + u**3),
-        cube_total=np.array([10.0]),
-        cube_opportunity=np.array([40.0]),
-        cube_rho=np.array([0.2]),
-    )
-    psi_solve(**kw)
-    assert np.all(np.isfinite(kw["out_fg"]))
-
-
-@pytest.mark.parametrize(
-    "solve,valid",
-    [(psi_solve, _valid_psi_solve_kwargs), (solve_blocks, _valid_solve_blocks_kwargs)],
-)
 @pytest.mark.parametrize("offset", [0, 1, -1])
-def test_solver_outputs_must_be_disjoint_before_any_write(solve, valid, offset):
-    kw = valid()
+def test_solver_outputs_must_be_disjoint_before_any_write(offset):
+    kw = _valid_solve_blocks_kwargs()
     n = kw["out_fg"].size
     storage = np.full(n + 2, -1.0)
     kw["out_fg"] = storage[1 : n + 1]
     kw["out_var"] = storage[1 + offset : 1 + offset + n]
     with pytest.raises(ValueError, match="overlaps"):
-        solve(**kw)
+        solve_blocks(**kw)
     assert (storage == -1).all()
 
 
-@pytest.mark.parametrize(
-    "solve,valid",
-    [(psi_solve, _valid_psi_solve_kwargs), (solve_blocks, _valid_solve_blocks_kwargs)],
-)
-def test_solver_accepts_adjacent_outputs_and_shared_inputs(solve, valid):
-    kw = valid()
+def test_solver_accepts_adjacent_outputs_and_shared_inputs():
+    kw = _valid_solve_blocks_kwargs()
     n = kw["out_fg"].size
     storage = np.full(2 * n, np.nan)
     kw["out_fg"], kw["out_var"] = storage[:n], storage[n:]
-    if solve is psi_solve:
-        kw["u_neg"] = kw["u_pos"]
-    else:
-        kw["eff_rna"] = kw["eff_gdna"]
-    solve(**kw)
+    kw["eff_rna"] = kw["eff_gdna"]
+    solve_blocks(**kw)
     assert np.isfinite(storage).all()
 
 
 @pytest.mark.parametrize(
-    "field", ["cnt", "flags", "out_has_composition", "lam_rows", "tau_lam", "gdna"]
+    "field", ["cnt", "flags", "out_has_composition", "lam_rows", "own_evidence", "gdna"]
 )
 def test_sweep_refuses_overlapping_buffers_across_shapes_and_types(field):
     kw = _valid_solve_blocks_kwargs()
     n, k = kw["out_fg"].size, kw["lam"].size
     kw["diagnostics"] = {
-        "fg_loc": np.zeros(n),
-        "tau_lam": np.zeros(n),
+        "own_evidence": np.zeros(n, bool),
         "lam_rows": np.zeros((n, k)),
     }
     if field == "flags":
         kw[field] = kw["out_fg"].view(np.uint16)[-n:]
     elif field == "out_has_composition":
         kw[field] = kw["out_fg"].view(bool)[-n:]
+    elif field == "own_evidence":
+        kw["diagnostics"][field] = kw["out_fg"].view(bool)[-n:]
     elif field == "gdna":
         kw[field] = (np.arange(n, dtype=float), kw["out_fg"])
     else:
@@ -719,95 +630,16 @@ def test_sweep_refuses_overlapping_buffers_across_shapes_and_types(field):
         solve_blocks(**kw)
 
 
-@pytest.mark.parametrize("field", ["u_pos", "row_logprior", "gdna", "slots"])
-def test_psi_refuses_writes_to_input_storage(field):
-    kw = _valid_psi_solve_kwargs()
-    n = kw["out_fg"].size
-    if field == "row_logprior":
-        kw[field] = np.zeros((n, kw["lam"].size))
-        kw["out_fg"] = kw[field][-1, -n:]
-    elif field == "gdna":
-        kw[field] = (np.arange(n, dtype=float), np.zeros(n), np.ones(n), kw["out_fg"])
-    else:
-        kw["out_fg"] = kw[field].view(np.float64)
-    with pytest.raises(ValueError, match="overlaps"):
-        psi_solve(**kw)
-
-
-@pytest.mark.parametrize(
-    "solve,valid",
-    [(psi_solve, _valid_psi_solve_kwargs), (solve_blocks, _valid_solve_blocks_kwargs)],
-)
 @pytest.mark.parametrize("field", ["lam", "out_fpos"])
-def test_solver_rejects_unaligned_contiguous_arrays(solve, valid, field):
-    kw = valid()
+def test_solver_rejects_unaligned_contiguous_arrays(field):
+    kw = _valid_solve_blocks_kwargs()
     x = kw[field]
     a = np.ndarray(x.shape, dtype=x.dtype, buffer=bytearray(x.nbytes + 1), offset=1)
     a[:] = x
     assert a.flags.c_contiguous and not a.flags.aligned
     kw[field] = a
     with pytest.raises(ValueError, match="unaligned"):
-        solve(**kw)
-
-
-def test_psi_solve_refuses_invalid_slots_shapes_and_grids():
-    psi_solve(**_valid_psi_solve_kwargs())
-
-    # OOB and duplicate slot IDs (including 64-bit value whose low 32 bits are 0)
-    for bad_slots in (
-        np.array([-1], np.int64),
-        np.array([4], np.int64),
-        np.array([1 << 32], np.int64),
-        np.array([1, 1], np.int64),
-    ):
-        kw = _valid_psi_solve_kwargs()
-        kw["slots"] = bad_slots
-        with pytest.raises(ValueError, match="slot"):
-            psi_solve(**kw)
-
-    # Mismatched input/output/prior lengths
-    for key, bad in (
-        ("u_neg", np.ones(3)),
-        ("allow_pos", np.ones(5, bool)),
-        ("out_fg", np.zeros(3)),
-        ("row_logprior", np.zeros((3, 11))),
-    ):
-        kw = _valid_psi_solve_kwargs()
-        kw[key] = bad
-        with pytest.raises(ValueError):
-            psi_solve(**kw)
-
-    # Non-increasing or NaN lam
-    for bad_lam in (np.array([1.0, 0.0]), np.array([-1.0, np.nan, 1.0])):
-        kw = _valid_psi_solve_kwargs()
-        kw["lam"] = bad_lam
-        with pytest.raises(ValueError, match="lattice"):
-            psi_solve(**kw)
-
-    # Delivered cube row mismatches and OOB cube_slot (including 1 << 32)
-    kw = _valid_psi_solve_kwargs()
-    kw["cube_slot"] = np.array([1 << 32], np.int64)
-    kw["cube_pos"] = np.zeros((1, 11))
-    kw["cube_has_pos"] = np.ones(1, bool)
-    kw["cube_neg"] = np.zeros((1, 11))
-    kw["cube_has_neg"] = np.zeros(1, bool)
-    kw["cube_total"] = np.ones(1)
-    kw["cube_opportunity"] = np.ones(1)
-    kw["cube_rho"] = np.ones(1)
-    with pytest.raises(ValueError, match="slot"):
-        psi_solve(**kw)
-
-    kw = _valid_psi_solve_kwargs()
-    kw["cube_slot"] = np.array([0], np.int64)
-    kw["cube_pos"] = np.zeros((1, 11))
-    kw["cube_has_pos"] = np.ones(1, bool)
-    kw["cube_neg"] = np.zeros((2, 11))  # mismatched row count
-    kw["cube_has_neg"] = np.zeros(1, bool)
-    kw["cube_total"] = np.ones(1)
-    kw["cube_opportunity"] = np.ones(1)
-    kw["cube_rho"] = np.ones(1)
-    with pytest.raises(ValueError, match="cube"):
-        psi_solve(**kw)
+        solve_blocks(**kw)
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════════════════
@@ -852,9 +684,7 @@ def test_received_and_cube_diagnostics_are_bit_identical_across_thread_counts():
         boundary_pos=np.full(n_reg - 1, 25.0),
         boundary_neg=np.full(n_reg - 1, 5.0),
     )
-    belief = init_beliefs(
-        parts.geometry, parts.statics, rna_sense_frac=0.95, n_grid=33, logodds_window=6.0
-    )
+    belief = init_beliefs(parts.statics)
     policy = TransferPolicy(kappa=0.95)
 
     def run(n_threads: int):
@@ -896,9 +726,9 @@ def test_received_and_cube_diagnostics_are_bit_identical_across_thread_counts():
 
     for n_threads in (2, 4, 2, 4):
         got_out, got_cap = run(n_threads)
-        for field in ("f_g", "f_pos", "f_neg", "var_gdna", "has_composition"):
+        for field in ("f_g", "f_pos", "f_neg", "var_gdna", "error_gdna", "has_composition"):
             assert np.array_equal(getattr(got_out, field), getattr(ref_out, field))
-        for key in ("f_g", "fg_loc", "tau_lam", "lam_rows"):
+        for key in ("f_g", "own_evidence", "lam_rows"):
             _assert_nested_equal(getattr(got_cap, key), getattr(ref_cap, key), key)
         _assert_nested_equal(got_cap.from_left, ref_cap.from_left, f"t{n_threads}.from_left")
         _assert_nested_equal(got_cap.from_right, ref_cap.from_right, f"t{n_threads}.from_right")
@@ -986,19 +816,22 @@ def test_completed_parallel_sweep_leaves_no_workers_for_a_fork():
 
     if not sys.platform.startswith("linux"):
         pytest.skip("uses Linux task counts to verify the parent is single-threaded")
-    source = inspect.getsource(_valid_psi_solve_kwargs)
+    source = inspect.getsource(_valid_solve_blocks_kwargs)
     program = (
         """
 import os
 import time
 import numpy as np
-from rigel._solve_impl import psi_solve
+from rigel._solve_impl import POLICY_SILENT, solve_blocks
 """
         + source
         + """
-args = _valid_psi_solve_kwargs()
+args = _valid_solve_blocks_kwargs()
+n = args["out_fg"].size
+args["blocks"] = np.array([[i, i + 1, i + 1] for i in range(n)], np.int64)
+args["left"][:] = args["right"][:] = -1
 args["n_threads"] = 3
-psi_solve(**args)
+solve_blocks(**args)
 expected = args["out_fg"].copy()
 assert np.isfinite(expected).all()
 for _ in range(100):
@@ -1010,7 +843,7 @@ else:
 child = os.fork()
 if child == 0:
     args["out_fg"][:] = np.nan
-    psi_solve(**args)
+    solve_blocks(**args)
     os._exit(int(not np.array_equal(args["out_fg"],expected)))
 assert os.waitstatus_to_exitcode(os.waitpid(child,0)[1]) == 0
 """

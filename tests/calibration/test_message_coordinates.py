@@ -97,7 +97,9 @@ def test_flux_survives_when_every_unspliced_object_is_empty(strand, side, kappa)
     received = getattr(_hop(prepared, 2, target), "level_rna_" + strand)
     assert received.present[target]
     assert received.count[target] == 40.0
-    assert received.opportunity[target] == 40.0 / 0.02
+    # on the scale of the column that the next node reads the strand's RNA on, which holds the protocol's share of it
+    column = max(kappa, 1.0 - kappa) * 0.02
+    assert received.opportunity[target] == pytest.approx(40.0 / column, rel=1e-12)
     assert not received.has_witness[target]
 
 

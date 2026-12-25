@@ -26,14 +26,14 @@ The facts that shape the solve:
    ``TILT_NODES`` then governs only the column count of ``psi_cube``'s moment-preserving reduction.
 4. A both-strand slot's tilt hypotheses are {pure +, pure −, mixed} at equal reference weight (the tilt atom): ψ
    carries two columns at ``τ = ±1`` beside the continuum, whose weights carry ``−log π``. A held RNA level on one
-   strand (a :class:`CubeRows` profile) witnesses that strand's RNA and rules out the other strand's atom.
+   strand (a :class:`CubeRows` profile) counts against the other strand's atom as far as the profile goes.
 
 ψ never reads the spliced mass: RNA that splices at a sj jumps it rather than crossing it, so the unspliced mass is
-gDNA plus RNA unspliced there, disjoint from the spliced channel. The solver is native (``native.psi_solve``,
-``native/psi_kernel.h``), one slot at a time on its own cube: a single-strand slot is the one-column case, and a
+gDNA plus RNA unspliced there, disjoint from the spliced channel. The solver is native (``native/psi_kernel.h``,
+within ``native.solve_blocks``), one slot at a time on its own cube: a single-strand slot is the one-column case, and a
 both-strand slot marginalises the tilt over its θ nodes and the two atoms. Structurally RNA-free slots never reach
-it. For a narrow posterior, the native read-out evaluates the same likelihood on a shorter interval,
-keeping the original grid for transferred evidence and the no-RNA odds.
+it. The read-out lays a mesh that starts at the λ lattice and is halved where the posterior's mass lies, and takes the
+no-RNA odds from that mesh's integral. Transferred evidence keeps the lattice.
 
 Gate: ``tests/calibration/test_vertex_reference.py``.
 """
@@ -46,15 +46,12 @@ import numpy as np
 from scipy.special import expit
 
 from ..config import CONSTANTS
-from ..native import psi_solve, transfer_rows
-from .region_chain import RegionDeconv
+from ..native import transfer_rows
 
-# The solve's public surface, read by sweep, region_geometry and diagnostics; landscape also reads the tile helper
-# ``block_rows``.
+# The solve's public surface, read by sweep and diagnostics; landscape also reads the tile helper ``block_rows``.
 __all__ = [
     "CubeRows",
     "logodds_grid",
-    "solve_regions_logodds",
 ]
 
 
@@ -85,8 +82,8 @@ class CubeRows:
     is the one grid every row is on. ψ reads a row at its own θ nodes: at each ``(λ, θ)`` the strand share
     ``f_s = (1 − f_g)(1 ± τ)/2`` implies the density ``f_s·n/a_r``, at which the profile is read, so nothing is
     interpolated in θ. The map is monotone in each share, so a one-sided profile arrives as a wall in the cube. Built
-    by the policy's solve (``native/transfer_kernel.h``) and read by ``native.psi_solve``; the arrays are the kernels'
-    arguments.
+    by the policy's solve (``native/transfer_kernel.h``), read by the ψ solve it hands them to, and recorded for the
+    diagnostics.
     """
 
     slot: np.ndarray  # (d,) int64 — the block's slot each row belongs to
@@ -112,40 +109,9 @@ class CubeRows:
     )
 
     @classmethod
-    def blank(cls, d: int, u) -> CubeRows:
-        """``d`` rows with nothing delivered yet — the table a solve writes into."""
-        u = np.ascontiguousarray(u, np.float64)
-        K = u.shape[0]
-        return cls(
-            np.zeros(d, np.int64),
-            np.zeros((d, K)),
-            np.zeros(d, bool),
-            np.zeros((d, K)),
-            np.zeros(d, bool),
-            u,
-            np.zeros(d),
-            np.zeros(d),
-            np.zeros(d),
-        )
-
-    @classmethod
     def concat(cls, parts: list) -> CubeRows:
         return cls(
             **{f: np.concatenate([getattr(q, f) for q in parts]) for f in cls.PER_ROW}, u=parts[0].u
-        )
-
-    def kernel_args(self) -> dict:
-        """The table as ψ's kernel takes it, by argument name."""
-        return dict(
-            cube_slot=self.slot,
-            cube_pos=self.profile_pos,
-            cube_has_pos=self.has_pos,
-            cube_neg=self.profile_neg,
-            cube_has_neg=self.has_neg,
-            cube_u=self.u,
-            cube_total=self.total,
-            cube_opportunity=self.opportunity,
-            cube_rho=self.rho_ref,
         )
 
 
@@ -159,50 +125,3 @@ _T_NATS = float(transfer_rows.T_NATS)
 # count, and its window is found on the term itself. Governs strand-only rows (and ``psi_cube``'s column count);
 # delivered rows use exact-knot adaptive G3-K7 quadrature (`gk7_integrate` in `psi_kernel.h`).
 TILT_NODES = int(np.ceil(2.0 * _T_NATS / np.pi)) + 1
-
-
-def solve_regions_logodds(
-    u_pos, u_neg, allow_pos, allow_neg, *, kappa, n_grid, L: float, n_threads: int = 1
-) -> RegionDeconv:
-    """Solve ψ on its reference alone for every slot that admits a strand and carries a fragment, in one native call.
-
-    Each slot is solved on its own ``(λ, θ)`` cube (``native/psi_kernel.h``) and read out as ``f_g``, the posterior
-    median of the θ-marginal λ posterior; ``f_pos``/``f_neg``, its image on the admissible strands; and
-    ``Var(log f_g)``, a grid moment over the λ marginal. Slots with no count report 0. Because every slot is solved on
-    its own, the result is the same for any block split and any thread count.
-
-    All arrays are length ``m``. There is no fitted gDNA arm and no delivered row. ``n_threads`` is the kernel's thread
-    budget (0 is every core).
-    """
-    u_pos = np.ascontiguousarray(u_pos, np.float64)
-    u_neg = np.ascontiguousarray(u_neg, np.float64)
-    m = u_pos.shape[0]
-    ap, an = np.ascontiguousarray(allow_pos, bool), np.ascontiguousarray(allow_neg, bool)
-    slots = np.flatnonzero((ap | an) & ((u_pos + u_neg) > 0.0)).astype(np.int64)
-    lam, _fg = logodds_grid(int(n_grid), L)
-    out = {k: np.zeros(m) for k in ("fg", "fp", "fn", "vg")}
-    if slots.size:
-        psi_solve(
-            slots=slots,
-            u_pos=u_pos,
-            u_neg=u_neg,
-            allow_pos=ap,
-            allow_neg=an,
-            kappa=float(kappa),
-            lam=lam,
-            gdna=None,
-            row_logprior=None,
-            **CubeRows.blank(0, lam).kernel_args(),
-            n_tilt=TILT_NODES,
-            out_fg=out["fg"],
-            out_fpos=out["fp"],
-            out_fneg=out["fn"],
-            out_var=out["vg"],
-            n_threads=int(n_threads),
-        )
-    return RegionDeconv(
-        gdna_frac=out["fg"],
-        rna_pos_frac=out["fp"],
-        rna_neg_frac=out["fn"],
-        gdna_frac_var=out["vg"],
-    )

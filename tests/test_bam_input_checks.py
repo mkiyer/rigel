@@ -6,6 +6,7 @@ reference the index holds at another length, another assembly; and a truncated B
 like the end of file.
 """
 
+import gzip
 import logging
 import re
 
@@ -62,10 +63,10 @@ def _reheader(src, dst, edit):
 
 
 @pytest.mark.parametrize(
-    "pos,cigar",
-    [(2**31 + 7, "10I"), (2**31 + 7, "10S"), (2**31 - 4, "10M")],
+    "pos,cigar,reached",
+    [(2**31 + 7, "10I", 2**31 + 6), (2**31 + 7, "10S", 2**31 + 6), (2**31 - 4, "10M", 2**31 + 5)],
 )
-def test_scanner_checks_both_ends_of_wide_coordinates(built, tmp_path, pos, cigar):
+def test_scanner_checks_both_ends_of_wide_coordinates(built, tmp_path, pos, cigar, reached):
     # htslib can supply wider positions from text SAM. An insertion or
     # clip never advances the reference, so an end check alone misses it.
     with pysam.AlignmentFile(built.bam_path, "rb") as source:
@@ -77,7 +78,30 @@ def test_scanner_checks_both_ends_of_wide_coordinates(built, tmp_path, pos, ciga
         f"q\t99\t{ref}\t{pos}\t60\t{cigar}\t=\t215\t0\tAAAAAAAAAA\t*\tNH:i:1\tNM:i:0\n"
         f"q\t147\t{ref}\t215\t60\t10M\t=\t112\t0\tAAAAAAAAAA\t*\tNH:i:1\tNM:i:0\n"
     )
-    with pytest.raises(OverflowError, match="coordinate exceeds int32"):
+    with pytest.raises(
+        BamInputError,
+        match=f"wide.sam: record q is aligned at position {reached}, outside the 0 to 2147483647 a BAM holds",
+    ):
+        scan_and_buffer(str(path), built.index, BamScanConfig(total_threads=1))
+
+
+def test_a_record_before_a_references_start_is_refused_by_its_position(built, tmp_path):
+    """Position -1 is a BAM's "none"; anything below it is corrupt, and the message must say where the record lies."""
+    path = tmp_path / "before.bam"
+    with pysam.AlignmentFile(built.bam_path, "rb") as source:
+        record = next(r for r in source.fetch(until_eof=True) if not r.is_unmapped)
+        name = record.query_name
+        with pysam.AlignmentFile(path, "wb", header=source.header) as out:
+            out.write(record)
+    # pysam refuses to write such a position, so set it in the record's own bytes
+    raw = bytearray(gzip.decompress(path.read_bytes()))
+    at = raw.index(name.encode() + b"\0") - 28
+    raw[at : at + 4] = (-5).to_bytes(4, "little", signed=True)
+    with pysam.BGZFile(str(path), "wb") as out:
+        out.write(bytes(raw))
+    with pytest.raises(
+        BamInputError, match=f"record {re.escape(name)} is aligned at position -5, outside the 0 to"
+    ):
         scan_and_buffer(str(path), built.index, BamScanConfig(total_threads=1))
 
 
@@ -273,6 +297,25 @@ def test_a_name_grouped_bam_lacks_no_mate(built, caplog):
         stats = _scan_counts(built.bam_path, built.index)
     assert stats.n_read_pairs_lacking_mate == 0 == _pairs_lacking_a_mate(built.bam_path)
     assert "lack" not in caplog.text
+
+
+@pytest.mark.parametrize("case", ["no record", "every record QC-failed"])
+def test_a_bam_that_places_no_read_pair_says_so_and_asks_nothing_of_its_strands(
+    built, tmp_path, caplog, case
+):
+    """The counts are the news of such a run, so they are a warning, and a question about its strands would mislead."""
+
+    def edit(r):
+        r.is_qcfail = True
+        return None if case == "no record" else r
+
+    bam = tmp_path / "input.bam"
+    _rewrite(built.bam_path, bam, edit)
+    with caplog.at_level(logging.WARNING):
+        stats = _scan_counts(bam, built.index)
+    assert stats.n_fragments == 0 and (stats.n_read_pairs == 0) == (case == "no record")
+    (said,) = (r.getMessage() for r in caplog.records)
+    assert f"{stats.n_read_pairs:,} read pairs: 0 placed" in said
 
 
 def _drop_some_second_mates():

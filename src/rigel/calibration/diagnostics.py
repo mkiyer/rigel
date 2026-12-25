@@ -51,19 +51,17 @@ def check_diagnostic_size(n_slots: int, n_grid: int) -> None:
 class SweepDiagnostics:
     """What one sweep's kernel saw, filled by ``sweep.solve_chain``.
 
-    Per slot (``(n,)`` unless stated): the message-free self-solve's ``fg_loc`` and ``tau_lam`` (the own evidence's
-    precision: the strand term's at ``fg_loc`` plus the intron row's); the final solve's ``f_g``; ``solvable``; the
-    observations ``count`` ``(n, 2)``,
-    ``free_pos``, ``free_neg``; and the gDNA support's ``mass_global``. The message layer's delivery: ``lam_rows``
-    ``(n, K)`` (zero rows where a block delivered nothing, ``None`` when no block did), ``cube_rows`` (a ``CubeRows``
-    table keyed to the chain), and the received tables ``from_left`` / ``from_right``, each a dict of the kernel's
-    arrays over the chain (``has_neighbour``, ``has_composition``, ``composition``, and per level lane ``present``,
-    ``profile``, ``count``, ``opportunity``, ``has_witness``, ``rna_count``, ``rna_count_var``). Then the backbone's
-    assertion counts and the name of the policy that ran."""
+    Per slot (``(n,)`` unless stated): ``own_evidence``, whether the slot speaks for its own composition (its strands,
+    where it admits one of them, or an intron's abundance row); the solve's ``f_g``; ``solvable``; the observations
+    ``count`` ``(n, 2)``, ``free_pos``, ``free_neg``; and the gDNA support's ``mass_global``. The message layer's
+    delivery: ``lam_rows`` ``(n, K)`` (zero rows where a block delivered nothing, ``None`` when no block did),
+    ``cube_rows`` (a ``CubeRows`` table keyed to the chain), and the received tables ``from_left`` / ``from_right``,
+    each a dict of the kernel's arrays over the chain (``has_neighbour``, ``has_composition``, ``composition``, and per
+    level lane ``present``, ``profile``, ``count``, ``opportunity``, ``has_witness``, ``rna_count``,
+    ``rna_count_var``). Then the backbone's assertion counts and the name of the policy that ran."""
 
-    fg_loc: np.ndarray | None = None
+    own_evidence: np.ndarray | None = None
     f_g: np.ndarray | None = None
-    tau_lam: np.ndarray | None = None
     solvable: np.ndarray | None = None
     count: np.ndarray | None = None
     free_pos: np.ndarray | None = None

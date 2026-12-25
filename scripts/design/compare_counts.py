@@ -29,7 +29,7 @@ import pandas as pd
 import pysam
 
 from rigel._locking import directory_lock
-from rigel.index import TranscriptIndex
+from rigel.index import TranscriptIndex, _linked_components
 from rigel.outputs import is_complete, shared_lock
 
 
@@ -96,14 +96,65 @@ class SequenceGroups:
     genes: pd.Series
 
 
-def _target_table(index: Path, end_groups: bool) -> pd.DataFrame:
+def end_groups(index: TranscriptIndex, tolerance: int) -> np.ndarray:
+    """Label annotated components of nearby endpoints and identical intron chains.
+
+    Return a representative t_index per transcript, -1 outside groups: singletons and synthetic
+    spans have none. The ID of the representative is independent of index order.
+    """
+    transcripts = index.t_df
+    offsets, starts, ends, _ = index.build_exon_csr()
+    result = np.full(len(transcripts), -1, dtype=np.int32)
+    selected = np.flatnonzero(~transcripts["is_synthetic"].to_numpy(dtype=bool))
+    if selected.size < 2:
+        return result
+    if np.any(offsets[selected] >= offsets[selected + 1]):
+        raise ValueError("Cannot group transcript ends without annotated exons")
+
+    # A gap larger than the tolerance splits the start-sorted sweep.
+    # Materialize intron chains only for nearby runs on the same strand.
+    ref, _ = pd.factorize(transcripts["ref"])
+    strand = transcripts["strand"].to_numpy()
+    start = transcripts["start"].to_numpy(dtype=np.int64)
+    end = transcripts["end"].to_numpy(dtype=np.int64)
+    names = transcripts["t_id"].to_numpy()
+    order = selected[np.lexsort((start[selected], strand[selected], ref[selected]))]
+    left, right = order[:-1], order[1:]
+    boundary = (
+        (ref[left] != ref[right])
+        | (strand[left] != strand[right])
+        | (start[right] - start[left] > tolerance)
+    )
+    bounds = np.r_[0, np.flatnonzero(boundary) + 1, len(order)]
+    for run in np.flatnonzero(np.diff(bounds) > 1):
+        chains = defaultdict(list)
+        for i in order[bounds[run] : bounds[run + 1]]:
+            a, b = int(offsets[i]), int(offsets[i + 1])
+            # Exons are stored in reference order on either strand. A
+            # single exon has two empty slices, hence an empty chain.
+            chain = ends[a : b - 1].tobytes(), starts[a + 1 : b].tobytes()
+            chains[chain].append(i)
+        for indices in chains.values():
+            if len(indices) < 2:
+                continue
+            labels = _linked_components([(start[i], end[i]) for i in indices], tolerance)
+            members = defaultdict(list)
+            for label, i in zip(labels, indices, strict=True):
+                members[label].append(i)
+            for group in members.values():
+                if len(group) > 1:
+                    result[group] = min(group, key=names.__getitem__)
+    return result
+
+
+def _target_table(index: Path, grouped: bool) -> pd.DataFrame:
     """Only the optional geometry score needs the full index. Label each singleton with its own ID."""
     columns = ["t_id", "g_id", "is_synthetic"]
-    if not end_groups:
+    if not grouped:
         return pd.read_feather(index / "transcripts.feather", columns=columns)
     reference = TranscriptIndex.load(index)
     targets = reference.t_df[columns].copy()
-    labels = reference.end_groups
+    labels = end_groups(reference, reference.manifest["build_flags"]["end_tolerance"])
     names = targets["t_id"].to_numpy()
     targets["end_group"] = np.where(labels >= 0, names[labels], names)
     return targets

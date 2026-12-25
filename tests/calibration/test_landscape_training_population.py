@@ -5,11 +5,12 @@ structurally locked) is not in the training population. A level, a ceiling (a la
 cube row are all bounds: the value the solve settles on inside the admitted half-line is the prior's own, so training on
 it would train the prior on its echo. `sweep.solve_chain` publishes the predicate as `RegionBelief.has_composition`,
 read off the held messages, and `calibrate._fit_gdna_hyperprior` selects on it and on whether the solve locates the
-slot: a posterior wider than one nat² in ``log f_g`` (``CONSTANTS.landscape.located_var``, the estimator's one-fragment
-wall through ``Var(log c) = 1/c``) has no location whatever its evidence (a strand term at a pure-RNA vertex, an empty
-intron's factory row, a one-sided delivered row), and its median is the reference's under its bound. The zero-count
-anchor trains regardless, being structural. "Any non-flat λ-row" is not the predicate: the delivered rows fuse
-compositions and bounds, so that reading would keep the bound-only slots this rule excludes.
+slot: a posterior whose middle half is wider than one nat² in ``log f_g`` (``CONSTANTS.landscape.located_var``, the
+estimator's one-fragment wall through ``Var(log c) = 1/c``) has no location whatever its evidence (a strand term at a
+pure-RNA vertex, an empty intron's factory row, a one-sided delivered row), and its median is the reference's under its
+bound. How much a slot that trains counts is the width of its central 95 %. The zero-count anchor trains regardless,
+being structural. "Any non-flat λ-row" is not the predicate: the delivered rows fuse compositions and bounds, so that
+reading would keep the bound-only slots this rule excludes.
 """
 
 from __future__ import annotations
@@ -18,24 +19,33 @@ import sys
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 import rigel.calibration.sweep as SW
 from _constants import replaced
 from rigel.config import CONSTANTS
 from rigel.calibration.diagnostics import SweepDiagnostics
+from rigel.calibration.landscape import _reliability
 from rigel.calibration.messages.silent import SilentPolicy
 from rigel.calibration.region_chain import REGION
 from rigel.calibration.region_geometry import g1_locked
 from rigel.calibration.signature import RegionType
-from rigel._solve_impl import testing as R
-from _transfer_harness import _ctx_of, _full_policy, _native_passes, _prepared
+from _psi_reference import psi_solve
+from _transfer_harness import _ctx_of, _full_policy, _intron_mask, _native_passes, _prepared
 
 CAL = sys.modules["rigel.calibration.calibrate"]
 
 
-def has_own_composition_evidence(tau_lam) -> np.ndarray:
-    """A slot's own composition channel is live: ``tau_lam`` above the kernel's divide-by-zero guard."""
-    return np.asarray(tau_lam, np.float64) > float(R.OWN_EVIDENCE_EPS)
+def own_evidence(sweep_inputs, capture) -> np.ndarray:
+    """Which slots speak for their own composition, from the observations alone: the strands of a slot that holds a
+    read and admits one of them, on a live channel, and an intron read against an informative background."""
+    fp, fn = np.asarray(capture.free_pos, bool), np.asarray(capture.free_neg, bool)
+    out = sweep_inputs["kw"]["strand"].live & (fp != fn) & (capture.count.sum(axis=1) > 0.0)
+    background = sweep_inputs["kw"].get("background")
+    if background is not None and background.informative:
+        ctx = _ctx_of(sweep_inputs)
+        out |= _intron_mask(ctx) & (np.asarray(ctx.eff_gdna, float) > 0.0)
+    return out
 
 
 def _expected_has_composition(sweep_inputs, policy, capture):
@@ -46,8 +56,9 @@ def _expected_has_composition(sweep_inputs, policy, capture):
     prepared = _prepared(policy, ctx)
     from_left, from_right = _native_passes(prepared, ctx)
     comp = from_left.has_composition | from_right.has_composition
-    tau = np.asarray(capture.tau_lam, np.float64)
-    return has_own_composition_evidence(tau) | g1_locked(capture.free_pos, capture.free_neg) | comp
+    own = own_evidence(sweep_inputs, capture)
+    np.testing.assert_array_equal(capture.own_evidence, own)
+    return own | g1_locked(capture.free_pos, capture.free_neg) | comp
 
 
 def test_the_solve_publishes_the_informed_predicate_as_the_solve_used_it(sweep_inputs):
@@ -77,7 +88,7 @@ def test_silence_shrinks_the_informed_set_to_own_evidence_and_certainty(sweep_in
         *sweep_inputs["args"], **sweep_inputs["kw"], policy=SilentPolicy(), diagnostics=cap
     )
     silent_has_composition = np.asarray(silent.has_composition, bool)
-    own = has_own_composition_evidence(cap.tau_lam) | g1_locked(cap.free_pos, cap.free_neg)
+    own = own_evidence(sweep_inputs, cap) | g1_locked(cap.free_pos, cap.free_neg)
     assert np.array_equal(silent_has_composition, own)
     assert (live & ~silent_has_composition).any(), "no slot was has_composition by a message alone"
     assert not (silent_has_composition & ~live).any()
@@ -110,6 +121,7 @@ def _synthetic_population():
     belief = SimpleNamespace(
         f_g=np.array([0.0, 0.5, 0.3, 0.5, 1.0, 0.5, 0.9]),
         var_gdna=np.array([np.inf, 1.0, 0.8, 1.0, 0.0, 1.0, 0.5]),
+        error_gdna=np.array([np.inf, 1.0, 0.7, 1.0, 0.0, 1.0, 0.5]),
         has_composition=np.array([False, True, True, True, True, True, True]),
     )
     return chain, belief, statics, mass, eff
@@ -121,6 +133,7 @@ def _training_counts(monkeypatch, belief, parts):
 
     def spy(count, mass_, eff_, var, *, anchor, domain=None, prev=None):
         seen["count"] = np.asarray(count, np.float64)
+        seen["var"] = np.asarray(var, np.float64)
         seen["anchor"] = np.asarray(anchor, bool)
         seen["domain_mass"] = None if domain is None else np.asarray(domain[0], np.float64)
         return None
@@ -143,6 +156,7 @@ def test_a_flat_likelihood_slot_is_not_in_the_training_population(monkeypatch):
     blind = SimpleNamespace(
         f_g=belief.f_g,
         var_gdna=belief.var_gdna,
+        error_gdna=belief.error_gdna,
         has_composition=belief.has_composition & ~(np.arange(7) == 2),
     )
     part = _training_counts(monkeypatch, blind, parts)
@@ -155,37 +169,85 @@ def test_a_flat_likelihood_slot_is_not_in_the_training_population(monkeypatch):
     assert np.array_equal(part["domain_mass"], np.array([0.0, 5.0, 100.0, 5.0, 80.0, 5.0, 60.0]))
 
 
+def test_a_region_of_both_strands_trains_as_one_of_a_single_strand(monkeypatch):
+    parts = _synthetic_population()
+    _, belief, statics, *_ = parts
+    single = _training_counts(monkeypatch, belief, parts)["count"]
+    statics.free_neg[2] = True
+    assert np.array_equal(_training_counts(monkeypatch, belief, parts)["count"], single)
+
+
 def test_a_slot_wider_than_one_nat_does_not_train_whatever_its_evidence(monkeypatch):
     """With a composition and a solve narrower than a nat² the exon trains; with the same composition and a wider solve
     (a pure-RNA vertex read at its resolution, which would train false gDNA) it leaves the population; at exactly one
     nat² it stays, the floor being the count rule's inclusive wall. A slot with a narrow solve but no composition still
     does not train: the no-echo rule and the floor are a conjunction, since a bound-only slot sharpened by the prior
-    alone is the prior's echo. The intron (var 0.5) and the locked region (var 0) are untouched throughout.
+    alone is the prior's echo. The intron (0.5) and the locked region (0) are untouched throughout.
     """
     parts = _synthetic_population()
     chain, belief, *_ = parts
     full = _training_counts(monkeypatch, belief, parts)
-    assert full["count"].shape == (4,), "the exon at var 0.8 trains"
+    assert full["count"].shape == (4,), "the exon at an error of 0.7 trains"
 
-    def with_var(v, has=None):
-        var = belief.var_gdna.copy()
-        var[2] = v
+    def with_error(e, has=None):
+        error = belief.error_gdna.copy()
+        error[2] = e
         return SimpleNamespace(
             f_g=belief.f_g,
-            var_gdna=var,
+            var_gdna=belief.var_gdna,
+            error_gdna=error,
             has_composition=belief.has_composition if has is None else has,
         )
 
-    wide = _training_counts(monkeypatch, with_var(2.0), parts)
+    wide = _training_counts(monkeypatch, with_error(1.5), parts)
     assert wide["count"].shape == (3,) and np.array_equal(
         wide["count"], np.array([0.0, 80.0, 54.0])
     )
-    edge = _training_counts(monkeypatch, with_var(1.0), parts)
+    edge = _training_counts(monkeypatch, with_error(1.0), parts)
     assert edge["count"].shape == (4,), "the floor is inclusive: one nat² is the wall itself"
     echo = _training_counts(
-        monkeypatch, with_var(0.3, belief.has_composition & ~(np.arange(7) == 2)), parts
+        monkeypatch, with_error(0.3, belief.has_composition & ~(np.arange(7) == 2)), parts
     )
     assert echo["count"].shape == (3,), "a bound-only slot does not train however narrow its solve"
+
+
+@pytest.mark.parametrize("kappa,n", [(0.2, 6), (0.3, 10), (0.4, 40)])
+def test_an_exon_of_gdna_trains_though_weak_strands_leave_a_chance_that_it_holds_none(
+    monkeypatch, kappa, n
+):
+    """An exon whose fragments are all gDNA, half on each strand, in a weakly stranded library. Chance could still have
+    laid RNA so, and the posterior's central 95 % reaches down to where the exon holds next to no gDNA. Its middle half
+    lies within a nat, so the exon trains: were all of its kind left out, the landscape would not know that exons are
+    captured. The central 95 % says how much it counts."""
+    one = np.ones(1, bool)
+    half = np.array([n / 2.0])
+    read = psi_solve(half, half, one, ~one, kappa=kappa, n_grid=101, L=10.0)
+    assert read.gdna_frac_error[0] < 1.0 < read.gdna_frac_var[0]
+    parts = _synthetic_population()
+    _, belief, *_ = parts
+    belief.f_g[2] = read.gdna_frac[0]
+    belief.var_gdna[2], belief.error_gdna[2] = read.gdna_frac_var[0], read.gdna_frac_error[0]
+    trained = _training_counts(monkeypatch, belief, parts)
+    assert trained["count"].tolist() == [0.0, 100.0 * read.gdna_frac[0], 80.0, 54.0]
+    assert trained["var"][1] == read.gdna_frac_var[0]
+
+
+@pytest.mark.parametrize("kappa,n", [(0.505, 3_000), (0.52, 300), (0.55, 100), (0.6, 30)])
+def test_strands_that_say_little_teach_next_to_nothing_whichever_way_they_lean(kappa, n):
+    """Two regions of RNA alone in a library that is hardly stranded, chance having left one two standard deviations
+    short of the RNA's own split and the other as far over it. The first reads as mostly gDNA, and the middle half of its
+    posterior is narrow, because a share ends at 1. The other's is wide. So the first kind trains and the second does
+    not, and weighed by that width the first would teach the landscape that exons hold gDNA in a library that has none.
+    The central 95 % reaches down to where it holds none, and by that it counts for an eighth of a region at most."""
+    by = 2.0 * np.sqrt(kappa * (1.0 - kappa) / n)
+    plus = n * np.array([kappa - by, kappa + by])
+    one = np.ones(2, bool)
+    read = psi_solve(plus, n - plus, one, ~one, kappa=kappa, n_grid=101, L=10.0)
+    assert read.gdna_frac[0] > 0.5 > read.gdna_frac[1]
+    assert read.gdna_frac_error[0] < 1.0 < read.gdna_frac_error[1]
+    count, never = read.gdna_frac * n, np.zeros(2, bool)
+    assert _reliability(count, read.gdna_frac_var, never)[0] < 0.125
+    assert _reliability(count, np.square(read.gdna_frac_error), never)[0] > 0.15
 
 
 def test_the_substrate_guard_measures_the_domain_not_the_cut(monkeypatch):
@@ -198,7 +260,10 @@ def test_the_substrate_guard_measures_the_domain_not_the_cut(monkeypatch):
         CAL, "CONSTANTS", replaced(CONSTANTS, "calibration.min_training_regions", 4)
     )
     none = SimpleNamespace(
-        f_g=belief.f_g, var_gdna=belief.var_gdna, has_composition=np.zeros(7, bool)
+        f_g=belief.f_g,
+        var_gdna=belief.var_gdna,
+        error_gdna=belief.error_gdna,
+        has_composition=np.zeros(7, bool),
     )
     chain, _, statics, mass, eff = parts
     calls = []
@@ -211,7 +276,10 @@ def test_the_anchor_trains_whatever_the_predicate_says(monkeypatch):
     parts = _synthetic_population()
     _, belief, *_ = parts
     none = SimpleNamespace(
-        f_g=belief.f_g, var_gdna=belief.var_gdna, has_composition=np.zeros(7, bool)
+        f_g=belief.f_g,
+        var_gdna=belief.var_gdna,
+        error_gdna=belief.error_gdna,
+        has_composition=np.zeros(7, bool),
     )
     seen = _training_counts(monkeypatch, none, parts)
     assert seen["count"].shape == (1,) and seen["anchor"].all() and seen["count"][0] == 0.0
@@ -352,6 +420,40 @@ def test_a_failed_later_refit_keeps_the_landscape_the_final_solve_ran_under(
     assert res.gdna_bulk_density is not None
 
 
+def test_the_capture_reader_weighs_a_count_by_the_error_and_not_the_variance(
+    sweep_inputs, monkeypatch
+):
+    """The solve states twice how surely it knows a slot's gDNA share. The capture reader takes ``error_gdna``, the one
+    the posterior's middle half sets. No junction's strands scatter here, so nothing is added to it."""
+    from rigel.calibration.diagnostics import CalibrationDiagnostics
+    from rigel.calibration.region_chain import BOUNDARY
+    from rigel.config import CalibrationConfig
+
+    given = []
+    orig_read = CAL.fit_capture_reading
+
+    def read_spy(*a, **k):
+        given.append((a[4], a[8]))
+        return orig_read(*a, **k)
+
+    monkeypatch.setattr(CAL, "fit_capture_reading", read_spy)
+    diagnostics = CalibrationDiagnostics()
+    CAL.calibrate(
+        payload=sweep_inputs["payload"],
+        config=CalibrationConfig(calib_refit_iters=1),
+        diagnostics=diagnostics,
+        **sweep_inputs["calibrate_kw"],
+    )
+    ((region, boundary),) = given
+    belief = diagnostics.belief
+    assert np.any(np.square(belief.error_gdna) != belief.var_gdna), "the two must differ here"
+    for kind, got in ((REGION, region), (BOUNDARY, boundary)):
+        stated = CAL.on_object_axis(
+            diagnostics.chain, belief.error_gdna, kind, got.size, fill=np.inf
+        )
+        np.testing.assert_array_equal(got, stated)
+
+
 def test_the_result_publishes_the_capture_reading_decoupled_from_intergenic_bulk(
     sweep_inputs, monkeypatch
 ):
@@ -416,13 +518,11 @@ def test_the_result_publishes_the_capture_reading_decoupled_from_intergenic_bulk
         resolved_region=np.ones(res0.n_regions, dtype=bool),
         saturation=16.0,
         weight=0.5,
-        anchor=1e-3,
-        visibility_weight=0.625,
         rna_share=0.8,
-        captured_share=0.25,
-        background_size=2.0,
-        n_steps=50,
-        converged=True,
+        set_aside=0.0,
+        background_rate=1e-3,
+        background_spread=0.5,
+        places=None,
         reason="",
     )
     monkeypatch.setattr(CAL, "fit_capture_reading", lambda *a, **k: forced)
@@ -480,13 +580,11 @@ def test_calibrate_decouples_intergenic_absence_from_capture_and_logs_the_flat_r
         resolved_region=np.zeros(ra_orig.n_regions, dtype=bool),
         saturation=1.0,
         weight=0.0,
-        anchor=0.0,
-        visibility_weight=0.0,
         rna_share=0.0,
-        captured_share=0.0,
-        background_size=np.inf,
-        n_steps=0,
-        converged=True,
+        set_aside=0.0,
+        background_rate=0.0,
+        background_spread=0.0,
+        places=None,
         reason="a reason only this reading gives",
     )
     monkeypatch.setattr(CAL, "fit_capture_reading", lambda *a, **k: flat)

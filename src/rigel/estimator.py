@@ -5,8 +5,8 @@ gDNA and ``a_r`` on the RNA pool, shared among the RNA components in proportion 
 ``rna_prior_weight`` names the shares (``apply_grouped_prior_update`` in em_prior.h). Production passes no
 weights, so the distribution within the RNA pool is the data's.
 
-``ScoredFragments`` and ``LocusPartition`` live in ``rigel.scored_fragments``, ``MultiLocus`` in ``rigel.locus``,
-and the per-locus prior is assembled in ``rigel.calibration.priors``.
+``ScoredFragments`` lives in ``rigel.scored_fragments``, ``LocusView`` in ``rigel.locus_partition``, ``MultiLocus`` in
+``rigel.locus``, and the per-locus prior is assembled in ``rigel.calibration.priors``.
 """
 
 import logging
@@ -157,20 +157,6 @@ def _span_children_counts(
         minlength=n_transcripts,
     ).astype(np.float64)
     return n_children, children_count
-
-
-def _group_totals(
-    groups: np.ndarray | None, ids: np.ndarray, counts: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Label only members and total counts in the selected assignment mode."""
-    labels = np.full(len(ids), ".", dtype=object)
-    totals = np.zeros(len(ids))
-    if groups is not None:
-        members = groups >= 0
-        representative = groups[members]
-        labels[members] = ids[representative]
-        totals[members] = np.bincount(representative, weights=counts[members])[representative]
-    return labels, totals
 
 
 def _per_locus(values, n_loci: int, name: str, *, fill: float) -> np.ndarray:
@@ -443,18 +429,16 @@ class AbundanceEstimator:
         emit_locus_stats: bool = False,
         emit_assignments: bool = False,
         emit_class_mass: bool = False,
-        consume_coverage: bool = False,
         unit_group: np.ndarray | None = None,
     ) -> tuple[float, np.ndarray, np.ndarray, ...]:
         """Run locus-level EM from pre-partitioned data.
 
         Parameters
         ----------
-        partitions : list[LocusPartition]
-            One per locus: its candidates' CSR and its units' arrays, each read by its name (``offsets``,
-            ``t_indices``, ``log_liks``, ``coverage_weights``, ``count_cols``, ``gdna_excluded``, ``gdna_log_liks``,
-            ``intergenic_log_liks``). Candidate likelihood and coverage columns may be float32
-            arrays or the scorer's lossless ``PackedLikelihoods`` and ``PackedCoverage``.
+        partitions : list[LocusView]
+            One per locus: the rows its units hold (``unit_indices``) in the scorer's candidate CSR and per-unit
+            arrays, each read by its name (``offsets``, ``t_indices``, ``log_liks``, ``coverage_weights``,
+            ``count_cols``, ``gdna_excluded``, ``gdna_log_liks``, ``intergenic_log_liks``).
         locus_transcript_indices : list[np.ndarray]
             List of int32 transcript index arrays, one per locus.
         gdna_prior_count : np.ndarray
@@ -485,13 +469,10 @@ class AbundanceEstimator:
             row sums to 1 (0 for a unit no component can emit), and under fractional assignment
             the columns add up to the pools. Its rows are the units in the per-unit annotation's
             order, each locus's units in its partition's order. It changes no count.
-        consume_coverage : bool
-            For one-shot partitions only. After validation, transfer each partition's
-            coverage weights to the solver and clear the field. Such partitions cannot
-            be reused, even if a later computation fails.
         unit_group : np.ndarray, optional
-            Audit fractional assignments with ``emit_class_mass=True``. Supply a contiguous
-            uint8 vector of zeros and ones in the class masses' row order. The final
+            Audit fractional assignments with ``emit_class_mass=True``. The pipeline passes
+            neither: they are how a mixture of known sources is scored against its truth.
+            Supply a contiguous uint8 vector of zeros and ones in the class masses' row order. The final
             additional result has shape (n_transcripts, 2). It splits only *this batch's*
             EM counts by group, including synthetic spans. It excludes direct assignments.
             The labels are read only at posterior assignment.
@@ -555,7 +536,6 @@ class AbundanceEstimator:
             if emit_class_mass
             else np.zeros(0, dtype=np.uint8),
             run_stats=run_stats,
-            consume_coverage=consume_coverage,
             emit_class_mass=emit_class_mass,
             unit_group=unit_group,
         )

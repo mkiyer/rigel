@@ -32,6 +32,7 @@ from rigel.types import Interval, Strand
 from _index_builder import write_fasta_sequences
 from _sim_config import parse_yaml_config
 from _sim_grid import capture_paired_condition_seed, condition_dir_name
+from design_scattered_probes import SEEDS, design, on_known_bases
 from design_suite_probes import design_capture_probe_intervals, write_random_capture_probes
 
 
@@ -1110,6 +1111,47 @@ class TestTheOnProbeConditional:
 
 
 # ── probes on transcripts the index merged ───────────────────────────────────────────────────────
+
+
+def _many_exon_genes(n_genes: int = 60, n_exons: int = 8) -> list[Transcript]:
+    """Genes of ``n_exons`` 400-base exons, 2 kb apart, 40 kb between genes."""
+    return [
+        Transcript(
+            ref="chr1",
+            strand=Strand.POS,
+            exons=[
+                Interval(40_000 * g + 2_000 * e, 40_000 * g + 2_000 * e + 400)
+                for e in range(n_exons)
+            ],
+            t_id=f"t{g}",
+            g_id=f"g{g}",
+        )
+        for g in range(n_genes)
+    ]
+
+
+@pytest.mark.parametrize("name", sorted(SEEDS))
+def test_a_scattered_design_probes_part_of_a_gene(name):
+    """The panels a capture reader is judged on beside the even one must hold genes with probed and unprobed exons:
+    on a panel that probes whole genes, sharing a level across a gene scores well whether or not it is right."""
+    genes = _many_exon_genes()
+    probes = design(genes, name)
+    assert probes == design(genes, name) and len(set(probes)) == len(probes)
+    starts = np.array([start for _, start in probes])
+    probed = np.array(
+        [[((starts < x.end) & (starts + 120 > x.start)).any() for x in g.exons] for g in genes]
+    )
+    share = probed.mean(axis=1)
+    assert ((share > 0) & (share < 1)).mean() > 0.3
+    if name == "one-per-gene":
+        assert probed.sum(axis=1).max() == 1 and 0.25 < probed.any(axis=1).mean() < 0.75
+
+
+def test_a_scattered_probe_on_unknown_bases_is_dropped(tmp_path):
+    fasta = tmp_path / "genome.fa"
+    write_fasta_sequences(fasta, {"chr1": "A" * 300 + "N" * 300 + "C" * 300})
+    probes = [("chr1", 100), ("chr1", 181), ("chr1", 300), ("chr1", 480), ("chr1", 481)]
+    assert on_known_bases(probes, fasta) == [("chr1", 100), ("chr1", 181), ("chr1", 481)]
 
 
 def test_a_probe_naming_a_merged_duplicate_binds_its_kept_twin(tmp_path, at_optimum):

@@ -69,9 +69,8 @@ def _nudged_prior(measured, field, index, delta):
     cal = _rebuild_calibration(measured)
     arr = np.array(getattr(cal, field), dtype=np.float64, copy=True)
     arr[index] += delta
-    kw = {} if measured.prior_kwargs is None else measured.prior_kwargs
     return prior_vs_oracle.PRIORS.assemble_priors(
-        dataclasses.replace(cal, **{field: arr}), measured.region_arrays, measured.multi_loci, **kw
+        dataclasses.replace(cal, **{field: arr}), measured.region_arrays, measured.multi_loci
     )
 
 

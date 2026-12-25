@@ -4,7 +4,7 @@ face.
 The shape: the backbone protocol; the installer and its refusal of an unknown name; the native pass wired and read
 without a copy; the two passes against an independent recursive reference (single hops of the native pass composed
 recursively); the no-echo law; the own claims' liveness under the strand protocol decision; and the completion contract,
-that every directed face carries a rule or a lane face or leads into structural pure gDNA. The mechanisms: the solve's
+that every directed face is a face of the gDNA lane or leads into structural pure gDNA. The mechanisms: the solve's
 ceilings, read only from a face that sent no composition, and the gDNA level lane, where a received level is a lower
 bound the hop widens, two bounds intersect rather than multiply, and an empty node forwards what it holds. The per-face
 builders are tested in `test_transfer_faces.py`.
@@ -22,9 +22,7 @@ from rigel.calibration.diagnostics import SweepDiagnostics
 from rigel.calibration.messages.silent import SilentPolicy
 from rigel._solve_impl import testing as R
 from _transfer_harness import (
-    EDGE,
     FORWARD,
-    LEVEL,
     NONE,
     RULE_NAMES,
     SPLICE_OUT,
@@ -127,15 +125,15 @@ def _reference_rows(prepared, ctx):
     lmemo = {}
 
     def level_into(s, i):
-        """The lane, recursively: nothing unless the face is a lane face; an empty sender forwards unchanged the level
-        reaching it from its far side; a full sender sends the product of its own level and the level it holds; a full
-        recipient prices the hop (both totals' counting plus the discrepancy beyond it) and takes the level as a lower
-        bound."""
+        """The lane, recursively: nothing unless the face is a lane face through which no composition came; an empty
+        sender forwards unchanged the level reaching it from its far side; a full sender sends the product of its own
+        level and the level it holds; a full recipient prices the hop (both totals' counting plus the discrepancy beyond
+        it) and takes the level as a lower bound."""
         key = (s, i)
         if key in lmemo:
             return lmemo[key]
         out = None
-        if lane is not None and lane.serves(s, i):
+        if lane is not None and lane.serves(s, i) and into(s, i) is None:
             far = left[s] if right[s] == i else right[s]
             held = level_into(far, s) if far >= 0 else None
             if lane.empty[s]:
@@ -228,27 +226,8 @@ def test_perturbation_no_node_ever_hears_its_own_claim_back(sweep_inputs):
     assert checked >= 1, "no perturbed claim travelled anywhere — the gate could not have fired"
 
 
-def test_negligible_positive_precision_sends_no_strand_claim(sweep_inputs, monkeypatch):
-    """Keep the protocol live, with too little evidence at any slot to send a strand claim."""
-    from dataclasses import replace
-
-    # Isolate strand information. An intron can send its abundance row independently.
-    inputs = dict(sweep_inputs, kw=dict(sweep_inputs["kw"], background=None))
-    policy, _, _ = _full_policy(inputs)
-    ctx = _ctx_of(inputs)
-    silent = replace(ctx, has_own_composition=np.zeros(ctx.n_slots, bool))
-    expected = _drive_the_backbone(_prepared(policy, silent), silent)
-    assert not np.allclose(_drive_the_backbone(_prepared(policy, ctx), ctx), expected)
-
-    monkeypatch.setattr(SW, "strand_discriminability", lambda kappa, n: 1e-18)
-    cap = SweepDiagnostics()
-    SW.solve_chain(*inputs["args"], **inputs["kw"], policy=policy, diagnostics=cap)
-    assert 0.0 < np.max(cap.tau_lam) < R.OWN_EVIDENCE_EPS
-    np.testing.assert_allclose(cap.lam_rows, expected, rtol=0, atol=1e-10)
-
-
 def test_a_dead_strand_channel_carries_no_own_claim(sweep_inputs):
-    """Where a node's strand channel is dead (``own.tau_lam == 0``), its own strand-borne claim is absent (an exon's and
+    """Where a node's strands say nothing of its composition, its own strand-borne claim is absent (an exon's and
     a boundary's alike), so nothing of its own travels; a policy built without strand parameters carries no strand claim
     anywhere."""
     import dataclasses as _dc
@@ -273,9 +252,9 @@ def test_a_dead_strand_channel_carries_no_own_claim(sweep_inputs):
 
 
 def test_every_directed_face_is_served_or_faces_structural_pure_gdna(sweep_inputs):
-    """After `prepare`, every directed face (x → y) of the chain carries a composition rule or is a lane face, unless an
-    end of it is an intergenic region: a terminal, structurally pure gDNA with nothing to impute and no own level to
-    send, so the chain breaks there. A face cannot be left unserved by omission."""
+    """After `prepare`, every directed face (x → y) of the chain is a face of the gDNA lane, unless an end of it is an
+    intergenic region: a terminal, structurally pure gDNA with nothing to impute and no own level to send, so the chain
+    breaks there. A face cannot be left unserved by omission. Where a composition comes through a face, no level does."""
     ctx = _ctx_of(sweep_inputs)
     prepared = _prepared(_full_policy(sweep_inputs)[0], ctx)
     lane = prepared.lanes.get("gdna")
@@ -289,20 +268,45 @@ def test_every_directed_face_is_served_or_faces_structural_pure_gdna(sweep_input
         (int(x), int(y))
         for x in range(int(ctx.n_slots))
         for y in (left[x], right[x])
-        if y >= 0
-        and not intergenic[y]
-        and not intergenic[x]
-        and not prepared.faces.has(x, y)
-        and not lane.serves(x, y)
+        if y >= 0 and not intergenic[y] and not intergenic[x] and not lane.serves(x, y)
     ]
-    assert not unserved, f"faces with no rule and no lane: {unserved[:8]}"
-    # and a lane face never doubles a composition rule (no witness counted twice)
-    ruled, laned = set(prepared.faces.pairs()), _pairs(lane.face, ctx)
-    assert not (ruled & laned)
+    assert not unserved, f"faces off the gDNA lane: {unserved[:8]}"
+    # a level never doubles a composition (no witness counted twice)
+    _rows, fl, br = _drive(prepared, ctx)
+    for held in (fl, br):
+        assert held.has_composition.any() and held.level_gdna.present.any()
+        assert not (held.has_composition & held.level_gdna.present).any()
     # a terminal is at neither end of any served face: it is where the chain breaks
     assert intergenic.any(), "the toy has no intergenic region — this clause would prove nothing"
-    served = ruled | laned
+    served = set(prepared.faces.pairs()) | _pairs(lane.face, ctx)
     assert not [f for f in served if intergenic[f[0]] or intergenic[f[1]]]
+
+
+def test_the_gdna_level_crosses_a_face_whose_rule_has_nothing_to_give(sweep_inputs):
+    """A face's composition rule gives what its sender claims and holds. A sender with neither, such as an exon open to
+    both strands, may still hold a gDNA level, and then the level crosses in the composition's place: a rule with
+    nothing to give is no wall. Where the rule gives a composition, no level comes beside it."""
+    ctx = _ctx_of(sweep_inputs)
+    prepared = _prepared(_full_policy(sweep_inputs)[0], ctx)
+    lane, own = prepared.lanes["gdna"], prepared.own
+    n, K = len(own), int(ctx.n_grid)
+    at_least = -0.5 * np.maximum(0.0, (0.5 - lane.u) / 0.3) ** 2
+    claim = -0.5 * ((lane.lam - 1.0) / 0.5) ** 2
+    silent, gave = set(), set()
+    for s, i in prepared.faces.pairs():
+        if lane.empty[s] or lane.empty[i]:
+            continue
+        kept = (bool(own.mask[s]), own.rows[s].copy())
+        for sends in (None, claim):
+            received = Received.empty(n, K)
+            received.level_gdna.write(s, at_least, float(lane.count[s]), float(lane.a[s]))
+            own[s] = sends
+            _hop(prepared, s, i, received)
+            composition = bool(received.has_composition[i])
+            assert bool(received.level_gdna.present[i]) is not composition, (s, i)
+            (gave if composition else silent).add(prepared.faces.kind_at(s, i))
+        own.rows[s], own.mask[s] = kept[1], kept[0]
+    assert silent == gave == {FORWARD, TRANSPORT, SPLICE_OUT}
 
 
 # ── the solve's ceilings: an RNA level as an upper side on a single-strand node's gDNA share ─────
@@ -453,15 +457,16 @@ def test_the_flux_is_kept_per_face_and_a_licensed_face_keeps_the_ceiling_out(swe
 
 
 def test_a_received_gdna_level_is_a_lower_bound_and_the_hop_widens_it():
-    """The gDNA lane's hop into a full recipient (no two-sided face): what the recipient holds is non-decreasing in u (a
-    level crossing a face says "at least this much gDNA" and nothing more), a two-sided input loses only its upper side,
-    and a hop across a density cliff (a larger price) widens it. The sender is empty and holds the level with its
-    witness, so it forwards and the recipient prices."""
+    """The gDNA lane's hop between two full nodes: what the recipient holds is non-decreasing in u (a level crossing a
+    face says "at least this much gDNA" and nothing more), the sender's own two-sided level loses only its upper side,
+    and a hop across a density cliff (a larger price) widens it."""
     u = np.linspace(-10, 10, 60)
     two_sided = -0.5 * ((u - 1.0) / 0.4) ** 2
     two_sided -= two_sided.max()
 
     def received_after(a):
+        own = RowTable(2, u.shape[0])
+        own[0] = two_sided
         lane = LevelLane(
             "gdna",
             u,
@@ -469,13 +474,11 @@ def test_a_received_gdna_level_is_a_lower_bound_and_the_hop_widens_it():
             0.05,
             np.array([1.0e6, 1.0e6]),
             a,
-            np.array([True, False]),
-            RowTable(2, u.shape[0]),
+            np.zeros(2, bool),
+            own,
             _bits(2, [(0, 1)]),
         )
-        held = Received.empty(2, u.shape[0])
-        held.level_gdna.write(0, two_sided, 1.0e6, 1.0e4)  # what the sender holds, with its witness
-        _hop(_lane_prepared(lane, [-1, 0], [1, -1]), 0, 1, held)
+        held = _hop(_lane_prepared(lane, [-1, 0], [1, -1]), 0, 1)
         assert held.level_gdna.present[1]
         return held.level_gdna.profile[1].copy()
 
@@ -620,8 +623,8 @@ def test_an_empty_node_forwards_the_level_it_holds_unchanged(sweep_inputs):
     assert checked > 0, "no level crossed an empty node on the toy: the gate proved nothing"
 
 
-def test_the_face_table_holds_one_of_five_kinds_with_finite_parameters_at_real_faces(sweep_inputs):
-    """`Faces`, the rules as typed tables: on the live toy every rule the builders wrote is one of the five kinds, its
+def test_the_face_table_holds_one_of_three_kinds_with_finite_parameters_at_real_faces(sweep_inputs):
+    """`Faces`, the rules as typed tables: on the live toy every rule the builders wrote is one of the three kinds, its
     scalar parameters and rows are finite, `at` reads back what the table holds, and every ruled face is a real face
     (the source is the destination's neighbour on that side). The kernel's table writer (`transfer_kernel.h`,
     ``FacesOut::set``) refuses a rule at a nonexistent face or a second rule at a face, so a builder cannot address the
@@ -630,7 +633,7 @@ def test_the_face_table_holds_one_of_five_kinds_with_finite_parameters_at_real_f
     prepared = _prepared(_full_policy(sweep_inputs)[0], ctx)
     faces = prepared.faces
     left, right = np.asarray(ctx.left, np.int64), np.asarray(ctx.right, np.int64)
-    kinds = {FORWARD, TRANSPORT, SPLICE_OUT, EDGE, LEVEL}
+    kinds = {FORWARD, TRANSPORT, SPLICE_OUT}
     # the kernel binds exactly the rules this module names, under distinct codes, so a rule added to or dropped from
     # the kernel, or a code two rules share, fails here
     assert set(R.RULE_CODES) == set(RULE_NAMES)
@@ -641,10 +644,9 @@ def test_the_face_table_holds_one_of_five_kinds_with_finite_parameters_at_real_f
         f = faces.at(s, i)
         assert f.kind in kinds and f.kind != NONE
         seen.add(f.kind)
-        for name in ("n_u", "n_s", "a_b", "a_x", "width", "var"):
+        for name in ("n_u", "n_s", "a_b", "a_x"):
             assert np.isfinite(getattr(f, name))
-        for row in (f.row, f.row2):
-            assert row is None or (row.shape == (int(ctx.n_grid),) and np.isfinite(row).all())
+        assert f.row is None or (f.row.shape == (int(ctx.n_grid),) and np.isfinite(f.row).all())
         if f.kind == TRANSPORT:
             assert f.row is not None and f.n_u > 0.0
     name_of = {code: name for name, code in R.RULE_CODES.items()}

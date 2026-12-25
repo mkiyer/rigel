@@ -209,20 +209,75 @@ def test_legacy_or_unverified_config_fails_before_index_load(run, kind):
     assert sorted(p.name for p in out.iterdir()) == entries_before
 
 
-def test_new_output_appears_during_index_load(run):
-    """A faster writer can finish and release the lock before this job even finishes loading."""
+def test_a_directory_that_can_be_written_but_not_listed_takes_a_run_and_a_rerun(run):
+    """A drop box, mode 0300: the locks, the publish and the retirement of an earlier run open files by name, and none
+    may need to list the directory."""
+    out, args = run
+    out.mkdir()
+    out.chmod(0o300)
+    try:
+        if os.access(out, os.R_OK):
+            pytest.skip("privileged user bypasses 0300 permissions")
+        assert quant(*args) == 0
+        first = json.loads((out / "summary.json").read_text())
+        assert quant(*args) == 0
+    finally:
+        out.chmod(0o755)
+    assert (
+        first["schema_version"] == json.loads((out / "summary.json").read_text())["schema_version"]
+    )
+    assert {"quant.feather", "config.yaml", outputs.LOCK} <= {p.name for p in out.iterdir()}
+
+
+@pytest.mark.parametrize("held", [None, outputs.LOCK, "quant.feather"])
+def test_new_output_appears_during_index_load(run, held):
+    """A faster writer can finish and release the lock before this job even finishes loading, and its run must stand. Each
+    leaves its lock file at least. An empty directory is a workflow manager's, and holds nothing to lose."""
     out, args = run
     load = TranscriptIndex.load
 
     def race(path):
         index = load(path)
         out.mkdir()
+        if held is not None:
+            (out / held).touch()
         return index
 
     with patch.object(TranscriptIndex, "load", side_effect=race):
-        with pytest.raises(SystemExit, match="appeared"):
-            quant(*args)
-    assert not list(out.iterdir())
+        if held is None:
+            assert quant(*args) == 0
+            assert (out / "summary.json").is_file()
+        else:
+            with pytest.raises(SystemExit, match="appeared"):
+                quant(*args)
+            assert [p.name for p in out.iterdir()] == [held]
+
+
+@pytest.mark.parametrize("kind", ["file", "broken_link", "readonly", "readonly_parent"])
+def test_a_spill_directory_that_cannot_be_used_is_refused_before_the_index_loads(
+    run, tmp_path, kind
+):
+    """A deep library spills well into its scan, which is late to learn that the directory cannot be written."""
+    _, args = run
+    place = tmp_path / "spill"
+    if kind == "file":
+        place.touch()
+    elif kind == "broken_link":
+        place.symlink_to(tmp_path / "missing")
+    else:
+        place.mkdir()
+        place.chmod(0o555)
+    spill = place / "sub" if kind == "readonly_parent" else place
+    try:
+        if kind.startswith("readonly") and os.access(place, os.W_OK):
+            pytest.skip("privileged user can write through mode 0555")
+        with patch.object(TranscriptIndex, "load") as load:
+            with pytest.raises(SystemExit, match="--tmpdir"):
+                quant(*args, "--tmpdir", spill)
+            load.assert_not_called()
+    finally:
+        if not place.is_symlink():
+            place.chmod(0o755)
 
 
 def test_active_lock_contention_prevents_index_load(run, tmp_path):

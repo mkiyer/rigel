@@ -13,7 +13,7 @@ import fcntl
 import os
 import stat
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,8 +50,9 @@ os.register_at_fork(
 
 
 def _identity(st: os.stat_result, path: Path, kind: str) -> tuple[int, int]:
-    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size:
-        raise LockError(f"{kind} lock {path} must be an empty regular file with one link")
+    # a copy of the directory made of hard links shares its lock
+    if not stat.S_ISREG(st.st_mode) or st.st_size:
+        raise LockError(f"{kind} lock {path} must be an empty regular file")
     return st.st_dev, st.st_ino
 
 
@@ -62,7 +63,25 @@ def _refresh(directory: Path) -> None:
     A stat on the directory can itself be cached. Open the directory without
     enumerating entries or touching the lock file descriptor.
     """
-    os.close(os.open(directory, os.O_RDONLY | os.O_DIRECTORY))
+    # A directory can allow writes and search but not listing, and still host a run.
+    with suppress(PermissionError):
+        os.close(os.open(directory, os.O_RDONLY | os.O_DIRECTORY))
+
+
+def _open_to_sharers(fd: int, directory: Path) -> None:
+    """Give a new lock its directory's permissions: whoever may list the directory may share the lock, and whoever may
+    write in it may hold the lock alone.
+
+    The lock outlives the process that happens to create it, often a reader with a umask of its own. It locks whatever
+    its permissions, so a change the system refuses is left undone: a user namespace, as in a container without setuid,
+    refuses a group it does not map."""
+    home = directory.stat()
+    # in a sticky directory only its owner may replace a file; opening to write takes read permission as well
+    shared = home.st_mode & (0o444 if home.st_mode & stat.S_ISVTX else 0o666)
+    mode = stat.S_IMODE(os.fstat(fd).st_mode) | shared | (shared & 0o222) << 1
+    for change in (lambda: os.fchown(fd, -1, home.st_gid), lambda: os.fchmod(fd, mode)):
+        with suppress(OSError):
+            change()
 
 
 def _acquire(path: Path, kind: str, exclusive: bool, marker: str | None) -> _Lease | None:
@@ -100,6 +119,8 @@ def _acquire(path: Path, kind: str, exclusive: bool, marker: str | None) -> _Lea
         raise
     try:
         key = _identity(os.fstat(fd), path, kind)
+        if flags & os.O_CREAT:
+            _open_to_sharers(fd, path.parent)
         mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
         try:
             fcntl.flock(fd, mode | fcntl.LOCK_NB)

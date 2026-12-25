@@ -98,18 +98,17 @@ class TestFragmentLengthModelEffectiveLength:
         assert actual == pytest.approx(expected)
 
     def test_from_pmf_preserves_scoring_distribution(self):
-        # mass at length 0 and at the overflow bin, so the zero-length term and the tail base are both
-        # distinguishable from their neighbours
+        # mass at length 0 and at the overflow bin, so both are distinguishable from their neighbours
         pmf = np.zeros(11, dtype=np.float64)
         pmf[0], pmf[2], pmf[8], pmf[10] = 0.1, 0.2, 0.5, 0.2
 
         m = FragmentLengthModel.from_pmf(pmf, max_size=10)
 
         np.testing.assert_allclose(m.pmf, pmf, rtol=0.0, atol=1e-15)
-        # the table the scorer reads, and the base its tail decays from
+        # the table the scorer reads
         assert m._log_prob[2] == pytest.approx(math.log(0.2))
         assert m._log_prob[8] == pytest.approx(math.log(0.5))
-        assert m._tail_base == pytest.approx(math.log(0.2))
+        assert m._log_prob[10] == pytest.approx(math.log(0.2))
         expected = self._oracle_eff_len(pmf, length=8)
         actual = m.compute_all_transcript_eff_lens(np.array([8]), min_value=0.0)[0]
         assert actual == pytest.approx(expected)

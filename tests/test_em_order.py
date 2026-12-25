@@ -64,14 +64,7 @@ def _run(order, mode, assignment, threads):
     stats = {
         k: v
         for k, v in est.locus_stats[0].items()
-        if not k.endswith("_us")
-        and k
-        not in (
-            "estep_threads_used",
-            "assignment_threads_used",
-            "map_threads_used",
-            "is_mega_locus",
-        )
+        if not k.endswith("_us") and k not in ("estep_threads_used", "is_mega_locus")
     }
     inverse = np.argsort(order)
     return (
@@ -93,6 +86,34 @@ def test_permuting_units_preserves_counts_and_puts_annotations_back(mode, assign
         assert ref[0] == got[0]
         for a, b in zip(ref[1:], got[1:], strict=True):
             np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize("threads", [1, 3])
+def test_units_alike_but_in_their_count_columns_are_drawn_alike_in_any_order(threads):
+    """Tied units on the coverage plateau that differ in their count columns alone: the counts by column do not depend on
+    the order in which the units came."""
+    n, rng = 400, np.random.default_rng(3)
+    cols = rng.integers(0, 4, (n, 2), dtype=np.uint8)
+
+    def solve(order):
+        part = em_partition(
+            2 * np.arange(n + 1, dtype=np.int64),
+            np.tile(np.array([0, 1], np.int32), n),
+            np.zeros(2 * n, np.float32),
+            np.ones(2 * n, np.float32),
+            cols[order].ravel(),
+            np.ones(n, np.uint8),
+            np.full(n, -np.inf, np.float32),
+            np.full(n, -np.inf, np.float32),
+        )
+        config = EMConfig(assignment_mode="sample", n_threads=threads, seed=5)
+        est = AbundanceEstimator(2, em_config=config)
+        est.run_batch_locus_em_partitioned([part], [np.arange(2, dtype=np.int32)], np.zeros(1))
+        return est.em_counts.copy()
+
+    want = solve(np.arange(n))
+    for _ in range(3):
+        np.testing.assert_array_equal(solve(rng.permutation(n)), want)
 
 
 def test_parallel_prefix_buckets_reproduce_serial_order():

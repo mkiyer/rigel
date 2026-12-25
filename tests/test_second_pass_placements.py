@@ -6,7 +6,7 @@ The multimapper's two placements tie on every existing factor — the same lengt
 path, no contested intron, no motif — so only the placement abundance ``A_p`` separates them, and it
 must read the unique traffic in exactly the ratio the fixture put there; where the fixture puts none,
 the record is undecided and the draw is even; where it puts some on one contig only, the zero stays
-hard. Specification: ``second_pass.placement_abundance`` and ``combine_factors``.
+hard. Specification: ``second_pass.placement_abundance`` and ``_combine_joint``.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import pytest
 from _bam_builder import R1_FWD, R2_REV, SECONDARY, record, write_bam
 from _index_builder import build_index
 from _length_models import payload_fl_models
+from _second_pass_harness import combine_factors
 
 from rigel.calibration.region_arrays import RegionArrays
 from rigel.calibration.splice_graph import build_region_partition_arrays, build_sj_arrays
@@ -555,8 +556,6 @@ def _joint_posterior(
     seq=None,
     measured=None,
 ):
-    from rigel.second_pass import combine_factors
-
     n = sum(counts)
     scores, _ = combine_factors(
         density=np.asarray(gap, dtype=np.float64),
@@ -823,28 +822,9 @@ def test_certified_spliced_crossings_keep_retained_gap_alive_and_bound_is_exact(
     assert int(payload.pool_lengths[POOL_RNA_SPLICED].sum()) == 5
 
 
-def test_combine_factors_checks_offset_order_before_expanding_runs(monkeypatch):
-    from rigel import second_pass
-
-    def should_not_score(*args, **kwargs):
-        pytest.fail("invalid placement offsets reached the scorer")
-
-    monkeypatch.setattr(second_pass, "_combine_joint", should_not_score)
-    limit = np.iinfo(np.int64)
-    with pytest.raises(ValueError, match="placement_offsets must be strictly increasing"):
-        second_pass.combine_factors(
-            density=np.ones(4),
-            length_likelihood=np.ones(4),
-            strand=np.ones(4),
-            placement_offsets=np.array([0, limit.max, limit.min, -1, 4], np.int64),
-        )
-
-
 @pytest.mark.parametrize("bad_density", [-0.1, np.nan, np.inf])
 def test_combine_factors_refuses_negative_or_nonfinite_density(bad_density):
     """Negative, NaN, or infinite path traffic must be refused even on ineligible candidates."""
-    from rigel.second_pass import combine_factors
-
     with pytest.raises(ValueError, match="density"):
         combine_factors(
             density=np.array([bad_density, 1.0]),

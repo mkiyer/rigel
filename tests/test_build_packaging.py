@@ -477,6 +477,32 @@ def test_real_conda_publish_isolates_build_and_uploads_exact_version(tmp_path):
     assert not list((tmp_path / "scratch").glob("rigel-*"))
 
 
+def test_real_conda_publish_keeps_the_package_when_the_upload_fails(tmp_path):
+    """A failed upload is retried by hand, so it must not throw the finished build away."""
+    repo, _, _, env = _setup_conda_publish_repo(
+        tmp_path,
+        "upload_fails",
+        version="0.8.2",
+        build_outputs=["linux-64/rigel-0.8.2-fresh_0.conda"],
+    )
+    stub = pathlib.Path(env["PATH"].split(":", 1)[0]) / "anaconda"
+    _write_executable(
+        stub, '#!/usr/bin/env bash\n[[ "${1:-}" == whoami ]] && echo "Username: testuser"\n'
+    )
+    res = subprocess.run(
+        ["bash", str(CONDA_PUBLISH_SH)],
+        cwd=repo,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode != 0
+    (kept,) = (tmp_path / "scratch").rglob("rigel-0.8.2-fresh_0.conda")
+    assert kept.read_bytes() == b"built"
+    assert str(kept) in res.stderr + res.stdout
+
+
 def test_real_conda_publish_fails_when_zero_matching_artifacts(tmp_path):
     repo, upload_log, _prebuild_log, env = _setup_conda_publish_repo(
         tmp_path,
@@ -502,10 +528,12 @@ def test_real_conda_publish_fails_when_zero_matching_artifacts(tmp_path):
     assert not list((tmp_path / "scratch").glob("rigel-*"))
 
 
-def test_pyproject_sdist_excludes_internal_script_trees():
+def test_the_sdist_ships_the_scripts_its_own_tests_import():
+    """The tests import the instruments under ``scripts/``, so a source distribution that carries ``tests/`` without
+    them cannot collect its own suite."""
     pyproject = tomllib.loads(PYPROJECT.read_text())
-    excluded = set(pyproject["tool"]["scikit-build"]["sdist"]["exclude"])
-    assert {"scripts/design", "scripts/profiling"} <= excluded
+    excluded = pyproject["tool"]["scikit-build"]["sdist"]["exclude"]
+    assert not [path for path in excluded if path.split("/")[0] in ("scripts", "tests")]
 
 
 def test_real_conda_publish_fails_when_multiple_matching_artifacts(tmp_path):

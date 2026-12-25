@@ -11,21 +11,24 @@ from rigel.calibration.splice_graph import FLAG_TES_NEG
 from _transfer_harness import BlockContext, _leaves, _native_passes, _prepared
 
 
-def _local_context(both_strands=False):
+def _local_context(both_strands=False, kappa=0.95):
     """An intron/boundary pair; the right region can admit both RNA strands.
 
     The both-strand topology reproduces an annotation-derived intron next to
-    a negative-strand exon edge. All junction fluxes are zero in these examples.
+    a negative-strand exon edge. The intron holds RNA of the + strand, which reads
+    on the + column at a high ``kappa`` and on the - column at a low one. All
+    junction fluxes are zero in these examples.
     """
     pair = np.zeros((3, 2))
+    counts = np.array(
+        [[20.0, 3.0], [8.0, 1.0], [0.0, 1.0]]
+        if both_strands
+        else [[90.0, 10.0], [60.0, 40.0], [90.0, 10.0]]
+    )
     return BlockContext(
         eff_gdna=np.array([2980.0, 221.0, 379.0]) if both_strands else np.full(3, 100.0),
         eff_rna=np.array([2972.0, 228.0, 372.0]) if both_strands else np.full(3, 100.0),
-        unspliced_count=(
-            np.array([[2.0, 3.0], [0.0, 1.0], [0.0, 1.0]])
-            if both_strands
-            else np.array([[90.0, 10.0], [60.0, 40.0], [90.0, 10.0]])
-        ),
+        unspliced_count=counts if kappa > 0.5 else counts[:, ::-1].copy(),
         spliced_count=pair.copy(),
         sj_count=pair.copy(),
         sj_count_lo=pair.copy(),
@@ -92,7 +95,7 @@ def test_unavailable_strand_evidence_cannot_be_enabled_by_remote_expression(kapp
 @pytest.mark.parametrize("kappa", [0.95, 0.05])
 @pytest.mark.parametrize("both_strands", [False, True])
 def test_disconnected_expression_preserves_local_sources_messages_and_delivery(kappa, both_strands):
-    ctx, policy = _local_context(both_strands), TransferPolicy(kappa)
+    ctx, policy = _local_context(both_strands, kappa), TransferPolicy(kappa)
     results = []
     for remote_count in (0.0, 1.0, 10000.0):
         library = policy.library(_library_view(ctx, remote_count))

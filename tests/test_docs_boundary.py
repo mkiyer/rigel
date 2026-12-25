@@ -130,13 +130,14 @@ SOURCE = sorted(
 )
 
 #: a markdown file's name or path, a `§` with the word before it, a path into a `docs/` tree, a
-#: `TRAPS: name` citation, whether or not the file or the name exists, or an `issue #N`
+#: `TRAPS: name` citation, whether or not the file or the name exists, an `issue #N` or a bare `#N`
 _CITES_A_DOC = re.compile(
     r"[\w./-]*\w\.md\b"
     r"|(?:\w+\s*)?§[\w.]*"
     r"|\bdocs/[\w./-]*"
     r"|\bTRAPS:\s*`?[a-z0-9]+(?:-[a-z0-9]+)+"
     r"|\b[Ii]ssues?\s*#\d+"
+    r"|(?<![\w&#\"'])#\d{1,4}\b(?![-\w])"
 )
 
 #: a whole kebab token: not part of a longer token or an identifier
@@ -155,8 +156,8 @@ def _doc_citations(txt: str, names: set[str]) -> list[str]:
 
 
 def test_the_source_cites_no_doc():
-    """A doc's file name or path, a `§`, a `TRAPS:` citation, a bare rule name and an `issue #N` are all
-    citations."""
+    """A doc's file name or path, a `§`, a `TRAPS:` citation, a bare rule name, an `issue #N` and a bare `#N` are
+    all citations."""
     names = _entry_names()
     hits = {
         str(p.relative_to(ROOT)): found
@@ -194,7 +195,13 @@ def test_the_doc_citation_gate_is_not_vacuous():
     assert _doc_citations(f"TRAPS: {name}", names) == sorted([f"TRAPS: {name}", name])
     assert _doc_citations(f"// as {name} says", names) == [name]
     assert _doc_citations("# the fix for issue #12", names) == ["issue #12"]
-    assert _doc_citations("// see issues #3 and #4", names) == ["issues #3"]
+    assert _doc_citations("// see issues #3 and #4", names) == ["#4", "issues #3"]
+    assert _doc_citations("shrinkage (#132), exclusion (#83/#119)", names) == [
+        "#119",
+        "#132",
+        "#83",
+    ]
+    assert not _doc_citations('fill: "#000"; &#39;; seq#12; "#1f77b4"', names)
     assert not _doc_citations(
         f"BY DESIGN; KNOWN ISSUES: none; #include <vector>; --{name}; {name}-x; {name}_x; "
         f"{name.replace('-', '_')}",

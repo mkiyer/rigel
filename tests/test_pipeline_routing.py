@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import numpy as np
 import pytest
 
+from _em_harness import dense
 from rigel.buffer import (
     FRAG_AMBIG_OPP_STRAND,
     FRAG_AMBIG_SAME_STRAND,
@@ -476,7 +477,7 @@ def test_nm_penalty_discriminates_multimapper_hits():
     assert em.n_units == 1
     # Both transcripts should be candidates
     annotated_t = em.t_indices
-    annotated_ll = em.log_liks
+    annotated_ll = dense(em.log_liks)
     assert len(annotated_t) == 2
     # t0 (NM=0) should have higher log-lik than t1 (NM=1)
     t0_idx = np.where(annotated_t == 0)[0][0]
@@ -515,7 +516,7 @@ def test_a_one_hit_fragment_reads_no_sequence():
         )
 
     clean, dirty = routed(0, 0), routed(5, 7)
-    assert clean.log_liks.tolist() == dirty.log_liks.tolist()
+    assert dense(clean.log_liks).tolist() == dense(dirty.log_liks).tolist()
     assert clean.gdna_log_liks.tolist() == dirty.gdna_log_liks.tolist()
 
 
@@ -578,7 +579,7 @@ def test_an_overhang_alpha_of_zero_gates_overhang_and_scores_the_rest(fragment_c
     )
     assert em.n_units == 1
     assert list(em.t_indices) == [0]
-    assert np.all(np.isfinite(em.log_liks))
+    assert np.all(np.isfinite(dense(em.log_liks)))
 
     # the gate costs nothing where nothing overhangs: t0's likelihood equals its score at the default alpha
     _, _, default_estimator, default_stats = _make_env(index)
@@ -591,7 +592,7 @@ def test_an_overhang_alpha_of_zero_gates_overhang_and_scores_the_rest(fragment_c
         default_stats,
     )
     t0 = list(default.t_indices).index(0)
-    assert em.log_liks[0] == default.log_liks[t0]
+    assert dense(em.log_liks)[0] == dense(default.log_liks)[t0]
 
 
 def test_a_hard_gate_drops_a_deterministic_fragment_as_it_drops_an_em_routed_one():
@@ -904,7 +905,7 @@ def test_gdna_is_pruned_exactly_as_an_rna_candidate_is(splice_type):
     kept, pruned = 0, 0
     for footprint in range(200, 700, 7):
         em, _ = _one_unit([_hit(splice_type, footprint)], [FRAG_UNAMBIG], [1], fl=fl)
-        best_rna = float(np.max(em.log_liks))
+        best_rna = float(np.max(dense(em.log_liks)))
         gdna_term = fl._log_prob[footprint] + math.log(0.5)
         competes = best_rna - gdna_term <= delta
         assert bool(em.gdna_excluded[0]) == (not competes), footprint
@@ -1019,7 +1020,7 @@ def _weights(exons, bfs, fragment_classes, frag_ids):
         stats,
     )
     return {
-        (u, int(em.t_indices[j])): float(em.coverage_weights[j])
+        (u, int(em.t_indices[j])): float(dense(em.coverage_weights)[j])
         for u in range(em.n_units)
         for j in range(int(em.offsets[u]), int(em.offsets[u + 1]))
     }
@@ -1046,7 +1047,7 @@ def test_high_coordinate_multimapper_overlaps_count_as_one_place():
     hits = [_fragment(1, start), _fragment(1, start + 100)]
     em, _ = _one_unit(hits, [FRAG_MULTIMAPPER] * 2, [3, 3])
     single, _ = _one_unit(hits[:1], [FRAG_MULTIMAPPER], [3])
-    np.testing.assert_array_equal(em.log_liks, single.log_liks)
+    np.testing.assert_array_equal(dense(em.log_liks), dense(single.log_liks))
     np.testing.assert_array_equal(em.gdna_log_liks, single.gdna_log_liks)
 
 

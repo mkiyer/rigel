@@ -37,6 +37,7 @@ from .native import HeldBank as NativeHeldBank
 from .native import draw_categorical as _draw_categorical
 from .scan_payload import (
     ADDITIVE_AXES,
+    ONE_PLACE_BANKS,
     POOL_RNA_SPLICED,
     AccumulatorPayload,
     DrainQC,
@@ -46,6 +47,8 @@ from .scoring import sequence_log_penalties
 from .types import Strand
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from .calibration.region_arrays import RegionArrays
 
 
@@ -55,11 +58,9 @@ __all__ = [
     "HypothesisTerms",
     "PlacementPath",
     "choose_hypotheses",
-    "combine_factors",
     "drain",
     "drain_held",
     "score_held_fragments",
-    "strand_terms",
 ]
 
 
@@ -89,7 +90,7 @@ class HeldScores:
 
     score: np.ndarray  # float64, flat, sums to 1 within each record's run
     terms: HypothesisTerms
-    #: Records with more than one candidate tied for the lead (:func:`combine_factors`).
+    #: Records with more than one candidate tied for the lead (:func:`_combine_joint`).
     n_undecided: int
 
 
@@ -121,20 +122,7 @@ P_ORIENTATION_GIVEN_GDNA = 0.5
 def _strand_terms(
     align: np.ndarray, implied_strand: np.ndarray, rna_sense_frac: float
 ) -> tuple[np.ndarray, np.ndarray]:
-    """:func:`strand_terms` over arrays, element by element."""
-    align = np.asarray(align, dtype=np.int64)
-    implied = np.asarray(implied_strand, dtype=np.int64)
-    named = (implied == int(Strand.POS)) | (implied == int(Strand.NEG))
-    spliced = np.where(
-        named,
-        np.where(implied == align, rna_sense_frac, 1.0 - rna_sense_frac),
-        P_ORIENTATION_GIVEN_GDNA,
-    )
-    return spliced, np.full(spliced.shape, P_ORIENTATION_GIVEN_GDNA)
-
-
-def strand_terms(*, align: int, implied_strand: int, rna_sense_frac: float) -> tuple[float, float]:
-    """``(spliced, genomic)``: the likelihood of the observed alignment orientation under each hypothesis.
+    """``(spliced, genomic)``: the likelihood of each observed alignment orientation under each hypothesis.
 
     With ``t`` the strand a candidate implies, ``a`` the aligned strand and ``p = P(a == t | RNA) = rna_sense_frac``
     (≈ 0.01 on a dUTP library, ≈ 0.99 on an R1-sense one)::
@@ -147,8 +135,15 @@ def strand_terms(*, align: int, implied_strand: int, rna_sense_frac: float) -> t
     library-wide strand marginal would move it with the spliced term and cancel most of the discrimination. An
     ambiguous or absent implied strand names no orientation to compare against.
     """
-    spliced, genomic = _strand_terms(np.array([align]), np.array([implied_strand]), rna_sense_frac)
-    return float(spliced[0]), float(genomic[0])
+    align = np.asarray(align, dtype=np.int64)
+    implied = np.asarray(implied_strand, dtype=np.int64)
+    named = (implied == int(Strand.POS)) | (implied == int(Strand.NEG))
+    spliced = np.where(
+        named,
+        np.where(implied == align, rna_sense_frac, 1.0 - rna_sense_frac),
+        P_ORIENTATION_GIVEN_GDNA,
+    )
+    return spliced, np.full(spliced.shape, P_ORIENTATION_GIVEN_GDNA)
 
 
 def _whole(deferred):
@@ -264,11 +259,25 @@ def _combine_joint(
     shared_junctions: _SharedJunctions | None = None,
     measured_abundance: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Combine emission likelihoods and the unified joint whole-path prior over every record at once.
+    """Combine each record's factors into a normalised posterior over its candidates, every record at once.
 
-    ``record_offsets`` indexes placements per record; ``path_offsets`` indexes hypotheses per placement. Emissions
-    (length, strand, sequence) run first in evidence order so impossible paths are excluded before shared-junction
-    budgets, observed-junction caps, and zero-traffic fallbacks are evaluated. Returns ``(scores, undecided)``.
+    Returns ``(scores, undecided)``: a record's scores sum to 1, and ``undecided`` is true where more than one of its
+    candidates ties for the lead::
+
+        score(p, h)  =  pi(p, h)  x  e(p)  x  f(L_{p,h})  x  s(p, h),   normalised over the record
+
+    ``record_offsets`` indexes placements per record; ``path_offsets`` indexes hypotheses per placement. ``pi(p, h)`` is
+    the unified whole-path start density per base: ``density`` on a single-placement record. On a multi-placement
+    record unspliced paths (``~implies``) read ``placement_abundance``, implied-intron paths (``implies``) read
+    ``density``, and a placement carrying both an observed annotated junction (``observed_spliced``) and implied gap
+    hypotheses caps its surviving gap paths collectively at ``placement_abundance`` without losing within-placement
+    ratios. When every surviving candidate reads zero traffic, each surviving placement receives equal prior weight
+    split uniformly over its surviving paths (``1 / |E_p|``).
+
+    Emissions are applied in order (length pmf, strand fraction, sequence price) before the path prior, so impossible
+    paths are excluded before shared-junction budgets, observed-junction caps and zero-traffic fallbacks are
+    evaluated. Each is skipped when zero for every surviving candidate, so a weaker factor never vetoes what a stronger
+    one left standing. The product is formed in logs with the maximum subtracted, so it cannot underflow.
     """
     per_record = np.diff(record_offsets)
     per_place = np.diff(path_offsets)
@@ -333,105 +342,6 @@ def _combine_joint(
     scores = weights / np.repeat(np.add.reduceat(weights, r_starts), h_per_record)
     tied = scores == np.repeat(np.maximum.reduceat(scores, r_starts), h_per_record)
     return scores, np.add.reduceat(tied.astype(np.int64), r_starts) > 1
-
-
-def combine_factors(
-    density: np.ndarray,
-    length_likelihood: np.ndarray,
-    strand: np.ndarray,
-    placement_abundance: np.ndarray | None = None,
-    sequence: np.ndarray | None = None,
-    placement_offsets: np.ndarray | None = None,
-    *,
-    implies: np.ndarray | None = None,
-    observed_spliced: np.ndarray | None = None,
-    measured_abundance: np.ndarray | None = None,
-) -> tuple[np.ndarray, bool]:
-    """Combine one fragment's factors into a normalised posterior over its candidates.
-
-    Returns ``(scores, undecided)``: the scores sum to 1, and ``undecided`` is true when more than one candidate ties
-    for the lead::
-
-        score(p, h)  =  pi(p, h)  x  e(p)  x  f(L_{p,h})  x  s(p, h),   normalised over the record
-
-    ``pi(p, h)`` is the unified whole-path start density per base: on a single-placement record (or a multi-placement
-    record when ``placement_abundance`` is omitted) it reads ``density`` directly; on a multi-placement record with
-    ``placement_abundance``, unspliced paths (``~implies``) read ``placement_abundance``, implied-intron paths
-    (``implies``) read ``density``, and placements carrying both an observed annotated junction (``observed_spliced``)
-    and implied gap hypotheses cap their surviving gap paths collectively at ``placement_abundance`` without losing
-    within-placement ratios. When ``placement_abundance`` is supplied without ``implies``, every path is treated as
-    unspliced (``implies = False``) so ``density`` is ignored. When every surviving candidate reads zero traffic, each
-    surviving placement receives equal prior weight split uniformly over its surviving paths (``1 / |E_p|``).
-
-    Emissions are applied in order (length pmf, strand fraction, sequence price) before the path prior, each skipped
-    when zero for every surviving candidate so a weaker factor never vetoes what a stronger one left standing. The
-    product is formed in logs with the maximum subtracted, so it cannot underflow. Single-record test helper over
-    :func:`_combine_joint`; unlike :func:`score_held_fragments`, it does not construct or apply multi-path shared
-    junction budgets (:class:`_SharedJunctions`).
-    """
-    n = int(np.asarray(density).shape[0])
-    if n == 0:
-        return np.zeros(0, dtype=np.float64), False
-    if placement_offsets is None:
-        p_offsets = np.array([0, n], dtype=np.int64)
-    else:
-        p_offsets = np.asarray(placement_offsets, dtype=np.int64)
-        if (
-            p_offsets.ndim != 1
-            or p_offsets.shape[0] < 2
-            or int(p_offsets[0]) != 0
-            or int(p_offsets[-1]) != n
-            or np.any(p_offsets[1:] <= p_offsets[:-1])
-        ):
-            raise ValueError(
-                f"placement_offsets must be strictly increasing from 0 to {n}; got {p_offsets.tolist()}"
-            )
-    n_placements = int(p_offsets.shape[0]) - 1
-    if implies is None:
-        implies_arr = np.full(n, placement_abundance is None, dtype=bool)
-    else:
-        implies_arr = np.asarray(implies, dtype=bool)
-        if implies_arr.shape != (n,):
-            raise ValueError(f"implies must have shape ({n},); got {implies_arr.shape}")
-    if observed_spliced is None:
-        obs_arr = np.zeros(n_placements, dtype=bool)
-    else:
-        obs_arr = np.asarray(observed_spliced, dtype=bool)
-        if obs_arr.shape != (n_placements,):
-            raise ValueError(
-                f"observed_spliced must have shape ({n_placements},); got {obs_arr.shape}"
-            )
-    if measured_abundance is not None:
-        measured_arr: np.ndarray | None = np.asarray(measured_abundance, dtype=bool)
-        if measured_arr.shape != (n_placements,):
-            raise ValueError(
-                f"measured_abundance must have shape ({n_placements},); got {measured_arr.shape}"
-            )
-    else:
-        measured_arr = None
-    bare = (
-        np.ones(n, dtype=np.float64)
-        if placement_abundance is None
-        else np.asarray(placement_abundance, dtype=np.float64)
-    )
-    seq = (
-        np.zeros(n, dtype=np.float64)
-        if sequence is None
-        else np.asarray(sequence, dtype=np.float64)
-    )
-    scores, undecided = _combine_joint(
-        np.array([0, n_placements], dtype=np.int64),
-        p_offsets,
-        density=density,
-        length_likelihood=length_likelihood,
-        strand=strand,
-        placement_abundance=bare,
-        sequence=seq,
-        observed_spliced=obs_arr,
-        implies=implies_arr,
-        measured_abundance=measured_arr,
-    )
-    return scores, bool(undecided[0])
 
 
 def _reference_batches(refs: np.ndarray):
@@ -1048,13 +958,32 @@ def choose_hypotheses(scores: HeldScores, payload: AccumulatorPayload, *, seed: 
     return _Draw(np.random.default_rng(seed))(scores.score, d.record_hypothesis_offsets)
 
 
+def _fits_one_place(d) -> np.ndarray:
+    """``bool[n_fragments]``: whether a held record's placements all lie at one place. As in the EM's scorer, extents
+    that chain by overlap on one reference are one place; a record held for its mate gap has one placement."""
+    if d.n_fragments == 0:
+        return np.zeros(0, dtype=bool)
+    # The bank orders a record's placements by reference and start. Each run of one record on one reference is shifted
+    # past every earlier run, so the furthest end so far is that of the run's own chain.
+    opens = np.ones(d.n_placements, dtype=np.int64)
+    opens[1:] = d.ref[1:] != d.ref[:-1]
+    opens[d.placement_offsets[:-1]] = 1
+    shift = np.cumsum(opens) * (int(d.end.max()) + 1)
+    reach = np.maximum.accumulate(shift + d.end)
+    apart = np.ones(d.n_placements, dtype=np.int64)
+    apart[1:] = shift[1:] + d.start[1:] >= reach[:-1]
+    return np.add.reduceat(apart, d.placement_offsets[:-1]) == 1
+
+
 class _DrainSink:
     """The drain's replay target: fresh per-reference accumulators that held records deposit into, slice after slice
-    in canonical order, and the drain's counts. :meth:`drained` adds the delta to pass one's arrays."""
+    in canonical order, and the drain's counts. The records that fit one place and those drawn among several go into
+    accumulators of their own. :meth:`drained` adds both to pass one's arrays."""
 
     def __init__(self, payload: AccumulatorPayload, region_types: np.ndarray, sj) -> None:
         self.payload = payload
-        self.accumulators = _Accumulators(payload, region_types, sj)
+        self.one_place = _Accumulators(payload, region_types, sj)
+        self.among_places = _Accumulators(payload, region_types, sj)
         self.counts = {
             "deposited": 0,
             "dropped_too_long": 0,
@@ -1080,16 +1009,21 @@ class _DrainSink:
         placement = np.searchsorted(d.hypothesis_offsets, chosen, side="right") - 1
         bank = _held_bank(d)
         ref = d.ref[placement]
-        for r, mine in _reference_batches(ref):
-            for outcome, k in (
-                self.accumulators[r].deposit_held(placement[mine], chosen[mine], bank).items()
-            ):
-                if outcome == "deferred_undetermined_gap":
-                    raise AssertionError(
-                        "a hypothesis set of size one deferred, which is unreachable: arbitration defers only "
-                        "when two or more hypotheses survive."
-                    )
-                self.counts[outcome] += k
+        sure = _fits_one_place(d)
+        for accumulators, records in (
+            (self.one_place, np.flatnonzero(sure)),
+            (self.among_places, np.flatnonzero(~sure)),
+        ):
+            for r, batch in _reference_batches(ref[records]):
+                mine = records[batch]
+                outcomes = accumulators[r].deposit_held(placement[mine], chosen[mine], bank)
+                for outcome, k in outcomes.items():
+                    if outcome == "deferred_undetermined_gap":
+                        raise AssertionError(
+                            "a hypothesis set of size one deferred, which is unreachable: arbitration defers only "
+                            "when two or more hypotheses survive."
+                        )
+                    self.counts[outcome] += k
         self.offered += n
         self.offered_multimapper += int((np.diff(d.placement_offsets) > 1).sum())
         self.chose_no_implied_intron += int(
@@ -1098,8 +1032,10 @@ class _DrainSink:
 
     def drained(self) -> AccumulatorPayload:
         payload = self.payload
+        every = [name for name, _axis in ADDITIVE_AXES]
         return payload.with_drain(
-            _gather_delta(payload, self.accumulators),
+            _gather_delta(payload, every, self.one_place, self.among_places),
+            _gather_delta(payload, ONE_PLACE_BANKS, self.among_places),
             DrainQC(
                 offered=self.offered,
                 offered_multimapper=self.offered_multimapper,
@@ -1187,7 +1123,7 @@ def drain_held(
     # continuously via a bounded sliding queue so workers never stall on window barriers.
     limits = CONSTANTS.resources
     batches = min(n, records_per_slice) // limits.held_min_records_per_worker
-    workers = min(n_threads, limits.held_max_score_workers, max(1, batches))
+    workers = min(n_threads, max(1, batches))
 
     def replay(d, scores):
         nonlocal n_undecided
@@ -1235,18 +1171,20 @@ def drain_held(
 
 
 def _gather_delta(
-    payload: AccumulatorPayload, accumulators: _Accumulators
+    payload: AccumulatorPayload, names: Sequence[str], *drained: _Accumulators
 ) -> dict[str, np.ndarray]:
-    """The drained accumulators' channels, placed into globally shaped arrays. Only the references the drain touched
-    were built; the rest stay zero."""
+    """These channels of the drained accumulators, summed into globally shaped arrays. Only the references the drain
+    touched were built; the rest stay zero."""
     axis_offsets = {
         "region": payload.ref_region_offsets,
         "boundary": payload.ref_boundary_offsets,
         "sj": payload.ref_sj_offsets,
     }
-    delta = {name: np.zeros_like(getattr(payload, name)) for name, _axis in ADDITIVE_AXES}
-    for ref, accumulator in accumulators.built.items():
-        for name, axis in ADDITIVE_AXES:
+    axis_of = dict(ADDITIVE_AXES)
+    delta = {name: np.zeros_like(getattr(payload, name)) for name in names}
+    for ref, accumulator in (item for each in drained for item in each.built.items()):
+        for name in names:
+            axis = axis_of[name]
             block = np.asarray(getattr(accumulator, name))
             if axis == "library":
                 # The pool histograms and the unconditional anchor are library-wide, so every

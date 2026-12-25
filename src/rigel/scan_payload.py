@@ -65,7 +65,7 @@ class ScanQC:
     """
 
     deposited: int  # fragments that reached an object; == sum(region_start_count)
-    dropped_too_long: int  # L above --max-fragment-length
+    dropped_too_long: int  # longer than ``BamScanConfig.max_frag_length``
     dropped_empty: int  # no path left after clipping to the reference
     dropped_strand_undefined: int  # align_strand named no column, so there was none to credit
     #: More than one hypothesis survived, so the gap is undetermined; held whole for the second pass, not dropped.
@@ -223,6 +223,21 @@ ADDITIVE_AXES: tuple[tuple[str, str], ...] = (
     ("pool_lengths", "library"),
     ("deposited_lengths", "library"),
 )
+
+
+@dataclass(frozen=True, slots=True)
+class OnePlaceShares:
+    """What share of each object's fragments fit one place, for the banks that hold a fragment of an object once; 1
+    where nothing lies. One that fits several lies at one of them by a draw, and says nothing of what lies there."""
+
+    region_contained_count: np.ndarray  # float64[n_regions]
+    boundary_unspliced_mass: np.ndarray  # float64[n_boundaries]
+    boundary_spliced_mass: np.ndarray  # float64[n_boundaries]
+    sj_mass: np.ndarray  # float64[n_sj]
+
+
+#: The banks :class:`OnePlaceShares` describes, each under its own name.
+ONE_PLACE_BANKS: tuple[str, ...] = tuple(field.name for field in dataclasses.fields(OnePlaceShares))
 
 
 #: The deferred bank's per-placement arrays, in the order :meth:`Tally.deferred_arrays` emits them. The last two are
@@ -570,6 +585,9 @@ class AccumulatorPayload:
     #: numbers are in it (:class:`DrainQC`).
     drain: DrainQC | None = None
 
+    #: How much of the tally fits one place. ``None`` while the side buffer is held, when nothing was laid by a draw.
+    one_place: OnePlaceShares | None = None
+
     # -- derived, never stored ------------------------------------------------------------------------
 
     @property
@@ -589,11 +607,14 @@ class AccumulatorPayload:
     def n_sj(self) -> int:
         return int(self.sj_count.shape[0])
 
-    def with_drain(self, delta: dict[str, np.ndarray], drain: DrainQC) -> "AccumulatorPayload":
+    def with_drain(
+        self, delta: dict[str, np.ndarray], among_places: dict[str, np.ndarray], drain: DrainQC
+    ) -> "AccumulatorPayload":
         """Pass one plus the drain's delta: the tally calibration consumes.
 
         ``delta`` holds one globally shaped array per additive channel, from replaying the held fragments through
-        ``Accumulator.deposit``; this method does the arithmetic and the bookkeeping. Both payloads exist afterwards,
+        ``Accumulator.deposit``; ``among_places`` holds the part of it, per bank of :data:`ONE_PLACE_BANKS`, that was
+        drawn from several places. This method does the arithmetic and the bookkeeping. Both payloads exist afterwards,
         so the drain's contribution to every channel is a subtraction. The result's bank is empty, its held counters
         are 0, and ``drain`` records what pass one held.
         """
@@ -627,9 +648,21 @@ class AccumulatorPayload:
                 )
             totals[name] = total
 
+        def fragments(
+            bank,
+        ) -> np.ndarray:  # an object may be a row of columns, and there may be no object
+            return np.asarray(bank, dtype=np.float64).sum(axis=tuple(range(1, np.ndim(bank))))
+
+        def at_one_place(name: str) -> np.ndarray:
+            total, drawn = fragments(totals[name]), fragments(among_places[name])
+            # the drain's sums can pass the total by their rounding
+            sure = np.maximum(total - drawn, 0.0)
+            return np.divide(sure, total, out=np.ones(total.size), where=total > 0.0)
+
         return dataclasses.replace(
             self,
             **totals,
+            one_place=OnePlaceShares(**{name: at_one_place(name) for name in ONE_PLACE_BANKS}),
             # The held counters go to 0 with the bank; pass one's count is kept as `drain.offered`.
             qc=dataclasses.replace(
                 self.qc,

@@ -1,26 +1,25 @@
 """Identifiable totals, isoform sensitivity and stopping behavior on five synthetic EM loci.
 
-The fractional fixtures independently recover the Dirichlet state to check one plain VBEM
-step. A flat likelihood can conserve gene and gDNA counts while redistributing isoforms.
+One plain VBEM step, written out here, must return the fractional counts that the EM reports.
+A flat likelihood can conserve gene and gDNA counts while redistributing isoforms.
 The tight-tolerance checks exercise a larger budget than the shipped settings.
 """
 
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
-from scipy.special import digamma
+from _em_harness import dense, em_partition
+from scipy.special import digamma, softmax
 
 from rigel.config import EMConfig
 from rigel.estimator import AbundanceEstimator, TranscriptGeometry
-from rigel.scored_fragments import LocusPartition
-
-_VBEM_FLOOR = 1e-300
-_EM_EPS = 1e-300
 
 
-def _make_partition(unit_rows: list[tuple[list[int], list[float], float]]) -> LocusPartition:
+def _make_partition(unit_rows: list[tuple[list[int], list[float], float]]) -> SimpleNamespace:
     offsets = [0]
     t_idx: list[int] = []
     lls: list[float] = []
@@ -42,26 +41,20 @@ def _make_partition(unit_rows: list[tuple[list[int], list[float], float]]) -> Lo
             g_excl.append(1)
             g_ll.append(-math.inf)
         ig_ll.append(-math.inf)
-    n_u = len(unit_rows)
-    return LocusPartition(
-        locus_id=0,
+    return em_partition(
         offsets=np.array(offsets, dtype=np.int64),
         t_indices=np.array(t_idx, dtype=np.int32),
-        log_liks=np.array(lls, dtype=np.float32),
-        coverage_weights=np.array(wts, dtype=np.float32),
+        log_liks=lls,
+        coverage_weights=wts,
         count_cols=np.array(cols, dtype=np.uint8),
         gdna_excluded=np.array(g_excl, dtype=np.uint8),
         gdna_log_liks=np.array(g_ll, dtype=np.float32),
         intergenic_log_liks=np.array(ig_ll, dtype=np.float32),
-        frag_ids=np.arange(n_u, dtype=np.int64),
-        frag_class=np.zeros(n_u, dtype=np.int8),
-        n_units=n_u,
-        n_candidates=len(t_idx),
     )
 
 
-def _exact_vbem_fp_residual(
-    part: LocusPartition,
+def _moved_by_one_step(
+    part: SimpleNamespace,
     eff_lens: np.ndarray,
     counts: np.ndarray,
     gdna_count: float,
@@ -69,174 +62,30 @@ def _exact_vbem_fp_residual(
     gdna_prior: float,
     rna_prior: float,
     gdna_eff_len: float,
-) -> tuple[float, float]:
-    """Recover exact C++ converged VBEM state alpha* from fractional counts and return
-    (vbem_fp_resid_l1, count_fit_l1).
-
-    AbundanceEstimator assigns fractional counts via MAP log-weights log(theta*) - log(L) at
-    the converged Dirichlet share theta* = alpha* / sum(alpha*). Because the log-partition
-    function of the ambiguous E-step rows is strictly convex on the connected locus support,
-    damped Newton on its dual uniquely recovers log(theta*) to machine precision (~1e-15), even
-    along a flat likelihood ridge. Scaling by the exact grouped-prior mass
-    alpha_sum = N_valid + P_gdna + P_rna reconstructs alpha* and evaluates one exact VBEM step.
-    """
+) -> float:
+    """What one exact VBEM step changes of the reported fractional counts: the L1 distance, as a share of the locus's
+    fragments. The counts are the fragments' shares at the weights the EM stopped at, so at its fixed point the step
+    returns them."""
     n_t = len(eff_lens)
-    n_c = n_t + 1
-    log_eff = np.empty(n_c, dtype=np.float64)
-    log_eff[:n_t] = np.where(eff_lens > 0, np.log(np.maximum(eff_lens, _EM_EPS)), math.inf)
-    log_eff[n_t] = math.log(gdna_eff_len) if gdna_eff_len > 0 else math.inf
-
-    off = part.offsets
-    ti = part.t_indices
-    ll = part.log_liks
-    ge = part.gdna_excluded
-    gll = part.gdna_log_liks
-    unamb = np.zeros(n_c, dtype=np.float64)
-    row_counts: dict[bytes, tuple[np.ndarray, float]] = {}
-    has_g = False
+    log_liks = dense(part.log_liks)
+    score = np.full((part.n_units, n_t + 1), -math.inf)
     for u in range(part.n_units):
-        s, e = int(off[u]), int(off[u + 1])
-        g_ok = (ge[u] == 0) and math.isfinite(float(gll[u]))
-        if g_ok:
-            has_g = True
-        k_cand = (e - s) + (1 if g_ok else 0)
-        if k_cand == 0:
-            continue
-        if k_cand == 1:
-            if e - s == 1:
-                unamb[int(ti[s])] += 1.0
-            else:
-                unamb[n_t] += 1.0
-            continue
-        row = np.full(n_c, -math.inf, dtype=np.float64)
-        row[ti[s:e]] = ll[s:e].astype(np.float64)
-        if g_ok:
-            row[n_t] = float(gll[u])
-        key = row.tobytes()
-        if key in row_counts:
-            row_counts[key] = (row_counts[key][0], row_counts[key][1] + 1.0)
-        else:
-            row_counts[key] = (row, 1.0)
-
-    if not row_counts:
-        return 0.0, 0.0
-    LL = np.vstack([v[0] for v in row_counts.values()])
-    RU = np.array([v[1] for v in row_counts.values()], dtype=np.float64)
-
-    tot_counts = np.concatenate([counts, [gdna_count]])
-    amb_target = np.maximum(tot_counts - unamb, 0.0)
-    in_amb = np.any(np.isfinite(LL), axis=0)
-    live_all = tot_counts > 0.0
-    live_amb = live_all & in_amb
-    idx_amb = np.flatnonzero(live_amb)
-    k_a = len(idx_amb)
-
-    A = LL[:, idx_amb] - log_eff[None, idx_amb]
-    row_ok = np.any(np.isfinite(A), axis=1)
-    A_ok = A[row_ok]
-    RU_ok = RU[row_ok]
-    t_vec = amb_target[idx_amb]
-
-    z0 = np.log(np.maximum(tot_counts[idx_amb], 1e-300))
-    z_f = (z0 - z0[0])[1:].copy() if k_a > 1 else np.zeros(0, dtype=np.float64)
-
-    def obj_grad_hess(z_free: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
-        z = np.empty(k_a, dtype=np.float64)
-        z[0] = 0.0
-        z[1:] = z_free
-        V = A_ok + z[None, :]
-        mx = np.max(V, axis=1)
-        ex = np.exp(V - mx[:, None])
-        rs = ex.sum(axis=1)
-        val = float(np.dot(RU_ok, mx + np.log(rs)) - np.dot(t_vec, z))
-        P = ex / rs[:, None]
-        wP = P * RU_ok[:, None]
-        grad = (wP.sum(axis=0) - t_vec)[1:]
-        H = (np.diag(wP.sum(axis=0)) - P.T @ wP)[1:, 1:]
-        return val, grad, H
-
-    if k_a > 1:
-        val, g, H = obj_grad_hess(z_f)
-        for _ in range(60):
-            gnorm = float(np.max(np.abs(g)))
-            if gnorm < 1e-12:
-                break
-            reg = 1e-14 * max(float(np.max(np.diag(H))), 1.0)
-            step = -np.linalg.solve(H + reg * np.eye(k_a - 1), g)
-            slope = float(np.dot(g, step))
-            if slope >= 0.0:
-                step = -g / max(gnorm, 1.0)
-                slope = float(np.dot(g, step))
-            alpha_ls = 1.0
-            while alpha_ls > 1e-12:
-                nv, ng, nH = obj_grad_hess(z_f + alpha_ls * step)
-                if math.isfinite(nv) and nv <= val + 1e-4 * alpha_ls * slope:
-                    z_f, val, g, H = z_f + alpha_ls * step, nv, ng, nH
-                    break
-                alpha_ls *= 0.5
-            else:
-                break
-
-    rna_obs = float(tot_counts[:n_t].sum())
-    n_valid = float(tot_counts.sum())
-    alpha_sum = n_valid + (gdna_prior if has_g else 0.0) + (rna_prior if rna_obs > _EM_EPS else 0.0)
-
-    theta = np.zeros(n_c, dtype=np.float64)
-    for c in np.flatnonzero(live_all & (~live_amb)):
-        if c == n_t:
-            theta[c] = (unamb[c] + (gdna_prior if has_g else 0.0)) / alpha_sum
-        else:
-            theta[c] = (unamb[c] * (rna_obs + rna_prior) / rna_obs) / alpha_sum
-    rem_mass = max(1.0 - float(theta.sum()), 0.0)
-    if k_a > 0:
-        z_full = np.empty(k_a, dtype=np.float64)
-        z_full[0] = 0.0
-        z_full[1:] = z_f
-        z_full -= np.max(z_full)
-        p_amb = np.exp(z_full)
-        p_amb /= float(p_amb.sum())
-        theta[idx_amb] = p_amb * rem_mass
-
-    # Verify recovered theta* reproduces MAP-assigned fractional counts
-    live = theta > 0.0
-    lw_map = np.full(n_c, -math.inf, dtype=np.float64)
-    lw_map[live] = np.log(theta[live]) - log_eff[live]
-    Vm = LL + lw_map[None, :]
-    mxm = np.max(Vm, axis=1)
-    okm = np.isfinite(mxm)
-    exm = np.exp(Vm[okm] - mxm[okm, None])
-    pred_tot = unamb + (RU[okm] / exm.sum(axis=1)) @ exm
-    count_fit_l1 = float(np.sum(np.abs(pred_tot - tot_counts)))
-
-    # Reconstruct exact alpha* and evaluate ONE true VBEM step
-    alpha0 = np.where(live, np.maximum(theta * alpha_sum, _VBEM_FLOOR), _VBEM_FLOOR)
-    lv0 = alpha0 > _VBEM_FLOOR
-    asum0 = float(alpha0[lv0].sum())
-    lw_vb = np.full(n_c, -math.inf, dtype=np.float64)
-    lw_vb[lv0] = digamma(alpha0[lv0]) - float(digamma(max(asum0, _EM_EPS))) - log_eff[lv0]
-    Vv = LL + lw_vb[None, :]
-    mxv = np.max(Vv, axis=1)
-    okv = np.isfinite(mxv)
-    exv = np.exp(Vv[okv] - mxv[okv, None])
-    raw1 = unamb + (RU[okv] / exv.sum(axis=1)) @ exv
-
-    alpha1 = np.full(n_c, _VBEM_FLOOR, dtype=np.float64)
-    if has_g:
-        alpha1[n_t] = max(float(raw1[n_t]), 0.0) + gdna_prior
-    rsum1 = float(np.maximum(raw1[:n_t], 0.0).sum())
-    if rsum1 > _EM_EPS:
-        alpha1[:n_t] = np.maximum(raw1[:n_t], 0.0) * ((rsum1 + rna_prior) / rsum1)
-    alpha1 = np.maximum(alpha1, _VBEM_FLOOR)
-
-    th0 = np.where(alpha0 > _VBEM_FLOOR, alpha0, 0.0)
-    th1 = np.where(alpha1 > _VBEM_FLOOR, alpha1, 0.0)
-    th0 /= max(float(th0.sum()), _EM_EPS)
-    th1 /= max(float(th1.sum()), _EM_EPS)
-    return float(np.sum(np.abs(th1 - th0))), count_fit_l1
+        s, e = int(part.offsets[u]), int(part.offsets[u + 1])
+        score[u, part.t_indices[s:e]] = log_liks[s:e]
+        if not part.gdna_excluded[u]:
+            score[u, n_t] = part.gdna_log_liks[u]
+    seen = np.r_[counts, gdna_count]
+    # RNA's pseudo-fragments are shared out as its fragments are; gDNA's are its own, where a unit can be gDNA
+    alpha = np.r_[counts * (1.0 + rna_prior / counts.sum()), gdna_count]
+    if np.isfinite(score[:, n_t]).any():
+        alpha[n_t] += gdna_prior
+    weight = digamma(alpha) - np.log(np.r_[eff_lens, gdna_eff_len])
+    again = softmax(score + weight, axis=1).sum(axis=0)
+    return float(np.abs(again - seen).sum() / seen.sum())
 
 
 def _solve_and_audit(
-    part: LocusPartition,
+    part: SimpleNamespace,
     eff_lens: np.ndarray,
     *,
     gdna_prior: float = 50.0,
@@ -244,12 +93,11 @@ def _solve_and_audit(
     gdna_eff_len: float = 17000.0,
     iterations: int = 1000,
     tol: float = 1e-6,
-    mode: str = "vbem",
 ) -> dict:
     n_t = len(eff_lens)
     geom = TranscriptGeometry(effective_lengths=eff_lens, effective_lengths_em=eff_lens)
     cfg = EMConfig(
-        mode=mode,
+        mode="vbem",
         iterations=iterations,
         convergence_delta=tol,
         assignment_mode="fractional",
@@ -274,7 +122,7 @@ def _solve_and_audit(
     if st["squarem_stop_reason"] == "iteration_limit":
         assert n_iters == max_sq
     assert math.isfinite(st["em_fixed_point_residual"])
-    fp_resid, count_fit = _exact_vbem_fp_residual(
+    moved = _moved_by_one_step(
         part,
         eff_lens,
         counts,
@@ -283,7 +131,6 @@ def _solve_and_audit(
         rna_prior=rna_prior,
         gdna_eff_len=gdna_eff_len,
     )
-    assert count_fit < 1e-7, f"Dual theta* recovery fit failed: {count_fit}"
     return {
         "counts": counts,
         "gdna": gdna,
@@ -293,8 +140,7 @@ def _solve_and_audit(
         "backtracks": int(st["squarem_backtrack_count"]),
         "step_max": float(st["squarem_step_scale_max"]),
         "data_ll": float(st["final_data_loglik"]),
-        "fp_resid_l1": fp_resid,
-        "dual_count_fit_l1": count_fit,
+        "fp_resid_l1": moved,
     }
 
 
@@ -309,7 +155,7 @@ def _perturbations(base_eff: np.ndarray) -> dict[str, np.ndarray]:
     }
 
 
-def _build_gb4_ba_fixture() -> tuple[LocusPartition, np.ndarray]:
+def _build_gb4_ba_fixture() -> tuple[SimpleNamespace, np.ndarray]:
     """gB4_capcluster_ba archetype: T1..T10 (1-10 bp 3' ends, equal truth) + U."""
     n_t = 11
     all_t = list(range(n_t))
@@ -330,7 +176,7 @@ def _build_gb4_ba_fixture() -> tuple[LocusPartition, np.ndarray]:
     return _make_partition(rows), eff
 
 
-def _build_gb4_ab_fixture() -> tuple[LocusPartition, np.ndarray, float, np.ndarray, float]:
+def _build_gb4_ab_fixture() -> tuple[SimpleNamespace, np.ndarray, float, np.ndarray, float]:
     """gB4_capcluster_ab archetype: U >> T1..T10 (93% truth on U), comparing CNV-distorted vs balanced L_em."""
     n_t = 11
     all_t = list(range(n_t))
@@ -361,7 +207,7 @@ def _build_gb4_ab_fixture() -> tuple[LocusPartition, np.ndarray, float, np.ndarr
     return _make_partition(rows), plain * cnv_fac, cnv_gdna_len, plain * bal_fac, bal_gdna_len
 
 
-def _build_rgl4_fixture() -> tuple[LocusPartition, np.ndarray]:
+def _build_rgl4_fixture() -> tuple[SimpleNamespace, np.ndarray]:
     """RGL4 archetype (10 isoforms: nested 5'-ends + clustered 3'-ends 3-5 bp apart, after ENSG00000159496.15)."""
     n_t = 10
     rows: list[tuple[list[int], list[float], float]] = []
@@ -390,7 +236,7 @@ def _build_rgl4_fixture() -> tuple[LocusPartition, np.ndarray]:
     return _make_partition(rows), eff
 
 
-def _build_ifnar1_fixture() -> tuple[LocusPartition, np.ndarray]:
+def _build_ifnar1_fixture() -> tuple[SimpleNamespace, np.ndarray]:
     """IFNAR1 archetype (16 isoforms: clustered 5'-ends 3-7 bp apart + shared 3' UTR, after ENSG00000142166.15)."""
     n_t = 16
     rows: list[tuple[list[int], list[float], float]] = []

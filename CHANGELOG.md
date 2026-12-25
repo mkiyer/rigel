@@ -9,23 +9,110 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A new capture reader.** A probe acts on the fragments that reach it, and nobody tells Rigel where the probes are, so
+  each exon, intron and boundary is read from its own gDNA together with the gDNA its fragments can reach. How high an
+  exon is captured is never read from the rest of its gene. What a captured place holds, how many there are and how far
+  neighbours agree are six numbers learned from each library, and none is set by hand. It replaces the two-component law
+  of 0.8.3 and its library test. On simulated stranded captured libraries of 10 million fragments, transcript error falls
+  from 1,441,972 to 592,429 at 0.3 % gDNA and from 755,868 to 486,237 at 1 %. On a panel of one probe a gene at 5 % gDNA,
+  gene error falls from 302,569 to 126,525 (#83, #119).
+- A loud exon is judged with its neighbours. Much RNA hides the gDNA beneath it, and in small tiled panels the loudest
+  exons read `1` beside quiet exons of the same gene that read hundreds. Whether an exon is captured is now decided
+  together with its own edges and, across each splice that RNA is seen to cross, the edge at the other end. An exon and
+  its edges are one as far as a fragment reaches. Beyond that, and across a splice, how often two of them are captured
+  alike is learned from each library, so one probe on a gene does not speak for its other exons. An exon that only its
+  neighbours show to be captured is read by the gDNA that its own strands leave it. In 119 simulated stranded libraries
+  whose panels tile 5 to 50 genes, gene error sums to 3,503,238 fragments (0.8.3: 5,187,267; capture not read: 7,861,469)
+  and transcript error to 28,772,559 (34,875,895; 22,844,628), so on such panels reading capture still helps the genes at
+  the isoforms' expense (#83, #118).
+- One amplified gene no longer hides a library's capture. Of 52 simulated stranded captured libraries of 50 genes, 0.8.3
+  read 12 with gDNA as uncaptured. All 12 are read now, and gene error falls from 2,446 to 1,556 fragments a library.
+- Every reference sequence is read against its own intergenic gDNA, so the many copies of the mitochondrial genome, or of
+  a viral one, are not taken for capture.
+- A library that looks captured and keeps the strand of fewer than 85 % of its fragments is warned about, in the log and
+  as `unstranded_capture_warning` in `summary.json`: gDNA piles up at the genes' outer edges, where no annotated RNA lies,
+  or the capture reading lays at least half of the exons' RNA to capture. It only warns. An unstranded captured library
+  stays unsupported (#4, and Known limitations in the manual).
 - Optional `rigel quant --sequence-reference FASTA` reports repeated spliced sequences and how
   far gene counts could move among identical copies across the retained annotation (#87).
 - Experimental `--rna-only-manifest` excludes gDNA at isolated external RNA controls after
   calibration. The manifest identifies the indexed FASTA and names the control contigs.
-- Two opt-in estimators for studying near-identical isoforms and large loci (#34, #79, #86).
-  `map-newton` fits nonnegative rates and reports the objective gap and stop reason. `map-sparse`
-  additionally tests joint transcript removals against the original likelihood and prior.
-  VBEM remains the default. The new modes distinguish near-end groups in the index from numerical
-  ties in the sample. Neither report changes transcript boundaries (#87).
 - A read-level audit for paired real-library DNA titrations. `scripts/design/source_mass.py`
   checks a replay against the frozen output before recording assignments by source.
-- Experimental `--capture-gate robust` checks whether one conflicting genomic interval
-  dominates the capture test. It keeps the original signed gain and requires evidence of
-  elevation elsewhere. The standard gate remains the default (#132).
 - `shuffle_pairs.py --mask-names` replaces simulation labels with reproducible opaque names.
   Linux profiling tools record CPU affinity, time and memory for each benchmark stage.
   See `scripts/README.md` for the comparison protocol.
+- `scripts/design/compare_repeats.py` checks per-ID counts and locus priors, reports solver stop changes
+  and lists the largest transcript differences between runs of the same library.
+- `scripts/sim/shuffle_pairs.py` shuffles simulated paired FASTQs reproducibly and validates the compressed
+  output. This prevents transcript and insert-length ordering from biasing tools that sample the first reads.
+- `scripts/design/compare_counts.py` compares Rigel, Salmon and kallisto against the same simulated library,
+  including unexpressed and omitted targets. It reports how much transcript error cancels within each gene.
+  Optional RSEM and featureCounts inputs provide an additional transcript workflow and a gene counter.
+  With `--transcriptome` it also scores groups of identical transcript sequences and genes with identical
+  transcript sequence sets alongside the original errors. The scorer preserves the gene index
+  type across pandas versions, including when a gene has no estimates.
+- `scripts/design/paired_bounds.py` tests whether alternative labels for identical transcript sequences
+  can reverse a comparison. It also bounds the change from a matched baseline using one allocation for
+  both tools and both libraries.
+- The calibration benchmark distinguishes boundary crossings from conserved fragment mass. It also measures
+  conversion error when the true crossing counts are known (#81, #28). Release thresholds are unchanged.
+
+### Changed
+
+- The EM converges at most of the loci where 0.8.3 stopped at the iteration budget. About a hundred loci of a deep
+  library, the largest among them, still stop there. A SQUAREM proposal is held to the EM's own objective: one that lowers
+  it is halved until it no longer does, or until it is the plain update. Each component is kept above the floor by itself,
+  so one dying transcript no longer shortens the whole locus's step. Profiles report `squarem_rejected_count` and
+  `squarem_incoming_residual` (#34). **Isoform estimates move.** Transcript error falls by 7,600 to 35,400 fragments on
+  uncaptured whole-genome libraries aligned with STAR (at 98 % gDNA it moves by under 200), and rises by about 2,800 on
+  simulated uncaptured 50-gene libraries and 4,400 on stranded captured ones. Two repeats of one library differ more
+  between near-identical isoforms than they did in 0.8.3.
+
+- One very loud RNA no longer decides whether a library is read as captured. The loudest gene counts for no more than all
+  the others together, and only fragments that fit one place count. Beside one RNA of 2 million fragments, 1.5 % of it on
+  the wrong strand, a simulated uncaptured library of 1 million reads no capture. A captured one of that size, with probes
+  on whole exons, keeps its reading, where 0.8.3 lost it: the other genes' error falls from 33,980 fragments to 6,546. A
+  panel of one gene is not read, and one whose RNA lies mostly in one gene is read at a reduced weight.
+- RNA on the strand opposite a gene hardly passes for capture any more (#121). The annotation knows no RNA there, so it is
+  booked as gDNA, and still is, but the exons' own strands show that it is not capture. K562 total RNA, which is not
+  captured, reads a weight of at most 0.002 at 2 million pairs and 0.02 at 81 million. One case is worse than in 0.8.3: a
+  captured library with about 0.1 % gDNA that holds as much such RNA as K562. That RNA outweighs the gDNA on the captured
+  exons, and Rigel misjudges how strong capture is. In the simulated library transcript error is then 1,379,424 fragments
+  of 10 million (0.8.3, which reads no capture there: 795,847) and gene error 157,584 (211,239). At 0.3 % gDNA they are
+  1,689,464 (801,464) and 142,925 (213,717), and at 0.5 % 1,430,832 (800,154) and 108,401 (221,153).
+- Calibration's messages about composition are priced by the evidence at the recipient. Where capture steps between
+  neighbours, strong evidence there outweighs a message it contradicts, and one stray read does not. A fitted width used
+  to let a single read cancel the strongest message. On the stranded captured benchmark library at 5 % gDNA, calibration's
+  error above chance falls from 9.70 % to 8.98 % of the gDNA (#91).
+- An RNA level that crosses from one strand's exon to another's now says at least this much, never at most. Capture only
+  raises a level, so the level beside a probed exon says nothing of how much more the exon may hold. On a simulated
+  captured library of one probe a gene and no gDNA, the gDNA booked falls from 603 to 194 fragments.
+- A gDNA level crosses in one way only, as a lower limit, wherever a neighbour has no composition to give. Two rules that
+  also carried one, at a gene's edge and inside a transcript's end, are gone.
+- Where genes of both strands overlap, a few reads of RNA on one strand no longer rule out that the object holds RNA of
+  the other alone, and a spliced molecule vouches for the exons of its own strand only. Each had booked gDNA as RNA there.
+- A second solve of every object, which fed messages numbers they no longer read, is gone with its two guard constants. No
+  estimate moves.
+- A library whose strands barely lean is read at the lean of all its junctions together, and `summary.json` reports no
+  junction classes for it. 0.8.3 could take a slight lean for a few strongly stranded junctions among artifacts. On a
+  simulated library of RNA alone that keeps the strand of 50.2 % of its fragments it read 51.3 %, and booked 988,341
+  fragments of gDNA. That library now books 93.
+- The landscape prior trains on the exons whose gDNA share the middle half of the posterior places to within a factor of
+  e, and weighs each by the width of its central 95 %. 0.8.3 went by the posterior's variance for both, which left out
+  most of the captured exons of a library with weak strands or none.
+- `summary.json`'s `strand_model` reports `strand_scatter`, how far one junction's strand rate lies from the library's. In
+  real libraries some junctions carry more RNA of the other strand than chance allows, and on very deep exons a hundredth
+  of the reads then looks like gDNA. The capture reading allows for it. In a weakly stranded library, where splice
+  artifacts and reversed junctions are not told apart, it is the spread of all junctions. Over 34 simulated captured
+  libraries that keep 60 to 80 % of their strands unevenly, transcript error goes from 20,160,911 to 12,745,238 fragments
+  and gene error from 4,083,500 to 2,828,474.
+- A run that places no read pair says so as a warning, with the scan's counts, and no longer warns about strands as well.
+- Deep libraries run faster and in less memory. An 81-million-pair total RNA library takes 22:37 minutes and 19.5 GiB at 8
+  threads, against 34:27 and 30.0 GiB for 0.8.3.
+- Calibration reads an intron's gDNA from its total count, by the law it already used between genes. On uncaptured
+  whole-genome libraries at 50 % gDNA the locus prior's gDNA error goes from 39,987 to 41,153 fragments of 5 million
+  unstranded, and from 26,764 to 26,503 stranded.
 
 ### Fixed
 
@@ -35,15 +122,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Weak strand evidence now gets the same treatment during calibration and transfer.
   The reported strand estimate remains available (#22). The tilt integral uses a
   bracketed solve for its window and anchors steep profiles at the high end (#134, #138).
-- Calibration refines concentrated conditional posteriors between the original grid
-  points. The original grid still determines the odds of the no-RNA hypothesis (#129).
+- A library whose spliced reads do not prove a strand is read as unstranded at every stage. Calibration did so already,
+  but the second pass and the EM still took the lean of the few spliced reads there were, and one read made a perfectly
+  stranded library of it. `strand_specificity` is now exactly 0.5 there, and the answer no longer hangs on the strand of a
+  read or two. When such a library was captured its gDNA stays uncertain. For some panels 0.8.3 came nearer by accident.
+  The library is warned about (Known limitations in the manual).
+- `rigel report` no longer prints lines marked as errors while it bundles a report that is complete.
+- Calibration refines a posterior that is narrower than its grid between the grid's points. The odds of the
+  no-RNA hypothesis are still read on the grid (#129).
 - An alignment exceeding the short-read buffer limits is counted as `oversized`.
   The scanner and annotated BAM keep any other usable alignment of the pair (#148).
 - Annotated BAMs retain the order of filtered records within each template. Rigel replaces
   existing assignment tags and checks the final compressed write.
 - The scanner accumulates all five mass and inverse-length channels exactly and rounds once on
   export. Reordering templates or changing the thread count preserves those sums (#34).
-  Last-bit changes from 0.8.4 are expected. Rebuild scan and oracle caches together.
+  Last-bit changes from 0.8.3 are expected. Rebuild scan and oracle caches together.
 - Collating the same multimapper hits in another order preserves the scanner's splice census,
   the splice column of tied best hits and the intergenic likelihood sum. Counts of observed
   junctions can change from earlier versions. Rejected pairs with no candidate now report the
@@ -62,22 +155,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   assignments. Sampled draws and repairs use the same rules.
 - When a locus has no gDNA candidate, MAP cancels the common RNA prior before initializing
   transcripts with zero coverage. It still honors explicit component weights.
-- The experimental Newton modes can take joint steps across a sparse chain of transcript
-  groups. A work limit and the existing full-objective check guard each proposal (#79).
 - SQUAREM leaves a component at the floor if the two plain EM steps took it there. A newly lost
   component can no longer lengthen the jump or regain mass from the extrapolation itself (#147).
-- The EM uses bounded S3 acceleration with a plain-step residual check. Solver profiles report
-  `squarem_rejected_count` and the last plain update into the accepted state,
-  `squarem_incoming_residual`. Stopping also checks this residual (#34).
 - A pair with a known junction fully explained by microhomology can be counted as a contiguous molecule when
   the far mate lies beyond the transcript. Both mates must still fit one valid fragment (#142). Count a
   newly rescued 5′-clipped copy of an existing full alignment once when both mates agree. Regenerate scan
   and oracle caches before comparing this scanner against earlier versions.
-
-## [0.8.4rc1] - Candidate
-
-### Fixed
-
 - `quant`, `report` and `export` refuse incompatible run locks immediately. A second writer can no longer wait
   for the first to finish and silently replace its outputs. `quant` also refuses a new destination if another job
   created it during index loading (#141). Index builders and loaders also coordinate through a persistent
@@ -97,6 +180,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fields report the unstranded capture warning and the number of EM loci reaching the iteration limit.
 - `panel.py cache` stops on build or composition failure even if a stale certificate exists. A composition-only
   table still records its failed field check. Scoring `base` and `no_capture` no longer needs oracle partitions (#81).
+- `conda_publish.sh` keeps the built package when the upload fails.
 - Scan caches check the deployed native scanner and resolver, indexed FASTA digest and transcript-to-gene
   assignments. Panel readers check the current BAM after relocation. Oracle partitions must match the same
   parent scan even when archived offline. Rebuild pre-existing scan and oracle caches together (#81).
@@ -123,29 +207,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   local development notes and rejects malformed source digests.
 - Simulation shards share preloaded sequences with independent random streams and BAM headers.
   They can run safely in a multithreaded parent. Cleanup only removes the current run's temporary files.
-
-### Added
-
-- `scripts/design/compare_repeats.py` checks per-ID counts and locus priors, reports solver stop changes
-  and lists the largest transcript differences between runs of the same library.
-- `scripts/sim/shuffle_pairs.py` shuffles simulated paired FASTQs reproducibly and validates the compressed
-  output. This prevents transcript and insert-length ordering from biasing tools that sample the first reads.
-- `scripts/design/compare_counts.py` compares Rigel, Salmon and kallisto against the same simulated library,
-  including unexpressed and omitted targets. It reports how much transcript error cancels within each gene.
-  Optional RSEM and featureCounts inputs provide an additional transcript workflow and a gene counter.
-  With `--transcriptome` it also scores groups of identical transcript sequences and genes with identical
-  transcript sequence sets alongside the original errors. The scorer preserves the gene index
-  type across pandas versions, including when a gene has no estimates.
-- `scripts/design/paired_bounds.py` tests whether alternative labels for identical transcript sequences
-  can reverse a comparison. It also bounds the change from a matched baseline using one allocation for
-  both tools and both libraries.
-- The calibration benchmark distinguishes boundary crossings from conserved fragment mass. It also measures
-  conversion error when the true crossing counts are known (#81, #28). Release thresholds are unchanged.
-
-### Tests
-
-- Exercise the capture reader's independent gate conditions, fractional counts, rate constraints and both
-  likelihood checks during fitting (#143).
 
 ## [0.8.3] - 2026-12-15
 
@@ -247,11 +308,9 @@ prototype (`r2`). The junction rule, the junction cap fit, and the length tables
     (`pre_npmle → 0.8.3`) moves `−427,806` gene / `−2,038,072` tx (`−374,413` gene / `−1,547,868` tx on the 50-gene
     panel, driven primarily by `8b65f1e7`), and omitting both small panels still improves `−50,014` gene / `−971,007` tx
     (`−632,136` tx vs `r2`).
-- **Real libraries, live calibration-only censuses (16 libraries grouped by protocol cohort, Armis2, index format 14):**
+- **Real libraries, live calibration-only censuses (Armis2, index format 14):**
   - *Uncaptured total RNA (K562, 2 M and 81 M pairs):* both stand down to `gdna_capture_weight = 0.0000`, `sat = 1.0`
     (`81 M` fell from `0.6118` on `r2`, closing #121; passes all 6 leave-top-`N`-out leverage checks).
-  - *Captured cfRNA cohort (11 libraries across enrichment quantiles):* 3 strongly enriched libraries read
-    `w = 0.987–1.000` (`sat = 1,795–12,614`); 8 weakly enriched libraries stand down to `0.0000` (`Z_elev ≤ 5.6 < 6.55`).
   - *Captured-DNA / RNA dilution series (VCaP, 1 %, 10 %, full depth):* 1 % stands down (`0.0000`, `dLL = 0.0`); 10 %
     reads `0.751` (`sat 105`); full depth reads `0.963` (`sat 391`).
 - **Reader timing and stated limits (`docs/MANUAL.md`):** With the per-fit `CaptureLawPool`, the capture reader runs
@@ -271,10 +330,10 @@ incoming belief, which held deep strand counts too loose where both strands coul
 
 - **What goes.** The reference composition, its path through the kernel's bindings and the tilt cache's key, and the
   variance floor: 187 lines of `src/` out and 177 in. The θ window's ends are found on the binomial itself, by bisection.
-- **Measured on landing (`8b65f1e7` vs `21c22df8`, 82 simulated libraries):** eliminated the 50-gene panel's 298,453-fragment
-  annotated-to-nascent shift (gene error `314,530 → 19,084`, transcript error `1,530,413 → 420,095`), bringing stranded
-  capture-ON gene error from `1,870,542` to `1,552,241`. Its 0.5 % / 1 % gDNA transcript cost (#135) is now largely
-  recovered by the two-component reader and blinded cross-capture transfer provenance above, while its 11–28 %
+- **Measured on landing (`8b65f1e7` vs `21c22df8`, 82 simulated libraries):** eliminated the 50-gene panel's
+  298,453-fragment annotated-to-nascent shift (gene error `314,530 → 19,084`, transcript error `1,530,413 → 420,095`),
+  bringing stranded capture-ON gene error from `1,870,542` to `1,552,241`. Its 0.5 % / 1 % gDNA transcript cost (#135) is
+  now largely recovered by the two-component reader and blinded cross-capture transfer provenance above, while its 11–28 %
   calibration wall-time overhead at 12 threads remains tracked (#134).
 
 ### Output integrity, NFS locking, BAM verification, and EM diagnostics (`summary.json` schema 12)
@@ -559,8 +618,9 @@ leaves undone is stated, with its measured size, under Known limitations in `doc
   sdist, carries the licenses of what they do bundle. The sdist leaves out the development sandbox, the editor and
   agent settings and the images, and the wheel the C and C++ sources.
 - `summary.json`'s `strand_model` reports the junction fit behind κ: `kappa` pooled over every junction and over the
-  genuine ones, each class's share (genuine, splice artifact, reversed) of the junctions and of their fragments where
-  the strand channel is live, `strand_live`, and one `strand_overdispersion` (0, binomial), which replaces the calibration block's two.
+  genuine ones, each class's share (genuine, splice artifact, reversed) of the junctions and of their fragments where the
+  strand channel is live, `strand_live`, and one `strand_overdispersion` (0, binomial), which replaces the calibration
+  block's two.
 - Quantification is reproducible from one seeded stream, which the second pass draws from; output is
   bit-identical run to run with `--threads 1`. With more threads the scan's batch order, which varies run to run,
   changes the order of floating-point sums, which can move fragments between isoforms that share them. The index
@@ -673,8 +733,7 @@ leaves undone is stated, with its measured size, under Known limitations in `doc
   (`read_pairs.withheld.chimeric`, `fragment_stats.hits_rejected.chimeric`) and written to the annotated BAM as
   unresolved (`ZC` `chimeric`). STAR with `--chimOutType WithinBAM` writes a chimeric read in place of its linear
   alignment, and its mate merging (`--peOverlapNbasesMin`) can turn an ordinary read pair into one: on simulated STAR
-  alignments, where every chimera is such a merge, 0.014–0.024 % of read pairs are chimeric. On three cfRNA libraries
-  0.9–8.5 % of read pairs are, and the read pairs quantified fall by 0.4–3.0 %.
+  alignments, where every chimera is such a merge, 0.014–0.024 % of read pairs are chimeric.
 - A record's `NM` and `NH` are read only as integers, and `summary.json` counts the records without each and with it
   held as another type (`alignment_stats.nm_tag`, `nh_tag`), each read as absent. A record without `NM` reads as 0
   edits, as in 0.7.1, and the scan now warns of it: it can favor that alignment over one whose mismatches are known.
@@ -1539,7 +1598,8 @@ Initial development release.
 
 - Bayesian transcript quantification with joint mRNA, nascent RNA (nRNA), and genomic DNA (gDNA) deconvolution.
 - Linked kinetic model coupling mRNA and nRNA through per-transcript nascent fraction β.
-- Hierarchical empirical Bayes priors for nRNA (3-level: global → locus-strand → TSS-group → transcript) and gDNA (2-level: global → chromosome → locus).
+- Hierarchical empirical Bayes priors for nRNA (3-level: global → locus-strand → TSS-group → transcript) and gDNA
+  (2-level: global → chromosome → locus).
 - EM algorithm with SQUAREM acceleration and post-EM pruning.
 - One Virtual Read (OVR) prior for high-isoform loci.
 - C++ native extensions for BAM scanning (htslib), fragment resolution (cgranges), scoring, and EM solver.

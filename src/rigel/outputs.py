@@ -211,8 +211,32 @@ class _Writer:
             except OSError:
                 # Listing the directory is optional. A write-only directory can still host a run.
                 continue
+            self._recover_published(stage_markers)
             if stage_markers and temps:
                 self._recover_orphan_markers(stage_markers, temps)
+
+    def _recover_published(self, stage_markers: list[Path]) -> None:
+        """Remove a stage marker left beside its published product by a writer killed just after the rename: a second
+        link, which would keep the whole old file once the product is replaced. The product keeps its own name, so this
+        is safe even where the product is an input of this run. An input that goes by the marker's name is kept."""
+        inputs = {destination_path(p) for p in self.inputs}
+        for stage in stage_markers:
+            try:
+                mst = stage.lstat()
+                if (
+                    any(
+                        target.parent == stage.parent
+                        and regular_file(target)
+                        and os.path.samestat(mst, target.lstat())
+                        for target in self.targets
+                    )
+                    and destination_path(stage) not in inputs
+                ):
+                    stage.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                logger.warning("Could not recover stage marker %s: %s", stage, exc)
 
     def _recover_orphan_markers(self, stage_markers: list[Path], temps: list[Path]) -> None:
         """Remove empty st_nlink==1 placeholder markers left if a callback replaced *temporary* before crashing."""

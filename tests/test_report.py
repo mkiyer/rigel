@@ -14,6 +14,7 @@ category must be one that writer writes.
 """
 
 import json
+import logging
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -467,6 +468,8 @@ def test_the_capture_answer_is_calibrations_bulk_and_enrichment(tmp_path):
     tile = next(v for v in enriched["verdicts"] if v["k"] == "Capture")
     assert (tile["fmt"], tile["s"]) == ("times", "info")
     assert tile["v"] == pytest.approx(852.0)
+    # the level is the one the library's weight leaves, so the tile names the weight beside it
+    assert {"v": 0.95, "fmt": "g4"} in tile["n"]
     assert {"v": 1.2e-4, "fmt": "g4"} in tile["n"]
     assert [k["v"] for k in enriched["calibration"]["enrichment_kpis"]] == [
         1.2e-4,
@@ -483,7 +486,8 @@ def test_the_capture_answer_is_calibrations_bulk_and_enrichment(tmp_path):
     tile = next(v for v in no_ig["verdicts"] if v["k"] == "Capture")
     assert (tile["fmt"], tile["s"]) == ("times", "info")
     assert tile["v"] == pytest.approx(852.0)
-    assert "no intergenic bulk" in tile["n"][0]
+    assert {"v": 0.95, "fmt": "g4"} in tile["n"]
+    assert "no intergenic bulk" in tile["n"][-1]
     assert [k["v"] for k in no_ig["calibration"]["enrichment_kpis"]] == [
         "None",
         0.95,
@@ -675,7 +679,9 @@ def test_the_rna_share_is_the_annotated_and_nascent_pools(tmp_path):
     [
         (True, False, 0.98, "Reverse (R1−)", "good"),
         (True, True, 0.98, "Forward (R1+)", "good"),
-        (True, False, 0.55, "Reverse (R1−)", "good"),
+        (True, False, 0.86, "Reverse (R1−)", "good"),
+        (True, False, 0.85, "Reverse (R1−)", "warning"),
+        (True, False, 0.55, "Reverse (R1−)", "warning"),
         (False, False, 0.98, "Unstranded", "warning"),
     ],
 )
@@ -685,7 +691,8 @@ def test_the_strandedness_tile_is_the_strand_models_own_verdict(
     """The tile shows ``strand_live``, the verdict calibration's strand channel reads, and draws no cut of its own
     on the strand specificity. The two are set apart here so the test can tell which one the tile read: a live
     channel at a specificity of 0.55 reads stranded, a dead one at 0.98 unstranded. A stranded tile names the
-    protocol's orientation."""
+    protocol's orientation, and warns where the strands have lost more information than they keep, past a specificity
+    of ``(1 + √½) / 2 = 0.854``."""
     d = _with(
         _write_substrate(tmp_path / "run"),
         "strand_model",
@@ -1022,6 +1029,22 @@ def test_build_report_inlines_vega_runtime(tmp_path):
     out = build_report(_write_substrate(tmp_path / "run"))
     html = out.read_text()
     assert "window.vegaEmbed" in html  # runtime bundled inline, offline-ready
+
+
+def test_bundling_the_charts_logs_no_error_and_leaves_the_loggers_as_they_were(caplog):
+    """The converter reports each pass of its tree shaker as an error. A report that builds says nothing of them, and any
+    other error of the converter's is still heard."""
+    from rigel.report import html
+
+    shaker = logging.getLogger("swc_ecma_transforms_optimization.simplify.dce")
+    shaker.setLevel(logging.DEBUG)
+    try:
+        with caplog.at_level(logging.DEBUG):
+            assert "vegaEmbed" in html.vega_bundle.__wrapped__()
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert shaker.level == logging.DEBUG
+    finally:
+        shaker.setLevel(logging.NOTSET)
 
 
 def test_every_chart_the_report_builds_compiles_and_reads_every_mark_property(tmp_path):

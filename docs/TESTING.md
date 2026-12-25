@@ -34,6 +34,14 @@ keeps FASTQs: every scorer reads the simulator's BAM, and `panel.py align` rebui
 `g00` is the zero control on every stratum, never tuned on; `g05` is the 1–10 % corner real libraries live in. Three
 levels is a floor (`TRAPS: a-single-level-panel-cannot-see-a-constant`). Report per stratum, never pooled.
 
+**The depth is not a real library's.** Ten million fragments on chr21 and chr22 are as deep as about 350 million read
+pairs over a whole genome, so a tenth of a rung is an ordinary library of 35 million. On the captured 1 % rung of the
+low-gDNA panel a captured exon holds nine gDNA fragments at the median, and one at that depth. Judge a change to the
+capture reader, or to what trains the density prior, on the captured rungs thinned to a tenth as well, at the panel's
+strand specificity and at 0.9 (`TRAPS: a-deep-benchmark-hides-what-thin-data-do`). `samtools view -b --subsample 0.1
+--subsample-seed 7` keeps read pairs whole. The truth is then counted from the read names that are left, not from the
+condition's tables.
+
 **The fl-gap side panels** are never a ladder rung: the ladder equalises lengths, so it is a null for any mechanism
 that reads a gDNA-vs-RNA length difference. The two arms have opposite sign (RNA is not reliably longer than gDNA), so
 a real repair moves them in opposite directions; they share everything else with the ladder.
@@ -145,10 +153,10 @@ support even when the six output tables agree. Timings, worker counts and the pa
 schedule can differ. Inspect `settings_changed` when varying the thread budget with
 `--allow-setting-changes`.
 
-In the 0.9 development line the scanner accumulates the binary64 weights in units of 2⁻⁸⁴ and rounds once per object. This covers every deposit
-because a length fits an int32 and at most two objects share a slice. The solver orders units
-by their numerical inputs. With a fixed seed, identical units may exchange sampled winners
-while preserving counts. Keep the inputs, reference, binary and architecture fixed.
+In the 0.9 development line the scanner accumulates the binary64 weights in units of 2⁻⁸⁴ and rounds once per object. This
+covers every deposit because a length fits an int32 and at most two objects share a slice. The solver orders units by
+their numerical inputs. With a fixed seed, identical units may exchange sampled winners while preserving counts. Keep the
+inputs, reference, binary and architecture fixed.
 
 ### Candidate validation
 
@@ -159,27 +167,21 @@ Run the suite with warnings as errors, exercise the installed wheel outside the 
 and run `scripts/design/preflight.py --full` against caches rebuilt for the same build.
 A green preflight verifies dependencies and cache identity. It does not score the panels.
 
-* **0.8.4.** On each original BAM compare all six non-timing tables against one-thread
-  0.8.3 at the same seed and settings. Include the ladder, the STAR alignments, repeated
-  libraries and a deep whole-genome run. Exercise shared reads, conflicting writers and
+* **Shared storage.** Exercise shared reads, conflicting writers and
   interrupted publication from separate hosts on the actual storage mounts. A process-local
   lock test alone cannot establish correctness on a shared filesystem. Run the
   [two-node probe](../scripts/README.md#shared-storage-on-slurm) on each mount.
-* **0.9.** First check order sensitivity within a single build as above. Then compare
+* **Estimates.** First check order sensitivity within a single build as above. Then compare
   versions on fixed inputs using truth. Report gene and transcript error by stratum.
-  For VBEM compare stopping reasons and a longer iteration budget. For experimental MAP,
-  report uncertified fits, objective gaps and any pruning separately. A small objective
-  gap gives no bound on count error. Compare the matched controls with and without capture.
+  Compare stopping reasons and a longer iteration budget. Compare the matched controls with and without capture.
   Include a locus with viable transcripts that have no starting votes. In MAP with
   no gDNA candidate, varying a pooled RNA prior alone must preserve the fit. Positive
   component weights must still change an ambiguous split.
 * **Large loci.** Compare a chain of ambiguous pairs with a known split to one
-  without a unique split. Move the links across solver blocks, include a pooled
-  RNA prior and check the full objective gap. Exercise both sides of the sparse
-  work limit. For long repeated fractional assignments, verify the class mass,
+  without a unique split, and include a pooled RNA prior. For long repeated fractional assignments, verify the class mass,
   individual count columns and posterior means against independently summed
   probabilities. Compare the pool totals with the locus-order reduction at one
-  and eight threads. See `test_em_map_fit.py`, `test_em_class_mass.py` and
+  and eight threads. See `test_em_class_mass.py` and
   `test_scan_order_independence.py` under `tests/`.
 * **Other tools.** Shuffle paired FASTQs together and mask simulated source labels.
   Reuse these exact reads and the same transcript models for each method. Report the
@@ -368,6 +370,11 @@ A scan change is decided here, pinned, fractional and per stratum, because these
 simulator's own alignments hide; the simulator's alignments stay the regression check, which a scan change that should
 not touch them leaves identical. The rung holds one realisation per condition.
 
+Read gene error here with and without the 290 annotated genes on chr21's short arm. Of the read pairs STAR places there
+64 % fit more than one place, against 6 % elsewhere, so which copy a pair came from is a guess. On the stranded captured
+library these genes hold 26,798 of the 84,525 fragments of gene error at 5 % gDNA, and 16,560 of 72,747 at 50 %. On the
+simulator's own alignments they hold 437 and 709.
+
 ## 1. The simulated backbone
 
 `chr21` + `chr22` + the 92 ERCC spike-ins, carved from the GRCh38 + GENCODE v46 sources of the production index. Two
@@ -385,11 +392,12 @@ what `rigel quant` reads: the annotated transcripts plus the synthetic spans `in
 | one multinomial over every RNA row | `prob ∝ abundance × capture-aware effective length`, annotated and span rows together |
 | capture binds by genomic overlap, at the probe's strength | a probe binds at the strength its own sequence's GC content gives, falling at both extremes (`CaptureConfig.gc_optimum`, `gc_half_distance`); a fragment binds through ONE contiguous part of a probe, the one with the largest strength times overlap, never the sum: a transcript holding a probed junction holds the probe whole, while gDNA, a span and an isoform without the junction bind the better part, every part at its probe's one strength; gDNA and nascent RNA enrich alike |
 
-Capture depletes nascent RNA, and the post-capture lengths and abundances are the truth (`truth_summary.json`). With `gdna.level_size` set, each reference has a gamma-distributed placement
-level per `gdna.level_segment` bases (default 100,000). The size is the gamma shape at unit mean. The field multiplies
-the existing gDNA placement weight under capture and off capture. Disabling it preserves the draw stream.
-The oracle checks the allowed genomic references and zero controls on every panel. Its within-reference uniformity
-check applies to even, capture-OFF conditions. Strand overdispersion is a separate simulator setting.
+Capture depletes nascent RNA, and the post-capture lengths and abundances are the truth (`truth_summary.json`). With
+`gdna.level_size` set, each reference has a gamma-distributed placement level per `gdna.level_segment` bases (default
+100,000). The size is the gamma shape at unit mean. The field multiplies the existing gDNA placement weight under capture
+and off capture. Disabling it preserves the draw stream. The oracle checks the allowed genomic references and zero
+controls on every panel. Its within-reference uniformity check applies to even, capture-OFF conditions. Strand
+overdispersion is a separate simulator setting.
 
 ### Interpreting the oracle field check
 
@@ -442,9 +450,9 @@ condition. `field_tested` requires an applicable test on every genomic reference
 field check leaves valid composition scores available. Re-certify older tables
 before using their density verdict.
 
-The standard panels also omit R1-sense libraries
-(`ReadSimConfig.r1_sense` exists, gated in `tests/calibration/test_strand_sense_convention.py`, but
-`run_condition_grid` in `scripts/sim/_sim_grid.py` does not expose it); gDNA on the spike-ins, so `taper_g = 1` is untested.
+The standard panels also omit R1-sense libraries (`ReadSimConfig.r1_sense` exists, gated in
+`tests/calibration/test_strand_sense_convention.py`, but `run_condition_grid` in `scripts/sim/_sim_grid.py` does not
+expose it); gDNA on the spike-ins, so `taper_g = 1` is untested.
 
 ## 2. Building it — `panel.py`, one command per stage
 
@@ -475,7 +483,14 @@ complete only with all five partitions; one row by hand is
 ```bash
 python -m pytest tests/ -q
 python -m pytest tests/ --update-golden        # regenerate tests/golden/ after an intended output change
+python -m pytest tests/ --seed-shift 1         # every simulated draw of the suite made anew
 ```
+
+A test on a simulated draw holds what the method promises, not what one draw happened to show. `--seed-shift N` gives
+every seeded generator of the suite another draw, so run a new or changed test under several shifts before trusting it. A
+few tests still fail on one draw in twenty or so, where the bound is a statistical one. Tests that compare with one draw's
+stored output (`tests/golden/`, the frozen tilt profiles, the simulator's frozen sample) fail under any shift, and say
+nothing by it.
 
 The goldens use fractional assignment, one EM thread and a pinned seed
 (`tests/test_golden_output.py`). Regenerate twice and diff after intentional numerical changes.

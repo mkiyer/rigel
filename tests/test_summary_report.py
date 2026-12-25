@@ -9,6 +9,7 @@ are exact sums of the primitives beneath them, so two files describing one libra
 import argparse
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -229,18 +230,21 @@ def _manual_block(name: str, indent: str = r"\s+") -> set[str]:
     return set(re.findall(rf'^{indent}"(\w+)":', listed.group(1), re.M))
 
 
-def test_run_warnings_are_optional_schema_12_fields(quant_run):
-    from rigel.calibration.strand_balance import fit_strand_balance
+def test_run_warnings_are_optional_schema_12_fields(quant_run, tmp_path):
+    """Both say what the run found: a clean run's say nothing, and a run with either to report says it."""
     from rigel.report.substrate import SUMMARY_KEYS
 
-    pr, _, _, _, summary = quant_run
-    assert summary["iteration_limit_loci"] == pr.estimator.iteration_limit_loci
-    assert type(summary["iteration_limit_loci"]) is int
-    assert summary["unstranded_capture_warning"] is bool(
-        pr.calibration.gdna_capture_weight > 0 and not fit_strand_balance(pr.strand_models).live
-    )
-    assert "unstranded_capture_warning" not in SUMMARY_KEYS
-    assert "iteration_limit_loci" not in SUMMARY_KEYS
+    pr, result, args, _, summary = quant_run
+    assert summary["iteration_limit_loci"] == pr.estimator.iteration_limit_loci == 0
+    assert summary["unstranded_capture_warning"] is pr.calibration.unstranded_capture is False
+    assert not {"unstranded_capture_warning", "iteration_limit_loci"} & set(SUMMARY_KEYS)
+    warned = replace(pr, calibration=replace(pr.calibration, unstranded_capture=True))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(pr.estimator, "iteration_limit_loci", 3)
+        cli.write_quant_outputs(warned, result.index, tmp_path, args)
+    said = json.loads((tmp_path / "summary.json").read_text())
+    assert said["unstranded_capture_warning"] is True
+    assert said["iteration_limit_loci"] == 3 and type(said["iteration_limit_loci"]) is int
 
 
 def test_the_schema_version_is_one_constant_the_writer_and_the_report_share(quant_run, tmp_path):
@@ -362,20 +366,29 @@ def test_the_calibration_track_is_written_as_feather_and_bedgraph(quant_run):
 def test_the_calibration_block_is_the_library_scalars_the_manual_lists(quant_run):
     """Calibration's capture answer is the bulk density it reads capture against (null when no landscape was fitted),
     the weight its reading is raised to, the saturated level over the bulk at that weight and the junction cap fitted
-    above that level; the user manual's listing of the block is the same set."""
-    written = set(quant_run[4]["calibration"])
-    assert written == {
-        "gdna_density_global",
-        "gdna_bulk_density",
-        "gdna_capture_weight",
-        "gdna_capture_saturation",
-        "junction_capture_cap",
-        "fraction_rna_sense",
-        "n_regions",
-        "n_boundaries",
-        "n_sj",
-    }
-    assert _manual_block("calibration") == written
+    above that level; the user manual's listing of the block is the same set. Each is written as calibration holds it:
+    the toy is not captured, so its capture answer is replaced by values that differ from each other and from none."""
+    pr, _result, _args, _out, summary = quant_run
+    unrounded = ("gdna_density_global", "gdna_bulk_density", "gdna_capture_weight")
+    unrounded += ("gdna_capture_saturation", "n_regions", "n_boundaries", "n_sj")
+
+    def as_held(cal, junction_cap: float) -> dict:
+        sense = round(cal.rna_sense_frac, quant_writer.SUMMARY_DECIMALS)
+        return {
+            **{name: getattr(cal, name) for name in unrounded},
+            "junction_capture_cap": junction_cap,
+            "fraction_rna_sense": sense,
+        }
+
+    assert summary["calibration"] == as_held(pr.calibration, pr.junction_cap)
+    assert _manual_block("calibration") == set(summary["calibration"])
+    captured = replace(
+        pr.calibration,
+        gdna_bulk_density=3e-6,
+        gdna_capture_weight=0.25,
+        gdna_capture_saturation=40.0,
+    )
+    assert quant_writer._calibration_summary(captured, 55.0) == as_held(captured, 55.0)
 
 
 def test_the_observable_genome_block_is_the_indexs_record_the_manual_lists(quant_run):
@@ -474,8 +487,9 @@ def test_the_strand_block_carries_the_junction_diagnostics_and_one_overdispersio
 
 def test_a_dead_strand_channel_publishes_the_kappa_calibration_reads_and_no_classes():
     """Where the strand channel is dead the three classes are not identified — at κ = ½ an artifact junction looks like
-    any other — so the fit's genuine κ and class shares are noise, and calibration reads the pooled counts instead
-    (``StrandModel.genuine_n_same``). The block must say what calibration used: genuine equals pooled, no classes."""
+    any other — so the fit's genuine κ and class shares are noise, and calibration and the EM read ½ instead
+    (``StrandModel.genuine_n_same``). The block must say what they used: a genuine κ of ½ beside the pooled counts' own,
+    no classes."""
     from rigel.strand_model import SJStrandTable, StrandModel, StrandModels
 
     rng = np.random.default_rng(
@@ -495,7 +509,9 @@ def test_a_dead_strand_channel_publishes_the_kappa_calibration_reads_and_no_clas
         StrandModels(exonic_spliced=StrandModel.from_sj_table(table))
     )
     assert block["strand_live"] is False
-    assert block["kappa"]["genuine"] == block["kappa"]["pooled"]
+    assert block["kappa"]["genuine"] == 0.5
+    pooled = (float(table.n_sense.sum()) + 1.0) / (float(table.depth.sum()) + 2.0)
+    assert block["kappa"]["pooled"] == pytest.approx(pooled, abs=1e-6) != 0.5
     assert block["junction_classes"] == {"by_junction": None, "by_fragment": None}
 
 

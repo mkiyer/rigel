@@ -572,12 +572,17 @@ def _quant_ruler(toy, arm, factor, seed=EMConfig().seed):
     return result.estimator.get_counts_df(toy.index), fired
 
 
+#: The toy library is not captured. The reader takes its few fragments for an enrichment of 1.00001 at a weight of 0.002,
+#: which moves a shipped length by less than this part of itself.
+_TOY_CAPTURE = 1e-4
+
+
 def test_the_ruler_arm_hands_the_em_the_lengths_it_names_and_its_noop_is_inert(toy):
     """The arm claims the EM divided by ``fl × factor``, so the test reads the EM's own published length
     (``em_effective_length``) rather than the wrapper's return value, which would stay healthy if the length were
     dropped before the solver. The factor differs between isoforms of one gene, so the arm must move the counts; the
     noop builds the same factor and hands back the shipped lengths, so it must reproduce ``base`` by the noop test's two
-    standards. On this capture-OFF toy the shipped lengths are the plain ones."""
+    standards. On this capture-OFF toy the shipped lengths are the plain ones, but for its reading of next to none."""
     base, _ = _quant(toy, "base", None)
     ids = toy.index.t_df["t_id"].to_numpy()
     factor = np.where(np.isin(ids, ["t1b", "t3b"]), 0.25, 1.0)
@@ -586,7 +591,7 @@ def test_the_ruler_arm_hands_the_em_the_lengths_it_names_and_its_noop_is_inert(t
     plain = base.set_index("transcript_id")["em_effective_length"]
     want = plain * pd.Series(factor, index=ids).reindex(plain.index)
     got = sub.set_index("transcript_id")["em_effective_length"].reindex(plain.index)
-    np.testing.assert_allclose(got.to_numpy(), want.to_numpy(), rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(got.to_numpy(), want.to_numpy(), rtol=_TOY_CAPTURE, atol=0.0)
     assert fired["ruler"] >= 1 and fired["max_abs_delta"] > 0.0
     assert not sub["count"].equals(base["count"]), (
         "a quarter of the length on two isoforms moved no count — the lengths never reached the split"
@@ -675,7 +680,7 @@ def test_the_ruler_arm_keeps_the_shipped_length_where_the_condition_drew_no_gdna
     plain = shipped.set_index("transcript_id")["em_effective_length"]
     want = plain * pd.Series(factor, index=ids).reindex(plain.index)
     got = sub.set_index("transcript_id")["em_effective_length"].reindex(plain.index)
-    np.testing.assert_allclose(got.to_numpy(), want.to_numpy(), rtol=1e-12, atol=0.0)
+    np.testing.assert_allclose(got.to_numpy(), want.to_numpy(), rtol=_TOY_CAPTURE, atol=0.0)
     assert fired["max_abs_delta"] > 0.0
 
 
@@ -719,13 +724,11 @@ def test_the_no_capture_arm_replaces_the_readers_answer_and_nothing_else(monkeyp
         resolved_region=read["gdna_capture_resolved_region"],
         saturation=50.0,
         weight=0.9,
-        anchor=1e-4,
-        visibility_weight=0.9,
         rna_share=0.75,
-        captured_share=0.25,
-        background_size=np.inf,
-        n_steps=10,
-        converged=True,
+        set_aside=0.0,
+        background_rate=1e-4,
+        background_spread=0.0,
+        places=None,
         reason="",
     )
     monkeypatch.setattr(CALIBRATE, "_capture_fields", lambda *a, **k: (dict(read), reading))
@@ -745,7 +748,7 @@ def test_the_no_capture_arm_replaces_the_readers_answer_and_nothing_else(monkeyp
     assert got_reading.efficiency_region is got["gdna_capture_efficiency_region"]
     assert got_reading.efficiency_boundary is got["gdna_capture_efficiency_boundary"]
     assert got_reading.resolved_region is got["gdna_capture_resolved_region"]
-    assert "no_capture" in got_reading.reason and got_reading.anchor == 1e-4
+    assert "no_capture" in got_reading.reason and got_reading.background_rate == 1e-4
     assert CALIBRATE._capture_fields()[0]["gdna_capture_saturation"] == 50.0, (
         "restore left the wrapper installed"
     )
@@ -1310,7 +1313,7 @@ def test_paired_ruler_reaches_both_lengths_and_retains_the_prior(
     index = sample.index
     ra = RegionArrays.from_index(index)
     # Use constant but distinct multipliers, so the answer per locus is independent
-    # of how its boundaries were shared. This toy has no fitted capture enrichment.
+    # of how its boundaries were shared. This toy's fitted capture enrichment is next to none.
     dna = GdnaFactors(np.full(ra.n_regions, 3.0), np.full(ra.n_boundaries, 3.0), 0, 0)
     monkeypatch.setattr(qa, "gdna_capture_truth", lambda *args: dna)
     monkeypatch.setattr(qa, "capture_truth_factor", lambda *args: np.full(len(index.t_df), 5.0))
@@ -1335,8 +1338,12 @@ def test_paired_ruler_reaches_both_lengths_and_retains_the_prior(
     base_tx, base_loc, _ = run("base")
     tx, loc, fired = run("oracle_paired_ruler")
     assert len(loc) == len(base_loc) > 0
-    np.testing.assert_allclose(tx.em_effective_length, base_tx.em_effective_length * 5)
-    np.testing.assert_allclose(loc.gdna_em_effective_length, base_loc.gdna_em_effective_length * 3)
+    np.testing.assert_allclose(
+        tx.em_effective_length, base_tx.em_effective_length * 5, rtol=_TOY_CAPTURE
+    )
+    np.testing.assert_allclose(
+        loc.gdna_em_effective_length, base_loc.gdna_em_effective_length * 3, rtol=_TOY_CAPTURE
+    )
     np.testing.assert_array_equal(loc.count_gdna_prior, base_loc.count_gdna_prior)
     noop_tx, noop_loc, noop = run("oracle_paired_ruler_noop")
     pd.testing.assert_frame_equal(base_tx, noop_tx, check_exact=True)

@@ -15,11 +15,23 @@ from types import SimpleNamespace
 import numpy as np
 
 from rigel.locus import Locus, MultiLocus
+from rigel.locus_partition import view_and_free
+from rigel.native import PackedCoverage, PackedLikelihoods
 from rigel.scored_fragments import ScoredFragments
 from rigel.splice import SpliceStrandCol
 
 # Default column for UNSPLICED_SENSE
 _UNSPLICED_SENSE = int(SpliceStrandCol.UNSPLICED_SENSE)
+
+
+def packed(column: type, values):
+    """``values``, one per candidate, as the packed ``column`` the scorer hands the EM."""
+    return values if isinstance(values, column) else column(np.asarray(values, dtype=np.float32))
+
+
+def dense(column) -> np.ndarray:
+    """A packed column's values, one per candidate."""
+    return column.take(np.arange(len(column)))
 
 
 def em_partition(
@@ -32,17 +44,25 @@ def em_partition(
     gdna_log_liks,
     intergenic_log_liks,
 ):
-    """One locus's partition as ``run_batch_locus_em_partitioned`` reads it: each array by its name, as a
-    ``LocusPartition`` carries them (the candidates' CSR, then the units')."""
+    """One locus as ``run_batch_locus_em_partitioned`` reads it: each array by its name, as a ``LocusView`` carries
+    them (the candidates' CSR, then the units'), over a scored set the locus holds whole."""
+    n_units = max(len(offsets) - 1, 0)
     return SimpleNamespace(
+        unit_indices=np.arange(n_units, dtype=np.int32),
         offsets=offsets,
         t_indices=t_indices,
-        log_liks=log_liks,
-        coverage_weights=coverage_weights,
+        log_liks=packed(PackedLikelihoods, log_liks),
+        coverage_weights=packed(PackedCoverage, coverage_weights),
         count_cols=count_cols,
         gdna_excluded=gdna_excluded,
         gdna_log_liks=gdna_log_liks,
         intergenic_log_liks=intergenic_log_liks,
+        n_units=n_units,
+        n_candidates=len(t_indices),
+        # zip, so that a partition built to be refused for its lengths reaches the native check
+        n_gdna_eligible=sum(
+            e == 0 and np.isfinite(g) for e, g in zip(gdna_excluded, gdna_log_liks)
+        ),
     )
 
 
@@ -116,9 +136,9 @@ def _make_locus_em_data(
     em_data = ScoredFragments(
         offsets=np.array(offsets, dtype=np.int64),
         t_indices=np.array(flat_t, dtype=np.int32),
-        log_liks=np.array(flat_lk, dtype=np.float32),
+        log_liks=packed(PackedLikelihoods, flat_lk),
         count_cols=np.array(flat_cc, dtype=np.uint8),
-        coverage_weights=np.ones(n_candidates, dtype=np.float32),
+        coverage_weights=packed(PackedCoverage, np.ones(n_candidates)),
         gdna_excluded=gdna_excluded,
         gdna_log_liks=gdna_log_liks,
         frag_ids=np.arange(n_units, dtype=np.int64),
@@ -151,15 +171,11 @@ def _run_and_assign(rc, em_data, loci=None, gdna_prior_count=None, *, em_iterati
     Accepts either the tuple form (em_data, loci, gdna_prior_count) separately,
     or the tuple returned by ``_make_locus_em_data`` as ``em_data``.
     """
-    from rigel.locus_partition import partition_and_free
-
     # Unpack tuple form from _make_locus_em_data
     if isinstance(em_data, tuple):
         em_data, loci, gdna_prior_count = em_data
 
-    # Partition ScoredFragments into per-locus LocusPartition objects
-    partitions = partition_and_free(em_data, loci)
-
+    partitions = view_and_free(em_data, loci)
     locus_t_lists = [loc.transcript_indices for loc in loci]
 
     rc.em_config = dataclasses.replace(rc.em_config, iterations=em_iterations)

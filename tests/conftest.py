@@ -1,9 +1,10 @@
-"""The suite-wide pytest fixtures, the one custom option, and the import path to `scripts/`.
+"""The suite-wide pytest fixtures, the two custom options, and the import path to `scripts/`.
 
 One fixture built on the minimal GTF in `_index_builder`: a session-scoped `TranscriptIndex`
 (`mini_index`), which lets a structural test run with no real genomic data.
 `--update-golden` is registered here because a pytest option has to be declared in a conftest, and
-`tests/test_golden_output.py` reads it.
+`tests/test_golden_output.py` reads it. So is `--seed-shift N`, which gives every simulated draw of the suite
+another one: a test that states a property passes at any shift, one that states its own draw does not.
 
 `scripts/` is not a package: a script runs with its own directory first on the path and imports its siblings by
 name. Both trees a test imports from go first on the suite's path here, once, so a test imports a script module by
@@ -13,6 +14,7 @@ name the same way (`import quant_accuracy`).
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from _index_builder import MINI_GTF, build_test_index
@@ -32,6 +34,21 @@ def pytest_addoption(parser):
         default=False,
         help="Regenerate golden output files instead of comparing.",
     )
+    parser.addoption(
+        "--seed-shift",
+        type=int,
+        default=0,
+        help="Draw every seeded numpy generator anew: seed s becomes [s, N]. The tests that compare with the stored "
+        "output of one draw fail under it.",
+    )
+
+
+def pytest_configure(config):
+    shift, default_rng = config.getoption("--seed-shift"), np.random.default_rng
+    if shift:
+        np.random.default_rng = lambda seed=None: default_rng(
+            [int(seed), shift] if isinstance(seed, (int, np.integer)) else seed
+        )
 
 
 # ---------------------------------------------------------------------------

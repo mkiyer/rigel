@@ -17,8 +17,9 @@ from rigel.annotate import AF_ANNOTATED
 from rigel.config import PipelineConfig, RNAOnlyError, RNAOnlyManifest
 from rigel.index import TranscriptIndex
 from rigel.locus import MultiLocus
+from rigel.native import PackedLikelihoods
 from rigel.rna_controls import RNAOnlyControls
-from rigel.scored_fragments import LocusPartition
+from rigel.scored_fragments import ScoredFragments
 
 DIGEST = "c" * 64
 
@@ -207,24 +208,31 @@ def test_declared_control_replay_and_contamination(reference, tmp_path, mode, as
     )
 
 
-@pytest.mark.parametrize("problem", ["mixed", "intergenic", "nonfinite", "empty"])
+@pytest.mark.parametrize("problem", [None, "mixed", "intergenic", "nonfinite", "empty"])
 def test_guard_partition(problem):
     controls = RNAOnlyControls(np.array([False, True]))
     tids = np.array([0, 1] if problem == "mixed" else [1])
-    loc = MultiLocus(0, tids, np.array([0]), 1, ())
-    part = LocusPartition(
-        locus_id=0,
-        n_units=1,
-        n_candidates=1,
-        offsets=np.array([0, 0 if problem == "empty" else 1]),
-        t_indices=np.array([1]),
-        log_liks=np.array([-np.inf if problem == "nonfinite" else 0.0]),
-        count_cols=np.array([0]),
+    loc = MultiLocus(0, tids, np.array([1]), 1, ())
+    em_data = ScoredFragments(
+        offsets=np.array([0, 1, 1 if problem == "empty" else 2]),
+        t_indices=np.array([0, 1]),
+        log_liks=PackedLikelihoods(
+            np.array([0.0, -np.inf if problem == "nonfinite" else 0.0], np.float32)
+        ),
+        count_cols=np.array([0, 0]),
         coverage_weights=None,
-        gdna_excluded=np.array([0]),
-        gdna_log_liks=np.array([0.0]),
-        intergenic_log_liks=np.array([0.0 if problem == "intergenic" else -np.inf]),
+        gdna_excluded=np.array([False, False]),
+        gdna_log_liks=np.array([0.0, 0.0]),
+        intergenic_log_liks=np.array([0.0, 0.0 if problem == "intergenic" else -np.inf]),
+        frag_ids=None,
+        frag_class=None,
+        n_units=2,
+        n_candidates=2,
     )
+    if problem is None:
+        controls.exclude_gdna([loc], em_data)
+        assert em_data.gdna_excluded.tolist() == [False, True]
+        return
     with pytest.raises(RNAOnlyError):
-        controls.exclude_gdna([loc], {0: part})
-    assert part.gdna_excluded[0] == 0
+        controls.exclude_gdna([loc], em_data)
+    assert not em_data.gdna_excluded.any()

@@ -225,8 +225,6 @@ def _summary(result, index, command: dict, tables: dict, fl_summary: dict) -> di
     answers, the length laws and the quantification's pools."""
     from . import __version__
 
-    from .calibration.strand_balance import fit_strand_balance
-
     stats = result.stats
     return {
         "schema_version": outputs.SUMMARY_SCHEMA_VERSION,
@@ -241,10 +239,7 @@ def _summary(result, index, command: dict, tables: dict, fl_summary: dict) -> di
         "fragment_stats": _fragment_summary(stats),
         "strand_model": _strand_model_summary(result.strand_models),
         "calibration": _calibration_summary(result.calibration, result.junction_cap),
-        "unstranded_capture_warning": bool(
-            result.calibration.gdna_capture_weight > 0.0
-            and not fit_strand_balance(result.strand_models).live
-        ),
+        "unstranded_capture_warning": bool(result.calibration.unstranded_capture),
         "iteration_limit_loci": result.estimator.iteration_limit_loci,
         "gdna_em_effective_length": _series_summary(tables["loci"], "gdna_em_effective_length"),
         "fragment_length": fl_summary,
@@ -446,13 +441,14 @@ def strand_fit_summary(strand_models) -> dict:
     κ, the spliced reads' sense fraction, pooled over every junction and over the junctions the three-class fit
     credits to genuine RNA; each class's share of the junctions and of their fragments (shallow splice artifacts
     are most of the junctions and few of the fragments); whether the strand channel is live, the protocol decision
-    calibration's strand channel reads, made here by the same two functions on the same 2×2; and the strand
-    overdispersion, 0 by policy for gDNA and RNA alike, so the channel is binomial. Where the channel is dead the
-    classes are not identified, so there are no class shares and the genuine κ is the sense fraction calibration
-    reads from :func:`~rigel.calibration.strand_balance.fit_strand_balance` (the pooled rate when pooled counts
-    already read dead, or ½ on an unresolved tie)."""
+    calibration's strand channel reads, made here by the same two functions on the same 2×2; the overdispersion of
+    the solve's strand term, 0 by policy for gDNA and RNA alike, so that term is binomial; and the scatter of a genuine
+    junction's own sense fraction about κ, which the capture reader takes. A weakly stranded library has one rate for
+    every junction and no class shares, and its scatter is that of all junctions, artifacts among them. One whose
+    junctions hold a single read each has no scatter to report either. Where the channel is dead there is none of these,
+    and the genuine κ is ½, what calibration and the EM read, whatever the pooled counts lean to."""
     from .calibration.strand_balance import fit_strand_balance
-    from .junction_fit import junction_classes
+    from .junction_fit import fit_junction_strand
 
     table = strand_models.sj_table
     n_sense, depth = float(table.n_sense.sum()), float(table.depth.sum())
@@ -469,19 +465,21 @@ def strand_fit_summary(strand_models) -> dict:
     balance = fit_strand_balance(strand_models)
     live = balance.live
     if live:
-        classes = strand_models.exonic_spliced.junction_fit
-        if classes is None:
-            classes = junction_classes(table.n_sense, table.depth)
-        genuine = round(classes.kappa, SUMMARY_DECIMALS)
-        by_junction, by_fragment = shares(classes.by_junction), shares(classes.by_fragment)
+        fit = strand_models.exonic_spliced.junction_fit
+        if fit is None:
+            fit = fit_junction_strand(table.n_sense, table.depth)
+        genuine = round(fit.kappa, SUMMARY_DECIMALS)
+        by_junction, by_fragment = shares(fit.by_junction), shares(fit.by_fragment)
+        scatter = fit.scatter
     else:
         genuine = round(balance.rna_sense_frac, SUMMARY_DECIMALS)
-        by_junction, by_fragment = None, None
+        by_junction = by_fragment = scatter = None
     return {
         "kappa": {"pooled": pooled, "genuine": genuine},
         "junction_classes": {"by_junction": by_junction, "by_fragment": by_fragment},
         "strand_live": live,
         "strand_overdispersion": {"value": 0.0, "model": "binomial"},
+        "strand_scatter": scatter,
     }
 
 

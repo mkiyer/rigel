@@ -49,11 +49,19 @@ class PopulationView:
     #: touched, where ``count`` is +1 on each. ``None`` on the region population, whose count is already one per
     #: contained fragment.
     mass: np.ndarray | None = None
+    #: float64[n]: the share of its fragments that fit one place, 1 where it holds none
+    #: (:class:`~rigel.scan_payload.OnePlaceShares`). ``None`` on a tally that was not drained.
+    one_place_share: np.ndarray | None = None
 
     @property
     def total_count(self) -> np.ndarray:
         """int64[n] — both strands. Strand-agnostic magnitude."""
         return self.count.sum(axis=1)
+
+    def one_place(self, fragments: np.ndarray) -> np.ndarray:
+        """float64[n]: those of these ``fragments`` of the population that fit one place. One that fits several was laid
+        here by a draw, and says nothing of what lies here."""
+        return fragments if self.one_place_share is None else fragments * self.one_place_share
 
     def _require(self, channel: str) -> np.ndarray:
         """The channel, or an error that names the population.
@@ -103,7 +111,7 @@ class CalibrationSubstrate:
     ) -> "CalibrationSubstrate":
         cls.check_alignment(payload, region_arrays)
 
-        def view(name, count, mass=None) -> PopulationView:
+        def view(name, count, mass=None, *, bank: str) -> PopulationView:
             # the sj mass arrives per strand and is folded to one column: it turns an incidence total into a
             # fragment count, a question with no strand in it
             m = None
@@ -116,24 +124,33 @@ class CalibrationSubstrate:
                 count=np.asarray(count, dtype=np.int64),
                 # the accumulator deposits float64 fractions directly, so there is nothing to decode
                 mass=m,
+                one_place_share=(
+                    None if payload.one_place is None else getattr(payload.one_place, bank)
+                ),
             )
 
         return cls(
             n_regions=payload.n_regions,
             n_boundaries=payload.n_boundaries,
             n_sj=payload.n_sj,
-            region_contained=view("region_contained", payload.region_contained_count),
+            region_contained=view(
+                "region_contained",
+                payload.region_contained_count,
+                bank="region_contained_count",
+            ),
             boundary_unspliced=view(
                 "boundary_unspliced",
                 payload.boundary_unspliced_count,
                 mass=payload.boundary_unspliced_mass,
+                bank="boundary_unspliced_mass",
             ),
             boundary_spliced=view(
                 "boundary_spliced",
                 payload.boundary_spliced_count,
                 mass=payload.boundary_spliced_mass,
+                bank="boundary_spliced_mass",
             ),
-            sj=view("sj", payload.sj_count, mass=payload.sj_mass),
+            sj=view("sj", payload.sj_count, mass=payload.sj_mass, bank="sj_mass"),
         )
 
     @staticmethod

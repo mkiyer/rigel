@@ -55,7 +55,7 @@ to PyPI via OIDC trusted publishing.
 
 ### `post_release.sh X.Y.Z` — stage 2 (run after the workflow is green)
 
-It needs a clean working tree, untracked files included — unlike stage 1, which ignores them.
+It needs a clean working tree. The only untracked files it allows are development notes.
 
 1. Polls `https://pypi.org/pypi/rigel-rnaseq/X.Y.Z/json` every 30 s (up to
    30 min) until the sdist is live.
@@ -182,7 +182,7 @@ A matching GitHub environment named `pypi` exists in repo settings.
 | Linux | aarch64 | `manylinux_2_28` (QEMU) |
 | macOS | arm64 | `macos-15`, deployment target 15.0 |
 
-`CIBW_BUILD: "cp312-*"` (with `*-musllinux_*` skipped) builds one stable-ABI wheel per platform
+`CIBW_BUILD: "cp312-* cp313-*"` (with `*-musllinux_*` skipped) builds one stable-ABI wheel per platform
 (`cp312-abi3`: `wheel.py-api = "cp312"` and nanobind's `STABLE_ABI`), which Python 3.12 and 3.13 —
 both of which CI tests and the package classifies — install alike; Intel Macs build from the sdist.
 Linux glibc ≥ 2.28 required.

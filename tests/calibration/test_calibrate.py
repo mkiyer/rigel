@@ -176,11 +176,11 @@ def _strand_models_from(n_sense, n_antisense):
 
 def test_an_empty_spliced_census_calibrates_as_unstranded():
     """No spliced read gives κ = ½ and a dead strand channel, never an exception: calibration must work with no RNA."""
-    from rigel.calibration.strand_balance import strand_discriminability
+    from rigel.calibration.strand_balance import strand_is_live
 
     result = _run(strand=_strand_models_from([], []))
     assert result.rna_sense_frac == 0.5
-    assert strand_discriminability(result.rna_sense_frac, 0) == 0.0
+    assert not strand_is_live(result.rna_sense_frac, 0)
 
 
 @pytest.mark.parametrize("sense", [0.4, 0.6])
@@ -192,7 +192,8 @@ def test_silent_strand_channel_uses_half_throughout_calibration(sense, refits):
 
     model = make_strand_models(sense, 40)
     balance = fit_strand_balance(model)
-    assert balance.rna_sense_frac != 0.5 and not balance.live
+    assert model.sj_table.contingency()[0] != 20
+    assert balance.rna_sense_frac == 0.5 and not balance.live
     config = CalibrationConfig(calib_refit_iters=refits)
     diagnostics = CalibrationDiagnostics()
     observed = _run(config, strand=model, diagnostics=diagnostics)
@@ -257,44 +258,32 @@ def test_the_sj_axis_length_is_what_is_checked_not_its_content():
 
 def test_the_logodds_window_has_one_source_the_config(monkeypatch):
     """``CalibrationConfig.sweep_logodds_window`` is the window's one source. No consumer carries a default of its own,
-    and ``calibrate`` hands the configured value to every initial belief and to the prior-free sweep, at the lattice
-    size the step gives it; a fitted prior can only widen a later sweep's bracket. The window here is not the shipped
-    one, so a consumer that reads a literal instead of the config fails. Perturbation: a default restored on any
-    consumer fails the first assertion, and a call that drops the configured window fails the second."""
+    and ``calibrate`` hands the configured value to the prior-free sweep, at the lattice size the step gives it; a
+    fitted prior can only widen a later sweep's bracket. The window here is not the shipped one, so a sweep that reads a
+    literal instead of the config fails. Perturbation: a default restored on either consumer fails the first assertion,
+    and a call that drops the configured window fails the second."""
     import importlib
     import inspect
 
-    from rigel.calibration.region_geometry import init_beliefs
     from rigel.calibration.simplex_logodds import logodds_grid
     from rigel.calibration.sweep import solve_chain
 
-    for consumer, argument in (
-        (init_beliefs, "logodds_window"),
-        (solve_chain, "logodds_window"),
-        (logodds_grid, "L"),
-    ):
+    for consumer, argument in ((solve_chain, "logodds_window"), (logodds_grid, "L")):
         default = inspect.signature(consumer).parameters[argument].default
         assert default is inspect.Parameter.empty, f"{consumer.__name__}({argument}={default})"
 
     module = importlib.import_module("rigel.calibration.calibrate")
     calls = []
 
-    def recording(consumer):
-        def call(*args, **kwargs):
-            calls.append((consumer.__name__, kwargs["logodds_window"], kwargs["n_grid"]))
-            return consumer(*args, **kwargs)
+    def recorded(*args, **kwargs):
+        calls.append((kwargs["logodds_window"], kwargs["n_grid"]))
+        return solve_chain(*args, **kwargs)
 
-        return call
-
-    monkeypatch.setattr(module, "init_beliefs", recording(init_beliefs))
-    monkeypatch.setattr(module, "solve_chain", recording(solve_chain))
+    monkeypatch.setattr(module, "solve_chain", recorded)
     window = 7.0
     assert window != CalibrationConfig.sweep_logodds_window
     _run(CalibrationConfig(sweep_logodds_window=window))
 
     points = module.lattice_points(window, CalibrationConfig.sweep_logodds_step)
-    inits = [c for c in calls if c[0] == "init_beliefs"]
-    sweeps = [c for c in calls if c[0] == "solve_chain"]
-    assert inits and all(c[1:] == (window, points) for c in inits), calls
-    assert sweeps[0][1:] == (window, points), calls
-    assert all(c[1] >= window for c in sweeps), calls
+    assert calls[0] == (window, points), calls
+    assert all(c[0] >= window for c in calls), calls

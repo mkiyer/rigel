@@ -2,7 +2,7 @@
 //
 // A locus has n_t transcript components (annotated transcripts and synthetic spans) in [0, n_t), one gDNA component
 // at n_t, and, where some unit has a place outside every locus, the intergenic term at n_t + 1. The sub-problem is
-// read from the locus's partition (the per-locus arrays `rigel.locus_partition` scatters) with every candidate
+// read from the locus's partition (its rows of the scorer's arrays, `rigel.locus_partition`) with every candidate
 // remapped to its local component.
 #pragma once
 
@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -46,7 +47,7 @@ public:
             cv_.notify_all();
             return;
         }
-        for (int spins = 0; spins < 512; ++spins) {
+        for (int spins = 0; spins < BARRIER_SPINS; ++spins) {
             if (epoch_.load(std::memory_order_acquire) != my_epoch) return;
 #if defined(__x86_64__) || defined(__i386__)
             __builtin_ia32_pause();
@@ -65,6 +66,26 @@ private:
     std::mutex mtx_;
     std::condition_variable cv_;
 };
+
+// Runs every worker's `first`, then, once all of them are done, every worker's `second`, in one wake of the pool. A
+// worker whose `first` throws still arrives at the barrier and no worker runs `second`, so the pool returns and rethrows
+// it: a worker that skipped the barrier would leave the others waiting for good.
+template <class First, class Second>
+void run_two_phases(ThreadPool& pool, FastBarrier& barrier, First&& first, Second&& second) {
+    std::atomic<bool> failed{false};
+    pool.run_parallel([&](int tid) {
+        std::exception_ptr error;
+        try {
+            first(tid);
+        } catch (...) {
+            error = std::current_exception();
+            failed.store(true, std::memory_order_relaxed);  // the barrier orders it before every read
+        }
+        barrier.arrive_and_wait();
+        if (error) std::rethrow_exception(error);
+        if (!failed.load(std::memory_order_relaxed)) second(tid);
+    });
+}
 
 // The intergenic term: a fixed rate no locus parameter carries. A multimapper's place with no transcript candidate is
 // in no locus, so its gDNA comes at the library's intergenic rate `λ` (fragments per start, in the unit the capture
@@ -85,9 +106,9 @@ inline double intergenic_log_weight(const IntergenicTerm& ig, double data_count)
     return ig.log_rate - std::log(std::max(data_count, EM_LOG_EPSILON));
 }
 
-// MAP and the final assignment use the same weights. Only a live
-// component can emit. A zero share stays exactly zero even if the other
-// candidates have extremely small likelihoods.
+// MAP's weights. Only a live component can emit. A zero share stays
+// exactly zero even if the other candidates have extremely small
+// likelihoods.
 inline void map_log_weights(const double* theta, const double* log_eff_len, int n_components,
                             const IntergenicTerm& ig, double data_count, double* out) {
     const int n_locus = ig.idx >= 0 ? ig.idx : n_components;
@@ -96,36 +117,20 @@ inline void map_log_weights(const double* theta, const double* log_eff_len, int 
     if (ig.idx >= 0) out[ig.idx] = intergenic_log_weight(ig, data_count);
 }
 
-// A non-owning view. The owning partition pins either representation.
-// Coverage is cleared after the canonical sort and warm-start vote.
-template <typename Packed>
-struct ColumnView {
-    const float* dense = nullptr;
-    const Packed* packed = nullptr;
-
-    float operator[](size_t i) const noexcept {
-        if (packed) return (*packed)[i];
-        return dense ? dense[i] : 0.0f;
-    }
-
-    typename Packed::Reader reader(size_t start) const noexcept {
-        return {packed, dense, start};
-    }
-};
-
-// One locus's partition: its candidate CSR and per-unit arrays, and its transcripts.
-// Optionally indexes a read-only global CSR zero-copy via `unit_indices_32` / `unit_indices_64`.
+// One locus: its transcripts, and its units' rows of the scorer's candidate CSR and per-unit arrays, which every locus
+// shares and none copies.
 struct PartitionView {
     const int64_t* offsets;
     const int32_t* t_indices;
-    ColumnView<PackedLikelihoods> log_liks;
-    ColumnView<PackedCoverage> coverage_wts;
+    const PackedLikelihoods* log_liks;
+    const PackedCoverage* coverage_wts;
     const uint8_t* count_cols;
     const uint8_t* gdna_excluded;
     const float*   gdna_log_liks;
     const float*   intergenic_log_liks;  // per unit; -inf where a unit has no intergenic place
-    const int32_t* unit_indices_32 = nullptr;
-    const int64_t* unit_indices_64 = nullptr;
+    // the row of each of the locus's units, in the width the library needs (`needs_wide_unit_index`)
+    const int32_t* unit_rows = nullptr;
+    const int64_t* wide_unit_rows = nullptr;
     int64_t n_units;
     int64_t n_candidates;
     int64_t n_global_units = 0;
@@ -133,18 +138,7 @@ struct PartitionView {
     const int32_t* transcript_indices;   // the locus's transcripts (`Locus.transcript_indices`)
     int n_transcripts;
 
-    inline int64_t map_unit(int64_t u) const noexcept {
-        if (unit_indices_32) return static_cast<int64_t>(unit_indices_32[u]);
-        if (unit_indices_64) return unit_indices_64[u];
-        return u;
-    }
-};
-
-struct LocalCandidate {
-    int32_t local_comp;
-    float   log_lik;
-    float   cov_wt;
-    uint8_t count_col;
+    int64_t map_unit(int64_t u) const noexcept { return unit_rows ? unit_rows[u] : wide_unit_rows[u]; }
 };
 
 // One locus's sub-problem, reused across the loci a thread solves: its components, and its units' candidates read off
@@ -156,7 +150,6 @@ struct LocusSubProblem {
     int n_components;  // n_t + 1, or n_t + 2 with the intergenic term
     int gdna_idx;      // = n_t     (single gDNA component)
     int ig_idx = -1;   // = n_t + 1 when a unit has an intergenic place (the intergenic term), else -1
-    int64_t n_local_units;
     int64_t n_units_with_candidates = 0;  // the units with any candidate, gDNA and intergenic included
     bool has_gdna_candidate = false;
 
@@ -172,7 +165,7 @@ struct LocusSubProblem {
 
 // Which of unit ui's two locus-wide terms are among its candidates: the gDNA component when the unit is unspliced with
 // a finite gDNA term, and the intergenic term when the locus has one (`ig_idx`) and the unit's place is finite. The one
-// rule `unit_candidates` and the sub-problem's census of its units both read.
+// rule `LocusRows` and the sub-problem's census of its units both read.
 struct UnitTerms {
     bool gdna;
     bool intergenic;
@@ -184,35 +177,11 @@ inline UnitTerms unit_terms(const LocusSubProblem& sub, const PartitionView& pv,
             sub.ig_idx >= 0 && std::isfinite(static_cast<double>(pv.intergenic_log_liks[gu]))};
 }
 
-// Unit ui's candidates in buf, as local components: its transcripts that belong to the locus, then the gDNA component
-// (n_t) and the intergenic term (n_t + 1) as `unit_terms` admits them. They are in component order, as the
-// equivalence-class builder requires: the partition holds a unit's transcripts and the locus's in ascending order
-// (`read_partitions` refuses any other), so their local components ascend, and the two terms are numbered after them.
-// The scorer supplies log h_G(ell_f) and the non-length terms for gDNA; the EM applies the locus's -log L̃_gDNA.
-// Returns how many there are.
-inline int unit_candidates(const LocusSubProblem& sub, const PartitionView& pv, int64_t ui,
-                           const std::vector<int32_t>& local_map, std::vector<LocalCandidate>& buf) {
-    const int64_t gu = pv.map_unit(ui);
-    const int64_t p_start = pv.offsets[gu], p_end = pv.offsets[gu + 1];
-    const UnitTerms terms = unit_terms(sub, pv, ui);
-    buf.resize(static_cast<size_t>(p_end - p_start) + (terms.gdna ? 1u : 0u) + (terms.intergenic ? 1u : 0u));
-    auto likelihood = pv.log_liks.reader(static_cast<size_t>(p_start));
-    auto coverage = pv.coverage_wts.reader(static_cast<size_t>(p_start));
-    int k = 0;
-    for (int64_t j = p_start; j < p_end; ++j)  // every candidate is one of the locus's transcripts (read_partitions)
-        buf[static_cast<size_t>(k++)] = {local_map[static_cast<size_t>(pv.t_indices[j])],
-                                         likelihood.next(), coverage.next(), pv.count_cols[j]};
-    if (terms.gdna) buf[static_cast<size_t>(k++)] = {sub.gdna_idx, pv.gdna_log_liks[gu], 1.0f, 0};
-    if (terms.intergenic)
-        buf[static_cast<size_t>(k++)] = {sub.ig_idx, pv.intergenic_log_liks[gu], 1.0f, 0};
-    return k;
-}
-
 // Parallel merge sort for large buckets under a strict total order `cmp`.
 template <typename T, typename Comp>
 inline void parallel_sort_vec(std::vector<T>& arr, const Comp& cmp, ThreadPool* pool) {
     const size_t n = arr.size();
-    if (!pool || pool->n_threads() <= 1 || n < 65536) {
+    if (!pool || pool->n_threads() <= 1 || n < static_cast<size_t>(ROWS_PER_TASK)) {
         std::sort(arr.begin(), arr.end(), cmp);
         return;
     }
@@ -306,17 +275,9 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
         const UnitTerms ta = unit_terms(sub, pv, a), tb = unit_terms(sub, pv, b);
         if (ta.gdna != tb.gdna) return ta.gdna < tb.gdna;
         if (ta.intergenic != tb.intergenic) return ta.intergenic < tb.intergenic;
-        if (const auto* scores = pv.log_liks.packed) {
-            const int cmp = scores->compare_runs(static_cast<size_t>(x), static_cast<size_t>(y),
-                                                 static_cast<size_t>(n));
-            if (cmp) return cmp < 0;
-        } else {
-            for (int64_t j = 0; j < n; ++j) {
-                const auto l = score_bits(pv.log_liks[static_cast<size_t>(x + j)]),
-                           r = score_bits(pv.log_liks[static_cast<size_t>(y + j)]);
-                if (l != r) return l < r;
-            }
-        }
+        if (const int cmp = pv.log_liks->compare_runs(static_cast<size_t>(x), static_cast<size_t>(y),
+                                                      static_cast<size_t>(n)))
+            return cmp < 0;
         if (ta.gdna) {
             const auto l = score_bits(pv.gdna_log_liks[ga]), r = score_bits(pv.gdna_log_liks[gb]);
             if (l != r) return l < r;
@@ -327,14 +288,14 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
         }
         // On two coverage plateaus the only remaining key is the
         // unsigned byte label at each position, then the row number.
-        const auto* weights = pv.coverage_wts.packed;
-        if (n && weights && weights->all_ones(static_cast<size_t>(x), static_cast<size_t>(n)) &&
-            weights->all_ones(static_cast<size_t>(y), static_cast<size_t>(n))) {
+        const PackedCoverage& weights = *pv.coverage_wts;
+        if (n && weights.all_ones(static_cast<size_t>(x), static_cast<size_t>(n)) &&
+            weights.all_ones(static_cast<size_t>(y), static_cast<size_t>(n))) {
             const int cmp = std::memcmp(pv.count_cols + x, pv.count_cols + y, static_cast<size_t>(n));
             if (cmp) return cmp < 0;
         } else if (n) {
-            auto ca = pv.coverage_wts.reader(static_cast<size_t>(x));
-            auto cb = pv.coverage_wts.reader(static_cast<size_t>(y));
+            auto ca = weights.reader(static_cast<size_t>(x));
+            auto cb = weights.reader(static_cast<size_t>(y));
             for (int64_t j = 0; j < n; ++j) {
                 const auto l = score_bits(ca.next()), r = score_bits(cb.next());
                 if (l != r) return l < r;
@@ -345,19 +306,22 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
         return a < b;
     };
 
-    if (!pool || n_units < 32768) {
+    if (!pool || n_units < static_cast<size_t>(ROWS_PER_TASK)) {
         std::vector<int32_t> order(n_units);
         std::iota(order.begin(), order.end(), 0);
         if (!std::is_sorted(order.begin(), order.end(), less)) std::sort(order.begin(), order.end(), less);
         return order;
     }
 
-    // Monotone `(width, first_t)` bucketing into L1-friendly bins (`<= 8073` bins, fits in uint16_t).
-    // Equal `(width, first_t)` always map to the same bin, so equivalence classes never cross bins.
-    constexpr int64_t MAX_FINE_WIDTH = 63;
-    const size_t slices = n_units < 524288 ? 16 : 128;
-    const size_t overflow_base = 1 + static_cast<size_t>(MAX_FINE_WIDTH) * slices;
-    const size_t bins = overflow_base + 8;
+    // Bins in the canonical order's own leading terms, width then first transcript: a narrow width has one for each
+    // slice of the locus's transcripts, a wider one shares its doubling's. Units of one width and first transcript
+    // share a bin, so an equivalence class never crosses two. The bin fits a uint16_t.
+    constexpr int NARROW_BITS = UNIT_BIN_NARROW_BITS;
+    constexpr int64_t MAX_FINE_WIDTH = (int64_t{1} << NARROW_BITS) - 1;
+    constexpr size_t slices = UNIT_BIN_SLICES;
+    constexpr size_t overflow_base = 1 + static_cast<size_t>(MAX_FINE_WIDTH) * slices;
+    constexpr size_t bins = overflow_base + 32 - NARROW_BITS;
+    static_assert(bins <= std::numeric_limits<uint16_t>::max());
     const int64_t range = pv.n_transcripts ? int64_t{1} + pv.transcript_indices[pv.n_transcripts - 1] : 1;
     const auto bucket = [&](size_t unit) -> uint16_t {
         const int64_t gu = pv.map_unit(static_cast<int64_t>(unit));
@@ -369,14 +333,9 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
                                                    static_cast<int64_t>(slices)) / range);
             return static_cast<uint16_t>(1 + static_cast<size_t>(width - 1) * slices + sl);
         }
-        if (width < 96)   return static_cast<uint16_t>(overflow_base + 0);
-        if (width < 128)  return static_cast<uint16_t>(overflow_base + 1);
-        if (width < 192)  return static_cast<uint16_t>(overflow_base + 2);
-        if (width < 256)  return static_cast<uint16_t>(overflow_base + 3);
-        if (width < 384)  return static_cast<uint16_t>(overflow_base + 4);
-        if (width < 512)  return static_cast<uint16_t>(overflow_base + 5);
-        if (width < 1024) return static_cast<uint16_t>(overflow_base + 6);
-        return static_cast<uint16_t>(overflow_base + 7);
+        size_t doubling = 0;
+        for (int64_t w = width >> (NARROW_BITS + 1); w != 0; w >>= 1) ++doubling;
+        return static_cast<uint16_t>(overflow_base + doubling);
     };
 
     const int n_threads = pool->n_threads();
@@ -467,9 +426,8 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
         uint32_t ll0;
         uint8_t flags;  // bit 1: gdna, bit 0: intergenic, bit 2: cov_all_ones
     };
-    const auto* ll_packed = pv.log_liks.packed;
-    const float* ll_dense = pv.log_liks.dense;
-    const auto* cw_packed = pv.coverage_wts.packed;
+    const PackedLikelihoods& scores = *pv.log_liks;
+    const PackedCoverage& weights = *pv.coverage_wts;
 
     const auto cmp_rec = [&](const UnitRec& a, const UnitRec& b) {
         if (a.width != b.width) return a.width < b.width;
@@ -485,17 +443,10 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
         const uint8_t ta = a.flags & 3, tb = b.flags & 3;
         if (ta != tb) return ta < tb;
         if (a.ll0 != b.ll0) return a.ll0 < b.ll0;
-        if (ll_packed) {
-            const int cmp = ll_packed->compare_runs_tail(static_cast<size_t>(a.start), a.ll_run_idx,
-                                                         static_cast<size_t>(b.start), b.ll_run_idx,
-                                                         static_cast<size_t>(a.width));
-            if (cmp) return cmp < 0;
-        } else {
-            for (int64_t j = 1; j < a.width; ++j) {
-                const auto l = score_bits(ll_dense[a.start + j]), r = score_bits(ll_dense[b.start + j]);
-                if (l != r) return l < r;
-            }
-        }
+        if (const int cmp = scores.compare_runs_tail(static_cast<size_t>(a.start), a.ll_run_idx,
+                                                     static_cast<size_t>(b.start), b.ll_run_idx,
+                                                     static_cast<size_t>(a.width)))
+            return cmp < 0;
         if (ta & 2) {
             const auto l = score_bits(pv.gdna_log_liks[pv.map_unit(a.unit)]),
                        r = score_bits(pv.gdna_log_liks[pv.map_unit(b.unit)]);
@@ -511,8 +462,8 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
                                         static_cast<size_t>(a.width));
             if (cmp) return cmp < 0;
         } else {
-            auto ca = pv.coverage_wts.reader(static_cast<size_t>(a.start));
-            auto cb = pv.coverage_wts.reader(static_cast<size_t>(b.start));
+            auto ca = weights.reader(static_cast<size_t>(a.start));
+            auto cb = weights.reader(static_cast<size_t>(b.start));
             for (int64_t j = 0; j < a.width; ++j) {
                 const auto l = score_bits(ca.next()), r = score_bits(cb.next());
                 if (l != r) return l < r;
@@ -534,8 +485,8 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
         const int64_t gu = pv.map_unit(u);
         const int64_t x = pv.offsets[gu];
         const UnitTerms tm = unit_terms(sub, pv, u);
-        const float ll = ll_packed ? (*ll_packed)[static_cast<size_t>(x)] : (ll_dense ? ll_dense[x] : 0.0f);
-        const float cw = pv.coverage_wts[static_cast<size_t>(x)];
+        const float ll = scores[static_cast<size_t>(x)];
+        const float cw = weights[static_cast<size_t>(x)];
         return {pv.t_indices[x],
                 score_bits(ll),
                 tm.gdna ? score_bits(pv.gdna_log_liks[gu]) : 0u,
@@ -550,18 +501,9 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
         const int64_t x = pv.offsets[gu];
         const int32_t w = static_cast<int32_t>(pv.offsets[gu + 1] - x);
         const UnitTerms tm = unit_terms(sub, pv, u);
-        size_t run_idx = 0;
-        uint32_t ll0 = 0;
-        if (ll_packed) {
-            run_idx = ll_packed->run_index(static_cast<size_t>(x));
-            ll0 = score_bits(ll_packed->value_at(run_idx));
-        } else if (ll_dense) {
-            ll0 = score_bits(ll_dense[x]);
-        }
-        const uint8_t ones = (cw_packed && cw_packed->all_ones(static_cast<size_t>(x), static_cast<size_t>(w)))
-                                 ? 4u
-                                 : 0u;
-        return {x, run_idx, u, w, pv.t_indices[x], pv.t_indices[x + 1], ll0,
+        const size_t run_idx = scores.run_index(static_cast<size_t>(x));
+        const uint8_t ones = weights.all_ones(static_cast<size_t>(x), static_cast<size_t>(w)) ? 4u : 0u;
+        return {x, run_idx, u, w, pv.t_indices[x], pv.t_indices[x + 1], score_bits(scores.value_at(run_idx)),
                 static_cast<uint8_t>((tm.gdna ? 2u : 0u) | (tm.intergenic ? 1u : 0u) | ones)};
     };
 
@@ -637,17 +579,18 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
 
     struct BinTask { size_t count, start, bin; };
     std::vector<BinTask> normal_runs, huge_runs;
-    constexpr size_t HUGE_BUCKET = 131072;
+    const size_t thread_share = n_units / P;
     for (size_t b = 0; b < bins; ++b) {
         const size_t lo = bin_start[b], hi = bin_start[b + 1];
         const size_t count = hi - lo;
         if (count == 0) continue;
         if (bucket_ranges) bucket_ranges->emplace_back(lo, count);
-        if (count > HUGE_BUCKET) huge_runs.push_back({count, lo, b});
+        if (count > thread_share && count >= static_cast<size_t>(ROWS_PER_TASK)) huge_runs.push_back({count, lo, b});
         else if (count > 1) normal_runs.push_back({count, lo, b});
     }
 
-    // Sort huge buckets in parallel across all threads so no single mega-family stalls the tail.
+    // A bucket past one thread's share of the units, and big enough to split, is sorted by all of them, so it never
+    // stalls the tail.
     for (const BinTask& bt : huge_runs) sort_bin_range(bt.bin, bt.start, bt.count, pool);
 
     // Sort remaining buckets heaviest-first dynamically across workers.
@@ -667,8 +610,12 @@ inline std::vector<int32_t> canonical_units(const LocusSubProblem& sub, const Pa
     return order;
 }
 
-// A locus's units' candidates read off its partition a unit at a time, as `unit_candidates` gives them. The caller's
-// `local_map` holds the locus's transcripts while this lives and is -1 everywhere again when it goes.
+// A locus's units' candidates read off its partition a unit at a time, as local components: a unit's transcripts, then
+// the gDNA component (n_t) and the intergenic term (n_t + 1) as `unit_terms` admits them. They are in component order,
+// as the equivalence-class builder requires: the partition holds a unit's transcripts and the locus's in ascending
+// order (`read_partitions` refuses any other), so their local components ascend, and the two terms are numbered after
+// them. The scorer supplies log h_G(ell_f) and the non-length terms for gDNA; the EM applies the locus's -log L̃_gDNA.
+// The caller's `local_map` holds the locus's transcripts while this lives and is -1 everywhere again when it goes.
 class LocusRows {
 public:
     LocusRows(const LocusSubProblem& sub, const PartitionView& pv, std::vector<int32_t>& local_map,
@@ -688,17 +635,13 @@ public:
     const PartitionView& partition() const noexcept { return pv_; }
     const std::vector<int32_t>& local_map() const noexcept { return local_map_; }
     const std::vector<std::pair<size_t, size_t>>& buckets() const noexcept { return buckets_; }
-    /// How many candidates unit `ui` has, as `operator()` would give them.
+    /// How many candidates unit `ui` has.
     int count(int64_t ui) const {
         const UnitTerms t = terms(ui);
         return n_transcripts(ui) + (t.gdna ? 1 : 0) + (t.intergenic ? 1 : 0);
     }
-    /// Unit `ui`'s candidates into `buf`, in component order; returns how many.
-    int operator()(int64_t ui, std::vector<LocalCandidate>& buf) const {
-        return unit_candidates(sub_, pv_, source(ui), local_map_, buf);
-    }
-    /// Unit `ui`'s candidate at position j, of `operator()`'s order, as a local component: read off the partition,
-    /// with `n_transcripts` the unit's transcripts and `terms` its `unit_terms`.
+    /// Unit `ui`'s candidate at position j as a local component: read off the partition, with `n_transcripts` the
+    /// unit's transcripts and `terms` its `unit_terms`.
     int32_t component(int64_t ui, int j, int n_transcripts, UnitTerms terms) const {
         if (j < n_transcripts)
             return local_map_[static_cast<size_t>(pv_.t_indices[pv_.offsets[pv_.map_unit(source(ui))] + j])];
@@ -759,7 +702,7 @@ inline void extract_locus_sub_problem(LocusSubProblem& sub, const PartitionView&
     bool has_gdna = false;
     int64_t n_with_cands = 0;
 
-    if (pool && pool->n_threads() > 1 && pv.n_units >= 65536) {
+    if (pool && pool->n_threads() > 1 && pv.n_units >= ROWS_PER_TASK) {
         const int n_threads = pool->n_threads();
         const size_t P = static_cast<size_t>(n_threads);
         std::vector<uint8_t> t_ig(P, 0), t_gdna(P, 0);
@@ -805,7 +748,6 @@ inline void extract_locus_sub_problem(LocusSubProblem& sub, const PartitionView&
     }
 
     sub.n_t = n_t;
-    sub.n_local_units = pv.n_units;
     sub.gdna_idx = n_t;
     sub.ig_idx = any_intergenic ? n_t + 1 : -1;
     sub.n_components = n_t + (any_intergenic ? 2 : 1);

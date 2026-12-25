@@ -16,11 +16,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from _em_harness import em_partition
+from _em_harness import dense, em_partition
 
 from rigel.config import EMConfig
 from rigel.estimator import AbundanceEstimator
-from rigel.native import EM_CLASSES, EM_WINNER_INTERGENIC
+from rigel.native import EM_CLASSES, EM_WINNER_INTERGENIC, PackedLikelihoods
 
 ANN, NAS, GDNA, IG = (
     EM_CLASSES.index(name) for name in ("annotated", "nascent", "gdna", "intergenic")
@@ -177,11 +177,11 @@ def test_units_with_identical_rows_share_one_row_of_the_e_step():
     assert entries == 16
     nudged = []
     for part in parts:
-        ll = part.log_liks.copy()
+        ll = dense(part.log_liks)
         ll[part.offsets[:-1]] += np.arange(len(part.offsets) - 1, dtype=np.float32) * np.float32(
             2e-7
         )
-        nudged.append(SimpleNamespace(**{**vars(part), "log_liks": ll}))
+        nudged.append(SimpleNamespace(**{**vars(part), "log_liks": PackedLikelihoods(ll)}))
     entries_distinct, distinct = _stats_and_counts(nudged)
     assert entries_distinct == 228
     np.testing.assert_allclose(merged, distinct, rtol=1e-3, atol=1e-3)

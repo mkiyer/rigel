@@ -544,6 +544,10 @@ def _corpus(rng, n, ref_len):
     return starts, starts + lengths, lengths
 
 
+#: The lengths laid at every base below, from the shortest to longer than half a region of 1000 bp.
+LAID = (30, 45, 120, 200, 360, 600)
+
+
 def _uniform_accumulator(region_bp, ref_len):
     region_bounds = list(range(0, ref_len + 1, region_bp))
     return Accumulator(
@@ -555,35 +559,25 @@ def _uniform_accumulator(region_bp, ref_len):
 
 
 @pytest.mark.parametrize("region_bp", [50, 200, 1000])
-def test_the_crossing_density_recovers_the_true_density_with_no_length_model(region_bp):
-    """``E[Σ 1/(L−1)] = ρ`` exactly, for any fragment-length distribution: the identity that lets a boundary need no
-    divisor and no length model. It must hold at every region spacing, so the test sweeps the spacing; dividing the
-    weight by the number of boundaries crossed would shrink the answer as regions get closer.
-    """
-    ref_len, rho = 200_000, 0.05
+def test_a_boundary_reads_the_density_and_the_mean_length_with_no_length_model(region_bp):
+    """``Σ 1/(L−1) = ρ`` for any fragment-length distribution: the identity that lets a boundary need no divisor and no
+    length model. Its companion is ``count = ρ·(E[L] − 1)``, and the two together separate two components by fragment
+    length alone. One fragment of each length starts at every base, so both hold with no sampling error. They hold at
+    every region spacing: dividing the weight by the number of boundaries crossed would shrink the first as regions get
+    closer."""
+    ref_len = 4000
     acc = _uniform_accumulator(region_bp, ref_len)
-    rng = np.random.default_rng(7)
-    starts, ends, _ = _corpus(rng, int(rho * ref_len), ref_len)
-    for s, e in zip(starts, ends):
-        acc.deposit(0, int(s), int(e))
-    interior = slice(5, acc.n_boundaries - 5)
-    estimate = acc.tally.boundary_unspliced_inv_length_sum[interior].sum() / (acc.n_boundaries - 10)
-    assert 0.98 <= estimate / rho <= 1.02, f"{estimate / rho:.4f} at {region_bp} bp regions"
-
-
-def test_the_crossing_count_recovers_density_times_mean_length():
-    """The companion identity ``E[count] = ρ·(E[L] − 1)``. With the density above it forms the 2×2 that separates two
-    components by fragment length alone."""
-    ref_len, rho = 200_000, 0.05
-    acc = _uniform_accumulator(200, ref_len)
-    rng = np.random.default_rng(11)
-    starts, ends, lengths = _corpus(rng, int(rho * ref_len), ref_len)
-    for s, e in zip(starts, ends):
-        acc.deposit(0, int(s), int(e))
-    interior = slice(5, acc.n_boundaries - 5)
-    per_boundary = acc.tally.boundary_unspliced_count[interior, :].sum() / (acc.n_boundaries - 10)
-    expected = rho * (lengths.mean() - 1.0)
-    assert 0.98 <= per_boundary / expected <= 1.02, f"{per_boundary / expected:.4f}"
+    for length in LAID:
+        for start in range(ref_len - length + 1):
+            acc.deposit(0, start, start + length)
+    # every start of a fragment across these boundaries lies on the reference
+    cut = region_bp * np.arange(1, acc.n_boundaries + 1)
+    inside = (cut >= max(LAID)) & (cut <= ref_len - max(LAID))
+    assert inside.sum() >= 3
+    density = acc.tally.boundary_unspliced_inv_length_sum[inside]
+    count = acc.tally.boundary_unspliced_count[inside].sum(axis=1)
+    np.testing.assert_allclose(density, len(LAID), rtol=1e-6)
+    np.testing.assert_array_equal(count, sum(LAID) - len(LAID))
 
 
 def test_the_deposit_is_independent_of_the_order_fragments_arrive_in():

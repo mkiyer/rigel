@@ -8,7 +8,7 @@ import pytest
 from scipy.integrate import quad
 from scipy.special import betainc, betaincc, betaln
 
-from rigel.calibration.numeric import beta_interval_moments, log_beta_span
+from rigel.calibration.numeric import beta_interval_moments
 
 
 def beta_span(a, b, x1, x2):
@@ -19,69 +19,47 @@ def beta_span(a, b, x1, x2):
     return np.maximum(np.where(betainc(a, b, x1) > 0.5, upper, lower), 0.0)
 
 
-def test_log_beta_span_matches_beta_span_across_moderate_counts():
-    """On moderate counts (n = 1..1000) where linear ``beta_span`` stays well above underflow, ``log_beta_span``
-    agrees with ``log(beta_span)`` across both tails, interior peaks, and asymmetric intervals."""
+def log_span(a, b, x1, x2):
+    return beta_interval_moments(a, b, x1, x2)[0]
+
+
+def test_the_log_mass_matches_beta_span_across_moderate_counts():
+    """On moderate counts (n = 1..1000), where the linear ``beta_span`` stays well above underflow, the log mass is its
+    log across both tails, interior peaks and asymmetric intervals. The quadrature packs its nodes towards the end named
+    first, so each order is held to the oracle and not to the other."""
     rng = np.random.default_rng(123)
     n = np.concatenate([np.arange(1, 30), np.array([50, 100, 250, 500, 1000])]).astype(float)
-    a_list, b_list, x1_list, x2_list = [], [], [], []
-    for ni in n:
-        # Include all-zero, all-n, balanced, and random splits
-        for u in (0.0, ni, np.floor(0.5 * ni), float(rng.integers(0, int(ni) + 1))):
-            for x1, x2 in (
-                (0.5, 0.99),
-                (0.01, 0.5),
-                (0.5, 0.95),
-                (0.05, 0.5),
-                (0.2, 0.8),
-                (0.0, 0.5),
-                (0.5, 1.0),
-            ):
-                a_list.append(u + 1.0)
-                b_list.append(ni - u + 1.0)
-                x1_list.append(x1)
-                x2_list.append(x2)
-    a = np.asarray(a_list)
-    b = np.asarray(b_list)
-    x1 = np.asarray(x1_list)
-    x2 = np.asarray(x2_list)
-
-    lin = beta_span(a, b, x1, x2)
-    log_val = log_beta_span(a, b, x1, x2)
-    assert np.all(np.isfinite(log_val))
-    assert np.all(log_val <= 0.0)
-
-    safe = lin > 1e-100
-    assert safe.sum() > 500
-    np.testing.assert_allclose(log_val[safe], np.log(lin[safe]), rtol=1e-10, atol=1e-10)
+    # all zero, all n, balanced and random splits
+    u = np.concatenate([np.zeros(n.size), n, np.floor(0.5 * n), rng.integers(0, n.astype(int) + 1)])
+    a, b = u + 1.0, np.tile(n, 4) - u + 1.0
+    checked = 0
+    for x1, x2 in (
+        (0.5, 0.99),
+        (0.01, 0.5),
+        (0.5, 0.95),
+        (0.05, 0.5),
+        (0.2, 0.8),
+        (0, 0.5),
+        (0.5, 1),
+    ):
+        mass = beta_span(a, b, x1, x2)
+        safe = mass > 1e-100
+        checked += int(safe.sum())
+        for ends in ((x1, x2), (x2, x1)):
+            got = log_span(a, b, *ends)
+            assert np.all(np.isfinite(got)) and np.all(got <= 0.0)
+            np.testing.assert_allclose(got[safe], np.log(mass[safe]), rtol=1e-8, atol=1e-8)
+    assert checked > 500
 
 
-def test_log_beta_span_edge_cases_and_shapes():
-    """Scalar/2D broadcasting, empty arrays, degenerate intervals, uniform Beta(1, 1), and a < 1 fallback."""
-    # Degenerate and full intervals
-    assert log_beta_span(5.0, 3.0, 0.5, 0.5) == -np.inf
-    assert log_beta_span(5.0, 3.0, 0.7, 0.3) == -np.inf
-    assert log_beta_span(5.0, 3.0, 0.0, 1.0) == 0.0
-
-    # Uniform Beta(1, 1)
-    assert log_beta_span(1.0, 1.0, 0.5, 0.95) == pytest.approx(np.log(0.45), rel=1e-14)
-
-    # Exact deep-tail analytic case: Beta(n+1, 1) on [0.5, 0.99] at n = 1_000_000
-    n = 1_000_000.0
+def test_the_log_mass_at_its_edges():
+    """A whole interval, a uniform density, a deep tail known in closed form, and nothing at all."""
+    assert log_span([5.0], [3.0], 0.0, 1.0)[0] == pytest.approx(0.0, abs=1e-12)
+    assert log_span([1.0], [1.0], 0.5, 0.95)[0] == pytest.approx(np.log(0.45), rel=1e-14)
+    n = 1_000_000.0  # Beta(n + 1, 1) on [0.5, 0.99]
     exact = (n + 1.0) * np.log(0.99)
-    assert log_beta_span(n + 1.0, 1.0, 0.5, 0.99) == pytest.approx(exact, rel=1e-12, abs=1e-9)
-
-    # 2D broadcasting and empty array
-    a = np.array([[2.0, 10.0], [100.0, 500.0]])
-    b = np.array([[3.0, 5.0], [100.0, 1.0]])
-    res = log_beta_span(a, b, 0.5, 0.95)
-    assert res.shape == (2, 2)
-    np.testing.assert_allclose(res, np.log(beta_span(a, b, 0.5, 0.95)), rtol=1e-10, atol=1e-10)
-    assert log_beta_span(np.empty(0), np.empty(0), 0.5, 0.95).shape == (0,)
-
-    # Singular parameters (a < 1 or b < 1) are rejected consistently with beta_interval_moments
-    with pytest.raises(ValueError, match="a >= 1"):
-        log_beta_span(0.5, 0.5, 0.0, 0.5)
+    assert log_span([n + 1.0], [1.0], 0.5, 0.99)[0] == pytest.approx(exact, rel=1e-12)
+    assert all(x.shape == (0,) for x in beta_interval_moments([], [], 0.5, 0.95))
 
 
 def test_beta_interval_moments_matches_direct_quadrature():
@@ -96,7 +74,7 @@ def test_beta_interval_moments_matches_direct_quadrature():
         (501.0, 74_501.0, 0.01, 0.5),  # reflected endpoint q
     ]
     for a_val, b_val, zero_end, one_end in cases:
-        log_span, mean_f, mean_lf, var_lf = beta_interval_moments(
+        log_mass, mean_f, mean_lf, var_lf = beta_interval_moments(
             np.array([a_val]), np.array([b_val]), zero_end, one_end
         )
         span = one_end - zero_end
@@ -143,15 +121,11 @@ def test_beta_interval_moments_matches_direct_quadrature():
         mlf_ref /= z_ref
         var_ref = m2_ref / z_ref - mlf_ref**2
 
-        assert log_span[0] == pytest.approx(ls_ref, rel=1e-10, abs=1e-9)
+        assert log_mass[0] == pytest.approx(ls_ref, rel=1e-10, abs=1e-9)
         assert mean_f[0] == pytest.approx(mf_ref, rel=1e-9, abs=1e-12)
         assert mean_lf[0] == pytest.approx(mlf_ref, rel=1e-8, abs=1e-9)
         assert var_lf[0] >= 0.0
         assert var_lf[0] == pytest.approx(var_ref, rel=1e-6, abs=1e-7)
-        # Consistency with log_beta_span
-        assert log_span[0] == pytest.approx(
-            log_beta_span(a_val, b_val, x1, x2), rel=1e-12, abs=1e-12
-        )
 
 
 def test_beta_interval_extremes_and_validation():
@@ -176,9 +150,7 @@ def test_beta_interval_extremes_and_validation():
     # Extreme depth n = 10^9
     n = 1e9
     q = 0.99
-    ls_hi = log_beta_span(n + 1.0, 1.0, 0.5, q)
     exact_ls_hi = (n + 1.0) * np.log(q)
-    assert ls_hi == pytest.approx(exact_ls_hi, rel=1e-12)
     ls_m, mf_m, mlf_m, vlf_m = beta_interval_moments([n + 1.0], [1.0], q, 0.5)
     assert ls_m[0] == pytest.approx(exact_ls_hi, rel=1e-12)
     assert mf_m[0] == pytest.approx(q / ((q - 0.5) * (n + 2.0)), rel=1e-10)
@@ -193,12 +165,11 @@ def test_beta_interval_extremes_and_validation():
         assert np.isfinite(ls_n[0]) and 0.0 <= mf_n[0] <= 1.0
         assert np.isfinite(mlf_n[0]) and np.isfinite(vlf_n[0]) and vlf_n[0] >= 0.0
 
-    # Ultra-narrow interval x2 - x1 ≈ 1e-12 (beta_span loses precision, log_beta_span keeps it)
+    # Ultra-narrow interval x2 - x1 ≈ 1e-12 (beta_span loses its digits there)
     x_hi = 0.5 + 1e-12
     actual_width = x_hi - 0.5
     a_u, b_u = 101.0, 1.0
     exact_narrow = np.log(a_u) + (a_u - 1.0) * np.log(0.5) + np.log(actual_width)
-    assert log_beta_span(a_u, b_u, 0.5, x_hi) == pytest.approx(exact_narrow, rel=1e-9, abs=1e-9)
     ls_w, mf_w, mlf_w, vlf_w = beta_interval_moments([a_u], [b_u], x_hi, 0.5)
     assert ls_w[0] == pytest.approx(exact_narrow, rel=1e-9, abs=1e-9)
     assert mf_w[0] == pytest.approx(0.5, rel=1e-6)
@@ -216,12 +187,8 @@ def test_beta_interval_extremes_and_validation():
     n_blk = 5000
     a_blk = rng.integers(1, 5000, size=n_blk).astype(float)
     b_blk = rng.integers(1, 5000, size=n_blk).astype(float)
-    ls_blk = log_beta_span(a_blk, b_blk, 0.5, 0.99)
     ls_m_blk, mf_blk, mlf_blk, vlf_blk = beta_interval_moments(a_blk, b_blk, 0.99, 0.5)
     for idx in (0, 4095, 4096, 4999):
-        assert ls_blk[idx] == pytest.approx(
-            float(log_beta_span(a_blk[idx], b_blk[idx], 0.5, 0.99)), rel=0, abs=1e-15
-        )
         s0, f0, l0, v0 = beta_interval_moments([a_blk[idx]], [b_blk[idx]], 0.99, 0.5)
         assert (
             ls_m_blk[idx] == s0[0]

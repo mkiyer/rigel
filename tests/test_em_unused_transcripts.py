@@ -4,14 +4,16 @@ Under VBEM, a component with zero support sits at the solver's floor (``VBEM_SQU
 When ``apply_grouped_prior_update`` summed carried states without filtering at the floor, one dead RNA
 component summed to ``1e-300 <= EM_LOG_EPSILON`` and stayed dead, whereas two or more dead RNA components
 summed to ``k * 1e-300 > EM_LOG_EPSILON`` and revived the whole RNA pool with ``rna_prior``. Adding a single
-unused transcript to the locus therefore moved ``t0`` from 0.0 to 7.418136 fragments on the 30-unit equal-
-likelihood fixture below.
+unused transcript to the locus therefore moved ``t0`` from 0.0 to 7.4 fragments on the 30-unit equal-likelihood
+fixture below.
 """
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
+from scipy.optimize import brentq
+from scipy.special import digamma
 
 from _em_harness import em_partition
 
@@ -118,7 +120,10 @@ def test_positive_warm_start_is_invariant_to_unused_transcripts(mode, assignment
     base_counts, base_gdna = _solve(1, warm=1.0, mode=mode, assignment_mode=assignment_mode)
     assert base_counts[0] > 0.0
     if mode == "vbem" and assignment_mode == "fractional":
-        assert base_counts[0] == pytest.approx(7.418136, abs=1e-5)
+        # nothing but the priors, 10 and 30, tells the transcript from gDNA: of the 30 units it holds the x at which the
+        # odds are those of the two terms' own weights
+        own = brentq(lambda x: digamma(10 + x) - digamma(60 - x) - np.log(x / (30 - x)), 1, 29)
+        assert base_counts[0] == pytest.approx(own, abs=1e-5)
 
     for n_transcripts in (2, 5):
         counts, gdna = _solve(

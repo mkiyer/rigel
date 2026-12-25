@@ -69,9 +69,7 @@ def test_probe_reuses_rows_and_rescales_all_three_terms(monkeypatch, mode):
             gdna_eff_len=np.array([414.0]),
             intergenic_rate=0.25,
             emit_locus_stats=True,
-            consume_coverage=True,
         )
-        assert part.coverage_weights is None
         return SimpleNamespace(estimator=est)
 
     monkeypatch.setattr(pipeline, "run_pipeline", single)

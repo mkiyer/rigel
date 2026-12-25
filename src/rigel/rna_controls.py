@@ -8,7 +8,7 @@ scoring (which can prune a shared placement) and on the EM inputs.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from .buffer import FinalizedChunk
     from .index import TranscriptIndex
     from .locus import MultiLocus
-    from .scored_fragments import LocusPartition
+    from .scored_fragments import ScoredFragments
 
 
 logger = logging.getLogger(__name__)
@@ -76,25 +76,27 @@ class RNAOnlyControls:
                 "An RNA-only control shares a fragment with another placement or transcript."
             )
 
-    def exclude_gdna(self, loci: list[MultiLocus], partitions: dict[int, LocusPartition]) -> None:
+    def exclude_gdna(self, loci: list[MultiLocus], em_data: ScoredFragments) -> None:
         """For isolated controls only, remove the DNA candidate before priors and assignments."""
-        n_loci = n_units = 0
+        n_loci = 0
+        controlled = []
         for loc in loci:
             tids = loc.transcript_indices
             if not self.mask[tids].any():
                 continue
-            lid = loc.multi_locus_id
-            part = partitions[lid]
-            if len(tids) != 1 or not np.all(part.t_indices == tids[0]):
+            lid, units = loc.multi_locus_id, loc.unit_indices
+            first = em_data.offsets[units]
+            single = em_data.offsets[units + 1] - first == 1
+            if len(tids) != 1 or not np.all(em_data.t_indices[first[single]] == tids[0]):
                 raise RNAOnlyError(f"Mixed RNA-only control locus {lid}.")
-            if (
-                part.intergenic_log_liks is not None
-                and not np.isneginf(part.intergenic_log_liks).all()
-            ):
+            intergenic = em_data.intergenic_log_liks
+            if intergenic is not None and not np.isneginf(intergenic[units]).all():
                 raise RNAOnlyError(f"Intergenic alternative at RNA-only control locus {lid}.")
-            if not np.all(np.diff(part.offsets) == 1) or not part.all_likelihoods_finite():
+            if not single.all() or not np.isfinite(em_data.log_liks.take(first)).all():
                 raise RNAOnlyError(f"Missing RNA support at RNA-only control locus {lid}.")
-            partitions[lid] = replace(part, gdna_excluded=np.ones_like(part.gdna_excluded))
             n_loci += 1
-            n_units += part.n_units
+            controlled.append(units)
+        n_units = sum(map(len, controlled))
+        if n_units:
+            em_data.gdna_excluded[np.concatenate(controlled)] = True
         logger.info("RNA-only controls: %d active loci, %d EM units", n_loci, n_units)

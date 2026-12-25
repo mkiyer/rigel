@@ -6,7 +6,6 @@
 #pragma once
 
 #include <algorithm>
-
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -15,20 +14,11 @@
 
 #include "constants.h"
 #include "fast_exp.h"
-
-// Some Apple SDKs export lgamma_r without declaring it in the default math headers.
-#if defined(__APPLE__)
-extern "C" double lgamma_r(double, int*);
-#endif
+#include "log_gamma.h"
 
 namespace transfer_rows {
 
-// std::lgamma can store its sign in process-wide signgam. The capture and transfer workers call this
-// concurrently. Keep the unused sign local even for the positive arguments used by these likelihoods.
-inline double log_gamma(double x) {
-    int sign;
-    return ::lgamma_r(x, &sign);
-}
+using rigel::log_gamma;
 
 // A row whose spread across the λ lattice (`ptp`) is at most this is flat: it says nothing about the composition, so
 // it is neither claimed, transported nor summed. Chosen, not derived.
@@ -40,8 +30,8 @@ constexpr double FRACTION_EDGE = 1.0e-9;
 constexpr double STRAND_PROB_EDGE = 1.0e-15;
 // A mass is floored here before its log: above the smallest normal double, so the log is finite (about −690.8).
 constexpr double LOG_FLOOR = 1.0e-300;
-// NONE, or one of the five composition rules a directed face can carry; bound by name as `testing.RULE_CODES`
-constexpr int NONE = 0, FORWARD = 1, TRANSPORT = 2, SPLICE_OUT = 3, EDGE = 4, LEVEL = 5;
+// NONE, or one of the three composition rules a directed face can carry; bound by name as `testing.RULE_CODES`
+constexpr int NONE = 0, FORWARD = 1, TRANSPORT = 2, SPLICE_OUT = 3;
 
 // ---- scalar pieces ---------------------------------------------------------------------------------
 
@@ -250,36 +240,6 @@ inline double ptp(const double* r, int K) { return vmax(r, K) - vmin(r, K); }
 // A row with no shape: its spread is within FLAT_ROW_SPREAD (a spread that is not a number counts as flat). Such a row
 // says nothing about the composition.
 inline bool is_flat(const double* r, int K) { return !(ptp(r, K) > FLAT_ROW_SPREAD); }
-
-// empty_node(n_u, a): a node with no unspliced count, or no opportunity in a lane, holds no level of its own there.
-inline bool empty_node(double n_u, double a) { return !(n_u > 0.0) || !(a > 0.0); }
-
-// A row whose variance under the normalised row is at most this carries no composition evidence. Chosen at ARM_EPS's
-// value, not derived.
-constexpr double ROW_VARIANCE_FLOOR = 1.0e-12;
-
-// row_precision(row, lam): the composition evidence a row carries, 1/Var_λ under the row normalised. A flat row carries
-// none, flat as the transfer reads one (FLAT_ROW_SPREAD), so a row is evidence to the solve exactly when it is one to
-// the message layer.
-inline double row_precision(const double* row, const double* lam, int K) {
-    if (is_flat(row, K)) return 0.0;
-    const double m = vmax(row, K);
-    // two passes: the variance about the mean, so a lattice far from 0 loses no precision to cancellation
-    double z = 0.0, s1 = 0.0;
-    for (int k = 0; k < K; ++k) {
-        const double w = std::exp(row[k] - m);
-        z += w;
-        s1 += w * lam[k];
-    }
-    const double mean = s1 / z;
-    double s2 = 0.0;
-    for (int k = 0; k < K; ++k) {
-        const double d = lam[k] - mean;
-        s2 += std::exp(row[k] - m) * d * d;
-    }
-    const double var = s2 / z;
-    return var > ROW_VARIANCE_FLOOR ? 1.0 / var : 0.0;
-}
 
 // Copy src into dst shifted so its maximum is 0. An all-(-inf) row (every grid hypothesis impossible) has no finite
 // relative preference and maps to the flat 0 row rather than producing NaN from (-inf) - (-inf). NaN propagates.
@@ -519,13 +479,54 @@ inline void face_map_lambda(const double* lam, int K, double n_u, double a_g_b, 
     }
 }
 
+// The premise of a composition message, that one composition holds on both sides of a face, as a law of how far apart the
+// two lie. With the chance PREMISE_HOLDS they are one. Otherwise they differ by a normal displacement whose scale may be
+// any from one grid step to the grid's span, every octave alike: at a displacement of m steps, on a grid of n = K − 1,
+//
+//   ∫_1^n N(m; 0, s²) ds/s / ln n = (Φ(m) − Φ(m/n)) / (m·ln n),    φ(0)·(1 − 1/n) / ln n at m = 0.
+//
+// A message read under it keeps its peak and rules nothing out: what lies far from the peak costs a few nats, so strong
+// evidence at the recipient outweighs a message it contradicts, and weak evidence does not.
+struct Premise {
+    std::vector<double> step;    // the chance of a displacement of m grid steps to one side; at 0, of none
+    std::vector<double> beyond;  // the chance of more than m steps to one side
+
+    explicit Premise(int K) : step(K, 0.0), beyond(K, 0.0) {
+        if (K > 0) step[0] = 1.0;
+        if (K < 3) return;  // one step is the grid's whole span: no scale to spread over
+        const double n = K - 1.0, apart = 1.0 - rigel::PREMISE_HOLDS, by = apart / std::log(n);
+        const auto normal_cdf = [](double x) { return 0.5 * std::erfc(-x * std::sqrt(0.5)); };
+        const double same = by * (1.0 - 1.0 / n) / std::sqrt(2.0 * std::acos(-1.0));
+        beyond[0] = 0.5 * (apart - same);
+        for (int m = 1; m < K; ++m) {
+            step[m] = by * (normal_cdf(m) - normal_cdf(m / n)) / m;
+            beyond[m] = std::max(beyond[m - 1] - step[m], 0.0);
+        }
+        step[0] = rigel::PREMISE_HOLDS + same;
+    }
+
+    // The sent row's probabilities under the law, max-normalised, into out. Beyond the grid the sent row keeps its end
+    // values, as in `blur_row`. `p` is scratch.
+    void read(const double* sent, double* p, double* out) const {
+        const int K = static_cast<int>(step.size());
+        for (int j = 0; j < K; ++j) p[j] = std::exp(sent[j]);
+        for (int j = 0; j < K; ++j) out[j] = step[0] * p[j] + p[0] * beyond[j] + p[K - 1] * beyond[K - 1 - j];
+        for (int m = 1; m < K; ++m) {
+            for (int j = m; j < K; ++j) out[j] += step[m] * p[j - m];
+            for (int j = 0; j < K - m; ++j) out[j] += step[m] * p[j + m];
+        }
+        for (int j = 0; j < K; ++j) out[j] = std::log(out[j]);
+        norm_inplace(out, K);
+    }
+};
+
 struct Scratch {
-    std::vector<double> a, b, c, d, e, f, g, h, blur;
+    std::vector<double> a, b, c, d, e, g, h, blur;
     std::vector<double> splice_vals;  // (n_nodes, K) interpolated log-values for per-cell log-sum-exp
     std::vector<double> extended_axis, extended_source, extended_blur;
-    std::vector<std::uint8_t> floor_prov;  // pass-local 2-bit provenance per lane, reused across directions
     std::vector<double> level_count;  // a level row's expected count at each grid point
-    explicit Scratch(int K) : a(K), b(K), c(K), d(K), e(K), f(K), g(K), h(K), level_count(K) {}
+    Premise premise;
+    explicit Scratch(int K) : a(K), b(K), c(K), d(K), e(K), g(K), h(K), level_count(K), premise(K) {}
 };
 
 // transport_row: the row read through the inverse of `map` (the face map's image of each node) and blurred by both
@@ -602,60 +603,7 @@ inline void splice_out_row(const double* row_e, const double* lam, int K, double
     if (!std::isnan(vmax(out, K)) && is_flat(out, K)) std::fill(out, out + K, 0.0);
 }
 
-// level_row: the row read through the inverse of `map` and blurred by `v`; a flat row, or a flat result, carries
-// nothing.
-inline void level_row(const double* row_b, const double* lam, int K, const double* map, double v, Scratch& S,
-                      double* out) {
-    if (is_flat(row_b, K)) {
-        std::fill(out, out + K, 0.0);
-        return;
-    }
-    norm_copy(row_b, K, S.a.data());
-    interp(lam, K, map, lam, K, lam[0], lam[K - 1], S.b.data());  // the preimage
-    interp(S.b.data(), K, lam, S.a.data(), K, S.a[0], S.a[K - 1], S.c.data());
-    blur_row(S.c.data(), K, lam, v, out, S.blur);
-    if (is_flat(out, K)) std::fill(out, out + K, 0.0);
-}
-
 // ---- the builders' rows: the maps and levels a node's own numbers make -----------------------------
-
-// level_map_lambda(lam, density_b, opportunity_i, total_i): the level-kept map lam_i(lam_b).
-inline void level_map_lambda(const double* lam, int K, double density_b, double opportunity_i, double total_i,
-                             double* out) {
-    const double log_scale = std::log(density_b) + std::log(opportunity_i) - std::log(total_i);
-    for (int j = 0; j < K; ++j) {
-        const double f = std::clamp(std::exp(log_expit(lam[j]) + log_scale), FRACTION_EDGE, 1.0 - FRACTION_EDGE);
-        out[j] = std::log(f / (1.0 - f));
-    }
-}
-
-// level_bound_row(lam, density_b, opportunity_i, total_i, v): the crossing total's one-sided bound. v is a sum of
-// counting variances, so positive. Evaluated in log space so extreme density ratios never overflow.
-inline void level_bound_row(const double* lam, int K, double density_b, double opportunity_i, double total_i,
-                            double v, double* out) {
-    const double log_d = std::log(density_b);
-    const double log_scale = std::log(total_i) - std::log(opportunity_i);
-    const double log_floor = std::log(LOG_FLOOR);
-    for (int j = 0; j < K; ++j) {
-        const double x = std::max(log_expit(lam[j]) + log_scale, log_floor) - log_d;
-        const double xp = std::max(x, 0.0);
-        out[j] = -0.5 * (xp * xp) / v;
-    }
-    norm_inplace(out, K);
-}
-
-// edge_level_row(lam, n_b, n_e, a_g_b, a_g_e): the edge's Poisson level below, nothing above.
-inline void edge_level_row(const double* lam, int K, double n_b, double n_e, double a_g_b, double a_g_e,
-                           double* out) {
-    if (!(n_b > 0.0)) {
-        std::fill(out, out + K, 0.0);
-        return;
-    }
-    for (int j = 0; j < K; ++j) {
-        const double c = sigmoid(lam[j]) * n_e * a_g_b / a_g_e;
-        out[j] = c >= n_b ? 0.0 : n_b * std::log(std::max(c, LOG_FLOOR) / n_b) - (c - n_b);
-    }
-}
 
 // Poisson log likelihood relative to its mode, at log(expected / observed).
 inline double poisson_log_relative(double n, double t) {

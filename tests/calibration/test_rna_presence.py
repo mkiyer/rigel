@@ -2,9 +2,9 @@
 
 `rna_presence` holds the parts of the no-RNA hypothesis that are not the solve: which slots a spliced molecule vouches
 for (`certified`), which slots share one rate (`presence_class`), the rate of largest marginal likelihood per class
-(`fit_presence`), and the hypothesis's weight on ψ's lattice (`atom_log_odds`). The certification rules are read off a
-hand-built chain in which each rule certifies slots no other rule reaches; the fit is read against closed forms and a
-planted share.
+(`fit_presence`), and the hypothesis's prior odds as the kernel takes them (`atom_log_odds`). The certification rules
+are read off a hand-built chain in which each rule certifies slots no other rule reaches; the fit is read against
+closed forms and a planted share.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from rigel.calibration.signature import (
 from rigel.config import CONSTANTS
 from rigel.types import Strand
 
-POS = int(Strand.POS)
+POS, NEG = int(Strand.POS), int(Strand.NEG)
 
 # Region r is slot 2r, and the boundary between regions r and r + 1 is slot 2r + 1.
 #   region   0           1      2        3       4      5       6      7             8
@@ -68,8 +68,9 @@ def _chain(*, sj=None, boundary_spliced=0.0, signatures=SIGNATURES, ref_names=No
     )
 
 
-def _certified(parts) -> set[int]:
-    return set(np.flatnonzero(certified(parts.chain, parts.statics, parts.geometry)).tolist())
+def _certified(parts, signatures=SIGNATURES) -> set[int]:
+    held = certified(parts.chain, parts.statics, parts.geometry, np.asarray(signatures))
+    return set(np.flatnonzero(held).tolist())
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -126,6 +127,50 @@ def test_a_block_ends_where_the_exons_end():
         assert slot not in got
 
 
+def test_a_molecule_certifies_no_exon_that_only_the_other_strand_has():
+    """Two genes' exons join end to end, + then an overlap then −, and one + molecule spliced into the first. It is RNA of
+    the + strand, which reaches the overlap and stops there: the exon only − has, and the boundary before it, which no +
+    RNA crosses, stay uncertified. A − junction certifies the mirror image, and both together the whole run."""
+    signatures = [
+        BIT_EXON_POS,
+        BIT_INTRON_POS,
+        BIT_EXON_POS,
+        BIT_EXON_POS | BIT_EXON_NEG,
+        BIT_EXON_NEG,
+        BIT_INTRON_NEG,
+        BIT_EXON_NEG,
+    ]
+    pos, neg = (0, 2, POS, 100.0, 100.0, 7.0), (4, 6, NEG, 100.0, 100.0, 7.0)
+    plus = _certified(_chain(signatures=signatures, sj=[pos]), signatures)
+    minus = _certified(_chain(signatures=signatures, sj=[neg]), signatures)
+    assert plus == {_region(0), _region(2), _boundary(2), _region(3)}
+    assert minus == {_region(3), _boundary(3), _region(4), _region(6)}
+    both = _chain(signatures=signatures, sj=[pos, neg])
+    assert _certified(both, signatures) == plus | minus
+
+
+def test_a_crossing_speaks_for_each_strand_that_can_cross_there():
+    """A spliced molecule that also crossed the boundary between an exon of + alone and the overlap can only be +: the
+    exon of − alone beyond the overlap is not certified. One that crossed inside the overlap may be either strand's."""
+    signatures = [
+        0,
+        BIT_EXON_POS,
+        BIT_EXON_POS | BIT_EXON_NEG,
+        BIT_EXON_POS | BIT_EXON_NEG,
+        BIT_EXON_NEG,
+        0,
+    ]
+
+    def crossing(at: int) -> set[int]:
+        spliced = np.zeros(len(signatures) - 1)
+        spliced[at] = 2.0
+        return _certified(_chain(signatures=signatures, boundary_spliced=spliced), signatures)
+
+    overlap = {_region(2), _boundary(2), _region(3)}
+    assert crossing(1) == {_region(1), _boundary(1)} | overlap
+    assert crossing(2) == {_region(1), _boundary(1)} | overlap | {_boundary(3), _region(4)}
+
+
 def test_a_block_does_not_run_from_one_reference_into_the_next():
     """A reference ends on a region and the next begins on one, so the two are consecutive slots with no boundary
     between them. An exon that ends one reference and an exon that begins the next are not one block."""
@@ -137,7 +182,7 @@ def test_a_block_does_not_run_from_one_reference_into_the_next():
     )
     kind = np.asarray(parts.chain.kind)
     obj = np.asarray(parts.chain.obj_idx)
-    got = certified(parts.chain, parts.statics, parts.geometry)
+    got = certified(parts.chain, parts.statics, parts.geometry, np.asarray(signatures))
     region_slot = {int(obj[i]): int(i) for i in np.flatnonzero(kind == REGION)}
     assert got[region_slot[1]] and got[region_slot[3]]
     assert region_slot[4] == region_slot[3] + 1  # consecutive slots, no boundary between them
@@ -291,23 +336,16 @@ def test_the_fit_is_the_marginal_likelihoods_maximum():
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════════════════════
-# The hypothesis's weight on the lattice
+# The hypothesis's prior odds
 # ══════════════════════════════════════════════════════════════════════════════════════════════════════
 
 
-def test_the_atoms_weight_is_the_prior_odds_over_a_lattice_cells_reference_mass():
-    """ψ writes its reference ``√(f(1 − f))`` per lattice cell where Beta(½, ½) puts ``(step/π)·√(f(1 − f))``, so the
-    atom's prior odds ``(1 − ε)/ε`` are carried onto the lattice's scale by ``π/step``. A slot that holds RNA for
-    certain has no atom."""
+def test_the_atom_is_handed_over_as_the_prior_odds_of_no_rna():
+    """``log((1 − ε)/ε)``, even odds at ½. A slot that holds RNA for certain has no atom."""
     presence = np.array([0.5, 0.2, 0.9, 1.0])
-    got = atom_log_odds(presence, 0.1)
-    np.testing.assert_allclose(
-        got[:3], np.log((1.0 - presence[:3]) / presence[:3]) + np.log(np.pi / 0.1), rtol=1e-12
-    )
-    assert got[0] == np.log(np.pi / 0.1)  # even odds: the lattice term alone, to the bit
-    assert got[3] == -np.inf
-    # halving the step doubles the atom's weight against a cell
-    np.testing.assert_allclose(atom_log_odds(presence, 0.05)[:3] - got[:3], np.log(2.0), rtol=1e-12)
+    got = atom_log_odds(presence)
+    np.testing.assert_allclose(got[:3], [0.0, np.log(4.0), -np.log(9.0)], rtol=1e-12)
+    assert got[0] == 0.0 and got[3] == -np.inf
 
 
 @pytest.mark.parametrize("share", [0.0, -0.1, 1.5, np.nan])
@@ -315,4 +353,4 @@ def test_a_share_outside_the_unit_interval_is_refused(share):
     """At 0 no object of the class could hold RNA and the atom's odds are infinite; the fit's pseudo-slots never
     return it, and a hand-set one is refused by name."""
     with pytest.raises(ValueError, match=r"lies in \(0, 1\]"):
-        atom_log_odds(np.array([0.5, share]), 0.1)
+        atom_log_odds(np.array([0.5, share]))

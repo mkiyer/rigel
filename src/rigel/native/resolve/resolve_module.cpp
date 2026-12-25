@@ -2,9 +2,9 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
-#include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
 
+#include "ndarray_util.h"
 #include "resolve/fragment_resolver.h"
 #include "testing/bind_testing.h"
 
@@ -13,20 +13,14 @@ using rigel::FragmentResolver;
 
 namespace {
 
-// Keep the sequence API for direct callers. A contiguous array bypasses
-// per-element Python conversion. Both alternatives live through the call.
-template <class T>
-using Column = std::variant<nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu>, std::vector<T>>;
-using Signed = Column<int32_t>;
-using Unsigned = Column<uint32_t>;
+using Signed = rigel::Array1<int32_t>;
+using Unsigned = rigel::Array1<uint32_t>;
 
 template <class T>
-rigel::IndexColumn<T> view(const Column<T>& column) {
-    if (const auto* v = std::get_if<std::vector<T>>(&column)) return *v;
-    const auto& a = std::get<0>(column);
-    if (a.size() && reinterpret_cast<uintptr_t>(a.data()) % alignof(T))
+rigel::IndexColumn<T> view(const rigel::Array1<T>& column) {
+    if (column.size() && reinterpret_cast<uintptr_t>(column.data()) % alignof(T))
         throw std::invalid_argument("unaligned resolver column");
-    return {a.data(), a.size()};
+    return {column.data(), column.size()};
 }
 
 void build_overlap_index(FragmentResolver& resolver, const std::vector<std::string>& refs, const Signed& starts,

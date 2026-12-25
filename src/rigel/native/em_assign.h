@@ -1,4 +1,4 @@
-// em_assign.h — the locus EM's posterior assignment at the converged theta.
+// em_assign.h — the locus EM's posterior assignment at the weights the EM converged to.
 //
 // FRACTIONAL scatters every unit's posterior as it stands. SAMPLE gives each unit to one component, count first: each
 // component's fractional count in the locus (transcripts and gDNA alike) is rounded by largest remainder, then one pass
@@ -51,7 +51,7 @@ struct SplitMix64 {
 
 // One unit's posterior over its k candidates at the components' log-weights, into post[0, k). A unit no component can
 // emit keeps all zeros and is assigned nothing, in either mode.
-inline void unit_posterior_raw(const int32_t* comps, const float* lls, int k,
+inline void unit_posterior(const int32_t* comps, const float* lls, int k,
                                const std::vector<double>& log_weights, double* post) {
     std::fill(post, post + k, 0.0);
     double max_val = NEG_INF;
@@ -64,28 +64,6 @@ inline void unit_posterior_raw(const int32_t* comps, const float* lls, int k,
     double sum_exp = 0.0;
     for (int j = 0; j < k; ++j) {
         post[j] = std::exp(static_cast<double>(lls[j]) + log_weights[static_cast<size_t>(comps[j])] - max_val);
-        sum_exp += post[j];
-    }
-    if (sum_exp > 0.0 && std::isfinite(sum_exp)) {
-        double inv = 1.0 / sum_exp;
-        for (int j = 0; j < k; ++j) post[j] *= inv;
-    } else {
-        std::fill(post, post + k, 0.0);
-    }
-}
-
-inline void unit_posterior(const LocalCandidate* c, int k, const std::vector<double>& log_weights, double* post) {
-    std::fill(post, post + k, 0.0);
-    double max_val = NEG_INF;
-    for (int j = 0; j < k; ++j) {
-        const double val = c[j].log_lik + log_weights[c[j].local_comp];
-        if (std::isnan(val)) return;
-        if (val > max_val) max_val = val;
-    }
-    if (!std::isfinite(max_val)) return;
-    double sum_exp = 0.0;
-    for (int j = 0; j < k; ++j) {
-        post[j] = std::exp(c[j].log_lik + log_weights[c[j].local_comp] - max_val);
         sum_exp += post[j];
     }
     if (sum_exp > 0.0 && std::isfinite(sum_exp)) {
@@ -125,7 +103,7 @@ struct CachedUnitEval {
             prev_k = 0;
             return 0;
         }
-        auto likelihood = pv.log_liks.reader(static_cast<size_t>(p_start));
+        auto likelihood = pv.log_liks->reader(static_cast<size_t>(p_start));
         int pos = 0;
         for (int j = 0; j < n_tx; ++j) {
             comps[static_cast<size_t>(pos)] = lmap[static_cast<size_t>(pv.t_indices[p_start + j])];
@@ -151,7 +129,7 @@ struct CachedUnitEval {
             std::memcpy(post.data(), prev_post.data(), static_cast<size_t>(k) * sizeof(double));
             return k;
         }
-        unit_posterior_raw(comps.data(), lls.data(), k, log_weights, post.data());
+        unit_posterior(comps.data(), lls.data(), k, log_weights, post.data());
         prev_k = k;
         prev_comps.assign(comps.begin(), comps.end());
         prev_lls.assign(lls.begin(), lls.end());
@@ -616,11 +594,18 @@ inline void add_class_mass(const LocusSubProblem& sub, const IntergenicTerm& ig,
         if (comp < sub.n_t) {
             const size_t t = static_cast<size_t>(sub.local_to_global_t[static_cast<size_t>(comp)]);
             cls = out.t_is_synthetic[t] ? EM_CLASS_NASCENT : EM_CLASS_ANNOTATED;
-            if (out.group_mass != nullptr)
-                out.group_mass[2 * t + out.unit_group[at]].add(post[j]);
         }
         row[cls] += post[j];
     }
+}
+
+// A unit's posterior mass added to its transcripts' sums for its group.
+inline void add_group_mass(const LocusSubProblem& sub, const int32_t* comps, const double* post, int k,
+                           const AssignmentSinks& out, int64_t at) {
+    for (int j = 0; j < k; ++j)
+        if (comps[j] < sub.n_t)
+            out.group_mass[2 * static_cast<size_t>(sub.local_to_global_t[static_cast<size_t>(comps[j])]) +
+                           out.unit_group[at]].add(post[j]);
 }
 
 // One locus's assigned mass: its transcript components (annotated transcripts and synthetic spans alike; the caller
@@ -708,26 +693,23 @@ inline void scatter_unit(const LocusSubProblem& sub, const IntergenicTerm& ig, c
     }
 }
 
-// Assign each unit's posterior at the converged theta and scatter it into the accumulators. The weights are MAP's
-// E-step's at theta, whichever EM ran, a dead component's -inf (`map_log_weights`), with the intergenic term's
-// at the locus's converged data count. rng is this locus's stream (SAMPLE only); `unit_offset` is the locus's first
-// unit in the per-unit annotation; `pool` is a mega-locus's threads, or nullptr. Both modes read the units off the
-// partition in unit order (`UnitPosteriors`), a mega-locus's posteriors computed a block at a time on its threads:
-// FRACTIONAL scatters each as it is read; SAMPLE reads them three times, for the fractional counts, for the draw and
-// for the scatter, and a fourth for a repair (`read_support`), and never holds a posterior per candidate.
-inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const LocusRows& rows, const double* theta,
-                                         const IntergenicTerm& ig, double data_count, int assignment_mode,
-                                         SplitMix64& rng, const AssignmentSinks& out, int64_t unit_offset,
-                                         ThreadPool* pool) {
-    std::vector<double> log_weights(static_cast<size_t>(sub.n_components));
-    map_log_weights(theta, sub.log_eff_len.data(), sub.n_components, ig, data_count, log_weights.data());
+// Assign each unit's posterior and scatter it into the accumulators. `log_weights` are the EM's own E-step's where it
+// converged (`EMResult`), so the counts are its fixed point's. rng is this locus's stream (SAMPLE only); `unit_offset`
+// is the locus's first unit in the per-unit annotation; `pool` is a mega-locus's threads, or nullptr. Both modes read
+// the units off the partition in unit order (`UnitPosteriors`), a mega-locus's posteriors computed a block at a time on
+// its threads: FRACTIONAL scatters each as it is read; SAMPLE reads them three times, for the fractional counts, for
+// the draw and for the scatter, and a fourth for a repair (`read_support`), and never holds a posterior per candidate.
+inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const LocusRows& rows,
+                                         const std::vector<double>& log_weights, const IntergenicTerm& ig,
+                                         int assignment_mode, SplitMix64& rng, const AssignmentSinks& out,
+                                         int64_t unit_offset, ThreadPool* pool) {
     const bool fractional = assignment_mode == ASSIGN_FRACTIONAL;
     LocusAssignment res;
     TranscriptSums counts(out, sub.n_t, fractional);
     UnitPosteriors units(rows, log_weights, pool);
 
     if (fractional) {
-        if (pool != nullptr && pool->n_threads() > 1 && rows.n_units() >= 16384) {
+        if (pool != nullptr && pool->n_threads() > 1 && rows.n_units() >= ROWS_PER_TASK) {
             // Parallel fractional assignment: Phase 1 evaluates posteriors (reusing consecutive
             // identical rows), writes disjoint per-unit annotations & class_mass, and partitions
             // transcript updates by owner stripe `comp % T` in exact canonical order; Phase 2
@@ -746,12 +728,12 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
                 T, std::vector<std::vector<StripeEntry>>(T));
             std::vector<std::vector<double>> rna_vals(T), gdna_vals(T), ig_vals(T);
             FastBarrier barrier(n_threads);
-            const bool want_group = out.class_mass != nullptr && out.group_mass != nullptr;
+            const bool want_group = out.group_mass != nullptr;
 
             for (int64_t first = 0; first < n; first += POSTERIOR_BLOCK_UNITS) {
                 const int64_t last = std::min<int64_t>(n, first + POSTERIOR_BLOCK_UNITS);
                 const int64_t size = last - first;
-                pool->run_parallel([&](int tid) {
+                run_two_phases(*pool, barrier, [&](int tid) {
                     const size_t t = static_cast<size_t>(tid);
                     const int64_t lo = first + (size / n_threads) * tid +
                                        std::min<int64_t>(tid, size % n_threads);
@@ -774,18 +756,7 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
                         const int32_t* comps = u.comps.data();
                         const uint8_t* cols = u.cols.data();
                         const double* post = u.post.data();
-                        if (out.class_mass != nullptr) {
-                            double* row = out.class_mass + static_cast<size_t>(N_EM_CLASSES) * static_cast<size_t>(at);
-                            for (int j = 0; j < k; ++j) {
-                                const int32_t comp = comps[j];
-                                int cls = comp == ig.idx ? EM_CLASS_INTERGENIC : EM_CLASS_GDNA;
-                                if (comp < sub.n_t) {
-                                    const size_t g = static_cast<size_t>(sub.local_to_global_t[static_cast<size_t>(comp)]);
-                                    cls = out.t_is_synthetic[g] ? EM_CLASS_NASCENT : EM_CLASS_ANNOTATED;
-                                }
-                                row[cls] += post[j];
-                            }
-                        }
+                        if (out.class_mass != nullptr) add_class_mass(sub, ig, comps, post, k, out, at);
                         if (k == 0) continue;
                         if (out.winner_tid != nullptr)
                             annotate_unit(sub, ig, post, comps, k, -1, true, out, at);
@@ -803,9 +774,8 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
                             }
                         }
                     }
-
-                    barrier.arrive_and_wait();
-
+                }, [&](int tid) {
+                    const size_t t = static_cast<size_t>(tid);
                     for (size_t w = 0; w < T; ++w) {
                         for (const StripeEntry& e : stripes[w][t]) {
                             const size_t global = static_cast<size_t>(sub.local_to_global_t[static_cast<size_t>(e.local)]);
@@ -830,9 +800,11 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
             return res;
         }
         units.for_each([&](int64_t ui, int k, const int32_t* comps, const uint8_t* cols, const double* post) {
-            if (out.class_mass != nullptr) add_class_mass(sub, ig, comps, post, k, out, unit_offset + rows.source(ui));
+            const int64_t at = unit_offset + rows.source(ui);
+            if (out.class_mass != nullptr) add_class_mass(sub, ig, comps, post, k, out, at);
+            if (out.group_mass != nullptr) add_group_mass(sub, comps, post, k, out, at);
             if (k == 0) return;
-            if (out.winner_tid != nullptr) annotate_unit(sub, ig, post, comps, k, -1, true, out, unit_offset + rows.source(ui));
+            if (out.winner_tid != nullptr) annotate_unit(sub, ig, post, comps, k, -1, true, out, at);
             scatter_unit(sub, ig, comps, cols, post, k, -1, counts, res);
         });
         return res;

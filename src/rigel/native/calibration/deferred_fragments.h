@@ -79,9 +79,6 @@ struct DeferredFragments {
     /// Copy record `r` of `from`, every placement, onto this bank as one record.
     void copy_record(const DeferredFragments& from, std::size_t r);
 
-    /// Release every array's spare capacity.
-    void shrink_to_fit();
-
     /// Forget every record, keeping the capacity (the set's per-fragment scratch).
     void clear();
 

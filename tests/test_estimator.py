@@ -15,6 +15,7 @@ import pandas as pd
 import pytest
 
 from rigel.types import Strand
+from rigel.native import PackedCoverage, PackedLikelihoods
 from rigel.splice import (
     SpliceStrandCol,
 )
@@ -22,7 +23,7 @@ from rigel.config import EMConfig
 from rigel.estimator import AbundanceEstimator, TranscriptGeometry
 from rigel.scored_fragments import ScoredFragments
 
-from _em_harness import _UNSPLICED_SENSE, _make_locus_em_data, _run_and_assign, em_partition
+from _em_harness import _UNSPLICED_SENSE, em_partition, _make_locus_em_data, packed, _run_and_assign
 
 # =====================================================================
 # Helpers — lightweight mock index + fixtures
@@ -59,7 +60,6 @@ class MockIndex:
         if t_gnames is None:
             t_gnames = [g_names[g] for g in t_to_g]
 
-        self.end_groups = np.full(num_transcripts, -1, dtype=np.int32)
         self.t_df = pd.DataFrame(
             {
                 "t_id": t_ids,
@@ -132,9 +132,9 @@ def _make_em_data(t_indices_per_unit):
     return ScoredFragments(
         offsets=np.array(offsets, dtype=np.int64),
         t_indices=np.array(flat_t, dtype=np.int32),
-        log_liks=np.zeros(n_candidates, dtype=np.float32),
+        log_liks=packed(PackedLikelihoods, np.zeros(n_candidates)),
         count_cols=np.full(n_candidates, _UNSPLICED_SENSE, dtype=np.uint8),
-        coverage_weights=np.ones(n_candidates, dtype=np.float32),
+        coverage_weights=packed(PackedCoverage, np.ones(n_candidates)),
         gdna_excluded=np.zeros(n_units, dtype=bool),
         gdna_log_liks=np.full(n_units, -np.inf, dtype=np.float32),
         frag_ids=np.arange(n_units, dtype=np.int64),
@@ -860,7 +860,7 @@ class TestGDNAInLocusEM:
 def _one_locus(units, *, mode, seed=0, unambig=(), n_t=3, include_gdna=False, log_liks=None):
     """One locus through the native EM. Returns each transcript's EM count, the gDNA count, the locus's
     stats and every unit's winner (a global t_index, or -2 for gDNA)."""
-    from rigel.locus_partition import partition_and_free
+    from rigel.locus_partition import view_and_free
 
     rc = AbundanceEstimator(
         n_t, em_config=EMConfig(seed=seed, assignment_mode=mode, n_threads=1, iterations=200)
@@ -870,7 +870,7 @@ def _one_locus(units, *, mode, seed=0, unambig=(), n_t=3, include_gdna=False, lo
     em_data, loci, gdna_prior = _make_locus_em_data(
         units, log_liks_per_unit=log_liks, num_transcripts=n_t, rc=rc, include_gdna=include_gdna
     )
-    part = partition_and_free(em_data, loci)[0]
+    part = view_and_free(em_data, loci)[0]
     out = rc.run_batch_locus_em_partitioned(
         [part],
         [loci[0].transcript_indices],
@@ -1669,9 +1669,9 @@ def test_a_zero_evidence_component_is_not_revived_by_the_prior(mode):
 
 
 # The per-M-step identity this rests on is gated in C++: for a given raw_counts vector,
-# `apply_grouped_prior_update` (static in `em_solver.cpp`, reached by the test-only binding
-# `_apply_grouped_prior_update_test`) makes the RNA components sum to `rna_count + rna_prior`, so the
-# RNA prior is redistributed within the RNA pool. Gate: tests/native/test_grouped_prior_update.py.
+# `apply_grouped_prior_update` (`em_prior.h`, reached by the test-only binding of that name) makes the RNA
+# components sum to `rna_count + rna_prior`, so the RNA prior is redistributed within the RNA pool. Gate:
+# tests/native/test_grouped_prior_update.py.
 #
 # It is a per-M-step identity, not an end-to-end one. End to end the gDNA total depends on
 # `rna_prior`, since setting the gDNA:RNA split is the prior's purpose and a larger RNA prior shifts

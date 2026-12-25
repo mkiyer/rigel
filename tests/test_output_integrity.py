@@ -518,14 +518,12 @@ def test_no_destination_may_replace_a_run_lock(tmp_path, external):
     assert os.path.samestat(original, lock.lstat()) and lock.read_bytes() == b""
 
 
-@pytest.mark.parametrize("kind", ["hardlink", "symlink", "nonempty", "fifo"])
+@pytest.mark.parametrize("kind", ["symlink", "nonempty", "fifo"])
 def test_invalid_run_lock_is_refused(tmp_path, kind):
     lock = tmp_path / ".rigel.lock"
     other = tmp_path / "other"
     other.touch()
-    if kind == "hardlink":
-        os.link(other, lock)
-    elif kind == "symlink":
+    if kind == "symlink":
         lock.symlink_to(other)
     elif kind == "nonempty":
         lock.write_bytes(b"sentinel")

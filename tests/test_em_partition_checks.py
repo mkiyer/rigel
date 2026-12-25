@@ -217,9 +217,11 @@ def test_temporaries_returned_by_array_attributes_live_through_the_native_call()
             if name not in self.data:
                 raise AttributeError(name)
             assert all(ref() is not None for ref in held)
-            arr = self.data[name].copy()
-            held.append(weakref.ref(arr))
-            return arr
+            value = self.data[name]
+            if isinstance(value, np.ndarray):
+                value = value.copy()
+                held.append(weakref.ref(value))
+            return value
 
     parts = [FreshArrays([0, 1]), FreshArrays([2, 3])]
     est = AbundanceEstimator(4, em_config=EMConfig(n_threads=2))
@@ -229,7 +231,7 @@ def test_temporaries_returned_by_array_attributes_live_through_the_native_call()
         np.full(2, 5.0),
     )
     assert total + rna.sum() == pytest.approx(10)
-    assert len(held) == 16
+    assert len(held) == 14  # seven arrays a partition, beside its two packed columns
     assert all(ref() is None for ref in held)
 
 
@@ -249,9 +251,7 @@ def test_workers_refuse_out_of_bounds_offsets_before_indexing(threads, position,
             [part],
             [np.array([0, 1], np.int32)],
             np.array([5.0]),
-            consume_coverage=True,
         )
-    assert part.coverage_weights is not None
     assert not est.em_counts.any()
 
 
@@ -265,7 +265,7 @@ def test_unambiguous_totals_must_remain_finite():
 
 
 @pytest.mark.parametrize("threads", [1, 2, 5])
-def test_parallel_validation_reports_the_same_first_failure_before_consuming(threads):
+def test_parallel_validation_reports_the_same_first_failure(threads):
     part = _named(_locus([[0, 1]] * 31))
     part.count_cols[1] = 42
     part.t_indices[-1] = 2
@@ -275,41 +275,8 @@ def test_parallel_validation_reports_the_same_first_failure_before_consuming(thr
             [part],
             [np.array([0, 1], np.int32)],
             np.array([5.0]),
-            consume_coverage=True,
         )
-    assert part.coverage_weights is not None
     assert not est.em_counts.any()
-
-
-@pytest.mark.parametrize("threads", [1, 3])
-@pytest.mark.parametrize("assignment", ["fractional", "sample"])
-def test_one_shot_coverage_release_preserves_counts_and_per_unit_annotations(threads, assignment):
-    import weakref
-
-    part = _named(_locus([[0, 1], [1], [0]] * 23))
-    weights = weakref.ref(part.coverage_weights)
-    part.coverage_weights[::3] = 0.125
-
-    def solve(consume):
-        cfg = EMConfig(n_threads=threads, mode="vbem", assignment_mode=assignment, seed=7)
-        est = AbundanceEstimator(4, em_config=cfg)
-        values = est.run_batch_locus_em_partitioned(
-            [part],
-            [np.array([0, 1], np.int32)],
-            np.array([5.0]),
-            emit_assignments=True,
-            emit_class_mass=True,
-            consume_coverage=consume,
-        )
-        return est.em_counts, *values
-
-    expected = solve(False)
-    assert weights() is part.coverage_weights
-    actual = solve(True)
-    assert part.coverage_weights is None
-    assert weights() is None
-    for observed, reference in zip(actual, expected, strict=True):
-        np.testing.assert_array_equal(observed, reference)
 
 
 def test_a_failing_array_property_preserves_its_exception():

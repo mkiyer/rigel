@@ -3,8 +3,7 @@
 :meth:`FragmentLengthModel.from_pmf` builds the scoring and effective-length model from a pmf that
 ``calibration.fl.build_fl_models`` derives from the accumulator payload; ``FragmentLengthModel(counts=...)`` wraps a raw
 histogram for the QC report's statistics. The histogram is indexed by length in bases, with lengths ``>= max_size`` in
-one overflow bin. The scorer penalises each base beyond ``max_size`` by a fixed log-probability (``TAIL_DECAY_LP`` in
-``native/constants.h``), so a very long fragment scores below the overflow bin.
+one overflow bin. The scorer reads such a length as impossible.
 """
 
 from dataclasses import dataclass, field
@@ -19,13 +18,13 @@ class FragmentLengthModel:
     """A fragment-length distribution over ``max_size + 1`` bins: ``counts[k]`` holds length *k* for
     ``k < max_size``, and ``counts[max_size]`` every length ``>= max_size``.
 
-    :meth:`from_pmf` gives the finalized scoring model (the scorer reads ``_log_prob`` and ``_tail_base``); the
+    :meth:`from_pmf` gives the finalized scoring model (the scorer reads ``_log_prob``); the
     ``counts=`` constructor gives the raw QC view, whose statistics read the histogram itself.
 
     Attributes
     ----------
     max_size : int
-        The overflow bin's index; the scorer decays lengths above it.
+        The overflow bin's index.
     counts : np.ndarray
         Float64 histogram of shape ``(max_size + 1,)``.
     """
@@ -41,8 +40,6 @@ class FragmentLengthModel:
             self._total_weight: float = float(self.counts.sum())
         self._log_prob: np.ndarray | None = None
         self._prob: np.ndarray | None = None
-        # the log-probability the scorer decays a length past ``max_size`` from; 0 until finalized
-        self._tail_base: float = 0.0
         # Lazy cache for _build_eff_len_cache(), populated on the first call; only a finalized model has one.
         self._cdf_cache: np.ndarray | None = None
         self._cmom_cache: np.ndarray | None = None
@@ -96,7 +93,6 @@ class FragmentLengthModel:
         model._total_weight = 1.0
         model._prob = prob
         model._log_prob = np.log(prob)
-        model._tail_base = float(model._log_prob[model.max_size])
         return model
 
     # ------------------------------------------------------------------

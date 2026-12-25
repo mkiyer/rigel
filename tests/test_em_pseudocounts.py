@@ -2,7 +2,7 @@
 
 The locus EM's theta is each component's share of every fragment in the locus: the E-step units and the
 deterministic spliced fragments, which skip the E-step but are added to every M-step
-(``em_solver.cpp:map_em_step`` / ``vbem_step``, ``raw = unambig_totals + em_totals``). The grouped prior update
+(``em_squarem.h``'s ``LocusEM::step``, ``unambig_totals + em_totals``). The grouped prior update
 is exact EM for ``P_g log theta_g + P_R log(1 - theta_g)``, so the prior leaves the EM's own answer in place
 iff ``P_g : P_R = G : (N - G)`` over that whole pool. Calibration's unspliced split ``G : U_R`` states the
 unspliced fragments' split as the whole pool's and leans toward gDNA in proportion to the spliced share.
@@ -24,11 +24,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from _em_harness import packed
 from rigel.buffer import FRAG_MULTIMAPPER
 from rigel.config import EMConfig
 from rigel.estimator import AbundanceEstimator
 from rigel.locus import Locus, MultiLocus
-from rigel.locus_partition import partition_and_free
+from rigel.locus_partition import view_and_free
+from rigel.native import PackedCoverage, PackedLikelihoods
 from rigel.pipeline import run_locus_em_partitioned, em_pseudocounts
 from rigel.scored_fragments import ScoredFragments
 from rigel.splice import SpliceStrandCol
@@ -173,9 +175,9 @@ def _toy_locus(ss: float, junction_len: int):
     em = ScoredFragments(
         offsets=np.array(offsets, np.int64),
         t_indices=np.array(cand_t, np.int32),
-        log_liks=np.array(cand_ll, np.float32),
+        log_liks=packed(PackedLikelihoods, cand_ll),
         count_cols=np.zeros(n_cand, np.uint8),
-        coverage_weights=np.ones(n_cand, np.float32),
+        coverage_weights=packed(PackedCoverage, np.ones(n_cand)),
         gdna_excluded=np.array(gdna_excluded, bool),
         gdna_log_liks=np.array(gdna_ll, np.float32),
         frag_ids=np.arange(n_units, dtype=np.int64),
@@ -222,7 +224,7 @@ def _run(ss: float, junction_len: int, mode: str, multimapper_every: int = 0):
     )
     run_locus_em_partitioned(
         est,
-        partition_and_free(em, [locus]),
+        view_and_free(em, [locus]),
         [locus],
         index,
         gdna_count=np.array([truth_gdna]),  # calibration exact, in both of its counts

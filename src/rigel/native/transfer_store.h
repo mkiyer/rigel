@@ -79,16 +79,16 @@ inline Chain chain_of(const ChainArrays& a, const ChainSums& s, int n, const int
 // level lanes (0 gDNA, 1 RNA+, 2 RNA−).
 struct BuilderTables {
     struct Lane {
-        std::vector<uint8_t> face, two_sided, own_mask, witness_mask;   // (n, 2), (n, 2), (n,), (n,)
+        std::vector<uint8_t> face, empty, own_mask, witness_mask;       // (n, 2), (n,) the rest
         std::vector<double> own_rows, witness, flux_store;              // (n, K), (n, 2), the flux level rows
         std::vector<int32_t> flux_index;                                // (n, 2): a row of flux_store, or -1
         int n_flux_rows = 0;
     };
     int K = 0;
-    std::vector<double> own_rows, f_par[9], face_store;   // (n, K), (n, 2) each, the face map rows
+    std::vector<double> own_rows, f_par[7], face_store;   // (n, K), (n, 2) each, the face map rows
     std::vector<uint8_t> own_mask;
     std::vector<int8_t> f_kind;
-    std::vector<int32_t> f_row, f_row2;
+    std::vector<int32_t> f_row;
     int n_face_rows = 0;
     Lane lanes[3];
 
@@ -96,13 +96,13 @@ struct BuilderTables {
     void build(const Chain& c, double rho_gdna, double rho_rna, Scratch& S) {
         size(c.n, c.K);
         RowsOut own{own_rows.data(), as_bool(own_mask), K};
-        FacesOut F{&c, f_kind.data(), f_row.data(), f_row2.data(), f_par[0].data(), f_par[1].data(), f_par[2].data(),
-                   f_par[3].data(), f_par[4].data(), f_par[5].data(), f_par[6].data(), f_par[7].data(),
-                   f_par[8].data(), RowStore{&face_store, K}};
+        FacesOut F{&c, f_kind.data(), f_row.data(), f_par[0].data(), f_par[1].data(), f_par[2].data(),
+                   f_par[3].data(), f_par[4].data(), f_par[5].data(), f_par[6].data(),
+                   RowStore{&face_store, K}};
         LaneOut out[3];
         for (int l = 0; l < 3; ++l) {
             Lane& L = lanes[l];
-            out[l] = LaneOut{as_bool(L.face), as_bool(L.two_sided), RowsOut{L.own_rows.data(), as_bool(L.own_mask), K},
+            out[l] = LaneOut{as_bool(L.face), as_bool(L.empty), RowsOut{L.own_rows.data(), as_bool(L.own_mask), K},
                              RowStore{&L.flux_store, K}, L.flux_index.data(), L.witness.data(), as_bool(L.witness_mask)};
         }
         prepare_block(c, own, F, rho_gdna > 0.0 ? &out[0] : nullptr, out[1], out[2], rho_gdna, rho_rna, S);
@@ -111,9 +111,9 @@ struct BuilderTables {
     }
 
     FacesView faces() const {
-        return FacesView{f_kind.data(), f_row.data(), f_row2.data(), f_par[0].data(), f_par[1].data(),
+        return FacesView{f_kind.data(), f_row.data(), f_par[0].data(), f_par[1].data(),
                          f_par[2].data(), f_par[3].data(), f_par[4].data(), f_par[5].data(), f_par[6].data(),
-                         f_par[7].data(), f_par[8].data(), face_store.data(), K};
+                         face_store.data(), K};
     }
 
 private:
@@ -125,13 +125,12 @@ private:
         grow(own_rows, nk);
         grow(own_mask, n);
         for (auto& v : f_par) grow(v, 2 * n);
-        grow(f_kind, 2 * n); grow(f_row, 2 * n); grow(f_row2, 2 * n);
+        grow(f_kind, 2 * n); grow(f_row, 2 * n);
         std::fill_n(own_mask.begin(), n, 0);
         std::fill_n(f_kind.begin(), 2 * n, static_cast<int8_t>(NONE));
         std::fill_n(f_row.begin(), 2 * n, -1);
-        std::fill_n(f_row2.begin(), 2 * n, -1);
         for (Lane& L : lanes) {
-            grow(L.face, 2 * n); grow(L.two_sided, 2 * n); grow(L.own_mask, n); grow(L.witness_mask, n);
+            grow(L.face, 2 * n); grow(L.empty, n); grow(L.own_mask, n); grow(L.witness_mask, n);
             grow(L.own_rows, nk); grow(L.witness, 2 * n); grow(L.flux_index, 2 * n);
             std::fill_n(L.own_mask.begin(), n, 0);
             std::fill_n(L.witness_mask.begin(), n, 0);
@@ -147,20 +146,18 @@ struct ReceivedStore {
         std::vector<uint8_t> present, has_witness;
         std::vector<double> profile, count, opportunity, rna_count, rna_count_var;
     };
-    std::vector<uint8_t> has_neighbour, has_composition, has_true_composition;
+    std::vector<uint8_t> has_neighbour, has_composition;
     std::vector<double> composition;
     Lane lanes[3];
 
     // The table's view over n nodes, its presence bits cleared and its neighbour bits read from nbr (-1: none).
     ReceivedView view(int n, int K, const int64_t* nbr) {
         const size_t nk = static_cast<size_t>(n) * K;
-        grow(has_neighbour, n); grow(has_composition, n); grow(has_true_composition, n); grow(composition, nk);
+        grow(has_neighbour, n); grow(has_composition, n); grow(composition, nk);
         std::fill_n(has_composition.begin(), n, 0);
-        std::fill_n(has_true_composition.begin(), n, 0);
         ReceivedView R;
         R.has_neighbour = as_bool(has_neighbour);
         R.has_composition = as_bool(has_composition);
-        R.has_true_composition = as_bool(has_true_composition);
         R.composition = composition.data();
         R.K = K;
         for (int l = 0; l < 3; ++l) {
@@ -185,7 +182,6 @@ struct ReceivedStore {
         ReceivedStore out;
         out.has_neighbour.assign(has_neighbour.begin(), has_neighbour.begin() + sn);
         out.has_composition.assign(has_composition.begin(), has_composition.begin() + sn);
-        out.has_true_composition.assign(has_true_composition.begin(), has_true_composition.begin() + sn);
         out.composition.assign(nk, 0.0);
         for (size_t i = 0; i < sn; ++i) {
             if (out.has_composition[i]) {

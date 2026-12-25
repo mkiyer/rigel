@@ -1,8 +1,9 @@
 // testing/em.cpp — `_em_impl.testing`: the EM's kernels bound for the tests, which production never calls.
 //
 //   apply_grouped_prior_update   one grouped prior update (`em_prior.h`), for its conservation identity
+//   em_step                      one plain step from a state and the objective there (`em_squarem.h`)
 //   extrapolate                 the production proposal from two plain steps
-//   backtracked_squarem_step     SQUAREM step-length backtracking (`em_squarem.h`)
+//   propose_squarem_step         the step SQUAREM jumps by, shortened until it is feasible (`em_squarem.h`)
 //   clamp_or_rollback            candidate state clamping / full-vector rollback on non-finite (`em_squarem.h`)
 //   normalise_map_counts         MAP probability-share normalisation (`em_squarem.h`)
 //   state_change                 convergence L1 state change (`em_squarem.h`)
@@ -12,11 +13,15 @@
 //   EM_LOG_EPSILON               the EM's log floor
 //   VBEM_SQUAREM_PRIOR_FLOOR     VBEM's alpha support floor
 //   POSTERIOR_BLOCK_UNITS        the units a mega-locus's assignment computes posteriors for at a time
+//   OBJECTIVE_BLOCK              the components of a VBEM objective a thread sums at a time
+//   ROWS_PER_TASK                the fewest units a locus shares its threads over
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <new>
 #include <stdexcept>
 #include <vector>
 
@@ -127,7 +132,44 @@ void rigel::bind_testing(nb::module_ m) {
           nb::arg("gdna_prior_fragments"), nb::arg("rna_prior_fragments"), nb::arg("gdna_index"),
           nb::arg("has_gdna_candidate"), nb::arg("carried_floor") = 0.0,
           "One grouped prior update; returns out_counts. Empty carried_state / rna_prior_weight mean nullptr.");
+    m.def("two_phases", [](int failing_worker, nb::ndarray<int32_t, nb::ndim<1>, nb::c_contig> second) {
+        const int n_threads = static_cast<int>(second.shape(0));
+        ThreadPool pool(n_threads);
+        FastBarrier barrier(n_threads);
+        nb::gil_scoped_release release;
+        run_two_phases(pool, barrier, [&](int tid) { if (tid == failing_worker) throw std::bad_alloc(); },
+                       [&](int tid) { second.data()[tid] = 1; });
+    }, nb::arg("failing_worker"), nb::arg("second"),
+       "Run both phases on one worker an entry of `second` and mark there those that ran the second; a worker out of "
+       "memory in the first must reach the caller.");
     m.def("fast_exp", &fast_exp, nb::arg("inputs"), "fast_exp over an array: the NEON lanes, then the scalar tail.");
+    m.def("em_step",
+          [](nb::ndarray<const float, nb::ndim<2>, nb::c_contig> log_liks, f64_1d state, f64_1d log_lengths,
+             f64_1d unambig, double gdna_prior, double rna_prior, bool vbem, double log_rate, double n_all) {
+              const size_t n = state.shape(0);
+              const int k = static_cast<int>(n), last = n_all > 0 ? k - 1 : k;
+              if (last < 2 || log_liks.shape(1) != n || log_lengths.shape(0) != n || unambig.shape(0) != n)
+                  throw std::invalid_argument("em_step: every row and vector must have one entry a component");
+              rigel::EmEquivClass ec;
+              ec.n = static_cast<int64_t>(log_liks.shape(0));
+              ec.k = k;
+              for (int i = 0; i < k; ++i) ec.comp_idx.push_back(i);
+              ec.ll_flat.assign(log_liks.data(), log_liks.data() + log_liks.size());
+              ec.row_units.assign(static_cast<size_t>(ec.n), 1.0);
+              const std::vector<rigel::EmEquivClass> rows{ec};
+              rigel::EStep estep(rows, nullptr);
+              const rigel::IntergenicTerm ig{n_all > 0 ? k - 1 : -1, log_rate, n_all};
+              const rigel::AggregatePrior prior{gdna_prior, rna_prior, last - 1, true, nullptr};
+              const rigel::LocusEM em{estep, log_lengths.data(), unambig.data(), prior, ig, k, vbem, nullptr};
+              std::vector<double> totals(n), next(n);
+              const double objective =
+                  em.step(state.data(), totals.data(), next.data(), true, em.rna_kl_weight(state.data()));
+              return nb::make_tuple(objective, rigel::vec_to_ndarray(std::move(next)));
+          },
+          nb::arg("log_liks"), nb::arg("state"), nb::arg("log_lengths"), nb::arg("unambig"), nb::arg("gdna_prior"),
+          nb::arg("rna_prior"), nb::arg("vbem"), nb::arg("log_rate") = 0.0, nb::arg("n_all") = 0.0,
+          "(the objective at `state`, the state after one plain step) of units that may each come from any component. "
+          "The gDNA component is the locus's last; a positive n_all adds the intergenic term after it.");
     m.def("extrapolate",
           [](f64_1d state0, f64_1d state1, f64_1d state2, bool vbem, double n_all) {
               const size_t n = state0.shape(0);
@@ -142,29 +184,30 @@ void rigel::bind_testing(nb::module_ m) {
               const rigel::LocusEM em{estep, nullptr, nullptr, prior, ig, static_cast<int>(n), vbem, nullptr};
               std::vector<double> r(n), v(n), candidate(n);
               rigel::SquaremStats stats;
-              rigel::extrapolate(em, copy(state0), copy(state1), copy(state2), r, v, candidate, stats);
-              return nb::make_tuple(rigel::vec_to_ndarray(std::move(candidate)), stats.step_scale_max);
+              const double step =
+                  rigel::extrapolate(em, copy(state0), copy(state1), copy(state2), r, v, candidate, stats);
+              return nb::make_tuple(rigel::vec_to_ndarray(std::move(candidate)), step);
           },
           nb::arg("state0"), nb::arg("state1"), nb::arg("state2"), nb::arg("vbem"), nb::arg("n_all") = 0.0,
           "Return the production jump and step length before stabilisation; a positive n_all adds a final M slot.");
-    m.def("backtracked_squarem_step",
+    m.def("propose_squarem_step",
           [](double step, f64_1d state0, f64_1d r_vec, f64_1d v_vec, f64_1d state2, double floor, int ig_idx,
              double ig_upper, bool normalise) {
               const size_t n = state0.shape(0);
               if (r_vec.shape(0) != n || v_vec.shape(0) != n || state2.shape(0) != n)
-                  throw std::invalid_argument("backtracked_squarem_step: all state vectors must share length");
+                  throw std::invalid_argument("propose_squarem_step: all state vectors must share length");
               std::vector<double> s0(state0.data(), state0.data() + n);
               std::vector<double> rv(r_vec.data(), r_vec.data() + n);
               std::vector<double> vv(v_vec.data(), v_vec.data() + n);
               std::vector<double> s2(state2.data(), state2.data() + n);
               int backtracks = 0;
-              const double accepted = rigel::backtracked_squarem_step(step, s0, rv, vv, s2, floor, backtracks, ig_idx,
+              const double accepted = rigel::propose_squarem_step(step, s0, rv, vv, s2, floor, backtracks, ig_idx,
                                                                       ig_upper, normalise);
               return nb::make_tuple(accepted, backtracks);
           },
           nb::arg("step"), nb::arg("state0"), nb::arg("r_vec"), nb::arg("v_vec"), nb::arg("state2"),
           nb::arg("floor") = 0.0, nb::arg("ig_idx") = -1, nb::arg("ig_upper") = 0.0, nb::arg("normalise") = false,
-          "Run SQUAREM step-length backtracking; returns (accepted_step, backtracks).");
+          "Shorten a SQUAREM step until its jump is feasible; returns (step, backtracks).");
     m.def("clamp_or_rollback",
           [](f64_1d state, f64_1d fallback, int n_locus, double floor) {
               const size_t n = state.shape(0);
@@ -226,4 +269,6 @@ void rigel::bind_testing(nb::module_ m) {
     m.attr("EM_LOG_EPSILON") = rigel::EM_LOG_EPSILON;
     m.attr("VBEM_SQUAREM_PRIOR_FLOOR") = rigel::VBEM_SQUAREM_PRIOR_FLOOR;
     m.attr("POSTERIOR_BLOCK_UNITS") = rigel::POSTERIOR_BLOCK_UNITS;
+    m.attr("OBJECTIVE_BLOCK") = rigel::OBJECTIVE_BLOCK;
+    m.attr("ROWS_PER_TASK") = rigel::ROWS_PER_TASK;
 }

@@ -1,30 +1,31 @@
 """Readable statements of ψ's pieces that the tests recompute with: the oracles, not a second solver.
 
-ψ is native (`native/psi_kernel.h`); the readers at the end of this module call it: `psi_solve` through the solve's own
-binding with every option the kernel takes, and `psi_cube`, `gdna_arm`, `posterior_median_fg` and `compose` through its
-test bindings. The tests that hold it to its derivations need those
-derivations written once in numpy: the three-component binomial strand term
-and its two-component special case (the collapse `test_strand_likelihood_reference.py` checks), the two Jeffreys arms,
-the delivered row's map onto the cube, a log-sum-exp, and the delivery table stated by hand. Nothing here asserts and
-nothing in `src/` reads it.
+ψ is native (`native/psi_kernel.h`); the readers at the end of this module call it through its test bindings:
+`psi_solve`, which solves a slot as the sweep does, with every option the kernel takes, and its pieces `psi_cube`,
+`psi_marginal`, `gdna_arm`, `read_posterior` and `compose`. The tests that hold it to its derivations need those
+derivations written once in numpy: the three-component binomial strand term and its two-component special case (the
+collapse `test_strand_likelihood_reference.py` checks), the two Jeffreys arms, the delivered row's map onto the cube, a
+log-sum-exp, and the delivery table stated by hand. Nothing here asserts and nothing in `src/` reads it.
 """
 
 from __future__ import annotations
 
-import numpy as np
-from scipy.special import log_expit, logsumexp, xlogy
+from typing import NamedTuple
 
-from rigel.calibration.region_chain import RegionDeconv
+import numpy as np
+from scipy.special import log_expit, logsumexp, ndtri, xlogy
+
 from rigel.calibration.simplex_logodds import (
     TILT_NODES,
     CubeRows,
     logodds_grid,
 )
-from rigel.native import psi_solve as psi_solve_native
 from rigel._solve_impl.testing import compose as psi_compose
 from rigel._solve_impl.testing import gdna_arm as psi_gdna_arm
-from rigel._solve_impl.testing import posterior_median as psi_posterior_median
 from rigel._solve_impl.testing import psi_cube as psi_cube_native
+from rigel._solve_impl.testing import psi_marginal as psi_marginal_native
+from rigel._solve_impl.testing import psi_solve as psi_solve_native
+from rigel._solve_impl.testing import read_posterior as psi_read_posterior
 
 #: the kernel's `STRAND_PROB_EDGE`: a strand probability is held this far inside (0, 1) before its log
 STRAND_PROB_EDGE = 1.0e-15
@@ -75,8 +76,8 @@ def jeffreys_arms(lam, c_g: float = 0.5, c_r: float = 0.5):
 def row_at(row, fg, tau):
     """One delivered row (a record with ``profile_pos``, ``profile_neg``, ``u``, ``total``, ``opportunity``,
     ``rho_ref``) evaluated over ψ's cells: at each ``(λ, θ)`` the strand's share ``f_s = (1 − f_g)(1 ± τ)/2`` implies
-    the density ``f_s·n/a_r``, and the held profile is read at ``log(ρ_s/ρ_ref)``; the strands' rows add and the result
-    is max-normalised over the whole row (the kernel's map). ``fg`` is ``(K,)``; ``tau`` ``(K_t,)`` or ``(K, K_t)``."""
+    the density ``f_s·n/a_r``, and the held profile is read at ``log(ρ_s/ρ_ref)``; the strands' rows add (the kernel's
+    map). ``fg`` is ``(K,)``; ``tau`` ``(K_t,)`` or ``(K, K_t)``."""
     fg = np.asarray(fg, np.float64)
     tau = np.asarray(tau, np.float64)
     if tau.ndim == 1:
@@ -91,7 +92,7 @@ def row_at(row, fg, tau):
         with np.errstate(divide="ignore"):
             u_s = np.log(f_act * (1.0 + sign * tau) / 2.0 * scale) - np.log(float(row.rho_ref))
         out += np.interp(u_s, np.asarray(row.u, np.float64), prof, left=prof[0], right=prof[-1])
-    return out - out.max()
+    return out
 
 
 def lse(a, axis, keepdims=False):
@@ -99,12 +100,31 @@ def lse(a, axis, keepdims=False):
     return logsumexp(np.asarray(a, np.float64), axis=axis, keepdims=keepdims)
 
 
+def blank_rows(d: int, u) -> CubeRows:
+    """``d`` rows on the grid ``u`` with nothing delivered."""
+    u = np.ascontiguousarray(u, np.float64)
+    profile, held, number = np.zeros((d, u.size)), np.zeros(d, bool), np.zeros(d)
+    return CubeRows(
+        slot=np.zeros(d, np.int64), profile_pos=profile, has_pos=held, profile_neg=profile.copy(),
+        has_neg=held.copy(), u=u, total=number, opportunity=number.copy(), rho_ref=number.copy(),
+    )  # fmt: skip
+
+
+def kernel_args(rows: CubeRows) -> dict:
+    """The table as ψ's kernel takes it, by argument name."""
+    return dict(
+        cube_slot=rows.slot, cube_pos=rows.profile_pos, cube_has_pos=rows.has_pos, cube_neg=rows.profile_neg,
+        cube_has_neg=rows.has_neg, cube_u=rows.u, cube_total=rows.total, cube_opportunity=rows.opportunity,
+        cube_rho=rows.rho_ref,
+    )  # fmt: skip
+
+
 def cube_rows_of(rows: dict, u) -> CubeRows:
     """A `CubeRows` table from ``{slot: (profile_pos | None, profile_neg | None, total, opportunity, rho_ref)}`` on the
     grid ``u``: how a test states a delivery by hand."""
     u = np.asarray(u, np.float64)
     slots = sorted(rows)
-    t = CubeRows.blank(len(slots), u)
+    t = blank_rows(len(slots), u)
     for r, k in enumerate(slots):
         pos, neg, total, opportunity, rho_ref = rows[k]
         t.slot[r] = k
@@ -143,10 +163,10 @@ def row_record(profile_pos, profile_neg, u, total, opportunity, rho_ref) -> Row:
 def _cube_args(cube_rows, u) -> dict:
     """The delivered rows as ψ's kernel takes them — the table's arrays, or an empty table's on this grid."""
     if cube_rows is None:
-        return CubeRows.blank(0, u).kernel_args()
+        return kernel_args(blank_rows(0, u))
     if cube_rows.u.shape != u.shape or not np.array_equal(cube_rows.u, u):
         raise ValueError("the delivered rows are not on the solve grid")
-    return cube_rows.kernel_args()
+    return kernel_args(cube_rows)
 
 
 def _prior(rows, K: int):
@@ -186,6 +206,17 @@ def _arm(gdna_prior, gdna_support, m: int):
     return log_rho, logP, mass, eff
 
 
+class Solved(NamedTuple):
+    """What ψ makes of each slot: the composition of its unspliced fragments, and the variance and the error of
+    ``log f_g``. All five are 0 at a slot that admits no RNA or holds nothing, which is not solved."""
+
+    gdna_frac: np.ndarray
+    rna_pos_frac: np.ndarray
+    rna_neg_frac: np.ndarray
+    gdna_frac_var: np.ndarray
+    gdna_frac_error: np.ndarray
+
+
 def psi_solve(
     u_pos,
     u_neg,
@@ -200,47 +231,34 @@ def psi_solve(
     row_logprior=None,
     cube_rows=None,
     n_tilt: int | None = None,
-    n_threads: int = 1,
-) -> RegionDeconv:
-    """`simplex_logodds.solve_regions_logodds` with every option ψ's kernel takes (the binding `native.psi_solve`);
-    with none of them it is that solve.
+    tilt_cache=None,
+) -> Solved:
+    """Each slot solved on its own, on ψ's reference and whatever is handed to it.
 
     ``gdna_prior`` is the landscape's curve ``(log_rho, logP)`` and ``gdna_support`` the per-slot ``(mass, eff)`` it is
     read on (`_arm`). ``row_logprior`` is the policy's delivered composition rows, ``(m, K)`` on the λ grid;
-    ``cube_rows`` is the RNA level lanes' delivery (`CubeRows`). ``n_tilt`` defaults to ``TILT_NODES``.
+    ``cube_rows`` is the RNA level lanes' delivery (`CubeRows`). ``n_tilt`` defaults to ``TILT_NODES``. ``tilt_cache`` is
+    the ``TiltCache`` to read tilt integrals from and keep them in.
     """
     u_pos = np.ascontiguousarray(u_pos, np.float64)
-    u_neg = np.ascontiguousarray(u_neg, np.float64)
     m = u_pos.shape[0]
-    ap, an = np.ascontiguousarray(allow_pos, bool), np.ascontiguousarray(allow_neg, bool)
-    slots = np.flatnonzero((ap | an) & ((u_pos + u_neg) > 0.0)).astype(np.int64)
     lam, _fg = logodds_grid(int(n_grid), L)
-    out = {k: np.zeros(m) for k in ("fg", "fp", "fn", "vg")}
-    if slots.size:
-        psi_solve_native(
-            slots=slots,
-            u_pos=u_pos,
-            u_neg=u_neg,
-            allow_pos=ap,
-            allow_neg=an,
-            kappa=float(kappa),
-            lam=lam,
-            gdna=_arm(gdna_prior, gdna_support, m),
-            row_logprior=_prior(row_logprior, lam.shape[0]),
-            **_cube_args(cube_rows, lam),
-            n_tilt=int(TILT_NODES if n_tilt is None else n_tilt),
-            out_fg=out["fg"],
-            out_fpos=out["fp"],
-            out_fneg=out["fn"],
-            out_var=out["vg"],
-            n_threads=int(n_threads),
-        )
-    return RegionDeconv(
-        gdna_frac=out["fg"],
-        rna_pos_frac=out["fp"],
-        rna_neg_frac=out["fn"],
-        gdna_frac_var=out["vg"],
+    out = np.zeros((m, 5))
+    psi_solve_native(
+        u_pos=u_pos,
+        u_neg=np.ascontiguousarray(u_neg, np.float64),
+        allow_pos=np.ascontiguousarray(allow_pos, bool),
+        allow_neg=np.ascontiguousarray(allow_neg, bool),
+        kappa=float(kappa),
+        lam=lam,
+        gdna=_arm(gdna_prior, gdna_support, m),
+        row_logprior=_prior(row_logprior, lam.shape[0]),
+        **_cube_args(cube_rows, lam),
+        n_tilt=int(TILT_NODES if n_tilt is None else n_tilt),
+        out=out,
+        tilt_cache=tilt_cache,
     )
+    return Solved(*out.T)
 
 
 # ── the kernel's own ψ pieces, read through its test bindings (`native/testing/solve.cpp`) ────────
@@ -318,15 +336,67 @@ def psi_cube(
     return psi, f_pos, f_neg, tau
 
 
-def posterior_median_fg(post, lam):
-    """Per-slot point estimate of ``f_g``: the posterior's ½-quantile, read off the CDF on the uniform λ lattice as a
-    continuous quantile (the grid mass as a histogram with edges at the midpoints, the crossing bin interpolated on λ,
-    then mapped through σ; the median is equivariant, which is why ``f_g`` is a median and not a mean). ``post``: ``(m,
-    K)``; ``lam``: ``(K,)``. Returns ``(m,)``."""
-    post = np.ascontiguousarray(post, np.float64)
-    out = np.zeros(post.shape[0])
-    psi_posterior_median(post, np.ascontiguousarray(lam, np.float64), out)
-    return out
+def psi_marginal(
+    u_pos,
+    u_neg,
+    allow_pos,
+    allow_neg,
+    *,
+    kappa,
+    lam,
+    gdna_prior=None,
+    gdna_support=None,
+    row_logprior=None,
+    cube_rows=None,
+    n_tilt: int | None = None,
+):
+    """The θ-marginal the solve integrates, at the nodes ``lam`` (the kernel's ``marginalize``): ``(log_mass, f_pos,
+    f_neg)``, each ``(m, K)``, the log of the marginal and the RNA's mean share on each strand given λ. ``log_mass`` is
+    ``−inf`` where the solve skips the node as dead."""
+    lam = np.ascontiguousarray(lam, np.float64)
+    u_pos = np.ascontiguousarray(u_pos, np.float64)
+    m, K = u_pos.shape[0], lam.shape[0]
+    out = np.zeros((m, K, 3))
+    psi_marginal_native(
+        u_pos=u_pos,
+        u_neg=np.ascontiguousarray(u_neg, np.float64),
+        allow_pos=np.ascontiguousarray(allow_pos, bool),
+        allow_neg=np.ascontiguousarray(allow_neg, bool),
+        kappa=float(kappa),
+        lam=lam,
+        gdna=_arm(gdna_prior, gdna_support, m),
+        row_logprior=_prior(row_logprior, K),
+        **_cube_args(cube_rows, lam),
+        n_tilt=int(TILT_NODES if n_tilt is None else n_tilt),
+        out=out,
+    )
+    return out[..., 0], out[..., 1], out[..., 2]
+
+
+#: The central parts of a posterior that say how surely ``log f_g`` is known: the first gives its variance, the second its
+#: error.
+CENTRAL_95, MIDDLE_HALF = 0.95, 0.5
+
+
+def ends(part):
+    """The two quantiles between which a central ``part`` lies."""
+    return np.array([0.5 - 0.5 * part, 0.5 + 0.5 * part])
+
+
+def central_spread(lower, upper, part):
+    """The standard deviation of the normal whose central ``part`` ends at these."""
+    return (upper - lower) / (2.0 * ndtri(0.5 + 0.5 * part))
+
+
+def read_posterior(log_density, lam):
+    """The kernel's read-out of posteriors given at the λ nodes ``lam``, ``(m, K)`` log densities: per row the median of
+    ``f_g`` (the median is equivariant, which is why ``f_g`` is a median and not a mean), and the variance and the
+    error (:func:`central_spread`) of its log. Between two nodes a posterior is the exponential that joins them. No node
+    is added."""
+    log_density = np.ascontiguousarray(log_density, np.float64)
+    fg, var, error = np.zeros((3, log_density.shape[0]))
+    psi_read_posterior(log_density, np.ascontiguousarray(lam, np.float64), fg, var, error)
+    return fg, var, error
 
 
 def compose(f_g, w_pos, allow_pos, allow_neg):

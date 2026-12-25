@@ -87,7 +87,7 @@ def index_command(args: argparse.Namespace) -> int:
             "explicitly, e.g. on a synthetic genome)."
         )
 
-    _check_output_directory(output_dir)
+    _check_destination(output_dir)
     try:
         TranscriptIndex.build(
             fasta_file=fasta,
@@ -193,16 +193,17 @@ def quant_command(args: argparse.Namespace) -> int:
                 logging.info(f"[DONE] Found {len(groups.repeats)} repeated sequences")
 
             if not locked:
-                # Another writer may have finished and released its lock while we loaded the index.
-                # Only a directory that existed at preflight is a candidate for a deliberate rerun.
+                # Another writer may have finished and released its lock while we loaded the index: its lock file
+                # stays. Only a directory that existed at preflight is a candidate for a deliberate rerun.
                 try:
-                    output_dir.mkdir(parents=True)
-                except FileExistsError:
-                    sys.exit(
-                        f"Error: Output directory {output_dir} appeared while loading the index"
-                    )
+                    output_dir.mkdir(parents=True, exist_ok=True)
+                    empty = not any(output_dir.iterdir())
                 except OSError as exc:
                     sys.exit(f"Error: {exc}")
+                if not empty:
+                    sys.exit(
+                        f"Error: Output directory {output_dir} appeared while loading the index, and is not empty"
+                    )
                 lock_stack.enter_context(writer())
                 outputs.preflight_run(output_dir)
 
@@ -240,25 +241,25 @@ def quant_command(args: argparse.Namespace) -> int:
     return 0
 
 
-def _check_output_directory(output_dir: Path) -> None:
-    """Check a destination or its nearest existing parent before expensive work, without creating it."""
-    if output_dir.is_symlink() and not output_dir.exists():
-        sys.exit(f"Error: Output path is a broken symbolic link: {output_dir}")
-    if output_dir.exists():
-        if not output_dir.is_dir():
-            sys.exit(f"Error: Output path exists and is not a directory: {output_dir}")
-        if not os.access(output_dir, os.W_OK | os.X_OK):
-            sys.exit(f"Error: Output directory {output_dir} is not writable")
+def _check_destination(directory: Path, name: str = "Output directory") -> None:
+    """Check a directory to write in, or its nearest existing parent, before expensive work, without creating it."""
+    if directory.is_symlink() and not directory.exists():
+        sys.exit(f"Error: {name} {directory} is a broken symbolic link")
+    if directory.exists():
+        if not directory.is_dir():
+            sys.exit(f"Error: {name} {directory} exists and is not a directory")
+        if not os.access(directory, os.W_OK | os.X_OK):
+            sys.exit(f"Error: {name} {directory} is not writable")
         return
     # Check the unresolved path first. resolve() alone can turn a dangling
     # ancestor symlink into a creatable path under a different directory.
-    ancestor = output_dir.parent
+    ancestor = directory.parent
     while not os.path.lexists(ancestor) and ancestor != ancestor.parent:
         ancestor = ancestor.parent
     if ancestor.is_dir():
         ancestor = ancestor.resolve()
     if not ancestor.is_dir() or not os.access(ancestor, os.W_OK | os.X_OK):
-        sys.exit(f"Error: Output directory {output_dir} cannot be created under {ancestor}")
+        sys.exit(f"Error: {name} {directory} cannot be created under {ancestor}")
 
 
 def _quant_paths(args: argparse.Namespace) -> tuple[Path, Path, Path]:
@@ -300,15 +301,13 @@ def _validate_quant_io(
     spill_dir: Path | None = None,
 ) -> list[Path]:
     """Validate all destinations and return the inputs to protect from interrupted-write cleanup."""
-    _check_output_directory(output_dir)
+    _check_destination(output_dir)
     if output_dir.resolve().is_relative_to(index_dir.resolve()):
         sys.exit(
             f"Error: Output directory {output_dir} cannot be inside index directory {index_dir}"
         )
-    if spill_dir is not None and spill_dir.exists() and not spill_dir.is_dir():
-        sys.exit(f"Error: --tmpdir {spill_dir} exists and is not a directory")
-
     if spill_dir is not None:
+        _check_destination(spill_dir, "--tmpdir")
         try:
             outputs.check_reserved_directory(output_dir, spill_dir)
             if annotated is not None and spill_dir.resolve().is_relative_to(
@@ -1310,9 +1309,9 @@ def _add_quant_model_options(grp, qd: dict) -> None:
     grp.add_argument(
         "--em-iterations",
         type=int,
-        help=f"EM budget in EM steps, at least 1 (default: {qd['em_iterations']}, a measured early stop). The EM runs "
-        "accelerated (SQUAREM) steps of three EM updates each, up to a third of this budget and at least one, until "
-        "it converges.",
+        help=f"EM budget, at least 1 (default: {qd['em_iterations']}). The EM runs up to max(1, N // 3) accelerated "
+        "(SQUAREM) iterations of two or three EM steps each, more where a proposal is shortened, and stops when it "
+        "converges.",
     )
     grp.add_argument(
         "--em-mode",
@@ -1407,13 +1406,14 @@ def _add_quant_advanced_options(grp, qd: dict) -> None:
         "--intron-departure-prior",
         type=float,
         help="The intron abundance model's departure prior, strictly between 0 and 1 "
-        f"(default {qd['intron_departure_prior']:g}): the probability that a region's gDNA is not at the intergenic "
+        f"(default {qd['intron_departure_prior']:g}): the probability that an intron's gDNA is not at the intergenic "
         "background (a probe's reach, a copy-number change, unannotated transcription). It caps how far the background "
-        "can argue against an intron's own strand evidence, and keeps a region the background cannot explain from "
-        "setting it. A stranded library measures its introns' own value from their strands, with this as its prior; "
-        "an unstranded library uses this value, and answers are flat across a wide range around the default. Raising "
-        "it toward 1 turns the intron abundance model off, for libraries whose intergenic regions are not a gDNA "
-        "reference. Advanced calibration knob.",
+        "can argue against an intron's own strand evidence. An unstranded library takes this value as it is, and answers "
+        "are flat across a wide range around the default. A stranded library measures its introns' own value from their "
+        "strands and takes this one only as the centre of its prior, so there it hardly moves an answer. The capture "
+        "reader takes it for the chance that an intron or an intergenic region is captured, and the test for capture on "
+        "an unstranded library allows for it, so a raised value can silence the unstranded-capture warning. Advanced "
+        "calibration knob.",
     )
     grp.add_argument(
         "--overhang-alpha",
@@ -1427,10 +1427,10 @@ def _add_quant_advanced_options(grp, qd: dict) -> None:
     grp.add_argument(
         "--pruning-min-posterior",
         type=float,
-        help="Minimum posterior threshold for candidate pruning, in [0,1), against the best "
-        "candidate at the same alignment; a multimapper's alignments are pruned each on its own "
-        f"(default: {qd['pruning_min_posterior']:g}). Lower values keep more candidates "
-        "(conservative). Set to 0 to disable pruning entirely.",
+        help="Drop a candidate whose likelihood is below this fraction of the best candidate's at the same "
+        "alignment, in [0,1). A multimapper's alignments are pruned each on its own "
+        f"(default: {qd['pruning_min_posterior']:g}). A limit on time and memory: lower values keep more "
+        "candidates, and 0 keeps all but the hopeless.",
     )
     grp.add_argument(
         "--intron-overhang-tolerance",

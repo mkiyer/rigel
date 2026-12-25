@@ -739,6 +739,11 @@ def test_no_nascent_mature_inversion_under_capture(multiexon_index):
 # --- the efficiencies are gDNA's, carried to the EM's two tables ------------------------------------------------------
 
 
+def _even_field(n, low, high):
+    """``n`` values that fill ``[low, high]`` evenly in a mixed order, the same at every call."""
+    return low + (high - low) * (0.6180339887 * np.arange(1, n + 1) % 1.0)
+
+
 def _random_field(ra, seed):
     rng = np.random.default_rng(seed)
     return rng.uniform(0.5, 3.0, ra.n_regions)
@@ -806,7 +811,9 @@ def test_each_efficiency_is_carried_by_the_anchors_share_over_the_tables(multiex
     g = normal_pmf(mean=160.0, sd=40.0, lo=60, hi=300)
     t_g = normal_pmf(mean=560.0, sd=30.0, lo=510, hi=620)
     fl = contained_support(idx.t_df["length"].to_numpy(), PMF)
-    cal = _cal(ra, _random_field(ra, 2), 1.0)
+    field = _random_field(ra, 2)
+    field[1::2], field[::2] = 0.8, field[::2] + 0.5  # every other region below 1, the rest above
+    cal = _cal(ra, field, 1.0)
     eff = _lengths(cal, ra, idx, fl, LengthTables(PMF, t_g, g, None))
     on_r, on_t, on_g = (transcript_objects(idx, ra, p) for p in (PMF, t_g, g))
     assert np.any(on_t.contained == 0.0) and np.any(on_t.cut_share > 0.0)
@@ -1256,14 +1263,13 @@ def test_a_fragment_that_leaves_a_cuts_exons_across_a_junction_binds_its_best_pa
     ra = RegionArrays.from_index(idx)
     pmf = np.zeros(121)
     pmf[[30, 70, 110]] = [0.3, 0.4, 0.3]
-    rng = np.random.default_rng(11)
     n_boundaries = boundary_region_indices(np.asarray(ra.ref_id))[0].shape[0]
     # boundaries well above the regions, so the junctions price above the boundaries inside the exons beside them
     cal = _cal(
         ra,
-        rng.uniform(1.0, 2.0, ra.n_regions),
+        _even_field(ra.n_regions, 1.0, 2.0),
         1.0,
-        boundary=rng.uniform(2.0, 6.0, n_boundaries),
+        boundary=_even_field(n_boundaries, 2.0, 6.0),
         saturation=4.0,
     )
     t0 = _tidx(idx, "t0")
@@ -1294,13 +1300,12 @@ def test_a_cuts_placements_are_split_on_the_law_its_excess_is_carried_from(piece
     table[[30, 70, 110]] = [0.3, 0.4, 0.3]
     g = np.zeros(121)
     g[[25, 55, 95]] = [0.2, 0.3, 0.5]
-    rng = np.random.default_rng(11)
     n_boundaries = boundary_region_indices(np.asarray(ra.ref_id))[0].shape[0]
     cal = _cal(
         ra,
-        rng.uniform(1.0, 2.0, ra.n_regions),
+        _even_field(ra.n_regions, 1.0, 2.0),
         1.0,
-        boundary=rng.uniform(2.0, 6.0, n_boundaries),
+        boundary=_even_field(n_boundaries, 2.0, 6.0),
         saturation=4.0,
     )
     t0 = _tidx(idx, "t0")
@@ -1417,13 +1422,12 @@ def test_a_template_with_no_junction_prices_every_cut_at_its_own_boundary(multie
     bit, whatever the junctions beside them price at."""
     idx = multiexon_index
     ra = RegionArrays.from_index(idx)
-    rng = np.random.default_rng(3)
     n_boundaries = boundary_region_indices(np.asarray(ra.ref_id))[0].shape[0]
     cal = _cal(
         ra,
-        rng.uniform(1.0, 2.0, ra.n_regions),
+        _even_field(ra.n_regions, 1.0, 2.0),
         1.0,
-        boundary=rng.uniform(2.0, 6.0, n_boundaries),
+        boundary=_even_field(n_boundaries, 2.0, 6.0),
         saturation=4.0,
     )
     fl = contained_eff_length(idx.t_df["length"].to_numpy(np.float64), PMF)
@@ -1959,7 +1963,7 @@ def test_a_run_builds_each_transcripts_pieces_once_and_each_tables_shares_once_a
 
     import rigel.calibration.capture_eff_length as CEL
     import rigel.pipeline as PL
-    from rigel.config import CONSTANTS, PipelineConfig
+    from rigel.config import CONSTANTS, CalibrationConfig, PipelineConfig
     from rigel.pipeline import run_pipeline
 
     toy = build_toy(tmp_path_factory)
@@ -1995,8 +1999,9 @@ def test_a_run_builds_each_transcripts_pieces_once_and_each_tables_shares_once_a
     monkeypatch.setattr(CEL, "CONSTANTS", replaced(CONSTANTS, "resources.share_block_rows", 2))
     monkeypatch.setattr(CEL, "transcript_pieces", count_pieces)
     monkeypatch.setattr(CEL, "object_shares", count_shares)
-    # First confirm an uncaptured unmasked run skips frame materialization entirely.
-    run_pipeline(str(toy.bam_path), toy.index, PipelineConfig())
+    # A run that reads no capture, as one that fits no gDNA landscape does, builds no frame at all.
+    no_landscape = PipelineConfig(calibration=CalibrationConfig(calib_refit_iters=0))
+    run_pipeline(str(toy.bam_path), toy.index, no_landscape)
     assert blocks == [] and priced == []
 
     # Under active capture, both cap fit and effective lengths read one shared frame built once per block.

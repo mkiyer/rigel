@@ -2,12 +2,12 @@
 
 A message is either a composition profile (a max-normalised log-likelihood over the solve grid of the destination's
 gDNA share, carried across one face by a derived map) or a population level (an absolute profile over the log
-density, carried where composition cannot cross, as a bound). Each node states its own claim from data only; each
+density, carried where composition cannot cross, as a lower bound). Each node states its own claim from data only; each
 directed face carries the recipient's rule (stop, forward, or a map); and the two passes and the solve do the rest. A
 message is built from the source's claim and the recipient's constants and observations, never from the recipient's
 belief; a flat profile is no claim, never a zero-filled one; and no node hears its own claim back. The builders
-(``splice_faces``, ``edge_level``, ``terminus_rules``, ``alternative_splice_site``, ``gdna_lane``, ``rna_lane``), the
-passes and the solve are native: ``native/transfer_kernel.h``, with the row constructors in ``native/transfer_rows.h``,
+(``splice_faces``, ``terminus_rules``, ``alternative_splice_site``, ``gdna_lane``, ``rna_lane``), the passes and the
+solve are native: ``native/transfer_kernel.h``, with the row constructors in ``native/transfer_rows.h``,
 run per block by ``native/solve_kernel.cpp``.
 
 What stays in Python is the library (:meth:`TransferPolicy.library`): the level lanes' two coordinates and whether the

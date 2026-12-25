@@ -27,7 +27,6 @@ from rigel.calibration.region_chain import REGION
 from rigel.calibration.simplex_logodds import CubeRows
 
 from rigel._solve_impl.testing import (
-    OWN_EVIDENCE_EPS,
     RULE_CODES,
     outside_flank,
     transfer_pass,
@@ -35,10 +34,10 @@ from rigel._solve_impl.testing import (
     transfer_solve,
 )
 
-#: the five kinds of composition rule a directed face can carry, and ``none`` (the face has no rule and the level lane
+#: the three kinds of composition rule a directed face can carry, and ``none`` (the face has no rule and the level lane
 #: serves it), by name; their codes are the kernel's own (`transfer_rows.h`), bound as ``RULE_CODES``
-RULE_NAMES = ("none", "forward", "transport", "splice_out", "edge", "level")
-NONE, FORWARD, TRANSPORT, SPLICE_OUT, EDGE, LEVEL = (RULE_CODES[name] for name in RULE_NAMES)
+RULE_NAMES = ("none", "forward", "transport", "splice_out")
+NONE, FORWARD, TRANSPORT, SPLICE_OUT = (RULE_CODES[name] for name in RULE_NAMES)
 
 #: the received tables' three level lanes, by field name, in the kernel's order
 LANES = ("level_gdna", "level_rna_pos", "level_rna_neg")
@@ -95,15 +94,12 @@ class FaceRule(NamedTuple):
     n_s: float
     a_b: float
     a_x: float
-    width: float
-    var: float
     row: "np.ndarray | None"
-    row2: "np.ndarray | None"
 
 
 class Faces:
     """The composition rules as typed tables over ``(destination, side)``, the kernel's ``faces`` dict: ``kind``, the
-    scalar parameters, and ``row`` / ``row2`` as indices into the row store ``rows``."""
+    scalar parameters, and ``row`` as an index into the row store ``rows``."""
 
     def __init__(self, lam, left, right, tables: dict | None = None):
         n = int(np.asarray(left).shape[0])
@@ -113,7 +109,6 @@ class Faces:
             tables = dict(
                 kind=np.zeros((n, 2), np.int8),
                 row=np.full((n, 2), -1, np.int32),
-                row2=np.full((n, 2), -1, np.int32),
                 rows=np.zeros((0, self.lam.shape[0])),
                 **{
                     k: np.zeros((n, 2))
@@ -122,8 +117,6 @@ class Faces:
                         "n_s",
                         "a_b",
                         "a_x",
-                        "width",
-                        "var",
                         "a_r_b",
                         "a_r_x",
                         "splice_rate",
@@ -131,7 +124,7 @@ class Faces:
                 },
             )
         self.tables = tables
-        for k in ("kind", "row", "row2", "n_u", "n_s", "a_b", "a_x", "width", "var", "rows"):
+        for k in ("kind", "row", "n_u", "n_s", "a_b", "a_x", "rows"):
             setattr(self, k, tables[k])
 
     def any(self) -> bool:
@@ -145,17 +138,14 @@ class Faces:
 
     def at(self, s, i) -> FaceRule:
         i, side = int(i), side_of(int(s), int(i))
-        r, r2 = int(self.row[i, side]), int(self.row2[i, side])
+        r = int(self.row[i, side])
         return FaceRule(
             int(self.kind[i, side]),
             float(self.n_u[i, side]),
             float(self.n_s[i, side]),
             float(self.a_b[i, side]),
             float(self.a_x[i, side]),
-            float(self.width[i, side]),
-            float(self.var[i, side]),
             None if r < 0 else self.rows[r],
-            None if r2 < 0 else self.rows[r2],
         )
 
     def pairs(self) -> list:
@@ -165,9 +155,9 @@ class Faces:
 
 
 class LevelLane:
-    """One population's level lane as the kernel keeps it: its faces and two-sided faces per ``(destination, side)``,
-    every node's emptiness, own level, witness count and opportunity, the other column where the strand channel is live,
-    the junction flux levels per ``(exon, side)`` in a row store with an index, and the flux witnesses. Built from the
+    """One population's level lane as the kernel keeps it: its faces per ``(destination, side)``, every node's
+    emptiness, own level, witness count and opportunity, the other column where the strand channel is live, the
+    junction flux levels per ``(exon, side)`` in a row store with an index, and the flux witnesses. Built from the
     kernel's ``lanes`` dict (`from_kernel`) or by hand from arrays, and handed back to the pass and the solve as that
     dict (`as_kernel`)."""
 
@@ -183,7 +173,6 @@ class LevelLane:
         own_level: RowTable,
         face,
         *,
-        two_sided=None,
         total=None,
         flux: RowTable | None = None,
         other=None,
@@ -198,9 +187,6 @@ class LevelLane:
         self.total = count if total is None else total
         self.own_level = own_level
         self.face = np.asarray(face, bool).reshape(n, 2)
-        self.two_sided = (
-            np.zeros((n, 2), bool) if two_sided is None else np.asarray(two_sided, bool)
-        )
         self.other = other
         self.flux_witness = RowTable(n, 2) if flux_witness is None else flux_witness
         K = own_level.rows.shape[-1]
@@ -229,7 +215,6 @@ class LevelLane:
             d["empty"],
             RowTable(n, lam.shape[0], rows=d["own_rows"], mask=d["own_mask"]),
             d["face"],
-            two_sided=d["two_sided"],
             total=d["total"],
             other=d["other"],
             flux_witness=RowTable(n, 2, rows=d["witness"], mask=d["witness_mask"]),
@@ -242,7 +227,6 @@ class LevelLane:
         return dict(
             field=LANES.index(self.field),
             face=np.ascontiguousarray(self.face, bool),
-            two_sided=np.ascontiguousarray(self.two_sided, bool),
             empty=np.ascontiguousarray(self.empty, bool),
             own_rows=np.ascontiguousarray(self.own_level.rows, np.float64),
             own_mask=np.ascontiguousarray(self.own_level.mask, bool),
@@ -502,7 +486,9 @@ def capture_sweep_inputs(tmp_path_factory):
 
 def _run(si, policy):
     out = SW.solve_chain(*si["args"], **si["kw"], policy=policy)
-    return {f: np.asarray(getattr(out, f)) for f in ("f_g", "f_pos", "f_neg", "var_gdna")}
+    return {
+        f: np.asarray(getattr(out, f)) for f in ("f_g", "f_pos", "f_neg", "var_gdna", "error_gdna")
+    }
 
 
 def _expected_pairs(si):
@@ -547,10 +533,6 @@ def _pairs(bits, ctx):
     chain's two neighbour arrays."""
     nbr = np.stack((np.asarray(ctx.left, np.int64), np.asarray(ctx.right, np.int64)), axis=1)
     return {(int(nbr[i, sd]), int(i)) for i, sd in zip(*np.nonzero(np.asarray(bits, bool)))}
-
-
-def _two_sided(lane, s, x) -> bool:
-    return bool(lane.two_sided[int(x), side_of(int(s), int(x))])
 
 
 def _prepared(pol, ctx, library=None) -> Prepared:
@@ -599,7 +581,7 @@ def _ctx_of(si) -> BlockContext:
         n_grid=int(kw["n_grid"]),
         logodds_window=float(kw["logodds_window"]),
         strand_live=kw["strand"].live,
-        has_own_composition=np.asarray(cap.tau_lam, np.float64) > OWN_EVIDENCE_EPS,
+        has_own_composition=np.asarray(cap.own_evidence, bool),
     )
 
 
@@ -640,15 +622,17 @@ def _hop(prepared: Prepared, s, i, received=None) -> Received:
 _KEEP = object()
 
 
-def _rule(prepared: Prepared, s, i, *, own=_KEEP, held=None):
+def _rule(prepared: Prepared, s, i, *, own=_KEEP, held=None, claim=_KEEP):
     """The composition rule at the face into ``i`` from ``s``, applied to what ``s`` sends: its own claim (or ``own``, a
     substituted row, or ``None`` for no claim) composed with ``held``, what it holds from its far side (a row, or
-    nothing). One hop of the native pass on a fresh table; returns the row ``i`` receives, max-normalised, or ``None``
-    for no claim."""
+    nothing). ``claim`` substitutes what ``i`` claims itself; with ``None`` the row arrives as sent. One hop of the native
+    pass on a fresh table; returns the row ``i`` receives, max-normalised, or ``None`` for no claim."""
     table = prepared.own
-    kept_mask, kept_row = bool(table.mask[s]), table.rows[s].copy()
+    kept = [(j, bool(table.mask[j]), table.rows[j].copy()) for j in (s, i)]
     if own is not _KEEP:
         table[s] = own
+    if claim is not _KEEP:
+        table[i] = claim
     received = Received.empty(len(table), table.rows.shape[1])
     if held is not None:
         received.composition[s] = held
@@ -656,7 +640,8 @@ def _rule(prepared: Prepared, s, i, *, own=_KEEP, held=None):
     try:
         _hop(prepared, s, i, received)
     finally:
-        table.rows[s], table.mask[s] = kept_row, kept_mask
+        for j, mask, row in kept:
+            table.rows[j], table.mask[j] = row, mask
     return received.composition[int(i)].copy() if received.has_composition[int(i)] else None
 
 
@@ -795,11 +780,9 @@ def _held_rna(held, x, field):
 
 def _with_populated_inside(ctx):
     """The toy's inside pieces are empty (shorter than a fragment: no contained fragment, a contained opportunity below
-    one base), so the level rule serves nothing there. This populates the two inside slots with consistent counts (both
-    strand channels live, so the step's spread is fitted from two pairs) and a contained opportunity that makes each
-    inside twice as dense as what crosses its boundary, for the policy and the independent recompute alike. The no-claim
-    bound binds only when the inside is denser than its boundary's crossing; otherwise the rule rightly says nothing, so
-    the density is set rather than left to the simulated draw."""
+    one base), so no level is priced there. This populates the two inside slots with counts on both strands and a
+    contained opportunity that makes each inside twice as dense as what crosses its boundary, for the policy and the
+    independent recompute alike."""
     is_bnd = np.asarray(ctx.is_boundary, bool)
     is_exon = np.asarray(ctx.is_exon_region, bool)
     left, right = np.asarray(ctx.left, np.int64), np.asarray(ctx.right, np.int64)
@@ -815,9 +798,10 @@ def _with_populated_inside(ctx):
         lo, hi = left[b], right[b]
         if lo < 0 or hi < 0 or not (is_exon[lo] and is_exon[hi]):
             continue
-        _o, i = outside_flank(int(flags[b]), int(lo), int(hi))
-        if i is None:
+        o = outside_flank(int(flags[b]), int(lo), int(hi))
+        if o is None:
             continue
+        i = lo + hi - o
         cnt[i] = next(fills)
         crossing_density = float(np.sum(cnt[b])) / a_g[b]
         a_g[i] = a_r[i] = float(np.sum(cnt[i])) / (2.0 * crossing_density)

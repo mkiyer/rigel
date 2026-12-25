@@ -1,4 +1,4 @@
-// Disjoint sets shared by the locus builder and the MAP curvature blocks.
+// Disjoint sets, for the locus builder.
 #pragma once
 
 #include <cstdint>

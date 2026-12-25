@@ -81,13 +81,13 @@ class LockFit:
     variance: np.ndarray
 
 
-def _departed(plus, count, q: float):
+def departed(plus, count, q: float):
     """One strand's departed reading, its RNA on the plus column at rate ``q``: the log marginal likelihood
     ``log b_s``, the posterior mean of the gDNA share ``f``, and the mean and variance of ``log f``. With
     ``p = f/2 + (1 − f)·q`` uniform on its range, ``p``'s posterior is a ``Beta(u + 1, n − u + 1)`` truncated to
     ``[min(q, ½), max(q, ½)]``, integrated in the log domain so deep strand counts never underflow."""
     a, b = plus + 1.0, count - plus + 1.0
-    nodes = int(CONSTANTS.calibration.departure_quadrature_nodes)
+    nodes = int(CONSTANTS.calibration.beta_quadrature_nodes)
     log_span, mean, log_mean, log_var = beta_interval_moments(a, b, q, 0.5, nodes=nodes)
     log_mass = log_span - np.log(count + 1.0) - np.log(abs(0.5 - q))
     return log_mass, mean, log_mean, log_var
@@ -101,7 +101,7 @@ def _slope(d, eps: float, mult=None) -> float:
         return float((score * mult).sum() if mult is not None else score.sum())
 
 
-def _departure(d, mult=None) -> float:
+def departure(d, mult=None) -> float:
     """ε̂: the root of the log-likelihood's slope on ``(0, 1)``, or the end it rises or falls to."""
     if not _slope(d, float(np.finfo(np.float64).tiny), mult) > 0.0:
         return 0.0
@@ -149,12 +149,12 @@ def fit_lock_departure(plus, minus, kappa: float) -> LockFit:
     mult = mult_int.astype(np.float64)
 
     log_a = binom.logpmf(u_uniq, count, 0.5)
-    log_b_pos, f_pos, l1_pos, v_pos = _departed(u_uniq, count, float(kappa))
-    log_b_neg, f_neg, l1_neg, v_neg = _departed(u_uniq, count, 1.0 - float(kappa))
+    log_b_pos, f_pos, l1_pos, v_pos = departed(u_uniq, count, float(kappa))
+    log_b_neg, f_neg, l1_neg, v_neg = departed(u_uniq, count, 1.0 - float(kappa))
     log_total = np.logaddexp(log_b_pos, log_b_neg)
     # A single fragment has p₊(f) + p₋(f) = 1 identically, so b = a = ½; set d = 0 directly so roundoff cannot nudge it.
     d = np.where(count == 1.0, 0.0, log_total - np.log(2.0) - log_a)
-    eps = _departure(d, mult)
+    eps = departure(d, mult)
     if eps == 0.0:
         return LockFit(0.0, n_objects, 0.0, share, kept, rna_pos, rna_neg, variance)
     with np.errstate(over="ignore"):

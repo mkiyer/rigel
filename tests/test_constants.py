@@ -42,14 +42,9 @@ BROKEN = {
         "min_neighbours": 0,
         "capture_fit_tolerance": 0.0,
         "capture_fit_max_steps": 1,
-        "capture_background_max_log_dispersion": -10.0,
-        "capture_background_scan_step": 0.0,
-        "capture_background_newton_steps": 0,
-        "capture_background_newton_tol": 0.0,
     },
     "calibration": {
         "min_training_regions": 0,
-        "bracket_headroom": 1.0,
         "opportunity_floor": -1.0,
         "mass_floor": -1.0,
         "fraction_tolerance": 1.0,
@@ -58,8 +53,7 @@ BROKEN = {
         "junction_cap_grid_points": 1,
         "background_rate_shape": 0.0,
         "background_fit_tolerance": 1.0,
-        "departure_quadrature_nodes": 0,
-        "departure_log_quantile_below": 0.0,
+        "beta_quadrature_nodes": 0,
         "beta_quadrature_tail_cutoff": 0.0,
         "beta_cutoff_newton_steps": 0,
         "beta_cluster_ratio": 1.0,
@@ -235,3 +229,75 @@ def test_the_gate_tells_a_written_number_from_a_derived_one():
         assert _written_down(ast.parse(text, mode="eval").body), text
     for text in derived:
         assert not _written_down(ast.parse(text, mode="eval").body), text
+
+
+# ── The same gate inside calibration's functions, where a threshold hides from the one above ────────────────────
+
+#: Values with one meaning everywhere: an identity, a sign, a square, a half.
+_STRUCTURAL = {0, 1, 2, 0.5}
+
+#: Every other number written inside a function of ``calibration/``, with what it is. Each is mathematics, a format or
+#: a numerical method's own coefficient. A number that decides what a library is, or how strongly something is
+#: believed, belongs in ``CONSTANTS`` with its reason, not here.
+FUNCTION_NUMBERS = {
+    ("calibrate.py", "_log_summary"): ({100.0}, "a percentage in a log line"),
+    ("capture_eff_length.py", "object_shares"): ({3}, "columns of a table"),
+    ("fl.py", "_factor_hessian"): ({10.0}, "a ridge's decade step"),
+    ("numeric.py", "_unit_leggauss"): ({16}, "a cached rule's size"),
+    ("numeric.py", "_log1p_minus_x"): ({0.25, 0.2, 3.0, 6.0}, "a series' range and coefficients"),
+    ("region_arrays.py", "_mask_from_frame"): ({3}, "columns of a table"),
+    ("shared_length_law.py", "sampling_noise"): ({4.0}, "a variance's algebra"),
+    ("splice_graph.py", "_check_sj_boundaries"): ({4}, "a warning's stack level"),
+    ("splice_graph.py", "partition_hash"): ({8}, "bytes"),
+    ("splice_graph.py", "graph_hash"): ({8}, "bytes"),
+    ("sweep.py", "solve_chain"): ({3, 20}, "columns of a table; a MiB in a log line"),
+    ("track.py", "write_bedgraph"): ({65536}, "lines written at once"),
+}
+
+
+def _function_numbers(tree: ast.Module):
+    """``(function, value)`` for each number written in a function's body or defaults, under its innermost function.
+    An index, an ``axis`` and a format specification are not values."""
+
+    def visit(node, name):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            name = node.name
+        if isinstance(node, ast.Constant):
+            if name and type(node.value) in (int, float) and node.value not in _STRUCTURAL:
+                yield name, node.value
+            return
+        for field, child in ast.iter_fields(node):
+            if (isinstance(node, ast.Subscript) and field == "slice") or field == "format_spec":
+                continue
+            if isinstance(node, ast.keyword) and node.arg in ("axis", "ndmin", "maxsplit"):
+                continue
+            for item in child if isinstance(child, list) else [child]:
+                if isinstance(item, ast.AST):
+                    yield from visit(item, name)
+
+    yield from visit(tree, "")
+
+
+def test_no_unexplained_number_inside_a_calibration_function():
+    """Both ways: a number no entry explains, and an entry the code no longer needs."""
+    found: dict[tuple[str, str], set] = {}
+    root = _SRC / "calibration"
+    for path in sorted(root.rglob("*.py")):
+        for function, value in _function_numbers(ast.parse(path.read_text())):
+            found.setdefault((path.relative_to(root).as_posix(), function), set()).add(value)
+    listed = {key: values for key, (values, _) in FUNCTION_NUMBERS.items()}
+    assert found == listed, (
+        "a number that decides or weighs something belongs in rigel.config.CONSTANTS, documented: "
+        f"new { ({k: v - listed.get(k, set()) for k, v in found.items() if v - listed.get(k, set())}) }, "
+        f"stale { ({k: v - found.get(k, set()) for k, v in listed.items() if v - found.get(k, set())}) }"
+    )
+
+
+def test_the_function_gate_sees_a_buried_threshold():
+    """The gate's own perturbation: the forms a threshold took when it slipped past the module gate."""
+    for text in ("x > 0.05", "np.maximum(3.0, x)", "min(x, 50)", "range(7)"):
+        tree = ast.parse(f"def f(x, i):\n    return {text}")
+        assert len(list(_function_numbers(tree))) == 1, text
+    assert list(_function_numbers(ast.parse("def f(x, size=30.0):\n    return x"))) == [("f", 30.0)]
+    for text in ("x[3]", "x.sum(axis=3)", 'f"{x:.3f}"', "2.0 * x - 1.0"):
+        assert not list(_function_numbers(ast.parse(f"def f(x):\n    return {text}"))), text

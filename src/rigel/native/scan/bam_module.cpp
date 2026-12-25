@@ -51,7 +51,6 @@ constexpr int64_t stride_of() {
 struct HeldBank {
     Array1<int64_t> start, end, align_strand, sj_strand, observed_intron_offsets, observed_introns,
         hypothesis_offsets, hypothesis_sj_strand, hypothesis_intron_offsets, hypothesis_introns;
-    accumulator::OfferedStorage storage;
 
     HeldBank(Array1<int64_t> start, Array1<int64_t> end, Array1<int64_t> align_strand, Array1<int64_t> sj_strand,
              Array1<int64_t> observed_intron_offsets, Array1<int64_t> observed_introns,
@@ -109,7 +108,7 @@ struct HeldBank {
         return {hypothesis_offsets.data()[p], hypothesis_offsets.data()[p + 1]};
     }
 
-    /// Placement `p` offered with hypotheses `[h0, h1)` into caller-owned `out_storage` (thread-safe, GIL-free).
+    /// Placement `p` offered with hypotheses `[h0, h1)`, held in the caller's `out_storage` (thread-safe, GIL-free).
     const accumulator::OfferedFragment& offer(int64_t p, int64_t h0, int64_t h1,
                                               accumulator::OfferedStorage& out_storage) const {
         const accumulator::HeldArrays bank{start.data(),
@@ -125,11 +124,6 @@ struct HeldBank {
                                            nullptr};
         return accumulator::rebuild_offered(bank, static_cast<size_t>(p), static_cast<size_t>(h0),
                                             static_cast<size_t>(h1), out_storage);
-    }
-
-    /// Placement `p` offered with hypotheses `[h0, h1)`; the pointers stay valid until the next call.
-    const accumulator::OfferedFragment& offer(int64_t p, int64_t h0, int64_t h1) {
-        return offer(p, h0, h1, storage);
     }
 };
 
@@ -412,7 +406,7 @@ void bind_deferred_bank(nb::module_& m) {
 }
 
 void bind_scanner(nb::module_& m) {
-    nb::exception<UnpairedRecordError>(m, "UnpairedRecordError", PyExc_ValueError);
+    nb::exception<RecordError>(m, "RecordError", PyExc_ValueError);
     nb::class_<BamScanner>(m, "BamScanner")
         .def(nb::init<const FragmentResolver&, const std::string&, bool, bool, int32_t, int32_t>(), nb::arg("ctx"),
              nb::arg("sj_tag_spec"), nb::arg("skip_duplicates"), nb::arg("include_multimap"),

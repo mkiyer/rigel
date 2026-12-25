@@ -2,15 +2,15 @@
 
 ``em_squarem.h`` accelerates EM iterations along ``state0 + 2·step·r + step²·v``. A feasible step must:
 
-1. Preserve strict support (``e > floor``, not ``>=``) for every locus component ``state2`` keeps live, so the
-   accelerator can never kill a live component to the floor (e.g. MAP ``(.5,.5) -> (.25,.75) -> (.125,.875)``).
+1. Preserve strict support (``e > floor``, not ``>=``) for every locus component ``state2`` keeps live: one the jump
+   would take to the floor is held above it by itself (e.g. MAP ``(.5,.5) -> (.25,.75) -> (.125,.875)``).
 2. Reject any step where ``step`` or ``step²`` overflows, any extrapolated entry (live or dead) is non-finite, or the
    locus sum is non-finite or unnormalisable (including underflow of a live component under MAP renormalisation).
 3. Keep any intergenic slot ``M`` (or ``M / N`` in MAP) finite and in ``[0, ig_upper]``, while allowing a legitimate
    ``M == 0.0`` even under VBEM where locus components keep ``VBEM_SQUAREM_PRIOR_FLOOR``.
 4. Roll back the entire candidate vector to ``state2`` whenever a non-finite entry occurs, rather than zeroing
    individual live entries to the floor.
-5. Keep useful large jumps while preserving exact objective monotonicity (VBEM ELBO / MAP log-posterior) and
+5. Keep useful large jumps while holding each to the objective (VBEM ELBO / MAP log-posterior) and
    using component-wise safe floor projection so a single dying transcript cannot stall a mega-locus.
 """
 
@@ -197,7 +197,7 @@ def test_large_synthetic_locus_dying_transcript_and_ridge_converges_fast_and_thr
 @pytest.mark.parametrize("mode", ["vbem", "map"])
 def test_elbo_safeguard_converges_cleanly_on_grouped_prior_loci(mode):
     """Frozen real loci with strong evidence-proportional grouped RNA priors (locus303, locus751,
-    locus803) converge rapidly under S1 + exact scaled objective safeguard with near-zero rejections."""
+    locus803) converge rapidly under the objective safeguard with near-zero rejections."""
     for loc in ("locus303", "locus751", "locus803"):
         fx = dict(np.load(Path(__file__).parent / "data" / "em_start" / f"g00_ss099_on_{loc}.npz"))
         n_t = int(fx["t_eff_len_em"].size)
@@ -242,11 +242,22 @@ def test_elbo_safeguard_converges_cleanly_on_grouped_prior_loci(mode):
         assert st["em_fixed_point_residual"] < 1e-9
 
 
-def test_roundoff_sized_curvature_cannot_set_unbounded_step():
+def test_the_step_is_the_ratio_of_the_norms_however_large():
+    """A curvature the size of a rounding error proposes a step of 2^51. It is finite and feasible, so it is proposed as
+    it is: whether the jump is kept is the objective's to say, not a cap's."""
     states = np.array([[1.0], [2.0], [np.nextafter(3.0, 2.0)]])
     candidate, step = em_test.extrapolate(*states, vbem=True)
-    assert step == 2048.0
-    assert 1.0 < candidate[0] <= 1.0 + 2 * step
+    assert step == 2.0**51
+    assert np.isfinite(candidate[0]) and candidate[0] > 1.0
+
+
+def test_a_curvature_too_small_to_divide_by_still_gives_a_finite_step():
+    """The square of this curvature underflows to zero, and the ratio of the squared norms would give up on a step the
+    ratio of the norms still finds. That one's own square overflows, so it is shortened until it is feasible."""
+    states = np.array([[1.0, 0.0], [2.0, 0.0], [3.0, 1e-160]])
+    candidate, step = em_test.extrapolate(*states, vbem=False)
+    assert np.isfinite(step) and step > 1.0
+    assert np.all(np.isfinite(candidate))
 
 
 def test_zero_curvature_uses_plain_double_step():
@@ -257,39 +268,33 @@ def test_zero_curvature_uses_plain_double_step():
 
 
 def test_map_geometric_decay_preserves_strict_support():
-    """Successive MAP states (.5,.5) -> (.25,.75) -> (.125,.875) give unconstrained step = 2.0, which lands
-    on (0, 1) and kills live component 0 if equality to the floor is accepted."""
-    s0, r, v, s2 = _rv([0.5, 0.5], [0.25, 0.75], [0.125, 0.875])
-    step_raw = float(-np.dot(r, v) / np.dot(v, v))
-    assert step_raw == pytest.approx(2.0)
-
-    step, backtracks = em_test.backtracked_squarem_step(
-        step_raw, s0, r, v, s2, floor=0.0, normalise=True
+    """MAP states (.5,.5) -> (.25,.75) -> (.125,.875) propose a step of 2, which lands on (0, 1). Component 0 is
+    live, so it is held at half its plain value and the other keeps the whole jump."""
+    candidate, step = em_test.extrapolate(
+        np.array([0.5, 0.5]), np.array([0.25, 0.75]), np.array([0.125, 0.875]), vbem=False
     )
-    assert backtracks == 1
-    assert step == pytest.approx(1.5)
-    e = _extrap(s0, r, v, step)
-    assert np.all(np.isfinite(e))
-    assert np.all(e > 0.0)
-    np.testing.assert_allclose(e, [0.03125, 0.96875])
+    assert step == pytest.approx(2.0)
+    np.testing.assert_allclose(candidate, [1.0 / 17.0, 16.0 / 17.0])
 
 
-def test_vbem_live_component_landing_exactly_on_floor_is_rejected():
-    """A live VBEM component (state2 > floor) landing bit-exactly on VBEM_SQUAREM_PRIOR_FLOOR must backtrack."""
+def test_vbem_live_component_the_jump_takes_to_the_floor_stays_above_it():
+    """Under VBEM the floor is 1e-300, not 0. A component a quarter above it, which the jump would take to it or
+    below, keeps its plain value: half of that would lie under the floor."""
     f = VBEM_FLOOR
-    # Power-of-2 multiples of f avoid rounding: 2f + 2*2*(-0.5f) + 4*(0.25f) = 2f - 2f + f = f exactly,
-    # while s2[0] = 2f - f + 0.25f = 1.25f > f.
-    s0 = np.array([2.0 * f, 10.0], dtype=np.float64)
-    r = np.array([-0.5 * f, 0.0], dtype=np.float64)
-    v = np.array([0.25 * f, 0.0], dtype=np.float64)
-    s2 = np.array([1.25 * f, 10.0], dtype=np.float64)
-    assert _extrap(s0, r, v, 2.0)[0] == f
+    states = np.array([[2.0 * f, 10.0], [1.5 * f, 10.0], [1.25 * f, 10.0]])
+    candidate, step = em_test.extrapolate(*states, vbem=True)
+    assert step == pytest.approx(2.0)
+    assert _extrap(*_rv(*states)[:3], step)[0] <= f
+    np.testing.assert_array_equal(candidate, states[2])
 
-    step, backtracks = em_test.backtracked_squarem_step(2.0, s0, r, v, s2, floor=f)
-    assert backtracks >= 1
-    assert step < 2.0
-    e = _extrap(s0, r, v, step)
-    assert e[0] > f
+
+def test_a_jump_that_leaves_no_live_component_to_move_is_shortened():
+    """Alone in its locus, a component the jump takes to the floor would be all projection, so the step halves."""
+    s0, r, v, s2 = _rv([4.0], [2.0], [1.0])
+    assert _extrap(s0, r, v, 2.0)[0] == 0.0
+    step, backtracks = em_test.propose_squarem_step(2.0, s0, r, v, s2, floor=0.0)
+    assert (step, backtracks) == (1.5, 1)
+    assert _extrap(s0, r, v, step)[0] == pytest.approx(0.25)
 
 
 # ── 2. +inf rejection, step^2 overflow, dead-entry finiteness, and normalisability ──────────────
@@ -302,9 +307,7 @@ def test_step_squared_overflow_to_pos_inf_is_rejected():
     v = np.array([1e-10, 1e-10], dtype=np.float64)
     s2 = np.array([0.5, 0.5], dtype=np.float64)
 
-    step, backtracks = em_test.backtracked_squarem_step(
-        1e200, s0, r, v, s2, floor=0.0, normalise=True
-    )
+    step, backtracks = em_test.propose_squarem_step(1e200, s0, r, v, s2, floor=0.0, normalise=True)
     assert backtracks > 0
     assert math.isfinite(step)
     assert math.isfinite(step * step)
@@ -320,7 +323,7 @@ def test_entry_overflow_with_finite_step_squared_is_rejected():
     v = np.array([1e20, 1e20], dtype=np.float64)
     s2 = np.array([1.0, 1.0], dtype=np.float64)
 
-    step, backtracks = em_test.backtracked_squarem_step(1e150, s0, r, v, s2, floor=VBEM_FLOOR)
+    step, backtracks = em_test.propose_squarem_step(1e150, s0, r, v, s2, floor=VBEM_FLOOR)
     assert backtracks > 0
     e = _extrap(s0, r, v, step)
     assert np.all(np.isfinite(e))
@@ -334,7 +337,7 @@ def test_pos_inf_step_is_rejected_to_plain_double_step():
     v = np.array([1.0, 1.0], dtype=np.float64)
     s2 = np.array([0.5, 0.5], dtype=np.float64)
 
-    step, backtracks = em_test.backtracked_squarem_step(
+    step, backtracks = em_test.propose_squarem_step(
         math.inf, s0, r, v, s2, floor=0.0, normalise=True
     )
     assert step == 1.0
@@ -348,9 +351,7 @@ def test_dead_component_overflowing_to_pos_inf_is_rejected():
     v = np.array([1e20, 0.0], dtype=np.float64)
     s2 = np.array([0.0, 1.0], dtype=np.float64)
 
-    step, backtracks = em_test.backtracked_squarem_step(
-        1e150, s0, r, v, s2, floor=0.0, normalise=True
-    )
+    step, backtracks = em_test.propose_squarem_step(1e150, s0, r, v, s2, floor=0.0, normalise=True)
     assert backtracks > 0
     e = _extrap(s0, r, v, step)
     assert np.all(np.isfinite(e))
@@ -364,9 +365,7 @@ def test_locus_sum_overflow_to_pos_inf_is_rejected():
     s2 = np.array([1.0, 1.0], dtype=np.float64)
 
     # At step=2.0: e = [1e308, 1e308], each finite (< DBL_MAX ~1.797e308), but e.sum() = 2e308 = +inf.
-    step, backtracks = em_test.backtracked_squarem_step(
-        2.0, s0, r, v, s2, floor=0.0, normalise=True
-    )
+    step, backtracks = em_test.propose_squarem_step(2.0, s0, r, v, s2, floor=0.0, normalise=True)
     assert backtracks >= 1
     assert step < 2.0
     e = _extrap(s0, r, v, step)
@@ -382,9 +381,7 @@ def test_map_renormalisation_underflow_killing_live_component_is_rejected():
     e_raw = _extrap(s0, r, v, 1e15)
     assert e_raw[0] * (1.0 / float(e_raw.sum())) == 0.0
 
-    step, backtracks = em_test.backtracked_squarem_step(
-        1e15, s0, r, v, s2, floor=0.0, normalise=True
-    )
+    step, backtracks = em_test.propose_squarem_step(1e15, s0, r, v, s2, floor=0.0, normalise=True)
     assert backtracks >= 1
     e = s2 if step == 1.0 else _extrap(s0, r, v, step)
     normed = e * (1.0 / float(e.sum()))
@@ -398,7 +395,7 @@ def test_intergenic_vbem_exceeding_n_all_is_rejected():
     """In VBEM, the intergenic data count M must stay <= N (ig_upper)."""
     # s0[2]=50, s1[2]=70, s2[2]=95 -> r[2]=20, v[2]=5 -> at step=2.0, e[2] = 50 + 80 + 20 = 150 > 100
     s0, r, v, s2 = _rv([10.0, 10.0, 50.0], [10.0, 10.0, 70.0], [10.0, 10.0, 95.0])
-    step, backtracks = em_test.backtracked_squarem_step(
+    step, backtracks = em_test.propose_squarem_step(
         2.0, s0, r, v, s2, floor=VBEM_FLOOR, ig_idx=2, ig_upper=100.0
     )
     assert backtracks >= 1
@@ -409,7 +406,7 @@ def test_intergenic_vbem_exceeding_n_all_is_rejected():
 def test_intergenic_map_exceeding_one_is_rejected():
     """In MAP, the intergenic fraction M / N must stay <= 1.0."""
     s0, r, v, s2 = _rv([0.5, 0.5, 0.5], [0.5, 0.5, 0.7], [0.5, 0.5, 0.95])
-    step, backtracks = em_test.backtracked_squarem_step(
+    step, backtracks = em_test.propose_squarem_step(
         2.0, s0, r, v, s2, floor=0.0, ig_idx=2, ig_upper=1.0, normalise=True
     )
     assert backtracks >= 1
@@ -421,7 +418,7 @@ def test_intergenic_below_zero_is_rejected_even_when_state2_is_zero():
     """In MAP, state2[ig_idx] == 0.0 must still guard against extrapolating M / N < 0."""
     # s0[2]=0.4, s1[2]=0.2, s2[2]=0.0 -> r[2]=-0.2, v[2]=0.0 -> any step > 1 gives e[2] < 0
     s0, r, v, s2 = _rv([0.5, 0.5, 0.4], [0.5, 0.5, 0.2], [0.5, 0.5, 0.0])
-    step, backtracks = em_test.backtracked_squarem_step(
+    step, backtracks = em_test.propose_squarem_step(
         2.0, s0, r, v, s2, floor=0.0, ig_idx=2, ig_upper=1.0, normalise=True
     )
     assert backtracks >= 1
@@ -432,7 +429,7 @@ def test_intergenic_legitimate_zero_is_accepted_in_vbem_and_map():
     """A legitimate M == 0.0 (all fragments intergenic) is accepted without backtracking in both VBEM and MAP."""
     # VBEM: s0[2]=4, s1[2]=2, s2[2]=1 -> r[2]=-2, v[2]=1 -> at step=2.0, e[2] = 0.0
     s0, r, v, s2 = _rv([10.0, 10.0, 4.0], [10.0, 10.0, 2.0], [10.0, 10.0, 1.0])
-    step_v, bt_v = em_test.backtracked_squarem_step(
+    step_v, bt_v = em_test.propose_squarem_step(
         2.0, s0, r, v, s2, floor=VBEM_FLOOR, ig_idx=2, ig_upper=100.0
     )
     assert bt_v == 0
@@ -441,7 +438,7 @@ def test_intergenic_legitimate_zero_is_accepted_in_vbem_and_map():
 
     # MAP: s0[2]=0.4, s1[2]=0.2, s2[2]=0.1 -> at step=2.0, e[2] = 0.0
     s0m, rm, vm, s2m = _rv([0.5, 0.5, 0.4], [0.5, 0.5, 0.2], [0.5, 0.5, 0.1])
-    step_m, bt_m = em_test.backtracked_squarem_step(
+    step_m, bt_m = em_test.propose_squarem_step(
         2.0, s0m, rm, vm, s2m, floor=0.0, ig_idx=2, ig_upper=1.0, normalise=True
     )
     assert bt_m == 0
@@ -490,9 +487,7 @@ def test_large_feasible_step_is_not_artificially_capped():
     v = np.array([1e-7, -1e-7], dtype=np.float64)
     s2 = s0 + 2.0 * r + v
 
-    step, backtracks = em_test.backtracked_squarem_step(
-        200.0, s0, r, v, s2, floor=0.0, normalise=True
-    )
+    step, backtracks = em_test.propose_squarem_step(200.0, s0, r, v, s2, floor=0.0, normalise=True)
     assert backtracks == 0
     assert step == pytest.approx(200.0)
 
@@ -556,8 +551,7 @@ def test_vbem_preserves_plain_step_support_through_convergence(n, anchors, lengt
     """One ambiguous class with a short third transcript that receives very little warm mass.
 
     A jump that revives it can give it over 97% of the class even at a fixed point.
-    Compare against plain digamma updates from the same seed, including the final
-    fractional assignment, which uses the normalized state itself.
+    Compare against plain digamma updates from the same seed: the counts assigned are the last update's own.
     """
     from scipy.special import digamma, softmax
 
@@ -577,8 +571,7 @@ def test_vbem_preserves_plain_step_support_through_convergence(n, anchors, lengt
             break
     else:
         pytest.fail("ordinary VBEM did not converge")
-    rates = alpha / lengths
-    expected = n * rates / rates.sum()
+    expected = alpha - direct
 
     locus = em_partition(
         offsets=3 * np.arange(n + 1, dtype=np.int64),
@@ -676,42 +669,33 @@ def test_end_to_end_intergenic_locus_converges_cleanly_with_m_near_zero(mode):
 
 @pytest.mark.parametrize("mode", ["map", "vbem"])
 def test_end_to_end_intergenic_locus_exercises_backtracking(mode):
-    """A competing locus with an active intergenic term exercises SQUAREM backtracking cleanly under MAP and VBEM."""
-    n_t = 3
+    """A locus whose gDNA and intergenic term compete with near-tied transcripts: the jumps overshoot, are shortened,
+    and the fit still converges with every fragment kept."""
+    lengths = np.array([1570.0, 126.0, 1346.0])
+    n_t = lengths.size
+    # (units, transcripts, their log-likelihoods, gDNA's, the intergenic term's)
+    rows = [
+        (11, [2], [-0.9], 1.9, -np.inf),
+        (27, [0, 1, 2], [1.1, 0.0, 0.6], 1.1, -0.9),
+        (5, [0, 1, 2], [1.7, 0.0, -1.1], 0.2, -np.inf),
+    ]
     offsets = [0]
     t_idx: list[int] = []
     lls: list[float] = []
-    covs: list[float] = []
-    cols: list[int] = []
-    g_ex: list[int] = []
     g_ll: list[float] = []
     ig_ll: list[float] = []
-    for _ in range(40):
-        t_idx.extend([0, 1, 2])
-        lls.extend([-1.0, -1.0, -1.0])
-        covs.extend([1.0, 20.0, 20.0])
-        cols.extend([0, 0, 0])
-        offsets.append(len(t_idx))
-        g_ex.append(0)
-        g_ll.append(-1.5)
-        ig_ll.append(-1.2)
-    for _ in range(30):
-        t_idx.extend([0])
-        lls.extend([-0.5])
-        covs.extend([1.0])
-        cols.extend([0])
-        offsets.append(len(t_idx))
-        g_ex.append(1)
-        g_ll.append(-np.inf)
-        ig_ll.append(-1.0)
-    n_units = len(g_ex)
+    for n, candidates, log_liks, gdna_log_lik, intergenic_log_lik in rows:
+        for _ in range(n):
+            t_idx.extend(candidates)
+            lls.extend(log_liks)
+            offsets.append(len(t_idx))
+            g_ll.append(gdna_log_lik)
+            ig_ll.append(intergenic_log_lik)
+    n_units = len(g_ll)
 
     est = AbundanceEstimator(
         n_t,
-        geometry=TranscriptGeometry(
-            effective_lengths=np.array([200.0, 2000.0, 5000.0]),
-            effective_lengths_em=np.array([200.0, 2000.0, 5000.0]),
-        ),
+        geometry=TranscriptGeometry(effective_lengths=lengths, effective_lengths_em=lengths),
         em_config=EMConfig(
             mode=mode,
             assignment_mode="fractional",
@@ -726,23 +710,23 @@ def test_end_to_end_intergenic_locus_exercises_backtracking(mode):
                 offsets=np.array(offsets, dtype=np.int64),
                 t_indices=np.array(t_idx, dtype=np.int32),
                 log_liks=np.array(lls, dtype=np.float32),
-                coverage_weights=np.array(covs, dtype=np.float32),
-                count_cols=np.array(cols, dtype=np.uint8),
-                gdna_excluded=np.array(g_ex, dtype=np.uint8),
+                coverage_weights=np.ones(len(t_idx), dtype=np.float32),
+                count_cols=np.zeros(len(t_idx), dtype=np.uint8),
+                gdna_excluded=np.zeros(n_units, dtype=np.uint8),
                 gdna_log_liks=np.array(g_ll, dtype=np.float32),
                 intergenic_log_liks=np.array(ig_ll, dtype=np.float32),
             )
         ],
         [np.arange(n_t, dtype=np.int32)],
-        np.array([2.0]),
-        rna_prior_count=np.array([2.0]),
-        gdna_eff_len=np.array([10000.0]),
+        np.array([1.0]),
+        rna_prior_count=np.array([5.0]),
+        gdna_eff_len=np.array([18791.0]),
         emit_locus_stats=True,
         intergenic_rate=0.05,
     )
     st = est.locus_stats[0]
     assert st["squarem_stop_reason"] == "tolerance"
-    assert st["squarem_step_scale_max"] > 1.0
+    assert st["squarem_backtrack_count"] > 0
     assert st["squarem_nonfinite_count"] == 0
     assert st["squarem_grouped_stabilization_fail_count"] == 0
     assert 0.0 < est.gdna_intergenic_em_count < float(n_units)
@@ -751,8 +735,8 @@ def test_end_to_end_intergenic_locus_exercises_backtracking(mode):
 
 
 def test_elbo_safeguard_exercises_backtracking_on_curved_grouped_prior_loci():
-    """Curved real loci with strong grouped priors (locus751, locus803) trigger the exact
-    objective monotonicity safeguard's step halving while still converging cleanly to <1e-9."""
+    """A curved real locus with a strong grouped prior (locus751) triggers the objective safeguard's step halving;
+    it and locus803, which needs none, converge cleanly to <1e-9."""
     total_bt = 0
     for loc in ("locus751", "locus803"):
         fx = dict(np.load(Path(__file__).parent / "data" / "em_start" / f"g00_ss099_on_{loc}.npz"))
@@ -899,3 +883,132 @@ def test_frozen_locus_751_map_retains_large_bounded_steps():
     assert st["squarem_nonfinite_count"] == 0
     assert st["squarem_grouped_stabilization_fail_count"] == 0
     assert float(est.em_counts.sum() + gdna) == pytest.approx(757.0, abs=1e-6)
+
+
+def test_a_fit_does_not_stop_while_its_last_update_still_moves():
+    """The iterations of a nearly flat locus can land near where they began although the plain update in between moved
+    it by more than the tolerance. The change over an iteration alone would call that converged."""
+    lengths = np.array([289.0, 1541.0, 913.0, 439.0, 988.0, 213.0])
+    rows = [
+        (32, [1, 2, 3], [0.0, 0.0, 0.0], 0.0),
+        (8, [0, 1], [-0.2, -0.09], 0.0),
+        (31, [1, 2, 3, 4, 5], [0.0] * 5, -np.inf),
+        (28, [0, 1, 2, 4], [-0.02, -0.07, 0.16, -0.19], 0.0),
+    ]
+    t_idx = [t for n, ts, _, _ in rows for _ in range(n) for t in ts]
+    sizes = [len(ts) for n, ts, _, _ in rows for _ in range(n)]
+    g_ll = np.array([g for n, _, _, g in rows for _ in range(n)], dtype=np.float32)
+    tolerance = 0.01
+    est = AbundanceEstimator(
+        lengths.size,
+        geometry=TranscriptGeometry(effective_lengths=lengths, effective_lengths_em=lengths),
+        em_config=EMConfig(
+            mode="vbem",
+            assignment_mode="fractional",
+            iterations=21,
+            convergence_delta=tolerance,
+            n_threads=1,
+        ),
+    )
+    est.run_batch_locus_em_partitioned(
+        [
+            em_partition(
+                offsets=np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64),
+                t_indices=np.array(t_idx, dtype=np.int32),
+                log_liks=np.array(
+                    [x for n, _, ls, _ in rows for _ in range(n) for x in ls], dtype=np.float32
+                ),
+                coverage_weights=np.ones(len(t_idx), dtype=np.float32),
+                count_cols=np.zeros(len(t_idx), dtype=np.uint8),
+                gdna_excluded=(~np.isfinite(g_ll)).astype(np.uint8),
+                gdna_log_liks=g_ll,
+                intergenic_log_liks=np.full(len(sizes), -np.inf, dtype=np.float32),
+            )
+        ],
+        [np.arange(lengths.size, dtype=np.int32)],
+        np.array([37.0]),
+        rna_prior_count=np.array([645.0]),
+        gdna_eff_len=np.array([181587.0]),
+        emit_locus_stats=True,
+    )
+    st = est.locus_stats[0]
+    assert st["squarem_final_delta"] < tolerance <= st["squarem_incoming_residual"]
+    assert st["squarem_stop_reason"] == "iteration_limit"
+
+
+def test_the_change_a_rejected_step_reports_is_its_last_plain_step():
+    """A jump that is still refused when it is within the tolerance of the plain double step is given up: the iteration
+    keeps its two plain steps and reports what the second of them changed. Against the first step's input it would
+    report the larger change of both, and the solve would run on past its tolerance; the refused jump's own change is of
+    a state that was not kept. Here the two steps are taken anew from the counts the solve gives one iteration earlier.
+    Thirty fragments with equal scores among eight transcripts refuse a jump at most of these tolerances."""
+    candidates = {
+        (0, 1, 3, 4, 7): 2,
+        (0, 2, 3, 4, 5): 2,
+        (0, 2, 3, 5, 6): 5,
+        (0, 2, 4, 5): 4,
+        (0, 6): 3,
+        (1,): 4,
+        (1, 2, 3, 6, 7): 4,
+        (1, 5, 6): 3,
+        (2, 5, 7): 2,
+        (6,): 1,
+    }
+    units = [list(ids) for ids, count in candidates.items() for _ in range(count)]
+    n_ids, gdna_score, gdna_prior = sum(map(len, units)), -1.0, 5.0
+    scores = np.full((len(units), 9), -np.inf, np.float32)
+    scores[:, 8] = gdna_score
+    for row, ids in zip(scores, units):
+        row[ids] = 0.0
+
+    def solve(iterations: int, tolerance: float) -> tuple[dict, np.ndarray]:
+        """The locus's record, and the counts of the eight transcripts and gDNA."""
+        estimator = AbundanceEstimator(
+            8,
+            em_config=EMConfig(
+                mode="map",
+                assignment_mode="fractional",
+                n_threads=1,
+                # one iteration is three steps
+                iterations=3 * iterations,
+                convergence_delta=tolerance,
+            ),
+        )
+        partition = em_partition(
+            np.cumsum([0, *map(len, units)], dtype=np.int64),
+            np.concatenate(units).astype(np.int32),
+            np.zeros(n_ids, np.float32),
+            np.ones(n_ids, np.float32),
+            np.zeros(n_ids, np.uint8),
+            np.zeros(len(units), np.uint8),
+            np.full(len(units), gdna_score, np.float32),
+            np.full(len(units), -np.inf, np.float32),
+        )
+        estimator.run_batch_locus_em_partitioned(
+            [partition],
+            [np.arange(8, dtype=np.int32)],
+            np.array([gdna_prior]),
+            emit_locus_stats=True,
+        )
+        return estimator.locus_stats[0], np.r_[
+            estimator.em_counts.sum(axis=1), estimator.gdna_em_count
+        ]
+
+    refused = 0
+    for tolerance in np.geomspace(1e-7, 1e-3, 9):
+        before, counts = 0, None
+        for iterations in range(1, solve(1_000, tolerance)[0]["squarem_iterations"] + 1):
+            stats, after = solve(iterations, tolerance)
+            assert stats["squarem_iterations"] == iterations
+            if stats["squarem_rejected_count"] > before:
+                refused += 1
+                once = counts + gdna_prior * (np.arange(9) == 8)
+                once /= once.sum()
+                _, twice = em_test.em_step(
+                    scores, once, np.zeros(9), np.zeros(9), gdna_prior, 0.0, False
+                )
+                change = np.abs(twice - once).sum()
+                assert stats["squarem_incoming_residual"] == pytest.approx(change, rel=1e-6)
+                assert change < stats["squarem_final_delta"]
+            before, counts = stats["squarem_rejected_count"], after
+    assert refused >= 5

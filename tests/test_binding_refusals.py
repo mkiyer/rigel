@@ -14,6 +14,8 @@ from rigel.native import (
     StreamingScorer,
 )
 
+from _resolution_reference import ListResolver
+
 
 def _scorer(n_transcripts: int = 2, **prices) -> NativeFragmentScorer:
     one = np.ones(n_transcripts, np.int32)
@@ -89,7 +91,7 @@ def test_resolver_pre_build_query_blocks_does_not_crash():
     from types import SimpleNamespace
     from rigel._resolve_impl.testing import resolve_fragment
 
-    resolver = FragmentResolver()
+    resolver = ListResolver()
     resolver.set_ref_names(["chr1"])
     resolver.set_metadata(0)
     frag = SimpleNamespace(exons=[("chr1", 100, 150, 1)], introns=[])
@@ -105,7 +107,7 @@ def test_resolver_builders_refuse_malformed_csr_and_rebuild_cleanly():
     from types import SimpleNamespace
     from rigel._resolve_impl.testing import resolve_fragment
 
-    r = FragmentResolver()
+    r = ListResolver()
     r.set_ref_names(["chr1"])
 
     # build_overlap_index refusals
@@ -180,10 +182,12 @@ def test_resolver_builders_refuse_malformed_csr_and_rebuild_cleanly():
         r.build_sj_map(["chr1"], [10], [30], [1], [0], [0, 1], [0], [0], [0], [])  # on either side
     with pytest.raises(TypeError):
         r.build_sj_map(
-            ["chr1"], [10], [30], [1], [0], [0, 1], [0], [0], [-1], [0]
+            ["chr1"], [10], [30], [1], [0], [0, 1], [0], [0], np.array([-1]), [0]
         )  # a uint32's bits
     with pytest.raises(TypeError):
-        r.build_sj_map(["chr1"], [10], [30], [1], [0], [0, 1], [0], [0], [0], [1 << 32])  # no more
+        r.build_sj_map(
+            ["chr1"], [10], [30], [1], [0], [0, 1], [0], [0], [0], np.array([1 << 32])
+        )  # no more
 
     # build_exon_index refusals
     with pytest.raises(ValueError):
@@ -225,7 +229,7 @@ def test_add_nascent_spans_guards_missing_exon_index():
     from types import SimpleNamespace
     from rigel._resolve_impl.testing import resolve_fragment
 
-    r = FragmentResolver()
+    r = ListResolver()
     r.set_ref_names(["chr1"])
     r.set_metadata(3)
     r.build_overlap_index(["chr1"], [0], [100], [0], [0], [0, 1])

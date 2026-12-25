@@ -652,9 +652,9 @@ def _tie_fixture(rna_in_introns: float, rna_in_intergenic: float = 0.0):
     """Four intergenic and four intronic 20-kb regions of pure gDNA at the uniform expectation, and four probed exons:
     the contained pools carry the uniform-frame law ``g`` (mean 150), the two crossing pools a capture-selected law
     (mean 200) at ten times their mass. Every off-target region holds exactly its expected count, so the one-sided rate
-    lands just above it and both purities clip at 1, the exact tie of a near-pure captured library. ``rna_in_introns``
-    adds RNA (mean 120) to the introns per unit of opportunity; enough of it pulls the intronic purity below 1 and
-    resolves the tie. The same amount in both pools (``rna_in_intergenic``, its own RNA law, mean 100) keeps the
+    is the pooled one and both purities are 1, the exact tie of a near-pure captured library. ``rna_in_introns`` adds
+    RNA (mean 120) to the introns per unit of opportunity, which pulls the intronic purity below 1 and resolves the
+    tie. The same amount in both pools (``rna_in_intergenic``, its own RNA law, mean 100) keeps the
     purities tied below 1 with the two pools' shapes apart. Returns ``(payload, opportunity, regions, L)``."""
     from _fl_fixture import regions_of
 
@@ -735,7 +735,7 @@ def test_the_uniform_law_is_continuous_through_a_purity_tie():
     from rigel.calibration.fl import contained_purities, build_fl_models
 
     means, seps = [], []
-    for rna in (0.0005, 0.001):
+    for rna in (0.0, 0.0005):
         payload, opp, regions, L = _tie_fixture(rna)
         _rate, (a0, a1), _n = contained_purities(payload, regions)
         seps.append(a0 - a1)

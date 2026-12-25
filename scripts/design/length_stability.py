@@ -57,8 +57,6 @@ def movement(delta, labels):
 
 
 def _status(profile):
-    if profile["squarem_stop_reason"] == "not_run":
-        return profile["map_stop_reason"], profile["map_iterations"]
     return profile["squarem_stop_reason"], profile["squarem_iterations"]
 
 
@@ -93,7 +91,6 @@ def _grid(
     *args,
     gdna_eff_len,
     intergenic_rate,
-    consume_coverage,
     **options,
 ):
     tx = index.t_df
@@ -122,7 +119,6 @@ def _grid(
             *args,
             gdna_eff_len=_scaled(gdna_eff_len, t),
             intergenic_rate=float(_scaled(intergenic_rate, t, rate=True)),
-            consume_coverage=consume_coverage and t == FACTORS[-1],
             **options,
         )
         profile = fit.locus_stats

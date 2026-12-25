@@ -1,4 +1,4 @@
-"""Load the report substrate from a ``rigel quant`` output directory written by this version of rigel.
+"""Load the report substrate from a ``rigel quant`` output directory of this version's summary schema.
 
 The substrate is ``summary.json``, read and checked eagerly, and the feather tables the report draws
 (:data:`REPORT_TABLES`), read lazily on first access; each is required. The report reads the summary only through
@@ -153,9 +153,9 @@ class ReportSubstrate:
 
 
 def load_substrate(output_dir: str | Path) -> ReportSubstrate:
-    """Load the report substrate from a ``rigel quant`` output directory written by this version of rigel: its
-    ``summary.json``, at this version's schema with every key the report reads, and every table it draws, read
-    together under a shared lock on *output_dir* so the snapshot always comes from one complete generation.
+    """Load the report substrate from a ``rigel quant`` output directory: its ``summary.json``, at this version's schema
+    with every key the report reads, and every table it draws, read together under a shared lock on *output_dir* so the
+    snapshot always comes from one complete generation.
 
     Raises
     ------

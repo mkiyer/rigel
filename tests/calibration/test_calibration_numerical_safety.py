@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from rigel._solve_impl import POLICY_SILENT, solve_blocks
-from rigel._solve_impl.testing import row_precision, trigamma
+from rigel._solve_impl.testing import trigamma
 from rigel.calibration.capture_efficiency import effective_counts, fit_capture_reading
 from rigel.calibration.effective_length import (
     UNBOUNDED_REACH,
@@ -17,62 +17,15 @@ from rigel.calibration.effective_length import (
     crossing_eff_length,
 )
 from rigel.calibration.gdna_density import BackgroundLaw, background_law, log_negbinom
-from rigel.calibration.intron_departure import (
-    _background_quantiles,
-    _log_truncated_quantiles,
-    departure_evidence,
-    fit_departure_prior,
-)
-from rigel.calibration.numeric import beta_interval_moments, log_beta_span
+from rigel.calibration.intron_departure import fit_departure_prior
+from rigel.calibration.numeric import beta_interval_moments
 from rigel.calibration.shared_length_law import capture_mixture
 from rigel.calibration.signature import BIT_EXON_POS
 
 
 # ---------------------------------------------------------------------------
-# 1. intron_departure: the truncated background's underflow and the mode's clamp
+# 1. intron_departure: the mode's clamp
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("size", [np.inf, 1e6, 1e3])
-def test_background_quantiles_stay_in_range_when_the_truncated_mass_underflows(size):
-    """At mu = 2000 and count = 10, P(X <= 10) underflows: SciPy's quantile function returns -1 there."""
-    mu = np.array([2000.0, 5000.0, 2.0])
-    count = np.array([10.0, 10.0, 5.0])
-    q = _background_quantiles(mu, size, count, 16)
-    assert np.all(np.isfinite(q)) and np.all(q >= 0.0) and np.all(q <= count[:, None])
-    # deep in the left tail the truncated law piles up at the count itself
-    assert q[0].mean() >= 8.0 and q[1].mean() >= 8.0
-
-
-def test_log_quantiles_agree_with_scipy_above_the_switch():
-    """Above the switch both readings give the same quantiles, so moving it moves nothing."""
-    u = (np.arange(64) + 0.5) / 64
-    for mu, size, count in ((600.0, np.inf, 100), (900.0, 50.0, 40), (30.0, 5.0, 12)):
-        q = _background_quantiles(np.array([mu]), size, np.array([float(count)]), 64)[0]
-        np.testing.assert_array_equal(q, _log_truncated_quantiles(mu, size, count, u))
-
-
-def test_intron_departure_pure_gdna_in_deep_left_tail_is_not_infinite_departure():
-    """A 50/50 pure-gDNA intron at mu = 2000, count = 10 must have finite log_a and not read as +inf departure."""
-    law = BackgroundLaw(
-        log_rate=float(np.log(2.0)),
-        size=np.inf,
-        n_objects=100,
-        total_exposure=100_000.0,
-        departure=0.05,
-        pooled_rate=2.0,
-        kept=100.0,
-    )
-    log_a, log_b = departure_evidence(
-        sense=np.array([5.0]),
-        antisense=np.array([5.0]),
-        exposure=np.array([1000.0]),  # mu = 2000 >> count = 10 -> cdf(10) == 0.0
-        law=law,
-        kappa=0.99,
-    )
-    assert np.isfinite(log_a[0]) and np.isfinite(log_b[0])
-    # At f = 1 (pure gDNA), 5/10 antisense is right at the binomial mode p = 0.5, so background beats uniform f
-    assert log_a[0] > log_b[0]
 
 
 def test_departure_mode_never_rounds_to_one():
@@ -93,6 +46,7 @@ def test_departure_mode_never_rounds_to_one():
         law=law,
         kappa=0.999,
         prior_mode=1.0 - 2.0**-50,
+        lam=np.linspace(-10.0, 10.0, 101),
     )
     assert 0.0 < fit.departure < 1.0
 
@@ -106,7 +60,6 @@ def _minimal_solve_blocks_args(n: int = 4, K: int = 9):
     z_bool = np.zeros(n, dtype=bool)
     z_i64 = np.full(n, -1, dtype=np.int64)
     z_u16 = np.zeros(n, dtype=np.uint16)
-    z_f64 = np.zeros(n, dtype=np.float64)
     z_mat = np.zeros((n, 2), dtype=np.float64)
     lam = np.linspace(-4.0, 4.0, K)
     blocks = np.array([[0, n, n]], dtype=np.int64)
@@ -130,12 +83,8 @@ def _minimal_solve_blocks_args(n: int = 4, K: int = 9):
         route_rate_hi=z_mat.copy(),
         eff_gdna=np.ones(n, dtype=np.float64),
         eff_rna=np.ones(n, dtype=np.float64),
-        belief_fpos=np.full(n, 0.5, dtype=np.float64),
-        belief_fneg=z_f64.copy(),
-        belief_fg=np.full(n, 0.5, dtype=np.float64),
         blocks=blocks,
         kappa=0.95,
-        disc=0.9,
         lam=lam,
         n_tilt=8,
         policy=POLICY_SILENT,
@@ -148,6 +97,7 @@ def _minimal_solve_blocks_args(n: int = 4, K: int = 9):
         out_fneg=np.zeros(n, dtype=np.float64),
         out_fg=np.zeros(n, dtype=np.float64),
         out_var=np.zeros(n, dtype=np.float64),
+        out_error=np.zeros(n, dtype=np.float64),
         out_has_composition=np.zeros(n, dtype=bool),
         atom=None,
         out_atom=None,
@@ -168,9 +118,9 @@ def test_solve_blocks_refuses_nonfinite_or_negative_rho(rho_gdna, rho_rna):
         solve_blocks(**args)
 
 
-def test_solve_blocks_refuses_aliased_belief_and_output_arrays():
+def test_solve_blocks_refuses_aliased_input_and_output_arrays():
     args = _minimal_solve_blocks_args()
-    args["out_fg"] = args["belief_fg"]
+    args["out_fg"] = args["eff_gdna"]
     with pytest.raises(ValueError, match="overlaps"):
         solve_blocks(**args)
 
@@ -196,32 +146,17 @@ def test_trigamma_returns_instead_of_looping_at_nonpositive_x():
     assert trigamma(1.0) == pytest.approx(np.pi**2 / 6.0, rel=1e-12)
 
 
-def test_row_precision_of_a_narrow_row_near_the_lattice_edge():
-    """On the production lattice a row 0.026 wide at 9.38: the one-pass variance cancelled to 2.7 % off."""
-    lam = np.linspace(-10.0, 10.0, 101)
-    row = -0.5 * ((lam - 9.3825) / 0.0263) ** 2
-    w = [math.exp(r - row.max()) for r in row]
-    z = math.fsum(w)
-    mean = math.fsum(wk * x for wk, x in zip(w, lam, strict=True)) / z
-    var = math.fsum(wk * (x - mean) ** 2 for wk, x in zip(w, lam, strict=True)) / z
-    assert row_precision(row, lam) == pytest.approx(1.0 / var, rel=1e-12)
-
-
 # ---------------------------------------------------------------------------
 # 4. Python numerical primitives, effective lengths and capture
 # ---------------------------------------------------------------------------
 
 
-def test_beta_helpers_refuse_infinite_shapes_and_nan_bounds_but_take_infinite_bounds():
-    with pytest.raises(ValueError, match="finite a >= 1"):
-        log_beta_span(np.inf, 2.0, 0.1, 0.9)
-    with pytest.raises(ValueError, match="not NaN"):
-        log_beta_span(2.0, 2.0, np.nan, 0.9)
+def test_beta_moments_refuse_infinite_shapes_and_ends_that_are_no_probability():
     with pytest.raises(ValueError, match="finite a >= 1"):
         beta_interval_moments([np.inf], [2.0], 0.1, 0.9)
-    # an infinite bound is the edge of the support
-    assert log_beta_span(2.0, 2.0, -np.inf, 0.5) == log_beta_span(2.0, 2.0, 0.0, 0.5)
-    assert log_beta_span(2.0, 2.0, 0.5, np.inf) == log_beta_span(2.0, 2.0, 0.5, 1.0)
+    for end in (np.nan, np.inf, -0.1):
+        with pytest.raises(ValueError, match=r"must lie in \[0, 1\]"):
+            beta_interval_moments([2.0], [2.0], end, 0.9)
 
 
 def test_log_negbinom_matches_gammaln_definition_at_large_n():
@@ -310,9 +245,25 @@ def test_capture_reader_sanitizes_negative_and_nonfinite_inputs():
             np.array([10.0, np.inf]),
             np.array([1.0, -1.0]),
             np.array([0.0, np.inf]),
+            strands=(
+                np.array([1.0, 0.0, 900.0, 5.0, 5.0, 50.0, 1.0, 0.0]),
+                np.array([0.0, 900.0, 0.0, 5.0, 5.0, 50.0, 0.0, 1.0]),
+                np.ones(8, dtype=bool),
+                np.zeros(8, dtype=bool),
+                0.99,
+                0.0,
+            ),
             # three regions on one reference hold the two boundaries; the rest stand alone
             ref_id=np.array([0, 0, 0, 1, 2, 3], dtype=np.int32),
+            start=np.array([0, 100, 200, 0, 0, 0]),
+            end=np.array([100, 200, 300, 100, 100, 100]),
+            gdna_fl_pmf=np.array([0.0, 0.0, 1.0]),
             boundary_conserved_share=np.array([10.0, 10.0]),
+            rna_region=np.array([1.0, np.nan, np.inf, -10.0, 1.0, 100.0]),
+            rna_boundary=np.array([-1.0, np.nan]),
+            rna_junction=np.array([np.inf]),
+            junctions=(np.array([0]), np.array([2])),
+            background=background_law(np.array([1.0]), np.array([100.0]), 0.01),
         )
     assert np.all(np.isfinite(reading.efficiency_region)) and np.all(reading.efficiency_region > 0)
     assert np.all(np.isfinite(reading.efficiency_boundary)) and np.all(

@@ -35,12 +35,9 @@ _PROFILE_EXECUTION = {
     "build_ec_us",
     "warm_start_us",
     "squarem_us",
-    "map_us",
     "assign_us",
     "total_us",
     "estep_threads_used",
-    "map_threads_used",
-    "assignment_threads_used",
     "is_mega_locus",
 }
 
@@ -120,14 +117,8 @@ def _load(
         raise ValueError("Run both quantifications with --emit-locus-stats to check profiles")
     if args["emit_locus_stats"] and len(loci):
         path = directory / "locus_stats.feather"
-        fields = ["squarem_stop_reason"]
-        if "map_stops" in summary:
-            fields.append("map_stop_reason")
-        stats = _table(path, "locus_idx", fields, read_all=check_profile)
-        # The fallback really ran SQUAREM. Use its stop reason there.
+        stats = _table(path, "locus_idx", ["squarem_stop_reason"], read_all=check_profile)
         stopped = stats["squarem_stop_reason"]
-        if "map_stop_reason" in stats:
-            stopped = stopped.mask(stopped.eq("not_run"), stats["map_stop_reason"])
         if not stats.index.equals(loci.index):
             raise ValueError("Locus statistics do not cover the fitted loci")
         tables["stats"] = stopped.to_frame("stop")

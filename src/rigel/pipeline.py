@@ -37,7 +37,7 @@ from .frag_length_model import FragmentLengthModel
 from .index import TranscriptIndex
 from .native import EM_WINNER_GDNA, EM_WINNER_INTERGENIC
 from .native import BamScanner as _NativeBamScanner
-from .native import UnpairedRecordError
+from .native import RecordError
 from .rna_controls import RNAOnlyControls
 from .routing import FragmentRouter
 from .scoring import build_scorer, sequence_is_priced, sequence_log_penalties
@@ -210,7 +210,8 @@ def _log_hit_verdicts(stats: PipelineStats) -> None:
 
 def check_scan_accounting(stats: PipelineStats) -> None:
     """Every read pair has one outcome and every record one status, so the scan's counts reconcile by construction; a
-    difference is a defect in the scan, and the run stops rather than report counts that do not add up."""
+    difference is a defect in the scan, and the run stops rather than report counts that do not add up. The counts are
+    logged, as a warning where no read pair was placed."""
     withheld = (
         stats.n_withheld_unpaired
         + stats.n_withheld_unannotated_splice
@@ -248,7 +249,8 @@ def check_scan_accounting(stats: PipelineStats) -> None:
     ]
     if broken:
         raise RuntimeError(f"The scan's counts do not reconcile: {'; '.join(broken)}.")
-    logger.info(
+    logger.log(
+        logging.INFO if placed else logging.WARNING,
         "[SCAN] %s read pairs: %s placed (%s unique, %s multimapping), %s withheld, %s excluded (every record "
         "unmapped, QC-failed or a duplicate)%s",
         f"{stats.n_read_pairs:,}",
@@ -276,7 +278,7 @@ def _apply_scan_stats(stats: PipelineStats, stats_dict: dict) -> None:
 
 
 def warn_if_calibration_strand_unidentifiable(strand_models: StrandModels) -> None:
-    """Warn when calibration's strand decision (`strand_balance.strand_discriminability` on the sense fraction
+    """Warn when calibration's strand decision (`strand_balance.strand_is_live` on the sense fraction
     `strand_balance.fit_strand_balance` fits) reads the library as unstranded. Silent with no spliced observation,
     which is warned about where it is counted."""
     from .calibration.strand_balance import fit_strand_balance
@@ -449,7 +451,7 @@ def _scan(
             n_decomp_threads=n_bgzf,
             qname_batch_size=scan.read_name_batch_size,
         )
-    except UnpairedRecordError as exc:
+    except RecordError as exc:
         raise BamInputError(f"{bam_path}: {exc}") from exc
 
     stats = PipelineStats()
@@ -519,7 +521,7 @@ def _strand_models(strand_observations: dict, stats: PipelineStats) -> StrandMod
     """The strand models, built once; the spliced 2×2 is the marginal of the per-sj strand table. One strand-qualified
     fragment credits one sj, so the 2×2 is exactly the table's marginal and both halves of the RNA strand
     Beta-Binomial are fitted on one population. The C++ counts the fragments independently of the table, so this is a
-    real cross-check."""
+    real cross-check. Warns of thin evidence, except where no fragment was placed and the scan has said so."""
     strand_models = StrandModels.from_scan(strand_observations)
     n_credited = strand_models.sj_table.n_observations
     if n_credited != stats.n_strand_trained:
@@ -528,6 +530,8 @@ def _strand_models(strand_observations: dict, stats: PipelineStats) -> StrandMod
             f"qualified {stats.n_strand_trained:,} fragments; one qualified fragment must "
             "credit exactly one sj."
         )
+    if stats.n_fragments:
+        strand_models.warn_if_underpowered()
     return strand_models
 
 
@@ -772,14 +776,10 @@ def score_fragments(
     place_efficiencies,
     *,
     controls: RNAOnlyControls | None = None,
-    pack_coverage: bool = False,
-    pack_likelihoods: bool = False,
 ) -> "ScoredFragments":
     """Build the scorer and route the buffer.
 
     Price each hit at the mismatch rate measured on unique unspliced hits.
-    Return dense columns by default. A caller proceeding to partition_and_free
-    can keep likelihoods packed through assignment and coverage through the initial vote.
     """
     mismatch_log_penalty, clip_log_penalty = sequence_log_penalties(stats.mismatch_rate)
     scorer = build_scorer(
@@ -806,8 +806,6 @@ def score_fragments(
         log_every,
         n_threads=estimator.em_config.n_threads,
         controls=controls,
-        pack_coverage=pack_coverage,
-        pack_likelihoods=pack_likelihoods,
     )
 
 
@@ -926,11 +924,10 @@ def run_locus_em_partitioned(
     intergenic_rate: float = 0.0,
     annotations: "AnnotationTable | None" = None,
     emit_locus_stats: bool = False,
-    consume_coverage: bool = False,
 ) -> None:
     """Run the per-locus batch EM and record lean per-locus results.
 
-    Hands every ``LocusPartition`` to the native EM, which reads each array by its name, and runs the whole batch in
+    Hands every locus's inputs to the native EM, which reads each array by its name, and runs the whole batch in
     one ``run_batch_locus_em_partitioned`` call (the solver runs its own threads), and appends a per-locus dict to
     ``estimator.locus_results`` for ``get_loci_df``. Calibration enters as its per-locus gDNA count, which
     :func:`em_pseudocounts` reads against its count of every fragment it deposited on the locus. The loci table's
@@ -941,15 +938,7 @@ def run_locus_em_partitioned(
 
     parts = [partitions[loc.multi_locus_id] for loc in multi_loci]
     ids = [loc.multi_locus_id for loc in multi_loci]
-    n_gdna_eligible = np.array(
-        [
-            p.n_gdna_eligible
-            if hasattr(p, "n_gdna_eligible")
-            else np.count_nonzero((p.gdna_excluded == 0) & np.isfinite(p.gdna_log_liks))
-            for p in parts
-        ],
-        dtype=np.float64,
-    )
+    n_gdna_eligible = np.array([p.n_gdna_eligible for p in parts], dtype=np.float64)
     gdna_prior, rna_prior = em_pseudocounts(
         np.asarray(gdna_count, dtype=np.float64)[ids],
         np.asarray(fragment_count, dtype=np.float64)[ids],
@@ -967,15 +956,11 @@ def run_locus_em_partitioned(
         intergenic_rate=intergenic_rate,
         emit_locus_stats=emit_locus_stats,
         emit_assignments=annotations is not None,
-        consume_coverage=consume_coverage,
     )
     total_gdna_em, rna_arr, gdna_arr = em_result[0], em_result[1], em_result[2]
     if annotations is not None:
         populate_em_annotations(parts, em_result[3], em_result[4], em_result[5], annotations, index)
-    n_em_fragments = [
-        getattr(partitions[loc.multi_locus_id], "n_units", len(loc.unit_indices))
-        for loc in multi_loci
-    ]
+    n_em_fragments = [part.n_units for part in parts]
     _record_locus_results(
         estimator,
         multi_loci,
@@ -1069,12 +1054,7 @@ def quant_from_buffer(
     """
     from . import locus_partition as _lp
     from .calibration.capture_eff_length import place_efficiencies
-    from .calibration.priors import (
-        apply_local_gdna_density,
-        assemble_priors,
-        intergenic_gdna_rate,
-        locus_strand_blocks,
-    )
+    from .calibration.priors import assemble_priors, intergenic_gdna_rate
     from .locus import build_multi_loci
 
     # The scorer's two tables: one shared law unless the data show a difference capture cannot make. The
@@ -1102,8 +1082,6 @@ def quant_from_buffer(
         # each multimapper's place weighs its candidates by its capture, a junction's at the lengths' own cap
         place_efficiencies(calibration, region_arrays, index, junction_cap, junctions=junctions),
         controls=controls,
-        pack_coverage=True,
-        pack_likelihoods=True,
     )
 
     multi_loci = build_multi_loci(em_data, index)
@@ -1113,26 +1091,15 @@ def quant_from_buffer(
         return estimator
 
     # Global frag_ids are needed only for build_multi_loci's BAM-order sort unless annotating;
-    # free them before scatter so neither global nor per-locus copies stay live.
+    # free them before the loci take their inputs, so no copy stays live.
     if annotations is None:
         em_data.frag_ids = None
 
-    sj_strand = junctions.strand if junctions is not None else None
-    priors = assemble_priors(
-        calibration,
-        region_arrays,
-        multi_loci,
-        strand_blocks=locus_strand_blocks(multi_loci, index),
-        sj_strand=sj_strand,
-    )
-    apply_local_gdna_density(calibration, region_arrays, multi_loci, em_data, index)
-    if controls is None and _lp.partition_and_free is _lp._DEFAULT_PARTITION_AND_FREE:
-        partitions = _lp.view_and_free(em_data, multi_loci)
-    else:
-        partitions = _lp.partition_and_free(em_data, multi_loci, n_threads=em_config.n_threads)
-        if controls is not None:
-            controls.exclude_gdna(multi_loci, partitions)
-    # Scatter has consumed every locus's global unit_indices; drop them before peak EM memory.
+    priors = assemble_priors(calibration, region_arrays, multi_loci)
+    if controls is not None:
+        controls.exclude_gdna(multi_loci, em_data)
+    partitions = _lp.view_and_free(em_data, multi_loci)
+    # The loci's inputs hold what they need of unit_indices; drop these references before peak EM memory.
     empty_units = np.empty(0, dtype=np.int32)
     multi_loci = [replace(loc, unit_indices=empty_units) for loc in multi_loci]
     run_locus_em_partitioned(
@@ -1146,7 +1113,6 @@ def quant_from_buffer(
         intergenic_rate=intergenic_gdna_rate(calibration, region_arrays),
         annotations=annotations,
         emit_locus_stats=emit_locus_stats,
-        consume_coverage=True,
     )
     del partitions
     return estimator

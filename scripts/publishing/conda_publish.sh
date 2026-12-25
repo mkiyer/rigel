@@ -97,7 +97,10 @@ echo ""
 echo "Uploading to anaconda.org/${ANACONDA_USER}…"
 echo "────────────────────────────────────────────"
 
-anaconda upload --user "$ANACONDA_USER" "$PKG_PATH"
+if ! anaconda upload --user "$ANACONDA_USER" "$PKG_PATH"; then
+    trap - EXIT
+    die "The upload failed. The built package is kept: $PKG_PATH"
+fi
 info "Uploaded"
 
 cat <<EOF

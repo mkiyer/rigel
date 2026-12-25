@@ -26,7 +26,6 @@ __all__ = [
     "REGION",
     "LocusBlock",
     "RegionChain",
-    "RegionDeconv",
     "build_region_chain",
     "locus_blocks",
     "on_object_axis",
@@ -68,34 +67,6 @@ def on_object_axis(
     out = np.full(int(n), float(fill), dtype=np.float64)
     out[np.asarray(chain.obj_idx, dtype=np.int64)[at]] = np.asarray(values, dtype=np.float64)[at]
     return out
-
-
-# ──────────────────────────────────────────────────────────────────────────────────────────────────────
-# One slot's deconvolution result. It lives in the bottom layer because layers 3 and 6 both use it.
-# ──────────────────────────────────────────────────────────────────────────────────────────────────────
-
-
-@dataclass(frozen=True, slots=True)
-class RegionDeconv:
-    """Per-slot deconvolution result, with two uses and hence optional fields.
-
-    * The per-slot solve (``simplex_logodds.solve_regions_logodds``) returns the fractions and ``gdna_frac_var``
-      but no mass, since mass is per face and the solve is face-invariant.
-    * The chain projection (``sweep.chain_region_deconv`` / ``chain_boundary_deconv``) returns the masses and
-      fractions ``CalibrationResult`` publishes, but no variance.
-    """
-
-    gdna_frac: np.ndarray  # float64[K] — the gDNA composition (face-invariant; mass = frac·M_face)
-    # per-strand RNA fractions of the unspliced mass, so f_pos + f_neg + gdna_frac = 1
-    rna_pos_frac: "np.ndarray | None" = None  # float64[K] — f_pos
-    rna_neg_frac: "np.ndarray | None" = None  # float64[K] — f_neg
-    # the projection's masses; None on the per-slot solve. The library density and the capture efficiencies read the
-    # gDNA one.
-    gdna_mass: "np.ndarray | None" = None  # float64[K]
-    rna_mass: "np.ndarray | None" = None  # float64[K]  (= (1−gdna_frac)·M_unspliced + spliced mass)
-    # Var(log f_g), not Var(f_g), so not bounded by ¼; set by the per-slot solve (the sweep's final solve overwrites
-    # it at every solvable slot before anything reads it), None on the projections
-    gdna_frac_var: "np.ndarray | None" = None  # float64[K]
 
 
 def build_region_chain(

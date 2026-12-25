@@ -49,6 +49,14 @@ struct WarmOp {
     double val;
 };
 
+// A product rounded to a double before it is added to anything. Where the compiler fuses a product into a sum (AArch64,
+// a native x86 build), a vote added at once would otherwise keep digits that one waiting in a WarmOp has lost, and the
+// answer would depend on the thread count.
+inline double rounded(double product) noexcept {
+    volatile double stored = product;
+    return stored;
+}
+
 inline bool same_unit_comp_set(const LocusRows& rows, int64_t u1, int64_t u2) noexcept {
     const PartitionView& pv = rows.partition();
     const LocusSubProblem& sub = rows.sub();
@@ -70,7 +78,6 @@ inline void build_ec_slice(const LocusRows& rows, int64_t lo, int64_t hi, int ig
     const PartitionView& pv = rows.partition();
     const LocusSubProblem& sub = rows.sub();
     const int32_t* lmap = rows.local_map().data();
-    const auto* cw_packed = pv.coverage_wts.packed;
 
     std::vector<int32_t> key;
     std::vector<float> ll;
@@ -132,7 +139,7 @@ inline void build_ec_slice(const LocusRows& rows, int64_t lo, int64_t hi, int ig
         auto& ec = result.back();
         ll.resize(static_cast<size_t>(k));
         {
-            auto likelihood = pv.log_liks.reader(static_cast<size_t>(p_start));
+            auto likelihood = pv.log_liks->reader(static_cast<size_t>(p_start));
             int pos = 0;
             for (int j = 0; j < n_tx; ++j) ll[static_cast<size_t>(pos++)] = likelihood.next();
             if (terms.gdna) ll[static_cast<size_t>(pos++)] = pv.gdna_log_liks[gu];
@@ -153,8 +160,7 @@ inline void build_ec_slice(const LocusRows& rows, int64_t lo, int64_t hi, int ig
         if (k_non_ig == 0) continue;
 
         const bool cov_ones = (n_tx == 0) ||
-                              (cw_packed && cw_packed->all_ones(static_cast<size_t>(p_start),
-                                                                static_cast<size_t>(n_tx)));
+                              pv.coverage_wts->all_ones(static_cast<size_t>(p_start), static_cast<size_t>(n_tx));
         if (cov_ones) {
             const double scale = 1.0 / static_cast<double>(k_non_ig);
             if (direct_warm) {
@@ -168,7 +174,7 @@ inline void build_ec_slice(const LocusRows& rows, int64_t lo, int64_t hi, int ig
             }
         } else {
             cov.resize(static_cast<size_t>(k_non_ig));
-            auto coverage = pv.coverage_wts.reader(static_cast<size_t>(p_start));
+            auto coverage = pv.coverage_wts->reader(static_cast<size_t>(p_start));
             double total = 0.0;
             const int n_read = std::min(n_tx, k_non_ig);
             for (int j = 0; j < n_read; ++j) {
@@ -185,7 +191,7 @@ inline void build_ec_slice(const LocusRows& rows, int64_t lo, int64_t hi, int ig
                 if (direct_warm) {
                     double* w = direct_warm->data();
                     for (int j = 0; j < k_non_ig; ++j)
-                        w[static_cast<size_t>(cidx[j])] += cov[static_cast<size_t>(j)] * scale;
+                        w[static_cast<size_t>(cidx[j])] += rounded(cov[static_cast<size_t>(j)] * scale);
                 } else {
                     flush_uniform();
                     for (int j = 0; j < k_non_ig; ++j) {
@@ -218,7 +224,6 @@ inline std::vector<EmEquivClass> build_equiv_classes(const LocusRows& rows, int 
     const size_t P = static_cast<size_t>(n_threads);
     struct Slice { int64_t lo, hi; };
     std::vector<Slice> slices;
-    constexpr int64_t TARGET_SLICE = 16384;
     int64_t cur_lo = -1, cur_hi = -1;
     auto flush_cur = [&]() {
         if (cur_lo >= 0) {
@@ -229,11 +234,11 @@ inline std::vector<EmEquivClass> build_equiv_classes(const LocusRows& rows, int 
     for (const auto& [start, count] : buckets) {
         const int64_t b_lo = static_cast<int64_t>(start);
         const int64_t b_hi = b_lo + static_cast<int64_t>(count);
-        if (static_cast<int64_t>(count) <= TARGET_SLICE) {
+        if (static_cast<int64_t>(count) <= ROWS_PER_TASK) {
             if (cur_lo < 0) {
                 cur_lo = b_lo;
                 cur_hi = b_hi;
-            } else if (cur_hi == b_lo && (b_hi - cur_lo) <= TARGET_SLICE) {
+            } else if (cur_hi == b_lo && (b_hi - cur_lo) <= ROWS_PER_TASK) {
                 cur_hi = b_hi;
             } else {
                 flush_cur();
@@ -245,7 +250,7 @@ inline std::vector<EmEquivClass> build_equiv_classes(const LocusRows& rows, int 
         flush_cur();
         int64_t pos = b_lo;
         while (pos < b_hi) {
-            int64_t next = std::min(b_hi, pos + TARGET_SLICE);
+            int64_t next = std::min(b_hi, pos + ROWS_PER_TASK);
             while (next < b_hi && detail::same_unit_comp_set(rows, next - 1, next)) ++next;
             slices.push_back({pos, next});
             pos = next;
@@ -253,14 +258,13 @@ inline std::vector<EmEquivClass> build_equiv_classes(const LocusRows& rows, int 
     }
     flush_cur();
 
-    // Process consecutive slices in waves of W = 2*P slices (~262k units/wave).
-    // Each wave reduces its WarmOps into warm_counts in exact canonical slice order on P disjoint
-    // cache-line-aligned component stripes and reuses the small WarmOp buffers, capping warm-count
-    // scratch RAM to ~60 MiB even on 80M-fragment mega-loci (instead of 6-8 GiB).
+    // Consecutive slices go in waves of two a thread. A wave's warm votes are added to `warm_counts` in canonical
+    // slice order, each thread its own stripe of the components, and the next wave reuses their buffers: what waits in
+    // memory is a wave's votes, however deep the locus.
     const size_t n_slices = slices.size();
     const size_t W = std::min<size_t>(n_slices, 2 * P);
     const size_t n_comp = warm_counts.size();
-    const size_t block_size = std::max<size_t>(64, (n_comp + P - 1) / P);
+    const size_t block_size = std::max<size_t>(1, (n_comp + P - 1) / P);
 
     std::vector<std::vector<EmEquivClass>> wave_ecs(W);
     std::vector<std::vector<std::vector<detail::WarmOp>>> wave_warms(
@@ -271,15 +275,15 @@ inline std::vector<EmEquivClass> build_equiv_classes(const LocusRows& rows, int 
     for (size_t base = 0; base < n_slices; base += W) {
         const size_t m = std::min(W, n_slices - base);
         std::atomic<size_t> cursor{0};
-        pool->run_parallel([&](int tid) {
-            const size_t t = static_cast<size_t>(tid);
+        run_two_phases(*pool, barrier, [&](int) {
             for (;;) {
                 const size_t s = cursor.fetch_add(1, std::memory_order_relaxed);
                 if (s >= m) break;
                 detail::build_ec_slice(rows, slices[base + s].lo, slices[base + s].hi, ig_idx,
                                        wave_ecs[s], &wave_warms[s], block_size, P, nullptr);
             }
-            barrier.arrive_and_wait();
+        }, [&](int tid) {
+            const size_t t = static_cast<size_t>(tid);
             if (n_comp > 0) {
                 double* w_out = warm_counts.data();
                 for (size_t s = 0; s < m; ++s) {
@@ -294,8 +298,7 @@ inline std::vector<EmEquivClass> build_equiv_classes(const LocusRows& rows, int 
                         }
                         w_out[static_cast<size_t>(op.comp)] = acc;
                     }
-                    if (ops.capacity() > (2u << 20)) std::vector<detail::WarmOp>().swap(ops);
-                    else ops.clear();
+                    ops.clear();
                 }
             }
         });

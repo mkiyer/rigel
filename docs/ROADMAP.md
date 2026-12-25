@@ -44,19 +44,20 @@ per-stratum fragment sums; owner order: signed pools → gene `Σ|Δ|` → tx `�
 - **Unstranded, capture ON — deferred (15):** gDNA `−3,503,155 → −3,516,165`, nascent `+2,740,732 → +2,672,285`,
   annotated `+736,792 → +818,251` | gene `+58,292` (`6 / 2 / 7`) | tx `−5,861` (`5 / 2 / 8`). Rigel now emits a runtime
   warning whenever capture is detected on an unstranded library (issue #4).
-- **Repeated validation (10 additional draws vs `r2`):** stranded capture ON (6): `−5,662` gene (`5 / 1 / 0`), `−42,751` tx
-  (`3 / 1 / 2`); stranded capture OFF (4): `−191` gene, `+6,284` tx (`fresh_cnv/g05_off` reads `w = 0.1516`; issue #132).
-- **Booked gDNA decomposition:** the capture reader leaves `k_r` and `k_b` bit-identical (`92 / 92` exact match, `max |Δ| = 0`);
-  issue #135's transfer changes move booked gDNA on stranded libraries toward truth (`0.0` on all `30 / 30` unstranded
-  rows; `−2,303` stranded OFF, `−36,072` stranded ON; Bar 1 oracle error `−4,915` on stranded capture-ON).
+- **Repeated validation (10 additional draws vs `r2`):** stranded capture ON (6): `−5,662` gene (`5 / 1 / 0`), `−42,751`
+  tx (`3 / 1 / 2`); stranded capture OFF (4): `−191` gene, `+6,284` tx (`fresh_cnv/g05_off` reads `w = 0.1516`;
+  issue #132).
+- **Booked gDNA decomposition:** the capture reader leaves `k_r` and `k_b` bit-identical (`92 / 92` exact match, `max |Δ|
+  = 0`); issue #135's transfer changes move booked gDNA on stranded libraries toward truth (`0.0` on all `30 / 30`
+  unstranded rows; `−2,303` stranded OFF, `−36,072` stranded ON; Bar 1 oracle error `−4,915` on stranded capture-ON).
 
 **Since `0.8.2` and release bars (Bars 1–3 & Bar 5):**
 - **Bar 5 vs `v0.7.1` (24 genome-wide core rows, same BAMs):** wins **24 / 24** on both genes and transcripts
   (`−356,752 / −1,107,618` stranded OFF; `−917,402 / −3,017,923` stranded ON; `−752,260 / −3,682,386` unstranded OFF).
 - **Direct tagged `v0.8.2` (24 core rows, same BAMs):** `−7,695 / −30,009` (`5/8 · 5/8`) stranded OFF, `+15,034 / +66,135`
   (`3/8 · 3/8`) stranded ON, `−17,747 / −65,662` (`4/8 · 5/8`) unstranded OFF. On the 8 small-reference stranded
-  capture-ON rows: `+3,553 (+5.6 %) / +146,082 (+10.3 %)` vs `v0.8.2` (`−1,691 / −29,476` vs `r2`). Across all 33
-  stranded capture-ON rows, the `pre_npmle` development proxy (`pre_npmle → 0.8.3`) moves `−427,806` gene / `−2,038,072` tx
+  capture-ON rows: `+3,553 (+5.6 %) / +146,082 (+10.3 %)` vs `v0.8.2` (`−1,691 / −29,476` vs `r2`). Across all 33 stranded
+  capture-ON rows, the `pre_npmle` development proxy (`pre_npmle → 0.8.3`) moves `−427,806` gene / `−2,038,072` tx
   (`−374,413` gene / `−1,547,868` tx on the 50-gene panel, driven primarily by `8b65f1e7`; omitting both small panels
   moves `−50,014` gene / `−971,007` tx, and `−632,136` tx vs `r2`).
 - **Bar 1 (`9.70 %`, issue #91):** stated in `MANUAL.md` (`(84,231 − 35,709) / 500,004`, total Bar 1 `Δ vs r2 = −4,907`).
@@ -65,16 +66,15 @@ per-stratum fragment sums; owner order: signed pools → gene `Σ|Δ|` → tx `�
 - **Bar 3 (within-gene measure from `ruler_vs_truth.py --scale`, `width_step = 1`):** both `g00` rows exact; 3 captured
   rows improve over `r2` (`ladder/g05`, `ladder/g98`, `lowg/g003`) and 4 show small increases (`+0.00006` to `+0.00212`).
 
-**Real libraries, live calibration-only censuses (16 libraries by protocol cohort, Armis2, index format 14):**
+**Real libraries, live calibration-only censuses (Armis2, index format 14):**
 - **Uncaptured total RNA (K562, 2 M and 81 M pairs):** both stand down to `gdna_capture_weight = 0.0000`, `sat = 1.0`
   (`81 M` fell from `0.6118` on `r2`, closing issue #121; passes all 6 leave-top-`N`-out leverage checks without rRNA
-  models). Adding 45S rRNA models via `scripts/build_rrna_gtf.py` removes ~17 M unannotated rDNA gDNA fragments on K562
-  (issue #122), with its antisense and leave-top-5 gDNA leverage caveat documented in `MANUAL.md`.
-- **Captured cfRNA cohort (11 libraries across enrichment quantiles):** 3 strongly enriched libraries stay active
-  (`w = 0.987–1.000`, `sat = 1,795–12,614`); 8 weakly enriched libraries stand down to `0.0000` (`Z_elev ≤ 5.6 < 6.55`).
-- **Captured-DNA / RNA dilution series (VCaP, 1 %, 10 %, full depth):** 1 % stands down (`0.0000`, `dLL = 0.0`); 10 % reads
-  `0.751` (`sat 105`); full depth reads `0.963` (`sat 391`). Note that `φ_c` sits on its `φ_bg` floor on full-depth and
-  10 % VCaP (`1.405 / 1.405`, `2.925 / 2.924`), under investigation for 0.9.
+  models). Adding 45S rRNA models via `scripts/build_rrna_gtf.py` moves ~17 M K562 fragments to annotated RNA, 16 M of
+  them from nascent RNA and 1 M from gDNA (issue #122), with its antisense and leave-top-5 gDNA leverage caveat documented
+  in `MANUAL.md`.
+- **Captured-DNA / RNA dilution series (VCaP, 1 %, 10 %, full depth):** 1 % stands down (`0.0000`, `dLL = 0.0`); 10 %
+  reads `0.751` (`sat 105`); full depth reads `0.963` (`sat 391`). Note that `φ_c` sits on its `φ_bg` floor on full-depth
+  and 10 % VCaP (`1.405 / 1.405`, `2.925 / 2.924`), under investigation for 0.9.
 
 **Prior `main` landings carried into 0.8.3:**
 - **Calibration's binomial strand term (`8b65f1e7`, 2026-12-13; `DESIGN.md` §5.4, `EQUATIONS.md` §5.1):** eliminated the
@@ -134,8 +134,6 @@ depth panels and the one-probe panel, pinned and fractional. Against 1f97ff96, t
 - The test chromosome's transcripts move by up to 5 % with its genes and pools flat, which is
   issue #34. At 1/100 depth the weight falls even at 5 % gDNA (0.44 under capture),
   and the genes there improve (−38 %).
-- On three real captured cfRNA libraries the weight is 0.25, 0.95 and 0.32. On the 93 %-gDNA one it calls some DNA RNA
-  (issue #2).
 
 The scan phase landed on 2026-11-18: the splice blacklist is retired (`DESIGN.md` §0b), a leading intron keeps every
 later junction's ends, the splice census counts fragments, and a multimapper's candidates are pruned within each
@@ -224,10 +222,9 @@ row merge, a speed-up held to the tolerance (issue #84), landed beside it. The d
 EM's cap then closed for 0.8.0 (the owner, 2026-11-24): VBEM ships (`DESIGN.md` §9.6), MAP with removal by evidence is
 issue #86, and annotated aliases are issue #87.
 
-The validation of ec996bba is closed. On the 16-condition ladder, on the simulator's
-alignments and on STAR's, the 0.8.0 candidate beats the tagged 0.7.1 in the three in-scope strata: Brier 0.23–0.88 of 0.7.1's on
-identical reads, and transcript error 0.10–0.47 of 0.7.1's. It also states eight failures, each an open entry
-but those marked closed:
+The validation of ec996bba is closed. On the 16-condition ladder, on the simulator's alignments and on STAR's, the 0.8.0
+candidate beats the tagged 0.7.1 in the three in-scope strata: Brier 0.23–0.88 of 0.7.1's on identical reads, and
+transcript error 0.10–0.47 of 0.7.1's. It also states eight failures, each an open entry but those marked closed:
 - unstranded sparse capture, where most true gDNA is called RNA in every build, and the deferred stratum (unstranded ×
   capture ON) (issue #4);
 - capture outside the annotation's partition: with exact probe copies, gDNA called RNA rises ×2.7–2.8 at stranded
@@ -255,7 +252,8 @@ OFF, 4.6 % stranded capture OFF and 9.2 % stranded capture ON, which fails bar 1
 panels, at most 2.8 %.
 
 Historical ruling (the owner, 2026-11-04): no preview shipped — 0.8.0 waited for every `release-blocker` issue before
-shipping (now released through 0.8.3). The validation's receipts are in `$RIGEL_RUNS/prototypes/2026-11-02_preview_validation/`, the re-score's in
+shipping (now released through 0.8.3). The validation's receipts are in
+`$RIGEL_RUNS/prototypes/2026-11-02_preview_validation/`, the re-score's in
 `$RIGEL_RUNS/prototypes/2026-11-25_v071_rescore/`, and the per-object scores in
 `$RIGEL_RUNS/prototypes/2026-11-25_objects/` and `$RIGEL_RUNS/reports/ladder_inputs_2026-11-25/`.
 
@@ -292,12 +290,12 @@ mix were read beside 0.8.2's recorded rows. It ships stated, in `docs/MANUAL.md`
 9.70 % (issue #91), and stranded captured libraries worse than 0.8.2 on genes. Bar 2's controls keep nonzero gDNA
 estimates, and four measured bar 3 spreads increased.
 
-### 0.8.4 candidate
+### 0.8.4 candidate, not released
 
-The patch release keeps the 0.8.3 model, index format 14 and summary schema 12. It addresses output
-and index safety, deterministic parallel accumulation, native concurrency, diagnostics and reproducible
-benchmarking. Check the six non-timing tables against a one-thread 0.8.3 control at fixed BAM order
-and seed. See `TESTING.md` §0. Install each candidate in a separate environment and rebuild its caches.
+Its fixes are part of 0.9.0. The candidate kept the 0.8.3 model, index format 14 and summary schema 12. It addresses
+output and index safety, deterministic parallel accumulation, native concurrency, diagnostics and reproducible
+benchmarking. Check the six non-timing tables against a one-thread 0.8.3 control at fixed BAM order and seed. See
+`TESTING.md` §0. Install each candidate in a separate environment and rebuild its caches.
 
 On Linux, the eight-thread build at `c197c5c6` matched the 0.8.3 control byte
 for byte on all 486 file comparisons across 64 sampled runs, 16 fractional
@@ -308,18 +306,117 @@ Both candidates still need a native Apple Silicon run.
 
 The development line revises splice detection and long-fragment scoring, sums scan weights
 exactly, solves each locus in canonical order and safeguards acceleration. It also changes
-how calibration handles weak strand information and concentrated posteriors. Assess the
-combined changes against the patch candidate. Use one-change comparisons to attribute effects.
+how calibration handles weak strand information and concentrated posteriors, and what a message about composition costs
+(`DESIGN.md` §6b). Its capture reader is new: it reads every object with the gDNA its fragments can reach, by six numbers
+learned from the library (`DESIGN.md` §7.2, `EQUATIONS.md` §11 and §11b). An unstranded library that looks captured is
+warned about.
 
-VBEM remains the default. The two experimental MAP modes report per-locus objective
-bounds. A certified fit can still give an inaccurate split between nearly identical
-transcripts. Check the per-transcript error, group totals, gene error and RNA and DNA
-pools separately. Include both assignment modes in the stability checks. See `TESTING.md` §0.
+**Against the released 0.8.3**, the same reads through both, fractional, one scan thread. Each cell is 0.8.3 → 0.9.0 in
+fragments of 10 million pairs: the gDNA pool's signed error, gene absolute error, transcript absolute error. The STAR
+rung (reads aligned by STAR, as a user's are):
 
-An 8,192-transcript cycle with just one direct observation exposed slow transfer of evidence
-between solver blocks. The Newton modes can now take a joint step with bounded sparse
-elimination. The solver checks the full objective before accepting each step.
-Remove the direct observation and different allocations can attain the same optimum.
+| Library | gDNA | Gene | Transcript |
+|---|---|---|---|
+| unstranded, uncaptured, no gDNA | 5,093 → 1,651 | 30,573 → 32,534 | 190,432 → 161,970 |
+| unstranded, uncaptured, 5 % | −11,351 → −3,000 | 32,302 → 35,032 | 186,925 → 179,318 |
+| unstranded, uncaptured, 50 % | −69,106 → −42,806 | 22,985 → 24,569 | 126,585 → 118,661 |
+| unstranded, uncaptured, 98 % | −145,567 → −136,770 | 10,857 → 10,873 | 29,146 → 29,022 |
+| stranded, uncaptured, no gDNA | 3,689 → 3,597 | 25,911 → 33,561 | 186,280 → 175,722 |
+| stranded, uncaptured, 5 % | −10,786 → −9,036 | 22,241 → 22,308 | 174,957 → 139,591 |
+| stranded, uncaptured, 50 % | −79,973 → −76,210 | 18,307 → 20,690 | 116,399 → 108,378 |
+| stranded, uncaptured, 98 % | −144,543 → −144,197 | 7,224 → 7,163 | 25,100 → 24,952 |
+| stranded, captured, no gDNA | 1,184 → 1,014 | 225,487 → 225,810 | 822,614 → 822,548 |
+| stranded, captured, 5 % | 8,248 → 6,566 | 106,385 → 83,572 | 618,452 → 502,855 |
+| stranded, captured, 50 % | −6,086 → −4,357 | 80,071 → 72,729 | 279,899 → 238,926 |
+| stranded, captured, 98 % | −40,838 → −48,939 | 31,503 → 30,574 | 48,227 → 46,964 |
+| *deferred:* unstranded, captured, no gDNA | 1,421 → 538 | 320,348 → 320,207 | 909,493 → 907,532 |
+| *deferred:* unstranded, captured, 5 % | −154,603 → 56,960 | 213,613 → 136,779 | 1,109,387 → 613,257 |
+| *deferred:* unstranded, captured, 50 % | −639,567 → −273,196 | 307,943 → 220,391 | 593,638 → 483,867 |
+| *deferred:* unstranded, captured, 98 % | −1,307,756 → −1,013,011 | 208,011 → 206,238 | 239,167 → 241,286 |
+
+What got worse, shipped stated:
+- **gene error on uncaptured libraries**, most at 5 % unstranded (+2,730). The converged EM accounts for it;
+- **isoforms in simulated libraries of only 50 genes** and 200,000 fragments (`DESIGN.md` §9.6): +2,770 transcript
+  fragments a library where uncaptured, +4,360 where stranded and captured (gene error −890), +4,244 where unstranded and
+  captured (*deferred*). The converged EM accounts for it: the captured libraries with no gDNA, where no capture is read,
+  rise as much;
+- **isoforms on the test chromosome**, for the same reason: transcript error goes 80,714 → 123,896 with no gDNA, 71,008 →
+  98,828 at 5 % gDNA, 46,567 → 68,485 at 50 %, stranded and uncaptured. 0.8.3 rises the same way when it is given 30,000
+  iterations;
+- **isoforms on unstranded, uncaptured genomes at the simulator's own alignments**: 143,352 → 147,637 at 5 % gDNA,
+  103,218 → 104,571 at 50 %, 126,517 → 128,358 with none. Aligned with STAR, the same libraries improve;
+- **some uncaptured libraries read a small capture weight** where 0.8.3 read exactly none. It is at most 0.28 on 104
+  simulated small panels with very uneven gDNA. Real K562 reads at most 0.002 at 2 million pairs and 0.02 at 81 million.
+  On STAR's stranded library with no gDNA a weight of 0.0102 costs 16,394 transcript fragments, over half of them in five
+  genes;
+- **the locus prior's gDNA** on an unstranded, uncaptured library at 50 % gDNA: per-locus error against the oracle 39,987
+  → 41,153 of 5 million (stranded, 26,764 → 26,503). An intron's gDNA is now read from its total count by one law;
+- **repeatability between near-identical isoforms.** Adding 1 % DNA to a real K562 library moves its transcript table by
+  15,941 fragments, against 6,514, and its gene table by 3,265, against 1,913. With capture
+  not read it is 14,714 and 2,219: the converged EM's part.
+
+**One very loud RNA no longer decides for a library.** The loudest gene counts for no more than all the others together in
+the capture weight, and only fragments that fit one place count (`DESIGN.md` §7.2). Beside one RNA of 2 million fragments,
+1.5 % of it on the wrong strand, a simulated uncaptured library of 1 million reads no capture. A captured one of that
+size, with probes on whole exons, keeps its reading, where 0.8.3 lost it: the other genes' error falls from 33,980
+fragments to 6,546.
+
+**RNA on the strand opposite a gene hardly passes for capture any more.** The annotation knows no RNA there, so the solve
+books it as gDNA, and in uncaptured K562 at 81 million pairs it made thousands of exons look captured. gDNA lies on both
+strands and that RNA on one, so an exon now speaks for the library's capture by the odds, from its own strand, that gDNA
+is what it shows (`DESIGN.md` §7.2). K562 reads a weight of 0.02. With such RNA laid in as K562 holds it and captured like
+all else, the gene errors of the three panels that are not tiled evenly, at 1 and 5 % gDNA, sum to 698,443 fragments
+(0.8.3: 1,225,111) and the transcript errors to 9,124,332 (0.8.3: 10,506,967). One case is worse than in 0.8.3: a captured
+library with about 0.1 % gDNA that holds as much such RNA as K562. That RNA outweighs the gDNA on the captured exons, and
+Rigel misjudges how strong capture is. In the simulated library transcript error is then 1,379,424 fragments of 10 million
+(0.8.3, which reads no capture there: 795,847) and gene error 157,584 (211,239). At 0.3 % gDNA they are 1,689,464
+(801,464) and 142,925 (213,717), and at 0.5 % 1,430,832 (800,154) and 108,401 (221,153).
+
+**Real DNA added to real K562 RNA is booked more fully**: unstranded, 115,448 → 118,586 of 118,645 added DNA pairs and
+112,632 → 116,276 of 119,127 added DNA pairs; stranded, 17,261 → 17,605 of 23,782 added DNA pairs and 210,790 → 211,104 of
+238,028 added DNA pairs. With capture not read the stranded ones recover 17,592 and 211,133.
+
+**A loud exon is judged with its neighbours.** The solve books next to no gDNA under much RNA whatever lies there, and the
+capture reader took that count for evidence. Whether an exon is captured is now decided with its own edges and, across
+each splice, the edge at the other end, at an agreement learned per library (`DESIGN.md` §7.2, statement 6; `EQUATIONS.md`
+§11b). In 119 simulated stranded libraries whose panels tile 5 to 50 genes, gene error sums to 3,503,238 fragments (0.8.3:
+5,187,267; capture not read: 7,861,469) and transcript error to 28,772,559 (34,875,895; 22,844,628), so on such panels
+reading capture still helps the genes at the isoforms' expense.
+
+**Low gDNA under capture improved most.** On the stranded captured ladder at the simulator's alignments, transcript error
+goes 1,441,972 → 592,429 at 0.3 % gDNA, 965,097 → 559,554 at 0.5 % and 755,868 → 486,237 at 1 %, and gene error 125,955 →
+71,814, 101,865 → 83,188 and 69,456 → 59,143. 0.8.3's transcripts were worse there than with capture not read. 0.9.0's are
+better, at every gDNA level. Calibration's per-object error above chance, bar 1, goes 9.70 % → 8.98 % of the gDNA at 5 %,
+still over its 5 % target (issue #91). The captured lengths the EM divides by are closer to the simulator's own yields
+too: the spread of their log ratio within a gene goes 0.142 → 0.074 at 1 % gDNA, 0.071 → 0.052 at 5 % gDNA, 0.041 → 0.035
+at 50 % gDNA, 0.036 → 0.034 at 98 % gDNA.
+
+**Three probe designs beside the even tiling.** The ladder tiles every exon, which no real panel is held to, so the reader
+is also judged on one probe on half of the genes, probes placed anywhere, and whole exons drawn at random, stranded, at 1,
+5 and 50 % gDNA (`scripts/sim/design_scattered_probes.py`). Gene and transcript error, 0.8.3 → 0.9.0:
+
+| Panel | 1 % gDNA | 5 % | 50 % |
+|---|---|---|---|
+| one probe a gene | 420,358 → 314,171; 2,569,252 → 2,217,760 | 302,569 → 126,525; 1,531,033 → 1,369,505 | 147,649 → 109,211; 711,202 → 657,963 |
+| probes anywhere | 163,894 → 118,901; 2,184,099 → 1,935,969 | 121,902 → 104,324; 1,388,717 → 1,417,936 | 106,615 → 88,066; 757,512 → 721,486 |
+| whole exons | 74,188 → 47,324; 1,352,663 → 1,174,378 | 52,171 → 31,817; 868,414 → 834,693 | 54,174 → 43,680; 503,546 → 436,926 |
+
+Each beats reading no capture on both numbers in all nine libraries (`MANUAL.md`, Known limitations).
+
+**Gene sharing was tried and refused.** A development build gave an exon with too little gDNA its gene's captured level. A
+real panel may probe some of a gene's exons and not others (the owner, 2026-12-22; `DESIGN.md` §7.2). It read 94,223 gene
+fragments on the STAR 5 % row, where the simulated panel tiles whole genes and so makes the assumption true. The reader
+that replaced it shares nothing across a gene and reads 83,572 there.
+
+**An unstranded captured library is not repaired** (issue #4). A development build learned a captured gDNA level from
+exons that spliced nothing. It recovered most of the missing gDNA on the simulated panels, needed 12 hand-set numbers, and
+is removed. A real library reads better without it: a captured VCaP mix with its strands scrambled, 20 million pairs of
+which 4,797,100 are DNA, booked 2,055,488 fragments as gDNA with it, and books 2,258,599 now and 1,837,918 in 0.8.3. The
+stranded run books 4,555,856. The deferred rows are not an accuracy claim.
+
+VBEM remains the default. Check the per-transcript error, group totals, gene error and RNA and DNA pools separately, and
+include both assignment modes in the stability checks. See `TESTING.md` §0. The Newton MAP modes, the sparse support
+search and the robust capture gate were tried on this line and removed: none beat the default on held-out libraries.
 
 A separate paired-end stress test uses 480 pairs of human transcripts that differ by 1–20
 bases at one end. Each pair visits five mixtures on the same underlying draws. For 123 pairs,
@@ -330,18 +427,16 @@ expressed. Retain both pure cases as separate checks before claiming an improvem
 The example uses simulated uniform starts and does not measure how often this happens
 in human samples.
 
-Evaluate the experimental robust capture test on real and simulated focal amplifications,
-including uncaptured controls. Score real-read DNA titrations against exact RNA-only
+Score real-read DNA titrations against exact RNA-only
 twins. Compare every tool on the same reference within each arm, with identical inputs
 and alignment settings wherever shared. Treat the titration as a test of drift. Only
 the added DNA has a known origin.
 
-In the 10-million-pair stranded simulation at 0.3% DNA, turning on the capture reader reduced
-absolute gene error by 84,139 fragments and added 641,967 to transcript error with
-the VBEM implementation at `b1a89a95`. CACNA1I accounted for 117,585 of the increase. At 1% DNA, total transcript error fell
-by 60,329 but MTMR3 increased by 67,299. These are paired comparisons on the same captured
-reads with the capture adjustment disabled as the control. Recheck the entire dose range and
-the allocation within each gene before attributing the effect to one calibration message.
+In the 10-million-pair stranded simulation at 0.3% DNA, turning on 0.8.3's capture reader reduced absolute gene error by
+84,139 fragments and added 641,967 to transcript error with the VBEM implementation at `b1a89a95`. CACNA1I accounted for
+117,585 of the increase. At 1% DNA, total transcript error fell by 60,329 but MTMR3 increased by 67,299. These are paired
+comparisons on the same captured reads with the capture adjustment disabled as the control. The new reader lowers both
+errors at every dose (`MANUAL.md`, Known limitations).
 
 In the 50% DNA simulation with longer RNA fragments, supplying the true relative yields
 within MTMR3, CACNA1I, IFNAR2 and IFNAR2-IL10RB reduced the sum of transcript errors for those
@@ -353,39 +448,50 @@ separate validation.
 
 ### Additional calibration experiments
 
-1. **Relaxed capture dispersion floor (`φ_c ≥ φ_bg · ρ_bg / ρ_c`).** The 0.8.3 law enforces `φ_c ≥ φ_bg`, which binds on
-   full-depth and 10 % VCaP (`1.405 / 1.405`, `2.925 / 2.924`). Relaxing to `φ_c ≥ φ_bg · ρ_bg / ρ_c` keeps the
-   large-count log-likelihood-ratio slope nonnegative (without guaranteeing global monotonicity at all opportunities)
-   while allowing saturating-bait capture tighter than background scatter.
-2. **Tilt-atom RNA-presence prior.** Couple the no-RNA hypothesis with calibration's tilt atoms to tighten sparse-object
+1. **Tilt-atom RNA-presence prior.** Couple the no-RNA hypothesis with calibration's tilt atoms to tighten sparse-object
    calibration without altering deep slots.
-3. **Sub-fragment (`0 < k < 1`) continuous readout refinement.** Refine the continuous negative-binomial readout behaviour
-   for fractional posterior gDNA counts below 1 while preserving continuity at `k = 0` and `k ≥ 1`.
-4. **Local background for copy-number variation and aneuploidy (issue #132).** Separate regional copy-number segments
-   (`0.5×–4×`) and focal amplifications from hybrid capture (`cnv/g05_off` currently reads `w = 0.127–0.152` on both
-   seeds, and synthetic discrete CNV segments without capture can read `0.42–1.00`).
+2. **Local background for copy-number variation and aneuploidy (issue #132).** Separate regional copy-number segments
+   (`0.5×–4×`) and focal amplifications from hybrid capture. The reader gives a whole reference sequence its own
+   background, not a segment of one. On 40 simulated uncaptured genomes of 1,000 genes, a fifth of them at four to six
+   copies, the capture weight reaches 0.20, and 0.84 where the RNA rises with the copies.
+3. **RNA on the strand opposite a gene stays booked as gDNA.** It hardly passes for capture any more, but where the
+   annotation admits one strand the solve has no other name for it. Letting the strands overrule the annotation in the
+   solve too was tried. It moved a million fragments of K562 from gDNA to nascent RNA, and raised gene error where a loud
+   RNA has no model (`DESIGN.md` §5.3).
+4. **Probes that hold a fragment only by a long overlap (issue #27).** The EM's table of gDNA lengths allows for capture
+   in proportion to length and no more (`DESIGN.md` §8.3). Where probes need 100 bases of overlap, at 95 % gDNA 1.0 and
+   1.2 % of it was called RNA, and at 5 and 50 % gDNA 7,188 to 43,462 fragments too many were called nascent RNA.
+5. **One strand rate for every place.** The solve reads every place at the library's one rate, by ruling, and the
+   junctions show that real places scatter about it. A loud exon whose own rate lies near one half is then booked as gDNA
+   nearly whole, mostly in weakly stranded libraries. The capture reading no longer takes such gDNA for known
+   (`EQUATIONS.md` §6b), but it stays booked. `DESIGN.md` §5.3 gives the price where strands are kept well, and
+   `MANUAL.md` (Known limitations) where they are not. Taking the junctions' scatter into the solve's own strand term
+   needs the owner's word.
 
 ### Remaining validation and open questions
 
 - **Calibration 5 % gDNA target under capture (issue #91):** stranded capture-ON Bar 1 remains above 5 %.
 - **Unstranded capture (issue #4):** unsupported stratum; emits a runtime warning when capture is detected.
-- **Capture-reader cleanups (issue #133):** the duplicate NB code and per-call thread pools (items 1–2) went in 0.8.3.
-  The rest stays open, the strand-only first-solve audit among it; the two-component reader replaced some of
-  the code the other items name, so each is to be read again against it.
+- **Capture-reader cleanups (issue #133):** items 1–2 went in 0.8.3, and the code the other items name is gone with the
+  law it belonged to. The strand-only first-solve audit stays open.
 - The tilt-window search now starts from local curvature and slope (issue #134). Check the
   result against direct integration and measure wall time across depths and thread budgets.
 - **Retrocopies and template switching (issue #140):** split from issue #117 at the 0.8.3 release, which ships the
   short-anchor microhomology rule and its twin rule.
 - **Microhomology calibration boundary channel (issue #120):** splitting the microhomology channel in calibration would
   recover #117's 0.36–0.47 point 5 % gDNA calibration cost; requires a scan payload change (owner's call).
-- **Opt-in rRNA reference models (issue #122):** `scripts/build_rrna_gtf.py` ships opt-in; default GENCODE annotations
-  still omit 45S rDNA units.
+- **Ribosomal RNA gene models (issue #122), to settle for 0.9.0.** GENCODE has no gene for the 45S repeats, and without
+  one 17 of the 81 million read pairs of K562 total RNA are booked as nascent RNA or gDNA (`MANUAL.md`, Known
+  limitations). Put to the owner on 2026-12-24: one source, `scripts/build_rrna_gtf.py` on GenBank KY962518.1, which gives
+  32 models of eight copies on GRCh38, both strands; the human reference that Rigel documents carries them; `rigel index`
+  adds no gene by itself; reads are not filtered before Rigel. Open too: whether to add a model of the mitochondrial
+  light strand, which takes 0.12 of the 1.14 million fragments still booked as gDNA.
 - The development solver refines narrow conditional posteriors (issue #129). The no-RNA odds and
   incoming messages still depend on the original grid. Check accuracy where they drive the answer.
 - On sparse capture panels measure within-gene error and confirm target coverage with a probe
   manifest before changing the local capture estimates (issue #83).
-- **Short exon regions under sparse capture (issue #119):** `junction_capture_cap` prices a short exon with zero gDNA of
-  its own as uncaptured; four borrowing schemes were refused (`DESIGN.md` §7.2), so recovery belongs in the cap fit.
+- **Short exon regions under sparse capture (issue #119):** a short exon with no gDNA of its own is now read with the gDNA
+  its fragments can reach (`DESIGN.md` §7.2). Check the junction beside it: `junction_capture_cap` is still fitted apart.
 - **Second-pass multimapper deposits per object (issue #1):** recording deposits per object would remove residual
   uncaptured STAR multimapper inflation without relying on the RNA-share weight.
 - Recheck issue #138 on native Apple Silicon. The development kernel anchors steep profiles at their high endpoints
@@ -395,15 +501,16 @@ separate validation.
 
 The measurements below describe the original 0.8.3 work and the bottlenecks at that time.
 Development now loads compact columns, reuses the splice graph, frees coverage weights
-after initialization, and parallelizes the partition scatter, second pass and BAM output.
+after initialization, and runs the second pass and BAM output in parallel.
 Remeasure peak memory and elapsed time at fixed resources on the same libraries. Include
 a library with a giant connected locus and report the cost of the solver separately.
 
-1. **A deep library's memory** (issue #39; the initial fix shipped in 0.8.3). On an ENCODE K562 total RNA library of
-   81 M read pairs, 0.8.2 peaks at 59.7 GiB fractional, and its sampled run does not finish in four hours. The 0.8.3 development build ran it
-   in 33.0 min at 30.9 GiB fractional and 34.1 min at 30.9 GiB sampled. Every number is bit-identical except which
-   fragments the sampled repair moves. The giant locus is not the rDNA's and 7SL's doing: it survives their removal. The
-   receipts are in `$RIGEL_RUNS/pilots/rigel_memory/` (`next/ASSESSMENT.md`). Four changes make the difference:
+1. **A deep library's memory** (issue #39; the initial fix shipped in 0.8.3). On an ENCODE K562 total RNA library of 81 M
+   read pairs, 0.8.2 peaks at 59.7 GiB fractional, and its sampled run does not finish in four hours. The 0.8.3
+   development build ran it in 33.0 min at 30.9 GiB fractional and 34.1 min at 30.9 GiB sampled. Every number is
+   bit-identical except which fragments the sampled repair moves. The giant locus is not the rDNA's and 7SL's doing: it
+   survives their removal. The receipts are in `$RIGEL_RUNS/pilots/rigel_memory/` (`next/ASSESSMENT.md`). Four changes
+   make the difference:
    - the second pass's held fragments are moved and drained in slices, not copied;
    - a locus reads its candidates off the partition;
    - the sampled repair searches in phases, not once per stranded fragment;

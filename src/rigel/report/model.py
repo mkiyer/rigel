@@ -11,6 +11,7 @@ from __future__ import annotations
 import pandas as pd
 
 from ..config import CONSTANTS
+from ..strand_model import weakly_stranded
 from .specs import fl_label
 from .substrate import ReportSubstrate, SubstrateError, SummaryReader
 
@@ -88,10 +89,12 @@ def _mapping_tile(summary: SummaryReader) -> dict:
 
 
 def _strandedness_tile(summary: SummaryReader) -> dict:
-    """The strand model's own verdict, the one calibration's strand channel reads."""
+    """The strand model's own verdict, the one calibration's strand channel reads, and whether the strands say enough
+    (:func:`~rigel.strand_model.weakly_stranded`)."""
     strand = summary["strand_model"]
     if strand["strand_live"]:
-        status, label = "good", "Reverse (R1−)" if not strand["read1_sense"] else "Forward (R1+)"
+        label = "Reverse (R1−)" if not strand["read1_sense"] else "Forward (R1+)"
+        status = "warning" if weakly_stranded(strand["strand_specificity"]) else "good"
     else:
         status, label = "warning", "Unstranded"
     note = [
@@ -140,14 +143,15 @@ def _capture_tile(capture: dict) -> dict:
         note = ["no capture reading: lengths not corrected for capture"]
     elif capture["saturation"] > 1.0:
         value, fmt = capture["saturation"], "times"
+        # the level the lengths are corrected with, after the library's weight
+        note = [
+            "saturated gDNA enrichment over uncaptured baseline, at a capture weight of ",
+            {"v": capture["weight"], "fmt": "g4"},
+        ]
         if capture["bulk_density"] is not None:
-            note = [
-                "saturated gDNA enrichment over uncaptured baseline · bulk ",
-                {"v": capture["bulk_density"], "fmt": "g4"},
-                " fragments/bp",
-            ]
+            note += [" · bulk ", {"v": capture["bulk_density"], "fmt": "g4"}, " fragments/bp"]
         else:
-            note = ["saturated gDNA enrichment over uncaptured baseline (no intergenic bulk)"]
+            note += [" (no intergenic bulk)"]
     else:
         value, fmt = 1.0, "times"
         note = ["one gDNA level: nothing enriched above the uncaptured baseline"]

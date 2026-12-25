@@ -68,10 +68,11 @@ class EMConfig:
         Algorithm variant (default ``"vbem"``). ``"vbem"`` uses Variational Bayes EM with
         digamma-based soft updates; ``"map"`` runs grouped MAP-EM under SQUAREM.
     iterations : int
-        Budget per fit (default 1000). SQUAREM runs at most
-        ``max(iterations // 3, 1)`` iterations of three updates each. Its early stop
-        limits time spent on weakly identified components. Reaching the limit
-        says nothing about the accuracy of the split between those components.
+        Budget per fit (default 1000). SQUAREM runs at most ``max(iterations // 3, 1)`` iterations (333 at the
+        default) of two or three EM steps each, more where a proposal lowers the objective and is shortened. Most loci
+        stop on ``convergence_delta`` first. A converged fit is the objective's optimum, not the closest one to the
+        truth: between near-identical transcripts VBEM goes on concentrating mass with little gain in fit, which costs
+        transcript accuracy on small panels and earns it on whole genomes.
     convergence_delta : float
         SQUAREM stops when both the change across the iteration and the change
         in the plain update that produced the accepted state are below this
@@ -136,11 +137,15 @@ class FragmentScoringConfig:
         transcript's ends, past the exon across a junction, or in an intron a block spans or lies inside. The default
         0.1 cuts each base's likelihood 10×, 1 is no penalty, and 0 is a hard gate that excludes any candidate with
         such overhang. Its log is the scorer's per-base log-penalty (:attr:`overhang_log_penalty`, −inf at the gate).
-        A library with no rate to price a mismatch at prices each junction mismatch at it too, gate included.
+        A library with no rate to price a mismatch at prices each junction mismatch at it too, gate included. Chosen,
+        not learned: without a penalty the error on transcripts is 2.7 to 8 times as large, the gate counts more gDNA
+        as RNA, and between 0.3 and 0.01 the error hardly moves.
     pruning_min_posterior : float
         A candidate whose likelihood falls below this fraction of the best at its place is pruned, in [0, 1): at 1 a
-        place would keep only its tied-best candidates. A multimapper's places are pruned each on its own, so every
-        place stays in the EM.
+        place would keep only its tied-best candidates. A likelihood ratio, not a posterior: it knows no abundance. A
+        multimapper's places are pruned each on its own, so every place stays in the EM. A limit on time and memory, no
+        part of the model: at 0 only what :attr:`ScoringConstants.pruning_floor` holds hopeless goes, few fragments
+        move, and the run takes up to nearly half as long again.
     """
 
     overhang_alpha: float = 0.1
@@ -352,7 +357,9 @@ class CalibrationConfig:
     #: The λ lattice's step, in nats of log-odds: ψ's grid is ``K = round(2L/step) + 1`` points on ``[−L, L]``, so
     #: widening the bracket never coarsens it. Messages and atom odds use this lattice. The read-out
     #: refines concentrated posteriors locally. Otherwise a very narrow peak could round to the nearest
-    #: node, an error of about 2.5 percentage points at step 0.2 near a gDNA share of one half.
+    #: node, an error of about 2.5 percentage points at step 0.2 near a gDNA share of one half. A step half as wide
+    #: takes more than twice the time and moves the summed gDNA error of no library, of 18 simulated ones, by more than
+    #: 1.1 %, up on some and down on others.
     sweep_logodds_step: float = 0.2
 
     #: Log-odds grid floor ``L``: ``f_g ∈ [σ(−L), σ(L)]``, the range the Beta(½,½) reference needs to stay proper. A
@@ -377,25 +384,30 @@ class CalibrationConfig:
     #: Calibration refit iterations, the prior bootstrap: each re-fits the population gDNA landscape
     #: (:class:`~rigel.calibration.landscape.DensityLandscape`) on the current solve, resets the belief and re-solves,
     #: so only the landscape carries between iterations. ``0`` runs the prior-free pass alone; each iteration costs one
-    #: landscape fit and one sweep. Why 3: the third refit reaches nearly all of the bootstrap's gain, each later one
-    #: adding 2–3× less (a reading not repeated on the current landscape).
+    #: landscape fit and one sweep. Why 3: over 11 simulated libraries the third refit takes 8,121 fragments off a
+    #: calibration error of 939,644, and the seven after it take off 2,887 between them.
     calib_refit_iters: int = 3
 
-    #: The thread budget of ψ and of the capture reader's law (``0``, the default, is every available core); ``--threads`` sets it
-    #: beside the scan's and the EM's. Both are bit-identical at every count.
+    #: The thread budget of ψ and of the capture reader (``0``, the default, is every available core); ``--threads``
+    #: sets it beside the scan's and the EM's. Both are bit-identical at every count.
     n_threads: int = 0
 
-    #: The intron abundance model's departure prior ε: the probability that a region's gDNA is not at the intergenic
-    #: background (a probe's reach, a copy-number change, a mappability gap, unannotated transcription), under which any
+    #: The intron abundance model's departure prior ε: the probability that an intron's gDNA is not at the intergenic
+    #: background (a probe's reach, a copy-number change, a mappability gap), under which any
     #: split of its count is as likely as any other (``gdna_density.BackgroundLaw``). It caps how far the background
     #: can argue against an intron's composition, ``log(1 + ((1 − ε)/ε)·(C + 1)·NB_max)`` nats for ``C`` fragments, so
-    #: an intron's own decisive strand evidence outweighs a background it contradicts; and it keeps a region the law
-    #: cannot explain from setting the law. 0.01 is odds of 99 to 1 that a region is at the background. The intergenic
-    #: pool is always fitted at this value. A stranded library measures its introns' own ε from their strands
+    #: an intron's own decisive strand evidence outweighs a background it contradicts. 0.01 is odds of 99 to 1 that an
+    #: intron is at the background. A stranded library measures its introns' own ε from their strands
     #: (``calibration.intron_departure``), and this value is that estimate's prior mode; an unstranded library's introns
     #: read at this value, where calibration against truth sits within 1 % of its best for every in-scope stratum from
-    #: 1e-4 to 0.05. Raised toward 1 it flattens the abundance row, which turns the model off where the intergenic
-    #: regions are not a gDNA reference.
+    #: 1e-4 to 0.05. There, a value raised toward 1 flattens the abundance row and so turns the model off. The background
+    #: itself never reads it.
+    #:
+    #: Two more questions ask the same of an object the background may not hold for: whether an intron holds a probe,
+    #: which no annotation shows (``capture_efficiency``; learning a share for it moves none of 68 simulated panels), and
+    #: whether the genes' edges show capture in a library whose strands say little (``calibrate._captured_regime``). A
+    #: raised value asks less evidence of the first and more of the second, so it can silence the warning about unstranded
+    #: capture.
     intron_departure_prior: float = 0.01
 
     def __post_init__(self) -> None:
@@ -688,8 +700,8 @@ class JunctionFitConstants:
 @dataclass(frozen=True)
 class LandscapeConstants:
     """The population gDNA-density landscape (:mod:`rigel.calibration.landscape`): its grid and kernel grouping, and
-    the modelling constants its fit was selected with. The fit of the capture reader's law
-    (:mod:`rigel.calibration.capture_efficiency`) keeps its constants here too.
+    the modelling constants its fit was selected with. The fit of the capture reader's places
+    (:mod:`rigel.calibration.capture_efficiency`) keeps its two limits here too.
 
     ``knn_scale`` and ``reliability_sd_decades`` are selected against gDNA-shaped data and validated on that component
     only; a second caller inherits them and must say so in its results.
@@ -719,9 +731,10 @@ class LandscapeConstants:
     #: which is the grid step (about 0.025 decades) and would make the weight more aggressive and the census worse.
     reliability_sd_decades: float = 0.15
 
-    #: The location floor on ``RegionBelief.var_gdna = Var(log f_g)`` (at fixed mass, ``Var(log count)``). The
-    #: estimator's resolution wall is one fragment, and a Poisson count ``c`` has ``Var(log c) = 1/c``, so a slot wider
-    #: than 1 is below the wall: it has no location and does not train the prior. The identity's value, not tuned.
+    #: The location floor on the square of ``RegionBelief.error_gdna``, how surely ``log f_g`` is known as a variance (at
+    #: fixed mass, that of the log count). The estimator's resolution wall is one fragment, and a Poisson count ``c`` has
+    #: ``Var(log c) = 1/c``, so a slot wider than 1 is below the wall: it has no location and does not train the prior.
+    #: The identity's value, not tuned.
     located_var: float = 1.0
 
     #: A landscape whose regions give no rate span to lay a grid on (one region, every region at one density, or no
@@ -732,37 +745,17 @@ class LandscapeConstants:
     #: regions than k, every kernel spans the whole sample.
     min_neighbours: int = 2
 
-    # --- The capture reader's two-regime law (``capture_efficiency``) ---
+    # --- The fit of the capture reader's places (``capture_efficiency``) ---
 
-    #: The capture law's 2-NB ECM stops when one step changes its log-likelihood by less than this fraction of its
-    #: size (of 1 when the size is below 1). At ``1e-6`` individual object readings still drifted by up to 10 % on
-    #: simulated and real libraries (``max |Δ log c| = 0.104`` on sims, ``0.090`` on reals); ``1e-8`` removes that
-    #: early-stop drift with zero gate flips across all 82 simulated and 16 real libraries and improves stranded
-    #: capture-ON transcript error by ~12k fragments.
-    capture_fit_tolerance: float = 1e-8
+    #: The fit stops when one step raises its log-likelihood, a mean over the gDNA fragments' objects, by less than this
+    #: fraction of its size (of 1 when the size is below 1). A numerical stop, and a finer one buys little: of 312
+    #: simulated libraries, 16 hold an object that reads more than 1 % off a fit at 1e-10. At 1e-8 there are 36, for a
+    #: twentieth less time, and at 1e-7 81.
+    capture_fit_tolerance: float = 1e-9
 
-    #: ECM steps the capture law may take before it stops short of ``capture_fit_tolerance``. A budget, never the
-    #: stop: the 2-NB ECM converges in 0 to 163 steps across the 82 simulated and 16 real libraries at ``1e-8``, and
-    #: reaching the budget is logged as a warning. A step is one pass over the merged training rows.
+    #: Steps the fit may take before it stops short of ``capture_fit_tolerance``. A budget, never the stop: over 614
+    #: simulated libraries no fit took more than 92 steps, and reaching the budget is logged as a warning.
     capture_fit_max_steps: int = 1024
-
-    #: The largest log dispersion ``log(1 / size)`` the free-dispersion null rival ``H0`` and the captured component
-    #: ``phi_cap >= phi_bg`` may take: the search stops at ``exp`` of this (size near ``6e-6``). The two regimes'
-    #: own background is held at a dispersion of 1 or less (a unimodal Gamma) and never reaches it.
-    capture_background_max_log_dispersion: float = 12.0
-
-    #: The log-dispersion step of the grid the negative-binomial dispersion search reads its profile likelihood on,
-    #: before a golden-section search about the best cell: one e-fold. Chosen, not derived.
-    capture_background_scan_step: float = 1.0
-
-    #: Steps the rate's solve may take at every dispersion a background's negative-binomial fit tries. The score
-    #: falls as the rate rises, so its root is bracketed: the reach doubles from one unit of log rate until the root is
-    #: bracketed, then Newton steps are kept inside the bracket and a step that would leave it bisects. 64 covers a
-    #: root a double's whole range from the pooled rate and a bisection down to the tolerance below ...
-    capture_background_newton_steps: int = 64
-
-    #: ... which stops once a step moves the log rate by no more than this.
-    capture_background_newton_tol: float = 1e-10
 
     def __post_init__(self) -> None:
         _check_ranges(
@@ -776,26 +769,17 @@ class LandscapeConstants:
             min_neighbours=self.min_neighbours >= 1,
             capture_fit_tolerance=0.0 < self.capture_fit_tolerance < 1.0,
             capture_fit_max_steps=self.capture_fit_max_steps >= 2,
-            capture_background_max_log_dispersion=self.capture_background_max_log_dispersion > 0.0,
-            capture_background_scan_step=self.capture_background_scan_step > 0.0,
-            capture_background_newton_steps=self.capture_background_newton_steps >= 1,
-            capture_background_newton_tol=0.0 < self.capture_background_newton_tol < 1.0,
         )
 
 
 @dataclass(frozen=True)
 class CalibrationConstants:
-    """The calibration stage's remaining fixed numbers (:mod:`rigel.calibration`): one population rule, one
-    bracket, and the floors below which a quantity is read as zero."""
+    """The calibration stage's remaining fixed numbers (:mod:`rigel.calibration`): one population rule, the floors
+    below which a quantity is read as zero, and what a search or an integral is resolved to."""
 
     #: Fewest training regions the gDNA-density landscape is fitted from; below it the population is not a
     #: population, and the refit is skipped (``calibrate._fit_gdna_hyperprior``).
     min_training_regions: int = 5
-
-    #: The pooled gDNA rate's root bracket, as a multiple of the pooled rate (``gdna_density``). The one-sided
-    #: root is always below the pooled rate (contamination only inflates it), so any multiple above 1 brackets
-    #: it; this is headroom, and the fit's ``bracket_ok`` reports if it ever failed.
-    bracket_headroom: float = 10.0
 
     #: A slot whose effective length exceeds this has opportunity: it can be expressed, anchor the landscape,
     #: and belong to the landscape's grid domain (``calibrate._fit_gdna_hyperprior``).
@@ -823,33 +807,25 @@ class CalibrationConstants:
     #: over any range up to 380-fold.
     junction_cap_grid_points: int = 600
 
-    #: The Jeffreys prior on a Poisson rate, ``ρ^(−½)``, adds this to the intergenic pool's weighted count when the
-    #: rate's own posterior width is read as a Gamma, ``Gamma(Σw·n + ½, ΣE)`` (``gdna_density.background_law``): the
-    #: reference exponent ψ's Jeffreys arms carry, and the shape that keeps an empty pool's rate finite and its width
-    #: proper.
+    #: Jeffreys' prior on a Poisson rate, ``ρ^(−½)``, or on a share, is worth this many observations. The background's
+    #: law reads its rate with half a fragment more than the pool holds, and the share of regions RNA reached with half
+    #: a region more on either side (``gdna_density.background_law``): the reference exponent ψ's Jeffreys arms carry,
+    #: and what keeps an empty pool's rate finite and its width proper.
     background_rate_shape: float = 0.5
 
-    #: The background's over-dispersion search (``gdna_density.background_law``) stops when its golden-section bracket
-    #: is this share of the starting one, the pool's moment estimate. A discretization, not a model choice: a millionth
-    #: of the spread changes no intron's row measurably.
-    background_fit_tolerance: float = 1e-6
+    #: A climb of the background's law (``gdna_density.background_law``) stops at a step that gains less than this share
+    #: of the log likelihood, and the search over its spread at a bracket of this many octaves. A discretization, not a
+    #: model choice.
+    background_fit_tolerance: float = 1e-9
 
-    #: The introns' departure prior (``intron_departure``) takes each intron's background expectation at this many
-    #: midpoint quantiles of the background's count. A discretization, not a model choice: at 64 the estimate is within
-    #: 0.4 % of the exact sum over every count, where its own spread on a 2,000-intron library is about 6 %. The locks'
-    #: and introns' departed Beta-interval integrals (``numeric.log_beta_span``, ``numeric.beta_interval_moments``) use
-    #: as many mode-anchored Gauss–Legendre nodes across the active support.
-    departure_quadrature_nodes: int = 64
-
-    #: Below this ``P(X ≤ count)`` an intron's truncated background (``intron_departure._background_quantiles``) is read
-    #: from the law's exact log mass at ``0…count`` instead of SciPy's quantile function, which returns −1 once the
-    #: product underflows to 0 and is off by a count or two at the lowest quantiles below about 1e-278. A numerical
-    #: switch, not a model choice: above it the two readings agree.
-    departure_log_quantile_below: float = 1e-250
+    #: The mode-anchored Gauss–Legendre nodes a Beta interval integral takes across its active support
+    #: (``numeric.beta_interval_moments``). A discretization, not a model choice: at 64, on up to a million reads, the
+    #: variance of a log share is off by at most 4e-7 of itself at a sense fraction of 0.99, 2e-6 at 0.7 and 6e-5 at 0.51.
+    beta_quadrature_nodes: int = 64
 
     #: Log-density drop (in nats) relative to the constrained Beta mode defining the active integration window in
-    #: ``numeric.log_beta_span`` and ``numeric.beta_interval_moments``. At −55 nats the discarded tail carries relative
-    #: weight below ``2e-24``, well under float64 precision even when weighted by ``(log f)²``.
+    #: ``numeric.beta_interval_moments``. At −55 nats the discarded tail carries relative weight below ``2e-24``, well
+    #: under float64 precision even when weighted by ``(log f)²``.
     beta_quadrature_tail_cutoff: float = -55.0
 
     #: Safeguarded Newton–bisection iterations locating each side's active-support cutoff in ``numeric``. Quadratic
@@ -866,9 +842,8 @@ class CalibrationConstants:
     #: through second order at ``t = 0``, giving ``O(N⁻⁸ log N)`` Gauss–Legendre accuracy.
     beta_cluster_power: int = 4
 
-    #: Maximum number of entries integrated per vectorized batch in ``numeric.log_beta_span`` and
-    #: ``numeric.beta_interval_moments``: memory only, bounding scratch RAM to tens of megabytes at genome scale
-    #: without changing any result.
+    #: Maximum number of entries integrated per vectorized batch in ``numeric.beta_interval_moments``: memory only,
+    #: bounding scratch RAM to tens of megabytes at genome scale without changing any result.
     beta_quadrature_block: int = 4096
 
     #: Pseudo-slots on each side of a class's share of objects that hold RNA (``rna_presence.fit_presence``): one that
@@ -882,7 +857,6 @@ class CalibrationConstants:
         _check_ranges(
             self,
             min_training_regions=self.min_training_regions >= 1,
-            bracket_headroom=self.bracket_headroom > 1.0,
             opportunity_floor=self.opportunity_floor >= 0.0,
             mass_floor=self.mass_floor >= 0.0,
             fraction_tolerance=0.0 <= self.fraction_tolerance < 1.0,
@@ -891,8 +865,7 @@ class CalibrationConstants:
             junction_cap_grid_points=self.junction_cap_grid_points >= 2,
             background_rate_shape=self.background_rate_shape > 0.0,
             background_fit_tolerance=0.0 < self.background_fit_tolerance < 1.0,
-            departure_quadrature_nodes=self.departure_quadrature_nodes >= 1,
-            departure_log_quantile_below=0.0 < self.departure_log_quantile_below < 1.0,
+            beta_quadrature_nodes=self.beta_quadrature_nodes >= 1,
             beta_quadrature_tail_cutoff=self.beta_quadrature_tail_cutoff < 0.0,
             beta_cutoff_newton_steps=self.beta_cutoff_newton_steps >= 1,
             beta_cluster_ratio=0.0 < self.beta_cluster_ratio < 1.0,
@@ -962,8 +935,8 @@ class ScoringConstants:
     #: wrong-strand fragment at log(1e-10) ≈ −23, finite, rather than −∞.
     strand_probability_floor: float = 1e-10
 
-    #: The pruning threshold is floored here before ``−log``, so a threshold of 0 keeps every candidate within a
-    #: finite margin (690 nats) rather than reading ``−log 0``.
+    #: The pruning threshold is floored here before ``−log``, so at 0 a place keeps every candidate within 690 nats of its
+    #: best, and ``−log 0`` is never read.
     pruning_floor: float = 1e-300
 
     def __post_init__(self) -> None:
@@ -1168,12 +1141,9 @@ class ResourceConstants:
     held_records_per_slice: int = 1 << 18
 
     #: Parallel scoring of held fragments amortizes the setup of each reference batch only
-    #: on sufficiently large slices. Always run at least one worker, including for the tail.
+    #: on sufficiently large slices. Always run at least one worker, including for the tail. With
+    #: ``held_records_per_slice`` it also bounds the workers that share a slice, at eight.
     held_min_records_per_worker: int = 1 << 15
-
-    #: Held scoring is limited by memory bandwidth. Bound the number of simultaneous
-    #: partitions of a slice, counting the caller. The total slice budget is unchanged.
-    held_max_score_workers: int = 16
 
     #: Read size when the index digests its input files.
     digest_chunk_bytes: int = 1 << 20
@@ -1199,7 +1169,7 @@ class ResourceConstants:
     fastq_buffer_records: int = 100_000
 
     #: The simulator's FASTQ writer compresses with this many pgzip threads when pgzip is installed; a sharded
-    #: run writes each shard with one, every shard being a process of its own.
+    #: run writes each shard with one, since its shards already run side by side.
     fastq_gzip_threads: int = 4
 
     #: The gzip level the simulator writes its FASTQ at. It and the threads above set the speed and the compressed

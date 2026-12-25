@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from rigel._locking import LOCK
 from rigel.index import (
     EDGES_FEATHER,
     INTERVALS_FEATHER,
@@ -38,6 +39,8 @@ from rigel.index import (
 )
 from rigel.transcript import Transcript
 from rigel.types import Interval, Strand
+
+from _resolution_reference import ListResolver
 
 
 def _mini_sources(base: Path) -> tuple[Path, Path]:
@@ -315,9 +318,7 @@ class TestFragmentResolver:
         """The reference ids are the index's (`set_ref_names`), and a BAM reference outside them maps to -1, off the
         index. A builder that minted an id for a reference it named would give that reference a place no partition
         holds, so an interval or a junction on one is an index defect, and refused."""
-        from rigel.native import FragmentResolver
-
-        resolver = FragmentResolver()
+        resolver = ListResolver()
         resolver.set_ref_names(["chr1"])
         with pytest.raises(ValueError, match="chrDecoy"):
             resolver.build_overlap_index(
@@ -919,6 +920,33 @@ def test_index_publication_preserves_private_manifest_permissions(tmp_path):
     assert marker.stat().st_mode & 0o777 == 0o400
 
 
+@pytest.mark.parametrize("others", [0o600, 0o644])
+def test_an_interrupted_rebuild_does_not_open_a_private_index(tmp_path, monkeypatch, others):
+    """The rebuild that finishes the job finds no manifest, only the tables: the new one is as private as the most
+    private of them."""
+    fasta, gtf = _mini_sources(tmp_path)
+    out = tmp_path / "idx"
+    TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    first, *rest = sorted(path for path in out.iterdir() if path.name != LOCK)
+    first.chmod(0o600)
+    for path in rest:
+        path.chmod(others)
+    private = {path for path in (first, *rest) if path.stat().st_mode & 0o777 == 0o600}
+
+    with monkeypatch.context() as patch:
+
+        def interrupted(*args, **kwargs):
+            raise RuntimeError("interrupted")
+
+        patch.setattr(pd.DataFrame, "to_feather", interrupted)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    manifest = out / "manifest.json"
+    assert not manifest.exists()
+    TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
+    assert {path.stat().st_mode & 0o777 for path in private | {manifest}} == {0o600}
+
+
 def test_index_publication_refuses_a_gtf_that_changed_after_parsing(tmp_path, monkeypatch):
     """The digest of a replacement annotation cannot identify the transcripts already in memory."""
     from rigel import index
@@ -1294,10 +1322,6 @@ def _multi_exon(t_index, start, end):
         t_index=t_index,
         g_index=0,
     )
-
-
-def _within(a, b, tolerance=20):
-    return abs(a[0] - b[0]) <= tolerance and abs(a[1] - b[1]) <= tolerance
 
 
 def test_no_two_spans_lie_within_the_tolerance_at_both_ends():

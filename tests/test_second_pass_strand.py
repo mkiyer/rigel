@@ -4,7 +4,7 @@ A held record's placements are compared by the product of their factors, so ever
 be the probability of its observed orientation under its own reading. A placement with a sequenced motif is RNA on
 that motif's strand under every hypothesis, so its factor is ``p`` or ``1 - p``, not 1: a constant is harmless within
 one placement, but across a multimapper's placements a 1 outweighs an unspliced hit's ½ even on the wrong strand.
-Specification: ``second_pass.strand_terms``.
+Specification: ``second_pass._strand_terms``.
 """
 
 from __future__ import annotations
@@ -14,12 +14,13 @@ import pytest
 from _bam_builder import R1_FWD, R1_REV, R2_FWD, R2_REV, SECONDARY, record, write_bam
 from _index_builder import build_index
 from _length_models import payload_fl_models
+from _second_pass_harness import strand_terms
 
 from rigel.calibration.region_arrays import RegionArrays
 from rigel.calibration.splice_graph import build_sj_arrays
 from rigel.config import BamScanConfig
 from rigel.pipeline import scan_and_buffer
-from rigel.second_pass import score_held_fragments, strand_terms
+from rigel.second_pass import score_held_fragments
 from rigel.types import Strand
 
 GENOME = 6_000

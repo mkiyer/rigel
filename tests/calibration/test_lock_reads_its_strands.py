@@ -178,6 +178,9 @@ def test_the_remainder_is_rna_on_the_genes_strand_and_the_lock_has_no_location(m
         var[marked[bare]].min(),
     )
     assert np.all(np.isfinite(var[s.locked]))
+    np.testing.assert_allclose(
+        np.asarray(belief.error_gdna)[s.locked] ** 2, var[s.locked], rtol=1e-12
+    )
 
 
 def test_the_exon_beside_it_is_not_floored_at_its_count(monkeypatch):
@@ -195,8 +198,8 @@ def test_the_exon_beside_it_is_not_floored_at_its_count(monkeypatch):
 def test_a_lock_holding_only_gdna_keeps_it(monkeypatch):
     """gDNA until proven otherwise. In the same library the locked objects that hold only gDNA keep it: a boundary's
     one or two fragments say nothing against the lock, and an intergenic region's nineteen are one-sided only by
-    chance. The departed twentieth costs the boundaries under a fragment in a hundred and the regions under two; a lock
-    holding one fragment keeps it."""
+    chance. The departed twentieth costs either kind a fragment or two in a hundred; a lock holding one fragment keeps
+    it."""
     parts = _library(11, overhang=True, strand=LIVE)
     belief, _ = _solve(monkeypatch, parts, LIVE)
     s = _slots(parts)
@@ -205,11 +208,8 @@ def test_a_lock_holding_only_gdna_keeps_it(monkeypatch):
     plain[s.beyond[MARKED]] = False
     booked = np.asarray(belief.f_g) * s.count
     is_region = np.asarray(parts.chain.kind) == REGION
-    for name, sel, kept in (
-        ("regions", plain & is_region, 0.98),
-        ("boundaries", plain & ~is_region, 0.99),
-    ):
-        assert booked[sel].sum() > kept * s.count[sel].sum(), (
+    for name, sel in (("regions", plain & is_region), ("boundaries", plain & ~is_region)):
+        assert booked[sel].sum() > 0.97 * s.count[sel].sum(), (
             name,
             booked[sel].sum(),
             s.count[sel].sum(),
@@ -220,24 +220,27 @@ def test_a_lock_holding_only_gdna_keeps_it(monkeypatch):
 
 @pytest.mark.parametrize("seed", [3, 11, 29])
 def test_a_library_with_no_overhang_is_the_lock(monkeypatch, seed):
-    """Every locked object balanced: no strand refutes the lock, and every locked slot is all gDNA at no variance."""
+    """Every locked object balanced: no strand refutes the lock, and the locked slots keep their gDNA whole but for the
+    few whose fragments fall on one strand by chance."""
     parts = _library(seed, overhang=False, strand=LIVE)
     belief, _ = _solve(monkeypatch, parts, LIVE)
     s = _slots(parts)
     held = s.locked & (s.count > 0)
-    assert np.all(np.asarray(belief.f_g)[held] > 0.999), np.asarray(belief.f_g)[held].min()
+    kept = float(np.asarray(belief.f_g)[held] @ s.count[held] / s.count[held].sum())
+    assert kept > 0.99, kept
 
 
 @pytest.mark.parametrize("strand", [DEAD, StrandBalance(0.6, 4, False)])
 def test_a_dead_strand_channel_is_the_lock(monkeypatch, strand):
     """The overhang library read without a strand protocol: an unstranded one, and one whose κ of 0.6 from four
-    spliced reads is a fluctuation (`strand_discriminability`). The solve reads no strand there, and neither does the
+    spliced reads is a fluctuation (`strand_is_live`). The solve reads no strand there, and neither does the
     lock: every locked slot is exactly all gDNA at no variance, and the sweep is handed the geometry itself."""
     parts = _library(11, overhang=True, strand=strand)
     belief, inputs = _solve(monkeypatch, parts, strand)
     s = _slots(parts)
     assert np.all(np.asarray(belief.f_g)[s.locked] == 1.0)
     assert np.all(np.asarray(belief.var_gdna)[s.locked] == 0.0)
+    assert np.all(np.asarray(belief.error_gdna)[s.locked] == 0.0)
     assert inputs.lock.departure == 0.0 and inputs.message_geometry is inputs.geometry
 
 

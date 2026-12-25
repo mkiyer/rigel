@@ -70,29 +70,6 @@ def _edit(directory, table, column, values):
     frame.to_feather(path)
 
 
-@pytest.mark.parametrize("fallback", [True, False])
-def test_report_actual_solver_stop_including_newton_fallback(tmp_path, capsys, fallback):
-    first = _run(tmp_path / "a", em_mode="map-newton", stop="not_run")
-    second = _run(
-        tmp_path / "b",
-        counts=(1, 2),
-        em_mode="map-newton",
-        stop="iteration_limit" if fallback else "not_run",
-    )
-    stop = "log_space_fallback" if fallback else "iteration_limit"
-    for run, reason in [(first, "certified"), (second, stop)]:
-        path = run / "summary.json"
-        data = json.loads(path.read_text())
-        data["map_stops"] = {reason: 1}
-        path.write_text(json.dumps(data))
-        _edit(run, "locus_stats", "map_stop_reason", [reason])
-    assert repeat.main([str(first), str(second)]) == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result["stops"] == {"different": 1, "at_limit_in_either": 1}
-    for change in result["largest_transcript_changes"]:
-        assert change["stop_reasons"] == ["certified", "iteration_limit"]
-
-
 def test_isoform_exchange_changes_neither_gene_nor_nascent(tmp_path, capsys):
     a = _run(tmp_path / "a")
     b = _run(tmp_path / "b", counts=(0, 3), prior=np.nextafter(1.0, 2.0), stop="iteration_limit")
@@ -359,11 +336,9 @@ def test_profile_gate_checks_fits_beneath_equal_tables(tmp_path, capsys):
     for n, root in [(1, first), (8, second)]:
         path = root / "locus_stats.feather"
         pd.read_feather(path).assign(
-            map_us=n * 1.5,
+            assign_us=n * 1.5,
             total_us=n * 2.0,
             estep_threads_used=n,
-            map_threads_used=n,
-            assignment_threads_used=n,
             is_mega_locus=n > 1,
             em_fixed_point_residual=1.0e-8,
             map_objective=np.nan,

@@ -1,7 +1,7 @@
 """How much does a library constrain the split among RNA rates?
 
 Run Rigel once with default calibration, the pooled RNA prior, fractional
-assignment and MAP Newton. Supply retained annotated transcript IDs.
+assignment and VBEM. Supply retained annotated transcript IDs.
 
 --groups (TSV headed group and transcript_id) searches each small set for
 four distinct score profiles with the same two scores per unit on either

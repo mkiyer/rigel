@@ -129,6 +129,93 @@ def test_shared_readonly_index_with_unreadable_lock_allows_load(tmp_path):
             lock_file.chmod(0o644)
 
 
+def test_a_copy_made_of_hard_links_shares_the_lock_of_its_original(tmp_path):
+    """``cp -al`` and ``rsync --link-dest`` copy a directory as hard links, its lock among them. Both then load, at once
+    too, and a writer in either waits for no reader of the other to finish: it is refused, as in one directory."""
+    first, copy = tmp_path / "first", tmp_path / "copy"
+    first.mkdir()
+    copy.mkdir()
+    with directory_lock(first, exclusive=True, kind="index"):
+        pass
+    os.link(first / outputs.LOCK, copy / outputs.LOCK)
+    with directory_lock(first, exclusive=False, kind="index"):
+        with directory_lock(copy, exclusive=False, kind="index"):
+            pass
+        with pytest.raises(LockError, match="already locked"):
+            with directory_lock(copy, exclusive=True, kind="index"):
+                pytest.fail("a writer beside a reader")
+    with directory_lock(copy, exclusive=True, kind="index"):
+        pass
+
+
+@pytest.mark.parametrize("exclusive", [False, True])
+@pytest.mark.parametrize(
+    "directory,lock",
+    [(0o775, 0o664), (0o777, 0o666), (0o755, 0o644), (0o750, 0o640), (0o700, 0o600)]
+    # whoever may write may lock, listing or not; a sticky directory lets only a file's owner replace it
+    + [(0o733, 0o666), (0o1777, 0o644)],
+)
+def test_a_new_lock_takes_its_directorys_permissions(tmp_path, exclusive, directory, lock):
+    """The lock is never removed, so one that kept a private reader's umask would shut every later writer out."""
+    tmp_path.chmod(directory)
+    before = os.umask(0o077)
+    try:
+        with directory_lock(tmp_path, exclusive=exclusive, kind="index"):
+            pass
+    finally:
+        os.umask(before)
+        tmp_path.chmod(0o755)
+    assert stat.S_IMODE((tmp_path / outputs.LOCK).stat().st_mode) == lock
+
+
+def test_a_new_lock_asks_for_its_directorys_group(tmp_path, monkeypatch):
+    """Whoever may write in a shared directory by its group must be able to hold the lock. The request is what is read,
+    since some filesystems give a new file its directory's group by themselves."""
+    asked = []
+    monkeypatch.setattr(os, "fchown", lambda _fd, uid, gid: asked.append((uid, gid)))
+    with directory_lock(tmp_path, exclusive=True, kind="index"):
+        pass
+    assert asked == [(-1, tmp_path.stat().st_gid)]
+
+
+@pytest.mark.parametrize("err", [errno.EPERM, errno.EINVAL, errno.ENOTSUP])
+@pytest.mark.parametrize("call", ["fchown", "fchmod"])
+def test_a_refused_permission_change_does_not_stop_the_lock(tmp_path, monkeypatch, call, err):
+    """A lock works whatever its permissions. A filesystem may refuse to change them, and a user namespace (a container
+    without setuid) refuses a group it does not map with EINVAL."""
+
+    def refuse(*_):
+        raise OSError(err, os.strerror(err))
+
+    monkeypatch.setattr(os, call, refuse)
+    with directory_lock(tmp_path, exclusive=True, kind="run"):
+        assert (tmp_path / outputs.LOCK).is_file()
+
+
+def test_an_existing_lock_keeps_its_permissions(tmp_path):
+    lock = tmp_path / outputs.LOCK
+    lock.touch()
+    lock.chmod(0o600)
+    tmp_path.chmod(0o775)
+    with directory_lock(tmp_path, exclusive=True, kind="index"):
+        pass
+    assert stat.S_IMODE(lock.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("exclusive", [False, True])
+def test_a_directory_that_cannot_be_listed_can_be_locked(tmp_path, exclusive):
+    tmp_path.chmod(0o300)
+    try:
+        if os.access(tmp_path, os.R_OK):
+            pytest.skip("privileged user bypasses 0300 permissions")
+        with directory_lock(tmp_path, exclusive=exclusive, kind="run"):
+            with pytest.raises(LockError, match="locked"):
+                with directory_lock(tmp_path, exclusive=True, kind="run"):
+                    pytest.fail("two writers at once")
+    finally:
+        tmp_path.chmod(0o755)
+
+
 @pytest.mark.parametrize(
     "err",
     [errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EROFS, errno.EBADF],

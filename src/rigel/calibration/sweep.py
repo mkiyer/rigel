@@ -1,4 +1,4 @@
-"""The backbone of the calibration solve: the self-solve, two directional passes, one ψ solve and one write-back.
+"""The backbone of the calibration solve: two directional passes, one ψ solve and one write-back.
 
 Each slot's unspliced fragment mass is deconvolved into ``(f_pos, f_neg, f_g)`` (sense RNA, antisense RNA, gDNA) over
 the ``N E N E … N`` chain (``region_chain``). Every node states its own claim; a forward then a backward pass lets
@@ -17,7 +17,8 @@ message is about. It owns the shape of the solve and two invariants no policy ma
 - every delivered row is one finite row per slot, which catches a NaN reaching ψ (counted per block by the kernel and
   judged in :class:`AssertionCounts`);
 - the kernel sees only the two neighbour states: each destination's row is built from the source's claim and what the
-  source holds, never from the destination's own belief (enforced by construction).
+  source holds. The destination's own claim may say how far the row is doubted, and its belief is never read (enforced
+  by construction).
 
 A terminal, a region that admits no RNA strand and so is structurally pure gDNA, receives nothing. Nothing crosses a
 terminal, so the chain splits into independent loci there (``region_chain.locus_blocks``).
@@ -47,14 +48,13 @@ from .region_geometry import (
     region_gdna_geometry,
     slot_signature,
 )
-from .strand_balance import StrandBalance, strand_discriminability
+from .strand_balance import StrandBalance
 from .signature import BIT_EXON_NEG, BIT_EXON_POS, RegionType, coarse_type_array
 from .simplex_logodds import TILT_NODES, CubeRows, logodds_grid
 from .region_chain import (
     BOUNDARY,
     REGION,
     RegionChain,
-    RegionDeconv,
     locus_blocks,
     on_object_axis,
 )
@@ -139,9 +139,6 @@ def solve_chain(
     atom: np.ndarray | None = None,
     atom_out: np.ndarray | None = None,
     tilt_cache=None,
-    sj_flux: np.ndarray | None = None,
-    base_belief: RegionBelief | None = None,
-    changed_slots: np.ndarray | None = None,
 ) -> RegionBelief:
     """One forward-backward sweep over the chain; returns the resolved :class:`RegionBelief`.
 
@@ -165,9 +162,9 @@ def solve_chain(
 
     ``background`` is the intergenic regions' gDNA law (``gdna_density.BackgroundLaw``), or ``None``. When it is
     informative, every intron (a non-exon region that admits a strand) reads its own unspliced count against it, the
-    intron abundance model: the row ``log((1 − ε)·NegBinom(f_g·C; rate·E, size) + ε/(C + 1))`` on the λ grid, ε the
-    law's departure prior, joins ψ, its precision joins the intron's own composition evidence, and under the transfer
-    policy it is the intron's own claim, beside its strand claim where it has one.
+    intron abundance model: the row ``log((1 − ε)·NegBinom(C; rate·E/f_g, size) + ε/(C + 1))`` on the λ grid, ε the
+    law's departure prior, joins ψ, and under the transfer policy it is the intron's own claim, beside its strand claim
+    where it has one.
 
     ``strand`` is the library's strand balance (:class:`~.strand_balance.StrandBalance`): κ, and the spliced
     observations behind it, whose Bayes factor decides whether the strand channel is live.
@@ -177,8 +174,8 @@ def solve_chain(
 
     ``atom`` is each slot's no-RNA atom, or ``None`` for a sweep with none: the log prior odds that the slot holds gDNA
     and nothing else, against the lattice's reference mass (``rna_presence.atom_log_odds``), ``−inf`` at a slot with no
-    such hypothesis. Only the final solve reads it, as one more cell at ``f_g = 1``; the self-solve and the messages
-    are the same with and without, so an atom can only move a slot toward gDNA. ``atom_out``, a ``float64[n_slots]``
+    such hypothesis. Only ψ reads it, as one more cell at ``f_g = 1``; the messages are the same with and without, so
+    an atom can only move a slot toward gDNA. ``atom_out``, a ``float64[n_slots]``
     array of the caller's, is written at every solved slot with the atom's log posterior odds against the lattice
     (``−inf`` where the slot has none): the prior odds times the slot's Bayes factor for "no RNA". A slot the sweep
     does not solve is left as it was.
@@ -193,97 +190,26 @@ def solve_chain(
     # A dead channel has constant likelihood, including at depth where even a small
     # sampling fluctuation in the fitted fraction would otherwise dominate the posterior.
     kappa = strand.channel_kappa
-    disc = strand_discriminability(kappa, strand.n_observations)
     # the library: the policy's reductions over the whole chain, from observations and geometry alone; the only
     # information a message may carry across a locus boundary
     view = ChainView(
         **view_fields(chain, statics, geometry, slot_structure(chain, region_arrays)),
-        strand_live=disc > 0.0,
+        strand_live=strand.live,
     )
     library = policy.library(view)
     lam, _ = logodds_grid(int(n_grid), float(logodds_window))
     terminal = view.terminal
-    use_partial = (
-        base_belief is not None
-        and changed_slots is not None
-        and diagnostics is None
-        and atom_out is None
-    )
-    if use_partial:
-        changed_idx = np.flatnonzero(changed_slots)
-        if changed_idx.size == 0:
-            return base_belief
-        n_slots = int(chain.n_slots)
-        left_arr = np.asarray(chain.left, dtype=np.int64)
-        cut = np.asarray(terminal, dtype=bool) | (left_arr < 0)
-        cut[0] = True
-        cuts = np.flatnonzero(cut)
-        locus_ids = np.unique(np.searchsorted(cuts, changed_idx, side="right") - 1)
-        starts = cuts[locus_ids]
-        stops = np.where(locus_ids + 1 < cuts.size, cuts[np.minimum(locus_ids + 1, cuts.size - 1)], n_slots)
-        changed_slot_total = int((stops - starts).sum())
-        if changed_slot_total < int(0.75 * n_slots):
-            ends = np.where((stops < n_slots) & (left_arr[np.minimum(stops, n_slots - 1)] >= 0), stops + 1, stops)
-            blocks_arr = np.column_stack((starts, stops, ends)).astype(np.int64, copy=False)
-            out = {
-                k: np.ascontiguousarray(getattr(base_belief, k), dtype=np.float64).copy()
-                for k in ("f_pos", "f_neg", "f_g", "var_gdna")
-            }
-            has_composition = np.ascontiguousarray(base_belief.has_composition, dtype=bool).copy()
-            # Only pass tilt_cache if at least one changed locus has a both-strand slot, so
-            # tilt_cache.rows_reused from the preceding full sweep isn't overwritten with 0.
-            ambig = np.asarray(view.free_pos, dtype=bool) & np.asarray(view.free_neg, dtype=bool)
-            ambig_prefix = np.zeros(n_slots + 1, dtype=np.int64)
-            np.cumsum(ambig, out=ambig_prefix[1:])
-            has_ambig = bool(np.any(ambig_prefix[stops] > ambig_prefix[starts]))
-            res = solve_blocks(
-                **_chain_arrays(view, terminal),
-                belief_fpos=np.ascontiguousarray(belief.f_pos, np.float64),
-                belief_fneg=np.ascontiguousarray(belief.f_neg, np.float64),
-                belief_fg=np.ascontiguousarray(belief.f_g, np.float64),
-                blocks=blocks_arr,
-                kappa=kappa,
-                disc=float(disc),
-                lam=lam,
-                n_tilt=int(TILT_NODES),
-                policy=POLICY_KERNEL[policy.name],
-                **_library_args(library),
-                gdna=_landscape_curve(gdna_prior),
-                background=None
-                if background is None or not background.informative
-                else (float(background.log_rate), float(background.size), float(background.departure)),
-                out_fpos=out["f_pos"],
-                out_fneg=out["f_neg"],
-                out_fg=out["f_g"],
-                out_var=out["var_gdna"],
-                out_has_composition=has_composition,
-                atom=None if atom is None else np.ascontiguousarray(atom, np.float64),
-                out_atom=None,
-                diagnostics=None,
-                tilt_cache=tilt_cache if has_ambig else None,
-                gdna_exon=_landscape_curve(getattr(gdna_prior, "exon_arm", None)),
-                sj_flux=None if sj_flux is None else np.ascontiguousarray(sj_flux, np.float64),
-                n_threads=int(n_threads),
-            )
-            n_owned = stops - starts
-            delivered = {k: np.asarray(res[k], bool) for k in ("rows_delivered", "cube_delivered")}
-            AssertionCounts.of_blocks(res["assertions"], res["counts"], delivered, n_owned)
-            return RegionBelief(**out, has_composition=has_composition)
     blocks = locus_blocks(chain, terminal, block_slots)
     out = {
         k: np.ascontiguousarray(getattr(belief, k), dtype=np.float64).copy()
-        for k in ("f_pos", "f_neg", "f_g", "var_gdna")
+        for k in ("f_pos", "f_neg", "f_g", "var_gdna", "error_gdna")
     }
     has_composition = np.zeros(int(chain.n_slots), dtype=bool)
     buffers = None if diagnostics is None else _diagnostic_buffers(chain.n_slots, lam.shape[0])
     res = solve_blocks(
         **_chain_arrays(view, terminal),
-        belief_fpos=np.ascontiguousarray(belief.f_pos, np.float64),
-        belief_fneg=np.ascontiguousarray(belief.f_neg, np.float64),
-        belief_fg=np.ascontiguousarray(belief.f_g, np.float64),
         blocks=np.array([(b.start, b.stop, b.end) for b in blocks], np.int64).reshape(-1, 3),
         kappa=kappa,
-        disc=float(disc),
         lam=lam,
         n_tilt=int(TILT_NODES),
         policy=POLICY_KERNEL[policy.name],
@@ -296,13 +222,12 @@ def solve_chain(
         out_fneg=out["f_neg"],
         out_fg=out["f_g"],
         out_var=out["var_gdna"],
+        out_error=out["error_gdna"],
         out_has_composition=has_composition,
         atom=None if atom is None else np.ascontiguousarray(atom, np.float64),
         out_atom=atom_out,
         diagnostics=buffers,
         tilt_cache=tilt_cache,
-        gdna_exon=_landscape_curve(getattr(gdna_prior, "exon_arm", None)),
-        sj_flux=None if sj_flux is None else np.ascontiguousarray(sj_flux, np.float64),
         n_threads=int(n_threads),
     )
     if tilt_cache is not None:
@@ -406,8 +331,7 @@ def slot_structure(chain, region_arrays) -> SlotStructure:
 def _diagnostic_buffers(n: int, n_grid: int) -> dict:
     """The per-slot arrays the kernel's diagnostics mode fills."""
     return {
-        "fg_loc": np.zeros(n),
-        "tau_lam": np.zeros(n),
+        "own_evidence": np.zeros(n, dtype=bool),
         "lam_rows": np.zeros((n, n_grid)),
     }
 
@@ -416,8 +340,7 @@ def _record_sweep(diagnostics: SweepDiagnostics, view, out, buffers, res, blocks
     """Fill the sweep's diagnostics record from the kernel's per-slot arrays and its per-block cube rows and received
     tables."""
     d = diagnostics
-    d.fg_loc = buffers["fg_loc"]
-    d.tau_lam = buffers["tau_lam"]
+    d.own_evidence = buffers["own_evidence"]
     d.f_g = out["f_g"].copy()
     d.free_pos = np.asarray(view.free_pos, bool)
     d.free_neg = np.asarray(view.free_neg, bool)
@@ -467,6 +390,18 @@ def _concat_received(parts: list) -> dict:
 # The output contract: the chain belief projected back onto the two payload axes for ``CalibrationResult``,
 # ``priors`` and ``derive``. Not part of the solve.
 # ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class RegionDeconv:
+    """What the solve made of each object on one axis: the composition ``(f_pos, f_neg, f_g)`` of its unspliced count,
+    which sums to 1, and the fragments that makes of each kind."""
+
+    gdna_frac: np.ndarray
+    rna_pos_frac: np.ndarray
+    rna_neg_frac: np.ndarray
+    gdna_mass: np.ndarray
+    rna_mass: np.ndarray  # the spliced fragments counted in
 
 
 def chain_region_deconv(chain: RegionChain, belief: RegionBelief, substrate) -> RegionDeconv:

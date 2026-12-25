@@ -15,18 +15,10 @@
 #include "em_estep.h"
 #include "em_locus.h"
 #include "em_prior.h"
+#include "log_gamma.h"
 #include "thread_pool.h"
 
-#if defined(__APPLE__)
-extern "C" double lgamma_r(double, int*);
-#endif
-
 namespace rigel {
-
-inline double em_log_gamma(double x) {
-    int sign;
-    return ::lgamma_r(x, &sign);
-}
 
 // digamma by its asymptotic series, after shifting x up to DIGAMMA_SERIES_FROM where the series is accurate.
 inline double digamma(double x) {
@@ -54,16 +46,22 @@ inline double squarem_extrapolated_entry(double s0, double r, double v, double s
     return s0 + 2.0 * step * r + step2 * v;
 }
 
-// SQUAREM step length: backtracked, never clamped. SQUAREM jumps to `state0 + 2·step·r + step²·v`, which can carry a
-// shrinking locus component to or below the floor (where it never returns), overflow to infinity, or carry the
-// intergenic data count outside [0, ig_upper]. Clamping there would let the accelerator, not the EM, decide which
-// components live. So the step halves its excess over 1 (the plain double step `state2`) until `step²` and every
-// extrapolated entry are finite, every locus component `state2` keeps strictly above the floor stays strictly above it
-// (also after MAP renormalisation when `normalise` is true), the locus mass is positive and finite with a finite
-// reciprocal, and any intergenic slot lies in [0, ig_upper] (allowing a legitimate 0). A locus component `state2`
-// itself takes to or below the floor stays there. Only the live entries enter the normalisation.
-// `backtracks` counts the halvings.
-inline double backtracked_squarem_step(
+// What a live locus component holds where the jump would take it to or below the floor: what the two plain steps left
+// it, shrunk by the factor a shortened step shrinks by, so SQUAREM never extinguishes a component the EM keeps alive.
+inline double safe_projected_live_entry(double s2, double floor) {
+    const double held = SQUAREM_BACKTRACK_SHRINK * s2;
+    return (held > floor) ? held : s2;
+}
+
+// The step SQUAREM jumps by: shortened where the jump is infeasible, never clamped. The jump to
+// `state0 + 2·step·r + step²·v` can overflow, carry the intergenic data count outside [0, ig_upper] (a legitimate 0 is
+// allowed), or leave a locus sum that cannot be normalised. Then the step halves its excess over 1, the plain double
+// step `state2`, and is tried again; `backtracks` counts the halvings.
+// A live component (`state2` strictly above the floor) that the jump would take to or below the floor shortens
+// nothing: it is held above the floor by itself (`safe_projected_live_entry`), so one dying transcript does not stall a
+// large locus. Where no live component is left to move, the jump is infeasible. A component `state2` itself takes to
+// the floor stays there.
+inline double propose_squarem_step(
     double step,
     const std::vector<double>& state0,
     const std::vector<double>& r_vec,
@@ -71,9 +69,9 @@ inline double backtracked_squarem_step(
     const std::vector<double>& state2,
     double floor,
     int& backtracks,
-    int ig_idx = -1,
-    double ig_upper = 0.0,
-    bool normalise = false)
+    int ig_idx,
+    double ig_upper,
+    bool normalise)
 {
     const size_t nc = state0.size();
     while (step > 1.0) {
@@ -83,6 +81,7 @@ inline double backtracked_squarem_step(
         double min_live = std::numeric_limits<double>::infinity();
         bool has_locus = false;
         bool has_live = false;
+        bool moves_live = false;
         for (size_t i = 0; feasible && i < nc; ++i) {
             const double e = squarem_extrapolated_entry(state0[i], r_vec[i], v_vec[i], step, step2);
             if (!std::isfinite(e)) {
@@ -98,120 +97,27 @@ inline double backtracked_squarem_step(
             }
             has_locus = true;
             if (state2[i] > floor) {
-                if (!(e > floor)) {
-                    feasible = false;
-                    break;
-                }
+                const double live = e > floor ? e : safe_projected_live_entry(state2[i], floor);
+                moves_live = moves_live || e > floor;
                 has_live = true;
-                min_live = std::min(min_live, e);
-            }
-            locus_sum += state2[i] > floor ? e : floor;
-        }
-        if (feasible && has_locus) {
-            if (!(std::isfinite(locus_sum) && locus_sum > 0.0)) {
-                feasible = false;
+                min_live = std::min(min_live, live);
+                locus_sum += live;
             } else {
-                const double inv = 1.0 / locus_sum;
-                if (!std::isfinite(inv) || (normalise && has_live && !(min_live * inv > floor))) {
-                    feasible = false;
-                }
+                locus_sum += floor;
+            }
+        }
+        if (has_live && !moves_live) feasible = false;
+        if (feasible && has_locus) {
+            const double inv = 1.0 / locus_sum;
+            if (!(std::isfinite(locus_sum) && locus_sum > 0.0) || !std::isfinite(inv) ||
+                (normalise && has_live && !(min_live * inv > floor))) {
+                feasible = false;
             }
         }
         if (feasible) return step;
         ++backtracks;
         const double shorter = 1.0 + SQUAREM_BACKTRACK_SHRINK * (step - 1.0);
         step = (shorter < step) ? shorter : 1.0;  // exactly 1 once the excess no longer halves
-    }
-    return 1.0;
-}
-
-// Component-wise safe floor value for a live locus component (state2[i] > floor) whose extrapolated entry
-// fell at or below `floor`: strictly above `floor` so SQUAREM never extinguishes a live component into an
-// absorbing state, while avoiding global scalar step collapse when a single dying component in a mega-locus
-// crosses the floor.
-inline double safe_projected_live_entry(double s2, double floor) {
-    const double half = 0.5 * s2;
-    return (half > floor) ? half : s2;
-}
-
-// Choose a feasible SQUAREM step with at most `max_floor_backtracks` global halvings for live-component floor
-// hits before switching to component-wise safe floor projection. Global non-projectable violations (non-finite
-// entries, overflow, intergenic M outside [0, ig_upper], or unnormalisable locus sum) still backtrack globally.
-inline double propose_squarem_step(
-    double step,
-    const std::vector<double>& state0,
-    const std::vector<double>& r_vec,
-    const std::vector<double>& v_vec,
-    const std::vector<double>& state2,
-    double floor,
-    int& backtracks,
-    int ig_idx = -1,
-    double ig_upper = 0.0,
-    bool normalise = false,
-    int max_floor_backtracks = SQUAREM_MAX_FLOOR_BACKTRACKS)
-{
-    const size_t nc = state0.size();
-    int floor_halvings = 0;
-    while (step > 1.0) {
-        const double step2 = step * step;
-        bool global_ok = std::isfinite(step) && std::isfinite(step2);
-        bool any_floor_hit = false;
-        bool any_unprojected_live = false;
-        double locus_sum = 0.0;
-        double min_live = std::numeric_limits<double>::infinity();
-        bool has_locus = false;
-        bool has_live = false;
-        for (size_t i = 0; global_ok && i < nc; ++i) {
-            const double e = squarem_extrapolated_entry(state0[i], r_vec[i], v_vec[i], step, step2);
-            if (!std::isfinite(e)) {
-                global_ok = false;
-                break;
-            }
-            if (ig_idx >= 0 && i == static_cast<size_t>(ig_idx)) {
-                if (!(e >= 0.0 && e <= ig_upper)) {
-                    global_ok = false;
-                    break;
-                }
-                continue;
-            }
-            has_locus = true;
-            if (state2[i] > floor) {
-                double val = e;
-                if (!(e > floor)) {
-                    any_floor_hit = true;
-                    val = safe_projected_live_entry(state2[i], floor);
-                } else {
-                    any_unprojected_live = true;
-                }
-                has_live = true;
-                min_live = std::min(min_live, val);
-                locus_sum += val;
-            } else {
-                locus_sum += floor;
-            }
-        }
-        if (global_ok && has_live && !any_unprojected_live) {
-            global_ok = false;
-        }
-        if (global_ok && has_locus) {
-            if (!(std::isfinite(locus_sum) && locus_sum > 0.0)) {
-                global_ok = false;
-            } else {
-                const double inv = 1.0 / locus_sum;
-                if (!std::isfinite(inv) || (normalise && has_live && !(min_live * inv > floor))) {
-                    global_ok = false;
-                }
-            }
-        }
-        if (global_ok && (!any_floor_hit || floor_halvings >= max_floor_backtracks)) {
-            return step;
-        }
-        if (global_ok && any_floor_hit) {
-            ++floor_halvings;
-        }
-        ++backtracks;
-        const double shorter = 1.0 + SQUAREM_BACKTRACK_SHRINK * (step - 1.0);
-        step = (shorter < step) ? shorter : 1.0;
     }
     return 1.0;
 }
@@ -237,6 +143,7 @@ struct SquaremStats {
 
 struct EMResult {
     std::vector<double> theta;
+    std::vector<double> log_weights;  // the E-step's at convergence, by which the units are assigned
     double data_count = 0.0;  // the locus's own data count M at convergence, when it has an intergenic term
     SquaremStats stats;
 };
@@ -375,7 +282,7 @@ struct LocusEM {
     // Parallelised over fixed 1024-component blocks reduced in canonical block order so the result is
     // bit-identical across every thread count.
     double objective(const double* state, const double* lw, double estep_lse, double estep_emitted,
-                     double rna_kl_wt = 1.0) const {
+                     double rna_kl_wt) const {
         if (!std::isfinite(estep_lse)) return NEG_INF;
         const int n = n_locus();
         const double fl = floor();
@@ -397,13 +304,10 @@ struct LocusEM {
             const bool split_grouped = rna_kl_wt < 1.0;
             const double dg_rna = (split_grouped && alpha_rna > fl) ? digamma(alpha_rna) : 0.0;
             const double dg_shift = split_grouped ? (dg_sum - dg_rna) : 0.0;
-            const auto dir_term_direct = [&](double a, double dg_parent) -> double {
-                if (!(a > fl)) return dead_kl;
-                if (a < 1.0e-12) return (-std::log(a) + 1.0) + a * dg_parent;
-                return em_log_gamma(a) - a * (digamma(a) - dg_parent);
-            };
+            // A Dirichlet component's term, where `dd` = ψ(a) − ψ(the sum it is a share of).
+            const auto dirichlet_term = [](double a, double dd) { return log_gamma(a) - a * dd; };
             const auto dg_diff_sum = [&](int i, double a) -> double {
-                if (lw != nullptr && std::isfinite(log_eff_len[i])) return lw[i] + log_eff_len[i];
+                if (std::isfinite(log_eff_len[i])) return lw[i] + log_eff_len[i];
                 return digamma(a) - dg_sum;
             };
             struct ObjBlock {
@@ -413,12 +317,11 @@ struct LocusEM {
                 double kl_rna = 0.0;
                 bool invalid = false;
             };
-            constexpr int kBlock = 1024;
-            const int n_blocks = (n + kBlock - 1) / kBlock;
+            const int n_blocks = (n + OBJECTIVE_BLOCK - 1) / OBJECTIVE_BLOCK;
             auto eval_block = [&](int b) -> ObjBlock {
                 ObjBlock blk;
-                const int lo = b * kBlock;
-                const int hi = std::min(lo + kBlock, n);
+                const int lo = b * OBJECTIVE_BLOCK;
+                const int hi = std::min(lo + OBJECTIVE_BLOCK, n);
                 for (int i = lo; i < hi; ++i) {
                     const double d = unambig_totals[i];
                     blk.det_total += d;
@@ -426,19 +329,8 @@ struct LocusEM {
                     if (a > fl) {
                         const double dd = dg_diff_sum(i, a);
                         if (d > 0.0) blk.det_sum += d * dd;
-                        if (!split_grouped) {
-                            const double kt = (a < 1.0e-12) ? ((-std::log(a) + 1.0) + a * dg_sum)
-                                                            : (em_log_gamma(a) - a * dd);
-                            blk.kl_beta += kt;
-                        } else if (i == prior.gdna_index) {
-                            const double kt = (a < 1.0e-12) ? ((-std::log(a) + 1.0) + a * dg_sum)
-                                                            : (em_log_gamma(a) - a * dd);
-                            blk.kl_beta += kt;
-                        } else {
-                            const double kt = (a < 1.0e-12) ? ((-std::log(a) + 1.0) + a * dg_rna)
-                                                            : (em_log_gamma(a) - a * (dd + dg_shift));
-                            blk.kl_rna += kt;
-                        }
+                        if (!split_grouped || i == prior.gdna_index) blk.kl_beta += dirichlet_term(a, dd);
+                        else blk.kl_rna += dirichlet_term(a, dd + dg_shift);
                     } else {
                         if (d > 0.0) {
                             blk.invalid = true;
@@ -451,12 +343,12 @@ struct LocusEM {
                 return blk;
             };
             double det_sum = 0.0;
-            double kl_beta = -em_log_gamma(alpha_sum);
+            double kl_beta = -log_gamma(alpha_sum);
             double kl_rna = 0.0;
             if (split_grouped) {
                 if (alpha_rna > fl) {
-                    kl_beta += dir_term_direct(alpha_rna, dg_sum);
-                    kl_rna = -em_log_gamma(alpha_rna);
+                    kl_beta += dirichlet_term(alpha_rna, dg_rna - dg_sum);
+                    kl_rna = -log_gamma(alpha_rna);
                 }
             }
             if (pool != nullptr && n_blocks > 2) {
@@ -643,11 +535,13 @@ struct LocusEM {
         return state_change(before, after, n_locus(), ig.idx, ig.n_all, vbem);
     }
 
-    // theta at the converged state, the intergenic slot zeroed, and the locus's data count M beside it. A VBEM
-    // component at the floor is dead (the floor stands in for an alpha of 0), so its share is exactly 0 and excluded
-    // from the normalising total, as a MAP component's at its floor is.
+    // The converged state's E-step weights, and theta there, the intergenic slot zeroed, with the locus's data count M
+    // beside it. A VBEM component at the floor is dead (the floor stands in for an alpha of 0), so its share is exactly
+    // 0 and excluded from the normalising total, as a MAP component's at its floor is.
     void read_out(const std::vector<double>& state, EMResult& out) const {
         const int n = n_locus();
+        out.log_weights.resize(static_cast<size_t>(n_components));
+        log_weights(state.data(), out.log_weights.data());
         out.theta.assign(state.begin(), state.end());
         if (vbem) {
             for (int i = 0; i < n; ++i) {
@@ -728,12 +622,12 @@ inline bool build_extrapolated_state(
 }
 
 // SQUAREM's extrapolation from the two plain steps state0 → state1 → state2 using Varadhan & Roland's S3 step
-// length (`clamp(||r||_2 / ||v||_2, 1, SQUAREM_MAX_STEP)`), dead-support freezing, component-wise safe floor
+// length (`max(||r||_2 / ||v||_2, 1)`), dead-support freezing, component-wise safe floor
 // projection, and (MAP) renormalisation. Paired with the exact objective monotonicity safeguard in `run_squarem`.
-inline bool extrapolate(const LocusEM& em, const std::vector<double>& state0, const std::vector<double>& state1,
-                        const std::vector<double>& state2, std::vector<double>& r_vec, std::vector<double>& v_vec,
-                        std::vector<double>& extrap, SquaremStats& stats, double* out_step = nullptr,
-                        bool record_step = true) {
+// Returns the step taken; at 1 `extrap` is the plain double step.
+inline double extrapolate(const LocusEM& em, const std::vector<double>& state0, const std::vector<double>& state1,
+                          const std::vector<double>& state2, std::vector<double>& r_vec, std::vector<double>& v_vec,
+                          std::vector<double>& extrap, SquaremStats& stats) {
     const size_t nc = state0.size();
     const auto dead = [&](size_t i) {
         return i < static_cast<size_t>(em.n_locus()) && state2[i] <= em.floor();
@@ -753,13 +647,7 @@ inline bool extrapolate(const LocusEM& em, const std::vector<double>& state0, co
     if (!(scale > 0.0) || !std::isfinite(scale)) {
         if (!std::isfinite(scale)) ++stats.nonfinite;
         std::copy(state2.begin(), state2.end(), extrap.begin());
-        if (out_step) *out_step = 1.0;
-        if (record_step) {
-            stats.step_scale_sum += 1.0;
-            stats.step_scale_max = std::max(stats.step_scale_max, 1.0);
-            ++stats.step_scale_count;
-        }
-        return false;
+        return 1.0;
     }
     double rr = 0.0, vv = 0.0;
     for (size_t i = 0; i < nc; ++i) {
@@ -771,19 +659,12 @@ inline bool extrapolate(const LocusEM& em, const std::vector<double>& state0, co
     // Linear motion (zero measured curvature) supplies no step estimate; keep the plain double step (step = 1.0).
     double step = 1.0;
     if (vv > 0.0 && rr > vv) {
-        step = rr >= vv * SQUAREM_MAX_STEP * SQUAREM_MAX_STEP ? SQUAREM_MAX_STEP : std::sqrt(rr / vv);
+        // The ratio of the roots is finite wherever `vv` is positive; the root of the ratio can overflow.
+        step = std::sqrt(rr) / std::sqrt(vv);
     }
     step = propose_squarem_step(step, state0, r_vec, v_vec, state2, em.floor(), stats.backtracks,
                                 em.ig.idx, em.ig_upper(), !em.vbem);
-    const bool jumped = build_extrapolated_state(em, step, state0, r_vec, v_vec, state2, extrap, stats);
-    if (!jumped) step = 1.0;
-    if (out_step) *out_step = step;
-    if (record_step) {
-        stats.step_scale_sum += step;
-        stats.step_scale_max = std::max(stats.step_scale_max, step);
-        ++stats.step_scale_count;
-    }
-    return jumped;
+    return build_extrapolated_state(em, step, state0, r_vec, v_vec, state2, extrap, stats) ? step : 1.0;
 }
 
 // Initial counts with uncovered-row seeding: when an equivalence-class row has no live starting mass on any candidate
@@ -879,6 +760,10 @@ inline EMResult run_squarem(
     EMResult out;
     SquaremStats& stats = out.stats;
     const int max_sq_iters = std::max(max_iterations / SQUAREM_BUDGET_DIVISOR, 1);
+    // The objective is a sum over the locus's units and components: a sum of n terms is known to n ε of its size.
+    double n_terms = static_cast<double>(n_components);
+    for (const auto& ec : ec_data) n_terms += static_cast<double>(ec.n);
+    const double obj_rounding = n_terms * std::numeric_limits<double>::epsilon();
     for (int iter = 0; iter < max_sq_iters; ++iter) {
         if (!has_cached_state1) {
             em.step(state0.data(), em_totals.data(), state1.data(), /*compute_obj=*/false);
@@ -886,21 +771,26 @@ inline EMResult run_squarem(
         has_cached_state1 = false;
         const double kl_wt = em.rna_kl_weight(state1.data());
         const double obj1 = em.step(state1.data(), em_totals.data(), state2.data(), /*compute_obj=*/true, kl_wt);
-        double step = 1.0;
-        bool jumped = extrapolate(em, state0, state1, state2, r_vec, v_vec, extrap, stats, &step,
-                                  /*record_step=*/false);
+        double step = extrapolate(em, state0, state1, state2, r_vec, v_vec, extrap, stats);
+        const bool jumped = step > 1.0;
         double obj_extrap = em.step(extrap.data(), em_totals.data(), next.data(), /*compute_obj=*/jumped, kl_wt);
         int nonfinite = clamp_or_rollback(next, state2, em.n_locus(), em.floor());
         stats.nonfinite += nonfinite;
         stats.stabilization_fails += nonfinite;
         double residual = em.change(extrap, next);
-        // Exact objective monotonicity safeguard (Varadhan & Roland SQUAREM):
-        // Fast path: if L(extrap) >= L(state1) - tol, EM monotonicity guarantees L(next) >= L(state1) - tol
-        // with zero extra E-steps. Curved-ridge path: when L(extrap) dips temporarily before stabilization,
+        // The objective safeguard (Varadhan & Roland's SQUAREM). The objective charges a component at the VBEM floor a
+        // constant, so a jump over components that died in this iteration's two plain steps is accepted a little too
+        // easily.
+        // Fast path: if L(extrap) >= L(state1) - tol, so is L(next), with zero extra E-steps. That is exact for MAP.
+        // It is approximate for VBEM where the RNA prior is shared by the evidence: every step shares it again, so a
+        // plain step can lower an objective held at state1's shares. Curved-ridge path: when L(extrap) dips
+        // temporarily before stabilization,
         // evaluate probe = T(next) to check L(next) >= L(state1) - tol directly; on acceptance, reuse probe
         // as the next iteration's state1 so accepted probes still cost zero extra E-steps.
+        // A refused jump halves its excess over the plain double step until it is accepted, or is within the
+        // convergence tolerance of that step: by the EM's own measure it is then the plain step, which is taken.
         if (jumped) {
-            const double obj_tol = std::isfinite(obj1) ? 1.0e-9 * (1.0 + std::abs(obj1)) : 0.0;
+            const double obj_tol = std::isfinite(obj1) ? obj_rounding * std::abs(obj1) : 0.0;
             auto obj_ge = [&](int nf, double obj) {
                 if (nf != 0) return false;
                 if (!std::isfinite(obj1)) return true;
@@ -924,14 +814,13 @@ inline EMResult run_squarem(
                 return false;
             };
             bool accepted = check_candidate();
-            int elbo_tries = 0;
-            while (!accepted && step > 1.0 && elbo_tries < SQUAREM_MAX_ELBO_BACKTRACKS) {
-                ++elbo_tries;
+            while (!accepted && step > 1.0) {
                 ++stats.backtracks;
                 const double shorter = 1.0 + SQUAREM_BACKTRACK_SHRINK * (step - 1.0);
                 step = (shorter < step) ? shorter : 1.0;
                 if (step <= 1.0) break;
-                if (!build_extrapolated_state(em, step, state0, r_vec, v_vec, state2, extrap, stats)) {
+                if (!build_extrapolated_state(em, step, state0, r_vec, v_vec, state2, extrap, stats) ||
+                    em.change(extrap, state2) < convergence_delta) {
                     step = 1.0;
                     break;
                 }
@@ -945,14 +834,14 @@ inline EMResult run_squarem(
             if (!accepted) {
                 ++stats.rejected;
                 std::swap(next, state2);
-                residual = em.change(state1, state2);
+                residual = em.change(state1, next);
                 step = 1.0;
                 has_cached_state1 = false;
             }
         } else if (nonfinite > 0) {
             ++stats.rejected;
             std::swap(next, state2);
-            residual = em.change(state1, state2);
+            residual = em.change(state1, next);
             step = 1.0;
         }
         stats.step_scale_sum += step;

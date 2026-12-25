@@ -637,11 +637,11 @@ def check_ruler_arm(condition: str, arm: str, fired: dict) -> None:
 def install_no_capture():
     """Read every capture efficiency as 1. Returns ``(restore, fired)``.
 
-    ``calibrate._capture_fields`` is the one place the result takes its capture reading, so the wrapper replaces the
-    reader's answer and nothing else: every region's and boundary's efficiency is 1 and the saturated level is 1, as a
-    library with one gDNA level reads, at a capture weight of 0, and the bulk density is calibration's own. Everything downstream (the
-    transcripts' lengths, the locus gDNA lengths, a multimapper's place weights, RNA's captured fraction) then reads no
-    capture. The arm prices the capture reader as a whole: a row where ``base`` is worse than this arm is a row where
+    ``calibrate._capture_fields`` is where the result takes the reader's answer, and the wrapper replaces it: every
+    region's and boundary's efficiency is 1 and the saturated level is 1, as a library with one gDNA level reads, at a
+    capture weight of 0, and the bulk density is calibration's own. Everything downstream (the transcripts' lengths, the
+    locus gDNA lengths, a multimapper's place weights, RNA's captured fraction) then reads no capture. The arm prices the
+    capture reader as a whole: a row where ``base`` is worse than this arm is a row where
     reading capture cost more than it gave. ``fired`` counts the readings replaced; ``check_no_capture`` reads the
     result.
     """
@@ -695,7 +695,7 @@ def check_no_capture(condition: str, calibration) -> None:
         or calibration.gdna_capture_weight != 0.0
     ):
         raise RuntimeError(
-            f"{condition} [no_capture]: the run read a capture efficiency other than 1; the arm never reached the "
+            f"{condition} [no_capture]: the run read capture; the arm never reached the "
             "result. This is not a measurement of reading no capture."
         )
 
@@ -816,6 +816,9 @@ def run_condition(arm: str, suite: Path, index, condition: str, pipeline_config,
             common["ruler_" + field] = fired[field]
     library = score_library(result, quant, summary)
     library.update(pair_accounting(library, result.stats))
+    # what the library's capture was read at, beside the errors it bears on
+    library["gdna_capture_weight"] = float(result.calibration.gdna_capture_weight)
+    library["gdna_capture_saturation"] = float(result.calibration.gdna_capture_saturation)
     if bam_name != ORACLE_BAM:
         library.update(aligned_library_truth(library, Path(bam), summary))
     return [

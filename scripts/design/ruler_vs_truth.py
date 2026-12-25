@@ -82,6 +82,7 @@ from rigel.calibration.region_arrays import RegionArrays  # noqa: E402
 from rigel.calibration.region_chain import BOUNDARY, REGION, on_object_axis  # noqa: E402
 from rigel.calibration.region_geometry import region_gdna_geometry  # noqa: E402
 from rigel.calibration.signature import RegionType, coarse_type_array  # noqa: E402
+from rigel.config import CalibrationConfig  # noqa: E402
 from rigel.index import TranscriptIndex  # noqa: E402
 from rigel.pipeline import length_tables, library_fl_models  # noqa: E402
 from _scan_cache import calibration_inputs, read_panel_cache  # noqa: E402
@@ -289,15 +290,17 @@ def calibrate_condition(index, region_arrays, panel_dir: Path, condition: str, c
     return cal, debug
 
 
-def oracle_gdna_result(cal, region_arrays, panel_dir: Path, condition: str, inputs: dict):
+def oracle_gdna_result(cal, region_arrays, panel_dir: Path, condition: str, inputs: dict, config: CalibrationConfig):
     """The same result with the ruler's gDNA masses replaced by the certified truth per object, read by the
-    shipped reader on exact zero-variance truth counts: the ideal witness, with no estimator noise."""
+    shipped reader at the run's own settings on exact zero-variance truth counts: the ideal witness, with no estimator
+    noise."""
     from rigel.calibration.effective_length import observable_cut_shares
+    from rigel.calibration.gdna_density import background_law
     from rigel.config import CONSTANTS
 
     truth = sibling("_oracle_arms.py").certified_gdna(panel_dir / "oracle_cache" / condition, inputs["scan_provenance"])
     m_reg, m_bnd = truth["region"], truth["boundary"]
-    chain = inputs["chain"]
+    chain, banks = inputs["chain"], inputs["substrate"]
     mass_global = region_gdna_geometry(inputs["geometry"])[0]
     obs_reg = on_object_axis(chain, mass_global, REGION, m_reg.shape[0])
     obs_bnd = on_object_axis(chain, mass_global, BOUNDARY, m_bnd.shape[0])
@@ -312,6 +315,8 @@ def oracle_gdna_result(cal, region_arrays, panel_dir: Path, condition: str, inpu
         if ig_support > 0.0 and ig_count >= CONSTANTS.calibration.background_rate_shape
         else None
     )
+    held = np.concatenate([m_reg, m_bnd]).astype(np.float64)
+    up, no_rna = np.ceil(0.5 * held), np.zeros(held.size, dtype=bool)
     reading = fit_capture_reading(
         region_arrays.signature,
         m_reg,
@@ -322,8 +327,22 @@ def oracle_gdna_result(cal, region_arrays, panel_dir: Path, condition: str, inpu
         S_bnd,
         obs_bnd,
         np.zeros_like(m_bnd, dtype=np.float64),
+        # every fragment counted is known to be gDNA, so its strands have no more to say than the count
+        strands=(up, held - up, no_rna, no_rna, 0.5, 0.0),
         ref_id=region_arrays.ref_id,
+        start=region_arrays.start,
+        end=region_arrays.end,
+        gdna_fl_pmf=inputs["gdna_fl_pmf"],
         boundary_conserved_share=observable_cut_shares(region_arrays, inputs["gdna_fl_pmf"]),
+        # the shipped reader's witnesses: the RNA that fits one place
+        rna_region=banks.region_contained.one_place(cal.region_conserved_mass - m_reg),
+        rna_boundary=banks.boundary_unspliced.one_place(
+            banks.boundary_unspliced.mass - m_bnd * cal.boundary_mass_per_crossing
+        )
+        + banks.boundary_spliced.one_place(banks.boundary_spliced.mass),
+        rna_junction=banks.sj.one_place(banks.sj.mass),
+        junctions=(cal.sj_src_region, cal.sj_dst_region),
+        background=background_law(m_reg[ig], S[ig], config.intron_departure_prior),
     )
     return dataclasses.replace(
         cal,
@@ -442,7 +461,7 @@ def run_condition(index, region_arrays, index_dir, panel_dir, condition, config,
 
     out["shipped"] = (shipped_ruler(cal), cal)
     if (panel_dir / "oracle_cache" / condition / "slot_truth.npz").is_file():
-        o = oracle_gdna_result(cal, region_arrays, panel_dir, condition, inputs)
+        o = oracle_gdna_result(cal, region_arrays, panel_dir, condition, inputs, config.calibration)
         out["oracle_gdna"] = (shipped_ruler(o), o)
     for name, ruler in arms.items():
         out[name] = (

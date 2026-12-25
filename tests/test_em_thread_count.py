@@ -9,14 +9,17 @@ read out of unit order would put whole fragments elsewhere.
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 from _em_harness import _UNSPLICED_SENSE, _make_locus_em_data
-from rigel._em_impl.testing import POSTERIOR_BLOCK_UNITS
+from rigel._em_impl.testing import OBJECTIVE_BLOCK, POSTERIOR_BLOCK_UNITS, ROWS_PER_TASK
 
 from rigel.config import BamScanConfig, EMConfig, PipelineConfig
 from rigel.estimator import AbundanceEstimator
-from rigel.locus_partition import partition_and_free
+from rigel.locus_partition import view_and_free
 from rigel.pipeline import run_pipeline
 from rigel.sim import GDNAConfig, ReadSimConfig, Scenario
 
@@ -148,7 +151,7 @@ def _assign(fixture, *, threads, mode, seed):
         rc=rc,
         include_gdna=kw.get("include_gdna", False),
     )
-    part = partition_and_free(em_data, loci)[0]
+    part = view_and_free(em_data, loci)[0]
     out = rc.run_batch_locus_em_partitioned(
         [part],
         [loci[0].transcript_indices],
@@ -196,3 +199,66 @@ def test_the_assignment_is_the_same_at_every_thread_count(fixture, mode):
         )
     if fixture == "past_one_block":
         assert len(ASSIGNMENT_FIXTURES[fixture]["units"]) > POSTERIOR_BLOCK_UNITS
+
+
+@pytest.mark.parametrize("mode", ["vbem", "map"])
+def test_a_deep_locus_of_thousands_of_transcripts_is_the_same_at_every_thread_count(mode):
+    """A locus of a repeat family's transcripts, under an RNA prior that weighs its components' split less than their
+    total: the threads share the objective's own sum over the components, and each group's part of every count. The
+    prior is heavy enough that a wrong sum rejects steps the right one takes, and the counts end elsewhere."""
+    n_t, n_units = 3 * OBJECTIVE_BLOCK, ROWS_PER_TASK + 4000
+    units, liks = _mosaic(n_units, n_t, seed=11)
+    group = (np.arange(n_units) % 3 == 0).astype(np.uint8)
+
+    def solve(threads):
+        config = EMConfig(
+            mode=mode, assignment_mode="fractional", n_threads=threads, iterations=400
+        )
+        est = AbundanceEstimator(n_t, em_config=config)
+        data, loci, gdna_prior = _make_locus_em_data(
+            units, log_liks_per_unit=liks, num_transcripts=n_t, rc=est, include_gdna=True
+        )
+        *_, mass, by_group = est.run_batch_locus_em_partitioned(
+            [view_and_free(data, loci)[0]],
+            [loci[0].transcript_indices],
+            gdna_prior,
+            rna_prior_count=np.array([2000.0]),
+            emit_locus_stats=True,
+            emit_class_mass=True,
+            unit_group=group,
+        )
+        assert est.locus_stats[0]["estep_threads_used"] == threads
+        return est.em_counts.copy(), mass, by_group
+
+    counts, mass, by_group = solve(1)
+    assert by_group[:, 0].sum() > by_group[:, 1].sum() > 0
+    np.testing.assert_allclose(by_group.sum(axis=1), counts.sum(axis=1), rtol=1e-12)
+    for threads in (2, 5):
+        got = solve(threads)
+        np.testing.assert_array_equal(got[0], counts, err_msg="counts")
+        np.testing.assert_array_equal(got[1], mass, err_msg="class masses")
+        np.testing.assert_array_equal(got[2], by_group, err_msg="counts by group")
+
+
+@pytest.mark.parametrize("failing_worker", [0, 1, 3])
+def test_a_worker_out_of_memory_reaches_the_caller(failing_worker):
+    """A worker that fails between two phases must not leave the others waiting at the barrier, nor let any of them read
+    in the second what it left unbuilt. Run in a child process, so a hang is a failure here and not a stuck suite."""
+    script = (
+        "import numpy as np\n"
+        "from rigel._em_impl.testing import two_phases\n"
+        "ran = np.zeros(4, np.int32)\n"
+        "two_phases(-1, ran)\n"
+        "assert ran.tolist() == [1, 1, 1, 1]\n"
+        "ran[:] = 0\n"
+        "try:\n"
+        f"    two_phases({failing_worker}, ran)\n"
+        "finally:\n"
+        "    assert not ran.any()\n"
+    )
+    child = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
+    )
+    assert child.returncode == 1, child.stderr
+    assert "MemoryError" in child.stderr, child.stderr
+    assert "AssertionError" not in child.stderr, child.stderr  # raised beside it, and hidden by it

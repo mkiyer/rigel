@@ -42,8 +42,9 @@ BamRecord new_bam_record();
 /// error, with no sign of it; each read loop keeps the return and throws this instead.
 std::runtime_error read_error(const std::string& path, int ret, int64_t n_records);
 
-/// A record the scan cannot read as paired-end input. Python receives it as `UnpairedRecordError`, a ValueError.
-struct UnpairedRecordError : std::invalid_argument {
+/// A record the scan refuses: not paired-end, or aligned where no BAM reaches. Python receives it as `RecordError`, a
+/// ValueError.
+struct RecordError : std::invalid_argument {
     using std::invalid_argument::invalid_argument;
 };
 
@@ -56,14 +57,14 @@ inline bool is_filtered(uint16_t flag, bool skip_duplicates) {
 inline void require_paired_record(const bam1_t* b) {
     const uint16_t flag = b->core.flag;
     if (!(flag & BAM_FPAIRED)) {
-        throw UnpairedRecordError("record " + std::string(bam_get_qname(b)) +
-                                  " is not paired (its FLAG lacks 0x1): Rigel reads paired-end libraries only");
+        throw RecordError("record " + std::string(bam_get_qname(b)) +
+                          " is not paired (its FLAG lacks 0x1): Rigel reads paired-end libraries only");
     }
     const uint16_t mate_bits = flag & (BAM_FREAD1 | BAM_FREAD2);
     if (mate_bits == 0 || mate_bits == (BAM_FREAD1 | BAM_FREAD2)) {
-        throw UnpairedRecordError("record " + std::string(bam_get_qname(b)) +
-                                  " has invalid paired mate flags (FLAG must set exactly one of 0x40/READ1 or "
-                                  "0x80/READ2): Rigel reads paired-end libraries only");
+        throw RecordError("record " + std::string(bam_get_qname(b)) +
+                          " has invalid paired mate flags (FLAG must set exactly one of 0x40/READ1 or "
+                          "0x80/READ2): Rigel reads paired-end libraries only");
     }
 }
 

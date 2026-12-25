@@ -70,9 +70,8 @@ class ChainView:
     boundary_flags: np.ndarray
 
     # ── the library's strand verdict (neither observation nor belief) ─────────────────────────────────────────────
-    #: the library's strand protocol decision (``strand_balance.strand_discriminability`` > 0). When it is False every
-    #: single-strand exon's strand precision is exactly zero, which a policy reading the split as an RNA witness must
-    #: know before it prices a step
+    #: the library's strand protocol decision (``strand_balance.strand_is_live``). When it is False no slot's strands
+    #: speak for its composition, which a policy reading the split as an RNA witness must know before it prices a step
     strand_live: bool = False
 
     @property

@@ -15,6 +15,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from rigel._solve_impl import testing as R
 from rigel.calibration import sweep as SW
 from rigel.calibration.diagnostics import SweepDiagnostics
 from rigel.calibration.messages import ChainView
@@ -158,8 +159,8 @@ def test_the_passes_run_in_chain_order_and_read_one_side_each():
     """The forward pass visits low→high reading each node's low neighbour, and the backward pass the mirror, so what a
     source holds from its far side is written before it is asked to send. On a chain of forward faces with a distinct
     own claim at every node, the composition a node holds from the left is its low neighbour's claim fused with what
-    that neighbour held (the recursion down the chain), and from the right the mirror. A pass out of order, or reading
-    the wrong side, would fail the recursion at the first interior node.
+    that neighbour held (the recursion down the chain), read under the premise of one hop, and from the right the mirror.
+    A pass out of order, or reading the wrong side, would fail the recursion at the first interior node.
     """
     ctx = _ctx()
     lam = np.linspace(-10.0, 10.0, K)
@@ -175,10 +176,10 @@ def test_the_passes_run_in_chain_order_and_read_one_side_each():
     want_l, want_r = [None] * N, [None] * N
     for i in range(1, N):
         s = i - 1
-        want_l[i] = norm(own[s] if want_l[s] is None else own[s] + want_l[s])
+        want_l[i] = R.premise_row(norm(own[s] if want_l[s] is None else own[s] + want_l[s]))
     for i in range(N - 2, -1, -1):
         s = i + 1
-        want_r[i] = norm(own[s] if want_r[s] is None else own[s] + want_r[s])
+        want_r[i] = R.premise_row(norm(own[s] if want_r[s] is None else own[s] + want_r[s]))
     for i in range(N):
         assert fl.has_composition[i] == (want_l[i] is not None)
         assert br.has_composition[i] == (want_r[i] is not None)
@@ -412,12 +413,9 @@ def test_the_cube_channel_is_counted_where_a_cube_was_delivered():
 
 
 def test_the_solvers_cube_is_inert_when_absent_and_walls_the_tilt_when_present():
-    """`psi_solve(cube_rows=...)`: ``None`` and an empty table are byte-identical to the production solve
-    (`solve_regions_logodds`); a wall against low ``f_+`` at one AMBIG slot raises that slot's ``f_pos`` and
-    leaves every other slot byte-identical."""
-    from _psi_reference import cube_rows_of, psi_solve
-
-    from rigel.calibration.simplex_logodds import CubeRows, solve_regions_logodds
+    """`psi_solve(cube_rows=...)`: an empty table moves nothing; a wall against low ``f_+`` at one AMBIG slot raises
+    that slot's ``f_pos`` and leaves every other slot byte-identical."""
+    from _psi_reference import blank_rows, cube_rows_of, psi_solve
 
     m, K_ = 4, 40
     u_pos = np.array([50.0, 50.0, 50.0, 50.0])
@@ -425,12 +423,11 @@ def test_the_solvers_cube_is_inert_when_absent_and_walls_the_tilt_when_present()
     ap = np.ones(m, bool)
     an = np.array([True, True, False, True])
     kw = dict(kappa=0.99, n_grid=K_, L=10.0)
-    base = solve_regions_logodds(u_pos, u_neg, ap, an, **kw)
+    base = psi_solve(u_pos, u_neg, ap, an, **kw)
     u = np.linspace(-10.0, 10.0, K_)
-    for empty in (None, CubeRows.blank(0, u)):
-        again = psi_solve(u_pos, u_neg, ap, an, cube_rows=empty, **kw)
-        assert np.array_equal(again.gdna_frac, base.gdna_frac)
-        assert np.array_equal(again.rna_pos_frac, base.rna_pos_frac)
+    again = psi_solve(u_pos, u_neg, ap, an, cube_rows=blank_rows(0, u), **kw)
+    assert np.array_equal(again.gdna_frac, base.gdna_frac)
+    assert np.array_equal(again.rna_pos_frac, base.rna_pos_frac)
     # "at least 30 % RNA+": a wall below the density that share implies, n = 100, a_r = 100, ρ_ref = 1
     floor = np.where(u < np.log(0.3), -50.0, 0.0)
     wall = cube_rows_of({1: (floor, None, 100.0, 100.0, 1.0)}, u)
@@ -505,7 +502,7 @@ def test_the_terminal_predicate_is_the_solve_gates_lock_on_a_region():
 def _six(belief):
     return {
         f: np.asarray(getattr(belief, f))
-        for f in ("f_g", "f_pos", "f_neg", "var_gdna", "has_composition")
+        for f in ("f_g", "f_pos", "f_neg", "var_gdna", "error_gdna", "has_composition")
     }
 
 
@@ -541,7 +538,7 @@ def test_the_block_solve_is_the_chain_solve_for_every_block_size(sweep_inputs):
         got = run(bs)
         for f in whole:
             assert np.array_equal(got[f], whole[f]), f"block_slots={bs}: {f} differs"
-        for key in ("f_g", "fg_loc", "tau_lam", "solvable", "mass_global", "count"):
+        for key in ("f_g", "own_evidence", "solvable", "mass_global", "count"):
             assert np.array_equal(getattr(caps[bs], key), getattr(caps[None], key)), (
                 f"block_slots={bs}: capture {key} differs"
             )

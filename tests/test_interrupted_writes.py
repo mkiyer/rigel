@@ -366,6 +366,58 @@ def test_stage_marker_is_unlinked_after_os_replace(tmp_path, monkeypatch):
     assert target.lstat().st_nlink == 1
 
 
+@pytest.mark.parametrize("name", ["quant.feather", "annotated.bam"])
+def test_retry_removes_the_marker_of_a_product_already_renamed(tmp_path, name):
+    """Killed between the rename and the marker's removal, a writer leaves a second link to its finished product. The
+    next run removes the link with the product, or the whole old file would stay on disk under the link's name. So it is
+    with an annotated BAM, which the run must not otherwise touch before it has a new one."""
+    target = tmp_path / name
+    program = """
+import os, signal, sys
+from pathlib import Path
+from rigel import outputs
+
+real_replace = os.replace
+def replace_and_die(src, dst):
+    real_replace(src, dst)
+    os.kill(os.getpid(), signal.SIGKILL)
+
+os.replace = replace_and_die
+target = Path(sys.argv[1])
+with outputs.exclusive_lock(target.parent, annotated=target if target.suffix == ".bam" else None):
+    outputs.publish(target, lambda path: path.write_bytes(b"finished"))
+"""
+    child = subprocess.run(
+        [sys.executable, "-c", program, target], capture_output=True, text=True, timeout=45
+    )
+    assert child.returncode == -signal.SIGKILL, child.stderr
+    (marker,) = tmp_path.glob(".rigel-stage-*")
+    assert marker.samefile(target)
+    unrelated = tmp_path / ".rigel-stage-unrelated"
+    unrelated.write_bytes(b"keep")
+
+    annotated = target if name.endswith(".bam") else None
+    with outputs.exclusive_lock(tmp_path, annotated=annotated):
+        outputs.begin_run(tmp_path)
+        assert not marker.exists()
+        assert annotated is None or target.read_bytes() == b"finished"
+    assert unrelated.read_bytes() == b"keep"
+
+
+def test_an_input_by_a_markers_name_is_kept(tmp_path):
+    """Recovery removes a marker's second link to a finished product, but not an input of this run that is such a link by
+    the user's own doing and goes by a marker's name."""
+    product = tmp_path / "quant.feather"
+    product.write_bytes(b"finished")
+    link = tmp_path / ".rigel-stage-0"
+    os.link(product, link)
+    (tmp_path / outputs.LOCK).touch()
+    for inputs in ([link], []):
+        outputs._Writer(tmp_path, [product], inputs)._recover_published([link])
+        assert link.exists() == bool(inputs)
+    assert product.read_bytes() == b"finished"
+
+
 def test_stage_marker_hash_is_independent_of_mount_prefix(tmp_path):
     """Hashing relative paths instead of str(self.root) allows recovery across container mount prefixes."""
     mount_a = tmp_path / "host_a" / "out"

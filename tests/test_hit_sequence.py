@@ -22,6 +22,7 @@ import math
 
 import numpy as np
 import pytest
+from _em_harness import dense
 from test_multimapper_places import (
     CLIP_LP,
     GENIC,
@@ -185,7 +186,7 @@ def test_an_alignment_one_of_whose_records_carries_nm_is_read_with_it(index, tmp
 
 
 def _rna(em):
-    return dict(zip(em.t_indices.tolist(), em.log_liks.tolist()))
+    return dict(zip(em.t_indices.tolist(), dense(em.log_liks).tolist()))
 
 
 @pytest.mark.parametrize("swap", [False, True])

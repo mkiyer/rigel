@@ -97,11 +97,31 @@ static constexpr int32_t PAIR_PLACED_UNIQUE       = N_WITHHELD + 1;
 static constexpr int32_t PAIR_PLACED_MULTIMAPPING = N_WITHHELD + 2;
 
 // ================================================================
-// Scoring constants (scoring.cpp's; `_scoring_impl.testing` binds them for a parity test against their definitions)
+// Units of work: how much of a loop one thread takes at a time. No result reads them
 // ================================================================
-static constexpr double LOG_HALF       = -0.6931471805599453;       // log(0.5): a strand with no preference
-// log(0.99): the log-probability a length loses per bp past the length table's end. Chosen, not derived.
-static constexpr double TAIL_DECAY_LP  = -0.01005033585350145;
+
+// The rows of a loop a thread takes at a time, and so the fewest worth waking a thread pool for.
+static constexpr int64_t ROWS_PER_TASK = 16384;
+// The most candidate transcripts of a scoring task: it stops before the fragment that would take it past them, unless it
+// holds only that fragment or one multimapper. A repeat's fragments hold thousands each, and a task's output waits in
+// memory for the tasks before it.
+static constexpr int64_t CANDIDATES_PER_TASK = 8 * ROWS_PER_TASK;
+// A deep locus's units are binned before they are sorted: one with fewer than 2^UNIT_BIN_NARROW_BITS candidates by their
+// number and by the slice of the locus's transcripts its first lies in, a wider one by its number's doubling. That is
+// about 2^6 · 128 bins, so a thread's counters over them, 64 kB, stay in its own cache.
+static constexpr int UNIT_BIN_NARROW_BITS = 6;
+static constexpr int UNIT_BIN_SLICES = 128;
+// How often a thread of a deep locus's EM looks for the others at the end of a pass before it sleeps: a few
+// microseconds, about what the kernel would take to wake it.
+static constexpr int BARRIER_SPINS = 512;
+// The components of a VBEM objective a thread sums at a time. The blocks are added in order, so the objective is the same
+// to the last bit at any thread count.
+static constexpr int OBJECTIVE_BLOCK = 1024;
+
+// ================================================================
+// Scoring constants (scoring.cpp's; `_scoring_impl.testing` binds the first for a test against its definition)
+// ================================================================
+static constexpr double LOG_HALF = -0.6931471805599453;  // log(0.5): a strand with no preference
 // Candidates scored in a stack buffer before falling back to the heap, so the common fragment needs no malloc.
 static constexpr int SCORED_STACK_CAPACITY = 64;
 
@@ -109,24 +129,15 @@ static constexpr int SCORED_STACK_CAPACITY = 64;
 // The locus EM (_em_impl)
 // ================================================================
 
-// The smallest denominator for the intergenic rate and grouped prior.
+// The EM's zero: a weight at or below it counts as none, and it is the least value a logarithm or a division is given.
 static constexpr double EM_LOG_EPSILON = 1e-300;
-// One SQUAREM iteration runs three EM steps (two plain, one stabilising), so the budget of `EMConfig.iterations` EM
-// steps buys `max(iterations / 3, 1)` SQUAREM iterations: a budget below three still runs one.
+// The budget of `EMConfig.iterations` buys `max(iterations / 3, 1)` SQUAREM iterations. An iteration whose first
+// proposal is accepted runs three EM steps (two plain, one stabilising), or two when the last one's probe is reused;
+// each shortened proposal costs up to two more, until one is accepted or it is the plain double step.
 static constexpr int SQUAREM_BUDGET_DIVISOR = 3;
-// A SQUAREM step that would leave a component below the floor shrinks its excess over 1 by this factor and is tried
-// again: it halves.
+// A SQUAREM step that is infeasible, or lowers the EM's objective, shrinks its excess over 1 by this factor and is
+// tried again: it halves.
 static constexpr double SQUAREM_BACKTRACK_SHRINK = 0.5;
-// Bound the quadratic multiplier safely against roundoff-sized curvature while
-// retaining large steps (~1000-2000) needed on flat, well-resolved ridges.
-// Feasibility and exact objective monotonicity safeguards still apply.
-static constexpr double SQUAREM_MAX_STEP = 2048.0;
-// Maximum global halvings for live-component floor violations before switching to component-wise safe floor projection.
-// Zero applies component-wise safe floor projection directly so a single dying transcript in a mega-locus never
-// collapses the global step for all surviving components; exact objective monotonicity still safeguards every step.
-static constexpr int SQUAREM_MAX_FLOOR_BACKTRACKS = 0;
-// Maximum halvings attempted when an extrapolated proposal decreases the variational/MAP objective.
-static constexpr int SQUAREM_MAX_ELBO_BACKTRACKS = 4;
 // VBEM's digamma shifts x up by ψ(x) = ψ(x + 1) − 1/x until x reaches this, where its asymptotic series is accurate.
 static constexpr double DIGAMMA_SERIES_FROM = 6.0;
 // The E-step's lane kernel exponentiates this many rows of a class, then adds their sums side by side: each sum is a
@@ -138,7 +149,7 @@ static constexpr int POSTERIOR_BLOCK_UNITS = 65536;
 // VBEM's floor: the smallest alpha a component keeps. digamma(1e-300) ≈ −1e300, so after max-subtraction the E-step
 // gives a component at the floor exactly zero responsibility and the evidence-proportional prior gives it nothing: it
 // stays dead unless it holds deterministic fragments. Only the EM's own step may put a component there, never
-// SQUAREM's extrapolation (`backtracked_squarem_step`).
+// SQUAREM's extrapolation (`safe_projected_live_entry`).
 static constexpr double VBEM_SQUAREM_PRIOR_FLOOR = EM_LOG_EPSILON;
 
 // The assignment codes are labels, not quantities. `_em_impl` exports them for rigel.estimator, and
@@ -167,9 +178,11 @@ static constexpr int N_EM_CLASSES        = 4;
 // The message policies `solve_blocks` switches on; the silent policy runs no message layer.
 static constexpr int POLICY_SILENT   = 0;
 static constexpr int POLICY_TRANSFER = 1;
-// A slot holds its own composition evidence when the precision of its own strands and its own intron row exceeds this
-// guard; the strand evidence clips its fractions to it. Chosen, not derived.
-static constexpr double OWN_EVIDENCE_EPS = 1.0e-9;
+
+// The chance, before anything is seen, that one composition holds on both sides of a face (`Premise`). A choice: even
+// odds, for nothing says beforehand which it is. Of 0.1, 0.25, 0.5 and 0.9 it books the most gDNA rightly on simulated
+// libraries whose strands or background can be read, and the four differ little there.
+static constexpr double PREMISE_HOLDS = 0.5;
 
 // ================================================================
 // The scan's capacities: bounds on memory and hand-off, not model parameters
@@ -180,6 +193,13 @@ static constexpr int INPUT_BATCHES_PER_WORKER = 4;
 // Output-queue capacity per worker: the finished chunks the workers may hold queued before they block on the main
 // thread.
 static constexpr int OUTPUT_CHUNKS_PER_WORKER = 2;
+// The alignments a read batch keeps room for from one use to the next, 16 a read name at the default batch size: a
+// repetitive template can hold tens of thousands, and must not set the size of every batch after it.
+static constexpr size_t BATCH_RECORDS_KEPT = 8192;
+// The workers add their floating-point sums into one shared set, which they lock a shard at a time: 64 shards, each
+// taking runs of 2^12 neighbouring objects, so two workers rarely want the same one.
+static constexpr size_t SUM_SHARDS = 64;
+static constexpr size_t SUM_SHARD_RUN_BITS = 12;
 // The transcripts one fragment touches, the resolver's initial capacity for their list: a hint, it grows past it.
 static constexpr size_t TOUCHED_TRANSCRIPTS_RESERVE = 512;
 

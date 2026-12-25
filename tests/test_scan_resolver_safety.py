@@ -14,11 +14,13 @@ from rigel._bam_impl.testing import (
     deferred_bank_of_parts,
 )
 from rigel._resolve_impl.testing import resolve_fragment
-from rigel.native import FragmentResolver, UnpairedRecordError
+from rigel.native import FragmentResolver, RecordError
+
+from _resolution_reference import ListResolver
 
 
 def _simple_resolver() -> FragmentResolver:
-    r = FragmentResolver()
+    r = ListResolver()
     r.set_ref_names(["chr1"])
     r.set_metadata(2)
     r.build_overlap_index(["chr1"], [0], [1000], [0], [0], [0, 1])
@@ -332,7 +334,7 @@ def test_accumulator_set_refuses_malformed_offsets_and_testing_seams():
 
 def test_resolver_owns_tables_after_reading_array_columns():
     """Changing the builder inputs cannot change the resolver's stored transcript IDs."""
-    r = FragmentResolver()
+    r = ListResolver()
     r.set_ref_names(["chr1"])
     indices = np.array([2], dtype=np.int32)
     offsets = np.array([0, 1], dtype=np.int32)
@@ -350,11 +352,11 @@ def test_resolver_refuses_unaligned_arrays():
     values = np.ndarray(2, dtype=np.int32, buffer=bytearray(9), offset=1)
     assert not values.flags.aligned
     with pytest.raises(ValueError, match="unaligned resolver column"):
-        FragmentResolver().set_nascent_parent_index(values)
+        ListResolver().set_nascent_parent_index(values)
 
 
 def test_resolver_refuses_negative_and_out_of_range_transcript_indices():
-    r = FragmentResolver()
+    r = ListResolver()
     r.set_ref_names(["chr1"])
 
     with pytest.raises(ValueError, match="non-negative"):
@@ -371,7 +373,7 @@ def test_resolver_refuses_negative_and_out_of_range_transcript_indices():
         r.set_nascent_parent_index([2, -1])
 
     # Reverse call order: build_overlap_index before set_metadata(too_small)
-    r2 = FragmentResolver()
+    r2 = ListResolver()
     r2.set_ref_names(["chr1"])
     r2.build_overlap_index(["chr1"], [0], [100], [0], [3], [0, 1])
     with pytest.raises(ValueError, match="smaller than overlap index"):
@@ -431,7 +433,7 @@ def test_scanner_and_writer_refuse_malformed_paired_mate_flags(tmp_path, bad_fla
     _write_bam(bam, [{"qname": "bad", "flag": bad_flag, "pos": 10, "cigar": [(0, 50)]}])
     r = _simple_resolver()
     scanner = _installed_scanner(r)
-    with pytest.raises(UnpairedRecordError, match="mate flags"):
+    with pytest.raises(RecordError, match="mate flags"):
         scanner.scan(str(bam), lambda _c: None, 10, 1, 0, 4)
 
     writer = BamAnnotationWriter(r, "auto", True, True, 1000, 0)
@@ -440,7 +442,7 @@ def test_scanner_and_writer_refuse_malformed_paired_mate_flags(tmp_path, bad_fla
     empty_u8 = np.empty(0, dtype=np.uint8)
     empty_f32 = np.empty(0, dtype=np.float32)
     empty_i8 = np.empty(0, dtype=np.int8)
-    with pytest.raises(UnpairedRecordError, match="mate flags"):
+    with pytest.raises(RecordError, match="mate flags"):
         writer.write(
             str(bam),
             str(tmp_path / "out.bam"),

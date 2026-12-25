@@ -10,6 +10,7 @@ read name mis-joined on real records is refused.
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import os
 
 import numpy as np
@@ -181,8 +182,6 @@ def _plant_capture(monkeypatch):
     """Plant a capture reading on the capture-OFF toy, whose reader reads none: the reader's own answer with half its
     regions at efficiency 3, saturated at 3, at weight 1. It moves the toy's pools, so a record that never reached
     the ``no_capture`` arm reads it."""
-    import importlib
-
     calibrate = importlib.import_module("rigel.calibration.calibrate")
     inner = calibrate._capture_fields
 

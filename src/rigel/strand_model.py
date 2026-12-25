@@ -26,6 +26,13 @@ from .types import Strand
 logger = logging.getLogger(__name__)
 
 
+def weakly_stranded(sense: float) -> bool:
+    """Whether a library of this sense fraction has lost more strand information than it keeps. In an object that is all
+    but pure gDNA, as a silent gene under capture is, a fragment's strand says ``4(sense − ½)²`` times as much of the gDNA
+    share as in a perfectly stranded library, and that is under one half. Where RNA is the greater part it says less."""
+    return 4.0 * (sense - 0.5) ** 2 < 0.5
+
+
 @dataclass(frozen=True, slots=True)
 class SJStrandTable:
     """Per-sj sense / antisense counts, the primary strand record.
@@ -201,19 +208,13 @@ class StrandModel:
         scaled so that ``(genuine_n_same + 1) / (n_obs + 2)`` is :func:`rigel.junction_fit.fit_junction_strand`'s ``κ``.
 
         ``n_same`` itself where there is no per-sj table or no observation. Otherwise the oriented junction mixture
-        decides orientation and channel liveness against the unstranded null (½) and symmetric mixture; when no live
-        oriented channel is found, the pooled count is kept if it already reads dead, or ``½·n`` is returned so an
-        unequal-depth tie or single deep outlier never reads as a live protocol."""
+        decides orientation and channel liveness against the unstranded null (½) and symmetric mixture. Where it finds no
+        live oriented channel its ``κ`` is ½, so this is ``½·n``: calibration then reads nothing from the strands, and the
+        scorer and the drain may take neither the lean of a handful of reads nor one deep outlier for a protocol."""
         n = self.n_observations
         fit = self.junction_fit
         if fit is None:
             return float(self.n_same)
-        from .calibration.strand_balance import strand_discriminability
-
-        if not fit.live:
-            if strand_discriminability((self.n_same + 1.0) / (n + 2.0), n) <= 0.0:
-                return float(self.n_same)
-            return 0.5 * n
         return min(max(fit.kappa * (n + 2.0) - 1.0, 0.0), float(n))
 
     @property
@@ -229,6 +230,13 @@ class StrandModel:
         if n == 0:
             return 0.5
         return self.genuine_n_same / n
+
+    @property
+    def strand_scatter(self) -> float:
+        """The standard deviation of one genuine junction's own sense fraction about the library's
+        (:func:`rigel.junction_fit.fit_junction_strand`); 0 where no junction table shows one."""
+        fit = self.junction_fit
+        return 0.0 if fit is None or fit.scatter is None else fit.scatter
 
     @property
     def p_r1_antisense(self) -> float:
@@ -325,10 +333,9 @@ class StrandModels:
     def from_scan(cls, strand_dict: dict) -> "StrandModels":
         """Build both sub-models from the C++ scanner's ``strand_observations`` dict.
 
-        The spliced model comes from the per-sj table; the scanner counts the diagnostic's 2×2 cell by cell. Warns
-        here, once, when the evidence is thin.
+        The spliced model comes from the per-sj table; the scanner counts the diagnostic's 2×2 cell by cell.
         """
-        models = cls(
+        return cls(
             exonic_spliced=StrandModel.from_sj_table(SJStrandTable.from_arrays(strand_dict)),
             exonic=StrandModel(
                 pos_pos=int(strand_dict["exonic_pos_pos"]),
@@ -337,10 +344,8 @@ class StrandModels:
                 neg_neg=int(strand_dict["exonic_neg_neg"]),
             ),
         )
-        models._warn_if_underpowered()
-        return models
 
-    def _warn_if_underpowered(self) -> None:
+    def warn_if_underpowered(self) -> None:
         """Warn when the spliced population is too thin to identify the strand protocol."""
         n_obs = self.exonic_spliced.n_observations
         if n_obs == 0:
@@ -371,6 +376,11 @@ class StrandModels:
     def p_r1_sense(self) -> float:
         """RNA model's P(read 1 is sense)."""
         return self.exonic_spliced.p_r1_sense
+
+    @property
+    def strand_scatter(self) -> float:
+        """RNA model's :attr:`StrandModel.strand_scatter`."""
+        return self.exonic_spliced.strand_scatter
 
     @property
     def strand_specificity(self) -> float:

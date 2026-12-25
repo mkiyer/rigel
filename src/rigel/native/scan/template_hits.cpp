@@ -120,7 +120,7 @@ std::array<MateRecords, 2> sort_by_mate(TemplateRecords records) {
     for (int32_t k = 0; k < static_cast<int32_t>(records.count); ++k) {
         const ParsedAlignment& r = records[k];
         if (r.is_read1() == r.is_read2()) {
-            throw UnpairedRecordError("record has invalid paired mate flags (must set exactly one of READ1 or READ2)");
+            throw RecordError("record has invalid paired mate flags (must set exactly one of READ1 or READ2)");
         }
         MateRecords& mate = mates[r.is_read1() ? 0 : 1];
         if (r.is_supplementary()) {
@@ -227,11 +227,10 @@ inline int64_t alignment_skips(const ParsedAlignment& r) noexcept {
 /// location of the other is a one-mate hit (`HIT_MISSING_MATE`). With both mates located but no candidate, keep just
 /// one rejected combination. Only its verdict is observable. Follow withheld_outcome and then unpaired_reason.
 ///
-/// For repetitive multimapping templates (`r1.size() * r2.size() > 8`), groups locations by `(tid, strand)` and uses
-/// an exact O(M1 + M2) coordinate window on sorted reverse-mate endpoints to count outward (`a >= b`) and guaranteed
-/// over-length (`b - r_skips > a + f_skips + max_len` and `r_lo >= max_tx_end(f)`) pairs directly without running
-/// `validate_pair` on them. Output hit order, verdicts, and rejected counts are 100% bit-identical to the O(M1*M2)
-/// full cross-product.
+/// The locations are grouped by `(tid, strand)`, and an exact coordinate window on the sorted reverse-mate ends counts
+/// the outward (`a >= b`) and surely over-long (`b - r_skips > a + f_skips + max_len` and `r_lo >= max_tx_end(f)`) pairs
+/// without running `validate_pair` on them, so a repetitive template costs O(M1 + M2) and not their product. The hits,
+/// their order, their verdicts and the rejected counts are those of the full cross product.
 TemplateHits template_hits(TemplateRecords records, const FragmentResolver& resolver, ResolverScratch& scratch,
                            JudgeScratch& js) {
     TemplateHits out;
@@ -251,26 +250,8 @@ TemplateHits template_hits(TemplateRecords records, const FragmentResolver& reso
     }
 
     const size_t n1 = r1.size(), n2 = r2.size();
-    if (n1 <= 8 && n2 <= 8 && n1 * n2 <= 16) {
-        Hit rejected;
-        std::tuple<bool, bool, bool> best{};
-        for (const Location& l1 : r1) {
-            ParsedAlignment& a = records[l1.rep];
-            for (const Location& l2 : r2) {
-                ParsedAlignment& b = records[l2.rep];
-                if (a.tid == b.tid && a.is_reverse() != b.is_reverse()) {
-                    out.hits.push_back({&a, &b});
-                } else if (out.hits.empty()) {
-                    const int32_t v = location_verdict(a, b);
-                    const auto rank = std::make_tuple(v == HIT_OFF_INDEX, v == HIT_CHIMERIC, v == HIT_STRAND);
-                    if (!rejected.r1 || rank > best) {
-                        best = rank;
-                        rejected = {&a, &b};
-                    }
-                }
-            }
-        }
-        if (out.hits.empty()) out.hits.push_back(rejected);
+    if (n1 == 1 && n2 == 1) {
+        out.hits.push_back({&records[r1.front().rep], &records[r2.front().rep]});
         return out;
     }
 
@@ -320,12 +301,6 @@ TemplateHits template_hits(TemplateRecords records, const FragmentResolver& reso
             if (f_is_r1) kept.push_back({f.orig_idx, r.orig_idx, f.ptr, r.ptr});
             else kept.push_back({r.orig_idx, f.orig_idx, r.ptr, f.ptr});
         };
-
-        if (nf * nr <= 16) {
-            for (size_t i = 0; i < nf; ++i)
-                for (size_t j = 0; j < nr; ++j) emit_pair(f_beg[i], r_beg[j]);
-            return;
-        }
 
         // Separate any chimeric or off-index locations so location_verdict handles them verbatim.
         std::vector<const LocEntry*> f_ok, f_special, r_ok, r_special;

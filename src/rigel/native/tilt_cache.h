@@ -157,18 +157,17 @@ class TiltCache {
             return &e->rows;
         }
         if (e == nullptr || e->has_pos != hp || e->has_neg != hn) {
-            // One aligned double array after the header, then two byte arrays.
+            // One aligned double array after the header, then the byte array.
             static_assert(alignof(Entry) >= alignof(double));
             const size_t n = static_cast<size_t>(K);
             const size_t values = (4u + hp + hn) * n;
-            const size_t bytes = sizeof(Entry) + sizeof(double) * values + 2 * n;
+            const size_t bytes = sizeof(Entry) + sizeof(double) * values + n;
             e = new (arenas_[static_cast<size_t>(tid)].take(bytes)) Entry{};
             auto* data = new (e + 1) double[values];
             e->pos = hp ? data : nullptr;
             e->neg = hn ? data + (hp ? n : 0) : nullptr;
             e->rows.val = data + values - 4 * n;
-            e->rows.state = new (data + values) uint8_t[2 * n];
-            e->rows.splits = e->rows.state + n;
+            e->rows.state = new (data + values) uint8_t[n];
             by_slot_[static_cast<size_t>(at)] = e;
         }
         std::memcpy(e->scalars, sc, sizeof sc);

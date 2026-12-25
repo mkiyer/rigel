@@ -124,19 +124,23 @@ void bind_accumulator_set(nb::module_& m) {
         .def_prop_ro("gap_resolution", [](const AccumulatorSet& s) { return gap_census_dict(s.total_gap_census()); });
 }
 
-/// A bank of `n_parts` parts of one record each, as the scan hands over one part per worker per reference: part `i`
-/// holds a fragment held on its gap, one placement at `100 * (n_parts - i)` read as contiguous or as spliced over one
-/// implied intron, so the canonical order reverses the parts.
-DeferredBank deferred_bank_of_parts(int64_t n_parts) {
+/// A bank of `n_parts` parts of one record each, as the scan hands over one part per worker per reference, ordered on
+/// `n_threads` threads. Each holds a fragment held on its gap, one placement read as contiguous or as spliced over one
+/// implied intron. The record that comes `r`-th in the canonical order starts at `100 * (r / copies + 1)` with
+/// `r % copies` mismatches, so `copies` records at one placement differ in those alone, and part `i` holds the one
+/// `i * step % n_parts` from the end: with a step of 1 the canonical order reverses the parts.
+DeferredBank deferred_bank_of_parts(int64_t n_parts, int n_threads, int64_t copies, int64_t step) {
     if (n_parts < 0) {
         throw std::invalid_argument("deferred_bank_of_parts: n_parts must be non-negative");
     }
+    if (copies < 1 || step < 1) throw std::invalid_argument("deferred_bank_of_parts: copies and step must be positive");
     if (n_parts > (INT32_MAX - 60) / 100)
         throw std::overflow_error("deferred_bank_of_parts: implied intron exceeds int32");
     std::vector<DeferredFragments> parts(static_cast<size_t>(n_parts));
     for (int64_t i = 0; i < n_parts; ++i) {
         DeferredFragments& part = parts[static_cast<size_t>(i)];
-        const int32_t start = static_cast<int32_t>(100 * (n_parts - i));
+        const int64_t r = n_parts - 1 - i * step % n_parts;
+        const int32_t start = static_cast<int32_t>(100 * (r / copies + 1));
         part.ref.push_back(0);
         part.start.push_back(start);
         part.end.push_back(int64_t{start} + 90);
@@ -147,11 +151,11 @@ DeferredBank deferred_bank_of_parts(int64_t n_parts) {
         part.hypothesis_sj_strand.insert(part.hypothesis_sj_strand.end(), {0, 0});
         part.hypothesis_intron_offsets.insert(part.hypothesis_intron_offsets.end(), {0, 1});
         part.hypothesis_introns.insert(part.hypothesis_introns.end(), {start + 30, start + 60});
-        part.nm.push_back(0);
+        part.nm.push_back(static_cast<uint16_t>(r % copies));
         part.clip.push_back(0);
         part.close_record();
     }
-    return DeferredBank(std::move(parts));
+    return DeferredBank(std::move(parts), n_threads);
 }
 
 }  // namespace
@@ -164,7 +168,8 @@ void bind_testing(nb::module_ m) {
     });
     bind_inspected_accumulator(m);
     bind_accumulator_set(m);
-    m.def("deferred_bank_of_parts", &deferred_bank_of_parts, nb::arg("n_parts"));
+    m.def("deferred_bank_of_parts", &deferred_bank_of_parts, nb::arg("n_parts"), nb::arg("n_threads") = 1,
+          nb::arg("copies") = 1, nb::arg("step") = 1);
     // The label a `SpliceType` code takes in the census keys and the ZS tag
     m.def("splice_type_label", [](int32_t code) { return std::string(splice_type_label(code)); }, nb::arg("code"));
     // FragIdIndex lookup seam: returns (mode_name, row_indices) for testing dense32/dense64/sparse paths.

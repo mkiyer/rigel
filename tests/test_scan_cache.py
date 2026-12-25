@@ -438,9 +438,10 @@ class TestTheKeyRefusesAMovedIndex:
         nested bank: renaming a ``ScanQC`` field would let a stale cache be accepted and then fail deep in
         ``_payload_from_parts`` with a bare ``TypeError``.
 
-        Tested one level down on each of the four nested banks, because the claim is that each bank is
-        covered, and a recursion that skipped one would still recurse. A bank is found as the reader finds it,
-        through a union: the side buffer is arrays or the scan's native bank, and the drain's report is optional.
+        Tested one level down on each nested bank, because the claim is that each bank is covered, and a
+        recursion that skipped one would still recurse. A bank is found as the reader finds it, through a
+        union: the side buffer is arrays or the scan's native bank, and the drain's report and the shares that
+        fit one place are optional.
         """
 
         before = payload_schema_digest()
@@ -450,7 +451,7 @@ class TestTheKeyRefusesAMovedIndex:
             for name, cls in _payload_field_types().items()
             if scan_cache._nested_dataclass(cls) is not None
         }
-        assert set(banks) == {"qc", "deferred", "gap_resolution", "drain"}, (
+        assert set(banks) == {"qc", "deferred", "gap_resolution", "drain", "one_place"}, (
             f"the payload's nested banks are {sorted(banks)}; a new one must join this gate deliberately "
             f"rather than by a recursion that happens to reach it"
         )

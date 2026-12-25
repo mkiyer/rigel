@@ -26,7 +26,7 @@ Over-dispersed gDNA, each object's rate scattering as a Gamma of shape ``s`` abo
 
 which telescopes as De Moivre's does and is his at ``s = inf``. :func:`one_sided_rate` takes ``s`` (Poisson by default,
 as the fragment-length model reads its pool), and :func:`background_law` fits a pool's whole law, rate and spread, for
-the intron abundance model.
+the intron abundance model and the capture reader.
 """
 
 from __future__ import annotations
@@ -34,7 +34,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.special import betaln, gammaln
+from scipy.optimize import minimize, minimize_scalar
+from scipy.special import betaln, digamma, expit, gammaln, log_expit, xlogy
 
 from ..config import CONSTANTS
 from .numeric import bisect_to_adjacent
@@ -47,6 +48,7 @@ __all__ = [
     "nb_lower_mean",
     "one_sided_rate",
     "poisson_lower_mean",
+    "reference_rates",
 ]
 
 
@@ -62,12 +64,11 @@ class GdnaDensityFit:
     pooled_rate: float
     n_objects: int
     total_exposure: float
-    bracket_ok: bool
 
     @property
     def informative(self) -> bool:
-        """False when there was no support to fit on, or the bracket failed — the caller must fall back."""
-        return bool(self.bracket_ok and self.n_objects > 0 and self.total_exposure > 0.0)
+        """False when the pool had no fragment or no room to fit on, and the caller must fall back."""
+        return self.pooled_rate > 0.0
 
 
 def poisson_lower_mean(lam: np.ndarray) -> np.ndarray:
@@ -140,43 +141,38 @@ def log_factorial(k: np.ndarray) -> np.ndarray:
     return table[k.astype(np.int64) + 1]
 
 
-def one_sided_rate(counts, exposure, size: float = np.inf) -> GdnaDensityFit:
+def one_sided_rate(counts, exposure, size: float = np.inf, weight=None) -> GdnaDensityFit:
     """The gDNA density from the low side of the per-object density distribution.
 
     Solves ``F(rho) = sum (rho*E_i - n_i)+ - sum D(rho*E_i) = 0`` by bisection, ``D`` the lower mean deviation of a
-    pool whose objects scatter with negative binomial ``size`` (:func:`nb_lower_mean`; ``inf``, Poisson, by default). ``F(0) = 0`` exactly, and just above
-    zero ``F`` is negative: ``D(lam) -> lam`` as ``lam -> 0``, so ``F(0+) ~ -rho * sum_{n_i>0} E_i``. ``F`` then rises
-    without bound, since the first sum is eventually linear in ``rho`` and the second grows as ``sqrt(rho)``, so there
-    is exactly one root above zero. ``F`` is not monotone, but bisection needs only ``F(lo) <= 0 <= F(hi)``, and
-    because ``F(0+) < 0`` whenever any object has a count (the early return ensures one does), the lower end walks
-    off zero on its own.
+    pool whose objects scatter with negative binomial ``size`` (:func:`nb_lower_mean`; ``inf``, Poisson, by default)
+    and each object counted ``weight`` times (once by default). ``F(0) = 0`` exactly, and just above zero ``F`` is
+    negative: ``D(lam) -> lam`` as ``lam -> 0``, so ``F(0+) ~ -rho * sum_{n_i>0} E_i``. ``F`` then rises without bound:
+    the first sum comes to grow as ``rho * sum E_i``, and the second as ``sqrt(rho)`` or, at a finite size, as a part of
+    ``rho * sum E_i``, at most ``1/e`` of it at size 1. So there is exactly one root above zero.
 
-    The bisection closes the bracket to adjacent floats (:func:`~.numeric.bisect_to_adjacent`), so no iteration
-    budget is needed.
+    Transcription only adds, so the gDNA is no more than the fragments seen, and the root is sought below the pooled
+    rate. Where chance puts it above, the pooled rate is the answer. The bisection closes the bracket to adjacent floats
+    (:func:`~.numeric.bisect_to_adjacent`), so no iteration budget is needed.
     """
     n = np.asarray(counts, dtype=np.float64).ravel()
     e = np.asarray(exposure, dtype=np.float64).ravel()
     if n.shape != e.shape:
         raise ValueError(f"counts {n.shape} and exposure {e.shape} must be aligned per object")
+    w = np.ones(n.size) if weight is None else np.asarray(weight, dtype=np.float64).ravel()
     live = e > 0.0
-    n, e = n[live], e[live]
-    total_e = float(e.sum())
-    total_n = float(n.sum())
-    pooled = total_n / total_e if total_e > 0.0 else 0.0
-    if not (total_e > 0.0 and total_n > 0.0):
-        # no support or no fragments: there is no density to estimate, and a zero-gDNA library must not be
-        # handed a fabricated rate
-        return GdnaDensityFit(0.0, pooled, int(n.size), total_e, bracket_ok=False)
+    n, e, w = n[live], e[live], w[live]
+    total_e = float(w @ e)
+    pooled = float(w @ n) / total_e if total_e > 0.0 else 0.0
 
     def f(rho: float) -> float:
         lam = rho * e
-        return float(np.clip(lam - n, 0.0, None).sum() - nb_lower_mean(lam, size).sum())
+        return float(w @ (np.clip(lam - n, 0.0, None) - nb_lower_mean(lam, size)))
 
-    lo, hi = 0.0, CONSTANTS.calibration.bracket_headroom * pooled
-    if not (f(lo) <= 0.0 <= f(hi)):
-        return GdnaDensityFit(pooled, pooled, int(n.size), total_e, bracket_ok=False)
-    lo, hi = bisect_to_adjacent(lambda rho: not f(rho) > 0.0, lo, hi)
-    return GdnaDensityFit(0.5 * (lo + hi), pooled, int(n.size), total_e, bracket_ok=True)
+    rate = pooled  # 0 without a fragment: a library that holds no gDNA must not be handed a rate
+    if f(pooled) > 0.0:
+        rate = 0.5 * sum(bisect_to_adjacent(lambda rho: not f(rho) > 0.0, 0.0, pooled))
+    return GdnaDensityFit(rate, pooled, int(n.size), total_e)
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,13 +181,14 @@ class BackgroundLaw:
     against: an object of gDNA opportunity ``E`` draws ``g ~ NegBinom(mean exp(log_rate)·E, size)``, except with
     prior probability ``departure``, when its gDNA is not at the background and any ``g`` in ``[0, C]`` is as likely.
 
-    Fitted by :func:`background_law`, so that a region the law cannot explain does not set it. ``size`` joins the
-    over-dispersion the pool supports and the rate's own posterior width, ``1/size = 1/s + 1/(sum w·n + ½)``, so an
-    intron is one more draw from the law rather than a draw at a known rate. ``pooled_rate``, the naive ``sum n /
-    sum E``, and ``kept``, the regions' summed weight under the law, report how much of the pool departed from it.
-    The pool is fitted at the run's ``calibration.intron_departure_prior`` as ``departure``: it can measure its own
-    spread but not how often a region leaves it. The introns read the law at their library's own ``departure`` where
-    their strands measure one."""
+    Fitted by :func:`background_law`. ``size`` joins the over-dispersion ``phi`` the pool supports and the rate's own
+    posterior width, ``1/size = phi + 1/(sum w·n + ½)``, so an intron is one more draw from the law rather than a draw
+    at a known rate. ``pooled_rate``, the naive ``sum n / sum E``, and ``kept``, the regions' summed chance of holding
+    gDNA alone, report how much of the pool transcription reached.
+
+    ``departure`` is the run's ``calibration.intron_departure_prior``. The pool does not measure it: a region leaves
+    the law because RNA was added to it, and an intron's gDNA because a probe or a copy-number change moved it. The
+    introns read the law at their library's own ``departure`` where their strands measure one."""
 
     log_rate: float
     size: float
@@ -207,34 +204,27 @@ class BackgroundLaw:
         return bool(self.total_exposure > CONSTANTS.calibration.opportunity_floor)
 
 
-def _golden_max(f, lo: float, hi: float, width: float) -> float:
-    """The maximiser of a unimodal ``f`` on ``[lo, hi]`` by golden-section search, to a bracket at most ``width``."""
-    g = (5.0**0.5 - 1.0) / 2.0  # the golden section
-    x1, x2 = hi - g * (hi - lo), lo + g * (hi - lo)
-    f1, f2 = f(x1), f(x2)
-    while hi - lo > width:
-        if f1 >= f2:
-            hi, x2, f2 = x2, x1, f1
-            x1 = hi - g * (hi - lo)
-            f1 = f(x1)
-        else:
-            lo, x1, f1 = x1, x2, f2
-            x2 = lo + g * (hi - lo)
-            f2 = f(x2)
-    return x1 if f1 >= f2 else x2
-
-
 def background_law(counts, exposure, departure: float) -> BackgroundLaw:
-    """The gDNA law of a pool of objects read as gDNA (the intergenic regions), from their counts and opportunity,
-    fitted so that an object the law cannot explain (unannotated transcription, a copy-number change, a probe's reach)
-    does not set it.
+    """The gDNA law of a pool of objects read as gDNA (the intergenic regions), from their counts and opportunity, with
+    the RNA that unannotated transcription added to some of them left out.
 
-    Each object is read as the intron abundance model reads an intron: with probability ``1 - departure`` it is at
-    the background and its count is a draw from ``NegBinom(rate·E, s)``, and otherwise any count is as likely,
-    ``1/(n + 1)``. At each over-dispersion ``phi = 1/s`` the rate is the one-sided root (:func:`one_sided_rate`), which
-    added fragments cannot move. ``phi`` is the value that maximises the pool's likelihood under that two-part law,
-    searched by golden section between Poisson (``phi = 0``) and the pool's moment estimate, which a departing object
-    only inflates. Each object's weight is its posterior probability of being at the background.
+    An object holds gDNA alone, and its count is a draw from ``NegBinom(rate·E, 1/phi)``, or RNA too, and then any count
+    up to the pool's largest is possible, every order of magnitude alike. The rate, the spread ``phi`` and the share of
+    objects with RNA are fitted together, as the three that make the counts likeliest, the rate and the share each with
+    half an observation more than the pool holds (Jeffreys' priors). Two limits come from what gDNA is. Transcription
+    only adds, so the likeliest rate is sought up to the pooled one. And gDNA lies everywhere, so ``phi`` is at most 1: a
+    wider gamma law of the level is likeliest to be at none.
+
+    The likelihood has more than one peak. A heavy object can be the scatter of a wide law or the RNA of a narrow one, and
+    seen from far above its rate a pool with little gDNA is RNA throughout. So ``phi`` is walked an octave at a time,
+    from 1 to where the rate's own uncertainty exceeds it. At each the other two are climbed to their best twice, from
+    where the last octave's ended and from the octave of the rate, down to half a fragment in all, that is likeliest at
+    even odds of RNA, and the better is kept. Then ``phi`` is searched about its best octave.
+
+    RNA too thin to be told from scatter still raises the fitted rate. The rate is therefore read once more, from the
+    shortfalls alone, which RNA raises less (:func:`one_sided_rate`), each object counted by its chance of holding gDNA
+    alone. This reading may lie above the pooled rate. An aligner loses fragments in repeated sequence, and an object
+    that lost them counts for little, as one that RNA reached does. So the rate is that of the objects that keep theirs.
     """
     n = np.asarray(counts, dtype=np.float64).ravel()
     e = np.asarray(exposure, dtype=np.float64).ravel()
@@ -247,44 +237,115 @@ def background_law(counts, exposure, departure: float) -> BackgroundLaw:
     pooled = total_n / total_e if total_e > 0.0 else 0.0
     if not total_e > c.opportunity_floor:
         return BackgroundLaw(-np.inf, np.inf, int(n.size), total_e, departure, pooled, 0.0)
-    shape = float(c.background_rate_shape)
-    if not total_n > c.mass_floor:  # no fragments: the Jeffreys posterior alone, Poisson
-        return BackgroundLaw(
-            float(np.log(shape) - np.log(total_e)),
-            shape,
-            int(n.size),
-            total_e,
-            departure,
-            pooled,
-            float(n.size),
-        )
-    keep, floor = float(np.log1p(-departure)), np.log(departure) - np.log(n + 1.0)
+    half = float(c.background_rate_shape)
+    rate, phi, alone = 0.0, 0.0, np.ones(n.size)
+    if total_n > c.mass_floor:
+        every_count = (
+            digamma(np.ceil(n.max()) + 2.0) + np.euler_gamma
+        )  # 1/(k + 1) summed up to the largest
+        any_count = -np.log(n + 1.0) - np.log(every_count)
 
-    def law_at(phi: float):
-        size = 1.0 / phi if phi > 0.0 else np.inf
-        rate = one_sided_rate(n, e, size).rate
-        rate = rate if rate > 0.0 else pooled
-        at_bg = keep + log_negbinom(n, rate * e, size)
-        return float(np.logaddexp(at_bg, floor).sum()), rate, at_bg
+        def cost(at, spread):
+            """Minus the log posterior at (log rate, log odds of RNA), its slopes, and each object's chance of none."""
+            mean, share = np.exp(at[0]) * e, expit(at[1])
+            clean = log_expit(-at[1]) + log_negbinom(n, mean, 1.0 / spread)
+            either = np.logaddexp(clean, log_expit(at[1]) + any_count)
+            chance = np.exp(clean - either)
+            value = either.sum() + half * (at[0] + log_expit(at[1]) + log_expit(-at[1]))
+            by_rate = (chance * (n - mean) / (1.0 + spread * mean)).sum() + half
+            by_odds = (1.0 - chance - share).sum() + half * (1.0 - 2.0 * share)
+            return -value, -np.array([by_rate, by_odds]), chance
 
-    ll0, rate0, at_bg0 = law_at(0.0)
-    lam = rate0 * e
-    sum_lam2 = float((lam * lam).sum())
-    phi_hi = (
-        (float(((n - lam) ** 2).sum()) - float(lam.sum())) / sum_lam2
-        if sum_lam2 > c.mass_floor
-        else 0.0
-    )
-    phi, rate, at_bg = 0.0, rate0, at_bg0
-    if phi_hi > 0.0:
-        found = _golden_max(
-            lambda p: law_at(p)[0], 0.0, phi_hi, c.background_fit_tolerance * phi_hi
+        def climb(start, spread):
+            return minimize(
+                lambda at: cost(at, spread)[:2],
+                start,
+                jac=True,
+                method="L-BFGS-B",
+                bounds=((None, np.log(pooled)), (None, None)),
+                options=dict(ftol=c.background_fit_tolerance, gtol=0.0),
+            )
+
+        octaves = -np.arange(np.log2(max(total_n, 1.0)) + 1.0)
+        rates = np.log(pooled) - np.log(2.0) * np.arange(np.log2(max(total_n / half, 1.0)) + 1.0)
+        fits, last = [], (rates[0], 0.0)
+        for spread in 2.0**octaves:
+            likeliest = rates[np.argmin([cost((rate, 0.0), spread)[0] for rate in rates])]
+            ends = [climb(start, spread) for start in (last, (likeliest, 0.0))]
+            fits.append(min(ends, key=lambda fit: fit.fun))
+            last = fits[-1].x
+        best = int(np.argmin([fit.fun for fit in fits]))
+        found = minimize_scalar(
+            lambda octave: climb(fits[best].x, 2.0**octave).fun,
+            bounds=(octaves[min(best + 1, octaves.size - 1)], octaves[max(best - 1, 0)]),
+            method="bounded",
+            options=dict(xatol=c.background_fit_tolerance),
         )
-        ll_f, rate_f, at_bg_f = law_at(found)
-        if ll_f > ll0:
-            phi, rate, at_bg = found, rate_f, at_bg_f
-    w = np.exp(at_bg - np.logaddexp(at_bg, floor))
-    inv = phi + 1.0 / (float((w * n).sum()) + shape)
+        phi = 2.0 ** (found.x if found.fun < fits[best].fun else octaves[best])
+        alone = cost(climb(fits[best].x, phi).x, phi)[2]
+        rate = one_sided_rate(n, e, 1.0 / phi, alone).rate
+    rate = max(rate, half / total_e)  # an empty pool's rate is half a fragment's
+    size = 1.0 / (phi + 1.0 / (float(alone @ n) + half))
     return BackgroundLaw(
-        float(np.log(rate)), 1.0 / inv, int(n.size), total_e, departure, pooled, float(w.sum())
+        float(np.log(rate)), size, int(n.size), total_e, departure, pooled, float(alone.sum())
     )
+
+
+def above_background(counts, exposure, law: BackgroundLaw) -> np.ndarray:
+    """``bool[n]``: whether each object holds more than the law's mean and is likelier a departure than a draw from it.
+
+    The two readings are those the solve gives an intron: a draw from ``NegBinom(rate·E, size)`` with probability
+    ``1 − departure``, or any count up to the one seen, ``departure / (n + 1)``. No threshold beyond even odds."""
+    n = np.asarray(counts, dtype=np.float64)
+    mean = np.exp(law.log_rate) * np.asarray(exposure, dtype=np.float64)
+    at_background = np.log1p(-law.departure) + log_negbinom(n, mean, law.size)
+    departed = np.log(law.departure) - np.log(n + 1.0)
+    return (n > mean) & (departed > at_background)
+
+
+def reference_rates(counts, exposure, ref_id, n_refs: int, size: float) -> np.ndarray:
+    """``float64[n_refs]``: the uncaptured gDNA rate on each reference sequence, from its own objects out of capture's
+    reach.
+
+    A cell holds thousands of copies of its mitochondrial genome, and a tumour one of a chromosome or four, and only the
+    reference's own objects say how many. The rate is their one-sided root at the library's negative binomial ``size``
+    (:func:`one_sided_rate`). A reference with no such object could hold any number of copies, and its rate is 0:
+    nothing is expected of it."""
+    n = np.asarray(counts, dtype=np.float64)
+    e = np.asarray(exposure, dtype=np.float64)
+    ref = np.asarray(ref_id, dtype=np.int64)
+    shape = float(CONSTANTS.calibration.background_rate_shape)
+    held, room = np.bincount(ref, n, n_refs), np.bincount(ref, e, n_refs)
+    # no fragments: the Jeffreys posterior alone
+    rate = np.divide(shape, room, where=room > 0.0, out=np.zeros(n_refs))
+    for r in np.flatnonzero((held > 0.0) & (room > 0.0)):
+        rate[r] = one_sided_rate(n[ref == r], e[ref == r], size).rate
+    return rate
+
+
+def excess_share_gain(
+    raised: int, n: int, elsewhere: int, n_elsewhere: int, departure: float
+) -> float:
+    """The log-likelihood ratio, in nats, for one pool's raised share being its own rather than the other pool's share
+    plus ``departure``; 0 where it is no higher.
+
+    Two binomial counts. The other pool's share is fitted under both readings, so a pool of three objects, which
+    hardly measures one, supports little."""
+    if n == 0 or n_elsewhere == 0 or raised / n <= elsewhere / n_elsewhere + departure:
+        return 0.0
+
+    def log_lik(share: float, own: float) -> float:
+        return float(
+            xlogy(raised, own)
+            + xlogy(n - raised, 1.0 - own)
+            + xlogy(elsewhere, share)
+            + xlogy(n_elsewhere - elsewhere, 1.0 - share)
+        )
+
+    shared = minimize_scalar(
+        lambda share: -log_lik(share, share + departure),
+        bounds=(0.0, 1.0 - departure),
+        method="bounded",
+        options=dict(xatol=CONSTANTS.calibration.background_fit_tolerance),
+    )
+    return log_lik(elsewhere / n_elsewhere, raised / n) + float(shared.fun)

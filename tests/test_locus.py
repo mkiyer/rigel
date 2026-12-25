@@ -12,10 +12,12 @@ import dataclasses
 
 import numpy as np
 import pytest
+from _em_harness import packed
 from _index_builder import write_fasta
 
 from rigel.index import TranscriptIndex
 from rigel.locus import Locus, MultiLocus, build_multi_loci
+from rigel.native import PackedCoverage, PackedLikelihoods
 from rigel.scored_fragments import ScoredFragments
 
 
@@ -83,9 +85,9 @@ def test_build_multi_loci_span_bp_matches_sum_of_loci(mini_index):
     em_data = ScoredFragments(
         offsets=np.array([0, 2], dtype=np.int64),
         t_indices=np.array([0, 1], dtype=np.int32),
-        log_liks=np.zeros(2, dtype=np.float32),
+        log_liks=packed(PackedLikelihoods, np.zeros(2)),
         count_cols=np.zeros(2, dtype=np.uint8),
-        coverage_weights=np.ones(2, dtype=np.float32),
+        coverage_weights=packed(PackedCoverage, np.ones(2)),
         gdna_excluded=np.zeros(1, dtype=bool),
         gdna_log_liks=np.zeros(1, dtype=np.float32),
         frag_ids=np.array([0], dtype=np.int64),
@@ -165,9 +167,9 @@ def test_locus_ref_id_is_canonical_not_categorical(two_ref_index):
     em_data = ScoredFragments(
         offsets=np.array([0, 1, 2], dtype=np.int64),
         t_indices=np.array([0, 1], dtype=np.int32),
-        log_liks=np.zeros(2, dtype=np.float32),
+        log_liks=packed(PackedLikelihoods, np.zeros(2)),
         count_cols=np.zeros(2, dtype=np.uint8),
-        coverage_weights=np.ones(2, dtype=np.float32),
+        coverage_weights=packed(PackedCoverage, np.ones(2)),
         gdna_excluded=np.zeros(2, dtype=bool),
         gdna_log_liks=np.zeros(2, dtype=np.float32),
         frag_ids=np.array([0, 1], dtype=np.int64),

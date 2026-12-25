@@ -185,18 +185,9 @@ struct QnameBatch {
     }
 
     void reset() {
-        // A single repetitive template or long CIGAR must not set the
-        // retained size of every batch. Never truncate a live record.
-        constexpr size_t kMaxRecords = 8192;
-        constexpr size_t kMaxOps = 16;
-        if (records.capacity() > kMaxRecords) {
+        if (records.capacity() > rigel::BATCH_RECORDS_KEPT) {
             *this = {};
             return;
-        }
-        for (size_t i = 0; i < used; ++i) {
-            auto& r = records[i];
-            if (r.cigar.capacity() > kMaxOps || r.exons.capacity() > kMaxOps || r.sjs.capacity() > kMaxOps)
-                r = {};
         }
         groups.clear();
         used = 0;
@@ -224,14 +215,11 @@ void append_observed_introns(const std::vector<IntronBlock>& introns, std::vecto
 namespace {
 
 /// One exact accumulator per floating-point channel and genomic object,
-/// shared by all workers under 64 cache-line-aligned shards (zero memory
-/// inflation vs per-worker dense copies, <1% lock contention across workers).
-/// ExactWeight addition is exact, commutative, and associative.
+/// shared by all workers a shard at a time, so it is held once and not once a
+/// worker. ExactWeight addition is exact, commutative, and associative.
 class ScanSums {
     using Deposit = accumulator::FloatingDeposit;
     using Bank = Deposit::Bank;
-    static constexpr size_t kNumShards = 64;
-    static constexpr size_t kBlockShift = 12;  // 4096 objects per shard stripe
     struct Boundary {
         accumulator::ExactWeight inverse, unspliced, spliced;
     };
@@ -247,17 +235,17 @@ class ScanSums {
         std::mutex mutex;
     };
     std::vector<Reference> refs_;
-    std::array<ShardLock, kNumShards> shards_;
+    std::array<ShardLock, SUM_SHARDS> shards_;
 
     static inline size_t shard_of(const Deposit& d) noexcept {
         const uint64_t h = (static_cast<uint64_t>(static_cast<uint32_t>(d.ref)) * 2654435761ull) ^
-                           (static_cast<uint64_t>(d.index) >> kBlockShift) ^
+                           (static_cast<uint64_t>(d.index) >> SUM_SHARD_RUN_BITS) ^
                            (static_cast<uint64_t>(d.bank == Bank::SjInv || d.bank == Bank::SjMass) << 5);
-        return static_cast<size_t>(h & (kNumShards - 1));
+        return static_cast<size_t>(h & (SUM_SHARDS - 1));
     }
 
 public:
-    using WorkerBuckets = std::array<std::vector<Deposit>, kNumShards>;
+    using WorkerBuckets = std::array<std::vector<Deposit>, SUM_SHARDS>;
 
     explicit ScanSums(const AccumulatorSet& set) : refs_(set.n_refs()) {
         for (std::size_t i = 0; i < refs_.size(); ++i) {
@@ -270,9 +258,9 @@ public:
     void submit(std::vector<Deposit>& values, WorkerBuckets& buckets, size_t worker_id) {
         if (!values.empty()) {
             for (const auto& d : values) buckets[shard_of(d)].push_back(d);
-            const size_t start = (worker_id * 7) & (kNumShards - 1);
-            for (size_t k = 0; k < kNumShards; ++k) {
-                const size_t s = (start + k) & (kNumShards - 1);
+            const size_t start = (worker_id * 7) & (SUM_SHARDS - 1);
+            for (size_t k = 0; k < SUM_SHARDS; ++k) {
+                const size_t s = (start + k) & (SUM_SHARDS - 1);
                 auto& b = buckets[s];
                 if (b.empty()) continue;
                 {
@@ -292,13 +280,10 @@ public:
                         }
                     }
                 }
-                if (b.capacity() > 4096) std::vector<Deposit>().swap(b);
-                else b.clear();
+                b.clear();
             }
         }
-        // Reuse ordinary batches without retaining an outlier's allocation.
-        if (values.capacity() > 65536) std::vector<Deposit>().swap(values);
-        else values.clear();
+        values.clear();
     }
 
     /// No workers remain. The ordinary floating-point banks are still

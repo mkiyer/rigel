@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 from _bam_builder import R1_FWD, R2_REV, SECONDARY, record, write_bam
 from _index_builder import build_index
+from _second_pass_harness import combine_factors, strand_terms
 
 from rigel.scan_payload import ADDITIVE_AXES
 from rigel.types import Strand
@@ -514,6 +515,88 @@ def test_the_drained_payload_conserves_and_the_bank_is_empty(scanned_two_contigs
     # is a subtraction rather than a rerun.
     assert before.deferred.n_fragments == 10
     assert before.drain is None
+
+
+def test_the_drained_payload_states_what_fits_one_place(scanned_two_contigs):
+    """A fragment that fits several places lies at one of them by a draw, and one held for its mate gap lies where it
+    lies, whichever introns were drawn for it. For each bank that holds a fragment of an object once, the drained
+    payload keeps the share laid by fragments that fit one place, 1 where nothing lies."""
+    from rigel.scan_payload import ONE_PLACE_BANKS
+    from rigel.second_pass import drain
+
+    before, after, choices = _drained(scanned_two_contigs)
+    _, region_types, sj, _, _ = scanned_two_contigs
+    assert before.one_place is None
+    bank = before.deferred.materialise()
+    # what each fragment that fits several places lays down, replayed by itself
+    alone = [
+        drain(
+            dataclasses.replace(before, deferred=bank.slice(i, i + 1)),
+            choices[i : i + 1],
+            region_types=region_types,
+            sj=sj,
+        )
+        for i in np.flatnonzero(np.diff(bank.placement_offsets) > 1)
+    ]
+    assert len(alone) == 4 and bank.n_fragments == 10
+
+    def laid(payload, name):
+        held = np.asarray(getattr(payload, name), dtype=np.float64)
+        return held.reshape(held.shape[0], -1).sum(axis=1)
+
+    drawn_among_places = drawn_in_a_gap = 0
+    for name in ONE_PLACE_BANKS:
+        share, start, total = getattr(after.one_place, name), laid(before, name), laid(after, name)
+        drawn = sum(laid(x, name) - start for x in alone)
+        np.testing.assert_allclose(share * total, total - drawn, atol=1e-9, err_msg=name)
+        assert np.all(share[total == 0.0] == 1.0) and np.all(share[drawn == 0.0] == 1.0)
+        drawn_among_places += int((share < 1.0).sum())
+        drawn_in_a_gap += int(((total > start) & (drawn == 0.0)).sum())
+    assert drawn_among_places > 1 and drawn_in_a_gap > 1, "both kinds must be held"
+
+
+@pytest.mark.parametrize(
+    "placements, one",
+    [
+        ([(0, 100, 200)], True),
+        ([(0, 100, 200), (0, 100, 260)], True),
+        ([(0, 100, 200), (0, 150, 250), (0, 240, 300)], True),
+        ([(0, 100, 300), (0, 120, 140), (0, 290, 350)], True),  # not the last end, the furthest
+        ([(0, 100, 200), (0, 200, 300)], False),
+        ([(0, 100, 200), (1, 100, 200)], False),
+        ([(0, 100, 200), (0, 150, 250), (1, 240, 300)], False),
+    ],
+)
+def test_extents_that_overlap_on_one_reference_are_one_place(placements, one):
+    """The EM's rule for a fragment's hits, so that two ends for one junction are one place and a repeat's copies are
+    not. Each record is read by itself, whatever lies beside it in the bank."""
+    from types import SimpleNamespace
+
+    from rigel.second_pass import _fits_one_place
+
+    apart = [(0, 10, 20), (3, 500, 900)]
+    records = [apart, placements, [(3, 0, 1000)], placements, apart]
+    flat = np.array([p for record in records for p in record], dtype=np.int64)
+    bank = SimpleNamespace(
+        n_fragments=len(records),
+        n_placements=len(flat),
+        placement_offsets=np.cumsum([0, *map(len, records)]),
+        ref=flat[:, 0],
+        start=flat[:, 1],
+        end=flat[:, 2],
+    )
+    np.testing.assert_array_equal(_fits_one_place(bank), [False, one, True, one, False])
+
+
+def test_the_identity_instrument_reads_a_drained_payload(scanned_two_contigs):
+    """``rename_identity.py`` refuses a value it cannot read, and compares by name what it can. A drained payload holds
+    more than a scan's, so it is read here as the instrument reads it."""
+    from rename_identity import content_multiset, run_values
+
+    _before, after, _choices = _drained(scanned_two_contigs)
+    assert len(content_multiset(after)) > len(content_multiset(after.one_place)) == 4
+    named = run_values({}, after, after.one_place)["arrays"]
+    np.testing.assert_array_equal(named["payload.one_place.sj_mass"], after.one_place.sj_mass)
 
 
 def test_the_drain_credits_the_sj_on_the_right_contig(scanned_two_contigs):
@@ -1029,8 +1112,6 @@ def _score_one(rho, f, s):
     ``score_held_fragments`` combination step through a payload with forced factors, so the test has no second copy of
     the rule.
     """
-    from rigel.second_pass import combine_factors
-
     return combine_factors(
         np.asarray(rho, np.float64), np.asarray(f, np.float64), np.asarray(s, np.float64)
     )
@@ -1097,8 +1178,6 @@ def test_an_impossible_length_cannot_be_chosen_however_much_traffic_favours_it()
     threshold. A held record can carry heavy traffic behind two impossible lengths and only the length term behind the
     true one.
     """
-    from rigel.second_pass import combine_factors
-
     # Traffic likes candidates 0 and 1; the length term rules both out and likes candidate 2.
     scores, undecided = combine_factors(
         np.array([11.25, 11.25, 0.0]),
@@ -1173,8 +1252,6 @@ def test_survivors_are_weighted_by_likelihood_not_tossed_for():
 
 def test_gdna_is_strand_symmetric_in_both_orientations():
     """Double-stranded DNA has no sense direction."""
-    from rigel.second_pass import strand_terms
-
     for align in (int(Strand.POS), int(Strand.NEG)):
         _spliced, genomic = strand_terms(
             align=align, implied_strand=int(Strand.POS), rna_sense_frac=0.0101
@@ -1191,8 +1268,6 @@ def test_the_rna_unlikely_orientation_favours_the_genomic_candidate():
     orientation 1 % of the time and DNA half the time, so ∅ is favoured 50:1. Counter-oriented, RNA is favoured only
     about 2:1.
     """
-    from rigel.second_pass import strand_terms
-
     p = 0.0101
     co_spliced, co_genomic = strand_terms(
         align=int(Strand.POS), implied_strand=int(Strand.POS), rna_sense_frac=p
@@ -1215,8 +1290,6 @@ def test_the_orientation_discrimination_is_exactly_the_library_specificity_odds(
     library's strand-specificity odds, exactly. That makes ∅'s constant irrelevant to the discrimination; a fitted
     global marginal would collapse the odds several fold.
     """
-    from rigel.second_pass import strand_terms
-
     p = 0.0101
     co_s, co_g = strand_terms(
         align=int(Strand.POS), implied_strand=int(Strand.POS), rna_sense_frac=p
@@ -1234,9 +1307,7 @@ def test_the_orientation_discrimination_is_exactly_the_library_specificity_odds(
 
 def test_an_unstranded_library_gives_a_neutral_strand_term():
     """At ``p = 0.5`` there is no strand information, so every candidate scores 0.5 and the factor cancels, which
-    ``combine_factors`` then skips as uninformative."""
-    from rigel.second_pass import strand_terms
-
+    ``_combine_joint`` then skips as uninformative."""
     for align in (int(Strand.POS), int(Strand.NEG)):
         spliced, genomic = strand_terms(
             align=align, implied_strand=int(Strand.POS), rna_sense_frac=0.5
@@ -1247,8 +1318,6 @@ def test_an_unstranded_library_gives_a_neutral_strand_term():
 def test_an_ambiguous_implied_strand_says_nothing():
     """One path claimed by both strands names no orientation to compare against, so the spliced candidate cannot be
     scored on strand either and falls back to symmetric."""
-    from rigel.second_pass import strand_terms
-
     spliced, genomic = strand_terms(
         align=int(Strand.POS), implied_strand=int(Strand.AMBIGUOUS), rna_sense_frac=0.0101
     )

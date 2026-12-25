@@ -2,9 +2,11 @@
 
 `Strand`, `Interval`, `IntervalType` and `AnnotatedInterval`: their construction,
 comparison, arithmetic and edge cases. The last block checks that the scoring
-constants C++ carries as hand-typed decimals (``LOG_HALF``, ``TAIL_DECAY_LP`` in
-``native/constants.h``) equal Python's ``math.log(0.5)`` and ``math.log(0.99)`` exactly.
+constant C++ carries as a hand-typed decimal (``LOG_HALF`` in ``native/constants.h``)
+equals Python's ``math.log(0.5)`` exactly.
 """
+
+import math
 
 import pytest
 
@@ -132,17 +134,7 @@ class TestAnnotatedInterval:
         assert ri.t_index == 3
 
 
-class TestCppConstantParity:
-    """Verify C++ scoring constants match Python-computed values."""
+def test_the_log_half_c_plus_plus_carries_is_pythons():
+    from rigel._scoring_impl.testing import LOG_HALF
 
-    def test_log_half(self):
-        import math
-        from rigel._scoring_impl.testing import LOG_HALF
-
-        assert LOG_HALF == math.log(0.5)
-
-    def test_tail_decay_lp(self):
-        import math
-        from rigel._scoring_impl.testing import TAIL_DECAY_LP
-
-        assert TAIL_DECAY_LP == math.log(0.99)
+    assert LOG_HALF == math.log(0.5)

@@ -1,5 +1,6 @@
 // deferred_fragments.cpp — the held-fragment bank: appending, rebuilding, comparing and canonically ordering records.
 #include "calibration/deferred_fragments.h"
+#include "constants.h"
 #include "thread_pool.h"
 
 #include <algorithm>
@@ -163,11 +164,6 @@ void DeferredFragments::copy_record(const DeferredFragments& from, std::size_t r
     close_record();
 }
 
-void DeferredFragments::shrink_to_fit() {
-    each_value([](auto& v) { v.shrink_to_fit(); }, *this);
-    for (std::vector<std::int64_t>* v : offset_arrays(*this)) v->shrink_to_fit();
-}
-
 void DeferredFragments::clear() {
     each_value([](auto& v) { v.clear(); }, *this);
     for (std::vector<std::int64_t>* v : offset_arrays(*this)) {
@@ -229,7 +225,6 @@ DeferredBank::DeferredBank(std::vector<DeferredFragments> parts, int n_threads) 
     for (DeferredFragments& part : parts) {
         const std::size_t nr = part.n_records();
         if (nr == 0) continue;
-        // Skip part.shrink_to_fit(): each part is immutable from here on and shrinking allocates a full 2x copy.
         n += nr;
         n_placements_ += part.n_placements();
         n_hypotheses_ += part.hypothesis_sj_strand.size();
@@ -297,8 +292,7 @@ DeferredBank::DeferredBank(std::vector<DeferredFragments> parts, int n_threads) 
         }
     };
 
-    const int budget = rigel::thread_budget(n_threads);
-    const int threads = (n >= 65536 && budget > 1) ? std::min<int>(budget, 16) : 1;
+    const int threads = n >= static_cast<std::size_t>(rigel::ROWS_PER_TASK) ? rigel::thread_budget(n_threads) : 1;
 
     std::unique_ptr<SortKey[]> keys(new SortKey[n]);
     if (threads <= 1) {
@@ -322,16 +316,14 @@ DeferredBank::DeferredBank(std::vector<DeferredFragments> parts, int n_threads) 
         std::sort(keys.get() + lo, keys.get() + hi, key_less);
     });
 
-    // Phase 3: pick balanced splitters across the T sorted chunks and binary-search exact cuts.
-    constexpr std::size_t kSamplesPerChunk = 64;
+    // Phase 3: cut the output between workers at keys sampled evenly from each sorted chunk. T samples of each of the T
+    // chunks hold every worker's share to twice the even one.
     std::vector<SortKey> samples;
-    samples.reserve(T * kSamplesPerChunk);
+    samples.reserve(T * T);
     for (std::size_t c = 0; c < T; ++c) {
         const std::size_t lo = chunk_lo[c], hi = chunk_lo[c + 1], len = hi - lo;
         if (len == 0) continue;
-        for (std::size_t s = 0; s < kSamplesPerChunk; ++s) {
-            samples.push_back(keys[lo + (s * len) / kSamplesPerChunk]);
-        }
+        for (std::size_t s = 0; s < T; ++s) samples.push_back(keys[lo + (s * len) / T]);
     }
     std::sort(samples.begin(), samples.end(), key_less);
     std::vector<SortKey> splitters;
@@ -364,8 +356,7 @@ DeferredBank::DeferredBank(std::vector<DeferredFragments> parts, int n_threads) 
     std::uint64_t* order_dst = order_.data();
     pool.run_parallel([&](int tid) {
         const std::size_t b = static_cast<std::size_t>(tid);
-        std::size_t cur[16], end[16];
-        std::size_t active[16];
+        std::vector<std::size_t> cur(T), end(T), active(T);
         std::size_t n_active = 0;
         for (std::size_t c = 0; c < T; ++c) {
             cur[c] = cuts[c * (T + 1) + b];

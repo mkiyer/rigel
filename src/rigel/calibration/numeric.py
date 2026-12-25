@@ -11,7 +11,7 @@ from scipy.special import betaln
 
 from ..config import CONSTANTS
 
-__all__ = ["beta_interval_moments", "bisect_to_adjacent", "log_beta_span"]
+__all__ = ["beta_interval_mean", "beta_interval_moments", "bisect_to_adjacent"]
 
 
 def bisect_to_adjacent(
@@ -168,64 +168,9 @@ def _beta_mode_and_window(
     return p_star, phi_star, d_lo, d_hi
 
 
-def log_beta_span(a, b, x1, x2, *, nodes: int | None = None) -> np.ndarray:
-    """``log(I_x2(a, b) − I_x1(a, b))``, the log mass ``Beta(a, b)`` (``a ≥ 1, b ≥ 1``) puts on ``[x1, x2]``,
-    evaluated in the log domain around the constrained mode so deep tails never underflow to ``−∞``."""
-    a_arr, b_arr, x1_arr, x2_arr = np.broadcast_arrays(
-        np.asarray(a, np.float64),
-        np.asarray(b, np.float64),
-        np.clip(np.asarray(x1, np.float64), 0.0, 1.0),
-        np.clip(np.asarray(x2, np.float64), 0.0, 1.0),
-    )
-    shape = a_arr.shape
-    a_flat = a_arr.ravel()
-    b_flat = b_arr.ravel()
-    x1_flat = x1_arr.ravel()
-    x2_flat = x2_arr.ravel()
-    out = np.full(a_flat.shape, -np.inf, dtype=np.float64)
-    if a_flat.size == 0:
-        return out.reshape(shape)
-    if not (
-        np.all((a_flat >= 1.0) & (a_flat < np.inf)) and np.all((b_flat >= 1.0) & (b_flat < np.inf))
-    ):
-        raise ValueError("log_beta_span requires finite a >= 1 and b >= 1")
-    if np.isnan(x1_flat).any() or np.isnan(x2_flat).any():
-        raise ValueError("log_beta_span requires bounds that are not NaN")
-
-    full = (x1_flat <= 0.0) & (x2_flat >= 1.0)
-    out[full] = 0.0
-    active_idx = np.flatnonzero((x1_flat < x2_flat) & ~full)
-    if active_idx.size == 0:
-        return out.reshape(shape)
-
-    cal = CONSTANTS.calibration
-    n_total = int(cal.departure_quadrature_nodes if nodes is None else nodes)
-    t, wt, _, _ = _unit_leggauss(max(n_total // 2, 1), int(cal.beta_cluster_power))
-    block = int(cal.beta_quadrature_block)
-    for start in range(0, active_idx.size, block):
-        idx = active_idx[start : start + block]
-        ac, bc = a_flat[idx], b_flat[idx]
-        x1c, x2c = x1_flat[idx], x2_flat[idx]
-        p_star, phi_star, d_lo, d_hi = _beta_mode_and_window(ac, bc, x1c, x2c)
-        d_all = np.concatenate([d_lo[:, None] * t[None, :], d_hi[:, None] * t[None, :]], axis=1)
-        w_all = np.concatenate(
-            [(-d_lo)[:, None] * wt[None, :], d_hi[:, None] * wt[None, :]], axis=1
-        )
-        dp = _beta_delta_logpdf(ac[:, None], bc[:, None], p_star[:, None], d_all)
-        integral = np.sum(w_all * np.exp(dp), axis=1)
-        out[idx] = np.minimum(phi_star + np.log(integral), 0.0)
-    return out.reshape(shape)
-
-
-def beta_interval_moments(
-    a, b, zero_end: float, one_end: float, *, nodes: int | None = None
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Log mass and ``f``-coordinate moments of ``Beta(a, b)`` (``a ≥ 1, b ≥ 1``) truncated between ``zero_end`` and
-    ``one_end``, with ``p(f) = zero_end + (one_end − zero_end)·f`` for ``f ∈ [0, 1]``.
-
-    Returns ``(log_span, mean_f, mean_log_f, var_log_f)`` from one mode-anchored log-domain quadrature, clustering
-    nodes toward ``f = 0`` so ``log f`` and ``(log f)²`` integrate smoothly without underflow or variance cancellation.
-    """
+def _beta_interval(a, b, zero_end: float, one_end: float, nodes: int | None):
+    """The nodes of :func:`beta_interval_moments`, a block of rows at a time: the rows, the log density at their peaks,
+    each node's ``f``, its step in ``f``, and its weight, the density over the peak's times the step."""
     a_arr = np.asarray(a, np.float64).ravel()
     b_arr = np.asarray(b, np.float64).ravel()
     if a_arr.shape != b_arr.shape:
@@ -238,25 +183,18 @@ def beta_interval_moments(
     if span == 0.0:
         raise ValueError("zero_end and one_end must be distinct")
     if a_arr.size == 0:
-        empty = np.empty(0, dtype=np.float64)
-        return empty, empty.copy(), empty.copy(), empty.copy()
+        return
     if not (
         np.all((a_arr >= 1.0) & (a_arr < np.inf)) and np.all((b_arr >= 1.0) & (b_arr < np.inf))
     ):
         raise ValueError("beta_interval_moments requires finite a >= 1 and b >= 1")
 
     cal = CONSTANTS.calibration
-    n_total = int(cal.departure_quadrature_nodes if nodes is None else nodes)
+    n_total = int(cal.beta_quadrature_nodes if nodes is None else nodes)
     t, wt, t_pow, wt_pow = _unit_leggauss(max(n_total // 2, 1), int(cal.beta_cluster_power))
     cluster_ratio = float(cal.beta_cluster_ratio)
     block = int(cal.beta_quadrature_block)
-    log_abs_span = float(np.log(abs(span)))
-
     n_rows = a_arr.size
-    log_span = np.empty(n_rows, dtype=np.float64)
-    mean_f = np.empty(n_rows, dtype=np.float64)
-    mean_log_f = np.empty(n_rows, dtype=np.float64)
-    var_log_f = np.empty(n_rows, dtype=np.float64)
 
     def _subinterval(fa: np.ndarray, fb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         length = fb - fa
@@ -297,16 +235,40 @@ def beta_interval_moments(
 
         d_all = span * (f_all - f_star[:, None])
         dp = _beta_delta_logpdf(ab[:, None], bb[:, None], p_star[:, None], d_all)
-        weight = df_all * np.exp(dp)
+        yield slice(start, stop), phi_star, f_all, df_all, df_all * np.exp(dp)
+
+
+def beta_interval_moments(
+    a, b, zero_end: float, one_end: float, *, nodes: int | None = None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Log mass and ``f``-coordinate moments of ``Beta(a, b)`` (``a ≥ 1, b ≥ 1``) truncated between ``zero_end`` and
+    ``one_end``, with ``p(f) = zero_end + (one_end − zero_end)·f`` for ``f ∈ [0, 1]``.
+
+    Returns ``(log_span, mean_f, mean_log_f, var_log_f)`` from one mode-anchored log-domain quadrature, clustering
+    nodes toward ``f = 0`` so ``log f`` and ``(log f)²`` integrate smoothly without underflow or variance cancellation.
+    """
+    n_rows = np.asarray(a).size
+    log_span = np.empty(n_rows, dtype=np.float64)
+    mean_f = np.empty(n_rows, dtype=np.float64)
+    mean_log_f = np.empty(n_rows, dtype=np.float64)
+    var_log_f = np.empty(n_rows, dtype=np.float64)
+    for rows, peak, f, step, weight in _beta_interval(a, b, zero_end, one_end, nodes):
         norm = np.sum(weight, axis=1)
-        log_span[start:stop] = np.minimum(phi_star + np.log(norm) + log_abs_span, 0.0)
-        mean_f[start:stop] = np.clip(np.sum(weight * f_all, axis=1) / norm, 0.0, 1.0)
+        log_span[rows] = np.minimum(peak + np.log(norm) + np.log(abs(one_end - zero_end)), 0.0)
+        mean_f[rows] = np.clip(np.sum(weight * f, axis=1) / norm, 0.0, 1.0)
         with np.errstate(divide="ignore"):
-            log_f = np.where(df_all > 0.0, np.log(f_all), 0.0)
+            log_f = np.where(step > 0.0, np.log(f), 0.0)
         mlf = np.sum(weight * log_f, axis=1) / norm
-        mean_log_f[start:stop] = mlf
-        var_log_f[start:stop] = np.maximum(
+        mean_log_f[rows] = mlf
+        var_log_f[rows] = np.maximum(
             np.sum(weight * (log_f - mlf[:, None]) ** 2, axis=1) / norm, 0.0
         )
-
     return log_span, mean_f, mean_log_f, var_log_f
+
+
+def beta_interval_mean(of, a, b, zero_end: float, one_end: float) -> np.ndarray:
+    """The mean of ``of(f)``, smooth on ``[0, 1]``, under the laws of :func:`beta_interval_moments`."""
+    mean = np.empty(np.asarray(a).size, dtype=np.float64)
+    for rows, _, f, _, weight in _beta_interval(a, b, zero_end, one_end, None):
+        mean[rows] = np.sum(weight * of(f), axis=1) / np.sum(weight, axis=1)
+    return mean

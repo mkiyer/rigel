@@ -105,7 +105,7 @@ class TestSJStrandTable:
 
     def test_from_sj_table_agrees_with_the_counted_cells(self):
         """One population, two routes: the table's marginal and the same fragments filed cell by cell give the
-        same 2×2 and κ."""
+        same 2×2."""
         rows = [(Strand.POS, 3, 7), (Strand.POS, 10, 2), (Strand.NEG, 5, 4)]
         from_table = StrandModel.from_sj_table(_table(rows))
         # The same fragments, each in its cell: motif POS + sense ⇒ (align POS, sj POS), etc.
@@ -123,7 +123,6 @@ class TestSJStrandTable:
             from_cells.neg_pos,
             from_cells.neg_neg,
         )
-        assert from_table.p_r1_sense == pytest.approx(from_cells.p_r1_sense)
 
     def test_depth_and_totals(self):
         t = _table([(Strand.POS, 3, 7), (Strand.NEG, 100, 0)])
@@ -230,14 +229,16 @@ class TestStrandModelsContainer:
         assert models.sj_table.n_sj == 2
 
     def test_zero_observations_warns(self, caplog):
+        models = StrandModels.from_scan(self._scan_dict([]))
         with caplog.at_level("WARNING"):
-            models = StrandModels.from_scan(self._scan_dict([]))
+            models.warn_if_underpowered()
         assert "No spliced strand observations" in caplog.text
         assert models.p_r1_sense == 0.5
 
     def test_low_observations_warns(self, caplog):
+        models = StrandModels.from_scan(self._scan_dict([(Strand.POS, 5, 0)]))
         with caplog.at_level("WARNING"):
-            StrandModels.from_scan(self._scan_dict([(Strand.POS, 5, 0)]))
+            models.warn_if_underpowered()
         assert "Only 5 spliced strand observations" in caplog.text
 
     def test_diagnostic_model_built_from_its_counts_and_has_no_table(self):
@@ -316,8 +317,8 @@ class TestGenuineKappa:
     In a stranded library a junction is genuine RNA (wrong-strand rate κ), a splice artifact —
     misaligned gDNA, wrong-strand rate ½ — or reversed (1 − κ). κ is the genuine class's rate, the
     posterior mean under the shipped Beta(1, 1) prior with the three-class likelihood, so it reduces to
-    ``(n_same + 1)/(n_obs + 2)`` wherever no junction needs another class. The strand-live gate reads
-    the pooled counts, and an unstranded library keeps its pooled rate.
+    ``(n_same + 1)/(n_obs + 2)`` wherever no junction needs another class. Where the junctions show no live strand
+    channel it is one half.
     """
 
     @staticmethod
@@ -344,10 +345,10 @@ class TestGenuineKappa:
     def test_the_junction_classes_split_the_junctions_and_their_fragments(self):
         """The fit's class shares, read as a library diagnostic: the shallow artifacts are most of the junctions
         and few of the fragments, and κ is the one the strand model reads."""
-        from rigel.junction_fit import genuine_sense_fraction, junction_classes
+        from rigel.junction_fit import fit_junction_strand, genuine_sense_fraction
 
         table = self._contaminated()
-        classes = junction_classes(table.n_sense, table.depth)
+        classes = fit_junction_strand(table.n_sense, table.depth)
         assert classes.kappa == genuine_sense_fraction(table.n_sense, table.depth)
         assert classes.by_junction == pytest.approx((200 / 610, 400 / 610, 10 / 610), abs=0.02)
         assert classes.by_fragment == pytest.approx(
@@ -462,7 +463,31 @@ class TestGenuineKappa:
         fit, best, tol = self._independent_maximum(_table(rows))
         assert fit >= best - tol
 
-    def test_an_unstranded_library_keeps_its_pooled_rate(self):
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            [(Strand.POS, 1, 0)],
+            [(Strand.POS, 0, 1)],
+            [(Strand.NEG, 1, 0)] * 3 + [(Strand.NEG, 0, 1)],
+            [(Strand.POS, 2, 0), (Strand.NEG, 1, 2)],
+            [(Strand.POS, 1, 0)] * 25 + [(Strand.POS, 0, 1)] * 19,
+        ],
+        ids=["one-read", "one-read-reversed", "three-of-four", "three-of-five", "44-reads"],
+    )
+    def test_reads_that_teach_no_strand_leave_every_reader_at_one_half(self, rows):
+        """A handful of spliced reads leans by chance: one read is all sense or all antisense. Calibration then takes
+        nothing from the strands, and the EM's scorer and the drain, which read ``p_r1_sense``, may not take the lean for a
+        protocol: at one read they would hold every fragment on the other strand impossible for RNA."""
+        from rigel.calibration.strand_balance import fit_strand_balance
+
+        models = StrandModels(exonic_spliced=StrandModel.from_sj_table(_table(rows)))
+        assert models.exonic_spliced.n_same != models.exonic_spliced.n_opposite
+        balance = fit_strand_balance(models)
+        assert not balance.live and balance.channel_kappa == 0.5
+        assert models.p_r1_sense == models.exonic_spliced.p_r1_antisense == 0.5
+        assert models.strand_specificity == 0.5
+
+    def test_an_unstranded_library_reads_one_half(self):
         """The strand-live gate reads the pooled counts. On this unstranded table the three-class fit, applied anyway,
         would read its one-sided junctions as genuine and reversed RNA and put κ near 0."""
         model = StrandModel.from_sj_table(

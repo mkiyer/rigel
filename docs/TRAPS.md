@@ -26,6 +26,15 @@ the channel that could overturn the claim; an oracle arm must reach every popula
 `sys.modules`), count firings and raise on zero, and log what it applied rather than its flags. An inert arm reads as
 "no effect", and an inert prototype as a refutation.
 
+**two-checksums-are-not-two-draws.** Take independent choices from independent randomness. The CRCs of one read name under two
+salts differ by a constant, so a test set that drew "keep this read" and "turn its strand" from two of them turned reads that
+were chosen together, and its strands were not what it claimed. A keyed hash, or one generator, has no such tie.
+
+**fused-arithmetic-splits-twin-paths.** Test that two code paths agree on a build whose compiler may fuse a product and a sum
+(`RIGEL_PORTABLE=OFF`, and arm64 by default). One path is fused and its twin is not, so the EM's first votes at one thread
+differed in the last bit from those at two, and near-tied isoforms traded fragments with the thread count. No portable x86
+build could show it.
+
 **a-gate-that-already-passed.** Check which gates would have failed before the fix; one that passes with the defect
 present is no falsification.
 
@@ -151,6 +160,17 @@ change to where or when a structure is allocated is judged by the run's peak RSS
 Concatenating the transcript frame's blocks kept half the frame's saving resident, and building the EM's equivalence
 classes on the locus's threads held 0.77 GiB more at 20 M pairs while its SQUAREM ran 4 % slower.
 
+**a-deep-benchmark-hides-what-thin-data-do.** Judge a change that reads counts object by object at an ordinary depth too.
+The ladder's 10 million fragments lie on two chromosomes and are as deep as about 350 million over a genome, so a tenth of
+them is a normal library (`TESTING.md` §0). A captured exon that holds nine gDNA fragments on the ladder's 1 % rung holds one
+there. A rule for which exons train the density prior moved nothing on the ladder. On five captured panels thinned that far,
+with 30 % of the reads turned to the wrong strand, it cost 51,381 fragments of gene error.
+
+**a-second-repair-hides-the-harm-of-the-first.** Run each step alone over the whole design set, against the build it was made
+from, before the next is stacked on it. A term dropped from the capture fit on the word of a few libraries cost 188,638
+fragments of gene error over 58. The symptom was then repaired elsewhere, by publishing an average in place of a median, and
+once the term was back that repair cost 181,001 by itself.
+
 **panel-before-src.** Run the panel arm before writing a mechanism into `src/`, and name the substrate of every claim:
 a toy can invert a ranking, since its objects lack their own evidence and a message is nearly free there.
 
@@ -218,6 +238,10 @@ mass conservation holds under every alternative.
 
 **a-fold-grows-a-heuristic.** Give a consumer the axis it lacks rather than folding a quantity onto one it has; the fold
 grows a repair heuristic that outlives its reason.
+
+**a-set-chosen-by-what-it-shows.** Judge an object that you look at because of what it shows given that it shows it. The
+exons asked whether RNA of the other strand lies on them are mostly those with a fragment there. Asked without that
+condition, a third of one captured library's would hold such RNA, and with it 2 % do.
 
 ## Estimation and solver design
 
@@ -297,6 +321,17 @@ reading a bandwidth sweep.
 **a-linear-likelihood-emits-a-sign.** Summarise a likelihood asymptotically linear in its parameter as a location plus
 an information, never a row handed to a normaliser: it has only a direction, which saturates at a grid endpoint.
 
+**dismiss-the-witness-not-the-place.** When something else explains what a place shows, stop it testifying and leave its
+own reading alone. Exons whose "gDNA" is RNA of the other strand say nothing of capture. Read as uncaptured besides, they
+handed what was booked on them to their whole locus, and beside an unannotated ribosomal family gene error went from
+17,462 fragments to 38,592. And drop its word from both sides of the scale: held against capture, it makes a captured
+library look uncaptured.
+
+**one-number-must-not-switch-a-crowd.** Where many objects share a fitted number, let no decision of theirs turn at a line
+through it. Exons whose own strands say nothing all take the library's share of exons that hold the other strand's RNA. Read
+as uncaptured from a share of one half up, every one of them left at once, at full depth and not at a fifth of it, and a
+captured library lost its weight, 1 to 0.02. Use the odds, and test at the depth of a real library.
+
 ## Structure, indexes and plumbing
 
 **one-reference-hides-refid-bugs.** Build test indexes with at least two genomic references; one reference hides a
@@ -375,6 +410,49 @@ not, so effective lengths do not cancel there.
 **mature-rna-never-crosses-a-boundary.** RNA spliced at an intron never crosses that intron's exon↔intron boundaries
 contiguously, while it crosses exon↔exon ones, and one position can be a donor for one transcript and plain exon for
 another.
+
+**copies-are-not-capture.** A gDNA level is copies times capture. Read each reference sequence against its own copy
+number: a cell holds thousands of mitochondrial genomes, and against the nuclear background their genes read an uncaptured
+K562 library as captured, at a weight of 0.48. No simulated library held such a genome, so only a real one could show it.
+
+**a-count-is-not-a-rate.** Never read a library-level fact from an absolute number of objects. A rule that called capture
+on six raised gene edges was right on every small panel and wrong on every real genome, whose 63,408 edges always hold
+hundreds of raised ones. Compare a share with a control share from the same library, and try the rule on a real
+uncaptured library and on an aligner's output before believing a simulator's.
+
+**an-even-panel-flatters-sharing.** The ladder's probes tile every exon, so any rule that lets one exon speak for another
+looks good on it, sharing across a gene included. Judge a capture rule on designs that break the assumption as well: one
+probe a gene, probes placed anywhere, whole exons drawn at random (`scripts/sim/design_scattered_probes.py`).
+
+**a-count-nothing-could-show-is-the-prior.** Under 15,000 fragments of RNA the solve books 0.1 gDNA fragments on an exon, to a
+log error of 0.8, whether it holds none or a dozen. Read as evidence, that count spoke against capture by 3 to 6 nats, and the
+loudest captured exons of small panels read `1`. Before a booked number is used as evidence, ask what it would be if the
+answer were the other one. Where it would be the same, it says nothing.
+
+**a-rate-that-scatters-scatters-everywhere.** Where a rate is known to differ from place to place, carry that scatter into
+every law that uses the rate. The strands' scatter first widened the error of the booked gDNA counts, and was left out of
+the capture reader's own look at the strands. On one exon of 211,857 fragments 0.0098 of the RNA lay on the wrong strand, where the library's rate is
+0.0109. So the exon seemed to hold no gDNA at all. That denied by 14 nats a capture its neighbours showed, and 200,000 of
+its fragments went to the gene beside it.
+
+**an-error-must-not-rest-on-what-it-doubts.** Do not reckon the error of a booked split from the split itself. Where a loud
+exon's own share of wrong strands lay near one half, all of its RNA was booked as gDNA. An error taken from the RNA still
+booked beside that gDNA was nought there, just where the booking was most wrong. Taken over every fragment that could be
+RNA, it brought gene error over 34 captured libraries with weak strands from 3,593,500 fragments to 2,828,474. And an error
+that could not be measured is not nought: while the scatter of such libraries stood at 0, the same sum was 4,766,796.
+
+**a-posterior-mean-is-weighed-already.** Do not shrink an estimate a second time by its own stated error. A booked count is
+the mean of a posterior, and the solve's doubt is in it. Weighed by that doubt once more, where it says whether an exon is
+captured, it cost 367,443 fragments of gene error over 58 libraries.
+
+**a-nearer-reading-is-not-a-better-count.** Replay one step against the truth to choose between laws, and let whole runs
+judge them. A law that gave the unprobed exons between probed ones better chances of being uncaptured cost 22,723 fragments of
+gene error over the same 58 libraries. And ask twice how near a reading is, by its RNA and with every exon alike: a rule can
+bring the loud exons nearer and take the ordinary ones farther off.
+
+**a-difference-takes-both-terms-from-one-build.** A spiked mix minus its RNA-only control is a small difference of two
+large totals, and two builds differ by more than it does. Subtracting another build's control turned a loss of 1,432 DNA
+pairs of 118,645 into a gain of 2,287.
 
 ## Process
 

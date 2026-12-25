@@ -22,16 +22,16 @@ from _psi_reference import (
     cube_rows_of,
     jeffreys_arms,
     lse,
-    posterior_median_fg,
     psi_cube,
     psi_solve,
+    read_posterior,
     row_at,
     strand_loglik_mixture,
 )
 from scipy.special import expit, log_expit
 
 from rigel.calibration import simplex_logodds as SL
-from rigel.calibration.simplex_logodds import logodds_grid, solve_regions_logodds
+from rigel.calibration.simplex_logodds import logodds_grid
 from rigel._solve_impl import testing as R
 
 #: κ = ½ exactly, no overdispersion, no fitted priors. On that substrate the strand term is bit-flat, so only the
@@ -225,7 +225,7 @@ _L = 10.0
 
 
 def _solve_composition(u_pos, u_neg, *, kappa, allow_pos, allow_neg, n_grid=60):
-    d = solve_regions_logodds(
+    d = psi_solve(
         np.asarray(u_pos, np.float64),
         np.asarray(u_neg, np.float64),
         np.asarray(allow_pos, bool),
@@ -289,7 +289,7 @@ def test_the_read_out_closes_the_simplex_where_three_read_outs_miss_by_the_skew(
         ambig=False,
     )[0][:, :, 0]
     post = np.exp(psi - lse(psi, axis=1, keepdims=True))
-    median = posterior_median_fg(post, lam)
+    median, *_ = read_posterior(psi, lam)
     mean = np.sum(post * fg[None, :], axis=1)
     old_sum = median + (1.0 - mean)  # a three-read-out composition
     assert np.max(np.abs(old_sum - (1.0 + median - mean))) < 1e-12
@@ -364,10 +364,8 @@ def test_the_ambig_tilt_share_stays_a_share():
 
 
 def test_a_zero_count_slot_publishes_no_data_rather_than_a_composition():
-    """A slot with no fragments, or with neither strand admissible, is not dispatched to either ψ solve; it publishes
-    ``(0, 0, 0)``, meaning "no data" rather than a composition, and `init_beliefs` replaces it with the signature-binary
-    init, which is a simplex point. So closure is asserted over solved slots only.
-    """
+    """A slot with no fragments, or with neither strand admissible, is not solved and holds ``(0, 0, 0)`` here. The sweep
+    leaves such a slot at its initial belief, which is a simplex point, so closure is asserted over solved slots only."""
     f_g, f_pos, f_neg = _solve_composition(
         np.array([0.0, 30.0]),
         np.array([0.0, 1.0]),
@@ -498,8 +496,8 @@ def test_the_derived_node_count_is_converged():
 def test_a_delivered_row_is_evaluated_at_the_nodes_exactly():
     """The RNA level lanes deliver a row's ingredients (`CubeRows`: the held profiles, the slot's total and RNA
     opportunity, the lanes' coordinates) and ψ adapts its θ quadrature to the joint integrand and evaluates the row
-    directly at those nodes: the θ-marginal matches adaptive quadrature of the joint integrand, the surviving atom
-    matches `_psi_reference.row_at`, the opposite atom is excluded, and a row with no profile changes nothing."""
+    directly at those nodes: the θ-marginal matches adaptive quadrature of the joint integrand, both atoms match
+    `_psi_reference.row_at`, and a row with no profile changes nothing."""
     from scipy.integrate import quad
 
     args, kw = _theta_case(50_000.0, 0.0, 0.5)
@@ -510,20 +508,15 @@ def test_a_delivered_row_is_evaluated_at_the_nodes_exactly():
     bare, _fp, _fn, _tau = psi_cube(*args, ambig=True, **kw)
     with_row, _fp, _fn, tau2 = psi_cube(*args, ambig=True, cube_rows=rows, **kw)
 
-    # The surviving pure + atom (weight 1, column -2) carries the exact delivered row difference, while the + profile
-    # rules out the pure − atom (column -1: −∞ with the row, finite without).
+    # Each atom (weight 1, columns -2 and -1) carries the exact delivered row difference: at the pure − atom the + strand
+    # holds no RNA, and the + profile is read at its lowest density.
     row_ref = row_at(Row(rows, 0), fg, tau2[0])
-    assert np.allclose(
-        (with_row - bare)[0, :, -2],
-        row_ref[:, -2],
-        atol=1e-9,
-        rtol=0.0,
-    )
-    assert np.all(np.isneginf(with_row[0, :, -1])) and np.all(np.isfinite(bare[0, :, -1]))
+    assert np.allclose((with_row - bare)[0, :, -2:], row_ref[:, -2:], atol=1e-9, rtol=0.0)
+    assert np.all(row_ref[:, -1] == floor[0]) and floor[0] < -100.0
     assert not np.array_equal(with_row, bare), "the row must do something"
 
-    # The θ-marginal over the joint continuum + surviving pure + atom matches adaptive quadrature of the joint
-    # integrand (strand + delivered row + Jeffreys) across every λ cell.
+    # The θ-marginal over the joint continuum and the two atoms matches adaptive quadrature of the joint integrand
+    # (strand + delivered row + Jeffreys) across every λ cell.
     u_pos, u_neg, _ap, _an = args
     n = float(u_pos[0] + u_neg[0])
     d = float(u_pos[0]) / n - 0.5
@@ -563,7 +556,8 @@ def test_a_delivered_row_is_evaluated_at_the_nodes_exactly():
             epsabs=0,
             epsrel=1e-11,
         )
-        ref[j] = np.logaddexp(peak + np.log(val / np.pi), joint(0.5 * np.pi))
+        atoms = np.logaddexp(joint(0.5 * np.pi), joint(-0.5 * np.pi))
+        ref[j] = np.logaddexp(peak + np.log(val / np.pi), atoms)
     ref += jeffreys_arms(u)
     delta = lse(with_row, axis=2)[0] - ref
     assert float(np.max(np.abs(delta - delta.mean()))) < 1e-5
@@ -620,26 +614,30 @@ def test_the_three_tilt_hypotheses_carry_equal_reference_weight():
     assert np.allclose(mixed, psi[..., -1], atol=1e-9, rtol=0.0)
 
 
-def test_a_delivered_level_on_a_strand_rules_the_other_strands_pure_hypothesis_out():
-    """A held RNA level on strand s certifies that s carries RNA, so the hypothesis that all the slot's RNA is on the
-    other strand is out (−∞ in ψ); a level on s says nothing against "pure s"; with nothing delivered both atoms stand.
-    The witness reaches the read-out: at a strand-pure + slot with a truth of 0.50, a − level pulls f_g back below the
-    cap the atom had recovered."""
+def test_a_level_on_a_strand_charges_the_other_strands_pure_hypothesis_its_price_at_no_rna():
+    """A held RNA level on a strand is a lower limit read from a neighbour's reads, never a certainty that the strand
+    carries RNA here. Where all the slot's RNA is on the other strand, this strand holds none, and the limit charges
+    there what it charges at the lowest density it states, no more and no less. So a limit worth many nats pulls the
+    read-out of a strand-pure slot back below the cap, and one worth half a nat hardly moves it."""
     args, kw = _theta_case(3000.0, 0.5, 1.0)
     u = kw["lam"]
     floor = -0.5 * np.maximum(0.0, (0.0 - u) / 0.3) ** 2
-    neg_level = cube_rows_of({0: (None, floor, 3000.0, 1000.0, 0.5)}, u)
-    pos_level = cube_rows_of({0: (floor, None, 3000.0, 1000.0, 0.5)}, u)
     bare, *_ = psi_cube(*args, ambig=True, **kw)
-    with_neg, *_ = psi_cube(*args, ambig=True, cube_rows=neg_level, **kw)
-    with_pos, *_ = psi_cube(*args, ambig=True, cube_rows=pos_level, **kw)
-    assert np.all(np.isfinite(bare[0, :, -2:]))
-    assert np.all(np.isneginf(with_neg[0, :, -2])) and np.all(np.isfinite(with_neg[0, :, -1]))
-    assert np.all(np.isneginf(with_pos[0, :, -1])) and np.all(np.isfinite(with_pos[0, :, -2]))
-    unwitnessed = _solve_case(args, n_grid=41)
-    witnessed = _solve_case(
-        args,
-        cube_rows=cube_rows_of({0: (None, floor, 3000.0, 1000.0, 0.5)}, logodds_grid(41, 10.0)[0]),
-        n_grid=41,
-    )
-    assert float(witnessed.gdna_frac[0]) < float(unwitnessed.gdna_frac[0]) - 0.05
+    for held in (floor, floor * (0.5 / -floor[0])):
+        on_neg = cube_rows_of({0: (None, held, 3000.0, 1000.0, 0.5)}, u)
+        on_pos = cube_rows_of({0: (held, None, 3000.0, 1000.0, 0.5)}, u)
+        with_neg, *_ = psi_cube(*args, ambig=True, cube_rows=on_neg, **kw)
+        with_pos, *_ = psi_cube(*args, ambig=True, cube_rows=on_pos, **kw)
+        np.testing.assert_allclose((with_neg - bare)[0, :, -2], held[0], rtol=0, atol=1e-9)
+        np.testing.assert_allclose((with_pos - bare)[0, :, -1], held[0], rtol=0, atol=1e-9)
+
+    coarse = logodds_grid(41, 10.0)[0]
+    floor = -0.5 * np.maximum(0.0, (0.0 - coarse) / 0.3) ** 2
+
+    def share(profile_neg):
+        rows = cube_rows_of({0: (None, profile_neg, 3000.0, 1000.0, 0.5)}, coarse)
+        return float(_solve_case(args, cube_rows=rows, n_grid=41).gdna_frac[0])
+
+    alone = float(_solve_case(args, n_grid=41).gdna_frac[0])
+    assert share(floor) < alone - 0.05
+    assert abs(share(floor * (0.5 / -floor[0])) - alone) < 0.01

@@ -1,14 +1,16 @@
 // testing/solve.cpp — `_solve_impl.testing`: the calibration solve's kernels bound for the gates, which production never
 // calls. Each runs the production kernel on arrays the call receives or allocates and returns.
 //
-//   psi_cube, posterior_median, compose, gdna_arm
-//                    ψ's pieces (`psi_kernel.h`).
+//   psi_solve        ψ slot by slot, as the sweep solves each (`psi_kernel.h`).
+//   psi_cube, psi_marginal, read_posterior, compose, gdna_arm
+//                    ψ's pieces.
 //   transfer_prepare, transfer_pass, transfer_solve
 //                    the transfer policy's three kernels (`transfer_kernel.h`) on tables the call allocates and returns,
 //                    or the harness builds by hand (`tests/calibration/_transfer_harness.py`).
-//   the row constructors of `transfer_rows.h` and the blur's radius, the builders' flag predicates and the strand
-//   evidence, each returning a fresh array; and the constants the gates read (FLAT_ROW_SPREAD, MARGINAL_NODES,
-//   OWN_EVIDENCE_EPS, JEFFREYS_REF, and RULE_CODES, the composition rules' codes by name).
+//   surroundings     what lies around each object on its own target bases (`capture_places.h`).
+//   the row constructors of `transfer_rows.h` and the blur's radius, and the builders' flag predicates, each returning
+//   a fresh array; and the constants the gates read (FLAT_ROW_SPREAD, MARGINAL_NODES, JEFFREYS_REF, and RULE_CODES,
+//   the composition rules' codes by name).
 
 #include <cstdint>
 #include <stdexcept>
@@ -18,13 +20,16 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 
+#include "capture_places.h"
 #include "constants.h"
 #include "ndarray_util.h"
 #include "psi_kernel.h"
 #include "solve_bindings.h"
+#include "testing/bind_testing.h"
+#include "thread_pool.h"
+#include "tilt_cache.h"
 #include "transfer_kernel.h"
 #include "transfer_store.h"
-#include "testing/bind_testing.h"
 
 namespace nb = nanobind;
 using namespace transfer_kernel;
@@ -37,7 +42,154 @@ namespace {
 size_t sz(int x) { return static_cast<size_t>(x); }
 int K_of(const Vec& v) { return static_cast<int>(v.shape(0)); }
 
-// ---- ψ's pieces ----
+// The other objects' values, each times the chance that a fragment of theirs holds a base drawn from the target bases
+// the object's own fragments hold.
+nb::object surroundings(rigel::Array1<int32_t> ref, rigel::Array1<int64_t> start, rigel::Array1<int64_t> end,
+                        rigel::Array1<bool> target, Vec fl_pmf, Vec value) {
+    const rigel::places::Layout layout(ref.data(), start.data(), end.data(), target.data(),
+                                       static_cast<int64_t>(ref.shape(0)));
+    const rigel::places::Lengths lengths(fl_pmf.data(), static_cast<int64_t>(fl_pmf.shape(0)));
+    rigel::ThreadPool pool(1);
+    std::vector<double> out(static_cast<size_t>(layout.n_regions + layout.n_boundaries));
+    if (value.shape(0) != out.size()) throw std::invalid_argument("surroundings: one value an object");
+    rigel::places::Overlaps(layout, lengths, pool).around(value.data(), 1, out.data(), pool);
+    return vec_to_ndarray(std::move(out));
+}
+
+// ---- ψ ----
+
+// The fitted gDNA arm's arrays as a call receives them: None, or (log_rho, logP, mass, eff).
+struct ArmArrays {
+    Vec log_rho, logP, mass, eff;
+    P::Arm arm;
+    ArmArrays(nb::object gdna, int m) {
+        const std::vector<Vec> a = arm_tuple(gdna, 4, "psi");
+        if (a.empty()) return;
+        log_rho = a[0]; logP = a[1]; mass = a[2]; eff = a[3];
+        if (static_cast<int64_t>(mass.shape(0)) != m || static_cast<int64_t>(eff.shape(0)) != m)
+            throw std::invalid_argument("psi: the gDNA arm's support is not one (mass, eff) per slot");
+        arm = P::Arm{log_rho.data(), logP.data(), static_cast<int>(log_rho.shape(0)), mass.data(), eff.data()};
+    }
+    ArmArrays(const ArmArrays&) = delete;
+};
+
+// The delivered composition rows as a call receives them: None or (m, K).
+struct RowPriors {
+    bool present;
+    Mat rows;
+    RowPriors(nb::object row_logprior, int m, int K) : present(!row_logprior.is_none()) {
+        if (present) rows = nb::cast<Mat>(row_logprior);
+        if (present && (static_cast<int64_t>(rows.shape(0)) != m || static_cast<int64_t>(rows.shape(1)) != K))
+            throw std::invalid_argument("psi: row_logprior must have shape (m, K)");
+    }
+    const double* row(int i) const { return present ? rows.data() + static_cast<size_t>(i) * rows.shape(1) : nullptr; }
+};
+
+// The delivered RNA level rows as a call receives them (`simplex_logodds.CubeRows`), unpacked over m slots.
+P::Rows unpack_rows(int m, int K, IdxVec& cube_slot, Mat& cube_pos, BoolVec& has_pos, Mat& cube_neg,
+                           BoolVec& has_neg, Vec& cube_u, Vec& cube_total, Vec& cube_opportunity, Vec& cube_rho) {
+    const int64_t d64 = static_cast<int64_t>(cube_slot.shape(0));
+    if (d64 > std::numeric_limits<int>::max())
+        throw std::invalid_argument("psi: delivered row count exceeds int capacity");
+    const int d = static_cast<int>(d64);
+    if (static_cast<int64_t>(cube_pos.shape(0)) != d64 || static_cast<int64_t>(has_pos.shape(0)) != d64 ||
+        static_cast<int64_t>(cube_neg.shape(0)) != d64 || static_cast<int64_t>(has_neg.shape(0)) != d64 ||
+        static_cast<int64_t>(cube_total.shape(0)) != d64 || static_cast<int64_t>(cube_opportunity.shape(0)) != d64 ||
+        static_cast<int64_t>(cube_rho.shape(0)) != d64)
+        throw std::invalid_argument("psi: delivered cube arrays disagree on row count");
+    if (d) {
+        if (static_cast<int64_t>(cube_pos.shape(1)) != K || static_cast<int64_t>(cube_neg.shape(1)) != K ||
+            static_cast<int64_t>(cube_u.shape(0)) != K)
+            throw std::invalid_argument("psi: a delivered row is not on the solve grid");
+        check_grid(cube_u, "psi");
+        const int64_t* sp = cube_slot.data();
+        for (int r = 0; r < d; ++r) {
+            if (sp[r] < 0 || sp[r] >= m)
+                throw std::invalid_argument("psi: a delivered row names a slot outside [0, m)");
+        }
+    }
+    return P::unpack_rows(m, K, d, cube_slot.data(), cube_pos.data(), has_pos.data(), cube_neg.data(), has_neg.data(),
+                          cube_u.data(), cube_total.data(), cube_opportunity.data(), cube_rho.data());
+}
+
+// Validate per-slot array lengths and scalar inputs for PsiInputs before constructing member objects.
+bool check_psi_inputs(const Vec& u_pos, const Vec& u_neg, const BoolVec& allow_pos, const BoolVec& allow_neg,
+                             double kappa, const Vec& lam, int n_tilt) {
+    const int64_t m = static_cast<int64_t>(u_pos.shape(0));
+    if (m > std::numeric_limits<int>::max())
+        throw std::invalid_argument("psi: slot count exceeds int capacity");
+    if (static_cast<int64_t>(u_neg.shape(0)) != m || static_cast<int64_t>(allow_pos.shape(0)) != m ||
+        static_cast<int64_t>(allow_neg.shape(0)) != m)
+        throw std::invalid_argument("psi: per-slot input arrays must have the same length");
+    if (n_tilt < 2)
+        throw std::invalid_argument("psi: the tilt needs at least two nodes");
+    if (!std::isfinite(kappa))
+        throw std::invalid_argument("psi: kappa must be finite");
+    check_grid(lam, "psi");
+    return true;
+}
+
+// ψ's inputs as the calls below receive them: the per-slot counts and admissibility; the fitted
+// gDNA arm; the delivered composition rows and RNA level rows; and the grid they are read on.
+struct PsiInputs {
+    Vec u_pos, u_neg, lam;
+    BoolVec allow_pos, allow_neg;
+    // the delivered RNA level rows' arrays, which `delivered` points into
+    IdxVec cube_slot; Mat cube_pos, cube_neg; BoolVec cube_has_pos, cube_has_neg; Vec cube_u, cube_total, cube_opp, cube_rho;
+    bool validated;
+    ArmArrays arm;
+    RowPriors priors;
+    P::Rows delivered;
+    P::Grid grid;
+
+    PsiInputs(Vec u_pos_, Vec u_neg_, BoolVec allow_pos_, BoolVec allow_neg_, double kappa, Vec lam_, nb::object gdna,
+              nb::object row_logprior, IdxVec cube_slot_, Mat cube_pos_, BoolVec cube_has_pos_, Mat cube_neg_,
+              BoolVec cube_has_neg_, Vec cube_u_, Vec cube_total_, Vec cube_opportunity_, Vec cube_rho_, int n_tilt)
+        : u_pos(u_pos_), u_neg(u_neg_), lam(lam_),
+          allow_pos(allow_pos_), allow_neg(allow_neg_), cube_slot(cube_slot_), cube_pos(cube_pos_),
+          cube_neg(cube_neg_), cube_has_pos(cube_has_pos_), cube_has_neg(cube_has_neg_), cube_u(cube_u_),
+          cube_total(cube_total_), cube_opp(cube_opportunity_), cube_rho(cube_rho_),
+          validated(check_psi_inputs(u_pos, u_neg, allow_pos, allow_neg, kappa, lam, n_tilt)),
+          arm(gdna, slots()), priors(row_logprior, slots(), K()),
+          delivered(unpack_rows(slots(), K(), cube_slot, cube_pos, cube_has_pos, cube_neg, cube_has_neg, cube_u,
+                                cube_total, cube_opp, cube_rho)),
+          grid(lam.data(), K(), kappa, n_tilt, &arm.arm) {}
+    PsiInputs(const PsiInputs&) = delete;
+
+    int slots() const { return static_cast<int>(u_pos.shape(0)); }
+    int K() const { return static_cast<int>(lam.shape(0)); }
+
+    // Slot i's inputs to ψ.
+    P::SlotInputs slot(int i) const {
+        const bool built = arm.arm.built();
+        return P::SlotInputs{u_pos.data()[i], u_neg.data()[i], allow_pos.data()[i], allow_neg.data()[i], built,
+                             built ? arm.arm.shift(i) : 0.0,
+                             priors.row(i), delivered.index[i] >= 0 ? &delivered.rows[delivered.index[i]] : nullptr};
+    }
+};
+
+// ψ as the sweep solves it: each slot's f_g, f_pos, f_neg and the variance and error of log f_g, a row a slot. A slot that
+// admits no RNA or holds nothing is not solved, and its row stays as it came. `tilt_cache` is None or a TiltCache.
+void psi_solve(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, double kappa, Vec lam, nb::object gdna,
+               nb::object row_logprior, IdxVec cube_slot, Mat cube_pos, BoolVec cube_has_pos, Mat cube_neg,
+               BoolVec cube_has_neg, Vec cube_u, Vec cube_total, Vec cube_opportunity, Vec cube_rho, int n_tilt,
+               Mat out, nb::object tilt_cache) {
+    const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, kappa, lam, gdna, row_logprior, cube_slot, cube_pos,
+                       cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total, cube_opportunity, cube_rho, n_tilt);
+    if (static_cast<int64_t>(out.shape(0)) != in.slots() || out.shape(1) != 5)
+        throw std::invalid_argument("psi_solve: out is not (m, 5)");
+    auto* cache = tilt_cache.is_none() ? nullptr : nb::cast<tilt_cache::TiltCache*>(tilt_cache);
+    if (cache != nullptr) cache->begin(lam.data(), in.K(), kappa, in.slots(), 1);
+    P::Scratch scratch;
+    for (int i = 0; i < in.slots(); ++i) {
+        const P::SlotInputs s = in.slot(i);
+        P::RowStore* kept = cache != nullptr && s.row != nullptr && s.ap && s.an ? cache->rows_for(i, s, 0) : nullptr;
+        if (!(s.ap || s.an) || !(s.u_pos + s.u_neg > 0.0)) continue;
+        const P::Solved f = P::solve_slot(in.grid, s, scratch, kept);
+        const double row[5] = {f.f_g, f.f_pos, f.f_neg, f.variance, f.error};
+        std::copy_n(row, 5, out.data() + sz(i) * 5);
+    }
+}
 
 // ψ itself: the cube (m, K, C) with the two strand-fraction grids and the tilt beside it, for slots of one class
 // (ambig: n_tilt + 2 columns; else one).
@@ -93,10 +245,44 @@ nb::tuple psi_tilt_stats(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_
     return nb::make_tuple(W.unconverged_rows, W.max_splits_used);
 }
 
-void posterior_median(Mat post, Vec lam, Vec out) {
-    const int m = static_cast<int>(post.shape(0)), K = static_cast<int>(post.shape(1));
-    std::vector<double> cdf;
-    for (int i = 0; i < m; ++i) out.data()[i] = P::posterior_quantile(post.data() + sz(i) * K, lam.data(), K, cdf);
+// The θ-marginal the solve integrates (`marginalize`), at the nodes `lam`: per slot and node its log mass and the RNA's
+// mean share on each strand, (m, K, 3). A node the solve skips as dead is -inf.
+void psi_marginal(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, double kappa, Vec lam, nb::object gdna,
+                  nb::object row_logprior, IdxVec cube_slot, Mat cube_pos, BoolVec cube_has_pos, Mat cube_neg,
+                  BoolVec cube_has_neg, Vec cube_u, Vec cube_total, Vec cube_opportunity, Vec cube_rho, int n_tilt,
+                  Cube out) {
+    const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, kappa, lam, gdna, row_logprior, cube_slot, cube_pos,
+                       cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total, cube_opportunity, cube_rho, n_tilt);
+    const int m = in.slots(), K = in.K();
+    if (static_cast<int64_t>(out.shape(0)) != m || static_cast<int64_t>(out.shape(1)) != K || out.shape(2) != 3)
+        throw std::invalid_argument("psi_marginal: out is not (m, K, 3)");
+    P::Scratch scratch;
+    for (int i = 0; i < m; ++i) {
+        P::marginalize(in.grid, in.slot(i), scratch, nullptr, P::NEG_INF);
+        for (int k = 0; k < K; ++k) {
+            const P::Node& v = scratch.fresh[sz(k)];
+            double* at = out.data() + (sz(i) * K + k) * 3;
+            at[0] = v.log_mass; at[1] = v.f_pos; at[2] = v.f_neg;
+        }
+    }
+}
+
+// The read-out of posteriors given at λ nodes, one log density per row: each row's median share and the variance and the
+// error of its log, with no node added.
+void read_posterior(Mat log_density, Vec lam, Vec out_fg, Vec out_var, Vec out_error) {
+    const int m = static_cast<int>(log_density.shape(0)), K = K_of(lam);
+    P::Scratch scratch;
+    for (int i = 0; i < m; ++i) {
+        scratch.mesh.assign(sz(K), P::Node{});
+        for (int k = 0; k < K; ++k) {
+            const double l = lam.data()[k];
+            scratch.mesh[sz(k)] = P::Node{l, log_density.data()[sz(i) * K + k], 0.0, 0.0};
+        }
+        const P::Readout r = P::read_mesh(P::NEG_INF, scratch);
+        out_fg.data()[i] = r.fg;
+        out_var.data()[i] = r.variance;
+        out_error.data()[i] = r.error;
+    }
 }
 
 // The fitted gDNA arm as an (m, K) matrix: the kernel's own construction at every (slot, cell).
@@ -125,7 +311,7 @@ void compose(Vec f_g, Vec w_pos, BoolVec allow_pos, BoolVec allow_neg, Vec out_f
 
 // ---- the transfer kernels, on tables the call allocates and returns ----
 
-const char* const FACE_PARAMS[9] = {"n_u", "n_s", "a_b", "a_x", "width", "var", "a_r_b", "a_r_x", "splice_rate"};
+const char* const FACE_PARAMS[7] = {"n_u", "n_s", "a_b", "a_x", "a_r_b", "a_r_x", "splice_rate"};
 const char* const LANE_NAMES[3] = {"gdna", "pos", "neg"};
 
 // One lane of the builders' tables as the harness reads it.
@@ -134,11 +320,8 @@ nb::dict lane_tables(BuilderTables::Lane&& L, int l, int n, int K, const ChainSu
     nb::dict d;
     d["field"] = l;
     d["face"] = bool_ndarray(std::move(L.face), {sz(n), 2});
-    d["two_sided"] = bool_ndarray(std::move(L.two_sided), {sz(n), 2});
     const double* a = l == 0 ? obs.a_g : obs.a_r;
-    std::vector<uint8_t> empty(n);
-    for (int i = 0; i < n; ++i) empty[i] = !(sums.n_u[i] > 0.0) || !(a[i] > 0.0);
-    d["empty"] = bool_ndarray(std::move(empty));
+    d["empty"] = bool_ndarray(std::move(L.empty));
     d["own_rows"] = vec_to_ndarray(std::move(L.own_rows), {sz(n), sz(K)});
     d["own_mask"] = bool_ndarray(std::move(L.own_mask));
     d["rho_ref"] = rho_ref;
@@ -191,8 +374,7 @@ nb::dict transfer_prepare(Vec lam, BoolVec is_boundary, BoolVec is_exon, BoolVec
     nb::dict faces;
     faces["kind"] = vec_to_ndarray(std::move(T.f_kind), {sz(n), 2});
     faces["row"] = vec_to_ndarray(std::move(T.f_row), {sz(n), 2});
-    faces["row2"] = vec_to_ndarray(std::move(T.f_row2), {sz(n), 2});
-    for (int q = 0; q < 9; ++q) faces[FACE_PARAMS[q]] = vec_to_ndarray(std::move(T.f_par[q]), {sz(n), 2});
+    for (int q = 0; q < 7; ++q) faces[FACE_PARAMS[q]] = vec_to_ndarray(std::move(T.f_par[q]), {sz(n), 2});
     T.face_store.resize(sz(T.n_face_rows) * K);
     faces["rows"] = vec_to_ndarray(std::move(T.face_store), {sz(T.n_face_rows), sz(K)});
     out["faces"] = faces;
@@ -206,7 +388,7 @@ nb::dict transfer_prepare(Vec lam, BoolVec is_boundary, BoolVec is_exon, BoolVec
 
 // A received table's dict (the harness's `Received.arrays()`), as the pass writes it in place.
 struct ReceivedArrays {
-    BoolVec has_nbr, has_comp, has_true_comp;
+    BoolVec has_nbr, has_comp;
     Mat comp;
     struct L { BoolVec present, has_wit; Mat profile; Vec count, opp, rna, rnav; } lanes[3];
     ReceivedView view;
@@ -216,10 +398,6 @@ struct ReceivedArrays {
         comp = exact<Mat>(d["composition"]);
         const char* names[3] = {"level_gdna", "level_rna_pos", "level_rna_neg"};
         view.has_neighbour = has_nbr.data(); view.has_composition = has_comp.data(); view.composition = comp.data();
-        if (d.contains("has_true_composition") && !d["has_true_composition"].is_none()) {
-            has_true_comp = exact<BoolVec>(d["has_true_composition"]);
-            view.has_true_composition = has_true_comp.data();
-        }
         view.K = static_cast<int>(comp.shape(1));
         for (int l = 0; l < 3; ++l) {
             nb::dict ld = nb::cast<nb::dict>(d[names[l]]);
@@ -237,9 +415,9 @@ struct ReceivedArrays {
 // The tables dict `transfer_prepare` returns, or the harness builds by hand, as the pass and the solve read it.
 struct TablesArrays {
     Vec lam; Mat own_rows; BoolVec own_mask;
-    KindMat f_kind; IdxMat f_row, f_row2; Mat f_par[9]; Mat f_rows;
+    KindMat f_kind; IdxMat f_row; Mat f_par[7]; Mat f_rows;
     struct L {
-        bool built = false; int field = 0; BoolMat face, two; BoolVec empty, own_mask, wit_mask;
+        bool built = false; int field = 0; BoolMat face; BoolVec empty, own_mask, wit_mask;
         Mat own_rows, flux_rows, wit; IdxMat flux_index; Vec count, a, other, total; bool has_other = false;
         double rho_ref = 0.0;
     } lanes[3];
@@ -250,8 +428,8 @@ struct TablesArrays {
         own_rows = nb::cast<Mat>(o["rows"]); own_mask = nb::cast<BoolVec>(o["mask"]);
         n = static_cast<int>(own_mask.shape(0));
         nb::dict f = nb::cast<nb::dict>(t["faces"]);
-        f_kind = nb::cast<KindMat>(f["kind"]); f_row = nb::cast<IdxMat>(f["row"]); f_row2 = nb::cast<IdxMat>(f["row2"]);
-        for (int q = 0; q < 9; ++q) f_par[q] = nb::cast<Mat>(f[FACE_PARAMS[q]]);
+        f_kind = nb::cast<KindMat>(f["kind"]); f_row = nb::cast<IdxMat>(f["row"]);
+        for (int q = 0; q < 7; ++q) f_par[q] = nb::cast<Mat>(f[FACE_PARAMS[q]]);
         f_rows = nb::cast<Mat>(f["rows"]);
         nb::dict ls = nb::cast<nb::dict>(t["lanes"]);
         for (int l = 0; l < 3; ++l) {
@@ -259,8 +437,7 @@ struct TablesArrays {
             nb::dict d = nb::cast<nb::dict>(ls[LANE_NAMES[l]]);
             L& x = lanes[l];
             x.built = true; x.field = nb::cast<int>(d["field"]);
-            x.face = nb::cast<BoolMat>(d["face"]); x.two = nb::cast<BoolMat>(d["two_sided"]);
-            x.empty = nb::cast<BoolVec>(d["empty"]);
+            x.face = nb::cast<BoolMat>(d["face"]); x.empty = nb::cast<BoolVec>(d["empty"]);
             x.own_rows = nb::cast<Mat>(d["own_rows"]); x.own_mask = nb::cast<BoolVec>(d["own_mask"]);
             x.count = nb::cast<Vec>(d["count"]); x.a = nb::cast<Vec>(d["a"]); x.total = nb::cast<Vec>(d["total"]);
             x.has_other = !d["other"].is_none();
@@ -271,15 +448,15 @@ struct TablesArrays {
         }
     }
     FacesView faces() const {
-        return FacesView{f_kind.data(), f_row.data(), f_row2.data(), f_par[0].data(), f_par[1].data(), f_par[2].data(),
-                         f_par[3].data(), f_par[4].data(), f_par[5].data(), f_par[6].data(), f_par[7].data(),
-                         f_par[8].data(), f_rows.data(), K};
+        return FacesView{f_kind.data(), f_row.data(), f_par[0].data(), f_par[1].data(), f_par[2].data(),
+                         f_par[3].data(), f_par[4].data(), f_par[5].data(), f_par[6].data(),
+                         f_rows.data(), K};
     }
     std::vector<LaneView> lane_views() const {
         std::vector<LaneView> v;
         for (const L& x : lanes) {
             if (!x.built) continue;
-            v.push_back(LaneView{x.field, x.face.data(), x.two.data(), x.empty.data(), x.own_rows.data(),
+            v.push_back(LaneView{x.field, x.face.data(), x.empty.data(), x.own_rows.data(),
                                  x.own_mask.data(), x.count.data(), x.a.data(), x.has_other ? x.other.data() : nullptr,
                                  x.wit.data(), x.wit_mask.data(), x.flux_index.data()});
         }
@@ -304,7 +481,7 @@ void transfer_pass(nb::dict tables, nb::dict received, IdxVec seq, IdxVec nbr, B
         throw std::invalid_argument("transfer_pass: the tables and the received table disagree on the grid");
     Scratch S(T.K);
     std::vector<double> out;
-    pass_block(T.lam.data(), T.K, seq.data(), static_cast<int>(seq.shape(0)), T.n, nbr.data(), terminal.data(),
+    pass_block(T.lam.data(), T.K, seq.data(), static_cast<int>(seq.shape(0)), nbr.data(), terminal.data(),
                T.own_rows.data(), T.own_mask.data(), T.faces(), T.lane_views(), R.view, S, out);
 }
 
@@ -357,14 +534,15 @@ void bind_rows(nb::module_& t) {
           "The Poisson upper tail n * log(c / n) - (c - n) where c >= n, safe for n = 0 and overflowing c.");
     t.def("trigamma", &trigamma, nb::arg("x"), "zeta(2, x), the counting variance's one home.");
     t.def("count_logvar", &count_logvar, nb::arg("n"));
-    t.def("row_precision", [](Vec row, Vec lam) { return row_precision(row.data(), lam.data(), K_of(lam)); },
-          nb::arg("row"), nb::arg("lam"));
     t.def("step_price", &step_price, nb::arg("n_s"), nb::arg("a_s"), nb::arg("n_x"), nb::arg("a_x"));
     t.def("blur_radius", &blur_radius, nb::arg("v"), nb::arg("step"),
           "The blur kernel's half-width in grid steps at variance v: the footprint blur_row convolves over.");
     t.def("blur_row", [](Vec row, Vec lam, double v) {
         return row_of(K_of(row), [&](Scratch& S, double* out) { blur_row(row.data(), K_of(row), lam.data(), v, out, S.blur); });
     }, nb::arg("row"), nb::arg("lam"), nb::arg("v"));
+    t.def("premise_row", [](Vec sent) {
+        return row_of(K_of(sent), [&](Scratch& S, double* out) { S.premise.read(sent.data(), S.a.data(), out); });
+    }, nb::arg("sent"), "A sent composition row as a recipient with a claim of its own reads it.");
     t.def("lower_side", [](Vec p) {
         return row_of(K_of(p), [&](Scratch&, double* out) { lower_side(p.data(), K_of(p), out); });
     }, nb::arg("profile"));
@@ -386,26 +564,6 @@ void bind_rows(nb::module_& t) {
         });
     }, nb::arg("row_e"), nb::arg("lam"), nb::arg("n_u"), nb::arg("n_s"), nb::arg("a_g_b"), nb::arg("a_g_e"),
        nb::arg("a_r_b"), nb::arg("a_r_e"), nb::arg("splice_rate"), nb::arg("nodes"));
-    t.def("level_map_lambda", [](Vec lam, double density_b, double opportunity_i, double total_i) {
-        return row_of(K_of(lam), [&](Scratch&, double* out) {
-            level_map_lambda(lam.data(), K_of(lam), density_b, opportunity_i, total_i, out);
-        });
-    }, nb::arg("lam"), nb::arg("density_b"), nb::arg("opportunity_i"), nb::arg("total_i"));
-    t.def("level_row", [](Vec row_b, Vec lam, Vec map, double v) {
-        return row_of(K_of(lam), [&](Scratch& S, double* out) {
-            level_row(row_b.data(), lam.data(), K_of(lam), map.data(), v, S, out);
-        });
-    }, nb::arg("row_b"), nb::arg("lam"), nb::arg("lam_i_of_b"), nb::arg("v"));
-    t.def("level_bound_row", [](Vec lam, double density_b, double opportunity_i, double total_i, double v) {
-        return row_of(K_of(lam), [&](Scratch&, double* out) {
-            level_bound_row(lam.data(), K_of(lam), density_b, opportunity_i, total_i, v, out);
-        });
-    }, nb::arg("lam"), nb::arg("density_b"), nb::arg("opportunity_i"), nb::arg("total_i"), nb::arg("v"));
-    t.def("edge_level_row", [](Vec lam, double n_b, double n_e, double a_g_b, double a_g_e) {
-        return row_of(K_of(lam), [&](Scratch&, double* out) {
-            edge_level_row(lam.data(), K_of(lam), n_b, n_e, a_g_b, a_g_e, out);
-        });
-    }, nb::arg("lam"), nb::arg("n_b"), nb::arg("n_e"), nb::arg("a_g_b"), nb::arg("a_g_e"));
     t.def("poisson_level", [](Vec u, double n, double a, double rho_ref) {
         return row_of(K_of(u), [&](Scratch&, double* out) { poisson_level(u.data(), K_of(u), n, a, rho_ref, out); });
     }, nb::arg("u"), nb::arg("n"), nb::arg("a"), nb::arg("rho_ref"));
@@ -449,8 +607,6 @@ void bind_predicates(nb::module_& t) {
     rule_codes["forward"] = transfer_rows::FORWARD;
     rule_codes["transport"] = transfer_rows::TRANSPORT;
     rule_codes["splice_out"] = transfer_rows::SPLICE_OUT;
-    rule_codes["edge"] = transfer_rows::EDGE;
-    rule_codes["level"] = transfer_rows::LEVEL;
     t.attr("RULE_CODES") = rule_codes;
     // the boundary flags the kernel reads, mirrored for the parity gate against calibration.splice_graph
     nb::dict boundary_flags;
@@ -464,7 +620,6 @@ void bind_predicates(nb::module_& t) {
     boundary_flags["ACC_NEG"] = ACC_NEG;
     t.attr("BOUNDARY_FLAGS") = boundary_flags;
     t.attr("MARGINAL_NODES") = vec_to_ndarray(std::vector<double>(MARGINAL_NODES, MARGINAL_NODES + N_MARGINAL_NODES));
-    t.attr("OWN_EVIDENCE_EPS") = rigel::OWN_EVIDENCE_EPS;
     t.attr("JEFFREYS_REF") = P::JEFFREYS_REF;
     t.def("face_is_licensed", [](int64_t f, bool fp_e, bool fn_e, bool fp_i, bool fn_i) {
         return face_is_licensed(static_cast<int>(f), fp_e, fn_e, fp_i, fn_i);
@@ -472,10 +627,9 @@ void bind_predicates(nb::module_& t) {
     t.def("boundary_shares_strand", &boundary_shares_strand, nb::arg("fp_b"), nb::arg("fn_b"), nb::arg("fp_i"),
           nb::arg("fn_i"));
     t.def("outside_flank", [](int64_t f, int64_t left, int64_t right) {
-        int64_t o, i;
-        outside_flank(static_cast<int>(f), left, right, o, i);
-        return nb::make_tuple(flank(o), flank(i));
-    }, nb::arg("flags"), nb::arg("left"), nb::arg("right"), "(outside, inside) of a terminus boundary, or (None, None).");
+        return flank(outside_flank(static_cast<int>(f), left, right));
+    }, nb::arg("flags"), nb::arg("left"), nb::arg("right"),
+       "The flank outside a terminus boundary's transcript, or None.");
     t.def("junction_exon_side", [](int64_t f, int64_t left, int64_t right) {
         return flank(junction_exon_side(static_cast<int>(f), left, right));
     }, nb::arg("flags"), nb::arg("left"), nb::arg("right"), "The flank on a junction's exon side, or None.");
@@ -485,20 +639,20 @@ void bind_predicates(nb::module_& t) {
         return nb::make_tuple(flank(c), flank(e));
     }, nb::arg("flags"), nb::arg("left"), nb::arg("right"),
        "(C, E) at an exon|exon junction with no terminus, or (None, None).");
-    // the strand evidence the block pipeline computes inline
-    t.def("strand_evidence", [](Vec u_pos, Vec u_neg, Vec fg_loc, double kappa, double disc) {
-        std::vector<double> out(u_pos.shape(0));
-        for (size_t i = 0; i < out.size(); ++i)
-            out[i] = strand_evidence(u_pos.data()[i], u_neg.data()[i], fg_loc.data()[i], kappa, disc);
-        return vec_to_ndarray(std::move(out));
-    }, nb::arg("u_pos"), nb::arg("u_neg"), nb::arg("fg_loc"), nb::arg("kappa"), nb::arg("disc"),
-       "The reference-free strand composition evidence I_strand at fg_loc, `disc` the protocol's discriminability "
-       "(0: the channel is dead).");
 }
 
 }  // namespace
 
 void rigel::bind_testing(nb::module_ t) {
+    t.def("psi_solve", &psi_solve, nb::arg("u_pos"), nb::arg("u_neg"), nb::arg("allow_pos"), nb::arg("allow_neg"),
+          nb::arg("kappa"), nb::arg("lam"), nb::arg("gdna").none(), nb::arg("row_logprior").none(), nb::arg("cube_slot"),
+          nb::arg("cube_pos"), nb::arg("cube_has_pos"), nb::arg("cube_neg"), nb::arg("cube_has_neg"), nb::arg("cube_u"),
+          nb::arg("cube_total"), nb::arg("cube_opportunity"), nb::arg("cube_rho"), nb::arg("n_tilt"),
+          nb::arg("out").noconvert(), nb::arg("tilt_cache").none() = nb::none(),
+          "Solve each slot that admits RNA and holds a fragment as the sweep does, writing its f_g, f_pos, f_neg and the "
+          "variance and the error of log f_g. `gdna` is the fitted arm as (log_rho, logP, mass, eff) or None; "
+          "`row_logprior` the delivered composition rows or None; `tilt_cache` the TiltCache to read and keep tilt "
+          "integrals in, or None.");
     t.def("psi_cube", &psi_cube, nb::arg("u_pos"), nb::arg("u_neg"), nb::arg("allow_pos"), nb::arg("allow_neg"),
           nb::arg("kappa"), nb::arg("lam"),
           nb::arg("gdna").none(), nb::arg("row_logprior").none(), nb::arg("cube_slot"), nb::arg("cube_pos"),
@@ -517,8 +671,19 @@ void rigel::bind_testing(nb::module_ t) {
           nb::arg("psa"), nb::arg("pba"), nb::arg("Sb"), nb::arg("psb"), nb::arg("pbb"), nb::arg("ss"), nb::arg("sb"),
           nb::arg("has_strand"), nb::arg("u_pos"), nb::arg("n"), nb::arg("a"),
           "Exact Difference-of-Convex upper bound U_DC(xa, xb) on a knot-free tilt segment.");
-    t.def("posterior_median", &posterior_median, nb::arg("post"), nb::arg("lam"), nb::arg("out").noconvert(),
-          "The continuous ½-quantile of each row's λ posterior, read on λ's midpoint edges and mapped through σ.");
+    t.def("psi_marginal", &psi_marginal, nb::arg("u_pos"), nb::arg("u_neg"), nb::arg("allow_pos"), nb::arg("allow_neg"),
+          nb::arg("kappa"), nb::arg("lam"), nb::arg("gdna").none(), nb::arg("row_logprior").none(), nb::arg("cube_slot"),
+          nb::arg("cube_pos"), nb::arg("cube_has_pos"), nb::arg("cube_neg"), nb::arg("cube_has_neg"), nb::arg("cube_u"),
+          nb::arg("cube_total"), nb::arg("cube_opportunity"), nb::arg("cube_rho"), nb::arg("n_tilt"),
+          nb::arg("out").noconvert(),
+          "The θ-marginal the solve integrates, at the nodes `lam`: each node's log mass (-inf where the solve skips it as "
+          "dead) and the RNA's mean share on each strand there.");
+    t.def("thread_budget", &rigel::thread_budget, nb::arg("n_threads"),
+          "The threads a budget stands for; 0 is every core the caller may run on.");
+    t.def("read_posterior", &read_posterior, nb::arg("log_density"), nb::arg("lam"), nb::arg("out_fg").noconvert(),
+          nb::arg("out_var").noconvert(), nb::arg("out_error").noconvert(),
+          "The median of f_g and the variance and the error of its log, of each row's λ posterior given at the nodes "
+          "`lam`: the exponential that joins each two of them, integrated.");
     t.def("compose", &compose, nb::arg("f_g"), nb::arg("w_pos"), nb::arg("allow_pos"), nb::arg("allow_neg"),
           nb::arg("out_fpos").noconvert(), nb::arg("out_fneg").noconvert(),
           "The composition as the image of (f_g, w_pos) on the admissible strands.");
@@ -526,6 +691,10 @@ void rigel::bind_testing(nb::module_ t) {
           nb::arg("out").noconvert(),
           "The fitted gDNA arm as (m, K): the landscape's curve at log σ(λ) + log M − log E per slot and cell, numpy's "
           "interpolation with the ends held — the kernel's own construction, written in place.");
+    t.def("surroundings", &surroundings, nb::arg("ref_id"), nb::arg("start"), nb::arg("end"), nb::arg("target"),
+          nb::arg("fl_pmf"), nb::arg("value"),
+          "The other objects' values, each times the chance that a fragment of theirs holds a base drawn from the target "
+          "bases the object's own fragments hold.");
     t.def("transfer_prepare", &transfer_prepare, nb::arg("lam"), nb::arg("is_boundary"), nb::arg("is_exon"),
           nb::arg("free_pos"), nb::arg("free_neg"), nb::arg("exon_pos"), nb::arg("exon_neg"), nb::arg("terminal"),
           nb::arg("left"), nb::arg("right"), nb::arg("flags"), nb::arg("cnt"), nb::arg("spliced"), nb::arg("sj_count"),
@@ -533,9 +702,9 @@ void rigel::bind_testing(nb::module_ t) {
           nb::arg("eff_gdna"), nb::arg("eff_rna"), nb::arg("has_own_composition"), nb::arg("kappa"),
           nb::arg("rho_gdna"), nb::arg("rho_rna"), nb::arg("split_live"),
           "Build one block's own claims, face rules and level lanes into fresh tables, reading the caller's `terminal` "
-          "as the intergenic class, and return them as a dict — `own` (rows, mask), `faces` (kind, row, row2, n_u, "
-          "n_s, a_b, a_x, width, var, rows), `lanes` (gdna where the library has a gDNA coordinate, pos, neg: each its "
-          "faces, two-sided faces, emptiness, own rows and mask, count, a, other, flux rows and index, witnesses), "
+          "as the intergenic class, and return them as a dict — `own` (rows, mask), `faces` (kind, row, n_u, "
+          "n_s, a_b, a_x, rows), `lanes` (gdna where the library has a gDNA coordinate, pos, neg: each its "
+          "faces, emptiness, own rows and mask, count, a, other, flux rows and index, witnesses), "
           "`lam`, `n_u`.");
     t.def("transfer_pass", &transfer_pass, nb::arg("tables"), nb::arg("received"), nb::arg("seq"), nb::arg("nbr"),
           nb::arg("terminal"),

@@ -67,6 +67,7 @@ import pandas as pd
 import pysam
 import pytest
 from _bam_builder import R1_FWD, R1_REV, R2_FWD, R2_REV, SECONDARY, record, write_bam
+from _em_harness import dense
 
 from rigel.calibration.region_arrays import RegionArrays
 from rigel.config import BamScanConfig, EMConfig, PipelineConfig
@@ -504,7 +505,7 @@ def _unit_terms(index, chunks, eps):
     estimator = AbundanceEstimator(index.num_transcripts, em_config=EMConfig(seed=1))
     em = FragmentRouter(scorer, estimator, PipelineStats(), index).route(_Buffer(chunks), 1_000_000)
     assert em.n_units == 1
-    return dict(zip(em.t_indices.tolist(), em.log_liks.tolist()))
+    return dict(zip(em.t_indices.tolist(), dense(em.log_liks).tolist()))
 
 
 def _deposits(payload):

@@ -7,6 +7,7 @@ Production fragment resolution runs entirely in C++ (``rigel._resolve_impl``'s
   the C++ resolver reads
 - ``resolve_fragment()`` — a thin driver that hands such a fragment to the
   resolver's test seam; it does no resolution of its own
+- ``ListResolver`` — a resolver whose columns a test writes as lists
 - ``GenomicInterval`` — an aligned block or intron on a reference and strand, the shape a fragment's
   exons and introns take
 """
@@ -18,8 +19,11 @@ Production fragment resolution runs entirely in C++ (``rigel._resolve_impl``'s
 from types import SimpleNamespace
 from typing import NamedTuple
 
+import numpy as np
+
 from rigel._resolve_impl import testing as resolve_testing
 from rigel.config import BamScanConfig
+from rigel.native import FragmentResolver
 from rigel.types import Strand
 
 
@@ -30,6 +34,30 @@ class GenomicInterval(NamedTuple):
     start: int
     end: int
     strand: int = Strand.NONE
+
+
+class ListResolver(FragmentResolver):
+    """A ``FragmentResolver`` whose columns may be lists; an array goes through as it is."""
+
+    @staticmethod
+    def _column(values, dtype=np.int32):
+        return values if isinstance(values, np.ndarray) else np.array(values, dtype=dtype)
+
+    def build_overlap_index(self, refs, *columns):
+        super().build_overlap_index(refs, *map(self._column, columns))
+
+    def build_sj_map(self, refs, *columns):
+        agreement = (self._column(c, np.uint32) for c in columns[-2:])
+        super().build_sj_map(refs, *map(self._column, columns[:-2]), *agreement)
+
+    def build_exon_index(self, *columns):
+        super().build_exon_index(*map(self._column, columns))
+
+    def set_transcript_strands(self, values):
+        super().set_transcript_strands(self._column(values))
+
+    def set_nascent_parent_index(self, values):
+        super().set_nascent_parent_index(self._column(values))
 
 
 # ---------------------------------------------------------------------------

@@ -78,8 +78,8 @@ LAYERS: tuple[tuple[int, str, tuple[str, ...]], ...] = (
         (
             "landscape",
             # `capture_efficiency` is every region's and boundary's capture efficiency: the object's own deconvolved
-            # gDNA count read against the library's two regimes, an uncaptured background and the captured levels
-            # above it. The ruler and the locus prior read it.
+            # gDNA count and the gDNA one fragment length around it, read against the uncaptured background (2). The
+            # ruler and the locus prior read it.
             "capture_efficiency",
             # `intron_departure` is the introns' departure prior ε for the library, from single-strand introns'
             # antisense counts under the background law (2) and the library's sense fraction (4).
@@ -87,6 +87,9 @@ LAYERS: tuple[tuple[int, str, tuple[str, ...]], ...] = (
             # `lock_departure` is the locks' departure for the library: what each locked object's two strands can
             # share, in the same two groups, from the library's sense fraction (4).
             "lock_departure",
+            # `other_strand` is the chance that an object holds RNA of the strand its annotation admits none on, from its
+            # own two columns by the locks' laws. The capture reader asks it of what looks captured.
+            "other_strand",
             # `rna_presence` is the no-RNA hypothesis's prior: each annotation class's share of objects that hold
             # RNA, fitted on the slots no spliced molecule certifies (it reads the geometry's certified counts, 3),
             # and that share as the weight of ψ's atom.
@@ -99,7 +102,7 @@ LAYERS: tuple[tuple[int, str, tuple[str, ...]], ...] = (
         # The backbone and the message policy. `sweep` owns the shape of the solve and its assertions and runs it
         # in one native call; `messages/` owns what a message says.
         (
-            # `sweep` is the backbone;`diagnostics` is the instruments' record of a solve, which production never passes
+            # `sweep` is the backbone; `diagnostics` is the instruments' record of a solve, which production never passes
             "diagnostics",
             "sweep",
             "messages",

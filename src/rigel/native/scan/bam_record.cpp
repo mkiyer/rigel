@@ -56,6 +56,15 @@ void read_soft_clips(const bam1_t* b, int32_t& lead, int32_t& trail) {
     if (last > first && bam_cigar_op(cigar[last]) == BAM_CSOFT_CLIP) trail = bam_cigar_oplen(cigar[last]);
 }
 
+/// The last position a BAM holds, counted from 0. htslib also reads text alignments, whose coordinates can pass it.
+constexpr int64_t LAST_POSITION = std::numeric_limits<int32_t>::max();
+
+/// A record that starts at, or whose alignment runs on to, a position no BAM holds.
+[[noreturn]] void refuse_position(const bam1_t* b, int64_t pos) {
+    throw RecordError("record " + std::string(bam_get_qname(b)) + " is aligned at position " + std::to_string(pos) +
+                      ", outside the 0 to " + std::to_string(LAST_POSITION) + " a BAM holds");
+}
+
 /// The CIGAR's aligned blocks and junctions. A deletion lies inside a block, since it occupies reference positions;
 /// an insertion occupies none.
 void parse_cigar(const bam1_t* b, std::vector<std::pair<int32_t, int32_t>>& exons, std::vector<SJCigarEntry>& sjs) {
@@ -64,12 +73,10 @@ void parse_cigar(const bam1_t* b, std::vector<std::pair<int32_t, int32_t>>& exon
     const uint32_t n_cigar = b->core.n_cigar;
     if (n_cigar == 0 || b->core.pos < 0) return;
 
-    constexpr int64_t kMaxCoord = std::numeric_limits<int32_t>::max();
-    const auto advance_pos = [](int64_t cur, uint32_t len) -> int64_t {
-        if (static_cast<int64_t>(len) > kMaxCoord - cur) {
-            throw std::overflow_error("parse_cigar: alignment coordinate exceeds int32");
-        }
-        return cur + static_cast<int64_t>(len);
+    const auto advance_pos = [b](int64_t cur, uint32_t len) -> int64_t {
+        const int64_t next = cur + static_cast<int64_t>(len);
+        if (next > LAST_POSITION) refuse_position(b, next);
+        return next;
     };
 
     const uint32_t* cigar = bam_get_cigar(b);
@@ -222,10 +229,8 @@ void RecordParser::parse(const bam1_t* b, RecordCounts* counts, ParsedAlignment&
     rec.flag = b->core.flag;
     rec.tid = b->core.tid;
     rec.ref_id = (rec.tid >= 0 && rec.tid < static_cast<int32_t>(tid_to_ref_id_.size())) ? tid_to_ref_id_[rec.tid] : -1;
-    // htslib also accepts text alignments with wider coordinates. An
-    // insertion-only record never advances the reference in parse_cigar.
-    if (b->core.pos < -1 || b->core.pos > std::numeric_limits<int32_t>::max())
-        throw std::overflow_error("alignment start coordinate exceeds int32");
+    // an insertion-only record never advances the reference in parse_cigar
+    if (b->core.pos < -1 || b->core.pos > LAST_POSITION) refuse_position(b, b->core.pos);
     rec.ref_start = static_cast<int32_t>(b->core.pos);
     canonical_cigar(b, rec.cigar);
     rec.has_sa = bam_aux_get(b, "SA") != nullptr;

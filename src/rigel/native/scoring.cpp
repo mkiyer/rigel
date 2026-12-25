@@ -18,7 +18,6 @@
 #include <nanobind/ndarray.h>
 
 #include "constants.h"
-#include "em_scatter.h"
 #include "ndarray_util.h"
 #include "packed_columns.h"
 #include "testing/bind_testing.h"
@@ -27,7 +26,6 @@
 namespace nb = nanobind;
 
 using rigel::LOG_HALF;
-using rigel::TAIL_DECAY_LP;
 using rigel::STRAND_POS;
 using rigel::STRAND_NEG;
 using rigel::SPLICE_UNSPLICED;
@@ -112,27 +110,21 @@ static double compute_fragment_weight(int64_t start, int32_t length, int32_t tra
     return w / std::max(1.0, area / f);
 }
 
-// A fragment-length log-probability table over lengths 0..max_size, its last entry the overflow bin, then a fixed decay
-// per base beyond it from that bin. An absent table reads 0, as does a length of 0 or less.
+// A fragment-length log-probability table. A length past its end is impossible: the scan keeps no molecule that long. An
+// absent table reads 0, as does a length of 0 or less.
 struct LengthTable {
     std::vector<double> log_prob;
-    int32_t max_size = 0;
-    double  tail_base = 0.0;
-    bool    present = false;
+    bool present = false;
 
     explicit LengthTable(nb::object table) : present(!table.is_none()) {
         if (!present) return;
         log_prob = copy_of(nb::cast<f64_1d>(table));
         if (log_prob.empty()) throw std::invalid_argument("a fragment-length table holds no length");
-        max_size = static_cast<int32_t>(log_prob.size()) - 1;
-        tail_base = log_prob.back();
     }
 
     inline double log_lik(int32_t flen) const {
         if (flen <= 0 || !present) return 0.0;
-        if (flen <= max_size)
-            return log_prob[static_cast<size_t>(flen)];
-        return tail_base + (flen - max_size) * TAIL_DECAY_LP;
+        return static_cast<size_t>(flen) < log_prob.size() ? log_prob[static_cast<size_t>(flen)] : NEG_INF;
     }
 };
 
@@ -464,34 +456,6 @@ private:
         // Only the caller writes the count matrix. Workers record the cells
         // in input order, including repeated increments of the same cell.
         std::vector<size_t> count_cells;
-
-        void append(const FillState& block) {
-            const auto add = [](auto& to, const auto& from) { to.insert(to.end(), from.begin(), from.end()); };
-            add(ti, block.ti);
-            add(ll, block.ll);
-            add(ct, block.ct);
-            add(cw, block.cw);
-            for (size_t i = 1; i < block.offsets.size(); ++i) offsets.push_back(cand_cur + block.offsets[i]);
-            cand_cur += block.cand_cur;
-            add(gdna_excluded, block.gdna_excluded);
-            add(gdna_ll, block.gdna_ll);
-            add(ig_ll, block.ig_ll);
-            add(fid, block.fid);
-            add(fclass, block.fclass);
-            add(det_ti, block.det_ti);
-            add(det_fid, block.det_fid);
-            add(gated_fid, block.gated_fid);
-            add(gated_fclass, block.gated_fclass);
-            add(intergenic_fid, block.intergenic_fid);
-            for (size_t cell : block.count_cells) ua_counts[cell] += 1.0;
-            stats.deterministic += block.stats.deterministic;
-            stats.em_unambig += block.stats.em_unambig;
-            stats.em_ambig_same += block.stats.em_ambig_same;
-            stats.em_ambig_opp += block.stats.em_ambig_opp;
-            stats.gated += block.stats.gated;
-            stats.multimapper += block.stats.multimapper;
-            stats.intergenic += block.stats.intergenic;
-        }
     };
 
     // The count column of a fragment of splice type `stype` and exon strand `exon_str` on transcript `t_idx`: two per
@@ -805,9 +769,10 @@ private:
 // Fixed-block segmented array: grows in >=32 MiB mmap-backed blocks without 2x doubling reallocations,
 // then streams into a single exact-sized NumPy array while immediately releasing each source block
 // so physical RSS overhead during finish() stays bounded to one block (~32 MiB).
-template <typename T, size_t BlockBytes = (32u << 20)>
+template <typename T>
 class SegmentedVec {
-    static constexpr size_t kBlockElems = std::max<size_t>(BlockBytes / sizeof(T), 1024);
+    static constexpr size_t kBlockBytes = size_t{32} << 20;
+    static constexpr size_t kBlockElems = kBlockBytes / sizeof(T);
     std::vector<std::unique_ptr<T[]>> blocks_;
     size_t size_ = 0;
 
@@ -852,7 +817,7 @@ public:
         for (size_t b = 0; b < n_blocks; ++b) {
             const size_t take = std::min(kBlockElems, total - pos);
             const T* src = blocks_[b].get();
-            if (pool && pool->n_threads() > 1 && take * sizeof(T) >= (4u << 20)) {
+            if (pool && pool->n_threads() > 1 && take >= static_cast<size_t>(rigel::ROWS_PER_TASK)) {
                 const size_t P = static_cast<size_t>(pool->n_threads());
                 pool->run_parallel([&](int tid) {
                     const size_t t = static_cast<size_t>(tid);
@@ -884,16 +849,12 @@ class StreamingScorer {
     int n_threads_;
     std::unique_ptr<rigel::ThreadPool> pool_;
     std::vector<NativeFragmentScorer::FillState> parts_;
-    bool pack_coverage_;
-    bool pack_likelihoods_;
     rigel::PackedCoverage coverage_;
     rigel::PackedLikelihoods likelihoods_;
 
     // Segmented global outputs eliminate 4->8 GiB std::vector doubling copies during deep library scoring.
     SegmentedVec<int32_t> ti_;
-    SegmentedVec<float> ll_;
     SegmentedVec<uint8_t> ct_;
-    SegmentedVec<float> cw_;
     SegmentedVec<int64_t> offsets_;
     int64_t cand_total_ = 0;
     SegmentedVec<uint8_t> gdna_excluded_;
@@ -909,10 +870,8 @@ class StreamingScorer {
     void drain_state(NativeFragmentScorer::FillState& s) {
         ti_.append(s.ti);
         ct_.append(s.ct);
-        if (pack_likelihoods_) likelihoods_.append(s.ll);
-        else ll_.append(s.ll);
-        if (pack_coverage_) coverage_.append(s.cw);
-        else cw_.append(s.cw);
+        likelihoods_.append(s.ll.data(), s.ll.size());
+        coverage_.append(s.cw.data(), s.cw.size());
         offsets_.append_shifted(s.offsets, cand_total_);
         cand_total_ += s.cand_cur;
         gdna_excluded_.append(s.gdna_excluded);
@@ -955,12 +914,11 @@ class StreamingScorer {
 
     // Stop between fragments. Bound temporary output by rows and candidates
     // per worker, except that an arbitrarily long multimapper stays whole.
-    static int block_end(const NativeFragmentScorer::ChunkPtrs& cp, int start, int rows) {
-        constexpr int MAX_CANDIDATES = 1 << 17;
-        int stop = start + std::min(rows, cp.N - start);
-        if (cp.t_off[stop] - cp.t_off[start] > MAX_CANDIDATES) {
+    static int block_end(const NativeFragmentScorer::ChunkPtrs& cp, int start) {
+        int stop = start + std::min(static_cast<int>(rigel::ROWS_PER_TASK), cp.N - start);
+        if (cp.t_off[stop] - cp.t_off[start] > rigel::CANDIDATES_PER_TASK) {
             const auto* next = std::upper_bound(cp.t_off + start + 1, cp.t_off + stop,
-                                                cp.t_off[start] + MAX_CANDIDATES);
+                                                cp.t_off[start] + rigel::CANDIDATES_PER_TASK);
             stop = std::max(start + 1, static_cast<int>(next - cp.t_off) - 1);
         }
         while (stop < cp.N && cp.fc[stop - 1] == FRAG_MULTIMAPPER && cp.fc[stop] == FRAG_MULTIMAPPER &&
@@ -970,10 +928,7 @@ class StreamingScorer {
     }
 
     void score(const NativeFragmentScorer::ChunkPtrs& cp) {
-        constexpr int MIN_ROWS = 4096;
-        constexpr int MAX_ROWS = 16384;
-        const int n = std::min({n_threads_, cp.N / MIN_ROWS, 32});
-        if (n < 2) {
+        if (n_threads_ < 2 || cp.N <= rigel::ROWS_PER_TASK) {
             scorer_.score_range(cp, 0, cp.N, st_);
             drain_state(st_);
             return;
@@ -983,14 +938,13 @@ class StreamingScorer {
         // All other blocks start on a new fragment and use private outputs.
         // Only the very last group can carry over to the next chunk.
         rigel::ThreadPool* pool = ensure_pool();
-        const int pool_n = std::min(n, pool->n_threads());
+        const int pool_n = pool->n_threads();
         std::vector<int> split(pool_n + 1);
         for (int first = 0; first < cp.N;) {
-            const int rows = std::clamp((cp.N - first) / pool_n, MIN_ROWS, MAX_ROWS);
             split[0] = first;
             int blocks = 0;
             while (blocks < pool_n && split[blocks] < cp.N) {
-                split[blocks + 1] = block_end(cp, split[blocks], rows);
+                split[blocks + 1] = block_end(cp, split[blocks]);
                 ++blocks;
             }
             const size_t n_parts = static_cast<size_t>(blocks - 1);
@@ -1027,10 +981,8 @@ class StreamingScorer {
 public:
     // The count matrix is checked here, once: one row per transcript and one column per (splice type, strand), so a
     // deterministic count lands in it unguarded.
-    StreamingScorer(NativeFragmentScorer& scorer, f64_2d_out unambig_counts, bool emit_annotations, int n_threads,
-                    bool pack_coverage, bool pack_likelihoods)
-        : scorer_(scorer), n_threads_(rigel::thread_budget(n_threads)),
-          pack_coverage_(pack_coverage), pack_likelihoods_(pack_likelihoods) {
+    StreamingScorer(NativeFragmentScorer& scorer, f64_2d_out unambig_counts, bool emit_annotations, int n_threads)
+        : scorer_(scorer), n_threads_(rigel::thread_budget(n_threads)) {
         if (n_threads < 0) throw std::invalid_argument("StreamingScorer: n_threads must be non-negative");
         if (unambig_counts.shape(0) != scorer.t_strand_.size() ||
             unambig_counts.shape(1) != 2 * rigel::NUM_SPLICE_TYPES)
@@ -1114,7 +1066,7 @@ public:
         int err_kind = 0;  // 1: t_off decreasing, 2: splice_type, 3: t_ind
         {
             nb::gil_scoped_release release;
-            rigel::ThreadPool* pool = (n_threads_ > 1 && (n_rows >= 65536 || n_cand >= 262144)) ? ensure_pool() : nullptr;
+            rigel::ThreadPool* pool = n_rows >= static_cast<size_t>(rigel::ROWS_PER_TASK) ? ensure_pool() : nullptr;
             if (pool) {
                 const size_t P = static_cast<size_t>(pool->n_threads());
                 std::vector<int> errs(P, 0);
@@ -1176,15 +1128,9 @@ public:
         // the EM units: their candidates (CSR), then one entry per unit
         out["offsets"] = offsets_.to_ndarray(pool);
         out["t_indices"] = ti_.to_ndarray(pool);
-        if (pack_likelihoods_)
-            out["log_liks"] = nb::cast(std::move(likelihoods_));
-        else
-            out["log_liks"] = ll_.to_ndarray(pool);
+        out["log_liks"] = nb::cast(std::move(likelihoods_));
         out["count_cols"] = ct_.to_ndarray(pool);
-        if (pack_coverage_)
-            out["coverage_weights"] = nb::cast(std::move(coverage_));
-        else
-            out["coverage_weights"] = cw_.to_ndarray(pool);
+        out["coverage_weights"] = nb::cast(std::move(coverage_));
         out["gdna_excluded"] = gdna_excluded_.to_ndarray(pool);
         out["gdna_log_liks"] = gdna_ll_.to_ndarray(pool);
         out["intergenic_log_liks"] = ig_ll_.to_ndarray(pool);
@@ -1210,10 +1156,13 @@ public:
 };
 
 template <typename Column>
-static void bind_column(nb::module_& m, const char* type, const char* scatter, const char* field) {
+static void bind_column(nb::module_& m, const char* type) {
     nb::class_<Column>(m, type)
+        .def("__init__", [](Column* column, Array1<float> values) {
+            new (column) Column();
+            column->append(values.data(), values.shape(0));
+        }, nb::arg("values"), "The column holding these values.")
         .def("__len__", &Column::size)
-        .def("all_finite", &Column::all_finite)
         .def("take", [](const Column& col, Array1<int64_t> indices) {
             // Read only the nominated candidates, even in a very large locus.
             if (indices.shape(0) && reinterpret_cast<uintptr_t>(indices.data()) % alignof(int64_t))
@@ -1230,22 +1179,6 @@ static void bind_column(nb::module_& m, const char* type, const char* scatter, c
             return vec_to_ndarray(std::move(values));
         }, nb::arg("indices").noconvert())
         .def_prop_ro("nbytes", &Column::nbytes);
-    m.def(scatter,
-          [](const Column& values, Array1<int64_t> offsets, nb::list units, nb::list destinations,
-             int n_loci, int n_threads, bool keep_packed) {
-              if (keep_packed)
-                  return rigel::scatter_column<float>(
-                      values.size(), offsets, units, destinations, n_loci, n_threads,
-                      [&](const int64_t* out, size_t n, const auto& start, rigel::ScatterRows& rows) {
-                          return nb::cast(values.gather_parallel(
-                              out, n, start, [&](size_t work, const auto& fn) { rows.run(work, fn); }));
-                      });
-              return rigel::scatter_segments<float>(
-                  values.size(), offsets, units, destinations, n_loci, n_threads,
-                  [&](float* dst, size_t start, size_t n) { values.copy(dst, start, n); });
-          },
-          nb::arg(field), nb::arg("offsets").noconvert(), nb::arg("units"), nb::arg("destinations"),
-          nb::arg("n_loci"), nb::arg("n_threads") = 1, nb::arg("keep_packed") = false);
 }
 
 NB_MODULE(_scoring_impl, m) {
@@ -1276,14 +1209,13 @@ NB_MODULE(_scoring_impl, m) {
              nb::arg("t_ref_arr"),
              nb::arg("pruning_max_ll_delta"));
 
-    bind_column<rigel::PackedCoverage>(m, "PackedCoverage", "scatter_coverage", "weights");
-    bind_column<rigel::PackedLikelihoods>(m, "PackedLikelihoods", "scatter_likelihoods", "log_liks");
+    bind_column<rigel::PackedCoverage>(m, "PackedCoverage");
+    bind_column<rigel::PackedLikelihoods>(m, "PackedLikelihoods");
 
     nb::class_<StreamingScorer>(m, "StreamingScorer")
-        .def(nb::init<NativeFragmentScorer&, f64_2d_out, bool, int, bool, bool>(),
+        .def(nb::init<NativeFragmentScorer&, f64_2d_out, bool, int>(),
              nb::arg("scorer"), nb::arg("unambig_counts").noconvert(),
              nb::arg("emit_annotations") = true, nb::arg("n_threads") = 1,
-             nb::arg("pack_coverage") = false, nb::arg("pack_likelihoods") = false,
              nb::keep_alive<1, 2>(), nb::keep_alive<1, 3>())
         .def("score_chunk", &StreamingScorer::score_chunk, nb::arg("arrays"))
         .def("finish", &StreamingScorer::finish);

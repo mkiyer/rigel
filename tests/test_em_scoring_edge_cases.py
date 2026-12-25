@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 import pytest
-from _em_harness import em_partition
+from _em_harness import dense, em_partition
 from rigel._em_impl import (
     ASSIGN_SAMPLE,
     EM_CLASSES,
@@ -192,7 +192,7 @@ def test_multimapper_neginf_rna_term_does_not_bridge_disjoint_places(order):
     assert sorted(em.t_indices.tolist()) == [0, 1], (
         "Impossible -inf RNA hit bridged two disjoint places and caused t1 to be pruned"
     )
-    by_t = dict(zip(em.t_indices.tolist(), em.log_liks.tolist()))
+    by_t = dict(zip(em.t_indices.tolist(), dense(em.log_liks).tolist()))
     assert by_t[1] - by_t[0] == pytest.approx(-15.0, abs=1e-4)
 
 

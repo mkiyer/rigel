@@ -7,6 +7,7 @@ Vega / Vega-Lite / Vega-Embed runtime, so the one ``.html`` renders offline with
 from __future__ import annotations
 
 import json
+import logging
 from functools import lru_cache
 from html import escape
 from importlib.resources import files
@@ -17,6 +18,9 @@ _ASSETS = files("rigel.report") / "assets"
 # report.js.
 _VEGA_EXPOSE = "window.vegaEmbed = vegaEmbed; window.vega = vega; window.vegaLite = vegaLite;"
 
+# The logger on which vl_convert's bundler reports each pass of its tree shaker, as an error.
+_TREE_SHAKER = logging.getLogger("swc_ecma_transforms_optimization.simplify.dce")
+
 
 def read_asset(name: str) -> str:
     return (_ASSETS / name).read_text(encoding="utf-8")
@@ -26,13 +30,19 @@ def read_asset(name: str) -> str:
 def vega_bundle() -> str | None:
     """Return the inlinable Vega runtime, or ``None`` if vl-convert is absent.
 
-    The bundle is the same for every report and is the slowest step of a build, so it is built once per process.
+    The bundle is the same for every report and is the slowest step of a build, so it is built once per process. The
+    bundler's own report of its passes is silenced while it runs, and nothing else is.
     """
     try:
         import vl_convert as vlc
     except ImportError:
         return None
-    return vlc.javascript_bundle(_VEGA_EXPOSE)
+    level = _TREE_SHAKER.level
+    _TREE_SHAKER.setLevel(logging.CRITICAL)
+    try:
+        return vlc.javascript_bundle(_VEGA_EXPOSE)
+    finally:
+        _TREE_SHAKER.setLevel(level)
 
 
 def _json_for_script(obj) -> str:

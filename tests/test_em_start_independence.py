@@ -2,9 +2,9 @@
 
 SQUAREM jumps ahead along the EM's own path. A jump that clamped a shrinking component at the floor would let the
 warm start decide which of the components sharing fragments survives, since a component at the floor takes no
-responsibility in the E-step and no share of the evidence-proportional prior. The solver shortens the jump toward
-the plain double step instead (``em_squarem.h``'s ``backtracked_squarem_step``), so only the EM's own step can take
-a component to the floor.
+responsibility in the E-step and no share of the evidence-proportional prior. The solver holds such a component just
+above the floor instead (``em_squarem.h``'s ``safe_projected_live_entry``), so only the EM's own step can take a
+component to the floor.
 
 The EM has one warm start, the coverage seed, so the other starts are made through it. The seed hands each ambiguous
 fragment to its candidates in proportion to their coverage weights, the gDNA candidate's being 1, and the weights

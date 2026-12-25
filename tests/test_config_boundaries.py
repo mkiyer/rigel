@@ -84,15 +84,14 @@ def test_auto_threads_follow_the_callers_affinity(monkeypatch):
 def test_native_auto_threads_follow_the_callers_affinity():
     import os
 
-    from rigel._solve_impl import CaptureLawPool
+    from rigel._solve_impl.testing import thread_budget
 
     if not hasattr(os, "sched_setaffinity"):
         pytest.skip("needs a per-thread CPU affinity mask")
     original = os.sched_getaffinity(0)
     try:
         os.sched_setaffinity(0, {min(original)})
-        with CaptureLawPool(0) as auto, CaptureLawPool(2) as explicit:
-            assert auto.n_threads == 1
-            assert explicit.n_threads == 2
+        assert thread_budget(0) == 1
+        assert thread_budget(2) == 2
     finally:
         os.sched_setaffinity(0, original)

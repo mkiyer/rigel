@@ -302,8 +302,8 @@ def test_the_two_protocols_are_a_per_fragment_mirror_not_merely_a_statistical_on
 
 
 def _strand_model_stub(p_r1_sense: float, n_observations: int):
-    """Minimal StrandModels stand-in: the posterior-predictive needs only these two."""
-    return SimpleNamespace(p_r1_sense=p_r1_sense, n_observations=n_observations)
+    """Minimal StrandModels stand-in: the balance needs only these three."""
+    return SimpleNamespace(p_r1_sense=p_r1_sense, n_observations=n_observations, strand_scatter=0.0)
 
 
 def test_posterior_mean():

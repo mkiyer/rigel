@@ -1,17 +1,16 @@
-"""EM native offset, stride, scatter, and multi-locus indexing gates.
+"""EM native offset, stride and multi-locus indexing gates.
 
 Exercises the 64-bit indexing paths across the EM pipeline:
 - High-fanout equivalence classes (odd width > 512, NEON/lane tails, hoisted row pointers in
-  ``em_step_rows``, ``marginal_data_loglik``, ``compute_grouped_warm_start``, and
-  ``seed_uncovered_viable_rows``).
+  ``em_step_rows``, ``marginal_data_loglik`` and ``seed_uncovered_viable_rows``).
 - Multi-locus cumulative unit offsets across annotations (``winner_tid``, ``winner_post``,
   ``n_candidates``) and ``class_mass``, with annotations/classes enabled and disabled.
 - All count columns in ``unambig_counts`` and ``em_counts`` scatter.
 - Sampled whole-count assignment with augmenting-path repair at non-zero locus unit offsets.
 - Multi-thread bit-identical determinism across ``n_threads in (1, 2, 4)`` for VBEM/MAP and
   fractional/sample modes.
-- Binding-level validation and overflow refusals in ``batch_locus_em_partitioned`` and the
-  partition scatter helpers (``build_partition_offsets``, ``scatter_candidates_*``, ``scatter_units_*``).
+- Binding-level validation in ``batch_locus_em_partitioned``, and its reading of a locus's rows by either
+  width of unit index.
 """
 
 from __future__ import annotations
@@ -28,9 +27,6 @@ from rigel.native import (
     EM_WINNER_GDNA,
     EM_WINNER_INTERGENIC,
     batch_locus_em_partitioned,
-    build_partition_offsets,
-    scatter_candidates_f32,
-    scatter_units_f32,
 )
 
 N_COLS = 6
@@ -419,143 +415,6 @@ def test_sampled_repair_at_nonzero_unit_offset(n_threads):
     assert stranded_seen > 0, "fixture did not exercise WholeCountDraw::repair (stranded == 0)"
 
 
-def test_scatter_and_partition_offset_refusals():
-    """Partition scatter helpers refuse out-of-bounds unit indices, bad lengths, and int64 overflow."""
-    g_off = np.array([0, 2, 5], dtype=np.int64)
-    good_units = [np.array([0, 1], dtype=np.int32)]
-
-    # Valid round-trip check
-    p_off = build_partition_offsets(g_off, good_units, 1)
-    np.testing.assert_array_equal(p_off[0], np.array([0, 2, 5], dtype=np.int64))
-    vals = np.arange(5, dtype=np.float32)
-    scattered = scatter_candidates_f32(vals, g_off, good_units, p_off, 1)
-    np.testing.assert_array_equal(scattered[0], vals)
-    u_vals = np.array([10.0, 20.0], dtype=np.float32)
-    np.testing.assert_array_equal(scatter_units_f32(u_vals, good_units, 1)[0], u_vals)
-
-    # build_partition_offsets refusals
-    with pytest.raises(ValueError, match="n_loci"):
-        build_partition_offsets(g_off, good_units, -1)
-    with pytest.raises(ValueError, match="n_loci"):
-        build_partition_offsets(g_off, good_units, 2)
-    with pytest.raises(ValueError, match="g_offsets"):
-        build_partition_offsets(np.zeros(0, dtype=np.int64), good_units, 1)
-    with pytest.raises(ValueError, match="unit index out of range"):
-        build_partition_offsets(g_off, [np.array([-1], dtype=np.int32)], 1)
-    with pytest.raises(ValueError, match="unit index out of range"):
-        build_partition_offsets(g_off, [np.array([2], dtype=np.int32)], 1)
-    with pytest.raises(ValueError, match="negative or decreasing"):
-        build_partition_offsets(np.array([0, 3, 1], dtype=np.int64), good_units, 1)
-    # Direct int64 accumulation overflow without huge memory allocation
-    huge_off = np.array([0, np.iinfo(np.int64).max - 5], dtype=np.int64)
-    with pytest.raises(OverflowError, match="overflows int64"):
-        build_partition_offsets(huge_off, [np.array([0, 0], dtype=np.int32)], 1)
-
-    # scatter_candidates refusals
-    with pytest.raises(ValueError, match="n_loci"):
-        scatter_candidates_f32(vals, g_off, good_units, p_off, 2)
-    with pytest.raises(ValueError, match="partition_offsets length"):
-        scatter_candidates_f32(vals, g_off, good_units, [np.array([0, 5], dtype=np.int64)], 1)
-    with pytest.raises(ValueError, match="unit index out of range"):
-        scatter_candidates_f32(
-            vals, g_off, [np.array([2], dtype=np.int32)], [np.array([0, 1], dtype=np.int64)], 1
-        )
-    with pytest.raises(ValueError, match="global offset range"):
-        scatter_candidates_f32(np.arange(3, dtype=np.float32), g_off, good_units, p_off, 1)
-    with pytest.raises(ValueError, match="destination partition offset"):
-        scatter_candidates_f32(vals, g_off, good_units, [np.array([0, 4, 5], dtype=np.int64)], 1)
-
-    # scatter_units refusals
-    with pytest.raises(ValueError, match="n_loci"):
-        scatter_units_f32(u_vals, good_units, -1)
-    with pytest.raises(ValueError, match="unit index out of range"):
-        scatter_units_f32(u_vals, [np.array([2], dtype=np.int32)], 1)
-    with pytest.raises(ValueError, match="unit index out of range"):
-        scatter_units_f32(u_vals, [np.array([-1], dtype=np.int32)], 1)
-
-
-@pytest.mark.parametrize(
-    ("units", "offsets"),
-    [
-        ([0, 1], [0, 1, 5]),  # two rows write the same destination
-        ([0, 1], [0, 3, 6]),  # a hole between rows
-        ([0, 1], [1, 3, 6]),  # nonzero origin
-        ([0, 1], [0, 2, 6]),  # unused tail
-        ([0, 2], [0, 2, 3]),  # a nonempty destination for an empty row
-        ([], [1]),
-        ([0], [0, np.iinfo(np.int64).max]),
-    ],
-)
-def test_candidate_destinations_are_an_exact_partition(units, offsets):
-    src = np.arange(5, dtype=np.float32)
-    spans = np.array([0, 2, 5, 5], dtype=np.int64)
-    with pytest.raises(ValueError, match="destination partition offset"):
-        scatter_candidates_f32(
-            src, spans, [np.array(units, dtype=np.int64)], [np.array(offsets, dtype=np.int64)], 1
-        )
-
-
-def test_candidate_gather_preserves_repeated_and_empty_rows():
-    src = np.arange(5, dtype=np.float32)
-    spans = np.array([0, 2, 5, 5], dtype=np.int64)
-    units = [np.array([1, 2, 0, 1], dtype=np.int32), np.empty(0, dtype=np.int64)]
-    offsets = build_partition_offsets(spans, units, 2)
-    gathered = scatter_candidates_f32(src, spans, units, offsets, 2)
-    np.testing.assert_array_equal(offsets[0], [0, 3, 3, 5, 8])
-    np.testing.assert_array_equal(gathered[0], [2, 3, 4, 0, 1, 2, 3, 4])
-    np.testing.assert_array_equal(gathered[1], np.empty(0, dtype=np.float32))
-
-
-@pytest.mark.parametrize("dtype", [np.int32, np.int64])
-def test_parallel_partition_keeps_whole_rows_and_empty_ranges(dtype):
-    # Ragged candidate lists cross all the thread boundaries. Test an uneven
-    # division, repeated units, a run of empty rows and a second large locus.
-    n = 4 * 32768 + 3
-    width = np.arange(n, dtype=np.int64) % 6
-    width[: n // 3] = 0
-    width[-1] = 9001
-    offsets = np.r_[0, width.cumsum()]
-    values = np.arange(offsets[-1], dtype=np.float32)
-    units = np.arange(n, dtype=dtype)
-    tail = units[::-1].copy()
-    tail[-1] = n - 1
-    groups = [units[:1], units, tail, units[:0]]
-    local = build_partition_offsets(offsets, groups, len(groups))
-    scores = units.astype(np.float32)
-    expected = scatter_candidates_f32(values, offsets, groups, local, len(groups))
-    np.testing.assert_array_equal(expected[1], values)
-    for threads in (2, 3, 4):
-        out = scatter_candidates_f32(values, offsets, groups, local, len(groups), n_threads=threads)
-        single = scatter_units_f32(scores, groups, len(groups), n_threads=threads)
-        for i, group in enumerate(groups):
-            np.testing.assert_array_equal(out[i], expected[i])
-            np.testing.assert_array_equal(single[i], scores[group])
-
-
-def test_parallel_scatter_joins_before_propagating_bad_rows():
-    n = 3 * 32768 + 1
-    offsets = np.arange(n + 1, dtype=np.int64)
-    units = [np.arange(n, dtype=np.int32)]
-    values = np.arange(n, dtype=np.float32)
-    with pytest.raises(ValueError, match="n_threads"):
-        scatter_units_f32(values, units, 1, n_threads=-1)
-    with pytest.raises(ValueError, match="n_threads"):
-        scatter_candidates_f32(values, offsets, units, [offsets], 1, n_threads=-1)
-    for cut in (n // 3, 2 * n // 3, n - 1):
-        broken = offsets.copy()
-        broken[cut] = np.iinfo(np.int64).min
-        with pytest.raises(ValueError, match="destination partition offset"):
-            scatter_candidates_f32(values, offsets, units, [broken], 1, n_threads=3)
-    units[0][-1] = n
-    with pytest.raises(ValueError, match="unit index"):
-        scatter_units_f32(values, units, 1, n_threads=3)
-    with pytest.raises(ValueError, match="unit index"):
-        scatter_candidates_f32(values, offsets, units, [offsets], 1, n_threads=3)
-    units[0][-1] = n - 1
-    out = scatter_candidates_f32(values, offsets, units, [offsets], 1, n_threads=3)
-    np.testing.assert_array_equal(out[0], values)
-
-
 def test_batch_em_empty_offsets_and_shape_refusals():
     """batch_locus_em_partitioned refuses 0-length offsets and per-transcript axis mismatches cleanly."""
     empty_part = em_partition(
@@ -636,21 +495,61 @@ def test_batch_em_empty_offsets_and_shape_refusals():
 
 
 @pytest.mark.parametrize("index_dtype", [np.int32, np.int64])
-def test_global_unit_indices_survive_all_partition_steps(index_dtype):
+def test_a_locus_reads_its_own_rows_of_the_shared_arrays(index_dtype):
+    """Two loci share one scored set, their units interleaved and listed out of order, in either width of index (the
+    wide one serves a library of more units than int32 holds). Each solves as it does alone on arrays holding nothing
+    else, unit by unit."""
     from rigel.locus import _in_bam_order
 
-    unit_ids = np.array([0, 1, 2], dtype=index_dtype)
-    frag_ids = np.array([20, 30, 10], dtype=np.int64)
-    order = _in_bam_order(unit_ids, frag_ids)
-    assert order.dtype == index_dtype
-    offsets = np.array([0, 2, 5, 6], dtype=np.int64)
-    per_locus = build_partition_offsets(offsets, [order], 1)
-    np.testing.assert_array_equal(per_locus[0], [0, 1, 3, 6])
-    candidates = np.arange(6, dtype=np.float32)
-    gathered = scatter_candidates_f32(candidates, offsets, [order], per_locus, 1)
-    np.testing.assert_array_equal(gathered[0], [5, 0, 1, 2, 3, 4])
-    gathered_units = scatter_units_f32(frag_ids.astype(np.float32), [order], 1)
-    np.testing.assert_array_equal(gathered_units[0], [10, 20, 30])
+    order = _in_bam_order(np.arange(3, dtype=index_dtype), np.array([20, 30, 10], dtype=np.int64))
+    assert order.dtype == index_dtype and order.tolist() == [2, 0, 1]
+
+    rng = np.random.default_rng(5)
+    owner = rng.permutation(np.repeat([0, 1], [70, 50]))
+    transcripts = [np.array([0, 1, 2], np.int32), np.array([3, 4], np.int32)]
+    rows = [transcripts[o] for o in owner]
+    offsets = np.concatenate([[0], np.cumsum([len(r) for r in rows])]).astype(np.int64)
+    n_units, n = len(owner), int(offsets[-1])
+    candidate = [rng.normal(-1, 1, n).astype(np.float32), rng.uniform(0.2, 2, n).astype(np.float32)]
+    candidate.append(rng.integers(0, N_COLS, n).astype(np.uint8))
+    unit = [
+        rng.integers(0, 2, n_units).astype(np.uint8),
+        rng.normal(-1, 1, n_units).astype(np.float32),
+    ]
+    unit.append(np.where(rng.random(n_units) < 0.2, -0.5, -np.inf).astype(np.float32))
+
+    def solve(parts):
+        est = AbundanceEstimator(5, em_config=EMConfig(n_threads=1, assignment_mode="fractional"))
+        gdna, rna, per_locus, winner, posterior, count = est.run_batch_locus_em_partitioned(
+            parts, transcripts, np.array([4.0, 2.0]), intergenic_rate=0.01, emit_assignments=True
+        )
+        return est.em_counts, gdna, rna, per_locus, winner, posterior, count
+
+    shared, alone = [], []
+    for locus in (0, 1):
+        units = rng.permutation(np.flatnonzero(owner == locus)).astype(index_dtype)
+        whole = em_partition(offsets, np.concatenate(rows), *candidate, *unit)
+        whole.unit_indices, whole.n_units = units, len(units)
+        shared.append(whole)
+        take = np.concatenate([np.arange(offsets[u], offsets[u + 1]) for u in units])
+        spans = np.concatenate([[0], np.cumsum(np.diff(offsets)[units])]).astype(np.int64)
+        alone.append(
+            em_partition(
+                spans,
+                np.concatenate(rows)[take],
+                *(c[take] for c in candidate),
+                *(v[units] for v in unit),
+            )
+        )
+    for got, want in zip(solve(shared), solve(alone), strict=True):
+        np.testing.assert_array_equal(got, want)
+
+    shared[1].unit_indices[7] = n_units
+    with pytest.raises(ValueError, match="locus 1 has a unit index outside"):
+        solve(shared)
+    shared[1].unit_indices = shared[1].unit_indices.astype(np.float64)
+    with pytest.raises(ValueError, match="locus 1 has the wrong type of array unit_indices"):
+        solve(shared)
 
 
 @pytest.mark.parametrize("mode", ["vbem", "map"])
@@ -721,7 +620,7 @@ def test_empty_unit_groups_return_zeros_for_all_transcripts():
         ("sample", True, "", "fractional"),
     ],
 )
-def test_unit_group_refusals_precede_consuming_the_partition(mode, emit, bad, match):
+def test_a_bad_unit_group_is_refused_before_any_count(mode, emit, bad, match):
     parts, loci, sizes, nt, _, gdna, _ = _multi_locus_fixture()
     groups = np.zeros(sum(sizes), dtype=np.uint8)
     if bad == "invalid":
@@ -744,7 +643,5 @@ def test_unit_group_refusals_precede_consuming_the_partition(mode, emit, bad, ma
             gdna,
             emit_class_mass=emit,
             unit_group=groups,
-            consume_coverage=True,
         )
     assert not est.em_counts.any()
-    assert all(p.coverage_weights is not None for p in parts)

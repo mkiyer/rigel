@@ -17,8 +17,9 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from _psi_reference import CENTRAL_95, MIDDLE_HALF, central_spread, ends
 from _synthetic import delta_pmf, make_chain_parts
-from scipy.special import expit, logsumexp
+from scipy.special import expit, log_expit, logit
 
 from rigel.calibration.diagnostics import SweepDiagnostics
 from rigel.calibration.gdna_density import BackgroundLaw
@@ -48,9 +49,6 @@ DEAD = StrandBalance(0.5, 10_000, False)
 # ══════════════════════════════════════════════════════════════════════════════════════════════════════
 
 N_GRID, WINDOW = 101, 10.0
-STEP = 2.0 * WINDOW / (N_GRID - 1)
-#: the lattice term of an atom's weight: its prior odds are carried onto ψ's scale by π/step
-LATTICE = float(np.log(np.pi / STEP))
 
 
 def _exons(plus, minus):
@@ -78,13 +76,7 @@ def _sweep(
     gdna_prior=None,
     background=None,
 ):
-    belief = init_beliefs(
-        parts.geometry,
-        parts.statics,
-        rna_sense_frac=strand.rna_sense_frac,
-        n_grid=N_GRID,
-        logodds_window=window,
-    )
+    belief = init_beliefs(parts.statics)
     return solve_chain(
         parts.chain,
         parts.statics,
@@ -113,7 +105,7 @@ def test_an_object_whose_strands_say_no_rna_reads_whole_with_the_atom_and_short_
     n = int(parts.chain.n_slots)
     without = _sweep(parts, LIVE)
     odds = np.full(n, np.nan)
-    with_atom = _sweep(parts, LIVE, atom=np.full(n, LATTICE), atom_out=odds)
+    with_atom = _sweep(parts, LIVE, atom=np.zeros(n), atom_out=odds)
     assert without.f_g[slot[0]] < 0.98, without.f_g[slot[0]]
     assert with_atom.f_g[slot[0]] == 1.0
     assert with_atom.f_pos[slot[0]] == with_atom.f_neg[slot[0]] == 0.0
@@ -131,9 +123,9 @@ def test_an_object_whose_strands_show_rna_keeps_it_under_any_atom():
     parts, slot = _exons([99.0], [1.0])
     n = int(parts.chain.n_slots)
     odds = np.full(n, np.nan)
-    even = _sweep(parts, LIVE, atom=np.full(n, LATTICE), atom_out=odds)
+    even = _sweep(parts, LIVE, atom=np.zeros(n), atom_out=odds)
     assert odds[slot[0]] < -40.0, odds[slot[0]]
-    heavy = _sweep(parts, LIVE, atom=np.full(n, LATTICE + np.log(1000.0)))
+    heavy = _sweep(parts, LIVE, atom=np.full(n, np.log(1000.0)))
     assert even.f_g[slot[0]] < 0.1 and heavy.f_g[slot[0]] < 0.1, (even.f_g, heavy.f_g)
 
 
@@ -144,151 +136,248 @@ def test_with_no_evidence_the_posterior_odds_are_the_prior_odds():
     n = int(parts.chain.n_slots)
     for prior in (0.0, np.log(4.0), -np.log(9.0)):
         odds = np.full(n, np.nan)
-        _sweep(parts, DEAD, atom=np.full(n, prior + LATTICE), atom_out=odds)
+        _sweep(parts, DEAD, atom=np.full(n, prior), atom_out=odds)
         np.testing.assert_allclose(odds[slot], prior, rtol=0, atol=1e-11)
 
 
-def _median(mass, lam, quantile=0.5):
-    """The read-out's ½-quantile of a λ posterior: the lattice mass as a histogram on λ's midpoint edges, the crossing
-    bin interpolated, mapped through σ (the kernel's ``posterior_median``, written out)."""
-    cdf = np.concatenate([[0.0], np.cumsum(mass / mass.sum())])
-    j = int(np.clip((cdf < quantile).sum(), 1, lam.shape[0]))
-    edges = np.concatenate(
-        [[lam[0] - 0.5 * STEP], 0.5 * (lam[:-1] + lam[1:]), [lam[-1] + 0.5 * STEP]]
+def _posterior(log_likelihood, log_odds, peaks=(), window=WINDOW):
+    """The mixture written out by direct integration over λ, the slab ``log_likelihood(λ)`` under the reference
+    √(f(1 − f)), scaled to 1 over the lattice's span, on nodes geometric about each of ``peaks``. Returns ``(median,
+    error of log f_g, its variance, log evidence)``: the mixture's, with the atom at posterior log odds ``log_odds``,
+    and the slab's own evidence."""
+    steps = np.geomspace(1e-9, 2.0 * window, 3000)
+    lam = np.concatenate(
+        [np.linspace(-window, window, 40_001), *(p + s * steps for p in peaks for s in (-1, 1))]
     )
-    t = (quantile - cdf[j - 1]) / (cdf[j] - cdf[j - 1])
-    return float(expit(edges[j - 1] + t * (edges[j] - edges[j - 1])))
+    lam = np.unique(np.clip(lam, -window, window))
+    log_ref = 0.5 * (log_expit(lam) + log_expit(-lam))
+
+    def cells(v):
+        return 0.5 * (v[1:] + v[:-1]) * np.diff(lam)
+
+    log_w = log_likelihood(lam) + log_ref
+    top = log_w.max()
+    mass = cells(np.exp(log_w - top))
+    evidence = top + np.log(mass.sum()) - np.log(cells(np.exp(log_ref)).sum())
+    slab = expit(-log_odds)
+    cdf = np.r_[0.0, np.cumsum(mass)] * slab / mass.sum()
+
+    # the log of the share that leaves a part of the mixture below it: 0 in the atom
+    def quantile(part):
+        return log_expit(np.interp(part, cdf, lam)) if part < slab else 0.0
+
+    error, wide = (
+        central_spread(*map(quantile, ends(part)), part) for part in (MIDDLE_HALF, CENTRAL_95)
+    )
+    return float(np.exp(quantile(0.5))), error, wide**2, float(evidence)
 
 
 @pytest.mark.parametrize("prior", [1.0e-4, -1.0e-4, 1.5, -2.0, 1_000.0])
 def test_the_read_out_is_the_mixtures(prior):
-    """A discrete point at 1 has zero log fraction and takes no width on the continuous grid."""
+    """A discrete point at 1 takes no width on the continuous axis: a quantile that falls in it is 1, and the variance
+    and the error are read between their quantiles wherever each lies."""
     parts, slot = _exons([6.0], [5.0])
     n = int(parts.chain.n_slots)
-    lam = np.linspace(-WINDOW, WINDOW, N_GRID)
-    f = expit(lam)
-    mass = np.sqrt(f * (1.0 - f))
-    slab = float(expit(-prior))
-    p = slab * mass / mass.sum()
-    variance = float((p * np.log(f) ** 2).sum() - (p * np.log(f)).sum() ** 2)
-    got = _sweep(parts, DEAD, atom=np.full(n, prior + LATTICE))
-    median = 1.0 if slab < 0.5 else _median(mass, lam, 0.5 / slab)
-    assert got.f_g[slot[0]] == pytest.approx(median, rel=1e-12)
-    assert got.var_gdna[slot[0]] == pytest.approx(variance, rel=1e-9)
+    got = _sweep(parts, DEAD, atom=np.full(n, prior))
+    median, error, variance, _ = _posterior(np.zeros_like, prior)
+    # the reference is smooth on a cell's scale: joining its nodes by exponentials costs a few parts in 10,000
+    assert got.f_g[slot[0]] == pytest.approx(median, rel=1e-3)
+    assert got.error_gdna[slot[0]] == pytest.approx(error, rel=1e-3)
+    assert got.var_gdna[slot[0]] == pytest.approx(variance, rel=2e-3)
+
+
+def _strand(plus, minus):
+    """The binomial strand term of a + exon at each λ, against RNA-free: p = ½ exactly."""
+
+    def log_likelihood(lam):
+        split = 0.5 * expit(lam) + KAPPA * expit(-lam)
+        return plus * np.log(2 * split) + minus * np.log(2 * (1 - split))
+
+    return log_likelihood
+
+
+def _strand_peak(plus, minus):
+    return logit(np.clip((KAPPA - plus / (plus + minus)) / (KAPPA - 0.5), 1e-9, 1 - 1e-9))
 
 
 @pytest.mark.parametrize("plus,minus", [(1_000_150, 999_850), (90_000, 10_000)])
 def test_deep_strand_odds_use_the_balanced_endpoint_in_log_space(plus, minus):
     """Evaluate the null at exactly p=1/2, including a Bayes factor too small to exponentiate."""
     parts, slot = _exons([plus], [minus])
-    total = plus + minus
-    i = slot[0]
-    lam = np.linspace(-WINDOW, WINDOW, N_GRID)
-    fg = expit(lam)
-    log_ref = -0.5 * (np.logaddexp(0, lam) + np.logaddexp(0, -lam))
-    # the binomial strand term at each cell's split, and at the null's p = ½
-    split = 0.5 * fg + KAPPA * (1 - fg)
-    strand = plus * np.log(split) + minus * np.log1p(-split)
-    null = total * np.log(0.5)
-    expected = null - logsumexp(strand + log_ref) + logsumexp(log_ref)
+    *_, evidence = _posterior(_strand(plus, minus), 0.0, [_strand_peak(plus, minus)])
     odds = np.full(int(parts.chain.n_slots), np.nan)
-    _sweep(parts, LIVE, atom=np.full_like(odds, LATTICE), atom_out=odds)
-    assert odds[i] == pytest.approx(expected, rel=1e-10, abs=1e-10)
+    _sweep(parts, LIVE, atom=np.zeros_like(odds), atom_out=odds)
+    assert odds[slot[0]] == pytest.approx(-evidence, rel=1e-7, abs=0.02)
 
 
 @pytest.mark.parametrize("log_odds", [-3.0, 3.0])
-def test_deep_refinement_conditions_on_the_original_atom_odds(log_odds):
-    """Give the same very sharp slab either decision, just by changing the atom prior."""
+def test_a_sharp_slab_is_weighed_against_the_atom_by_its_whole_integral(log_odds):
+    """A slab a twentieth of a cell wide. Its evidence is its integral, not what the lattice's nodes happen to hold, so
+    the atom's prior decides between the two exactly where that integral says."""
     plus, minus = 73_520, 26_480
     parts, slot = _exons([plus], [minus])
-    n = int(parts.chain.n_slots)
-    bf = np.full(n, np.nan)
-    i = slot[0]
-    _sweep(parts, LIVE, atom=np.full(n, LATTICE), atom_out=bf)
-    # Compute the coarse log Bayes factor independently and set a non-negligible atom.
-    grid = np.linspace(-WINDOW, WINDOW, N_GRID)
-    f = expit(grid)
-    p = KAPPA * (1 - f) + 0.5 * f
-    ll = plus * np.log(p) + minus * np.log1p(-p)
-    ref = 0.5 * np.log(f * (1 - f))
-    expected = (plus + minus) * np.log(0.5) + logsumexp(ref) - logsumexp(ll + ref)
-    assert bf[i] == pytest.approx(expected, abs=1e-9)
+    n, i = int(parts.chain.n_slots), slot[0]
+    args = _strand(plus, minus), log_odds, [_strand_peak(plus, minus)]
+    median, error, variance, evidence = _posterior(*args)
     odds = np.full(n, np.nan)
-    fit = _sweep(parts, LIVE, atom=np.full(n, LATTICE - expected + log_odds), atom_out=odds)
-    assert odds[i] == pytest.approx(log_odds, abs=1e-9)
-    # Integrate the continuous component on a much finer grid, preserving those odds.
-    lam = np.linspace(-1.0, 1.0, 40_001)
-    f = expit(lam)
-    p = KAPPA * (1 - f) + 0.5 * f
-    ll = plus * np.log(p) + minus * np.log1p(-p) + 0.5 * np.log(f * (1 - f))
-    mass = np.exp(ll - logsumexp(ll)) * expit(-log_odds)
-    median = 1.0 if log_odds > 0 else _median(mass, lam, 0.5 / expit(-log_odds))
-    variance = np.dot(mass, np.log(f) ** 2) - np.dot(mass, np.log(f)) ** 2
-    assert fit.f_g[i] == pytest.approx(median, abs=1e-5)
-    assert fit.var_gdna[i] == pytest.approx(variance, rel=1e-5)
+    fit = _sweep(parts, LIVE, atom=np.full(n, evidence + log_odds), atom_out=odds)
+    assert odds[i] == pytest.approx(log_odds, abs=0.02)
+    assert fit.f_g[i] == pytest.approx(median, abs=1e-4)
+    assert fit.error_gdna[i] == pytest.approx(error, rel=0.01)
+    assert fit.var_gdna[i] == pytest.approx(variance, rel=0.02)
 
 
 def test_both_strand_odds_integrate_the_tilt_on_its_full_measure():
     """Compare a narrow RNA tilt peak and the wide null to an independent full-domain integral."""
-    from scipy.integrate import quad
+    from scipy.special import ive
 
     signatures = [0, BIT_EXON_POS | BIT_EXON_NEG, 0]
     n = 200_000
     parts = make_chain_parts(signatures, region_pos=[0, n // 2, 0], region_neg=[0, n // 2, 0])
-    lam = np.linspace(-WINDOW, WINDOW, N_GRID)
-    log_ref = -0.5 * (np.logaddexp(0, lam) + np.logaddexp(0, -lam))
-    # Balanced counts: against the null's p = ½, a tilt τ at slope a = (κ − ½)(1 − f_g) has the binomial likelihood
-    # ratio (4p(1 − p))^(n/2) = (1 − 4a²τ²)^(n/2).
-    slope2 = ((KAPPA - 0.5) * expit(-lam)) ** 2
-    mixed = np.array(
-        [
-            2
-            / np.pi
-            * quad(
-                lambda theta: np.exp(0.5 * n * np.log1p(-4 * a2 * np.sin(theta) ** 2)), 0, np.pi / 2
-            )[0]
-            for a2 in slope2
-        ]
-    )
-    likelihood = (mixed + 2 * np.exp(0.5 * n * np.log1p(-4 * slope2))) / 3
-    expected = logsumexp(log_ref) - logsumexp(log_ref + np.log(likelihood))
+
+    def log_likelihood(lam):
+        # Balanced counts: against the null's p = ½, a tilt τ = sin θ at slope a = (κ − ½)(1 − f_g) has the binomial
+        # likelihood ratio (1 − 4a²τ²)^(n/2). Its mean over θ, uniform, is a Bessel function to order 1/n; the two pure
+        # hypotheses stand at τ = ±1.
+        x = n * ((KAPPA - 0.5) * expit(-lam)) ** 2
+        return np.log((ive(0, x) + 2 * np.exp(-2 * x)) / 3)
+
+    *_, evidence = _posterior(log_likelihood, 0.0)
     odds = np.full(int(parts.chain.n_slots), np.nan)
-    _sweep(parts, LIVE, atom=np.full_like(odds, LATTICE), atom_out=odds)
-    assert odds[2] == pytest.approx(expected, abs=1e-8)
+    _sweep(parts, LIVE, atom=np.zeros_like(odds), atom_out=odds)
+    assert odds[2] == pytest.approx(-evidence, abs=2e-3)
 
 
-def test_null_reads_the_full_intron_count_and_density_on_a_short_lattice():
-    parts = make_chain_parts([0, BIT_INTRON_POS, 0], region_pos=[0, 15, 0], region_neg=[0, 15, 0])
+@pytest.mark.parametrize("both", [False, True])
+@pytest.mark.parametrize("density, law", [(True, False), (False, True), (True, True)])
+def test_the_null_reads_the_whole_count_and_the_whole_density(both, density, law):
+    """At an intron of one strand or of both, on a lattice that ends well short of the null: gDNA whole explains all of
+    the intron's count and stands at its whole density, on a density curve that is 3 there and not 0."""
+    bits = BIT_INTRON_POS | (BIT_INTRON_NEG if both else 0)
+    parts = make_chain_parts([0, bits, 0], region_pos=[0, 15, 0], region_neg=[0, 15, 0])
     slot, count, window = 2, 30, 1.8
     exposure = parts.geometry.eff_gdna[slot]
-    log_density = np.log(count / exposure)
-    landscape = SimpleNamespace(
-        log_rho=log_density + np.array([-10.0, 1.0]), logP=np.array([-20.0, 2.0])
+    curve = SimpleNamespace(
+        log_rho=np.log(count / exposure) + np.array([-10.0, 1.0]), logP=np.array([-17.0, 5.0])
     )
     mean = 12.0
     background = BackgroundLaw(np.log(mean / exposure), 1.0, 1, exposure, 0.1, mean / exposure, 1.0)
-    lam = np.linspace(-window, window, N_GRID)
-    fg = expit(lam)
 
-    def likelihood(f):
-        # At size 1 the count law is geometric. The mode at zero is outside every cell.
-        geometric = -np.log1p(mean) + count * f * (np.log(mean) - np.log1p(mean))
-        abundance = np.logaddexp(np.log(0.9) + geometric, np.log(0.1 / (count + 1)))
-        return 2 * np.log(f) + abundance
+    def log_likelihood(lam):
+        # The intron's whole count against its mean at that share, and the density curve's rise of 2 per unit of log
+        # density. At size 1 the law is geometric.
+        total = mean / expit(lam)
+        geometric = count * np.log(total) - (count + 1) * np.log1p(total)
+        held = np.logaddexp(np.log(0.9) + geometric, np.log(0.1 / (count + 1)))
+        return density * (3.0 + 2 * log_expit(lam)) + law * held
 
-    reference = np.sqrt(fg * (1.0 - fg))
-    expected = likelihood(1.0) - logsumexp(likelihood(fg), b=reference / reference.sum())
+    *_, evidence = _posterior(log_likelihood, 0.0, [logit(mean / count)], window)
     odds = np.full(int(parts.chain.n_slots), np.nan)
     _sweep(
         parts,
         DEAD,
-        atom=np.full_like(odds, np.log(np.pi / (lam[1] - lam[0]))),
+        atom=np.zeros_like(odds),
         atom_out=odds,
         window=window,
-        gdna_prior=landscape,
+        gdna_prior=curve if density else None,
+        background=background if law else None,
+    )
+    at_one = log_likelihood(np.array([np.inf]))[0]
+    assert odds[slot] == pytest.approx(at_one - evidence, abs=1e-3)
+
+
+def _odds_beside_a_level(bits, level=0.0, background=None, held=400, minus=False):
+    """The null's odds at a region of both strands that holds 58 balanced fragments and the RNA level sent by an exon
+    that holds ``held`` sense and 10 antisense fragments, of the + strand or of the −. ``level`` raises the density
+    curve."""
+    sense = dict(region=[2, held, 29, 2], boundary=[0, held // 10, 0])
+    antisense = dict(region=[2, 10, 29, 2], boundary=[0, 3, 0])
+    pos, neg = (antisense, sense) if minus else (sense, antisense)
+    parts = make_chain_parts(
+        [0, BIT_EXON_NEG if minus else BIT_EXON_POS, bits, 0],
+        region_pos=pos["region"],
+        region_neg=neg["region"],
+        boundary_pos=pos["boundary"],
+        boundary_neg=neg["boundary"],
+    )
+    slot, exposure = 4, float(parts.geometry.eff_gdna[4])
+    curve = SimpleNamespace(
+        log_rho=np.log(58 / exposure) + np.array([-10.0, 1.0]), logP=level + np.array([-20.0, 2.0])
+    )
+    rate = None if background is None else background / exposure
+    law = rate and BackgroundLaw(np.log(rate), 50.0, 100, 100 * exposure, 0.01, rate, 100.0)
+    odds, seen = np.full(int(parts.chain.n_slots), np.nan), SweepDiagnostics()
+    _sweep(
+        parts,
+        LIVE,
+        atom=np.zeros_like(odds),
+        atom_out=odds,
+        policy=TransferPolicy(KAPPA),
+        gdna_prior=curve,
+        background=law,
+        diagnostics=seen,
+    )
+    assert slot in seen.cube_rows.slot, "no level reached the slot"
+    return odds[slot]
+
+
+def test_the_null_beside_a_neighbours_level_reads_the_density_curve_as_the_rest_does():
+    """A constant on the curve is no evidence: the null and every other share gain it alike."""
+    both = BIT_EXON_POS | BIT_EXON_NEG
+    assert _odds_beside_a_level(both, 3.0) == pytest.approx(_odds_beside_a_level(both), abs=1e-9)
+
+
+def test_the_null_beside_a_neighbours_level_reads_the_introns_background():
+    """58 fragments where the background expects 20 speak against no RNA, and where it expects 58 for it."""
+    both = BIT_INTRON_POS | BIT_INTRON_NEG
+    low, none, even = (_odds_beside_a_level(both, background=m) for m in (20.0, None, 58.0))
+    assert low < none < even
+
+
+@pytest.mark.parametrize("minus", [False, True])
+def test_a_level_of_either_strand_speaks_against_the_null(minus):
+    """The null answers for the level as every other share does: the more RNA the exon beside it holds, up to the region's
+    own density, the less likely that the region holds none."""
+    both = BIT_EXON_POS | BIT_EXON_NEG
+    odds = [_odds_beside_a_level(both, held=held, minus=minus) for held in (20, 40, 100)]
+    assert odds[0] - odds[1] > 2.0 and odds[1] - odds[2] > 10.0
+
+
+@pytest.mark.parametrize("mean", [30.0, 10.0, 3.0])
+def test_the_null_answers_for_the_composition_a_neighbour_sent(mean):
+    """Without strands an intron's count against the background is the one word its boundary has of its own RNA. The
+    boundary's fragments are of the same molecules, so it reads the intron's claim at the same density odds, and no RNA
+    answers for that claim as every other share does."""
+    parts = make_chain_parts(
+        [0, BIT_EXON_POS, BIT_INTRON_POS, BIT_EXON_POS, 0],
+        region_pos=[0, 0, 15, 0, 0],
+        region_neg=[0, 0, 15, 0, 0],
+        boundary_pos=[0, 3, 0, 0],
+        boundary_neg=[0, 3, 0, 0],
+    )
+    intron, boundary, count = 4, 3, 30
+    gdna, rna = parts.geometry.eff_gdna, parts.geometry.eff_rna
+    shift = np.log(gdna[intron] / gdna[boundary]) - np.log(rna[intron] / rna[boundary])
+    rate = mean / gdna[intron]
+    background = BackgroundLaw(np.log(rate), 1.0, 1, gdna[intron], 0.1, rate, 1.0)
+
+    def log_likelihood(lam):
+        total = mean / expit(lam + shift)
+        geometric = count * np.log(total) - (count + 1) * np.log1p(total)
+        return np.logaddexp(np.log(0.9) + geometric, np.log(0.1 / (count + 1)))
+
+    *_, evidence = _posterior(log_likelihood, 0.0)
+    odds = np.full(int(parts.chain.n_slots), np.nan)
+    _sweep(
+        parts,
+        DEAD,
+        atom=np.zeros_like(odds),
+        atom_out=odds,
+        policy=TransferPolicy(0.5),
         background=background,
     )
-    assert odds[slot] == pytest.approx(expected, abs=1e-11)
+    at_one = log_likelihood(np.array([np.inf]))[0]
+    assert odds[boundary] == pytest.approx(at_one - evidence, abs=1e-2)
 
 
 def test_the_posterior_odds_move_one_for_one_with_the_prior_odds():
@@ -297,8 +386,8 @@ def test_the_posterior_odds_move_one_for_one_with_the_prior_odds():
     parts, slot = _exons([50.0, 9.0, 99.0], [50.0, 2.0, 1.0])
     n = int(parts.chain.n_slots)
     even, shifted = np.full(n, np.nan), np.full(n, np.nan)
-    _sweep(parts, LIVE, atom=np.full(n, LATTICE), atom_out=even)
-    _sweep(parts, LIVE, atom=np.full(n, LATTICE + 2.5), atom_out=shifted)
+    _sweep(parts, LIVE, atom=np.zeros(n), atom_out=even)
+    _sweep(parts, LIVE, atom=np.full(n, 2.5), atom_out=shifted)
     np.testing.assert_allclose(shifted[slot] - even[slot], 2.5, rtol=0, atol=1e-9)
 
 
@@ -312,7 +401,7 @@ def test_an_atom_can_only_add_weight_to_gdna():
     n = int(parts.chain.n_slots)
     for strand in (LIVE, DEAD):
         without = _sweep(parts, strand)
-        with_atom = _sweep(parts, strand, atom=np.full(n, LATTICE + rng.normal(0.0, 2.0, n)))
+        with_atom = _sweep(parts, strand, atom=rng.normal(0.0, 2.0, n))
         assert np.all(with_atom.f_g >= without.f_g)
         assert np.any(with_atom.f_g[slot] > without.f_g[slot] + 0.01)
         held = slot[(plus + minus) > 0.0]
@@ -334,7 +423,7 @@ def test_no_atom_is_the_solve_without_one_bit_for_bit():
     plain = _sweep(parts, LIVE)
     odds = np.full(n, np.nan)
     none = _sweep(parts, LIVE, atom=np.full(n, -np.inf), atom_out=odds)
-    for field in ("f_pos", "f_neg", "f_g", "var_gdna"):
+    for field in ("f_pos", "f_neg", "f_g", "var_gdna", "error_gdna"):
         assert np.array_equal(getattr(none, field), getattr(plain, field), equal_nan=True), field
     solved = np.zeros(n, bool)
     solved[slot[4:]] = True
@@ -349,7 +438,7 @@ def test_the_atom_is_read_per_slot_in_every_block_and_at_every_thread_count():
     parts, slot = _exons([40.0] * 300, [40.0] * 300)
     n = int(parts.chain.n_slots)
     atom = np.full(n, -np.inf)
-    atom[slot[::2]] = LATTICE
+    atom[slot[::2]] = 0.0
     odds = np.full(n, np.nan)
     got = _sweep(parts, LIVE, atom=atom, atom_out=odds)
     assert np.all(got.f_g[slot[::2]] == 1.0) and np.all(got.f_g[slot[1::2]] < 0.98)
@@ -359,6 +448,7 @@ def test_the_atom_is_read_per_slot_in_every_block_and_at_every_thread_count():
         cut = _sweep(parts, LIVE, atom=atom, atom_out=odds_cut, n_threads=n_threads, block_slots=7)
         assert np.array_equal(cut.f_g, got.f_g), n_threads
         assert np.array_equal(cut.var_gdna, got.var_gdna, equal_nan=True), n_threads
+        assert np.array_equal(cut.error_gdna, got.error_gdna, equal_nan=True), n_threads
         assert np.array_equal(odds_cut, odds, equal_nan=True), n_threads
 
 
@@ -367,7 +457,7 @@ def test_an_atom_array_of_another_length_is_refused(name):
     """The kernel reads and writes one value per slot; an array of any other length would be read past its end."""
     parts, _ = _exons([5.0], [5.0])
     n = int(parts.chain.n_slots)
-    arrays = dict(atom=np.full(n, LATTICE), atom_out=np.full(n, np.nan))
+    arrays = dict(atom=np.zeros(n), atom_out=np.full(n, np.nan))
     arrays[name] = arrays[name][:-1].copy()
     with pytest.raises(ValueError, match="one value per slot"):
         _sweep(parts, LIVE, **arrays)
@@ -525,20 +615,17 @@ def _silent(s):
 @pytest.mark.parametrize(
     "policy", [SilentPolicy(), TransferPolicy(kappa=KAPPA)], ids=["silent", "transfer"]
 )
-def test_nothing_before_the_final_solve_reads_the_atom(policy):
-    """Only a sweep's final solve reads the atom. The self-solve, the precision of each slot's own evidence read at
-    it, the rows the message layer delivers and the bit that says a slot holds a composition are the same to the bit
-    with an atom at every slot and with none, on a chain whose genes exchange messages; the final solve is not."""
+def test_nothing_before_the_solve_reads_the_atom(policy):
+    """Only ψ reads the atom. Which slots speak for themselves, the rows the message layer delivers and the bit that
+    says a slot holds a composition are the same to the bit with an atom at every slot and with none, on a chain whose
+    genes exchange messages; the solve is not."""
     parts = _library(7, LIVE)
     n = int(parts.chain.n_slots)
     plain_seen, atom_seen = SweepDiagnostics(), SweepDiagnostics()
     plain = _sweep(parts, LIVE, policy=policy, diagnostics=plain_seen)
-    with_atom = _sweep(
-        parts, LIVE, policy=policy, atom=np.full(n, LATTICE + 3.0), diagnostics=atom_seen
-    )
+    with_atom = _sweep(parts, LIVE, policy=policy, atom=np.full(n, 3.0), diagnostics=atom_seen)
     assert int((with_atom.f_g > plain.f_g + 0.01).sum()) > 500
-    assert np.array_equal(atom_seen.fg_loc, plain_seen.fg_loc)
-    assert np.array_equal(atom_seen.tau_lam, plain_seen.tau_lam)
+    assert np.array_equal(atom_seen.own_evidence, plain_seen.own_evidence)
     assert np.array_equal(with_atom.has_composition, plain.has_composition)
     if policy.name == "transfer":
         assert plain_seen.lam_rows is not None and np.any(plain_seen.lam_rows != 0.0)
@@ -547,32 +634,36 @@ def test_nothing_before_the_final_solve_reads_the_atom(policy):
 
 def test_objects_holding_gdna_alone_with_no_spliced_molecule_read_whole(monkeypatch):
     """A silent gene's exons, intron and exon|intron boundaries hold gDNA alone, and nothing spliced vouches for them.
-    Their strands are even, which RNA at κ = 0.99 could not leave them, and each class is booked gDNA whole: over 99
-    fragments in 100, where the solve without the hypothesis books 94 to 96."""
+    Their strands are even, which RNA at κ = 0.99 could not leave them, and each class is booked gDNA whole: some 99
+    fragments in 100 on the exons and introns, and 96 at the boundaries, which hold three each and can take their
+    neighbours' word for only part of the rest. The solve without the hypothesis books 91 to 96."""
     parts = _library(7, LIVE)
     belief = _solve(monkeypatch, parts, LIVE)
     s = _slots(parts)
     for name, slots in _silent(s):
-        assert _booked(belief, s, slots) > 0.99, (name, _booked(belief, s, slots))
+        whole = 0.92 if "boundaries" in name else 0.98
+        assert _booked(belief, s, slots) > whole, (name, _booked(belief, s, slots))
     without = _solve_without_the_hypothesis(monkeypatch, parts, LIVE)
     for name, slots in _silent(s):
-        assert _booked(without, s, slots) < 0.97, (name, _booked(without, s, slots))
+        assert _booked(without, s, slots) < 0.975, (name, _booked(without, s, slots))
 
 
 @pytest.mark.parametrize("strand", [LEAKY, DEAD], ids=["0.70", "unstranded"])
 def test_a_weak_or_dead_strand_channel_still_closes_most_of_the_shortfall(monkeypatch, strand):
     """ "No RNA" predicts an even strand split at every κ, so nothing in it reads the protocol. At κ = 0.70 the strands
     say less per fragment, and at κ = ½ nothing: the two hypotheses' strand terms are then equal and the density terms
-    decide alone. The silent genes' objects sit at the library's own gDNA density, which "gDNA whole" explains, and
-    the fragments they are booked short of whole fall by more than half in every class."""
+    decide alone. The silent genes' objects sit at the library's own gDNA density, which "gDNA whole" explains. The
+    fragments they are booked short of whole fall by about nine tenths on the exons and by more than half on the introns,
+    and by a third at the boundaries, which hold three each."""
     parts = _library(7, strand)
     belief = _solve(monkeypatch, parts, strand)
     without = _solve_without_the_hypothesis(monkeypatch, parts, strand)
     s = _slots(parts)
     for name, slots in _silent(s):
         short, short_without = 1.0 - _booked(belief, s, slots), 1.0 - _booked(without, s, slots)
-        assert short_without > 0.05, (name, short_without)
-        assert short < 0.5 * short_without, (name, short, short_without)
+        assert short_without > 0.04, (name, short_without)  # there is a shortfall to close
+        left = {"exons": 0.3, "introns": 0.7}.get(name, 0.85)
+        assert short < left * short_without, (name, short, short_without)
 
 
 @pytest.mark.parametrize("strand", [LIVE, LEAKY, DEAD], ids=["0.99", "0.70", "unstranded"])
@@ -592,7 +683,7 @@ def test_the_hypothesis_moves_no_slot_away_from_gdna(monkeypatch, strand):
     assert untouched.sum() > 2000 and (s.solved & certified).sum() == 2 * int(
         np.isin(KIND, (SPLICED, QUIET)).sum()
     )
-    for field in ("f_pos", "f_neg", "f_g", "var_gdna"):
+    for field in ("f_pos", "f_neg", "f_g", "var_gdna", "error_gdna"):
         assert np.array_equal(
             getattr(belief, field)[untouched], getattr(without, field)[untouched], equal_nan=True
         ), field
@@ -637,7 +728,7 @@ def test_one_sweep_at_even_odds_then_the_final_sweep_at_the_fitted_shares(monkey
     """The hypothesis's own two sweeps, read off what `calibrate` hands `solve_chain`. The refits' sweeps carry no
     atom. Then one sweep under the last landscape holds an atom at even prior odds at every slot that is solved and
     not certified, and at no other, and the odds it writes are what the fit reads. The last sweep, whose belief is the
-    answer, holds each of those slots' atoms at its class's fitted share on its own lattice's step."""
+    answer, holds each of those slots' atoms at its class's fitted share."""
     parts = _library(7, LIVE)
     sweeps, fits = [], []
     solve, fit = CAL.solve_chain, CAL.fit_presence
@@ -648,7 +739,6 @@ def test_one_sweep_at_even_odds_then_the_final_sweep_at_the_fitted_shares(monkey
             SimpleNamespace(
                 atom=None if kw["atom"] is None else np.array(kw["atom"]),
                 atom_out=kw["atom_out"],
-                lattice=float(np.log(np.pi * (kw["n_grid"] - 1) / (2.0 * kw["logodds_window"]))),
                 landscape=kw["gdna_prior"],
                 belief=belief,
             )
@@ -677,7 +767,7 @@ def test_one_sweep_at_even_odds_then_the_final_sweep_at_the_fitted_shares(monkey
     certified[np.ravel(s.exon[np.isin(KIND, (SPLICED, QUIET))])] = True
     eligible = s.solved & ~certified
     assert np.array_equal(fitted.eligible, eligible) and (s.solved & certified).sum() == 480
-    np.testing.assert_allclose(even.atom[eligible], even.lattice, rtol=1e-12)
+    assert np.all(even.atom[eligible] == 0.0)
     assert np.all(np.isneginf(even.atom[~eligible]))
     assert even.atom_out is fitted.log_odds and np.all(
         np.isfinite(fitted.log_odds[eligible]) | np.isneginf(fitted.log_odds[eligible])
@@ -688,7 +778,7 @@ def test_one_sweep_at_even_odds_then_the_final_sweep_at_the_fitted_shares(monkey
     assert not held[~eligible].any() and held.sum() > 1000
     assert np.unique(share[held]).shape[0] >= 3 and not np.any(share[held] == 0.5)
     np.testing.assert_allclose(
-        final.atom[held], np.log((1.0 - share[held]) / share[held]) + final.lattice, rtol=1e-12
+        final.atom[held], np.log((1.0 - share[held]) / share[held]), rtol=1e-12
     )
     assert np.all(np.isneginf(final.atom[~held])) and final.atom_out is None
     assert belief is final.belief

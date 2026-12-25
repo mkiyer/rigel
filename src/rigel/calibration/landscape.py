@@ -6,9 +6,9 @@ re-solve. Layer 5.
 The estimator is component-agnostic arithmetic on ``(count, mass, eff)``; which objects train it and what an anchor
 means are the caller's. A component's density is typically a sharp mass plus a broad bump decades away (for gDNA, the
 depleted level with capture lifting covered regions above it), so the estimator must resolve a spike and a wide bump
-on one axis. Two rules follow: above the location floor (``CONSTANTS.landscape.located_var``) precision is a
-continuous weight, never an admission threshold (:func:`_reliability`); and resolution is a population quantity, not
-a measurement one (:func:`knn_widths`). Its constants are ``CONSTANTS.landscape``.
+on one axis. Two rules follow: among the objects that have a location (``CONSTANTS.landscape.located_var``) precision
+is a continuous weight, never an admission threshold (:func:`_reliability`); and resolution is a population quantity,
+not a measurement one (:func:`knn_widths`). Its constants are ``CONSTANTS.landscape``.
 """
 
 from __future__ import annotations
@@ -44,8 +44,6 @@ class DensityLandscape:
     #: the population's own rendered density on the same grid, without the pseudo-region of ignorance
     #: (:func:`fit_landscape`); ``-inf`` where no kernel puts mass. ψ reads ``logP``.
     logP_free: np.ndarray
-    #: optional stratified captured-exon gDNA arm (fitted only when a bimodal captured gDNA regime is verified)
-    exon_arm: "DensityLandscape | None" = None
 
     def required_logodds_window(self, mass, eff) -> float:
         """The λ bracket this prior's own support demands, derived with no constant.
@@ -59,8 +57,8 @@ class DensityLandscape:
         log-dynamic range ``max_i log(M_i/E_i) − log ρ_floor``. A slot with ``f_i ≥ 1`` imposes nothing (``L_i ≤ 0``).
 
         The caller must take ``max(configured L, this)``: the configured bracket keeps the Beta(½,½) reference proper,
-        and this is the fitted prior's additional demand. It is not an accuracy knob: it makes the answer independent
-        of ``L``, so widening past it must change nothing.
+        and this is the fitted prior's additional demand. It is not an accuracy knob. Widening past it asks nothing
+        new of the prior, but it moves the lattice's nodes, and with them how finely each delivered row is held.
         """
         m = np.asarray(mass, dtype=np.float64)
         e = np.asarray(eff, dtype=np.float64)
@@ -71,10 +69,7 @@ class DensityLandscape:
         # f_i is a fraction, so clip into (0, 1): at f_i ≥ 1 the slot imposes nothing (L_i ≤ 0), and the lower clip
         # is a float guard, not a floor on the answer.
         f = np.clip(rho_floor * e[live] / m[live], _EPS, 1.0 - _EPS)
-        req = float(max(0.0, np.max(np.log1p(-f) - np.log(f))))
-        if self.exon_arm is not None:
-            req = max(req, self.exon_arm.required_logodds_window(mass, eff))
-        return req
+        return float(max(0.0, np.max(np.log1p(-f) - np.log(f))))
 
 
 def log_rate_grid(mass: np.ndarray, eff: np.ndarray) -> np.ndarray:
@@ -155,7 +150,7 @@ def knn_widths(centres: np.ndarray, grid_step: float) -> np.ndarray:
 
 def _reliability(count: np.ndarray, var: np.ndarray, anchor: np.ndarray) -> np.ndarray:
     """Per-region weight ``w = ref/(v + ref)``: the irreducible share of the log-rate variance against the
-    deconvolution ambiguity ``v = Var(log f_g)``.
+    deconvolution ambiguity ``v``, the belief's ``var_gdna``.
 
     ``ref`` is the region's Poisson counting floor ``1/max(count, 1)`` plus the reference variance
     (``CONSTANTS.landscape.reliability_sd_decades``). A confident region keeps its mass, so a real enriched mode
@@ -163,11 +158,12 @@ def _reliability(count: np.ndarray, var: np.ndarray, anchor: np.ndarray) -> np.n
     structural anchor carries ``w = 1``: its density is 0 for every ``f_g``, so its composition ambiguity is
     irrelevant.
 
-    Above the location floor (``CONSTANTS.landscape.located_var``) precision enters only as this continuous weight,
-    never as an admission threshold or a kernel width. At the floor it is admission: a slot whose log-count is
-    uncertain by more than one nat² has no location, and the caller does not train on it. On unstranded data the
-    weight separates region classes (exons against introns and intergenic) rather than enriched from depleted within
-    one, so it is informative but coarse, as coarse as the reference variance sets.
+    Precision enters only as this continuous weight, never as an admission threshold or a kernel width. Which slots
+    train is the caller's: one whose posterior's middle half is wider than one nat² has no location
+    (``CONSTANTS.landscape.located_var``). ``v`` is the width of the central 95 %, so a slot that most likely holds
+    gDNA and may hold none trains, and counts for little. On unstranded data the weight separates region classes
+    (exons against introns and intergenic) rather than enriched from depleted within one, so it is informative but
+    coarse, as coarse as the reference variance sets.
     """
     v = np.maximum(np.nan_to_num(var, nan=np.inf, posinf=np.inf), 0.0)
     reference_var = (CONSTANTS.landscape.reliability_sd_decades * _LN10) ** 2
@@ -268,7 +264,7 @@ def fit_landscape(
 
     One entry per training region: ``count`` the deconvolved gDNA mass ``f_g·M``, ``mass`` the total unspliced mass
     ``M`` (which bounds the achievable density and so the grid top), ``eff`` the effective length, ``var`` the
-    belief's ``Var(log f_g)``, and ``anchor`` the zero-mass structural regions (:func:`_reliability`). The caller
+    belief's ``var_gdna``, and ``anchor`` the zero-mass structural regions (:func:`_reliability`). The caller
     selects the substrate, since that needs the chain.
 
     ``domain`` is the ``(mass, eff)`` of the population the prior will be read at, when it is wider than the training

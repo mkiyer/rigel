@@ -23,7 +23,6 @@ from .effective_length import (
 )
 from .region_chain import BOUNDARY, REGION, RegionChain
 from .signature import coarse_type_array, rna_active_strands
-from .simplex_logodds import solve_regions_logodds
 
 __all__ = [
     "RegionGeometry",
@@ -235,16 +234,27 @@ class RegionBelief:
     region axis).
 
     The composition ``(f_pos, f_neg, f_g)`` of the slot's unspliced mass, stored as fractions because a boundary
-    has two faces but one composition, and ``var_gdna = Var(log f_g)``, a grid moment over the λ lattice. The
-    variance is in log-fraction space and not bounded by ¼; the delta method gives ``Var(f_g) ≈ f_g²·Var(log f_g)``.
-    It is the precision state: 0 is locked and certain, ``inf`` is no information. The landscape prior reads it as
-    its training weight and location floor (``calibrate._fit_gdna_hyperprior``); no message reads it.
+    has two faces but one composition, and how surely ``log f_g`` is known: 0 is locked and certain, ``inf`` is no
+    information. No message reads either number.
+
+    ``var_gdna`` is the variance of the normal whose central 95 % is as wide as the posterior's, by which a slot counts in
+    the training of the landscape prior (``calibrate._fit_gdna_hyperprior``). It is small only where a slot shows that it
+    holds gDNA at all, so a slot whose strands say little counts for little, whichever way chance made it lean.
+
+    ``error_gdna`` is the standard deviation of the normal whose middle half is as wide as the posterior's. Like the
+    median ``f_g`` it is set by where the posterior's mass lies. By it a slot has a location, without which it does not
+    train the landscape, and the capture reader takes it for what a count can teach (``capture_efficiency``). By the wider
+    part an object with a well-known handful of gDNA fragments, and a small chance of none, would do neither.
+
+    A locked slot that its strands moved is not solved. Both numbers are then the plain variance of its ``log f_g`` over
+    the lock and the departure, and its root (``calibrate._lock_belief``).
     """
 
     f_pos: np.ndarray
     f_neg: np.ndarray
     f_g: np.ndarray
     var_gdna: np.ndarray
+    error_gdna: np.ndarray
     #: Whether the slot holds a composition: its own composition channel, structural certainty, or a composition
     #: row from a neighbour. A level, a ceiling or a cube row is only a bound and does not count, because a
     #: bound-only slot settles where the prior puts it, and training the prior on it would train it on its own
@@ -261,43 +271,12 @@ class RegionBelief:
 def g1_locked(free_pos, free_neg) -> np.ndarray:
     """The G1 class: a structurally pure-gDNA slot, where neither RNA strand is admissible.
 
-    :func:`_type_belief` pins these slots at ``{0,0,1}`` with ``Var(log f_g) = 0``. It applies to regions and
+    :func:`init_beliefs` holds these slots at ``{0,0,1}`` with no error. It applies to regions and
     boundaries alike: an intergenic region and an intergenic|exon boundary are both G1. This is the one definition,
     and every instrument imports it. The predicate says the composition is certain, not that the count is clean: a
     G1 boundary can still sit beside RNA-carrying exons.
     """
     return ~np.asarray(free_pos, bool) & ~np.asarray(free_neg, bool)
-
-
-def _type_belief(free_pos, free_neg, deconv, mass_unspl):
-    """The per-slot composition ``(f_pos, f_neg, f_g, var_gdna)`` from the signature class and the strand-only solve.
-
-    ``free_pos``/``free_neg`` say whether each strand's RNA is admissible; ``deconv`` is the strand-only
-    :class:`RegionDeconv`, with no global prior. The default is all-gDNA ``{0,0,1}``:
-
-    * G1 (neither strand free): a locked gDNA sink, ``{0,0,1}`` at variance 0.
-    * G2 (exactly one strand free, with data): the strand solve alone resolves it, with ``f_active = 1 − f_g``.
-    * G3 (both strands free): unresolvable by strand, so ``{0,0,1}`` at variance ``inf``; the sweep resolves it.
-    """
-    n = free_pos.shape[0]
-    f_pos = np.zeros(n)
-    f_neg = np.zeros(n)
-    f_g = np.ones(n)  # the signature-binary all-gDNA default; the count plays no role in it
-    var_g = np.full(n, np.inf)
-
-    g1 = g1_locked(free_pos, free_neg)
-    g2 = free_pos ^ free_neg
-    g2_active = g2 & (np.asarray(mass_unspl, dtype=np.float64) > 0.0)
-
-    # G2 with data takes the strand-only solve; G3 keeps the default at variance inf
-    fgv = np.asarray(deconv.gdna_frac_var, dtype=np.float64)
-    f_g[g2_active] = np.asarray(deconv.gdna_frac, dtype=np.float64)[g2_active]
-    f_pos[g2_active] = np.asarray(deconv.rna_pos_frac, dtype=np.float64)[g2_active]
-    f_neg[g2_active] = np.asarray(deconv.rna_neg_frac, dtype=np.float64)[g2_active]
-    var_g[g2_active] = fgv[g2_active]
-
-    var_g[g1] = 0.0
-    return f_pos, f_neg, f_g, var_g
 
 
 @dataclass(frozen=True, slots=True)
@@ -380,35 +359,14 @@ def _check_boundary_flags(boundary_flags, n_boundaries: int) -> np.ndarray:
     return flags if flags.size else np.zeros(1, dtype=np.uint16)
 
 
-def init_beliefs(
-    geometry: RegionGeometry,
-    statics: RegionStatics,
-    *,
-    rna_sense_frac: float,
-    n_grid: int,
-    logodds_window: float,
-    n_threads: int = 1,
-) -> RegionBelief:
-    """The initial G1/G2/G3 :class:`RegionBelief` on the chain.
-
-    Only single-strand slots are solved (:mod:`simplex_logodds`, one tilt column): the binomial strand likelihood
-    plus the Jeffreys reference, with no global prior. :func:`_type_belief` then sets the class beliefs: a
-    single-strand slot with no gDNA resolves to ``f_g≈0`` from the strand alone, G1 sinks lock at ``{0,0,1}``, and
-    both-strand slots hold ``{0,0,1}`` at variance ``inf`` for the sweep, so they are masked out of the solve.
-    """
-    st = statics
-    fp, fn = np.asarray(st.free_pos, bool), np.asarray(st.free_neg, bool)
-    single = fp ^ fn
-    count = np.asarray(geometry.unspliced_count, np.float64)
-    deconv = solve_regions_logodds(
-        count[:, 0],
-        count[:, 1],
-        fp & single,
-        fn & single,
-        kappa=float(rna_sense_frac),
-        n_grid=n_grid,
-        L=logodds_window,
-        n_threads=n_threads,
+def init_beliefs(statics: RegionStatics) -> RegionBelief:
+    """What each slot holds before a sweep solves it: all gDNA, ``{0,0,1}``. That is certain, at variance 0, where the
+    annotation admits no RNA (:func:`g1_locked`), and nothing is known at any other slot, at variance ``inf``."""
+    locked = g1_locked(statics.free_pos, statics.free_neg)
+    return RegionBelief(
+        f_pos=np.zeros(locked.size),
+        f_neg=np.zeros(locked.size),
+        f_g=np.ones(locked.size),
+        var_gdna=np.where(locked, 0.0, np.inf),
+        error_gdna=np.where(locked, 0.0, np.inf),
     )
-    f_pos, f_neg, f_g, var_g = _type_belief(fp, fn, deconv, count.sum(axis=1))
-    return RegionBelief(f_pos=f_pos, f_neg=f_neg, f_g=f_g, var_gdna=var_g)

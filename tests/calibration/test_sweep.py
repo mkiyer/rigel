@@ -30,6 +30,7 @@ from rigel.calibration.effective_length import (
 )
 from rigel.calibration.region_geometry import init_beliefs
 
+from _psi_reference import MIDDLE_HALF, central_spread, ends
 from _synthetic import make_chain_parts
 from rigel.calibration.signature import (
     BIT_EXON_NEG,
@@ -50,81 +51,31 @@ def _delta_pmf(length):
     return p
 
 
-def test_init_zero_gdna_introns_via_strand():
-    # A zero-gDNA library. 3 regions: intergenic | intron+ | AMBIG (one ref).
-    # intergenic gDNA = strand-symmetric; intron+ RNA = strongly sense-tilted (κ=0.95); AMBIG = symmetric.
+def test_a_slot_starts_as_all_gdna_and_is_sure_of_it_only_where_no_rna_may_lie():
+    """Before any sweep no count has been read. An intergenic region is gDNA for certain, and so is the boundary of a
+    gene, which no RNA crosses, although nearly all fragments across this one are sense. A region or boundary that may
+    hold RNA of one strand or of both starts at the same all-gDNA composition with an unbounded error."""
     parts = make_chain_parts(
-        [0, BIT_INTRON_POS, BIT_EXON_POS | BIT_EXON_NEG],
-        region_size_bp=[1000.0, 2000.0, 800.0],
-        region_pos=[50.0, 95.0, 50.0],
-        region_neg=[50.0, 5.0, 50.0],
+        [0, BIT_EXON_POS, BIT_INTRON_POS, BIT_EXON_POS | BIT_EXON_NEG],
+        region_size_bp=1000.0,
+        region_pos=[50.0, 80.0, 95.0, 50.0],
+        region_neg=[50.0, 4.0, 5.0, 50.0],
+        boundary_pos=[90.0, 90.0, 40.0],
+        boundary_neg=[5.0, 5.0, 40.0],
     )
-    b = init_beliefs(
-        parts.geometry, parts.statics, rna_sense_frac=0.95, n_grid=60, logodds_window=10.0
-    )
-
-    # the chain is N E N E N, so the regions are at 0, 2, 4; there are no terminal slots.
-    rid = [0, 2, 4]
-    fg = b.f_g[rid]
-    # intergenic: locked gDNA sink {0,0,1}, all precision locked (var 0).
-    assert fg[0] == 1.0
-    assert b.var_gdna[0] == 0.0
-    # intron+ (zero gDNA): the strand tilt alone drives f_g → 0; g finite.
-    assert fg[1] < 0.15
-    assert np.isfinite(b.var_gdna[2])
-    # AMBIG: unresolved by strand → {0,0,1} default at maximal (inf) variance for the sweep to resolve.
-    assert fg[2] == 1.0
-    assert np.isinf(b.var_gdna[4])
-
-
-def test_init_boundary_continuity_gate():
-    # 1 ref, 2 regions (exon+ | intron+) → one boundary between them. A reference with k regions owns k-1 boundaries, so
-    # there is no terminal slot to be a sink.
-    parts = make_chain_parts(
-        [BIT_EXON_POS, BIT_INTRON_POS],
-        region_size_bp=[1000.0, 2000.0],
-        region_pos=[80.0, 40.0],
-        region_neg=[4.0, 30.0],
-        # the crossing: sense-tilted unspliced (κ=0.95 ⇒ +) + a certified-RNA (spliced) floor
-        boundary_pos=[90.0],
-        boundary_neg=[5.0],
-        boundary_spliced=[50.0],
-    )
-    b = init_beliefs(
-        parts.geometry, parts.statics, rna_sense_frac=0.95, n_grid=60, logodds_window=10.0
-    )
-    # slots: N0=0, E0=1, N1=2.
-    # E0 (ex+→in+): +strand continuous (G2+) ⇒ the strand tilt resolves f_g → 0.
-    assert b.f_g[1] < 0.15
-    assert np.isfinite(b.var_gdna[1])
-
-
-def test_init_tss_boundary_is_black_hole():
-    # intergenic | exon+: the internal boundary is a TSS (intergenic↔exon), so continuity blocks RNA and it is a sink,
-    # even though the TSS-crossing fragments are sense-tilted.
-    parts = make_chain_parts(
-        [0, BIT_EXON_POS],
-        region_size_bp=[1000.0, 2000.0],
-        region_pos=[50.0, 80.0],
-        region_neg=[50.0, 4.0],
-        boundary_pos=[90.0],
-        boundary_neg=[5.0],
-    )
-    b = init_beliefs(
-        parts.geometry, parts.statics, rna_sense_frac=0.95, n_grid=60, logodds_window=10.0
-    )
-    # slot 1 is the TSS boundary: a locked gDNA sink despite the sense tilt (all precision locked at 0).
-    assert b.f_g[1] == 1.0 and b.var_gdna[1] == 0.0
+    belief = init_beliefs(parts.statics)
+    assert (belief.f_g == 1.0).all() and not (belief.f_pos + belief.f_neg).any()
+    # region, boundary, region …: the intergenic region and the gene's start come first
+    assert belief.var_gdna.tolist() == belief.error_gdna.tolist() == [0.0, 0.0] + [np.inf] * 5
 
 
 def test_precision_state_count_resolution():
-    """The log-density solver's precision state is ``Var(log f_g)``, the message currency. It reflects evidence: a
-    region with more fragments of the same composition resolves its log-density more sharply, so a lower ``Var(log
-    f_g)`` means a more confident message. (In log space a confident ``f_g→0`` region has wide variance, since a
-    near-zero gDNA density carries little gDNA-density information, so the lattice's linear ``Var(f_g)`` ordering does
-    not carry over.) A region with no fragments reports zero variance.
+    """The log-density solver's precision state is how surely it knows ``log f_g``. It reflects evidence: a region with
+    more fragments of the same composition resolves its log density more sharply. (In log space a confident ``f_g→0``
+    region has a wide error, since a near-zero gDNA density carries little gDNA-density information, so the ordering of
+    the errors of ``f_g`` itself does not carry over.) A region with no fragments reports none.
     """
-    from rigel.calibration.simplex_logodds import solve_regions_logodds
+    from _psi_reference import psi_solve
 
     kappa = 0.99
     # Same single-strand + composition at two evidence levels: region 1 has 20× the counts of region 0.
@@ -132,7 +83,7 @@ def test_precision_state_count_resolution():
     u_neg = np.array([20.0, 400.0])
     allow_pos = np.array([True, True])
     allow_neg = np.array([False, False])  # both single-strand
-    d = solve_regions_logodds(
+    d = psi_solve(
         u_pos,
         u_neg,
         allow_pos,
@@ -141,17 +92,17 @@ def test_precision_state_count_resolution():
         n_grid=60,
         L=10.0,
     )
-    assert d.gdna_frac_var is not None
     # p̂=0.5 at κ=0.99 makes the fragments look unstranded, so the mean channel points at the gDNA mode f_g=1. The count
-    # enters as precision, so the higher-count region resolves nearer the mode with a lower Var(log f_g) rather than
-    # being pinned independently of the count.
+    # enters as precision, so the higher-count region resolves nearer the mode with a lower error rather than being
+    # pinned independently of the count.
     assert d.gdna_frac[0] > 0.85 and d.gdna_frac[1] > 0.85  # both gDNA-dominant
     assert d.gdna_frac[1] >= d.gdna_frac[0]  # more count ⇒ nearer the mode
-    assert d.gdna_frac_var[1] < d.gdna_frac_var[0]  # more fragments ⇒ sharper
-    # the variance is present, finite and non-negative for active regions.
-    assert np.all(np.isfinite(d.gdna_frac_var)) and np.all(d.gdna_frac_var >= 0.0)
-    # a no-fragment region is inactive, so its variance is zero.
-    d0 = solve_regions_logodds(
+    for width in (d.gdna_frac_var, d.gdna_frac_error):
+        assert width[1] < width[0]  # more fragments ⇒ sharper
+        # present, finite and non-negative for active regions
+        assert np.all(np.isfinite(width)) and np.all(width >= 0.0)
+    # a no-fragment region is inactive, so its error is zero.
+    d0 = psi_solve(
         np.array([0.0]),
         np.array([0.0]),
         np.array([True]),
@@ -160,7 +111,7 @@ def test_precision_state_count_resolution():
         n_grid=60,
         L=10.0,
     )
-    assert d0.gdna_frac_var[0] == 0.0
+    assert d0.gdna_frac_var[0] == d0.gdna_frac_error[0] == 0.0
 
 
 def _factor1_uniform_rho():
@@ -185,9 +136,7 @@ def _factor1_uniform_rho():
         gdna_fl=gdna_fl,
         rna_fl=rna_fl,
     )
-    belief = init_beliefs(
-        parts.geometry, parts.statics, rna_sense_frac=0.7, n_grid=40, logodds_window=10.0
-    )
+    belief = init_beliefs(parts.statics)
     final = region_sweep(
         parts.chain,
         parts.statics,
@@ -253,7 +202,7 @@ def test_a_zero_gdna_chain_reads_rna_at_every_strand_decisive_slot():
         parts.geometry,
         parts.region_arrays,
     )
-    belief = init_beliefs(geom, st, rna_sense_frac=0.95, n_grid=40, logodds_window=10.0)
+    belief = init_beliefs(st)
     assert belief.f_g[2] == 1.0  # AMBIG starts all-gDNA
     final = region_sweep(
         chain,
@@ -382,9 +331,7 @@ def _mature_exon_chain(*, spliced: bool, rho_g=0.5, rho_m=1.0, kappa=0.95, spl_s
         gdna_fl=gdna_fl,
         rna_fl=rna_fl,
     )
-    belief = init_beliefs(
-        parts.geometry, parts.statics, rna_sense_frac=kappa, n_grid=60, logodds_window=10.0
-    )
+    belief = init_beliefs(parts.statics)
     return parts.chain, parts.statics, parts.geometry, belief, parts.region_arrays
 
 
@@ -448,11 +395,13 @@ def test_deep_exon_uses_the_delivered_message_between_nodes(dna_rate):
     )
     w = np.exp(logw - logw.max())
     cdf = cumulative_trapezoid(w, lam, initial=0.0)
-    median = expit(np.interp(0.5 * cdf[-1], cdf, lam))
-    mean = np.average(np.log(fg), weights=w)
-    var = np.average((np.log(fg) - mean) ** 2, weights=w)
-    assert fit.f_g[k] * n == pytest.approx(median * n, abs=2.0)
-    assert fit.var_gdna[k] == pytest.approx(var, rel=0.01)
+    lower, median, upper = expit(
+        np.interp(np.r_[ends(MIDDLE_HALF), 0.5][[0, 2, 1]] * cdf[-1], cdf, lam)
+    )
+    error = central_spread(np.log(lower), np.log(upper), MIDDLE_HALF)
+    # the lattice's own error is small beside what the data leave open
+    assert fit.f_g[k] == pytest.approx(median, abs=0.02 * median * error)
+    assert fit.error_gdna[k] == pytest.approx(error, rel=0.01)
 
 
 def test_mature_no_nascent_hallucination_in_introns():
@@ -494,8 +443,8 @@ def test_sweep_finite_over_extreme_configs():
                     v = np.asarray(getattr(final, nm))
                     assert np.all(np.isfinite(v)), (cfg, nm, v)
                     assert np.all(v >= -1e-9) and np.all(v <= 1.0 + 1e-9), (cfg, nm, v)
-                v = np.asarray(final.var_gdna)
-                assert not np.any(np.isnan(v)) and np.all(v >= -1e-12), (cfg, v)  # ∞ ok, nan not
+                for v in (final.var_gdna, final.error_gdna):
+                    assert not np.any(np.isnan(v)) and np.all(v >= 0.0), (cfg, v)  # ∞ ok, nan not
 
 
 def test_region_sweep_deterministic():
@@ -504,7 +453,7 @@ def test_region_sweep_deterministic():
     sensitive to ordering nondeterminism."""
     a, capa = _sweep(_mature_exon_chain(spliced=True, kappa=0.5), kappa=0.5)
     b, capb = _sweep(_mature_exon_chain(spliced=True, kappa=0.5), kappa=0.5)
-    for nm in ("f_g", "f_pos", "f_neg", "var_gdna"):
+    for nm in ("f_g", "f_pos", "f_neg", "var_gdna", "error_gdna"):
         x, y = np.asarray(getattr(a, nm)), np.asarray(getattr(b, nm))
         assert np.array_equal(x, y, equal_nan=True), (nm, x, y)  # bit-identical, not just close
 
@@ -547,7 +496,7 @@ def _solve_in_chunks(args, kw, edges):
     arithmetic with only the row tiling changed."""
     from _psi_reference import psi_solve
 
-    fields = ("gdna_frac", "rna_pos_frac", "rna_neg_frac", "gdna_frac_var")
+    fields = ("gdna_frac", "rna_pos_frac", "rna_neg_frac", "gdna_frac_var", "gdna_frac_error")
     m = args[0].shape[0]
     out = {f: np.zeros(m) for f in fields}
     for a, b in edges:
@@ -587,28 +536,6 @@ def test_the_psi_solve_is_chunk_exact_so_a_block_split_moves_no_number():
     # both paths solved, with a fitted arm
     assert (args[2] ^ args[3]).any() and (args[2] & args[3]).any()
     assert kw["gdna_prior"] is not None and kw["gdna_support"] is not None
-
-
-def test_the_psi_solve_is_thread_exact_so_the_thread_count_moves_no_number():
-    """ψ's slots are pulled one at a time by a pool of threads, each solved by the same arithmetic on its own scratch
-    and written to its own four outputs, so the answer at 2, 3 and every-core threads is the serial answer to the bit on
-    every field of both paths; the thread budget is a resource, not a tunable. Threads sharing scratch, or a slot
-    skipped or doubled, would fail here.
-    """
-    from _psi_reference import psi_solve
-
-    m, args, kw = _chunk_substrate()
-    serial = psi_solve(*args, **kw, n_threads=1)
-    for n_threads in (2, 3, 0):
-        got = psi_solve(*args, **kw, n_threads=n_threads)
-        for f in ("gdna_frac", "rna_pos_frac", "rna_neg_frac", "gdna_frac_var"):
-            a, b = np.asarray(getattr(got, f)), np.asarray(getattr(serial, f))
-            assert np.array_equal(a, b), (
-                f"{n_threads} threads: {f} moved at {int((a != b).sum())} of {m} slots — the solve is not thread-exact"
-            )
-    assert m >= 3 and (args[2] & args[3]).any(), (
-        "the substrate must carry AMBIG slots and more slots than threads"
-    )
 
 
 def test_the_thread_budget_is_a_non_negative_count_and_the_cli_fans_it_out():

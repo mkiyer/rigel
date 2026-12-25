@@ -29,7 +29,6 @@ import os
 import stat
 from contextlib import ExitStack
 from dataclasses import dataclass, field
-from functools import cached_property
 from pathlib import Path
 from typing import Iterator
 
@@ -473,61 +472,6 @@ def _linked_components(points: list[tuple[int, int]], tolerance: int) -> list[in
             if abs(points[j][1] - points[i][1]) <= tolerance:
                 parent[find(i)] = find(j)
     return [find(i) for i in range(len(points))]
-
-
-def _end_groups(
-    transcripts: pd.DataFrame,
-    offsets: np.ndarray,
-    starts: np.ndarray,
-    ends: np.ndarray,
-    tolerance: int,
-) -> np.ndarray:
-    """Label annotated components of nearby endpoints and identical intron chains.
-
-    Return a representative t_index per member, -1 outside groups. The ID of
-    the representative is independent of index order. No geometry is changed.
-    """
-    result = np.full(len(transcripts), -1, dtype=np.int32)
-    selected = np.flatnonzero(~transcripts["is_synthetic"].to_numpy(dtype=bool))
-    if selected.size < 2:
-        return result
-    if np.any(offsets[selected] >= offsets[selected + 1]):
-        raise IndexLoadError("Cannot group transcript ends without annotated exons")
-
-    # A gap larger than the tolerance splits the start-sorted sweep.
-    # Materialize intron chains only for nearby runs on the same strand.
-    ref, _ = pd.factorize(transcripts["ref"])
-    strand = transcripts["strand"].to_numpy()
-    start = transcripts["start"].to_numpy(dtype=np.int64)
-    end = transcripts["end"].to_numpy(dtype=np.int64)
-    names = transcripts["t_id"].to_numpy()
-    order = selected[np.lexsort((start[selected], strand[selected], ref[selected]))]
-    left, right = order[:-1], order[1:]
-    boundary = (
-        (ref[left] != ref[right])
-        | (strand[left] != strand[right])
-        | (start[right] - start[left] > tolerance)
-    )
-    bounds = np.r_[0, np.flatnonzero(boundary) + 1, len(order)]
-    for run in np.flatnonzero(np.diff(bounds) > 1):
-        chains = collections.defaultdict(list)
-        for i in order[bounds[run] : bounds[run + 1]]:
-            a, b = int(offsets[i]), int(offsets[i + 1])
-            # Exons are stored in reference order on either strand. A
-            # single exon has two empty slices, hence an empty chain.
-            chain = ends[a : b - 1].tobytes(), starts[a + 1 : b].tobytes()
-            chains[chain].append(i)
-        for indices in chains.values():
-            if len(indices) < 2:
-                continue
-            labels = _linked_components([(start[i], end[i]) for i in indices], tolerance)
-            members = collections.defaultdict(list)
-            for label, i in zip(labels, indices, strict=True):
-                members[label].append(i)
-            for group in members.values():
-                if len(group) > 1:
-                    result[group] = min(group, key=names.__getitem__)
-    return result
 
 
 def _entity_labels(points: list[tuple[int, int]], tolerance: int) -> list[int]:
@@ -1084,6 +1028,9 @@ def _unchanged(
 class _BuildSnapshot:
     sources: dict[str, os.stat_result]
     manifest: os.stat_result | None
+    #: The permissions a new manifest may have: the earlier one's, or the narrowest of the tables an interrupted
+    #: rebuild left behind; ``None`` in a directory that holds no index.
+    manifest_mode: int | None = None
     dir_entries: dict[str, tuple[tuple[str, os.stat_result], ...]] = field(default_factory=dict)
 
     def record(self, inputs: dict[str, Path], output_dir: Path) -> dict[str, dict]:
@@ -1122,10 +1069,6 @@ class _BuildSnapshot:
             if not unchanged:
                 raise ValueError(f"{key} input changed during index construction")
 
-    @property
-    def manifest_mode(self) -> int | None:
-        return stat.S_IMODE(self.manifest.st_mode) if self.manifest is not None else None
-
 
 def _inspect_build(output_dir: Path, inputs: dict[str, Path]) -> _BuildSnapshot:
     """Validate every destination and capture the versions of inputs and any earlier index."""
@@ -1143,7 +1086,7 @@ def _inspect_build(output_dir: Path, inputs: dict[str, Path]) -> _BuildSnapshot:
                 )
             dir_entries[key] = _directory_stat_manifest(inputs[key])
 
-    manifest = None
+    manifest = manifest_mode = None
     for name in (LOCK, *_INDEX_PRODUCTS):
         path = output_dir / name
         try:
@@ -1157,7 +1100,12 @@ def _inspect_build(output_dir: Path, inputs: dict[str, Path]) -> _BuildSnapshot:
                 raise ValueError(f"Index entry {path} collides with {key} input {inputs[key]}")
         if name == MANIFEST_JSON:
             manifest = entry
-    return _BuildSnapshot(sources, manifest, dir_entries)
+        elif name != LOCK:
+            mode = stat.S_IMODE(entry.st_mode)
+            manifest_mode = mode if manifest_mode is None else manifest_mode & mode
+    if manifest is not None:
+        manifest_mode = stat.S_IMODE(manifest.st_mode)
+    return _BuildSnapshot(sources, manifest, manifest_mode, dir_entries)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1539,19 +1487,6 @@ class TranscriptIndex:
     def num_annotated_genes(self) -> int:
         """Number of real (non-synthetic) gene rows in ``g_df``."""
         return int((~self.g_df["is_synthetic"].to_numpy()).sum())
-
-    @cached_property
-    def end_groups(self) -> np.ndarray:
-        """Representative indices for the optional near-end transcript report.
-
-        The geometry comes entirely from the loaded index. Singletons and
-        synthetic spans have no group. Keep this off the default quant path.
-        """
-        tolerance = self.manifest["build_flags"]["end_tolerance"]
-        offsets, starts, ends, _ = self.build_exon_csr()
-        groups = _end_groups(self.t_df, offsets, starts, ends, tolerance)
-        groups.flags.writeable = False
-        return groups
 
     @property
     def partition_hash(self) -> str:

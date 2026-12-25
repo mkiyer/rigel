@@ -1,8 +1,9 @@
 """The report pipeline in one function, :func:`build_report`: load the substrate (:mod:`.substrate`), build the
 view model (:mod:`.model`) and the chart specs (:mod:`.specs`), and write one HTML file (:mod:`.html`).
 
-The output directory must be one this version of ``rigel quant`` wrote (:func:`~.substrate.load_substrate` refuses
-any other). Without ``vl-convert-python`` every chart is omitted, with a warning naming the extra to install.
+The output directory must be a ``rigel quant`` run of this version's summary schema
+(:func:`~.substrate.load_substrate` refuses any other). Without ``vl-convert-python`` every chart is omitted, with a
+warning naming the extra to install.
 """
 
 from __future__ import annotations

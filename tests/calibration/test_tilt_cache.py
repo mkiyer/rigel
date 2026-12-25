@@ -3,8 +3,9 @@ later one is the integral it replaces, to the bit.
 
 A row's integral reads the slot's counts, κ, the lattice and the slot's delivered RNA level row, and none of what the
 refits change (the gDNA arm, the composition and intron rows, the no-RNA atom) or of the incoming belief. The cache keeps
-each slot's inputs and reads a row back only where they are the kept ones bit for bit. Each gate runs one captured sweep
-through the shipped policy with and without a cache, and the last runs the whole calibration both ways.
+each slot's inputs and reads a row back only where they are the kept ones bit for bit. One gate moves a single slot's
+inputs one at a time. The others run one captured sweep through the shipped policy with and without a cache, and the last
+runs the whole calibration both ways.
 
 The substrate is the prior toy's contaminated library with one antisense gene laid over the first gene's exons, so that
 slots admit both strands and receive delivered rows: only there does the final solve integrate a tilt row. The shared
@@ -18,6 +19,7 @@ from dataclasses import fields, replace
 
 import numpy as np
 import pytest
+from _psi_reference import cube_rows_of, psi_solve
 
 from rigel.calibration import sweep as SW
 from rigel.native import TiltCache
@@ -27,7 +29,7 @@ from rigel.sim import GDNAConfig, ReadSimConfig, Scenario
 def _six(belief):
     return {
         f: np.asarray(getattr(belief, f))
-        for f in ("f_g", "f_pos", "f_neg", "var_gdna", "has_composition")
+        for f in ("f_g", "f_pos", "f_neg", "var_gdna", "error_gdna", "has_composition")
     }
 
 
@@ -104,6 +106,7 @@ def antisense(tmp_path_factory):
 
 
 def _run(si, *, args=None, **over):
+    """One sweep of the captured inputs."""
     from rigel.calibration.messages.transfer import TransferPolicy
 
     kw = dict(si["kw"])
@@ -160,23 +163,32 @@ def test_a_moved_belief_reads_its_rows_back(antisense):
     _same(got, plain, "from the moved belief")
 
 
-def test_a_slot_whose_inputs_move_integrates_again(antisense):
-    """One more fragment on the + strand of every slot that holds any moves every such slot's counts (and the messages
-    built on them), so a sweep on them reads nothing back; its belief is the uncached sweep's on those counts, not the
-    kept one's."""
-    chain, statics, geometry, belief, region_arrays = antisense["args"]
-    counts = np.array(geometry.unspliced_count, dtype=np.float64)
-    counts[counts.sum(axis=1) > 0.0, 0] += 1.0
-    args = (chain, statics, replace(geometry, unspliced_count=counts), belief, region_arrays)
-    plain = _run(antisense, args=args)
+#: One slot of both strands with a level delivered on each, as the single-slot solve takes it.
+_SLOT = dict(
+    plus=400.0, minus=150.0, kappa=0.95, pos=0.5, neg=-0.5, total=550.0, opportunity=300.0, rho_ref=0.5
+)  # fmt: skip
+
+
+def _one_slot(tilt_cache=None, **moved):
+    """The slot's solution. ``pos`` and ``neg`` are where each strand's lower limit begins to bite."""
+    s = _SLOT | moved
+    u = np.linspace(-6.0, 6.0, 121)
+    pos, neg = (-30.0 * np.minimum(u - s[strand], 0.0) ** 2 for strand in ("pos", "neg"))
+    rows = cube_rows_of({0: (pos, neg, s["total"], s["opportunity"], s["rho_ref"])}, u)
+    kw = dict(kappa=s["kappa"], n_grid=u.size, L=6.0, cube_rows=rows, tilt_cache=tilt_cache)
+    return np.array(psi_solve([s["plus"]], [s["minus"]], [True], [True], **kw))
+
+
+@pytest.mark.parametrize("name", _SLOT)
+def test_a_slot_whose_input_moves_integrates_again(name):
+    """A row is read back only where every input its integral reads is the kept one: with any one of them moved, and
+    nothing else, the solution is the uncached one on the moved input, not the kept one."""
+    moved = {name: _SLOT[name] * 0.9}
     cache = TiltCache()
-    _run(antisense, tilt_cache=cache)
-    got = _run(antisense, args=args, tilt_cache=cache)
-    assert cache.rows_reused == 0 and cache.rows_computed > 0
-    _same(got, plain, "on the moved counts")
-    assert any(not np.array_equal(got[f], _run(antisense)[f], equal_nan=True) for f in got), (
-        "the counts moved nothing"
-    )
+    kept, plain = _one_slot(cache), _one_slot(**moved)
+    assert cache.rows_computed > 0
+    assert np.array_equal(_one_slot(cache, **moved), plain)
+    assert not np.array_equal(plain, kept), "the moved input moved nothing"
 
 
 def test_another_lattice_empties_the_cache(antisense):

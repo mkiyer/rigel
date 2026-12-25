@@ -43,8 +43,7 @@ end at about the same coordinates do not multiply nascent states.
 - gDNA/RNA calibration that solves each genomic region's unspliced mass into sense RNA, antisense RNA and gDNA, with a gDNA-density prior fitted from the library itself
 - Calibrated per-locus gDNA priors feeding the EM
 - MAP-EM and variational Bayes EM (VBEM, default) with safeguarded SQUAREM acceleration
-- Experimental `map-newton` and `map-sparse` modes with per-locus objective bounds
-- Optional reports for identical spliced sequences and transcripts with nearly matching ends
+- Optional report for identical spliced sequences
 - Post-EM assignment: `sample` (default: whole counts, each fragment to one transcript or gDNA) or `fractional` (posterior weights)
 - Parallel BAM scanning, calibration, and locus EM controlled through one `--threads` setting
 - Feather and TSV outputs plus optional annotated BAM output with per-fragment assignment tags
@@ -54,7 +53,7 @@ end at about the same coordinates do not multiply nascent states.
 ## Installation
 
 Package managers install released versions. The [development manual](docs/MANUAL.md#upgrade-and-migration)
-describes changes under evaluation, including experimental estimators. Check `rigel --version`
+describes changes under evaluation. Check `rigel --version`
 and `rigel quant --help` in the environment you use.
 
 ### Bioconda

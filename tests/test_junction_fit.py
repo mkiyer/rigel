@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from scipy.stats import betabinom, binom
 
-from rigel.calibration.strand_balance import fit_strand_balance, strand_discriminability
+from rigel.calibration.strand_balance import fit_strand_balance, strand_is_live
 from rigel.config import CONSTANTS
 from rigel.junction_fit import (
     _class_shares,
@@ -21,7 +22,6 @@ from rigel.junction_fit import (
     fit_junction_strand,
     genuine_mixture,
     genuine_sense_fraction,
-    junction_classes,
 )
 from rigel.quant_writer import strand_fit_summary
 from rigel.strand_model import SJStrandTable, StrandModel, StrandModels
@@ -70,10 +70,10 @@ class TestOneDeepReversedJunction:
         assert model.p_r1_sense == pytest.approx(expect, abs=1e-3)
         assert balance.live is True
         assert balance.rna_sense_frac == pytest.approx(expect, abs=1e-3)
-        assert strand_discriminability(balance.rna_sense_frac, balance.n_observations) > 0.0
+        assert strand_is_live(balance.rna_sense_frac, balance.n_observations)
         assert genuine_sense_fraction(table.n_sense, table.depth) == pytest.approx(expect, abs=1e-3)
 
-        classes = junction_classes(table.n_sense, table.depth)
+        classes = fit_junction_strand(table.n_sense, table.depth)
         assert classes.kappa == pytest.approx(expect, abs=1e-3)
         assert classes.by_junction is not None
         assert classes.by_fragment is not None
@@ -125,7 +125,7 @@ class TestMostlyUninformativeAndShallowJunctions:
         assert balance.rna_sense_frac == pytest.approx(expect, abs=0.01)
         assert genuine_sense_fraction(table.n_sense, table.depth) == pytest.approx(expect, abs=0.01)
 
-        classes = junction_classes(table.n_sense, table.depth)
+        classes = fit_junction_strand(table.n_sense, table.depth)
         assert classes.by_junction is not None
         assert classes.by_fragment is not None
         assert classes.by_junction[0] > classes.by_junction[2] > 0.0
@@ -144,6 +144,9 @@ class TestMostlyUninformativeAndShallowJunctions:
         balance = fit_strand_balance(StrandModels(exonic_spliced=model))
 
         assert fit.live is False
+        assert (
+            model.genuine_n_same == 0.5 * model.n_observations
+        )  # what the scorer and the drain read, to the bit
         assert model.p_r1_sense == 0.5
         assert balance.live is False
 
@@ -158,6 +161,36 @@ class TestMostlyUninformativeAndShallowJunctions:
         assert fit.by_junction is None
         assert balance.live is False
         assert model.p_r1_sense == pytest.approx(0.5, abs=0.02)
+
+    @pytest.mark.parametrize("sense", [0.498, 0.505, 0.6])
+    def test_a_slight_lean_is_not_read_as_a_few_strong_junctions_among_artifacts(self, sense):
+        """Every junction is genuine and leans alike. Their scatter also fits many artifacts at one half beside a few
+        junctions that lean far, and that reading overstated a lean of two in a thousand up to eight times."""
+        rng = np.random.default_rng(7)
+        depth = np.minimum(rng.lognormal(4.0, 1.8, 8_000).astype(int) + 1, 50_000)
+        for _ in range(20):
+            n_sense = rng.binomial(depth, sense)
+            fit = fit_junction_strand(n_sense, depth)
+            pooled = (n_sense.sum() + 1.0) / (depth.sum() + 2.0)
+            assert fit.kappa == (pytest.approx(pooled, rel=1e-12) if fit.live else 0.5)
+            assert fit.by_junction is None and fit.by_fragment is None  # no class was told apart
+
+    @pytest.mark.parametrize("sense, set_aside", [(0.90, True), (0.75, False)])
+    def test_a_deep_reversed_junction_is_set_aside_only_where_the_strands_are_clear(
+        self, sense, set_aside
+    ):
+        """The price of one rate for every junction of a weakly stranded library: a reversed junction that holds half of
+        its spliced reads halves the lean, where a clearly stranded library sets it aside."""
+        rng = np.random.default_rng(7)
+        depth = np.append(np.full(5_000, 20), 100_000)
+        n_sense = rng.binomial(depth, np.append(np.full(5_000, sense), 1.0 - sense))
+        fit = fit_junction_strand(n_sense, depth)
+        if set_aside:
+            assert fit.live and fit.kappa == pytest.approx(sense, abs=2e-3)
+            assert fit.by_fragment[2] == pytest.approx(0.5, abs=0.01)
+        else:
+            assert (fit.by_junction, fit.by_fragment) == (None, None)
+            assert fit.kappa == pytest.approx(0.5, abs=2e-3)
 
     def test_fitted_shares_always_satisfy_genuine_ge_reversed(self):
         """Orientation comes from the fitted mixture itself, so by_junction[0] >= by_junction[2] always holds."""
@@ -184,7 +217,7 @@ class TestMostlyUninformativeAndShallowJunctions:
 
         assert fit.live is True
         assert fit.kappa == pytest.approx(expected, abs=0.01)
-        assert fit.by_junction == (1.0, 0.0, 0.0)
+        assert fit.by_junction is None
         assert balance.live is True
         assert balance.rna_sense_frac == pytest.approx(expected, abs=0.01)
         assert model.p_r1_sense == pytest.approx(expected, abs=0.01)
@@ -202,13 +235,13 @@ class TestMostlyUninformativeAndShallowJunctions:
 
     def test_abundant_shallow_artifacts_do_not_kill_stranded_table(self):
         """~90,000 Poisson(0.2) unstranded gDNA artifacts (>90% depth-1, plus natural depth>=2) cannot
-        suppress 300 genuine (18, 2) junctions."""
+        suppress 1,000 genuine (18, 2) junctions."""
         rng = np.random.default_rng(7)
         dep_art = rng.poisson(0.2, size=500_000)
         dep_art = dep_art[dep_art > 0]
         s_art = rng.binomial(dep_art, 0.5)
-        n_sense = np.concatenate([np.full(300, 18, dtype=np.int64), s_art.astype(np.int64)])
-        depth = np.concatenate([np.full(300, 20, dtype=np.int64), dep_art.astype(np.int64)])
+        n_sense = np.concatenate([np.full(1000, 18, dtype=np.int64), s_art.astype(np.int64)])
+        depth = np.concatenate([np.full(1000, 20, dtype=np.int64), dep_art.astype(np.int64)])
         table = SJStrandTable(
             ref_id=np.zeros(depth.size, dtype=np.int32),
             start=np.arange(depth.size, dtype=np.int64) * 1000,
@@ -243,7 +276,7 @@ class TestMostlyUninformativeAndShallowJunctions:
         assert fit.live is False
         assert fit.kappa == 0.5
         assert balance.live is False
-        assert strand_discriminability(balance.rna_sense_frac, balance.n_observations) == 0.0
+        assert not strand_is_live(balance.rna_sense_frac, balance.n_observations)
         if outlier_depth >= 1_000:
             assert model.p_r1_sense == 0.5
 
@@ -296,11 +329,115 @@ class TestMostlyUninformativeAndShallowJunctions:
         ],
     )
     def test_exact_mirror_symmetry_between_protocol_directions(self, s, n):
-        fwd = junction_classes(s, n)
-        rev = junction_classes(n - s, n)
+        fwd = fit_junction_strand(s, n)
+        rev = fit_junction_strand(n - s, n)
         assert fwd.kappa == pytest.approx(1.0 - rev.kappa, abs=1e-11)
         assert fwd.by_junction == pytest.approx(rev.by_junction, abs=1e-11)
         assert fwd.by_fragment == pytest.approx(rev.by_fragment, abs=1e-11)
+
+
+def _oriented_table(depth: np.ndarray, sense: np.ndarray) -> SJStrandTable:
+    """A table of forward junctions, one a kilobase, with ``sense`` of each one's ``depth`` reads on its strand."""
+    at = np.arange(depth.size, dtype=np.int64) * 1000
+    return SJStrandTable(
+        ref_id=np.zeros(depth.size, dtype=np.int32),
+        start=at,
+        end=at + 100,
+        motif_strand=np.ones(depth.size, dtype=np.int8),
+        n_sense=sense,
+        n_antisense=depth - sense,
+    )
+
+
+class TestScatter:
+    """How far one genuine junction's own strand rate lies from the library's."""
+
+    @staticmethod
+    def _depth(rng, n=8_000):
+        return np.minimum(rng.lognormal(4.0, 1.8, n).astype(int) + 1, 50_000)
+
+    @pytest.mark.parametrize("size", [50.0, 400.0])
+    @pytest.mark.parametrize("sense_first", [True, False])
+    def test_rates_that_vary_are_read_at_their_own_spread(self, size, sense_first):
+        """Junctions whose wrong-strand rate is drawn from a Beta law read that law's standard deviation, the same for
+        either protocol, and beside artifacts and reversed junctions."""
+        rng = np.random.default_rng(3)
+        depth, error = self._depth(rng), 2e-3
+        wrong = rng.binomial(depth, rng.beta(error * size, (1.0 - error) * size, depth.size))
+        wrong[:400] = rng.binomial(depth[:400], 0.5)
+        wrong[400:420] = depth[400:420] - wrong[400:420]
+        fit = fit_junction_strand(depth - wrong if sense_first else wrong, depth)
+        truth = np.sqrt(error * (1.0 - error) / (size + 1.0))
+        assert fit.scatter == pytest.approx(truth, rel=0.15)
+
+    @pytest.mark.parametrize("error", [1e-4, 2e-3, 0.05])
+    def test_junctions_at_one_rate_have_no_scatter(self, error):
+        """Chance alone never reads as scatter: 0 exactly on 20 draws at one rate, artifacts among them."""
+        rng = np.random.default_rng(5)
+        depth = self._depth(rng)
+        for _ in range(20):
+            wrong = rng.binomial(depth, error)
+            wrong[:400] = rng.binomial(depth[:400], 0.5)
+            assert fit_junction_strand(depth - wrong, depth).scatter == 0.0
+
+    @pytest.mark.parametrize("sense", [0.55, 0.3, 0.8])
+    def test_a_weakly_stranded_library_reads_the_scatter_of_all_its_junctions(self, sense):
+        """Its classes are not told apart, so whatever takes a junction from the one rate is the scatter: nothing where
+        all share it, the spread of the rates where they vary, and something where one junction in a hundred is an
+        artifact at ½, unless the rate is close to ½ itself. The capture reader and the summary carry what the fit
+        reads."""
+        rng = np.random.default_rng(7)
+        depth, size = self._depth(rng), 50.0
+        one, mixed = np.full(depth.size, sense), np.full(depth.size, sense)
+        mixed[:80] = 0.5
+        varied = rng.beta(size * sense, size * (1.0 - sense), depth.size)
+        spread = np.sqrt(sense * (1.0 - sense) / (size + 1.0))
+        read = []
+        for rate in (one, varied, mixed):
+            table = _oriented_table(depth, rng.binomial(depth, rate))
+            models = StrandModels(exonic_spliced=StrandModel.from_sj_table(table))
+            fit = models.exonic_spliced.junction_fit
+            assert fit.live and fit.by_junction is None
+            assert fit_strand_balance(models).scatter == fit.scatter
+            assert strand_fit_summary(models)["strand_scatter"] == fit.scatter
+            read.append(fit.scatter)
+        assert read[0] == 0.0
+        assert read[1] == pytest.approx(spread, rel=0.15)
+        assert (read[2] > 0.0) == (abs(sense - 0.5) > spread) and read[2] < spread
+
+    @pytest.mark.parametrize("size, stands", [(13_000.0, True), (20_000.0, False)])
+    def test_a_scatter_is_priced_by_the_junctions(self, size, stands):
+        """One number costs half the log of the junctions, not of their reads. A scatter that gains more than the first
+        and less than the second stands, and one that gains less than the first does not."""
+        rng = np.random.default_rng(17)
+        depth = self._depth(rng)
+        wrong = rng.binomial(depth, rng.beta(0.2 * size, 0.8 * size, depth.size))
+        rate, sizes = wrong.sum() / depth.sum(), np.geomspace(1e3, 1e6, 40)[:, None]
+        gain = betabinom.logpmf(wrong, depth, rate * sizes, (1.0 - rate) * sizes).sum(axis=1).max()
+        gain -= binom.logpmf(wrong, depth, rate).sum()
+        by_junctions, by_reads = 0.5 * np.log(depth.size), 0.5 * np.log(depth.sum())
+        assert (by_junctions < gain < by_reads) if stands else (0.0 < gain < by_junctions)
+        assert (fit_junction_strand(depth - wrong, depth).scatter > 0.0) == stands
+
+    def test_nothing_shows_a_scatter_where_no_strand_is_read_or_no_junction_is_read_twice(self):
+        """A dead channel has no rate to scatter about. One read a junction gives the same likelihood at any scatter."""
+        rng = np.random.default_rng(7)
+        depth = self._depth(rng)
+        dead = fit_junction_strand(rng.binomial(depth, rng.beta(25.0, 25.0, depth.size)), depth)
+        single = fit_junction_strand(rng.binomial(1, 0.7, 4_000), np.ones(4_000, dtype=int))
+        assert not dead.live and dead.scatter is None
+        assert single.live and single.scatter is None
+
+    def test_the_summary_and_the_balance_carry_it(self):
+        rng = np.random.default_rng(3)
+        depth = self._depth(rng)
+        wrong = rng.binomial(depth, rng.beta(0.1, 49.9, depth.size))
+        table = _oriented_table(depth, depth - wrong)
+        models = StrandModels(exonic_spliced=StrandModel.from_sj_table(table))
+        scatter = fit_junction_strand(table.n_sense, table.depth).scatter
+        assert scatter > 0.0
+        assert fit_strand_balance(models).scatter == scatter
+        assert strand_fit_summary(models)["strand_scatter"] == scatter
 
 
 class TestUnstrandedAndTies:
@@ -331,7 +468,7 @@ class TestUnstrandedAndTies:
         assert fit.kappa == 0.5
         assert fit.by_junction is None
         assert balance.live is False
-        assert model.p_r1_sense == pytest.approx(1_282 / 2_571, abs=1e-12)
+        assert model.p_r1_sense == 0.5
         assert summary["strand_live"] is False
         assert summary["junction_classes"] == {"by_junction": None, "by_fragment": None}
 
@@ -353,7 +490,7 @@ class TestUnstrandedAndTies:
 
         assert model.p_r1_sense == pytest.approx(0.5, abs=0.02)
         assert balance.live is False
-        assert strand_discriminability(balance.rna_sense_frac, balance.n_observations) == 0.0
+        assert not strand_is_live(balance.rna_sense_frac, balance.n_observations)
 
     @pytest.mark.parametrize("seed", [0, 1, 2, 7, 42])
     def test_unstranded_library_with_one_outlier_junction_stays_dead(self, seed):
@@ -379,7 +516,7 @@ class TestUnstrandedAndTies:
         balance = fit_strand_balance(StrandModels(exonic_spliced=model))
 
         assert balance.live is False
-        assert strand_discriminability(balance.rna_sense_frac, balance.n_observations) == 0.0
+        assert not strand_is_live(balance.rna_sense_frac, balance.n_observations)
 
     def test_exact_symmetric_tie_is_unresolved(self):
         table = _table([(Strand.POS, 9, 1)] * 500 + [(Strand.POS, 1, 9)] * 500)
@@ -388,8 +525,8 @@ class TestUnstrandedAndTies:
         balance = fit_strand_balance(models)
 
         assert genuine_sense_fraction(table.n_sense, table.depth) == 0.5
-        assert junction_classes(table.n_sense, table.depth) == (
-            junction_classes(np.empty(0), np.empty(0))
+        assert fit_junction_strand(table.n_sense, table.depth) == (
+            fit_junction_strand(np.empty(0), np.empty(0))
         )
         assert model.p_r1_sense == 0.5
         assert balance.live is False
@@ -412,7 +549,7 @@ class TestUnstrandedAndTies:
         assert model.p_r1_sense == 0.5
         assert balance.live is False
         assert balance.rna_sense_frac == 0.5
-        assert strand_discriminability(balance.rna_sense_frac, balance.n_observations) == 0.0
+        assert not strand_is_live(balance.rna_sense_frac, balance.n_observations)
         assert summary["strand_live"] is False
         assert summary["kappa"]["genuine"] == 0.5
         assert summary["kappa"]["pooled"] < 0.15
