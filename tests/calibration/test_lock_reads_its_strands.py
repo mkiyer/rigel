@@ -110,7 +110,7 @@ def _solve(monkeypatch, parts, strand: StrandBalance):
         payload,
         parts.substrate,
         parts.region_arrays,
-        None,
+        parts.sj,
         delta_pmf(FRAGMENT, 400),
         delta_pmf(150, 400),
         None,

@@ -421,12 +421,11 @@
       ? "no intergenic bulk density was available"
       : `intergenic bulk density <span class="num">${esc(fmtValue(c.bulk_density, "g4"))}</span> gDNA fragments/bp`;
     if (c.weight <= 0) {
-      n.innerHTML = `<b>No capture field was applied</b> (capture weight 0; ${bulkPhrase}), so every capture efficiency ` +
+      n.innerHTML = `<b>No capture was read</b> (${bulkPhrase}), so every capture efficiency ` +
         `is 1 and every <span class="num">em_effective_length</span> equals <span class="num">effective_length</span>.`;
     } else if (c.saturation > 1) {
       n.innerHTML = `<b>The gDNA landscape holds levels above its uncaptured baseline</b>, saturating at ` +
-        `<span class="num">${esc(fmtValue(c.saturation, "g4"))}×</span> the baseline at capture weight ` +
-        `<span class="num">${esc(fmtValue(c.weight, "g4"))}</span> (${bulkPhrase}). Every ` +
+        `<span class="num">${esc(fmtValue(c.saturation, "g4"))}×</span> the baseline (${bulkPhrase}). Every ` +
         `<span class="num">em_effective_length</span> the EM reads is scaled by each region's capture efficiency.`;
     } else {
       n.innerHTML = `<b>The gDNA landscape is one level</b> (${bulkPhrase}), with nothing enriched above the ` +

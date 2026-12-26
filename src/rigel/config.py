@@ -384,12 +384,13 @@ class CalibrationConfig:
     #: Calibration refit iterations, the prior bootstrap: each re-fits the population gDNA landscape
     #: (:class:`~rigel.calibration.landscape.DensityLandscape`) on the current solve, resets the belief and re-solves,
     #: so only the landscape carries between iterations. ``0`` runs the prior-free pass alone; each iteration costs one
-    #: landscape fit and one sweep. Why 3: over 11 simulated libraries the third refit takes 8,121 fragments off a
-    #: calibration error of 939,644, and the seven after it take off 2,887 between them.
+    #: landscape fit and one sweep. Why 3: over 40 simulated libraries and two of K562 the third refit takes 349,378
+    #: fragments off a calibration error of 5,546,976, and more give nothing back: it is 7,981 higher after four refits and
+    #: 147,544 after ten.
     calib_refit_iters: int = 3
 
-    #: The thread budget of ψ and of the capture reader (``0``, the default, is every available core); ``--threads``
-    #: sets it beside the scan's and the EM's. Both are bit-identical at every count.
+    #: The thread budget of ψ, of the gDNA landscape and its background, and of the capture reader (``0``, the default, is
+    #: every available core); ``--threads`` sets it beside the scan's and the EM's. All are bit-identical at every count.
     n_threads: int = 0
 
     #: The intron abundance model's departure prior ε: the probability that an intron's gDNA is not at the intergenic
@@ -471,6 +472,12 @@ class IndexConfig:
     #: few that start or end in those bases, where fragmentation and priming bias the ends and the model does not follow
     #: them (``index.create_nascent_spans``).
     end_tolerance: int = 20
+
+    #: ``False`` refuses an annotation without a gene for the ribosomal RNA of every copy of the repeat in the genome
+    #: (:mod:`rigel.rrna`): that RNA, most of a cell's, would be counted as gDNA and as other genes' nascent RNA.
+    #: ``True`` builds without them and records it, for a library that holds none: a simulation, or RNA it was
+    #: depleted of before sequencing.
+    allow_missing_rrna: bool = False
 
     def __post_init__(self) -> None:
         _check_field_types(self)
@@ -800,7 +807,7 @@ class CalibrationConstants:
     #: a finite floor rather than −∞ (``gdna_density``).
     rate_log_floor: float = 1e-300
 
-    #: Levels on the geometric grid the junction cap is searched on, from the saturated level at the capture weight to
+    #: Levels on the geometric grid the junction cap is searched on, from the saturated level to
     #: the largest uncapped junction price (``capture_eff_length.fit_junction_cap``). The likelihood is flat where no
     #: junction is at the cap and concave only between the junctions' own bounds, so it is maximised by search and
     #: the first maximum taken. A discretization, not a model choice: at 600 neighbouring levels are under 1 % apart

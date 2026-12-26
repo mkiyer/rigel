@@ -1252,6 +1252,43 @@ def test_the_solves_marginal_matches_the_cubes(kappa: float):
         _assert_marginals_match((log_mass[i], f_pos[i], f_neg[i]), (psi[i], fp_c[i], fn_c[i]))
 
 
+@pytest.mark.parametrize("kappa", [0.99, 0.50, 0.01])
+def test_a_slot_with_no_level_reads_the_cubes_marginal_and_stands_alone(kappa: float):
+    """A slot no neighbour's RNA level reached is solved off tables: the strand logs of the lattice where it admits one
+    strand, and where it admits both, one tilt table that every slot of the same few fragments shares. Its marginal is
+    the cube's, whatever its counts, and it reads the same after any other slot as alone, to the bit."""
+    lam = np.linspace(-8.0, 8.0, 99)
+    few = [(a, n - a) for n in range(1, 11) for a in range(n + 1)]
+    counts = np.array(few + [(2.5, 1.0), (0.0, 3.5), (400.0, 90.0), (31.0, 5000.0)], float)
+    rng = np.random.default_rng(8)
+    u_pos, u_neg = np.repeat(counts, 2, axis=0)[rng.permutation(2 * len(counts))].T
+    m = u_pos.size
+    arm = np.linspace(-10.0, 2.0, 41)
+    prior = dict(
+        gdna_prior=(arm, -0.3 * (arm + 3.0) ** 2),
+        gdna_support=(u_pos + u_neg, np.exp(rng.uniform(1.0, 8.0, m))),
+        row_logprior=-0.05 * (lam[None, :] - rng.uniform(-3.0, 3.0, m)[:, None]) ** 2,
+    )
+    for strands in ((True, True), (True, False), (False, True)):
+        ap, an = (np.full(m, admits) for admits in strands)
+        psi, cell_pos, cell_neg, _ = psi_cube(
+            u_pos, u_neg, ap, an, kappa=kappa, lam=lam, ambig=all(strands), **prior
+        )
+        log_mass, f_pos, f_neg = psi_marginal(u_pos, u_neg, ap, an, kappa=kappa, lam=lam, **prior)
+        for i in range(m):
+            _assert_marginals_match(
+                (log_mass[i], f_pos[i], f_neg[i]), (psi[i], cell_pos[i], cell_neg[i])
+            )
+        together = psi_solve(u_pos, u_neg, ap, an, kappa=kappa, n_grid=lam.size, L=8.0, **prior)
+        for i in range(m):
+            alone = psi_solve(
+                u_pos[[i]], u_neg[[i]], ap[[i]], an[[i]], kappa=kappa, n_grid=lam.size, L=8.0,
+                gdna_prior=prior["gdna_prior"], gdna_support=[x[[i]] for x in prior["gdna_support"]],
+                row_logprior=prior["row_logprior"][[i]],
+            )  # fmt: skip
+            assert [x[i] for x in together] == [x[0] for x in alone]
+
+
 def test_single_strand_delivered_slot_does_not_reuse_prior_ambig_slopes():
     """Solving a single-strand slot with a delivered profile immediately after an AMBIG slot on the same u grid must not
     reuse the AMBIG slot's cached profile slopes in add_delivered_row: solved after it or alone, the slot reads the same.

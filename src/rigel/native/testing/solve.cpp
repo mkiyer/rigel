@@ -153,7 +153,7 @@ struct PsiInputs {
           arm(gdna, slots()), priors(row_logprior, slots(), K()),
           delivered(unpack_rows(slots(), K(), cube_slot, cube_pos, cube_has_pos, cube_neg, cube_has_neg, cube_u,
                                 cube_total, cube_opp, cube_rho)),
-          grid(lam.data(), K(), kappa, n_tilt, &arm.arm) {}
+          grid(lam.data(), K(), kappa, n_tilt) {}
     PsiInputs(const PsiInputs&) = delete;
 
     int slots() const { return static_cast<int>(u_pos.shape(0)); }
@@ -162,8 +162,8 @@ struct PsiInputs {
     // Slot i's inputs to ψ.
     P::SlotInputs slot(int i) const {
         const bool built = arm.arm.built();
-        return P::SlotInputs{u_pos.data()[i], u_neg.data()[i], allow_pos.data()[i], allow_neg.data()[i], built,
-                             built ? arm.arm.shift(i) : 0.0,
+        return P::SlotInputs{u_pos.data()[i], u_neg.data()[i], allow_pos.data()[i], allow_neg.data()[i],
+                             built ? &arm.arm : nullptr, built ? arm.arm.shift(i) : 0.0,
                              priors.row(i), delivered.index[i] >= 0 ? &delivered.rows[delivered.index[i]] : nullptr};
     }
 };
@@ -278,7 +278,8 @@ void read_posterior(Mat log_density, Vec lam, Vec out_fg, Vec out_var, Vec out_e
             const double l = lam.data()[k];
             scratch.mesh[sz(k)] = P::Node{l, log_density.data()[sz(i) * K + k], 0.0, 0.0};
         }
-        const P::Readout r = P::read_mesh(P::NEG_INF, scratch);
+        P::weigh(scratch);
+        const P::Readout r = P::read_mesh(P::NEG_INF, false, scratch);
         out_fg.data()[i] = r.fg;
         out_var.data()[i] = r.variance;
         out_error.data()[i] = r.error;
@@ -290,7 +291,7 @@ void gdna_arm(Vec log_rho, Vec logP, Vec lam, Vec mass, Vec eff, Mat out) {
     const int m = static_cast<int>(mass.shape(0)), K = K_of(lam);
     if (static_cast<int>(out.shape(0)) != m || static_cast<int>(out.shape(1)) != K)
         throw std::invalid_argument("gdna_arm: the output is not (m, K)");
-    check_arm_curve(log_rho, logP, "gdna_arm");
+    check_arm_curve(log_rho, aligned_data(logP), logP.shape(0), "gdna_arm");
     if (static_cast<int>(eff.shape(0)) != m)
         throw std::invalid_argument("gdna_arm: the support is not one (mass, eff) per slot");
     const P::Arm arm{log_rho.data(), logP.data(), static_cast<int>(log_rho.shape(0)), mass.data(), eff.data()};
@@ -315,14 +316,14 @@ const char* const FACE_PARAMS[7] = {"n_u", "n_s", "a_b", "a_x", "a_r_b", "a_r_x"
 const char* const LANE_NAMES[3] = {"gdna", "pos", "neg"};
 
 // One lane of the builders' tables as the harness reads it.
-nb::dict lane_tables(BuilderTables::Lane&& L, int l, int n, int K, const ChainSums& sums, const ChainArrays& obs,
-                     nb::object n_u, double rho_ref, double kappa, bool split_live) {
+nb::dict lane_tables(BuilderTables::Lane&& L, int l, int n, int K, int n_flux_rows, const ChainSums& sums,
+                     const ChainArrays& obs, nb::object n_u, double rho_ref, double kappa, bool split_live) {
     nb::dict d;
     d["field"] = l;
     d["face"] = bool_ndarray(std::move(L.face), {sz(n), 2});
     const double* a = l == 0 ? obs.a_g : obs.a_r;
     d["empty"] = bool_ndarray(std::move(L.empty));
-    d["own_rows"] = vec_to_ndarray(std::move(L.own_rows), {sz(n), sz(K)});
+    d["own_rows"] = vec_to_ndarray(std::vector<double>(L.own_rows.begin(), L.own_rows.end()), {sz(n), sz(K)});
     d["own_mask"] = bool_ndarray(std::move(L.own_mask));
     d["rho_ref"] = rho_ref;
     d["total"] = n_u;
@@ -336,15 +337,16 @@ nb::dict lane_tables(BuilderTables::Lane&& L, int l, int n, int K, const ChainSu
         d["a"] = vec_to_ndarray(std::vector<double>(a, a + n));
         d["other"] = split_live ? vec_to_ndarray(std::vector<double>(sums.cnt_col[1 - col_read])) : nb::none();
     }
-    L.flux_store.resize(sz(L.n_flux_rows) * K);
-    d["flux_rows"] = vec_to_ndarray(std::move(L.flux_store), {sz(L.n_flux_rows), sz(K)});
+    L.flux_store.resize(sz(n_flux_rows) * K);
+    d["flux_rows"] = vec_to_ndarray(std::move(L.flux_store), {sz(n_flux_rows), sz(K)});
     d["flux_index"] = vec_to_ndarray(std::move(L.flux_index), {sz(n), 2});
     d["witness"] = vec_to_ndarray(std::move(L.witness), {sz(n), 2});
     d["witness_mask"] = bool_ndarray(std::move(L.witness_mask));
     return d;
 }
 
-// One block's tables as the gates read them: a dict of fresh arrays.
+// One block's tables as the gates read them, every row made: a dict of fresh arrays. A face that maps the sender's grid
+// into the recipient's has its map in `rows`.
 nb::dict transfer_prepare(Vec lam, BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, BoolVec free_neg,
                           BoolVec exon_pos, BoolVec exon_neg, BoolVec terminal, IdxVec left, IdxVec right,
                           FlagVec flags, Mat cnt, Mat spliced, Mat sj_count, Mat sj_count_lo, Mat sj_count_hi,
@@ -360,28 +362,43 @@ nb::dict transfer_prepare(Vec lam, BoolVec is_boundary, BoolVec is_exon, BoolVec
     sums.fill(obs, n);
     const Chain c = chain_of(obs, sums, n, left.data(), right.data(), has_own_composition.data(), lam.data(), K, kappa);
     BuilderTables T;
-    Scratch S(K);
-    T.build(c, rho_gdna, rho_rna, S);
+    Scratch S(lam.data(), K);
+    OwnRows rows = T.build(c, rho_gdna, rho_rna, S);
+    for (int x = 0; x < n; ++x) {
+        rows.claim(x);
+        for (int l = rho_gdna > 0.0 ? 0 : 1; l < 3; ++l) rows.level(l, x);
+    }
+    const FacesView F = T.faces();
+    std::vector<int32_t> map_of(sz(n) * 2, -1);
+    std::vector<double> maps, map(sz(K));
+    for (size_t at = 0; at < map_of.size(); ++at) {
+        const double shift = F.kind[at] == FORWARD ? F.shift(at) : 0.0;
+        if (F.kind[at] == TRANSPORT) F.map(at, S.share.data(), K, map.data());
+        else if (shift != 0.0) for (int k = 0; k < K; ++k) map[sz(k)] = lam.data()[k] + shift;
+        else continue;
+        map_of[at] = static_cast<int32_t>(maps.size() / sz(K));
+        maps.insert(maps.end(), map.begin(), map.end());
+    }
 
     nb::dict out;
     out["lam"] = vec_to_ndarray(std::vector<double>(lam.data(), lam.data() + K));
     nb::object n_u = vec_to_ndarray(std::vector<double>(sums.n_u));
     out["n_u"] = n_u;
     nb::dict own;
-    own["rows"] = vec_to_ndarray(std::move(T.own_rows), {sz(n), sz(K)});
+    own["rows"] = vec_to_ndarray(std::vector<double>(T.own_rows.begin(), T.own_rows.end()), {sz(n), sz(K)});
     own["mask"] = bool_ndarray(std::move(T.own_mask));
     out["own"] = own;
     nb::dict faces;
     faces["kind"] = vec_to_ndarray(std::move(T.f_kind), {sz(n), 2});
-    faces["row"] = vec_to_ndarray(std::move(T.f_row), {sz(n), 2});
+    faces["row"] = vec_to_ndarray(std::move(map_of), {sz(n), 2});
     for (int q = 0; q < 7; ++q) faces[FACE_PARAMS[q]] = vec_to_ndarray(std::move(T.f_par[q]), {sz(n), 2});
-    T.face_store.resize(sz(T.n_face_rows) * K);
-    faces["rows"] = vec_to_ndarray(std::move(T.face_store), {sz(T.n_face_rows), sz(K)});
+    const size_t n_maps = maps.size() / sz(K);
+    faces["rows"] = vec_to_ndarray(std::move(maps), {n_maps, sz(K)});
     out["faces"] = faces;
     nb::dict lanes;
     for (int l = rho_gdna > 0.0 ? 0 : 1; l < 3; ++l)
-        lanes[LANE_NAMES[l]] = lane_tables(std::move(T.lanes[l]), l, n, K, sums, obs, n_u,
-                                           l == 0 ? rho_gdna : rho_rna, kappa, split_live);
+        lanes[LANE_NAMES[l]] = lane_tables(std::move(T.lanes[l]), l, n, K, l == 0 ? 0 : rows.flux_rows(l - 1), sums, obs,
+                                           n_u, l == 0 ? rho_gdna : rho_rna, kappa, split_live);
     out["lanes"] = lanes;
     return out;
 }
@@ -415,10 +432,11 @@ struct ReceivedArrays {
 // The tables dict `transfer_prepare` returns, or the harness builds by hand, as the pass and the solve read it.
 struct TablesArrays {
     Vec lam; Mat own_rows; BoolVec own_mask;
-    KindMat f_kind; IdxMat f_row; Mat f_par[7]; Mat f_rows;
+    KindMat f_kind; Mat f_par[7];
     struct L {
-        bool built = false; int field = 0; BoolMat face; BoolVec empty, own_mask, wit_mask;
-        Mat own_rows, flux_rows, wit; IdxMat flux_index; Vec count, a, other, total; bool has_other = false;
+        bool built = false; BoolMat face; BoolVec empty, own_mask, wit_mask;
+        Mat own_rows, wit; IdxMat flux_index; Vec count, a, other, total; bool has_other = false;
+        std::vector<double> flux_rows;
         double rho_ref = 0.0;
     } lanes[3];
     int n = 0, K = 0;
@@ -428,48 +446,55 @@ struct TablesArrays {
         own_rows = nb::cast<Mat>(o["rows"]); own_mask = nb::cast<BoolVec>(o["mask"]);
         n = static_cast<int>(own_mask.shape(0));
         nb::dict f = nb::cast<nb::dict>(t["faces"]);
-        f_kind = nb::cast<KindMat>(f["kind"]); f_row = nb::cast<IdxMat>(f["row"]);
+        f_kind = nb::cast<KindMat>(f["kind"]);
         for (int q = 0; q < 7; ++q) f_par[q] = nb::cast<Mat>(f[FACE_PARAMS[q]]);
-        f_rows = nb::cast<Mat>(f["rows"]);
         nb::dict ls = nb::cast<nb::dict>(t["lanes"]);
         for (int l = 0; l < 3; ++l) {
             if (!ls.contains(LANE_NAMES[l])) continue;
             nb::dict d = nb::cast<nb::dict>(ls[LANE_NAMES[l]]);
             L& x = lanes[l];
-            x.built = true; x.field = nb::cast<int>(d["field"]);
+            x.built = true;
+            if (nb::cast<int>(d["field"]) != l) throw std::invalid_argument("a lane's field is its place among the three");
             x.face = nb::cast<BoolMat>(d["face"]); x.empty = nb::cast<BoolVec>(d["empty"]);
             x.own_rows = nb::cast<Mat>(d["own_rows"]); x.own_mask = nb::cast<BoolVec>(d["own_mask"]);
             x.count = nb::cast<Vec>(d["count"]); x.a = nb::cast<Vec>(d["a"]); x.total = nb::cast<Vec>(d["total"]);
             x.has_other = !d["other"].is_none();
             if (x.has_other) x.other = nb::cast<Vec>(d["other"]);
-            x.flux_rows = nb::cast<Mat>(d["flux_rows"]); x.flux_index = nb::cast<IdxMat>(d["flux_index"]);
+            const Mat flux = nb::cast<Mat>(d["flux_rows"]);
+            x.flux_rows.assign(flux.data(), flux.data() + flux.size());
+            x.flux_index = nb::cast<IdxMat>(d["flux_index"]);
             x.wit = nb::cast<Mat>(d["witness"]); x.wit_mask = nb::cast<BoolVec>(d["witness_mask"]);
             x.rho_ref = nb::cast<double>(d["rho_ref"]);
         }
     }
     FacesView faces() const {
-        return FacesView{f_kind.data(), f_row.data(), f_par[0].data(), f_par[1].data(), f_par[2].data(),
-                         f_par[3].data(), f_par[4].data(), f_par[5].data(), f_par[6].data(),
-                         f_rows.data(), K};
+        return FacesView{f_kind.data(), f_par[0].data(), f_par[1].data(), f_par[2].data(),
+                         f_par[3].data(), f_par[4].data(), f_par[5].data(), f_par[6].data()};
+    }
+    // Every row as the tables hold it: none is to be made.
+    OwnRows own() {
+        LaneOut out[3] = {};
+        for (int l = 0; l < 3; ++l) {
+            L& x = lanes[l];
+            if (!x.built) continue;
+            out[l] = LaneOut{x.face.data(), x.empty.data(), RowsOut{x.own_rows.data(), x.own_mask.data(), K},
+                             RowStore{&x.flux_rows, K}, x.flux_index.data(), x.wit.data(), x.wit_mask.data()};
+        }
+        return OwnRows(nullptr, RowsOut{own_rows.data(), own_mask.data(), K}, out, 0.0, 0.0, nullptr, nullptr);
     }
     std::vector<LaneView> lane_views() const {
-        std::vector<LaneView> v;
-        for (const L& x : lanes) {
-            if (!x.built) continue;
-            v.push_back(LaneView{x.field, x.face.data(), x.empty.data(), x.own_rows.data(),
-                                 x.own_mask.data(), x.count.data(), x.a.data(), x.has_other ? x.other.data() : nullptr,
-                                 x.wit.data(), x.wit_mask.data(), x.flux_index.data()});
+        std::vector<LaneView> v(3);
+        for (int l = 0; l < 3; ++l) {
+            const L& x = lanes[l];
+            if (x.built)
+                v[sz(l)] = LaneView{true, x.face.data(), x.empty.data(), x.count.data(), x.a.data(),
+                                    x.has_other ? x.other.data() : nullptr};
         }
         return v;
     }
     SolveLane solve_lane(int l) const {
         const L& x = lanes[l];
-        SolveLane s;
-        if (!x.built) return s;
-        s.built = true; s.field = x.field; s.empty = x.empty.data(); s.total = x.total.data(); s.a = x.a.data();
-        s.rho_ref = x.rho_ref; s.own_rows = x.own_rows.data(); s.own_mask = x.own_mask.data();
-        s.flux_store = x.flux_rows.data(); s.flux_index = x.flux_index.data();
-        return s;
+        return x.built ? SolveLane{true, x.empty.data(), x.total.data(), x.a.data(), x.rho_ref} : SolveLane{};
     }
 };
 
@@ -479,10 +504,13 @@ void transfer_pass(nb::dict tables, nb::dict received, IdxVec seq, IdxVec nbr, B
     ReceivedArrays R(received);
     if (R.view.K != T.K)
         throw std::invalid_argument("transfer_pass: the tables and the received table disagree on the grid");
-    Scratch S(T.K);
-    std::vector<double> out;
-    pass_block(T.lam.data(), T.K, seq.data(), static_cast<int>(seq.shape(0)), nbr.data(), terminal.data(),
-               T.own_rows.data(), T.own_mask.data(), T.faces(), T.lane_views(), R.view, S, out);
+    Scratch S(T.lam.data(), T.K);
+    OwnRows own = T.own();
+    const std::vector<LaneView> lanes = T.lane_views();
+    std::vector<uint8_t> known(nbr.shape(0), Held::EVERY_PART);
+    std::vector<double> row;
+    Held(T.lam.data(), T.K, nbr.data(), terminal.data(), own, T.faces(), lanes.data(), R.view, known.data(), S, row)
+        .pass(seq.data(), static_cast<int>(seq.shape(0)));
 }
 
 // The two received tables into ψ's channels: (live, rows (n, K), cube dict or None).
@@ -490,22 +518,27 @@ nb::tuple transfer_solve(nb::dict tables, nb::dict from_left, nb::dict from_righ
     TablesArrays T(tables);
     ReceivedArrays Lft(from_left), Rgt(from_right);
     const int n = T.n, K = T.K;
-    const ReceivedView sides[2] = {Lft.view, Rgt.view};
-    const SolveLane G = T.solve_lane(0), rna[2] = {T.solve_lane(1), T.solve_lane(2)};
+    Scratch S(T.lam.data(), K);
+    OwnRows own = T.own();
+    const std::vector<LaneView> lanes = T.lane_views();
+    std::vector<uint8_t> known(sz(n), Held::EVERY_PART);
+    std::vector<double> out;
+    Held sides[2] = {{T.lam.data(), K, nullptr, nullptr, own, T.faces(), lanes.data(), Lft.view, known.data(), S, out},
+                     {T.lam.data(), K, nullptr, nullptr, own, T.faces(), lanes.data(), Rgt.view, known.data(), S, out}};
+    const SolveLane solve[3] = {T.solve_lane(0), T.solve_lane(1), T.solve_lane(2)};
     std::vector<double> rows(sz(n) * K, 0.0), bound, row;
     CubeStore store;
     CubeOut cube = store.out(n, K);
-    Scratch S(K);
-    const auto [live, d] = solve_block(T.lam.data(), K, n, sides, G, rna, free_pos.data(), free_neg.data(),
+    const auto [live, d] = solve_block(T.lam.data(), K, n, sides, own, solve, free_pos.data(), free_neg.data(), nullptr,
                                        rows.data(), cube, S, bound, row);
     nb::object cube_out = nb::none();
     if (d) {
         CubeStore c = store.prefix(d, K);
         nb::dict cd;
         cd["slot"] = vec_to_ndarray(std::move(c.slot));
-        cd["profile_pos"] = vec_to_ndarray(std::move(c.pos), {sz(d), sz(K)});
+        cd["profile_pos"] = vec_to_ndarray(std::vector<double>(c.pos.begin(), c.pos.end()), {sz(d), sz(K)});
         cd["has_pos"] = bool_ndarray(std::move(c.has_pos));
-        cd["profile_neg"] = vec_to_ndarray(std::move(c.neg), {sz(d), sz(K)});
+        cd["profile_neg"] = vec_to_ndarray(std::vector<double>(c.neg.begin(), c.neg.end()), {sz(d), sz(K)});
         cd["has_neg"] = bool_ndarray(std::move(c.has_neg));
         cd["u"] = vec_to_ndarray(std::vector<double>(T.lam.data(), T.lam.data() + K));
         cd["total"] = vec_to_ndarray(std::move(c.total));
@@ -518,10 +551,11 @@ nb::tuple transfer_solve(nb::dict tables, nb::dict from_left, nb::dict from_righ
 
 // ---- the row constructors, flag predicates and strand evidence, each on a fresh array ----
 
-// A row constructor's output: a fresh (K,) row, written with its own scratch.
+// A row constructor's output on the grid `lam`: a fresh (K,) row, written with its own scratch.
 template <class Fill>
-nb::object row_of(int K, Fill&& fill) {
-    Scratch S(K);
+nb::object row_of(const Vec& lam, Fill&& fill) {
+    const int K = K_of(lam);
+    Scratch S(lam.data(), K);
     std::vector<double> out(K);
     fill(S, out.data());
     return vec_to_ndarray(std::move(out));
@@ -538,58 +572,58 @@ void bind_rows(nb::module_& t) {
     t.def("blur_radius", &blur_radius, nb::arg("v"), nb::arg("step"),
           "The blur kernel's half-width in grid steps at variance v: the footprint blur_row convolves over.");
     t.def("blur_row", [](Vec row, Vec lam, double v) {
-        return row_of(K_of(row), [&](Scratch& S, double* out) { blur_row(row.data(), K_of(row), lam.data(), v, out, S.blur); });
+        return row_of(lam, [&](Scratch& S, double* out) { blur_row(row.data(), K_of(row), lam.data(), v, out, S.blur); });
     }, nb::arg("row"), nb::arg("lam"), nb::arg("v"));
     t.def("premise_row", [](Vec sent) {
-        return row_of(K_of(sent), [&](Scratch& S, double* out) { S.premise.read(sent.data(), S.a.data(), out); });
+        return row_of(sent, [&](Scratch& S, double* out) { S.premise.read(sent.data(), S.blur, out); });
     }, nb::arg("sent"), "A sent composition row as a recipient with a claim of its own reads it.");
     t.def("lower_side", [](Vec p) {
-        return row_of(K_of(p), [&](Scratch&, double* out) { lower_side(p.data(), K_of(p), out); });
+        return row_of(p, [&](Scratch&, double* out) { lower_side(p.data(), K_of(p), out); });
     }, nb::arg("profile"));
     t.def("face_map_lambda", [](Vec lam, double n_u, double a_g_b, double a_r_b, double e_g_e, double e_r_e, double s) {
-        return row_of(K_of(lam), [&](Scratch&, double* out) {
-            face_map_lambda(lam.data(), K_of(lam), n_u, a_g_b, a_r_b, e_g_e, e_r_e, s, out);
+        return row_of(lam, [&](Scratch& S, double* out) {
+            face_map_lambda(S.share.data(), K_of(lam), n_u, a_g_b, a_r_b, e_g_e, e_r_e, s, out);
         });
     }, nb::arg("lam"), nb::arg("n_u"), nb::arg("a_g_b"), nb::arg("a_r_b"), nb::arg("e_g_e"), nb::arg("e_r_e"), nb::arg("s"));
     t.def("transport_row", [](Vec row, Vec lam, Vec map, double n_u, double n_s) {
-        return row_of(K_of(lam), [&](Scratch& S, double* out) {
+        return row_of(lam, [&](Scratch& S, double* out) {
             transport_row(row.data(), lam.data(), K_of(lam), map.data(), n_u, n_s, S, out);
         });
     }, nb::arg("row"), nb::arg("lam"), nb::arg("lam_e_of_u"), nb::arg("n_u"), nb::arg("n_s"));
     t.def("splice_out_row", [](Vec row_e, Vec lam, double n_u, double n_s, double a_g_b, double a_g_e, double a_r_b,
                                double a_r_e, double splice_rate, Vec nodes) {
-        return row_of(K_of(lam), [&](Scratch& S, double* out) {
+        return row_of(lam, [&](Scratch& S, double* out) {
             splice_out_row(row_e.data(), lam.data(), K_of(lam), n_u, n_s, a_g_b, a_g_e, a_r_b, a_r_e, splice_rate,
                            nodes.data(), K_of(nodes), S, out);
         });
     }, nb::arg("row_e"), nb::arg("lam"), nb::arg("n_u"), nb::arg("n_s"), nb::arg("a_g_b"), nb::arg("a_g_e"),
        nb::arg("a_r_b"), nb::arg("a_r_e"), nb::arg("splice_rate"), nb::arg("nodes"));
     t.def("poisson_level", [](Vec u, double n, double a, double rho_ref) {
-        return row_of(K_of(u), [&](Scratch&, double* out) { poisson_level(u.data(), K_of(u), n, a, rho_ref, out); });
+        return row_of(u, [&](Scratch&, double* out) { poisson_level(u.data(), K_of(u), n, a, rho_ref, out); });
     }, nb::arg("u"), nb::arg("n"), nb::arg("a"), nb::arg("rho_ref"));
     t.def("level_of_profile", [](Vec row, Vec lam, Vec u, double n, double a, double rho_ref) {
-        return row_of(K_of(lam), [&](Scratch& S, double* out) {
+        return row_of(lam, [&](Scratch& S, double* out) {
             level_of_profile(row.data(), lam.data(), u.data(), K_of(lam), n, a, rho_ref, false, S, out);
         });
     }, nb::arg("row"), nb::arg("lam"), nb::arg("u"), nb::arg("n"), nb::arg("a"), nb::arg("rho_ref"));
     t.def("rna_level_of_profile", [](Vec row, Vec lam, Vec u, double n, double a_r, double rho_ref) {
-        return row_of(K_of(lam), [&](Scratch& S, double* out) {
+        return row_of(lam, [&](Scratch& S, double* out) {
             level_of_profile(row.data(), lam.data(), u.data(), K_of(lam), n, a_r, rho_ref, true, S, out);
         });
     }, nb::arg("row"), nb::arg("lam"), nb::arg("u"), nb::arg("n"), nb::arg("a_r"), nb::arg("rho_ref"));
     t.def("row_of_level", [](Vec p, Vec u, Vec lam, double n, double a, double rho_ref) {
-        return row_of(K_of(lam), [&](Scratch& S, double* out) {
-            row_of_level(p.data(), u.data(), lam.data(), K_of(lam), n, a, rho_ref, false, S, out);
+        return row_of(lam, [&](Scratch& S, double* out) {
+            row_of_level(p.data(), u.data(), K_of(lam), n, a, rho_ref, false, S, out);
         });
     }, nb::arg("profile"), nb::arg("u"), nb::arg("lam"), nb::arg("n"), nb::arg("a"), nb::arg("rho_ref"));
     t.def("rna_row_of_level", [](Vec p, Vec u, Vec lam, double n, double a_r, double rho_ref) {
-        return row_of(K_of(lam), [&](Scratch& S, double* out) {
-            row_of_level(p.data(), u.data(), lam.data(), K_of(lam), n, a_r, rho_ref, true, S, out);
+        return row_of(lam, [&](Scratch& S, double* out) {
+            row_of_level(p.data(), u.data(), K_of(lam), n, a_r, rho_ref, true, S, out);
         });
     }, nb::arg("profile"), nb::arg("u"), nb::arg("lam"), nb::arg("n"), nb::arg("a_r"), nb::arg("rho_ref"));
     t.def("flux_level", [](Vec u, double count, double rate, double rho_ref, double v) -> nb::object {
         bool claimed = false;
-        nb::object row = row_of(K_of(u), [&](Scratch& S, double* out) {
+        nb::object row = row_of(u, [&](Scratch& S, double* out) {
             claimed = flux_level(u.data(), K_of(u), count, rate, rho_ref, v, S, out);
         });
         return claimed ? row : nb::none();

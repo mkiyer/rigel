@@ -11,6 +11,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -674,25 +675,53 @@ inline void em_step_kernel(const EmEquivClass& ec, const double* log_weights, do
 // slot, and the slots are added into em_totals in class order, so the totals are bit-identical for any thread count.
 // A class is never split across threads, since a split would re-associate its row sums. Threaded, the classes are dealt
 // to the threads, then each thread adds a range of components' slots, each component's in class order. Built once per
-// locus and reused by every step.
+// locus, reused by every step, and built again when the dead components' columns go (`drop_dead`).
 class EStep {
 public:
     // pool: the locus's threads, or nullptr to run on the caller's thread alone.
-    EStep(const std::vector<EmEquivClass>& ec_data, ThreadPool* pool)
-        : ec_data_(ec_data), pool_(pool), barrier_(pool ? pool->n_threads() : 1), slot_(ec_data.size() + 1, 0)
+    EStep(std::vector<EmEquivClass>& ec_data, ThreadPool* pool)
+        : ec_data_(ec_data), pool_(pool), barrier_(pool ? pool->n_threads() : 1)
     {
-        const size_t n_ec = ec_data.size();
-        for (size_t i = 0; i < n_ec; ++i) slot_[i + 1] = slot_[i] + static_cast<size_t>(ec_data[i].k);
-        sums_.resize(slot_[n_ec]);
-        class_lse_.resize(n_ec, 0.0);
-        class_emitted_.resize(n_ec, 0.0);
-        int k_max = 0;
-        for (const auto& ec : ec_data) k_max = std::max(k_max, ec.k);
-        scratch_.assign(static_cast<size_t>(pool_ ? pool_->n_threads() : 1), EStepScratch(k_max));
+        index_classes();
+    }
+
+    // Takes the columns of the components marked in `dead` out of every class. Such a component's weight is -inf at
+    // this step and every later one, so its column holds a posterior of exactly 0 in every row: the rows' sums, their
+    // log-sum-exps and the other columns' sums stay what they were, and later steps no longer compute it. A class left
+    // without a component is one that nothing can emit, and it holds no row.
+    void drop_dead(const std::vector<uint8_t>& dead) {
+        std::atomic<bool> dropped{false};
+        const auto keep_live = [&](size_t i) {
+            EmEquivClass& ec = ec_data_[i];
+            const size_t k = static_cast<size_t>(ec.k);
+            const auto is_dead = [&](int32_t c) { return dead[static_cast<size_t>(c)] != 0; };
+            if (std::none_of(ec.comp_idx.begin(), ec.comp_idx.end(), is_dead)) return;
+            dropped.store(true, std::memory_order_relaxed);
+            std::vector<size_t> live;
+            for (size_t j = 0; j < k; ++j)
+                if (!is_dead(ec.comp_idx[j])) live.push_back(j);
+            const size_t rows = live.empty() ? 0 : static_cast<size_t>(ec.n);
+            float* to = ec.ll_flat.data();
+            for (size_t r = 0; r < rows; ++r) {
+                const float* row = ec.ll_flat.data() + r * k;  // never behind `to`
+                for (size_t j : live) *to++ = row[j];
+            }
+            ec.ll_flat.resize(rows * live.size());
+            ec.row_units.resize(rows);
+            for (size_t j = 0; j < live.size(); ++j) ec.comp_idx[j] = ec.comp_idx[live[j]];
+            ec.comp_idx.resize(live.size());
+            ec.n = static_cast<int64_t>(rows);
+            ec.k = static_cast<int>(live.size());
+        };
         if (pool_) {
-            deal_classes();
-            index_components();
+            pool_->run_parallel([&](int tid) {
+                const size_t t = static_cast<size_t>(tid);
+                for (size_t c = thread_start_[t]; c < thread_start_[t + 1]; ++c) keep_live(thread_classes_[c]);
+            });
+        } else {
+            for (size_t i = 0; i < ec_data_.size(); ++i) keep_live(i);
         }
+        if (dropped.load(std::memory_order_relaxed)) index_classes();
     }
 
     // Adds the posteriors' column sums into em_totals [n_components], zeroed by the caller.
@@ -753,6 +782,23 @@ public:
     }
 
 private:
+    // Each class's slots, the scratch for the widest and, threaded, which thread takes what.
+    void index_classes() {
+        const size_t n_ec = ec_data_.size();
+        slot_.assign(n_ec + 1, 0);
+        for (size_t i = 0; i < n_ec; ++i) slot_[i + 1] = slot_[i] + static_cast<size_t>(ec_data_[i].k);
+        sums_.resize(slot_[n_ec]);
+        class_lse_.assign(n_ec, 0.0);
+        class_emitted_.assign(n_ec, 0.0);
+        int k_max = 0;
+        for (const auto& ec : ec_data_) k_max = std::max(k_max, ec.k);
+        scratch_.assign(static_cast<size_t>(pool_ ? pool_->n_threads() : 1), EStepScratch(k_max));
+        if (pool_) {
+            deal_classes();
+            index_components();
+        }
+    }
+
     // The classes dealt heaviest first, each to the thread with the least work so far.
     void deal_classes() {
         const size_t n_ec = ec_data_.size();
@@ -770,6 +816,7 @@ private:
             load[t] += work(i);
         }
         thread_start_.assign(static_cast<size_t>(n_threads) + 1, 0);
+        thread_classes_.clear();
         for (size_t t = 0; t < static_cast<size_t>(n_threads); ++t) {
             thread_start_[t + 1] = thread_start_[t] + dealt[t].size();
             thread_classes_.insert(thread_classes_.end(), dealt[t].begin(), dealt[t].end());
@@ -805,7 +852,7 @@ private:
         }
     }
 
-    const std::vector<EmEquivClass>& ec_data_;
+    std::vector<EmEquivClass>& ec_data_;
     ThreadPool* pool_;
     FastBarrier barrier_;
     // threaded only: each component's slots (CSR), and thread t's components [comp_start_[t], comp_start_[t + 1])

@@ -21,8 +21,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <new>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <nanobind/nanobind.h>
@@ -132,6 +134,40 @@ void rigel::bind_testing(nb::module_ m) {
           nb::arg("gdna_prior_fragments"), nb::arg("rna_prior_fragments"), nb::arg("gdna_index"),
           nb::arg("has_gdna_candidate"), nb::arg("carried_floor") = 0.0,
           "One grouped prior update; returns out_counts. Empty carried_state / rna_prior_weight mean nullptr.");
+    m.def("estep_after_drop",
+          [](nb::list classes, f64_1d log_weights, rigel::Array1<uint8_t> dead, int n_threads) {
+              if (dead.shape(0) != log_weights.shape(0))
+                  throw std::invalid_argument("estep_after_drop: one flag and one weight a component");
+              std::vector<rigel::EmEquivClass> rows;
+              for (nb::handle h : classes) {
+                  const nb::tuple t = nb::cast<nb::tuple>(h);
+                  const auto ll = nb::cast<nb::ndarray<const float, nb::ndim<2>, nb::c_contig>>(t[0]);
+                  const auto members = nb::cast<rigel::Array1<int32_t>>(t[1]);
+                  const auto units = nb::cast<f64_1d>(t[2]);
+                  if (members.shape(0) != ll.shape(1) || units.shape(0) != ll.shape(0))
+                      throw std::invalid_argument("estep_after_drop: one member a column and one weight a row");
+                  rigel::EmEquivClass ec;
+                  ec.n = static_cast<int64_t>(ll.shape(0));
+                  ec.k = static_cast<int>(ll.shape(1));
+                  ec.ll_flat.assign(ll.data(), ll.data() + ll.size());
+                  ec.comp_idx.assign(members.data(), members.data() + members.size());
+                  ec.row_units.assign(units.data(), units.data() + units.size());
+                  rows.push_back(std::move(ec));
+              }
+              const std::unique_ptr<ThreadPool> pool =
+                  n_threads > 1 ? std::make_unique<ThreadPool>(n_threads) : nullptr;
+              rigel::EStep estep(rows, pool.get());
+              estep.drop_dead(std::vector<uint8_t>(dead.data(), dead.data() + dead.size()));
+              std::vector<double> totals(log_weights.shape(0), 0.0);
+              double emitted = 0.0;
+              const double lse = estep.run(log_weights.data(), totals.data(), true, &emitted);
+              int64_t held = 0;
+              for (const auto& ec : rows) held += ec.n * ec.k;
+              return nb::make_tuple(rigel::vec_to_ndarray(std::move(totals)), lse, emitted, held);
+          },
+          nb::arg("classes"), nb::arg("log_weights"), nb::arg("dead"), nb::arg("n_threads"),
+          "(totals, log-sum-exp, emitted units, matrix entries left) of one E-step over the classes, each a tuple of "
+          "its log-likelihoods, its members and its rows' units, once the dead components' columns are out.");
     m.def("two_phases", [](int failing_worker, nb::ndarray<int32_t, nb::ndim<1>, nb::c_contig> second) {
         const int n_threads = static_cast<int>(second.shape(0));
         ThreadPool pool(n_threads);
@@ -156,7 +192,7 @@ void rigel::bind_testing(nb::module_ m) {
               for (int i = 0; i < k; ++i) ec.comp_idx.push_back(i);
               ec.ll_flat.assign(log_liks.data(), log_liks.data() + log_liks.size());
               ec.row_units.assign(static_cast<size_t>(ec.n), 1.0);
-              const std::vector<rigel::EmEquivClass> rows{ec};
+              std::vector<rigel::EmEquivClass> rows{ec};
               rigel::EStep estep(rows, nullptr);
               const rigel::IntergenicTerm ig{n_all > 0 ? k - 1 : -1, log_rate, n_all};
               const rigel::AggregatePrior prior{gdna_prior, rna_prior, last - 1, true, nullptr};
@@ -178,7 +214,7 @@ void rigel::bind_testing(nb::module_ m) {
                   throw std::invalid_argument("extrapolate: invalid state dimensions");
               const auto copy = [n](f64_1d x) { return std::vector<double>(x.data(), x.data() + n); };
               const rigel::IntergenicTerm ig{n_all > 0 ? static_cast<int>(n) - 1 : -1, 0.0, n_all};
-              const std::vector<rigel::EmEquivClass> rows;
+              std::vector<rigel::EmEquivClass> rows;
               rigel::EStep estep(rows, nullptr);
               const rigel::AggregatePrior prior;
               const rigel::LocusEM em{estep, nullptr, nullptr, prior, ig, static_cast<int>(n), vbem, nullptr};

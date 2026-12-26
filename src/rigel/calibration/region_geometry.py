@@ -33,6 +33,7 @@ __all__ = [
     "build_region_statics",
     "init_beliefs",
     "g1_locked",
+    "object_rows",
     "slot_signature",
 ]
 
@@ -115,15 +116,16 @@ def build_region_geometry(
                       spliced across a sj uses it
     ================  ==========================================================================
     """
-    unspliced_count, spliced_count = _contiguous_counts(chain, substrate)
+    rows = object_rows(chain)
+    unspliced_count, spliced_count = _contiguous_counts(rows, substrate)
     sj_count, sj_count_lo, sj_count_hi, route_rate_lo, route_rate_hi = _sj_factors(
         chain, substrate, sj, rna_fl_pmf
     )
     return RegionGeometry(
         n_slots=int(chain.n_slots),
         unspliced_count=unspliced_count,
-        eff_gdna=_slot_divisor(chain, region_arrays, gdna_fl_pmf),
-        eff_rna=_slot_divisor(chain, region_arrays, rna_fl_pmf),
+        eff_gdna=_slot_divisor(rows, region_arrays, gdna_fl_pmf),
+        eff_rna=_slot_divisor(rows, region_arrays, rna_fl_pmf),
         spliced_count=spliced_count,
         sj_count=sj_count,
         sj_count_lo=sj_count_lo,
@@ -133,38 +135,36 @@ def build_region_geometry(
     )
 
 
-def _contiguous_counts(chain: RegionChain, substrate) -> tuple[np.ndarray, np.ndarray]:
+def object_rows(chain: RegionChain) -> np.ndarray:
+    """``int64[n_slots]`` — each slot's object, as a row of the region axis with the boundary axis laid after it."""
+    is_boundary = np.asarray(chain.kind) == BOUNDARY
+    return np.asarray(chain.obj_idx, dtype=np.int64) + int(chain.n_regions_total) * is_boundary
+
+
+def _on_slots(rows: np.ndarray, regions: np.ndarray, boundaries: np.ndarray) -> np.ndarray:
+    """``float64[n_slots, …]`` — every slot's value, from the regions' and the boundaries' (:func:`object_rows`)."""
+    return np.concatenate([regions, boundaries]).take(rows, axis=0).astype(np.float64, copy=False)
+
+
+def _contiguous_counts(rows: np.ndarray, substrate) -> tuple[np.ndarray, np.ndarray]:
     """``(unspliced_count, spliced_count)``, each ``[n_slots, 2]`` by genome strand: the mixture, and the
-    certified-RNA floor beside it. A REGION slot's spliced count stays 0: a contained fragment used no sj, so it cannot
+    certified-RNA floor beside it. A REGION slot's spliced count is 0: a contained fragment used no sj, so it cannot
     be a spliced molecule."""
-    kind = np.asarray(chain.kind)
-    obj = np.asarray(chain.obj_idx, dtype=np.int64)
-    is_region, is_boundary = kind == REGION, kind == BOUNDARY
-    n = chain.n_slots
-    unspliced = np.zeros((n, 2), dtype=np.float64)
-    unspliced[is_region] = np.asarray(substrate.region_contained.count, np.float64)[obj[is_region]]
-    unspliced[is_boundary] = np.asarray(substrate.boundary_unspliced.count, np.float64)[
-        obj[is_boundary]
-    ]
-    spliced = np.zeros((n, 2), dtype=np.float64)
-    spliced[is_boundary] = np.asarray(substrate.boundary_spliced.count, np.float64)[
-        obj[is_boundary]
-    ]
-    return unspliced, spliced
+    contained = np.asarray(substrate.region_contained.count)
+    return (
+        _on_slots(rows, contained, np.asarray(substrate.boundary_unspliced.count)),
+        _on_slots(rows, np.zeros_like(contained), np.asarray(substrate.boundary_spliced.count)),
+    )
 
 
-def _slot_divisor(chain: RegionChain, region_arrays, pmf: np.ndarray) -> np.ndarray:
+def _slot_divisor(rows: np.ndarray, region_arrays, pmf: np.ndarray) -> np.ndarray:
     """Per-slot effective length over the observable genome on one length pmf: contained placements at a REGION,
     crossing placements at a BOUNDARY."""
-    kind = np.asarray(chain.kind)
-    obj = np.asarray(chain.obj_idx, dtype=np.int64)
-    is_region, is_boundary = kind == REGION, kind == BOUNDARY
-    out = np.zeros(chain.n_slots, dtype=np.float64)
-    if int(region_arrays.n_regions):
-        out[is_region] = observable_contained_eff_length(region_arrays, pmf)[obj[is_region]]
-    if is_boundary.any():
-        out[is_boundary] = observable_crossing_eff_length(region_arrays, pmf)[obj[is_boundary]]
-    return out
+    return _on_slots(
+        rows,
+        observable_contained_eff_length(region_arrays, pmf),
+        observable_crossing_eff_length(region_arrays, pmf),
+    )
 
 
 def _sj_factors(chain: RegionChain, substrate, sj, rna_fl_pmf: np.ndarray):
@@ -175,14 +175,7 @@ def _sj_factors(chain: RegionChain, substrate, sj, rna_fl_pmf: np.ndarray):
     off the chain's adjacency; the chain's links are genomic and a sj runs ``src < dst``, so this holds on both strands.
     A reference terminal links to ``-1``, so a sj can never attach across references: this raises instead.
     """
-    n = chain.n_slots
-    sj_count = np.zeros((n, 2), dtype=np.float64)
-    count_lo = np.zeros((n, 2), dtype=np.float64)
-    count_hi = np.zeros((n, 2), dtype=np.float64)
-    rate_lo = np.zeros((n, 2), dtype=np.float64)
-    rate_hi = np.zeros((n, 2), dtype=np.float64)
-    if not sj.n_sj:
-        return sj_count, count_lo, count_hi, rate_lo, rate_hi
+    n = int(chain.n_slots)
     is_region = np.asarray(chain.kind) == REGION
     obj = np.asarray(chain.obj_idx, dtype=np.int64)
     slot_of_region = np.zeros(int(chain.n_regions_total), dtype=np.int64)
@@ -199,18 +192,21 @@ def _sj_factors(chain: RegionChain, substrate, sj, rna_fl_pmf: np.ndarray):
     # the sj's count summed over the genome-strand columns, filed under the sj's transcript strand
     flux = substrate.sj.total_count.astype(np.float64)
     eff = crossing_eff_length(rna_fl_pmf, sj.reach_lo, sj.reach_hi)
+    rate = np.divide(flux, eff, out=np.zeros(flux.shape), where=eff > 0.0)
     column = np.where(np.asarray(sj.strand) == np.int8(Strand.POS), 0, 1)
-    live_route = eff > 0.0
-    for boundary, rate in ((lo_end, rate_lo), (hi_end, rate_hi)):
-        np.add.at(
-            rate,
-            (boundary[live_route], column[live_route]),
-            flux[live_route] / eff[live_route],
-        )
-    for boundary, count in ((lo_end, count_lo), (hi_end, count_hi)):
-        np.add.at(sj_count, (boundary, column), flux)
-        np.add.at(count, (boundary, column), flux)
-    return sj_count, count_lo, count_hi, rate_lo, rate_hi
+
+    def at_boundary(boundary, value):
+        total = np.bincount(2 * boundary + column, value, minlength=2 * n)
+        return total.astype(np.float64, copy=False).reshape(n, 2)  # of no sj, whole-number zeros
+
+    count_lo, count_hi = at_boundary(lo_end, flux), at_boundary(hi_end, flux)
+    return (
+        count_lo + count_hi,
+        count_lo,
+        count_hi,
+        at_boundary(lo_end, rate),
+        at_boundary(hi_end, rate),
+    )
 
 
 def region_gdna_geometry(geometry: RegionGeometry):
@@ -223,9 +219,8 @@ def region_gdna_geometry(geometry: RegionGeometry):
     so ``rho_g = f_g·M/E_g`` and ``f_g`` is a count share, not a density share. A total density must never be formed
     as ``mass / eff_gdna``: that divides a total by one component's opportunity.
     """
-    return np.asarray(geometry.unspliced_count, np.float64).sum(axis=1), np.asarray(
-        geometry.eff_gdna, np.float64
-    )
+    count = np.asarray(geometry.unspliced_count, np.float64)
+    return count[:, 0] + count[:, 1], np.asarray(geometry.eff_gdna, np.float64)
 
 
 @dataclass(frozen=True, slots=True)
@@ -338,11 +333,12 @@ def build_region_statics(
 
 
 def slot_signature(chain: RegionChain, signature: np.ndarray) -> np.ndarray:
-    """``int64[n_slots]`` — each REGION slot's region signature, and 0 (no transcript feature) at a BOUNDARY slot."""
-    is_region = np.asarray(chain.kind) == REGION
-    out = np.zeros(int(chain.n_slots), dtype=np.int64)
-    obj = np.asarray(chain.obj_idx, dtype=np.int64)[is_region]
-    out[is_region] = np.asarray(signature).astype(np.int64)[obj]
+    """``[n_slots]``, of ``signature``'s own type — each REGION slot's region signature, and 0 (no transcript feature) at a
+    BOUNDARY slot."""
+    signature = np.asarray(signature)
+    at = np.flatnonzero(np.asarray(chain.kind) == REGION)
+    out = np.zeros(int(chain.n_slots), dtype=signature.dtype)
+    out[at] = signature.take(np.asarray(chain.obj_idx, dtype=np.int64).take(at))
     return out
 
 

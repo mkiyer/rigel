@@ -16,8 +16,11 @@ import sys
 
 import numpy as np
 import pytest
+from scipy.special import expit
+from scipy.stats import nbinom
 
 from _synthetic import make_chain_parts
+from _transfer_harness import Received
 from rigel.calibration.diagnostics import SweepDiagnostics
 from rigel.calibration.effective_length import contained_eff_length
 from rigel.calibration.gdna_density import background_law
@@ -25,6 +28,7 @@ from rigel.calibration.messages.silent import SilentPolicy
 from rigel.calibration.messages.transfer import TransferPolicy
 from rigel.calibration.region_geometry import init_beliefs
 from rigel.calibration.signature import BIT_EXON_POS, BIT_INTRON_NEG, BIT_INTRON_POS
+from rigel.calibration.simplex_logodds import logodds_grid
 from rigel.calibration.strand_balance import StrandBalance
 from rigel.calibration.sweep import solve_chain
 from rigel.config import CalibrationConfig
@@ -289,6 +293,30 @@ def test_the_intron_claims_its_row_under_the_transfer_policy():
     flanks = [INTRON_SLOT - 1, INTRON_SLOT + 1]
     moved = np.abs(np.asarray(with_model.f_g)[flanks] - np.asarray(without.f_g)[flanks])
     assert np.all(moved > 0.05), (with_model.f_g[flanks], without.f_g[flanks])
+
+
+@pytest.mark.parametrize(("around", "count"), [(1, 0), (2, 9), (90, 400), (90, 30000)])
+def test_the_row_an_intron_sends_is_its_law_at_every_node(around, count):
+    """An intron of an unstranded library hands its boundary its abundance row and nothing else, and with gDNA and RNA of
+    one length the boundary takes it as sent: the log likelihood of the count over the lattice, its highest value 0. The
+    kernel stops reading the background where the departure outweighs it, and there too the row is the law's."""
+    same = _delta_pmf(200)
+    size = len(SIGNATURES)
+    held = np.full(size, around / 2.0)
+    held[INTRON] = count / 2.0
+    parts = make_chain_parts(
+        SIGNATURES, region_size_bp=L, region_pos=held, region_neg=held, gdna_fl=same, rna_fl=same
+    )
+    law = _law(parts)
+    _, cap = _solve(parts, kappa=0.5, background=law, policy=TransferPolicy(kappa=0.5))
+    heard = Received.from_kernel(cap.from_left)
+    assert heard.has_composition[INTRON_SLOT + 1]
+    share = expit(logodds_grid(101, 10.0)[0])
+    mean = np.exp(law.log_rate) * float(np.asarray(parts.geometry.eff_gdna)[INTRON_SLOT]) / share
+    kept = np.log1p(-law.departure) + nbinom.logpmf(count, law.size, law.size / (law.size + mean))
+    row = np.logaddexp(kept, np.log(law.departure) - np.log(count + 1.0))
+    np.testing.assert_allclose(heard.composition[INTRON_SLOT + 1], row - row.max(), atol=1e-7)
+    assert np.ptp(row) > 1.0
 
 
 def test_the_departure_prior_is_a_run_setting():

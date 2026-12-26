@@ -2,10 +2,11 @@
 // blocks on a thread pool, with ψ's kernel (`psi_kernel.h`) and the composition transfer's (`transfer_kernel.h`) as its
 // pieces. The gates read the same kernels through `_solve_impl.testing` (testing/solve.cpp).
 //
-//   solve_blocks     the sweep. Per locus block: the introns' abundance rows, which slots speak for themselves, the
-//                    message layer (builders, two passes, solve; skipped under the silent policy), the one ψ solve of
-//                    each slot (with its no-RNA atom, where the call hands one), the write-back on the owned slots,
-//                    `has_composition`, and the counts of the backbone's assertions. Each block runs on one pool
+//   solve_blocks     the sweep. Per locus block: which slots are asked for and which speak for themselves, the message
+//                    layer (builders, solve, and of the two passes what it reads; skipped under the silent policy), the
+//                    one ψ solve of each slot asked for (with its no-RNA atom, where the call hands one), the write-back
+//                    on the owned slots, `has_composition`, and the counts of the backbone's assertions. An intron's
+//                    abundance row and a message are made when they are first read. Each block runs on one pool
 //                    thread with that thread's arena; the belief is written in place and the diagnostics captured on
 //                    request. Bit-identical at every thread count: a block's arithmetic does not depend on its thread,
 //                    and only integer counts are reduced across blocks (`sweep.solve_chain`).
@@ -20,6 +21,7 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -142,9 +144,28 @@ struct Background {
 
 // One intron's law at the λ lattice's nodes: as ψ reads it, and as the row the intron sends, offset so its maximum is 0.
 void intron_row(const P::IntronLaw& law, const P::Grid& g, double* at_nodes, double* row) {
-    for (int k = 0; k < g.K; ++k) at_nodes[k] = law.at(g.fg[k]);
+    law.at_nodes(g.fg, at_nodes);
     const double m = vmax(at_nodes, g.K);
     for (int k = 0; k < g.K; ++k) row[k] = at_nodes[k] - m;
+}
+
+// ---- the splice witness ----
+// What the spliced fragments leave room for (`splice_witness.py`). All of a slot's unspliced fragments being RNA would
+// foretell `foretold` spliced ones, and `seen` bear RNA out there. Of the RNA whose span covers a junction any share may
+// be spliced, all shares alike beforehand, so RNA beyond what is seen is less likely in proportion. The row says nothing
+// of RNA short of that. Adds to `row`.
+void splice_row(double seen, double foretold, const P::Grid& g, double* row) {
+    const double borne = seen + 1.0;
+    for (int k = 0; k < g.K && (1.0 - g.fg[k]) * foretold > borne; ++k)
+        row[k] -= std::log((1.0 - g.fg[k]) * foretold / borne);
+}
+
+// A splice witness as a call receives it: finite counts, none negative.
+void check_splices(const Mat& splices, const char* who) {
+    const double* p = aligned_data(splices);
+    for (size_t i = 0; i < splices.size(); ++i)
+        if (!(std::isfinite(p[i]) && p[i] >= 0.0))
+            throw std::invalid_argument(std::string(who) + ": splices must be finite and non-negative");
 }
 
 // How much better a departure explains each single-strand intron's strands than the background does, given its count:
@@ -164,21 +185,21 @@ void departure_evidence(Vec sense, Vec antisense, Vec exposure, double log_rate,
         throw std::invalid_argument("departure_evidence: the background has a finite log_rate and a positive size");
     const int K = static_cast<int>(lam.shape(0));
     constexpr int tilt = 2;  // the fewest a grid takes: a single-strand slot has no tilt to integrate
-    const P::Grid seeing(lam.data(), K, kappa, tilt, nullptr), blind(lam.data(), K, 0.5, tilt, nullptr);
+    const P::Grid seeing(lam.data(), K, kappa, tilt), blind(lam.data(), K, 0.5, tilt);
     const int T = pool_threads(n_threads, n);
     std::vector<P::Scratch> scratch(T);
     std::vector<std::vector<double>> rows(T, std::vector<double>(static_cast<size_t>(K)));
     run_tasks(T, n, [&](int64_t i, int tid) {
         P::Scratch& S = scratch[tid];
-        P::SlotInputs s{sense.data()[i], antisense.data()[i], true, false, false, 0.0, nullptr, nullptr};
+        P::SlotInputs s{sense.data()[i], antisense.data()[i], true, false, nullptr, 0.0, nullptr, nullptr};
         s.intron_row = rows[tid].data();
         auto strands = [&](double departure) {
             const P::IntronLaw law = Background{log_rate, size, departure}.at(s.u_pos + s.u_neg, exposure.data()[i]);
-            for (int k = 0; k < K; ++k) rows[tid][k] = law.at(seeing.fg[k]);
+            law.at_nodes(seeing.fg, rows[tid].data());
             s.intron = &law;
             auto integral = [&](const P::Grid& g) {
                 P::lay_mesh(g, s, S, nullptr);
-                return P::read_mesh(P::NEG_INF, S).log_mass;
+                return P::read_mesh(P::NEG_INF, false, S).log_mass;
             };
             return integral(seeing) - integral(blind);
         };
@@ -202,11 +223,20 @@ struct Sweep {  // the whole chain and the call's settings, read-only
     const P::Grid* grid;
     bool want_capture;
     const Background* background;  // the intergenic background's law, or nullptr: no intron abundance rows
+    // the fitted gDNA arm of each class of slots and each slot's class, or nullptr: no arm
+    const P::Arm* arms = nullptr; const uint8_t* arm_of = nullptr;
+    // (n, 2): the spliced fragments that bear out RNA at a slot, and those its unspliced ones foretell; or nullptr
+    const double* splices = nullptr;
+    const bool* asked = nullptr;  // the slots whose answer the caller reads, or nullptr: every one
     // The no-RNA atom per slot, its log prior odds (-inf: the slot has none), or nullptr: no slot has one. Only the
     // solve reads it; the messages are the same with and without.
     const double* atom = nullptr;
     double* atom_out = nullptr;  // per solved slot, the atom's log posterior odds against the lattice, or nullptr
     tilt_cache::TiltCache* tilt = nullptr;  // the calibration's kept tilt integrals, or nullptr: none kept
+
+    // Whether `has_composition` is told of every slot, solved or not: where the caller names none, and for the
+    // diagnostics, whose passes are made whole.
+    bool tells_every_slot() const { return asked == nullptr || want_capture; }
 };
 
 struct Outputs {  // written in place, the owned slots of each block
@@ -231,29 +261,28 @@ struct Arena {
     int K = 0;
     ChainSums sums;
     std::vector<int64_t> left, right, seq_f, seq_b;   // the block's links (-1 off the block) and its two pass orders
-    std::vector<double> rows, out, bound, row;
-    std::vector<uint8_t> solvable, has_own, own_ev, held;
-    std::vector<const double*> row_ptr;
+    RowMatrix rows;
+    std::vector<double> out, bound, row;
+    std::vector<uint8_t> asked, has_own, held, known[2];
     std::vector<P::IntronLaw> intron_law;     // each intron's law, and that law over the lattice, (n, K):
-    std::vector<double> intron_at, intron;    // at the nodes, and as the row the intron sends
-    std::vector<const double*> intron_ptr;    // each slot's row to send, or nullptr
+    RowMatrix intron_at, intron;              // at the nodes, and as the row the intron sends
+    std::vector<uint8_t> intron_made;
     BuilderTables builders;
     ReceivedStore received[2];
     CubeStore cube;
-    std::unique_ptr<Scratch> S;  // transfer_rows' scratch, built for K
+    std::unique_ptr<Scratch> S, own;  // transfer_rows' scratch, for the pass and the solve and for what a node says
     int tid = 0;  // the worker this arena belongs to
     P::Scratch psi;
 
-    void size(int n, int K_) {
-        if (K_ != K || !S) S = std::make_unique<Scratch>(K_);
+    void size(int n, const double* lam, int K_) {
         K = K_;
+        for (auto* one : {&S, &own})
+            if (!*one) *one = std::make_unique<Scratch>(lam, K);
         for (auto* v : {&left, &right, &seq_f, &seq_b}) grow(*v, n);
         grow(rows, static_cast<size_t>(n) * K);
-        for (auto* v : {&solvable, &has_own, &own_ev, &held}) grow(*v, n);
-        grow(row_ptr, n);
+        for (auto* v : {&asked, &has_own, &held, &known[0], &known[1], &intron_made}) grow(*v, n);
         grow(intron, static_cast<size_t>(n) * K);
         grow(intron_at, static_cast<size_t>(n) * K);
-        grow(intron_ptr, n);
         grow(intron_law, n);
     }
 };
@@ -278,127 +307,111 @@ void link_block(const Sweep& W, const Block& b, Arena& A) {
     A.sums.fill(b.obs, n);
 }
 
+// Each intron's abundance row on the grid, made when it is first read: a non-exon region that admits a strand, read
+// against the background. No row where the background is off.
+class IntronRows final : public AbundanceRows {
+    const Sweep& W;
+    const Block& b;
+    Arena& A;
+
+  public:
+    IntronRows(const Sweep& W_, const Block& b_, Arena& A_) : W(W_), b(b_), A(A_) {
+        std::fill_n(A.intron_made.begin(), b.n, uint8_t{0});
+    }
+    const double* row(int64_t i) override {
+        if (!W.background || b.obs.is_bnd[i] || b.obs.is_exon[i] || !(b.obs.fp[i] || b.obs.fn[i])) return nullptr;
+        double* out = A.intron.data() + static_cast<size_t>(i) * W.K;
+        if (!A.intron_made[i]) {
+            A.intron_made[i] = 1;
+            A.intron_law[i] = W.background->at(A.sums.n_u[i], b.obs.a_g[i]);
+            intron_row(A.intron_law[i], *W.grid, A.intron_at.data() + static_cast<size_t>(i) * W.K, out);
+        }
+        return out;
+    }
+};
+
 // Slot i's inputs to ψ, with the delivered composition and RNA level rows (or none).
-P::SlotInputs slot_inputs(const Sweep& W, const Block& b, const Arena& A, int i, const double* row_prior,
-                          const P::Delivered* delivered) {
-    const P::Arm* arm = W.grid->arm;
-    const bool built = arm != nullptr && arm->built(), intron = A.intron_ptr[i] != nullptr;
-    return P::SlotInputs{b.obs.cnt[2 * i], b.obs.cnt[2 * i + 1], b.obs.fp[i], b.obs.fn[i], built,
-                         built ? P::Arm::shift_of(A.sums.n_u[i], b.obs.a_g[i]) : 0.0, row_prior, delivered,
+P::SlotInputs slot_inputs(const Sweep& W, const Block& b, const Arena& A, IntronRows& introns, int i,
+                          const double* row_prior, const P::Delivered* delivered) {
+    const P::Arm* arm = W.arms ? W.arms + W.arm_of[b.start + i] : nullptr;
+    const bool intron = introns.row(i) != nullptr;
+    return P::SlotInputs{b.obs.cnt[2 * i], b.obs.cnt[2 * i + 1], b.obs.fp[i], b.obs.fn[i], arm,
+                         arm ? P::Arm::shift_of(A.sums.n_u[i], b.obs.a_g[i]) : 0.0, row_prior, delivered,
                          intron ? &A.intron_law[i] : nullptr,
                          intron ? A.intron_at.data() + static_cast<size_t>(i) * W.K : nullptr};
 }
 
-// Each intron's abundance row on the grid: a non-exon region that admits a strand, read against the background. No
-// row where the background is off.
-void intron_rows(const Sweep& W, const Block& b, Arena& A) {
-    const int K = W.K;
+// Which slots are asked for, those the caller reads of the ones that admit a strand and hold a read, and whose strands
+// speak for their composition: a slot's that admits one of them, wherever the library's strand channel is live and the
+// slot holds a read. Where both strands admit RNA they place the tilt alone. Whether the block has anything to answer.
+bool ask(const Sweep& W, const Block& b, Arena& A) {
+    bool any = W.asked == nullptr;
     for (int i = 0; i < b.n; ++i) {
-        A.intron_ptr[i] = nullptr;
-        if (!W.background || b.obs.is_bnd[i] || b.obs.is_exon[i] || !(b.obs.fp[i] || b.obs.fn[i])) continue;
-        const size_t at = static_cast<size_t>(i) * K;
-        A.intron_law[i] = W.background->at(A.sums.n_u[i], b.obs.a_g[i]);
-        intron_row(A.intron_law[i], *W.grid, A.intron_at.data() + at, A.intron.data() + at);
-        A.intron_ptr[i] = A.intron.data() + at;
+        const bool reads = A.sums.n_u[i] > 0.0, admits = b.obs.fp[i] || b.obs.fn[i];
+        A.asked[i] = reads && admits && i < b.n_owned && (W.asked == nullptr || W.asked[b.start + i]);
+        A.has_own[i] = W.kappa != 0.5 && reads && b.obs.fp[i] != b.obs.fn[i];
+        any |= A.asked[i] != 0;
     }
+    return any;
 }
 
-// Which slots are solved, and which speak for their own composition. The strands of a slot that admits one of them do
-// wherever the library's strand channel is live and the slot holds a read: where both strands admit RNA they place the
-// tilt alone. An intron's abundance row does unless it is flat. The builders' bit is the strand claim's; the abundance
-// row reaches them as the intron's own row (`Chain::intron_row`).
-void own_evidence(const Sweep& W, const Block& b, Arena& A) {
-    const bool live = W.kappa != 0.5;
-    for (int i = 0; i < b.n; ++i) {
-        const bool reads = A.sums.n_u[i] > 0.0;
-        const bool strands = live && reads && b.obs.fp[i] != b.obs.fn[i];
-        as_bool(A.solvable)[i] = reads && (b.obs.fp[i] || b.obs.fn[i]);
-        as_bool(A.has_own)[i] = strands;
-        as_bool(A.own_ev)[i] = strands || (A.intron_ptr[i] != nullptr && !is_flat(A.intron_ptr[i], W.K));
-    }
+// Whether slot i speaks for its own composition: by its strands, or by an intron's abundance row that is not flat.
+bool speaks(const Sweep& W, const Arena& A, IntronRows& introns, int i) {
+    if (A.has_own[i]) return true;
+    const double* row = introns.row(i);
+    return row != nullptr && !is_flat(row, W.K);
 }
 
-// The level lanes as the pass reads them: the gDNA lane where the library has a gDNA coordinate, and each strand's RNA
-// lane on the column its reads land on, the other column its witness where the protocol permits.
-std::vector<LaneView> pass_lanes(const Sweep& W, const Block& b, Arena& A) {
-    const BuilderTables& T = A.builders;
-    std::vector<LaneView> lanes;
-    if (W.rho_gdna > 0.0) {
-        const BuilderTables::Lane& L = T.lanes[0];
-        lanes.push_back(LaneView{0, as_bool(L.face), as_bool(L.empty), L.own_rows.data(),
-                                 as_bool(L.own_mask), A.sums.n_u.data(), b.obs.a_g, nullptr, L.witness.data(),
-                                 as_bool(L.witness_mask)});
-    }
-    for (int s = 0; s < 2; ++s) {
-        const BuilderTables::Lane& L = T.lanes[1 + s];
-        const int col_read = read_column(s, W.kappa);
-        lanes.push_back(LaneView{1 + s, as_bool(L.face), as_bool(L.empty), L.own_rows.data(),
-                                 as_bool(L.own_mask), A.sums.cnt_col[col_read].data(), b.obs.a_r,
-                                 W.split_live ? A.sums.cnt_col[1 - col_read].data() : nullptr, L.witness.data(),
-                                 as_bool(L.witness_mask), L.flux_index.data(), A.intron_ptr.data()});
-    }
-    return lanes;
-}
-
-// The lanes as the solve reads them: the gDNA lane (unbuilt without a gDNA coordinate) and the two RNA lanes with
-// their own levels and junction flux levels.
-void solve_lanes(const Sweep& W, const Block& b, Arena& A, SolveLane& G, SolveLane rna[2]) {
-    if (W.rho_gdna > 0.0) {
-        G.built = true; G.field = 0; G.empty = as_bool(A.builders.lanes[0].empty); G.total = A.sums.n_u.data();
-        G.a = b.obs.a_g;
-        G.rho_ref = W.rho_gdna;
-    }
-    for (int s = 0; s < 2; ++s) {
-        const BuilderTables::Lane& L = A.builders.lanes[1 + s];
-        rna[s].built = true; rna[s].field = 1 + s; rna[s].empty = as_bool(L.empty); rna[s].total = A.sums.n_u.data();
-        rna[s].a = b.obs.a_r; rna[s].rho_ref = W.rho_rna; rna[s].own_rows = L.own_rows.data();
-        rna[s].own_mask = as_bool(L.own_mask); rna[s].flux_store = L.flux_store.data();
-        rna[s].flux_index = L.flux_index.data();
-    }
-}
-
-// The message layer: the builders, the two passes into the two received tables (the forward pass reads each node's
-// low neighbour, the backward its high one), and the solve into the fused λ rows and the cube delivery. Marks the
-// slots that hold a composition from either side. Returns (rows live, cube rows delivered).
-std::pair<bool, int> message_layer(const Sweep& W, const Block& b, Arena& A) {
+// The message layer: the builders, then the solve into the fused λ rows and the cube delivery at every slot asked for,
+// which makes of the two received tables (from the low neighbour, and from the high one) what it reads. The diagnostics
+// read every slot, so for them both tables are made whole first. Marks the slots that hold a composition from either
+// side. Returns (rows live, cube rows delivered).
+std::pair<bool, int> message_layer(const Sweep& W, const Block& b, Arena& A, IntronRows& introns) {
     const int n = b.n, K = W.K;
-    Scratch& S = *A.S;
     Chain c = chain_of(b.obs, A.sums, n, A.left.data(), A.right.data(), as_bool(A.has_own), W.lam, K, W.kappa);
-    c.intron_row = A.intron_ptr.data();
-    A.builders.build(c, W.rho_gdna, W.rho_rna, S);
-    const std::vector<LaneView> lanes = pass_lanes(W, b, A);
-    const FacesView faces = A.builders.faces();
-    ReceivedView R[2];
-    for (int s = 0; s < 2; ++s) {
-        const int64_t* nbr = s == 0 ? A.left.data() : A.right.data();
-        R[s] = A.received[s].view(n, K, nbr);
-        pass_block(W.lam, K, (s == 0 ? A.seq_f : A.seq_b).data(), n, nbr, b.obs.terminal, A.builders.own_rows.data(),
-                   as_bool(A.builders.own_mask), faces, lanes, R[s], S, A.out);
+    c.abundance = &introns;
+    OwnRows own = A.builders.build(c, W.rho_gdna, W.rho_rna, *A.own);
+    // The level lanes as the pass reads them: the gDNA lane where the library has a gDNA coordinate, and each strand's RNA
+    // lane on the column its reads land on, the other column its witness where the protocol permits. And as the solve does,
+    // on the slot's whole count.
+    LaneView lanes[3];
+    SolveLane solve[3];
+    for (int l = W.rho_gdna > 0.0 ? 0 : 1; l < 3; ++l) {
+        const BuilderTables::Lane& L = A.builders.lanes[l];
+        const double* a = l == 0 ? b.obs.a_g : b.obs.a_r;
+        const int read = l == 0 ? 0 : read_column(l - 1, W.kappa);
+        lanes[l] = LaneView{true, as_bool(L.face), as_bool(L.empty), l == 0 ? A.sums.n_u.data() : A.sums.cnt_col[read].data(),
+                            a, l > 0 && W.split_live ? A.sums.cnt_col[1 - read].data() : nullptr};
+        solve[l] = SolveLane{true, as_bool(L.empty), A.sums.n_u.data(), a, l == 0 ? W.rho_gdna : W.rho_rna};
     }
-    SolveLane G, rna[2];
-    solve_lanes(W, b, A, G, rna);
-    std::fill_n(A.rows.data(), static_cast<size_t>(n) * K, 0.0);
+    const int64_t* from[2] = {A.left.data(), A.right.data()};
+    ReceivedView R[2] = {A.received[0].view(n, K, from[0]), A.received[1].view(n, K, from[1])};
+    Held sides[2] = {{W.lam, K, from[0], b.obs.terminal, own, A.builders.faces(), lanes, R[0], A.known[0].data(), *A.S, A.out},
+                     {W.lam, K, from[1], b.obs.terminal, own, A.builders.faces(), lanes, R[1], A.known[1].data(), *A.S, A.out}};
+    for (int s = 0; s < 2; ++s) {
+        std::fill_n(A.known[s].begin(), n, W.want_capture ? Held::EVERY_PART : uint8_t{0});
+        if (W.want_capture) sides[s].pass((s == 0 ? A.seq_f : A.seq_b).data(), n);
+    }
     CubeOut cube = A.cube.out(n, K);
-    const auto delivered = solve_block(W.lam, K, n, R, G, rna, b.obs.fp, b.obs.fn, A.rows.data(), cube, S, A.bound,
-                                       A.row);
-    for (int i = 0; i < n; ++i)
-        as_bool(A.held)[i] = R[0].has_composition[i] || R[1].has_composition[i];
+    const auto delivered = solve_block(W.lam, K, n, sides, own, solve, b.obs.fp, b.obs.fn,
+                                       W.want_capture ? nullptr : as_bool(A.asked), A.rows.data(), cube, *A.S, A.bound, A.row);
+    for (int i = 0; i < b.n_owned; ++i)
+        A.held[i] = (A.asked[i] || W.tells_every_slot()) && (sides[0].has(0, i) || sides[1].has(0, i));
     return delivered;
 }
 
-// The counts of the backbone's assertions on what was delivered, over the owned slots: every λ row finite, and every
-// delivered cube row's profiles finite.
-void count_assertions(const Block& b, const Arena& A, int K, bool has_rows, int d, const P::Rows& delivered,
+// The counts of the backbone's assertions on what was delivered, over the owned slots a row was made for: every λ row
+// finite, and every delivered cube row's profiles finite.
+void count_assertions(const Block& b, const Arena& A, int K, bool every, bool has_rows, int d, const P::Rows& delivered,
                       BlockResult& res) {
     res.rows_delivered = has_rows;
-    if (has_rows) {
-        for (int i = 0; i < b.n_owned; ++i) {
-            const double* r = A.rows.data() + static_cast<size_t>(i) * K;
-            bool finite = true;
-            for (int k = 0; k < K; ++k) finite = finite && std::isfinite(r[k]);
-            res.counts[LAM_ROWS_FINITE][0] += !finite;
-        }
-        res.counts[LAM_ROWS_FINITE][1] += b.n_owned;
+    for (int i = 0; has_rows && i < b.n_owned; ++i) {
+        if (!(every || A.asked[i])) continue;
+        const double* r = A.rows.data() + static_cast<size_t>(i) * K;
+        bool finite = true;
+        for (int k = 0; k < K; ++k) finite = finite && std::isfinite(r[k]);
+        res.counts[LAM_ROWS_FINITE][0] += !finite;
+        res.counts[LAM_ROWS_FINITE][1] += 1;
     }
     res.cube_delivered = d > 0;
     for (int q = 0; q < d; ++q) {
@@ -416,9 +429,10 @@ void count_assertions(const Block& b, const Arena& A, int K, bool has_rows, int 
 
 // The diagnostics on the owned slots: which speak for themselves and, where asked, the fused λ rows (zero where none
 // were delivered).
-void capture_slots(const Block& b, const Arena& A, int K, bool has_rows, Outputs& out) {
+void capture_slots(const Sweep& W, const Block& b, const Arena& A, IntronRows& introns, bool has_rows, Outputs& out) {
+    const int K = W.K;
     for (int i = 0; i < b.n_owned; ++i) {
-        out.own_evidence[b.start + i] = as_bool(A.own_ev)[i];
+        out.own_evidence[b.start + i] = speaks(W, A, introns, i);
         if (!out.lam_rows) continue;
         double* dest = out.lam_rows + static_cast<size_t>(b.start + i) * K;
         const double* src = A.rows.data() + static_cast<size_t>(i) * K;
@@ -427,16 +441,20 @@ void capture_slots(const Block& b, const Arena& A, int K, bool has_rows, Outputs
     }
 }
 
-// The solve of every solvable owned slot, with the fused λ row, its delivered cube row and its no-RNA atom, written back
-// clamped; a locked or empty slot keeps the incoming belief. Then `has_composition`: evidence of its own, structural
-// certainty, or a composition held from either side.
-void final_solve(const Sweep& W, const Block& b, Arena& A, const P::Rows& delivered, Outputs& out) {
+// The solve of every slot asked for, with the fused λ row, its delivered cube row and its no-RNA atom, written back
+// clamped; any other keeps the incoming belief. And `has_composition`: structural certainty, and at a slot asked for, or
+// at every one (`Sweep::tells_every_slot`), evidence of its own or a composition held from either side.
+void final_solve(const Sweep& W, const Block& b, Arena& A, IntronRows& introns, bool has_rows, const P::Rows& delivered,
+                 Outputs& out) {
     for (int i = 0; i < b.n_owned; ++i) {
-        if (!as_bool(A.solvable)[i]) continue;
+        const int64_t at = b.start + i;
+        out.has_comp[at] = (!b.obs.fp[i] && !b.obs.fn[i]) ||
+                           ((A.asked[i] || W.tells_every_slot()) && (A.held[i] || speaks(W, A, introns, i)));
+        if (!A.asked[i]) continue;
         const P::Delivered* row =
             delivered.index.empty() || delivered.index[i] < 0 ? nullptr : &delivered.rows[delivered.index[i]];
-        const int64_t at = b.start + i;
-        P::SlotInputs in = slot_inputs(W, b, A, i, A.row_ptr[i], row);
+        P::SlotInputs in = slot_inputs(W, b, A, introns, i, has_rows ? A.rows.data() + static_cast<size_t>(i) * W.K : nullptr,
+                                       row);
         if (W.atom) in.atom = W.atom[at];
         P::RowStore* kept = W.tilt != nullptr && row != nullptr && in.ap && in.an ? W.tilt->rows_for(at, in, A.tid)
                                                                                  : nullptr;
@@ -448,8 +466,6 @@ void final_solve(const Sweep& W, const Block& b, Arena& A, const P::Rows& delive
         out.var[at] = f.variance;
         out.error[at] = f.error;
     }
-    for (int i = 0; i < b.n_owned; ++i)
-        out.has_comp[b.start + i] = as_bool(A.own_ev)[i] || (!b.obs.fp[i] && !b.obs.fn[i]) || as_bool(A.held)[i];
 }
 
 // One locus block, end to end, on one thread: its slots [start, end), of which [start, stop) are its own.
@@ -457,16 +473,16 @@ void solve_one_block(const Sweep& W, int64_t start, int64_t stop, int64_t end, O
                      BlockResult& res) {
     const Block b{W.obs.from(start), start, static_cast<int>(end - start), static_cast<int>(stop - start)};
     const int K = W.K;
-    A.size(b.n, K);
+    A.size(b.n, W.lam, K);
     link_block(W, b, A);
-    intron_rows(W, b, A);
-    own_evidence(W, b, A);
+    const bool any = ask(W, b, A);
+    IntronRows introns(W, b, A);
+    std::fill_n(A.held.begin(), b.n, uint8_t{0});
     bool has_rows = false;
     int d = 0;
     P::Rows delivered;
-    std::fill_n(as_bool(A.held), b.n, false);
-    if (W.policy == rigel::POLICY_TRANSFER) {
-        std::tie(has_rows, d) = message_layer(W, b, A);
+    if (W.policy == rigel::POLICY_TRANSFER && (any || W.want_capture)) {
+        std::tie(has_rows, d) = message_layer(W, b, A, introns);
         if (d)
             delivered = P::unpack_rows(b.n, K, d, A.cube.slot.data(), A.cube.pos.data(), as_bool(A.cube.has_pos),
                                        A.cube.neg.data(), as_bool(A.cube.has_neg), W.lam, A.cube.total.data(),
@@ -477,20 +493,33 @@ void solve_one_block(const Sweep& W, int64_t start, int64_t stop, int64_t end, O
             for (int s = 0; s < 2; ++s) res.received[s] = A.received[s].prefix(b.n_owned, K);
         }
     }
-    for (int i = 0; i < b.n; ++i) A.row_ptr[i] = has_rows ? A.rows.data() + static_cast<size_t>(i) * K : nullptr;
-    count_assertions(b, A, K, has_rows, d, delivered, res);
-    if (W.want_capture) capture_slots(b, A, K, has_rows, out);
+    if (W.splices && (any || W.want_capture)) {
+        for (int i = 0; i < b.n_owned; ++i) {
+            if (!A.asked[i] && !W.want_capture) continue;
+            double* row = A.rows.data() + static_cast<size_t>(i) * K;
+            if (!has_rows) std::fill_n(row, K, 0.0);
+            const double* seen = W.splices + static_cast<size_t>(b.start + i) * 2;
+            if (A.asked[i]) splice_row(seen[0], seen[1], *W.grid, row);
+        }
+        has_rows = true;
+    }
+    count_assertions(b, A, K, W.want_capture, has_rows, d, delivered, res);
+    if (W.want_capture) capture_slots(W, b, A, introns, has_rows, out);
     const int64_t unconv_before = A.psi.tilt.unconverged_rows;
-    final_solve(W, b, A, delivered, out);
+    final_solve(W, b, A, introns, has_rows, delivered, out);
     res.tilt_unconverged = A.psi.tilt.unconverged_rows - unconv_before;
 }
 
 // ---- the sweep's result ----
 
+nb::object matrix_ndarray(const RowMatrix& m, int n, int K) {
+    return vec_to_ndarray(std::vector<double>(m.begin(), m.end()), {static_cast<size_t>(n), static_cast<size_t>(K)});
+}
+
 nb::dict lane_capture(ReceivedStore::Lane&& ln, int n_owned, int K) {
     nb::dict d;
     d["present"] = bool_ndarray(std::move(ln.present));
-    d["profile"] = vec_to_ndarray(std::move(ln.profile), {static_cast<size_t>(n_owned), static_cast<size_t>(K)});
+    d["profile"] = matrix_ndarray(ln.profile, n_owned, K);
     d["count"] = vec_to_ndarray(std::move(ln.count));
     d["opportunity"] = vec_to_ndarray(std::move(ln.opportunity));
     d["has_witness"] = bool_ndarray(std::move(ln.has_witness));
@@ -506,7 +535,7 @@ nb::list received_capture(ReceivedStore (&received)[2], int n_owned, int K) {
         nb::dict side;
         side["has_neighbour"] = bool_ndarray(std::move(rc.has_neighbour));
         side["has_composition"] = bool_ndarray(std::move(rc.has_composition));
-        side["composition"] = vec_to_ndarray(std::move(rc.composition), {static_cast<size_t>(n_owned), static_cast<size_t>(K)});
+        side["composition"] = matrix_ndarray(rc.composition, n_owned, K);
         side["level_gdna"] = lane_capture(std::move(rc.lanes[0]), n_owned, K);
         side["level_rna_pos"] = lane_capture(std::move(rc.lanes[1]), n_owned, K);
         side["level_rna_neg"] = lane_capture(std::move(rc.lanes[2]), n_owned, K);
@@ -517,10 +546,10 @@ nb::list received_capture(ReceivedStore (&received)[2], int n_owned, int K) {
 
 // A block's delivered cube rows as (slot, pos, has_pos, neg, has_neg, total, opportunity, rho), or None.
 nb::object cube_capture(CubeStore&& c, int K) {
-    const size_t d = c.slot.size(), k = static_cast<size_t>(K);
+    const int d = static_cast<int>(c.slot.size());
     if (!d) return nb::none();
-    return nb::make_tuple(vec_to_ndarray(std::move(c.slot)), vec_to_ndarray(std::move(c.pos), {d, k}),
-                          bool_ndarray(std::move(c.has_pos)), vec_to_ndarray(std::move(c.neg), {d, k}),
+    return nb::make_tuple(vec_to_ndarray(std::move(c.slot)), matrix_ndarray(c.pos, d, K),
+                          bool_ndarray(std::move(c.has_pos)), matrix_ndarray(c.neg, d, K),
                           bool_ndarray(std::move(c.has_neg)), vec_to_ndarray(std::move(c.total)),
                           vec_to_ndarray(std::move(c.opportunity)), vec_to_ndarray(std::move(c.rho)));
 }
@@ -564,21 +593,22 @@ nb::dict sweep_result(std::vector<BlockResult>& results, const int64_t* blocks, 
 }
 
 // The sweep. `blocks` is (B, 3) int64: start, stop, end per block. `gdna` is None or (log_rho, logP). The out arrays
-// arrive as copies of the incoming belief and are written in place on the owned slots; `atom` is None or each slot's
-// no-RNA atom, and `out_atom` None or the array each solved slot's posterior odds of it are written to; `diagnostics`
-// is None or a dict of capture arrays to fill. Returns a dict: `counts` (B, 2, 2) int64, per assertion (violations,
-// eligible); `assertions`, their names; `rows_delivered` and `cube_delivered`, (B,) bool; and under a capture `cubes`,
-// per block None or the delivered cube rows as (slot, pos, has_pos, neg, has_neg, total, opportunity, rho) in the
-// block's local slots, and `received`, per block None or the two received tables as dicts.
+// arrive holding the incoming belief and are written in place on the owned slots; `atom` is None or each slot's no-RNA
+// atom, and `out_atom` None or the array each solved slot's posterior odds of it are written to; `asked` is None or
+// whether each slot's answer is wanted; `diagnostics` is None or a dict of capture arrays to fill. Returns a dict:
+// `counts` (B, 2, 2) int64, per assertion (violations, eligible); `assertions`, their names; `rows_delivered` and
+// `cube_delivered`, (B,) bool; and under a capture `cubes`, per block None or the delivered cube rows as (slot, pos,
+// has_pos, neg, has_neg, total, opportunity, rho) in the block's local slots, and `received`, per block None or the two
+// received tables as dicts.
 nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, BoolVec free_neg, BoolVec exon_pos,
                       BoolVec exon_neg, BoolVec terminal, IdxVec left, IdxVec right, FlagVec flags, Mat cnt,
                       Mat spliced, Mat sj_count, Mat sj_count_lo, Mat sj_count_hi, Mat route_rate_lo,
                       Mat route_rate_hi, Vec eff_gdna, Vec eff_rna,
                       nb::ndarray<int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> blocks, double kappa,
                       Vec lam, int n_tilt, int policy, double rho_gdna, double rho_rna, bool split_live,
-                      nb::object gdna, nb::object background, Vec out_fpos, Vec out_fneg, Vec out_fg, Vec out_var,
-                      Vec out_error, BoolVec out_has_composition, nb::object atom, nb::object out_atom,
-                      nb::object diagnostics, int n_threads, nb::object kept) {
+                      nb::object gdna, nb::object background, nb::object splices, Vec out_fpos, Vec out_fneg, Vec out_fg, Vec out_var,
+                      Vec out_error, BoolVec out_has_composition, nb::object atom,
+                      nb::object out_atom, nb::object diagnostics, int n_threads, nb::object kept, nb::object asked) {
     const int64_t n = static_cast<int64_t>(free_pos.shape(0));
     check_grid(lam, "solve_blocks");
     check_solver_spacing(lam, "solve_blocks");
@@ -656,11 +686,27 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
                                         std::to_string(owned[i - 1].second) + ") and [" +
                                         std::to_string(owned[i].first) + ", " + std::to_string(owned[i].second) + ")");
     }
-    P::Arm curve;  // the fitted gDNA arm's curve, or none
-    const std::vector<Vec> arm = arm_tuple(gdna, 2, "solve_blocks");
-    if (!arm.empty()) {
-        curve.log_rho = arm[0].data(); curve.logP = arm[1].data();
-        curve.G = static_cast<int>(arm[0].shape(0));
+    // the fitted gDNA arms, or none: their density grid, one curve a class on it, and each slot's class
+    std::vector<P::Arm> arms;
+    Vec log_rho;
+    Mat curves;
+    rigel::Array1<uint8_t> arm_of;
+    if (!gdna.is_none()) {
+        nb::tuple t = nb::cast<nb::tuple>(gdna);
+        if (nb::len(t) != 3)
+            throw std::invalid_argument("solve_blocks: the gDNA arm is None or (log_rho, one curve a class, each slot's class)");
+        log_rho = exact<Vec>(t[0]);
+        curves = exact<Mat>(t[1]);
+        arm_of = nb::cast<rigel::Array1<uint8_t>>(t[2]);
+        check_len(arm_of.shape(0), "gdna's classes");
+        for (size_t c = 0; c < curves.shape(0); ++c) {
+            const double* curve = aligned_data(curves) + c * curves.shape(1);
+            check_arm_curve(log_rho, curve, curves.shape(1), "solve_blocks");
+            arms.push_back(P::Arm{log_rho.data(), curve, static_cast<int>(log_rho.shape(0))});
+        }
+        for (int64_t i = 0; i < n; ++i)
+            if (arm_of.data()[i] >= arms.size())
+                throw std::invalid_argument("solve_blocks: slot " + std::to_string(i) + " is of a class without a curve");
     }
     Background bg{};  // the intergenic background's law, or none
     const Background* bg_ptr = nullptr;
@@ -704,19 +750,33 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
         return values;
     };
     const Vec prior = per_slot(atom), posterior = per_slot(out_atom);
+    BoolVec read;
+    if (!asked.is_none()) {
+        read = exact<BoolVec>(asked);
+        check_len(read.shape(0), "asked");
+    }
+    Mat seen;
+    if (!splices.is_none()) {
+        seen = exact<Mat>(splices);
+        check_n2(seen, "splices");
+        check_splices(seen, "solve_blocks");
+    }
     const OutputBuffers buffers{out_fpos, out_fneg, out_fg, out_var, out_error, out_has_composition,
                                 posterior, own_evidence, lam_rows};
     buffers.check({is_boundary, is_exon, free_pos, free_neg, exon_pos, exon_neg, terminal, left, right,
                    flags, cnt, spliced, sj_count, sj_count_lo, sj_count_hi, route_rate_lo, route_rate_hi,
-                   eff_gdna, eff_rna, blocks, lam, prior});
-    for (const auto& part : arm) buffers.check({part});
-    const P::Grid grid(lam.data(), K, kappa, n_tilt, &curve);
+                   eff_gdna, eff_rna, blocks, lam, prior, read});
+    if (!arms.empty()) buffers.check({log_rho, curves, arm_of});
+    if (seen.is_valid()) buffers.check({seen});
+    const P::Grid grid(lam.data(), K, kappa, n_tilt);
     const Sweep W{ChainArrays{is_boundary.data(), is_exon.data(), free_pos.data(), free_neg.data(), exon_pos.data(),
                               exon_neg.data(), terminal.data(), flags.data(), cnt.data(), spliced.data(),
                               sj_count.data(), sj_count_lo.data(), sj_count_hi.data(), route_rate_lo.data(),
                               route_rate_hi.data(), eff_gdna.data(), eff_rna.data()},
                   left.data(), right.data(), kappa, lam.data(), K, policy, rho_gdna, rho_rna, split_live, &grid,
-                  want_capture, bg_ptr, prior.is_valid() ? prior.data() : nullptr, posterior.is_valid() ? posterior.data() : nullptr,
+                  want_capture, bg_ptr, arms.empty() ? nullptr : arms.data(), arms.empty() ? nullptr : arm_of.data(),
+                  seen.is_valid() ? seen.data() : nullptr, read.is_valid() ? read.data() : nullptr,
+                  prior.is_valid() ? prior.data() : nullptr, posterior.is_valid() ? posterior.data() : nullptr,
                   kept.is_none() ? nullptr : nb::cast<tilt_cache::TiltCache*>(kept)};
     std::vector<BlockResult> results(B);
     const int T = pool_threads(n_threads, B);
@@ -725,7 +785,13 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
     // The cache outlives one call. Hold its lease through the GIL-free work.
     const auto lease = W.tilt ? W.tilt->acquire() : std::unique_lock<std::mutex>{};
     if (W.tilt != nullptr) W.tilt->begin(lam.data(), K, kappa, n, T);
-    run_tasks(T, B, [&](int64_t q, int tid) {
+    // the longest blocks first, so that none is left running alone at the end
+    std::vector<int64_t> order(static_cast<size_t>(B));
+    std::iota(order.begin(), order.end(), int64_t{0});
+    std::stable_sort(order.begin(), order.end(),
+                     [&](int64_t a, int64_t b) { return bl[3 * a + 1] - bl[3 * a] > bl[3 * b + 1] - bl[3 * b]; });
+    run_tasks(T, B, [&](int64_t at, int tid) {
+        const int64_t q = order[static_cast<size_t>(at)];
         solve_one_block(W, bl[3 * q], bl[3 * q + 1], bl[3 * q + 2], out, arenas[tid], results[q]);
     });
     return sweep_result(results, bl, K);
@@ -749,15 +815,18 @@ NB_MODULE(_solve_impl, m) {
           nb::arg("cnt"), nb::arg("spliced"), nb::arg("sj_count"), nb::arg("sj_count_lo"), nb::arg("sj_count_hi"),
           nb::arg("route_rate_lo"), nb::arg("route_rate_hi"), nb::arg("eff_gdna"), nb::arg("eff_rna"), nb::arg("blocks"),
           nb::arg("kappa"), nb::arg("lam"), nb::arg("n_tilt"), nb::arg("policy"), nb::arg("rho_gdna"), nb::arg("rho_rna"),
-          nb::arg("split_live"), nb::arg("gdna").none(), nb::arg("background").none(), nb::arg("out_fpos").noconvert(),
+          nb::arg("split_live"), nb::arg("gdna").none(), nb::arg("background").none(), nb::arg("splices").none(), nb::arg("out_fpos").noconvert(),
           nb::arg("out_fneg").noconvert(), nb::arg("out_fg").noconvert(), nb::arg("out_var").noconvert(),
-          nb::arg("out_error").noconvert(), nb::arg("out_has_composition").noconvert(), nb::arg("atom").none(),
-          nb::arg("out_atom").none(),
-          nb::arg("diagnostics").none(), nb::arg("n_threads"), nb::arg("tilt_cache").none() = nb::none(),
+          nb::arg("out_error").noconvert(), nb::arg("out_has_composition").noconvert(),
+          nb::arg("atom").none(), nb::arg("out_atom").none(), nb::arg("diagnostics").none(), nb::arg("n_threads"),
+          nb::arg("tilt_cache").none() = nb::none(), nb::arg("asked").none() = nb::none(),
           "Solve every locus block of the chain — the introns' abundance rows, the own evidence, the message layer, the "
           "solve, the write-back, the assertions' counts — on a pool of threads, one block at a time; the belief and "
           "`has_composition` written in place on the owned slots; the counts and the capture returned. `kappa` is 1/2 "
-          "where the library's strand channel is dead. `atom` is None or each slot's no-RNA atom, the log prior odds of "
+          "where the library's strand channel is dead. `gdna` is None or (the density grid, one curve a class of slots, "
+          "each slot's class). `splices` is None or, for each slot, the spliced fragments that bear out RNA there and "
+          "those its unspliced ones foretell if all of them are RNA. `asked` is None or, for each slot, whether its answer is "
+          "read: any other keeps the incoming belief. `atom` is None or each slot's no-RNA atom, the log prior odds of "
           "gDNA whole against the lattice's reference mass (-inf: none); `out_atom` is None or the array each solved "
           "slot's log posterior odds of its atom are written to. `tilt_cache` is None or the calibration's TiltCache, "
           "from which the solve reads back the tilt integrals of a slot whose inputs it has kept. Bit-identical at every "

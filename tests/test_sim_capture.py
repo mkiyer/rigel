@@ -889,8 +889,7 @@ class TestNoUnboundedCache:
 
 GENOMIC_REFS = ["chrA", "chrB"]
 
-#: Fragment-length parameters taken from a real cfRNA library's pools — the count-weighted mean and
-#: sd of each, not chosen round numbers.
+#: Two realistic fragment-length laws that differ in mean and in spread.
 RNA_LENGTH = dict(frag_mean=206.0, frag_std=98.0, frag_min=50, frag_max=800)
 GDNA_LENGTH = dict(frag_mean=157.0, frag_std=125.0, frag_min=40, frag_max=1000)
 

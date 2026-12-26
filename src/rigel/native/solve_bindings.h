@@ -66,18 +66,17 @@ inline void check_grid(const Vec& lam, const char* who) {
 
 // The fitted gDNA arm's curve, (log_rho, logP): two (G,) arrays, G >= 1, the caller's own, since the kernel keeps
 // their data. `who` names the call in a refusal.
-inline void check_arm_curve(const Vec& log_rho, const Vec& logP, const char* who) {
-    if (log_rho.shape(0) < 1 || logP.shape(0) != log_rho.shape(0))
+inline void check_arm_curve(const Vec& log_rho, const double* logP, size_t length, const char* who) {
+    if (log_rho.shape(0) < 1 || length != log_rho.shape(0))
         throw std::invalid_argument(std::string(who) + ": the gDNA arm's curve is not two (G,) arrays");
     const size_t G = log_rho.shape(0);
     if (G > static_cast<size_t>(std::numeric_limits<int>::max()))
         throw std::invalid_argument(std::string(who) + ": the gDNA arm's curve exceeds int capacity");
     const double* xr = aligned_data(log_rho);
-    const double* yp = aligned_data(logP);
     for (size_t i = 0; i < G; ++i) {
         if (!std::isfinite(xr[i]))
             throw std::invalid_argument(std::string(who) + ": the gDNA arm's log_rho must be finite");
-        if (std::isnan(yp[i]))
+        if (std::isnan(logP[i]))
             throw std::invalid_argument(std::string(who) + ": the gDNA arm's logP must not be NaN");
         if (i > 0 && !(xr[i] >= xr[i - 1]))
             throw std::invalid_argument(std::string(who) + ": the gDNA arm's log_rho must be non-decreasing");
@@ -92,7 +91,7 @@ inline std::vector<Vec> arm_tuple(nb::object gdna, size_t n, const char* who) {
                                                      std::to_string(n) + "-tuple of arrays");
     std::vector<Vec> arrays;
     for (size_t i = 0; i < n; ++i) arrays.push_back(exact<Vec>(t[i]));
-    check_arm_curve(arrays[0], arrays[1], who);
+    check_arm_curve(arrays[0], aligned_data(arrays[1]), arrays[1].shape(0), who);
     return arrays;
 }
 

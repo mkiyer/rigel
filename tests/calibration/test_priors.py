@@ -78,6 +78,7 @@ def _result(
     return CalibrationResult(
         count_gdna_region=ng,
         count_rna_region=np.asarray(region_r, dtype=np.float64),
+        unannotated_excess_region=np.zeros(n),
         count_gdna_boundary=ez.copy()
         if boundary_g is None
         else np.asarray(boundary_g, dtype=np.float64),

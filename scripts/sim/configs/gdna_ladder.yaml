@@ -62,8 +62,7 @@ simulation:
   n_total_fragments: 10000000
   n_rna_fragments: 10000000
   sim_seed: 42
-  # realistic (about 50–500 bp; the mean and sd of a real cfRNA library's RNA pool) and identical to
-  # the gdna block below. All four values must match, since a different support is itself a gap.
+  # realistic (about 50–500 bp) and identical to the gdna block below. All four values must match, since a different support is itself a gap.
   frag_mean: 206
   frag_std: 98
   frag_min: 50

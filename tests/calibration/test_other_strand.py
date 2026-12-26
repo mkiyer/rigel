@@ -14,7 +14,6 @@ from rigel.calibration.other_strand import (
     other_strand_evidence,
     other_strand_share,
     strand_columns,
-    strand_vote,
 )
 
 
@@ -99,6 +98,18 @@ def test_which_strand_and_which_protocol_make_no_difference():
     )
 
 
+def test_what_an_object_says_depends_on_no_thread_and_no_other_object():
+    """More objects than a thread takes at a time, no two alike."""
+    own, other = (x.ravel().astype(float) for x in np.mgrid[0:100, 1:101])
+    pos = np.ones(own.size, bool)
+    want = other_strand_evidence(own, other, pos, ~pos, 0.97)
+    assert np.unique(want).size > 9000
+    np.testing.assert_array_equal(other_strand_evidence(own, other, pos, ~pos, 0.97, 3), want)
+    few = np.random.default_rng(0).random(own.size) < 0.1
+    got = other_strand_evidence(own[few], other[few], pos[few], ~pos[few], 0.97)
+    np.testing.assert_allclose(got, want[few], rtol=1e-12)
+
+
 def _drawn(rng, size: int, gdna: float, own: float, other: float, kappa: float = 0.99):
     """Objects of a mean ``gdna`` fragments, half holding RNA of their own and ``other`` of the other strand's."""
     dna, rna = rng.poisson(gdna, size), rng.poisson(own * (rng.random(size) < 0.5))
@@ -113,14 +124,11 @@ def test_gdna_is_not_the_other_strands_rna(gdna, rna):
     """gDNA, shallow or deep, half of the objects with RNA of their own beside it: none of the other strand's is read. A
     shallow object is looked at only because its one or two fragments happen to lie on the other column, and read without
     regard to that most of them would hold it. Where no object holds RNA of its own, as in no library, a few in a hundred
-    may seem to, and hardly one is likelier to than not."""
+    may seem to."""
     rng = np.random.default_rng(2)
     own, other = _drawn(rng, 20000, gdna, rna, 0.0)
-    shows = other > 0.0
-    evidence = _evidence(own, other)
-    share = other_strand_share(evidence, shows.astype(float))
+    share = other_strand_share(_evidence(own, other), (other > 0.0).astype(float))
     assert share < (0.03 if rna > 0.0 else 0.2)
-    assert np.average(strand_vote(evidence, share) < 1.0, weights=shows) < 0.01
 
 
 @pytest.mark.parametrize("held", [0.2, 0.6, 1.0])
@@ -131,15 +139,9 @@ def test_the_share_of_objects_that_hold_it_is_found(held):
     at = rng.random(size) < held
     dna, rna = _drawn(rng, size, 12.0, 20.0, 0.0), _drawn(rng, size, 0.1, 20.0, 12.0)
     own, other = (np.where(at, a, b) for a, b in zip(rna, dna))
-    evidence = _evidence(own, other)
-    share = other_strand_share(evidence, (other > 0.0).astype(float))
-    vote = strand_vote(evidence, share)
+    share = other_strand_share(_evidence(own, other), (other > 0.0).astype(float))
     # an object with plenty of its own RNA says little, and the share stays short of 1 where all of them hold it
     assert share == pytest.approx(held, abs=0.1) if held < 1.0 else share > 0.7
-    # and which they are, where the object's own strand holds less than gDNA would lay there, or as much
-    assert np.mean(vote[at & (own < other)] < 1.0) > 0.9
-    if held < 1.0:
-        assert np.mean(vote[~at] == 1.0) > 0.75
 
 
 def test_a_set_that_says_little_stands_at_even_odds():
@@ -155,19 +157,6 @@ def test_a_set_that_says_little_stands_at_even_odds():
     # nothing overflows
     assert other_strand_share(np.array([800.0, -800.0]), np.ones(2)) == pytest.approx(0.5)
     assert other_strand_share(np.full(50, 800.0), np.ones(50)) == pytest.approx(51 / 52)
-
-
-def test_an_objects_word_is_taken_by_the_odds_of_gdna():
-    """In full from even odds up, and below by the odds, so that no share of the set switches its members off at once. An
-    object whose strands say nothing takes the set's odds."""
-    evidence = np.array([0.0, np.log(3.0), -np.log(3.0)])
-    np.testing.assert_allclose(strand_vote(evidence, 0.8), [1 / 4, 1 / 12, 3 / 4], rtol=1e-12)
-    np.testing.assert_allclose(strand_vote(evidence, 0.5), [1.0, 1 / 3, 1.0], rtol=1e-12)
-    np.testing.assert_allclose(strand_vote(evidence, 0.2), 1.0, rtol=1e-12)
-    share = np.linspace(0.01, 0.99, 981)
-    silent = np.array([strand_vote(np.zeros(1), s)[0] for s in share])
-    assert np.all(np.diff(silent) <= 0.0) and np.abs(np.diff(silent)).max() < 0.005
-    np.testing.assert_array_equal(strand_vote(np.array([-800.0, 800.0]), 0.5), [1.0, 0.0])
 
 
 def test_the_columns_are_those_of_an_objects_own_strand():

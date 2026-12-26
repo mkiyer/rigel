@@ -339,7 +339,7 @@ def test_the_strand_term_decides_when_rho_and_length_both_tie(scored):
         f"hypothesis must win; got {sense}"
     )
     assert antisense[minus] > antisense[plus], (
-        f"at rna_sense_frac=0.01 — a dUTP library, which is what real cfRNA is — DISAGREEMENT is the "
+        f"at rna_sense_frac=0.01 — a dUTP library — DISAGREEMENT is the "
         f"likely case, so the − hypothesis must win; got {antisense}. An unmoved winner means the "
         f"strand term is not being used, and a winner that moved the other way means it is inverted."
     )

@@ -7,16 +7,20 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from scipy.optimize import minimize
-from scipy.special import log_expit
+from scipy.special import expit, log_expit
 from scipy.stats import nbinom, poisson
 
 from rigel.calibration.gdna_density import (
+    _log_coefficient,
     background_law,
+    log_negbinom,
     nb_lower_mean,
     one_sided_rate,
     poisson_lower_mean,
     reference_rates,
 )
+from rigel.config import CONSTANTS
+from rigel.native import BackgroundPool
 
 
 LAMS = (0.05, 0.3, 1.0, 2.7, 10.0, 55.5, 200.0, 999.0)
@@ -93,7 +97,8 @@ def test_uncontaminated_poisson_recovers_its_own_rate():
 def test_the_bisection_on_its_closed_bracket_is_a_200_step_loop_to_the_bit():
     """The bisection stops when its float64 bracket closes, about sixty halvings, and must equal a fixed 200-step loop
     to the bit, since a closed bracket can no longer change the value. Stopping one halving early (``mid <= lo`` relaxed
-    to a relative width) would move the rate.
+    to a relative width) would move the rate. What a rate expects is found once for the objects that share an opportunity,
+    and the loop finds it for each: the same bits, whether none share theirs or many do.
     """
     from rigel.calibration.gdna_density import poisson_lower_mean as _plm
 
@@ -114,14 +119,17 @@ def test_the_bisection_on_its_closed_bracket_is_a_200_step_loop_to_the_bit():
 
     rng = np.random.default_rng(5)
     for scale, size in ((0.002, 500), (0.02, 4000), (2.0, 300), (1e-5, 1000)):
-        e = rng.uniform(50.0, 5000.0, size=size)
-        n = rng.poisson(scale * e).astype(float)
-        n[::10] += np.floor(10.0 + 2.0 * scale * e[::10])  # RNA puts the root below the pooled rate
-        got = one_sided_rate(n, e)
-        assert got.rate < got.pooled_rate
-        assert got.rate == bisect_200_steps(n, e, got.pooled_rate), (
-            f"the closed bracket moved the rate at rho={scale}"
-        )
+        apart = rng.uniform(50.0, 5000.0, size=size)
+        for e in (apart, np.ceil(apart / 100.0) * 100.0):
+            n = rng.poisson(scale * e).astype(float)
+            n[::10] += np.floor(
+                10.0 + 2.0 * scale * e[::10]
+            )  # RNA puts the root below the pooled rate
+            got = one_sided_rate(n, e)
+            assert got.rate < got.pooled_rate
+            assert got.rate == bisect_200_steps(n, e, got.pooled_rate), (
+                f"the closed bracket moved the rate at rho={scale}"
+            )
 
 
 def test_contamination_moves_the_pooled_rate_but_not_the_one_sided_one():
@@ -337,6 +345,66 @@ def _height(k, e, spread):
     )
 
 
+def test_the_pools_likelihood_is_its_definitions_and_its_slopes_are_its_own():
+    """The native sum the law is climbed on, against scipy's negative binomial, and its two slopes against differences of
+    the value. Each object's chance of holding gDNA alone is its part of the likelihood."""
+    k, e, _ = _pool(np.random.default_rng(6), gdna=2_000, transcribed=0.3, spread=0.2, n=300)
+    any_count, floor = -np.log(k + 1.0) - 2.0, CONSTANTS.calibration.rate_log_floor
+    pool = BackgroundPool(k, e, any_count, floor)
+    rate, odds, spread = np.log(1.3 * k.sum() / e.sum()), -0.7, 0.15
+
+    def ask(rate, odds, pool=pool):
+        return pool.loglik(
+            _log_coefficient(k, 1.0 / spread),
+            np.exp(rate),
+            spread,
+            expit(odds),
+            log_expit(-odds),
+            log_expit(odds),
+        )
+
+    clean = log_expit(-odds) + nbinom.logpmf(
+        k, 1.0 / spread, 1.0 / (1.0 + spread * np.exp(rate) * e)
+    )
+    each = np.logaddexp(clean, log_expit(odds) + any_count)
+    value, by_rate, by_odds = ask(rate, odds)
+    assert value == pytest.approx(each.sum(), rel=1e-12)
+    np.testing.assert_allclose(pool.alone(), np.exp(clean - each), rtol=1e-9)
+    step = 1e-5
+    assert by_rate == pytest.approx(
+        (ask(rate + step, odds)[0] - ask(rate - step, odds)[0]) / (2.0 * step), rel=1e-6
+    )
+    assert by_odds == pytest.approx(
+        (ask(rate, odds + step)[0] - ask(rate, odds - step)[0]) / (2.0 * step), rel=1e-6
+    )
+    # a climb steps as far as a rate below every float's, where the floor under the mean decides an object's reading
+    assert np.exp(-1e4) == 0.0
+    clean = log_expit(1e4) + log_negbinom(k, np.exp(-1e4) * e, 1.0 / spread)
+    far = np.logaddexp(clean, log_expit(-1e4) + any_count)
+    assert np.any(clean > log_expit(-1e4) + any_count) and np.isfinite(ask(-1e4, -1e4)).all()
+    assert ask(-1e4, -1e4)[0] == pytest.approx(far.sum(), rel=1e-12)
+    for wrong in (k[1:], np.r_[k, 0.0]):
+        with pytest.raises(ValueError):
+            pool.loglik(wrong, 1.0, spread, 0.5, -0.7, -0.7)
+        with pytest.raises(ValueError):
+            BackgroundPool(k, wrong, any_count, floor)
+        with pytest.raises(ValueError):
+            BackgroundPool(k, e, wrong, floor)
+
+
+def test_the_threads_move_no_bit_of_the_law():
+    """The fit stops at a tolerance, so a last bit moved in its likelihood or a slope could move the law by far more."""
+    k, e, _ = _pool(np.random.default_rng(8), gdna=9_000, transcribed=0.1, spread=0.3, n=9000)
+    at = _log_coefficient(k, 4.0), k.sum() / e.sum(), 0.25, 0.1, np.log(0.9), np.log(0.1)
+    floor = CONSTANTS.calibration.rate_log_floor
+    alone = BackgroundPool(k, e, -np.log(k + 1.0), floor)
+    sums, law = alone.loglik(*at), background_law(k, e, 0.01)
+    for threads in (2, 3, 8):
+        pool = BackgroundPool(k, e, -np.log(k + 1.0), floor, threads)
+        assert pool.loglik(*at) == sums and np.array_equal(pool.alone(), alone.alone())
+        assert background_law(k, e, 0.01, threads) == law
+
+
 @pytest.mark.parametrize("gdna, transcribed, spread", [(300, 0.5, 0.0), (30_000, 0.2, 0.1)])
 def test_the_spread_is_the_likeliest_of_all(gdna, transcribed, spread):
     """No octave of the spread, whatever the rate and the share of transcribed regions beside it, is likelier than the
@@ -400,3 +468,57 @@ def test_every_reference_has_the_rate_of_its_own_regions():
     assert count[ref == uneven].sum() / exposure[ref == uneven].sum() > 0.5
     assert rate[uneven] == pytest.approx(0.01, rel=0.1)
     assert 0.5 < rate[few] < 0.8 and rate[none] == 0.1 and rate[bare] == 0.0
+
+
+def test_the_references_are_read_each_by_itself_in_any_order():
+    """The objects of many references lie in any order, as regions and then boundaries do. Each reference has the rate that
+    its own objects have alone, and every object is handed over once: a draft genome has a hundred thousand of them."""
+    rng = np.random.default_rng(3)
+    ref = rng.integers(0, 40, 2000)
+    exposure = rng.uniform(100.0, 1000.0, ref.size)
+    count = rng.poisson(0.01 * (1 + ref % 5) * exposure).astype(float)
+    size = 50.0
+    rate = reference_rates(count, exposure, ref, 41, size)
+    alone = [one_sided_rate(count[ref == r], exposure[ref == r], size).rate for r in range(40)]
+    assert rate[:40].tolist() == alone and rate[40] == 0.0
+
+
+def _highest(k, e, spread):
+    """Each object's chance of holding gDNA alone where the posterior of the rate and of the odds of RNA is highest at this
+    ``spread``, by climbs from every second octave of the rate that know no slope."""
+    any_count = -np.log(k + 1.0) - np.log(np.sum(1.0 / np.arange(1.0, k.max() + 2.0)))
+    top = np.log(k.sum() / e.sum())
+
+    def ways(at):
+        gdna = nbinom.logpmf(k, 1.0 / spread, 1.0 / (1.0 + spread * np.exp(at[0]) * e))
+        return log_expit(-at[1]) + gdna, log_expit(at[1]) + any_count
+
+    def cost(at):
+        prior = 0.5 * (at[0] + log_expit(at[1]) + log_expit(-at[1]))
+        return -np.logaddexp(*ways(at)).sum() - prior if at[0] <= top else np.inf
+
+    ends = [
+        minimize(cost, (top - octaves * np.log(2.0), 0.0), method="Nelder-Mead", options=dict(xatol=1e-9, fatol=1e-11))
+        for octaves in range(0, 9, 2)
+    ]  # fmt: skip
+    alone, either = ways(min(ends, key=lambda end: end.fun).x)
+    return np.exp(alone - np.logaddexp(alone, either))
+
+
+@pytest.mark.parametrize(
+    "gdna, transcribed, spread", [(40, 0.3, 0.0), (400, 0.4, 0.3), (9_000, 0.3, 0.1)]
+)
+def test_the_background_rests_where_its_posterior_is_highest(gdna, transcribed, spread):
+    """Thin pools and a deeper one, a third or so of whose regions hold RNA. At the spread that the law ends at, as many
+    regions are at the background as at the highest point, and the rate is the one their shortfalls give."""
+    k, e, _ = _pool(
+        np.random.default_rng(6), gdna=gdna, transcribed=transcribed, spread=spread, n=120
+    )
+    law = background_law(k, e, 0.01)
+    ends_at = 1.0 / law.size
+    for _ in range(4):  # the size holds the rate's own uncertainty beside the spread
+        alone = _highest(k, e, ends_at)
+        ends_at = 1.0 / law.size - 1.0 / (alone @ k + 0.5)
+    assert law.kept == pytest.approx(alone.sum(), rel=1e-4)
+    rate = one_sided_rate(k, e, 1.0 / ends_at, alone).rate
+    assert law.log_rate == pytest.approx(np.log(rate), abs=1e-4)

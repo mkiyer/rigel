@@ -1,9 +1,9 @@
 # SUCCESS — how performance is judged
 
-How Rigel's performance is measured: how every number is read, the two primary numbers and the instruments behind
-them, the release bars 0.8.x is held to, and the instruments in the order you run them. Not here: the scope and its rulings
-(`DESIGN.md` §0b), the panels and gates (`TESTING.md`), where the tool stands now (`ROADMAP.md`; run the instrument
-for a current number), and lessons (`TRAPS.md`).
+How Rigel's performance is measured: how every number is read, the two primary numbers and the instruments behind them,
+the release bars 0.8.x is held to, and the instruments in the order you run them. Not here: the scope and its rulings
+(`DESIGN.md` §0b), the panels and gates (`TESTING.md`), where the tool stands now (`ROADMAP.md`; run the instrument for a
+current number), and lessons (`TRAPS.md`).
 
 ---
 
@@ -139,13 +139,12 @@ Each bar names its quantity, its strata and its truth. The thresholds are the ow
    (`prior_vs_oracle.py`'s `O − S`), to the composition, or to a node class (`policy_benchmark.py --by-class`).
 2. **The zero controls read zero**: the `g00` rung, on every instrument that reads it. A stratum can read healthy on
    every contaminated row and still claim gDNA in a library holding none.
-3. **The capture-contracted length is right because the composition is**, never patched: at `g00`, where no gDNA
-   measures capture, it reads 1 (`em_effective_length` equals `effective_length`), and elsewhere it tracks the
-   simulator's yield (`ruler_vs_truth.py --scale`). "Tracks the yield" is held to the within-gene spread of
-   log(L / Y), which must not grow; the gap between the class means has no threshold of its own and is judged by
-   bar 5. A separate correction of the length is a defect, not a fix: that is a factor applied to the built length,
-   such as a class correction or a clamp. The capture weight and the junction cap act on the capture reading before
-   the length is built, and stand.
+3. **The capture-contracted length is right because the composition is**, never patched: at `g00`, where no gDNA measures
+   capture, it reads 1 (`em_effective_length` equals `effective_length`), and elsewhere it tracks the simulator's yield
+   (`ruler_vs_truth.py --scale`). "Tracks the yield" is held to the within-gene spread of log(L / Y), which must not grow;
+   the gap between the class means has no threshold of its own and is judged by bar 5. A separate correction of the length
+   is a defect, not a fix: that is a factor applied to the built length, such as a class correction or a clamp. The
+   library's yes or no to capture and the junction cap act on the capture reading before the length is built, and stand.
 4. **The three in-scope strata improve, or at worst hold, on the transcript table**, in a pinned A/B pair decomposed
    by the arms, with the deferred stratum and the rest of the screen (the fl-gap panels, the low-gDNA panel, the
    probe designs) reported beside them.
@@ -189,7 +188,7 @@ python scripts/sim/panel.py report --config $CFG --arms base no_capture oracle o
 #    ...and on STAR alignments of the same reads (aligned once with `panel.py align`).
 python scripts/sim/panel.py score  --config $CFG --arms base no_capture --bam rustar_recommended --jobs 2
 #    ...and the rest of the screen: the same two arms on each side panel and probe design.
-for C in gdna_ladder_lowg flgap_rna_long flgap_rna_short test_reference test_reference_probes_junction test_reference_probes_sparse test_reference_cnv; do
+for C in gdna_ladder_lowg gdna_ladder_highg flgap_rna_long flgap_rna_short test_reference test_reference_probes_junction test_reference_probes_sparse test_reference_cnv; do
   python scripts/sim/panel.py score --config scripts/sim/configs/$C.yaml --arms base no_capture --jobs 2
 done
 

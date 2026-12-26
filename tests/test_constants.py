@@ -250,7 +250,8 @@ FUNCTION_NUMBERS = {
     ("splice_graph.py", "_check_sj_boundaries"): ({4}, "a warning's stack level"),
     ("splice_graph.py", "partition_hash"): ({8}, "bytes"),
     ("splice_graph.py", "graph_hash"): ({8}, "bytes"),
-    ("sweep.py", "solve_chain"): ({3, 20}, "columns of a table; a MiB in a log line"),
+    ("sweep.py", "prepare_chain"): ({3}, "columns of a table"),
+    ("sweep.py", "solve_chain"): ({20}, "a MiB in a log line"),
     ("track.py", "write_bedgraph"): ({65536}, "lines written at once"),
 }
 

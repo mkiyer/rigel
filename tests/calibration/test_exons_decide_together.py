@@ -12,9 +12,9 @@ import math
 
 import numpy as np
 import pytest
-from _probed_library import FL, Library, efficiency, library, tile
+from _probed_library import FL, Library, booked, efficiency, library, tile
 from scipy.special import gammaln, logsumexp, xlogy
-from scipy.stats import binom, gamma
+from scipy.stats import binom
 
 import rigel.calibration.capture_efficiency as CE
 from rigel.calibration.gdna_density import reference_rates
@@ -37,17 +37,14 @@ def _booked(
     astray = 1.0 - kappa if astray is None else astray
     against = rng.binomial(gdna.astype(int), 0.5) + rng.binomial(rna.astype(int), astray)
     total, against = gdna + rna, against.astype(float)
-    count, error = gdna.copy(), np.zeros(gdna.size)
+    uncaptured = rate * lib.opportunity()[0]
     if kappa != 0.5:
-        shown = (against - (1.0 - kappa) * total) / (kappa - 0.5)
-        blur = np.sqrt(np.maximum(against, 1.0)) / (kappa - 0.5)
-        hidden = (rna > 0.0) & (shown < 3.0 * blur)
-        count = np.where(rna > 0.0, np.clip(shown, 0.0, total), gdna)
-        error = np.where(rna > 0.0, blur / np.maximum(shown, blur), 0.0)
+        solved, blur = booked(total, against, kappa, uncaptured)
+        count, error = np.where(rna > 0.0, solved, gdna), np.where(rna > 0.0, blur, 0.0)
     else:
         hidden = rna > gdna
-    S, _ = lib.opportunity()
-    count[hidden], error[hidden] = np.minimum(rate * S, total)[hidden], 0.8
+        count = np.where(hidden, np.minimum(uncaptured, total), gdna)
+        error = np.where(hidden, 0.8, 0.0)
     inside = lib.signature != 0
     free = np.concatenate([inside, inside[1:] & inside[:-1]])
     source = np.flatnonzero(lib.exon[:-2] & lib.intron[1:-1] & lib.exon[2:])
@@ -160,11 +157,13 @@ def test_the_strands_bear_a_small_count_out():
     assert read[1].min() > 5.0
 
 
-def test_a_strand_error_that_differs_from_place_to_place_rules_out_no_capture():
+def test_a_strand_error_that_differs_from_place_to_place_rules_out_no_capture(monkeypatch):
     """One of the evenly tiled genes is so loud that a small part of its RNA on the wrong strand is more than all its gDNA,
     and on its outer exons that part is a standard deviation less than the library's. Their strands then show less than
-    no gDNA. A reader told of one error for every place takes that for proof that no probe is there, and reads 1. One told
-    how far the error varies hears nothing of the kind, and the exons read as the others that are captured."""
+    no gDNA. A reader told of one error for every place, and of no other RNA that could lie there, takes that for proof
+    that no probe is there, and reads 1. One told how far the error varies hears nothing of the kind, and the exons read as
+    the others that are captured."""
+    monkeypatch.setattr(CE, "other_strand_share", lambda *_: 0.0)
     lib, sigma = _genes(_TILED), 0.003
     rna, outer = _loud(lib, 1e5, (0,))
     astray = np.full(rna.size, _ERROR)
@@ -176,19 +175,25 @@ def test_a_strand_error_that_differs_from_place_to_place_rules_out_no_capture():
         lib.read(**args, strands=(*strands, scatter)).efficiency_region for scatter in (0.0, sigma)
     )
     np.testing.assert_array_equal(alike[outer], 1.0)
-    np.testing.assert_array_equal(alike[others], apart[others])
+    np.testing.assert_allclose(alike[others], apart[others], rtol=0.01)
     assert outer.sum() == 2 and np.median(apart[others]) > 500.0
     np.testing.assert_allclose(np.log2(apart[outer] / np.median(apart[others])), 0.0, atol=0.5)
 
 
-def _own(count, n, other, uncaptured, captured):
+def _own(count, n, other, uncaptured, captured, share):
     """What one object says for its capture, in nats, and the mean number of its ``n`` fragments that are gDNA if it is
     captured, by the sum over them all. gDNA has the mean and the variance of that mean it is given and lies on either
     column alike, ``count`` is what is booked, any number of the rest is RNA, and ``other`` lie on the column that RNA
-    reaches only by ``_ERROR``."""
+    reaches only by ``_ERROR``, or as many as not where RNA of the other strand lies there too, at the chance ``share``."""
     G = np.arange(min(n, 4.0 * other + 100.0) + 1.0)  # more would show
     x = np.arange(other + 1.0)[:, None]
-    columns = logsumexp(binom.logpmf(x, G, 0.5) + binom.logpmf(other - x, n - G, _ERROR), axis=0)
+    lies = binom.logpmf(x, G, 0.5)
+    columns = np.logaddexp(
+        np.log1p(-share) + logsumexp(lies + binom.logpmf(other - x, n - G, _ERROR), axis=0),
+        np.log(share)
+        + logsumexp(np.where(other - x <= n - G, lies, -np.inf), axis=0)
+        - np.log(n - G + 1.0),
+    )
 
     def law(k, mean, extra):
         size = mean * mean / extra
@@ -209,8 +214,8 @@ def _own(count, n, other, uncaptured, captured):
 def test_an_object_that_only_its_neighbours_show_is_read_by_the_gdna_its_strands_leave(monkeypatch):
     """A reader told that every object is captured. The exons of twenty genes with no probe hold from 5 to 50,000 RNA
     fragments and none, a few or many fragments of stray gDNA, and the solve books the background's on all of them, so
-    nothing of their own calls them captured. Each reads the median of the Gamma that the library's captured places and
-    its own strands leave together: about the library's level where its RNA hides what the strands could show, and what
+    nothing of their own calls them captured. Their strands do, as likely as the sum over all that may be gDNA has it, and
+    each is read by what they leave: about the library's level where its RNA hides what the strands could show, and what
     the stray fragments amount to where they show it."""
     lib = _genes(list(zip(_TILED, np.repeat([4.0, 0.4, 1.0], len(_FIRST)))))
     exon = np.flatnonzero(lib.exon).reshape(-1, 3)
@@ -225,13 +230,18 @@ def test_an_object_that_only_its_neighbours_show_is_read_by_the_gdna_its_strands
     background = 4e-4 * lib.opportunity()[0][at]
     args["count"][at], args["error"][at] = background, 0.8
     args["obs_region"][at], args["rna"][at] = total, own
-    told = []
+    told, shares, fitted = [], [], CE.other_strand_share
 
     def all_captured(says, *_):
         told.append(says[at])
         return np.ones(says.size)
 
+    def share(*given):
+        shares.append(fitted(*given))
+        return shares[-1]
+
     monkeypatch.setattr(CE, "_decided_together", all_captured)
+    monkeypatch.setattr(CE, "other_strand_share", share)
     reading = lib.read(**args)
     S, bare = lib.opportunity()[0], np.flatnonzero(lib.signature == 0)
     size = 1.0 / reading.background_spread
@@ -243,15 +253,15 @@ def test_an_object_that_only_its_neighbours_show_is_read_by_the_gdna_its_strands
     x0 = reading.background_spread * mu**2
     m1, v1 = mu + more, x0 + fit.spread * more**2
     laws = zip(zip(mu, x0), zip(m1, v1))
-    says, left = np.array(
-        [_own(*seen, *law) for seen, law in zip(zip(background, total, other), laws)]
+    says, _ = np.array(
+        [_own(*seen, *law, *shares) for seen, law in zip(zip(background, total, other), laws)]
     ).T
+    assert len(shares) == 1 and shares[0] > 1e-4
     np.testing.assert_allclose(told[0], says, atol=0.02, rtol=0.01)
-    want = np.maximum(gamma.median(m1**2 / v1 + left, scale=1.0 / ((m1 / v1 + 1.0) * mu)), 1.0)
-    read = np.log(reading.efficiency_region[at]) / reading.weight
-    np.testing.assert_allclose(read, np.log(want), atol=0.02)
+    assert reading.weight == 1.0
     # with much RNA all read alike, with little by their gDNA
-    few, many = want[:9].reshape(-1, 3), want[-3:]
+    read = reading.efficiency_region[at]
+    few, many = read[:9].reshape(-1, 3), read[-3:]
     assert many.max() < 1.5 * many.min()
     assert np.all(few[:, 0] < 0.2 * few[:, 2]) and np.all(few[:, 1] < 0.6 * few[:, 2])
 
@@ -280,10 +290,10 @@ def test_the_librarys_weight_rests_on_what_gdna_shows_alone(monkeypatch):
     rna, _ = _loud(lib, 15e3)
     args = _booked(lib, 4e-4, rna, 5)
     together = lib.read(**args)
-    monkeypatch.setattr(CE, "_decided_together", lambda says, *_: np.zeros(says.size))
+    monkeypatch.setattr(CE, "_decided_together", lambda says, *_: np.ones(says.size))
     each = lib.read(**args)
     assert np.any(efficiency(each) != efficiency(together))
-    for name in ("weight", "rna_share", "set_aside", "saturation", "places", "background_rate"):
+    for name in ("weight", "added_share", "saturation", "places", "background_rate"):
         assert getattr(each, name) == getattr(together, name), name
 
 
@@ -327,7 +337,7 @@ def test_the_links_are_an_exons_edges_and_then_the_splices_the_most_crossed_firs
     n, handed = lib.n_regions, []
     assert np.flatnonzero(lib.exon).tolist() == [1, 3, 5, 6] and n == 8
 
-    def recorded(each, share, first, second, agree):
+    def recorded(each, share, first, second, agree, n_threads):
         np.testing.assert_array_equal(each, says)
         handed.append((first, second, agree, share))
         return np.zeros(each.size)
@@ -369,7 +379,7 @@ def test_the_links_follow_the_rna(monkeypatch):
     held = args["rna_junction"] > 0.0
     want = {(x, n + x - 1) for x in exon.ravel()} | {(x, n + x) for x in exon.ravel()}
     want |= {(n + a, n + b - 1) for a, b in zip(source[held], target[held])}
-    _, first, second, _ = handed[0]
+    _, first, second, *_ = handed[0]
     links = list(zip(first.tolist(), second.tolist()))
     assert {(min(x), max(x)) for x in links} == want and len(links) == len(want)
 

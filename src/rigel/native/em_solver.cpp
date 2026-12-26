@@ -380,15 +380,14 @@ struct BatchEM {
         apply_grouped_prior_update(warm.data(), nullptr, prior, init_counts.data(),
                                    ig.idx >= 0 ? ig.idx : sub.n_components);
         const auto t_warm = now();
+        LocusProfile* prof = emit_locus_stats ? &profiles[l_idx] : nullptr;
+        if (prof != nullptr) prof->describe_classes(ec_data);  // before the fit takes the dead components' columns out
         const EMResult em = run_squarem(ec_data, sub.log_eff_len.data(), sub.unambig_totals.data(), prior,
                                         init_counts.data(), sub.n_components, max_iterations, convergence_delta,
                                         use_vbem, pool, ig, emit_locus_stats);
         const auto t_em = now();
         iteration_limit[l_idx] = !em.stats.converged;
-        LocusProfile* prof = emit_locus_stats ? &profiles[l_idx] : nullptr;
         if (prof != nullptr) {
-            // what the profile reads of the classes, before they go
-            prof->describe_classes(ec_data);
             std::vector<double> lw(static_cast<size_t>(sub.n_components));
             map_log_weights(em.theta.data(), sub.log_eff_len.data(), sub.n_components, ig, em.data_count,
                                   lw.data());

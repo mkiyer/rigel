@@ -734,8 +734,11 @@ inline std::vector<double> seed_uncovered_viable_rows(
 
 // The EM from the warm start's counts to convergence under SQUAREM: two plain steps, the extrapolation, and a
 // stabilising step per iteration. Both the outer movement and the last accepted plain step must meet tolerance.
+// A component whose state is at the floor stays there, so its columns are taken out of `ec_data`
+// (`EStep::drop_dead`). They are looked for each time the number of iterations has doubled: the looking then costs a
+// few passes over the classes, and no column is carried longer than twice the iterations at which its component died.
 inline EMResult run_squarem(
-    const std::vector<EmEquivClass>& ec_data,
+    std::vector<EmEquivClass>& ec_data,
     const double* log_eff_len,
     const double* unambig_totals,
     const AggregatePrior& aggregate_prior,
@@ -764,6 +767,7 @@ inline EMResult run_squarem(
     double n_terms = static_cast<double>(n_components);
     for (const auto& ec : ec_data) n_terms += static_cast<double>(ec.n);
     const double obj_rounding = n_terms * std::numeric_limits<double>::epsilon();
+    int look_for_dead = 1;
     for (int iter = 0; iter < max_sq_iters; ++iter) {
         if (!has_cached_state1) {
             em.step(state0.data(), em_totals.data(), state1.data(), /*compute_obj=*/false);
@@ -855,6 +859,12 @@ inline EMResult run_squarem(
         stats.incoming_residual = residual;
         stats.converged = delta < convergence_delta && residual < convergence_delta;
         if (stats.converged) break;
+        if (stats.iterations == look_for_dead) {
+            std::vector<uint8_t> dead(nc, 0);
+            for (int i = 0; i < em.n_locus(); ++i) dead[static_cast<size_t>(i)] = state0[i] <= em.floor();
+            estep.drop_dead(dead);
+            look_for_dead *= 2;
+        }
     }
     if (profile) {
         // Measure a plain EM update from the returned state. Never advance the solution.

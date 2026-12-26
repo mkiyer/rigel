@@ -7,9 +7,8 @@ each slot's inputs and reads a row back only where they are the kept ones bit fo
 inputs one at a time. The others run one captured sweep through the shipped policy with and without a cache, and the last
 runs the whole calibration both ways.
 
-The substrate is the prior toy's contaminated library with one antisense gene laid over the first gene's exons, so that
-slots admit both strands and receive delivered rows: only there does the final solve integrate a tilt row. The shared
-toy (``_prior_toy``) has none.
+The substrate is `_prior_toy.build_antisense_toy`, whose slots admit both strands and receive delivered rows: only there
+does the final solve integrate a tilt row.
 """
 
 from __future__ import annotations
@@ -22,8 +21,8 @@ import pytest
 from _psi_reference import cube_rows_of, psi_solve
 
 from rigel.calibration import sweep as SW
+from rigel.config import CalibrationConfig
 from rigel.native import TiltCache
-from rigel.sim import GDNAConfig, ReadSimConfig, Scenario
 
 
 def _six(belief):
@@ -31,78 +30,6 @@ def _six(belief):
         f: np.asarray(getattr(belief, f))
         for f in ("f_g", "f_pos", "f_neg", "var_gdna", "error_gdna", "has_composition")
     }
-
-
-@pytest.fixture(scope="module")
-def antisense(tmp_path_factory):
-    """The antisense toy's first sweep, captured from a calibrate run as ``_transfer_harness.capture_sweep_inputs``
-    captures the shared toy's (``args`` and ``kw``), and ``calibrate``'s own keyword arguments."""
-    from rigel.calibration.region_arrays import RegionArrays
-    from rigel.calibration.splice_graph import build_boundary_flags_array, build_sj_geometry_arrays
-    from rigel.config import CalibrationConfig, PipelineConfig
-    from rigel.pipeline import library_fl_models, scan_and_buffer
-
-    sc = Scenario(
-        "as", genome_length=9000, seed=17, work_dir=tmp_path_factory.mktemp("antisense_sim")
-    )
-    sc.add_gene(
-        "g1",
-        "+",
-        [
-            {"t_id": "t1", "exons": [(600, 1100), (1800, 2300)], "abundance": 60},
-            {"t_id": "t1b", "exons": [(1000, 1100), (1800, 1900)], "abundance": 30},
-        ],
-    )
-    sc.add_gene("g2", "-", [{"t_id": "t2", "exons": [(900, 1500), (2100, 2900)], "abundance": 40}])
-    sc.add_gene("g3", "+", [{"t_id": "t3", "exons": [(6600, 7100), (7800, 8300)], "abundance": 25}])
-    toy = sc.build_oracle(
-        n_rna_fragments=4000,
-        gdna_fraction=1.0,
-        nascent_abundance=15.0,
-        sim_config=ReadSimConfig(
-            frag_mean=180,
-            frag_std=30,
-            frag_min=80,
-            frag_max=400,
-            read_length=90,
-            strand_specificity=0.99,
-            seed=17,
-        ),
-        gdna_config=GDNAConfig(abundance=0.0, frag_mean=240, frag_std=45),
-    )
-    index = toy.index
-    _stats, strand_model, _buf, payload = scan_and_buffer(
-        str(toy.bam_path), index, PipelineConfig().scan
-    )
-    ra = RegionArrays.from_index(index)
-    fl = library_fl_models(payload, index, ra)
-    calibrate_kw = dict(
-        payload=payload,
-        config=CalibrationConfig(),
-        region_arrays=ra,
-        strand_model=strand_model,
-        gdna_fl_pmf=fl.gdna_pmf,
-        rna_fl_pmf=fl.rna_pmf,
-        sj=build_sj_geometry_arrays(index),
-        boundary_flags=build_boundary_flags_array(index),
-    )
-    calibrate_mod = sys.modules["rigel.calibration.calibrate"]
-    grabbed: list = []
-    orig = SW.solve_chain
-
-    def spy(*args, **kw):
-        if not grabbed:
-            grabbed.append((args, dict(kw)))
-        return orig(*args, **kw)
-
-    calibrate_mod.solve_chain = spy
-    try:
-        calibrate_mod.calibrate(**calibrate_kw)
-    finally:
-        calibrate_mod.solve_chain = orig
-    args, kw = grabbed[0]
-    kw = {k: v for k, v in kw.items() if k not in ("policy", "diagnostics", "tilt_cache")}
-    return dict(args=args, kw=kw, calibrate_kw=calibrate_kw)
 
 
 def _run(si, *, args=None, **over):
@@ -238,11 +165,14 @@ def test_calibration_with_its_cache_is_calibration_without(antisense, monkeypatc
         made.append(TiltCache())
         return made[-1]
 
+    call = dict(
+        payload=antisense["payload"], config=CalibrationConfig(), **antisense["calibrate_kw"]
+    )
     monkeypatch.setattr(calibrate_mod, "TiltCache", keeping)
-    cached = calibrate_mod.calibrate(**antisense["calibrate_kw"])
+    cached = calibrate_mod.calibrate(**call)
     assert made and made[0].rows_reused > 0, "no sweep read a row back"
     monkeypatch.setattr(calibrate_mod, "TiltCache", lambda: None)
-    uncached = calibrate_mod.calibrate(**antisense["calibrate_kw"])
+    uncached = calibrate_mod.calibrate(**call)
     for f in fields(cached):
         a, b = getattr(cached, f.name), getattr(uncached, f.name)
         if isinstance(a, np.ndarray):

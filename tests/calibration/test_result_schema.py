@@ -26,6 +26,7 @@ def _valid_kwargs() -> dict:
     return dict(
         count_gdna_region=np.zeros(N_REGIONS),
         count_rna_region=region.copy(),
+        unannotated_excess_region=np.zeros(N_REGIONS),
         count_gdna_boundary=np.zeros(N_BOUNDARIES),
         count_rna_boundary=boundary.copy(),
         count_rna_spliced_boundary=np.zeros(N_BOUNDARIES),

@@ -18,7 +18,7 @@
 # the RNA share of a mixed pool times a factor that equal lengths pin at 1. Only short objects (exons) can see
 # that factor; a pooled rate over a megabase-scale pool cannot.
 #
-# Two arms of opposite sign, because RNA is not reliably longer than gDNA (true for cfRNA, false elsewhere) and
+# Two arms of opposite sign, because RNA is longer than gDNA in some kinds of library and not in others, and
 # one arm alone would let the tool overfit one library type. The sign of `E_r/E_g - 1` flips between the arms, so
 # a real repair moves them in opposite directions; one that trades one bias for another does not.
 #

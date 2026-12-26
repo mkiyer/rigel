@@ -231,13 +231,19 @@ def _manual_block(name: str, indent: str = r"\s+") -> set[str]:
 
 
 def test_run_warnings_are_optional_schema_12_fields(quant_run, tmp_path):
-    """Both say what the run found: a clean run's say nothing, and a run with either to report says it."""
+    """Each says what the run found: a clean run's say nothing, and a run with something to report says it. So does what
+    lies where no gene is annotated, as the calibration track holds it."""
     from rigel.report.substrate import SUMMARY_KEYS
 
     pr, result, args, _, summary = quant_run
     assert summary["iteration_limit_loci"] == pr.estimator.iteration_limit_loci == 0
     assert summary["unstranded_capture_warning"] is pr.calibration.unstranded_capture is False
-    assert not {"unstranded_capture_warning", "iteration_limit_loci"} & set(SUMMARY_KEYS)
+    assert not {"unstranded_capture_warning", "iteration_limit_loci", "unannotated"} & set(
+        SUMMARY_KEYS
+    )
+    beyond = pr.calibration_track["unannotated_excess"]
+    assert summary["unannotated"]["regions"] == np.count_nonzero(beyond)
+    assert summary["unannotated"]["excess_fragments"] == pytest.approx(beyond.sum())
     warned = replace(pr, calibration=replace(pr.calibration, unstranded_capture=True))
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(pr.estimator, "iteration_limit_loci", 3)
@@ -355,6 +361,7 @@ def test_the_calibration_track_is_written_as_feather_and_bedgraph(quant_run):
         "count_rna",
         "gdna_density",
         "fraction_gdna",
+        "unannotated_excess",
     ]
     assert len(track) == pr.calibration.n_regions
     assert (track["fraction_gdna"] >= 0).all() and (track["fraction_gdna"] <= 1).all()
@@ -365,7 +372,7 @@ def test_the_calibration_track_is_written_as_feather_and_bedgraph(quant_run):
 
 def test_the_calibration_block_is_the_library_scalars_the_manual_lists(quant_run):
     """Calibration's capture answer is the bulk density it reads capture against (null when no landscape was fitted),
-    the weight its reading is raised to, the saturated level over the bulk at that weight and the junction cap fitted
+    whether capture was read, the saturated level over the bulk and the junction cap fitted
     above that level; the user manual's listing of the block is the same set. Each is written as calibration holds it:
     the toy is not captured, so its capture answer is replaced by values that differ from each other and from none."""
     pr, _result, _args, _out, summary = quant_run

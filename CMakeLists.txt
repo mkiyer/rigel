@@ -68,11 +68,13 @@ option(RIGEL_PROFILE_NATIVE "Build with debug symbols and frame pointers, and wi
 set(RIGEL_OPT_FLAGS "")
 set(RIGEL_FAST_MATH "")
 set(RIGEL_FMA_ONLY "")
+set(RIGEL_NO_FMA "")
 set(RIGEL_NO_PSABI "")
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   list(APPEND RIGEL_OPT_FLAGS "$<$<CONFIG:Release>:-O3;-DNDEBUG>")
   set(RIGEL_FAST_MATH "$<$<CONFIG:Release>:-fno-math-errno;-fno-trapping-math;-ffp-contract=fast>")
   set(RIGEL_FMA_ONLY "$<$<CONFIG:Release>:-ffp-contract=fast>")
+  set(RIGEL_NO_FMA -ffp-contract=off)
   if(NOT RIGEL_PORTABLE)
     list(APPEND RIGEL_OPT_FLAGS -march=native)
   endif()
@@ -224,3 +226,11 @@ target_compile_options(_em_impl PRIVATE ${RIGEL_FMA_ONLY} ${RIGEL_NO_PSABI})
 # _solve_impl: the calibration solve, the sweep's block pipeline in one call per sweep, and the capture reader's model
 rigel_extension(_solve_impl src/rigel/native/solve_kernel.cpp src/rigel/native/testing/solve.cpp
                 src/rigel/native/cut_shares.cpp src/rigel/native/capture_places.cpp)
+
+# _density_impl: calibration's density fits, object by object. They take numpy's operations one at a time, so nothing is
+# fused: the answer is then the same on a machine that could fuse and one that could not.
+rigel_extension(_density_impl src/rigel/native/density.cpp)
+target_compile_options(_density_impl PRIVATE ${RIGEL_NO_FMA})
+
+# _frame_impl: the transcripts' observable pieces, which the capture-aware lengths are read on
+rigel_extension(_frame_impl src/rigel/native/transcript_pieces.cpp)

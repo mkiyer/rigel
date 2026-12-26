@@ -63,9 +63,9 @@ def on_object_axis(
 ) -> np.ndarray:
     """``float64[n]`` — a per-slot array's values at the slots of ``kind`` (``REGION`` or ``BOUNDARY``), placed on that
     kind's object axis of length ``n``, with ``fill`` at any unaddressed index."""
-    at = np.asarray(chain.kind) == kind
+    at = np.flatnonzero(np.asarray(chain.kind) == kind)
     out = np.full(int(n), float(fill), dtype=np.float64)
-    out[np.asarray(chain.obj_idx, dtype=np.int64)[at]] = np.asarray(values, dtype=np.float64)[at]
+    out[np.asarray(chain.obj_idx, dtype=np.int64).take(at)] = np.asarray(values).take(at)
     return out
 
 
@@ -81,33 +81,25 @@ def build_region_chain(
     region_offsets = np.asarray(ref_region_offsets, dtype=np.int64)
     boundary_offsets = np.asarray(ref_boundary_offsets, dtype=np.int64)
     _check_offsets(region_offsets, boundary_offsets)
-    regions_per_ref = np.diff(region_offsets)
-    n_slots = int(regions_per_ref.sum() + np.diff(boundary_offsets).sum())
+    slots_per_ref = np.diff(region_offsets) + np.diff(boundary_offsets)
+    n_slots = int(slots_per_ref.sum())
     kind = np.empty(n_slots, dtype=np.int8)
     obj_idx = np.empty(n_slots, dtype=np.int64)
-    left = np.full(n_slots, -1, dtype=np.int64)
-    right = np.full(n_slots, -1, dtype=np.int64)
-
-    slot = 0
-    for f in range(region_offsets.shape[0] - 1):
-        k = int(regions_per_ref[f])
-        if k == 0:
-            continue
-        region_base, boundary_base = int(region_offsets[f]), int(boundary_offsets[f])
-        first_slot = slot
+    # consecutive slots of a reference are linked; its two terminals hold -1, so no message crosses references
+    left = np.arange(-1, n_slots - 1, dtype=np.int64)
+    right = np.arange(1, n_slots + 1, dtype=np.int64)
+    first = 0
+    for f in np.flatnonzero(slots_per_ref):
         # N0 E0 N1 E1 ... E(k-2) N(k-1): a region, then the boundary to its right, except after the last region
-        for i in range(k):
-            kind[slot] = REGION
-            obj_idx[slot] = region_base + i
-            slot += 1
-            if i < k - 1:
-                kind[slot] = BOUNDARY
-                obj_idx[slot] = boundary_base + i
-                slot += 1
-        # link consecutive slots within this reference; the two terminals keep -1, so no message crosses references
-        ref_slots = np.arange(first_slot, slot, dtype=np.int64)
-        left[ref_slots[1:]] = ref_slots[:-1]
-        right[ref_slots[:-1]] = ref_slots[1:]
+        stop = first + int(slots_per_ref[f])
+        for axis, at, offsets in (
+            (REGION, first, region_offsets),
+            (BOUNDARY, first + 1, boundary_offsets),
+        ):
+            kind[at:stop:2] = axis
+            obj_idx[at:stop:2] = np.arange(offsets[f], offsets[f + 1])
+        left[first] = right[stop - 1] = -1
+        first = stop
 
     return RegionChain(
         kind=kind,

@@ -1,9 +1,5 @@
 """Destination guards for config replay, foreign run outputs, spill paths, and builder aliases."""
 
-import subprocess
-import sys
-from pathlib import Path
-
 import pytest
 from _two_genes import three_pairs, two_gene_index
 
@@ -113,41 +109,3 @@ def test_no_reserved_directory_side_effects_on_spill(tmp_path, run):
         == 0
     )
     assert not reserved.exists()
-
-
-def test_new_builder_outputs_alias_after_symlink_dotdot(tmp_path):
-    script = Path(__file__).resolve().parents[1] / "scripts" / "build_rrna_gtf.py"
-    ref = tmp_path / "gen.fa"
-    ref.write_text(">chr1\nACTG\n")
-    rrna = tmp_path / "rrna.fa"
-    rrna.write_text(">SEQ\nCGTG\n")
-    stub = tmp_path / "mm"
-    stub.write_text("#!/bin/sh\ncat >/dev/null\n")
-    stub.chmod(0o700)
-    real = tmp_path / "real" / "subdir"
-    real.mkdir(parents=True)
-    link = tmp_path / "alias"
-    link.symlink_to(real)
-    gtf = tmp_path / "real" / "new.gtf"
-    alias = link / ".." / "new.gtf"
-    assert gtf.resolve() == alias.resolve()
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(script),
-            "--genome",
-            ref,
-            "--rrna-fasta",
-            rrna,
-            "--minimap2",
-            stub,
-            "-o",
-            gtf,
-            "--manifest",
-            alias,
-        ],
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode != 0 and "aliases" in result.stderr
-    assert not gtf.exists()

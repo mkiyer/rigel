@@ -93,21 +93,22 @@ def departed(plus, count, q: float):
     return log_mass, mean, log_mean, log_var
 
 
-def _slope(d, eps: float, mult=None) -> float:
-    """``d/dε Σ log L_j`` from each object's ``d = log b − log a``, the introns' score summed (weighted by pair
-    multiplicity ``mult`` when deduplicated); ``±∞`` at an end where a term's likelihood vanishes."""
-    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
-        score = mixture_score(d, eps)
-        return float((score * mult).sum() if mult is not None else score.sum())
-
-
 def departure(d, mult=None) -> float:
     """ε̂: the root of the log-likelihood's slope on ``(0, 1)``, or the end it rises or falls to."""
-    if not _slope(d, float(np.finfo(np.float64).tiny), mult) > 0.0:
+    score = mixture_score(d)
+
+    def slope(eps: float) -> float:
+        """``d/dε Σ log L_j`` from each object's ``d = log b − log a``, the introns' score summed (weighted by pair
+        multiplicity ``mult`` when deduplicated); ``±∞`` at an end where a term's likelihood vanishes."""
+        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+            each = score(eps)
+            return float((each * mult).sum() if mult is not None else each.sum())
+
+    if not slope(float(np.finfo(np.float64).tiny)) > 0.0:
         return 0.0
-    if _slope(d, 1.0, mult) >= 0.0:
+    if slope(1.0) >= 0.0:
         return 1.0
-    lo, hi = bisect_to_adjacent(lambda eps: _slope(d, eps, mult) > 0.0, 0.0, 1.0)
+    lo, hi = bisect_to_adjacent(lambda eps: slope(eps) > 0.0, 0.0, 1.0)
     return 0.5 * (lo + hi)
 
 

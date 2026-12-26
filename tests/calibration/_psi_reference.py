@@ -305,8 +305,8 @@ def psi_cube(
     A single-strand call (``ambig=False``) has one column, the tilt of each slot's live strand (``τ = ±1``) and no
     weight. An AMBIG call places ``n_tilt`` θ nodes (``TILT_NODES`` by derivation) across each slot's strand term for
     the mixed hypothesis and appends the two pure hypotheses as the columns ``τ = +1, −1`` (the three at equal reference
-    weight, a delivered level on a strand ruling the other strand's atom out). It is the code the solve runs (the
-    kernel's `psi_cube`).
+    weight, a delivered level on a strand ruling the other strand's atom out). The solve reaches the same marginal without
+    laying the cube out (`psi_marginal`); `test_psi_tilt.py` holds the two to one another.
     """
     lam = np.ascontiguousarray(lam, np.float64)
     K = lam.shape[0]

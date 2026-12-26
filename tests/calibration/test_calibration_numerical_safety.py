@@ -93,6 +93,7 @@ def _minimal_solve_blocks_args(n: int = 4, K: int = 9):
         split_live=True,
         gdna=None,
         background=None,
+        splices=None,
         out_fpos=np.zeros(n, dtype=np.float64),
         out_fneg=np.zeros(n, dtype=np.float64),
         out_fg=np.zeros(n, dtype=np.float64),

@@ -2,6 +2,7 @@
 
 Subcommands:
     rigel index   — Build reference index from FASTA + GTF
+    rigel rrna    — Add the ribosomal RNA genes an annotation lacks
     rigel quant   — Single-pass BAM scan and Bayesian transcript abundance estimation
     rigel sim     — Generate synthetic test scenarios
     rigel export  — Convert feather outputs to TSV or Parquet
@@ -70,6 +71,7 @@ def index_command(args: argparse.Namespace) -> int:
             gtf_parse_mode=args.gtf_parse_mode,
             collapse_duplicate_transcripts=args.collapse_duplicate_transcripts,
             end_tolerance=args.end_tolerance,
+            allow_missing_rrna=args.allow_missing_rrna,
         )
     except (ValueError, TypeError, OSError) as exc:
         sys.exit(f"Error: {exc}")
@@ -98,10 +100,26 @@ def index_command(args: argparse.Namespace) -> int:
             gtf_parse_mode=index_config.gtf_parse_mode,
             collapse_duplicate_transcripts=index_config.collapse_duplicate_transcripts,
             end_tolerance=index_config.end_tolerance,
+            allow_missing_rrna=index_config.allow_missing_rrna,
             alignable_zarr_path=alignable_zarr,
             resolved_config_path=args.config or None,
         )
     # a malformed annotation, an unreadable store, references that disagree
+    except (ValueError, OSError) as exc:
+        sys.exit(f"Error: {exc}")
+    return 0
+
+
+def rrna_command(args: argparse.Namespace) -> int:
+    """Run the ``rigel rrna`` subcommand: :func:`rigel.rrna.annotate` on the arguments given."""
+    from .rrna import annotate
+
+    for name in ("fasta", "gtf", "units"):
+        path = getattr(args, name)
+        if path is not None and not Path(path).is_file():
+            sys.exit(f"Error: --{name} is not a file: {path}")
+    try:
+        annotate(args.fasta, args.gtf, args.output, units=args.units, sense_only=args.sense_only)
     except (ValueError, OSError) as exc:
         sys.exit(f"Error: {exc}")
     return 0
@@ -999,6 +1017,7 @@ def build_index_defaults() -> dict:
         "gtf_parse_mode": cfg.gtf_parse_mode,
         "collapse_duplicate_transcripts": cfg.collapse_duplicate_transcripts,
         "end_tolerance": cfg.end_tolerance,
+        "allow_missing_rrna": cfg.allow_missing_rrna,
     }
 
 
@@ -1099,6 +1118,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
     _add_index_parser(subparsers)
+    _add_rrna_parser(subparsers)
     _add_quant_parser(subparsers)
     _add_sim_parser(subparsers)
     _add_export_parser(subparsers)
@@ -1175,6 +1195,16 @@ def _add_index_parser(subparsers) -> None:
         ),
     )
     idx.add_argument(
+        "--allow-missing-rrna",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Build even if the annotation has no gene for the ribosomal RNA of a copy of the repeat in the genome. That "
+            "RNA is then counted as gDNA and as nascent RNA, so use this only for libraries without ribosomal RNA. "
+            "'rigel rrna' adds the genes. Default: refuse, naming the copies."
+        ),
+    )
+    idx.add_argument(
         "--alignable-zarr",
         help=(
             "Alignable output directory containing mappability.zarr, or a packaged .zarr.zip "
@@ -1205,6 +1235,51 @@ def _add_index_parser(subparsers) -> None:
     idx.set_defaults(func=index_command)
 
 
+def _add_rrna_parser(subparsers) -> None:
+    rrna = subparsers.add_parser(
+        "rrna",
+        help="Add the ribosomal RNA genes an annotation lacks",
+        description=(
+            "Find every copy of the ribosomal RNA repeat in a genome, and write the annotation with the genes it lacks "
+            "there: one for the whole unit with its spacers, one each for 18S, 5.8S and 28S, and one for the RNA read from "
+            "the other strand. The genes it already has stay as they are. The new annotation is ready for 'rigel index'."
+        ),
+    )
+    rrna.add_argument(
+        "--fasta",
+        required=True,
+        help="Genome FASTA file, plain or packed with bgzip (not with gzip)",
+    )
+    rrna.add_argument(
+        "--gtf",
+        required=True,
+        help="Gene annotation GTF file of this genome, plain or gzipped; it must name the sequences as the genome does",
+    )
+    rrna.add_argument(
+        "-o", "--output", required=True, help="The annotation to write (gzipped if it ends in .gz)"
+    )
+    rrna.add_argument(
+        "--units",
+        help=(
+            "FASTA of the species' own ribosomal unit, for a species other than human and mouse, whose units Rigel "
+            "carries: the sense strand, from the start of the precursor (45S, 35S) to its end. The header says where the "
+            "RNAs lie, counted from 1: '>name 18S=3658-5526 5.8S=6597-6753 28S=7921-12971' (25S and 26S are read as 28S). "
+            "Without it the copies are found all the same, but not their ends. In other vertebrates the spacers at both "
+            "ends get no gene. In insects, worms, fungi and plants one gene runs from the 18S to the 28S, up to 300 bases "
+            "short of either end, the 28S's own gene holds a third of it, and 5.8S has none of its own"
+        ),
+    )
+    rrna.add_argument(
+        "--sense-only",
+        action="store_true",
+        help=(
+            "Leave out the gene on the strand opposite each copy. It holds the ribosomal RNA read from the other "
+            "strand, which in a total RNA library can be most of it"
+        ),
+    )
+    rrna.set_defaults(func=rrna_command)
+
+
 def _add_quant_parser(subparsers) -> None:
     """``rigel quant``'s options, by group. Every overridable default is ``None``, so ``resolve_quant_args`` can tell
     a flag the user gave from one the YAML or the config supplies; every default a help string names is read from the
@@ -1230,7 +1305,7 @@ def _add_quant_io_options(grp) -> None:
     grp.add_argument(
         "--bam",
         dest="bam_file",
-        help="Name-sorted or collated paired-end BAM file. STAR and minimap2 "
+        help="Name-sorted or collated paired-end BAM file. STAR, HISAT2 and minimap2 "
         "are supported. A read pair's multiplicity is its usable alignments; "
         "the NH tag is read only to find a truncated output.",
     )

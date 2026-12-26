@@ -32,6 +32,7 @@ import pandas as pd
 from scipy.special import xlogy
 
 from ..config import CONSTANTS
+from ..native import cut_transcripts
 from ..types import Strand
 from .effective_length import conserved_cut_shares, contained_eff_length
 from .region_arrays import overlapping_region_runs, region_right_boundary
@@ -90,7 +91,7 @@ class TranscriptPieces:
     masked base. ``run_t`` and ``run_length`` are each transcript's runs — its stretches no masked base interrupts —
     and ``masked`` the bases the mask took from each transcript. ``home_lo`` and ``home_hi`` are the bases of each
     cut's home either side of it, and ``leave_lo`` and ``leave_hi`` the cuts that are the junctions ending the home
-    below and above (:func:`_homes`)."""
+    below and above (:func:`transcript_pieces`)."""
 
     t: np.ndarray
     piece: np.ndarray
@@ -160,7 +161,9 @@ class TranscriptFrame:
         has_carry = not np.array_equal(self.tables.gdna, self.tables.gdna_uncaptured)
         blocks, runs = [], []
         for first, end in _blocks(spans):
-            pieces = transcript_pieces(self.index, self.region_arrays, (first, end), spans)
+            pieces = transcript_pieces(
+                self.index, self.region_arrays, (first, end), spans, self.n_threads
+            )
             if self._price_shares:
                 pieces = _compact_rows(pieces, end, self.region_arrays.n_regions)
                 rna = object_shares(pieces, self.tables.rna, self.n_threads, not has_carry)
@@ -199,10 +202,9 @@ def _spans(index: TranscriptIndex, region_arrays: RegionArrays) -> _Spans:
     carry."""
     offsets, starts, ends, _ = index.build_exon_csr()
     offsets = np.asarray(offsets, dtype=np.int64)
-    t_rid = pd.Series(index.t_df["ref"].astype(str).to_numpy()).map(index.ref_name_to_id)
-    rid = t_rid.fillna(-1).to_numpy(np.int64)[
-        np.repeat(np.arange(offsets.size - 1), np.diff(offsets))
-    ]
+    code, names = pd.factorize(index.t_df["ref"])
+    id_of = np.array([index.ref_name_to_id.get(str(name), -1) for name in names] + [-1])
+    rid = np.repeat(id_of[code], np.diff(offsets))
     a, b = starts.astype(np.int64), ends.astype(np.int64)
     lo, hi = overlapping_region_runs(
         rid,
@@ -227,185 +229,45 @@ def _blocks(spans: _Spans) -> list[tuple[int, int]]:
     return list(zip(np.r_[0, ends[:-1]].tolist(), ends.tolist(), strict=True))
 
 
-def _observable_parts(
-    t: np.ndarray,
-    piece: np.ndarray,
-    k: np.ndarray,
-    ref: np.ndarray,
-    a: np.ndarray,
-    b: np.ndarray,
-    u: np.ndarray,
-    mask: np.ndarray,
-):
-    """Each piece ``[a, b)`` on reference ``ref`` cut at the mask's runs into its observable parts: a run inside it
-    splits it, one over an end trims it, one over the whole of it drops it. Each part keeps its transcript, region
-    and exon and its start ``u`` in the transcript's full coordinates, masked bases included. Returns ``(t, piece,
-    k, length, u)`` for the parts, in the pieces' order."""
-    length = (b - a).astype(np.float64)
-    mask = np.asarray(mask, dtype=np.int64)
-    if mask.shape[0] == 0 or t.size == 0:
-        return t, piece, k, length, u
-    # the first masked run ending past each piece's start, on one ascending key: reference, then position, the span
-    # past every position either side holds
-    span = np.int64(max(int(mask[:, 2].max()), int(np.max(b))) + 1)
-    first = np.searchsorted(mask[:, 0] * span + mask[:, 2], ref * span + a, side="right")
-    at = np.minimum(first, mask.shape[0] - 1)
-    hit = (first < mask.shape[0]) & (mask[at, 0] == ref) & (mask[at, 1] < b)
-    if not hit.any():
-        return t, piece, k, length, u
-    rows, lo, hi = [], [], []
-    for i in np.flatnonzero(hit):
-        pos, m = int(a[i]), int(first[i])
-        while m < mask.shape[0] and mask[m, 0] == ref[i] and mask[m, 1] < b[i]:
-            if mask[m, 1] > pos:
-                rows.append(i)
-                lo.append(pos)
-                hi.append(int(mask[m, 1]))
-            pos = max(pos, int(mask[m, 2]))
-            m += 1
-        if pos < b[i]:
-            rows.append(i)
-            lo.append(pos)
-            hi.append(int(b[i]))
-    # every piece keeps its place: one part where no run touches it, its parts in order where one does (the loop
-    # writes them ascending), none where a run covers it
-    rows = np.asarray(rows, dtype=np.int64)
-    n_parts = np.where(hit, 0, 1)
-    n_parts[hit] = np.bincount(rows, minlength=t.size)[hit]
-    row = np.repeat(np.arange(t.size), n_parts)
-    slot = np.cumsum(n_parts) - n_parts
-    pa, pb = np.empty(row.size, dtype=np.int64), np.empty(row.size, dtype=np.int64)
-    keep = np.flatnonzero(~hit)
-    pa[slot[keep]], pb[slot[keep]] = a[keep], b[keep]
-    split = slot[rows] + (np.arange(rows.size) - np.searchsorted(rows, rows, side="left"))
-    pa[split], pb[split] = np.asarray(lo, dtype=np.int64), np.asarray(hi, dtype=np.int64)
-    return t[row], piece[row], k[row], (pb - pa).astype(np.float64), u[row] + (pa - a[row])
-
-
 def transcript_pieces(
     index: "TranscriptIndex",
     region_arrays: "RegionArrays",
     transcripts: tuple[int, int] | None = None,
     spans: _Spans | None = None,
+    n_threads: int = 1,
 ) -> TranscriptPieces:
     """The observable parts of the regions every transcript's exons (or an unspliced entity's span) cover, in
     transcript then genomic order, and between consecutive parts a cut — a junction where they belong to different
     exons with a region between them. No part holds a base of the index's unobservable mask
     (``region_arrays.unobservable``) and no cut joins two parts a masked base separates: a fragment touching one is
-    never observed. With nothing masked the parts are the pieces. Annotation only: no length law enters.
+    never observed. With nothing masked the parts are the pieces. A run inside a region splits it, one over an end trims
+    it, one over the whole of it drops it. Annotation only: no length law enters.
 
     ``transcripts`` is ``(first, end)`` for those transcripts' rows alone, in the same order, a cut row and a junction
     counted from the block's first row and ``masked`` one per transcript of the block; ``spans`` is
-    :func:`_spans`'s, built once for every block."""
+    :func:`_spans`'s, built once for every block. ``n_threads`` is the thread budget (0: every core).
+
+    A cut's HOME is the exon it lies in (a contiguous cut) or the two exons it joins (a junction), an exon being the
+    pieces contiguous cuts join. A placement with more bases on a side than the home holds there (``home_lo``,
+    ``home_hi``) leaves the home, across the junction that ends it (``leave_lo``, ``leave_hi``); where the transcript or a
+    masked base ends it, nothing leaves."""
     spans = _spans(index, region_arrays) if spans is None else spans
     first, end = (0, spans.offsets.shape[0] - 1) if transcripts is None else transcripts
-    rows = slice(int(spans.offsets[first]), int(spans.offsets[end]))
-    t = np.repeat(np.arange(first, end, dtype=np.int64), np.diff(spans.offsets[first : end + 1]))
-    rid = spans.rid[rows]
-    tk, piece, k, seg_a, seg_b = _region_overlaps(
-        t, rid, spans.a[rows], spans.b[rows], spans.lo[rows], spans.hi[rows], region_arrays
-    )
-    length = (seg_b - seg_a).astype(np.float64)
-    n_t = end - first
-    whole = _total_by(tk - first, length, n_t)
-    tk, piece, k, length, full_start = _observable_parts(
-        tk, piece, k, rid[k], seg_a, seg_b, _start_within(tk, length), region_arrays.unobservable
-    )
-    return _runs(tk, piece, k, length, full_start, n_t, whole - _total_by(tk - first, length, n_t))
-
-
-def _region_overlaps(t, rid, a, b, lo, hi, region_arrays: RegionArrays):
-    """Each span expanded into the regions it covers, ``[lo, hi)``: ``(t, region, span row, start, end)`` per piece, a
-    piece being a span's overlap with one region."""
-    starts = np.asarray(region_arrays.start, dtype=np.int64)
-    ends = np.asarray(region_arrays.end, dtype=np.int64)
-    width = np.where((rid >= 0) & (hi > lo), hi - lo, 0)
-    k = np.repeat(np.arange(t.size), width)
-    piece = np.repeat(lo, width) + (
-        np.arange(int(width.sum()), dtype=np.int64) - np.repeat(np.cumsum(width) - width, width)
-    )
-    return t[k], piece, k, np.maximum(starts[piece], a[k]), np.minimum(ends[piece], b[k])
-
-
-def _start_within(tk: np.ndarray, length: np.ndarray) -> np.ndarray:
-    """Each piece's start in its transcript's full coordinates (the transcript's bases before it), masked bases
-    included."""
-    first = np.r_[True, tk[1:] != tk[:-1]] if tk.size else np.zeros(0, dtype=bool)
-    csum = np.cumsum(length)
-    return (
-        csum
-        - np.repeat(csum[first] - length[first], np.diff(np.r_[np.flatnonzero(first), tk.size]))
-        - length
-    )
-
-
-def _total_by(tk: np.ndarray, length: np.ndarray, n_t: int) -> np.ndarray:
-    """``float64[n_t]`` — each transcript's total over its pieces."""
-    out = np.zeros(n_t)
-    np.add.at(out, tk, length)
-    return out
-
-
-def _runs(tk, piece, k, length, full_start, n_t: int, masked) -> TranscriptPieces:
-    """The pieces' runs — consecutive parts of one transcript with no masked base between them — and the cuts, each
-    joining two parts of one run, with the transcript's bases either side of it."""
-    full_end = full_start + length
-    joined = (
-        np.r_[(tk[1:] == tk[:-1]) & (full_start[1:] == full_end[:-1]), False]
-        if tk.size
-        else np.zeros(0, dtype=bool)
-    )
-    run_first = np.r_[True, ~joined[:-1]] if tk.size else np.zeros(0, dtype=bool)
-    run_id = np.cumsum(run_first) - 1
-    run_lo = full_start[run_first]
-    run_hi = full_end[np.r_[np.flatnonzero(run_first)[1:] - 1, tk.size - 1]] if tk.size else run_lo
-    cut = np.flatnonzero(joined)
-    is_junction = (k[cut] != k[cut + 1]) & (piece[cut + 1] > piece[cut] + 1)
-    home_lo, home_hi, leave_lo, leave_hi = _homes(cut, is_junction, full_start, full_end)
     return TranscriptPieces(
-        t=tk,
-        piece=piece,
-        length=length,
-        cut_row=cut,
-        through=full_end[cut] - run_lo[run_id[cut]],
-        rest=run_hi[run_id[cut]] - full_end[cut],
-        is_junction=is_junction,
-        run_t=tk[run_first],
-        run_length=run_hi - run_lo,
-        masked=masked,
-        home_lo=home_lo,
-        home_hi=home_hi,
-        leave_lo=leave_lo,
-        leave_hi=leave_hi,
-    )
-
-
-def _homes(cut: np.ndarray, is_junction: np.ndarray, full_start: np.ndarray, full_end: np.ndarray):
-    """``(home_lo, home_hi, leave_lo, leave_hi)`` per cut. A cut's HOME is the exon it lies in (a contiguous cut) or the
-    two exons it joins (a junction), an exon being the pieces contiguous cuts join. ``home_lo`` and ``home_hi`` are the
-    home's bases below and above the cut, so a placement with more bases than that on a side leaves the home there;
-    ``leave_lo`` and ``leave_hi`` are the cuts it leaves across, the junctions ending the home at each end, ``-1``
-    where the transcript or a masked base ends it and nothing leaves."""
-    n = full_start.shape[0]
-    none = np.zeros(0, dtype=np.int64)
-    if n == 0:
-        return np.zeros(0), np.zeros(0), none, none
-    same_exon = np.zeros(n, dtype=bool)  # piece i and piece i + 1 lie in one exon
-    same_exon[cut[~is_junction]] = True
-    first = np.flatnonzero(np.r_[True, ~same_exon[:-1]])
-    last = np.r_[first[1:] - 1, n - 1]
-    exon = np.repeat(np.arange(first.shape[0]), last - first + 1)
-    cut_after = np.full(n, -1, dtype=np.int64)  # the cut joining piece i to piece i + 1
-    cut_after[cut] = np.arange(cut.shape[0])
-    # an exon's pieces end where no contiguous cut follows, so a cut at either end of it is a junction
-    below = np.where(first > 0, cut_after[np.maximum(first - 1, 0)], -1)
-    above = cut_after[last]
-    lo_exon, hi_exon = exon[cut], exon[cut + 1]
-    return (
-        full_end[cut] - full_start[first][lo_exon],
-        full_end[last][hi_exon] - full_end[cut],
-        below[lo_exon],
-        above[hi_exon],
+        *cut_transcripts(
+            spans.offsets,
+            spans.rid,
+            spans.a,
+            spans.b,
+            spans.lo,
+            spans.hi,
+            first,
+            end,
+            np.asarray(region_arrays.start, dtype=np.int64),
+            np.asarray(region_arrays.end, dtype=np.int64),
+            np.asarray(region_arrays.unobservable, dtype=np.int64),
+            n_threads,
+        )
     )
 
 
@@ -657,7 +519,7 @@ def fit_junction_cap(
     junctions: SpliceJunctionGeometry | None = None,
 ) -> float:
     """The level a junction's price is capped at (:func:`_junction_prices`): the saturated level calibration publishes
-    (the capture reader's, at the capture weight), raised as far as RNA's own spliced fragments support.
+    (the capture reader's), raised as far as RNA's own spliced fragments support.
 
     The saturated level is gDNA's, and gDNA never deposits on a junction; RNA does. In an exon region RNA and gDNA are
     the same placements under the same probes, so a transcript's fragments split between a junction and an exon region

@@ -284,17 +284,15 @@ def test_capture_without_strands_is_a_warning_even_where_the_reader_reads_none(
 
 
 @pytest.mark.parametrize(("sense", "called"), _STRANDS)
-@pytest.mark.parametrize(("share", "weight"), [(0.0, 0.0), (0.3, 3.0 / 7.0), (0.7, 1.0)])
-def test_the_reader_warns_where_it_lays_most_of_the_rna_to_capture(
-    monkeypatch, caplog, sense, called, share, weight
-):
-    """Probes that reach no gene end leave the edges flat, and then the reader alone can tell. Every library has some
-    RNA it reads as captured, so the greater part is what says the library was: the reader's weight is then 1."""
+@pytest.mark.parametrize(("share", "weight"), [(0.0, 0.0), (0.3, 0.0), (0.4, 1.0), (0.7, 1.0)])
+def test_the_reader_warns_where_it_reads_capture(monkeypatch, caplog, sense, called, share, weight):
+    """Probes that reach no gene end leave the edges flat, and then the reader alone can tell. A library whose capture it
+    reads is one whose gDNA and RNA may be split wrongly for want of strands, so its run says so."""
     fields = calibrate_module._capture_fields
 
     def read(*args):
         return fields(*args)[0], SimpleNamespace(
-            rna_share=share, weight=weight, reason="a stub", places=None
+            added_share=share, weight=weight, reason="a stub", places=None
         )
 
     monkeypatch.setattr(calibrate_module, "_capture_fields", read)

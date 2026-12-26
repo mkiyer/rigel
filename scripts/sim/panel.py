@@ -215,6 +215,8 @@ def cmd_build(p: Panel, args) -> int:
                 p.gtf,
                 "--collapse-duplicate-transcripts",
                 "--no-mappability",
+                # the panels simulate no ribosomal RNA, so the index need not model it
+                "--allow-missing-rrna",
                 "--no-tsv",
                 "-o",
                 p.index,

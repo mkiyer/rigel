@@ -444,7 +444,7 @@ def test_the_configuration_panel_escapes_every_group_key_and_value():
 
 
 def test_the_capture_answer_is_calibrations_bulk_and_enrichment(tmp_path):
-    """The capture tile, KPIs and note read calibration's capture weight, saturation (in canonical uncaptured-baseline
+    """The capture tile, KPIs and note read whether calibration read capture, its saturation (in canonical uncaptured-baseline
     units, where baseline is 1.0) and decoupled intergenic bulk density: active capture renders enrichment even when
     ``bulk_density`` is ``None`` (intergenic-free genome), a one-level landscape says nothing is enriched, and weight 0
     says no capture reading."""
@@ -457,40 +457,35 @@ def test_the_capture_answer_is_calibrations_bulk_and_enrichment(tmp_path):
     enriched = view(
         "on",
         gdna_bulk_density=1.2e-4,
-        gdna_capture_weight=0.95,
+        gdna_capture_weight=1.0,
         gdna_capture_saturation=852.0,
     )
     assert enriched["calibration"]["capture"] == {
         "bulk_density": 1.2e-4,
-        "weight": 0.95,
+        "weight": 1.0,
         "saturation": 852.0,
     }
     tile = next(v for v in enriched["verdicts"] if v["k"] == "Capture")
     assert (tile["fmt"], tile["s"]) == ("times", "info")
     assert tile["v"] == pytest.approx(852.0)
-    # the level is the one the library's weight leaves, so the tile names the weight beside it
-    assert {"v": 0.95, "fmt": "g4"} in tile["n"]
     assert {"v": 1.2e-4, "fmt": "g4"} in tile["n"]
     assert [k["v"] for k in enriched["calibration"]["enrichment_kpis"]] == [
         1.2e-4,
-        0.95,
         pytest.approx(852.0),
     ]
 
     no_ig = view(
         "on_no_ig",
         gdna_bulk_density=None,
-        gdna_capture_weight=0.95,
+        gdna_capture_weight=1.0,
         gdna_capture_saturation=852.0,
     )
     tile = next(v for v in no_ig["verdicts"] if v["k"] == "Capture")
     assert (tile["fmt"], tile["s"]) == ("times", "info")
     assert tile["v"] == pytest.approx(852.0)
-    assert {"v": 0.95, "fmt": "g4"} in tile["n"]
     assert "no intergenic bulk" in tile["n"][-1]
     assert [k["v"] for k in no_ig["calibration"]["enrichment_kpis"]] == [
         "None",
-        0.95,
         pytest.approx(852.0),
     ]
 

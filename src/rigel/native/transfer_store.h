@@ -6,9 +6,13 @@
 // bindings (`testing/solve.cpp`) build it fresh. Storage the kernels read before writing is cleared here.
 #pragma once
 
+#include <sys/mman.h>
+
 #include <algorithm>
 #include <cstdint>
+#include <new>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "transfer_kernel.h"
@@ -20,9 +24,35 @@ static_assert(sizeof(bool) == 1, "the bit tables are byte arrays");
 inline bool* as_bool(std::vector<uint8_t>& v) { return reinterpret_cast<bool*>(v.data()); }
 inline const bool* as_bool(const std::vector<uint8_t>& v) { return reinterpret_cast<const bool*>(v.data()); }
 
+// A table of rows, one a node, mapped and left at the zeros it is mapped with: most nodes' rows are never written, and a
+// page none is written in takes no memory. It goes back to the system whole (a worker's heap keeps what it frees).
+template <class T>
+struct Mapped {
+    using value_type = T;
+    Mapped() = default;
+    template <class U>
+    Mapped(const Mapped<U>&) {}
+    T* allocate(size_t n) {
+        void* p = mmap(nullptr, n * sizeof(T), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) throw std::bad_alloc();
+        return static_cast<T*>(p);
+    }
+    void deallocate(T* p, size_t n) { munmap(p, n * sizeof(T)); }
+    void construct(T*) {}  // left as it stands
+    template <class... Args>
+    void construct(T* p, Args&&... args) { ::new (static_cast<void*>(p)) T(std::forward<Args>(args)...); }
+    bool operator==(const Mapped&) const { return true; }
+    bool operator!=(const Mapped&) const { return false; }
+};
+using RowMatrix = std::vector<double, Mapped<double>>;
+
+// Room for m elements, whatever they hold.
 template <class V>
 void grow(V& v, size_t m) {
-    if (v.size() < m) v.resize(m);
+    if (v.size() < m) {
+        V().swap(v);
+        v.resize(m);
+    }
 }
 
 // The chain's observation arrays as a call receives them, per node: (n,), or (n, 2) by strand column for the counts and
@@ -80,55 +110,50 @@ inline Chain chain_of(const ChainArrays& a, const ChainSums& s, int n, const int
 struct BuilderTables {
     struct Lane {
         std::vector<uint8_t> face, empty, own_mask, witness_mask;       // (n, 2), (n,) the rest
-        std::vector<double> own_rows, witness, flux_store;              // (n, K), (n, 2), the flux level rows
+        RowMatrix own_rows;                                             // (n, K)
+        std::vector<double> witness, flux_store;                        // (n, 2), the flux level rows
         std::vector<int32_t> flux_index;                                // (n, 2): a row of flux_store, or -1
-        int n_flux_rows = 0;
     };
     int K = 0;
-    std::vector<double> own_rows, f_par[7], face_store;   // (n, K), (n, 2) each, the face map rows
-    std::vector<uint8_t> own_mask;
+    RowMatrix own_rows;                       // (n, K)
+    std::vector<double> f_par[7];             // (n, 2) each
+    std::vector<uint8_t> own_mask, made;      // (n,) each: which claims there are, and which rows are made
     std::vector<int8_t> f_kind;
-    std::vector<int32_t> f_row;
-    int n_face_rows = 0;
     Lane lanes[3];
 
-    // The builders on chain c into the tables; the gDNA lane is built only where the library has a gDNA coordinate.
-    void build(const Chain& c, double rho_gdna, double rho_rna, Scratch& S) {
+    // The builders on chain c into the tables, and the rows its nodes will say of themselves, to be made in them as they
+    // are read. The gDNA lane is built only where the library has a gDNA coordinate.
+    OwnRows build(const Chain& c, double rho_gdna, double rho_rna, Scratch& S) {
         size(c.n, c.K);
-        RowsOut own{own_rows.data(), as_bool(own_mask), K};
-        FacesOut F{&c, f_kind.data(), f_row.data(), f_par[0].data(), f_par[1].data(), f_par[2].data(),
-                   f_par[3].data(), f_par[4].data(), f_par[5].data(), f_par[6].data(),
-                   RowStore{&face_store, K}};
+        FacesOut F{&c, f_kind.data(), f_par[0].data(), f_par[1].data(), f_par[2].data(),
+                   f_par[3].data(), f_par[4].data(), f_par[5].data(), f_par[6].data()};
         LaneOut out[3];
         for (int l = 0; l < 3; ++l) {
             Lane& L = lanes[l];
             out[l] = LaneOut{as_bool(L.face), as_bool(L.empty), RowsOut{L.own_rows.data(), as_bool(L.own_mask), K},
                              RowStore{&L.flux_store, K}, L.flux_index.data(), L.witness.data(), as_bool(L.witness_mask)};
         }
-        prepare_block(c, own, F, rho_gdna > 0.0 ? &out[0] : nullptr, out[1], out[2], rho_gdna, rho_rna, S);
-        n_face_rows = F.store.n_rows;
-        for (int l = 0; l < 3; ++l) lanes[l].n_flux_rows = out[l].flux.n_rows;
+        prepare_block(c, F, rho_gdna > 0.0 ? &out[0] : nullptr, out[1], out[2]);
+        return OwnRows(&c, RowsOut{own_rows.data(), as_bool(own_mask), K}, out, rho_gdna, rho_rna, made.data(), &S);
     }
 
     FacesView faces() const {
-        return FacesView{f_kind.data(), f_row.data(), f_par[0].data(), f_par[1].data(),
-                         f_par[2].data(), f_par[3].data(), f_par[4].data(), f_par[5].data(), f_par[6].data(),
-                         face_store.data(), K};
+        return FacesView{f_kind.data(), f_par[0].data(), f_par[1].data(), f_par[2].data(),
+                         f_par[3].data(), f_par[4].data(), f_par[5].data(), f_par[6].data()};
     }
 
 private:
-    // Sized for n nodes, and cleared where the builders read before they write: the presence masks, the rule kinds,
-    // the rows a rule names and the flux index.
+    // Sized for n nodes, and cleared where the builders read before they write: the presence masks, the rule kinds
+    // and the flux index.
     void size(int n, int K_) {
         K = K_;
         const size_t nk = static_cast<size_t>(n) * K;
         grow(own_rows, nk);
-        grow(own_mask, n);
+        grow(own_mask, n); grow(made, n);
         for (auto& v : f_par) grow(v, 2 * n);
-        grow(f_kind, 2 * n); grow(f_row, 2 * n);
+        grow(f_kind, 2 * n);
         std::fill_n(own_mask.begin(), n, 0);
         std::fill_n(f_kind.begin(), 2 * n, static_cast<int8_t>(NONE));
-        std::fill_n(f_row.begin(), 2 * n, -1);
         for (Lane& L : lanes) {
             grow(L.face, 2 * n); grow(L.empty, n); grow(L.own_mask, n); grow(L.witness_mask, n);
             grow(L.own_rows, nk); grow(L.witness, 2 * n); grow(L.flux_index, 2 * n);
@@ -144,10 +169,11 @@ private:
 struct ReceivedStore {
     struct Lane {
         std::vector<uint8_t> present, has_witness;
-        std::vector<double> profile, count, opportunity, rna_count, rna_count_var;
+        RowMatrix profile;
+        std::vector<double> count, opportunity, rna_count, rna_count_var;
     };
     std::vector<uint8_t> has_neighbour, has_composition;
-    std::vector<double> composition;
+    RowMatrix composition;
     Lane lanes[3];
 
     // The table's view over n nodes, its presence bits cleared and its neighbour bits read from nbr (-1: none).
@@ -217,7 +243,8 @@ struct ReceivedStore {
 // The cube delivery (`CubeOut`'s arrays): one row per delivered AMBIG node, at most one per node.
 struct CubeStore {
     std::vector<int64_t> slot;
-    std::vector<double> pos, neg, total, opportunity, rho;   // the two profiles (d, K), the rest (d,)
+    RowMatrix pos, neg;                                      // the two profiles, (d, K)
+    std::vector<double> total, opportunity, rho;             // (d,)
     std::vector<uint8_t> has_pos, has_neg;
 
     CubeOut out(int n, int K) {

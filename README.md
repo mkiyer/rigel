@@ -113,12 +113,20 @@ xcode-select --install
 
 ```bash
 samtools faidx genome.fa          # the FASTA needs a .fai index
+
+# add the ribosomal RNA genes that the annotation lacks (most annotations, GENCODE among them, have none)
+rigel rrna --fasta genome.fa --gtf annotation.gtf -o annotation_with_rrna.gtf
+
 rigel index \
     --fasta genome.fa \
-    --gtf annotation.gtf \
+    --gtf annotation_with_rrna.gtf \
     --no-mappability \
     -o index/
 ```
+
+Ribosomal RNA is most of the RNA in a cell. Without its genes Rigel would count it as genomic DNA, so `rigel index` stops
+where the genome holds a copy of the repeat that the annotation has no genes for. An annotation that has them already needs
+no `rigel rrna`.
 
 `rigel index` requires either `--alignable-zarr PATH` (the store the companion `alignable` tool
 builds for the same genome and aligner, whose unobservable regions Rigel reads; recommended for real
@@ -169,7 +177,7 @@ Produces a single self-contained HTML QC file from the files `rigel quant` alrea
 reports can be built later and in bulk. Its charts need the `[report]` extra (see
 [Installation](#pypi)).
 
-The five subcommands are `index`, `quant`, `sim` (a small synthetic scenario from a YAML
+The six subcommands are `rrna` (adds the ribosomal RNA genes an annotation lacks), `index`, `quant`, `sim` (a small synthetic scenario from a YAML
 file), `export` (Feather to TSV or Parquet) and `report`. `rigel --version` prints the version;
 `rigel -v <subcommand>` (`--verbose`) enables DEBUG-level logging. See
 [docs/MANUAL.md](https://github.com/mkiyer/rigel/blob/main/docs/MANUAL.md) for every flag.

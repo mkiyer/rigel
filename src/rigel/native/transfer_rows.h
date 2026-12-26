@@ -8,9 +8,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <vector>
+
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 #include "constants.h"
 #include "fast_exp.h"
@@ -33,22 +38,93 @@ constexpr double LOG_FLOOR = 1.0e-300;
 // NONE, or one of the three composition rules a directed face can carry; bound by name as `testing.RULE_CODES`
 constexpr int NONE = 0, FORWARD = 1, TRANSPORT = 2, SPLICE_OUT = 3;
 
+// ---- two lanes --------------------------------------------------------------------------------------
+
+// Two numbers side by side, which every processor the package is built for does (SSE2, NEON). Each lane does the plain
+// code's operations in their order, and a portable x86 build fuses none of them, so there its bits are the plain code's.
+// AVX2's four lanes, chosen at run time, took 1 to 5 % off a calibration's sweeps.
+#define RIGEL_IN_LANES inline __attribute__((always_inline))
+constexpr int LANES = 2;
+typedef double Lanes __attribute__((vector_size(16)));
+RIGEL_IN_LANES Lanes load(const double* p) {
+    Lanes v;
+    std::memcpy(&v, p, sizeof v);
+    return v;
+}
+RIGEL_IN_LANES void store(double* p, Lanes v) { std::memcpy(p, &v, sizeof v); }
+
+// `rigel::fast_exp_scalar` of x <= 0 or -inf, bit for bit: 0 below its cutoff.
+RIGEL_IN_LANES Lanes exp_lanes(Lanes x) {
+    using namespace rigel::detail;
+    typedef uint64_t Bits __attribute__((vector_size(16)));
+    const auto held = x >= EXP_CUTOFF;
+    const Lanes zero = {}, xc = held ? x : zero;
+    const Lanes shifted = xc * EXP_LOG2E + EXP_ROUND_BIAS;  // holds n in its low bits
+    const Lanes n = shifted - EXP_ROUND_BIAS;
+    const Lanes r = xc - n * EXP_LN2_HI - n * EXP_LN2_LO;
+    Lanes p = r * C11 + C10;
+    p = p * r + C9;
+    p = p * r + C8;
+    p = p * r + C7;
+    p = p * r + C6;
+    p = p * r + C5;
+    p = p * r + C4;
+    p = p * r + C3;
+    p = p * r + C2;
+    p = p * r + 1.0;
+    p = p * r + 1.0;
+    p = (Lanes)((Bits)p + ((Bits)shifted << 52));
+    return held ? p : zero;
+}
+
+// The compiler puts no two std::sqrt side by side, for one may have an error to report.
+RIGEL_IN_LANES Lanes sqrt_lanes(Lanes x) {
+#if defined(__SSE2__)
+    return _mm_sqrt_pd(x);
+#else
+    return Lanes{std::sqrt(x[0]), std::sqrt(x[1])};
+#endif
+}
+
+// A row's length where whole lanes run over its end.
+constexpr int whole_lanes(int K) { return (K + LANES - 1) / LANES * LANES; }
+
+// x[i] <- exp(x[i]) for every x[i] <= 0 (or -inf).
+inline void exp_row(double* x, size_t n) {
+#if RIGEL_HAS_NEON
+    rigel::fast_exp_inplace(x, n);
+#else
+    size_t i = 0;
+    for (; i + LANES <= n; i += LANES) store(x + i, exp_lanes(load(x + i)));
+    for (; i < n; ++i) x[i] = rigel::fast_exp_scalar(x[i]);
+#endif
+}
+
+// Sums that go side by side, for one alone waits on each of its additions.
+constexpr int SUMS = 4 * LANES;
+
+// out[j] = 0 + a[j]·k[0] + a[j + 1]·k[1] + …, `terms` of them, for j in [0, n), each sum in that order.
+inline void convolve(const double* a, const double* k, int terms, int n, double* out) {
+    int j = 0;
+    for (; j + SUMS <= n; j += SUMS) {
+        Lanes sum[4] = {};
+        for (int t = 0; t < terms; ++t)
+            for (int q = 0; q < 4; ++q) sum[q] += load(a + j + t + q * LANES) * k[t];
+        std::memcpy(out + j, sum, sizeof sum);
+    }
+    for (; j < n; ++j) {
+        double sum = 0.0;
+        for (int t = 0; t < terms; ++t) sum += a[j + t] * k[t];
+        out[j] = sum;
+    }
+}
+
 // ---- scalar pieces ---------------------------------------------------------------------------------
 
 // log(1 + a / b) = log((a + b) / b) for positive finite a, b, avoiding overflow when a >> b and cancellation when a << b.
 inline double log1p_ratio(double a, double b) {
     if (a <= b) return std::log1p(a / b);
     return std::log(a) - std::log(b) + std::log1p(b / a);
-}
-
-// r * log(1 + a / r) for positive finite r, a; avoids subnormal/underflow loss when a << r (e.g. r = 1e308).
-inline double r_times_log1p_ratio(double r, double a) {
-    if (a <= r) {
-        const double q = a / r;
-        if (q < 1.0e-8) return a * (1.0 - 0.5 * q);
-        return r * std::log1p(q);
-    }
-    return r * (std::log(a) - std::log(r) + std::log1p(r / a));
 }
 
 // lgamma(x + y) - lgamma(x) - y * log(x) for x >= 12 and |y| <= 0.1 * x via the exact Stirling difference.
@@ -111,52 +187,78 @@ inline double stirling_error(double x) {
            (1.0 / 12 + q * (-1.0 / 360 + q * (1.0 / 1260 + q * (-1.0 / 1680 + q * (1.0 / 1188 - q * 691.0 / 360360)))));
 }
 
-// The nonnegative deviance from the fitted count x to x + d. log_ratio
+// The nonnegative deviance from the fitted count x to x + d. log_ratio()
 // supplies log((x+d)/x) when forming the ratio would round it to zero or overflow.
-inline double count_deviance(double x, double d, double log_ratio) {
+template <class LogRatio>
+double count_deviance(double x, double d, LogRatio&& log_ratio) {
     const double q = d / x;
     if (std::fabs(q) < 0.125) return x * log1p_remainder(q);
-    const double log_mean_ratio = q >= -0.5 && std::isfinite(q) ? std::log1p(q) : log_ratio;
+    const double log_mean_ratio = q >= -0.5 && std::isfinite(q) ? std::log1p(q) : log_ratio();
     return d - x * log_mean_ratio;
 }
 
-// log NegBinom(g; mean mu, size r) at continuous g >= 0, mu >= 0, r in (0, +inf].
-// Cancellation-free across the entire domain including the Poisson limit r -> +inf and fractional g.
-inline double log_negbinom(double g, double mu, double size) {
-    if (std::isnan(g) || std::isnan(mu) || std::isnan(size) || mu < 0.0 || !(size > 0.0))
-        return std::numeric_limits<double>::quiet_NaN();
-    if (g < 0.0) return rigel::NEG_INF;
-    if (mu == 0.0) return g == 0.0 ? 0.0 : rigel::NEG_INF;
-    if (std::isinf(g) || std::isinf(mu)) return rigel::NEG_INF;
-    if (g == 0.0) return std::isinf(size) ? -mu : -r_times_log1p_ratio(size, mu);
-    constexpr double log_two_pi = 1.83787706640934548356;
-    if (g >= 12.0 && size >= 12.0) {
-        const double log_pois_scale = -0.5 * (log_two_pi + std::log(g)) - stirling_error(g);
-        if (std::isinf(size)) {
-            return log_pois_scale - count_deviance(g, mu - g, std::log(mu) - std::log(g));
+// log NegBinom(g; mean mu, size r) at continuous g >= 0, mu >= 0, r in (0, +inf], one g and one r at any mean: a row reads
+// it at every node, and only the mean moves. Cancellation-free across the entire domain including the Poisson limit
+// r -> +inf and fractional g.
+class NegBinomial {
+    enum Form { ZERO, POISSON_SADDLE, SADDLE, POISSON, WIDE_SIZE, GAMMAS };
+    double g_, size_, log_size_, head_ = 0.0;  // head_: the terms without the mean
+    Form form_ = ZERO;
+
+  public:
+    NegBinomial(double g, double size) : g_(g), size_(size), log_size_(std::log(size)) {
+        if (!(g > 0.0) || std::isinf(g) || !(size > 0.0)) return;  // no term is read
+        constexpr double log_two_pi = 1.83787706640934548356;
+        if (g >= 12.0 && size >= 12.0) {
+            const double log_pois_scale = -0.5 * (log_two_pi + std::log(g)) - stirling_error(g);
+            form_ = std::isinf(size) ? POISSON_SADDLE : SADDLE;
+            head_ = std::isinf(size) ? log_pois_scale
+                                     : log_pois_scale - 0.5 * log1p_ratio(g, size) + stirling_error(g + size) - stirling_error(size);
+        } else if (std::isinf(size)) {
+            form_ = POISSON;
+            head_ = log_gamma(g + 1.0);
+        } else if (size >= 12.0 && g <= 0.1 * size) {
+            form_ = WIDE_SIZE;
+            head_ = lgamma_diff_shifted(size, g) - log_gamma(g + 1.0);
+        } else {
+            form_ = GAMMAS;
+            head_ = g + 1.0 >= 12.0 && std::fabs(size - 1.0) <= 0.1 * (g + 1.0)
+                        ? lgamma_diff_shifted(g + 1.0, size - 1.0) + (size - 1.0) * std::log(g + 1.0) - log_gamma(size)
+                        : log_gamma(g + size) - log_gamma(size) - log_gamma(g + 1.0);
         }
-        // Write the NB mass as a binomial saddlepoint with complementary
-        // deviations d and -d. The O(g log g) terms never enter the calculation.
-        const double d = size >= mu ? (mu - g) / (1.0 + mu / size) : ((mu - g) * (size / mu)) / (1.0 + size / mu);
-        const double dg = count_deviance(g, d, log1p_ratio(size, g) - log1p_ratio(size, mu));
-        const double dr = count_deviance(size, -d, log1p_ratio(g, size) - log1p_ratio(mu, size));
-        return log_pois_scale - 0.5 * log1p_ratio(g, size) + stirling_error(g + size) - stirling_error(size) - dg - dr;
     }
-    if (std::isinf(size)) return g * std::log(mu) - mu - log_gamma(g + 1.0);
-    if (size >= 12.0 && g <= 0.1 * size) {
-        const double delta = lgamma_diff_shifted(size, g);
-        const double g_term = mu <= size ? g * (std::log(mu) - std::log1p(mu / size))
-                                         : g * (std::log(size) - std::log1p(size / mu));
-        return delta - log_gamma(g + 1.0) - r_times_log1p_ratio(size, mu) + g_term;
+
+    double at(double mu) const {
+        const double g = g_, size = size_;
+        if (std::isnan(g) || std::isnan(mu) || std::isnan(size) || mu < 0.0 || !(size > 0.0))
+            return std::numeric_limits<double>::quiet_NaN();
+        if (g < 0.0) return rigel::NEG_INF;
+        if (mu == 0.0) return g == 0.0 ? 0.0 : rigel::NEG_INF;
+        if (std::isinf(g) || std::isinf(mu)) return rigel::NEG_INF;
+        if (form_ == POISSON_SADDLE) return head_ - count_deviance(g, mu - g, [&] { return std::log(mu) - std::log(g); });
+        if (form_ == SADDLE) {
+            // Write the NB mass as a binomial saddlepoint with complementary
+            // deviations d and -d. The O(g log g) terms never enter the calculation.
+            const double d = size >= mu ? (mu - g) / (1.0 + mu / size) : ((mu - g) * (size / mu)) / (1.0 + size / mu);
+            const double dg = count_deviance(g, d, [&] { return log1p_ratio(size, g) - log1p_ratio(size, mu); });
+            const double dr = count_deviance(size, -d, [&] { return log1p_ratio(g, size) - log1p_ratio(mu, size); });
+            return head_ - dg - dr;
+        }
+        if (form_ == POISSON) return g * std::log(mu) - mu - head_;
+        if (form_ == ZERO && std::isinf(size)) return -mu;
+        // size·log(1 + mean/size), whose quotient underflows where the mean is far the smaller, and g·log(1 + size/mean):
+        // both read one log1p, of the smaller over the larger
+        const bool below = mu <= size;
+        const double q = below ? mu / size : size / mu, rest = std::log1p(q);
+        const double log_mu = below && form_ == ZERO ? 0.0 : std::log(mu);
+        const double held = !below ? size * (log_mu - log_size_ + rest) : q < 1.0e-8 ? mu * (1.0 - 0.5 * q) : size * rest;
+        if (form_ == ZERO) return -held;
+        if (form_ == WIDE_SIZE) return head_ - held + g * ((below ? log_mu : log_size_) - rest);
+        return head_ - held - g * (mu < size ? log_size_ - log_mu + rest : rest);
     }
-    if (g + 1.0 >= 12.0 && std::fabs(size - 1.0) <= 0.1 * (g + 1.0)) {
-        const double delta = lgamma_diff_shifted(g + 1.0, size - 1.0);
-        return delta + (size - 1.0) * std::log(g + 1.0) - log_gamma(size)
-            - r_times_log1p_ratio(size, mu) - g * log1p_ratio(size, mu);
-    }
-    return log_gamma(g + size) - log_gamma(size) - log_gamma(g + 1.0)
-        - r_times_log1p_ratio(size, mu) - g * log1p_ratio(size, mu);
-}
+};
+
+inline double log_negbinom(double g, double mu, double size) { return NegBinomial(g, size).at(mu); }
 
 // trigamma(x) = zeta(2, x): the recurrence up to x >= 12, then the asymptotic series through
 // B_14 / x^15, whose truncation there is below 1e-17 relative.
@@ -199,14 +301,19 @@ inline double log_expit(double x) { return x < 0.0 ? x - std::log1p(std::exp(x))
 
 // The strand term at one cell: the binomial log-likelihood of the + column count u_pos among the slot's n at
 // p = ½ f_g + κ f_+ + (1 − κ) f_−. Its coefficient does not depend on the cell and is left out. Concave in p.
-inline double strand_term(double u_pos, double n, double p) {
+inline double strand_prob(double p) { return std::clamp(p, STRAND_PROB_EDGE, 1.0 - STRAND_PROB_EDGE); }
+template <class LogP, class LogQ>
+double strand_term_of(double u_pos, double n, LogP&& log_p, LogQ&& log_q) {
     if (!(n > 0.0)) return 0.0;
     const double u_neg = n - u_pos;
-    const double pc = std::clamp(p, STRAND_PROB_EDGE, 1.0 - STRAND_PROB_EDGE);
     double ll = 0.0;
-    if (u_pos > 0.0) ll += u_pos * std::log(pc);
-    if (u_neg > 0.0) ll += u_neg * std::log(1.0 - pc);
+    if (u_pos > 0.0) ll += u_pos * log_p();
+    if (u_neg > 0.0) ll += u_neg * log_q();
     return ll;
+}
+inline double strand_term(double u_pos, double n, double p) {
+    const double pc = strand_prob(p);
+    return strand_term_of(u_pos, n, [&] { return std::log(pc); }, [&] { return std::log(1.0 - pc); });
 }
 // Its slope in τ at p = ½ + aτ: a·(u₊/p − u₋/(1 − p)).
 inline double strand_term_slope(double u_pos, double n, double a, double tau) {
@@ -269,15 +376,15 @@ inline void norm_inplace(double* r, int K) { norm_copy(r, K, r); }
 // numpy.interp(x, xp, fp, left, right) for increasing (not necessarily strictly) xp of length K.
 inline void interp(const double* x, int n, const double* xp, const double* fp, int K, double left,
                    double right, double* out) {
-    int j = -1;  // the last query's interval, which an ascending query walks forward from instead of searching
-    double last = 0.0;
+    int j = -1;  // the last query's interval, which the next walks from instead of searching: a row's queries are ordered
     for (int i = 0; i < n; ++i) {
         const double xv = x[i];
         if (std::isnan(xv)) { out[i] = xv; continue; }
         if (xv < xp[0]) { out[i] = left; continue; }
         if (xv > xp[K - 1]) { out[i] = right; continue; }
-        if (j >= 0 && xv >= last) {
+        if (j >= 0) {
             while (j + 1 < K && xp[j + 1] <= xv) ++j;
+            while (xp[j] > xv) --j;
         } else {
             int lo = 0, hi = K;  // upper_bound: the largest j with xp[j] <= xv
             while (lo < hi) {
@@ -286,7 +393,6 @@ inline void interp(const double* x, int n, const double* xp, const double* fp, i
             }
             j = lo - 1;
         }
-        last = xv;
         if (j >= K - 1 || xv == xp[j]) { out[i] = fp[j]; continue; }
         if (std::isnan(fp[j]) || std::isnan(fp[j + 1])) {
             out[i] = std::numeric_limits<double>::quiet_NaN();
@@ -398,22 +504,16 @@ inline void blur_row_at_step(const double* row, int K, double dlam, double v, do
             const double x = (t - half) * dlam;
             logkern[t] = kern[t] = -0.5 * x * x / v;
         }
-        rigel::fast_exp_inplace(kern, W);
+        exp_row(kern, static_cast<size_t>(W));
         double ksum = 0.0;
         for (int t = 0; t < W; ++t) ksum += kern[t];
         for (int t = 0; t < W; ++t) kern[t] /= ksum;
         // the row's probabilities, edge-padded
         std::copy(out, out + K, edged + half);
-        rigel::fast_exp_inplace(edged + half, K);
+        exp_row(edged + half, static_cast<size_t>(K));
         std::fill(edged, edged + half, edged[half]);
         std::fill(edged + half + K, edged + K + 2 * half, edged[half + K - 1]);
-        // the convolution, every output at once per kernel weight (the kernel is symmetric)
-        std::fill(sum, sum + K, 0.0);
-        for (int t = 0; t < W; ++t) {
-            const double kt = kern[t];
-            const double* e = edged + t;
-            for (int j = 0; j < K; ++j) sum[j] += e[j] * kt;
-        }
+        convolve(edged, kern, W, K, sum);  // the kernel is symmetric
         for (int j = 0; j < K; ++j) {
             const double s = sum[j];
             if (s >= std::numeric_limits<double>::min()) {
@@ -468,13 +568,12 @@ inline void fold_min(const double* p, int K, double* out) {
     for (int j = 0; j < K; ++j) out[j] = std::min(out[j], p[j]);
 }
 
-// face_map_lambda(lam, n_u, a_g_b, a_r_b, e_g_e, e_r_e, s)
-inline void face_map_lambda(const double* lam, int K, double n_u, double a_g_b, double a_r_b, double e_g_e,
+// face_map_lambda(share, n_u, a_g_b, a_r_b, e_g_e, e_r_e, s), `share` the gDNA share σ(λ) at each node
+inline void face_map_lambda(const double* share, int K, double n_u, double a_g_b, double a_r_b, double e_g_e,
                             double e_r_e, double s, double* out) {
     for (int j = 0; j < K; ++j) {
-        const double sig = sigmoid(lam[j]);
-        const double g_arm = n_u * sig / a_g_b * e_g_e;
-        const double r_arm = (n_u * (1.0 - sig) / a_r_b + s) * e_r_e;
+        const double g_arm = n_u * share[j] / a_g_b * e_g_e;
+        const double r_arm = (n_u * (1.0 - share[j]) / a_r_b + s) * e_r_e;
         out[j] = std::log(std::max(g_arm, LOG_FLOOR)) - std::log(std::max(r_arm, LOG_FLOOR));
     }
 }
@@ -506,27 +605,46 @@ struct Premise {
     }
 
     // The sent row's probabilities under the law, max-normalised, into out. Beyond the grid the sent row keeps its end
-    // values, as in `blur_row`. `p` is scratch.
-    void read(const double* sent, double* p, double* out) const {
+    // values, as in `blur_row`. Each output adds the displacements in order, the lower side of each first, and several go
+    // side by side. `padded` is scratch: the probabilities between zeros, which add nothing.
+    void read(const double* sent, std::vector<double>& padded, double* out) const {
         const int K = static_cast<int>(step.size());
+        padded.assign(static_cast<size_t>(K) + 2 * SUMS, 0.0);
+        double* p = padded.data() + SUMS;
         for (int j = 0; j < K; ++j) p[j] = std::exp(sent[j]);
         for (int j = 0; j < K; ++j) out[j] = step[0] * p[j] + p[0] * beyond[j] + p[K - 1] * beyond[K - 1 - j];
-        for (int m = 1; m < K; ++m) {
-            for (int j = m; j < K; ++j) out[j] += step[m] * p[j - m];
-            for (int j = 0; j < K - m; ++j) out[j] += step[m] * p[j + m];
+        for (int j = 0; j < K; j += SUMS) {
+            Lanes sum[4] = {};
+            std::memcpy(sum, out + j, sizeof(double) * std::min(SUMS, K - j));
+            const int below = std::min(j + SUMS, K), above = K - j;  // the displacements each side holds
+            for (int m = 1; m < std::max(below, above); ++m) {
+                if (m < below) for (int q = 0; q < 4; ++q) sum[q] += step[m] * load(p + j - m + q * LANES);
+                if (m < above) for (int q = 0; q < 4; ++q) sum[q] += step[m] * load(p + j + m + q * LANES);
+            }
+            std::memcpy(out + j, sum, sizeof(double) * std::min(SUMS, K - j));
         }
         for (int j = 0; j < K; ++j) out[j] = std::log(out[j]);
         norm_inplace(out, K);
     }
 };
 
+// One thread's room for the rows it makes on the grid `lam`, and what every row reads of the grid itself: the gDNA share
+// at each node, its log and the log of the rest.
 struct Scratch {
+    std::vector<double> share, log_share, log_rest;
     std::vector<double> a, b, c, d, e, g, h, blur;
     std::vector<double> splice_vals;  // (n_nodes, K) interpolated log-values for per-cell log-sum-exp
     std::vector<double> extended_axis, extended_source, extended_blur;
     std::vector<double> level_count;  // a level row's expected count at each grid point
     Premise premise;
-    explicit Scratch(int K) : a(K), b(K), c(K), d(K), e(K), g(K), h(K), level_count(K), premise(K) {}
+    Scratch(const double* lam, int K)
+        : share(K), log_share(K), log_rest(K), a(K), b(K), c(K), d(K), e(K), g(K), h(K), level_count(K), premise(K) {
+        for (int j = 0; j < K; ++j) {
+            share[j] = sigmoid(lam[j]);
+            log_share[j] = log_expit(lam[j]);
+            log_rest[j] = log_expit(-lam[j]);
+        }
+    }
 };
 
 // transport_row: the row read through the inverse of `map` (the face map's image of each node) and blurred by both
@@ -564,9 +682,8 @@ inline void splice_out_row(const double* row_e, const double* lam, int K, double
     double* g_log = S.g.data();
     double* r_unspl = S.h.data();
     for (int j = 0; j < K; ++j) {
-        const double sig = sigmoid(lam[j]);
-        g_log[j] = std::log(std::max(n_u * sig / a_g_b * a_g_e, LOG_FLOOR));
-        r_unspl[j] = n_u * (1.0 - sig) / a_r_b;
+        g_log[j] = std::log(std::max(n_u * S.share[j] / a_g_b * a_g_e, LOG_FLOOR));
+        r_unspl[j] = n_u * (1.0 - S.share[j]) / a_r_b;
     }
     const size_t total = static_cast<size_t>(n_nodes) * static_cast<size_t>(K);
     if (S.splice_vals.size() < total) S.splice_vals.resize(total);
@@ -589,7 +706,7 @@ inline void splice_out_row(const double* row_e, const double* lam, int K, double
         const double* row_t = S.splice_vals.data() + static_cast<size_t>(t) * K;
         for (int j = 0; j < K; ++j) {
             const double dj = S.d[j];
-            if (std::isfinite(dj)) out[j] += std::exp(row_t[j] - dj);
+            if (std::isfinite(dj)) out[j] += row_t[j] == dj ? 1.0 : std::exp(row_t[j] - dj);
         }
     }
     const double log_n = std::log(static_cast<double>(n_nodes));
@@ -628,14 +745,14 @@ inline void poisson_level(const double* u, int K, double n, double a, double rho
         std::fill(out, out + K, 0.0);
         return;
     }
-    const double log_scale = std::log(rho_ref) + std::log(a);
+    const double log_scale = std::log(rho_ref) + std::log(a), log_n = std::log(n);
     for (int j = 0; j < K; ++j) {
         if (std::isnan(u[j])) {
             out[j] = u[j];
             continue;
         }
         const double log_c = log_scale + u[j];
-        out[j] = n == 0.0 ? -std::exp(log_c) : poisson_log_relative(n, log_c - std::log(n));
+        out[j] = n == 0.0 ? -std::exp(log_c) : poisson_log_relative(n, log_c - log_n);
     }
     norm_inplace(out, K);
 }
@@ -647,7 +764,7 @@ inline double total_tail(double c, double n) {
     if (c < n) return 0.0;
     if (std::isinf(c)) return rigel::NEG_INF;
     if (n == 0.0) return -c;
-    return -count_deviance(n, c - n, std::log(c) - std::log(n));
+    return -count_deviance(n, c - n, [&] { return std::log(c) - std::log(n); });
 }
 
 // level_of_profile(row, lam, u, n, a, rho_ref, rna): a composition profile read as a level — the gDNA level, or with
@@ -657,26 +774,29 @@ inline void level_of_profile(const double* row, const double* lam, const double*
     norm_copy(row, K, S.a.data());
     const bool pos_scale = rho_ref > 0.0 && a > 0.0;
     const double log_scale = pos_scale ? std::log(rho_ref) + std::log(a) : rigel::NEG_INF;
+    double held = -1.0;  // the fraction last logged: at either edge every node holds the same
     for (int j = 0; j < K; ++j) {
         const double c = pos_scale ? std::exp(log_scale + u[j]) : 0.0;
         S.level_count[j] = c;
         const double ratio = n > 0.0 ? c / n : (c > 0.0 ? std::numeric_limits<double>::infinity() : 0.0);
         const double f = std::clamp(ratio, FRACTION_EDGE, 1.0 - FRACTION_EDGE);
-        S.b[j] = rna ? std::log((1.0 - f) / f) : std::log(f / (1.0 - f));
+        S.b[j] = f == held ? S.b[j - 1] : (rna ? std::log((1.0 - f) / f) : std::log(f / (1.0 - f)));
+        held = f;
     }
     interp(S.b.data(), K, lam, S.a.data(), K, S.a[0], S.a[K - 1], out);
     for (int j = 0; j < K; ++j) out[j] += total_tail(S.level_count[j], n);
     norm_inplace(out, K);
 }
 
-// row_of_level(profile, u, lam, n, a, rho_ref, rna): a held level read as this node's composition row through its own
+// row_of_level(profile, u, n, a, rho_ref, rna): a held level read as this node's composition row through its own
 // total, a pure coordinate change — u(lam) = log(sigma(lam) n / (a rho_ref)) for gDNA's, and with `rna` a single-strand
 // node's RNA level at u_s(lam) = log((1 − sigma(lam)) n / (a_r rho_ref)), where a lower-only level (non-decreasing in
 // u) is non-increasing in lam: "at least this much RNA" is "at most this much gDNA".
-inline void row_of_level(const double* p, const double* u, const double* lam, int K, double n, double a,
-                         double rho_ref, bool rna, Scratch& S, double* out) {
+inline void row_of_level(const double* p, const double* u, int K, double n, double a, double rho_ref, bool rna,
+                         Scratch& S, double* out) {
     const double shift = std::log(n) - std::log(a) - std::log(rho_ref);
-    for (int j = 0; j < K; ++j) S.a[j] = log_expit(rna ? -lam[j] : lam[j]) + shift;
+    const std::vector<double>& log_part = rna ? S.log_rest : S.log_share;
+    for (int j = 0; j < K; ++j) S.a[j] = log_part[j] + shift;
     interp(S.a.data(), K, u, p, K, p[0], p[K - 1], out);
     norm_inplace(out, K);
 }

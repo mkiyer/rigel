@@ -65,12 +65,15 @@ def _log_mix(d, eps):
     return np.where(d > 0.0, np.log(eps + (1.0 - eps) * e), np.log1p(-eps * (1.0 - e)))
 
 
-def mixture_score(d, eps):
-    """``d/dε log L_i``, from ``d = log b_i − log a_i``, stable at either extreme of ``d``."""
-    ed = np.exp(-np.abs(d))
-    return np.where(
-        d > 0.0, (1.0 - ed) / ((1.0 - eps) * ed + eps), (ed - 1.0) / ((1.0 - eps) + eps * ed)
-    )
+def mixture_score(d):
+    """``ε → d/dε log L_i``, from ``d = log b_i − log a_i``, stable at either extreme of ``d``: ``(1 − e)/((1 − ε)·e + ε)``
+    where ``d > 0``, ``e = exp(−|d|)``, and ``(e − 1)/((1 − ε) + ε·e)`` elsewhere. A search for its root asks at many ε, so
+    what does not turn on ε is worked out once."""
+    e = np.exp(-np.abs(d))
+    up = d > 0.0
+    gap = np.where(up, 1.0 - e, e - 1.0)
+    at_zero, at_one = np.where(up, e, 1.0), np.where(up, 1.0, e)
+    return lambda eps: gap / ((1.0 - eps) * at_zero + eps * at_one)
 
 
 def fit_departure_prior(
@@ -112,8 +115,10 @@ def fit_departure_prior(
 
     # the log posterior's derivative, Σ score_i + (α − 1)/ε − (β − 1)/(1 − ε) with α − 1 = 1 and β − 1 = n0 − 1,
     # falls from +∞ to −∞ across (0, 1)
+    score = mixture_score(d)
+
     def slope(eps):
-        return float(mixture_score(d, eps).sum()) + 1.0 / eps - (n0 - 1.0) / (1.0 - eps)
+        return float(score(eps).sum()) + 1.0 / eps - (n0 - 1.0) / (1.0 - eps)
 
     lo, hi = bisect_to_adjacent(lambda eps: slope(eps) > 0.0, 0.0, 1.0)
     # the mode stays inside (0, 1): the sweep needs a departure below 1, and a midpoint of adjacent floats can round to it

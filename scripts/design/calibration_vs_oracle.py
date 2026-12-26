@@ -592,6 +592,7 @@ def _toy_calibration(n_regions: int = 24, n_boundaries: int = 20, n_sj: int = 4,
     return CalibrationResult(
         count_gdna_region=gr,
         count_rna_region=rng.uniform(1.0, 9.0, n_regions),
+        unannotated_excess_region=np.zeros(n_regions),
         count_gdna_boundary=gb,
         count_rna_boundary=rng.uniform(1.0, 9.0, n_boundaries),
         count_rna_spliced_boundary=np.zeros(n_boundaries),

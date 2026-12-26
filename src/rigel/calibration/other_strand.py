@@ -36,39 +36,46 @@ column, which is looked at for what surrounds it, of a single fragment, and at �
 
 How many of a set of objects hold the other strand's RNA, ``ε̂``, is the likeliest value for all of them together, as the
 locks' departure is, with one object sure to hold it and one sure not to counted besides (Laplace's rule), so that the
-chance of a few fragments does not decide for a set that says little. The odds that what an object shows is gDNA follow,
-``(1 − ε̂) / (ε̂·e^d)``, and an object whose strands say nothing takes the set's.
+chance of a few fragments does not decide for a set that says little.
 
-An object's word is taken in full while those odds are even or better, and by the odds below. So where nothing is known,
-at a share of one half, nothing is taken off, and no share of the set switches its members off at once.
-
-It answers what the capture reader asks (:mod:`.capture_efficiency`) and moves no count of the solve.
+It answers what the capture reader asks (:mod:`.capture_efficiency`), whose word of an object's strands allows for that
+share, and moves no count of the solve.
 
 Gate: ``tests/calibration/test_other_strand.py``.
 """
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
-from scipy.special import logit
 from scipy.stats import binom
 
-from .lock_departure import departed, departure
+from ..config import CONSTANTS
+from ..native import likeliest_share
+from .lock_departure import departed
 from .numeric import beta_interval_mean
 
-__all__ = ["other_strand_evidence", "other_strand_share", "strand_columns", "strand_vote"]
+__all__ = ["other_strand_evidence", "other_strand_share", "strand_columns"]
 
 
-def _laws(a: np.ndarray, n: np.ndarray, kappa: float) -> tuple[np.ndarray, np.ndarray]:
+def _laws(a: np.ndarray, n: np.ndarray, kappa: float, n_threads: int) -> np.ndarray:
     """``log N`` and ``log A`` at ``a`` of ``n`` fragments on the own strand's column, the RNA of its strand there at
-    ``kappa``, over ½."""
-    flat, across = departed(a, n, kappa)[0], departed(a, n, 1.0 - kappa)[0]
-    own = flat + np.log(
-        beta_interval_mean(lambda f: 2.0 / (2.0 - f) ** 2, a + 1.0, n - a + 1.0, kappa, 0.5)
-    )
-    both = np.logaddexp(flat, across) - np.log(2.0)
-    without, some = np.logaddexp(binom.logpmf(a, n, 0.5), own), np.logaddexp(across, both)
-    return without - np.log(2.0), some - np.log(2.0)
+    ``kappa``, over ½. A thread takes as many at a time as the quadrature does."""
+
+    def laws(a: np.ndarray, n: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        flat, across = departed(a, n, kappa)[0], departed(a, n, 1.0 - kappa)[0]
+        own = flat + np.log(
+            beta_interval_mean(lambda f: 2.0 / (2.0 - f) ** 2, a + 1.0, n - a + 1.0, kappa, 0.5)
+        )
+        both = np.logaddexp(flat, across) - np.log(2.0)
+        without, some = np.logaddexp(binom.logpmf(a, n, 0.5), own), np.logaddexp(across, both)
+        return without - np.log(2.0), some - np.log(2.0)
+
+    parts = -(-a.size // int(CONSTANTS.calibration.beta_quadrature_block))
+    with ThreadPoolExecutor(n_threads) as pool:
+        each = pool.map(laws, np.array_split(a, parts), np.array_split(n, parts))
+        return np.concatenate(list(each), axis=1)
 
 
 def strand_columns(plus, minus, free_pos, free_neg, kappa: float) -> tuple[np.ndarray, ...]:
@@ -83,10 +90,12 @@ def strand_columns(plus, minus, free_pos, free_neg, kappa: float) -> tuple[np.nd
     return u + v, other, np.where(one, min(kappa, 1.0 - kappa), -1.0)
 
 
-def other_strand_evidence(plus, minus, free_pos, free_neg, kappa: float) -> np.ndarray:
+def other_strand_evidence(
+    plus, minus, free_pos, free_neg, kappa: float, n_threads: int = 1
+) -> np.ndarray:
     """Each object's ``d``: ``plus`` and ``minus`` are its unspliced fragments on the genome's two columns, whole counts,
     ``free_pos`` and ``free_neg`` the strands its annotation admits RNA on, and ``kappa`` the library's RNA sense
-    fraction, ½ where the strand channel is dead."""
+    fraction, ½ where the strand channel is dead. ``n_threads`` sets no bit."""
     pos, neg = np.asarray(free_pos, bool), np.asarray(free_neg, bool)
     u, v = np.asarray(plus, np.float64), np.asarray(minus, np.float64)
     evidence = np.zeros(pos.size)
@@ -98,19 +107,14 @@ def other_strand_evidence(plus, minus, free_pos, free_neg, kappa: float) -> np.n
         return evidence
     (a, n), back = np.unique(np.stack([own, own + other])[:, at], axis=1, return_inverse=True)
     kappa = max(kappa, 1.0 - kappa)
-    (without, some), (without_all, some_all) = _laws(a, n, kappa), _laws(n, n, kappa)
+    whole, back_whole = np.unique(n, return_inverse=True)
+    without, some = _laws(a, n, kappa, n_threads)
+    without_all, some_all = _laws(whole, whole, kappa, n_threads)[:, back_whole]
     d = (some - np.log(-np.expm1(some_all))) - (without - np.log(-np.expm1(without_all)))
     evidence[at] = d[back.ravel()]
     return evidence
 
 
-def other_strand_share(evidence, weight) -> float:
+def other_strand_share(evidence, weight, n_threads: int = 1) -> float:
     """``ε̂``, the share of a set of objects that hold the other strand's RNA, each counted as far as its ``weight``."""
-    sure = np.array([np.inf, -np.inf])
-    return departure(np.append(evidence, sure), np.append(weight, np.ones(2)))
-
-
-def strand_vote(evidence, share: float) -> np.ndarray:
-    """How far each object's word for gDNA is taken, in ``[0, 1]``, in a set of which a ``share`` hold the other strand's
-    RNA: the odds that what it shows is gDNA, at most 1."""
-    return np.exp(-np.maximum(logit(share) + evidence, 0.0))
+    return likeliest_share(evidence, weight, n_threads)

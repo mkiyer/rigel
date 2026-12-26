@@ -12,6 +12,7 @@ nothing here asserts.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import sys
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from typing import NamedTuple
 import numpy as np
 
 import rigel.calibration.sweep as SW
+from _prior_toy import build_toy
 from rigel.calibration.diagnostics import SweepDiagnostics
 from rigel.calibration.messages import ChainView, view_fields
 from rigel.calibration.messages.silent import SilentPolicy
@@ -105,23 +107,15 @@ class Faces:
         n = int(np.asarray(left).shape[0])
         self.lam = np.ascontiguousarray(lam, np.float64)
         self.nbr = np.stack((np.asarray(left, np.int64), np.asarray(right, np.int64)), axis=1)
-        if tables is None:  # a table with no rule anywhere
+        if (
+            tables is None
+        ):  # a table with no rule anywhere, on opportunities that all stand in one ratio
             tables = dict(
                 kind=np.zeros((n, 2), np.int8),
                 row=np.full((n, 2), -1, np.int32),
                 rows=np.zeros((0, self.lam.shape[0])),
-                **{
-                    k: np.zeros((n, 2))
-                    for k in (
-                        "n_u",
-                        "n_s",
-                        "a_b",
-                        "a_x",
-                        "a_r_b",
-                        "a_r_x",
-                        "splice_rate",
-                    )
-                },
+                **{k: np.zeros((n, 2)) for k in ("n_u", "n_s", "splice_rate")},
+                **{k: np.ones((n, 2)) for k in ("a_b", "a_x", "a_r_b", "a_r_x")},
             )
         self.tables = tables
         for k in ("kind", "row", "n_u", "n_s", "a_b", "a_x", "rows"):
@@ -421,13 +415,15 @@ class Prepared:
 # ── the captured toy sweep ─────────────────────────────────────────────────────────────────────────────
 
 
-def capture_sweep_inputs(tmp_path_factory):
-    """One real `solve_chain` call captured from a calibrate run on the toy, so every test re-runs the sweep with a
-    different policy on byte-identical inputs. Each test module wraps this in its own module-scoped ``sweep_inputs``
-    fixture."""
-    from _prior_toy import build_toy
+#: What `calibrate` hands one sweep alone: a replay runs the whole chain, under a policy and settings of its own.
+OF_ONE_CALL = ("policy", "diagnostics", "tilt_cache", "asked", "prepared", "overwrite_belief")
 
-    toy = build_toy(tmp_path_factory)
+
+def capture_sweep_inputs(tmp_path_factory, build=build_toy):
+    """One real `solve_chain` call captured from a calibrate run on the toy ``build`` makes, so every test re-runs the
+    sweep with a different policy on byte-identical inputs. The belief is a copy: the calibration's sweeps write over
+    theirs, and a replay that starts from their answer could not tell a slot it failed to solve."""
+    toy = build(tmp_path_factory)
 
     from rigel.calibration.region_arrays import RegionArrays
     from rigel.calibration.splice_graph import (
@@ -449,7 +445,9 @@ def capture_sweep_inputs(tmp_path_factory):
 
     def spy(chain, statics, geometry, belief, region_arrays, **kw):
         if not grabbed:
-            grabbed.append((chain, statics, geometry, belief, region_arrays, dict(kw)))
+            grabbed.append(
+                (chain, statics, geometry, copy.deepcopy(belief), region_arrays, dict(kw))
+            )
         return orig(chain, statics, geometry, belief, region_arrays, **kw)
 
     calibrate_mod.solve_chain = spy
@@ -468,7 +466,7 @@ def capture_sweep_inputs(tmp_path_factory):
         calibrate_mod.solve_chain = orig
     assert grabbed, "the spy never fired"
     chain, statics, geometry, belief, region_arrays, kw = grabbed[0]
-    kw = {k: v for k, v in kw.items() if k not in ("policy", "diagnostics", "tilt_cache")}
+    kw = {k: v for k, v in kw.items() if k not in OF_ONE_CALL}
     return dict(
         args=(chain, statics, geometry, belief, region_arrays),
         kw=kw,

@@ -70,6 +70,21 @@ transition band where probed exons hold a fragment or two of gDNA apiece (issue 
 Read each row beside the ladder's `g00` and `g05` rows, and each capture-ON row beside `quant_accuracy.py --arm
 no_capture`.
 
+**The high-gDNA side panel** (`scripts/sim/configs/gdna_ladder_highg.yaml`, `suite/ladder_highg/`) is the ladder at 90,
+95, 99 and 100 % gDNA, stranded and not, captured and not, everything else the ladder's own (the owner, 2026-12-25: such
+libraries are real and must be tested). A small part of the gDNA called RNA outnumbers the RNA there is, so read each row
+in fragments beside the RNA it holds.
+
+| rung | g90 | g95 | g99 | g100 |
+|---|---|---|---|---|
+| rate | 9 | 19 | 99 | 1,000,000 |
+| f_gdna | 90 % | 95 % | 99 % | 100 % |
+| RNA fragments of 10 M | 1,000,000 | 500,000 | 100,000 | 10 |
+
+A capture reader must also be run on uncaptured libraries without gDNA, at several depths, with RNA of the other strand
+and with strands kept in part (`TRAPS: no-gdna-is-where-false-capture-lives`). The ladder's `g00` rows are the least of
+it.
+
 **The test chromosome's fl arms** (`scripts/sim/configs/test_reference_fl_{rna_long,gdna_long,equal200}.yaml`, the 30
 conditions of §0a each) set gDNA / RNA to 100 ± 50 / 250 ± 150, 250 ± 150 / 100 ± 50, and 200 ± 100 for both. The
 equal arm is the control: an fl-gap result that also moves there is an artefact.
@@ -370,17 +385,17 @@ A scan change is decided here, pinned, fractional and per stratum, because these
 simulator's own alignments hide; the simulator's alignments stay the regression check, which a scan change that should
 not touch them leaves identical. The rung holds one realisation per condition.
 
-Read gene error here with and without the 290 annotated genes on chr21's short arm. Of the read pairs STAR places there
+Read gene error here with and without the 137 annotated genes on chr21's short arm. Of the read pairs STAR places there
 64 % fit more than one place, against 6 % elsewhere, so which copy a pair came from is a guess. On the stranded captured
-library these genes hold 26,798 of the 84,525 fragments of gene error at 5 % gDNA, and 16,560 of 72,747 at 50 %. On the
-simulator's own alignments they hold 437 and 709.
+library these genes hold 29,946 of the 83,256 fragments of gene error at 5 % gDNA, and 16,249 of 67,750 at 50 %. On the
+simulator's own alignments they hold 417 and 715.
 
 ## 1. The simulated backbone
 
 `chr21` + `chr22` + the 92 ERCC spike-ins, carved from the GRCh38 + GENCODE v46 sources of the production index. Two
 genomic chromosomes and the spike-ins make the reference-id space non-trivial on the RNA and gDNA paths
 (`TRAPS: one-reference-hides-refid-bugs`); every config states `gdna.genomic_refs: [chr21, chr22]`, since the engine
-infers nothing (`TRAPS: annotated-is-not-genomic`). The lengths, 206 ± 98, are a real library's RNA pool, pre-capture;
+infers nothing (`TRAPS: annotated-is-not-genomic`). The lengths, 206 ± 98, are realistic, pre-capture;
 capture selects for length (`f_post(w) ∝ f_pre(w) · total_eff(w)`), so ⛔ score against `truth_fragment_lengths.tsv`.
 
 `rigel sim` builds (or is given, `index:`) a rigel index and simulates its transcript list, so what is simulated is
@@ -452,7 +467,8 @@ before using their density verdict.
 
 The standard panels also omit R1-sense libraries (`ReadSimConfig.r1_sense` exists, gated in
 `tests/calibration/test_strand_sense_convention.py`, but `run_condition_grid` in `scripts/sim/_sim_grid.py` does not
-expose it); gDNA on the spike-ins, so `taper_g = 1` is untested.
+expose it); gDNA on the spike-ins, so gDNA's untapered crossing opportunity (`region_geometry`) is untested on a short
+reference.
 
 ## 2. Building it — `panel.py`, one command per stage
 
@@ -525,8 +541,8 @@ continuous — with a deliberate break behind each gate; `tests/calibration/test
 
 ## 6. Profiling, timing and numeric identity
 
-**Profile on a deep, real, high-complexity library**, never a panel condition or a toy; the cfRNA libraries on disk
-are sparse smoke tests (`TRAPS: a-profile-share-is-a-ranking`). **Read a timing only from a back-to-back A/B pair**:
+**Profile on a deep, real, high-complexity library**, never a panel condition or a toy; a sparse library is
+a smoke test (`TRAPS: a-profile-share-is-a-ranking`). **Read a timing only from a back-to-back A/B pair**:
 untouched stages drift between sittings, so alternate the arms in one sitting and check the untouched stages read
 1.00. `scripts/profiling/profiler.py` runs the pipeline as a tree of named stages with per-stage peak and held RSS
 (`--set`, `--scan-only`, `--compare`). A native port inside the sweep is held to the transfer gates
@@ -547,4 +563,4 @@ the zero control and the two capture-ON strata:
     python scripts/design/rename_identity.py --check --suite $S/ladder --index $S/rigel_index \
       --condition gdna_g05_ss_0.99_nascent_mid_capture_off --reference $P/identity_head_g05off.json
     python scripts/design/rename_identity.py --check --index $RIGEL_RUNS/refs/rigel_index \
-      --bam $RIGEL_RUNS/cfrna/vcap_mix/bam/star.srt.rmdup.collate.bam --reference $P/identity_head_vcap.json
+      --bam <a real library's BAM> --reference $P/identity_head_real.json

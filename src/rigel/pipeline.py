@@ -80,7 +80,7 @@ class PipelineResult:
     fl_models: FLModels
     # The EM's two length tables and the decision behind them (`calibration.shared_length_law`).
     length_tables: LengthTables
-    # The level a junction's capture price is capped at: calibration's saturated level at its capture weight, raised as
+    # The level a junction's capture price is capped at: calibration's saturated level, raised as
     # far as RNA's own spliced fragments support (`calibration.capture_eff_length.fit_junction_cap`).
     junction_cap: float
     # Per-region genome-wide gDNA track (ref/start/end + gDNA mass/density/frac),
@@ -1123,6 +1123,32 @@ def quant_from_buffer(
 # ---------------------------------------------------------------------------
 
 
+def warn_of_missing_rrna(index: TranscriptIndex) -> None:
+    """Warn where the index was built over copies of the ribosomal repeat that have no gene
+    (:attr:`~rigel.config.IndexConfig.allow_missing_rrna`) or only some of the genes that matter to a total RNA library,
+    or before an index said whether there are any."""
+    from .rrna import counted, shortfall
+
+    record = (index.manifest or {}).get("ribosomal")
+    if record is None:
+        logger.warning(
+            "The index does not say whether its annotation holds the genes of the ribosomal RNA repeat, because an "
+            "earlier version built it. Most annotations lack them, and ribosomal RNA is then counted as gDNA. Rebuild the "
+            "index with this version's 'rigel index', which checks."
+        )
+        return
+    if missing := record["unmodelled"]:
+        logger.warning(
+            "The index has no gene for the RNA of %s of the ribosomal repeat in its genome (%s). If this library holds "
+            "ribosomal RNA, much of it is counted below as gDNA and as nascent RNA. 'rigel rrna' adds the genes to the "
+            "annotation.",
+            counted(len(missing), "copy", "copies"),
+            CONSTANTS.qc.examples(missing, sep="; "),
+        )
+    if said := shortfall(record):
+        logger.warning(said)
+
+
 def run_pipeline(
     bam_path,
     index: TranscriptIndex,
@@ -1163,6 +1189,7 @@ def run_pipeline(
         if config.rna_only_manifest is not None
         else None
     )
+    warn_of_missing_rrna(index)
     scan = config.scan
     graph = ScanGraph(index)
     stats, strand_models, buffer, calibration_payload = scan_and_buffer(
@@ -1358,14 +1385,14 @@ def _log_junction_cap(saturation: float, junction_cap: float) -> None:
     """Say where the junction cap sits, and whether RNA's spliced fragments raised it."""
     if junction_cap == saturation:
         logger.info(
-            "junction cap: the saturated level at the capture weight, %.4g× the uncaptured baseline "
+            "junction cap: the saturated level, %.4g× the uncaptured baseline "
             "(the spliced counts raise nothing)",
             saturation,
         )
     else:
         logger.info(
-            "junction cap: %.4g× the uncaptured baseline, raised by RNA's spliced fragments from the saturated level "
-            "at the capture weight, %.4g×",
+            "junction cap: %.4g× the uncaptured baseline, raised by RNA's spliced fragments from the saturated level, "
+            "%.4g×",
             junction_cap,
             saturation,
         )

@@ -13,11 +13,13 @@ from ..config import CONSTANTS
 
 
 def build_gdna_track(calibration, region_arrays, ref_names) -> pd.DataFrame:
-    """Per-region gDNA track: ``(ref, start, end, count_gdna, count_rna, gdna_density, fraction_gdna)``.
+    """Per-region gDNA track: ``(ref, start, end, count_gdna, count_rna, gdna_density, fraction_gdna,
+    unannotated_excess)``.
 
     Rows are in genomic order, the order of the result's per-region arrays. ``count_gdna`` and ``count_rna`` are the
     region's contained fragments as deconvolved; ``gdna_density`` is ``count_gdna / gdna_region_eff_len``;
-    ``fraction_gdna`` is gDNA's share of the contained count. Boundaries are left out: a 0-bp boundary has no extent
+    ``fraction_gdna`` is gDNA's share of the contained count; ``unannotated_excess`` is what a region with no annotated
+    gene holds beyond the gDNA background (``CalibrationResult.unannotated_excess_region``). Boundaries are left out: a 0-bp boundary has no extent
     to occupy a row, and assigning its crossings to a flank would report a density where those fragments were never
     contained.
     """
@@ -42,6 +44,9 @@ def build_gdna_track(calibration, region_arrays, ref_names) -> pd.DataFrame:
             "count_rna": rna,
             "gdna_density": density.astype(np.float64),
             "fraction_gdna": frac.astype(np.float64),
+            "unannotated_excess": np.asarray(
+                calibration.unannotated_excess_region, dtype=np.float64
+            ),
         }
     )
 

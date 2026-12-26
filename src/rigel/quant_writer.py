@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import outputs
+from .config import CONSTANTS
 
 if TYPE_CHECKING:
     from .sequence_groups import SequenceGroups
@@ -106,6 +107,11 @@ def write_quant_outputs(
         digest = outputs.publish_config(config_path, write_config, prior_modes)
 
         summary = _summary(result, index, command, tables, fl_summary)
+        _log_unannotated(
+            summary["unannotated"],
+            captured=summary["calibration"]["gdna_capture_weight"] > 0.0
+            and not summary["strand_model"]["strand_live"],
+        )
         summary["config_sha256"] = digest
         if sequence_groups is not None:
             summary["sequence_groups"] = sequence_groups.summary(tables["quant"])
@@ -241,6 +247,7 @@ def _summary(result, index, command: dict, tables: dict, fl_summary: dict) -> di
         "calibration": _calibration_summary(result.calibration, result.junction_cap),
         "unstranded_capture_warning": bool(result.calibration.unstranded_capture),
         "iteration_limit_loci": result.estimator.iteration_limit_loci,
+        "unannotated": unannotated_summary(result.calibration_track, tables["gene_quant"]["count"]),
         "gdna_em_effective_length": _series_summary(tables["loci"], "gdna_em_effective_length"),
         "fragment_length": fl_summary,
         "length_tables": _length_tables_summary(result.length_tables),
@@ -248,6 +255,63 @@ def _summary(result, index, command: dict, tables: dict, fl_summary: dict) -> di
             stats, result.estimator, index, float(tables["quant"]["count"].sum())
         ),
     }
+
+
+def unannotated_summary(track, gene_count) -> dict:
+    """The regions with no annotated gene that hold more fragments than the gDNA background explains: how many, their
+    ``excess_fragments`` over it, and the ``loudest`` by that excess, each with its place and all its ``fragments``.
+
+    A fragment there has no transcript to belong to. If it is RNA of a gene the annotation lacks, it is counted as gDNA,
+    and it misleads what calibration learns of gDNA. ``exceeds_loudest_gene`` says that the excess of all these places,
+    over which one missing gene may be spread, is more than any annotated gene holds (``gene_count``)."""
+    import numpy as np
+
+    found = track[track["unannotated_excess"] > 0.0]
+    loudest = found.nlargest(CONSTANTS.qc.report_examples, "unannotated_excess")
+    excess = float(found["unannotated_excess"].sum())
+    return {
+        "regions": len(found),
+        "excess_fragments": round(excess, SUMMARY_DECIMALS),
+        "exceeds_loudest_gene": bool(excess > np.max(np.asarray(gene_count), initial=0.0)),
+        "loudest": [
+            {
+                "ref": str(x.ref),
+                "start": int(x.start),
+                "end": int(x.end),
+                "fragments": round(float(x.count_gdna + x.count_rna), SUMMARY_DECIMALS),
+                "excess_fragments": round(float(x.unannotated_excess), SUMMARY_DECIMALS),
+            }
+            for x in loudest.itertuples()
+        ],
+    }
+
+
+def _log_unannotated(found: dict, *, captured: bool = False) -> None:
+    """Name the loudest places with no annotated gene, as a warning where together they outnumber the loudest gene. In a
+    ``captured`` library without strands nothing tells such RNA from the gDNA that probes pulled down between the genes, so
+    the places are named and nothing is warned of."""
+    if not found["regions"]:
+        return
+    places = "; ".join(
+        f"{x['ref']}:{x['start'] + 1:,}-{x['end']:,} ({x['excess_fragments']:,.0f})"
+        for x in found["loudest"]
+    )
+    more = found["regions"] - len(found["loudest"])
+    places += f" and {more:,} more" if more else ""
+    said = (
+        f"{found['excess_fragments']:,.0f} fragments lie where no gene is annotated and the gDNA background does not "
+        f"explain them: {places}"
+    )
+    if captured:
+        logging.info("%s. In a captured library that may be gDNA that the probes pulled down", said)
+    elif found["exceeds_loudest_gene"]:
+        logging.warning(
+            "%s. That is more than any annotated gene holds. If it is RNA of genes the annotation lacks, it is counted "
+            "here as gDNA and misleads the calibration: add the genes to the annotation and rebuild the index.",
+            said,
+        )
+    else:
+        logging.info("%s", said)
 
 
 def observable_genome_summary(index) -> dict:
@@ -489,12 +553,11 @@ def _calibration_summary(cal, junction_cap: float) -> dict:
         # full precision: a density is a few fragments per Mb, which a fixed count of decimals rounds to 0
         "gdna_density_global": float(cal.gdna_density_global),
         # physical intergenic gDNA bulk density (None when no intergenic opportunity or <0.5 intergenic gDNA
-        # fragments) and calibration's capture field: weight in [0, 1] (0 = flat 1 everywhere) and saturated level
+        # fragments) and calibration's capture field: whether it was read (weight 1; 0 = flat 1 everywhere) and its level
         # in canonical uncaptured-baseline units (uncaptured background = 1.0, so saturation == physical enrichment)
         "gdna_bulk_density": (
             None if cal.gdna_bulk_density is None else float(cal.gdna_bulk_density)
         ),
-        # full precision: a small positive capture weight (e.g. 3e-7) must not round to 0.0 while saturation > 1
         "gdna_capture_weight": float(cal.gdna_capture_weight),
         "gdna_capture_saturation": float(cal.gdna_capture_saturation),
         # the cap on a junction's capture price in the EM's lengths, in canonical uncaptured-baseline units:

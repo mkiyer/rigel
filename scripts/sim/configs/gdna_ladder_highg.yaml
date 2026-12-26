@@ -1,0 +1,75 @@
+# ════════════════════════════════════════════════════════════════════════════════════════════════
+#  THE HIGH-gDNA SIDE PANEL — libraries that are nearly all genomic DNA: 90, 95, 99 and 100 %
+# ════════════════════════════════════════════════════════════════════════════════════════════════
+#
+# A side panel, never a ladder rung: the same reference, index, probes, seeds, abundances, fragment lengths and
+# nascent block as `gdna_ladder.yaml`, with only the gDNA rates changed. Stranded and not, captured and not.
+#
+# What it exercises: where nine fragments in ten or more are gDNA, a small part of them called RNA outnumbers the RNA
+# there is. A capture reader is then asked by RNA that is mostly not RNA, most exons hold no spliced fragment to vouch for
+# any, and in a library without strands only the splices that are missing speak against RNA. The ladder's `g98` row alone
+# does not show where between 50 and 100 % a mechanism fails.
+#
+#     label   g90        g95        g99        g100
+#     rate    9          19         99         1000000    (f_gdna = rate / (1 + rate))
+#     f_gdna  90 %       95 %       99 %       100 %
+#     n_rna   1,000,000  500,000    100,000    10         of 10 M fragments
+#
+# Read each row per stratum beside the ladder's `g50` and `g98` rows, in fragments: what is called RNA against the RNA
+# there is. `g100` is the control: its truth is no RNA, so nothing can cancel a false call.
+#
+# Run:  python scripts/sim/panel.py status --config scripts/sim/configs/gdna_ladder_highg.yaml
+
+genome: $RIGEL_RUNS/suite/reference/genome.fa
+gtf: $RIGEL_RUNS/suite/reference/genes.gtf
+index: $RIGEL_RUNS/suite/rigel_index
+outdir: $RIGEL_RUNS/suite/ladder_highg
+emit_fastq: false
+
+simulation:
+  n_total_fragments: 10000000
+  n_rna_fragments: 10000000
+  sim_seed: 42
+  frag_mean: 206
+  frag_std: 98
+  frag_min: 50
+  frag_max: 500
+  read_length: 100
+  error_rate: 0.002
+  n_workers: 4
+
+abundance:
+  mode: random
+  seed: 42
+  min: 1.0
+  max: 10000.0
+  frac_expressed: 0.5
+
+gdna:
+  rates:       [9.0, 19.0, 99.0, 1000000.0]
+  rate_labels: [g90, g95,  g99,  g100]
+  genomic_refs: [chr21, chr22]
+  frag_mean: 206
+  frag_std: 98
+  frag_min: 50
+  frag_max: 500
+
+strand_specificities: [0.50, 0.99]
+
+nascent:
+  mode: sparse
+  abundance_ranges: [[1.0, 100.0]]
+  on_fraction: 0.50
+  ratio_labels: [mid]
+
+capture:
+  probe_format: transcript
+  off_target_weight: 1.0
+  binding_per_base: 10.0
+  min_overlap: 1
+  configs:
+    - {label: "off", enabled: false}
+    - {label: "on", probes: $RIGEL_RUNS/suite/reference/capture_panel.tsv}
+
+oracle_bam: true
+verbose: true

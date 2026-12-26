@@ -63,8 +63,10 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "AssertionCounts",
+    "PreparedChain",
     "chain_boundary_deconv",
     "chain_region_deconv",
+    "prepare_chain",
     "solve_chain",
 ]
 
@@ -120,6 +122,46 @@ class AssertionCounts(dict):
         return out
 
 
+@dataclass(frozen=True, slots=True)
+class PreparedChain:
+    """What the sweeps of one calibration hand the kernel alike (:func:`prepare_chain`): the view a policy reads, the
+    policy's library, the locus blocks as ``(start, stop, end)`` rows, the chain's arrays under the kernel's argument names,
+    and which of a landscape's curves each slot is read by."""
+
+    view: ChainView
+    library: object
+    blocks: np.ndarray
+    arrays: dict
+    curve: np.ndarray
+
+
+def prepare_chain(
+    chain: RegionChain,
+    statics: RegionStatics,
+    geometry: RegionGeometry,
+    region_arrays,
+    *,
+    strand: StrandBalance,
+    policy,
+    block_slots: int | None,
+) -> PreparedChain:
+    """The chain as every sweep under one policy and one strand model reads it. No belief and no landscape is in it."""
+    view = ChainView(
+        **view_fields(chain, statics, geometry, slot_structure(chain, region_arrays)),
+        strand_live=strand.live,
+    )
+    terminal = view.terminal
+    return PreparedChain(
+        view=view,
+        # the policy's reductions over the whole chain, from observations and geometry alone; the only information a
+        # message may carry across a locus boundary
+        library=policy.library(view),
+        blocks=np.array(locus_blocks(chain, terminal, block_slots), np.int64).reshape(-1, 3),
+        arrays=_chain_arrays(view, terminal),
+        curve=_curve_of(view),
+    )
+
+
 def solve_chain(
     chain: RegionChain,
     statics: RegionStatics,
@@ -132,13 +174,17 @@ def solve_chain(
     logodds_window: float,
     gdna_prior=None,
     background=None,
+    splices=None,
     policy,
     block_slots: int | None = None,
     n_threads: int = 1,
     diagnostics: SweepDiagnostics | None = None,
+    asked: np.ndarray | None = None,
     atom: np.ndarray | None = None,
     atom_out: np.ndarray | None = None,
     tilt_cache=None,
+    prepared: PreparedChain | None = None,
+    overwrite_belief: bool = False,
 ) -> RegionBelief:
     """One forward-backward sweep over the chain; returns the resolved :class:`RegionBelief`.
 
@@ -158,7 +204,8 @@ def solve_chain(
     ``gdna_prior`` is the fitted landscape (``landscape.DensityLandscape``), or ``None`` for a prior-free solve in which
     ψ carries the Jeffreys reference measure alone on both arms. The prior-free pass only trains the population gDNA
     hyperprior, so it need not answer objects it cannot solve. The kernel reads the curve at every cell on each slot's
-    own gDNA support (``region_geometry.region_gdna_geometry``).
+    own gDNA support (``region_geometry.region_gdna_geometry``), the exons by their own law
+    (``DensityLandscape.curves``).
 
     ``background`` is the intergenic regions' gDNA law (``gdna_density.BackgroundLaw``), or ``None``. When it is
     informative, every intron (a non-exon region that admits a strand) reads its own unspliced count against it, the
@@ -166,11 +213,20 @@ def solve_chain(
     law's departure prior, joins ψ, and under the transfer policy it is the intron's own claim, beside its strand claim
     where it has one.
 
+    ``splices`` is the splice witness (:func:`~.splice_witness.splice_witness`), or ``None``: per slot, the fragments that
+    bear RNA out and those its unspliced ones foretell. Its row joins ψ beside the delivered ones, and no message reads
+    it. It bounds the slot's RNA and is no composition of its own (``has_composition``).
+
     ``strand`` is the library's strand balance (:class:`~.strand_balance.StrandBalance`): κ, and the spliced
     observations behind it, whose Bayes factor decides whether the strand channel is live.
 
     ``diagnostics``, a record instruments and tests pass, asks the kernel for its diagnostic arrays and is filled with
     them (:class:`~.diagnostics.SweepDiagnostics`); production passes none.
+
+    ``asked`` marks the slots whose answer the caller reads, or is ``None``: every one. Of those the sweep solves the ones
+    that admit a strand and hold a fragment, and of the messages it makes what bears on them. Any other slot keeps its
+    ``belief``, and with ``asked`` given its ``has_composition`` says no more than that a locked slot has one, except under
+    ``diagnostics``, which are told of every slot. No answer turns on which others are asked for.
 
     ``atom`` is each slot's no-RNA atom, or ``None`` for a sweep with none: the log prior odds that the slot holds gDNA
     and nothing else, against the lattice's reference mass (``rna_presence.atom_log_odds``), ``−inf`` at a slot with no
@@ -184,40 +240,56 @@ def solve_chain(
     slot's counts, κ, the lattice and its delivered RNA level row, and none of what the refits change, so a slot whose
     inputs a previous sweep on this lattice kept bit for bit reads its rows back instead of integrating them again. The
     answer is the same bits with or without it.
+
+    ``prepared`` is :func:`prepare_chain` of the same chain, strand model, policy and block size, which a caller of several
+    sweeps works out once, or ``None``. ``overwrite_belief`` writes the answer over ``belief``, for a caller with no more use
+    for it; no sweep reads a belief, it only hands on the slots it does not solve.
     """
     if diagnostics is not None:
         check_diagnostic_size(chain.n_slots, n_grid)
     # A dead channel has constant likelihood, including at depth where even a small
     # sampling fluctuation in the fitted fraction would otherwise dominate the posterior.
     kappa = strand.channel_kappa
-    # the library: the policy's reductions over the whole chain, from observations and geometry alone; the only
-    # information a message may carry across a locus boundary
-    view = ChainView(
-        **view_fields(chain, statics, geometry, slot_structure(chain, region_arrays)),
-        strand_live=strand.live,
-    )
-    library = policy.library(view)
+    if prepared is None:
+        prepared = prepare_chain(
+            chain,
+            statics,
+            geometry,
+            region_arrays,
+            strand=strand,
+            policy=policy,
+            block_slots=block_slots,
+        )
     lam, _ = logodds_grid(int(n_grid), float(logodds_window))
-    terminal = view.terminal
-    blocks = locus_blocks(chain, terminal, block_slots)
+    blocks = prepared.blocks
     out = {
-        k: np.ascontiguousarray(getattr(belief, k), dtype=np.float64).copy()
+        k: np.ascontiguousarray(getattr(belief, k), dtype=np.float64)
         for k in ("f_pos", "f_neg", "f_g", "var_gdna", "error_gdna")
     }
+    if not overwrite_belief:
+        out = {k: v.copy() for k, v in out.items()}
     has_composition = np.zeros(int(chain.n_slots), dtype=bool)
     buffers = None if diagnostics is None else _diagnostic_buffers(chain.n_slots, lam.shape[0])
     res = solve_blocks(
-        **_chain_arrays(view, terminal),
-        blocks=np.array([(b.start, b.stop, b.end) for b in blocks], np.int64).reshape(-1, 3),
+        **prepared.arrays,
+        blocks=blocks,
         kappa=kappa,
         lam=lam,
         n_tilt=int(TILT_NODES),
         policy=POLICY_KERNEL[policy.name],
-        **_library_args(library),
-        gdna=_landscape_curve(gdna_prior),
+        **_library_args(prepared.library),
+        # the landscape: its grid, its curves and which of them each slot is read by; none for the prior-free solve
+        gdna=None
+        if gdna_prior is None
+        else (
+            np.ascontiguousarray(gdna_prior.log_rho, np.float64),
+            np.ascontiguousarray(gdna_prior.curves(), np.float64),
+            prepared.curve,
+        ),
         background=None
         if background is None or not background.informative
         else (float(background.log_rate), float(background.size), float(background.departure)),
+        splices=None if splices is None else np.ascontiguousarray(splices, np.float64),
         out_fpos=out["f_pos"],
         out_fneg=out["f_neg"],
         out_fg=out["f_g"],
@@ -228,6 +300,7 @@ def solve_chain(
         out_atom=atom_out,
         diagnostics=buffers,
         tilt_cache=tilt_cache,
+        asked=None if asked is None else np.ascontiguousarray(asked, bool),
         n_threads=int(n_threads),
     )
     if tilt_cache is not None:
@@ -237,7 +310,7 @@ def solve_chain(
             tilt_cache.rows_computed,
             tilt_cache.nbytes / 2**20,
         )
-    n_owned = np.array([b.stop - b.start for b in blocks], np.int64)
+    n_owned = blocks[:, 1] - blocks[:, 0]
     n_unconv = int(res["tilt_unconverged"])
     if n_unconv > 0:
         logger.warning(
@@ -247,7 +320,7 @@ def solve_chain(
     delivered = {k: np.asarray(res[k], bool) for k in ("rows_delivered", "cube_delivered")}
     counts = AssertionCounts.of_blocks(res["assertions"], res["counts"], delivered, n_owned)
     if diagnostics is not None:
-        _record_sweep(diagnostics, view, out, buffers, res, blocks, geometry, lam)
+        _record_sweep(diagnostics, prepared.view, out, buffers, res, blocks, geometry, lam)
         diagnostics.backbone_assertions = counts
         diagnostics.policy_name = str(policy.name)
     return RegionBelief(**out, has_composition=has_composition)
@@ -264,14 +337,14 @@ def _library_args(library) -> dict:
     )
 
 
-def _landscape_curve(gdna_prior):
-    """The landscape's curve ``(log_rho, logP)`` as the kernel takes it, or ``None`` for the prior-free solve."""
-    if gdna_prior is None:
-        return None
-    return (
-        np.ascontiguousarray(gdna_prior.log_rho, np.float64),
-        np.ascontiguousarray(gdna_prior.logP, np.float64),
-    )
+def _curve_of(view: ChainView) -> np.ndarray:
+    """``uint8[n_slots]``: which of a landscape's curves (``DensityLandscape.curves``) each slot is read by."""
+    exon = np.asarray(view.is_exon_region, bool)
+    boundary = np.flatnonzero(np.asarray(view.is_boundary, bool))
+    beside = [exon[np.asarray(side, np.int64)[boundary]] for side in (view.left, view.right)]
+    curve = exon.astype(np.uint8)
+    curve[boundary] = np.where(beside[0] & beside[1], 1, np.where(beside[0] | beside[1], 2, 0))
+    return curve
 
 
 def _chain_arrays(view: ChainView, terminal) -> dict:
@@ -349,7 +422,9 @@ def _record_sweep(diagnostics: SweepDiagnostics, view, out, buffers, res, blocks
     d.mass_global, _ = region_gdna_geometry(geometry)
     d.lam_rows = buffers["lam_rows"] if np.asarray(res["rows_delivered"], bool).any() else None
     cubes = [
-        _owned_cube_rows(cube, b, lam) for b, cube in zip(blocks, res["cubes"]) if cube is not None
+        _owned_cube_rows(cube, int(start), int(stop), lam)
+        for (start, stop, _), cube in zip(blocks, res["cubes"])
+        if cube is not None
     ]
     d.cube_rows = CubeRows.concat(cubes) if cubes else None
     received = [r for r in res["received"] if r is not None]
@@ -357,12 +432,12 @@ def _record_sweep(diagnostics: SweepDiagnostics, view, out, buffers, res, blocks
     d.from_right = _concat_received([r[1] for r in received]) if received else None
 
 
-def _owned_cube_rows(cube, block, lam) -> CubeRows:
+def _owned_cube_rows(cube, start: int, stop: int, lam) -> CubeRows:
     """One block's cube rows at its own slots (not its read-ahead terminal), keyed to the chain."""
     slot, pos, has_pos, neg, has_neg, total, opportunity, rho = cube
-    keep = np.asarray(slot) < (block.stop - block.start)
+    keep = np.asarray(slot) < stop - start
     return CubeRows(
-        slot=np.asarray(slot)[keep] + block.start,
+        slot=np.asarray(slot)[keep] + start,
         profile_pos=np.asarray(pos)[keep],
         has_pos=np.asarray(has_pos)[keep],
         profile_neg=np.asarray(neg)[keep],

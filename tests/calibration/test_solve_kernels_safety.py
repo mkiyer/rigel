@@ -466,6 +466,7 @@ def _valid_solve_blocks_kwargs(n: int = 5, K: int = 11):
         "split_live": False,
         "gdna": None,
         "background": None,
+        "splices": None,
         "out_fpos": np.full(n, 0.5, np.float64),
         "out_fneg": z1.copy(),
         "out_fg": np.full(n, 0.5, np.float64),
@@ -606,7 +607,8 @@ def test_solver_accepts_adjacent_outputs_and_shared_inputs():
 
 
 @pytest.mark.parametrize(
-    "field", ["cnt", "flags", "out_has_composition", "lam_rows", "own_evidence", "gdna"]
+    "field",
+    ["cnt", "flags", "out_has_composition", "lam_rows", "own_evidence", "gdna", "splices"],
 )
 def test_sweep_refuses_overlapping_buffers_across_shapes_and_types(field):
     kw = _valid_solve_blocks_kwargs()
@@ -615,6 +617,8 @@ def test_sweep_refuses_overlapping_buffers_across_shapes_and_types(field):
         "own_evidence": np.zeros(n, bool),
         "lam_rows": np.zeros((n, k)),
     }
+    if field == "splices":
+        kw[field] = np.zeros((n, 2))
     if field == "flags":
         kw[field] = kw["out_fg"].view(np.uint16)[-n:]
     elif field == "out_has_composition":
@@ -622,7 +626,7 @@ def test_sweep_refuses_overlapping_buffers_across_shapes_and_types(field):
     elif field == "own_evidence":
         kw["diagnostics"][field] = kw["out_fg"].view(bool)[-n:]
     elif field == "gdna":
-        kw[field] = (np.arange(n, dtype=float), kw["out_fg"])
+        kw[field] = (np.arange(n, dtype=float), kw["out_fg"].reshape(1, n), np.zeros(n, np.uint8))
     else:
         source = kw.get(field, kw["diagnostics"].get(field))
         kw["out_fg"] = source.ravel()[-n:]

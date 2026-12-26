@@ -10,12 +10,39 @@ import math
 
 import numpy as np
 import pytest
+from scipy.special import gammaln
+from scipy.stats import poisson
 
 import rigel.calibration.landscape as LS
-from rigel.calibration.landscape import fit_landscape, knn_widths
+from rigel.calibration.landscape import DensityLandscape, fit_landscape, knn_widths
 from rigel.config import CONSTANTS
+from rigel.native import kernel_sums, neighbour_distances
 
 LN10 = np.log(10.0)
+
+
+def _a_group_each(count, eff, grid, prior=None, every=False) -> dict:
+    """The native sum's arguments, on a log10 rate grid, with every region in a group of its own."""
+    count, eff = np.asarray(count, float), np.asarray(eff, float)
+    return dict(
+        count=count,
+        eff=eff,
+        log_factorial=gammaln(count + 1.0),
+        weight=np.ones(count.size),
+        group=np.arange(count.size),
+        n_groups=count.size,
+        empty=np.unique(eff[count == 0.0]),
+        rate=np.exp(np.asarray(grid) * LN10),
+        prior=prior,
+        every=every,
+        floor=1e-12,
+        rows=count.size,
+    )
+
+
+def kernels(count, eff, grid, prior=None, every=False) -> np.ndarray:
+    """Every region's own kernel, ``(n, K)``: what the landscape sums."""
+    return kernel_sums(**_a_group_each(count, eff, grid, prior, every))
 
 
 def _two_mode(n_dep=340, n_enr=60, eff=500.0, seed=0):
@@ -40,11 +67,11 @@ def test_fit_is_deterministic():
     assert np.array_equal(a.logP, b.logP) and np.array_equal(a.log_rho, b.log_rho)
 
 
-def test_the_row_tiles_move_no_bit(monkeypatch):
-    """The kernels are built and summed a row tile at a time, and the tile's height is a resource setting
-    (`simplex_logodds.block_rows`), so it must not change the order of any addition: a population spanning several
-    tiles, fitted and refitted (the refit's E-step runs tile by tile), gives the same bits at a one-row tile, an odd
-    tile, the shipped tile and one tile for the whole population."""
+def test_the_row_tiles_and_the_threads_move_no_bit(monkeypatch):
+    """The kernels are built and summed a row tile at a time on every thread. The tile's height is a resource setting
+    (`simplex_logodds.block_rows`) and the threads are the run's, so neither may change the order of any addition: a
+    population spanning several tiles, fitted and refitted (the refit's E-step runs tile by tile), gives the same bits at a
+    one-row tile, an odd tile, the shipped tile and one tile for the whole population, and on one thread or many."""
     rng = np.random.default_rng(5)
     n = 1600
     eff = rng.uniform(100.0, 3000.0, n)
@@ -55,22 +82,60 @@ def test_the_row_tiles_move_no_bit(monkeypatch):
     var = rng.uniform(0.01, 0.9, n)
     anchor = (count == 0.0) & (rng.random(n) < 0.2)
 
-    def fit(prev=None):
-        return fit_landscape(count, mass, eff, var, anchor=anchor, prev=prev)
+    def fit(prev=None, n_threads=1):
+        return fit_landscape(count, mass, eff, var, anchor=anchor, prev=prev, n_threads=n_threads)
 
     shipped = LS.block_rows(CONSTANTS.landscape.grid_points, np.dtype(np.float64).itemsize)
     assert n > 2 * shipped, "the shipped tile must split the population, or the gate tests one tile"
     assert (count < 1.0).sum() > 100, "the refit's E-step must act on location-free kernels"
     first = fit()
     refit = fit(prev=first)
-    for rows in (1, 7, 333, n):
+    for rows in (1, 7, 333, shipped, n):
         monkeypatch.setattr(LS, "block_rows", lambda cells, itemsize, rows=rows: rows)
-        for got, want in ((fit(), first), (fit(prev=first), refit)):
-            for field in ("log_rho", "logP", "logP_free"):
-                a, b = getattr(got, field), getattr(want, field)
-                assert np.array_equal(a, b), (
-                    f"rows {rows}, {field}: {int((a != b).sum())} cells moved"
-                )
+        for threads in (1, 2, 5, 8):
+            for got, want in (
+                (fit(n_threads=threads), first),
+                (fit(prev=first, n_threads=threads), refit),
+            ):
+                for field in ("log_rho", "logP", "logP_free"):
+                    a, b = getattr(got, field), getattr(want, field)
+                    assert np.array_equal(a, b), (
+                        f"rows {rows}, threads {threads}, {field}: {int((a != b).sum())} cells moved"
+                    )
+
+
+def test_a_kernel_is_the_poisson_chance_of_its_count_at_unit_mass():
+    """Against scipy's Poisson, over counts whose kernels are flat below the wall, whole on the grid, narrower than a node
+    and off its top, and a part of a fragment by the density itself."""
+    grid = np.linspace(-6.0, 3.0, 260)
+    count = np.array([0.0, 1.0, 7.0, 300.0, 9e4, 5e6, 0.3])
+    eff = np.array([20.0, 1e5, 300.0, 4e3, 200.0, 400.0, 1e4])
+    mean = np.exp(grid * LN10)[None, :] * eff[:, None]
+    log_chance = poisson.logpmf(count[:, None], mean)
+    part = count % 1.0 != 0.0  # scipy gives a part of a fragment no chance
+    log_chance[part] = (
+        count[part, None] * np.log(mean[part]) - mean[part] - gammaln(count[part, None] + 1.0)
+    )
+    want = np.exp(log_chance - log_chance.max(1, keepdims=True))
+    want /= want.sum(1, keepdims=True)
+    got = kernels(count, eff, grid)
+    # the chance of millions of fragments is the difference of two numbers a hundred million times its own size
+    np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-300)
+    np.testing.assert_allclose(got[:4], want[:4], rtol=1e-11, atol=1e-300)
+    assert (got[5] > 0.0).sum() < 3 < (got[0] > 0.0).sum()
+
+
+def test_an_empty_regions_kernel_is_the_same_built_once_or_every_time():
+    """The empty regions of one length share a kernel. Built once for all of them or for each, it is the same bits, with a
+    previous fit and without."""
+    rng = np.random.default_rng(2)
+    eff = rng.choice([30.0, 250.0, 4e4], 200)
+    count = np.where(rng.random(200) < 0.7, 0.0, rng.poisson(2.0, 200)).astype(float)
+    grid = np.linspace(-5.0, 1.0, 260)
+    for prior in (None, np.exp(-np.linspace(0.0, 20.0, 260))):
+        args = _a_group_each(count, eff, grid, prior)
+        assert args["empty"].size == 3
+        assert np.array_equal(kernel_sums(**args), kernel_sums(**{**args, "empty": np.zeros(0)}))
 
 
 def test_recovers_both_modes():
@@ -92,6 +157,43 @@ def test_grid_is_the_domain_logprior_is_asked_about():
     x = ls.log_rho / LN10
     assert x[0] == pytest.approx(np.min(-np.log10(eff)))
     assert x[-1] == pytest.approx(np.max(np.log10(mass) - np.log10(eff)))
+
+
+def test_the_grid_runs_from_the_longest_regions_wall_to_the_densest_region():
+    """Over regions of every length, some with no fragment: the bottom is the least ``1/E`` and the top the greatest
+    ``M/E``, whichever region holds the most fragments."""
+    rng = np.random.default_rng(4)
+    eff = np.exp(rng.uniform(np.log(20.0), np.log(1e6), 500))
+    mass = rng.poisson(10.0 ** rng.uniform(-6.0, 0.0, 500) * eff).astype(float)
+    grid = LS.log_rate_grid(mass, eff)
+    held = mass > 0.0
+    assert np.argmax(mass) != np.argmax(mass / eff) and not held.all()
+    assert grid[0] == pytest.approx(np.min(-np.log10(eff)), rel=1e-15)
+    assert grid[-1] == pytest.approx(np.max(np.log10(mass[held]) - np.log10(eff[held])), rel=1e-15)
+    assert grid.size == CONSTANTS.landscape.grid_points
+    # regions of different lengths may tie for the densest, and rounding sets their logs apart: the top is the greatest
+    times = np.arange(1.0, 40.0)
+    tops = np.log10(3.0 * times) - np.log10(70.0 * times)
+    assert tops[0] < tops.max()
+    assert LS.log_rate_grid(3.0 * times, 70.0 * times)[-1] == tops.max()
+
+
+def test_the_bracket_is_the_widest_any_slot_asks_for():
+    """A slot asks for the log odds of the share of gDNA that sets it on the landscape's lowest rate. One with no mass,
+    with no opportunity or already below that rate asks for nothing."""
+    count, mass, eff, var = _two_mode()
+    ls = fit_landscape(count, mass, eff, var, anchor=np.zeros(count.size, bool))
+    lowest = np.exp(ls.log_rho[0])
+    m, e = np.array([3.0, 4_000.0, 50.0, 0.0, 9.0]), np.array([800.0, 200.0, 1e4, 500.0, 0.0])
+    share = lowest * e[:3] / m[:3]
+    asked = np.log((1.0 - share) / share)
+    assert asked[0] < 0.0 < asked[2] < asked[1]
+    assert ls.required_logodds_window(m, e) == pytest.approx(asked.max(), rel=1e-12)
+    for slot in range(3):
+        alone = ls.required_logodds_window(m[slot : slot + 1], e[slot : slot + 1])
+        assert alone == pytest.approx(max(asked[slot], 0.0), rel=1e-12)
+    assert ls.required_logodds_window(m[3:], e[3:]) == 0.0
+    assert ls.required_logodds_window([1.0], [2.0 / lowest]) == 0.0
 
 
 def test_zero_count_anchor_is_native_and_low():
@@ -168,6 +270,14 @@ def test_knn_width_is_the_exact_kth_nearest_neighbour_distance():
         d = np.abs(a[:, None] - a[None, :])
         d.sort(1)
         assert np.allclose(knn_widths(a, 0.0) / CONSTANTS.landscape.knn_scale, d[:, k])
+
+
+def test_the_threads_move_no_width():
+    rng = np.random.default_rng(1)
+    a = np.round(rng.normal(size=5000), 2)  # many regions share a density
+    want = knn_widths(a, 1e-6)
+    for threads in (2, 3, 8):
+        assert np.array_equal(knn_widths(a, 1e-6, threads), want)
 
 
 def test_knn_width_widens_as_the_sample_thins():
@@ -263,6 +373,29 @@ def test_declines_gracefully_on_degenerate_input():
     )
 
 
+def test_the_native_sums_refuse_what_they_would_read_past():
+    args = _a_group_each([0.0, 2.0], [50.0, 80.0], np.linspace(-3.0, 0.0, 5))
+    assert kernel_sums(**args).shape == (2, 5)
+    for over in (
+        dict(eff=np.ones(3)),
+        dict(log_factorial=np.zeros(1)),
+        dict(weight=np.ones(3)),
+        dict(group=np.zeros(1, int)),
+        dict(group=np.array([0, 2])),
+        dict(group=np.array([-1, 0])),
+        dict(n_groups=0),
+        dict(prior=np.ones(4)),
+        dict(rate=np.zeros(0)),
+        dict(rows=0),
+        dict(n_threads=-1),
+    ):
+        with pytest.raises(ValueError):
+            kernel_sums(**{**args, **over})
+    for k in (0, 3):
+        with pytest.raises(ValueError):
+            neighbour_distances(np.arange(3.0), np.arange(3.0), k)
+
+
 def test_the_landscape_keeps_its_own_density_beside_the_padded_one():
     """``logP_free`` is the rendered population before the one pseudo-region of ignorance, and ``logP`` is that
     density plus the uniform pseudo-mass and nothing else: one affine map takes the first to the second exactly."""
@@ -319,3 +452,48 @@ def test_walls_around_a_few_exons_lift_nothing_and_the_exons_stay_a_tail():
     d = np.exp(ls.logP_free)
     assert float(d[x < -3.0].sum()) > 0.99
     assert 0.0 < float(d[x > -2.0].sum()) < 1e-3
+
+
+def test_regions_that_share_a_length_share_a_kernel_and_the_others_have_their_own():
+    """Empty regions, most of them of a few lengths that others have too and the rest each of its own. What they come to
+    together is the sum of what each comes to alone, with a last fit to place them by and without."""
+    rng = np.random.default_rng(3)
+    eff = np.concatenate([np.repeat([400.0, 5000.0], 6), rng.uniform(50.0, 20_000.0, 12)])
+    count, grid = np.zeros(eff.size), np.linspace(-5.0, -1.0, 80)
+    weight, width = rng.uniform(0.1, 1.0, eff.size), np.full(eff.size, 0.2)
+    log_p = -((grid + 4.0) ** 2)
+    last = DensityLandscape(log_rho=grid * np.log(10.0), logP=log_p, n_train=1, logP_free=log_p)
+    for before in (None, last):
+        together = LS._render(count, eff, grid, before, weight, width)
+        alone = sum(
+            LS._render(count[[i]], eff[[i]], grid, before, weight[[i]], width[[i]])
+            for i in range(eff.size)
+        )
+        np.testing.assert_allclose(together, alone, rtol=1e-12)
+
+
+def test_a_region_of_one_fragment_has_a_location():
+    """An intergenic region that holds one fragment holds one of gDNA, whole. Its kernel stays where that puts it; one of
+    any less is placed where the last fit has the population."""
+    grid = np.linspace(-5.0, 0.0, 120)
+    count, eff = np.array([1.0, np.nextafter(1.0, 0.0), 0.0]), np.full(3, 300.0)
+    before = np.exp(-0.5 * ((grid + 4.5) / 0.2) ** 2) + 1e-6
+    free, placed = kernels(count, eff, grid), kernels(count, eff, grid, before)
+    np.testing.assert_array_equal(placed[0], free[0])
+    low = grid < -4.0
+    assert free[0, low].sum() < 0.1 and np.all(placed[1:, low].sum(axis=1) > 0.9)
+
+
+def test_where_an_exon_meets_what_is_none_either_law_may_be_the_fragments_own():
+    """Off the exons a slot is read by the law of everything else and in them by the exons' own. A fragment that crosses
+    from one to the other lies in both, so there the chance is the mean of the two. With no law of their own the exons are
+    read as the rest, and so is every edge."""
+    grid = np.linspace(-9.0, 0.0, 5)
+    rest, exons = np.log([0.5, 0.3, 0.1, 0.06, 0.04]), np.log([0.1, 0.1, 0.1, 0.1, 0.6])
+    one = DensityLandscape(log_rho=grid, logP=rest, n_train=1, logP_free=rest)
+    two = DensityLandscape(log_rho=grid, logP=rest, n_train=1, logP_free=rest, exons=exons)
+    off, inside, across = two.curves()
+    np.testing.assert_array_equal(off, rest)
+    np.testing.assert_array_equal(inside, exons)
+    np.testing.assert_allclose(np.exp(across), 0.5 * (np.exp(rest) + np.exp(exons)), rtol=1e-12)
+    np.testing.assert_allclose(one.curves(), np.stack([rest] * 3), rtol=1e-12)

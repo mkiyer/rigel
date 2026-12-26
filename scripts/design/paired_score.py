@@ -826,12 +826,12 @@ def _same_bam(path: Path, before: os.stat_result, sha256: str) -> bool:
 def _build_sha256() -> str:
     """Identify the installed Rigel Python sources and native extensions even for two builds of one version."""
     import rigel
-    from rigel import _bam_impl, _em_impl, _resolve_impl, _scoring_impl, _solve_impl
+    from rigel import _solve_impl
 
     root = Path(rigel.__file__).parent
     files = {str(path.relative_to(root)): _sha256(path) for path in root.rglob("*.py")}
-    for module in (_bam_impl, _em_impl, _resolve_impl, _scoring_impl, _solve_impl):
-        path = Path(module.__file__)
+    # every native module lies where one of them does
+    for path in Path(_solve_impl.__file__).parent.glob("_*_impl.*"):
         files[path.name] = _sha256(path)
     return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 

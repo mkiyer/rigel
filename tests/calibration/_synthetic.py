@@ -219,7 +219,7 @@ def make_chain_parts(
     ``sj`` is a list of ``(src_region, dst_region, strand, reach_lo, reach_hi, count)``; each becomes a row on the sj
     axis and is placed on the boundaries it leaves and enters.
 
-    Returns ``SimpleNamespace(chain, substrate, region_arrays, geometry, statics)``.
+    Returns ``SimpleNamespace(chain, substrate, region_arrays, geometry, statics, sj)``.
     """
     from types import SimpleNamespace
 
@@ -307,4 +307,5 @@ def make_chain_parts(
             region_arrays,
             np.zeros(n_boundaries, np.uint16) if boundary_flags is None else boundary_flags,
         ),
+        sj=sj_geometry,
     )

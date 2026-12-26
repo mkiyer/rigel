@@ -1,5 +1,5 @@
-"""Regression tests for output identity, config replay, input protection, permission preservation,
-output-directory locking under concurrent writers/readers/crashes, and full-precision capture weight."""
+"""Regression tests for output identity, config replay, input protection, permission preservation and
+output-directory locking under concurrent writers/readers/crashes."""
 
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ import textwrap
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pandas as pd
@@ -26,8 +25,6 @@ from _two_genes import three_pairs, two_gene_index
 from rigel import cli, outputs, quant_writer
 from rigel.report import build as report_build
 from rigel.report.build import build_report
-from rigel.report.html import read_asset
-from rigel.report.model import build_view_model
 from rigel.report.substrate import SubstrateError, load_substrate
 
 
@@ -763,53 +760,3 @@ def test_killed_writer_releases_lock_and_leaves_no_readable_mixed_generation(tmp
     assert _quant("--bam", b, *opts) == 0
     assert _summary_bam_stem(out) == "b"
     assert _gene_counts(out) == {"A": pytest.approx(0.0), "B": pytest.approx(3.0)}
-
-
-# ---------------------------------------------------------------------------
-# Finding G3: Full float precision for gdna_capture_weight in summary & report
-# ---------------------------------------------------------------------------
-
-
-def test_tiny_positive_capture_weight_preserves_precision_and_active_report_state(tmp_path):
-    """A positive gdna_capture_weight such as 3.22334e-7 must not round to 0.0 in summary.json,
-    and report model + JS must display it as active rather than inactive or '0.000'."""
-    from test_report import _with_calibration, _write_substrate
-
-    weight = 3.22334e-7
-    sat = 1.00000110
-    cal = SimpleNamespace(
-        gdna_density_global=1e-4,
-        gdna_bulk_density=2e-5,
-        gdna_capture_weight=weight,
-        gdna_capture_saturation=sat,
-        rna_sense_frac=0.98,
-        n_regions=100,
-        n_boundaries=50,
-        n_sj=10,
-    )
-    block = quant_writer._calibration_summary(cal, junction_cap=sat)
-    assert block["gdna_capture_weight"] == weight
-    round_tripped = json.loads(json.dumps(block, allow_nan=False))
-    assert round_tripped["gdna_capture_weight"] == weight
-    assert round_tripped["gdna_capture_weight"] > 0.0
-
-    d = _with_calibration(
-        _write_substrate(tmp_path / "tiny_w"),
-        gdna_bulk_density=2e-5,
-        gdna_capture_weight=weight,
-        gdna_capture_saturation=sat,
-    )
-    vm = build_view_model(load_substrate(d))
-    tile = next(v for v in vm["verdicts"] if v["k"] == "Capture")
-    assert tile["fmt"] == "times"
-    assert tile["v"] == pytest.approx(sat)
-    assert "no capture reading" not in "".join(str(x) for x in tile["n"])
-
-    weight_kpi = next(k for k in vm["calibration"]["enrichment_kpis"] if k["l"] == "Capture weight")
-    assert weight_kpi["v"] == weight
-    assert weight_kpi["fmt"] == "g4"
-
-    # Front-end captureNote formats c.weight using g4 (never float3, which prints "0.000").
-    js = read_asset("report.js")
-    assert 'fmtValue(c.weight, "g4")' in js
-    assert 'fmtValue(c.weight, "float3")' not in js

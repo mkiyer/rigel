@@ -100,6 +100,7 @@ def _cal(
     return CalibrationResult(
         count_gdna_region=z.copy(),
         count_rna_region=z.copy() if rna_region is None else np.asarray(rna_region, np.float64),
+        unannotated_excess_region=z.copy(),
         count_gdna_boundary=ez.copy(),
         count_rna_boundary=ez.copy(),
         count_rna_spliced_boundary=ez.copy(),
@@ -942,6 +943,164 @@ def test_the_fixture_masks_what_it_says(masked_index):
     idx = masked_index
     assert idx.t_df["is_synthetic"].sum() == 1
     assert len(idx.unobservable_df) == len(_MASKED_RUNS["chr1"])
+
+
+def _pieces_base_by_base(transcripts, region_of, hidden, first, past):
+    """The pieces and cuts of transcripts ``[first, past)``, read off their bases one at a time. ``transcripts`` is each
+    one's ``(reference, exons)``, ``region_of[reference]`` every base's region and ``hidden[reference]`` whether it is
+    masked. The fields are ``TranscriptPieces``'s, in its order."""
+    pieces, masked = (
+        [],
+        [],
+    )  # (transcript, region, exon, the base it starts at, the base past its end)
+    for t in range(first, past):
+        ref, exons = transcripts[t]
+        bases = [(x, i) for i, (a, b) in enumerate(exons) for x in range(a, b)] if ref >= 0 else []
+        masked.append(sum(bool(hidden[ref][x]) for x, _ in bases))
+        for u, (x, i) in enumerate(bases):
+            if hidden[ref][x]:
+                continue
+            here = (t, region_of[ref][x], i)
+            if pieces and pieces[-1][:3] == here and pieces[-1][4] == u:
+                pieces[-1] = (*pieces[-1][:4], u + 1)
+            else:
+                pieces.append((*here, u, u + 1))
+    n = len(pieces)
+    joined = [
+        i + 1 < n and pieces[i][0] == pieces[i + 1][0] and pieces[i][4] == pieces[i + 1][3]
+        for i in range(n)
+    ]
+    cuts = [i for i in range(n) if joined[i]]
+    spliced = {
+        i for i in cuts if pieces[i][2] != pieces[i + 1][2] and pieces[i + 1][1] > pieces[i][1] + 1
+    }
+
+    def ends(i, stops):
+        """The first and the last piece of the stretch piece ``i`` lies in, one that no cut in ``stops`` divides."""
+        lo = hi = i
+        while lo > 0 and joined[lo - 1] and lo - 1 not in stops:
+            lo -= 1
+        while joined[hi] and hi not in stops:
+            hi += 1
+        return lo, hi
+
+    runs = sorted({ends(i, set()) for i in range(n)})
+    out = [[] for _ in range(8)]
+    for i in cuts:
+        (run_lo, run_hi), at = ends(i, set()), pieces[i][4]
+        (exon_lo, _), (_, exon_hi) = ends(i, spliced), ends(i + 1, spliced)
+        for column, value in zip(
+            out,
+            (
+                at - pieces[run_lo][3],
+                pieces[run_hi][4] - at,
+                i in spliced,
+                at - pieces[exon_lo][3],
+                pieces[exon_hi][4] - at,
+                cuts.index(exon_lo - 1) if exon_lo > run_lo else -1,
+                cuts.index(exon_hi) if exon_hi < run_hi else -1,
+            ),
+        ):
+            column.append(value)
+    return (
+        [p[0] for p in pieces],
+        [p[1] for p in pieces],
+        [p[4] - p[3] for p in pieces],
+        cuts,
+        *out[:3],
+        [pieces[lo][0] for lo, _ in runs],
+        [pieces[hi][4] - pieces[lo][3] for lo, hi in runs],
+        masked,
+        *out[3:7],
+    )
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_the_pieces_and_cuts_are_what_the_bases_say(seed):
+    """Random transcripts over random regions and masked runs, against a walk along their bases: regions of one base, runs
+    that split a region, trim it, cover it or span several, exons that meet, transcripts on a reference the partition does
+    not carry. The rows are the same on any number of threads, and a block's count from its own first row. A thread takes 256
+    transcripts at a time, so there are enough of them here for three."""
+    from rigel.calibration.region_arrays import overlapping_region_runs
+    from rigel.native import cut_transcripts
+
+    rng = np.random.default_rng(seed)
+    size, n_refs = 90, 3
+    bounds = [
+        np.unique(np.r_[0, size, rng.integers(1, size, int(rng.integers(2, 30)))])
+        for _ in range(n_refs)
+    ]
+    offsets = np.cumsum([0] + [b.size - 1 for b in bounds])
+    region_of = [
+        offsets[r] + np.searchsorted(b, np.arange(size), side="right") - 1
+        for r, b in enumerate(bounds)
+    ]
+    hidden = np.zeros((n_refs, size), dtype=bool)
+    mask = []
+    for r in range(n_refs):
+        ends = np.sort(rng.choice(size + 1, 2 * int(rng.integers(0, 6)), replace=False))
+        for a, b in ends.reshape(-1, 2):
+            hidden[r, a:b] = True
+            mask.append((r, a, b))
+    transcripts = []
+    for _ in range(600):
+        ends = np.sort(rng.choice(size + 1, 2 * int(rng.integers(1, 6)), replace=False))
+        if rng.random() < 0.3:
+            ends[1:-1] = np.repeat(ends[1:-1:2], 2)  # exons that meet, and none between them
+        exons = [(a, b) for a, b in ends.reshape(-1, 2) if b > a]
+        transcripts.append((int(rng.integers(-1, n_refs)), exons))
+    exon = np.array([(r, a, b) for r, exons in transcripts for a, b in exons], dtype=np.int64)
+    start, end = np.concatenate([b[:-1] for b in bounds]), np.concatenate([b[1:] for b in bounds])
+    covers = overlapping_region_runs(*exon.T, start, end, offsets)
+    row = np.cumsum([0] + [len(exons) for _, exons in transcripts])
+    runs = np.array(mask, dtype=np.int64).reshape(-1, 3)
+    for first, past in ((0, 600), (17, 43), (5, 5)):
+        want = _pieces_base_by_base(transcripts, region_of, hidden, first, past)
+        for n_threads in (1, 3):
+            got = cut_transcripts(
+                row, *exon.T.copy(), *covers, first, past, start, end, runs, n_threads
+            )
+            for a, b in zip(got, want, strict=True):
+                np.testing.assert_array_equal(a, b)
+
+
+def test_the_piece_builder_refuses_what_it_would_read_past():
+    from rigel.native import cut_transcripts
+
+    def cut(**over):
+        args = dict(
+            offsets=np.array([0, 1, 2]),
+            ref=np.zeros(2, int),
+            start=np.array([0, 10]),
+            end=np.array([5, 20]),
+            first_region=np.array([0, 0]),
+            past_region=np.array([1, 2]),
+            first=0,
+            past=2,
+            region_start=np.array([0, 12]),
+            region_end=np.array([12, 30]),
+            mask=np.zeros((0, 3), int),
+        )
+        return cut_transcripts(**{**args, **over})
+
+    np.testing.assert_array_equal(cut()[2], [5.0, 2.0, 8.0])
+    for over in (
+        dict(start=np.zeros(3, int)),
+        dict(end=np.zeros(1, int)),
+        dict(first_region=np.zeros(1, int)),
+        dict(past_region=np.zeros(3, int)),
+        dict(past_region=np.array([1, 3])),
+        dict(first_region=np.array([-1, 0])),
+        dict(region_end=np.array([12])),
+        dict(past=3),
+        dict(first=-1),
+        dict(first=2, past=1),
+        dict(offsets=np.array([0, 2, 1])),
+        dict(offsets=np.array([0, 1, 3])),
+        dict(n_threads=-1),
+    ):
+        with pytest.raises(ValueError):
+            cut(**over)
 
 
 def test_uncaptured_masked_lengths_match_priced_frame_without_cut_shares(masked_index, monkeypatch):
@@ -1970,9 +2129,9 @@ def test_a_run_builds_each_transcripts_pieces_once_and_each_tables_shares_once_a
     blocks, priced = [], []
     pieces, shares = CEL.transcript_pieces, CEL.object_shares
 
-    def count_pieces(index, region_arrays, transcripts=None, spans=None):
+    def count_pieces(index, region_arrays, transcripts=None, *rest):
         blocks.append(transcripts)
-        return pieces(index, region_arrays, transcripts, spans)
+        return pieces(index, region_arrays, transcripts, *rest)
 
     def count_shares(frame_pieces, pmf, *rest, **kwargs):
         priced.append((blocks[-1], np.asarray(pmf, dtype=np.float64).tobytes()))

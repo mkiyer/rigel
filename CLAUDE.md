@@ -66,8 +66,7 @@ number moves except which fragments the sampled repair moves.
   `template_digest` + NM/base check, EM stop diagnostics
   (`squarem_stop_reason`, `squarem_final_delta`, `em_fixed_point_residual`), and a runtime warning when capture is
   detected on an unstranded library (issue #4);
-- **opt-in rRNA reference builder** (`scripts/build_rrna_gtf.py`; issue #122): genome-agnostic NCBI GenBank rRNA FASTA →
-  `minimap2` → GTF + manifest for `rigel index` (documented in `docs/MANUAL.md`, Opt-in repository utilities);
+- an opt-in rRNA reference builder (issue #122), which 0.9.0 replaces by `rigel rrna`;
 - the crash fix of issue #111 and cleanup of issues #116, #80, #81.
 
 Bar 1's stranded capture-ON 5 % row ships stated at **`9.70 %`** (`(84,231 − 35,709) / 500,004`, issue #91). Bar 5 holds
@@ -82,10 +81,10 @@ got worse are in `docs/ROADMAP.md`, 0.9.0 development. These changes move number
 - **the capture reader is new** (`docs/DESIGN.md` §7.2, `docs/EQUATIONS.md` §11b). Capture belongs to probes, so an object
   is read from the gDNA within a fragment's length of it and is never read by its gene (the owner, 2026-12-22). The
   background is the solve's own intergenic law, and everything else it needs is learned from the library. A loud exon
-  hides its gDNA, so whether it is captured is decided with its edges and, across each splice, the edge at the other end: an
-  exon and its edge are one as far as a fragment reaches, and beyond that the agreement is learned. RNA of a strand without
-  a gene is told from capture by the strands, and no one gene decides for the library. It replaces 0.8.3's two regimes and
-  library test. An uncaptured library reads a small weight, not exactly 0;
+  hides its gDNA, so whether it is captured is decided with its edges and, across each splice, the edge at the other end:
+  an exon and its edge are one as far as a fragment reaches, and beyond that the agreement is learned. RNA of a strand
+  without a gene is told from capture by the strands, and no one gene decides for the library. It replaces 0.8.3's two
+  regimes and library test. An uncaptured library reads a small weight, not exactly 0;
 - **the intergenic background learns how much of it RNA reached** (`docs/EQUATIONS.md` §7.1), where 0.8.3 assumed one
   region in a hundred. A library with little gDNA and much unannotated transcription no longer takes that transcription
   for gDNA;
@@ -166,7 +165,7 @@ An import may point down a layer or sideways, never up. `src/rigel/calibration/_
 | how many places a fragment could have sat | **2 · opportunity**: `effective_length` `capture_eff_length` `sj_opportunity` `gdna_opportunity` `gdna_density` `fl` `shared_length_law` |
 | one slot's own numbers and ψ | **3 · geometry + the per-slot solve**: `region_geometry` `simplex_logodds` |
 | which strand a fragment came from | **4 · strand**: `strand_balance` |
-| how dense a component is, and the priors | **5 · density and prior**: `landscape` `capture_efficiency` `intron_departure` `lock_departure` `other_strand` `rna_presence` |
+| how dense a component is, and the priors | **5 · density and prior**: `landscape` `capture_efficiency` `intron_departure` `lock_departure` `other_strand` `rna_presence` `splice_witness` |
 | what one neighbour tells another | **6 · the solve**: `sweep` + `diagnostics` + `messages/` |
 | turning the solve into a result | **7 · assemble**: `calibrate` `priors` `result` `track` |
 
@@ -208,8 +207,8 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-On Armis2, GCC and Clang each passed the full checkout suite with `-W error` and no skips: 6,805 tests per compiler on
-2026-12-24 (Clang 23 from a conda-forge environment on scratch). Native Apple Silicon validation is still to run. At the
+On Armis2, GCC and Clang each passed the full checkout suite with `-W error` and no skips: 7,036 tests per compiler on
+2026-12-25 (Clang 23 from a conda-forge environment on scratch). Native Apple Silicon validation is still to run. At the
 0.8.3 release Ubuntu CI observed 5,332 passed, 0 failed, 0 skipped (2026-12-15). **On Apple Silicon the last recorded
 release run was 5,186 passed, 0 failed, 74 skipped, 5,260 collected** (full suite, 2026-12-15). The E-step's lane kernel
 exists only on x86, so `tests/test_em_lanes.py` runs its 72 width cases there and skips them on arm64; the other 2 skips
@@ -255,11 +254,13 @@ Each instrument's module docstring and `--help` are its manual. `docs/SUCCESS.md
 | `sim/configs/gdna_ladder.yaml` | The 16-condition panel the tool is ranked on |
 | `sim/configs/flgap_rna_long.yaml`, `flgap_rna_short.yaml` | The fl-gap side panels; read both, per stratum, beside the ladder |
 | `sim/configs/gdna_ladder_lowg.yaml` | The low-gDNA side panel: 0.1 % and 1 % gDNA, stranded, beside the ladder's `g00` and `g05` |
+| `sim/configs/gdna_ladder_highg.yaml` | The high-gDNA side panel: 90, 95, 99 and 100 % gDNA, beside the ladder's `g50` and `g98` |
 
 ## CLI
 
 ```bash
-rigel index --fasta genome.fa --gtf annotation.gtf --no-mappability -o index/
+rigel rrna --fasta genome.fa --gtf annotation.gtf -o annotation_with_rrna.gtf   # the ribosomal genes it lacks
+rigel index --fasta genome.fa --gtf annotation_with_rrna.gtf --no-mappability -o index/
 rigel quant --bam sample.bam --index index/ -o results/
 rigel sim --config scenario.yaml -o out/
 rigel export results/ -f tsv

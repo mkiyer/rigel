@@ -37,7 +37,7 @@ def _pct(numer: float, denom: float) -> float:
 
 def _capture(summary: SummaryReader) -> dict:
     """Calibration's capture answer: the physical intergenic bulk density (fragments per bp, or ``None`` when
-    unavailable), the capture weight in ``[0, 1]``, and the saturated level in canonical uncaptured-baseline units
+    unavailable), whether capture was read (``weight``, 1 or 0), and the saturated level in canonical uncaptured-baseline units
     (uncaptured background = ``1.0``, so ``saturation`` is directly the physical fold enrichment)."""
     cal = summary["calibration"]
     saturation = float(cal["gdna_capture_saturation"])
@@ -143,11 +143,8 @@ def _capture_tile(capture: dict) -> dict:
         note = ["no capture reading: lengths not corrected for capture"]
     elif capture["saturation"] > 1.0:
         value, fmt = capture["saturation"], "times"
-        # the level the lengths are corrected with, after the library's weight
-        note = [
-            "saturated gDNA enrichment over uncaptured baseline, at a capture weight of ",
-            {"v": capture["weight"], "fmt": "g4"},
-        ]
+        # the level the lengths are corrected with
+        note = ["saturated gDNA enrichment over uncaptured baseline"]
         if capture["bulk_density"] is not None:
             note += [" · bulk ", {"v": capture["bulk_density"], "fmt": "g4"}, " fragments/bp"]
         else:
@@ -379,12 +376,7 @@ def _calibration(summary: SummaryReader, track) -> dict:
         else {"l": "ρg bulk", "v": "None", "fmt": "text"}
     ]
     if capture["weight"] > 0.0:
-        enrichment_kpis.extend(
-            [
-                {"l": "Capture weight", "v": capture["weight"], "fmt": "g4"},
-                {"l": "Saturation × base", "v": capture["saturation"], "fmt": "g4"},
-            ]
-        )
+        enrichment_kpis.append({"l": "Saturation × base", "v": capture["saturation"], "fmt": "g4"})
 
     # gDNA-density panel KPIs: calibration's library scalars, then the track's.
     density_kpis = [

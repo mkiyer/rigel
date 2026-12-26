@@ -124,6 +124,7 @@ def _uniform_library(region_len, rho_g, rho_r, pmf_g, pmf_r) -> CalibrationResul
     return CalibrationResult(
         count_gdna_region=rho_g * cont_g,
         count_rna_region=rho_r * cont_r,
+        unannotated_excess_region=np.zeros(n),
         count_gdna_boundary=rho_g * cross_g,
         count_rna_boundary=rho_r * cross_r,
         count_rna_spliced_boundary=np.zeros(ne, dtype=np.float64),

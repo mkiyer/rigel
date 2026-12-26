@@ -444,7 +444,7 @@ class TestUnstrandedAndTies:
     """Genuinely unstranded libraries and unresolved orientation ties keep the strand channel dead."""
 
     def test_sparse_unstranded_library_with_lucky_depth_one_stratum_stays_dead(self):
-        """Regression guard for sparse gDNA-heavy unstranded libraries (e.g. cfRNA / test-chr g98):
+        """Regression guard for sparse gDNA-heavy unstranded libraries (e.g. test-chr g98):
         a random 3-sigma fluctuation in the depth-1 stratum (78/123 sense) beside balanced n >= 2
         junctions (1,204/2,448 sense) must NOT call the unstranded library stranded."""
         rows = (

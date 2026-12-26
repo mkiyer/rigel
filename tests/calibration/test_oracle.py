@@ -121,6 +121,7 @@ def test_the_oracle_result_is_a_valid_calibration_result(oracle_scenario, tmp_pa
     blank = CalibrationResult(
         count_gdna_region=np.zeros(n),
         count_rna_region=np.zeros(n),
+        unannotated_excess_region=np.zeros(n),
         count_gdna_boundary=np.zeros(e),
         count_rna_boundary=np.zeros(e),
         count_rna_spliced_boundary=np.zeros(e),

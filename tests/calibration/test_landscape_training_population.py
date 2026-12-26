@@ -131,7 +131,7 @@ def _training_counts(monkeypatch, belief, parts):
     chain, _, statics, mass, eff = parts
     seen = {}
 
-    def spy(count, mass_, eff_, var, *, anchor, domain=None, prev=None):
+    def spy(count, mass_, eff_, var, *, anchor, domain=None, prev=None, every=False, n_threads=1):
         seen["count"] = np.asarray(count, np.float64)
         seen["var"] = np.asarray(var, np.float64)
         seen["anchor"] = np.asarray(anchor, bool)
@@ -142,7 +142,7 @@ def _training_counts(monkeypatch, belief, parts):
     monkeypatch.setattr(
         CAL, "CONSTANTS", replaced(CONSTANTS, "calibration.min_training_regions", 1)
     )
-    CAL._fit_gdna_hyperprior(chain, belief, statics, mass, eff)
+    CAL._fit_gdna_hyperprior(chain, belief, statics, mass, eff, exon_speaks=belief.has_composition)
     return seen
 
 
@@ -268,7 +268,7 @@ def test_the_substrate_guard_measures_the_domain_not_the_cut(monkeypatch):
     chain, _, statics, mass, eff = parts
     calls = []
     monkeypatch.setattr(CAL, "fit_landscape", lambda *a, **k: calls.append(1))
-    CAL._fit_gdna_hyperprior(chain, none, statics, mass, eff)
+    CAL._fit_gdna_hyperprior(chain, none, statics, mass, eff, exon_speaks=none.has_composition)
     assert calls, "the refit was refused although the domain has enough substrate"
 
 
@@ -303,16 +303,18 @@ def _prev_at_floor(grid_log10):
     return DensityLandscape(log_rho=grid_log10 * np.log(10.0), logP=lp, n_train=1, logP_free=lp)
 
 
-def test_the_estep_moves_a_location_free_kernel_and_leaves_a_counted_one_alone():
+def test_the_estep_moves_a_location_free_kernel_and_a_counted_one_only_where_every_one_is_placed():
     from rigel.calibration import landscape as LS
+    from test_landscape import kernels
 
     count = np.array([0.0, 0.4, 30.0, 0.0])
     mass = np.array([0.0, 2.0, 100.0, 0.0])
     eff = np.array([50.0, 50.0, 1000.0, 20000.0])
     grid = LS.log_rate_grid(mass, eff)
-    base = LS.poisson_kernels(count, eff, grid)
-    prev = _prev_at_floor(grid)
-    out = LS.estep_kernels(base.copy(), count, grid, prev)
+    base = kernels(count, eff, grid)
+    # as a fitted law it leaves every node some room
+    prior = np.exp(_prev_at_floor(grid).logP) + 1e-6
+    out = kernels(count, eff, grid, prior)
 
     def mean(k):
         return float((k * grid).sum() / k.sum())
@@ -324,8 +326,11 @@ def test_the_estep_moves_a_location_free_kernel_and_leaves_a_counted_one_alone()
     assert np.array_equal(out[2], base[2])
     # every kernel still has unit mass
     assert np.allclose(out.sum(1), 1.0)
-    # no previous landscape: nothing moves
-    assert np.array_equal(LS.estep_kernels(base.copy(), count, grid, None), base)
+    # where every kernel is placed, the counted one is too, by the same rule, and the others stay as they were
+    every = kernels(count, eff, grid, prior, every=True)
+    placed = base * prior
+    np.testing.assert_allclose(every, placed / placed.sum(1, keepdims=True), rtol=1e-12)
+    assert np.array_equal(every[count < 1.0], out[count < 1.0])
 
 
 def test_fit_landscape_without_a_previous_fit_is_the_shipped_fit():
@@ -353,15 +358,17 @@ def test_fit_landscape_without_a_previous_fit_is_the_shipped_fit():
 
 
 def test_the_refit_loop_hands_each_fit_the_previous_landscape(sweep_inputs, monkeypatch):
-    """The first fit sees no previous landscape; every later fit sees the one before it."""
+    """The first round sees no previous landscape; every later one sees the round before's. A round fits everything but
+    the exons and then the exons: they start from the exons' own previous law and, in the first round, from the other."""
     from rigel.config import CalibrationConfig
 
-    seen = []
+    seen, fitted = [], []
     orig = CAL.fit_landscape
 
     def spy(*a, **k):
         seen.append(k.get("prev"))
-        return orig(*a, **k)
+        fitted.append(orig(*a, **k))
+        return fitted[-1]
 
     monkeypatch.setattr(CAL, "fit_landscape", spy)
     CAL.calibrate(
@@ -369,10 +376,13 @@ def test_the_refit_loop_hands_each_fit_the_previous_landscape(sweep_inputs, monk
         config=CalibrationConfig(calib_refit_iters=3),
         **sweep_inputs["calibrate_kw"],
     )
-    assert len(seen) == 3
-    assert seen[0] is None
-    assert seen[1] is not None and seen[2] is not None
-    assert seen[2] is not seen[1]
+    assert len(seen) == 6
+    rest, exons = seen[::2], seen[1::2]
+    assert rest[0] is None and rest[1] is not None and rest[2] is not rest[1]
+    np.testing.assert_array_equal(exons[0].logP, fitted[0].logP)
+    for before, start in zip(rest[1:], exons[1:]):
+        np.testing.assert_array_equal(start.logP, before.exons)
+        assert not np.array_equal(before.exons, before.logP)
 
 
 def test_a_failed_later_refit_keeps_the_landscape_the_final_solve_ran_under(
@@ -387,7 +397,7 @@ def test_a_failed_later_refit_keeps_the_landscape_the_final_solve_ran_under(
     from rigel.config import CalibrationConfig
 
     fits, reads = [], []
-    orig_fit, orig_read = CAL.fit_landscape, CAL.fit_capture_reading
+    orig_fit, orig_read = CAL._fit_gdna_hyperprior, CAL.fit_capture_reading
 
     def first_fit_then_none(*a, **k):
         out = orig_fit(*a, **k) if not fits else None
@@ -399,7 +409,7 @@ def test_a_failed_later_refit_keeps_the_landscape_the_final_solve_ran_under(
         reads.append(reading)
         return reading
 
-    monkeypatch.setattr(CAL, "fit_landscape", first_fit_then_none)
+    monkeypatch.setattr(CAL, "_fit_gdna_hyperprior", first_fit_then_none)
     monkeypatch.setattr(CAL, "fit_capture_reading", read_spy)
     diagnostics = CalibrationDiagnostics()
     res = CAL.calibrate(
@@ -518,8 +528,7 @@ def test_the_result_publishes_the_capture_reading_decoupled_from_intergenic_bulk
         resolved_region=np.ones(res0.n_regions, dtype=bool),
         saturation=16.0,
         weight=0.5,
-        rna_share=0.8,
-        set_aside=0.0,
+        added_share=0.8,
         background_rate=1e-3,
         background_spread=0.5,
         places=None,
@@ -580,8 +589,7 @@ def test_calibrate_decouples_intergenic_absence_from_capture_and_logs_the_flat_r
         resolved_region=np.zeros(ra_orig.n_regions, dtype=bool),
         saturation=1.0,
         weight=0.0,
-        rna_share=0.0,
-        set_aside=0.0,
+        added_share=0.0,
         background_rate=0.0,
         background_spread=0.0,
         places=None,

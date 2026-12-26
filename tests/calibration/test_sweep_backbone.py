@@ -322,9 +322,10 @@ def test_solve_chain_takes_its_policy_by_name_and_silence_sends_nothing(sweep_in
     assert inspect.signature(SW.solve_chain).parameters["policy"].default is inspect.Parameter.empty
     assert SW.POLICY_KERNEL["silent"] == 0
     cap = SweepDiagnostics()
-    out = SW.solve_chain(
-        *sweep_inputs["args"], **sweep_inputs["kw"], policy=SilentPolicy(), diagnostics=cap
-    )
+    kw = dict(
+        sweep_inputs["kw"], splices=None
+    )  # their row is no message, and is recorded with those delivered
+    out = SW.solve_chain(*sweep_inputs["args"], **kw, policy=SilentPolicy(), diagnostics=cap)
     assert cap.policy_name == "silent" and cap.from_left is None and cap.lam_rows is None
     assert out.has_composition is not None and "lam_rows_finite" not in cap.backbone_assertions
 
@@ -578,6 +579,75 @@ def test_the_block_solve_is_thread_exact_so_the_thread_count_moves_no_number(swe
         )
         for f in serial:
             assert np.array_equal(got[f], serial[f]), f"{n_threads} threads: {f} moved"
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════════════════════
+# What a sweep is asked for: the kernel solves the slots its caller reads and makes the messages that bear on them.
+# ══════════════════════════════════════════════════════════════════════════════════════════════════════
+
+_BELIEF = ("f_g", "f_pos", "f_neg", "var_gdna", "error_gdna")
+
+
+def _solved(captured):
+    """The slots a sweep can solve: they admit a strand and hold a fragment."""
+    _chain, statics, geometry = captured["args"][:3]
+    count = np.asarray(geometry.unspliced_count, float).sum(axis=1)
+    return (np.asarray(statics.free_pos) | np.asarray(statics.free_neg)) & (count > 0.0)
+
+
+def _asked(captured, asked, **over):
+    """One sweep of the captured inputs, a no-RNA atom at every slot, asked for ``asked`` (``None``: every slot)."""
+    from _transfer_harness import _full_policy
+
+    kw = {k: v for k, v in captured["kw"].items() if k not in ("atom", "atom_out")}
+    n = int(captured["args"][0].n_slots)
+    odds = np.full(n, np.nan)
+    out = SW.solve_chain(
+        *captured["args"],
+        **{**kw, **over},
+        policy=_full_policy(captured)[0],
+        asked=asked,
+        atom=np.zeros(n),
+        atom_out=odds,
+    )
+    return {**_six(out), "odds": odds}
+
+
+def test_an_answer_does_not_turn_on_which_others_are_asked_for(antisense):
+    """Each solvable slot asked for alone, random halves of the chain and none at all: at the slots asked for, the belief,
+    `has_composition` and the atom's posterior odds are the whole sweep's to the bit, and any other slot keeps the
+    belief it came with."""
+    solved, belief = _solved(antisense), antisense["args"][3]
+    statics = antisense["args"][1]
+    both = np.asarray(statics.free_pos) & np.asarray(statics.free_neg)
+    assert (solved & both).any() and (solved & ~both).any()
+    whole = _asked(antisense, None)
+    n, rng = solved.size, np.random.default_rng(3)
+    asks = [np.arange(n) == i for i in np.flatnonzero(solved)]
+    asks += [rng.random(n) < 0.5 for _ in range(20)] + [np.zeros(n, bool)]
+    for asked in asks:
+        got, at = _asked(antisense, asked), asked & solved
+        for f in whole:
+            assert np.array_equal(got[f][at], whole[f][at]), f"{f} at {np.flatnonzero(at)}"
+        for f in _BELIEF:
+            assert np.array_equal(got[f][~at], np.asarray(getattr(belief, f))[~at]), f
+        assert np.isnan(got["odds"][~at]).all()
+
+
+@pytest.mark.parametrize("toy", ["sweep_inputs", "antisense"])
+def test_messages_made_as_they_are_read_are_the_whole_passes(toy, request):
+    """The diagnostics have both passes made whole and in chain order. Without them a message is made when the solve first
+    reads it. The two sweeps answer alike at every slot, to the bit. And the diagnostics are told which slots hold a
+    composition whatever is asked for."""
+    captured = request.getfixturevalue(toy)
+    lazy = _asked(captured, None)
+    whole = _asked(captured, None, diagnostics=SweepDiagnostics())
+    for f in lazy:
+        assert np.array_equal(lazy[f], whole[f], equal_nan=True), f
+    solved = _solved(captured)
+    assert (lazy["f_g"][solved] < 1.0).any()
+    told = _asked(captured, solved, diagnostics=SweepDiagnostics())["has_composition"]
+    assert np.array_equal(told, whole["has_composition"])
 
 
 def test_the_checks_count_only_the_owned_slots():

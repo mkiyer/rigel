@@ -94,6 +94,8 @@ LAYERS: tuple[tuple[int, str, tuple[str, ...]], ...] = (
             # RNA, fitted on the slots no spliced molecule certifies (it reads the geometry's certified counts, 3),
             # and that share as the weight of ψ's atom.
             "rna_presence",
+            # `splice_witness` is what each slot's spliced fragments leave room for among its unspliced ones.
+            "splice_witness",
         ),
     ),
     (

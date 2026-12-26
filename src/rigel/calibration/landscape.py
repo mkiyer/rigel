@@ -19,6 +19,7 @@ import numpy as np
 from scipy.special import gammaln
 
 from ..config import CONSTANTS
+from ..native import kernel_sums, neighbour_distances
 from ..native import transfer_rows as _rows
 from .simplex_logodds import block_rows
 
@@ -44,6 +45,14 @@ class DensityLandscape:
     #: the population's own rendered density on the same grid, without the pseudo-region of ignorance
     #: (:func:`fit_landscape`); ``-inf`` where no kernel puts mass. ψ reads ``logP``.
     logP_free: np.ndarray
+    #: The exons' own law on the same grid, or ``None`` where they are read by ``logP`` with everything else.
+    exons: np.ndarray | None = None
+
+    def curves(self) -> np.ndarray:
+        """``float64[3, G]``: the law off the exons, in them, and where one meets the other: a fragment that crosses there
+        lies in both, so either law may be its own, at even odds."""
+        exons = self.logP if self.exons is None else self.exons
+        return np.stack([self.logP, exons, np.logaddexp(self.logP, exons) - np.log(2.0)])
 
     def required_logodds_window(self, mass, eff) -> float:
         """The λ bracket this prior's own support demands, derived with no constant.
@@ -66,10 +75,10 @@ class DensityLandscape:
         if not live.any():
             return 0.0
         rho_floor = float(np.exp(self.log_rho[0]))
-        # f_i is a fraction, so clip into (0, 1): at f_i ≥ 1 the slot imposes nothing (L_i ≤ 0), and the lower clip
-        # is a float guard, not a floor on the answer.
-        f = np.clip(rho_floor * e[live] / m[live], _EPS, 1.0 - _EPS)
-        return float(max(0.0, np.max(np.log1p(-f) - np.log(f))))
+        # The least f_i asks for the widest bracket. It is a fraction, so clip into (0, 1): at f_i ≥ 1 the slot imposes
+        # nothing (L_i ≤ 0), and the lower clip is a float guard, not a floor on the answer.
+        f = np.clip(np.min(rho_floor * e[live] / m[live]), _EPS, 1.0 - _EPS)
+        return float(max(0.0, np.log1p(-f) - np.log(f)))
 
 
 def log_rate_grid(mass: np.ndarray, eff: np.ndarray) -> np.ndarray:
@@ -84,28 +93,20 @@ def log_rate_grid(mass: np.ndarray, eff: np.ndarray) -> np.ndarray:
     The grid must not be padded by a kernel width: the pad would be set by the widest kernel, so one isolated region
     would stretch the span, coarsen the fixed-count grid and over-smooth the whole landscape.
     """
-    lo = float(np.min(-np.log10(np.maximum(eff, _EPS))))
-    hi = float(np.max(np.log10(np.maximum(mass, _EPS)) - np.log10(np.maximum(eff, _EPS))))
+    eff = np.maximum(eff, _EPS)
+    density = np.maximum(mass, _EPS)
+    density /= eff
+    # each end is one region's: the longest one's, and the densest one's, of those rounding does not tell apart
+    dense = density >= density.max() * (1.0 - _EPS)
+    lo = float(-np.log10(eff.max()))
+    hi = float(np.max(np.log10(np.maximum(mass[dense], _EPS)) - np.log10(eff[dense])))
     if not np.isfinite(lo) or not np.isfinite(hi) or hi - lo < _EPS:
         half = 0.5 * CONSTANTS.landscape.degenerate_span_decades
         lo, hi = lo - half, lo + half
     return np.linspace(lo, hi, CONSTANTS.landscape.grid_points)
 
 
-def poisson_kernels(count: np.ndarray, eff: np.ndarray, grid: np.ndarray) -> np.ndarray:
-    """Per-region ``P(count | ρ·E)`` on the grid, each row normalised to unit mass; ``(n, K)``.
-
-    At ``count = 0`` the kernel is ``e^{−ρE}``, which says "ρ is anywhere below the resolution wall"; a point-estimate
-    KDE would invent a location at ``1/E`` instead.
-    """
-    lam = np.exp(grid * _LN10)[None, :] * eff[:, None]
-    ll = count[:, None] * np.log(np.maximum(lam, _EPS)) - lam - gammaln(count[:, None] + 1.0)
-    ll -= ll.max(1, keepdims=True)
-    pn = np.exp(ll)
-    return pn / np.maximum(pn.sum(1, keepdims=True), _EPS)
-
-
-def knn_widths(centres: np.ndarray, grid_step: float) -> np.ndarray:
+def knn_widths(centres: np.ndarray, grid_step: float, n_threads: int = 1) -> np.ndarray:
     """The population resolution: ``h_i = scale · dist(a_i, k-th nearest neighbour)``, ``k = √n`` and ``scale`` the
     ``CONSTANTS.landscape.knn_scale``.
 
@@ -125,26 +126,7 @@ def knn_widths(centres: np.ndarray, grid_step: float) -> np.ndarray:
     srt = np.sort(centres)
     if n <= k:
         return np.full(n, max(float(srt[-1] - srt[0]), grid_step))
-    pos = np.searchsorted(srt, centres)
-    # The k+1 nearest points are a contiguous window [j, j+k] containing `pos`, so the distance is
-    #     min over j in [pos−k, pos] of  max(a_pos − a_j, a_{j+k} − a_pos).
-    # The first term falls and the second rises with j, so the minimum sits where `a_j + a_{j+k} − 2·a_pos` crosses
-    # zero; bisection finds it exactly in O(n log k) rather than O(n·k).
-    a = srt[np.minimum(pos, n - 1)]
-    lo = np.maximum(pos - k, 0)
-    hi = np.minimum(pos, n - 1 - k)
-    j0, j1 = lo.copy(), np.maximum(hi, lo)
-    while np.any(j0 < j1):
-        mid = (j0 + j1) // 2
-        rise = srt[mid] + srt[mid + k] - 2.0 * a >= 0.0
-        j1 = np.where(rise, mid, j1)
-        j0 = np.where(rise, j0, mid + 1)
-
-    def _radius(j):
-        j = np.clip(j, lo, np.maximum(hi, lo))
-        return np.maximum(a - srt[j], srt[j + k] - a)
-
-    d_k = np.minimum(_radius(j0), _radius(j0 - 1))
+    d_k = neighbour_distances(srt, centres, k, n_threads)
     return np.maximum(CONSTANTS.landscape.knn_scale * d_k, grid_step)
 
 
@@ -171,71 +153,60 @@ def _reliability(count: np.ndarray, var: np.ndarray, anchor: np.ndarray) -> np.n
     return np.where(anchor, 1.0, ref / (v + ref))
 
 
-def estep_kernels(
-    kernels: np.ndarray,
-    count: np.ndarray,
-    grid: np.ndarray,
-    prev,
-    *,
-    p_prev: np.ndarray | None = None,
+def _render(
+    count, eff, grid, prev, weights, widths, every: bool = False, n_threads: int = 1
 ) -> np.ndarray:
-    """The E-step on the kernels that have no location.
-
-    A region trained at less than one fragment is centred at its resolution wall, and its Poisson kernel is flat
-    below it; normalised, it spreads its mass uniformly under the wall, which is the flat-prior posterior rather than a
-    population statement, and short empty regions would deposit spurious mass at high density. With the previous fit
-    at hand, such a kernel is placed where the population is: ``kernel × P_prev(ρ)``, renormalised. A counted kernel
-    keeps its own location, so an enriched minority cannot be competed away by the bulk. ``prev`` is ``None`` at the
-    first fit, where nothing changes. No constant enters: the one-fragment floor is the estimator's own.
-    """
-    if prev is None and p_prev is None:
-        return kernels
-    m = count < 1.0
-    if not m.any():
-        return kernels
-    if p_prev is None:
-        p_prev = np.exp(
-            np.interp(grid * _LN10, prev.log_rho, prev.logP, left=prev.logP[0], right=prev.logP[-1])
-        )
-    k = kernels[m] * p_prev[None, :]
-    kernels[m] = k / np.maximum(k.sum(1, keepdims=True), _EPS)
-    return kernels
-
-
-def _render(count, eff, grid, prev, weights, widths) -> np.ndarray:
     """Sum the weighted kernels, each widened to the population resolution, into an unnormalised density.
 
+    A region's kernel is ``P(count | ρ·E)`` on the grid at unit mass. At ``count = 0`` it is ``e^{−ρE}``, which says "ρ is
+    anywhere below the resolution wall"; a point-estimate KDE would invent a location at ``1/E`` instead.
+
+    The E-step places the kernels that have no location. A region trained at less than one fragment is centred at its
+    resolution wall, and its kernel is flat below it; at unit mass, it spreads uniformly under the wall, which is the
+    flat-prior posterior rather than a population statement, and short empty regions would deposit spurious mass at high
+    density. With the previous fit at hand, such a kernel is placed where the population is: ``kernel × P_prev(ρ)``, at
+    unit mass again. A counted kernel keeps its own location, so an enriched minority cannot be competed away by the bulk.
+    ``prev`` is ``None`` at the first fit, where nothing moves. No constant enters: the one-fragment floor is the
+    estimator's own.
+
+    With ``every``, each kernel is placed so. A class whose counts are few or uncertain is fitted this way from another
+    class's landscape (:func:`fit_landscape`): it leaves that landscape only where its own objects cannot lie there.
+
     Convolution is linear, so the kernels are grouped by width (``CONSTANTS.landscape.width_bins`` groups) and each
-    group's sum is convolved once. The kernels are built and summed a row tile at a time
-    (``simplex_logodds.block_rows``), so the training set never exists as an ``(n, K)`` matrix. Each row joins its
-    group's sum in row order whatever the tile height, so the tile height sets the working set and changes no bit.
+    group's sum is convolved once. The kernels are built a row tile at a time (``simplex_logodds.block_rows``) on
+    ``n_threads`` threads, so the training set never exists as an ``(n, K)`` matrix. Each row joins its group's sum in
+    row order whatever the tile height and the threads, so they set the working set and the time and change no bit.
     """
     n_bins = CONSTANTS.landscape.width_bins
     step = float(grid[1] - grid[0])
     boundaries = np.quantile(widths, np.linspace(0.0, 1.0, n_bins + 1))
     # the bin of each width: the last bin includes its upper boundary, every other bin excludes it
     bin_of = np.clip(np.searchsorted(boundaries, widths, side="right") - 1, 0, n_bins - 1)
-    sums = np.zeros((n_bins, grid.size))
-    rows = block_rows(grid.size, sums.itemsize)
+    log_rho = grid * _LN10
     p_prev = (
         None
         if prev is None
         else np.exp(
-            np.interp(grid * _LN10, prev.log_rho, prev.logP, left=prev.logP[0], right=prev.logP[-1])
+            np.interp(log_rho, prev.log_rho, prev.logP, left=prev.logP[0], right=prev.logP[-1])
         )
     )
-    for r0 in range(0, count.size, rows):
-        sl = slice(r0, r0 + rows)
-        kernels = estep_kernels(
-            poisson_kernels(count[sl], eff[sl], grid), count[sl], grid, prev, p_prev=p_prev
-        )
-        contrib = weights[sl, None] * kernels
-        for b in np.unique(bin_of[sl]):
-            part = contrib[bin_of[sl] == b]
-            # the group's running sum enters as the part's first row and the sum runs down the rows in order, so no
-            # tile boundary regroups an addition (adding a tile's own partial sum into the total would)
-            part[0] += sums[b]
-            sums[b] = part.sum(0)
+    # an empty region's kernel turns on its opportunity alone: those that share theirs share one kernel
+    room, sharing = np.unique(eff[count == 0.0], return_counts=True)
+    sums = kernel_sums(
+        count,
+        eff,
+        gammaln(count + 1.0),
+        weights,
+        bin_of,
+        n_bins,
+        room[sharing > 1],
+        np.exp(log_rho),
+        p_prev,
+        every=every,
+        floor=_EPS,
+        rows=block_rows(grid.size, grid.itemsize),
+        n_threads=n_threads,
+    )
     out = np.zeros_like(grid)
     for b in range(n_bins):
         m = bin_of == b
@@ -259,6 +230,8 @@ def fit_landscape(
     anchor,
     domain: tuple | None = None,
     prev: "DensityLandscape | None" = None,
+    every: bool = False,
+    n_threads: int = 1,
 ) -> "DensityLandscape | None":
     """Fit the landscape from a previous solve's per-region deconvolved gDNA; ``None`` if it cannot be fit.
 
@@ -271,7 +244,9 @@ def fit_landscape(
     population (a slot with no composition does not train). The grid then spans the consumers while the kernels stay
     the training set's; without it, a consumer above the training set's top density would read a flat prior.
 
-    ``prev`` is the previous refit's landscape, or ``None`` at the first fit (:func:`estep_kernels`).
+    ``prev`` is the previous refit's landscape, or ``None`` at the first fit; ``every`` places each kernel by it, not only
+    those without a location (:func:`_render`). ``n_threads`` is the thread budget (0: every core); the fit is
+    bit-identical at every count.
 
     The estimator is a weighted sum of zero-native per-region kernels at the population resolution, with no EM, no
     competition between components and no iteration: it is deterministic, every region's contribution is traceable,
@@ -293,15 +268,13 @@ def fit_landscape(
         d_mass = np.asarray(domain[0], dtype=np.float64)
         d_eff = np.asarray(domain[1], dtype=np.float64)
         d_live = np.isfinite(d_mass) & np.isfinite(d_eff) & (d_eff > _EPS)
-        grid = (
-            log_rate_grid(d_mass[d_live], d_eff[d_live])
-            if d_live.any()
-            else log_rate_grid(mass, eff)
-        )
+        if not d_live.all():
+            d_mass, d_eff = d_mass[d_live], d_eff[d_live]
+        grid = log_rate_grid(d_mass, d_eff) if d_mass.size else log_rate_grid(mass, eff)
     centres = np.clip(np.log10(np.maximum(count, 1.0)) - np.log10(eff), grid[0], grid[-1])
-    widths = knn_widths(centres, float(grid[1] - grid[0]))
+    widths = knn_widths(centres, float(grid[1] - grid[0]), n_threads)
     weights = _reliability(count, var, anchor)
-    density = _render(count, eff, grid, prev, weights, widths)
+    density = _render(count, eff, grid, prev, weights, widths, every, n_threads)
     total = float(density.sum())
     if not (total > 0.0 and np.isfinite(total)):
         return None

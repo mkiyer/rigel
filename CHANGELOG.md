@@ -9,29 +9,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Ribosomal RNA has gene models.** Most annotations, GENCODE among them, have no gene for the 45S repeat, whose RNA is
+  most of a cell's. Without one it is counted as gDNA and as other genes' nascent RNA, the largest error a total RNA
+  library can suffer. `rigel rrna` finds the copies in the genome of any animal, plant or fungus and writes the annotation
+  with the genes that it lacks. `rigel index` refuses an annotation that lacks them, and says so; `--allow-missing-rrna`
+  builds it anyway. It replaces the separate script `scripts/build_rrna_gtf.py` (#122).
+- **Places with no annotated gene are named.** A run lists the loudest places that hold more fragments than the gDNA
+  background explains and no gene, in the log and as `unannotated` in `summary.json`, and warns where together they hold
+  more than any annotated gene. That is what a missing gene looks like (#12).
+- **Libraries that are nearly all gDNA.** Two things are new in calibration. The exons have a gDNA density law of their
+  own, because probes are laid on exons. And RNA that lies where it could have been spliced leaves spliced fragments, so
+  an object whose fragments would have left more of them than are seen holds less RNA. Both count most in a library
+  without strands. On simulated captured libraries of 90 to 99 % gDNA the gene error goes, on average, from 32,742 to
+  30,868 fragments with strands and from 537,634 to 223,669 without. On captured DNA alone (SEQC2, two pools of
+  about 6 million fragments) the DNA counted as RNA goes from 4,143,133 to 1,464,779 fragments, and the part of
+  it that genes are given from 1,041,871 to 87,510.
 - **A new capture reader.** A probe acts on the fragments that reach it, and nobody tells Rigel where the probes are, so
-  each exon, intron and boundary is read from its own gDNA together with the gDNA its fragments can reach. How high an
-  exon is captured is never read from the rest of its gene. What a captured place holds, how many there are and how far
-  neighbours agree are six numbers learned from each library, and none is set by hand. It replaces the two-component law
-  of 0.8.3 and its library test. On simulated stranded captured libraries of 10 million fragments, transcript error falls
-  from 1,441,972 to 592,429 at 0.3 % gDNA and from 755,868 to 486,237 at 1 %. On a panel of one probe a gene at 5 % gDNA,
-  gene error falls from 302,569 to 126,525 (#83, #119).
-- A loud exon is judged with its neighbours. Much RNA hides the gDNA beneath it, and in small tiled panels the loudest
-  exons read `1` beside quiet exons of the same gene that read hundreds. Whether an exon is captured is now decided
+  each exon, intron and boundary is read from its own gDNA together with the gDNA its fragments can reach. What a captured
+  place holds, how many there are and how far neighbours agree are six numbers learned from each library, and none is set
+  by hand. It replaces the two-component law of 0.8.3 and its library test. Over 50 simulated captured libraries of
+  ten probe designs gene error falls from 7,387,312 to 6,179,409 fragments and transcript error from 73,712,136 to
+  66,482,486; over 753 small ones from 43,973,248 to 29,251,415 and from 369,094,896 to 232,579,077 (#83, #119).
+- A loud exon is judged with its neighbours. Much RNA hides the gDNA beneath it, so whether an exon is captured is decided
   together with its own edges and, across each splice that RNA is seen to cross, the edge at the other end. An exon and
   its edges are one as far as a fragment reaches. Beyond that, and across a splice, how often two of them are captured
-  alike is learned from each library, so one probe on a gene does not speak for its other exons. An exon that only its
-  neighbours show to be captured is read by the gDNA that its own strands leave it. In 119 simulated stranded libraries
-  whose panels tile 5 to 50 genes, gene error sums to 3,503,238 fragments (0.8.3: 5,187,267; capture not read: 7,861,469)
-  and transcript error to 28,772,559 (34,875,895; 22,844,628), so on such panels reading capture still helps the genes at
-  the isoforms' expense (#83, #118).
-- One amplified gene no longer hides a library's capture. Of 52 simulated stranded captured libraries of 50 genes, 0.8.3
-  read 12 with gDNA as uncaptured. All 12 are read now, and gene error falls from 2,446 to 1,556 fragments a library.
+  alike is learned from each library, so one probe on a gene does not speak for its other exons (#83, #118).
+- A library without capture reads none. Whether the readings stand is asked of the library's own fragments, its spliced
+  RNA and the gDNA on the exons that look captured, by what the strands there say, and answered once for the whole
+  library. None of 157 simulated libraries without capture reads a level above 1 anywhere, where 0.8.3 did in
+  33 of them, and K562 total RNA reads none at 2 and at 81 million pairs. An annotation without introns is the
+  exception (Known limitations in the manual) (#1, #121).
+- One amplified gene no longer hides a library's capture.
 - Every reference sequence is read against its own intergenic gDNA, so the many copies of the mitochondrial genome, or of
   a viral one, are not taken for capture.
 - A library that looks captured and keeps the strand of fewer than 85 % of its fragments is warned about, in the log and
   as `unstranded_capture_warning` in `summary.json`: gDNA piles up at the genes' outer edges, where no annotated RNA lies,
-  or the capture reading lays at least half of the exons' RNA to capture. It only warns. An unstranded captured library
+  or capture is read. It only warns. An unstranded captured library
   stays unsupported (#4, and Known limitations in the manual).
 - Optional `rigel quant --sequence-reference FASTA` reports repeated spliced sequences and how
   far gene counts could move among identical copies across the retained annotation (#87).
@@ -60,34 +73,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The EM converges at most of the loci where 0.8.3 stopped at the iteration budget. About a hundred loci of a deep
-  library, the largest among them, still stop there. A SQUAREM proposal is held to the EM's own objective: one that lowers
-  it is halved until it no longer does, or until it is the plain update. Each component is kept above the floor by itself,
-  so one dying transcript no longer shortens the whole locus's step. Profiles report `squarem_rejected_count` and
-  `squarem_incoming_residual` (#34). **Isoform estimates move.** Transcript error falls by 7,600 to 35,400 fragments on
-  uncaptured whole-genome libraries aligned with STAR (at 98 % gDNA it moves by under 200), and rises by about 2,800 on
-  simulated uncaptured 50-gene libraries and 4,400 on stranded captured ones. Two repeats of one library differ more
-  between near-identical isoforms than they did in 0.8.3.
+- The EM converges at most of the loci where 0.8.3 stopped at the iteration budget. About 150 of the 11,650 loci of a deep
+  library (K562 total RNA, 81 million pairs), the largest among them, still stop there. A SQUAREM proposal is held to the
+  EM's own objective: one that lowers it is halved until it no longer does, or until it is the plain update. Each
+  component is kept above the floor by itself, so one dying transcript no longer shortens the whole locus's step. Profiles
+  report `squarem_rejected_count` and `squarem_incoming_residual` (#34). **Isoform estimates move.** Transcript error
+  falls by 8,100 to 35,400 fragments on uncaptured libraries of 10 million aligned with STAR (at 98 % gDNA it
+  moves by under 800), and rises by 2,500 to 3,100 on simulated uncaptured 50-gene libraries of 200,000. Two repeats
+  of one library differ more between near-identical isoforms than they did in 0.8.3.
 
 - One very loud RNA no longer decides whether a library is read as captured. The loudest gene counts for no more than all
-  the others together, and only fragments that fit one place count. Beside one RNA of 2 million fragments, 1.5 % of it on
-  the wrong strand, a simulated uncaptured library of 1 million reads no capture. A captured one of that size, with probes
-  on whole exons, keeps its reading, where 0.8.3 lost it: the other genes' error falls from 33,980 fragments to 6,546. A
-  panel of one gene is not read, and one whose RNA lies mostly in one gene is read at a reduced weight.
-- RNA on the strand opposite a gene hardly passes for capture any more (#121). The annotation knows no RNA there, so it is
-  booked as gDNA, and still is, but the exons' own strands show that it is not capture. K562 total RNA, which is not
-  captured, reads a weight of at most 0.002 at 2 million pairs and 0.02 at 81 million. One case is worse than in 0.8.3: a
-  captured library with about 0.1 % gDNA that holds as much such RNA as K562. That RNA outweighs the gDNA on the captured
-  exons, and Rigel misjudges how strong capture is. In the simulated library transcript error is then 1,379,424 fragments
-  of 10 million (0.8.3, which reads no capture there: 795,847) and gene error 157,584 (211,239). At 0.3 % gDNA they are
-  1,689,464 (801,464) and 142,925 (213,717), and at 0.5 % 1,430,832 (800,154) and 108,401 (221,153).
+  the others together, and only fragments that fit one place count. A panel of one gene is not read.
+- RNA on the strand opposite a gene is not taken for capture (#121). The annotation knows no RNA there, so it is booked as
+  gDNA, and still is, but gDNA lies on both strands and this RNA on one, and the capture reading allows for it.
+- `gdna_capture_weight` is `1` where the capture readings stand and `0` where none is read. It is no longer a power of the
+  readings.
+- **What is worse than in 0.8.3.** Isoforms of a captured library at 0.1 % gDNA, where 0.8.3 read no capture (transcript
+  error 789,852 to 944,442 fragments of 10 million, though gene error falls from 205,606 to 163,786). Isoforms of
+  simulated captured libraries of 50 genes and 200,000 fragments (21,887 to 30,823 a library, though gene error falls from
+  2,446 to 1,813), mostly for the converged EM's sake. Genes on a segment of a captured library that is amplified (one of
+  chromosome 17, eight SEQC2 mixtures of 90 to 99 % DNA with strands: 17,148 to 28,199, and off it 183,711 to 185,794).
+  Gene error of uncaptured libraries of 5 % gDNA and less aligned with STAR (110,891 to 118,736 over the four of 0 and
+  5 %). Isoforms on 15 of 50 captured libraries of ten probe designs, above all sparse probes, probes across junctions and
+  one probe a gene (711,202 → 761,244 at 50 % gDNA). Genes in captured libraries without strands at 1 % gDNA, which stay
+  unsupported (3,113,569 to 3,395,787 over six probe designs). And a library read against an annotation without an intron,
+  where nothing shows its strands (yeast, gene error 1,149,628 to 2,364,985 over ten captured libraries and 427,572 to
+  501,174 over ten uncaptured ones).
 - Calibration's messages about composition are priced by the evidence at the recipient. Where capture steps between
   neighbours, strong evidence there outweighs a message it contradicts, and one stray read does not. A fitted width used
   to let a single read cancel the strongest message. On the stranded captured benchmark library at 5 % gDNA, calibration's
-  error above chance falls from 9.70 % to 8.98 % of the gDNA (#91).
+  error above chance falls from 9.70 % to 8.98 % of the gDNA, and with the rest of 0.9.0 to 8.54 % (#91).
 - An RNA level that crosses from one strand's exon to another's now says at least this much, never at most. Capture only
-  raises a level, so the level beside a probed exon says nothing of how much more the exon may hold. On a simulated
-  captured library of one probe a gene and no gDNA, the gDNA booked falls from 603 to 194 fragments.
+  raises a level, so the level beside a probed exon says nothing of how much more the exon may hold. Read as an upper
+  limit it had booked RNA as gDNA.
 - A gDNA level crosses in one way only, as a lower limit, wherever a neighbour has no composition to give. Two rules that
   also carried one, at a gene's edge and inside a transcript's end, are gone.
 - Where genes of both strands overlap, a few reads of RNA on one strand no longer rule out that the object holds RNA of
@@ -97,22 +115,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A library whose strands barely lean is read at the lean of all its junctions together, and `summary.json` reports no
   junction classes for it. 0.8.3 could take a slight lean for a few strongly stranded junctions among artifacts. On a
   simulated library of RNA alone that keeps the strand of 50.2 % of its fragments it read 51.3 %, and booked 988,341
-  fragments of gDNA. That library now books 93.
+  fragments of gDNA. That library now books 765.
 - The landscape prior trains on the exons whose gDNA share the middle half of the posterior places to within a factor of
   e, and weighs each by the width of its central 95 %. 0.8.3 went by the posterior's variance for both, which left out
   most of the captured exons of a library with weak strands or none.
 - `summary.json`'s `strand_model` reports `strand_scatter`, how far one junction's strand rate lies from the library's. In
   real libraries some junctions carry more RNA of the other strand than chance allows, and on very deep exons a hundredth
-  of the reads then looks like gDNA. The capture reading allows for it. In a weakly stranded library, where splice
-  artifacts and reversed junctions are not told apart, it is the spread of all junctions. Over 34 simulated captured
-  libraries that keep 60 to 80 % of their strands unevenly, transcript error goes from 20,160,911 to 12,745,238 fragments
-  and gene error from 4,083,500 to 2,828,474.
+  of the reads then looks like gDNA. The capture reading allows for it.
 - A run that places no read pair says so as a warning, with the scan's counts, and no longer warns about strands as well.
-- Deep libraries run faster and in less memory. An 81-million-pair total RNA library takes 22:37 minutes and 19.5 GiB at 8
-  threads, against 34:27 and 30.0 GiB for 0.8.3.
-- Calibration reads an intron's gDNA from its total count, by the law it already used between genes. On uncaptured
-  whole-genome libraries at 50 % gDNA the locus prior's gDNA error goes from 39,987 to 41,153 fragments of 5 million
-  unstranded, and from 26,764 to 26,503 stranded.
+- Rigel runs faster and in less memory. At 8 threads an 81-million-pair total RNA library takes 16.7 minutes and
+  19.2 GiB, against 36.2 and 30.2 GiB for 0.8.3, both on an index without the ribosomal genes. With them
+  0.9.0 takes 18 minutes and 24.4 GiB. 2.5 million pairs over a whole genome take 111 seconds against 240.
+- Calibration reads an intron's gDNA from its total count, by the law it already used between genes, and a stranded
+  library measures from its introns' strands how often that law misreads them.
 
 ### Fixed
 
@@ -241,12 +256,9 @@ reads what the genome proves.
   - calibration at 5 % gDNA: bar 1 rises 0.36–0.47 points on the simulator's alignments and 0.06–0.40 on STAR's
     (#120);
   - STAR's stranded captured libraries book more nascent RNA as annotated, while their transcripts improve (#89);
-  - on the VCaP mix (STAR, whole genome), 7,678 more of its 4.9 million DNA read pairs are called RNA (0.16 %), and
-    the gDNA estimate falls 13,310 fragments (0.27 % of the DNA) (#7).
 - **Also measured:**
   - on the 1 % gDNA stranded captured simulation, transcript error rises 38,929: three genes' isoform split adds
     50,516, and the rest falls;
-  - a 20-minute VCaP run at 8 threads takes about 15–22 s longer, most of it in the capture fit.
 - **Retrocopies and template switching,** #117's other two mechanisms, are not addressed.
 
 ### Two-component negative-binomial capture reader (#118, #121, #123–#128, #130, #133, #136, #139)
@@ -311,15 +323,13 @@ prototype (`r2`). The junction rule, the junction cap fit, and the length tables
 - **Real libraries, live calibration-only censuses (Armis2, index format 14):**
   - *Uncaptured total RNA (K562, 2 M and 81 M pairs):* both stand down to `gdna_capture_weight = 0.0000`, `sat = 1.0`
     (`81 M` fell from `0.6118` on `r2`, closing #121; passes all 6 leave-top-`N`-out leverage checks).
-  - *Captured-DNA / RNA dilution series (VCaP, 1 %, 10 %, full depth):* 1 % stands down (`0.0000`, `dLL = 0.0`); 10 %
-    reads `0.751` (`sat 105`); full depth reads `0.963` (`sat 391`).
 - **Reader timing and stated limits (`docs/MANUAL.md`):** With the per-fit `CaptureLawPool`, the capture reader runs
-  `1.08×–1.74×` faster at 8 threads on real whole-genome libraries (`17.8 s` on full-depth VCaP and `73.2 s` on
+  `1.08×–1.74×` faster at 8 threads on real whole-genome libraries (`73.2 s` on
   81 M-pair K562 in back-to-back 8-thread benchmarks; `299 s` total across all 82 simulated libraries on 1 thread).
   Stated limits: no capture is read at 0 % gDNA (Bar 2: `16 / 16` reader neutral; `19–8,822`
   upstream fragments remain, #131); Bar 3 shows 3 improvements and 4 small increases (`+0.00006` to `+0.00212`); small
   panels holding under half of exon RNA read at reduced weight; short exon regions with zero gDNA read `1` (#119);
-  `φ_bg ≤ φ_c` binds on VCaP (relaxed floor queued for 0.8.4); and copy-number variation without capture can trigger
+  `φ_bg ≤ φ_c` can bind (relaxed floor queued for 0.8.4); and copy-number variation without capture can trigger
   partial activation (#132).
 
 ### Calibration's strand term is the binomial (#118)
@@ -472,16 +482,13 @@ are read unchanged. What this release leaves undone is stated under Known limita
   against truth:
   - calibration on the simulator ladder: unstranded capture OFF 340,111 → 276,392 fragments (−18.7 %), stranded
     capture OFF 263,390 → 225,460 (−14.4 %), stranded capture ON 442,014 → 376,534 (−14.8 %);
-  - the real VCaP DNA/RNA mix: gDNA count error over regions 507,020 → 444,583 (−12.3 %), and DNA booked as RNA
-    216,797 → 135,569 (−37.5 %);
   - the transcript tables barely move (within ±0.2 % per in-scope stratum); genes move −1.9 % to +4.1 %.
 - **Its costs.**
   - A single-exon gene in an unstranded library has no splice and no strand to prove its RNA with. At 98 % gDNA
     without capture, gene error rises 9,571 → 11,641 fragments.
   - Bar 1's stranded capture-ON 5 % row moves 9.17 % → 9.29 % of the library's gDNA above chance, against the 5 %
     target.
-  - Calibration runs one more sweep. On the VCaP mix (18.7 million read pairs), back to back on one machine, a
-    whole `rigel quant` run takes 95 → 102 s (+7 %).
+  - Calibration runs one more sweep, some 7 % of a whole `rigel quant` run.
 - **The NH warning names both of its causes.** A template whose NH exceeds the records reported for a mate is
   either a truncated aligner output or a read pair whose records sit in two places in a BAM that is not
   collated, which is then counted once in each place. The warning now says so and asks for
@@ -1077,8 +1084,7 @@ principle) and the docs index in `docs/README.md`.
 
 - **Headline gDNA-FL recovery**: the v1 saturation failure mode
   (gDNA-FL mode pinned at bin-0, bin-0 fraction up to 55%) is
-  eliminated. v2 recovers gDNA-FL mode 256–336 bp on the VCaP spike
-  series with bin-0 / bin-max edge fractions ≈ 0%.
+  eliminated.
 
 - **Headline gDNA fraction shifts ~20% lower across the board**
   (correction, not regression): v1 was attributing edge-saturated
@@ -1218,12 +1224,7 @@ principle) and the docs index in `docs/README.md`.
 
 ### Validation
 
-VCaP mixture benchmarks (8 libraries, 20 M cell-line RNA-Seq combined
-with 0–80 M reads of pure exome-capture DNA) all converge with
-`gdna_fl_quality=good`. Recovered gDNA fraction tracks nominal within
-±2 pp at intermediate contamination (5–50%). mRNA linear Pearson r ≥
-0.97 across the entire ladder. See `docs/calibration/srd_v1_results.md`
-for the full report.
+See `docs/calibration/srd_v1_results.md`.
 
 ---
 

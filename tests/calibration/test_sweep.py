@@ -356,17 +356,17 @@ def _sweep(args, kappa=0.95):
 @pytest.mark.parametrize("dna_rate", [0.34, 0.893, 1.147, 3.0])
 def test_deep_exon_uses_the_delivered_message_between_nodes(dna_rate):
     """Independent quadrature of a production sweep, holding the transferred log row fixed."""
-    from types import SimpleNamespace
-
     from scipy.integrate import cumulative_trapezoid
     from scipy.special import expit
 
+    from rigel.calibration.landscape import DensityLandscape
     from rigel.calibration.messages.transfer import TransferPolicy
 
     kappa, scale = 0.99, 30.0
     args = _mature_exon_chain(spliced=True, rho_g=dna_rate * scale, rho_m=scale, kappa=kappa)
     axis = np.linspace(-20.0, 20.0, 81)
-    prior = SimpleNamespace(log_rho=axis, logP=-3 * (axis - np.log(0.9 * scale)) ** 2)
+    log_p = -3 * (axis - np.log(0.9 * scale)) ** 2
+    prior = DensityLandscape(log_rho=axis, logP=log_p, n_train=1, logP_free=log_p)
     capture = SweepDiagnostics()
     obs = args[2]
     grid = np.linspace(-10.0, 10.0, 101)

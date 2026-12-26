@@ -1,4 +1,4 @@
-"""The RNA level lanes (the kernel's `rna_lane` builder in `native/transfer_kernel.h`, one lane per strand, read through
+"""The RNA level lanes (the kernel's `rna_faces` builder in `native/transfer_kernel.h`, one lane per strand, read through
 the `transfer_prepare` binding into `_transfer_harness.LevelLane`) and the cube delivery: the machinery the
 both-stranded locus needs.
 

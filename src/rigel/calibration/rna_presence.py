@@ -51,28 +51,45 @@ if TYPE_CHECKING:
     from .region_chain import RegionChain
     from .region_geometry import RegionGeometry, RegionStatics
 
-__all__ = ["atom_log_odds", "certified", "fit_presence", "presence_class"]
+__all__ = [
+    "atom_log_odds",
+    "certified",
+    "exonic_block",
+    "exonic_blocks",
+    "fit_presence",
+    "presence_class",
+]
 
 
-def _exonic_block(chain: RegionChain, exon: np.ndarray) -> np.ndarray:
+def exonic_block(chain: RegionChain, exon: np.ndarray) -> np.ndarray:
     """``int64[n_slots]``: the exonic block of one strand each slot belongs to, or −1. ``exon`` marks the strand's exon
     regions. A block is a run of them joined by exon|exon boundaries, with those boundaries: the stretch of the chain a
     molecule of the strand's RNA can lie across without splicing or leaving the exons. A reference's first region has
     no slot to its left, so no block runs from one reference into the next."""
     is_region = np.asarray(chain.kind) == REGION
-    left = np.asarray(chain.left, np.int64)
-    right = np.asarray(chain.right, np.int64)
     member = is_region & exon
-    boundary = np.flatnonzero(~is_region)
-    member[boundary] = member[left[boundary]] & member[right[boundary]]
-    starts = member & ~((left >= 0) & member[np.maximum(left, 0)])
+    # slots stand in genome order: a boundary's two regions are the slots beside it
+    member[1:-1] |= ~is_region[1:-1] & member[:-2] & member[2:]
+    starts = member.copy()
+    starts[1:] &= ~member[:-1] | (np.asarray(chain.left)[1:] < 0)
     return np.where(member, np.cumsum(starts) - 1, -1)
 
 
+def exonic_blocks(chain: RegionChain, signature: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The exonic blocks (:func:`exonic_block`) of the + strand and of the −, from each region's signature."""
+    bits = slot_signature(chain, signature)
+    return tuple(exonic_block(chain, (bits & bit) != 0) for bit in (BIT_EXON_POS, BIT_EXON_NEG))
+
+
 def certified(
-    chain: RegionChain, statics: RegionStatics, geometry: RegionGeometry, signature: np.ndarray
+    chain: RegionChain,
+    statics: RegionStatics,
+    geometry: RegionGeometry,
+    signature: np.ndarray,
+    blocks: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> np.ndarray:
-    """``bool[n_slots]``: whether a spliced molecule certifies that the slot holds RNA. ``signature`` is each region's.
+    """``bool[n_slots]``: whether a spliced molecule certifies that the slot holds RNA. ``signature`` is each region's, and
+    ``blocks`` the :func:`exonic_blocks` it makes, where the caller has them.
 
     * A molecule that crossed a boundary contiguously and spliced elsewhere (``spliced_count``) lay on both sides of
       it: it certifies the boundary and both regions the boundary joins.
@@ -80,53 +97,49 @@ def certified(
       junction leaves or enters: the flux of a junction whose low end is here (``sj_count_lo``) certifies the low
       neighbour, and that of one whose high end is here (``sj_count_hi``) the high one.
     * A strand's RNA crosses its own exon|exon boundaries freely, so an exon a molecule of the strand certifies
-      certifies the strand's whole exonic block (:func:`_exonic_block`): every exon region of it and the boundaries
+      certifies the strand's whole exonic block (:func:`exonic_block`): every exon region of it and the boundaries
       inside it, and no exon that only the other strand has. A junction's flux names its strand. A crossing is counted
       by the strand its read aligned to, so it speaks for each strand that can cross there.
 
     The intron under a junction and the junction's own two boundaries are not certified by it: a spliced molecule
     says nothing of what was left unspliced there.
     """
-    boundary = np.flatnonzero(np.asarray(chain.kind) != REGION)
-    low = np.asarray(chain.left, np.int64)[boundary]
-    high = np.asarray(chain.right, np.int64)[boundary]
-    crossed = np.asarray(geometry.spliced_count, np.float64).sum(axis=1)[boundary] > 0.0
-    slot_bits = slot_signature(chain, signature)
-    n = int(chain.n_slots)
+    is_boundary = np.asarray(chain.kind) != REGION
+    spliced = np.asarray(geometry.spliced_count, np.float64)
+    crossed = is_boundary & (spliced[:, 0] + spliced[:, 1] > 0.0)
 
     def holding(across, leaves, enters) -> np.ndarray:
-        out = np.zeros(n, dtype=bool)
-        out[boundary] = across
-        # a region is the low neighbour of one boundary and the high neighbour of one, so neither index repeats
-        out[low] |= across | leaves
-        out[high] |= across | enters
+        # slots stand in genome order: a boundary's low neighbour is the slot before it and its high one the slot after
+        out = across.copy()
+        out[:-1] |= (across | leaves)[1:]
+        out[1:] |= (across | enters)[:-1]
         return out
 
-    out = holding(crossed, False, False)
-    strands = ((statics.free_pos, BIT_EXON_POS), (statics.free_neg, BIT_EXON_NEG))
-    for column, (free, exon_bit) in enumerate(strands):
+    out = holding(crossed, crossed, crossed)
+    blocks = exonic_blocks(chain, signature) if blocks is None else blocks
+    for column, (free, block) in enumerate(zip((statics.free_pos, statics.free_neg), blocks)):
         held = holding(
-            crossed & np.asarray(free, bool)[boundary],
-            np.asarray(geometry.sj_count_lo)[boundary, column] > 0.0,
-            np.asarray(geometry.sj_count_hi)[boundary, column] > 0.0,
+            crossed & np.asarray(free, bool),
+            is_boundary & (np.asarray(geometry.sj_count_lo)[:, column] > 0.0),
+            is_boundary & (np.asarray(geometry.sj_count_hi)[:, column] > 0.0),
         )
-        block = _exonic_block(chain, (slot_bits & exon_bit) != 0)
-        member = block >= 0
-        block_certified = np.zeros(n, dtype=bool)  # a block's id is below the slot count
-        block_certified[block[member & held]] = True
-        out |= held | (member & block_certified[np.maximum(block, 0)])
+        out |= held
+        member = np.flatnonzero(block >= 0)
+        # a block's id is below the slot count
+        block_certified = np.zeros(int(chain.n_slots), dtype=bool)
+        block_certified[block[member[held[member]]]] = True
+        out[member] |= block_certified[block[member]]
     return out
 
 
 def presence_class(chain: RegionChain, statics: RegionStatics) -> np.ndarray:
-    """``int64[n_slots]``: the class whose objects share one ε. It is the slot's annotation class, a region's type
+    """``uint8[n_slots]``: the class whose objects share one ε. It is the slot's annotation class, a region's type
     (:class:`~.signature.RegionType`) and at a boundary the unordered pair of types it joins, with the slots that
     admit RNA on both strands apart from those that admit one. The value is a key: equal for two slots of one class,
     and nothing else."""
-    region_type = np.asarray(statics.region_type, np.int64)
-    last = max(int(chain.n_slots) - 1, 0)
-    low = region_type[np.clip(np.asarray(chain.left), 0, last)]
-    high = region_type[np.clip(np.asarray(chain.right), 0, last)]
+    region_type = np.asarray(statics.region_type, np.uint8)
+    low = region_type.take(np.asarray(chain.left), mode="clip")
+    high = region_type.take(np.asarray(chain.right), mode="clip")
     # a pair's key lies above every region type's
     pair = len(RegionType) * (1 + np.minimum(low, high)) + np.maximum(low, high)
     both = np.asarray(statics.free_pos, bool) & np.asarray(statics.free_neg, bool)
@@ -165,10 +178,10 @@ def fit_presence(label, eligible, log_odds) -> np.ndarray:
     for q in np.unique(label[eligible]):
         at = np.flatnonzero(eligible & (label == q))
         # the mixture's two groups: "no RNA" at weight 1 − ε, "RNA" at ε, a slot's evidence for the second −log B_i
-        evidence = -log_odds[at]
+        score = mixture_score(-log_odds[at])
 
         def slope(eps: float) -> float:
-            return float(mixture_score(evidence, eps).sum()) + pseudo / eps - pseudo / (1.0 - eps)
+            return float(score(eps).sum()) + pseudo / eps - pseudo / (1.0 - eps)
 
         lo, hi = bisect_to_adjacent(lambda eps: slope(eps) > 0.0, 0.0, 1.0)
         presence[at] = 0.5 * (lo + hi)

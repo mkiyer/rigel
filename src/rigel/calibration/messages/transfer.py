@@ -6,7 +6,7 @@ density, carried where composition cannot cross, as a lower bound). Each node st
 directed face carries the recipient's rule (stop, forward, or a map); and the two passes and the solve do the rest. A
 message is built from the source's claim and the recipient's constants and observations, never from the recipient's
 belief; a flat profile is no claim, never a zero-filled one; and no node hears its own claim back. The builders
-(``splice_faces``, ``terminus_rules``, ``alternative_splice_site``, ``gdna_lane``, ``rna_lane``), the passes and the
+(``splice_faces``, ``terminus_rules``, ``alternative_splice_site``, ``gdna_faces``, ``rna_faces``), the passes and the
 solve are native: ``native/transfer_kernel.h``, with the row constructors in ``native/transfer_rows.h``,
 run per block by ``native/solve_kernel.cpp``.
 

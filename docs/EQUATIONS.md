@@ -97,7 +97,7 @@ The per-slot solve and the transfer messages: `calibration/region_geometry.py`, 
 crossing and spliced frames, while the log-odds shifts by `log(E_g^dst/E_g^src) − log(E_r^dst/E_r^src)`. Capture
 cancels from that ratio only when it is one common multiplier on both components at each object.
 
-**Observed strand evidence** (`Chain::strand_profile`). At expectations `a = ρE_g` and `r` the strand columns have
+**Observed strand evidence** (`OwnRows::strand_profile`). At expectations `a = ρE_g` and `r` the strand columns have
 means `a/2 + q r` and `a/2 + (1−q) r`; conditional on their total the `+` column is `Binomial(M, p)`:
 
     f = a/(a+r),     p = f/2 + (1−f) q,     log L(f) = u log p + v log(1−p) + const
@@ -138,14 +138,14 @@ integer count, not a fractional mass. Shipped: `trigamma(n + ½)`, the Jeffreys 
 `≈ 1/n` from `n ≈ 10`, `π²/2` at `n = 0`.
 
 **3.5 A composition crosses only where the population is shared; a gDNA level crosses unscaled** (`splice_faces`,
-`terminus_rules`, `gdna_lane`). Rescaling a source by `r = ρ_tot(dst)/ρ_tot(src)` gives
-`ρ_c^msg(dst) = φ_c(src) · ρ_tot(dst)`, exact iff `φ_c(src) = φ_c(dst)`: a gDNA-only source delivers the destination's
-own total (`TRAPS: a-message-from-the-destinations-belief`). So a message makes two claims — a composition scaled by
-`r` under §3.5b's licence, and a level carried unscaled over `log ρ`, since gDNA is uniform before capture. A node's
-level is its own composition profile read through its total. At a gene's outer edge no RNA crosses, so the boundary's
-count is gDNA and its level that count's Poisson profile at its opportunity. Capture only raises a density, so every hop
-of the gDNA lane carries the level's lower side alone, the profile below its peak and flat above. It assumes that the
-recipient's gDNA is at least as dense as the sender's (issue #41).
+`terminus_rules`, `gdna_faces`). Rescaling a source by `r = ρ_tot(dst)/ρ_tot(src)` gives `ρ_c^msg(dst) = φ_c(src) ·
+ρ_tot(dst)`, exact iff `φ_c(src) = φ_c(dst)`: a gDNA-only source delivers the destination's own total (`TRAPS:
+a-message-from-the-destinations-belief`). So a message makes two claims — a composition scaled by `r` under §3.5b's
+licence, and a level carried unscaled over `log ρ`, since gDNA is uniform before capture. A node's level is its own
+composition profile read through its total. At a gene's outer edge no RNA crosses, so the boundary's count is gDNA and its
+level that count's Poisson profile at its opportunity. Capture only raises a density, so every hop of the gDNA lane
+carries the level's lower side alone, the profile below its peak and flat above. It assumes that the recipient's gDNA is
+at least as dense as the sender's (issue #41).
 
 **3.5b The licence** (`face_is_licensed`, `outside_flank`, `boundary_shares_strand`). A composition crosses a step iff
 the source supplied both components and both objects measure the same RNA population. A boundary counts what spans it,
@@ -157,12 +157,12 @@ In genomic terms, never TSS/TES:
 
 Termini only: at a donor/acceptor the flux is measured (`sj_count`) and the splice maps route it.
 
-**3.5e The operators, in `{gDNA, RNA+, RNA−}`.** SPLICE OUT (exon → `exon|intron` boundary): rescale the exon by the
-ratio of totals with the sj flux in the boundary's total (§3.6c), subtract the sj density at the exon's scale,
-unscale — exon `{10, 90, 0}`, boundary `{2, 1, 0}`, `SJ+ = 17`: ×5, `SJ+ = 85`, `{10, 5, 0}`, `{2, 1, 0}`. SPLICE IN
-(`intron|exon` boundary → exon): the inverse, the boundary's densities including the spliced-in flux. THE TERMINUS:
-where a transcript begins inside the step the rescale is unlicensed and only the level propagates (`gdna_lane`); a
-terminus at a junction is still a terminus.
+**3.5e The operators, in `{gDNA, RNA+, RNA−}`.** SPLICE OUT (exon → `exon|intron` boundary): rescale the exon by the ratio
+of totals with the sj flux in the boundary's total (§3.6c), subtract the sj density at the exon's scale, unscale — exon
+`{10, 90, 0}`, boundary `{2, 1, 0}`, `SJ+ = 17`: ×5, `SJ+ = 85`, `{10, 5, 0}`, `{2, 1, 0}`. SPLICE IN (`intron|exon`
+boundary → exon): the inverse, the boundary's densities including the spliced-in flux. THE TERMINUS: where a transcript
+begins inside the step the rescale is unlicensed and only the level propagates (`gdna_faces`); a terminus at a junction is
+still a terminus.
 
 **3.5g A total is not `mass / effective_length`.** `E` depends on a length law the two components do not share, so
 `mass/E` is a function of the composition being solved for. Face arithmetic runs on counts and each component's own
@@ -190,10 +190,10 @@ and the message is the sent row's probabilities convolved with it. Its peak stay
 a share half the lattice away costs about 7 nats at `K = 101`. Strong evidence at the recipient outweighs a message it
 contradicts, and weak evidence does not.
 
-A recipient that could not contradict a message takes the row as sent: one in a library whose strand channel is dead, one
-that admits both strands, and one that holds no read. Everywhere else the law applies in full, however little the
-recipient's own strands say. Pricing the row at every recipient was refused: it left unstranded exons without the one
-message they get.
+A recipient without a claim of its own takes the row as sent: one in a library whose strand channel is dead, one that
+admits both strands, and one that holds no read, unless it is an intron whose abundance row (§7.1) says something.
+Everywhere else the law applies in full, however little the recipient's own claim says. Pricing the row at every recipient
+was refused: it left unstranded exons without the one message they get.
 
 Even odds is a choice. Summed over 24 simulated libraries, the change in `Σ|booked − true gDNA|` against no price at all,
 in fragments, for a chance that the two sides are one of
@@ -368,11 +368,13 @@ log-barrier ascent; `max_w ℓ` is scanned in `log(κ/(½ − κ))` and refined 
 The two non-artifact components are oriented by fitted junction support (`m_2 > m_0` flips the minority-side rate
 `κ → 1 − κ`, swapping genuine and reversed responsibilities), and the genuine sense rate is the `Beta(1, 1)` posterior
 mean `(m + 1)/(R + 2)` over the reads credited to RNA. The channel is declared live (`fit.live`) only when:
-1. the mixture beats `Binom(n, ½)` by the Occam penalty `½ log(n_reads) + ½ n_share_params log(m_tot)` (or the depth-1
-   binomial beats the null by `½ log(n_reads)`);
+1. the mixture beats `Binom(n, ½)` by the Occam penalty `½ log(n_reads) + ½ n_share_params log(m_tot)` (or one binomial
+   rate for all reads beats the null by `½ log(n_reads)`);
 2. for `m_tot > 1`, it also beats the symmetric mixture (`w_0 = w_2`) by `½ log(m_tot)` and the genuine-vs-reversed
    junction-support split has positive log Bayes factor (`_log_bf_split(m_gen, m_rev) > 0`);
 3. `strand_is_live` holds on both the RNA-credited reads `fit.reads` and total `n_reads`.
+
+Where every junction has depth 1 only the third is asked.
 
 Near ½ the three classes merge, and the scatter of genuine junctions that all lean a little also fits many artifacts
 beside a few junctions that lean far. In a library of 10 million fragments that leans to 0.498 and has no artifact at all,
@@ -414,7 +416,6 @@ rate, do not:
 | K562 total RNA, 81 M pairs | 0.00074 | 0.0037 | 23,000 |
 | K562 total RNA, no DNA added | 0.00073 | 0.0033 | 4,781 |
 | K562 total RNA, half of the pairs DNA | 0.00075 | 0.0032 | 1,711 |
-| VCaP exome capture | 0.00003 | 0.0003 | 194 |
 | simulated, aligned with STAR | 0.0099 | 0 | 0.1 |
 
 *In a weakly stranded library* the classes are not told apart, and one rate holds for every junction (§5.4). Then `w = (1,
@@ -425,7 +426,7 @@ and reversed ones that are 1 % as 0.05. Where a few junctions hold most of the r
 reads are many junctions. In simulated libraries with one probe a gene, artifacts with 1.4 and 5.5 % of the spliced
 fragments were 7 and 9 % of the junctions, by the fit where 87 and 90 % of the strands are kept. At 80 and 84 % they read
 as a σ of 0.07 to 0.08 and of 0.10. Real alignments hold too few to show. With 20 or 30 % of the pairs' strands swapped,
-12 of the benchmark's STAR-aligned libraries read `σ = 0`, and so does captured VCaP RNA with 20 to 49 % swapped.
+12 of the benchmark's STAR-aligned libraries read `σ = 0`.
 
 *What it does to a count of gDNA.* Of an object's `n` fragments let `r` be RNA and `g` gDNA. The strands give `f_g`
 through `p = ½ f_g + κ(1 − f_g)`, so a place whose own rate lies δ above κ holds `rδ` more fragments on the wrong strand
@@ -681,9 +682,7 @@ strand carries the information `(κ − ½)²/(p(1 − p))` on `f`. Of what a pe
 
 and the limit under one half is the rule: a library is asked below `κ = 0.854`. That is the kindest case, a silent gene
 under capture, all gDNA. An object that is half gDNA has lost half at 0.878, one a tenth gDNA at 0.958. So between about
-0.85 and 0.95 a captured library loses gDNA to RNA and nothing says so: in 2 million pairs of captured VCaP RNA with
-478,591 gDNA fragments, 365,225 are booked as gDNA as sequenced, 287,149 with the strands blurred to 0.95, and 240,078 at
-0.90.
+0.85 and 0.95 a captured library can lose gDNA to RNA and nothing says so.
 
 On simulated unstranded 50-gene libraries of 200,000
 fragments, the edges alone are raised in none of 52 uncaptured libraries and in 48 of 52 captured ones (the four that are
@@ -780,12 +779,13 @@ so its share is worth at most as much as `U` labelled ones (DESIGN §9.3 has wha
 
 ## 9c. ψ's reference and its curvature
 
-The reference is §9's Beta(½, ½); ψ's one reference location is an intron's abundance row (§7.1), the intron's own
-count read against a background measured in the same library. **9c.2.** What a slot sends is a row of its own data: its
-strand counts' likelihood, an intron's abundance row, or both added (§3.5). The reference is in neither, so a reference's
+The reference is §9's Beta(½, ½); ψ's one reference location is an intron's abundance row (§7.1), the intron's own count
+read against a background measured in the same library. **9c.2.** What a slot sends is a row of its own data: its strand
+counts' likelihood, an intron's abundance row, or both added (§3.5). The reference is in neither, so a reference's
 curvature never travels as evidence (`TRAPS: a-priors-curvature-is-not-the-datas-information`), and a slot whose data say
-nothing sends nothing: an empty one, one on a dead channel, and one open to both strands, whose split places the tilt
-alone (`solve_kernel.cpp`'s `own_evidence`).
+nothing sends nothing. An empty slot, one on a dead channel and one open to both strands have no strand row, for the split
+of the last places the tilt alone. An intron in any of the three still sends its abundance row (`transfer_kernel.h`'s
+`OwnRows::make_claim`).
 
 ---
 
@@ -959,13 +959,16 @@ captured level, which raises that chance on the next refit
 
 The 95 % is the usual part and not a fitted one. The table gives the gDNA booked in the worst of ten uncaptured libraries
 of RNA alone whose strands hardly lean, and the gene error of a captured library without strands at 1 % gDNA, every exon
-tiled. In its first column the middle half admits a slot and the 95 % weighs it, the rule above. In the others one width
-does both, tried on earlier builds of the same reader:
+tiled. All columns are from earlier builds of 0.9.0. In the first the middle half admits a slot and the 95 % weighs it,
+the rule above. In the others one width does both:
 
 | | the rule | variance | 95 % | 90 % | 80 % | 68 % | middle half |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | gDNA booked where there is none | 6,346 | 2,882 | 4,908 | 6,112 | 25,090 | 89,076 | 169,944 |
 | gene error under capture | 119,180 | 660,355 | 120,942 | 119,326 | | | 137,244 |
+
+By the same rule the release books 11,431 on the worst of the ten, and its gene error on the captured library is 375,616
+(0.8.3: 333,298). Later changes moved both, not the width (`DESIGN.md` §7.1, *Only the strands teach the first fit*).
 
 **The fit.** A sweep that holds every eligible slot's atom at ε = ½ reads back `log B_i`. A class's slots then have the
 likelihood `Π_i (ε + (1 − ε)·B_i)`, and with one pseudo-slot on each side, the prior Beta(2, 2), the log posterior
@@ -994,6 +997,73 @@ cancels in `B`, and the arm, an intron's row and the delivered rows decide alone
 full-count density, so where the landscape holds little gDNA at that density it weighs against the atom. The atom enters
 one last sweep's solve and nothing else: the messages and the landscape are the refits', so against the refits' solve no
 slot moves away from gDNA, and a slot with no atom is the same to the bit.
+
+---
+
+## 9h. The splice witness — what a slot's splices leave room for
+
+Code: `splice_witness.py`, `splice_row` in `native/solve_kernel.cpp`. Gate: `tests/calibration/test_splice_witness.py`.
+
+An unspliced fragment of RNA and one of gDNA look alike. But RNA that lies where a molecule can splice leaves spliced
+fragments too, and gDNA leaves none. Let `F` (`foretold`) be the spliced fragments that a slot's unspliced ones foretell
+if all of them are RNA, and `B` (`seen`) the fragments that bear RNA out there. Of the RNA whose span covers a junction
+any share may be spliced there, all shares alike beforehand. So if the slot's RNA foretells `x` spliced fragments, what is
+seen is one of `x` numbers, and RNA beyond what is seen is less likely in proportion. The row over the lattice is
+
+    log P = −log max(1, (1 − f_g)·F / (B + 1))
+
+It bounds the RNA from above and says nothing of RNA short of the bound. It is no composition of its own: no message reads
+it, and off the exons no slot trains the landscape by it. An exon that has nothing else does so only where it speaks (`F >
+B + 1`).
+
+- *In an exon* the junctions are those by which a molecule leaves its exonic block (§9g), at either end. RNA is borne out
+  by the fragments spliced there, and by the introns beyond: RNA left unspliced crosses the exon as densely as the introns
+  beside it, so fragments no denser than the thinner of the two sides' introns need no splice. An intron too short to hold
+  a fragment is empty whatever crosses it, and the fragments that lie over the exon's edge there say how dense that RNA
+  is.
+- *Off the exons*, in an intron and where one meets an exon, unspliced RNA is what was left of molecules most of which
+  were spliced past the slot. It is borne out by the fragments spliced across it.
+- A slot on which an annotated transcript of one exon lies has no witness, for that RNA has no junction. Where both
+  strands may hold RNA the slot takes the strand whose RNA is the better borne out.
+
+It is the only evidence of gDNA under a gene that needs no strands. The introns' departure prior does not read it (§7.2):
+an intron of unspliced RNA lacks splices as one of gDNA does.
+
+---
+
+## 9i. The exons' own density law
+
+Code: `calibrate._fit_gdna_hyperprior`, `landscape._render`, `DensityLandscape.curves`. Gate:
+`tests/calibration/test_exon_law.py`.
+
+The landscape is a sum of one kernel a slot, `K_i(ρ) = P(k_i | ρE_i)` at unit mass, each at its weight (`DESIGN.md` §7.1).
+In a captured library an exon's gDNA level is drawn from another population than an intron's, since probes are laid on
+exons. So two laws are fitted: `P`, from everything but the exons, as before, and `P_x` from the exons, from kernels that
+are each placed by the law they start from,
+
+    K_i(ρ) → K_i(ρ)·P_0(ρ) / Σ_ρ K_i(ρ)·P_0(ρ),        P_0 = P at the first refit, and P_x of the last refit from then on
+
+This is one step of EM for a mixing density. An exon whose count is small has a wide kernel and lands where `P_0` puts it.
+An exon whose gDNA cannot lie under `P_0` keeps its own place, and once enough do, `P_x` has their level. How unsure a
+count is sets its weight and not its width.
+
+*What it costs.* The solve before the first fit knows no law. Under much RNA it books some gDNA that the strands cannot
+rule out, and those counts teach `P_x` that exons hold more than they do. Each refit gives back about a third. So a
+stranded library with little gDNA or none is booked a few thousand fragments too many (110 to 3,409 of 10 million on the
+ladder), and genes do not feel it.
+
+*Who trains it.* `P_x` must learn from exons whose gDNA is known otherwise than by `P_x` itself, or it would confirm what
+it has assumed. That holds where the strands tell the two apart (a live channel, and one strand alone that may hold RNA);
+where no spliced molecule vouches for RNA (§9g) and either a neighbour hands the exon a composition or its fragments
+foretell more splices than are seen (§9h); and where no fragment lies on it at all, which is a count of no gDNA at any
+composition. The second kind bounds the exon's RNA and does not measure it. Before there is a law the solve takes such an
+exon for gDNA to about the bound, whatever it holds, so it is asked from the second fit on. Strands that a library keeps
+only in part (`4(κ − ½)² < ½`, under 85 %) are such a bound too: RNA that lands six to four on the two strands leaves room
+for much gDNA, and they wait like the rest. Without an exon of the first two kinds there is no `P_x`, and exons read `P`:
+the empty ones alone would say that no exon holds any.
+
+*Who reads it.* An exon reads `P_x`, any slot off the exons `P`, and a boundary where the two meet `(P + P_x)/2`: a
+fragment that crosses there lies in both, and either law may be its own.
 
 ---
 
@@ -1121,7 +1191,7 @@ lies in its two exons and holds no intron, so the sum is floored at `c_least`, t
 the junction touches: the floor scales with the field, and a place whose only cut is the junction keeps a finite
 weight (`test_a_junction_is_priced_no_lower_than_the_least_object_it_touches`).
 
-**The best part, where a placement leaves a cut's exons** (`_best_part`, `_homes`). A cut's own price is read from
+**The best part, where a placement leaves a cut's exons** (`_best_part`). A cut's own price is read from
 gDNA's objects: a boundary inside an exon from the gDNA that crosses it, a junction from its two splice sites. Where
 gDNA's fragment at such a cut runs out of the exon it runs on into the intron. RNA's runs across the junction into the
 next exon, a placement gDNA does not have. Call a cut's HOME the exon it lies in, or the two exons a junction joins,
@@ -1199,49 +1269,89 @@ the read-out). §11b derives the reading of one object. Gate: `tests/calibration
 zero whatever its error. A positive one needs a finite `e_o²` and `k_o ≤ m_o`, since calibration books a share of what it
 observed. Any other entry maps to `(0, 0)` and takes no part.
 
-*The library weight and saturated level* (`_heard`, `_weighted_median`). Over the objects that hold an exon base, exons
-and the boundaries at their edges, with an opportunity and a background to be read against, let
+*Whether the library was captured, and the saturated level* (`_added_share`, `_heard`, `_saturated_level`). Capture that
+raised an object's gDNA raised its RNA alike, so true readings are borne out by where the exons' fragments lie. Over the
+objects that hold an exon base, exons and the boundaries at their edges, with an opportunity and a background to be read
+against, let
 
-    a_o = n_o · (1 − 1/c_o) · (1 − exp(−N_o)),          b_o = n_o − a_o
-    A = heard(a),   B = heard(b),                       s = A / (A + B),          w = min(1, s / (1 − s))
+- `n_o` be the fragments asked on the object. They are its certain RNA, the library's spliced fragments that fit one place
+  (a pair whose gap the second pass closes across an intron among them), each at the better seen of the two boundaries
+  that its junction joins, the one of the higher `(1 − 1/c_o)(1 − exp(−N_o))`, or half at each where neither is higher;
+  and, where it is read as captured, `c_o > 1`, its gDNA as far as it is known, `u_o·1/(1/k_o + e_o²)`, `u_o` the
+  conserved share of §11b;
+- `c_o` its reading from what the solve is sure of (§11b), so that capture added `a_o = 1 − 1/c_o` of the fragments there,
+  and `N_o` the gDNA the solve knows to hold its target bases, its own and its surroundings' (§11b);
+- `y_o` and `z_o`, in `[0, 1]`, how far it says yes, it is captured, and no.
+
+      y_o = tanh⁺(d_o/2),  z_o = tanh⁺(−d_o/2)               in a library that keeps its strands
+      y_o = 1{c_o > 1}·(1 − exp(−N_o)),  z_o = 1 − y_o        in one that does not
+
+`d_o` is what the object's strands say for its capture, in nats (§11b, *The exons decide together*), and `tanh(d/2)` the
+difference between its two chances at even odds: 0 where it could be either, and wherever genes of both strands reach the
+object. A library whose strands tell less than half as well as they could (`strand_model.weakly_stranded`) is asked as one
+that keeps none. The objects that are read as captured, `c_o > 1`, are one group and the others another. In each group
+`g`, of all fragments that say anything, one saying yes and one no to begin with (Laplace's rule),
+
+    r_g = (1 + heard_g(n y)) / (2 + heard_g(n y) + heard_g(n z))
+
+is captured, and what capture added is that part of the group's fragments:
+
+    A = 1 + r_1 heard_1(n a) + r_0 heard_0(n),     s = A / (2 + heard_1(n) + heard_0(n))
 
     heard(x) = r + min(x_1, r),      x_1 the most that one gene holds of Σ_o x_o,  r = Σ_o x_o − x_1
 
-- `n_o` is the library's RNA on the object, each fragment once: an exon has those it holds whole and a boundary those that
-  cross it, and a spliced fragment lies at the better seen of the two boundaries its junction joins. So RNA is judged
-  where it lies, by gDNA that lies the same way. An exon shorter than a fragment holds none whole. With half of each
-  crossing fragment laid on the exon either side and the exons alone asked, a panel of small exons read a weight of 0.71
-  where this reads 1, at 678,614 fragments of transcript error against 257,635.
-- Only fragments that fit one place count in `n_o`: the tally keeps what share of each object's fragments do
-  (`scan_payload.OnePlaceShares`), and `n_o` is the RNA at that share. A place is the EM's (§15.1): alignments whose
-  extents overlap on one reference are one, and a pair held for its mate gap alone has one. A fragment that fits several
-  lies at one of them by a draw, which says nothing about the others, and one loud RNA of a repeat would be a witness at
-  every copy.
-- `heard` keeps one gene from deciding for the library. RNA is counted in fragments, and one gene can hold most of them.
-  It counts for no more than all the others together, so it can at most double `A` or `B`, however loud it is, and a side
-  that it holds alone is 0. Where no gene holds half of either, `heard` is the plain sum. A gene here is a set of exons
-  that touch or that an annotated junction joins, with the boundaries at their edges: where one loud RNA may lie. It says
-  nothing about probes, and no reading is shared across it.
-- *Its price.* One gene's reading cannot be told from a false one. So once one gene holds a share `p > ½` of what capture
-  added, the odds are `2(1 − p)` of what they were, and a panel of one gene is not read. The simulated ten-gene panel, its
-  RNA moved into one of its genes until that gene holds 70, 80, 90 or 95 % of what capture added, reads at 0.99, 0.67,
-  0.34 or 0.17. The rule withstands one loud gene on each side and not two: two false genes about as loud as each other
-  still pass, and two loud genes without a probe still hide a panel.
-- `a_o` is the RNA that capture is seen to have added there. `c_o` is the reading from what the solve is sure of (§11b),
-  so a count it hardly knows cannot vouch for the library. `N_o` is the gDNA the solve knows to hold the object's target
-  bases, its own and its surroundings', each at what it is worth (§11b), and `1 − exp(−N_o)` the chance that a count of
-  that mean is not zero: where hardly a gDNA fragment is known, no capture is seen, whatever the reading.
-- `w` is the odds of `s`, at most 1. It is 1 where capture added at least half of the exons' RNA so counted, and falls in
-  proportion below. The half is a choice: it is where a claim is borne out by more of the RNA than it leaves unexplained.
-  The rule itself is needed. With `w` held at 1, transcript error on the simulated unstranded uncaptured library at 5 %
-  gDNA rises from 179,318 fragments to 716,353 on STAR's alignments. A panel whose captured RNA is the smaller part of the
-  library's pays for it. The simulated panel of ten genes is past the half, at `s = 0.62`.
-- The saturated level `S` is the lower `a_o`-weighted median of the readings that the objects' own booked counts give,
-  before the exons decide together, raised to the library's weight. The loudest gene weighs as the next loudest. So no
-  gene sets it alone, and it does not jump where one gene overtakes another.
+- *What is decided.* Where `s/(1 − s) > ½`, capture added more than a third of the fragments and every reading stands as
+  §11b has it. Elsewhere the reader stops, and every efficiency is 1. The bar is where the odds that capture added a
+  fragment of the exons, taken as the worth of a chance of capture, leave not even a sure one above one half. It stands
+  where reading begins to pay: 52 small panels with `s` between a third and a half make 3,429,371 fragments of gene error
+  read in full and 4,741,371 unread, and of ten panels with less than a third reading helped two. A worth between a half
+  and one, by which every chance was once scaled, was worse than reading in full, and often worse than not reading at all.
+- *It runs low.* A loud captured exon hides its gDNA, so the RNA that can tell is mostly uncaptured, and `s` stays below
+  the truth. On 22 captured libraries it is at most 0.03 above the share by the simulator's yields, heard in the same way,
+  and as low as 0.54 where that is 0.99. It is what an uncaptured library must not pass.
+- *Only certain RNA.* What is booked as unspliced RNA may be gDNA. In a library of gDNA alone it is all of it, lies on
+  every exon, and would outvote the readings. It is asked only where not two genes of the annotation have a junction, so
+  that no RNA can be certain. Where one gene holds all of that nothing is read.
+- *And the gDNA of what is read as captured.* In most libraries it is little beside the spliced RNA. In one of gDNA alone
+  it is all there is. Without it a few stray spliced fragments decide, an aligner's or the second pass's, that lie on
+  whatever exon: with five of them, none on a captured one, a captured library of 9.9 million gDNA fragments read no
+  capture and lost 3,824,122 of them to RNA. The background on the other exons is no witness. Every library has one, and
+  asked as well it outvoted the RNA of small panels: over 22 small captured libraries of 50 % gDNA and more, gene error
+  went from 216,000 fragments to 259,669. And the gDNA counts as far as it is known. Booked in full, it counted misread
+  RNA as well: three uncaptured libraries of four whose strands are kept in part, and differ from place to place, were
+  read as captured.
+- *At one rate.* The strands are read at the rate that the junctions show, and unspliced RNA is taken to keep its strand
+  as well. Were it to land on the wrong strand twice as often, an uncaptured library without gDNA would be read as
+  captured. The deep exons of public libraries land there less often than the junctions do: 0.0001 against 0.0008 of the
+  fragments in K562, and 0.006 against 0.017 in SEQC2.
+- *The strands and not the booking.* A library with next to no gDNA has a few of a thousand RNA fragments booked as gDNA:
+  fragments of the strand channel's error, and RNA of the other strand. They lie on as many exons as hold them, at any
+  level, and the fit reads them as places captured hundreds to millions of times. The object's own booking bears that out,
+  for it is what was read. Its strands do not, once they allow for both (§11b).
+- *Two groups.* Captured RNA is loud, and a loud exon hides its gDNA. In a simulated library with one probe in each of 300
+  genes the captured exons that are read so can tell for 30 % of their RNA, and the exons without a probe for 47 %. Asked
+  in one group, the second outvotes the first: `s` is 0.28, and in two groups 0.39, where the truth is 0.49.
+- *Without strands* no object can tell what is booked on it from RNA. gDNA must be known around one that is read as
+  captured for it to say yes, and all else says no. Letting an exon say no only as far as it holds too few fragments for a
+  captured place gives odds of 4 to 19 on uncaptured libraries without gDNA.
+- *The part `a_o`.* A level of 1.3 on every exon is what uneven alignment leaves, and `1 − 1/1.3` of the RNA is not half.
+- *`heard` keeps one gene from deciding.* RNA is counted in fragments, and one gene can hold most of them. It counts for
+  no more than all the others together in every sum, so what one gene alone shows is not capture, and a panel of one gene
+  is not read. A gene here is a set of exons that touch or that an annotated junction joins, with the boundaries at their
+  edges: where one loud RNA may lie. It says nothing about probes, and no reading is shared across it.
+- *One place.* The tally keeps what share of each object's fragments fit one place (`scan_payload.OnePlaceShares`), and
+  `n_o` counts at that share. A place is the EM's (§15.1). A fragment that fits several lies at one of them by a draw,
+  which says nothing about the others.
+- The saturated level `S` is the lower weighted median of the readings that the objects' own booked counts give, before
+  the exons decide together, each weighed by the RNA that capture is seen to have added there, `(1 − 1/c_o)(1 −
+  exp(−N_o))` of all of its RNA. The loudest gene weighs as the next loudest, so that none sets it alone.
 
-Every region and boundary publishes `c_o^w` in units of the uncaptured background, so `w = 0` makes every efficiency and
-`S` exactly 1.
+Gates: `test_the_library_is_read_by_the_share_of_its_exons_fragments_that_capture_has_added`,
+`test_a_gene_is_the_exons_that_touch_or_a_junction_joins`, `test_one_loud_gene_does_not_show_capture`,
+`test_a_library_with_no_capture_reads_1`, `test_the_other_strands_rna_is_not_capture`.
+
+Every region and boundary publishes its reading in units of the uncaptured background. Where none is above 1 the weight is
+published as 0, and `S` as 1.
 
 **The physical intergenic bulk** (`gdna_bulk_density`). Decoupled from capture inference:
 `B_ig = (K_ig + ½) / E_ig` (`None` when `E_ig = 0` or `K_ig < ½`), serving strictly as the intergenic background rate
@@ -1280,10 +1390,10 @@ so it has no unit to read capture in, and none is read.
 
 *What it leaves.* A rate's error is common to every object of its reference, and the reading counts it as each object's
 own. So a sequence whose rate is read from a handful of fragments can be read high as a whole. In simulated uncaptured
-libraries of 120 genes beside a small genome of 30 or 300 copies, the worst of 120 draws read the weight at 0.67 and that
-genome's exons at 3.6×. Giving a sequence its own rate only where it leaves the library's was worse: the weight reached
-0.86 and those exons 165×. Adding to `ψ` what the reference's own `n_r` fragments leave unknown of its rate, `1/(n_r +
-½)`, changed nothing: over 596 libraries no weight moved by 0.001, and the worst draws stayed where they were.
+libraries of 120 genes beside a small genome of 30 or 300 copies, about one draw in a hundred is read as captured with
+strands, at most at 1.1×, and none of 960 without. Giving a sequence its own rate only where it leaves the library's was
+worse on an earlier build: that genome's exons reached 165×. Adding to `ψ` what the reference's own `n_r` fragments leave
+unknown of its rate, `1/(n_r + ½)`, changed nothing over 596 libraries.
 
 **What a fragment can hold.** A *target* base is an annotated exon base. For object `o`, let `t_o(x)` be the chance that
 one of its fragments, with a length drawn from the gDNA law `f`, holds target base `x`. A region's fragments are the
@@ -1302,20 +1412,24 @@ sums are exact in `f`, and cost one pass over the bases.
 
 **What a count is worth.** The solve states `k` with a log error, which with the strands' scatter in it (§6b) is `e`. The
 log of a Poisson count has variance `1/k`, so `k` known to `e` weighs as the `1/(1/k + e²)` fragments that would leave the
-same error. Wherever a number is learned of the library, `k` and `μ` are therefore both scaled by `1/(1 + k e²)`, and `K`,
-`M0` and `MT` by `1/(1 + K E²)`, `E` the mean error of `K`'s fragments. So 100 fragments known to 0.5 weigh as 3.8, and
-ten neighbours that share an error are no surer than one: their errors are not averaged down as independent ones would be,
-because the solve carries a level from one object to the next. `N_o`, what the solve knows to hold `o`'s target bases, is
-`k` and `K` so scaled, added.
+same error. Where a place's level is read, `k` and `μ` are therefore both scaled by `1/(1 + k e²)`, and `K`, `M0` and `MT`
+by `1/(1 + K E²)`, `E` the mean error of `K`'s fragments. So 100 fragments known to 0.5 weigh as 3.8, and ten neighbours
+that share an error are no surer than one: their errors are not averaged down as independent ones would be, because the
+solve carries a level from one object to the next. `N_o`, what the solve knows to hold `o`'s target bases, is `k` and `K`
+so scaled, added.
 
-The weight falls with the count itself, so of two objects alike the one that happens to hold more counts for less, and the
-numbers learned lean low. For exact counts of mean 1.5 the scaled counts are 0.62, 0.34 and 0.19 of the scaled means at
-`e` = 1, 2 and 3; of mean 5, 0.81, 0.71 and 0.63. So a library whose captured exons hold a fragment or two each, known to
-a factor of three or worse, has its captured level read low. In a simulated library of 100 probed genes whose captured
-exons hold half a fragment each, at a level of 536, the fit reads 312 from exact counts, and 263, 195, 97 and 57 where the
-same counts are stated with an error of 0.5, 1, 2 and 3 (medians of twenty draws). Learning the six numbers from the
-counts as booked removes the lean, and was refused. When it was tried no simulated design gained by it beyond noise, and
-the exons that are captured were read worse where little is known of them.
+*The six numbers below are not fitted so*, in a library that keeps its strands. The weight falls with the count itself and
+with the RNA beside it: an object without a fragment is known to hold no gDNA, and one that holds some is known the less
+the louder its RNA. So a population of places captured alike looks like one where the quiet are captured and the loud are
+not. They are fitted to the counts as booked, `e = 0`. In a library without strands a count under RNA is the solve's
+guess, and only its error says so: there they are fitted to the counts at their worth
+(`test_the_numbers_are_fitted_to_the_booked_counts_where_the_strands_tell`).
+
+*A booked count is a mean.* `k` is a share of an object's fragments and need not be whole, and no object holds a part of a
+fragment. One of 0.4 is one fragment four times in ten and none otherwise. So wherever a law of counts `P` is asked for a
+booked `k` with `j ≤ k < j + 1`, it gives `(j + 1 − k)·P(j) + (k − j)·P(j + 1)` (`log_booked`). A law of parts of
+fragments does not exist, and its formula at such counts does not sum to 1: read through it, a few hundredths of a
+fragment on every exon spoke for capture on all of them.
 
 **The likelihood.** A place is captured with probability `π`, at a level `c` that is Gamma with mean `X` and relative
 variance `V`. An object shares the capture of what surrounds it with the chance `q`, and then the part `ν` of `V` is
@@ -1389,10 +1503,10 @@ nothing (`test_a_climb_that_stops_early_is_taken_up_again`,
 *What a long bait means.* Where exons are longer than a fragment, a longer bait at a higher level gives the same `1 +
 c·T`: with every second long exon tiled, a bait of 1 base at a level of 379 and one of 320 at 726 read the objects 0.03
 doublings apart, and lie 0.25 and 0.24 from the truth (`test_a_long_bait_and_a_short_one_read_the_same`). Where they are
-shorter the two part, and the counts decide. *The shares stop one object short.* `π` and `q` stay within `1/(n + 1)` of 0
-and 1, `n = Σ_o w_o` the library's objects: less than one of them cannot be told from none. Nearer the end the first
-object that differs is all but ruled out, its likelihood is a cliff, and a climb that steps there stops at the foot of it
-(`test_one_exon_that_contradicts_its_surroundings_does_not_stop_the_climb`).
+shorter the two part, and the counts decide. *The shares stop one object short.* `π` and `q` stay at least `1/(n + 1)`
+away from 0 and from 1, `n = Σ_o w_o` the library's objects: less than one of them cannot be told from none. Nearer the
+end the first object that differs is all but ruled out, its likelihood is a cliff, and a climb that steps there stops at
+the foot of it (`test_one_exon_that_contradicts_its_surroundings_does_not_stop_the_climb`).
 
 *The level's spread is at most 1.* The Gamma's density goes as `c^(1/V − 1)` toward zero: past `V = 1` it is infinite
 there, the likeliest captured level is none at all, and "captured" would describe the uncaptured. `V = 1` is the
@@ -1404,8 +1518,8 @@ by itself, at `T = 1`, and takes no part in the fit. How many of the exons are c
 being captured is not `π` but the run setting `calibration.intron_departure_prior`, 0.01. Read at `π`, a panel that probes
 every exon would call an intron with one stray fragment captured (`test_an_intron_is_not_captured_because_the_exons_are`).
 The `ε` a library's strands measure (§7.2) is not used, because it also rises where sparse introns are misread, which says
-nothing of probes. On the VCaP mixture it is 0.988, and at that chance 3,363 of the 10,965 objects off the exons of a
-simulated tiled panel would read captured, against none at 0.01.
+nothing of probes. At a chance near 1 a third of the objects off the exons of a simulated tiled panel would read captured,
+against none at 0.01.
 
 **The reading.** Given that `o` is captured, as what surrounds it is or by itself, its efficiency is the Gamma that the
 level's law and its own count leave,
@@ -1417,15 +1531,14 @@ p₂·Gamma₂`: exactly 1 where being captured is the less likely, never under 
 the bracket of the two Gammas' own quantiles. The median is the value that minimises the expected absolute error, which is
 the error Rigel is scored on.
 
-**Learned from what is sure, asked of what is booked.** The six numbers, a place's level, the odds between the two ways of
-being captured and the library weight come from the counts at what they are worth. Whether an object is captured at all is
-asked of the counts as booked, `e = 0`, because that is the count the EM's prior holds it to: an exon booked with ten gDNA
-fragments where the background expects one needs a length that explains ten. So with `p` read from the counts at their
-worth and `p°` from the counts as booked, the two ways are held at
+**How high from what is sure, whether from what is booked.** A place's level and the odds between the two ways of being
+captured come from the counts at what they are worth. Whether an object is captured at all is asked of the counts as
+booked, because that is the count the EM's prior holds it to: an exon booked with ten gDNA fragments where the background
+expects one needs a length that explains ten. So with `p` read from the counts at their worth and `p°` from the counts as
+booked, the two ways are held at
 
     p_j · (p°₁ + p°₂)/(p₁ + p₂)
 
-The booked counts say how likely the object is to be captured, and the counts at their worth say in which of the two ways.
 Asking which way of the booked counts too would leave the exons loudest with RNA to their own unsure count: in a tiled
 panel such an exon is booked a little off the level around it, passes for captured by itself, and reads up to twofold off.
 
@@ -1530,17 +1643,34 @@ Together with links between ends, and not between whole exons, this brings the r
 4,934,764 ± 1,282,718 fragments off the transcript error of 273,196,699, and gene error does not move beyond noise
 (−112,852 ± 306,373 of 32,460,620).
 
-*What such an object is read at.* Where its own count shows capture, so that the median above is over 1, `P_o` stands in
-the place of `p°₁ + p°₂`. Where only the others show it, the booked count is the solve's prior, and the object is read by
-the gDNA that its strands leave instead: the median, at the chance `P_o`, of the Gamma of
+*What such an object is read at.* `P_o` stands in the place of `p°₁ + p°₂` on every object that holds an exon base. An
+object whose strands tell gDNA from RNA is read by them in two steps, and so is any other that only its neighbours show to
+be captured (`native.PlaceEvidence.posterior_by_strands`).
 
-    shape m₁²/v₁ + E[G],     rate (m₁/v₁ + 1)·μ
+First the surroundings are taken anew. In the captured sum above the strands of each such object leave it `E[G]` fragments
+of gDNA, with a standard error `e` of the log. These stand in the place of its booked count and error, and `K`, `M0` and
+`MT` are summed from them as before: each object at its whole `E[G]`, and the sum scaled by `1/(1 + K E²)`, `E` the mean
+error of `K`'s fragments. So a loud exon, whose strands say little, also takes from the word of its quiet edges: 500
+fragments known to 1 beside 20 known to 0.05 are together worth about one.
 
-which is the Gamma of a captured place after a count of `E[G]`, the mean of `G` in the captured sum above. An exon whose
-strands say nothing reads the library's level, one with little RNA the few gDNA fragments that its strands show
-(`test_an_object_that_only_its_neighbours_show_is_read_by_the_gdna_its_strands_leave`). Which of the two rules an object
-is read by turns on its own count, so one more booked fragment can move it from the one to the other, and its reading up
-or down.
+Then the object's own strands are weighed against what the surroundings lead to expect. In either way `w` of being
+captured, as they are or by itself, its count follows a law of the mean `m_w` and the variance `v_w` of that mean, as
+above, and
+
+    p_w ∝ P(w | K)·Σ_G c(G)·NB(G; m_w, v_w),        Gamma_w:  shape m_w²/v_w + E_w[G],  rate (m_w/v_w + 1)·μ
+
+with `c(G)` the chance of its two columns if `G` of its fragments are gDNA, RNA of the other strand allowed for
+(`other_strand`, below), and `E_w[G]` the mean of `G` in that sum. The reading is the median at the chance `P_o`. An exon
+whose strands say nothing reads the level of its surroundings, one with little RNA the gDNA fragments that its strands
+show, and one that holds RNA of the other strand not the many fragments that the solve books for it
+(`test_the_posterior_by_strands_is_its_definition`, `test_a_captured_library_full_of_the_other_strands_rna_is_read`,
+`test_a_loud_exons_misread_rna_is_not_taken_for_an_amplified_segment`). Where the annotation admits RNA of both strands,
+and in a library without strands, an object that its own count shows is read by that count.
+
+*What it cannot see.* The sums `E[G]` are taken against the range of the library's levels. An exon that holds ten times
+the gDNA of a captured place, as on an amplified segment, is likelier to hold RNA of the other strand, by that range
+alone, and so is each of its neighbours. Summed they say the library's level, though together their quiet edges rule it
+out. Weighing each neighbour's word at every level, and not its one number, would hear that.
 
 *Where the probe lies in a long exon is not known.* A probe over one end of an exon of a thousand bases leaves most of it
 uncaptured, and an untranslated tail is often left out of a panel. Such an exon, too loud to show its own gDNA, is read at
@@ -1585,8 +1715,8 @@ the law above and 0.65 by a flat `f`, which leaves a weight of 0.10 where this l
 
 *Given that it speaks.* The other column is where gDNA can be told from an object's own RNA, so gDNA is booked on it
 mostly because a fragment lies there. Each law is therefore taken given `a < n`, and an object with a single fragment says
-nothing, as it must. In the captured VCaP library 63 % of the exons and edges asked hold three fragments or fewer. Taken
-without the condition a third of them would hold the other strand's RNA, and with it 2 % do. An object with nothing on the
+nothing, as it must. Many of the exons and edges asked hold three fragments or fewer. Taken without the condition most of
+those would hold the other strand's RNA (`test_gdna_is_not_the_other_strands_rna`). An object with nothing on the
 other column is asked too, where what surrounds it looks captured. It has nothing to say and takes the set's share.
 
 *The share.* `ε̂` is the share of the exonic objects that hold such RNA. It maximises
@@ -1595,62 +1725,23 @@ other column is asked too, where what surrounds it looks captured. It has nothin
 
 concave in `ε`: an object counts as far as it is read as captured and its gDNA shows at all, and one object sure to hold
 the RNA and one sure not to are counted besides (Laplace's rule). Without those two, a set in which few speak runs to 0 or
-to 1 by chance. Panels of two, three and five genes were each drawn 40 times with one gDNA fragment to an exon and none of
-this RNA. So 4, 6 and 2 of the draws lost more than half of their weight, and with the two none does
-(`test_chance_takes_no_small_panels_reading`).
+to 1 by chance (`test_a_set_that_says_little_stands_at_even_odds`).
 
-*The vote.* An object's word that gDNA shows there is taken by the odds that it does, at most 1,
+*What it does.* `ε̂` enters the word of every object whose strands tell gDNA from RNA. Its two columns are then as likely,
+if `G` of its fragments are gDNA, as
 
-    u_o = min(1, (1 − ε̂)/(ε̂ e^{d_o}))
+    (1 − ε̂)·c(G) + ε̂·c*(G),        c*(G) = Σ_x Bin(x; G, ½) / (n − G + 1)
 
-and `(1 − ε̂)/ε̂`, at most 1, where `d = 0`: both strands annotated or neither, nothing on the other column, one fragment,
-or `κ = ½`. So gDNA that is at least as likely as not speaks in full, as a reading that at least half of the RNA bears out
-stands in full (§11), and below that the word fades. It must not end at a line. Most of the RNA lies on objects whose
-strands say nothing, and these share one chance. Read as uncaptured from a chance of one half up, all of them left at
-once: with one probe a gene, 1 % gDNA and K562's RNA of this kind, `ε̂` is 0.68, the weight fell from 1 to 0.02 and gene
-error rose from 325,940 fragments to 767,714. By the odds it is 0.99 and 333,492, all three before exons were decided
-together (`test_a_captured_library_full_of_the_other_strands_rna_is_read`).
+`c*` is the chance where RNA of both strands lies beside the gDNA, any split of it as likely as another. So the word
+allows for that RNA in everything it is asked: the level an exon is read at, what it says for its capture to its
+neighbours, and whether the library was captured (§11). The more of the library's exons hold such RNA, the less any exon's
+other column says for gDNA, and the more its own column must bear it out.
 
-*What it changes.* Who testifies for the library, and nothing else. In the library's weight and its saturated level `a_o`
-becomes `u_o a_o`, a spliced fragment lies at the boundary where that is the higher, and what is taken off, `(1 − u_o)
-a_o`, is left out of the rest as well. The strands say that an exon holds the other strand's RNA, not that no probe
-captured it. Counted against capture, it lowers a captured library's weight the more, the more of this RNA there is: with
-one probe a gene and twice K562's, 0.20 instead of 0.52.
+Calibration's booking stays: it books that RNA as gDNA, and the EM must find room for it where it lies. Nothing is handed
+back to the solve, and no such object is kept from teaching the six numbers.
 
-An object's own reading stays. Calibration books that RNA as gDNA, and the EM must find room for it where it lies. Set
-back to 1 as well, an exon in a captured library handed what was booked on it to its whole locus: beside a ribosomal
-family of two million fragments that no model covers, gene error went from 17,462 to 38,592. Nothing is handed back to the
-solve, and no such object is kept from teaching the six numbers.
-
-*What it does*, on libraries of 10 million fragments with K562's RNA of this kind laid into them, evenly over the exons.
-The weight without the check, with it, and the error in fragments with it and without:
-
-| library | weight | gene error | transcript error |
-|---|---:|---:|---:|
-| uncaptured, 0.1 % gDNA | 0.087 → 0.042 | 33,658 → 21,494 | 418,685 → 237,509 |
-| uncaptured, 1 % | 0.039 → 0.014 | 13,913 → 12,178 | 173,159 → 141,466 |
-| every exon tiled, 0.1 % | 0.662 → 0.341 | 123,971 → 142,637 | 1,226,741 → 896,037 |
-| every exon tiled, 1 % | 1.000 → 1.000 | 61,564 → 61,599 | 729,435 → 728,524 |
-| one probe a gene, 1 % | 1.000 → 0.989 | 366,588 → 374,493 | 2,780,981 → 2,828,850 |
-| one probe a gene, 1 %, twice the RNA | 1.000 → 0.517 | 490,337 → 648,137 | 2,954,713 → 4,705,613 |
-
-Over 307 libraries made to break it, panels of one gene to 1,500 and none at all, it costs nothing where there is no
-such RNA: on 72 captured libraries without it gene error moves by 72 fragments, transcript error by 285 and no weight by
-more than 0.007. On 114 captured ones that hold it as K562 does gene error goes from 5,845,481 to 5,915,130 and
-transcript error from 58,404,681 to 58,567,256, and on 87 with two to 16 times as much from 2,890,720 to 3,054,742 and
-from 34,867,727 to 31,350,722. On the 34 uncaptured ones transcript error falls from 2,790,078 to 2,326,063. A captured
-library can lose its reading by it: 6 of the 109 read at a weight of 0.05 or more lose over half of it at K562's level,
-and 27 of the 86 above it.
-
-*What it leaves.* An object rich in RNA of its own says nothing, however much lies across. So a deep library of total RNA
-keeps a trace of the false weight, 0.02 on K562 at 81 million pairs, from 0.10. And at 0.1 % gDNA, where this RNA
-outweighs the gDNA on the captured exons, it also moves the six numbers. In the evenly tiled panel the fit then finds a
-quarter of the places captured at 11,800×, where it finds all of them at 130× without that RNA. An exon on which no gDNA
-fragment happened to fall, nor on the exons beside it, reads 1 while others read thousands, and isoforms are told apart by
-that accident. Transcript error is then 1.38 million fragments of 10 million, against 0.80 million where no capture is
-read, though gene error is below it, 157,584 against 211,352. Weighing each count by `u_o` in the fit and in its own
-reading too was tried before exons were decided together, and took 272,150 off 2,921,499, because the strands speak on 218
-of the 1,731 exons and edges that hold the RNA.
+*What it leaves.* An object rich in RNA of its own says nothing, however much lies across. At 0.1 % gDNA, where this RNA
+outweighs the gDNA on the captured exons, it also moves the six numbers.
 
 **What the numbers mean.** `b` is what a fragment must hold for full capture in this model. It is not a probe's length:
 stranded libraries simulated with the same 120-base probes fit it anywhere from 1 to 250, because it also absorbs how
@@ -1661,10 +1752,10 @@ exons.
 
 ## 12. The flux price's witness — the column count on the protocol's share of the opportunity
 
-`transfer_kernel.h`'s `rna_lane`, `lane_receive`. A certified flux at an exon's junction — count `c_J` at route rate
-`r_J`, in whole-strand units since `sj_count` and `route_rate` are keyed by the junction's strand — is priced by
-`step_price` (§3.5h) against the exon's witness: the unspliced count on the column strand `s`'s RNA reads on. Under
-read rate `κ_read = max(κ, 1−κ)`,
+`transfer_kernel.h`'s `OwnRows::make_flux`, `lane_receive`. A certified flux at an exon's junction — count `c_J` at route
+rate `r_J`, in whole-strand units since `sj_count` and `route_rate` are keyed by the junction's strand — is priced by
+`step_price` (§3.5h) against the exon's witness: the unspliced count on the column strand `s`'s RNA reads on. Under read
+rate `κ_read = max(κ, 1−κ)`,
 
     E[c_s] = κ_read R_s + (1 − κ_read) R_o + g/2
 
@@ -1695,8 +1786,9 @@ is blinded, all four sign quadrants of the split witnesses `(n_s, n_x)` are pric
 dark-to-dark pairs `n_s ≤ 0, n_x ≤ 0` at Poisson counting variance alone.
 
 *What crosses* (`own_level_crosses`). A level crosses as its non-decreasing `lower_side`. One that rests on a coin-flip
-excess of counts dips as a real one does, and at an AMBIG recipient the dip would exclude `ψ`'s pure-RNA tilt atom (§9f).
-So a node sends its own level only where one of its sources speaks for RNA of its strand:
+excess of counts dips as a real one does, and at an AMBIG recipient the dip would speak against every split with little of
+that strand's RNA, pure gDNA first (§9f). So a node sends its own level only where one of its sources speaks for RNA of
+its strand:
 - a junction's flux (`flux_index ≥ 0`);
 - its strand split, `log BF_10(c_s, c_o) > 0`;
 - its intron abundance row, `Uniform(0, 1)` on `f_g` against `f_g = 1` (`intron_bf_favors`, below).
