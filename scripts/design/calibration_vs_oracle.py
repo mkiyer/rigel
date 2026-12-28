@@ -135,7 +135,7 @@ _CHANCE_SEED = 0
 def chance_floor(true_gdna: np.ndarray, total: np.ndarray, seed: int = _CHANCE_SEED) -> float:
     """Σ over objects of E|X − E X|, X an object's gDNA count drawn by chance from its true shares.
 
-    ``true_gdna`` and ``total`` are [objects, cells] counts: the cells are what calibration tells apart within an
+    ``true_gdna`` and ``total`` are [objects, cells] counts: the cells are what calibration distinguishes within an
     object (its genome strands, among unspliced fragments). Each cell's gDNA count is drawn ~ Binomial(n, g / n), the
     cells independently, and the object's error is its cells' summed deviation, so a strand that is all gDNA beside
     one that is all RNA carries no chance at all.
@@ -164,7 +164,7 @@ def score_axis_row(p_arm, o_arm, axis: str, cells: tuple[np.ndarray, np.ndarray]
 
     gp, go, rp, ro = arr(p_arm, "gdna"), arr(o_arm, "gdna"), arr(p_arm, "rna"), arr(o_arm, "rna")
     row = dataclasses.asdict(OA.score_axis(gp, rp, go, ro))
-    # the full distribution; objects with no mass have no answer and are excluded
+    # the full distribution; objects with no mass have no estimate and are excluded
     live = go + ro > 0.0
     row["hist"] = signed_histogram(gp[live] - go[live])
     # Δ_RNA ≡ −Δ_gDNA per object, since both arms carry the same per-object total; recorded as a gate
@@ -377,10 +377,10 @@ def _print_gates(rows: list[dict]) -> None:
 
 
 def _print_pool_ledger(rows: list[dict], selections) -> None:
-    """⓪: what went in and what calibration says, in fragments."""
+    """⓪: what went in and what calibration returns, in fragments."""
     print()
-    print("  ⓪ ⭐⭐⭐ THE POOL LEDGER — FRAGMENT COUNTS, not ratios. What went in, and what calibration says.")
-    print("     ⛔ THREE pools on the truth side, TWO on the answer side: `calibrate` splits gDNA from RNA")
+    print("  ⓪ ⭐⭐⭐ THE POOL LEDGER — FRAGMENT COUNTS, not ratios. What went in, and what calibration returns.")
+    print("     ⛔ THREE pools on the truth side, TWO on the estimate side: `calibrate` splits gDNA from RNA")
     print("        and CANNOT split mature from nascent — that is the EM's job (`quant_accuracy.py`).")
     print(f"    {'condition / stratum':<44} {'true gDNA':>12} {'true annotated RNA':>12} {'true nascent RNA':>10} "
           f"{'P gDNA':>13} {'P RNA':>13} {'ΔgDNA vs O':>13} {'P/O gDNA':>9}")
@@ -649,7 +649,7 @@ def _check_override_gate(cal, check) -> None:
 
 
 def _check_aggregate(check) -> None:
-    """The aggregate is a ratio of sums, not a mean of ratios; two scores of very different mass tell them apart."""
+    """The aggregate is a ratio of sums, not a mean of ratios; two scores of very different mass distinguish them."""
     a = {"n_scored": 1, "mass": 1.0, "net_err": 0.0, "abs_err": 1.0,
          "over_call": 0.0, "under_call": 0.0, "mwae": 1.0}
     b = {"n_scored": 1, "mass": 999.0, "net_err": 0.0, "abs_err": 0.0,

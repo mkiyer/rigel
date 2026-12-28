@@ -32,8 +32,8 @@ The facts that shape the solve:
 gDNA plus RNA unspliced there, disjoint from the spliced channel. The solver is native (``native/psi_kernel.h``,
 within ``native.solve_blocks``), one slot at a time on its own cube: a single-strand slot is the one-column case, and a
 both-strand slot marginalises the tilt over its θ nodes and the two atoms. Structurally RNA-free slots never reach
-it. The read-out lays a mesh that starts at the λ lattice and is halved where the posterior's mass lies, and takes the
-no-RNA odds from that mesh's integral. Transferred evidence keeps the lattice.
+it. The read-out lays a mesh that starts at the λ lattice and is halved wherever it would misread the posterior, and takes
+the no-RNA odds from that mesh's integral. Transferred evidence keeps the lattice.
 
 Gate: ``tests/calibration/test_vertex_reference.py``.
 """
@@ -62,7 +62,7 @@ def block_rows(cells_per_row: int, itemsize: int) -> int:
 
 
 # The window L bounds f_g to [σ(−L), σ(L)], [4.5e-5, 1−4.5e-5] at L = 10: the widest f_g the grid can represent.
-# Without a fitted prior ψ is proper (both arms carry JEFFREYS_REF) and the answer does not depend on L; an improper ψ
+# Without a fitted prior ψ is proper (both arms carry JEFFREYS_REF) and the result does not depend on L; an improper ψ
 # would let L set the prior strength. With a fitted landscape the low end can bind: ψ reads the curve at
 # log rho = log f_c + log M − log E, and on a gDNA-poor library σ(−L) can sit above the density the prior points at.
 # `landscape.required_logodds_window` derives the window that demand needs.

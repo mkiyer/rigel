@@ -39,7 +39,7 @@ def test_equal_scores_distinct_lengths_and_no_competition_are_sharp():
 
 
 def test_exclusive_rows_and_direct_counts_cannot_be_discarded():
-    # A appears once alone. B has two direct votes and a shared row.
+    # A appears once alone. B has two direct counts and a shared row.
     e = observations([(0, -math.inf), (-3, -3)], direct=(0, 2))
     assert e.first.exclusive == 1 and e.second.exclusive == 2
     assert math.isinf(e.first.cost(1)) and math.isinf(e.second.cost(1))

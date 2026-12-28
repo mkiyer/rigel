@@ -46,6 +46,7 @@ SUMMARY_KEYS: dict[str, tuple[str, ...]] = {
         "fraction_rna_sense",
         "n_regions",
     ),
+    "calibration.capture_response": ("chance",),
     "fragment_length.*": (
         "n_observations",
         "mean",

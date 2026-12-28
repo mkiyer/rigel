@@ -35,6 +35,7 @@ from .config import (
 from .estimator import AbundanceEstimator, TranscriptGeometry
 from .frag_length_model import FragmentLengthModel
 from .index import TranscriptIndex
+from .locus_partition import winning_hits
 from .native import EM_WINNER_GDNA, EM_WINNER_INTERGENIC
 from .native import BamScanner as _NativeBamScanner
 from .native import RecordError
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
 
     from .annotate import AnnotationTable
     from .calibration import CalibrationResult
+    from .calibration.capture_eff_length import CaptureResponse
     from .calibration.fl import FLModels
     from .calibration.region_arrays import RegionArrays
     from .calibration.shared_length_law import LengthTables
@@ -83,6 +85,9 @@ class PipelineResult:
     # The level a junction's capture price is capped at: calibration's saturated level, raised as
     # far as RNA's own spliced fragments support (`calibration.capture_eff_length.fit_junction_cap`).
     junction_cap: float
+    # Whether the library was captured and how its RNA was, by the RNA that follows gDNA's readings or does not
+    # (`calibration.capture_eff_length.fit_capture_response`). `calibration` holds gDNA's to that chance.
+    capture_response: CaptureResponse
     # Per-region genome-wide gDNA track (ref/start/end + gDNA mass/density/frac),
     # built from the calibration result; feeds the report's genome track + bedGraph.
     calibration_track: pd.DataFrame
@@ -97,7 +102,7 @@ def _log_sj_tags(stats: PipelineStats, scan: BamScanConfig) -> None:
 
     logger.info(
         "[SCAN] splice-junction strand tag %s: %d spliced records, %d with a strand (%.2f %%), %d without one "
-        "(%.2f %%), %d whose XS and ts disagree, read as ambiguous (%.2f %%); %d unreadable tag values",
+        "(%.2f %%), %d whose XS and ts disagree, their alignments dropped (%.2f %%); %d unreadable tag values",
         scan.sj_tag_spec,
         spliced,
         stats.n_sj_tag_tagged,
@@ -124,7 +129,7 @@ def _log_sj_tags(stats: PipelineStats, scan: BamScanConfig) -> None:
 
 
 def _log_record_tags(stats: PipelineStats) -> None:
-    """Say what NM and NH were on the library's records, and warn of an NM that is absent, unreadable or disputed.
+    """Log what NM and NH were on the library's records, and warn of an NM that is absent, unreadable or conflicting.
 
     A record without NM has unknown mismatches: its bases stay out of the library's mismatch rate, and on a
     multimapper's hit it reads as 0 edits, so it can outscore an alignment whose mismatches are known. With no record
@@ -132,7 +137,7 @@ def _log_record_tags(stats: PipelineStats) -> None:
     marks its other alignments secondary instead.
     """
     logger.info(
-        "[SCAN] record tags: NM absent on %d records, unreadable on %d, disputed by %d alignments; NH absent on %d "
+        "[SCAN] record tags: NM absent on %d records, unreadable on %d, conflicting on %d alignments; NH absent on %d "
         "records, unreadable on %d",
         stats.n_nm_tag_missing,
         stats.n_nm_tag_invalid,
@@ -171,7 +176,7 @@ def _log_record_tags(stats: PipelineStats) -> None:
 
 
 def _log_hit_verdicts(stats: PipelineStats) -> None:
-    """Say how many pairings of an R1 alignment with an R2 alignment were tried and dropped, and why, and how many
+    """Log how many pairings of an R1 alignment with an R2 alignment were tried and dropped, and why, and how many
     templates that left with no usable hit."""
     rejected = {
         "one mate only": stats.n_hits_rejected_missing_mate,
@@ -180,7 +185,7 @@ def _log_hit_verdicts(stats: PipelineStats) -> None:
         "facing outward": stats.n_hits_rejected_outward,
         "too long on every path": stats.n_hits_rejected_length,
         "over 65,535 aligned bases, NM edits or clipped bases": stats.n_hits_rejected_oversized,
-        "junctions that contradict": stats.n_hits_rejected_contradictory,
+        "mates that contradict each other": stats.n_hits_rejected_contradictory,
         "a novel junction": stats.n_hits_rejected_novel_junction,
         "junctions no one transcript over both mates holds": stats.n_hits_rejected_unsupported,
         "off the index": stats.n_hits_rejected_off_index,
@@ -278,9 +283,8 @@ def _apply_scan_stats(stats: PipelineStats, stats_dict: dict) -> None:
 
 
 def warn_if_calibration_strand_unidentifiable(strand_models: StrandModels) -> None:
-    """Warn when calibration's strand decision (`strand_balance.strand_is_live` on the sense fraction
-    `strand_balance.fit_strand_balance` fits) reads the library as unstranded. Silent with no spliced observation,
-    which is warned about where it is counted."""
+    """Warn when the strands are uninformative to calibration (`strand_balance.StrandBalance.live`). No warning is given without
+    a spliced observation, which is warned about where it is counted."""
     from .calibration.strand_balance import fit_strand_balance
 
     balance = fit_strand_balance(strand_models)
@@ -355,8 +359,8 @@ def _check_bam_header(bam_path: str, index: TranscriptIndex) -> None:
     beyond = [name for name in bam_refs if name not in index.ref_lengths]
     if beyond:
         logger.warning(
-            "%s of the BAM's %s references are not in the index (%s); the reads aligned there are withheld, "
-            "counted in no pool (read_pairs.withheld.off_index).",
+            "%s of the BAM's %s references are not in the index (%s); an alignment there is dropped, and a read pair with "
+            "no other is withheld and counted in no pool (read_pairs.withheld.off_index).",
             f"{len(beyond):,}",
             f"{len(bam_refs):,}",
             some(beyond),
@@ -405,13 +409,13 @@ def scan_and_buffer(
 
 def _warn_lacking_mates(stats: PipelineStats) -> None:
     """Warn, with the count, of read pairs lacking a mate their own records call mapped. Their mates sit elsewhere in
-    the BAM, which then is not grouped by read name (sorted by coordinate, its header not saying so), or were
+    the BAM, which then is not grouped by read name (sorted by coordinate, its header not stating so), or were
     removed record by record; each such read pair is read without its mate."""
     if stats.n_read_pairs_lacking_mate:
         logger.warning(
             "%s of %s read pairs lack a mate their records call mapped (FLAG 0x8 unset): the mates are elsewhere in "
             "the BAM or were removed, and each such pair is read without its mate. A BAM sorted by coordinate whose "
-            "header does not say so reads this way; sort it by read name (samtools sort -n) or collate it "
+            "header does not state so reads this way; sort it by read name (samtools sort -n) or collate it "
             "(samtools collate).",
             f"{stats.n_read_pairs_lacking_mate:,}",
             f"{stats.n_read_pairs:,}",
@@ -521,7 +525,7 @@ def _strand_models(strand_observations: dict, stats: PipelineStats) -> StrandMod
     """The strand models, built once; the spliced 2×2 is the marginal of the per-sj strand table. One strand-qualified
     fragment credits one sj, so the 2×2 is exactly the table's marginal and both halves of the RNA strand
     Beta-Binomial are fitted on one population. The C++ counts the fragments independently of the table, so this is a
-    real cross-check. Warns of thin evidence, except where no fragment was placed and the scan has said so."""
+    real cross-check. Warns of too few observations, except where no fragment was placed and the scan has reported it."""
     strand_models = StrandModels.from_scan(strand_observations)
     n_credited = strand_models.sj_table.n_observations
     if n_credited != stats.n_strand_trained:
@@ -539,26 +543,24 @@ def library_fl_models(payload, index: TranscriptIndex, regions: "RegionArrays") 
     """The fragment-length models from one payload, exactly as production builds them.
 
     All three histograms come from the payload, so there is one definition of length; a fragment enters a pool
-    only when exactly one hypothesis survived. The RNA pool is read at its own sj opportunity (using an annotated sj
-    is a length-dependent selection), and the gDNA pools, none of them pure, are deconvolved by the two-pool
-    contrast over the partition the scanner deposits into (`calibration.fl`). Every gDNA opportunity is read over
-    the index's observable genome (`gdna_opportunity.observable_gdna_opportunity`). RNA's law is its own counts';
-    gDNA's is empirical-Bayes shrunk toward the all-fragment anchor.
+    only when exactly one hypothesis survived. RNA's law is read from the fragments spliced across an annotated sj and
+    gDNA's from those that lie wholly between genes, each at the chance that its pool holds a fragment of that length
+    (`calibration.fl`): over the annotated transcripts, and over the index's observable genome
+    (`gdna_opportunity.intergenic_probability`).
 
     The one home for this call: the second pass scores on pass one's payload and calibration fits on the drained
     one, and an instrument must read the same models. ``regions`` is the index's region frame
     (``RegionArrays.from_index``), which a run builds once.
     """
     from .calibration.fl import build_fl_models
-    from .calibration.gdna_opportunity import observable_gdna_opportunity
+    from .calibration.gdna_opportunity import intergenic_probability
     from .calibration.sj_opportunity import crossing_probability_from_index
 
     max_length = int(payload.max_length)
     return build_fl_models(
         payload,
         sj_opportunity=crossing_probability_from_index(index, max_length),
-        gdna_opportunity=observable_gdna_opportunity(regions, max_length),
-        regions=regions,
+        gdna_opportunity=intergenic_probability(regions, max_length),
     )
 
 
@@ -566,7 +568,8 @@ def length_tables(
     fl_models: "FLModels", calibration: "CalibrationResult", region_arrays: "RegionArrays"
 ) -> "LengthTables":
     """The EM's two length tables, exactly as production decides them: the two measured laws and their sampling
-    variances, against RNA's captured fraction under calibration's capture efficiencies
+    variances, against RNA's captured fraction. ``calibration`` holds the efficiencies RNA is captured with
+    (`calibration.capture_eff_length.captured_as_rna`)
     (`calibration.shared_length_law`, `calibration.capture_eff_length.rna_captured_fraction`). The scorer and RNA's
     normaliser read the result, and so must any instrument that stands in for either."""
     from .calibration.capture_eff_length import rna_captured_fraction
@@ -578,7 +581,7 @@ def length_tables(
         fl_models.rna_pmf_var,
         fl_models.gdna_pmf_var,
         rna_captured_fraction(calibration, region_arrays),
-        rna_measured=fl_models.n_rna > 0.0,
+        measured=fl_models.n_rna > 0.0 and fl_models.n_gdna > 0.0,
     )
 
 
@@ -614,7 +617,7 @@ def drain_side_buffer(
 
     held = payload.deferred.n_fragments
     if held == 0:
-        # Not an error and not a no-op to hide: a library with no annotated intron in any mate gap is a
+        # Not an error, and logged: a library with no annotated intron in any mate gap is a
         # real state. Left undrained, so `payload.drain is None` continues to mean "pass one only".
         logger.info("[SP2] nothing held; the side buffer is empty and the drain is skipped")
         return payload
@@ -728,8 +731,8 @@ def transcript_geometry(
     tens of millions of rows on a whole genome, built and read a block of transcripts at a time, and is dropped on
     return, before a fragment is scored.
 
-    The cap is the saturated level calibration publishes, raised as far as RNA's spliced fragments support
-    (``fit_junction_cap``). ``effective_lengths_em`` are capture-contracted by the rule the gDNA component's length
+    ``calibration`` holds the efficiencies RNA is captured with (``capture_eff_length.captured_as_rna``). The cap is its
+    saturated level, raised as far as RNA's spliced fragments support (``fit_junction_cap``). ``effective_lengths_em`` are capture-contracted by the rule the gDNA component's length
     takes too (each transcript's share of every region, boundary and junction its fragments deposit on, at that
     object's capture efficiency, a junction's capped at the cap), so every component competes on one footing under
     capture. ``effective_lengths``, TPM's, stay the full FL-marginal length over the observable starts. Where every
@@ -774,6 +777,7 @@ def score_fragments(
     log_every: int,
     annotations,
     place_efficiencies,
+    gdna_weights,
     *,
     controls: RNAOnlyControls | None = None,
 ) -> "ScoredFragments":
@@ -799,6 +803,7 @@ def score_fragments(
         index,
         annotations=annotations,
         place_efficiencies=place_efficiencies,
+        gdna_weights=gdna_weights,
     )
     # routing consumes the buffer; the router and the scorer go with this frame
     return router.route(
@@ -869,6 +874,7 @@ def populate_em_annotations(
         frag_classes=frag_class.view(np.int8),
         n_candidates=n_cand,
         locus_ids=locus_ids,
+        hits=winning_hits(batch_parts, best_tid),
     )
 
 
@@ -880,7 +886,7 @@ def em_pseudocounts(
     The odds are calibration's gDNA share of the locus. The EM's theta is each component's share of every fragment
     in the locus (the E-step's units and the deterministic spliced fragments, which skip the E-step but enter every
     M-step), and the grouped prior update is exact EM for ``P_g log theta_g + P_R log(1 − theta_g)``, which leaves
-    the EM's own answer in place iff ``P_g : P_R = G : (N − G)``. ``gdna_count`` and ``fragment_count`` are
+    the EM's own estimate in place iff ``P_g : P_R = G : (N − G)``. ``gdna_count`` and ``fragment_count`` are
     calibration's two counts of the locus (``LocusPriors``): its gDNA fragments, and every fragment it deposited on
     the same objects. Both hold a multimapper once, where the second pass drew it, so the share is read over one set
     of fragments and applied to the whole locus; a fragment calibration never saw carries the locus's share, not RNA.
@@ -1031,6 +1037,7 @@ def quant_from_buffer(
     region_arrays: "RegionArrays",
     stats: PipelineStats,
     calibration: "CalibrationResult",
+    rna_calibration: "CalibrationResult",
     junction_cap: float,
     geometry: TranscriptGeometry,
     *,
@@ -1046,14 +1053,15 @@ def quant_from_buffer(
 
     Scores the buffer with the EM's two length tables (:func:`length_tables`), prices every junction under one cap
     (``junction_cap``, :func:`transcript_geometry`) in a multimapper's place weights as the transcripts' lengths
-    (``geometry``) were priced, builds connected-component loci, turns the per-region ``CalibrationResult``
+    (``geometry``) were priced, by the efficiencies RNA is captured with (``rna_calibration``). gDNA's term takes what
+    capture gives gDNA at each place over RNA (``GdnaPlaceWeights``). Builds connected-component loci, turns the per-region ``CalibrationResult``
     into each locus's gDNA count, fragment count and gDNA length (``assemble_priors``), partitions
     the global CSR, and runs the per-locus EM, whose pseudocounts read the gDNA count
     against the fragment count (``em_pseudocounts``). Returns the populated
     ``AbundanceEstimator``.
     """
     from . import locus_partition as _lp
-    from .calibration.capture_eff_length import place_efficiencies
+    from .calibration.capture_eff_length import GdnaPlaceWeights, place_efficiencies
     from .calibration.priors import assemble_priors, intergenic_gdna_rate
     from .locus import build_multi_loci
 
@@ -1080,7 +1088,12 @@ def quant_from_buffer(
         log_every,
         annotations,
         # each multimapper's place weighs its candidates by its capture, a junction's at the lengths' own cap
-        place_efficiencies(calibration, region_arrays, index, junction_cap, junctions=junctions),
+        place_efficiencies(
+            rna_calibration, region_arrays, index, junction_cap, junctions=junctions
+        ),
+        None
+        if rna_calibration is calibration
+        else GdnaPlaceWeights(calibration, rna_calibration, region_arrays, index),
         controls=controls,
     )
 
@@ -1126,27 +1139,27 @@ def quant_from_buffer(
 def warn_of_missing_rrna(index: TranscriptIndex) -> None:
     """Warn where the index was built over copies of the ribosomal repeat that have no gene
     (:attr:`~rigel.config.IndexConfig.allow_missing_rrna`) or only some of the genes that matter to a total RNA library,
-    or before an index said whether there are any."""
+    or before an index recorded whether there are any."""
     from .rrna import counted, shortfall
 
     record = (index.manifest or {}).get("ribosomal")
     if record is None:
         logger.warning(
-            "The index does not say whether its annotation holds the genes of the ribosomal RNA repeat, because an "
+            "The index does not state whether its annotation holds the genes of the ribosomal RNA repeat, because an "
             "earlier version built it. Most annotations lack them, and ribosomal RNA is then counted as gDNA. Rebuild the "
             "index with this version's 'rigel index', which checks."
         )
         return
     if missing := record["unmodelled"]:
         logger.warning(
-            "The index has no gene for the RNA of %s of the ribosomal repeat in its genome (%s). If this library holds "
+            "The index lacks genes for the RNA of %s of the ribosomal repeat in its genome (%s). If this library holds "
             "ribosomal RNA, much of it is counted below as gDNA and as nascent RNA. 'rigel rrna' adds the genes to the "
             "annotation.",
             counted(len(missing), "copy", "copies"),
             CONSTANTS.qc.examples(missing, sep="; "),
         )
-    if said := shortfall(record):
-        logger.warning(said)
+    if message := shortfall(record):
+        logger.warning(message)
 
 
 def run_pipeline(
@@ -1177,6 +1190,11 @@ def run_pipeline(
     -------
     PipelineResult
     """
+    from .calibration.capture_eff_length import (
+        captured_as_gdna,
+        captured_as_rna,
+        fit_capture_response,
+    )
     from .calibration.region_arrays import RegionArrays
     from .calibration.splice_graph import ScanGraph, build_sj_geometry_arrays
 
@@ -1224,21 +1242,34 @@ def run_pipeline(
             junctions=junctions,
         )
         del calibration_payload
+        # The capture readings are gDNA's own. RNA's spliced fragments show whether they are capture, and how far RNA
+        # follows them
+        response = fit_capture_response(
+            calibration,
+            index,
+            region_arrays,
+            fl_models.rna_pmf,
+            config.calibration.n_threads,
+            junctions=junctions,
+        )
+        _log_capture_response(calibration, response)
+        calibration = captured_as_gdna(calibration, response)
+        rna_calibration = captured_as_rna(calibration, response)
         # The EM's two length tables: one shared law unless the data show a difference capture cannot make
-        tables = length_tables(fl_models, calibration, region_arrays)
+        tables = length_tables(fl_models, rna_calibration, region_arrays)
         _log_length_tables(tables)
         # The cap on a junction's capture price (the saturated level, raised as far as RNA's spliced fragments
         # support) and the transcripts' lengths priced under it
         junction_cap, geometry = transcript_geometry(
             index,
             length_models(tables)[0],
-            calibration,
+            rna_calibration,
             region_arrays,
             tables,
             n_threads=config.calibration.n_threads,
             junctions=junctions,
         )
-        _log_junction_cap(calibration.gdna_capture_saturation, junction_cap)
+        _log_junction_cap(rna_calibration.gdna_capture_saturation, junction_cap)
         annotations = None if config.annotated_bam_path is None else _annotation_table(buffer)
         estimator = quant_from_buffer(
             buffer,
@@ -1248,6 +1279,7 @@ def run_pipeline(
             region_arrays,
             stats,
             calibration,
+            rna_calibration,
             junction_cap,
             geometry,
             em_config=config.em,
@@ -1273,6 +1305,7 @@ def run_pipeline(
         fl_models=fl_models,
         length_tables=tables,
         junction_cap=junction_cap,
+        capture_response=response,
         calibration_track=calibration_track,
     )
     if before_annotated_bam is not None:
@@ -1381,8 +1414,42 @@ def _log_length_tables(tables: "LengthTables") -> None:
     )
 
 
+def _log_capture_response(calibration: "CalibrationResult", response: "CaptureResponse") -> None:
+    """Log the chance that the library was captured, what shows it, and how its RNA was."""
+    if calibration.gdna_capture_weight == 0.0:
+        return
+    logger.info(
+        "capture: the chance that the library was captured is %.4g, by the boundaries of its exons (raised at a chance of "
+        "%.4g) and the RNA at %d pairs of neighbouring junctions with exactly the same transcripts (%.1f nats, evidence "
+        "for capture counting %.3g; unevenness %.3f, drift %.3f a kilobase). gDNA's saturated enrichment is %.4g×",
+        response.chance,
+        calibration.boundaries_raised,
+        response.pairs,
+        response.evidence,
+        calibration.readings_trusted,
+        response.unevenness,
+        response.drift,
+        calibration.gdna_capture_saturation**response.chance,
+    )
+    logger.info(
+        "capture: RNA was captured as gDNA was at %.4g of the sets of transcripts, following %.3f ± %.3f of the differences "
+        "among captured places, and otherwise has %.3f of every log efficiency",
+        response.alike,
+        response.followed,
+        response.error,
+        response.part,
+    )
+    if response.unstranded:
+        logger.warning(
+            "This library looks captured, and only %.1f %% of its fragments keep their strand. If it was captured, the split "
+            "between gDNA and RNA may be far off in either direction: Rigel does not support captured libraries without "
+            "strands. If it was not, a capture correction is applied that it does not need",
+            100.0 * max(calibration.rna_sense_frac, 1.0 - calibration.rna_sense_frac),
+        )
+
+
 def _log_junction_cap(saturation: float, junction_cap: float) -> None:
-    """Say where the junction cap sits, and whether RNA's spliced fragments raised it."""
+    """Log where the junction cap sits, and whether RNA's spliced fragments raised it."""
     if junction_cap == saturation:
         logger.info(
             "junction cap: the saturated level, %.4g× the uncaptured baseline "
@@ -1399,12 +1466,8 @@ def _log_junction_cap(saturation: float, junction_cap: float) -> None:
 
 
 def _annotation_table(buffer: FragmentBuffer) -> "AnnotationTable":
-    """The empty per-fragment table the annotated-BAM pass reads, sized to the buffered fragments."""
+    """The empty per-fragment table the annotated-BAM pass reads, with room for a row a buffered hit. A fragment takes
+    one at most, from routing or from the EM, so its rows always fit."""
     from .annotate import AnnotationTable
 
-    return AnnotationTable.create(
-        capacity=max(
-            buffer.total_fragments + CONSTANTS.resources.annotation_table_padding,
-            CONSTANTS.resources.annotation_table_min_capacity,
-        )
-    )
+    return AnnotationTable.create(capacity=buffer.total_fragments)

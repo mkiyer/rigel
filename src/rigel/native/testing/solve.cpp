@@ -142,18 +142,19 @@ struct PsiInputs {
     P::Rows delivered;
     P::Grid grid;
 
-    PsiInputs(Vec u_pos_, Vec u_neg_, BoolVec allow_pos_, BoolVec allow_neg_, double kappa, Vec lam_, nb::object gdna,
-              nb::object row_logprior, IdxVec cube_slot_, Mat cube_pos_, BoolVec cube_has_pos_, Mat cube_neg_,
-              BoolVec cube_has_neg_, Vec cube_u_, Vec cube_total_, Vec cube_opportunity_, Vec cube_rho_, int n_tilt)
+    PsiInputs(Vec u_pos_, Vec u_neg_, BoolVec allow_pos_, BoolVec allow_neg_, const P::StrandLaw& law, Vec lam_,
+              nb::object gdna, nb::object row_logprior, IdxVec cube_slot_, Mat cube_pos_, BoolVec cube_has_pos_,
+              Mat cube_neg_, BoolVec cube_has_neg_, Vec cube_u_, Vec cube_total_, Vec cube_opportunity_, Vec cube_rho_,
+              int n_tilt)
         : u_pos(u_pos_), u_neg(u_neg_), lam(lam_),
           allow_pos(allow_pos_), allow_neg(allow_neg_), cube_slot(cube_slot_), cube_pos(cube_pos_),
           cube_neg(cube_neg_), cube_has_pos(cube_has_pos_), cube_has_neg(cube_has_neg_), cube_u(cube_u_),
           cube_total(cube_total_), cube_opp(cube_opportunity_), cube_rho(cube_rho_),
-          validated(check_psi_inputs(u_pos, u_neg, allow_pos, allow_neg, kappa, lam, n_tilt)),
+          validated(check_psi_inputs(u_pos, u_neg, allow_pos, allow_neg, law.kappa, lam, n_tilt)),
           arm(gdna, slots()), priors(row_logprior, slots(), K()),
           delivered(unpack_rows(slots(), K(), cube_slot, cube_pos, cube_has_pos, cube_neg, cube_has_neg, cube_u,
                                 cube_total, cube_opp, cube_rho)),
-          grid(lam.data(), K(), kappa, n_tilt) {}
+          grid(lam.data(), K(), law, n_tilt) {}
     PsiInputs(const PsiInputs&) = delete;
 
     int slots() const { return static_cast<int>(u_pos.shape(0)); }
@@ -173,8 +174,8 @@ struct PsiInputs {
 void psi_solve(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, double kappa, Vec lam, nb::object gdna,
                nb::object row_logprior, IdxVec cube_slot, Mat cube_pos, BoolVec cube_has_pos, Mat cube_neg,
                BoolVec cube_has_neg, Vec cube_u, Vec cube_total, Vec cube_opportunity, Vec cube_rho, int n_tilt,
-               Mat out, nb::object tilt_cache) {
-    const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, kappa, lam, gdna, row_logprior, cube_slot, cube_pos,
+               Mat out, nb::object tilt_cache, double spread) {
+    const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, P::StrandLaw{kappa, spread}, lam, gdna, row_logprior, cube_slot, cube_pos,
                        cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total, cube_opportunity, cube_rho, n_tilt);
     if (static_cast<int64_t>(out.shape(0)) != in.slots() || out.shape(1) != 5)
         throw std::invalid_argument("psi_solve: out is not (m, 5)");
@@ -197,7 +198,7 @@ void psi_cube(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, double
               nb::object row_logprior, IdxVec cube_slot, Mat cube_pos, BoolVec cube_has_pos, Mat cube_neg,
               BoolVec cube_has_neg, Vec cube_u, Vec cube_total, Vec cube_opportunity, Vec cube_rho, int n_tilt,
               bool ambig, Cube out_psi, Cube out_fpos, Cube out_fneg, Cube out_tau) {
-    const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, kappa, lam, gdna, row_logprior, cube_slot, cube_pos,
+    const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, P::StrandLaw{kappa, 0.0}, lam, gdna, row_logprior, cube_slot, cube_pos,
                        cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total, cube_opportunity, cube_rho, n_tilt);
     const int m = in.slots(), K = in.K(), C = in.grid.columns(ambig);
     auto check_cube = [m, K, C](const Cube& a, const char* name) {
@@ -223,7 +224,7 @@ nb::tuple psi_tilt_stats(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_
                          IdxVec cube_slot, Mat cube_pos, BoolVec cube_has_pos, Mat cube_neg, BoolVec cube_has_neg,
                          Vec cube_u, Vec cube_total, Vec cube_opportunity, Vec cube_rho, int n_tilt, int max_splits,
                          bool details) {
-    const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, kappa, lam, nb::none(), nb::none(), cube_slot, cube_pos,
+    const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, P::StrandLaw{kappa, 0.0}, lam, nb::none(), nb::none(), cube_slot, cube_pos,
                        cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total, cube_opportunity, cube_rho, n_tilt);
     P::JointTiltScratch W;
     nb::list rows;
@@ -246,19 +247,20 @@ nb::tuple psi_tilt_stats(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_
 }
 
 // The θ-marginal the solve integrates (`marginalize`), at the nodes `lam`: per slot and node its log mass and the RNA's
-// mean share on each strand, (m, K, 3). A node the solve skips as dead is -inf.
+// mean share on each strand, (m, K, 3). A node the solve skips as negligible holds an upper bound of its log mass, and no
+// share.
 void psi_marginal(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, double kappa, Vec lam, nb::object gdna,
                   nb::object row_logprior, IdxVec cube_slot, Mat cube_pos, BoolVec cube_has_pos, Mat cube_neg,
                   BoolVec cube_has_neg, Vec cube_u, Vec cube_total, Vec cube_opportunity, Vec cube_rho, int n_tilt,
-                  Cube out) {
-    const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, kappa, lam, gdna, row_logprior, cube_slot, cube_pos,
+                  Cube out, double spread) {
+    const PsiInputs in(u_pos, u_neg, allow_pos, allow_neg, P::StrandLaw{kappa, spread}, lam, gdna, row_logprior, cube_slot, cube_pos,
                        cube_has_pos, cube_neg, cube_has_neg, cube_u, cube_total, cube_opportunity, cube_rho, n_tilt);
     const int m = in.slots(), K = in.K();
     if (static_cast<int64_t>(out.shape(0)) != m || static_cast<int64_t>(out.shape(1)) != K || out.shape(2) != 3)
         throw std::invalid_argument("psi_marginal: out is not (m, K, 3)");
     P::Scratch scratch;
     for (int i = 0; i < m; ++i) {
-        P::marginalize(in.grid, in.slot(i), scratch, nullptr, P::NEG_INF);
+        P::marginalize(in.grid, P::as_read(in.grid.law, in.slot(i)), scratch, nullptr, P::NEG_INF);
         for (int k = 0; k < K; ++k) {
             const P::Node& v = scratch.fresh[sz(k)];
             double* at = out.data() + (sz(i) * K + k) * 3;
@@ -340,8 +342,8 @@ nb::dict lane_tables(BuilderTables::Lane&& L, int l, int n, int K, int n_flux_ro
     L.flux_store.resize(sz(n_flux_rows) * K);
     d["flux_rows"] = vec_to_ndarray(std::move(L.flux_store), {sz(n_flux_rows), sz(K)});
     d["flux_index"] = vec_to_ndarray(std::move(L.flux_index), {sz(n), 2});
-    d["witness"] = vec_to_ndarray(std::move(L.witness), {sz(n), 2});
-    d["witness_mask"] = bool_ndarray(std::move(L.witness_mask));
+    d["evidence"] = vec_to_ndarray(std::move(L.evidence), {sz(n), 2});
+    d["evidence_mask"] = bool_ndarray(std::move(L.evidence_mask));
     return d;
 }
 
@@ -407,7 +409,7 @@ nb::dict transfer_prepare(Vec lam, BoolVec is_boundary, BoolVec is_exon, BoolVec
 struct ReceivedArrays {
     BoolVec has_nbr, has_comp;
     Mat comp;
-    struct L { BoolVec present, has_wit; Mat profile; Vec count, opp, rna, rnav; } lanes[3];
+    struct L { BoolVec present, has_evidence; Mat profile; Vec count, opp, rna, rnav; } lanes[3];
     ReceivedView view;
     explicit ReceivedArrays(nb::dict d) {
         has_nbr = exact<BoolVec>(d["has_neighbour"]);
@@ -421,10 +423,10 @@ struct ReceivedArrays {
             L& x = lanes[l];
             x.present = exact<BoolVec>(ld["present"]); x.profile = exact<Mat>(ld["profile"]);
             x.count = exact<Vec>(ld["count"]); x.opp = exact<Vec>(ld["opportunity"]);
-            x.has_wit = exact<BoolVec>(ld["has_witness"]); x.rna = exact<Vec>(ld["rna_count"]);
+            x.has_evidence = exact<BoolVec>(ld["has_evidence"]); x.rna = exact<Vec>(ld["rna_count"]);
             x.rnav = exact<Vec>(ld["rna_count_var"]);
             view.lanes[l] = LevelsView{x.present.data(), x.profile.data(), x.count.data(), x.opp.data(),
-                                       x.has_wit.data(), x.rna.data(), x.rnav.data(), view.K};
+                                       x.has_evidence.data(), x.rna.data(), x.rnav.data(), view.K};
         }
     }
 };
@@ -434,8 +436,8 @@ struct TablesArrays {
     Vec lam; Mat own_rows; BoolVec own_mask;
     KindMat f_kind; Mat f_par[7];
     struct L {
-        bool built = false; BoolMat face; BoolVec empty, own_mask, wit_mask;
-        Mat own_rows, wit; IdxMat flux_index; Vec count, a, other, total; bool has_other = false;
+        bool built = false; BoolMat face; BoolVec empty, own_mask, evidence_mask;
+        Mat own_rows, evidence; IdxMat flux_index; Vec count, a, other, total; bool has_other = false;
         std::vector<double> flux_rows;
         double rho_ref = 0.0;
     } lanes[3];
@@ -463,7 +465,7 @@ struct TablesArrays {
             const Mat flux = nb::cast<Mat>(d["flux_rows"]);
             x.flux_rows.assign(flux.data(), flux.data() + flux.size());
             x.flux_index = nb::cast<IdxMat>(d["flux_index"]);
-            x.wit = nb::cast<Mat>(d["witness"]); x.wit_mask = nb::cast<BoolVec>(d["witness_mask"]);
+            x.evidence = nb::cast<Mat>(d["evidence"]); x.evidence_mask = nb::cast<BoolVec>(d["evidence_mask"]);
             x.rho_ref = nb::cast<double>(d["rho_ref"]);
         }
     }
@@ -478,7 +480,7 @@ struct TablesArrays {
             L& x = lanes[l];
             if (!x.built) continue;
             out[l] = LaneOut{x.face.data(), x.empty.data(), RowsOut{x.own_rows.data(), x.own_mask.data(), K},
-                             RowStore{&x.flux_rows, K}, x.flux_index.data(), x.wit.data(), x.wit_mask.data()};
+                             RowStore{&x.flux_rows, K}, x.flux_index.data(), x.evidence.data(), x.evidence_mask.data()};
         }
         return OwnRows(nullptr, RowsOut{own_rows.data(), own_mask.data(), K}, out, 0.0, 0.0, nullptr, nullptr);
     }
@@ -682,11 +684,11 @@ void rigel::bind_testing(nb::module_ t) {
           nb::arg("kappa"), nb::arg("lam"), nb::arg("gdna").none(), nb::arg("row_logprior").none(), nb::arg("cube_slot"),
           nb::arg("cube_pos"), nb::arg("cube_has_pos"), nb::arg("cube_neg"), nb::arg("cube_has_neg"), nb::arg("cube_u"),
           nb::arg("cube_total"), nb::arg("cube_opportunity"), nb::arg("cube_rho"), nb::arg("n_tilt"),
-          nb::arg("out").noconvert(), nb::arg("tilt_cache").none() = nb::none(),
+          nb::arg("out").noconvert(), nb::arg("tilt_cache").none() = nb::none(), nb::arg("spread") = 0.0,
           "Solve each slot that admits RNA and holds a fragment as the sweep does, writing its f_g, f_pos, f_neg and the "
           "variance and the error of log f_g. `gdna` is the fitted arm as (log_rho, logP, mass, eff) or None; "
           "`row_logprior` the delivered composition rows or None; `tilt_cache` the TiltCache to read and keep tilt "
-          "integrals in, or None.");
+          "integrals in, or None; `spread` the standard deviation of a place's split.");
     t.def("psi_cube", &psi_cube, nb::arg("u_pos"), nb::arg("u_neg"), nb::arg("allow_pos"), nb::arg("allow_neg"),
           nb::arg("kappa"), nb::arg("lam"),
           nb::arg("gdna").none(), nb::arg("row_logprior").none(), nb::arg("cube_slot"), nb::arg("cube_pos"),
@@ -709,7 +711,7 @@ void rigel::bind_testing(nb::module_ t) {
           nb::arg("kappa"), nb::arg("lam"), nb::arg("gdna").none(), nb::arg("row_logprior").none(), nb::arg("cube_slot"),
           nb::arg("cube_pos"), nb::arg("cube_has_pos"), nb::arg("cube_neg"), nb::arg("cube_has_neg"), nb::arg("cube_u"),
           nb::arg("cube_total"), nb::arg("cube_opportunity"), nb::arg("cube_rho"), nb::arg("n_tilt"),
-          nb::arg("out").noconvert(),
+          nb::arg("out").noconvert(), nb::arg("spread") = 0.0,
           "The θ-marginal the solve integrates, at the nodes `lam`: each node's log mass (-inf where the solve skips it as "
           "dead) and the RNA's mean share on each strand there.");
     t.def("thread_budget", &rigel::thread_budget, nb::arg("n_threads"),
@@ -738,7 +740,7 @@ void rigel::bind_testing(nb::module_ t) {
           "Build one block's own claims, face rules and level lanes into fresh tables, reading the caller's `terminal` "
           "as the intergenic class, and return them as a dict — `own` (rows, mask), `faces` (kind, row, n_u, "
           "n_s, a_b, a_x, rows), `lanes` (gdna where the library has a gDNA coordinate, pos, neg: each its "
-          "faces, emptiness, own rows and mask, count, a, other, flux rows and index, witnesses), "
+          "faces, emptiness, own rows and mask, count, a, other, flux rows and index, evidence), "
           "`lam`, `n_u`.");
     t.def("transfer_pass", &transfer_pass, nb::arg("tables"), nb::arg("received"), nb::arg("seq"), nb::arg("nbr"),
           nb::arg("terminal"),

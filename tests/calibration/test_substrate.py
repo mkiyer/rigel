@@ -57,8 +57,8 @@ def test_every_population_is_present_on_the_right_axis(substrate):
             assert view.mass is not None and view.mass.shape == (n,)
         else:
             assert view.mass is None, (
-                f"{view.name}.mass must be None, not zeros — a zero array cannot be told "
-                f"apart from a real measurement of nothing"
+                f"{view.name}.mass must be None, not zeros — a zero array cannot be distinguished "
+                f"from a real measurement of nothing"
             )
     assert payload.n_regions != payload.n_boundaries, "the fixture must not let an axis mix-up pass"
 
@@ -75,7 +75,7 @@ def test_the_columns_are_genome_strand_and_nothing_is_re_oriented(substrate):
 
 
 def test_no_population_is_a_view_of_another(substrate):
-    """Two populations holding the same numbers under two names cannot be told apart downstream, so nothing here may
+    """Two populations holding the same numbers under two names cannot be distinguished downstream, so nothing here may
     alias another population's array."""
     sub, _, _ = substrate
     banks = [sub.region_contained, sub.boundary_unspliced, sub.boundary_spliced]
@@ -106,7 +106,7 @@ def test_the_sj_mass_arrives_per_strand_and_is_folded_here(substrate):
 
 def test_mass_per_crossing_at_zero_count_is_the_identity_not_zero():
     """An object the accumulator never saw must emit nothing, never a floored value: a "no data" default of 100 % gDNA
-    would seed false gDNA into neighbouring exons. For a mass the null answer is 1.0 rather than NaN, because this
+    would seed false gDNA into neighbouring exons. For a mass the null value is 1.0 rather than NaN, because this
     factor rescales whatever mass the deconvolution placed at the boundary: 0 would delete it, 1.0 leaves it alone.
     """
     view = PopulationView(
@@ -281,7 +281,8 @@ def test_contained_deposits_never_exceed_the_accepted_fragments(scanned):
 
 
 def test_no_boundary_straddles_a_reference(scanned):
-    """Every contiguous boundary joins two regions of the same reference, an invariant a ``k + 1`` axis could not state."""
+    """Every contiguous boundary joins two regions of the same reference, an invariant a ``k + 1`` axis could not
+    state."""
     _payload, ra, _buffer, _index = scanned
     lo, hi = boundary_region_indices(np.asarray(ra.ref_id))
     ref = np.asarray(ra.ref_id)

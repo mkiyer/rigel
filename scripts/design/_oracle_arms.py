@@ -63,7 +63,7 @@ class AxisScore:
     n_scored: int  #: objects with mass, never the object count of the axis
     mass: float  #: Σ total, the weight behind every number below
     net_err: float  #: Σ (gDNA_arm − gDNA_true). What the library-level figure sees
-    abs_err: float  #: Σ |gDNA_arm − gDNA_true|. What the per-object answer is
+    abs_err: float  #: Σ |gDNA_arm − gDNA_true|. What the per-object result is
     over_call: float  #: Σ (gDNA_arm − gDNA_true)+, gDNA claimed where there was RNA
     under_call: float  #: Σ (gDNA_true − gDNA_arm)+, gDNA missed
     mwae: float  #: mass-weighted mean |Δf_g| ≡ abs_err / mass. 0 = per-object perfect

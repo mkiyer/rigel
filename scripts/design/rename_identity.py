@@ -129,7 +129,7 @@ def _digest_value(v, where: str, out: list[str]) -> None:
         out.append(f"str|{hashlib.sha256(v.encode()).hexdigest()[:16]}")
     else:
         raise TypeError(
-            f"⛔ {where} is a {type(v).__name__}, which the digest cannot read; teach `_digest_value` its content "
+            f"⛔ {where} is a {type(v).__name__}, which the digest cannot read; extend `_digest_value` to read it "
             "rather than skip it, because a skipped value is certified unseen"
         )
 
@@ -276,7 +276,8 @@ def compare_values(ref: dict, now: dict, rtol: float, atol: float) -> tuple[list
             if numeric:
                 n_off, worst = _deviation(a[col].to_numpy(), b[col].to_numpy(), rtol, atol)
             else:
-                n_off = int((a[col].astype(str) != b[col].astype(str)).sum())
+                # a name that both lack is the same, though a missing text is unequal to itself
+                n_off = int(((a[col].astype(str) != b[col].astype(str)) & ~(a[col].isna() & b[col].isna())).sum())
                 worst = np.inf if n_off else 0.0
             if worst > 0.0:
                 moved.append(f"{name}.{col}: {worst:.2e}")
@@ -385,7 +386,7 @@ def _run_perturbations() -> list[tuple[str, bool]]:
             obj = getattr(obj, name)
         setattr(obj, last, value)
 
-    out = [("a whole run, reduced twice => silent", compare(base, reduce_run("c", *run())) == [])]
+    out = [("a whole run, reduced twice => no report", compare(base, reduce_run("c", *run())) == [])]
     out.append(("a planted nested-bank value (payload.deferred) => caught",
                 moved(lambda t, p, c: p.deferred.values.__setitem__(0, 7.0 + tiny))))
     out.append(("a planted nested scalar (payload.drain.census_before) => caught",
@@ -406,7 +407,7 @@ def _run_perturbations() -> list[tuple[str, bool]]:
                     moved(lambda t, p, c, k=table, col=column: t.update({k: t[k].assign(**{col: t[k][col] + tiny})}))))
     out.append(("a flipped loci-table flag => caught",
                 moved(lambda t, p, c: t.update(loci=t["loci"].assign(has_gdna=[False])))))
-    out.append(("a transcript-table row order alone => silent",
+    out.append(("a transcript-table row order alone => no report",
                 not moved(lambda t, p, c: t.__setitem__("transcript", t["transcript"].iloc[::-1]))))
 
     # a field the digest cannot read must stop the run, never be skipped: a skip is a value certified unseen
@@ -423,16 +424,20 @@ def _run_perturbations() -> list[tuple[str, bool]]:
 
 def _value_perturbations() -> list[tuple[str, bool]]:
     """The tolerance comparator on a run's values: a difference inside the tolerance passes, one outside it, a moved
-    integer, a NaN against a number, a missing field and a changed table are caught, and agreeing NaNs are not."""
+    integer, a NaN against a number, a name against a missing one, a missing field and a changed table are caught, and
+    agreeing NaNs and names that both lack are not."""
     import pandas as pd
 
     Calibration = dataclasses.make_dataclass("Calibration", [("x", np.ndarray), ("n", int)])
     Payload = dataclasses.make_dataclass("Payload", [("counts", np.ndarray)])
 
     def values(x=(1.0, 2.0, np.nan), n=3, counts=(1, 2), count=(1.0, 2.0), length=(10.0, 20.0), gene_length=None,
-               extra=False):
+               extra=False, names=("A", None)):
         tables = {
-            name: pd.DataFrame({"id": ["b", "a"], "count": list(count), "effective_length": list(length)})
+            name: pd.DataFrame({
+                "id": ["b", "a"], "gene_name": pd.Series(names, dtype="string"), "count": list(count),
+                "effective_length": list(length),
+            })
             for name in TABLES
         }
         if gene_length is not None:
@@ -460,6 +465,8 @@ def _value_perturbations() -> list[tuple[str, bool]]:
         ("values: a moved integer scalar => caught", caught(n=4)),
         ("values: a NaN become a number => caught", caught(x=(1.0, 2.0, 0.0))),
         ("values: a field appearing => caught", caught(extra=True)),
+        ("values: a missing name become a name => caught", caught(names=("A", "B"))),
+        ("values: a name become missing => caught", caught(names=(None, None))),
         ("values: an EM count moved => reported in fragments, not held", reported(count=(1.0, 2.0 + 1e-6))),
         ("values: a length column beyond => caught", caught(length=(10.0, 20.0 + 1e-6))),
         ("values: a length column within => within", not caught(length=(10.0, 20.0 * (1 + 1e-12)))),
@@ -477,19 +484,19 @@ def self_test() -> int:
     }
     checks = []
 
-    checks.append(("identical => silent", compare(ref, dict(ref)) == []))
+    checks.append(("identical => no report", compare(ref, dict(ref)) == []))
 
     # a renamed field must be invisible; that is the whole design: the multiset holds no names
     A = dataclasses.make_dataclass("A", [("x", np.ndarray), ("y", np.ndarray)])
     B = dataclasses.make_dataclass("B", [("renamed_x", np.ndarray), ("renamed_y", np.ndarray)])
     u, v = np.arange(3), np.ones(4)
-    checks.append(("a pure rename => silent", content_multiset(A(u, v)) == content_multiset(B(u, v))))
+    checks.append(("a pure rename => no report", content_multiset(A(u, v)) == content_multiset(B(u, v))))
 
     # an output table's digest: a renamed column is invisible, a moved value is not
     import pandas as pd
 
     table = pd.DataFrame({"transcript_id": ["t2", "t1"], "count": [1.0, 2.0]})
-    checks.append(("a renamed transcript-table column => silent",
+    checks.append(("a renamed transcript-table column => no report",
                    table_digest(table) == table_digest(table.rename(columns={"count": "count_annotated"}))))
     checks.append(("a moved transcript-table value => caught",
                    table_digest(table) != table_digest(table.assign(count=[1.0, 2.0 + 2**-40]))))

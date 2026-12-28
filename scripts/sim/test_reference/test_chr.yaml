@@ -1086,9 +1086,9 @@ genes:
   #               [s+10000, s+16000), TR − exons [s+14000, s+16000) [s+20000, s+21000); s+16000 carries TF's
   #               TES+ and TR's acceptor on −, a junction and a terminus of different strands on one boundary;
   #               span 21 kb
-  #    Regimes (host : antisense), pair total 100: ab 90 : 10, ba 10 : 90 (a near-silent host under an expressed
-  #    antisense), eq 50 : 50; unprobed and host-only probed (`cap`: the probes tile the host's exons and none of
-  #    the antisense's, an enrichment cliff between the strands inside one slot). No nascent RNA on the hosts.
+  #    Regimes (host : antisense), pair total 100: ab 90 : 10, ba 10 : 90 (a weakly expressed host under an
+  #    expressed antisense), eq 50 : 50; unprobed and host-only probed (`cap`: the probes tile the host's exons and none
+  #    of the antisense's, an enrichment cliff between the strands inside one slot). No nascent RNA on the hosts.
   #    24 loci = 48 genes from 5,065,000 at pitch 37,000.
   - gene_id: gB2_asin_ab_H
     strand: "+"
@@ -1759,12 +1759,12 @@ genes:
 
   # ── THE TINY-EXON BLOCK: exons shorter than a fragment ───────────────────────────────────────────────────
   #      tiny    ten 40 bp exons at 1,040 bp pitch (introns 1,000 bp; span 9,400): no piece holds a fragment
-  #              (frag_min 50), so every base is witnessed only by crossings
+  #              (frag_min 50), so crossings are the only evidence on any base
   #      mixed   exon 1 kb · eight 40 bp exons at 1,040 bp pitch · exon 1 kb (span 11,320): the junction beside
   #              a long exon has one supported flank and one empty one
   #    A tiny exon's evidence is its two edge crossings against the intron's level, and its length is its own
   #    bases. A gDNA fragment over a centred probe overlaps at most 125 bp of it while a spliced fragment over
-  #    four tiny exons overlaps their whole length, so the gDNA witness under-reads a probed tiny transcript's
+  #    four tiny exons overlaps their whole length, so the gDNA evidence under-reads a probed tiny transcript's
   #    capture by that ratio. Blocks B2 (×3) and B4 (×30); no nascent RNA; unprobed / probed (cap*); 8 genes at
   #    pitch 37,000 from 7,637,000, the strands alternating within a block and flipped between the two.
   - gene_id: gB2_tiny

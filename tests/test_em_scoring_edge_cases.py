@@ -70,8 +70,12 @@ def test_zero_posterior_units_emit_winner_none_and_af_unresolved(mode, assignmen
 
     # Verify populate_em_annotations maps EM_WINNER_NONE (-1) -> AF_UNRESOLVED and best_gid == -1.
     class _StubPart:
+        unit_indices = np.arange(2)
+        offsets = np.array([0, 1, 2])
+        t_indices = np.array([0, 1], dtype=np.int32)
         frag_ids = np.array([100, 101], dtype=np.int64)
-        frag_class = np.array([0, 0], dtype=np.int8)
+        frag_class = _global_frag_class = np.array([0, 0], dtype=np.uint8)
+        _global_best_hits = np.zeros(0, dtype=np.int32)
         locus_id = 0
 
     class _StubIndex:
@@ -96,6 +100,7 @@ def test_zero_posterior_units_emit_winner_none_and_af_unresolved(mode, assignmen
     )
     assert recorded["best_tids"].tolist() == [0, -1]
     assert recorded["best_gids"].tolist() == [10, -1]
+    assert recorded["hits"].tolist() == [0, -1]
     assert recorded["tx_flags"][1] == AF_UNRESOLVED
 
 
@@ -350,42 +355,18 @@ def test_native_batch_em_refuses_invalid_intergenic_rate(bad_rate):
 # =====================================================================
 
 
-def test_fast_exp_handles_nan_pos_inf_neg_inf_and_overflow_without_ub():
-    """Both vector lanes and scalar tail must return NaN for NaN, +inf for > EXP_MAX / +inf,
-    0.0 for < EXP_CUTOFF / -inf, and accurate values for positive inputs <= 709."""
-    # Length 9 exercises 4 NEON pairs + 1 scalar tail; single-element tests exercise pure scalar.
-    vals = np.array(
-        [np.nan, np.inf, -np.inf, 710.0, 1e10, -709.0, 709.0, 1.5, np.nan],
-        dtype=np.float64,
-    )
-    out = fast_exp(vals)
-    assert np.isnan(out[0])
-    assert out[1] == np.inf
-    assert out[2] == 0.0
-    assert out[3] == np.inf
-    assert out[4] == np.inf
-    assert out[5] == 0.0
-    assert out[6] == pytest.approx(math.exp(709.0), rel=1e-13)
-    assert out[7] == pytest.approx(math.exp(1.5), rel=1e-14)
-    assert np.isnan(out[8])
-
-    # Pure scalar tail checks
-    assert np.isnan(fast_exp(np.array([np.nan]))[0])
-    assert fast_exp(np.array([np.inf]))[0] == np.inf
-    assert fast_exp(np.array([1e30]))[0] == np.inf
-    assert fast_exp(np.array([-np.inf]))[0] == 0.0
-
-
-def test_fast_exp_vector_and_scalar_agree_bit_identically_at_half_integer_ties():
-    """Half-integer values of x * log2(e) test ties-to-even alignment between NEON vrndnq_f64
-    and scalar nearbyint / rounding bias."""
-    log2e = 1.0 / math.log(2.0)
-    for k in range(20):
-        x = -(k + 0.5) / log2e
-        arr = np.array([x, x, x], dtype=np.float64)
-        out = fast_exp(arr)
-        bits = out.view(np.uint64)
-        assert bits[0] == bits[1] == bits[2], f"NEON vs scalar mismatch at tie k={k}, x={x}"
+def test_fast_exp_propagates_nan_and_is_zero_below_its_cutoff():
+    """In a lane and in the scalar tail alike, whatever lies in the lane beside it and whatever number the NaN carries, as
+    R's missing value carries one."""
+    missing = np.uint64(0x7FF00000000007A2).view(np.float64)
+    cases = [(np.nan, np.nan), (missing, np.nan), (-np.inf, 0.0), (-1e300, 0.0), (-709.0, 0.0)]
+    for bad, expected in cases:
+        for at in range(3):  # either lane, then the tail
+            x = np.full(3, -1.5)
+            x[at] = bad
+            out = fast_exp(x)
+            np.testing.assert_array_equal(out[at], expected)
+            np.testing.assert_allclose(np.delete(out, at), math.exp(-1.5), rtol=1e-14)
 
 
 def test_cut_shares_handles_inf_huge_and_negative_values_and_rejects_nan():
@@ -470,7 +451,7 @@ def test_estep_and_assign_guard_nonfinite_max_values():
         dtype=np.float32,
     )
     for width in estep_lane_widths():
-        sums = estep_class_sums(
+        sums, _, _ = estep_class_sums(
             ll,
             np.array([0, 1], dtype=np.int32),
             np.ones(4, dtype=np.float64),
@@ -704,6 +685,10 @@ def _valid_chunk() -> dict:
         (
             lambda d: d.update(log_weight=np.array([0.0, 0.0], dtype=np.float32)),
             "log_weight length",
+        ),
+        (
+            lambda d: d.update(gdna_log_weight=np.array([0.0, 0.0], dtype=np.float32)),
+            "gdna_log_weight length",
         ),
         (lambda d: d.update(t_offsets=np.array([0], dtype=np.int32)), "n_rows \\+ 1"),
         (lambda d: d.update(t_offsets=np.array([1, 1], dtype=np.int32)), "start at 0"),

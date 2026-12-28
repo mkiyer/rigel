@@ -2,11 +2,11 @@
 
 The oracle's correctness rests on one identity: partitioning the sim BAM by true fragment origin and running the
 production accumulator on each partition reproduces the full payload, because the accumulator deposits each fragment
-independently. A tiny gDNA + annotated RNA + nascent scenario asserts that identity on every bank, so an accumulator change that
-breaks per-fragment linearity fails here instead of corrupting the truth source every instrument reads. The other tests
-cover the perfect-calibration lever built from the same partitions and the two frames the validator recognises: a
-spliced deposit in the gdna partition is impossible before the drain and a recorded fact after it, while sum-to-full
-raises in both.
+independently. A tiny gDNA + annotated RNA + nascent scenario asserts that identity on every bank, so an accumulator
+change that breaks per-fragment linearity fails here instead of corrupting the truth source every instrument reads. The
+other tests cover the perfect-calibration lever built from the same partitions and the two frames the validator
+recognises: a spliced deposit in the gdna partition is impossible before the drain and a recorded fact after it, while
+sum-to-full raises in both.
 """
 
 import dataclasses
@@ -161,7 +161,7 @@ def test_the_oracle_result_is_a_valid_calibration_result(oracle_scenario, tmp_pa
 
 def _as_drained(payload):
     """The same payload marked as drained (a zero-filled DrainQC, which is what frame detection reads). The banks are
-    untouched, so sum-to-full still holds and the tests vary only which frame the validator believes it is in.
+    untouched, so sum-to-full still holds and the tests vary only which frame the validator detects.
     """
     from rigel.scan_payload import DrainQC
 

@@ -57,6 +57,8 @@ class RegionArrays:
     #: bool[R, 2] — whether an annotated transcript of one exon lies on the region, on the plus and on the minus strand:
     #: RNA that has no junction to splice at. ``None`` for a partition built by hand: none does.
     one_exon: np.ndarray | None = None
+    #: bool[R, 2] — whether one of them crosses the cut at the region's upper end.
+    one_exon_cut: np.ndarray | None = None
     #: int64[P] each — every region cut at the mask into its observable pieces (:func:`observable_pieces`), cut once
     #: when the frame is built, so every reader of the observable genome reads one cut.
     piece_region: np.ndarray = field(init=False, repr=False, compare=False)
@@ -66,8 +68,9 @@ class RegionArrays:
         region, length = _cut_at_mask(
             self.start, self.end, self.ref_offsets, self.n_refs, self.unobservable
         )
-        if self.one_exon is None:
-            object.__setattr__(self, "one_exon", np.zeros((self.n_regions, 2), dtype=bool))
+        for name in ("one_exon", "one_exon_cut"):
+            if getattr(self, name) is None:
+                object.__setattr__(self, name, np.zeros((self.n_regions, 2), dtype=bool))
         object.__setattr__(self, "piece_region", region)
         object.__setattr__(self, "piece_len", length)
 
@@ -87,7 +90,8 @@ class RegionArrays:
         accessor, so the calibration geometry cannot address a different partition than the payload.
         """
         arrays = cls.from_frame(index.regions_df, index.ref_name_to_id, index.unobservable_df)
-        return replace(arrays, one_exon=_one_exon_regions(arrays, index.t_df, index.ref_name_to_id))
+        one_exon, one_exon_cut = _one_exon(arrays, index.t_df, index.ref_name_to_id)
+        return replace(arrays, one_exon=one_exon, one_exon_cut=one_exon_cut)
 
     @classmethod
     def from_frame(
@@ -127,11 +131,12 @@ class RegionArrays:
         )
 
 
-def _one_exon_regions(
+def _one_exon(
     arrays: RegionArrays, transcripts: pd.DataFrame, ref_name_to_id: Mapping[str, int]
-) -> np.ndarray:
-    """``bool[R, 2]`` — the regions each strand's annotated transcripts of one exon lie on. The partition is cut at every
-    transcript's ends, so a region lies in one whole or not at all."""
+) -> tuple[np.ndarray, np.ndarray]:
+    """``bool[R, 2]`` twice — by strand, whether an annotated transcript of one exon covers each region, and whether one
+    crosses the cut at its upper end: the same transcript on both sides, not one that ends where another begins. The
+    partition is cut at every transcript's ends, so a region lies in one whole or not at all."""
     alone = transcripts[transcripts["is_single_exon"] & ~transcripts["is_synthetic"]]
     ref = alone["ref"].map(ref_name_to_id).to_numpy(np.int64)
     # one axis over every reference: a reference's bases lie past those of the ones before it
@@ -139,15 +144,20 @@ def _one_exon_regions(
     at = arrays.ref_id.astype(np.int64) * size + arrays.start
     first = np.searchsorted(at, ref * size + alone["start"].to_numpy(np.int64))
     last = np.searchsorted(at, ref * size + alone["end"].to_numpy(np.int64))
-    out = np.zeros((arrays.n_regions, 2), dtype=bool)
     strand = alone["strand"].to_numpy()
-    for column, sign in enumerate((Strand.POS, Strand.NEG)):
-        mine = strand == int(sign)
-        open_here = np.zeros(arrays.n_regions + 1, dtype=np.int64)
-        np.add.at(open_here, first[mine], 1)
-        np.add.at(open_here, last[mine], -1)
-        out[:, column] = np.cumsum(open_here[:-1]) > 0
-    return out
+
+    def held(stop: np.ndarray) -> np.ndarray:
+        out = np.zeros((arrays.n_regions, 2), dtype=bool)
+        for column, sign in enumerate((Strand.POS, Strand.NEG)):
+            mine = strand == int(sign)
+            begun = np.zeros(arrays.n_regions + 1, dtype=np.int64)
+            np.add.at(begun, first[mine], 1)
+            np.add.at(begun, stop[mine], -1)
+            out[:, column] = np.cumsum(begun[:-1]) > 0
+        return out
+
+    # the last region of a transcript is covered, and the cut at its end is not crossed
+    return held(last), held(last - 1)
 
 
 def _ref_ids(region_df: pd.DataFrame, ref_name_to_id: Mapping[str, int]) -> np.ndarray:

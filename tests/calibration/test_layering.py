@@ -3,7 +3,7 @@
 `rigel.calibration._layers` names the layers of the import graph, and this module holds three properties of them: every
 module has a declared home; no import points up a layer, the rule that gives the ordering meaning; and the declaration
 matches the tree, so a layer naming a missing module fails too. Without the check the package would have no cycles but
-would not say where anything new belongs, and a layering written only in prose would drift.
+would not show where anything new belongs, and a layering written only in prose would drift.
 """
 
 from __future__ import annotations

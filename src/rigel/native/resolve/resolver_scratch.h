@@ -57,7 +57,7 @@ struct OverlapQueryBuffer {
 
 /// The settings one pass resolves under, its own (a run's setting, never the shared index's): the pair rule's
 /// fragment-length limit L (`BamScanConfig.max_frag_length`: no pair whose molecule is longer, along the genome and
-/// along every witness transcript, is one) and the intron-overhang tolerance K (bp: how many bases an aligned read end
+/// along every supporting transcript, is one) and the intron-overhang tolerance K (bp: how many bases an aligned read end
 /// may lie inside an annotated intron, at the edge of an unsequenced gap or at a fragment's outer end; an annotated
 /// intron in an unaligned gap may overlap up to K aligned bases and is still cut whole, and only an intron holding more
 /// than K aligned bases contradicts a transcript). Refused unless L >= 1 (at 0 no pair is one) and K >= 0.
@@ -107,7 +107,7 @@ struct ResolverScratch {
     std::vector<IntronBlock> pair_cut;
     std::vector<int32_t> pair_candidates;
     std::vector<int32_t> pair_tmp;
-    std::vector<int32_t> pair_aside;  // the transcripts the rule is asked without
+    std::vector<int32_t> pair_aside;  // the transcripts the rule is applied without
 
     ResolverPolicy policy;  // the pass's settings, which every resolution under this scratch reads
 

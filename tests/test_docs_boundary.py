@@ -47,7 +47,7 @@ TEXT = sorted(
 )
 
 #: the sandbox gate's reach. The allowlist is excluded here and held to its job by
-#: :func:`test_every_allowlisted_file_actually_names_the_sandbox`, so it cannot quietly become a blanket.
+#: :func:`test_every_allowlisted_file_actually_names_the_sandbox`, so it cannot silently become a blanket.
 SEARCHED = [
     p for p in TEXT if DEV not in p.parents and str(p.relative_to(ROOT)) not in _MAY_NAME_IT
 ]
@@ -88,7 +88,7 @@ def test_every_allowlisted_file_actually_names_the_sandbox():
 
 
 @checkout_only
-def test_the_sandbox_exists_and_says_what_it_is_for():
+def test_the_sandbox_exists_and_states_what_it_is_for():
     """An empty unexplained directory is an invitation to guess at the rules."""
     assert DEV.is_dir(), "docs/dev/ is the sanctioned sandbox and should exist"
     readme = DEV / "README.md"

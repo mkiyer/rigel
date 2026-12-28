@@ -16,6 +16,8 @@ import pandas as pd
 from scipy.special import ndtr
 from scipy.stats import binom
 
+from _shared import read_tsv
+
 
 @dataclass(frozen=True)
 class Risk:
@@ -139,11 +141,9 @@ def main(argv: list[str] | None = None) -> None:
     try:
         inserts = insert_law(args.insert_mean, args.insert_sd, args.min_insert, args.max_insert)
         fields = ["group", "length", "gap", "depth"]
-        pairs = pd.read_table(
-            args.panel, usecols=fields, dtype={"group": str}, keep_default_na=False
-        )
-        if pairs.empty or not pairs.group.is_unique or pairs.group.str.strip().eq("").any():
-            raise ValueError("need one row per distinct nonempty group")
+        pairs = read_tsv(args.panel, ["group"], usecols=fields)
+        if pairs.empty or not pairs.group.is_unique:
+            raise ValueError("need one row per distinct group")
         if any(not pd.api.types.is_integer_dtype(pairs[k]) for k in fields[1:]):
             raise ValueError("length, gap and depth must be integers")
         rows = [asdict(end_risk(t.length, t.gap, t.depth, inserts)) for t in pairs.itertuples()]

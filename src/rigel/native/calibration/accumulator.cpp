@@ -1,7 +1,7 @@
 /**
  * accumulator.cpp — the deposit rule. Specification: tests/native/_accumulator_reference.py, byte for byte; where
  * the two disagree, the Python file is right. Every ordering decision in `deposit` is load-bearing, and the
- * comments say why: read them before reordering anything.
+ * comments state why: read them before reordering anything.
  */
 #include "calibration/accumulator.h"
 
@@ -156,7 +156,7 @@ std::int64_t Accumulator::sj_edge_id(std::int64_t intron_start, std::int64_t int
 
     // The strand filter applies only to a definite strand. NONE means the aligner wrote no motif tag (STAR writes
     // XS, minimap2 ts, some neither), so demanding one would drop every annotated sj of such a BAM. AMBIGUOUS comes
-    // only from `sj_edge_ids` and is treated as NONE: the first annotated sj with these ends answers.
+    // only from `sj_edge_ids` and is treated as NONE: the first annotated sj with these ends is taken.
     const bool definite = (sj_strand == STRAND_POS || sj_strand == STRAND_NEG);
     const std::int32_t lo = sj_offsets_[static_cast<std::size_t>(donor)];
     const std::int32_t hi = sj_offsets_[static_cast<std::size_t>(donor) + 1];
@@ -178,7 +178,7 @@ void Accumulator::for_each_segment(const DepositScratch& scratch, Visit&& visit)
     for (std::size_t segment = 0; segment < scratch.segments.size(); ++segment) {
         const std::int64_t start = scratch.segments[segment].first;
         const std::int64_t end = scratch.segments[segment].second;
-        if (end <= start) continue;  // an empty first or last segment: no base to book, no boundary inside it
+        if (end <= start) continue;  // an empty first or last segment: no base to count, no boundary inside it
         const std::int64_t first =
             std::upper_bound(region_bounds_.begin(), region_bounds_.end(), start) - region_bounds_.begin();
         const std::int64_t last =
@@ -247,7 +247,7 @@ int Accumulator::admit(const OfferedFragment& fragment, std::int64_t* start, std
 void Accumulator::arbitrate(const OfferedFragment& arbitrated, std::int64_t start, std::int64_t end,
                             DepositScratch& scratch, bool all_stand_if_empty, bool* any_spliced) const {
     // A hypothesis implying L > `max_length_` is not a molecule this library contains; for the unspliced one, whose
-    // L is the genomic span, this says a fragment spanning more than the limit must be RNA. With
+    // L is the genomic span, this means that a fragment spanning more than the limit must be RNA. With
     // `all_stand_if_empty`, a filter that would empty the set leaves every hypothesis standing, and kTooLong then
     // counts the fragment (at once, or at the drain if held). The set's offer applies that clause to the union.
     auto& survivors = scratch.survivors;
@@ -317,7 +317,7 @@ DepositOutcome Accumulator::deposit_survivor(const OfferedFragment& fragment, co
     ++counters_.deposited;
 
     // 0 at L == 1: a length-1 molecule cannot cross a 0-bp boundary, and 1/(L-1) would divide by zero; an L == 1
-    // path on an annotated sj then books a count against density 0, which is correct.
+    // path on an annotated sj then adds a count at density 0, which is correct.
     const double inv_boundary = length >= 2 ? 1.0 / static_cast<double>(length - 1) : 0.0;
     const std::int64_t sole_boundary = deposit_crossings(spliced, col, length, inv_boundary, scratch);
     for (const std::int32_t id : scratch.sj_ids) {
@@ -341,6 +341,9 @@ DepositOutcome Accumulator::deposit_survivor(const OfferedFragment& fragment, co
         pool_lengths_[static_cast<std::size_t>(pool) * (static_cast<std::size_t>(max_length_) + 1) +
                       static_cast<std::size_t>(length)] += 1;
     }
+    if (pool == static_cast<std::int64_t>(FragmentPool::kDnaIntergenic))
+        intergenic_.push_back({static_cast<std::int32_t>(contained_region), static_cast<std::uint32_t>(col),
+                               static_cast<std::uint32_t>(length)});
     return DepositOutcome::kDeposited;
 }
 
@@ -351,7 +354,7 @@ std::int64_t Accumulator::deposit_crossings(bool spliced, std::size_t col, std::
     for_each_segment(scratch, [&](const PathSegment& segment) {
         const std::int64_t first = segment.first, last = segment.last;
         for (std::int64_t bound = first; bound < last; ++bound) {
-            // A spliced crossing books no length moment: it is certified RNA, which nothing deconvolves.
+            // A spliced crossing adds no length moment: it is certified RNA, which nothing deconvolves.
             Boundary& boundary = boundaries_[static_cast<std::size_t>(bound - 1)];
             if (spliced) {
                 boundary.spliced_count[col] += 1u;
@@ -384,7 +387,7 @@ bool Accumulator::resolve_annotated_sj(std::int32_t sj_strand, DepositScratch& s
     scratch.sj_ids.clear();
     scratch.sj_id_at_gap.assign(scratch.introns.size(), -1);
     // The motif tag is read once per record, so AMBIGUOUS means the mates disagreed about one molecule:
-    // contradictory evidence, so no splice is trusted and every intron stays -1.
+    // contradictory evidence, so no splice is accepted and every intron stays -1.
     if (sj_strand == STRAND_AMBIGUOUS) return false;
     for (std::size_t gap = 0; gap < scratch.introns.size(); ++gap) {
         const std::int64_t id = sj_edge_id(scratch.introns[gap].first, scratch.introns[gap].second, sj_strand);
@@ -446,6 +449,16 @@ void Accumulator::record_gap_resolution(const OfferedFragment& fragment,
     } else {
         ++gap_census_.deferred_both;
     }
+}
+
+std::vector<std::int64_t> Accumulator::intergenic_lengths() const {
+    const std::size_t row = static_cast<std::size_t>(max_length_) + 1;
+    std::vector<std::int64_t> lengths(2 * row, 0);
+    for (const Intergenic& f : intergenic_) {
+        const auto& held = regions_[static_cast<std::size_t>(f.region)].contained_count;
+        lengths[(held[f.column] <= held[1 - f.column] ? 0 : row) + f.length] += 1;
+    }
+    return lengths;
 }
 
 std::int64_t Accumulator::fragment_pool(bool spliced, std::int64_t contained_region,
@@ -590,6 +603,7 @@ void Accumulator::merge_from(const Accumulator& other) {
         sj_[i].inv_length_sum += other.sj_[i].inv_length_sum;
     }
     for (std::size_t i = 0; i < pool_lengths_.size(); ++i) pool_lengths_[i] += other.pool_lengths_[i];
+    intergenic_.insert(intergenic_.end(), other.intergenic_.begin(), other.intergenic_.end());
     counters_.merge_from(other.counters_);
 }
 

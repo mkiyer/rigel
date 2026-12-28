@@ -381,6 +381,25 @@ def test_a_condition_truth_table_is_refused_as_an_abundance_input(tmp_path):
             assign_file_abundances(_molar_transcripts(), table)
 
 
+@pytest.mark.parametrize("names", [("NA", "null"), ("007", "7")])
+@pytest.mark.parametrize(
+    "header", ["Name\tTPM", "target_id\ttpm", "transcript_id\tannotated_abundance"]
+)
+def test_an_abundance_file_names_its_transcripts_as_it_spells_them(tmp_path, header, names):
+    """A transcript named NA is no missing value, and in a file that names all by numbers 007 and 7 are two names. A
+    transcript whose name the reader changed would be simulated at 0. The names are read by the title of their column, so a
+    file that spells it otherwise is refused."""
+    path = tmp_path / "abundance.tsv"
+    rows = "".join(f"\n{name}\t{x}" for x, name in enumerate(names, 1))
+    path.write_text(header + rows + "\n")
+    transcripts = [_truth_transcript(name, 0.0) for name in names]
+    assign_file_abundances(transcripts, path)
+    assert [(t.t_id, t.abundance) for t in transcripts] == [(names[0], 1.0), (names[1], 2.0)]
+    path.write_text(header.upper() + rows + "\n")
+    with pytest.raises(ValueError, match="Unrecognized abundance file format"):
+        assign_file_abundances(transcripts, path)
+
+
 def test_condition_dir_name_and_gdna_labels():
     assert condition_dir_name("low", 0.9, "rand") == "gdna_low_ss_0.90_nascent_rand"
     assert (

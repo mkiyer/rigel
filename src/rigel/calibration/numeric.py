@@ -1,5 +1,6 @@
 """The numerical primitives several calibration layers share, with no calibration dependency (layer 0): bisection to
-adjacent floats, and the mass and log-domain moments a beta distribution puts on an interval."""
+adjacent floats, the integral of a likelihood over a parameter, and the mass and log-domain moments a beta distribution
+puts on an interval."""
 
 from __future__ import annotations
 
@@ -7,17 +8,25 @@ import functools
 from collections.abc import Callable
 
 import numpy as np
-from scipy.special import betaln
+from scipy.special import betaln, logsumexp
 
 from ..config import CONSTANTS
 
-__all__ = ["beta_interval_mean", "beta_interval_moments", "bisect_to_adjacent"]
+__all__ = [
+    "beta_interval_mean",
+    "beta_interval_moments",
+    "bisect_to_adjacent",
+    "integrate_likelihood",
+    "integrate_near",
+    "likelihood_range",
+    "unit_leggauss",
+]
 
 
 def bisect_to_adjacent(
     root_above: Callable[[float], bool], lo: float, hi: float
 ) -> tuple[float, float]:
-    """The bracket ``(lo, hi)`` once bisection has closed it to adjacent floats, ``root_above(mid)`` saying the root
+    """The bracket ``(lo, hi)`` once bisection has closed it to adjacent floats, ``root_above(mid)`` whether the root
     lies above ``mid``. At adjacent floats the midpoint rounds to one end, so no iteration budget is needed."""
     while True:
         mid = 0.5 * (lo + hi)
@@ -29,8 +38,53 @@ def bisect_to_adjacent(
             hi = mid
 
 
+def likelihood_range(log_likelihood: Callable[[np.ndarray], np.ndarray]) -> tuple[float, float]:
+    """The part of a parameter's range from 0 to 1 that holds its likelihood, which has one peak. The peak can be very
+    narrow. So nodes are laid over the range, and an end moves in as long as two of them or more beyond it lie
+    ``CONSTANTS.calibration.integral_depth`` nats below the largest value. ``log_likelihood`` takes all nodes at once."""
+    low, high = 0.0, 1.0
+    nodes = unit_leggauss(CONSTANTS.calibration.integral_nodes // 2, 1)[0]
+    while True:
+        at = low + (high - low) * nodes
+        logs = log_likelihood(at)
+        kept = np.flatnonzero(logs >= logs.max() - CONSTANTS.calibration.integral_depth)
+        first, last = int(kept[0]), int(kept[-1])
+        if first <= 1 and last >= nodes.size - 2:
+            return low, high
+        low, high = (
+            float(at[first - 1]) if first > 1 else low,
+            float(at[last + 1]) if last < nodes.size - 2 else high,
+        )
+
+
+def integrate_likelihood(
+    log_likelihood: Callable[[np.ndarray], np.ndarray], low: float, high: float
+) -> tuple[float, np.ndarray, np.ndarray]:
+    """``(log I, at, held)``: the integral ``I`` of a likelihood from ``low`` to ``high``, the Gauss-Legendre nodes that it
+    was taken at, and the part of it at each, which sum to 1. ``log_likelihood`` takes all nodes at once."""
+    nodes, weights, *_ = unit_leggauss(CONSTANTS.calibration.integral_nodes, 1)
+    at = low + (high - low) * nodes
+    logs = log_likelihood(at) + np.log(weights)
+    whole = float(logsumexp(logs))
+    return whole + float(np.log(high - low)), at, np.exp(logs - whole)
+
+
+def integrate_near(
+    log_likelihood: Callable[[np.ndarray], np.ndarray], low: float, high: float
+) -> tuple[float, np.ndarray, np.ndarray]:
+    """:func:`integrate_likelihood` of a parameter from 0 to 1 whose likelihood is thought to lie from ``low`` to
+    ``high``. Where that window cuts it off, or is so wide that less than half of the nodes meet it, the integral is taken
+    over :func:`likelihood_range` instead."""
+    whole, at, held = integrate_likelihood(log_likelihood, low, high)
+    least = float(np.exp(-CONSTANTS.calibration.integral_depth))
+    cut = held[0] * (low > 0.0) + held[-1] * (high < 1.0)
+    if cut > least or 2 * np.count_nonzero(held > least * held.max()) < held.size:
+        return integrate_likelihood(log_likelihood, *likelihood_range(log_likelihood))
+    return whole, at, held
+
+
 @functools.lru_cache(maxsize=16)
-def _unit_leggauss(n: int, power: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def unit_leggauss(n: int, power: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Gauss–Legendre nodes and weights mapped to ``[0, 1]``, alongside the power cluster map ``t^power`` that
     resolves the integrable ``log f`` singularity at ``f → 0``."""
     xi, wi = np.polynomial.legendre.leggauss(n)
@@ -191,7 +245,7 @@ def _beta_interval(a, b, zero_end: float, one_end: float, nodes: int | None):
 
     cal = CONSTANTS.calibration
     n_total = int(cal.beta_quadrature_nodes if nodes is None else nodes)
-    t, wt, t_pow, wt_pow = _unit_leggauss(max(n_total // 2, 1), int(cal.beta_cluster_power))
+    t, wt, t_pow, wt_pow = unit_leggauss(max(n_total // 2, 1), int(cal.beta_cluster_power))
     cluster_ratio = float(cal.beta_cluster_ratio)
     block = int(cal.beta_quadrature_block)
     n_rows = a_arr.size

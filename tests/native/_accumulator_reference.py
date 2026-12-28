@@ -39,7 +39,7 @@ NO PARTITIONING
     Every crossed boundary receives the full weight. The chance that a length-``L`` fragment crosses a
     given boundary is proportional to ``L − 1`` and the deposit is ``1/(L − 1)``, so the two cancel and
     every fragment length contributes equally to each boundary. Dividing by the number of boundaries
-    crossed would break that cancellation and make the answer depend on region spacing. A boundary count
+    crossed would break that cancellation and make the result depend on region spacing. A boundary count
     is not a share of a conserved total: density is intensive, not extensive.
 """
 
@@ -88,7 +88,7 @@ N_STRAND_COLUMNS = len(STRAND_COLUMNS)
 #: One numeric convention: a count is an integer, a fraction is float64. There is no fixed point anywhere in the tally.
 #: Float addition is not associative, so fractions are reproducible across worker counts only within a derived
 #: tolerance; in exchange float64 is accurate where a fixed point in ``round(2^32 / placements)`` would miss the
-#: reciprocal-opportunity theorem's exact answer by orders of magnitude more.
+#: reciprocal-opportunity theorem's exact value by orders of magnitude more.
 
 
 class DepositOutcome(enum.Enum):
@@ -118,8 +118,8 @@ class GapHypothesis:
     """One hypothesis about what a fragment's unsequenced gaps contain.
 
     A fragment's mate gap may hold no intron, one, or several, and which cannot be observed. Each candidate transcript
-    determines one answer (its own introns inside the gaps), so the hypotheses are few, and two transcripts implying the
-    same introns are one hypothesis.
+    determines one intron set (its own introns inside the gaps), so the hypotheses are few, and two transcripts implying
+    the same introns are one hypothesis.
 
     The empty path is the genomic hypothesis: cutting nothing means the gap is real template, so the molecule is gDNA,
     or RNA unspliced there, the same span. So the accumulator needs no separate "could this be gDNA?" flag, and a
@@ -171,7 +171,7 @@ class GapResolution(enum.Enum):
     #: gap intron is real and ``L`` excludes it.
     RESOLVED_SPLICED = "gap_resolved_spliced"
     #: The genomic path against exactly one spliced path. The open question is RNA or gDNA, the composition question
-    #: calibration answers.
+    #: calibration resolves.
     DEFERRED_RNA_OR_GDNA = "gap_deferred_rna_or_gdna"
     #: Two or more spliced paths and no genomic one: the molecule is certified RNA (gDNA cannot be
     #: spliced) and the open question is purely which structure.
@@ -244,10 +244,10 @@ class DeferredFragment:
 class FragmentPool(enum.IntEnum):
     """Fragment-length pools, each defined by structure.
 
-    RNA_SPLICED is certified RNA, since gDNA cannot splice. The four DNA_* pools target gDNA but are not pure (RNA
-    inside introns and unannotated transcription reach them too), and ``rigel.calibration.fl`` replaces purity with a
-    two-pool contrast. There is no pool for an exonic contained fragment or a multi-boundary crossing, which are
-    gDNA/RNA mixtures by structure.
+    RNA_SPLICED is certified RNA, since gDNA cannot splice, and ``rigel.calibration.fl`` reads RNA's length law from it.
+    gDNA's it reads from DNA_INTERGENIC. The other three DNA_* pools hold gDNA and RNA in unknown parts (RNA inside
+    introns, or not yet spliced) and are reported. There is no pool for an exonic contained fragment or a
+    multi-boundary crossing, which are mixtures by structure.
     """
 
     DNA_INTERGENIC = 0  # contained in an intergenic region
@@ -521,14 +521,19 @@ class Tally:
     #: per-strand mass lets artifact filtering run in a single pass. The columns are `sj_count`'s columns.
     sj_mass: np.ndarray
     pool_lengths: np.ndarray  # int64[5, max_fragment_length + 1]: binned at L, once per fragment
+    #: int64[2, max_fragment_length + 1]: the DNA_INTERGENIC pool by the strands of each region. Row 0 holds the
+    #: fragments on a strand that holds no more of the region's contained fragments than the other, row 1 the rest. gDNA
+    #: lies on both strands alike and a gene's RNA on one, so row 0 holds the least RNA; and the strand of a fragment
+    #: says nothing about its length.
+    intergenic_lengths: np.ndarray
     #: uint32[max_fragment_length + 1]: every deposited fragment, binned at its own L, with no purity condition. The
     #: five pools above are conditioned on structure, so they cannot serve as the unconditional anchor an
     #: empirical-Bayes shrinkage needs; this row is that anchor, measured over the same population by the same rule.
     #:
     #: It is unconditional given deposit: it excludes what the accumulator rejects (over the length limit, ambiguous
     #: path, strand-undefined, empty), each counted in ``qc``, which is exactly the population the pools are drawn from.
-    #: Its invariant ``Σ deposited_lengths == Σ region_start_count == qc.deposited`` says every fragment was binned by
-    #: length, as the start count says every fragment was located in space.
+    #: Its invariant ``Σ deposited_lengths == Σ region_start_count == qc.deposited`` states that every fragment was
+    #: binned by length, as the start count states that every fragment was located in space.
     deposited_lengths: np.ndarray
     qc: dict[str, int] = field(default_factory=dict)
     #: The deferred queue: fragments whose path is not determined, held whole for the second pass. Not an array, so the
@@ -543,8 +548,8 @@ class Tally:
             return np.zeros((rows, N_STRAND_COLUMNS), np.uint32)
 
         def fraction(rows):
-            # One column. The length moments are strand-agnostic: the strand a read aligned to says nothing about
-            # whether the molecule was gDNA or RNA, and every consumer sums the two.
+            # One column. The length moments are strand-agnostic: the strand a read aligned to carries no
+            # information on whether the molecule was gDNA or RNA, and every consumer sums the two.
             return np.zeros(rows, np.float64)
 
         return cls(
@@ -560,6 +565,7 @@ class Tally:
             # Two columns, unlike every other mass here; see the field.
             sj_mass=np.zeros((n_sj, N_STRAND_COLUMNS), np.float64),
             pool_lengths=np.zeros((len(FragmentPool), max_length + 1), np.int64),
+            intergenic_lengths=np.zeros((N_STRAND_COLUMNS, max_length + 1), np.int64),
             deposited_lengths=np.zeros(max_length + 1, np.uint32),
             qc={outcome.value: 0 for outcome in DepositOutcome},
             deferred=[],
@@ -631,7 +637,7 @@ class Accumulator:
     into that extent, because the unsequenced gap between them is part of the molecule and counts toward ``L``.
     """
 
-    __slots__ = ("partition", "max_fragment_length", "tally")
+    __slots__ = ("partition", "max_fragment_length", "tally", "_between_genes")
 
     def __init__(self, partition: Partition, max_fragment_length: int = 1000) -> None:
         self.partition = partition
@@ -639,6 +645,8 @@ class Accumulator:
         self.tally = Tally.zeros(
             partition.n_regions, partition.n_boundaries, partition.n_sj, self.max_fragment_length
         )
+        #: Of each intergenic region that holds a fragment, the lengths on its two strands, ``int64[2, L + 1]``.
+        self._between_genes: dict[int, np.ndarray] = {}
 
     @property
     def n_boundaries(self) -> int:
@@ -661,14 +669,14 @@ class Accumulator:
         ``[start, end)`` is the full genomic extent, leftmost block start to rightmost block end, mate gap included.
         ``introns`` are the introns the CIGAR stated, as ``(start, end)`` pairs, cut under every hypothesis.
 
-        ``hypotheses`` is the set of competing answers about the fragment's unsequenced gaps (see
+        ``hypotheses`` is the set of competing explanations of the fragment's unsequenced gaps (see
         :class:`GapHypothesis`; the empty path is the genomic one). This method filters the set, then:
 
         * exactly one survives → deposit it; the path is determined;
         * two or more survive → :attr:`DepositOutcome.DEFERRED`, and the fragment goes whole into :attr:`Tally.deferred`
           for the second pass, which has the fragment-length distribution and the pass-one tally to discriminate with.
 
-        The decision lives here, in one place, so the caller hands over every answer uncollapsed.
+        The decision lives here, in one place, so the caller hands over every hypothesis uncollapsed.
 
         The one filter is ``max_fragment_length``, the same statement that makes ``TOO_LONG`` a rejection: short-read
         chemistry does not sequence molecules past it, so a hypothesis implying a longer ``L`` is not a molecule this
@@ -749,7 +757,7 @@ class Accumulator:
           the fragment whole as :attr:`DepositOutcome.DEFERRED_PLACEMENTS`.
 
         A multi-placement fragment leaves the umbrella gap census alone, resolved or held: its classes describe how the
-        gap at one placement was resolved, which has no single answer here, and the record carries its placements so a
+        gap at one placement was resolved, which has no single value here, and the record carries its placements so a
         census is derivable from the bank.
         """
         admitted = []
@@ -941,7 +949,7 @@ class Accumulator:
         inv_boundary = 1.0 / (length - 1) if length >= 2 else 0.0
         n_crossed, sole_boundary = 0, -1
         for block, (seg_start, seg_end) in enumerate(segments):
-            # an empty first or last segment: no base to book, no boundary inside it
+            # an empty first or last segment: no base to count, no boundary inside it
             if seg_end <= seg_start:
                 continue
             first = int(np.searchsorted(region_bounds, seg_start, side="right"))
@@ -966,7 +974,7 @@ class Accumulator:
             # but would leave a sj whose two flanking blocks both crossed a boundary with nothing while
             # `sj_count` credits it.
             #
-            # Coverage-weighted, not `1/K`: both conserve, but only this one says where the fragment sat and
+            # Coverage-weighted, not `1/K`: both conserve, but only this one records where the fragment sat and
             # is expressible per base. An unspliced path has no sj boundaries, so this reduces to the
             # boundary-only rule. A single block bounded by nothing deposits nothing: for a one-block path that
             # is the contained case, already whole in `region_contained_count`; for a multi-block one it is an
@@ -1024,7 +1032,24 @@ class Accumulator:
         pool = self._pool(spliced, contained_region, sole_boundary, region_base)
         if pool is not None:
             t.pool_lengths[pool, length] += 1
+        if pool == FragmentPool.DNA_INTERGENIC:
+            # One more fragment can change which of the region's strands holds fewer, so its part is taken out and put
+            # back as it is now.
+            held = self._between_genes.setdefault(
+                contained_region, np.zeros_like(t.intergenic_lengths)
+            )
+            t.intergenic_lengths -= self._fewer_first(held)
+            held[column, length] += 1
+            t.intergenic_lengths += self._fewer_first(held)
         return DepositOutcome.DEPOSITED
+
+    @staticmethod
+    def _fewer_first(held: np.ndarray) -> np.ndarray:
+        """The lengths on the strands of a region that hold no more than the other (one of them, or both where they
+        hold as many), then those on the strand that holds more."""
+        n = held.sum(axis=1)
+        fewer = n <= n[::-1]
+        return np.stack([held[fewer].sum(axis=0), held[~fewer].sum(axis=0)])
 
     # -- the drain --------------------------------------------------------------------------------
 
@@ -1149,8 +1174,8 @@ class Accumulator:
 
     def _record_gap_resolution(self, hypotheses, survivors) -> None:
         """The umbrella census, incremented at this one site so the subclasses cannot drift. Counted only when the
-        enumeration had something to arbitrate: a fragment whose only hypothesis is the unspliced one had no question to
-        answer, and counting it would make the umbrella's denominator the whole library.
+        enumeration had something to arbitrate: a fragment whose only hypothesis is the unspliced one had
+        nothing to resolve, and counting it would make the umbrella's denominator the whole library.
         """
         if all(h.is_unspliced for h in hypotheses):
             return

@@ -1,11 +1,12 @@
 """The EM's two fragment-length tables: one shared law, unless the data show a difference capture cannot make.
 
 The E-step scores an unspliced fragment's length by the ratio of the two origins' tables, ``f_R(l) / f_G(l)``. Under
-hybrid capture a fragment's capture weight belongs to its placement, which both hypotheses share, so it cancels from
-that ratio and enters only the normalisers (:mod:`rigel.calibration.capture_eff_length`). The two measured laws are
-read in different frames, though: gDNA's (``FLModels.gdna_pmf``) off target and uncaptured, RNA's
+hybrid capture a fragment's capture weight belongs to its placement and not to its length. What gDNA's weight exceeds
+RNA's by there is a term of its own (:class:`rigel.calibration.capture_eff_length.GdnaPlaceWeights`), so this ratio is of
+the two length laws alone, and the rest of capture enters the normalisers. The two measured laws can be
+read in different frames, though: gDNA's (``FLModels.gdna_pmf``) between genes, where few probes lie or many, RNA's
 (``FLModels.rna_pmf``) from the spliced census, captured wherever RNA is, and a scorer handed the two as they stand
-reads that frame difference as chemistry. So RNA's law is both origins' table by default, and gDNA's moves away from
+may read that frame difference as chemistry. So RNA's law is both origins' table by default, and gDNA's moves away from
 it only as far as the data show a difference capture cannot have made, in two steps. Layer 2, opportunity.
 
 1. **The capture mixture.** gDNA's law with a captured fraction ``c`` size-biased, ``G_c = (1 - c) g + c g l / mu_g``,
@@ -13,22 +14,22 @@ it only as far as the data show a difference capture cannot have made, in two st
    calibration's efficiencies (:func:`rigel.calibration.capture_eff_length.rna_captured_fraction`). The
    log-likelihood is concave in ``c`` with slope ``mu_r / mu_g - 1`` at ``c = 0``: capture only lengthens, so where
    RNA's census is no longer than gDNA's law, ``c = 0``. This shapes gDNA's table at full trust.
-2. **The decision.** ``D``, the Hellinger distance between the two measured laws less what sampling noise adds,
-   against ``B``, the most capture at ``kappa`` can make: ``w = clip(D / B - 1, 0, 1)``. Hellinger distance is a
-   metric, so the true difference is at least ``D - B``, and ``w`` is that guaranteed-real part as a fraction of the
-   largest artifact: one law while ``D <= B``, the tilted law whole from ``D >= 2B``, continuous between. The table
-   lies on the geometric path from RNA's law (``w = 0``) to ``G_c`` (``w = 1``), exact at both ends.
+2. **How far it moves.** ``D²`` is the squared Hellinger distance between the two measured laws, ``N`` what sampling noise
+   alone adds to it, and ``B²`` the most capture at ``kappa`` can make. What is left is a true difference, and the table
+   moves by its part of the whole: ``w = max(D² − N − B², 0) / D²``. The table lies on the geometric path from RNA's law
+   (``w = 0``) to ``G_c`` (``w = 1``), exact at both ends.
 
 ``B`` is a bound: if a fragment's capture weight grows at most in proportion to its length (its probe overlap does,
 and saturates), the captured census's likelihood ratio to the uncaptured law is dominated in convex order by the
 size-biased one, so the size-biased mixture at ``kappa`` is the worst case for every f-divergence, Hellinger's
 included. A response that rewards length faster than proportionally lies outside that premise.
 
-``w`` is a ramp to full trust, never a blend weighted by evidence, because a real gap partly shrunk shifts the origin
-split as surely as a false gap kept. Off capture ``kappa = 0``, so ``B = 0``, ``c = 0`` and any resolved difference is
-kept whole. The sampling noise is each law's own estimator's variance (RNA's own-count posterior at its fitted
-smoothing, gDNA's plug-in at its empirical-Bayes weight), read at the null's common law. An RNA law no spliced
-fragment measured is the anchor, a fallback rather than a measurement, so it shows no difference: one law.
+``w`` is the weight of a signal under noise, ``S / (S + N)``, the rule by which RNA's own law is smoothed (``fl``). A
+switch took its place before: gDNA's own law, whole, as soon as the distance exceeded the noise by anything. Two equal
+laws exceed it in every other library, by chance, and a noisy law then scored every unspliced fragment at full strength.
+The sampling noise is each law's own estimator's variance (its own-count posterior at its fitted smoothing), read at the
+null's common law. A law that no fragment measured is the anchor, a fallback rather than a measurement, so it shows no
+difference: one law.
 
 Gate: ``tests/calibration/test_shared_length_law.py``.
 """
@@ -60,8 +61,8 @@ class LengthDecision:
     """What the shared law decided, and from what.
 
     ``rna_captured_fraction`` RNA's captured fraction, the module's ``kappa``; ``captured`` the capture mixture's ``c``
-    in ``[0, kappa]``; ``contrast`` ``D`` and ``bound`` ``B``, Hellinger distances; ``noise`` the squared distance
-    sampling noise alone adds; ``weight`` ``w``, 0 for one law and 1 for gDNA's own law whole.
+    in ``[0, kappa]``; ``contrast`` what sampling noise leaves of the laws' distance ``D``, and ``bound`` ``B``, both
+    Hellinger distances; ``noise`` the squared distance that sampling noise alone adds; ``weight`` ``w``, 0 for one law and 1 for gDNA's own law whole.
     """
 
     rna_captured_fraction: float
@@ -151,14 +152,12 @@ def sampling_noise(g: np.ndarray, r: np.ndarray, var_g: np.ndarray, var_r: np.nd
     return float(((var_g + var_r)[on] / (4.0 * m[on])).sum())
 
 
-def trust(contrast_sq: float, bound_sq: float) -> float:
-    """``w = clip(D / B − 1, 0, 1)``: 0 while the difference fits what capture can make, 1 once its guaranteed-real part
-    ``D − B`` is as large as ``B``. No difference is ``w = 0``; a resolved difference with no capture is ``w = 1``."""
-    if contrast_sq <= 0.0:
+def trust(distance_sq: float, noise: float, bound_sq: float) -> float:
+    """``w = max(D² − N − B², 0) / D²``: the part of the squared distance between the two measured laws that neither
+    sampling noise nor capture can make. 0 where they make all of it, and never 1 where there is noise."""
+    if distance_sq <= 0.0:
         return 0.0
-    if bound_sq <= 0.0:
-        return 1.0
-    return float(np.clip(np.sqrt(contrast_sq / bound_sq) - 1.0, 0.0, 1.0))
+    return max(distance_sq - noise - bound_sq, 0.0) / distance_sq
 
 
 def geometric_path(r: np.ndarray, G: np.ndarray, w: float) -> np.ndarray:
@@ -189,18 +188,18 @@ def shared_length_law(
     rna_var: np.ndarray,
     gdna_var: np.ndarray,
     kappa: float,
-    rna_measured: bool,
+    measured: bool,
 ) -> LengthTables:
     """The EM's two length tables from the two measured laws, their sampling variances and RNA's captured fraction.
 
-    ``rna_pmf`` is the RNA table untouched. gDNA's is ``rna_pmf`` itself where the laws differ by no more than capture
-    can make (``w = 0``), the capture mixture ``G_c`` once the difference is twice that (``w = 1``), and the geometric
-    path between them. Both laws are normalised already (``FLModels``) and are read as given. ``rna_measured`` False
-    (no spliced fragment) is one law, ``rna_pmf`` for both, with no contrast, mixture or noise read.
+    ``rna_pmf`` is the RNA table untouched. gDNA's lies on the geometric path from ``rna_pmf`` itself (``w = 0``) to the
+    capture mixture ``G_c`` (``w = 1``), as far as neither sampling noise nor capture can make the laws' distance
+    (:func:`trust`). Both laws are normalised already (``FLModels``) and are read as given. ``measured`` False (one of
+    them has no fragment of its own) is one law, ``rna_pmf`` for both, with no contrast, mixture or noise read.
     """
     r = np.asarray(rna_pmf, dtype=np.float64)
     g = np.asarray(gdna_pmf, dtype=np.float64)
-    if not rna_measured:
+    if not measured:
         return LengthTables(
             rna=r,
             gdna=r.copy(),
@@ -218,9 +217,10 @@ def shared_length_law(
     noise = sampling_noise(
         g, r, np.asarray(gdna_var, dtype=np.float64), np.asarray(rna_var, dtype=np.float64)
     )
-    contrast_sq = max(hellinger_sq(g, r) - noise, 0.0)
+    distance_sq = float(hellinger_sq(g, r))
+    contrast_sq = max(distance_sq - noise, 0.0)
     bound_sq = capture_bound(g, kappa)
-    weight = trust(contrast_sq, bound_sq)
+    weight = trust(distance_sq, noise, bound_sq)
     return LengthTables(
         rna=r,
         gdna=geometric_path(r, tilted, weight),

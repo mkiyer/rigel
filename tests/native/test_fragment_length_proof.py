@@ -118,7 +118,7 @@ def _check_one(start: int, end: int, introns) -> None:
 
     if want is None:
         assert outcome is DepositOutcome.EMPTY, (
-            f"[{start},{end}) introns={introns}: oracle says the molecule is empty, "
+            f"[{start},{end}) introns={introns}: the oracle finds the molecule empty, "
             f"the accumulator returned {outcome}"
         )
         return
@@ -260,9 +260,9 @@ def test_the_length_is_the_covered_base_count_and_crossings_use_that_same_set():
 def test_deposited_lengths_bins_every_accepted_fragment_exactly_once():
     """``Σ deposited_lengths == Σ region_start_count == qc.deposited``.
 
-    Three counters over one population. The start-count invariant says every fragment was located in space; this one
-    says every fragment was binned by length. The histogram anchors every fragment-length model in the tool, so it must
-    not run one fragment short.
+    Three counters over one population. The start-count invariant states that every fragment was located in space; this
+    one that every fragment was binned by length. The histogram anchors every fragment-length model in the tool, so it
+    must not run one fragment short.
     """
     acc = _acc(max_fragment_length=64)
     lengths = []
@@ -299,8 +299,8 @@ def test_a_rejected_fragment_is_not_binned():
     assert acc.tally.qc[DepositOutcome.TOO_LONG.value] == 1
 
     # A deferred fragment: two hypotheses about its unsequenced gap survive, so its L is not one number and there is
-    # nothing to bin. The deferral is the accumulator's own verdict, so the test hands it a hypothesis set with two
-    # answers.
+    # nothing to bin. The deferral is the accumulator's own verdict, so the test hands it a set of two
+    # hypotheses.
     acc2 = _acc()
     outcome = acc2.deposit(0, 0, 5, hypotheses=(GapHypothesis(((1, 3),)), GapHypothesis()))
     assert outcome is DepositOutcome.DEFERRED
@@ -329,7 +329,7 @@ def test_the_unconditional_histogram_is_a_superset_of_the_pure_pools():
     assert int(t.deposited_lengths.sum()) == t.qc[DepositOutcome.DEPOSITED.value]
 
 
-#: Fractions are float64, so `n` round-to-nearest additions differ from the exact answer by at most `n` ulp.
+#: Fractions are float64, so `n` round-to-nearest additions differ from the exact value by at most `n` ulp.
 EPS = float(np.finfo(np.float64).eps)
 
 

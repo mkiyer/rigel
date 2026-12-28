@@ -1,10 +1,10 @@
 """``CalibrationResult.__post_init__``: the intrinsic invariants of the three-axis schema.
 
 ``n_regions``, ``n_boundaries`` and ``n_sj`` are independent axes (``E = N − n_refs``, and ``J`` is unrelated to
-either), so every fixture uses three different lengths; with one length for all three a fixture could not tell an axis
-mix-up from a correct result. The tests hold each array's shape against its own axis, the dtype rule, the value bounds
-on the three-way composition, the deliberate absence of a closure assertion, the per-face names the schema must not
-have, and the conserved sj mass, a derived property rather than a stored field so an arm that replaces the incidence
+either), so every fixture uses three different lengths; with one length for all three a fixture could not distinguish an
+axis mix-up from a correct result. The tests hold each array's shape against its own axis, the dtype rule, the value
+bounds on the three-way composition, the deliberate absence of a closure assertion, the per-face names the schema must
+not have, and the conserved sj mass, a derived property rather than a stored field so an arm that replaces the incidence
 array cannot leave a stale mass beside it.
 """
 
@@ -36,7 +36,7 @@ def _valid_kwargs() -> dict:
         boundary_mass_per_crossing=np.ones(N_BOUNDARIES),
         # These two must differ, which a `ones`/`ones` pair would not: `count_rna_sj` is an incidence count and
         # `sj_mass_per_crossing` converts it to the conserved mass, and with the conversion at the identity no test here
-        # could tell the two apart. Conserved mass = [2.0, 1.5].
+        # could distinguish the two. Conserved mass = [2.0, 1.5].
         count_rna_sj=np.array([4.0, 6.0]),
         boundary_spliced_mass_per_crossing=boundary.copy(),
         sj_mass_per_crossing=np.array([0.5, 0.25]),
@@ -47,7 +47,7 @@ def _valid_kwargs() -> dict:
         gdna_boundary_eff_len=boundary.copy(),
         gdna_boundary_conserved_len=boundary.copy(),
         # The three-way composition ψ solves, per object. Not renormalised: it does not close on a substantial minority
-        # of both axes on real data, so the fixture does not pretend otherwise.
+        # of both axes on real data, so no test here assumes that it does.
         gdna_frac_region=np.zeros(N_REGIONS),
         rna_pos_frac_region=region.copy(),
         rna_neg_frac_region=np.zeros(N_REGIONS),
@@ -195,6 +195,14 @@ def test_a_negative_integer_count_is_rejected():
         ("gdna_density_global", np.inf),
         ("rna_sense_frac", 1.5),
         ("rna_sense_frac", -0.1),
+        ("gdna_capture_weight", 1.5),
+        ("gdna_capture_weight", -0.1),
+        ("boundaries_raised", 1.5),
+        ("boundaries_raised", -0.1),
+        ("boundaries_raised", np.nan),
+        ("readings_trusted", 1.5),
+        ("readings_trusted", -0.1),
+        ("readings_trusted", np.nan),
     ],
 )
 def test_rejects_bad_scalars(field, value):
@@ -281,7 +289,7 @@ def test_the_sj_incidence_is_not_the_sj_mass():
         "sj_conserved_mass returned the INCIDENCE count — the conversion was dropped"
     )
     # The direction is fixed, not merely different: an incidence over-counts, never under-counts, because a fragment
-    # using K sj books K of them and one unit of mass.
+    # using K sj counts for K of them and one unit of mass.
     assert np.all(incidence >= res.sj_conserved_mass - 1e-12)
 
 

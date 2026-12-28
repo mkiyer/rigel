@@ -144,7 +144,7 @@ manual PR.
 
 - **PyPI upload succeeded but the release is broken.** PyPI refuses re-uploads of a version:
   add a `## [Unreleased]` section with the fix and release the next patch version.
-- **`release.sh` says the tag already exists.** Stage 1 already ran: continue with
+- **`release.sh` reports that the tag already exists.** Stage 1 already ran: continue with
   `./scripts/publishing/post_release.sh <same-version>`, or fix, commit and re-run
   `./scripts/publishing/release.sh X.Y.Z --force`, which replaces the local tag and pushes with `--force-with-lease`
   after confirmation — safe only if nothing reached PyPI.

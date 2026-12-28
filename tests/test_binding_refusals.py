@@ -81,6 +81,7 @@ def test_the_writer_refuses_annotation_arrays_of_unequal_length(tmp_path):
         np.zeros(n, np.int8),
         np.zeros(n, np.int32),
         np.zeros(n, np.int32),
+        np.zeros(n, np.int32),
     ]
     with pytest.raises(ValueError, match="not one length"):
         writer.write(str(tmp_path / "in.bam"), str(tmp_path / "out.bam"), *arrays, [], [], [])

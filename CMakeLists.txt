@@ -63,18 +63,19 @@ option(RIGEL_PORTABLE "Build for every machine of the architecture (no -march=na
 # installed modules too unless told not to: -C cmake.define.RIGEL_PROFILE_NATIVE=ON -C install.strip=false.
 option(RIGEL_PROFILE_NATIVE "Build with debug symbols and frame pointers, and without LTO, for a profiler" OFF)
 
-# The flags are GCC's and Clang's; another compiler builds with its defaults. A Debug build keeps its own flags: no
-# optimisation, assertions on, no link-time optimisation, and no fast-math or FMA contraction.
+# Rigel builds with GCC (9 or later) and Clang, whose vector types the native code uses. The flags are theirs. A Debug build keeps its own flags: no
+# optimisation, assertions on, and no link-time optimisation.
+#
+# No build fuses a product into a sum. Left to itself a compiler does so wherever the processor can (arm64, and x86 with
+# FMA), and which of two products it fuses differs from one copy of a formula to the next: a vector loop and the numbers
+# left over beside it, or a function inlined for one thread and for several. Rounded as the source writes them, all copies
+# give the same bits, on every processor.
 set(RIGEL_OPT_FLAGS "")
-set(RIGEL_FAST_MATH "")
-set(RIGEL_FMA_ONLY "")
-set(RIGEL_NO_FMA "")
+set(RIGEL_NO_FP_STATE "")
 set(RIGEL_NO_PSABI "")
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-  list(APPEND RIGEL_OPT_FLAGS "$<$<CONFIG:Release>:-O3;-DNDEBUG>")
-  set(RIGEL_FAST_MATH "$<$<CONFIG:Release>:-fno-math-errno;-fno-trapping-math;-ffp-contract=fast>")
-  set(RIGEL_FMA_ONLY "$<$<CONFIG:Release>:-ffp-contract=fast>")
-  set(RIGEL_NO_FMA -ffp-contract=off)
+  list(APPEND RIGEL_OPT_FLAGS -ffp-contract=off "$<$<CONFIG:Release>:-O3;-DNDEBUG>")
+  set(RIGEL_NO_FP_STATE "$<$<CONFIG:Release>:-fno-math-errno;-fno-trapping-math>")
   if(NOT RIGEL_PORTABLE)
     list(APPEND RIGEL_OPT_FLAGS -march=native)
   endif()
@@ -213,24 +214,22 @@ rigel_extension(_resolve_impl
   src/rigel/cgranges/cgranges.c)
 
 # _scoring_impl: per-fragment likelihoods. Targeted floating-point flags in Release builds (no math errno, no FP
-# traps, FMA contraction) without -ffast-math, preserving exact -inf sentinels and IEEE division/transcendentals.
+# traps) without -ffast-math, preserving exact -inf sentinels and IEEE division/transcendentals.
 rigel_extension(_scoring_impl src/rigel/native/scoring.cpp src/rigel/native/testing/scoring.cpp)
-target_compile_options(_scoring_impl PRIVATE ${RIGEL_FAST_MATH})
+target_compile_options(_scoring_impl PRIVATE ${RIGEL_NO_FP_STATE})
 
-# _em_impl: the locus EM. FMA contraction only: fast-math would let the compiler reassociate the E-step's Kahan
-# compensated sums away. Its lane kernel handles AVX2's 32-byte vectors in a module built for SSE2; every function that
-# does is inlined into the kernel compiled for AVX2, so the ABI notice GCC gives for them (-Wpsabi) is silenced.
+# _em_impl: the locus EM. No fast-math: it would let the compiler reassociate the E-step's Kahan compensated sums away.
+# Its lane kernel handles AVX2's 32-byte vectors in a module built for SSE2; every function that does is inlined into the
+# kernel compiled for AVX2, so the ABI notice GCC gives for them (-Wpsabi) is silenced.
 rigel_extension(_em_impl src/rigel/native/em_solver.cpp src/rigel/native/testing/em.cpp)
-target_compile_options(_em_impl PRIVATE ${RIGEL_FMA_ONLY} ${RIGEL_NO_PSABI})
+target_compile_options(_em_impl PRIVATE ${RIGEL_NO_PSABI})
 
 # _solve_impl: the calibration solve, the sweep's block pipeline in one call per sweep, and the capture reader's model
 rigel_extension(_solve_impl src/rigel/native/solve_kernel.cpp src/rigel/native/testing/solve.cpp
                 src/rigel/native/cut_shares.cpp src/rigel/native/capture_places.cpp)
 
-# _density_impl: calibration's density fits, object by object. They take numpy's operations one at a time, so nothing is
-# fused: the answer is then the same on a machine that could fuse and one that could not.
+# _density_impl: calibration's density fits, object by object
 rigel_extension(_density_impl src/rigel/native/density.cpp)
-target_compile_options(_density_impl PRIVATE ${RIGEL_NO_FMA})
 
 # _frame_impl: the transcripts' observable pieces, which the capture-aware lengths are read on
 rigel_extension(_frame_impl src/rigel/native/transcript_pieces.cpp)

@@ -1,4 +1,4 @@
-"""The EM gives one answer whatever its thread count.
+"""The EM gives one result whatever its thread count.
 
 A locus whose E-step work reaches a thread's fair share runs on every thread: its E-step, its assignment's posteriors
 and its repair's search. Each equivalence class's column sums go to a slot of their own and
@@ -78,15 +78,15 @@ def single_thread(one_locus):
 
 
 @pytest.mark.parametrize("threads", THREAD_COUNTS)
-def test_the_em_answer_is_the_same_at_every_thread_count(one_locus, single_thread, threads):
+def test_the_em_result_is_the_same_at_every_thread_count(one_locus, single_thread, threads):
     threaded = _solve(one_locus, threads)
     assert [s["estep_threads_used"] for s in threaded.locus_stats] == [threads], (
         "the locus must run its E-step on every thread, or this gate holds nothing"
     )
     reference = np.asarray(single_thread.t_counts)
-    answer = np.asarray(threaded.t_counts)
-    moved = np.abs(answer - reference).max()
-    assert np.array_equal(answer, reference), (
+    result = np.asarray(threaded.t_counts)
+    moved = np.abs(result - reference).max()
+    assert np.array_equal(result, reference), (
         f"{threads} EM threads moved a transcript count by {moved!r} against one thread"
     )
     assert threaded.gdna_em_count == single_thread.gdna_em_count
@@ -179,7 +179,7 @@ def test_the_assignment_is_the_same_at_every_thread_count(fixture, mode):
         stranded += stats["assignment_stranded"]
         unrepaired += stats["assignment_unrepaired"]
         for threads in (2, 3, 8):
-            answer, threaded = _assign(fixture, threads=threads, mode=mode, seed=seed)
+            result, threaded = _assign(fixture, threads=threads, mode=mode, seed=seed)
             assert threaded["estep_threads_used"] == threads, (
                 "the locus must run on every thread, or this holds nothing"
             )
@@ -188,7 +188,7 @@ def test_the_assignment_is_the_same_at_every_thread_count(fixture, mode):
                 stats["assignment_unrepaired"],
             )
             for name, want in reference.items():
-                assert np.array_equal(answer[name], want), (
+                assert np.array_equal(result[name], want), (
                     f"{fixture}, {mode}, seed {seed}: {threads} threads moved {name}"
                 )
     if mode == "sample" and fixture == "ordered_against_the_draw":
@@ -261,4 +261,4 @@ def test_a_worker_out_of_memory_reaches_the_caller(failing_worker):
     )
     assert child.returncode == 1, child.stderr
     assert "MemoryError" in child.stderr, child.stderr
-    assert "AssertionError" not in child.stderr, child.stderr  # raised beside it, and hidden by it
+    assert "AssertionError" not in child.stderr, child.stderr  # raised beside it, and masked by it

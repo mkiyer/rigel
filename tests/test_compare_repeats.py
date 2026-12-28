@@ -25,8 +25,8 @@ def _run(path, *, counts=(2.0, 1.0), prior=1.0, stop="tolerance", stats=True, **
     )
     args.update(overrides)
     summary = {
-        "schema_version": 12,
-        "rigel_version": "0.8.3",
+        "schema_version": 13,
+        "rigel_version": "0.9.0",
         "command": {"arguments": args},
         "read_pairs": {"total": 5},
         "quantification": {
@@ -42,13 +42,13 @@ def _run(path, *, counts=(2.0, 1.0), prior=1.0, stop="tolerance", stats=True, **
     pd.DataFrame(
         {
             "transcript_id": ["t2.3", "t1.7", "NA"],
-            "gene_id": ["g", "g", "silent"],
+            "gene_id": ["g", "g", "unexpressed"],
             "locus_id": [6, 6, -1],
             "count": [*counts, 0.0],
         }
     ).to_feather(path / "quant.feather")
     pd.DataFrame(
-        dict(gene_id=["g", "silent"], locus_id=[6, -1], count=[sum(counts), 0])
+        dict(gene_id=["g", "unexpressed"], locus_id=[6, -1], count=[sum(counts), 0])
     ).to_feather(path / "gene_quant.feather")
     pd.DataFrame(dict(nascent_id=["pre"], locus_id=[6], count=[1.0])).to_feather(
         path / "nascent_quant.feather"

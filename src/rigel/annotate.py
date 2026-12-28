@@ -19,7 +19,8 @@ ZC    Z     input-ambiguity class: ``unambig``, ``ambig_same_strand``, ``ambig_o
             record in none of its usable alignments (a rejected one's, one that pairs with nothing, a
             supplementary record); for a read pair withheld with no usable alignment (ZF 0), its reason:
             ``off_index``, ``chimeric``, ``unannotated_splice`` or ``unpaired``
-ZH    i     1 on the winning placement's records, 0 otherwise
+ZH    i     1 on two records of a resolved read pair, one of each mate, at the placement it is assigned to (of
+            those its winner explains, the likeliest), 0 on every other record
 ZN    i     number of EM candidate components
 ZS    Z     splice type of the record's own placement (``unspliced``, ``spliced_annot`` or
             ``spliced_implicit``), or ``unknown`` on a record that is no usable alignment
@@ -41,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# ZF, the per-fragment outcome bitfield: one AND-mask per predicate answers "what happened to this fragment?"
+# ZF, the per-fragment outcome bitfield: one AND-mask per predicate gives what happened to the fragment
 #
 #   bit 0 (0x01)  is_resolved             a candidate won, or the intergenic fast path took it
 #   bit 1 (0x02)  is_annotated            the winner is a reference transcript, single-exon included
@@ -92,8 +93,6 @@ class AnnotationTable:
 
     Attributes
     ----------
-    capacity : int
-        Pre-allocated array size; the table grows when it is full.
     frag_ids : np.ndarray
         int64 — frag_id for each row (populated densely from 0).
     best_tid : np.ndarray
@@ -110,11 +109,13 @@ class AnnotationTable:
         int32 — number of EM candidate components.
     locus_id : np.ndarray
         int32 — locus id of the EM subproblem (-1 = none, or not yet filled).
+    hit : np.ndarray
+        int32 — the usable hit the fragment is placed at, by its number in ``ScoredFragments.best_hits``' order
+        (-1 = none: no pool holds it).
     _size : int
         Number of rows currently written.
     """
 
-    capacity: int
     frag_ids: np.ndarray = field(repr=False)
     best_tid: np.ndarray = field(repr=False)
     best_gid: np.ndarray = field(repr=False)
@@ -123,13 +124,13 @@ class AnnotationTable:
     frag_class: np.ndarray = field(repr=False)
     n_candidates: np.ndarray = field(repr=False)
     locus_id: np.ndarray = field(repr=False)
+    hit: np.ndarray = field(repr=False)
     _size: int = 0
 
     @classmethod
     def create(cls, capacity: int) -> "AnnotationTable":
-        """Allocate an empty table with the given capacity."""
+        """Allocate an empty table with room for ``capacity`` rows."""
         return cls(
-            capacity=capacity,
             frag_ids=np.full(capacity, -1, dtype=np.int64),
             best_tid=np.full(capacity, -1, dtype=np.int32),
             best_gid=np.full(capacity, -1, dtype=np.int32),
@@ -138,6 +139,7 @@ class AnnotationTable:
             frag_class=np.full(capacity, -1, dtype=np.int8),
             n_candidates=np.zeros(capacity, dtype=np.int32),
             locus_id=np.full(capacity, -1, dtype=np.int32),
+            hit=np.zeros(capacity, dtype=np.int32),
         )
 
     def add_batch(
@@ -150,19 +152,17 @@ class AnnotationTable:
         frag_classes: np.ndarray,
         n_candidates: np.ndarray,
         locus_ids: np.ndarray | None = None,
+        hits: np.ndarray | None = None,
     ) -> None:
         """Append a batch of annotation rows.
 
         ``locus_ids`` is each fragment's locus from the EM partition. When omitted, ``locus_id`` stays -1 and
-        :func:`write_annotated_bam` fills it from the winning transcript.
+        :func:`write_annotated_bam` fills it from the winning transcript. ``hits``, when omitted, is each fragment's
+        first hit, a unique fragment's only one.
         """
         n = len(frag_ids)
         if n == 0:
             return
-
-        needed = self._size + n
-        if needed > self.capacity:
-            self._grow_to(max(self.capacity * 2, needed))
 
         start = self._size
         end = start + n
@@ -176,32 +176,10 @@ class AnnotationTable:
         self.n_candidates[start:end] = n_candidates
         if locus_ids is not None:
             self.locus_id[start:end] = locus_ids
+        if hits is not None:
+            self.hit[start:end] = hits
 
         self._size = end
-
-    def _grow_to(self, new_cap: int) -> None:
-        """Grow capacity to at least new_cap."""
-        if new_cap <= self.capacity:
-            return
-        for attr in (
-            "frag_ids",
-            "best_tid",
-            "best_gid",
-            "tx_flags",
-            "posterior",
-            "frag_class",
-            "n_candidates",
-            "locus_id",
-        ):
-            old = getattr(self, attr)
-            new = np.empty(new_cap, dtype=old.dtype)
-            new[: self.capacity] = old
-            if attr in ("frag_ids", "best_tid", "best_gid", "frag_class", "locus_id"):
-                new[self.capacity :] = -1
-            else:
-                new[self.capacity :] = 0
-            setattr(self, attr, new)
-        self.capacity = new_cap
 
     @property
     def size(self) -> int:
@@ -352,6 +330,7 @@ def _annotate(
         annotations.frag_class[:n],
         annotations.n_candidates[:n],
         annotations.locus_id[:n],
+        annotations.hit[:n],
         _tag_strings(index.t_df["t_id"].values),
         _tag_strings(index.g_df["g_id"].values),
         _tag_strings(index.g_df["g_name"].values),

@@ -128,7 +128,7 @@ def test_a_split_probe_binds_every_template_through_one_contiguous_part(tmp_path
 
 
 def test_gdna_and_cdna_bind_the_same_half_of_a_split_probe_alike(tmp_path, at_optimum):
-    """Hybridisation does not know what a molecule is: a gDNA fragment and a cDNA fragment of an
+    """Hybridisation does not depend on a molecule's origin: a gDNA fragment and a cDNA fragment of an
     isoform that lacks the junction hold the same 20 bases of the probe's first part, and weigh the
     same. Only a molecule holding the junction can bind the probe whole."""
     probes = tmp_path / "sj_probe.tsv"
@@ -662,7 +662,7 @@ class TestAgainstBruteForce:
         lengths = np.array([SEQ_LEN], dtype=np.int64)
         actual = float(sampler.partition_array("transcript", [0], lengths, frag_len)[0])
         assert actual == pytest.approx(expected, rel=1e-12, abs=1e-9), (
-            f"{layout_name} at w={frag_len}: got {actual}, enumeration says {expected}"
+            f"{layout_name} at w={frag_len}: got {actual}, enumeration gives {expected}"
         )
 
     @pytest.mark.parametrize("layout_name", list(LAYOUTS))
@@ -844,7 +844,7 @@ class TestNoUnboundedCache:
 
     def test_the_memo_returns_what_recomputation_would(self) -> None:
         """A cache that returns a stale or aliased vector is worse than no cache. Every width is
-        compared against a freshly-built sampler's answer, and the returned array must be a copy (a
+        compared against a freshly-built sampler's result, and the returned array must be a copy (a
         caller mutating its result must not poison the memo)."""
         layout = {i: LAYOUTS["three probes, dense"] for i in range(4)}
         cached_sampler = make_sampler(layout)
@@ -1250,7 +1250,7 @@ def _composed(n: int, n_gc: int) -> str:
 
 
 @pytest.mark.parametrize(
-    "rows, said",
+    "rows, message",
     [
         (
             "chr1\t180\t440\tp\t0\t+\t180\t440\t0\t1\t260\t0\nchr1\tx\t440\tq\t0\t+\t180\t440\t0\t1\t260\t0\n",
@@ -1260,13 +1260,13 @@ def _composed(n: int, n_gc: int) -> str:
     ],
 )
 def test_a_bed12_probe_the_loader_cannot_read_is_refused_not_dropped(
-    tmp_path, at_optimum, rows, said
+    tmp_path, at_optimum, rows, message
 ):
     """A row past the first whose coordinates are not integers, and a block of no bases, are refused as the
     transcript format refuses a bad row, never skipped."""
     bed = tmp_path / "probes.bed"
     bed.write_text(rows)
-    with pytest.raises(ValueError, match=said):
+    with pytest.raises(ValueError, match=message):
         CaptureSampler.from_config(
             CaptureConfig(probes=str(bed), probe_format="bed12", binding_per_base=1.0),
             [_transcript("T", [(100, 200), (400, 500)])],
@@ -1331,7 +1331,7 @@ def test_two_probes_of_equal_overlap_yield_in_the_ratio_of_their_strengths(tmp_p
     """Two 120-mers, one at the optimum (66 G or C) and one at GC 0.35 (42), a half distance of 0.20 below it, so
     at half strength: a fragment lying exactly under each weighs off-target plus ``binding_per_base`` times its
     strength times 120, so the two captured weights stand in the ratio of the strengths, and the one at the optimum
-    keeps ``binding_per_base`` as its full strength. The vectorised landscape and the partition say the same.
+    keeps ``binding_per_base`` as its full strength. The vectorised landscape and the partition agree.
 
     Perturbation: a sampler that ignores the strength reads the two alike."""
     sequence = _genome(2000, {200: _composed(120, 66), 1200: _composed(120, 42)})

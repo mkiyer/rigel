@@ -50,7 +50,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "design"))
 from _shared import add_set_option, configured  # noqa: E402
 
 #: every stage worth naming, as (label, module, attribute path). Nesting is not declared: it is whatever
-#: the call stack says at run time, so a stage called from two places appears under both parents. Probe
+#: the call stack is at run time, so a stage called from two places appears under both parents. Probe
 #: stages, not per-slot kernels: each probed call reads the RSS twice, about 5 µs, which is noise on a
 #: stage and a distortion on a function called millions of times.
 PROBES: tuple[tuple[str, str, str], ...] = (
@@ -66,7 +66,7 @@ PROBES: tuple[tuple[str, str, str], ...] = (
     ("sj geometry", "rigel.calibration.splice_graph", "build_sj_geometry_arrays"),
     ("region partition", "rigel.calibration.splice_graph", "build_region_partition_arrays"),
     ("sj opportunity", "rigel.calibration.sj_opportunity", "crossing_probability_from_index"),
-    ("gdna opportunity", "rigel.calibration.gdna_opportunity", "observable_gdna_opportunity"),
+    ("gdna opportunity", "rigel.calibration.gdna_opportunity", "intergenic_probability"),
     ("observable pieces", "rigel.calibration.region_arrays", "observable_pieces"),
     ("fl models", "rigel.calibration.fl", "build_fl_models"),
     ("calibrate", "rigel.calibration.calibrate", "calibrate"),
@@ -81,6 +81,7 @@ PROBES: tuple[tuple[str, str, str], ...] = (
     ("capture reading", "rigel.calibration.capture_efficiency", "fit_capture_reading"),
     ("capture places fit", "rigel.calibration.capture_efficiency", "_fit_places"),
     ("quant", "rigel.pipeline", "quant_from_buffer"),
+    ("RNA's capture response", "rigel.calibration.capture_eff_length", "fit_capture_response"),
     ("transcript geometry", "rigel.pipeline", "transcript_geometry"),
     ("junction cap", "rigel.calibration.capture_eff_length", "fit_junction_cap"),
     ("capture effective lengths", "rigel.calibration.capture_eff_length", "transcript_capture_eff_lengths"),

@@ -67,7 +67,7 @@ def test_single_exon_links_are_transitive_but_synthetic_bridges_do_not_count():
     assert _groups(rows, 0) == {}
 
 
-def test_missing_exons_cannot_masquerade_as_an_empty_intron_chain():
+def test_missing_exons_are_not_read_as_an_empty_intron_chain():
     index = _index([("z", "chr1", 1, [(0, 100)], False), ("a", "chr1", 1, [(1, 100)], False)])
     index.build_exon_csr()[0][1] = 0
     with pytest.raises(ValueError, match="without annotated exons"):

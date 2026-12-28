@@ -2,14 +2,20 @@
 
 Ribosomal RNA is most of the RNA in a cell. Its genes lie in the genome in copies of one repeat (the 45S precursor, from
 which 18S, 5.8S and 28S are cut), and most gene annotations leave them out. A fragment of it then has no transcript to
-belong to, and Rigel counts it as gDNA, or as the nascent RNA of a gene that spans the repeat. So `rigel index` looks
-for the copies and refuses an annotation without a gene for one (:meth:`Copy.lacking`), and `rigel rrna` writes the
-genes that are missing (:func:`missing_genes`).
+belong to, and Rigel counts it as gDNA, or as the nascent RNA of a gene that spans the repeat. One function finds what
+an annotation lacks (:func:`missing_genes`): `rigel rrna` adds these genes, and `rigel index` refuses an annotation that
+lacks one for an RNA. So the index accepts what the command has written. It lines the copies up with the package's units
+alone, so after a run with ``--units`` the two can differ, but only over a gene that holds a part of an RNA.
 
-A copy is found by four stretches of the unit, two of 18S and two of 28S, that are the same base for base in human,
-mouse, chicken, frog, fly, worm, yeast and Arabidopsis (:data:`CONSERVED`), so no species has to be named. They lie in
-every copy in one order, which tells it from the copies beside it (:func:`find_copies`). How far it reaches is then read
-by lining it up with a whole unit: the best of those the package carries and any the user gives.
+A copy is found by four stretches of the unit, two of 18S and two of 28S, that are the same base for base in species as
+far apart as human, fly, yeast and Arabidopsis (:data:`CONSERVED`), so no species has to be named. They lie in every
+copy in one order, which distinguishes it from the copies beside it (:func:`find_copies`). How far it reaches, and where
+each RNA begins and ends, is then read by lining it up with a whole unit: the best of those the package carries and any
+the user gives.
+
+Ribosomal RNA is transcribed from one strand. The opposite strand of a copy gets a gene for another reason: kits that
+deplete ribosomal RNA use probes antisense to it, and what is left of them is sequenced with the library. A library that
+was not depleted with such probes has no fragments there.
 
 Gate: ``tests/test_rrna.py``.
 """
@@ -24,6 +30,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from importlib import resources
+from itertools import groupby
 from pathlib import Path
 
 import numpy as np
@@ -44,6 +51,7 @@ __all__ = [
     "counted",
     "find_copies",
     "find_sites",
+    "lacking_rnas",
     "load_units",
     "missing_genes",
     "open_genome",
@@ -54,7 +62,9 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-#: Stretches of the ribosomal unit that no eukaryote compared differs in, in the unit's order, by the RNA they lie in.
+#: Stretches of the ribosomal unit, in its order, by the RNA they lie in. They are the same base for base in human, mouse,
+#: chicken, frog, fly, worm, yeast and Arabidopsis. Each of 46 other animals, plants and fungi looked up in GenBank holds
+#: one of them so at the least, which is enough to find a copy, and 33 of the 41 with both RNAs on record hold all four.
 #: Each is long enough that chance puts none in a genome: GRCh38 holds them at its eight copies and nowhere else.
 CONSERVED: dict[str, tuple[str, bytes]] = {
     "18S.1": ("18S", b"GAGGGCAAGTCTGGTGCCAGCAGCCGCGGTAATTCCAGCTC"),
@@ -118,15 +128,13 @@ class Copy:
     def end(self) -> int:
         return self.sites[-1].end
 
-    def lacking(self, exons: Exons) -> list[Site]:
-        """The stretches that no exon of the copy's strand holds: the ribosomal RNA from there has no gene."""
-        return [s for s in self.sites if not exons.hold(s.ref, s.strand, s.start, s.end)]
-
     def turned(self, exons: Exons) -> bool:
-        """Whether its stretches lie in exons of the other strand alone, as where the gene is annotated on the wrong one."""
-        return len(self.lacking(exons)) == len(self.sites) and all(
-            exons.hold(s.ref, OPPOSITE[s.strand], s.start, s.end) for s in self.sites
-        )
+        """Whether its stretches lie in exons of the opposite strand alone, as where the gene's strand is annotated wrong."""
+
+        def held(strand: Strand) -> list[bool]:
+            return [exons.hold(s.ref, strand, s.start, s.end) for s in self.sites]
+
+        return all(held(OPPOSITE[self.strand])) and not any(held(self.strand))
 
     def spanned(self, exons: Exons, strand: Strand) -> bool:
         """Whether one exon of ``strand`` runs from the copy's first stretch to its last."""
@@ -169,7 +177,7 @@ def find_copies(ref: str, sequence: bytes, longest: Unit) -> list[Copy]:
 
 
 def open_genome(fasta_file: str | Path):
-    """The genome, open for looking up its sequences, or a refusal that says why it cannot be."""
+    """The genome, open for looking up its sequences, or a refusal that states why it cannot be."""
     import pysam
 
     with open(fasta_file, "rb") as probe:
@@ -195,24 +203,24 @@ def open_genome(fasta_file: str | Path):
         raise ValueError(f"{fasta_file} cannot be read as a FASTA file: {exc}") from exc
 
 
-def scan_genome(
-    fasta_file: str | Path, units: list[Unit]
-) -> Iterator[tuple[str, bytes, list[Copy]]]:
-    """``(reference, its sequence in upper case, its copies)`` for every reference that holds one."""
+def scan_genome(fasta_file: str | Path, units: list[Unit]) -> dict[Copy, list[_Piece]]:
+    """Every copy in a genome, in its order, with the pieces of it that line up with a unit."""
     longest = max(units, key=lambda unit: len(unit.sequence))
+    found = {}
     with open_genome(fasta_file) as fasta:
         for ref in fasta.references:
             sequence = fasta.fetch(ref).upper().encode()
             copies = find_copies(ref, sequence, longest)
-            if copies:
-                yield ref, sequence, copies
+            lined = dict(_lined_up(sequence, copies, units))
+            found.update((copy, lined[copy]) for copy in copies)
+    return found
 
 
 # ---- the annotation ----
 
 
 class Exons:
-    """Exons ``(ref, strand, start, end)``, to ask on each reference and strand what lies in them."""
+    """Exons ``(ref, strand, start, end)``, to look up on each reference and strand what lies in them."""
 
     def __init__(self, exons: Iterable[tuple[str, Strand, int, int]]) -> None:
         by_place: dict[tuple[str, Strand], list[tuple[int, int]]] = {}
@@ -378,8 +386,8 @@ def _unit(path, header: str, sequence: bytes) -> Unit:
     sites = [s for s in find_sites(name, sequence) if s.strand == Strand.POS]
     if not sites:
         raise ValueError(
-            f"{record} the sequences that every species' ribosomal unit holds are not in it. Give a whole unit, or its 18S "
-            "or 28S alone, and the sense strand."
+            f"{record} it holds none of the four sequences that Rigel finds a copy by. Give a whole unit, or its 18S or "
+            "28S alone, and the sense strand."
         )
     if len({s.name for s in sites}) < len(sites):
         raise ValueError(
@@ -394,7 +402,7 @@ def _unit(path, header: str, sequence: bytes) -> Unit:
         rna = _LARGE.get(rna, rna)
         if rna not in RNAS or span is None:
             raise ValueError(
-                f"{record} cannot read {field!r}. Say where an RNA lies as 18S=3658-5526, and use the names 18S, 5.8S and "
+                f"{record} cannot read {field!r}. Give the position of an RNA as 18S=3658-5526, and use the names 18S, 5.8S and "
                 "28S (or 25S, 26S)."
             )
         first, last = int(span[1]), int(span[2])
@@ -413,7 +421,7 @@ def _unit(path, header: str, sequence: bytes) -> Unit:
     unplaced = [rna for rna in (RNAS if len(held) > 1 else held) if rna not in parts]
     if unplaced:
         logger.warning(
-            "The header of %s in %s does not say where its %s lies, so its copies get no gene for that beside the one of "
+            "The header of %s in %s does not give the position of its %s, so its copies get no gene for that beside the one of "
             "the whole unit. Write the header as '>%s 18S=3658-5526 5.8S=6597-6753 28S=7921-12971', with its own numbers.",
             name,
             path,
@@ -426,7 +434,7 @@ def _unit(path, header: str, sequence: bytes) -> Unit:
 def load_units(extra: str | Path | None = None) -> list[Unit]:
     """The units the package carries and, first, those of the user's FASTA ``extra``.
 
-    A record is one unit, sense, from the start of the precursor to its end. Its header may say where the RNAs lie,
+    A record is one unit, sense, from the start of the precursor to its end. Its header may give the positions of the RNAs,
     1-based as GenBank does (``18S=3658-5526 5.8S=6597-6753 28S=7921-12971``, or ``18S=3658..5526``). A record that does
     not is read as one RNA if it holds the stretches of one, and else gives its copies the whole unit's gene alone."""
     given = []
@@ -463,7 +471,7 @@ class _Piece:
 
     @property
     def whole(self) -> bool:
-        """Whether it reaches from one end of the unit to the other, as far as a seed tells."""
+        """Whether it reaches from one end of the unit to the other, as far as a seed shows."""
         first, last = self.runs[0][0], self.runs[-1][0] + self.runs[-1][2]
         return max(first, len(self.unit.sequence) - last) < self.unit.seed
 
@@ -489,6 +497,16 @@ class _Piece:
         return (
             (start, end) if self.strand == Strand.POS else (self.length - end, self.length - start)
         )
+
+    def matched(self, first: int, last: int) -> np.ndarray:
+        """The bases of the reference's plus strand that line up with the unit's ``[first, last)``."""
+        sense = np.concatenate(
+            [
+                np.arange(max(at, first), min(at + n, last)) + start - at
+                for at, start, n in self.runs
+            ]
+        )
+        return sense if self.strand == Strand.POS else self.length - 1 - sense
 
 
 def _agreement(a: bytes, b: bytes) -> int:
@@ -615,7 +633,7 @@ PRECURSOR = "45S"
 @dataclass(frozen=True, slots=True)
 class Gene:
     """One gene of one exon that the annotation lacks: an RNA of the genome's ``copy``-th copy of the repeat, or, with
-    ``rna`` none, what is read from the strand opposite it."""
+    ``rna`` none, the strand opposite it."""
 
     ref: str
     start: int
@@ -644,39 +662,52 @@ class Gene:
 
 
 def missing_genes(
-    copy: Copy, pieces: list[_Piece], exons: Exons, number: int, *, sense_only: bool = False
+    found: dict[Copy, list[_Piece]], exons: Exons, *, sense_only: bool = False
 ) -> list[Gene]:
-    """The genes the annotation lacks at one copy, the genome's ``number``-th, so that no ribosomal RNA is without one.
+    """The genes that the annotation lacks at the genome's copies (:func:`scan_genome`), copy by copy.
 
     A copy is a row of parts: 18S, 5.8S and 28S, and the spacers around them. A part has a gene where exons lie over its
-    middle and over the conserved stretches in it. An RNA without one gets its own. One gene covers the whole copy where
-    a spacer has none, or where no exon runs from the first stretch to the last: a fragment across the end of an RNA then
-    fits none. And one covers the other strand under the same rule, unless ``sense_only``: much of the ribosomal RNA of a
-    total RNA library is read from there, and without a gene it passes for gDNA and draws the rest along."""
+    middle and over each conserved stretch in it. The middle of an RNA is that of its bases that line up, which lies in no
+    insertion. An RNA without a gene gets its own. One gene covers the whole copy where a spacer has none, or where no exon
+    runs from the first stretch to the last: a fragment across the end of an RNA then fits none. And one covers the
+    opposite strand under the same rule, unless ``sense_only``: without it, leftover probe of a depletion kit passes for
+    gDNA, and takes ribosomal RNA with it."""
+    return [
+        gene
+        for number, (copy, pieces) in enumerate(found.items(), 1)
+        for gene in _missing_at(copy, pieces, exons, number, sense_only)
+    ]
+
+
+def _missing_at(
+    copy: Copy, pieces: list[_Piece], exons: Exons, number: int, sense_only: bool
+) -> list[Gene]:
+    """The genes that the annotation lacks at one copy, the genome's ``number``-th."""
     extent = (
         min(copy.start, *(piece.extent[0] for piece in pieces)),
         max(copy.end, *(piece.extent[1] for piece in pieces)),
     )
-    rnas = {}
+    rnas, middles = {}, {}
     for rna in RNAS:
-        spans = [
-            span
+        held = [
+            (*span, piece.matched(*part))
             for piece in pieces
-            if rna in piece.unit.parts and (span := piece.span(*piece.unit.parts[rna]))
+            if (part := piece.unit.parts.get(rna)) and (span := piece.span(*part))
         ]
-        if spans:
-            rnas[rna] = min(start for start, _ in spans), max(end for _, end in spans)
+        if held:
+            starts, ends, bases = zip(*held)
+            rnas[rna] = span = min(starts), max(ends)
+            bases = np.sort(np.concatenate(bases))
+            middles[span] = int(bases[bases.size // 2])
     edges = [extent[0], *(x for span in sorted(rnas.values()) for x in span), extent[1]]
     seed = max(piece.unit.seed for piece in pieces)
     spacers = [(a, b) for a, b in zip(edges[::2], edges[1::2]) if b - a >= seed]
 
     def has_gene(part: tuple[int, int], strand: Strand, new: Iterable = ()) -> bool:
         start, end = part
-        middle = (start + end) // 2
+        middle = middles.get(part, (start + end) // 2)
         places = [(middle, middle + 1)]
-        inside = [s for s in copy.sites if start <= s.start and s.end <= end]
-        if inside:
-            places.append((inside[0].start, inside[-1].end))
+        places += [(s.start, s.end) for s in copy.sites if start <= s.start and s.end <= end]
         return all(
             exons.hold(copy.ref, strand, *place)
             or any(a <= place[0] and place[1] <= b for a, b in new)
@@ -698,12 +729,25 @@ def missing_genes(
     return genes
 
 
+def lacking_rnas(genes: Iterable[Gene]) -> list[str]:
+    """The RNAs among missing genes and where they are missing, for each copy that lacks one: ``5.8S and 28S at
+    chr21:8,212,581-8,218,941 (+)``."""
+    places = []
+    for _, lost in groupby((gene for gene in genes if gene.rna in RNAS), key=lambda g: g.copy):
+        lost = list(lost)
+        *others, last = [gene.rna for gene in lost]
+        rnas = f"{', '.join(others)} and {last}" if others else last
+        start, end = min(gene.start for gene in lost), max(gene.end for gene in lost)
+        places.append(f"{rnas} at {lost[0].ref}:{start + 1:,}-{end:,} ({lost[0].strand.to_str()})")
+    return places
+
+
 def shortfall(record: dict) -> str:
-    """What an index says, at its build and in every run, where the copies have the genes of 18S and 28S but not the rest
-    that `rigel rrna` adds, from its manifest's record; nothing where they have it all."""
+    """The warning, at an index's build and in every run on it, where the copies have the genes of the RNAs but not the
+    rest that `rigel rrna` adds, from its manifest's record; empty where they have it all."""
     places = {
-        "without_whole_unit": "over the whole unit with its spacers",
-        "without_other_strand": "on the other strand",
+        "without_whole_unit": "over the whole unit, for the precursor with its spacers",
+        "without_other_strand": "on the opposite strand, for the antisense probes that a depletion kit leaves behind",
     }
     lacks = [
         f"{counted(record[key], 'has', 'have')} no gene {place}"
@@ -713,9 +757,9 @@ def shortfall(record: dict) -> str:
     if not lacks:
         return ""
     return (
-        f"Of the genome's {counted(record['copies'], 'copy', 'copies')} of the ribosomal RNA repeat, {' and '.join(lacks)}. "
-        "A total RNA library can hold much ribosomal RNA from there. Without these genes it is counted as gDNA, and it can "
-        "draw the RNA of 18S and 28S along. 'rigel rrna' adds them to the annotation."
+        f"Of the genome's {counted(record['copies'], 'copy', 'copies')} of the ribosomal RNA repeat, "
+        f"{', and '.join(lacks)}. A library of total RNA can hold many such fragments. Without these genes they are counted "
+        "as gDNA, and they can take RNA of 18S and 28S with them. 'rigel rrna' adds the genes to the annotation."
     )
 
 
@@ -754,17 +798,10 @@ def annotate(
         check_annotation(gtf_file, fasta.references)
 
     logger.info("[START] Looking for copies of the ribosomal RNA repeat in %s", fasta_file)
-    found: dict[Copy, list[_Piece]] = {}
-    for _, sequence, copies in scan_genome(fasta_file, known):
-        lined = dict(_lined_up(sequence, copies, known))
-        found.update((copy, lined[copy]) for copy in copies)
+    found = scan_genome(fasta_file, known)
     logger.info("[START] Looking for their genes in %s", gtf_file)
     exons, names = read_annotation(gtf_file, {copy.ref for copy in found})
-    genes = [
-        gene
-        for number, (copy, pieces) in enumerate(found.items(), 1)
-        for gene in missing_genes(copy, pieces, exons, number, sense_only=sense_only)
-    ]
+    genes = missing_genes(found, exons, sense_only=sense_only)
     if any(gene.name in names for gene in genes):
         # the annotation numbers its copies otherwise: go on from its last
         last = max(names.values())
@@ -793,16 +830,16 @@ def annotate(
     whole = any(len(pieces) == 1 and pieces[0].whole for pieces in found.values())
     _warn(list(found), exons, gtf_file, short=bool(genes) and not whole, units=units)
     if genes:
-        said = (
+        message = (
             f"Added {counted(len(genes), 'gene', 'genes')} at {len({gene.copy for gene in genes}):,} of "
             f"{counted(len(found), 'copy', 'copies')}"
         )
     elif found:
-        asked = "every sense gene" if sense_only else "every gene"
-        said = f"The annotation already has {asked} of {counted(len(found), 'copy', 'copies')}, and is unchanged"
+        wanted = "every sense gene" if sense_only else "every gene"
+        message = f"The annotation already has {wanted} of {counted(len(found), 'copy', 'copies')}, and is unchanged"
     else:
-        said = "No copy of the ribosomal RNA repeat was found, and the annotation is unchanged"
-    logger.info("[DONE] %s: %s", said, output)
+        message = "No copy of the ribosomal RNA repeat was found, and the annotation is unchanged"
+    logger.info("[DONE] %s: %s", message, output)
     return genes
 
 

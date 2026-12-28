@@ -394,7 +394,7 @@ private:
     };
 
     void scan_template(const QnameGroup& group, TemplateRecords records);
-    void place_template(TemplateJudgment& judgment, int64_t frag_id);
+    void place_template(const std::vector<Hit>& hits, int64_t frag_id);
     void train_strand(const ResolvedFragment& r);
     void collect_placement(const AssembledFragment& f, const ResolvedFragment& r);
     void offer_placements();
@@ -441,29 +441,20 @@ void BamScanner::Worker::scan_template(const QnameGroup& group, TemplateRecords 
     TemplateJudgment judgment = judge_template(records, group.frag_id, group.name_hash, include_multimap_, resolver_,
                                                scratch_, judge_, stats.pairs);
     stats.n_nm_conflicting += judgment.hits.n_nm_conflicting;
-    for (int32_t v : judge_.verdicts)
-        if (v != HIT_USABLE) stats.hits_rejected[v]++;
-    stats.hits_rejected[HIT_OUTWARD] += judge_.skipped_outward;
-    stats.hits_rejected[HIT_LENGTH] += judge_.skipped_length;
-    if (judgment.placed()) place_template(judgment, group.frag_id);
+    for (int32_t v = 0; v < N_HIT_VERDICTS; ++v) stats.hits_rejected[v] += judge_.rejected[v];
+    if (judgment.placed()) place_template(judgment.hits.hits, group.frag_id);
 }
 
 /// A placed template's usable hits, each resolved into the chunk and collected as a placement, then offered together.
 /// Its multiplicity is its usable hits, not the aligner's NH: a hit that is not usable is no place the template could
 /// be from.
-void BamScanner::Worker::place_template(TemplateJudgment& judgment, int64_t frag_id) {
-    std::vector<Hit>& hits = judgment.hits.hits;
-    size_t kept = 0;
-    for (size_t h = 0; h < hits.size(); ++h)
-        if (judge_.verdicts[h] == HIT_USABLE) hits[kept++] = hits[h];
-    hits.resize(kept);
-
+void BamScanner::Worker::place_template(const std::vector<Hit>& hits, int64_t frag_id) {
     pending_.clear();
     pending_hypotheses_.clear();
     arena_observed_.clear();
     arena_implied_.clear();
 
-    const int32_t num_hits = judgment.n_usable;
+    const int32_t num_hits = static_cast<int32_t>(hits.size());
     const bool unique_mapper = num_hits == 1;
     stats.n_fragments++;  // one fragment per molecule, not per hit
     // One census observation per template. Prefer a hit with a candidate,

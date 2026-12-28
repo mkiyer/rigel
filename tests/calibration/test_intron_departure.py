@@ -70,9 +70,9 @@ def _row(count, mu, size, fg):
 
 def _model_library(rng, *, n=2000, share=0.25, kappa=0.999):
     """``n`` single-strand introns drawn from the two-part law itself: each intron's count is its background plus RNA at
-    0, 1 or 5 times it. Given the count, its gDNA share is drawn from what the solve says of it before it reads the
-    strands: the background's row under ψ's reference, or, for a ``share`` of introns, the reference alone. Its
-    antisense count is the strand likelihood's draw."""
+    0, 1 or 5 times it. Given the count, its gDNA share is drawn from the solve's law of it before the strands are
+    read: the background's row under ψ's reference, or, for a ``share`` of introns, the reference alone. Its antisense
+    count is the strand likelihood's draw."""
     exposure = rng.uniform(500.0, 5000.0, n)
     mu = RATE * exposure
     count = rng.poisson(mu * (1.0 + rng.choice(np.asarray((0.0, 1.0, 5.0)), n))).astype(float)
@@ -112,7 +112,7 @@ def test_a_stranded_library_recovers_its_departing_share():
     sense, antisense, exposure, share = _model_library(rng)
     fit = fit_departure_prior(sense, antisense, exposure, _law(), 0.999, M0, LAM)
     assert fit.departure == pytest.approx(share, abs=0.06), (fit.departure, share)
-    assert fit.evidence > 100.0, fit  # the strands prefer the estimate to the setting decisively
+    assert fit.evidence > 100.0, fit  # the strands support the estimate over the setting decisively
 
 
 def test_capture_like_departures_are_not_underestimated():
@@ -126,8 +126,8 @@ def test_capture_like_departures_are_not_underestimated():
 
 
 def test_an_unstranded_library_keeps_the_prior_mode():
-    """The same library at κ = ½: gDNA and RNA split alike, so the antisense count says nothing about departure, and
-    the estimate is the prior's mode exactly."""
+    """The same library at κ = ½: gDNA and RNA split alike, so the antisense count carries no information on departure,
+    and the estimate is the prior's mode exactly."""
     rng = np.random.default_rng(1)
     sense, antisense, exposure, _ = _library(rng, kappa=0.5)
     fit = fit_departure_prior(sense, antisense, exposure, _law(), 0.5, M0, LAM)
@@ -137,7 +137,7 @@ def test_an_unstranded_library_keeps_the_prior_mode():
 
 def test_rna_far_above_the_background_does_not_raise_the_estimate():
     """No intron departs, but every intron holds ten times its background in RNA, so its count sits far above the
-    background. The estimate reads each intron's strand given its count, so the count says nothing, and the data, which
+    background. The estimate reads each intron's strand given its count, so the count is no evidence, and the data, which
     show no departure, pull the estimate below the prior's mode."""
     rng = np.random.default_rng(2)
     sense, antisense, exposure, share = _library(rng, share=0.0, rna=(10.0,))
@@ -216,7 +216,8 @@ def _departure(parts, strand=LIVE):
 
 def test_a_stranded_library_reads_its_own_departure():
     """Every intron holds ten times its background's gDNA, 50 fragments, and no RNA, its strands balanced. At κ = 0.99
-    each intron's strands say its gDNA is not at the background, and a thousand introns decide the library's ε."""
+    each intron's strands show that its gDNA is not at the background, and a thousand introns decide the library's
+    ε."""
     fit, _ = _departure(_genes(np.random.default_rng(3), background=DEEP, fold=10.0))
     assert fit.departure > 0.5, fit
     assert fit.evidence > 100.0, fit
@@ -225,8 +226,8 @@ def test_a_stranded_library_reads_its_own_departure():
 def test_a_sparse_library_at_its_background_shows_no_departure():
     """The introns hold their background's gDNA exactly, and the background expects 0.18 fragments, so an intron that
     holds one holds five times what was expected. That is what a draw of 0.18 looks like where it shows at all, and the
-    row says so: it leaves the fragment's origin open, the strands do not contradict it, and the library stays within a
-    few-fold of the run setting."""
+    row reflects that: it leaves the fragment's origin open, the strands do not contradict it, and the library stays
+    within a few-fold of the run setting."""
     fit, _ = _departure(_genes(np.random.default_rng(3), background=SPARSE, n_genes=3000))
     assert M0 / 2.0 < fit.departure < 5.0 * M0, fit
     assert fit.evidence < 3.0, fit
@@ -242,11 +243,15 @@ def test_rna_on_either_strand_is_not_read_as_a_departure():
 
 
 def test_a_dead_strand_channel_keeps_the_run_setting():
-    """The departing library, but its spliced reads show no protocol: κ 0.6 from four observations is a fluctuation
-    (`strand_is_live`), so the solve reads no strand, and neither does the estimate. An unstranded library
-    keeps the run setting too."""
+    """The departing library, but its spliced reads show no protocol: κ 0.6 from four observations is known no better than
+    it lies from ½, so the solve reads no strand, and neither does the estimate. An unstranded library keeps the run
+    setting too, and so does one whose places scatter as far as κ lies from ½."""
     parts = _genes(np.random.default_rng(3), background=DEEP, fold=10.0)
-    for strand in (StrandBalance(0.6, 4, False), StrandBalance(0.5, 10_000, False)):
+    for strand in (
+        StrandBalance(0.6, 4, False, rate_error=0.18),
+        StrandBalance(0.5, 10_000, False),
+        StrandBalance(0.6, 10_000, False, scatter=0.1),
+    ):
         fit, _ = _departure(parts, strand)
         assert fit.departure == M0 and fit.evidence == 0.0, (strand, fit)
 
@@ -277,7 +282,8 @@ def test_the_introns_read_the_librarys_departure_and_the_pool_the_setting(monkey
 
 
 def _gdna_share(parts, law, strand=LIVE):
-    """The single-strand introns' gDNA share, fragment-weighted, from a silent solve: each read on its own evidence."""
+    """The single-strand introns' gDNA share, fragment-weighted, from a solve under the silent policy: each read on its
+    own evidence."""
     belief = init_beliefs(parts.statics)
     out = solve_chain(
         parts.chain,
@@ -363,7 +369,14 @@ def test_introns_that_all_contradict_the_background_all_count_as_departures():
     ``Beta(2, 1/M0)`` the mode of that is ``(1 + 200)/(200 + 1/M0)``."""
     n = 200
     fit = fit_departure_prior(
-        np.full(n, 75_000.0), np.zeros(n), np.full(n, 500_000.0), _law(), 0.99, M0, LAM, 4
+        np.full(n, 75_000.0),
+        np.zeros(n),
+        np.full(n, 500_000.0),
+        _law(),
+        0.99,
+        M0,
+        LAM,
+        4,
     )
     assert fit.departure == pytest.approx(201.0 / (200.0 + 1.0 / M0), rel=1e-6)
     assert fit.evidence > 100.0

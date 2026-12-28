@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import collections
 import dataclasses
-from types import SimpleNamespace
+import math
 
 import numpy as np
 import pysam
@@ -24,6 +24,7 @@ from rigel.config import BamScanConfig, PipelineConfig
 from rigel.pipeline import run_pipeline, scan_and_buffer
 from rigel.sim import GDNAConfig, ReadSimConfig, Scenario
 from rigel.sim.read_name import parse_origin
+from rigel.strand_model import StrandModel, StrandModels
 
 
 SEED = 11
@@ -59,7 +60,9 @@ def _strand_model(strand_specificity: float, *, r1_sense: bool = False):
         ),
     )
     _stats, strand_models, _buffer, _payload = scan_and_buffer(
-        str(result.bam_path), result.index, BamScanConfig(sj_strand_tag="auto", total_threads=1)
+        str(result.bam_path),
+        result.index,
+        BamScanConfig(sj_strand_tag="auto", total_threads=1),
     )
     scenario.cleanup()
     return strand_models.exonic_spliced
@@ -159,7 +162,7 @@ def test_the_two_protocols_are_exact_mirrors_at_an_imperfect_fidelity():
         f"strand_specificity is the FIDELITY and must not move with the direction: "
         f"{anti.strand_specificity:.4f} vs {sense.strand_specificity:.4f}"
     )
-    # It must be the fidelity that was asked for, not a matched pair of wrong numbers.
+    # It must be the fidelity that was requested, not a matched pair of wrong numbers.
     assert abs(anti.strand_specificity - 0.8) < TOLERANCE
     assert not anti.read1_sense and sense.read1_sense
 
@@ -298,55 +301,63 @@ def test_the_two_protocols_are_a_per_fragment_mirror_not_merely_a_statistical_on
     )
 
 
-# ── the posterior-predictive sense mean itself, off a minimal stand-in model ──────────────────
+# ── the posterior-predictive sense mean itself, from counts alone ─────────────────────────────
 
 
-def _strand_model_stub(p_r1_sense: float, n_observations: int):
-    """Minimal StrandModels stand-in: the balance needs only these three."""
-    return SimpleNamespace(p_r1_sense=p_r1_sense, n_observations=n_observations, strand_scatter=0.0)
+def _counted(n_same: int, n_opposite: int) -> StrandModels:
+    """The strand model of a library's spliced fragments, so many on the strand of their splice and so many on the
+    other."""
+    return StrandModels(exonic_spliced=StrandModel(pos_pos=n_same, pos_neg=n_opposite))
+
+
+def _mean(a: int, b: int) -> float:
+    """The mean over the two answers, at even odds before the ``a + b`` fragments are read: the library keeps no strand,
+    and each falls on either at one half, or its rate is anything from 0 to 1, Beta(a + 1, b + 1) once they are."""
+    kept = math.factorial(a) * math.factorial(b) / math.factorial(a + b + 1)
+    odds = kept * 2.0 ** (a + b)
+    return (0.5 + odds * (a + 1.0) / (a + b + 2.0)) / (1.0 + odds)
 
 
 def test_posterior_mean():
-    # n_obs=10, p_r1_sense=0.8 -> n_same=8 -> Beta(9, 3): kappa = 9/12 = 0.75.
-    sb = fit_strand_balance(_strand_model_stub(0.8, 10))
-    np.testing.assert_allclose(sb.rna_sense_frac, 9.0 / 12.0)
+    # 8 of 10 -> odds of 2.07 for a library that keeps its strands, at 9/12 if so: kappa = 0.669.
+    sb = fit_strand_balance(_counted(8, 2))
+    np.testing.assert_allclose(sb.rna_sense_frac, _mean(8, 2))
+    np.testing.assert_allclose(sb.rna_sense_frac, 0.6685, atol=1e-4)
     assert sb.n_observations == 10
     assert not sb.fallback_used
 
 
 def test_dense_converges_to_the_mle():
     # Abundant spliced reads: the Laplace prior washes out and kappa -> p.
-    sb = fit_strand_balance(_strand_model_stub(0.8, 200_000))
+    sb = fit_strand_balance(_counted(160_000, 40_000))
     np.testing.assert_allclose(sb.rna_sense_frac, 0.8, atol=1e-4)
 
 
 def test_kappa_never_at_the_bound():
-    # Even a "perfectly stranded" point estimate is pulled off 0/1 by the Beta(1,1) prior.
-    for p in (0.0, 1.0):
-        sb = fit_strand_balance(_strand_model_stub(p, 10))
-        assert 0.0 < sb.rna_sense_frac < 1.0
-    np.testing.assert_allclose(
-        fit_strand_balance(_strand_model_stub(1.0, 10)).rna_sense_frac, 11.0 / 12.0
-    )
+    # Ten fragments that all agree are pulled off 0 and 1 by the prior.
+    for counts in ((10, 0), (0, 10)):
+        kappa = fit_strand_balance(_counted(*counts)).rna_sense_frac
+        np.testing.assert_allclose(kappa, _mean(*counts))
+        assert 0.08 < min(kappa, 1.0 - kappa) < 0.09
 
 
 def test_sparse_is_pulled_toward_one_half():
     # The prior dominates when there is almost no evidence, and less as evidence arrives.
-    sb1 = fit_strand_balance(_strand_model_stub(1.0, 1))  # n_same=1 -> Beta(2, 1) -> 2/3
-    sb5 = fit_strand_balance(_strand_model_stub(1.0, 5))  # -> 6/7
-    np.testing.assert_allclose(sb1.rna_sense_frac, 2.0 / 3.0)
-    np.testing.assert_allclose(sb5.rna_sense_frac, 6.0 / 7.0)
-    assert sb1.rna_sense_frac < sb5.rna_sense_frac
+    sb1 = fit_strand_balance(_counted(1, 0))  # either answer as likely, 1/2 and 2/3 -> 7/12
+    sb5 = fit_strand_balance(_counted(5, 0))  # 16 to 3 for the second, 6/7 -> 0.80
+    np.testing.assert_allclose(sb1.rna_sense_frac, 7.0 / 12.0)
+    np.testing.assert_allclose(sb5.rna_sense_frac, _mean(5, 0))
+    assert sb1.rna_sense_frac < sb5.rna_sense_frac < 6.0 / 7.0
 
 
 def test_zero_spliced_is_symmetric_fallback():
     # No spliced reads -> Beta(1,1): kappa=0.5 (channel neutral), fallback flagged.
-    sb = fit_strand_balance(_strand_model_stub(0.5, 0))
+    sb = fit_strand_balance(_counted(0, 0))
     np.testing.assert_allclose(sb.rna_sense_frac, 0.5)
     assert sb.fallback_used and sb.n_observations == 0
 
 
 def test_returns_strand_balance_type():
-    sb = fit_strand_balance(_strand_model_stub(0.8, 20))
+    sb = fit_strand_balance(_counted(16, 4))
     assert isinstance(sb, StrandBalance)
     assert 0.0 < sb.rna_sense_frac < 1.0

@@ -143,7 +143,7 @@ PartitionBatch read_partitions(nb::list partitions, nb::list locus_transcript_in
         const auto refuse = [i](const std::string& what) {
             throw std::invalid_argument("batch_locus_em_partitioned: locus " + std::to_string(i) + " " + what);
         };
-        // by name: the four float arrays are two pairs of one shape and dtype, which a position would not tell apart
+        // by name: the four float arrays are two pairs of one shape and dtype, which a position would not distinguish
         const nb::object partition = partitions[i];
         const auto field = [&](const char* name) {
             // Fetch once and hold. A descriptor may construct its value, and a
@@ -371,8 +371,8 @@ struct BatchEM {
                                                                         : sub.component_rna_prior_weight.data();
         AggregatePrior prior{gdna_prior[l_idx], rna_prior[l_idx], sub.gdna_idx, sub.has_gdna_candidate, weights};
         // With no DNA alternative the pooled RNA share is one. Cancel its
-        // common MAP factor before adding start votes for viable but cold
-        // transcripts. Scaling the other votes first would change their
+        // common MAP factor before adding initial counts for viable but cold
+        // transcripts. Scaling the other counts first would change their
         // relative sizes. VBEM and informative component weights still use it.
         if (!use_vbem && !prior.has_gdna_candidate && prior_weight_sum(prior, sub.n_components) <= EM_LOG_EPSILON)
             prior.rna_prior_fragments = 0;
@@ -513,7 +513,7 @@ nb::tuple batch_locus_em_partitioned(
     bool emit_locus_stats,
     bool emit_assignments,
     double intergenic_rate,             // fragments per start in the efficiencies' unit; 0 reads no intergenic term
-    u8_1d t_is_synthetic_arr,          // per transcript, or empty: 1 for a nascent span, which the class masses tell apart
+    u8_1d t_is_synthetic_arr,          // per transcript, or empty: 1 for a nascent span, which the class masses separate
     nb::object run_stats,
     bool emit_class_mass,
     nb::object unit_group)

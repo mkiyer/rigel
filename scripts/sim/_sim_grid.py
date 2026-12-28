@@ -102,8 +102,14 @@ def ensure_index(cfg: WholeGenomeSimConfig) -> Path:
         logger.info(
             "No index configured — building one from %s + %s into %s", cfg.genome, cfg.gtf, index_dir
         )
+        # a simulated library holds the RNA of its annotation alone, so genes that this lacks take none of it
         TranscriptIndex.build(
-            cfg.genome, cfg.gtf, index_dir, write_tsv=False, collapse_duplicate_transcripts=True
+            cfg.genome,
+            cfg.gtf,
+            index_dir,
+            write_tsv=False,
+            collapse_duplicate_transcripts=True,
+            allow_missing_rrna=True,
         )
     return index_dir
 
@@ -232,7 +238,7 @@ def resolve_depths(sim, *, gdna_rate: float) -> ConditionDepths:
       so a ``rate`` of 1.0 is a 50 % gDNA library at twice the depth of ``rate`` 0.
     * ``n_total_fragments`` set: the total is fixed and ``rate`` decides only the split,
       ``n_rna = total/(1+rate)``, ``n_gdna = total − n_rna``. This mirrors a sequencing run's fixed budget and
-      reaches high gDNA fractions at a bounded depth; the RNA side thins as gDNA rises.
+      reaches high gDNA fractions at a bounded depth; the RNA side shrinks as gDNA rises.
 
     Nascent comes out of ``n_rna``, never on top of it. Raises when the split leaves no RNA.
 
@@ -376,11 +382,11 @@ def _condition_entry(
 #: run that dies before the panel's manifest is written still resumes every condition it finished.
 CONDITION_RECORD = "condition.json"
 
-#: A condition entry's fields that record what its simulation produced, not what it was asked to simulate.
+#: A condition entry's fields that record what its simulation produced, not what it was set to simulate.
 _OUTCOME_KEYS = frozenset({"oracle_bam", "n_annotated_observed", "n_nascent_observed", "n_gdna_observed"})
 
 #: Manifest fields that lay out the grid (which conditions exist; each entry records its own point on every axis), and
-#: so say nothing about what one condition is. `gtf` is a path: the index's record carries the GTF the transcriptome
+#: so do not describe any one condition. `gtf` is a path: the index's record carries the GTF the transcriptome
 #: comes from by digest, and the run refuses a `gtf` that is not it. The worker count is identity, not layout: the
 #: serial writer and the sharded one draw different reads.
 _NOT_IDENTITY = {
@@ -639,7 +645,7 @@ def manifest_record(
         "version": 1,
         # the index's resolved path and its own manifest: its FASTA and GTF with their sha256, and its build flags
         "index": _jsonable(index),
-        # unannotated transcripts simulated from `shadow_gtf`, so a scored panel says it carried them
+        # unannotated transcripts simulated from `shadow_gtf`, so a scored panel records that it carried them
         "n_shadow_transcripts": int(n_shadow_transcripts),
         "simulation": _jsonable(cfg.simulation),
         "gdna": _jsonable(cfg.gdna),

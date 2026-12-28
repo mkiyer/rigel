@@ -3,8 +3,8 @@ only lays out, so no logic runs in the browser.
 
 Every value is a raw number the front end formats by its tag (``fmtValue``), so tooltips, tables, charts and the
 headline tiles' notes, which are lists of text and values, share one formatting; only labels are text here, and some
-table cells are rounded here to bound the page. Every tile cut, table cap and rounding is ``CONSTANTS.qc``'s. The summary is read only through :class:`~rigel.report.substrate.SummaryReader`.
-"""
+table cells are rounded here to bound the page. Every tile cut, table cap and rounding is ``CONSTANTS.qc``'s. The
+summary is read only through :class:`~rigel.report.substrate.SummaryReader`."""
 
 from __future__ import annotations
 
@@ -36,9 +36,9 @@ def _pct(numer: float, denom: float) -> float:
 
 
 def _capture(summary: SummaryReader) -> dict:
-    """Calibration's capture answer: the physical intergenic bulk density (fragments per bp, or ``None`` when
-    unavailable), whether capture was read (``weight``, 1 or 0), and the saturated level in canonical uncaptured-baseline units
-    (uncaptured background = ``1.0``, so ``saturation`` is directly the physical fold enrichment)."""
+    """Calibration's capture result: the physical intergenic bulk density (fragments per bp, or ``None`` when
+    unavailable), the power that gDNA's readings are raised to (``weight``, 0 to 1), gDNA's saturated level over the
+    uncaptured background (``1.0``), and the chance that the library was captured (``chance``)."""
     cal = summary["calibration"]
     saturation = float(cal["gdna_capture_saturation"])
     weight = float(cal["gdna_capture_weight"])
@@ -46,11 +46,12 @@ def _capture(summary: SummaryReader) -> dict:
         "bulk_density": cal["gdna_bulk_density"],
         "weight": weight,
         "saturation": saturation,
+        "chance": float(summary["calibration.capture_response"]["chance"]),
     }
 
 
 def _verdicts(summary: SummaryReader) -> list[dict]:
-    """Headline QC tiles: mapping, strandedness, gDNA, usable fragments and calibration's capture answer."""
+    """Headline QC tiles: mapping, strandedness, gDNA, usable fragments and calibration's capture result."""
     return [
         _mapping_tile(summary),
         _strandedness_tile(summary),
@@ -89,8 +90,8 @@ def _mapping_tile(summary: SummaryReader) -> dict:
 
 
 def _strandedness_tile(summary: SummaryReader) -> dict:
-    """The strand model's own verdict, the one calibration's strand channel reads, and whether the strands say enough
-    (:func:`~rigel.strand_model.weakly_stranded`)."""
+    """The strand model's own verdict, the one calibration's strand channel reads, and whether the strands carry enough
+    information (:func:`~rigel.strand_model.weakly_stranded`)."""
     strand = summary["strand_model"]
     if strand["strand_live"]:
         label = "Reverse (R1−)" if not strand["read1_sense"] else "Forward (R1+)"
@@ -137,22 +138,19 @@ def _usable_tile(summary: SummaryReader) -> dict:
 
 
 def _capture_tile(capture: dict) -> dict:
-    """Capture is descriptive: an enriched level is neither good nor bad, so the tile is neutral ("info")."""
+    """Capture is descriptive: a captured library is neither good nor bad, so the tile is neutral ("info")."""
     if capture["weight"] <= 0.0:
-        value, fmt = "None", "text"
         note = ["no capture reading: lengths not corrected for capture"]
-    elif capture["saturation"] > 1.0:
-        value, fmt = capture["saturation"], "times"
-        # the level the lengths are corrected with
-        note = ["saturated gDNA enrichment over uncaptured baseline"]
-        if capture["bulk_density"] is not None:
-            note += [" · bulk ", {"v": capture["bulk_density"], "fmt": "g4"}, " fragments/bp"]
-        else:
-            note += [" (no intergenic bulk)"]
+        return _tile("Capture", "target", "None", "text", "info", note)
+    note = [
+        "chance that the library was captured; enrichment applied ",
+        {"v": capture["saturation"], "fmt": "times"},
+    ]
+    if capture["bulk_density"] is not None:
+        note += [" · bulk ", {"v": capture["bulk_density"], "fmt": "g4"}, " fragments/bp"]
     else:
-        value, fmt = 1.0, "times"
-        note = ["one gDNA level: nothing enriched above the uncaptured baseline"]
-    return _tile("Capture", "target", value, fmt, "info", note)
+        note += [" (no intergenic bulk)"]
+    return _tile("Capture", "target", capture["chance"], "pct", "info", note)
 
 
 def _alignment(summary: SummaryReader) -> dict:
@@ -232,7 +230,7 @@ def _fragments(summary: SummaryReader) -> dict:
 
 def _protocol(strand: dict) -> str:
     """The library protocol's name, the strand model's one verdict: from which read the RNA strand follows when the
-    strand channel is live, and unstranded when it is not, whatever orientation a dead channel's fit leans to."""
+    strand channel is live, and unstranded when it is not, whatever orientation a dead channel's fit gives."""
     if not strand["strand_live"]:
         return "unstranded"
     return "R1-sense" if strand["read1_sense"] else "R1-antisense"
@@ -363,7 +361,7 @@ def _genes(sub: ReportSubstrate) -> dict:
 
 
 def _calibration(summary: SummaryReader, track) -> dict:
-    """Two panels' worth of data: 'enrichment' (calibration's capture answer + its KPIs) and
+    """Two panels' worth of data: 'enrichment' (calibration's capture result + its KPIs) and
     'density' (the genome track + per-reference table + its KPIs)."""
     cal = summary["calibration"]
     has_track = len(track) > 0

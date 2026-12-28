@@ -2,13 +2,13 @@
 (``test_transfer_rna_lanes.py``); these tests are of its price and of which limits may cross.
 
 Covers:
-- Strand-symmetric opposite-strand blinding on both ``+`` and ``-`` lanes:
+- Strand-symmetric opposite-strand dominance on both ``+`` and ``-`` lanes:
   when opposite-strand RNA decisively dominates either side (Beta(1, 1) vs
   p = 1/2 Binomial Bayes factor > 1), ``lane_receive`` prices the hop on the
-  unblinded column counts (``step_price``).
+  column counts themselves (``step_price``).
 - Observable-interval disagreement pricing across all four quadrants of the
-  split witness ``(n_s, n_x)`` when neither side is blinded, two dark nodes
-  (``n_s <= 0, n_x <= 0``) at counting alone.
+  strand splits ``(n_s, n_x)`` when neither side is dominated, two strand-balanced
+  nodes (``n_s <= 0, n_x <= 0``) at counting alone.
 - Weak vs strong capture transitions across an opposite-strand terminus.
 - Exact Binomial Bayes factor floor certification, at even odds: uncertified coin-flip
   strand dips (``log BF_10 <= 0``) are never sent (preventing false
@@ -80,7 +80,7 @@ def _two_node_lane(name: str, count, a, other=None, own_0=None, empty_0=True):
 
 
 def _run_receive_hop(name: str, count, a, other, prof=_LEVEL):
-    """Run hop 0 -> 1 where node 0 holds ``prof`` with its ``(count[0], a[0], other[0])`` witness."""
+    """Run hop 0 -> 1 where node 0 holds ``prof`` with ``(count[0], a[0], other[0])`` as its evidence."""
     lane = _two_node_lane(name, count, a, other=other, empty_0=True)
     held = Received.empty(2, _U.shape[0])
     lv = held.level_rna_pos if name == "pos" else held.level_rna_neg
@@ -107,31 +107,32 @@ def _run_emit_and_receive_hop(name: str, count, a, other, own_0):
 @pytest.mark.parametrize(
     "case,count,a,other",
     [
-        # Uncaptured dark intron -> captured opposite-strand exon (HPS4 / MTMR3 motif):
-        # receiver is blinded by opposite-strand RNA.
-        ("receiver_blinded", [10.0, 20.0], [2000.0, 200.0], [12.0, 5000.0]),
-        # Captured opposite-strand exon -> uncaptured dark intron (reverse direction):
-        # sender is blinded by opposite-strand RNA.
-        ("sender_blinded", [20.0, 10.0], [200.0, 2000.0], [5000.0, 12.0]),
+        # Uncaptured strand-balanced intron -> captured opposite-strand exon (HPS4 / MTMR3 motif):
+        # receiver is dominated by opposite-strand RNA.
+        ("receiver_dominated", [10.0, 20.0], [2000.0, 200.0], [12.0, 5000.0]),
+        # Captured opposite-strand exon -> uncaptured strand-balanced intron (reverse direction):
+        # sender is dominated by opposite-strand RNA.
+        ("sender_dominated", [20.0, 10.0], [200.0, 2000.0], [5000.0, 12.0]),
     ],
 )
-def test_opposite_strand_blinding_prices_on_the_columns(strand, case, count, a, other):
-    """When opposite-strand RNA decisively dominates either side of a hop, the split witness is
-    blinded: the hop prices by unblinded ``step_price``, identically on both ``+`` and ``-`` lanes."""
+def test_opposite_strand_dominance_prices_on_the_columns(strand, case, count, a, other):
+    """When opposite-strand RNA decisively dominates either side of a hop, the strand split no longer measures
+    this strand's RNA: the hop prices by ``step_price`` on the column counts, identically on both ``+`` and
+    ``-`` lanes."""
     got = _run_receive_hop(strand, count, a, other)
     want = R.blur_row(_LEVEL, _U, R.step_price(count[0], a[0], count[1], a[1]))
     np.testing.assert_allclose(got, want, atol=1e-11, err_msg=case)
 
 
-def test_blinding_is_exactly_strand_symmetric():
+def test_opposite_strand_dominance_is_exactly_strand_symmetric():
     """Exact mirror symmetry between ``+`` and ``-`` lanes on identical (count, other) inputs."""
     pos_got = _run_receive_hop("pos", [10.0, 25.0], [2000.0, 200.0], [11.0, 4000.0])
     neg_got = _run_receive_hop("neg", [10.0, 25.0], [2000.0, 200.0], [11.0, 4000.0])
     np.testing.assert_array_equal(pos_got, neg_got)
 
 
-def test_weak_vs_strong_capture_step_under_opposite_strand_blinding():
-    """Of a weak (2x) and a strong (500x) capture cliff across a blinded opposite-strand boundary, the stronger
+def test_weak_vs_strong_capture_step_under_opposite_strand_dominance():
+    """Of a weak (2x) and a strong (500x) capture cliff into a slot that opposite-strand RNA dominates, the stronger
     pays a strictly larger step price."""
     weak = _run_receive_hop("neg", [60.0, 12.0], [1000.0, 100.0], [15.0, 2000.0])
     strong = _run_receive_hop("neg", [60.0, 300.0], [1000.0, 10.0], [15.0, 50000.0])
@@ -146,12 +147,12 @@ def test_weak_vs_strong_capture_step_under_opposite_strand_blinding():
 
 
 @pytest.mark.parametrize("strand", ["pos", "neg"])
-def test_unblinded_four_quadrants_price_interval_disagreement(strand):
-    """When neither side is blinded by opposite-strand RNA:
-    - Q4 (dark -> dark, same-strand intron): priced at counting alone.
-    - Q2 (dark -> lit with n_x/a_x > m_s/a_s): pays interval-disagreement cliff price.
-    - Q2 compatible (dark -> lit with n_x/a_x <= m_s/a_s): pays counting alone.
-    - Q3 (lit -> dark with m_x/a_x < n_s/a_s): pays interval-disagreement cliff price.
+def test_four_quadrants_without_dominance_price_interval_disagreement(strand):
+    """When opposite-strand RNA dominates neither side:
+    - Q4 (balanced -> balanced, same-strand intron): priced at counting alone.
+    - Q2 (balanced -> asymmetric with n_x/a_x > m_s/a_s): pays interval-disagreement cliff price.
+    - Q2 compatible (balanced -> asymmetric with n_x/a_x <= m_s/a_s): pays counting alone.
+    - Q3 (asymmetric -> balanced with m_x/a_x < n_s/a_s): pays interval-disagreement cliff price.
     """
     q4 = _run_receive_hop(strand, [5.0, 367.0], [277.0, 223.0], [8.0, 400.0])
     v_q4 = float(polygamma(1, 5.5) + polygamma(1, 367.5))
@@ -181,7 +182,7 @@ def test_unblinded_four_quadrants_price_interval_disagreement(strand):
 
 
 @pytest.mark.parametrize("strand", ["pos", "neg"])
-def test_a_strand_split_speaks_for_rna_at_even_odds(strand):
+def test_a_strand_split_is_evidence_for_rna_at_even_odds(strand):
     """A level that rests on the strand split alone crosses where the split is likelier under any RNA share alike than as
     a fair coin's, and nowhere else."""
     dip = np.where(_U <= 0.0, -6.0 * (_U / 8.0) ** 2, -5.0 * _U**2)
@@ -228,14 +229,14 @@ def test_an_uncertified_coin_flip_floor_is_not_sent_and_a_certified_one_is(
     assert present_c and prof_c is not None
     assert prof_c[0] < -1.0 and prof_c[-1] == pytest.approx(0.0, abs=1e-12)
 
-    blinded_cert = _run_receive_hop(
+    dominated_cert = _run_receive_hop(
         strand,
         [50.0, 20.0],
         [200.0, 200.0],
         [20.0, 5000.0],
         prof=R.lower_side(cert_prof),
     )
-    assert blinded_cert[0] < -1.0 and blinded_cert[-1] == pytest.approx(0.0, abs=1e-12)
+    assert dominated_cert[0] < -1.0 and dominated_cert[-1] == pytest.approx(0.0, abs=1e-12)
 
 
 def test_cube_row_ignores_flat_held_profiles():
@@ -322,7 +323,7 @@ def _cross_capture_chain(
         exon_pos=np.array([False, False, is_neg]),
         exon_neg=np.array([False, False, not is_neg]),
         boundary_flags=np.array([0, FLAG_TSS_POS if is_neg else FLAG_TES_NEG, 0], np.uint16),
-        strand_live=True,
+        strand_kept=1.0,
         has_own_composition=np.array([True, True, False]),
         n_grid=101,
         logodds_window=10.0,
@@ -332,8 +333,8 @@ def _cross_capture_chain(
 @pytest.mark.parametrize("strand", ["neg", "pos"])
 def test_end_to_end_chain_uncaptured_intron_never_caps_captured_opposite_exon(strand):
     """End-to-end ``TransferPolicy`` + ``_native_passes`` + ``solve`` on the HPS4/MTMR3 motif and
-    its exact ``+``-strand mirror: an uncaptured dark intron beside a captured opposite-strand exon
-    must never deliver an upper bound on the intron's lane at the AMBIG exon."""
+    its exact ``+``-strand mirror: an uncaptured strand-balanced intron beside a captured opposite-strand
+    exon must never deliver an upper bound on the intron's lane at the AMBIG exon."""
     ctx = _cross_capture_chain(strand, neighbor_counts=(5.0, 6.0), ambig_counts=(50.0, 10000.0))
     policy = TransferPolicy(0.99)
     lib = policy.library(ctx)
@@ -439,7 +440,7 @@ def _run_three_node_certified(
     strand: str, mid_cs: float, mid_co: float, *, claims: bool, reverse: bool
 ):
     """Run a 3-node pass carrying a 2.5-nat certified floor from node 0 through a noisy middle slot, which
-    ``claims`` its own strand dip or states nothing, into a blinded opposite-strand exon."""
+    ``claims`` its own strand dip or states nothing, into an exon that opposite-strand RNA dominates."""
     import math
 
     own = RowTable(3, _U.shape[0])
@@ -553,9 +554,9 @@ _GDNA_FL, _RNA_FL = np.eye(201)[200], np.eye(151)[150]
 
 
 def _beside_an_intron(strand, regions, boundaries, expected):
-    """Which slots' RNA of ``strand`` a level from their surroundings reaches, and those levels, on a chain of an intron of
-    that strand and two exons open to both. Every count is (the intron's strand, the other); ``expected`` is the gDNA the
-    background's law expects in the intron, or None where there is no such law."""
+    """Which slots' RNA of ``strand`` a level from their surroundings reaches, and those levels, on a chain of an intron
+    of that strand and two exons open to both. Every count is (the intron's strand, the other); ``expected`` is the gDNA
+    the background's law expects in the intron, or None where there is no such law."""
     flip = slice(None, None, -1 if strand == "neg" else 1)
     sig = BIT_INTRON_NEG if strand == "neg" else BIT_INTRON_POS
     region_pos, region_neg = np.array(regions, np.float64).T[flip]
@@ -601,29 +602,29 @@ _SIZE, _DEPARTURE = 1000.0, 1e-3
 
 
 @pytest.mark.parametrize("strand", ["neg", "pos"])
-def test_a_dark_intron_certifies_nothing_and_an_elevated_one_its_floor(strand):
-    """A dark intron at or below the background, its counts a coin flip, sends no floor through a weak boundary to an exon
-    the other strand's RNA blinds. An elevated one, that its strands alone do not certify, sends its floor through a noisy
-    exon to the blinded one, as a lower limit; without a background to stand above it sends none."""
-    blinded = (150.0, 10000.0)
+def test_an_intron_at_the_background_certifies_nothing_and_an_elevated_one_its_floor(strand):
+    """An intron at or below the background, its strand counts a coin flip, sends no floor through a weak boundary to an
+    exon that the other strand's RNA dominates. An elevated one, that its strands alone do not certify, sends its floor
+    through a noisy exon to the dominated one, as a lower limit; without a background to stand above it sends none."""
+    dominated = (150.0, 10000.0)
     assert 2 not in _beside_an_intron(
-        strand, [(9.0, 4.0), blinded, blinded], [(117.0, 95.0), blinded], 14.0
+        strand, [(9.0, 4.0), dominated, dominated], [(117.0, 95.0), dominated], 14.0
     )
     elevated, noisy = (15.0, 10.0), (25260.0, 24740.0)
-    regions, boundaries = [elevated, noisy, blinded], [elevated, noisy]
+    regions, boundaries = [elevated, noisy, dominated], [elevated, noisy]
     floor = _beside_an_intron(strand, regions, boundaries, 8.0)[4]
     assert floor[-1] == pytest.approx(0.0, abs=1e-12) and floor[0] < -0.05
     assert 4 not in _beside_an_intron(strand, regions, boundaries, None)
 
 
 @pytest.mark.parametrize("strand", ["neg", "pos"])
-def test_an_introns_abundance_speaks_for_rna_at_even_odds(strand):
+def test_an_introns_abundance_is_evidence_for_rna_at_even_odds(strand):
     """Its strands a coin flip, an intron sends its floor on where its count is likelier under any gDNA share alike than
     with no RNA at all, and nowhere else. The background expects 8 fragments of gDNA there."""
     lam = np.linspace(-10.0, 10.0, 101)
     share = expit(lam)
     cell = np.diff(np.r_[0.0, 0.5 * (share[1:] + share[:-1]), 1.0])
-    noisy, blinded = (25260.0, 24740.0), (150.0, 10000.0)
+    noisy, dominated = (25260.0, 24740.0), (150.0, 10000.0)
     sent, odds = [], []
     for more in range(4, 16):
         count, mean = 2.0 * more - 1.0, 8.0 / share
@@ -634,7 +635,9 @@ def test_an_introns_abundance_speaks_for_rna_at_even_odds(strand):
         seen = np.logaddexp(np.log1p(-_DEPARTURE) + seen, np.log(_DEPARTURE / (count + 1.0)))
         odds.append(np.log(cell @ np.exp(seen)) - seen[-1])
         intron = (float(more), more - 1.0)
-        sent.append(4 in _beside_an_intron(strand, [intron, noisy, blinded], [intron, noisy], 8.0))
+        sent.append(
+            4 in _beside_an_intron(strand, [intron, noisy, dominated], [intron, noisy], 8.0)
+        )
     odds = np.array(odds)
     np.testing.assert_array_equal(sent, odds > 0.0)
     assert np.any((odds > 0.0) & (odds < 1.0)) and np.any((odds < 0.0) & (odds > -1.0))

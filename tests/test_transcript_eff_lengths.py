@@ -77,7 +77,7 @@ def test_every_transcript_eff_length_comes_from_the_payloads_rna_pmf(scenario):
     #
     # The drain is part of that route: the RNA pmf calibration sees is fitted from the drained tally,
     # so an undrained payload gives a different array on every transcript. Production's own helper is
-    # called rather than its three steps repeated, so "the same route" cannot quietly stop being true.
+    # called rather than its three steps repeated, so "the same route" cannot silently stop being true.
     _, strand_models, _, payload = scan_and_buffer(
         str(scenario.bam_path), scenario.index, config.scan
     )
@@ -135,7 +135,7 @@ def test_the_n_observations_guard_on_that_path_cannot_fire(scenario):
     **exactly 1, always**, whatever went into the pmf, and the refusal cannot fire there.
 
     That is right: an empty RNA pool is EB-shrunk all the way to the anchor by ``build_fl_models``. It is
-    pinned because the refusal's *appearance* of an empty-pool check could hide an empty-pool bug.
+    pinned because the refusal's *appearance* of an empty-pool check could mask an empty-pool bug.
     """
     from rigel.pipeline import library_fl_models
 
@@ -151,7 +151,7 @@ def test_the_n_observations_guard_on_that_path_cannot_fire(scenario):
 
 def test_an_rna_length_model_with_no_observations_is_refused_not_defaulted(mini_index):
     """A library with no RNA fragment-length observation has no effective length to compute, and the
-    pipeline must say so rather than substitute a constant: production reaches this function with a
+    pipeline must report it rather than substitute a constant: production reaches this function with a
     pmf-built model that always carries observations, so a fallback here is a magic number nothing
     can exercise. The refusal names the condition."""
     from rigel.pipeline import transcript_geometry

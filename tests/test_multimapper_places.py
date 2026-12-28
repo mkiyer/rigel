@@ -31,6 +31,7 @@ import dataclasses
 import itertools
 import math
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import numpy as np
 import pysam
@@ -39,7 +40,7 @@ from _bam_builder import R1_FWD, R2_REV, SECONDARY, record, write_bam
 from _em_harness import dense, em_partition
 from _index_builder import build_index
 
-from rigel.buffer import FRAG_MULTIMAPPER, FRAG_UNAMBIG
+from rigel.buffer import FRAG_AMBIG_SAME_STRAND, FRAG_MULTIMAPPER, FRAG_UNAMBIG
 from rigel.config import BamScanConfig, EMConfig, FragmentScoringConfig
 from rigel.estimator import AbundanceEstimator
 from rigel.frag_length_model import FragmentLengthModel
@@ -269,6 +270,8 @@ class Hit:
     frag_lengths: tuple[int, ...] = ()
     # each candidate's junction mismatches, parallel to ``t``; none given: 0 for every candidate
     junction_mismatches: tuple[int, ...] = ()
+    # the log of gDNA's place weight over RNA's; none given at any hit: the scorer is handed no such column
+    gdna_log_weight: float | None = None
 
 
 class _Chunk:
@@ -303,6 +306,10 @@ class _Chunk:
             "clip": np.asarray([h.clip for h in hits], dtype=np.uint16),
             "log_weight": np.asarray([h.log_weight for h in hits], dtype=np.float32),
         }
+        if any(h.gdna_log_weight is not None for h in hits):
+            self._arrays["gdna_log_weight"] = np.asarray(
+                [h.gdna_log_weight or 0.0 for h in hits], dtype=np.float32
+            )
 
     def to_scoring_arrays(self):
         return self._arrays
@@ -612,6 +619,29 @@ def test_a_transcript_sums_over_its_distinct_places():
 
 
 @pytest.mark.parametrize("split", [None, 1])
+def test_every_component_names_the_hit_it_scores_best_at(split):
+    """The hits of a multimapper are numbered in the order the scan buffers them, over a chunk's end too. Each
+    candidate names the one it scores best at, then gDNA the genic place and the intergenic term the intergenic one."""
+    genic = [Hit((0,), nm=1), Hit((0, 1)), Hit((1,), clip=1)]
+    em = _route([[*genic, Hit((), nm=2), Hit(())]], split=split)
+    assert em.t_indices.tolist() == [0, 1]
+    assert em.best_hits.tolist() == [1, 1, 1, 4]
+    spliced = _route([[Hit((0,), splice_type=SpliceType.SPLICED_ANNOT)] * 2], split=split)
+    assert spliced.best_hits.tolist() == [0, -1, -1], "no gDNA and no intergenic place"
+
+
+@pytest.mark.parametrize("split", [None, 1])
+def test_of_equal_hits_a_component_names_the_first_by_position(split):
+    """Two hits alike but for their place: the leftmost, whichever the aligner wrote first. Outside the genes, the
+    first the aligner wrote."""
+    for starts in ((5000, 2000), (2000, 5000)):
+        em = _route([[Hit((0,), start=x) for x in starts]], split=split)
+        assert em.best_hits.tolist() == [starts.index(2000)] * 2 + [-1]
+        em = _route([[Hit((0,)), *(Hit((), start=x) for x in starts)]], split=split)
+        assert em.best_hits.tolist() == [0, 0, 1]
+
+
+@pytest.mark.parametrize("split", [None, 1])
 def test_equal_hit_scores_keep_the_same_splice_column_in_either_order(split):
     # Identical outer coordinates, one explicit junction and one implied in
     # the insert. Both hits score the same transcript at the same length.
@@ -692,6 +722,156 @@ def test_a_unique_fragment_is_untouched_by_a_place_weight():
         assert np.array_equal(dense(plain.log_liks), dense(weighted.log_liks))
         for name in ("gdna_log_liks", "gdna_excluded", "t_indices", "offsets"):
             assert np.array_equal(getattr(plain, name), getattr(weighted, name)), name
+
+
+# ── where capture gives gDNA and RNA in different measure ────────────────────────────────────────────
+#
+# gDNA and RNA compete for an unspliced fragment, and each has its own capture weight at a place. RNA's is common to the
+# place's transcripts. The log of gDNA's over it belongs to gDNA's term, at a place a fragment is alone at too.
+
+
+def _same_unit(one, other, *but) -> bool:
+    """Whether two scored outputs are equal to the bit, except in the fields named."""
+    names = (
+        "offsets",
+        "t_indices",
+        "count_cols",
+        "gdna_excluded",
+        "gdna_log_liks",
+        "intergenic_log_liks",
+        "best_hits",
+    )
+    same = all(
+        np.array_equal(getattr(one, name), getattr(other, name))
+        for name in names
+        if name not in but
+    )
+    packed = (
+        dense(e)
+        for e in (one.log_liks, other.log_liks, one.coverage_weights, other.coverage_weights)
+    )
+    a, b, c, d = packed
+    return same and np.array_equal(a, b) and np.array_equal(c, d)
+
+
+@pytest.mark.parametrize("ratio", [30.0, 1.0, 0.2])
+def test_a_unique_fragments_gdna_term_moves_by_the_ratio_of_the_two_weights(ratio):
+    """By exactly its log, and no transcript's term moves with it. RNA's own weight at the place stays common to the
+    transcripts and is not applied."""
+    hit = Hit((0, 1), log_weight=math.log(7.0))
+    base = _route([[hit]], [FRAG_AMBIG_SAME_STRAND])
+    em = _route(
+        [[dataclasses.replace(hit, gdna_log_weight=math.log(ratio))]], [FRAG_AMBIG_SAME_STRAND]
+    )
+    assert float(em.gdna_log_liks[0]) == pytest.approx(_term(250) + math.log(ratio), abs=1e-5)
+    assert _same_unit(em, base, "gdna_log_liks")
+
+
+def test_a_multimappers_gdna_weighs_each_place_by_its_own_ratio():
+    """At every genic place gDNA's term carries RNA's weight there and the ratio, which together are gDNA's own weight.
+    The transcripts keep RNA's, and the intergenic place, where nothing is captured, its bare term."""
+    rna, gdna = (3.0, 0.5), (12.0, 20.0)
+    hits = [Hit((t,), footprint=250 + 50 * t, log_weight=math.log(rna[t])) for t in (0, 1)]
+    base = _route([[*hits, Hit((), footprint=300)]])
+    both = [
+        dataclasses.replace(h, gdna_log_weight=math.log(g / r)) for h, g, r in zip(hits, gdna, rna)
+    ]
+    em = _route([[*both, Hit((), footprint=300)]])
+    expected = np.logaddexp(_term(250) + math.log(12.0), _term(300) + math.log(20.0))
+    assert float(em.gdna_log_liks[0]) == pytest.approx(expected, abs=1e-5)
+    assert float(_intergenic(em)[0]) == pytest.approx(_term(300), abs=1e-5)
+    # gDNA is likelier at the second place now, and nothing but its own term and place has changed
+    assert _same_unit(em, base, "gdna_log_liks", "best_hits")
+    assert base.best_hits.tolist()[:2] == em.best_hits.tolist()[:2] == [0, 1]
+    assert (int(base.best_hits[2]), int(em.best_hits[2])) == (0, 1)
+
+
+@pytest.mark.parametrize("fclass", [FRAG_UNAMBIG, FRAG_AMBIG_SAME_STRAND, FRAG_MULTIMAPPER])
+def test_a_spliced_unit_takes_no_gdna_weight(fclass):
+    """No gDNA crosses a junction, so there is no term for the weight to move."""
+    hits = [Hit((0, 1), SpliceType.SPLICED_ANNOT, start=x) for x in (1000, 5000)]
+    hits = hits if fclass == FRAG_MULTIMAPPER else hits[:1]
+    weighted = [dataclasses.replace(h, gdna_log_weight=8.0) for h in hits]
+    em, base = _route([weighted], [fclass]), _route([hits], [fclass])
+    assert _same_unit(em, base)
+    assert em.gdna_excluded.all() and np.all(em.gdna_log_liks == -np.inf)
+
+
+def test_gdna_is_pruned_on_its_weighted_term():
+    """The bound compares what the EM is handed: a gDNA term within it of the RNA is dropped where capture gives gDNA
+    far less than RNA, and one far below it is kept where capture gives gDNA far more."""
+    near, far = Hit((0,), footprint=200), Hit((0,), footprint=600)
+    fl = _geometric_fl()
+    for hit, weight, excluded in (
+        (near, 0.0, False),
+        (near, -2.0 * DELTA, True),
+        (far, 0.0, True),
+        (far, 20.0, False),
+    ):
+        for fclass in (FRAG_UNAMBIG, FRAG_MULTIMAPPER):
+            em = _route([[dataclasses.replace(hit, gdna_log_weight=weight)]], [fclass], fl=fl)
+            assert bool(em.gdna_excluded[0]) == excluded, (hit, weight)
+            assert em.t_indices.tolist() == [0]
+
+
+def test_no_column_is_a_column_of_zeros():
+    """Where gDNA and RNA are captured alike the scorer is handed no ratio, and scores to the bit as it does with one of
+    0 at every place."""
+    groups = [
+        [Hit((0, 1))],
+        [Hit((0,), nm=1, log_weight=0.3), Hit((2,), footprint=300, log_weight=-1.0), Hit(())],
+        [Hit((1,), SpliceType.SPLICED_ANNOT), Hit((), nm=2)],
+    ]
+    classes = [FRAG_AMBIG_SAME_STRAND, FRAG_MULTIMAPPER, FRAG_MULTIMAPPER]
+    zeros = [[dataclasses.replace(h, gdna_log_weight=0.0) for h in group] for group in groups]
+    assert _same_unit(_route(zeros, classes), _route(groups, classes))
+
+
+def test_a_scanned_fragments_own_place_gives_the_ratio(toy_index, tmp_path):
+    """From the BAM: a fragment alone at one place in an exon, one across the exon's end, a multimapper with a genic and
+    an intergenic place and one that is spliced. Their gDNA terms move by the log ratio of the weights that the two
+    fields give the bases they cover, the intergenic place's by nothing."""
+    from rigel.calibration.capture_eff_length import GdnaPlaceWeights
+    from rigel.calibration.region_arrays import RegionArrays
+
+    records = (
+        _template("a", GENIC)
+        + _template(
+            "b", (1200, "100M", 1300, "100M")
+        )  # [1200, 1400), half of it past the exon's end
+        + _template("c", GENIC, INTERGENIC)
+        + _template("d", GENIC_SPLICED)
+    )
+    regions = RegionArrays.from_index(toy_index)
+    starts = np.asarray(regions.start).tolist()
+    n = int(regions.n_regions)
+    region, boundary = np.ones(n), np.ones(n - 1)
+    region[starts.index(1000)], boundary[starts.index(1300) - 1] = 50.0, 20.0
+    field = lambda power: SimpleNamespace(  # noqa: E731
+        gdna_capture_efficiency_region=region**power,
+        gdna_capture_efficiency_boundary=boundary**power,
+    )
+    weights = GdnaPlaceWeights(field(1.0), field(0.5), regions, toy_index)
+    scorer = build_scorer(
+        StrandModels(exonic_spliced=StrandModel(pos_pos=20)), _live_fl(), _live_fl(), toy_index
+    )
+
+    def route(gdna_weights):
+        _stats, chunks = _scan_chunks(tmp_path, toy_index, records)
+        estimator = AbundanceEstimator(toy_index.num_transcripts, em_config=EMConfig(seed=1))
+        router = FragmentRouter(
+            scorer, estimator, PipelineStats(), toy_index, gdna_weights=gdna_weights
+        )
+        return router.route(_Buffer(chunks), 1_000_000)
+
+    base, em = route(None), route(weights)
+    by_name = dict(zip(em.frag_ids.tolist(), (em.gdna_log_liks - base.gdna_log_liks).tolist()))
+    assert [by_name[f] for f in sorted(by_name)] == pytest.approx(
+        [0.5 * math.log(50.0), 0.5 * math.log(20.0), 0.5 * math.log(50.0)], abs=1e-5
+    )
+    assert np.isfinite(em.intergenic_log_liks).sum() == 1
+    np.testing.assert_array_equal(em.intergenic_log_liks, base.intergenic_log_liks)
+    np.testing.assert_array_equal(dense(em.log_liks), dense(base.log_liks))
 
 
 # ── pruning runs within each place, never across places ──────────────────────────────────────────────
@@ -991,7 +1171,7 @@ def test_the_intergenic_term_takes_rate_times_b_over_a_whatever_the_loci_size(n_
 
 
 def test_under_the_grouped_prior_the_em_maximises_the_derived_objective():
-    """The grouped prior sits on the locus's composition alone: the EM's answer is the maximiser of
+    """The grouped prior sits on the locus's composition alone: the EM's result is the maximiser of
     ``K log(M θ_G a + λ b) + D log(M (1 − θ_G)) − M + P_g log θ_G + P_R log(1 − θ_G)``, found here directly. A prior
     pseudocount reaching the intergenic term, or ``M`` read with the pseudocounts in it, moves the split."""
     from scipy.optimize import minimize
@@ -1057,7 +1237,7 @@ def test_with_no_intergenic_place_the_rate_is_inert():
 
 
 def test_scaling_a_places_weight_and_its_transcripts_length_together_changes_nothing():
-    """``(q_t, L_t) → (a q_t, a L_t)`` leaves the transcript's rate ``M θ_t q_t / L_t`` where it was, so the answer must
+    """``(q_t, L_t) → (a q_t, a L_t)`` leaves the transcript's rate ``M θ_t q_t / L_t`` where it was, so the result must
     not move. A prune of the intergenic term by its score against the transcript's would move the background's share
     with ``a``."""
     from rigel.estimator import TranscriptGeometry
@@ -1292,8 +1472,14 @@ def test_a_unit_the_intergenic_term_wins_is_stamped_intergenic_gdna():
     from rigel.pipeline import populate_em_annotations
 
     class _Part:
+        """Three multimappers, each with one candidate transcript, gDNA and an intergenic place."""
+
+        unit_indices = np.arange(3)
+        offsets = np.arange(4)
+        t_indices = np.zeros(3, dtype=np.int32)
         frag_ids = np.asarray([7, 8, 9], dtype=np.int64)
-        frag_class = np.full(3, FRAG_MULTIMAPPER, dtype=np.int8)
+        frag_class = _global_frag_class = np.full(3, FRAG_MULTIMAPPER, dtype=np.uint8)
+        _global_best_hits = np.asarray([[1, 2, 3], [4, 5, 6], [7, 8, 9]], dtype=np.int32).ravel()
         locus_id = 0
 
     class _Ann:
@@ -1315,15 +1501,49 @@ def test_a_unit_the_intergenic_term_wins_is_stamped_intergenic_gdna():
     )
     assert ann.kw["tx_flags"].tolist() == [AF_ANNOTATED, AF_GDNA_EM, AF_GDNA_INTERGENIC]
     assert ann.kw["best_tids"].tolist() == [0, -1, -1]
+    assert ann.kw["hits"].tolist() == [1, 5, 9]
 
 
-def test_the_annotated_bam_writes_a_multimapper_called_intergenic_at_no_one_place(
-    toy_index, tmp_path
+@pytest.mark.parametrize("most", [2, 6])
+def test_each_unit_is_placed_at_its_winners_hit(most):
+    """Multimappers of 1 to ``most`` candidates, one for every winner such a unit can have, a unique fragment among each,
+    and one that nothing won; the loci hold them in another order than the scorer wrote them. The winner is found by
+    halving, over all units together, so few candidates are a case of their own."""
+    from rigel.locus_partition import winning_hits
+    from rigel.native import EM_WINNER_GDNA, EM_WINNER_INTERGENIC
+
+    units, best_hits = [], []  # each unit's candidates, class, winner and the hit it is placed at
+    for n in range(1, most + 1):
+        candidates = list(range(10, 10 + 3 * n, 3))
+        for k, winner in enumerate([*candidates, EM_WINNER_GDNA, EM_WINNER_INTERGENIC]):
+            hits = [100 * len(units) + i for i in range(n + 2)]
+            units.append((candidates, FRAG_MULTIMAPPER, winner, hits[k]))
+            best_hits += hits
+        units.append((candidates, FRAG_AMBIG_SAME_STRAND, candidates[-1], 0))
+        units.append((candidates, FRAG_MULTIMAPPER, -1, -1))  # nothing won
+        best_hits += [7] * (n + 2)
+    order = np.random.default_rng(0).permutation(len(units))
+    views = [
+        SimpleNamespace(
+            unit_indices=part,
+            offsets=np.cumsum([0, *(len(u[0]) for u in units)]),
+            t_indices=np.concatenate([u[0] for u in units]).astype(np.int32),
+            _global_frag_class=np.asarray([u[1] for u in units], dtype=np.uint8),
+            _global_best_hits=np.asarray(best_hits, dtype=np.int32),
+        )
+        for part in np.array_split(order, 3)
+    ]
+    winners = np.asarray([units[i][2] for i in order], dtype=np.int32)
+    assert winning_hits(views, winners).tolist() == [units[i][3] for i in order]
+
+
+@pytest.mark.parametrize("genic_first", [True, False])
+def test_the_annotated_bam_marks_a_multimapper_called_intergenic_at_its_intergenic_place(
+    toy_index, tmp_path, genic_first
 ):
     """Through the whole pipeline: in a library whose unique unspliced hits show no mismatch, a multimapper whose genic
     place has one and whose intergenic one has none is counted intergenic, never gated, and written ``ZF 0x25`` on
-    every record with no hit marked the winning placement (``ZH 1``): the call is the fragment's, at no one place, as a
-    locus's gDNA winner's is."""
+    every record, with ``ZH 1`` on those of its intergenic place."""
     from rigel.annotate import AF_GDNA_INTERGENIC
     from rigel.config import PipelineConfig
     from rigel.pipeline import run_pipeline
@@ -1333,7 +1553,10 @@ def test_the_annotated_bam_writes_a_multimapper_called_intergenic_at_no_one_plac
         for i in range(60)
         for r in _template(f"u{i:03d}", (1010 + 3 * i, "100M", 1110 + 3 * i, "100M"))
     ]
-    records += _template("zz_case5", GENIC, INTERGENIC, nm=(1, 0))
+    places, nm = (GENIC, INTERGENIC), (1, 0)
+    if not genic_first:
+        places, nm = places[::-1], nm[::-1]
+    records += _template("zz_case5", *places, nm=nm)
     annotated = tmp_path / "annotated.bam"
     result = run_pipeline(
         _write_bam(tmp_path, toy_index, records),
@@ -1346,4 +1569,9 @@ def test_the_annotated_bam_writes_a_multimapper_called_intergenic_at_no_one_plac
         out = [r for r in f.fetch(until_eof=True) if r.query_name == "zz_case5"]
     assert len(out) == 4
     assert {r.get_tag("ZF") for r in out} == {AF_GDNA_INTERGENIC}
-    assert {r.get_tag("ZH") for r in out} == {0}
+    assert {(r.reference_start, r.get_tag("ZH")) for r in out} == {
+        (1050, 0),
+        (1150, 0),
+        (8050, 1),
+        (8150, 1),
+    }

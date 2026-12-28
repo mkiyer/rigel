@@ -11,6 +11,7 @@ job, not this module's.
 
 from __future__ import annotations
 
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -66,20 +67,20 @@ def _ctx(*, free_pos=None, free_neg=None) -> ChainView:
 
 # ══════════════════════════════════════════════════════════════════════════════════════════════════════
 # Assertion 1, the two phases: every node holds a message from each neighbour it has; a real hop must arrive; a missing
-# neighbour is not silence; the passes run in chain order and read one side each.
+# neighbour is not a missing message; the passes run in chain order and read one side each.
 # ══════════════════════════════════════════════════════════════════════════════════════════════════════
 
 
 def _echo_lane(u):
-    """A gDNA lane on a chain of empty nodes, each holding its own lower-sided level with a flux witness naming itself.
+    """A gDNA lane on a chain of empty nodes, each holding its own lower-sided level with flux evidence naming itself.
     An empty node forwards what it holds and emits the intersection of its own level and the held one with its own
-    witness, and an empty recipient does not re-price, so after a pass the count a node holds names the node it received
+    evidence, and an empty recipient does not re-price, so after a pass the count a node holds names the node it received
     from, making the pass's order and sides observable."""
     own = RowTable(N, u.shape[0])
-    witness = RowTable(N, 2)
+    evidence = RowTable(N, 2)
     for i in range(N):
         own[i] = np.where(u < -5.0 + 0.5 * i, -50.0, 0.0)
-        witness[i] = np.array([float(i), 1.0])
+        evidence[i] = np.array([float(i), 1.0])
     return LevelLane(
         "gdna",
         u,
@@ -90,7 +91,7 @@ def _echo_lane(u):
         np.ones(N, bool),
         own,
         np.ones((N, 2), bool),
-        flux_witness=witness,
+        flux_evidence=evidence,
     )
 
 
@@ -111,33 +112,42 @@ def _echo(ctx, terminal=None):
     return tuple(tables)
 
 
-def test_an_empty_table_is_the_two_states_and_nothing_heard():
-    """`Received.empty`: no neighbour anywhere, nothing present, nothing heard. The two states the table expresses, no
-    neighbour and silence, partition the nodes that heard nothing, and a written level is present with or without a
-    witness but is never a composition."""
+def test_an_empty_table_is_the_two_states_and_nothing_received():
+    """`Received.empty`: no neighbour anywhere, nothing present, nothing received. The two states the table expresses, no
+    neighbour and no message, partition the nodes that received nothing, and a written level is present with or without
+    the strand split's evidence but is never a composition."""
     t = Received.empty(N, 7)
     assert t.composition.shape == (N, 7) and t.level_gdna.profile.shape == (N, 7)
-    assert not t.has_neighbour.any() and not t.has_composition.any() and not t.heard.any()
-    assert np.array_equal(t.no_neighbour, ~t.has_neighbour) and not t.silence.any()
+    assert not t.has_neighbour.any() and not t.has_composition.any() and not t.has_message.any()
+    assert np.array_equal(t.no_neighbour, ~t.has_neighbour) and not t.no_message.any()
     t.has_neighbour[1:] = True
-    assert np.array_equal(t.silence, t.has_neighbour) and not (t.silence & t.no_neighbour).any()
+    assert (
+        np.array_equal(t.no_message, t.has_neighbour) and not (t.no_message & t.no_neighbour).any()
+    )
     t.level_rna_pos.write(3, np.zeros(7), 5.0, 100.0)
     t.level_gdna.write(4, np.zeros(7), 6.0, 200.0, 2.0, 8.0)
-    assert t.level_rna_pos.present[3] and not t.level_rna_pos.has_witness[3]
-    assert t.level_gdna.present[4] and t.level_gdna.has_witness[4]
+    assert t.level_rna_pos.present[3] and not t.level_rna_pos.has_evidence[3]
+    assert t.level_gdna.present[4] and t.level_gdna.has_evidence[4]
     assert (t.level_gdna.count[4], t.level_gdna.opportunity[4]) == (6.0, 200.0)
-    assert t.heard[3] and t.heard[4] and not t.silence[3] and not t.has_composition.any()
-    assert np.array_equal(t.has_level, t.heard)
+    assert (
+        t.has_message[3]
+        and t.has_message[4]
+        and not t.no_message[3]
+        and not t.has_composition.any()
+    )
+    assert np.array_equal(t.has_level, t.has_message)
     for lane in Received.LANES:
         one = Received.empty(2, 3)
         getattr(one, lane).write(1, np.zeros(3), 1.0, 1.0)
-        assert one.heard[1] and not one.heard[0], f"a table with only {lane} read as nothing heard"
+        assert one.has_message[1] and not one.has_message[0], (
+            f"a table with only {lane} read as nothing received"
+        )
 
 
 def test_every_node_holds_what_each_neighbour_sent_and_an_open_side_is_no_neighbour():
     """After the two passes every interior node holds one level naming its low neighbour and one naming its high.
     ``has_neighbour`` is exactly the chain's links, so the chain's two end nodes read no neighbour on the open side
-    (which is not silence), and a level that arrived is not a composition."""
+    (which is not a missing message), and a level that arrived is not a composition."""
     ctx = _ctx()
     left, right = np.asarray(ctx.left), np.asarray(ctx.right)
     fl, br = _echo(ctx)
@@ -149,7 +159,7 @@ def test_every_node_holds_what_each_neighbour_sent_and_an_open_side_is_no_neighb
     assert np.array_equal(fl.level_gdna.count[left >= 0], left[left >= 0].astype(float))
     assert np.array_equal(br.level_gdna.count[right >= 0], right[right >= 0].astype(float))
     assert fl.no_neighbour.sum() == 1 and br.no_neighbour.sum() == 1, "one open side each"
-    assert not fl.silence.any() and not br.silence.any(), "every real hop carried a level"
+    assert not fl.no_message.any() and not br.no_message.any(), "every real hop carried a level"
     assert not fl.has_composition.any() and not br.has_composition.any(), (
         "a level is not a composition"
     )
@@ -157,7 +167,7 @@ def test_every_node_holds_what_each_neighbour_sent_and_an_open_side_is_no_neighb
 
 def test_the_passes_run_in_chain_order_and_read_one_side_each():
     """The forward pass visits low→high reading each node's low neighbour, and the backward pass the mirror, so what a
-    source holds from its far side is written before it is asked to send. On a chain of forward faces with a distinct
+    source holds from its far side is written before it sends. On a chain of forward faces with a distinct
     own claim at every node, the composition a node holds from the left is its low neighbour's claim fused with what
     that neighbour held (the recursion down the chain), read under the premise of one hop, and from the right the mirror.
     A pass out of order, or reading the wrong side, would fail the recursion at the first interior node.
@@ -190,18 +200,18 @@ def test_the_passes_run_in_chain_order_and_read_one_side_each():
     assert not fl.has_level.any() and not br.has_level.any(), "a FORWARD face carries no level"
 
 
-def test_a_policy_that_sends_nothing_leaves_silence_at_every_node_with_a_neighbour():
-    """A pass through tables carrying no rule and no lane writes nothing, so every node holds silence from that side (a
+def test_a_policy_that_sends_nothing_leaves_every_node_with_a_neighbour_without_a_message():
+    """A pass through tables carrying no rule and no lane writes nothing, so every node holds no message from that side (a
     neighbour and nothing present), distinguishable from the open side of the chain."""
     ctx = _ctx()
     lam = np.linspace(-10.0, 10.0, K)
-    quiet = Prepared.hand_built(
+    no_delivery = Prepared.hand_built(
         RowTable(N, K), Faces(lam, ctx.left, ctx.right), {}, np.ones(N, bool), np.zeros(N, bool)
     )
-    for t in _native_passes(quiet, ctx):
-        assert np.array_equal(t.silence, t.has_neighbour) and t.silence.sum() == N - 1
+    for t in _native_passes(no_delivery, ctx):
+        assert np.array_equal(t.no_message, t.has_neighbour) and t.no_message.sum() == N - 1
         assert np.array_equal(t.no_neighbour, ~t.has_neighbour) and t.no_neighbour.sum() == 1
-        assert not t.heard.any()
+        assert not t.has_message.any()
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -234,8 +244,8 @@ def test_a_non_finite_delivered_row_is_counted_and_refused():
     assert "cube_rows_finite" not in ok
     with pytest.raises(AssertionError, match="lam_rows_finite"):
         _counts({"lam_rows_finite": [(0, 5), (1, 3)]}, [True, True], [False, False], [5, 3])
-    quiet = _counts({}, [False, False], [False, False], [5, 3])
-    assert "lam_rows_finite" not in quiet and "cube_rows_finite" not in quiet
+    no_delivery = _counts({}, [False, False], [False, False], [5, 3])
+    assert "lam_rows_finite" not in no_delivery and "cube_rows_finite" not in no_delivery
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -258,8 +268,8 @@ def test_the_message_policy_is_a_config_decision_and_defaults_to_transfer():
     assert CalibrationConfig().message_policy == "transfer"
     src = inspect.getsource(_c)
     assert "config.message_policy" in src, (
-        "calibrate no longer reads the switch — whichever policy it now hard-codes, the config option is "
-        "lying to anyone who sets it."
+        "calibrate no longer reads the switch — whichever policy it now hard-codes, setting the config option "
+        "has no effect."
     )
     assert "TransferPolicy(" in src and "SilentPolicy()" in src, (
         "both arms must be reachable from the one call site; a switch with one arm is not a switch."
@@ -306,14 +316,14 @@ def test_diagnostics_bound_the_actual_sweep_grid(sweep_inputs, monkeypatch):
     kw = dict(sweep_inputs["kw"], policy=SilentPolicy())
     with pytest.raises(ValueError, match="omit diagnostics"):
         SW.solve_chain(*args, **kw, diagnostics=SweepDiagnostics())
-    # The solve itself never asks for the dense record.
+    # The solve itself never requests the dense record.
     SW.solve_chain(*args, **kw)
 
 
-def test_solve_chain_takes_its_policy_by_name_and_silence_sends_nothing(sweep_inputs):
-    """``solve_chain`` has no policy default: silence is chosen by name, like the shipped transfer policy, and
+def test_solve_chain_takes_its_policy_by_name_and_the_silent_policy_sends_nothing(sweep_inputs):
+    """``solve_chain`` has no policy default: the silent policy is chosen by name, like the shipped transfer policy, and
     ``SilentPolicy`` is the floor every policy is judged against (win on unstranded data, minimal harm on stranded data,
-    never pooled). The kernel runs no layer for it: a silent sweep's capture names the silent policy and holds no
+    never pooled). The kernel runs no layer for it: the capture of a sweep under it names the silent policy and holds no
     received table and no delivered row."""
     import inspect
 
@@ -357,7 +367,7 @@ _POLICY_CONCEPTS = (
 
 def _identifiers(source: str) -> set[str]:
     """Every name, argument and attribute a module's source spells, lower-cased: its identifiers from the AST, not its
-    text, since a text search would match a docstring naming a word to say it is absent."""
+    text, since a text search would match a docstring naming a word to state that it is absent."""
     import ast
 
     ident: set[str] = set()
@@ -447,22 +457,21 @@ def test_the_solvers_cube_is_inert_when_absent_and_walls_the_tilt_when_present()
 
 
 def test_a_terminal_receives_nothing_and_the_kernel_never_prices_the_hop_into_it():
-    """A node marked terminal holds silence from a side it has a neighbour on, and the kernel is never asked for the hop
-    into it, so nothing a policy would deliver there can exist. The same pass with no terminal marked delivers its
-    level, which shows the mask does the work. What the terminal sends is untouched: its neighbour still receives from
-    it.
+    """A node marked terminal holds no message from a side it has a neighbour on, and the kernel never makes the hop into
+    it, so nothing a policy would deliver there can exist. The same pass with no terminal marked delivers its level,
+    which shows the mask does the work. What the terminal sends is untouched: its neighbour still receives from it.
     """
     ctx = _ctx()
     terminal = np.zeros(N, bool)
     terminal[4] = True
     held, _br = _echo(ctx, terminal=terminal)
-    assert held.has_neighbour[4] and held.silence[4], (
-        "a terminal holds SILENCE: a neighbour, nothing present"
+    assert held.has_neighbour[4] and held.no_message[4], (
+        "a terminal holds NO MESSAGE: a neighbour, nothing present"
     )
     assert held.level_gdna.count[5] == 4.0, (
         "the terminal's own sending was blocked; only receiving is"
     )
-    assert held.no_neighbour[0], "a terminal rule must not turn an open side into silence"
+    assert held.no_neighbour[0], "a terminal rule must not turn an open side into a missing message"
     unmasked, _br = _echo(ctx)
     assert unmasked.level_gdna.present[4] and unmasked.level_gdna.count[4] == 3.0
 
@@ -485,7 +494,7 @@ def test_the_terminal_predicate_is_the_solve_gates_lock_on_a_region():
     src = inspect.getsource(SW)
     assert re.search(r"terminal = view\.terminal", src), "the backbone re-derives the terminals"
     assert re.search(r"terminal=bits\(terminal\)", src), (
-        "the kernel is no longer told the terminals"
+        "the kernel no longer receives the terminals"
     )
     assert "view.terminal" in inspect.getsource(TR.TransferPolicy.library), (
         "the library re-derives the terminals"
@@ -546,21 +555,23 @@ def test_the_block_solve_is_the_chain_solve_for_every_block_size(sweep_inputs):
         a, b = caps[bs].lam_rows, caps[None].lam_rows
         assert (a is None) == (b is None) and (a is None or np.array_equal(a, b))
         assert caps[bs].backbone_assertions == caps[None].backbone_assertions
-        # what each node heard is the same; at a block's first slot (a terminal, which hears nothing by the structural
-        # rule) an open side and silence are the same hearing
+        # what each node received is the same; at a block's first slot (a terminal, which receives nothing by the
+        # structural rule) an open side and a missing message are the same
         for side in ("from_left", "from_right"):
-            heard = [Received.from_kernel(getattr(caps[k], side)).heard for k in (bs, None)]
-            assert np.array_equal(heard[0], heard[1]), (
-                f"block_slots={bs}: {side} differs in what was heard"
+            has_message = [
+                Received.from_kernel(getattr(caps[k], side)).has_message for k in (bs, None)
+            ]
+            assert np.array_equal(has_message[0], has_message[1]), (
+                f"block_slots={bs}: {side} differs in what was received"
             )
             for i in np.flatnonzero(terminal):
-                assert not any(h[i] for h in heard)
+                assert not any(h[i] for h in has_message)
 
 
 def test_the_block_solve_is_thread_exact_so_the_thread_count_moves_no_number(sweep_inputs):
     """The blocks are pulled one at a time by a pool of threads, each solved by the same arithmetic on its own arena and
     written to its own slots, so the sweep is bit-identical at every thread count (1, 2, 3 and every core, on the toy
-    cut into many blocks); the budget is a resource, not a tunable of the answer.
+    cut into many blocks); the budget is a resource, not a tunable of the result.
     """
     from _transfer_harness import _full_policy
 
@@ -582,7 +593,7 @@ def test_the_block_solve_is_thread_exact_so_the_thread_count_moves_no_number(swe
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════════════════════
-# What a sweep is asked for: the kernel solves the slots its caller reads and makes the messages that bear on them.
+# What is requested of a sweep: the kernel solves the slots its caller reads and makes the messages that reach them.
 # ══════════════════════════════════════════════════════════════════════════════════════════════════════
 
 _BELIEF = ("f_g", "f_pos", "f_neg", "var_gdna", "error_gdna")
@@ -595,8 +606,9 @@ def _solved(captured):
     return (np.asarray(statics.free_pos) | np.asarray(statics.free_neg)) & (count > 0.0)
 
 
-def _asked(captured, asked, **over):
-    """One sweep of the captured inputs, a no-RNA atom at every slot, asked for ``asked`` (``None``: every slot)."""
+def _sweep_of(captured, requested, **over):
+    """One sweep of the captured inputs for the ``requested`` slots (``None``: every slot), a no-RNA atom at every
+    slot."""
     from _transfer_harness import _full_policy
 
     kw = {k: v for k, v in captured["kw"].items() if k not in ("atom", "atom_out")}
@@ -606,27 +618,27 @@ def _asked(captured, asked, **over):
         *captured["args"],
         **{**kw, **over},
         policy=_full_policy(captured)[0],
-        asked=asked,
+        requested=requested,
         atom=np.zeros(n),
         atom_out=odds,
     )
     return {**_six(out), "odds": odds}
 
 
-def test_an_answer_does_not_turn_on_which_others_are_asked_for(antisense):
-    """Each solvable slot asked for alone, random halves of the chain and none at all: at the slots asked for, the belief,
+def test_a_slots_solution_does_not_depend_on_which_others_are_requested(antisense):
+    """Each solvable slot requested alone, random halves of the chain and none at all: at the requested slots, the belief,
     `has_composition` and the atom's posterior odds are the whole sweep's to the bit, and any other slot keeps the
     belief it came with."""
     solved, belief = _solved(antisense), antisense["args"][3]
     statics = antisense["args"][1]
     both = np.asarray(statics.free_pos) & np.asarray(statics.free_neg)
     assert (solved & both).any() and (solved & ~both).any()
-    whole = _asked(antisense, None)
+    whole = _sweep_of(antisense, None)
     n, rng = solved.size, np.random.default_rng(3)
-    asks = [np.arange(n) == i for i in np.flatnonzero(solved)]
-    asks += [rng.random(n) < 0.5 for _ in range(20)] + [np.zeros(n, bool)]
-    for asked in asks:
-        got, at = _asked(antisense, asked), asked & solved
+    requests = [np.arange(n) == i for i in np.flatnonzero(solved)]
+    requests += [rng.random(n) < 0.5 for _ in range(20)] + [np.zeros(n, bool)]
+    for requested in requests:
+        got, at = _sweep_of(antisense, requested), requested & solved
         for f in whole:
             assert np.array_equal(got[f][at], whole[f][at]), f"{f} at {np.flatnonzero(at)}"
         for f in _BELIEF:
@@ -635,19 +647,37 @@ def test_an_answer_does_not_turn_on_which_others_are_asked_for(antisense):
 
 
 @pytest.mark.parametrize("toy", ["sweep_inputs", "antisense"])
+def test_a_spliced_crossing_counts_alike_whichever_strand_its_read_aligned_to(toy, request):
+    """A spliced fragment that crosses a boundary is RNA in whichever column its read aligned, and the solve takes the sum
+    of the two. So the beliefs are the same with the columns exchanged, and others without these fragments."""
+    captured = request.getfixturevalue(toy)
+    chain, statics, geometry, *others = captured["args"]
+    spliced = np.asarray(geometry.spliced_count)
+
+    def solved(count):
+        args = chain, statics, replace(geometry, spliced_count=count), *others
+        return _sweep_of({**captured, "args": args}, None)
+
+    whole, exchanged, without = solved(spliced), solved(spliced[:, ::-1]), solved(0.0 * spliced)
+    for f in whole:
+        assert np.array_equal(whole[f], exchanged[f], equal_nan=True), f
+    assert not np.array_equal(whole["f_g"], without["f_g"], equal_nan=True)
+
+
+@pytest.mark.parametrize("toy", ["sweep_inputs", "antisense"])
 def test_messages_made_as_they_are_read_are_the_whole_passes(toy, request):
     """The diagnostics have both passes made whole and in chain order. Without them a message is made when the solve first
-    reads it. The two sweeps answer alike at every slot, to the bit. And the diagnostics are told which slots hold a
-    composition whatever is asked for."""
+    reads it. The two sweeps give the same result at every slot, to the bit. And under the diagnostics every slot that
+    holds a composition is marked, whatever is requested."""
     captured = request.getfixturevalue(toy)
-    lazy = _asked(captured, None)
-    whole = _asked(captured, None, diagnostics=SweepDiagnostics())
+    lazy = _sweep_of(captured, None)
+    whole = _sweep_of(captured, None, diagnostics=SweepDiagnostics())
     for f in lazy:
         assert np.array_equal(lazy[f], whole[f], equal_nan=True), f
     solved = _solved(captured)
     assert (lazy["f_g"][solved] < 1.0).any()
-    told = _asked(captured, solved, diagnostics=SweepDiagnostics())["has_composition"]
-    assert np.array_equal(told, whole["has_composition"])
+    marked = _sweep_of(captured, solved, diagnostics=SweepDiagnostics())["has_composition"]
+    assert np.array_equal(marked, whole["has_composition"])
 
 
 def test_the_checks_count_only_the_owned_slots():

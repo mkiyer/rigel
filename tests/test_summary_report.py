@@ -2,8 +2,8 @@
 
 ``summary.json`` keeps the fragment-length section stats-only; the per-bin histograms live in a tidy
 ``(category, length, count)`` companion feather whose per-category sums reconcile with the summary's observation
-counts. The reported categories are the anchor, the two models and the five pure pools, and the modelled aggregates
-are exact sums of the primitives beneath them, so two files describing one library agree.
+counts. The reported categories are the anchor, the two models and the five pools, and each model's histogram is its own
+pool's, so two files describing one library agree.
 """
 
 import argparse
@@ -11,12 +11,15 @@ import json
 import re
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import pandas as pd
 
 from rigel import cli, outputs, quant_writer
+from rigel.calibration.capture_eff_length import CaptureResponse
+from rigel.calibration.strand_balance import fit_strand_balance
 from rigel.config import BamScanConfig, EMConfig, PipelineConfig
 from rigel.pipeline import run_pipeline
 from rigel.sim import GDNAConfig, ReadSimConfig, Scenario
@@ -30,12 +33,8 @@ SEED = 42
 
 
 def _fl_models(max_size: int = 1000):
-    """An ``FLModels`` built straight from pool histograms, the shape production produces.
-
-    Built through the EB kernel rather than through ``build_fl_models``, because that entry point takes
-    a whole payload, which a unit test of the report should not fabricate.
-    """
-    from rigel.calibration.fl import fl_models_from_histograms
+    """The ``FLModels`` that production builds from a payload with these length banks."""
+    from rigel.calibration.fl import build_fl_models
     from rigel.scan_payload import (
         N_FRAGMENT_POOLS,
         POOL_DNA_INTERGENIC,
@@ -46,21 +45,29 @@ def _fl_models(max_size: int = 1000):
     )
 
     pools = np.zeros((N_FRAGMENT_POOLS, max_size + 1), dtype=np.float64)
-    pools[POOL_DNA_INTERGENIC, 100] = 2.0
+    pools[POOL_DNA_INTERGENIC, [100, 300]] = 2.0, 1.0
     pools[POOL_DNA_INTRONIC, 150] = 1.0
     pools[POOL_DNA_INTRON_EXON, 120] = 3.0
     pools[POOL_DNA_INTERGENIC_EXON, 130] = 4.0
     pools[POOL_RNA_SPLICED, 200] = 5.0
 
+    # the strand that holds fewer has the two of 100 bases, the other the one of 300
+    between_genes = np.zeros((2, max_size + 1), dtype=np.float64)
+    between_genes[0, 100], between_genes[1, 300] = 2.0, 1.0
+
     unconditional = np.zeros(max_size + 1, dtype=np.float64)
     unconditional[[100, 150, 200, 300]] = [2.0, 1.0, 3.0, 1.0]
 
-    return fl_models_from_histograms(
-        global_counts=unconditional,
-        rna_counts=pools[POOL_RNA_SPLICED],
-        gdna_counts=pools[[POOL_DNA_INTERGENIC, POOL_DNA_INTRONIC]].sum(axis=0),
-        max_size=max_size,
-        pool_counts=pools,
+    everywhere = np.ones(max_size + 1)
+    return build_fl_models(
+        SimpleNamespace(
+            pool_lengths=pools,
+            intergenic_lengths=between_genes,
+            deposited_lengths=unconditional,
+            max_length=max_size,
+        ),
+        sj_opportunity=everywhere,
+        gdna_opportunity=everywhere,
     )
 
 
@@ -91,10 +98,10 @@ def test_fragment_length_report_splits_lean_summary_from_histograms():
         assert abs(fsum - summary[cat]["n_observations"]) < 0.5
 
 
-def test_the_reported_categories_are_the_anchor_the_two_models_and_five_pure_pools():
-    """The report's output contract: the anchor, the two models, and the five pure pools.
+def test_the_reported_categories_are_the_anchor_the_two_models_and_five_pools():
+    """The report's output contract: the anchor, the two models, and the five pools.
 
-    There is no per-``SpliceType`` histogram (``unspliced``, ``spliced_annot``, …) in the set: the five pure
+    There is no per-``SpliceType`` histogram (``unspliced``, ``spliced_annot``, …) in the set: the five
     pools are a structural gDNA/RNA classification in the accumulator's one frame, and the two ``*_exon``
     rows are on-target gDNA, which nothing else surfaces.
     """
@@ -111,19 +118,19 @@ def test_the_reported_categories_are_the_anchor_the_two_models_and_five_pure_poo
     }
 
 
-def test_the_modelled_pools_are_sums_of_the_reported_pure_pools():
-    """The aggregates and the primitives must reconcile, or the report shows two truths.
+def test_each_modelled_histogram_is_its_own_pools():
+    """The models and the pools must reconcile, or the report shows two truths.
 
-    ``rna`` is ``pool_rna_spliced``; ``gdna`` is the two contained rows and excludes the two crossing
-    ones, because summing four differently-tilted pools reports a gDNA mean far above what the pure
-    intergenic pool measures.
+    ``rna`` is ``pool_rna_spliced``; ``gdna`` is the part of ``pool_gdna_intergenic`` on the strand of each region that
+    holds fewer, and no fragment of the introns or of a boundary.
     """
     summary, _ = quant_writer.fragment_length_report(_fl_models())
     n = {k: v["n_observations"] for k, v in summary.items()}
     assert n["rna"] == n["pool_rna_spliced"]
-    assert n["gdna"] == n["pool_gdna_intergenic"] + n["pool_gdna_intronic"]
-    assert n["gdna"] < n["gdna"] + n["pool_gdna_intron_exon"] + n["pool_gdna_intergenic_exon"], (
-        "the on-target crossing pools are empty in this fixture, so their exclusion is untested"
+    assert n["gdna"] == 2 and n["pool_gdna_intergenic"] == 3
+    assert summary["gdna"]["mean"] == 100.0
+    assert min(n[f"pool_gdna_{k}"] for k in ("intronic", "intron_exon", "intergenic_exon")) > 0, (
+        "another pool is empty in this fixture, so its exclusion is untested"
     )
 
 
@@ -230,27 +237,22 @@ def _manual_block(name: str, indent: str = r"\s+") -> set[str]:
     return set(re.findall(rf'^{indent}"(\w+)":', listed.group(1), re.M))
 
 
-def test_run_warnings_are_optional_schema_12_fields(quant_run, tmp_path):
-    """Each says what the run found: a clean run's say nothing, and a run with something to report says it. So does what
-    lies where no gene is annotated, as the calibration track holds it."""
-    from rigel.report.substrate import SUMMARY_KEYS
-
+def test_the_run_warnings_record_what_the_run_found(quant_run, tmp_path):
+    """A clean run's are false or 0, and a run with a finding records it. So does the block of the regions without an
+    annotated gene, as the calibration track holds them."""
     pr, result, args, _, summary = quant_run
     assert summary["iteration_limit_loci"] == pr.estimator.iteration_limit_loci == 0
-    assert summary["unstranded_capture_warning"] is pr.calibration.unstranded_capture is False
-    assert not {"unstranded_capture_warning", "iteration_limit_loci", "unannotated"} & set(
-        SUMMARY_KEYS
-    )
+    assert summary["unstranded_capture_warning"] is pr.capture_response.unstranded is False
     beyond = pr.calibration_track["unannotated_excess"]
     assert summary["unannotated"]["regions"] == np.count_nonzero(beyond)
     assert summary["unannotated"]["excess_fragments"] == pytest.approx(beyond.sum())
-    warned = replace(pr, calibration=replace(pr.calibration, unstranded_capture=True))
+    warned = replace(pr, capture_response=replace(pr.capture_response, unstranded=True))
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(pr.estimator, "iteration_limit_loci", 3)
         cli.write_quant_outputs(warned, result.index, tmp_path, args)
-    said = json.loads((tmp_path / "summary.json").read_text())
-    assert said["unstranded_capture_warning"] is True
-    assert said["iteration_limit_loci"] == 3 and type(said["iteration_limit_loci"]) is int
+    written = json.loads((tmp_path / "summary.json").read_text())
+    assert written["unstranded_capture_warning"] is True
+    assert written["iteration_limit_loci"] == 3 and type(written["iteration_limit_loci"]) is int
 
 
 def test_the_schema_version_is_one_constant_the_writer_and_the_report_share(quant_run, tmp_path):
@@ -260,16 +262,16 @@ def test_the_schema_version_is_one_constant_the_writer_and_the_report_share(quan
     from rigel.report.substrate import SubstrateError, load_substrate
 
     pr, result, args, out, summary = quant_run
-    assert summary["schema_version"] == outputs.SUMMARY_SCHEMA_VERSION == 12
+    assert summary["schema_version"] == outputs.SUMMARY_SCHEMA_VERSION == 13
     load_substrate(out)
     bumped = tmp_path / "bumped"
     bumped.mkdir()
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(outputs, "SUMMARY_SCHEMA_VERSION", outputs.SUMMARY_SCHEMA_VERSION + 1)
         cli.write_quant_outputs(pr, result.index, bumped, args)
-        assert json.loads((bumped / "summary.json").read_text())["schema_version"] == 13
+        assert json.loads((bumped / "summary.json").read_text())["schema_version"] == 14
         load_substrate(bumped)
-        with pytest.raises(SubstrateError, match="schema 12"):
+        with pytest.raises(SubstrateError, match="schema 13"):
             load_substrate(out)
 
 
@@ -370,32 +372,90 @@ def test_the_calibration_track_is_written_as_feather_and_bedgraph(quant_run):
     assert len(bg) == len(track) + 1  # header + one line per region
 
 
+@pytest.mark.parametrize(
+    ("weight", "live", "captured"),
+    [(0.0, False, False), (0.4, False, False), (0.6, False, True), (1.0, True, False)],
+)
+def test_genes_are_reported_missing_unless_a_library_without_strands_is_likelier_captured(
+    quant_run, tmp_path, monkeypatch, weight, live, captured
+):
+    """RNA of a gene that the annotation lacks and gDNA that a probe pulled down between the genes look alike without
+    strands, so a captured library is not warned. Nearly every library has some chance of capture, a millionth or a
+    hundredth, and that is no reason to be silent."""
+    pr, result, args, *_ = quant_run
+    told, summary = [], quant_writer._summary
+
+    def stated(*given, **kwargs):
+        found = summary(*given, **kwargs)
+        found["calibration"]["gdna_capture_weight"] = weight
+        found["strand_model"]["strand_live"] = live
+        return found
+
+    monkeypatch.setattr(quant_writer, "_summary", stated)
+    monkeypatch.setattr(
+        quant_writer, "_log_unannotated", lambda found, *, captured: told.append(captured)
+    )
+    cli.write_quant_outputs(pr, result.index, tmp_path, args)
+    assert told == [captured]
+
+
 def test_the_calibration_block_is_the_library_scalars_the_manual_lists(quant_run):
-    """Calibration's capture answer is the bulk density it reads capture against (null when no landscape was fitted),
-    whether capture was read, the saturated level over the bulk and the junction cap fitted
-    above that level; the user manual's listing of the block is the same set. Each is written as calibration holds it:
-    the toy is not captured, so its capture answer is replaced by values that differ from each other and from none."""
+    """Calibration's capture result is the bulk density it reads capture against (null when no landscape was fitted),
+    how far gDNA's readings are applied, their saturated level over the bulk, the chance that the library was captured,
+    with what shows it, how its RNA was, and the junction cap fitted above that level; the user manual's listing of the
+    block is the same set. Each is written as the run holds it: the toy is not captured, so its capture result is
+    replaced by values that differ from each other and from none."""
     pr, _result, _args, _out, summary = quant_run
     unrounded = ("gdna_density_global", "gdna_bulk_density", "gdna_capture_weight")
     unrounded += ("gdna_capture_saturation", "n_regions", "n_boundaries", "n_sj")
 
-    def as_held(cal, junction_cap: float) -> dict:
+    def as_held(cal, junction_cap: float, response) -> dict:
         sense = round(cal.rna_sense_frac, quant_writer.SUMMARY_DECIMALS)
+        shown = ("chance", "alike", "followed", "error", "part", "unevenness", "drift")
+        others = dict(boundaries_raised=cal.boundaries_raised, junction_evidence=response.evidence)
+        others["readings_trusted"] = cal.readings_trusted
         return {
             **{name: getattr(cal, name) for name in unrounded},
+            "capture_response": {
+                **{
+                    name: round(getattr(response, name), quant_writer.SUMMARY_DECIMALS)
+                    for name in shown
+                },
+                **{
+                    name: round(value, quant_writer.SUMMARY_DECIMALS)
+                    for name, value in others.items()
+                },
+                "junction_pairs": response.pairs,
+            },
             "junction_capture_cap": junction_cap,
             "fraction_rna_sense": sense,
         }
 
-    assert summary["calibration"] == as_held(pr.calibration, pr.junction_cap)
-    assert _manual_block("calibration") == set(summary["calibration"])
+    assert summary["calibration"] == as_held(pr.calibration, pr.junction_cap, pr.capture_response)
     captured = replace(
         pr.calibration,
         gdna_bulk_density=3e-6,
         gdna_capture_weight=0.25,
         gdna_capture_saturation=40.0,
+        boundaries_raised=0.625,
+        readings_trusted=0.75,
     )
-    assert quant_writer._calibration_summary(captured, 55.0) == as_held(captured, 55.0)
+    response = CaptureResponse(
+        chance=0.97,
+        alike=0.88,
+        followed=0.385,
+        error=0.031,
+        part=0.29,
+        evidence=-3.25,
+        unevenness=0.67,
+        drift=0.12,
+        pairs=89,
+    )
+    written = quant_writer._calibration_summary(captured, 55.0, response)
+    assert written == as_held(captured, 55.0, response)
+    assert json.loads(json.dumps(written)) == written
+    listed = set(summary["calibration"]) | set(summary["calibration"]["capture_response"])
+    assert _manual_block("calibration") == listed
 
 
 def test_the_observable_genome_block_is_the_indexs_record_the_manual_lists(quant_run):
@@ -461,7 +521,7 @@ def test_every_intergenic_fragment_is_gdna():
 def test_the_strand_block_carries_the_junction_diagnostics_and_one_overdispersion(tmp_path):
     """The strand model's junction fit is surfaced: κ pooled over every junction and over the genuine ones, each
     class's share of the junctions and of their fragments, and whether the strand channel is live. The two
-    overdispersions, both 0 by policy, are one field that says the channel is binomial."""
+    overdispersions, both 0 by policy, are one field that states the channel is binomial."""
     out = tmp_path / "out"
     out.mkdir()
     sc, result = _build_scenario(tmp_path / "work")
@@ -480,7 +540,10 @@ def test_the_strand_block_carries_the_junction_diagnostics_and_one_overdispersio
         assert set(shares) == {"genuine", "artifact", "reversed"}
         assert sum(shares.values()) == pytest.approx(1.0, abs=1e-6)
     assert strand["strand_live"] is True  # the scenario is stranded at 0.9
-    assert strand["strand_overdispersion"] == {"value": 0.0, "model": "binomial"}
+    # how far one place's strands may lie off, for what a few hundred spliced reads leave open of κ
+    spread = fit_strand_balance(pr.strand_models).spread
+    assert strand["strand_overdispersion"] == {"value": spread, "model": "beta-binomial"}
+    assert 0.0 < spread < 0.05
     # calibration's density at full precision: rounded to 8 places, a human-genome density below ~15 fragments reads 0
     assert (
         summary["calibration"]["gdna_density_global"]
@@ -494,9 +557,8 @@ def test_the_strand_block_carries_the_junction_diagnostics_and_one_overdispersio
 
 def test_a_dead_strand_channel_publishes_the_kappa_calibration_reads_and_no_classes():
     """Where the strand channel is dead the three classes are not identified — at κ = ½ an artifact junction looks like
-    any other — so the fit's genuine κ and class shares are noise, and calibration and the EM read ½ instead
-    (``StrandModel.genuine_n_same``). The block must say what they used: a genuine κ of ½ beside the pooled counts' own,
-    no classes."""
+    any other — so their fit's κ and class shares are noise. The block must state what calibration and the EM read: the
+    rate over both answers, which these reads leave nearer ½ than their own fraction, and no classes."""
     from rigel.strand_model import SJStrandTable, StrandModel, StrandModels
 
     rng = np.random.default_rng(
@@ -516,9 +578,9 @@ def test_a_dead_strand_channel_publishes_the_kappa_calibration_reads_and_no_clas
         StrandModels(exonic_spliced=StrandModel.from_sj_table(table))
     )
     assert block["strand_live"] is False
-    assert block["kappa"]["genuine"] == 0.5
     pooled = (float(table.n_sense.sum()) + 1.0) / (float(table.depth.sum()) + 2.0)
     assert block["kappa"]["pooled"] == pytest.approx(pooled, abs=1e-6) != 0.5
+    assert abs(block["kappa"]["genuine"] - 0.5) < 0.5 * abs(pooled - 0.5)
     assert block["junction_classes"] == {"by_junction": None, "by_fragment": None}
 
 

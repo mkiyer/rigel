@@ -39,9 +39,9 @@ def test_inseparable_truth_is_integer_and_cannot_move_between_classes():
     result = pb.label_bounds(truth, labels, sequences, a, b)
     assert result.lower == pytest.approx(-1.3)
     assert result.upper == pytest.approx(1.3)
-    for witness in [result.lower_truth, result.upper_truth]:
-        assert list(witness.groupby(sequences).sum()) == [1, 2]
-        assert np.equal(witness, np.floor(witness)).all()
+    for allocation in [result.lower_truth, result.upper_truth]:
+        assert list(allocation.groupby(sequences).sum()) == [1, 2]
+        assert np.equal(allocation, np.floor(allocation)).all()
 
 
 def test_identical_isoforms_within_a_gene_do_not_free_its_other_counts():
@@ -79,12 +79,12 @@ def test_overlapping_classes_match_all_joint_labelings(difference_of_differences
         assert result.lower == pytest.approx(min(values), abs=1e-7)
         assert result.upper == pytest.approx(max(values), abs=1e-7)
         assert result.observed == pytest.approx(score(truth.groupby(targets).sum()))
-        for witness, extreme in [
+        for allocation, extreme in [
             (result.lower_truth, result.lower),
             (result.upper_truth, result.upper),
         ]:
-            assert witness.groupby(seq).sum().equals(truth.groupby(seq).sum())
-            assert score(witness.groupby(targets).sum()) == pytest.approx(extreme)
+            assert allocation.groupby(seq).sum().equals(truth.groupby(seq).sum())
+            assert score(allocation.groupby(targets).sum()) == pytest.approx(extreme)
 
 
 @pytest.mark.parametrize("bad", [-1, np.nan, np.inf, 1.5])
@@ -155,7 +155,7 @@ def shared_isoform(tmp_path):
     return argv
 
 
-def test_two_tool_cli_uses_original_ids_and_emits_gene_witnesses(
+def test_two_tool_cli_uses_original_ids_and_emits_gene_allocations(
     tmp_path, monkeypatch, capsys, shared_isoform
 ):
     monkeypatch.setattr(sys, "argv", shared_isoform)
@@ -264,9 +264,12 @@ def test_panel_uses_one_assignment_for_all_six_libraries():
     assert result.lower == pytest.approx(min(options))
     assert result.upper == pytest.approx(max(options))
     assert result.variable_fragments == 7
-    for witness, best in ((result.lower_truth, result.lower), (result.upper_truth, result.upper)):
-        assert witness.groupby(seq).sum().equals(truth.groupby(seq).sum())
-        assert score(witness.groupby(gene).sum()) == pytest.approx(best)
+    for allocation, best in (
+        (result.lower_truth, result.lower),
+        (result.upper_truth, result.upper),
+    ):
+        assert allocation.groupby(seq).sum().equals(truth.groupby(seq).sum())
+        assert score(allocation.groupby(gene).sum()) == pytest.approx(best)
     with pytest.raises(ValueError, match="additive"):
         pb.label_bounds(truth, gene, seq, *pairs[0], baseline=pairs[1], additional=pairs[2:])
     with pytest.raises(ValueError, match="pair"):

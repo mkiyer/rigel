@@ -6,8 +6,8 @@ drivers they share: the builders on one block's context, whole passes and single
 The kernel is the one implementation (`native/transfer_kernel.h`, run per block by `native/solve_kernel.cpp`); its test
 bindings `transfer_prepare`, `transfer_pass` and `transfer_solve` (`_solve_impl.testing`) run it on tables the call
 allocates, and the containers here (`RowTable`, `Faces`, `LevelLane`, `Received`, `Levels`) hold and index those
-arrays and compute nothing. Not a test module: `capture_sweep_inputs` is what each test module's ``sweep_inputs`` fixture returns, and
-nothing here asserts.
+arrays and compute nothing. Not a test module: `capture_sweep_inputs` is what each test module's ``sweep_inputs``
+fixture returns, and nothing here asserts.
 """
 
 from __future__ import annotations
@@ -150,8 +150,8 @@ class Faces:
 
 class LevelLane:
     """One population's level lane as the kernel keeps it: its faces per ``(destination, side)``, every node's
-    emptiness, own level, witness count and opportunity, the other column where the strand channel is live, the
-    junction flux levels per ``(exon, side)`` in a row store with an index, and the flux witnesses. Built from the
+    emptiness, own level, count and opportunity, the other column where the strand channel is live, the junction flux
+    levels per ``(exon, side)`` in a row store with an index, and the flux evidence of the empty nodes. Built from the
     kernel's ``lanes`` dict (`from_kernel`) or by hand from arrays, and handed back to the pass and the solve as that
     dict (`as_kernel`)."""
 
@@ -170,7 +170,7 @@ class LevelLane:
         total=None,
         flux: RowTable | None = None,
         other=None,
-        flux_witness: RowTable | None = None,
+        flux_evidence: RowTable | None = None,
         flux_rows=None,
         flux_index=None,
     ):
@@ -182,7 +182,7 @@ class LevelLane:
         self.own_level = own_level
         self.face = np.asarray(face, bool).reshape(n, 2)
         self.other = other
-        self.flux_witness = RowTable(n, 2) if flux_witness is None else flux_witness
+        self.flux_evidence = RowTable(n, 2) if flux_evidence is None else flux_evidence
         K = own_level.rows.shape[-1]
         if flux is not None:  # a hand-built (n, 2, K) table into the kernel's store and index
             idx = np.full((n, 2), -1, np.int32)
@@ -211,7 +211,7 @@ class LevelLane:
             d["face"],
             total=d["total"],
             other=d["other"],
-            flux_witness=RowTable(n, 2, rows=d["witness"], mask=d["witness_mask"]),
+            flux_evidence=RowTable(n, 2, rows=d["evidence"], mask=d["evidence_mask"]),
             flux_rows=d["flux_rows"],
             flux_index=d["flux_index"],
         )
@@ -231,8 +231,8 @@ class LevelLane:
             rho_ref=float(self.rho_ref),
             flux_rows=np.ascontiguousarray(self.flux_rows, np.float64),
             flux_index=np.ascontiguousarray(self.flux_index, np.int32),
-            witness=np.ascontiguousarray(self.flux_witness.rows, np.float64),
-            witness_mask=np.ascontiguousarray(self.flux_witness.mask, bool),
+            evidence=np.ascontiguousarray(self.flux_evidence.rows, np.float64),
+            evidence_mask=np.ascontiguousarray(self.flux_evidence.mask, bool),
         )
 
     def serves(self, s: int, x: int) -> bool:
@@ -249,14 +249,14 @@ class LevelLane:
 @dataclass(slots=True)
 class Levels:
     """One population's level lane as received: row ``i`` is the level node ``i`` holds on this lane from one side after
-    a pass, or nothing (``present[i]`` False); ``count`` and ``opportunity`` are the witness of the last full node the
-    claim passed through; the RNA witness where ``has_witness``."""
+    a pass, or nothing (``present[i]`` False); ``count`` and ``opportunity`` are those of the last full node the claim
+    passed through; ``rna_count`` and ``rna_count_var`` are its strand split, where ``has_evidence``."""
 
     present: np.ndarray
     profile: np.ndarray
     count: np.ndarray
     opportunity: np.ndarray
-    has_witness: np.ndarray
+    has_evidence: np.ndarray
     rna_count: np.ndarray
     rna_count_var: np.ndarray
 
@@ -277,7 +277,7 @@ class Levels:
         self.present[i] = True
         self.profile[i] = profile
         self.count[i], self.opportunity[i] = float(count), float(opportunity)
-        self.has_witness[i] = rna_count is not None
+        self.has_evidence[i] = rna_count is not None
         self.rna_count[i] = np.nan if rna_count is None else float(rna_count)
         self.rna_count_var[i] = np.nan if rna_count_var is None else float(rna_count_var)
 
@@ -288,7 +288,7 @@ class Levels:
 @dataclass(slots=True)
 class Received:
     """What every node received from one side after one pass, as a table: the backbone's neighbour bit, the composition
-    where ``has_composition``, and the three level lanes. A node heard nothing in two states: silence (a neighbour,
+    where ``has_composition``, and the three level lanes. A node received nothing in two states: no message (a neighbour,
     nothing present) and no neighbour (an open side)."""
 
     has_neighbour: np.ndarray
@@ -334,12 +334,12 @@ class Received:
         return self.level_gdna.present | self.level_rna_pos.present | self.level_rna_neg.present
 
     @property
-    def heard(self) -> np.ndarray:
+    def has_message(self) -> np.ndarray:
         return self.has_composition | self.has_level
 
     @property
-    def silence(self) -> np.ndarray:
-        return self.has_neighbour & ~self.heard
+    def no_message(self) -> np.ndarray:
+        return self.has_neighbour & ~self.has_message
 
     @property
     def no_neighbour(self) -> np.ndarray:
@@ -391,7 +391,7 @@ class Prepared:
     def run_pass(self, received: Received, seq, nbr, terminal, *, backward: bool) -> None:
         """Phase 1 on the table in one native call: for every destination in ``seq`` (chain order) whose neighbour
         ``nbr[i] >= 0`` and which is not a terminal, the recipient receives what its neighbour sends. ``backward`` names
-        the pass; the tables say the rest."""
+        the pass; the tables give the rest."""
         transfer_pass(
             self._tables(),
             received.as_kernel(),
@@ -416,13 +416,13 @@ class Prepared:
 
 
 #: What `calibrate` hands one sweep alone: a replay runs the whole chain, under a policy and settings of its own.
-OF_ONE_CALL = ("policy", "diagnostics", "tilt_cache", "asked", "prepared", "overwrite_belief")
+OF_ONE_CALL = ("policy", "diagnostics", "tilt_cache", "requested", "prepared", "overwrite_belief")
 
 
 def capture_sweep_inputs(tmp_path_factory, build=build_toy):
     """One real `solve_chain` call captured from a calibrate run on the toy ``build`` makes, so every test re-runs the
     sweep with a different policy on byte-identical inputs. The belief is a copy: the calibration's sweeps write over
-    theirs, and a replay that starts from their answer could not tell a slot it failed to solve."""
+    theirs, and a replay that starts from their solution could not reveal a slot it failed to solve."""
     toy = build(tmp_path_factory)
 
     from rigel.calibration.region_arrays import RegionArrays
@@ -562,7 +562,7 @@ def _prepared(pol, ctx, library=None) -> Prepared:
         kappa=pol.kappa,
         rho_gdna=0.0 if lib is None else float(lib.rho_gdna),
         rho_rna=0.0 if lib is None else float(lib.rho_rna),
-        split_live=False if lib is None else bool(lib.split_live),
+        split_live=lib is not None and lib.split_kept > 0.0,
     )
     return Prepared(tables, ctx.left, ctx.right, ctx.free_pos, ctx.free_neg)
 
@@ -578,7 +578,7 @@ def _ctx_of(si) -> BlockContext:
         **view_fields(chain, statics, geometry, structure),
         n_grid=int(kw["n_grid"]),
         logodds_window=float(kw["logodds_window"]),
-        strand_live=kw["strand"].live,
+        strand_kept=kw["strand"].information,
         has_own_composition=np.asarray(cap.own_evidence, bool),
     )
 
@@ -663,7 +663,7 @@ def norm(row):
 
 
 def fuse(parts):
-    """Independent witnesses about one slot: log-profiles add, then re-normalise (the oracle)."""
+    """Independent evidence on one slot: log-profiles add, then re-normalise (the oracle)."""
     return norm(sum(np.asarray(q, np.float64) for q in parts))
 
 
@@ -690,13 +690,13 @@ def _native_passes(prepared: Prepared, ctx):
     return tuple(tables)
 
 
-#: a row matrix of a `Received` table and the presence bits that say which of its rows are rows at all
+#: a row matrix of a `Received` table and the presence bits that mark which of its rows are rows at all
 _ROWS_OF = {"composition": "has_composition", "profile": "present"}
 
 
 def _leaves(a, b, prefix=""):
     """Every array of two `Received` tables side by side, as ``(name, x, y)``, a row matrix restricted to the rows
-    ``a``'s bits say are present (the matrices are allocated unfilled, so an absent row is not compared); the bits
+    ``a``'s bits mark as present (the matrices are allocated unfilled, so an absent row is not compared); the bits
     themselves are compared whole."""
     for f in dataclasses.fields(a):
         x, y = getattr(a, f.name), getattr(b, f.name)
@@ -712,7 +712,7 @@ def _leaves(a, b, prefix=""):
 
 def _drive(prepared: Prepared, ctx):
     """The backbone's own contract, reproduced: the two passes and the solve, which receives the two tables. Returns
-    ``(rows, from_left, from_right)``: the delivered rows (zeros when the policy is silent) and the tables."""
+    ``(rows, from_left, from_right)``: the delivered rows (zeros when the policy delivers none) and the tables."""
     from_left, from_right = _native_passes(prepared, ctx)
     msg = prepared.solve(from_left, from_right)
     rows = (

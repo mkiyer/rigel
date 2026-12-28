@@ -1,15 +1,15 @@
-"""The library RNA sense fraction κ, ``rna_sense_frac``, and the strand protocol decision (layer 4).
+"""How the library's RNA lies on the two strands: one law for every reader (layer 4).
 
-κ is the sense rate of the genuine junctions over annotated spliced unique mappers: the ``StrandModel``'s
-:attr:`~rigel.strand_model.StrandModel.p_r1_sense` reads the per-sj table with splice artifacts and reversed junctions
-removed (:func:`rigel.junction_fit.genuine_sense_fraction`), and ``rna_sense_frac = (n_same + 1) / (n_obs + 2)`` here
-is that fit's κ. The locks' departure and the sweeps, messages included, use κ only on a live strand channel, and ½
-otherwise. The fitted value remains in the diagnostics. With no
-spliced read the ``Beta(1, 1)`` prior gives κ = ½ and ``fallback_used`` is set; calibration reads such a library as
-unstranded, with a dead strand channel (:func:`strand_is_live`), never as an error.
+A fragment of RNA lies on its own strand's column at the library's sense rate κ, ``rna_sense_frac``, and a fragment of gDNA
+on either column alike. κ is not known exactly. It is read from the annotated spliced fragments, and a few of them leave
+even open whether the library keeps strands at all; so κ is the mean of its posterior over both answers and
+``rate_error`` its standard deviation (:func:`rigel.junction_fit.strand_rate`). And RNA does not lie at one rate
+everywhere: its rate differs from place to place, by the ``scatter`` that the library's own junctions show. What one
+place's split may differ by, for either reason, is the :attr:`~StrandBalance.spread`.
 
-κ's own posterior width (:meth:`StrandModel.posterior_variance`) is not a strand overdispersion, the spread of single
-junctions about κ: the strand likelihood is binomial and has none.
+The locks, the introns' departure, the messages, the solve and the capture reader take κ and that spread. So the evidence of
+an object's strands for gDNA grows with its count only as far as the spread allows, and it fades as κ nears ½ or the spread
+grows, with no step. Where one number must stand for how much the strands are worth, it is their :attr:`~StrandBalance.information`.
 """
 
 from __future__ import annotations
@@ -18,9 +18,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
-from scipy.special import betaln
 
-from ..strand_model import weakly_stranded
+from ..strand_model import strand_information
 
 if TYPE_CHECKING:
     from ..strand_model import StrandModels
@@ -28,87 +27,50 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class StrandBalance:
-    """Fitted RNA strand mean: the posterior-mean sense fraction κ + its provenance."""
+    """The library's strand law: κ, how far κ is known and how far one place's rate lies from it, and its provenance."""
 
-    rna_sense_frac: float  # RNA sense mean (posterior mean), in (0, 1) — used by the deconv
-    n_observations: int  # spliced strand observations (fragments) backing the posterior
-    fallback_used: bool  # True when there are no spliced observations (rna_sense_frac → 0.5)
+    rna_sense_frac: float  # κ, the mean of the RNA sense fraction's posterior, in (0, 1)
+    n_observations: int  # spliced strand observations (fragments) behind it
+    fallback_used: bool  # True when there are none (κ = ½)
     scatter: float = 0.0  # the standard deviation of one place's own sense fraction about κ
+    rate_error: float = 0.0  # that of κ's posterior, an error that every place shares
+
+    @property
+    def spread(self) -> float:
+        """The standard deviation of one place's own rate as far as the library shows it: its scatter about κ and what is
+        unknown of κ itself, by the law of total variance, so that a Beta of mean κ can hold it."""
+        widest = self.rna_sense_frac * (1.0 - self.rna_sense_frac)
+        kept = 1.0 - self.rate_error**2 / widest if widest > 0.0 else 0.0
+        return float(np.sqrt(self.rate_error**2 + self.scatter**2 * max(kept, 0.0)))
+
+    @property
+    def information(self) -> float:
+        """The part of its information that a fragment's strand keeps (:func:`~rigel.strand_model.strand_information`), at
+        a place whose own rate lies one :attr:`spread` nearer to ½ than the library's. 0 where ½ itself lies no further
+        away than that."""
+        return strand_information(0.5 + max(abs(self.rna_sense_frac - 0.5) - self.spread, 0.0))
 
     @property
     def live(self) -> bool:
-        """Whether the strand channel is live (:func:`strand_is_live`)."""
-        return strand_is_live(self.rna_sense_frac, self.n_observations)
+        """Whether the strands are informative: a place's rate lies further from ½ than it may differ by."""
+        return self.information > 0.0
 
     @property
     def channel_kappa(self) -> float:
-        """κ as a reader of the strand channel takes it: the fitted κ on a live channel, ½ on a dead one."""
+        """κ as the solve reads the strands, and ½ where they are uninformative."""
         return self.rna_sense_frac if self.live else 0.5
-
-    @property
-    def weak(self) -> bool:
-        """Whether the strands tell gDNA from RNA poorly or not at all (:func:`~rigel.strand_model.weakly_stranded`)."""
-        return weakly_stranded(self.channel_kappa)
-
-    def with_scatter(
-        self, error: np.ndarray, gdna_frac: np.ndarray, admits_rna: np.ndarray
-    ) -> np.ndarray:
-        """The error of an object's log gDNA share with the strand scatter in it. ``error`` is the solve's, which takes
-        the RNA of every object to have the library's κ. An object's own rate lies ``scatter`` from it, so that many more
-        or fewer of its RNA fragments lie on the wrong strand, and each is read as ``2/|1 − 2κ|`` fragments of gDNA. Any of
-        its fragments may be RNA: what is booked as gDNA is what the strands may have misread."""
-        if not (self.live and self.scatter > 0.0):
-            return error
-        ratio = np.zeros_like(gdna_frac)  # the fragments that may be RNA, to those booked as gDNA
-        np.divide(1.0, gdna_frac, out=ratio, where=admits_rna & (gdna_frac > 0.0))
-        return np.hypot(error, 2.0 * self.scatter / abs(1.0 - 2.0 * self.rna_sense_frac) * ratio)
 
 
 def fit_strand_balance(strand_model: StrandModels) -> StrandBalance:
-    """RNA strand mean: κ's posterior is ``Beta(n_same + 1, n_opp + 1)`` from the ``StrandModel``'s spliced 2×2
-    counts, and ``rna_sense_frac`` is its mean. With ``n_obs == 0`` that is ½ and ``fallback_used`` is set.
-    """
-    n_obs = float(strand_model.n_observations)
-    p_sense = float(
-        strand_model.p_r1_sense
-    )  # the genuine junctions' sense count over n_obs (0.5 when n_obs == 0)
-    n_same = p_sense * n_obs
-    n_opp = n_obs - n_same
-    a = n_same + 1.0  # rna_sense_frac posterior Beta(a, b) — Laplace prior Beta(1, 1)
-    b = n_opp + 1.0
-    rna_sense_frac = a / (a + b)  # posterior mean = (n_same + 1) / (n_obs + 2)
+    """The strand law that the spliced fragments of the ``StrandModel`` show."""
+    n_obs = int(strand_model.n_observations)
     return StrandBalance(
-        rna_sense_frac=rna_sense_frac,
-        n_observations=int(n_obs),
-        fallback_used=(n_obs == 0.0),
+        rna_sense_frac=float(strand_model.p_r1_sense),
+        n_observations=n_obs,
+        fallback_used=n_obs == 0,
+        rate_error=float(strand_model.rate_error),
         scatter=float(strand_model.strand_scatter),
     )
 
 
-def strand_is_live(kappa, n_rna_obs) -> bool:
-    """Whether the library's protocol preserves strand, so that its strand split says anything of a composition.
-
-    The decision is a Bayes factor on the spliced sense counts (``n_same`` of ``N``, from :func:`fit_strand_balance`).
-    H0, unstranded: read 1's strand is independent of the transcript's, so κ = ½ exactly and the split is
-    ``Binomial(N, ½)``. H1: κ free under the fit's ``Beta(1, 1)`` prior. Then
-
-        ln BF₁₀ = N·ln 2 + ln B(a, b),   a = n_same + 1 = κ̂·(N + 2),   b = n_opp + 1 = (1 − κ̂)·(N + 2),
-
-    and the channel is live iff ``BF₁₀ > 1`` (equal prior odds, so no threshold constant). For large ``N``,
-    ``ln BF₁₀ ≈ ½·[z² − ln(2N/π)]`` with ``z = (κ̂ − ½)/√(¼/N)``: the free parameter's Occam penalty grows with the
-    sample, so a sampling fluctuation of an unstranded library is not read as a protocol. gDNA must stay out of this
-    test: its strand mean is ½ by symmetry, and a gDNA term would switch off a gDNA-free library's channel. With no
-    spliced observation the two hypotheses tie and the channel is dead.
-
-    Gate: ``tests/calibration/test_strand_balance.py``.
-    """
-    n = float(n_rna_obs)
-    if not n > 0.0:
-        return False
-    a = kappa * (n + 2.0)
-    b = (1.0 - kappa) * (n + 2.0)
-    ln_bf = n * np.log(2.0) + float(betaln(a, b))
-    return bool(ln_bf > 0.0)
-
-
-__all__ = ["StrandBalance", "fit_strand_balance", "strand_is_live"]
+__all__ = ["StrandBalance", "fit_strand_balance"]

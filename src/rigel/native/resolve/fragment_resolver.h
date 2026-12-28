@@ -131,12 +131,12 @@ public:
     /// base to the higher of b and the forward mate's last (a 5'-trimmed read starts inside its molecule, and its mate
     /// may run past it). Its length, [lo, hi) less every observed skip of either mate, must lie in
     /// [1, max_fragment_length]. Failing that, one annotated transcript that overlaps both mates and holds every
-    /// observed junction (`pair_holders`) may witness a shorter path: its other introns in the stretches neither mate
-    /// aligned are cut by the K rule, and it offers none when it contradicts the blocks. One transcript supplies both
+    /// observed junction (`pair_holders`) may support a shorter path: its other introns in the stretches neither mate
+    /// aligned are cut by the K rule, and it supports none when it contradicts the blocks. One transcript supplies both
     /// the observed junctions and the implied introns, so introns from two transcripts never combine into one path.
     ///
-    /// With ``without`` (junctions, sorted and unique), the rule is asked as it stood before any junction's
-    /// microhomology counted, and a transcript that holds every one of those junctions witnesses nothing: whether the
+    /// With ``without`` (junctions, sorted and unique), the rule is applied as it stood before any junction's
+    /// microhomology counted, and a transcript that holds every one of those junctions supports no path: whether the
     /// mates can be one molecule that splices them not.
     int32_t validate_pair(int32_t ref_id, const PairMate& f, const PairMate& r,
                           const std::vector<IntronBlock>& junctions, ResolverScratch& scratch,

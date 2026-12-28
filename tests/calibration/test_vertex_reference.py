@@ -35,7 +35,7 @@ from rigel.calibration.simplex_logodds import logodds_grid
 from rigel._solve_impl import testing as R
 
 #: κ = ½ exactly, no overdispersion, no fitted priors. On that substrate the strand term is bit-flat, so only the
-#: message under test and ψ's reference speak about λ, isolating the reference without ablating anything. The lattice is
+#: message under test and ψ's reference concern λ, isolating the reference without ablating anything. The lattice is
 #: fine because the price law is read in λ, and a coarse lattice would quantise it. The window ``L`` is the one hard
 #: limit, and G1 stays clear of it.
 _BASE = dict(kappa=0.5, n_grid=4096, L=10.0)

@@ -1,12 +1,12 @@
 """The other strand's RNA: whether what an object holds against its own strand can be gDNA (layer 5).
 
-Where the annotation knows transcripts on one strand alone, the solve books what lies on the other as gDNA, for gDNA
-lies on both strands and no annotated RNA lies there. RNA that the annotation does not know lies there as well: a deep
-library of total RNA holds some on a ninth of its exon bases. An exon that does looks captured, for it holds many times
-the gDNA of the background.
+Where the annotation has transcripts on one strand alone, the solve assigns what lies on the other to gDNA, for gDNA
+lies on both strands and no annotated RNA lies there. Unannotated RNA lies there as well: a deep library of total RNA
+holds some on 11 % of its exon bases. An exon that holds it looks captured, for many times the gDNA of the background
+is assigned to it.
 
-The object's own strand tells the two apart, because gDNA lies on it too. Of its ``n`` unspliced fragments ``a`` lie on
-its own strand's column, each with a chance ``p``:
+The object's own strand distinguishes the two, because gDNA lies on it too. Of its ``n`` unspliced fragments ``a`` lie
+on its own strand's column, each with a chance ``p``:
 
 ===  =====================================  ===============================================
  G   gDNA alone                             p = ½
@@ -16,30 +16,31 @@ its own strand's column, each with a chance ``p``:
 ===  =====================================  ===============================================
 
 ``X`` is the locks' departed reading (:mod:`.lock_departure`). In ``B``, ``t`` is the object's own RNA over itself and
-the other strand's. What lies on the other column says nothing of the RNA on this one, so in ``O`` the same share is
-flat, the own RNA over itself and the gDNA of one column: ``f = 2(1 − t)/(2 − t)``, of density ``2/(2 − f)²``. A flat
-``f`` instead would make RNA of its own twice as much where the other column holds gDNA, and take every object that
-holds plenty of it for one with gDNA. For the same reason an object holds RNA of its own or none, as likely as not,
-whatever the other column holds::
+the other strand's. The other column carries no information on the RNA of this one, so in ``O`` the same share is flat,
+the own RNA over itself and the gDNA of one column: ``f = 2(1 − t)/(2 − t)``, of density ``2/(2 − f)²``. A flat ``f``
+instead would make RNA of its own twice as much where the other column holds gDNA, and take every object that holds
+plenty of it for one with gDNA. For the same reason an object holds RNA of its own or none, as likely as not, whatever
+the other column holds::
 
     N(a) = (G + O)/2          nothing of the other strand's
     A(a) = (X + B)/2          some
 
-The solve books gDNA on an object mostly because a fragment lies on the other column, and an object is looked at because
-gDNA is booked on it. So each law is asked given that one does, and what the strands say for the other strand's RNA, in
-nats, is::
+The solve assigns gDNA to an object mostly because a fragment lies on the other column, and an object is examined
+because gDNA is assigned to it. So each law is taken given that one does, and the evidence of the strands for the other
+strand's RNA, in nats, is::
 
     d = log A(a)/(1 − A(n)) − log N(a)/(1 − N(n)),    a < n
 
-They say nothing, ``d = 0``, of an object that both strands' transcripts reach or none, of one with nothing on the other
-column, which is looked at for what surrounds it, of a single fragment, and at κ = ½, in a library without strands.
+The strands are uninformative, ``d = 0``, on an object that both strands' transcripts reach or none, on one with nothing
+on the other column, which is examined for what surrounds it, on a single fragment, and at κ = ½, in a library without
+strands.
 
-How many of a set of objects hold the other strand's RNA, ``ε̂``, is the likeliest value for all of them together, as the
-locks' departure is, with one object sure to hold it and one sure not to counted besides (Laplace's rule), so that the
-chance of a few fragments does not decide for a set that says little.
+How many of a set of objects hold the other strand's RNA, ``ε̂``, is the likeliest value for all of them together, as
+the locks' departure is, with one object certain to hold it and one certain not to counted besides (Laplace's rule), so
+that the chance of a few fragments does not decide for a set with little evidence.
 
-It answers what the capture reader asks (:mod:`.capture_efficiency`), whose word of an object's strands allows for that
-share, and moves no count of the solve.
+The capture reader (:mod:`.capture_efficiency`) allows for that share in the evidence that it takes from an object's
+strands. No count of the solve is changed.
 
 Gate: ``tests/calibration/test_other_strand.py``.
 """

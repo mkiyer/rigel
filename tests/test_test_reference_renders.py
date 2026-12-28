@@ -39,7 +39,7 @@ def test_every_checked_in_render_matches_the_yaml():
 
 def test_both_strands_are_equally_represented():
     """Every gene carries an explicit strand and the chromosome keeps equal representation, so a sign
-    error in a strand-dependent rule cannot hide on a one-strand substrate."""
+    error in a strand-dependent rule cannot be masked by a one-strand substrate."""
     spec = build_test_reference.load_spec(SPEC)
     pos = sum(1 for g in spec.genes if g.strand == "+")
     neg = len(spec.genes) - pos
@@ -47,7 +47,7 @@ def test_both_strands_are_equally_represented():
 
 
 def test_every_type_sits_on_both_strands():
-    """A block type that only ever appears on one strand is the one-strand substrate in disguise.
+    """A block type that only ever appears on one strand is the same as a one-strand substrate.
     A both-stranded locus is two genes on opposite strands sharing one type: their ids carry a role
     suffix, ``_H`` the host and ``_A`` the antisense, which is not part of the type."""
     spec = build_test_reference.load_spec(SPEC)

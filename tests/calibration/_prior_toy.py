@@ -60,7 +60,7 @@ def build_toy(tmp_path_factory):
 def build_antisense_toy(tmp_path_factory):
     """The contaminated toy's library with one antisense gene laid over the first gene's exons, so that slots admit both
     strands and receive delivered rows: only there does the final solve integrate a tilt row, and ``build_toy`` has none.
-    Two unspliced genes overlap the same way: nothing vouches for their RNA, so the refits read their overlap and the
+    Two unspliced genes overlap the same way: nothing certifies their RNA, so the refits read their overlap and the
     calibration solves it more than once."""
     sc = Scenario(
         "as", genome_length=9000, seed=17, work_dir=tmp_path_factory.mktemp("antisense_sim")

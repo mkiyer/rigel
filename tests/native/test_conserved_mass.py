@@ -1,6 +1,6 @@
 """The conserved mass: the deposit rule's own tests, on the executable specification.
 
-``boundary_unspliced_count`` is ``+1`` on every boundary a fragment crosses, so a fragment books ``max(K, 1)`` of them
+``boundary_unspliced_count`` is ``+1`` on every boundary a fragment crosses, so a fragment adds ``max(K, 1)`` of them
 and a sum over objects counts object incidences, not fragments. The prior the EM reads is a fragment count, and deriving
 one from a density over-calls it under capture; the mass bank carries the count directly, one fragment depositing
 exactly one. Conservation alone cannot pin the rule (a ``1/K`` share conserves too), so this module makes four separate
@@ -8,14 +8,14 @@ claims:
 
 ===  ==========================================================================================
  1   a fragment's deposits sum to one, within the float64 representation
- 2   the mass equals the per-base attribution, which ``1/K`` cannot reproduce because a base does
-     not know how many boundaries its fragment crossed; this claim pins the rule
+ 2   the mass equals the per-base attribution, which ``1/K`` cannot reproduce because a base's
+     share does not depend on how many boundaries its fragment crossed; this claim pins the rule
  3   a spliced fragment's mass reaches the spliced bank and nothing else
  4   every crossed object shares the one fragment, sj boundaries included
 ===  ==========================================================================================
 
 Claim 2 restates the rule independently: the specification uses slices and two ``searchsorted`` calls, while the
-per-base walk asks of every base which region holds it and which of that region's bounds lie strictly inside the
+per-base walk finds for every base which region holds it and which of that region's bounds lie strictly inside the
 fragment. Spec: ``_accumulator_reference.py``; C++ parity: ``test_accumulator_native_parity.py``.
 """
 
@@ -177,11 +177,11 @@ def test_the_two_populations_together_are_exhaustive_for_an_unspliced_fragment()
 
 
 def test_the_mass_is_the_per_base_attribution():
-    """The mass is coverage-weighted, not ``1/K``. Both rules conserve, so no conservation test can tell them apart, and
+    """The mass is coverage-weighted, not ``1/K``. Both rules conserve, so no conservation test can distinguish them, and
     at ``K == 1`` they coincide; the per-base walk splits each base between its own region's bounds, which no ``1/K``
-    rule can match because a base does not know how many boundaries the fragment crossed. The tolerance is the
-    representation: each of a boundary's ``<= 2 * count`` deposits rounds to nearest, so the bank can differ by at most
-    that many half-ulp.
+    rule can match because a base's share does not depend on how many boundaries the fragment crossed. The tolerance is
+    the representation: each of a boundary's ``<= 2 * count`` deposits rounds to nearest, so the bank can differ by at
+    most that many half-ulp.
     """
     partition = _partition()
     accumulator, _n = _enumerate(partition)
@@ -377,7 +377,7 @@ TWO_SJ_FRAGMENT = (1950, 8050, [(2000, 5000), (5100, 8000)])
 
 
 def test_a_block_bounded_by_two_sj_splits_its_mass_between_them():
-    """The test that pins the sj rule, as claim 2 pins the boundary rule. Conservation cannot tell sharing a
+    """The test that pins the sj rule, as claim 2 pins the boundary rule. Conservation cannot distinguish sharing a
     doubly-bounded block from giving it whole to each bound, so this states where the mass went, per sj, in exact
     rational arithmetic::
 
@@ -483,7 +483,7 @@ def test_a_sj_claims_at_both_its_positions_and_never_also_as_a_contiguous_crossi
 
     so the sj holds ``225/400`` and the boundary ``175/400``. A rule giving a boundary-crossing block's bases entirely
     to boundaries scores 200/200, because the sj never collects on its acceptor side; both sum to 1.0, so only this test
-    tells them apart.
+    distinguishes them.
 
     A sj must not also register as a contiguous crossing, which would count one traversal twice. Structurally it cannot
     (a boundary is crossed iff it lies strictly inside a block, and a sj's donor and acceptor are block endpoints), and

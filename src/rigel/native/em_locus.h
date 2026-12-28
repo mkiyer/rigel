@@ -688,7 +688,7 @@ inline void fill_components(LocusSubProblem& sub, const PartitionView& pv, doubl
     sub.log_eff_len[static_cast<size_t>(sub.gdna_idx)] = gdna_eff_len > 0.0 ? std::log(gdna_eff_len) : inf;
 }
 
-// Extract one locus's sub-problem from its partition: its components and what its candidates say of it as a whole.
+// Extract one locus's sub-problem from its partition: its components and what its candidates show of it as a whole.
 // `all_t_eff_lens` is the EM's capture-contracted effective length per transcript (computed in Python) and
 // `gdna_eff_len` the locus's gDNA counterpart. When `allow_intergenic` is false (e.g. intergenic rate 0), no
 // intergenic component is created even if units carry finite intergenic log-likelihoods. The candidates themselves

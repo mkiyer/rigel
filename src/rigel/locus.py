@@ -32,8 +32,8 @@ from .scored_fragments import ScoredFragments
 class Locus:
     """One contiguous interval of a :class:`MultiLocus`'s merged transcript footprint.
 
-    Most multi-loci have exactly one. A component whose transcripts do not overlap (linked
-    through multimapping fragments, say, or spanning several references) carries several.
+    Most multi-loci have exactly one. A component whose transcripts do not overlap (for
+    example, linked through multimapping fragments, or spanning several references) carries several.
     """
 
     ref: str

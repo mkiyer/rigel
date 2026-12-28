@@ -31,7 +31,7 @@ def vega_bundle() -> str | None:
     """Return the inlinable Vega runtime, or ``None`` if vl-convert is absent.
 
     The bundle is the same for every report and is the slowest step of a build, so it is built once per process. The
-    bundler's own report of its passes is silenced while it runs, and nothing else is.
+    bundler's own report of its passes is suppressed while it runs, and nothing else is.
     """
     try:
         import vl_convert as vlc

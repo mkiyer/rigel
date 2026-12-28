@@ -3,7 +3,7 @@ one where the two genes overlap spatially, and one where the antisense gene sits
 entirely inside the other gene's intron. Both are the hard cases for
 strand-based disambiguation, so each block sweeps the abundance ratio, gDNA
 contamination and strand specificity, and checks alignment rate, fragment
-accountability, RNA recovery and a silent negative-control transcript.
+accountability, RNA recovery and an unexpressed negative-control transcript.
 """
 
 import pytest

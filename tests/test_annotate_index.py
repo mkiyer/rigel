@@ -251,6 +251,7 @@ class TestAnnotationWriterWithFragIdIndex:
             np.zeros(n, dtype=np.int8),
             np.ones(n, dtype=np.int32),
             np.asarray(locus_id, dtype=np.int32),
+            np.zeros(n, dtype=np.int32),
             list(index.t_df["t_id"].values),
             list(index.g_df["g_id"].values),
             list(index.g_df["g_id"].values),
@@ -523,7 +524,7 @@ def _write_with_file_limit(root):
     source, dest = root / "pairs.bam", root / "annotated.bam"
     three_pairs(source, offset=0)
     writer = BamAnnotationWriter(index.resolver, "XS", True, True, 1000, 0)
-    empty = [np.empty(0, dtype=t) for t in ("i8", "i4", "i4", "u1", "f4", "i1", "i4", "i4")]
+    empty = [np.empty(0, dtype=t) for t in ("i8", "i4", "i4", "u1", "f4", "i1", "i4", "i4", "i4")]
 
     def write(path):
         writer.write(str(source), str(path), *empty, [], [], [], parallel_compression=True)

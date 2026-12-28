@@ -24,8 +24,8 @@ def combine_factors(
     measured_abundance=None,
 ) -> tuple[np.ndarray, bool]:
     """``(scores, undecided)`` of one record (`second_pass._combine_joint`): one placement unless ``placement_offsets``
-    says otherwise, and with ``placement_abundance`` every path unspliced unless ``implies`` does. No junction is shared
-    between paths."""
+    gives more, and with ``placement_abundance`` every path unspliced unless ``implies`` marks it. No junction is
+    shared between paths."""
     n = len(density)
     offsets = np.asarray([0, n] if placement_offsets is None else placement_offsets, np.int64)
     scores, undecided = _combine_joint(

@@ -42,10 +42,11 @@ class DensityLandscape:
     log_rho: np.ndarray
     logP: np.ndarray
     n_train: int
-    #: the population's own rendered density on the same grid, without the pseudo-region of ignorance
+    #: the population's own rendered density on the same grid, without the one object of ignorance
     #: (:func:`fit_landscape`); ``-inf`` where no kernel puts mass. ψ reads ``logP``.
     logP_free: np.ndarray
-    #: The exons' own law on the same grid, or ``None`` where they are read by ``logP`` with everything else.
+    #: The law that the exons are read by, on the same grid (``calibrate._fit_gdna_hyperprior``); ``None`` where that is
+    #: ``logP``, as for everything else.
     exons: np.ndarray | None = None
 
     def curves(self) -> np.ndarray:
@@ -66,8 +67,8 @@ class DensityLandscape:
         log-dynamic range ``max_i log(M_i/E_i) − log ρ_floor``. A slot with ``f_i ≥ 1`` imposes nothing (``L_i ≤ 0``).
 
         The caller must take ``max(configured L, this)``: the configured bracket keeps the Beta(½,½) reference proper,
-        and this is the fitted prior's additional demand. It is not an accuracy knob. Widening past it asks nothing
-        new of the prior, but it moves the lattice's nodes, and with them how finely each delivered row is held.
+        and this is the fitted prior's additional demand. It is not an accuracy knob. Widening past it reads nothing
+        new from the prior, but it moves the lattice's nodes, and with them how finely each delivered row is held.
         """
         m = np.asarray(mass, dtype=np.float64)
         e = np.asarray(eff, dtype=np.float64)
@@ -75,20 +76,20 @@ class DensityLandscape:
         if not live.any():
             return 0.0
         rho_floor = float(np.exp(self.log_rho[0]))
-        # The least f_i asks for the widest bracket. It is a fraction, so clip into (0, 1): at f_i ≥ 1 the slot imposes
-        # nothing (L_i ≤ 0), and the lower clip is a float guard, not a floor on the answer.
+        # The least f_i requires the widest bracket. It is a fraction, so clip into (0, 1): at f_i ≥ 1 the slot imposes
+        # nothing (L_i ≤ 0), and the lower clip is a float guard, not a floor on the result.
         f = np.clip(np.min(rho_floor * e[live] / m[live]), _EPS, 1.0 - _EPS)
         return float(max(0.0, np.log1p(-f) - np.log(f)))
 
 
 def log_rate_grid(mass: np.ndarray, eff: np.ndarray) -> np.ndarray:
-    """The log10 rate axis: exactly the domain ψ's fitted arm can ask the curve about.
+    """The log10 rate axis: exactly the domain on which ψ's fitted arm can read the curve.
 
     ψ evaluates the prior at ``ρ_g = f_g·M/E`` for ``f_g ∈ (0, 1]``. The top is ``max_i log10(M_i/E_i)``: no region
     can sit above its own total density. The bottom is the resolution wall ``min_i log10(1/E_i)``: a region of
-    effective length ``E`` with no gDNA says only ``ρ ≲ 1/E``, and since a zero-count kernel ``e^{−ρE}`` decreases
-    monotonically, the floor is where the depleted anchor deposits its mass. Both bounds dominate every kernel centre
-    ``log10(max(count, 1)/E)``, since ``count ≤ M``.
+    effective length ``E`` with no gDNA shows only that ``ρ ≲ 1/E``, and since a zero-count kernel ``e^{−ρE}``
+    decreases monotonically, the floor is where the depleted anchor deposits its mass. Both bounds dominate every
+    kernel centre ``log10(max(count, 1)/E)``, since ``count ≤ M``.
 
     The grid must not be padded by a kernel width: the pad would be set by the widest kernel, so one isolated region
     would stretch the span, coarsen the fixed-count grid and over-smooth the whole landscape.
@@ -96,7 +97,7 @@ def log_rate_grid(mass: np.ndarray, eff: np.ndarray) -> np.ndarray:
     eff = np.maximum(eff, _EPS)
     density = np.maximum(mass, _EPS)
     density /= eff
-    # each end is one region's: the longest one's, and the densest one's, of those rounding does not tell apart
+    # each end is one region's: the longest one's, and the densest one's, of those that rounding does not distinguish
     dense = density >= density.max() * (1.0 - _EPS)
     lo = float(-np.log10(eff.max()))
     hi = float(np.max(np.log10(np.maximum(mass[dense], _EPS)) - np.log10(eff[dense])))
@@ -158,8 +159,8 @@ def _render(
 ) -> np.ndarray:
     """Sum the weighted kernels, each widened to the population resolution, into an unnormalised density.
 
-    A region's kernel is ``P(count | ρ·E)`` on the grid at unit mass. At ``count = 0`` it is ``e^{−ρE}``, which says "ρ is
-    anywhere below the resolution wall"; a point-estimate KDE would invent a location at ``1/E`` instead.
+    A region's kernel is ``P(count | ρ·E)`` on the grid at unit mass. At ``count = 0`` it is ``e^{−ρE}``, which means that
+    ρ is anywhere below the resolution wall; a point-estimate KDE would invent a location at ``1/E`` instead.
 
     The E-step places the kernels that have no location. A region trained at less than one fragment is centred at its
     resolution wall, and its kernel is flat below it; at unit mass, it spreads uniformly under the wall, which is the
@@ -228,6 +229,7 @@ def fit_landscape(
     var,
     *,
     anchor,
+    weight=None,
     domain: tuple | None = None,
     prev: "DensityLandscape | None" = None,
     every: bool = False,
@@ -238,7 +240,8 @@ def fit_landscape(
     One entry per training region: ``count`` the deconvolved gDNA mass ``f_g·M``, ``mass`` the total unspliced mass
     ``M`` (which bounds the achievable density and so the grid top), ``eff`` the effective length, ``var`` the
     belief's ``var_gdna``, and ``anchor`` the zero-mass structural regions (:func:`_reliability`). The caller
-    selects the substrate, since that needs the chain.
+    selects the substrate, since that needs the chain, and ``weight`` is how far each of its regions counts beside its
+    reliability (each in full by default).
 
     ``domain`` is the ``(mass, eff)`` of the population the prior will be read at, when it is wider than the training
     population (a slot with no composition does not train). The grid then spans the consumers while the kernels stay
@@ -261,6 +264,7 @@ def fit_landscape(
         return None
     count, mass, eff, anchor = np.maximum(count[live], 0.0), mass[live], eff[live], anchor[live]
     var = np.asarray(var, dtype=np.float64)[live]
+    counted = 1.0 if weight is None else np.asarray(weight, dtype=np.float64)[live]
 
     if domain is None:
         grid = log_rate_grid(mass, eff)
@@ -273,17 +277,18 @@ def fit_landscape(
         grid = log_rate_grid(d_mass, d_eff) if d_mass.size else log_rate_grid(mass, eff)
     centres = np.clip(np.log10(np.maximum(count, 1.0)) - np.log10(eff), grid[0], grid[-1])
     widths = knn_widths(centres, float(grid[1] - grid[0]), n_threads)
-    weights = _reliability(count, var, anchor)
+    weights = _reliability(count, var, anchor) * counted
     density = _render(count, eff, grid, prev, weights, widths, every, n_threads)
     total = float(density.sum())
     if not (total > 0.0 and np.isfinite(total)):
         return None
 
-    # one pseudo-region of complete ignorance, spread uniformly: Laplace smoothing where the "one" is one region, so
-    # no constant. It bounds how hard the prior can push: a population of `W` weighted regions cannot resolve a cell
-    # rarer than ~1/W, so the log-range is bounded by log W and the prior stays weak and correctable.
+    # one object of complete ignorance, spread uniformly, among all of the domain: Laplace smoothing where the
+    # "one" is one object, so no constant. It bounds how strong the prior can be: any density is left the chance of one
+    # object among them. It is not one among those that train the law, which may be a few exons of a large library.
     free = density / total
-    density = (density + total / (grid.size * max(float(weights.sum()), 1.0))) / total
+    read_at = count.size if domain is None else d_mass.size
+    density = (density + total / (grid.size * max(read_at, 1))) / total
     with np.errstate(divide="ignore"):
         log_free = np.log(free / free.sum())
     return DensityLandscape(

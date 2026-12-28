@@ -4,7 +4,7 @@ Adjacent equal-signature segments are not merged, which preserves transcript ter
 TSS/TES would fall strictly inside a region and become invisible. The build matrix walks the annotation shapes one at a
 time; the invariant block asserts each validator fires when its property is violated, the signature and flag validators
 recomputing from a region's midpoint by interval containment, a different algorithm from the builder's sweep. The last
-block tests the sj boundaries re-indexed onto the accumulator's flat region-bound axis as a CSR, which answers in the
+block tests the sj boundaries re-indexed onto the accumulator's flat region-bound axis as a CSR, which gives in the
 scan's hot loop whether an observed intron is an annotated sj and which boundary it is; an intron that fails to match
 deposits nothing spliced, so a mis-keyed table would silently delete the spliced-RNA signal.
 """
@@ -66,7 +66,7 @@ def _graph(transcripts, reflen=None):
     with warnings.catch_warnings():
         # Several cases here build strand-coincident sj (G18, the per-strand reach case). validate_graph warns on those
         # because they are biologically impossible; test_strand_coincident_sj_warn_and_build asserts the warning,
-        # so it is muted here to keep the suite warning-clean.
+        # so it is suppressed here to keep the suite warning-clean.
         warnings.simplefilter("ignore", RuntimeWarning)
         validate_graph(regions, boundaries, reflen, transcripts=transcripts)  # I1-I12 on every case
     return regions, boundaries
@@ -566,7 +566,7 @@ def test_index_build_writes_and_loads_the_graph(tmp_path_factory):
 
 def test_graph_is_required_at_load(tmp_path_factory):
     """The graph is the partition the scanner deposits into, so an index without one cannot serve a scan; loading one
-    anyway would run calibration on the wrong geometry. It must raise and say what to do.
+    anyway would run calibration on the wrong geometry. It must raise and state what to do.
     """
     from _index_builder import build_test_index
 
@@ -611,7 +611,7 @@ def test_no_warning_on_a_biologically_normal_annotation():
 #: sj, which checks the per-reference offsets and the strand. chr3 is a nested pair with the outer intron on the minus
 #: strand: intron [400,1400) NEG encloses [600,1000) POS. It makes the slot ordering falsifiable: elsewhere in this
 #: module, and on both real indexes, donor, acceptor and strand order agree, so every permutation of the sort key gives
-#: the same answer. Nesting breaks donor-vs-acceptor (400 < 600 but 1400 > 1000) and the strands break donor-vs-strand
+#: the same result. Nesting breaks donor-vs-acceptor (400 < 600 but 1400 > 1000) and the strands break donor-vs-strand
 #: (the smaller donor is the NEG one).
 GTF = """\
 chr1\ttest\texon\t201\t400\t.\t+\t.\tgene_id "g1"; transcript_id "t0";

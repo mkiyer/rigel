@@ -100,7 +100,7 @@ def check_reference(rep: Report) -> None:
     _, why = _load_index(SUITE_INDEX)
     rep.add(not why, "panel rigel index loads (its format is this build's)", why or str(SUITE_INDEX),
             f"rigel index --fasta {REFERENCE / 'genome.fa'} --gtf {REFERENCE / 'genes.gtf'} "
-            f"--collapse-duplicate-transcripts --no-mappability --no-tsv -o {SUITE_INDEX}, then each panel's "
+            f"--collapse-duplicate-transcripts --no-mappability --allow-missing-rrna --no-tsv -o {SUITE_INDEX}, then each panel's "
             "`panel.py simulate` and `panel.py cache`")
     rep.add((REFERENCE / "capture_panel.tsv").is_file(), "panel capture probes", "",
             "python scripts/sim/panel.py build --config scripts/sim/configs/gdna_ladder.yaml")

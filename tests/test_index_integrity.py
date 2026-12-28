@@ -1059,7 +1059,7 @@ def test_index_publication_refuses_rewrites_with_restored_mtime(tmp_path, monkey
 
 def test_an_interrupted_rebuild_leaves_no_manifest(tmp_path: Path, monkeypatch):
     """The manifest is written last, so a rebuild that stops part-way must not leave the old one
-    vouching for a mix of old and new files. The failure is injected at the first write, so an old
+    certifying a mix of old and new files. The failure is injected at the first write, so an old
     manifest removed only after an index file is written fails here too."""
     fasta, gtf = _mini_sources(tmp_path)
     idx_dir = tmp_path / "idx"

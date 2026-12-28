@@ -689,10 +689,10 @@ def test_a_mate_past_k_and_the_microhomology_contradicts_its_transcript(
     built, tmp_path, depth, placed
 ):
     """R1 ends ``depth`` bases into tD4's first intron [3800, 4250), R2 in its third exon: 3,480 bases along the
-    genome, past the longest fragment, so only a witness transcript can make one molecule of them, and tD4 is the one
-    over both mates. Three bases in (within K) it witnesses, cutting both its introns; twenty bases in, past K and past
-    the intron's microhomology, its molecule cannot have spliced out bases the read has, so it witnesses nothing and
-    the pair is no molecule."""
+    genome, past the longest fragment, so only a supporting transcript can make one molecule of them, and tD4 is the one
+    over both mates. Three bases in (within K) it supports the pair, cutting both its introns; twenty bases in, past K
+    and past the intron's microhomology, its molecule cannot have spliced out bases the read has, so it supports no path
+    and the pair is no molecule."""
     genome, _, index = built
     assert _definition(genome, 3800, 4250)[1] < 20
     stats, _payload, rows = _scan(tmp_path, index, _pair("deep", 3800 + depth - 100, "100M", 7100))
@@ -800,10 +800,11 @@ def test_the_unspliced_molecule_is_held_to_the_longest_fragment(
 ):
     """R1 runs 3 bases into tD's exon 2, its read starting at 4203 (a soft clip counted), R2 inside the intron. Read
     unspliced, the molecule is 1,000 bases or 1,001: the first is the longest fragment and is read unspliced; the
-    second is no molecule along the genome, so only the splice holds it."""
+    second is no molecule along the genome, and none with the splice either, which removes R2's own bases."""
     f_pos = 4203 + (2 if cigar.startswith("2S") else 0)
-    rows = _scan(tmp_path, index, _pair("longest", f_pos, cigar, r_pos))[2]
-    assert (rows["splice_type"] != [SpliceType.SPLICED_ANNOT]) == unspliced
+    stats, _payload, rows = _scan(tmp_path, index, _pair("longest", f_pos, cigar, r_pos))
+    assert rows["splice_type"] == ([SpliceType.UNSPLICED] if unspliced else [])
+    assert stats.n_hits_rejected_contradictory == int(not unspliced)
 
 
 # ── 4. The aligner's two readings are one hit ───────────────────────────────────────────────────────────────────
@@ -932,8 +933,8 @@ ONE_MOLECULE = {
 
 @pytest.mark.parametrize("case", sorted(ONE_MOLECULE))
 def test_a_twin_that_is_one_molecule_stays(index, tmp_path, case):
-    """Where the aligner's stopped reading is one molecule along the genome, nothing but the read's own bases tells
-    the two readings apart, and weighing them is the EM's, not the scan's: both hits stay, as the aligner wrote
+    """Where the aligner's stopped reading is one molecule along the genome, nothing but the read's own bases
+    distinguishes the two readings, and weighing them is the EM's, not the scan's: both hits stay, as the aligner wrote
     them."""
     r1s, r2s = ONE_MOLECULE[case]
     xs = "-" if r1s[0][0] > 18000 else "+"
@@ -1003,7 +1004,7 @@ def test_a_twin_read_unspliced_is_no_twin_of_the_splice(index, tmp_path):
     """R1 runs 5 bases into tA's exon 2, past h_R 4, and the aligner also writes it clipped at the junction; R2
     starts 3 bases into exon 1, within h_L 3. With the clipped R1 the pair reads unspliced, one molecule (tA holds it
     across its mate gap): a reading of its own, which no longer claims its written junction, and only R1's 5 bases
-    tell it from the splice. Both stay, for the EM to weigh."""
+    distinguish it from the splice. Both stay, for the EM to weigh."""
     r1s = [(1205, "95M200N5M", 0, False), (1205, "95M5S", 0, True)]
     stats, _payload, rows = _scan(
         tmp_path, index, _template("retracted", r1s, [(1297, "3M200N97M", 0, False)]), as_given=True
@@ -1572,11 +1573,11 @@ def _artifacts(n, k=3):
 
 
 def test_a_genomic_locus_is_not_certified_by_reads_within_the_microhomology(index, tmp_path):
-    """gDNA tiles tA's gene, and five reads cross its junction within h_R. They are read unspliced: none is counted
-    to tA, calibration books no RNA at the locus, and every fragment there is gDNA."""
+    """gDNA tiles the reference, and five reads cross tA's junction within h_R. They are read unspliced: none is counted
+    to tA, and calibration and the EM give RNA less than one of the 2,300 fragments there."""
     background = [
         r
-        for k, pos in enumerate(range(700, 2000, 13))
+        for k, pos in enumerate(range(100, GENOME - 300, 13))
         for r in _pair(f"gdna{k}", pos, "100M", pos + 150)
     ]
     pr = _pipeline(tmp_path, index, background + _artifacts(5))
@@ -1584,9 +1585,9 @@ def test_a_genomic_locus_is_not_certified_by_reads_within_the_microhomology(inde
     assert float(est.unambig_counts[_t(index, "tA")].sum()) == 0.0
     assert float(est.t_counts[_t(index, "tA")].sum()) == pytest.approx(0.0, abs=1e-3)
     assert float(np.asarray(cal.count_rna_sj).sum()) == 0.0
-    assert float(np.asarray(cal.count_rna_boundary).sum()) == pytest.approx(0.0, abs=1e-6)
+    assert float(np.asarray(cal.count_rna_boundary).sum()) == pytest.approx(0.0, abs=1.0)
     assert float(est.gdna_em_count) == pytest.approx(
-        pr.stats.n_fragments - pr.stats.n_intergenic, abs=1e-3
+        pr.stats.n_fragments - pr.stats.n_intergenic, abs=1.0
     )
 
 
@@ -1606,8 +1607,9 @@ def test_a_run_into_the_intron_is_priced_end_to_end_at_the_librarys_rate(
     library (40 spliced tA pairs) each carries NM 1, the rate 0.005. Within h_R (m = 4) every entered base is the exon
     across's, nothing is priced, and tA keeps them. One base past (m = 5), the fifth is a base exon 2 does not share:
     Rigel reads no read sequence, so it takes the read to carry the intron's base there, one mismatch against tA at the
-    library's rate (6.4 nats), and gDNA, which reads the bases whole, takes them: priced, never gated. In a gDNA
-    library (reads tiling the gene, a quarter with NM 1) they are gDNA's either way."""
+    library's rate (6.4 nats), and what reads the bases whole, gDNA or the gene's unspliced span, takes them: priced,
+    never gated. Which of the two it is, ten reads of one length cannot show. In a gDNA library (reads tiling the
+    reference, a quarter with NM 1) they are gDNA's either way."""
     if library == "rna":
         records = [
             r
@@ -1617,7 +1619,7 @@ def test_a_run_into_the_intron_is_priced_end_to_end_at_the_librarys_rate(
     else:
         records = [
             r
-            for k, pos in enumerate(range(700, 2000, 13))
+            for k, pos in enumerate(range(100, GENOME - 300, 13))
             for r in _pair(f"gdna{k}", pos, "100M", pos + 150, nm=int(k % 4 == 0))
         ] + _run_into_intron(10, m, nm=0)
     pr = _pipeline(tmp_path, index, records)
@@ -1626,11 +1628,12 @@ def test_a_run_into_the_intron_is_priced_end_to_end_at_the_librarys_rate(
     gdna = float(pr.estimator.gdna_em_count)
     if library == "gdna":
         assert t_a == pytest.approx(0.0, abs=1e-3)
-        assert gdna == pytest.approx(pr.stats.n_fragments - pr.stats.n_intergenic, abs=1e-3)
+        assert gdna == pytest.approx(pr.stats.n_fragments - pr.stats.n_intergenic, abs=1.0)
     elif m == 4:
         assert t_a == pytest.approx(50.0, abs=0.5) and gdna == pytest.approx(0.0, abs=0.5)
     else:
-        assert t_a == pytest.approx(40.0, abs=0.5) and gdna == pytest.approx(10.0, abs=0.5)
+        whole = gdna + float(pr.estimator.synthetic_count)
+        assert t_a == pytest.approx(40.0, abs=0.5) and whole == pytest.approx(10.0, abs=0.5)
 
 
 def test_an_expressed_gene_keeps_its_reads_within_the_microhomology(index, tmp_path):

@@ -28,7 +28,7 @@ def sequence_log_penalties(mismatch_rate: float | None) -> tuple[float, float]:
 
     At ε = 3/4 a mismatch is as likely as a match and a clipped base as an aligned one, so both prices reach 0. NM
     counts deleted bases, which no read base aligns, so a library's rate can reach 3/4 and pass it; its sequence then
-    tells no hit from another and is not priced (:func:`sequence_is_priced`).
+    distinguishes no hit from another and is not priced (:func:`sequence_is_priced`).
     """
     if mismatch_rate is None:
         return 0.0, 0.0
@@ -79,15 +79,14 @@ def build_scorer(
 
     p_sense = strand_models.exonic_spliced.p_r1_sense
     p_antisense = strand_models.exonic_spliced.p_r1_antisense
-    floor = CONSTANTS.scoring.strand_probability_floor
     # Pool-separated likelihood pruning: Δ = -log(threshold)
     threshold = max(pruning_min_posterior, CONSTANTS.scoring.pruning_floor)
     # The coverage weight's exon CSR, built once by the index and cached there
     exon_offsets, exon_starts, exon_ends, exon_cumsum = index.build_exon_csr()
     t_df = index.t_df
     return NativeFragmentScorer(
-        log_p_sense=math.log(max(p_sense, floor)),
-        log_p_antisense=math.log(max(p_antisense, floor)),
+        log_p_sense=math.log(p_sense),
+        log_p_antisense=math.log(p_antisense),
         r1_antisense=not strand_models.read1_sense,
         overhang_log_penalty=float(overhang_log_penalty),
         mismatch_log_penalty=float(mismatch_log_penalty),
@@ -103,7 +102,7 @@ def build_scorer(
         # Only rigel's synthetic spans form the span pool; an annotated single-exon transcript is pruned with the
         # annotated ones, even one carrying a multi-exon transcript's span
         t_is_synthetic_arr=np.ascontiguousarray(t_df["is_synthetic"].values, dtype=np.uint8),
-        # Each transcript's reference, as a code: a multimapper's genic places are told apart on it
+        # Each transcript's reference, as a code: it distinguishes a multimapper's genic places
         t_ref_arr=np.ascontiguousarray(
             np.unique(t_df["ref"].astype(str).to_numpy(), return_inverse=True)[1], dtype=np.int32
         ),

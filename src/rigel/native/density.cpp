@@ -1,8 +1,8 @@
 // density.cpp — the loops over the objects in calibration's density fits: the landscape's kernels and their widths
-// (`calibration/landscape.py`), and what a pool of counts says of the gDNA background's law
+// (`calibration/landscape.py`), and the likelihood of the gDNA background's law on a pool of counts
 // (`calibration/gdna_density.py`).
 //
-// No answer depends on the threads: an object's numbers are its own, and every sum over objects is taken in one order.
+// No result depends on the threads: an object's numbers are its own, and every sum over objects is taken in one order.
 // The operations are numpy's, one at a time and in the order its code would take them (the build fuses none), and a row
 // is summed as `ndarray.sum` sums it. The background's law, and the capture reader that comes after the landscape, stop
 // at a tolerance, and where they stop moves by a million times the last bit of what they are handed. So it is kept.
@@ -32,8 +32,8 @@ using Vec = rigel::Array1<double>;
 using Index = rigel::Array1<int64_t>;
 
 // Objects a thread takes at a time where each costs a few logarithms, and where each is a kernel, a logarithm or an
-// exponential at every node: units of work, read by no answer. A tenth of a millisecond, several times what waking a
-// thread costs.
+// exponential at every node: units of work, on which no result depends. A tenth of a millisecond, several times what
+// waking a thread costs.
 constexpr int64_t OBJECTS_PER_TASK = 1024;
 constexpr int64_t KERNELS_PER_TASK = 32;
 
@@ -191,7 +191,8 @@ nb::object kernel_sums(Vec count, Vec eff, Vec log_factorial, Vec weight, Index 
 
 // The distance from x, one of the n sorted numbers, to its k-th nearest neighbour among them. The k + 1 nearest, x
 // itself among them, are a run [j, j + k] that holds x, so the distance is the least of max(x − sorted[j],
-// sorted[j + k] − x) over those runs. The first falls as j grows and the second rises, so the least lies where they cross.
+// sorted[j + k] − x) over those runs. The first falls as j grows and the second rises, so the least lies where they
+// cross.
 double neighbour_distance(const double* sorted, int64_t n, int64_t k, double x) {
     const int64_t at = std::min<int64_t>(std::lower_bound(sorted, sorted + n, x) - sorted, n - 1);
     const int64_t first = std::max<int64_t>(at - k, 0);
@@ -275,22 +276,22 @@ private:
     double floor_;
     int64_t n_;
     rigel::ThreadPool pool_;
-    std::vector<double> either_, alone_, by_rate_, by_odds_;  // each object's terms at the last law asked of
+    std::vector<double> either_, alone_, by_rate_, by_odds_;  // each object's terms at the law last evaluated
 };
 
 }  // namespace
 
 NB_MODULE(_density_impl, m) {
-    m.doc() = "Calibration's density fits, object by object: the landscape's kernels and their widths, and what a pool of "
-              "counts says of the gDNA background's law. Bit-identical at every thread count.";
+    m.doc() = "Calibration's density fits, object by object: the landscape's kernels and their widths, and the "
+              "likelihood of the gDNA background's law on a pool of counts. Bit-identical at every thread count.";
     m.def("kernel_sums", &kernel_sums, nb::arg("count"), nb::arg("eff"), nb::arg("log_factorial"), nb::arg("weight"),
           nb::arg("group"), nb::arg("n_groups"), nb::arg("empty"), nb::arg("rate"), nb::arg("prior").none(),
           nb::arg("every"), nb::arg("floor"), nb::arg("rows"), nb::arg("n_threads") = 1,
           "The weighted sum of each group's kernels, (n_groups, nodes). A region's kernel is P(count | rate·eff) at the "
           "grid's rates, ascending, at unit mass; with `prior`, the previous fit at each node, one of less than a "
-          "fragment is placed by it, or `every` one. `log_factorial` is each count's. The kernels of the empty regions whose opportunity "
-          "is in `empty`, ascending, are built once each. `floor` is the least expected count logged and the least mass "
-          "divided by, and `rows` the kernels a thread holds before they are added.");
+          "fragment is placed by it, or `every` one. `log_factorial` is each count's. The kernels of the empty regions "
+          "whose opportunity is in `empty`, ascending, are built once each. `floor` is the least expected count logged "
+          "and the least mass divided by, and `rows` the kernels a thread holds before they are added.");
     m.def("neighbour_distances", &neighbour_distances, nb::arg("sorted"), nb::arg("of"), nb::arg("k"),
           nb::arg("n_threads") = 1,
           "The distance from each of `of`, all of them among `sorted`, to its k-th nearest neighbour there.");
@@ -304,5 +305,5 @@ NB_MODULE(_density_impl, m) {
              nb::arg("share"), nb::arg("log_alone"), nb::arg("log_rna"),
              "(log likelihood, slope in the log rate, slope in the log odds of RNA) where `share` of the objects hold "
              "RNA. `coefficient` is the part of each count's log chance that holds no rate.")
-        .def("alone", &BackgroundPool::alone, "Each object's chance of holding gDNA alone, at the last law asked of.");
+        .def("alone", &BackgroundPool::alone, "Each object's chance of holding gDNA alone, at the law last evaluated.");
 }

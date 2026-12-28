@@ -70,9 +70,10 @@ class EMConfig:
     iterations : int
         Budget per fit (default 1000). SQUAREM runs at most ``max(iterations // 3, 1)`` iterations (333 at the
         default) of two or three EM steps each, more where a proposal lowers the objective and is shortened. Most loci
-        stop on ``convergence_delta`` first. A converged fit is the objective's optimum, not the closest one to the
-        truth: between near-identical transcripts VBEM goes on concentrating mass with little gain in fit, which costs
-        transcript accuracy on small panels and earns it on whole genomes.
+        stop on ``convergence_delta`` first. A converged fit is one that another EM step leaves where it is. It need not
+        be the objective's highest point, nor the closest to the truth: transcripts that no fragment distinguishes can
+        rest at equal shares, and between near-identical ones VBEM goes on concentrating mass with little gain in fit,
+        which costs transcript accuracy on small panels and earns it on whole genomes.
     convergence_delta : float
         SQUAREM stops when both the change across the iteration and the change
         in the plain update that produced the accepted state are below this
@@ -100,7 +101,7 @@ class EMConfig:
             raise ValueError(f"Unknown EM mode: {self.mode!r}")
         if self.assignment_mode not in get_args(AssignmentMode):
             raise ValueError(f"Unknown assignment mode: {self.assignment_mode!r}")
-        # `None` would seed the draw from OS entropy, and one input would stop giving one answer; the draw's generator
+        # `None` would seed the draw from OS entropy, and one input would no longer give one result; the draw's generator
         # refuses a negative seed
         _check_integer("EMConfig.seed", self.seed, 0, _UINT64_MAX)
         # the EM takes at least one accelerated step of three EM steps, so a budget below one would not be what runs
@@ -138,13 +139,13 @@ class FragmentScoringConfig:
         0.1 cuts each base's likelihood 10×, 1 is no penalty, and 0 is a hard gate that excludes any candidate with
         such overhang. Its log is the scorer's per-base log-penalty (:attr:`overhang_log_penalty`, −inf at the gate).
         A library with no rate to price a mismatch at prices each junction mismatch at it too, gate included. Chosen,
-        not learned: without a penalty the error on transcripts is 2.7 to 8 times as large, the gate counts more gDNA
+        not estimated: without a penalty the error on transcripts is 2.7 to 8 times as large, the gate counts more gDNA
         as RNA, and between 0.3 and 0.01 the error hardly moves.
     pruning_min_posterior : float
         A candidate whose likelihood falls below this fraction of the best at its place is pruned, in [0, 1): at 1 a
-        place would keep only its tied-best candidates. A likelihood ratio, not a posterior: it knows no abundance. A
-        multimapper's places are pruned each on its own, so every place stays in the EM. A limit on time and memory, no
-        part of the model: at 0 only what :attr:`ScoringConstants.pruning_floor` holds hopeless goes, few fragments
+        place would keep only its tied-best candidates. A likelihood ratio, not a posterior: it does not use abundance.
+        A multimapper's places are pruned each on its own, so every place stays in the EM. A limit on time and memory, no
+        part of the model: at 0 only what lies below :attr:`ScoringConstants.pruning_floor` goes, few fragments
         move, and the run takes up to nearly half as long again.
     """
 
@@ -196,9 +197,9 @@ class BamScanConfig:
         Maximum fragment length for histogram models (default 1000).
     sj_strand_tag : str or tuple of str
         BAM tag(s) for splice-junction strand (default ``"auto"``). ``"auto"`` reads XS and minimap2's ts on every
-        spliced record. Conflicting tags are ambiguous. If the fragment has no usable tag, auto accepts a
-        unanimous strand across transcripts holding all observed junctions. Named tags are used in order without
-        this fallback. ``"none"`` disables both sources.
+        spliced record, and an alignment on which the two disagree is dropped. If the fragment has no usable tag, auto
+        accepts a unanimous strand across transcripts holding all observed junctions. Named tags are used in order
+        without this fallback. ``"none"`` disables both sources.
     log_every : int
         Log scoring progress (debug level) every N buffered fragments,
         checked once per buffer chunk (default 1M).
@@ -242,10 +243,10 @@ class BamScanConfig:
     site. It acts at the edge of a gap the reads did not sequence (an implicit splice) and at
     a fragment's outer end.
 
-    The pair rule applies it along a witness transcript, when two mates are longer than
-    ``max_frag_length`` along the genome: the witness's intron in an unaligned stretch
+    The pair rule applies it along a supporting transcript, when two mates are longer than
+    ``max_frag_length`` along the genome: the transcript's intron in an unaligned stretch
     between them is cut whole when it lies within the stretch widened by ``K``, and the
-    witness offers no path when one of its introns holds more than ``K`` aligned bases. The
+    transcript supports no path when one of its introns holds more than ``K`` aligned bases. The
     resolver applies the same two tests when it enumerates a fragment's gap hypotheses:
     a candidate's intron in an unsequenced gap is cut whole within the gap widened by ``K``,
     and a candidate one of whose introns holds more than ``K`` aligned bases joins no
@@ -355,8 +356,8 @@ class CalibrationConfig:
     """
 
     #: The λ lattice's step, in nats of log-odds: ψ's grid is ``K = round(2L/step) + 1`` points on ``[−L, L]``, so
-    #: widening the bracket never coarsens it. Messages and atom odds use this lattice. The read-out
-    #: refines concentrated posteriors locally. Otherwise a very narrow peak could round to the nearest
+    #: widening the bracket never coarsens it. Messages are sent on this lattice. A slot's own
+    #: posterior is refined between its points. Otherwise a very narrow peak could round to the nearest
     #: node, an error of about 2.5 percentage points at step 0.2 near a gDNA share of one half. A step half as wide
     #: takes more than twice the time and moves the summed gDNA error of no library, of 18 simulated ones, by more than
     #: 1.1 %, up on some and down on others.
@@ -367,13 +368,14 @@ class CalibrationConfig:
     #: bracket narrower than the landscape's log-dynamic range would leave ψ no coordinate for where its prior points.
     sweep_logodds_window: float = 10.0
 
-    #: The sweep's working set: the chain, cut at every intergenic region, is solved in locus blocks of at most this
-    #: many slots (``calibration.region_chain.locus_blocks``; ``None`` is one block). Memory only: the answer is the
-    #: same at every value, the arena is ``16 · slots · K · 8 B · threads``, the wall time is flat in it, and 1000 is
-    #: the smallest size whose memory saving still exceeds run-to-run noise.
+    #: The sweep's working set: the chain, cut at every intergenic region, is solved in blocks of whole loci, merged up
+    #: to this many slots (``calibration.region_chain.locus_blocks``; ``None`` is one block). A target, not a bound: a
+    #: locus is never split, so a longer one is a block of its own. Memory only: the result is the same at every value,
+    #: a thread's arena is ``16 · slots · K · 8 B`` for the longest block it solves, the wall time is flat in it, and
+    #: 1000 is the smallest size whose memory saving still exceeds run-to-run noise.
     sweep_block_slots: int | None = 1000
 
-    #: The message policy: what one neighbour tells another. ``"transfer"`` (the composition transfer,
+    #: The message policy: what a slot passes to its neighbour. ``"transfer"`` (the composition transfer,
     #: :class:`~rigel.calibration.messages.transfer.TransferPolicy`) is the default; ``"silent"``
     #: (:class:`~rigel.calibration.messages.silent.SilentPolicy`) sends nothing and is the floor every policy is
     #: judged against. Messages serve the slots whose own solve has no composition channel: unstranded data and the
@@ -395,8 +397,8 @@ class CalibrationConfig:
 
     #: The intron abundance model's departure prior ε: the probability that an intron's gDNA is not at the intergenic
     #: background (a probe's reach, a copy-number change, a mappability gap), under which any
-    #: split of its count is as likely as any other (``gdna_density.BackgroundLaw``). It caps how far the background
-    #: can argue against an intron's composition, ``log(1 + ((1 − ε)/ε)·(C + 1)·NB_max)`` nats for ``C`` fragments, so
+    #: split of its count is as likely as any other (``gdna_density.BackgroundLaw``). It caps the background's
+    #: evidence against an intron's composition at ``log(1 + ((1 − ε)/ε)·(C + 1)·NB_max)`` nats for ``C`` fragments, so
     #: an intron's own decisive strand evidence outweighs a background it contradicts. 0.01 is odds of 99 to 1 that an
     #: intron is at the background. A stranded library measures its introns' own ε from their strands
     #: (``calibration.intron_departure``), and this value is that estimate's prior mode; an unstranded library's introns
@@ -404,11 +406,12 @@ class CalibrationConfig:
     #: 1e-4 to 0.05. There, a value raised toward 1 flattens the abundance row and so turns the model off. The background
     #: itself never reads it.
     #:
-    #: Two more questions ask the same of an object the background may not hold for: whether an intron holds a probe,
-    #: which no annotation shows (``capture_efficiency``; learning a share for it moves none of 68 simulated panels), and
-    #: whether the genes' edges show capture in a library whose strands say little (``calibrate._captured_regime``). A
-    #: raised value asks less evidence of the first and more of the second, so it can silence the warning about unstranded
-    #: capture.
+    #: Three other readings use the same prior for an object where the background may not hold: whether an intron holds a
+    #: probe, which no annotation shows (``capture_efficiency``; estimating a share for it moves none of 68 simulated
+    #: panels), whether an object beside or between the genes is at the background and whether the boundaries of the exons
+    #: are raised (``calibrate._lock_by_count``, ``calibrate._boundaries_raised``). A raised value demands less evidence of
+    #: the first and more of the last. As a rule that lowers the chance that the library was captured. Where the evidence
+    #: is balanced it can move the chance either way.
     intron_departure_prior: float = 0.01
 
     def __post_init__(self) -> None:
@@ -468,15 +471,15 @@ class IndexConfig:
 
     #: Nascent entities on one reference and strand (each multi-exon transcript's extent, and each single-exon
     #: transcript, its own nascent RNA) whose start and end sites each lie within this many bp are one entity,
-    #: transitively: one synthetic span, or the single-exon transcript. A fragment can tell such ends apart only by the
-    #: few that start or end in those bases, where fragmentation and priming bias the ends and the model does not follow
-    #: them (``index.create_nascent_spans``).
+    #: transitively: one synthetic span, or the single-exon transcript. Only the few fragments that start or end
+    #: in those bases can distinguish such ends, and there fragmentation and priming bias the ends and the model does not
+    #: follow them (``index.create_nascent_spans``).
     end_tolerance: int = 20
 
-    #: ``False`` refuses an annotation without a gene for the ribosomal RNA of every copy of the repeat in the genome
-    #: (:mod:`rigel.rrna`): that RNA, most of a cell's, would be counted as gDNA and as other genes' nascent RNA.
-    #: ``True`` builds without them and records it, for a library that holds none: a simulation, or RNA it was
-    #: depleted of before sequencing.
+    #: ``False`` refuses an annotation without genes for 18S, 5.8S and 28S at every copy of the ribosomal repeat in the
+    #: genome (:mod:`rigel.rrna`): that RNA, most of a cell's, would be counted as gDNA and as other genes' nascent RNA.
+    #: ``True`` builds without them and records it, for a library that holds none, as a simulation. One depleted of
+    #: ribosomal RNA still holds some of it, and leftover probe of the kit.
     allow_missing_rrna: bool = False
 
     def __post_init__(self) -> None:
@@ -625,7 +628,7 @@ class PipelineConfig:
 
 @dataclass(frozen=True)
 class JunctionFitConstants:
-    """How the genuine-junction strand fit finds its maximum (:func:`rigel.junction_fit.genuine_sense_fraction`).
+    """How the genuine-junction strand fit finds its maximum (:func:`rigel.junction_fit.fit_junction_strand`).
 
     The fit is an exact maximum-likelihood problem: the genuine junctions' wrong-strand rate κ, and three class
     shares (genuine, splice artifact, reversed), over the per-junction strand table. Nothing here is a model
@@ -636,7 +639,7 @@ class JunctionFitConstants:
     # --- The search over κ: a scan locates the maximum, Brent's method refines it ---
 
     #: κ is searched on ``(floor, ½ − floor)``. Within the floor of 0 or of ½, κ × (the RNA reads) moves by less
-    #: than one read for any library under 10¹² spliced reads, so the answer cannot change.
+    #: than one read for any library under 10¹² spliced reads, so the result cannot change.
     kappa_floor: float = 1e-12
 
     #: The scan's points, uniform in ``u = log(κ/(½ − κ))`` across that range, so the scan is as fine near ½ as
@@ -647,6 +650,10 @@ class JunctionFitConstants:
 
     #: Brent's method stops once u is known to this absolute tolerance.
     kappa_tolerance: float = 1e-12
+
+    #: One rate for every junction and the correlation of a junction's reads are found in turn until the rate moves by no
+    #: more than this, or for ``newton_steps`` turns: a thousandth of what a million reads leave unknown of a rate.
+    rate_tolerance: float = 1e-7
 
     # --- The class shares at one κ: a concave maximisation on the 3-simplex ---
 
@@ -691,6 +698,7 @@ class JunctionFitConstants:
             kappa_floor=0.0 < self.kappa_floor < 0.25,
             kappa_scan_points=self.kappa_scan_points >= 3,
             kappa_tolerance=self.kappa_tolerance > 0.0,
+            rate_tolerance=self.rate_tolerance > 0.0,
             kkt_slack=0.0 <= self.kkt_slack < 1.0,
             edge_margin=0.0 < self.edge_margin < 0.5,
             barrier_floor=self.barrier_floor > 0.0,
@@ -711,7 +719,7 @@ class LandscapeConstants:
     (:mod:`rigel.calibration.capture_efficiency`) keeps its two limits here too.
 
     ``knn_scale`` and ``reliability_sd_decades`` are selected against gDNA-shaped data and validated on that component
-    only; a second caller inherits them and must say so in its results.
+    only; a second caller inherits them and must state so in its results.
     """
 
     # --- Computational budgets: discretization, not modelling (finer is slower and more exact) ---
@@ -814,6 +822,17 @@ class CalibrationConstants:
     #: over any range up to 380-fold.
     junction_cap_grid_points: int = 600
 
+    #: Gauss-Legendre nodes for the integral of a likelihood over a parameter (``numeric.integrate_likelihood``), laid over
+    #: the part of its range that holds it, which half as many find (``numeric.likelihood_range``). A discretization, not a
+    #: model choice: on 480 drawn libraries of 3 to 600 pairs of junctions (``capture_eff_length._weighing``) the evidence
+    #: lies within 0.07 nats of a dense sum in 95 of 100. It does within 0.12 in all whose evidence is below 14 nats. Above
+    #: that the hypothesis that explains the pairs worse is cut off where the other is, and the evidence can come out too
+    #: high, 34 nats for 22 at most, which moves no chance.
+    integral_nodes: int = 16
+
+    #: Where that part ends: this many nats below the largest value, where one part in a million is left.
+    integral_depth: float = 14.0
+
     #: Jeffreys' prior on a Poisson rate, ``ρ^(−½)``, or on a share, is worth this many observations. The background's
     #: law reads its rate with half a fragment more than the pool holds, and the share of regions RNA reached with half
     #: a region more on either side (``gdna_density.background_law``): the reference exponent ψ's Jeffreys arms carry,
@@ -856,8 +875,8 @@ class CalibrationConstants:
     #: Pseudo-slots on each side of a class's share of objects that hold RNA (``rna_presence.fit_presence``): one that
     #: holds RNA and one that does not, the prior ``Beta(2, 2)``. Any positive count keeps the share off 0 and 1, so
     #: the no-RNA atom's prior odds stay finite in a class whose every slot agrees. At one each the prior weighs what
-    #: two of the class's own slots do: a class of thousands is decided by its slots, and a class of ``n`` unanimous
-    #: slots reads ``1/(n + 2)`` from its end.
+    #: two of the class's own slots do: a class of thousands is decided by its slots, and a class whose
+    #: ``n`` slots all agree reads ``1/(n + 2)`` from its end.
     presence_pseudo_slots: float = 1.0
 
     def __post_init__(self) -> None:
@@ -870,6 +889,8 @@ class CalibrationConstants:
             track_floor=self.track_floor > 0.0,
             rate_log_floor=self.rate_log_floor > 0.0,
             junction_cap_grid_points=self.junction_cap_grid_points >= 2,
+            integral_nodes=self.integral_nodes >= 4 and self.integral_nodes % 2 == 0,
+            integral_depth=self.integral_depth > 0.0,
             background_rate_shape=self.background_rate_shape > 0.0,
             background_fit_tolerance=0.0 < self.background_fit_tolerance < 1.0,
             beta_quadrature_nodes=self.beta_quadrature_nodes >= 1,
@@ -886,13 +907,7 @@ class CalibrationConstants:
 class FragmentLengthConstants:
     """The fragment-length laws (``calibration.fl``)."""
 
-    #: Dirichlet pseudo-count of the empirical-Bayes shrink of gDNA's pool law toward the all-fragment law, with no
-    #: cliff: a pool total far above it gives the empirical law, far below it the anchor, and 0 the anchor exactly.
-    #: Chosen, not derived. RNA's law does not use it: it is read from its own counts
-    #: (``calibration.fl.own_count_law``).
-    pool_prior_ess: float = 1000.0
-
-    #: The own-count law smooths its deviation from the all-fragment law by a random walk whose step variance (per
+    #: The own-count law (``calibration.fl.own_count_law``) smooths its deviation from the all-fragment law by a random walk whose step variance (per
     #: base, on the log scale) is the evidence maximum between these two bounds. The lower is a deviation flat across
     #: any pool's range (a standard deviation of 2e-4 over 500 bp: the anchor's own shape), the upper no smoothing
     #: at all (10 per base), so the two limits are bracketed and the maximum lies between them.
@@ -923,7 +938,6 @@ class FragmentLengthConstants:
     def __post_init__(self) -> None:
         _check_ranges(
             self,
-            pool_prior_ess=self.pool_prior_ess >= 0.0,
             law_step_min=self.law_step_min > 0.0,
             law_step_max=self.law_step_max > self.law_step_min,
             law_step_tolerance=self.law_step_tolerance > 0.0,
@@ -936,11 +950,7 @@ class FragmentLengthConstants:
 
 @dataclass(frozen=True)
 class ScoringConstants:
-    """Fragment scoring's numerical floors (``rigel.scoring``)."""
-
-    #: The strand probabilities are floored here before their log, so a perfectly stranded library scores a
-    #: wrong-strand fragment at log(1e-10) ≈ −23, finite, rather than −∞.
-    strand_probability_floor: float = 1e-10
+    """Fragment scoring's numerical floor (``rigel.scoring``)."""
 
     #: The pruning threshold is floored here before ``−log``, so at 0 a place keeps every candidate within 690 nats of its
     #: best, and ``−log 0`` is never read.
@@ -949,7 +959,6 @@ class ScoringConstants:
     def __post_init__(self) -> None:
         _check_ranges(
             self,
-            strand_probability_floor=0.0 < self.strand_probability_floor < 0.5,
             pruning_floor=0.0 < self.pruning_floor < 1.0,
         )
 
@@ -1159,11 +1168,6 @@ class ResourceConstants:
     #: read-length bin's counts cost 16 bytes a base, so a window is 160 MB. It sets memory only, since a run is
     #: stitched across window edges.
     alignable_window_bp: int = 10_000_000
-
-    #: The per-fragment annotation table is sized to the buffered fragment count plus this padding, and never
-    #: below the minimum capacity; it doubles when full.
-    annotation_table_padding: int = 1024
-    annotation_table_min_capacity: int = 4096
 
     #: The caller judges templates. Threaded BGZF adds one compression worker and
     #: an output thread. Keep the synchronous path below this total thread budget.

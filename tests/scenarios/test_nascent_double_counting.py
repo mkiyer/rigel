@@ -13,7 +13,7 @@ more than the per-tier ratio, total RNA (annotated RNA + nascent RNA) must be ac
 must be accurate on the clean conditions. The bounds widen with gDNA and with the gap to perfect
 strand specificity, because nascent RNA fragments lying entirely inside exons are physically
 indistinguishable from annotated RNA and antisense nascent RNA is genuinely confusable with gDNA — at near-random
-strand specificity the strand model says almost nothing, and the leak is real rather than a defect
+strand specificity the strand model carries almost no information, and the leak is real rather than a defect
 this test can see.
 """
 

@@ -1,4 +1,4 @@
-"""An isoform that holds next to nothing of its locus is faint, and not dead."""
+"""An isoform that holds next to nothing of its locus is weakly expressed, and not a dead component."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ def test_a_lone_fragment_among_millions_keeps_its_isoform(threads):
     config = EMConfig(mode="map", assignment_mode="fractional", n_threads=threads)
     estimator = AbundanceEstimator(3, em_config=config)
     offsets = np.append(np.arange(n + 1, dtype=np.int64) * 2, 2 * n + 1)
-    better = np.zeros((n, 2), np.float32)  # most of the fragments tell nothing
+    better = np.zeros((n, 2), np.float32)  # most of the fragments are uninformative
     better[: n // 5, 1] = better[n // 5 : n // 4, 0] = -0.3
     locus = em_partition(
         offsets,

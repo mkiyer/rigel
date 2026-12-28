@@ -97,7 +97,7 @@ _SLOT = dict(
 
 
 def _one_slot(tilt_cache=None, **moved):
-    """The slot's solution. ``pos`` and ``neg`` are where each strand's lower limit begins to bite."""
+    """The slot's solution. ``pos`` and ``neg`` are where each strand's lower limit begins to act."""
     s = _SLOT | moved
     u = np.linspace(-6.0, 6.0, 121)
     pos, neg = (-30.0 * np.minimum(u - s[strand], 0.0) ** 2 for strand in ("pos", "neg"))
@@ -156,8 +156,8 @@ def test_the_cache_returns_its_memory(antisense):
 
 
 def test_calibration_with_its_cache_is_calibration_without(antisense, monkeypatch):
-    """The whole calibration on the antisense toy, its refits reading their rows back from the one cache, gives every field of the
-    result to the bit as with no cache at all, and its later sweeps do read rows back."""
+    """The whole calibration on the antisense toy, its refits reading their rows back from the one cache, gives every
+    field of the result to the bit as with no cache at all, and its later sweeps do read rows back."""
     calibrate_mod = sys.modules["rigel.calibration.calibrate"]
     made: list = []
 

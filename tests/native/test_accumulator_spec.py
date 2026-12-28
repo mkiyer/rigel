@@ -5,13 +5,13 @@ byte; this module defines "correct" for both. The genome is a graph whose region
 reference, whose contiguous boundaries are the 0-bp gaps between adjacent regions, and whose sj boundaries are directed
 donor→acceptor links from the annotation. A fragment is a path (its aligned blocks joined across mate gaps and broken by
 introns) of length ``L``, the total of its segments. Regions count fragments contained; boundaries count fragments
-crossing; every path books its first and last covered base and the regions it strictly spans. Each population stores
+crossing; every path records its first and last covered base and the regions it strictly spans. Each population stores
 only the channels something reads: an integer count, a float64 reciprocal-opportunity sum ``Σ 1/A(w)``, and on the
 contiguous boundaries the conserved mass, which sums to one per fragment.
 
 Every crossed boundary receives the full weight. The chance that a length-``L`` fragment crosses a given boundary is
 proportional to ``L − 1`` while the deposit is ``1/(L − 1)``, so the two cancel and every fragment length contributes
-equally; dividing by the number of boundaries crossed would break that and make the answer depend on region spacing.
+equally; dividing by the number of boundaries crossed would break that and make the result depend on region spacing.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from ._accumulator_reference import (
     Partition,
 )
 
-#: Fractions are float64, so a sum of `n` round-to-nearest additions differs from the exact answer by at most `n` ulp.
+#: Fractions are float64, so a sum of `n` round-to-nearest additions differs from the exact value by at most `n` ulp.
 EPS = float(np.finfo(np.float64).eps)
 
 
@@ -171,8 +171,8 @@ def test_a_fragment_longer_than_a_region_is_not_contained_and_crosses_one_bounda
 
 
 def test_a_spliced_jump_deposits_nothing_on_the_boundaries_it_splices_over():
-    """The intron [201,900) swallows the boundary at 400; a rule that asked only "does another slice follow?" could not
-    tell that from a contiguous crossing."""
+    """The intron [201,900) swallows the boundary at 400; a rule that tested only "does another slice follow?" could
+    not distinguish that from a contiguous crossing."""
     acc = _acc(sj=[SJ])
     acc.deposit(0, 150, 950, observed_introns=[(201, 900)], sj_strand=Strand.POS)
     t = acc.tally
@@ -329,7 +329,7 @@ def test_the_sj_strand_split_is_retained_for_aligner_artifact_detection():
     library's strand specificity, while alignment artifacts deposit onto both strands and deviate from it, so the per-sj
     split by aligned strand is an empirical detector. Unstranded data cannot use it (with κ = ½ there is nothing to
     deviate from), but that is a property of the detector. The clean and the artifactual sj below carry the same total,
-    so only the split tells them apart.
+    so only the split distinguishes them.
     """
     # a clean sj: every fragment on one aligned strand, as a stranded library produces
     clean = _acc(sj=[SJ])
@@ -397,8 +397,8 @@ def test_the_sj_mass_keeps_the_same_split_and_it_is_the_only_mass_that_does():
     assert close(float(t_pos.sj_mass.sum()), float(t_pos.sj_mass[0, pos]), 12)
 
 
-def test_a_sense_fragment_on_the_minus_strand_is_booked_as_minus():
-    """Sense-to-motif would say column 0; genome strand says column 1."""
+def test_a_sense_fragment_on_the_minus_strand_is_counted_as_minus():
+    """Sense-to-motif would give column 0; genome strand gives column 1."""
     acc = _acc(sj=[(0, 201, 900, Strand.NEG)])
     acc.deposit(
         0, 150, 950, observed_introns=[(201, 900)], align_strand=Strand.NEG, sj_strand=Strand.NEG
@@ -416,7 +416,7 @@ def test_a_sense_fragment_on_the_minus_strand_is_booked_as_minus():
 
 def test_a_fragment_over_the_length_limit_deposits_nothing_and_is_counted():
     """Bounded influence: without the limit a handful of enormous read groups own almost every boundary crossing in a
-    real library. The rejection is counted, so it is not hidden.
+    real library. The rejection is counted, so it is reported.
     """
     acc = _acc(max_fragment_length=200)
     assert acc.deposit(0, 100, 500) is DepositOutcome.TOO_LONG
@@ -599,6 +599,7 @@ def test_the_deposit_is_independent_of_the_order_fragments_arrive_in():
         "boundary_unspliced_count",
         "boundary_unspliced_inv_length_sum",
         "pool_lengths",
+        "intergenic_lengths",
     ):
         got, want = getattr(a, field), getattr(b, field)
         # Exact for the integer banks; the float64 fractions are re-associated by the shuffle, so their tolerance is the
@@ -664,7 +665,7 @@ def test_a_leading_intron_leaves_every_later_junction_its_own_ends():
     """Segment ``i`` of a path lies between its introns ``i - 1`` and ``i``, so a junction's mass goes to the two
     segments it joins. A first intron that starts where the fragment does leaves the path no bases before it; were that
     empty leading segment dropped, every later segment would read the junction before it as the one after it, and here
-    the annotated junction's donor side would book nothing and the fragment would conserve 0.6 of its 1.
+    the annotated junction's donor side would receive nothing and the fragment would conserve 0.6 of its 1.
 
     The path is [200, 300) + [400, 550), L = 250. The junction (300, 400) alone bounds the 100 bases on its donor side
     (0.4); it shares the 100 bases between its acceptor and boundary 500 with that boundary (0.2 each); the 50 bases
@@ -752,15 +753,15 @@ def test_a_spliced_and_an_unspliced_fragment_of_one_genome_strand_share_a_column
         "genome minus"
     )
     assert int(t.boundary_spliced_count[_boundary(0, 2), STRAND_COLUMNS[Strand.NEG]]) == 1, (
-        "the spliced one is ANTISENSE to its + sj, and still books genome minus"
+        "the spliced one is ANTISENSE to its + sj, and still counts as genome minus"
     )
     assert int(t.boundary_unspliced_count[_boundary(0, 2), STRAND_COLUMNS[Strand.POS]]) == 0
     assert int(t.boundary_spliced_count[_boundary(0, 2), STRAND_COLUMNS[Strand.POS]]) == 0
     assert int(t.sj_count[0, STRAND_COLUMNS[Strand.NEG]]) == 1, "the sj bank too"
 
 
-def test_a_spliced_sense_fragment_books_boundary_and_sj_by_genome_strand():
-    """Sense-to-motif would say column 0 for both; genome strand says 1."""
+def test_a_spliced_sense_fragment_is_counted_at_boundary_and_sj_by_genome_strand():
+    """Sense-to-motif would give column 0 for both; genome strand gives 1."""
     acc = _acc(sj=[SPAN_SJ_NEG])
     acc.deposit(
         0, 150, 950, observed_introns=[(400, 900)], align_strand=Strand.NEG, sj_strand=Strand.NEG
@@ -779,7 +780,7 @@ def test_a_spliced_sense_fragment_books_boundary_and_sj_by_genome_strand():
 
 
 @pytest.mark.parametrize("undefined", [Strand.NONE, Strand.AMBIGUOUS])
-def test_an_undefined_strand_is_rejected_not_silently_booked_as_minus(undefined):
+def test_an_undefined_strand_is_rejected_not_silently_counted_as_minus(undefined):
     """The channel is the genome strand, so a fragment without one has no channel. Written as "the plus column if POS
     else the minus column", every strand that is not POS (NONE and AMBIGUOUS too) would land in the minus column,
     crediting the fragment to the wrong strand. The rejection is counted on its own QC denominator instead. AMBIGUOUS is
@@ -790,7 +791,7 @@ def test_an_undefined_strand_is_rejected_not_silently_booked_as_minus(undefined)
     assert acc.deposit(0, 150, 300, align_strand=undefined) is DepositOutcome.STRAND_UNDEFINED
     t = acc.tally
     assert t.qc["dropped_strand_undefined"] == 1
-    assert int(t.region_contained_count.sum()) == 0, "must not be booked into either column"
+    assert int(t.region_contained_count.sum()) == 0, "must not be counted in either column"
     assert int(t.region_start_count.sum()) == 0, "a rejected fragment never reaches the invariant"
 
 
@@ -798,7 +799,7 @@ def test_an_undefined_strand_is_rejected_not_silently_booked_as_minus(undefined)
 #
 # A fragment whose splice was never sequenced but whose gap has one explanation still deposits: only the motif is
 # missing, and the path is not in doubt. When several candidate transcripts imply different intron sets, the implied set
-# fixes `L`, both quanta, the pool bin, the segment list and so the boundaries crossed. There is no partial answer: it
+# fixes `L`, both quanta, the pool bin, the segment list and so the boundaries crossed. There is no partial deposit: it
 # cannot deposit spliced (which sj is unknown) nor unspliced (its `L` involves the intron in doubt). Forcing a choice
 # would choose an `L` at random, so it deposits nothing and waits for the second pass, which has the fragment length and
 # the strand to discriminate with.
@@ -828,10 +829,11 @@ def test_two_surviving_hypotheses_deposit_on_nothing_and_are_buffered_whole():
         "boundary_spliced_count",
         "sj_count",
         "pool_lengths",
+        "intergenic_lengths",
     ):
         assert int(getattr(t, name).sum()) == 0, f"{name} must be untouched"
 
-    # Retained whole, with every hypothesis: the second pass cannot choose between answers it was not given.
+    # Retained whole, with every hypothesis: the second pass cannot choose between hypotheses it was not given.
     assert len(t.deferred) == 1
     held = t.deferred[0].placements[0]
     assert (held.ref, held.start, held.end) == (0, 150, 950)
@@ -985,10 +987,10 @@ def test_a_definite_but_wrong_sj_strand_misses():
 
 
 def test_both_genome_strands_land_in_the_one_length_moment_slot():
-    """``count`` keeps two genome-strand columns; the length moments keep one, because the strand a read aligned to says
-    nothing about whether the molecule was gDNA or RNA. So a plus and a minus fragment at the same object must both
-    reach the single slot. A collapse that kept only one strand's deposits would otherwise be caught only by C++ parity,
-    which a matching bug on both sides passes.
+    """``count`` keeps two genome-strand columns; the length moments keep one, because the strand a read aligned to
+    carries no information on whether the molecule was gDNA or RNA. So a plus and a minus fragment at the same object
+    must both reach the single slot. A collapse that kept only one strand's deposits would otherwise be caught only by
+    C++ parity, which a matching bug on both sides passes.
     """
     acc = _acc()
     acc.deposit(0, 220, 380, align_strand=Strand.POS)
@@ -1013,7 +1015,7 @@ def test_both_genome_strands_land_in_the_one_length_moment_slot():
 # the START region bank: the ledger
 # ---------------------------------------------------------------------------
 # START has opportunity ℓ for every fragment length (the walls are at template ends). A contained
-# fragment books its START in its own region.
+# fragment counts its START in its own region.
 
 
 def test_every_deposited_fragment_has_exactly_one_start():

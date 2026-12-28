@@ -89,7 +89,16 @@ def test_splice_out_row_handles_partial_and_all_neginf_and_empty_nodes():
 
     # Empty nodes -> flat zeros
     got_empty = R.splice_out_row(
-        -(grid**2), grid, 100.0, 100.0, 1.0, 1.0, 1.0, 1.0, 50.0, np.empty(0, np.float64)
+        -(grid**2),
+        grid,
+        100.0,
+        100.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        50.0,
+        np.empty(0, np.float64),
     )
     np.testing.assert_array_equal(got_empty, np.zeros_like(grid))
 
@@ -385,7 +394,7 @@ def test_blur_radius_and_broad_kernels_are_bounded_and_continuous():
 
 def test_a_level_crosses_into_a_vastly_denser_exon_without_inf_or_nan():
     """At a terminus boundary whose inside exon is 1e200 times denser than the boundary, no gDNA share on the grid brings
-    the one's level to the other's; the level still arrives as a finite lower limit, too wide to say anything."""
+    the one's level to the other's; the level still arrives as a finite lower limit, too wide to be informative."""
     lam = np.linspace(-8.0, 8.0, 65)
     # 3 slots: outside exon (0), TSS+ boundary (1), inside exon (2)
     left, right = np.array([-1, 0, 1], np.int64), np.array([1, 2, -1], np.int64)
@@ -463,16 +472,18 @@ def _valid_solve_blocks_kwargs(n: int = 5, K: int = 11):
         "policy": POLICY_SILENT,
         "rho_gdna": 0.0,
         "rho_rna": 0.0,
-        "split_live": False,
+        "split_kept": 0.0,
         "gdna": None,
         "background": None,
         "splices": None,
+        "splice_weight": 1.0,
         "out_fpos": np.full(n, 0.5, np.float64),
         "out_fneg": z1.copy(),
         "out_fg": np.full(n, 0.5, np.float64),
         "out_var": z1.copy(),
         "out_error": z1.copy(),
         "out_has_composition": b_false.copy(),
+        "out_counted": b_false.copy(),
         "atom": None,
         "out_atom": None,
         "diagnostics": None,
@@ -490,6 +501,7 @@ def test_solve_blocks_refuses_invalid_shapes_grids_neighbors_and_blocks():
         ("is_exon", np.ones(6, bool)),
         ("out_fg", np.ones(4, np.float64)),
         ("out_has_composition", np.zeros(4, bool)),
+        ("out_counted", np.zeros(4, bool)),
     ):
         kw = _valid_solve_blocks_kwargs()
         kw[key] = bad
@@ -608,7 +620,16 @@ def test_solver_accepts_adjacent_outputs_and_shared_inputs():
 
 @pytest.mark.parametrize(
     "field",
-    ["cnt", "flags", "out_has_composition", "lam_rows", "own_evidence", "gdna", "splices"],
+    [
+        "cnt",
+        "flags",
+        "out_has_composition",
+        "out_counted",
+        "lam_rows",
+        "own_evidence",
+        "gdna",
+        "splices",
+    ],
 )
 def test_sweep_refuses_overlapping_buffers_across_shapes_and_types(field):
     kw = _valid_solve_blocks_kwargs()
@@ -621,7 +642,7 @@ def test_sweep_refuses_overlapping_buffers_across_shapes_and_types(field):
         kw[field] = np.zeros((n, 2))
     if field == "flags":
         kw[field] = kw["out_fg"].view(np.uint16)[-n:]
-    elif field == "out_has_composition":
+    elif field in ("out_has_composition", "out_counted"):
         kw[field] = kw["out_fg"].view(bool)[-n:]
     elif field == "own_evidence":
         kw["diagnostics"][field] = kw["out_fg"].view(bool)[-n:]
@@ -724,7 +745,7 @@ def test_received_and_cube_diagnostics_are_bit_identical_across_thread_counts():
                 assert np.all(ln["profile"][absent] == 0.0)
                 assert np.all(ln["count"][absent] == 0.0)
                 assert np.all(ln["opportunity"][absent] == 0.0)
-                assert not np.any(ln["has_witness"][absent])
+                assert not np.any(ln["has_evidence"][absent])
                 assert np.all(np.isnan(ln["rna_count"][absent]))
                 assert np.all(np.isnan(ln["rna_count_var"][absent]))
 

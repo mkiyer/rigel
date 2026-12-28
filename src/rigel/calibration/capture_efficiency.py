@@ -1,102 +1,92 @@
 """Per-object capture efficiency, read from the gDNA around every object.
 
-gDNA is one physical template before capture, so an object's gDNA density after capture, over that of the uncaptured
-background, is its capture efficiency. An object is a region (its contained fragments) or a boundary (its crossing
-fragments).
+Hybrid capture enriches the fragments that hold a probe's target, RNA and genomic DNA (gDNA) alike. Before capture gDNA
+is one physical template, uniform along each reference sequence, so an object's gDNA density after capture, divided by
+that of the uncaptured background, is its capture efficiency. An object is a region of the annotation, exonic, intronic
+or intergenic (its contained fragments), or a boundary between two regions (its crossing fragments). Its gDNA count
+comes from the solve, the step of calibration that splits each object's unspliced fragments into gDNA and RNA.
 
 A probe acts on fragments, not on genes or exons, and Rigel does not know where the probes are. The only thing it may
 assume is reach: a fragment is captured by the target bases it holds, so two objects whose fragments can hold the same
-target base are captured alike as far as they do. The target is the annotated exon bases. An exon of 40 bases is read
-with the boundaries and exons one fragment length around it, because the fragments that hold it hold theirs. An exon a
-kilobase away in the same gene may be probed or not: how often two such exons are captured alike is learned from the
-library, and nothing else is assumed of them.
+target base are captured alike to the extent that they do. The target is the annotated exon bases. An exon of 40 bases
+is read with the boundaries and exons one fragment length around it, because the fragments that hold its bases hold
+theirs. An exon a kilobase away in the same gene may be probed or not: how often two such exons are captured alike is
+estimated from the library, and nothing else is assumed about them.
 
-1. **The background** is the gDNA of the intergenic regions, scattered as the solve's own law of them says
-   (:func:`~.gdna_density.background_law`). Every reference sequence is read against the rate of its own, for it may have
-   any number of copies, as the mitochondrial genome has (:func:`~.gdna_density.reference_rates`), or of its introns
-   where it has none. One with neither, a spike-in that is exon from end to end, says nothing of its uncaptured gDNA: it
-   reads 1 and teaches nothing.
-2. **The surroundings** of an object are the gDNA the other objects' fragments put on its own target bases: ``K``
+1. **The background** is the gDNA of the intergenic regions, with the scatter of the law that the solve fits to them
+   (:func:`~.gdna_density.background_law`). Every reference sequence is compared with the rate of its own intergenic
+   regions, or of its introns where it has none, because it may have any number of copies, as the mitochondrial genome
+   has (:func:`~.gdna_density.reference_rates`). A reference with neither, such as a spike-in that is exon from end to
+   end, carries no information on its uncaptured gDNA: its efficiency is given as 1, and nothing is estimated from it.
+2. **The surroundings** of an object are the gDNA that the other objects' fragments place on its own target bases: ``K``
    fragments where the background expects ``M0``, each counted once, by the chance that it holds one of those bases.
-3. **The places.** An object's efficiency is ``1 + c·T``: ``c`` the capture level of its place and ``T`` the share of a
-   bait its fragments can fill, ``E[min(target bases held, bait)] / bait``. Six numbers are learned from the library, as
-   those under which its objects' counts, each together with what surrounds it, are likeliest (:func:`_fit_places`): the
-   captured level, how widely it varies from place to place and how much of that an object has in common with what
-   surrounds it, the share of places captured, how often an object shares the capture of what surrounds it, and the bases
-   a bait holds.
-4. **The reading** is the median of what the surroundings and the object's own count leave: exactly 1 where being
-   captured is the less likely. An object with much gDNA reads itself, one with little reads its surroundings, and one
-   with neither reads the library. Of one captured by itself, as an exon covered in part or an intron that holds a probe
-   may be, only the captured places' mean level is known beside its own count: how alike they are says nothing of it. No
-   target base shows how often an intron holds a probe, so the chance that it does is the run setting for an object
+3. **Captured places.** An object's efficiency is ``1 + c·T``. ``c`` is the capture level of its place, that is of the
+   target around it. ``T`` is the share of a bait that its fragments can fill,
+   ``E[min(target bases held, bait)] / bait``, where the bait is the number of target bases that a fragment must hold to
+   be captured in full. Six numbers are estimated from the library by maximum likelihood (:func:`_fit_places`), from the
+   counts of its objects, each together with what surrounds it: the captured level, how widely it varies from place to
+   place and how much of that an object has in common with what surrounds it, the share of places captured, how often an
+   object shares the capture of what surrounds it, and the length of the bait.
+4. **The reading** of an object is the posterior median of its efficiency, given what surrounds it and its own count:
+   exactly 1 where being captured is the less likely. An object with much gDNA is read mainly from its own count, one
+   with little from what surrounds it, and one with neither from the library's six numbers. An object may also be
+   captured by itself, as an exon covered in part or an intron that holds a probe may be. How alike the library's
+   captured places are carries no information on such an object, so only their mean level is used beside its own count.
+   No target base shows how often an intron holds a probe, so the chance that it does is the run setting for an object
    leaving the background, ``calibration.intron_departure_prior``.
-5. **Exons decide together.** A loud exon hides its gDNA. The solve holds most exons to be uncaptured, so under much RNA
-   it books next to none, whatever lies there, and that count is its prior and not evidence. Each object that can hold a
-   target base therefore says for its own capture what its booked count says or, where they say more for it, what its
-   strands do: a small count speaks against capture only as far as the strands would have shown a captured place's gDNA.
-   Under much RNA they show little, for the share of RNA that lies on the wrong strand differs from place to place.
+5. **Whether an exon is captured is inferred jointly with the exons linked to it.** In a highly expressed exon the RNA
+   masks the gDNA. The solve presumes most exons to be uncaptured, so under much RNA it assigns almost no gDNA, whatever
+   lies there, and that count reflects its prior and is not evidence. The strands are: gDNA lies on both alike, and RNA
+   nearly all on its own. The evidence of each object that can hold a target base for its own capture is therefore that
+   of its assigned count or that of its strands, whichever supports capture more. A small count is evidence against
+   capture only as far as the strands would have shown a captured place's gDNA. Under much RNA they show little, because
+   the share of RNA that aligns to the wrong strand differs from place to place.
 
-   What an object cannot say its neighbours may (:func:`_decided_together`), along the RNA: the region of an exon is
-   linked with the boundary at each of its ends, and an end with the one that a splice joins it to, wherever RNA is seen
-   to cross. A fragment that crosses several boundaries is heard once, at each by the share that is that boundary's. A
-   probe captures fragments, so an exon and its end are captured alike as far as their fragments share bases: for sure
-   where the exon is shorter than a fragment, however it is cut. Beyond that, and across a splice, how often linked
-   objects are captured alike is learned for either kind of link: near always where the probes tile a transcript, near
-   never across the splices of a gene with one probe.
+   Where an object's own evidence is weak, that of its neighbours along the RNA may decide (:func:`_joint_chance`). The
+   region of an exon is linked with the boundary at each of its ends, and the two boundaries that a splice junction
+   joins are linked where spliced RNA is seen. A fragment that crosses several boundaries is counted once, at each by
+   the share that is that boundary's. A probe captures fragments, so an exon and its end are captured alike as far as
+   their fragments share bases: with certainty where the exon is shorter than a fragment, however the annotation cuts
+   it. Beyond that, and across a splice, how often linked objects are captured alike is estimated for either kind of
+   link: almost always where the probes tile a transcript, almost never across the splices of a gene with one probe.
 
-   How high a captured exon is read rests on its strands too, not on the count the solve booked. They are weighed against
-   the level that what surrounds it leads to expect, and what surrounds it is read by its own strands first, all of it
-   believed as far as they leave the gDNA there known. So loud exons, which hide their gDNA, say little of one another, and
-   quiet places say much: an exon in an amplified segment is expected to hold much gDNA, and one whose strands alone show an
-   excess is not.
-6. **Whether the library was captured.** Capture that raised the exons' gDNA raised their RNA alike, so the readings are
-   borne out as far as the exons' fragments lie where they are seen. The odds that capture has added one of those fragments
-   say how far a chance of capture is believed (:func:`_added_share`): where not even a sure one passes one half at these
-   odds, because capture has added a third of them or less, nothing is read. Where one does, every reading stands in full.
+   The level at which a captured exon is read rests on its strands too, not on the count that the solve assigned. They
+   are weighed against the level expected from what surrounds the exon, and what surrounds it is first read by its own
+   strands, all of it weighed by how well they determine the gDNA there. So highly expressed exons, whose RNA masks
+   their gDNA, carry little information on one another, and weakly expressed places carry much: an exon in an amplified
+   segment is expected to hold much gDNA, and one whose own strands alone show an excess is not.
+6. **The readings are not judged here.** They describe gDNA, each efficiency and the saturated level as read. Whether
+   they are capture at all, and how far RNA follows them, the boundaries of the exons and the library's own RNA show
+   (``capture_eff_length.fit_capture_response``). Every enrichment is then raised to the chance that they are, for it is
+   a factor and is shrunk towards 1 on the scale of its log. A reading is a measurement as far as a strand told the gDNA
+   under RNA from the RNA. Where a library keeps none, the gDNA that the solve assigns to an exon is its own guess, and
+   RNA that follows a reading taken from it shows little (``calibrate._SweepInputs.capture_weight``).
 
-   Certain RNA is asked, the spliced fragments, each at the better seen of the two boundaries it is spliced across, or half
-   at each where neither is. And the gDNA on what is read as captured is asked, as far as it is known. In most libraries that
-   is little beside the RNA. In one of gDNA alone it is all there is, and a few stray spliced fragments, which lie anywhere,
-   do not outvote it. The background on the other exons says nothing against it: every library has one, however few of its
-   exons a panel holds. What the solve books as unspliced RNA is not asked, for it may be gDNA, unless the annotation leaves
-   no RNA certain: where not two genes have a junction. Where one gene holds all of that, nothing is read.
+   The saturated level is the median efficiency of the RNA that capture is seen to have added. RNA is counted in
+   fragments, and one gene may hold most of a library's, so the gene with the most counts for no more than the next, and
+   none sets the level alone (:func:`_saturated_level`). A gene here is the exons that touch or a junction joins: where
+   one highly expressed RNA may lie, not where a probe acts, and no reading is shared across it.
+7. **The other strand's RNA** is not gDNA. Unannotated RNA may lie on the strand opposite a gene. The solve assigns it
+   to gDNA, and the exons that hold it look captured, with RNA of their own beside it. gDNA lies on both strands and
+   this RNA on one (:mod:`.other_strand`). How many of the exons that look captured hold it is fitted, and the evidence
+   of every object's strands allows for it: in the level at which the object is read, and in the evidence for its own
+   capture and for that of its neighbours.
 
-   What the solve books as gDNA may be RNA. In a library with next to no gDNA a few of a thousand RNA fragments are booked
-   so, on as many exons as hold them, and they look like capture. So an object answers by its strands and not by its
-   booking, and as far as they can tell a captured place from another. Few loud exons can, for their RNA hides the gDNA.
-   The share is therefore a survey's: the objects that are read as captured and the others are asked apart, and in either
-   group what cannot tell is taken to be as what can. An exon that genes of both strands reach never can: any
-   split of their RNA is as likely as another. Of the RNA on an object read as captured capture has added a part, and the
-   rest speaks against it: a level of 1.3 on every exon, as uneven alignment leaves, is no probe's work.
+**What a count is worth.** An object's gDNA count comes with the solve's standard error of its logarithm. A count
+``k`` at an error ``e`` weighs as ``1/(1/k + e²)`` fragments, whose counting error alone is as large. How high an object
+is captured, as what surrounds it is or by itself, rests on counts weighed so. Whether it is captured at all is decided
+on its assigned count in full, the one the EM's prior holds it to, and on the exons by their neighbours too. The six
+numbers are fitted to the counts in full as well. They describe a population, and the errors are not spread over it
+alike: an object without a fragment is known for certain to hold no gDNA, while one that holds some is known the less
+the more RNA lies on it. Weighed by its errors a population of places captured alike would look like one where some are
+and some are not. That holds as far as the strands measure the counts. For the rest they are weighed so all the same: there
+a count under RNA is no measurement, and with no gDNA at all a thousandth of the RNA, assigned to gDNA, would look like
+capture on every exon. So a count takes that part of its error's square in the fit which the strands do not keep of their
+information.
+An assigned count is a share of an object's fragments, and where it is not a whole number it stands for one of the two
+beside it, as often as their mean requires (``log_assigned`` in ``native/capture_places.h``).
 
-   Without strands, or with strands that tell less than half as well as they could
-   (:attr:`~.strand_balance.StrandBalance.weak`), no object can tell what is booked on it from RNA. Capture must be seen
-   there: the gDNA that the solve knows of around an object read as captured says yes, and all else says no.
-
-   RNA is counted in fragments, and one gene may hold most of a library's. So that none decides for all the others, the
-   loudest gene counts for no more than all the others together, in all that is asked (:func:`_heard`). What one gene
-   alone shows is not capture. In the saturated level, which is read off all of the RNA, the loudest gene counts as the
-   next loudest, so that none sets it alone (:func:`_saturated_level`). A gene here is the exons that touch or a junction
-   joins: where one loud RNA may lie, not where a probe acts, and no reading is shared across it.
-7. **The other strand's RNA** is not gDNA. RNA that the annotation does not know may lie on a gene's other strand. The solve
-   books it as gDNA, and the exons that hold it look captured, with RNA of their own beside it. gDNA lies on both strands
-   and this RNA on one (:mod:`.other_strand`). How many of the exons that look captured hold it is fitted, and the word of
-   every object's strands allows for it: in the level it is read at, in what it says for itself and to its neighbours,
-   and in whether the library was captured.
-
-An object's gDNA comes with a log error, the solve's own and what the strands' scatter adds
-(:meth:`~.strand_balance.StrandBalance.with_scatter`), and a count ``k`` at an error ``e`` weighs as the ``1/(1/k + e²)``
-fragments that leave the same one. How high an object is captured, as what surrounds it is or by itself, rests on counts
-weighed so. Whether it is captured at all is asked of the count it is booked with, the one the EM's prior holds it to,
-and on the exons of the neighbours too. The six numbers are asked of the counts as they are booked as well. They describe
-a population, and the errors are not spread over it alike: an object without a fragment is known for certain to hold no
-gDNA, while one that holds some is known the less the more RNA lies on it. Weighed by its errors a population of places
-captured alike would look like one where some are and some are not. In a library without strands they are weighed so all the
-same: there a count under RNA is the solve's guess, and with no gDNA at all a thousandth of the RNA, booked as gDNA, would
-look like capture on every exon. A booked count is a share of an object's fragments, and where it is no whole number it is
-one of the two beside it, as often as their mean asks (``log_booked`` in ``native/capture_places.h``).
-
-Layer 5. Gate: ``tests/calibration/test_capture_efficiency.py``; for what the exons decide together,
+Layer 5. Gate: ``tests/calibration/test_capture_efficiency.py``; for the joint inference over linked exons,
 ``tests/calibration/test_exons_decide_together.py``.
 """
 
@@ -138,7 +128,7 @@ _RESOLVED = -math.log(_EPS)
 
 @dataclass(frozen=True, slots=True)
 class CapturedPlaces:
-    """What the library's gDNA says of its captured places: six numbers, and the steps their fit took."""
+    """The library's captured places as its gDNA shows them: six numbers, and the steps their fit took."""
 
     #: The captured level over the background at a full bait, its relative variance from place to place, and the part of
     #: that variance an object has in common with what surrounds it.
@@ -165,11 +155,8 @@ class CaptureReading:
     resolved_region: np.ndarray
     #: The saturated level: the median efficiency of the RNA that capture is seen to have added (``>= 1``; 1 when flat).
     saturation: float
-    #: 1 where capture is read, and 0 where none is.
+    #: 1 where a capture is read, and 0 where none is: the level and every efficiency are then 1.
     weight: float
-    #: The share that capture has added, in ``[0, 1]``, of the exons' spliced RNA and of the gDNA on those read as captured, by
-    #: those that can tell, no gene counted for more than all the others together; 0 where nothing is asked.
-    added_share: float
     #: The library's uncaptured gDNA rate, in fragments per unit opportunity, and its relative variance (0 and 0 when
     #: nothing was fitted).
     background_rate: float
@@ -190,8 +177,8 @@ def effective_counts(
 
     A genuinely empty observation (``obs == 0`` and ``count == 0``) with exposure above ``opportunity_floor``
     measures zero regardless of ``error``. A positive observation (``obs > 0``, finite) requires a finite
-    non-negative ``error`` and a count no larger than itself: calibration books a share of what it observed. Any
-    invalid, inconsistent, non-finite, negative, or sub-floor entry maps to ``(0, 0)``.
+    non-negative ``error`` and a count no larger than itself: calibration assigns to gDNA a share of what it observed.
+    Any invalid, inconsistent, non-finite, negative, or sub-floor entry maps to ``(0, 0)``.
     """
     opp_floor = float(CONSTANTS.calibration.opportunity_floor)
     k = np.asarray(count, dtype=np.float64)
@@ -224,7 +211,7 @@ def _climb(loss, x: np.ndarray, bounds: list[tuple[float, float]]) -> OptimizeRe
             ),
         )
         steps += fit.nit
-        # the value at the point itself: where its search along a line fails, the routine states that of another point
+        # the value at the point itself: where its search along a line fails, the routine returns that of another point
         fit.fun = loss(fit.x)[0]
         # written so that a likelihood that is no number ends the climbs too
         if free and not best - fit.fun > c.capture_fit_tolerance * max(fit.fun, 1.0):
@@ -245,25 +232,25 @@ def _fit_places(
     k: np.ndarray,
     mean: np.ndarray,
     w: np.ndarray,
-    booked: bool,
+    in_full: float,
 ) -> OptimizeResult | None:
-    """The six numbers under which the objects' counts, each together with what surrounds it, are likeliest, each count as
-    well as the solve knows it or, ``booked``, in full; ``None`` where no object that can hold a target base holds more gDNA
-    than the background expects of it.
+    """The six numbers under which the objects' counts, each together with what surrounds it, are likeliest. Each count
+    is weighed by the solve's error, or taken in full as it was assigned as far as ``in_full``, from 0 to 1. ``None``
+    where no object that can hold a target base holds more gDNA than the background expects of it.
 
     The likelihood can have several peaks, for the same excess can be a few places captured much or many captured a
-    little. How large it is the counts say by themselves. So the fit looks along levels an octave apart, from the most
-    any object holds down to where all places but one would be captured, each at the odds of a captured place that give
-    it nearly all of the excess where it is high, and climbs from every peak among them. The highest end stands. It can
-    still miss a higher one: on 4 of 423 saved libraries it ends more than one unit of log likelihood short, 2.5 at the
-    worst. At the start a bait is one base, where any base of the target catches a fragment whole. Where exons are longer
-    than a fragment a longer bait at a higher level describes the same efficiencies; where they are shorter it does not,
-    and the climbs find it.
+    little. The size of the excess follows from the counts alone. So the fit evaluates levels a factor of two apart,
+    from the most any object holds down to where all places but one would be captured, each at the odds of a captured
+    place that give it nearly all of the excess where it is high, and climbs from every peak among them. The highest end
+    stands. It can still miss a higher one: on 4 of 423 saved libraries it ends more than one unit of log likelihood
+    short, 2.5 at the worst. At the start a bait is one base, where any base of the target catches a fragment whole.
+    Where exons are longer than a fragment a longer bait at a higher level describes the same efficiencies; where they
+    are shorter it does not, and the climbs find it.
 
     A level's relative variance is at most 1, the widest a Gamma can be without piling up at zero: beyond it "captured"
     would describe the uncaptured. The share of places and the agreement stay one object short of 0 and 1: less than one
-    of the library's objects cannot be told from none. Nearer the end the first object that differs is all but ruled out,
-    its likelihood is a cliff, and the climb would stop at the foot of it."""
+    of the library's objects cannot be distinguished from none. Nearer the end the first object that differs is all but
+    ruled out, the likelihood falls off steeply, and the climb would stop at the foot of that fall."""
     on = (places.target_share(1.0)[0] > 0.0) & (mean > 0.0)
     k, mean, w = k[on], mean[on], w[on]
     excess = float((w * np.maximum(k - mean, 0.0)).sum())
@@ -281,10 +268,10 @@ def _fit_places(
         (base, 1.0),
     ]
 
-    # the climbs ask again for the points that they begin and end at
+    # the climbs evaluate the points that they begin and end at more than once
     @functools.cache
     def at(theta: bytes) -> tuple[float, np.ndarray]:
-        return evidence.loglik(np.frombuffer(theta), booked)
+        return evidence.loglik(np.frombuffer(theta), in_full)
 
     def loss(theta: np.ndarray) -> tuple[float, np.ndarray]:
         value, gradient = at(np.asarray(theta, np.float64).tobytes())
@@ -294,7 +281,7 @@ def _fit_places(
     levels = most * 0.5 ** np.arange(math.ceil(math.log2(most * n / size)) + 1)
     line = [[math.log(c), 1.0, 0.5, 0.5, -math.log1p(c / size), base] for c in levels]
     line = np.clip(line, *np.array(bounds).T)
-    value = np.r_[-math.inf, [evidence.value(x, booked) / n for x in line], -math.inf]
+    value = np.r_[-math.inf, [evidence.value(x, in_full) / n for x in line], -math.inf]
     peaks = line[(value[1:-1] > value[:-2]) & (value[1:-1] >= value[2:])]
     ends = [_climb(loss, x, bounds) for x in peaks]
     highest = min(ends, key=lambda fit: fit.fun)
@@ -342,20 +329,15 @@ def _raised_median(p: np.ndarray, shape: np.ndarray, rate: np.ndarray) -> np.nda
 
 
 def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float | None:
-    """Lower weighted median (50% breakdown point, 0 parameters); ``None`` if no positive weight."""
+    """Lower weighted median (50% breakdown point, 0 parameters); ``None`` if no positive weight. Where half of the weight
+    ends exactly at a value it is that value, however the sums were rounded."""
     m = np.isfinite(values) & np.isfinite(weights) & (weights > 0.0)
     if not np.any(m):
         return None
     order = np.argsort(values[m])
     held = np.cumsum(weights[m][order])
-    return float(values[m][order[np.searchsorted(held, 0.5 * held[-1])]])
-
-
-def _heard(fragments: np.ndarray, gene: np.ndarray) -> float:
-    """The sum of the ``fragments``, the loudest ``gene``'s at no more than all the others' together."""
-    held = np.sort(np.bincount(gene, fragments))
-    others = float(held[:-1].sum())
-    return others + min(float(held[-1]), others)
+    half = 0.5 * held[-1] * (1.0 - held.size * _EPS)
+    return float(values[m][order[np.searchsorted(held, half)]])
 
 
 def _genes(exon: np.ndarray, lo: np.ndarray, hi: np.ndarray, junctions) -> np.ndarray:
@@ -369,29 +351,9 @@ def _genes(exon: np.ndarray, lo: np.ndarray, hi: np.ndarray, junctions) -> np.nd
     return np.concatenate([gene, np.where(exon[lo], gene[lo], gene[hi])])
 
 
-def _added_share(
-    asked: np.ndarray, added: np.ndarray, yes: np.ndarray, no: np.ndarray, gene: np.ndarray
-) -> float:
-    """The share of the fragments ``asked`` that capture has added.
-
-    An object says ``yes``, it is captured, or ``no``, as far as its fragments can tell, and those asked on it are heard so
-    far. Most cannot tell, for a loud exon hides its gDNA. So the objects that are read as captured and the others are asked
-    apart, and in either group what cannot tell is taken to be captured as often as what can. Capture has ``added`` that
-    part of the fragments on an object where it is read, and all of them elsewhere. One fragment says yes and one says no
-    before any is asked, in either group and of the whole."""
-    captured = others = 1.0
-    for group, part in ((added > 0.0, added), (added == 0.0, 1.0)):
-        of_group = asked * group
-        borne_out, against = (1.0 + _heard(of_group * said, gene) for said in (yes, no))
-        held = borne_out / (borne_out + against) * _heard(of_group * part, gene)
-        captured += held
-        others += _heard(of_group, gene) - held
-    return captured / (captured + others)
-
-
 def _saturated_level(efficiency: np.ndarray, added: np.ndarray, gene: np.ndarray) -> float | None:
-    """The median efficiency of the RNA that capture is seen to have ``added``, the loudest gene's counted as the next
-    loudest's; ``None`` where fewer than two genes show any."""
+    """The median efficiency of the RNA that capture is seen to have ``added``, where the gene with the most of it
+    counts for no more than the gene with the second most; ``None`` where fewer than two genes show any."""
     held = np.bincount(gene, added, minlength=2)
     second, first = np.sort(held)[-2:]
     if not second > 0.0:
@@ -402,7 +364,7 @@ def _saturated_level(efficiency: np.ndarray, added: np.ndarray, gene: np.ndarray
 
 
 def _agreement(
-    says: np.ndarray,
+    log_odds: np.ndarray,
     share: float,
     first: np.ndarray,
     second: np.ndarray,
@@ -410,43 +372,51 @@ def _agreement(
     n_threads: int = 1,
 ) -> float:
     """How often two linked objects are captured alike where their fragments share no base: the likeliest share of such
-    links whose ends are one draw at the ``share`` of places captured, and not two, by what each end ``says`` for itself,
-    with one link sure to be and one sure not to be counted besides (Laplace's rule). At the chance ``touch`` that a
-    link's fragments do share a base its ends are one draw."""
-    yes, no = math.log(share), math.log1p(-share)
-    a, b = says[first], says[second]
-    one = np.logaddexp(yes + a + b, no)
-    two = np.logaddexp(yes + a, no) + np.logaddexp(yes + b, no)
+    links whose ends are one draw at the ``share`` of places captured, and not two, given the evidence of each end's own
+    fragments, ``log_odds``. One link certain to be one draw and one certain not to be are counted besides (Laplace's
+    rule). At the chance ``touch`` that a link's fragments do share a base its ends are one draw."""
+    for_capture, against_capture = math.log(share), math.log1p(-share)
+    a, b = log_odds[first], log_odds[second]
+    one = np.logaddexp(for_capture + a + b, against_capture)
+    two = np.logaddexp(for_capture + a, against_capture) + np.logaddexp(
+        for_capture + b, against_capture
+    )
     with np.errstate(divide="ignore"):
         otherwise = np.logaddexp(np.log(touch) + one, np.log1p(-np.asarray(touch)) + two)
     return likeliest_share(one - otherwise, np.ones(a.size), n_threads)
 
 
-def _decided_together(
-    says: np.ndarray,
+def _joint_chance(
+    log_odds: np.ndarray,
     share: float,
     exon: np.ndarray,
     lo: np.ndarray,
     hi: np.ndarray,
     junctions: tuple[np.ndarray, np.ndarray],
     spliced: np.ndarray,
+    skipped: np.ndarray,
     touching: np.ndarray,
     n_threads: int = 1,
 ) -> np.ndarray:
-    """The chance that each object is captured, given what every one of them ``says`` for itself, in nats.
+    """The chance that each object is captured, inferred jointly from the evidence of every one's own fragments.
+    ``log_odds`` is that evidence, in nats: how much likelier an object's fragments are if it is captured than if it is
+    not.
 
     The links follow the RNA: an exon's region with the boundary at each of its ends, and the two ends that a splice
     joins, which ``junctions`` names. An exon and its end are captured alike at the chance, ``touching``, that their
-    fragments share a base. Beyond that linked objects are as often as this library's are, and else each by itself, at
-    the ``share`` of places captured. The links within the exons come first and then the splices, the more RNA the
-    earlier. One that would close a loop is left out, so that no word comes back to the object that spoke it."""
+    fragments share a base. Beyond that linked objects are captured alike as often as this library's are
+    (:func:`_agreement`), and otherwise each by itself, at the ``share`` of places captured. The links within the exons
+    come first and then the splices, the more RNA the earlier, and of those with as much the one that has ``skipped``
+    the fewer bases, so that the end from which the genome is read does not decide (it does where both are equal). One
+    that would close a loop is left out, so that no evidence comes back to the object it came from."""
     cut = exon.size + np.arange(lo.size)
     ends = np.r_[lo[exon[lo]], cut[exon[hi]]], np.r_[cut[exon[lo]], hi[exon[hi]]]
-    crossed = np.argsort(-spliced, kind="stable")[: np.count_nonzero(spliced > 0.0)]
+    crossed = np.lexsort((skipped, -spliced))
+    crossed = crossed[: np.count_nonzero(spliced > 0.0)]
     splices = np.asarray(junctions[0])[crossed], np.asarray(junctions[1])[crossed]
     touch = np.r_[touching[lo[exon[lo]]], touching[hi[exon[hi]]]]
-    apart = _agreement(says, share, *ends, touch, n_threads)
-    across = _agreement(says, share, *splices, 0.0, n_threads)
+    apart = _agreement(log_odds, share, *ends, touch, n_threads)
+    across = _agreement(log_odds, share, *splices, 0.0, n_threads)
     logger.info(
         "calibration: an exon and an end that its fragments do not reach are captured alike in %.4f of %d cases, the two "
         "ends of a splice in %.4f of %d",
@@ -457,7 +427,7 @@ def _decided_together(
     )
     first, second = (np.concatenate(links).astype(np.int64) for links in zip(ends, splices))
     agree = np.r_[touch + (1.0 - touch) * apart, np.full(splices[0].size, across)]
-    return chance_together(says, share, first, second, agree, n_threads)
+    return chance_together(log_odds, share, first, second, agree, n_threads)
 
 
 def _axis(values, name: str, expected: int, *, dtype=np.float64) -> np.ndarray:
@@ -491,24 +461,28 @@ def fit_capture_reading(
     rna_junction: np.ndarray,
     junctions: tuple[np.ndarray, np.ndarray],
     background: BackgroundLaw,
+    strands_kept: float = 1.0,
     n_threads: int = 1,
 ) -> CaptureReading:
     """Read every region's and boundary's capture efficiency from the library's own gDNA.
 
-    ``count_*`` is each object's gDNA as calibration booked it, ``eff_*`` its gDNA opportunity, ``obs_*`` its unspliced
-    fragments and ``error_*`` the standard error of its gDNA share's log. ``strands`` is every object's, regions then
-    boundaries: its unspliced fragments on the genome's plus and minus columns and whether its annotation admits RNA on
-    either strand (:func:`~.other_strand.other_strand_evidence`); then the library's RNA sense fraction and the standard
-    deviation of one place's own about it. ``ref_id``, ``start`` and ``end`` place the regions, which tile their
-    references, and ``gdna_fl_pmf`` is the gDNA fragment length law: together they say which objects' fragments can hold
-    the same target base. ``boundary_conserved_share`` is each boundary's conserved crossing opportunity, its two sides
-    summed: a boundary's count weighs at that share of its crossing opportunity, so a fragment several objects count is
-    one fragment. ``rna_*`` are the library's RNA fragments that fit one place, each once: those a region holds whole,
-    those that cross a boundary and those spliced at a junction, which joins the regions ``junctions`` names, its
-    source's and its destination's. ``background`` is the uncaptured gDNA's law, as the intergenic regions were fitted;
-    a genome with no intergenic sequence to read one from is read on its introns. ``n_threads`` is the thread budget (0:
-    every core); it sets no bit.
-    """
+    ``count_*`` is each object's gDNA as calibration assigned it, ``eff_*`` its gDNA opportunity, ``obs_*`` its
+    unspliced fragments and ``error_*`` the standard error of its gDNA share's log. ``strands`` is every object's,
+    regions then boundaries: its unspliced fragments on the genome's plus and minus columns and whether its annotation
+    admits RNA on either strand (:func:`~.other_strand.other_strand_evidence`); then the library's RNA sense fraction
+    and how uncertain it is at one place, as a standard deviation: its scatter from place to place with its own error.
+    ``strands_kept`` is the part of its information that a fragment's strand keeps
+    (:attr:`~.strand_balance.StrandBalance.information`): so far a count is read by its strands, and for the rest as the
+    solve assigned it.
+    ``ref_id``, ``start`` and ``end`` place the regions, which tile their references, and ``gdna_fl_pmf`` is the gDNA
+    fragment length law: together they determine which objects' fragments can hold the same target base.
+    ``boundary_conserved_share`` is each boundary's conserved crossing opportunity, its two sides summed: a boundary's
+    count weighs at that share of its crossing opportunity, so a fragment that several objects hold is counted as one.
+    ``rna_*`` are the library's RNA fragments that fit one place, each once: those a region holds whole, those that
+    cross a boundary and those spliced at a junction, which joins the regions ``junctions`` names, its source's and its
+    destination's. ``background`` is the uncaptured gDNA's law, as the intergenic regions were fitted; a genome with no
+    intergenic sequence to read one from is read on its introns.
+    ``n_threads`` is the thread budget (0: every core); the result is bit-identical at every count."""
     sig = np.asarray(signature, dtype=np.uint8)
     if sig.ndim != 1:
         raise ValueError(f"fit_capture_reading: signature must be 1-D; got shape {sig.shape}.")
@@ -559,7 +533,6 @@ def fit_capture_reading(
             resolved_region=resolved[:n_r],
             saturation=1.0,
             weight=0.0,
-            added_share=0.0,
             background_rate=rate,
             background_spread=spread,
             places=captured,
@@ -597,11 +570,11 @@ def fit_capture_reading(
             unread.size,
         )
 
-    total, other, lost = strand_columns(*columns, float(kappa))
+    total, other, channel_error = strand_columns(*columns, float(kappa))
     evidence = PlaceEvidence(places, k, mean, error, w, spread, background.departure)
-    # without strands a count under RNA is the solve's guess, and only its error says so
-    stranded = bool((lost >= 0.0).any())
-    fit = _fit_places(places, evidence, k, mean, w, stranded)
+    # as far as the strands do not measure it, a count under RNA is no measurement, and only its error shows that
+    kept = float(strands_kept) if (channel_error >= 0.0).any() else 0.0
+    fit = _fit_places(places, evidence, k, mean, w, kept)
     if fit is None:
         return flat("no target holds more gDNA than the uncaptured background", rate, spread)
     captured = CapturedPlaces(
@@ -613,85 +586,83 @@ def fit_capture_reading(
         bait=float(fit.x[5]) * places.longest_fragment,
         n_steps=int(fit.nit),
     )
-    # how high an object is captured, and which way, rests on what the solve knows of the counts
+    # how high an object is captured, and in which of the two ways, rests on the counts weighed by their errors
     known, shape, scale = evidence.posterior(fit.x)
     found = known.sum(axis=0)
     exonic = np.concatenate([exon, exon[lo] | exon[hi]]) & (mean > 0.0)
     at = np.flatnonzero(exonic)
-    # the share of the RNA on an exon's object that capture is read to have added, and how far gDNA shows there at all: the
-    # chance that a count of the mean known there is not zero
+    # the share of the RNA on an exon's object that capture is read to have added, and how far gDNA shows there at all:
+    # the chance that a count of the mean known there is not zero
     raised = np.zeros(k.size)
     raised[at] = 1.0 - 1.0 / _median_efficiency(known, shape, scale, threads)[at]
     shows = -np.expm1(-evidence.known_count())
-    # what each object says for its own capture, by its count or its strands and by its strands alone. The strands allow for
-    # the other strand's RNA, which as many of the exons that look captured hold as those exons show
+    # each object's evidence for its own capture, by its count or its strands and by its strands alone. The strands allow
+    # for the other strand's RNA, at the share of the exons that look captured which is fitted to hold it
     others = other_strand_share(
         other_strand_evidence(*columns, float(kappa), threads),
         np.where(exonic, found * shows, 0.0),
         threads,
     )
-    told = fit.x, total, other, lost, float(strand_scatter), others
-    says, strands_say, strands_leave, slip = evidence.own_evidence(*told)
-    # what speaks for the library's capture and against it
+    given = fit.x, total, other, channel_error, float(strand_scatter), others
+    log_odds, _, strand_gdna, strand_gdna_error = evidence.own_evidence(*given)
+    # the RNA that is certain, each spliced fragment divided between the two boundaries it is spliced across in proportion
+    # to what capture is seen to have added there
     cut = n_r + region_right_boundary(rid)
     source, target = cut[junctions[0]], cut[np.asarray(junctions[1]) - 1]
     seen = raised * shows
-    here = 0.5 + 0.5 * np.sign(seen[source] - seen[target])
+    both = seen[source] + seen[target]
+    here = np.divide(seen[source], both, out=np.full(both.size, 0.5), where=both > 0.0)
     certain = np.bincount(source, spliced * here, minlength=k.size) + np.bincount(
         target, spliced * (1.0 - here), minlength=k.size
     )
-    label = _genes(exon, lo, hi, junctions)
-    gene = label[at]
-    if stranded:
-        # the difference between an object's two chances at even odds. Where RNA of both strands may lie any split of it is as
-        # likely as another, so the strands say nothing
-        word = np.where(lost[at] >= 0.0, np.tanh(0.5 * strands_say[at]), 0.0)
-        yes, no = np.maximum(word, 0.0), np.maximum(-word, 0.0)
-    else:
-        yes = np.where(raised > 0.0, shows, 0.0)[at]
-        no = 1.0 - yes
-    # the certain RNA, or what the solve books as RNA, where no two genes of the annotation have a junction to show any
-    spliceable = np.unique(label[np.asarray(junctions[0])]).size > 1
-    asked = certain[at] if spliceable else rna[at]
-    if not spliceable and asked.any() and not _heard(asked, gene) > 0.0:
-        return flat("one gene holds all of the RNA", rate, spread, captured)
-    # and the gDNA of what is read as captured, each fragment once, as far as it is known
-    asked = asked + np.where(raised > 0.0, w * k / (1.0 + k * error**2), 0.0)[at]
-    added_share = _added_share(asked, raised[at], yes, no, gene)
-    # not even a sure chance of capture would pass one half at these odds
-    if not added_share / (1.0 - added_share) > 0.5:
-        return flat("the exons that can tell speak against capture", rate, spread, captured)
+    gene = _genes(exon, lo, hi, junctions)[at]
 
-    # whether an object is captured is asked of the count it is booked with, and on the exons of the neighbours too. A
-    # fragment that crosses several boundaries is heard once, as in the fit
-    by_count = evidence.booked_chance(fit.x)
+    # whether an object is captured is decided on the count assigned to it in full, and on the exons by their neighbours
+    # too. A fragment that crosses several boundaries is counted once, as in the fit
+    by_count = evidence.assigned_chance(fit.x)
     alone = _median_efficiency(by_count, shape, scale, threads)[at]
     level = _saturated_level(alone, (rna + certain)[at] * seen[at], gene)
-    links = exon, lo, hi, (source, target), spliced, places.touching()
-    # what lies around an object is then read by its strands as well, each believed as far as they leave its gDNA known
-    by_strands = exonic & (lost >= 0.0)
+    skipped = np.asarray(start)[junctions[1]] - np.asarray(end)[junctions[0]]
+    links = exon, lo, hi, (source, target), spliced, skipped, places.touching()
+    # what lies around an object is then read by its strands as well, as far as they go, each count weighed by the error
+    # that they leave
+    by_strands = exonic & (channel_error >= 0.0)
     if by_strands.any():
-        k, error = np.where(by_strands, strands_leave, k), np.where(by_strands, slip, error)
+        read = kept * strand_gdna + (1.0 - kept) * k
+        # the part of the count that the strands give, and 1 exactly where they give all of it
+        part = np.divide(kept * strand_gdna, read, out=np.full(k.size, kept), where=read > 0.0)
+        slip = part * strand_gdna_error + (1.0 - part) * error
+        k, error = np.where(by_strands, read, k), np.where(by_strands, slip, error)
         evidence = PlaceEvidence(places, k, mean, error, w, spread, background.departure)
-    own_way, own_shape, own_rate = evidence.posterior_by_strands(*told)
+    own_way, own_shape, own_rate = evidence.posterior_by_strands(*given)
     del evidence, places  # they hold more room than all that follows needs
-    chance = _decided_together(w * says, captured.share, *links, threads)
-    # an object whose strands tell gDNA from RNA is read by them, and so is one that only the others show to be captured
+    chance = _joint_chance(w * log_odds, captured.share, *links, threads)
     way = known / np.maximum(found, _TINY)
-    only = at[(alone == 1.0) | by_strands[at]]
-    for read, own in ((way, own_way), (shape, own_shape), (scale, own_rate)):
-        read[:, only] = own[:, only]
-    chance = np.where(exonic, way * chance, by_count)
-    efficiency = _median_efficiency(chance, shape, scale, threads)
+
+    def read_by_strands(which: np.ndarray) -> np.ndarray:
+        """Every object's efficiency where those of ``which`` are read by their strands and the rest by their counts."""
+        ways, *gamma = (
+            np.where(which, own, x)
+            for own, x in zip((own_way, own_shape, own_rate), (way, shape, scale))
+        )
+        return _median_efficiency(np.where(exonic, ways * chance, by_count), *gamma, threads)
+
+    # an object that only its neighbours show to be captured is read by its strands, and so is one whose strands
+    # distinguish gDNA from RNA, as far as they do
+    only_beside = np.zeros(k.size, bool)
+    only_beside[at] = alone == 1.0
+    efficiency = read_by_strands(only_beside)
+    if kept > 0.0:
+        efficiency = read_by_strands(only_beside | by_strands) ** kept * efficiency ** (1.0 - kept)
     if not (efficiency > 1.0).any():
         return flat("no object is likelier captured than not", rate, spread, captured)
+    level = level if level is not None and level > 1.0 else 1.0 + captured.level
     return CaptureReading(
         efficiency_region=efficiency[:n_r],
         efficiency_boundary=efficiency[n_r:],
         resolved_region=resolved[:n_r],
-        saturation=level if level is not None and level > 1.0 else 1.0 + captured.level,
+        saturation=level,
         weight=1.0,
-        added_share=added_share,
         background_rate=rate,
         background_spread=spread,
         places=captured,

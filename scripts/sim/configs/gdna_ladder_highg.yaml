@@ -6,9 +6,9 @@
 # nascent block as `gdna_ladder.yaml`, with only the gDNA rates changed. Stranded and not, captured and not.
 #
 # What it exercises: where nine fragments in ten or more are gDNA, a small part of them called RNA outnumbers the RNA
-# there is. A capture reader is then asked by RNA that is mostly not RNA, most exons hold no spliced fragment to vouch for
-# any, and in a library without strands only the splices that are missing speak against RNA. The ladder's `g98` row alone
-# does not show where between 50 and 100 % a mechanism fails.
+# there is. The RNA a capture reader is then given is mostly not RNA, most exons hold no spliced fragment to certify
+# any, and in a library without strands only the absence of spliced fragments is evidence against RNA. The ladder's `g98`
+# row alone does not show where between 50 and 100 % a mechanism fails.
 #
 #     label   g90        g95        g99        g100
 #     rate    9          19         99         1000000    (f_gdna = rate / (1 + rate))

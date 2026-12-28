@@ -66,8 +66,8 @@ def test_transcript_read_gtf_respects_parse_mode(tmp_path: Path):
     ids=["quoted", "unquoted"],
 )
 def test_the_last_attribute_needs_no_trailing_semicolon(attrs):
-    """GTF asks for a `;` after every attribute and many files omit the last one, so the final attribute (here the
-    transcript id) is read without it rather than dropped in silence."""
+    """GTF requires a `;` after every attribute and many files omit the last one, so the final attribute (here the
+    transcript id) is read without it rather than silently dropped."""
     r = GTFRecord.from_str(f"chr1\ttest\texon\t100\t200\t.\t+\t.\t{attrs}")
     assert r.attrs["gene_id"] == "G1"
     assert r.attrs["transcript_id"] == "T1"
@@ -216,8 +216,8 @@ def test_a_transcript_off_the_fasta_follows_the_parse_mode(tmp_path: Path, stray
 def test_a_transcript_with_no_strand_follows_the_parse_mode(tmp_path: Path, caplog, strand):
     """Only a `+` or `-` transcript can be quantified: the scorer reads a stranded fragment against its transcript's
     strand, and calibration's partition holds only stranded transcripts, so a strandless one's exons would be read as
-    intergenic and its RNA booked as gDNA. Strict refuses it and names the option that drops it (StringTie writes `.`
-    for a transcript it cannot strand); warn-and-skip drops it with a warning, and a strand GTF has no word for, like
+    intergenic and its RNA counted as gDNA. Strict refuses it and names the option that drops it (StringTie writes `.`
+    for a transcript it cannot strand); warn-and-skip drops it with a warning, and a strand GTF does not define, like
     `x`, is skipped the same way rather than stopping the run."""
     path = _write(
         tmp_path,
@@ -301,7 +301,7 @@ def test_rigel_index_holds_no_gene_without_a_gene_id(tmp_path: Path):
 def test_strict_parsing_refuses_a_gene_on_two_references(tmp_path: Path):
     """A gene's row takes one reference and strand and spans its transcripts' extremes, so a `gene_id` with
     transcripts on two references would be one gene on one reference spanning coordinates of both. The annotation
-    does not say which copy is the gene's own, so strict parsing refuses it by name."""
+    does not state which copy is the gene's own, so strict parsing refuses it by name."""
     from rigel.index import TranscriptIndex
 
     fasta = _fasta(tmp_path, 1000, refs=("chr1", "chr2"))

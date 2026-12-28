@@ -28,8 +28,8 @@ from rigel.splice import SpliceType, census_field
 GENOME = 70_000
 
 #: Two contigs, and the second matters: ``g7``, the disagreeing-isoform gene and the only one that defers by structure,
-#: lives on chr2, so the deferred bank must hold a record stamped ``ref = 1``. A single-contig fixture cannot tell a
-#: correct reference stamp from a constant, and the second pass replays each held record onto its reference's coordinate
+#: lives on chr2, so the deferred bank must hold a record stamped ``ref = 1``. A single-contig fixture cannot distinguish
+#: a correct reference stamp from a constant, and the second pass replays each held record onto its reference's coordinate
 #: axis.
 #:
 #: g6/t_mixed: three exons, so a fragment can carry an observed splice and a gap intron.
@@ -50,7 +50,7 @@ GTF = (
     'chr2\ttest\texon\t66701\t67000\t.\t+\t.\tgene_id "g7"; transcript_id "t_two_b";\n'
 )
 
-#: Which reference each gene sits on, so the gates can say which coordinate axis a record replays onto.
+#: Which reference each gene sits on, so the gates can state which coordinate axis a record replays onto.
 REF_CHR1, REF_CHR2 = 0, 1
 
 # ── the four fragments, and the L each one must produce ────────────────────────────────────────────
@@ -194,7 +194,7 @@ def test_u3_an_unspliced_pair_keeps_both_readings_of_its_gap(payload):
 
 
 def test_u5_a_mixed_fragment_with_disagreeing_candidates_is_deferred_and_held(payload):
-    """``ambig`` carries an observed splice and a disputed mate gap: ``t_two_a`` puts [66600,66800) in it and
+    """``ambig`` carries an observed splice and an ambiguous mate gap: ``t_two_a`` puts [66600,66800) in it and
     ``t_two_b`` puts [66600,66700), a 100 bp difference in ``L`` for one molecule. Picking either would pick a fragment
     length at random, so the fragment is held in full with both paths for the second pass to score against a
     fragment-length distribution the first pass did not have.
@@ -206,7 +206,7 @@ def test_u5_a_mixed_fragment_with_disagreeing_candidates_is_deferred_and_held(pa
     ]
     hypotheses = _hypotheses_of(payload, record)
     assert [introns for introns, _ in hypotheses] == [[(66_600, 66_800)], [(66_600, 66_700)]], (
-        "both isoforms' implied intron sets must be held — the second pass cannot choose between answers "
+        "both isoforms' implied intron sets must be held — the second pass cannot choose between hypotheses "
         "it was not given"
     )
     assert [length for _, length in hypotheses] == [500, 600], (

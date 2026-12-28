@@ -51,13 +51,13 @@ def check_diagnostic_size(n_slots: int, n_grid: int) -> None:
 class SweepDiagnostics:
     """What one sweep's kernel saw, filled by ``sweep.solve_chain``.
 
-    Per slot (``(n,)`` unless stated): ``own_evidence``, whether the slot speaks for its own composition (its strands,
-    where it admits one of them, or an intron's abundance row); the solve's ``f_g``; ``solvable``; the observations
-    ``count`` ``(n, 2)``, ``free_pos``, ``free_neg``; and the gDNA support's ``mass_global``. The message layer's
-    delivery: ``lam_rows`` ``(n, K)`` (zero rows where a block delivered nothing, ``None`` when no block did),
+    Per slot (``(n,)`` unless stated): ``own_evidence``, whether the slot has evidence of its own on its composition (its
+    strands, where it admits one of them, or an intron's abundance row); the solve's ``f_g``; ``solvable``; the
+    observations ``count`` ``(n, 2)``, ``free_pos``, ``free_neg``; and the gDNA support's ``mass_global``. The message
+    layer's delivery: ``lam_rows`` ``(n, K)`` (zero rows where a block delivered nothing, ``None`` when no block did),
     ``cube_rows`` (a ``CubeRows`` table keyed to the chain), and the received tables ``from_left`` / ``from_right``,
     each a dict of the kernel's arrays over the chain (``has_neighbour``, ``has_composition``, ``composition``, and per
-    level lane ``present``, ``profile``, ``count``, ``opportunity``, ``has_witness``, ``rna_count``,
+    level lane ``present``, ``profile``, ``count``, ``opportunity``, ``has_evidence``, ``rna_count``,
     ``rna_count_var``). Then the backbone's assertion counts and the name of the policy that ran."""
 
     own_evidence: np.ndarray | None = None

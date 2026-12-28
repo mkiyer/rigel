@@ -1,12 +1,12 @@
 """An AMBIG region must not read its own RNA as gDNA, and must still see gDNA when there is gDNA.
 
 An AMBIG exon region is one where a `+` and a `-` transcript overlap, so its own strand is undefined and the strand
-channel tells it nothing: on the count alone, RNA it cannot attribute to either strand looks like genomic background.
-The answer has to come from the region's strand-clean flanking boundaries. This module checks that end to end (sim →
+channel is uninformative: on the count alone, RNA it cannot attribute to either strand looks like genomic background.
+The evidence has to come from the region's strand-clean flanking boundaries. This module checks that end to end (sim →
 scan → calibrate on a toy genome: two overlapping opposite-strand transcripts forming one AMBIG region, single-strand
 flanks, and separate multi-exon genes so the strand model trains). Two behaviours are held together: at gDNA=0 with
 nascent RNA present the AMBIG region's gDNA fraction is near zero, and with real gDNA and no nascent it reads
-substantial gDNA, so the first cannot pass by always answering zero.
+substantial gDNA, so the first cannot pass by always returning zero.
 """
 
 from __future__ import annotations
@@ -110,9 +110,9 @@ def _ambig_gdna_fraction(work_dir, *, gdna_abundance: int, nascent_abundance: fl
 
 def test_ambig_no_false_gdna_from_nascent(tmp_path):
     """An AMBIG slot has no own composition evidence: κ = ½ makes the strand λ-term identically 0, and the Schur
-    complement on a both-strand region is exactly 0. With the messages muted it falls back to ψ's uninformative
-    reference and reads roughly half gDNA against a truth of zero, so the bound below measures whether the neighbours
-    are still heard.
+    complement on a both-strand region is exactly 0. Without the messages it falls back to ψ's uninformative reference
+    and reads roughly half gDNA against a truth of zero, so the bound below measures whether the neighbours' evidence
+    still arrives.
     """
     # gDNA=0 + nascent: the AMBIG region must not read the nascent/mature RNA as gDNA. Imputation from the strand-clean
     # flanking boundaries drives it to ~0.

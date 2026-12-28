@@ -24,8 +24,8 @@ logger = logging.getLogger(__name__)
 
 class _Routed(NamedTuple):
     """What ``StreamingScorer.finish`` returns, each by its name (a name either side lacks is refused): the EM units'
-    CSR and per-unit arrays, the deterministic fragments, the gated ones, the routing counts and the intergenic
-    multimappers."""
+    CSR and per-unit arrays, the deterministic fragments, the gated ones, the routing counts, the intergenic
+    multimappers, and the hits the annotated BAM can mark."""
 
     offsets: np.ndarray
     t_indices: np.ndarray
@@ -50,8 +50,11 @@ class _Routed(NamedTuple):
     n_em_multimapper: int
     n_intergenic: int
     intergenic_log_liks: np.ndarray
-    #: the multimappers whose only places left after the gates are intergenic
+    #: the multimappers whose only places left after the gates are intergenic, and each one's best hit
     intergenic_fids: np.ndarray
+    intergenic_hits: np.ndarray
+    #: each multimapper unit's best hits (``ScoredFragments.best_hits``)
+    best_hits: np.ndarray
 
 
 class FragmentRouter:
@@ -74,6 +77,9 @@ class FragmentRouter:
         multimapper's place weighs
         its candidates by its deposit masses at them (``capture_eff_length.place_log_weights``). ``None`` weighs every
         place 1.
+    gdna_weights : GdnaPlaceWeights or None
+        gDNA's capture weight at an unspliced fragment's place over RNA's, where gDNA and RNA are captured in different
+        measure (``capture_eff_length.GdnaPlaceWeights``). ``None`` weighs both alike.
     """
 
     def __init__(
@@ -84,6 +90,7 @@ class FragmentRouter:
         index: TranscriptIndex,
         annotations=None,
         place_efficiencies=None,
+        gdna_weights=None,
     ):
         self.scorer = scorer
         self.estimator = estimator
@@ -91,6 +98,7 @@ class FragmentRouter:
         self.index = index
         self.annotations = annotations
         self.place_efficiencies = place_efficiencies
+        self.gdna_weights = gdna_weights
 
     def route(
         self,
@@ -140,14 +148,19 @@ class FragmentRouter:
             intergenic_log_liks=routed.intergenic_log_liks,
             frag_ids=routed.frag_ids,
             frag_class=routed.frag_classes if emit_annotations else None,
+            best_hits=routed.best_hits if emit_annotations else None,
             n_units=int(len(routed.offsets) - 1),
             n_candidates=int(len(routed.t_indices)),
         )
 
     def _scoring_arrays(self, chunk) -> dict:
         """The chunk's arrays as the scorer reads them, with each multimapper place's log capture weight when the run
-        weighs places."""
+        weighs places, and gDNA's over RNA's at every place when the two differ."""
         arrays = chunk.to_scoring_arrays()
+        if self.gdna_weights is not None:
+            arrays["gdna_log_weight"] = self.gdna_weights.log_ratio(
+                chunk.t_offsets, chunk.t_indices, chunk.genomic_start, chunk.genomic_footprint
+            )
         if self.place_efficiencies is not None and chunk.place_offsets is not None:
             (
                 c_region,
@@ -185,8 +198,8 @@ class FragmentRouter:
 
     def _annotate(self, routed: _Routed) -> None:
         """Annotate the fragments routing decides on its own: a deterministic-unique fragment is its transcript's with
-        posterior 1; a fragment a hard gate dropped reaches no pool, unresolved with its class; and a multimapper left
-        only intergenic places is intergenic gDNA."""
+        posterior 1; a fragment a hard gate dropped reaches no pool, unresolved with its class and at no hit; and a
+        multimapper left only intergenic places is intergenic gDNA, at the likeliest of them."""
         annotations = self.annotations
         tids = np.asarray(routed.det_tids, dtype=np.int32)
         n = len(tids)
@@ -211,6 +224,7 @@ class FragmentRouter:
                 posteriors=np.zeros(n, dtype=np.float32),
                 frag_classes=np.asarray(routed.gated_classes, dtype=np.int8),
                 n_candidates=np.zeros(n, dtype=np.int32),
+                hits=np.full(n, -1, dtype=np.int32),
             )
         n = len(routed.intergenic_fids)
         if n > 0:
@@ -222,4 +236,5 @@ class FragmentRouter:
                 posteriors=np.ones(n, dtype=np.float32),
                 frag_classes=np.full(n, FRAG_MULTIMAPPER, dtype=np.int8),
                 n_candidates=np.zeros(n, dtype=np.int32),
+                hits=routed.intergenic_hits,
             )

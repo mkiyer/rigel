@@ -3,7 +3,7 @@
 The locus EM's theta is each component's share of every fragment in the locus: the E-step units and the
 deterministic spliced fragments, which skip the E-step but are added to every M-step
 (``em_squarem.h``'s ``LocusEM::step``, ``unambig_totals + em_totals``). The grouped prior update
-is exact EM for ``P_g log theta_g + P_R log(1 - theta_g)``, so the prior leaves the EM's own answer in place
+is exact EM for ``P_g log theta_g + P_R log(1 - theta_g)``, so the prior leaves the EM's own estimate in place
 iff ``P_g : P_R = G : (N - G)`` over that whole pool. Calibration's unspliced split ``G : U_R`` states the
 unspliced fragments' split as the whole pool's and leans toward gDNA in proportion to the spliced share.
 
@@ -45,7 +45,7 @@ def test_the_odds_are_calibrations_gdna_share_of_the_fragments_it_counted():
 
 def test_a_fragment_calibration_never_saw_carries_the_locus_share_not_rna():
     """Calibration's count covers the fragments it saw. Reading that count against the whole locus instead
-    would call every unseen fragment RNA: here gDNA is 3/10 of what calibration saw, and the prior must say
+    would call every unseen fragment RNA: here gDNA is 3/10 of what calibration saw, and the prior must give
     3/10 whether or not the locus also holds unseen fragments."""
     seen_only = em_pseudocounts(np.array([300.0]), np.array([1000.0]), np.array([1000.0]))
     with_unseen = em_pseudocounts(np.array([300.0]), np.array([1000.0]), np.array([1500.0]))
@@ -90,7 +90,7 @@ def test_a_locus_with_no_gdna_eligible_unit_gets_no_prior():
     assert (pg[0], pr[0]) == (0.0, 0.0)
 
 
-def test_a_locus_calibration_booked_no_gdna_in_puts_its_whole_strength_on_rna():
+def test_a_locus_calibration_counted_no_gdna_in_puts_its_whole_strength_on_rna():
     """Counted, and found free of gDNA: that is a share of zero, stated at full strength, not the absence of a
     prior."""
     pg, pr = em_pseudocounts(np.array([0.0]), np.array([100.0]), np.array([40.0]))

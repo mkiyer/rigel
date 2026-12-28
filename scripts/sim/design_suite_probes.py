@@ -1,7 +1,7 @@
 """Design a hybrid-capture probe panel over a suite reference: the panel's density step.
 
-Over a run of flat regions a uniform scenario cannot tell "the messages work" from "the global prior reached
-it". A panel that covers some gene groups and not others gives a sharp density step: the captured / uncaptured
+Over a run of flat regions a uniform scenario cannot distinguish "the messages work" from "the global prior
+reached it". A panel that covers some gene groups and not others gives a sharp density step: the captured / uncaptured
 boundary is a cliff in gDNA density with real transcripts on both sides. The whole-genome simulator requires a
 panel when capture is enabled and does not design one (`require_probes_when_enabled`), so this is a
 prerequisite of the capture axis. `capture_fraction` is a scenario parameter like `gdna_rate`: the share of the

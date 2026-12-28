@@ -2,7 +2,7 @@
 
 Production builds its models with the index's opportunities and partition (``pipeline.library_fl_models``). These
 read the payload's own pools through the models' kernel (``fl.fl_models_from_histograms``) with no selection: RNA's
-law from the spliced pool's raw counts, gDNA's from the two contained pools. A fixture whose expectations are set by
+law from the spliced pool's raw counts, gDNA's from both contained pools, to have enough of them. A fixture whose expectations are set by
 its own length table (the scorer's ballast) needs exactly that, with no annotation-derived divisor reshaping it.
 """
 

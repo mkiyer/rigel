@@ -19,14 +19,15 @@
 
 #include "constants.h"
 #include "fast_exp.h"
+#include "lanes.h"
 #include "log_gamma.h"
 
 namespace transfer_rows {
 
 using rigel::log_gamma;
 
-// A row whose spread across the λ lattice (`ptp`) is at most this is flat: it says nothing about the composition, so
-// it is neither claimed, transported nor summed. Chosen, not derived.
+// A row whose spread across the λ lattice (`ptp`) is at most this is flat: it carries no information on the composition,
+// so it is neither claimed, transported nor summed. Chosen, not derived.
 constexpr double FLAT_ROW_SPREAD = 1.0e-9;
 // A fraction is held this far inside (0, 1) before its log or a division by its complement. Chosen, not derived.
 constexpr double FRACTION_EDGE = 1.0e-9;
@@ -40,42 +41,13 @@ constexpr int NONE = 0, FORWARD = 1, TRANSPORT = 2, SPLICE_OUT = 3;
 
 // ---- two lanes --------------------------------------------------------------------------------------
 
-// Two numbers side by side, which every processor the package is built for does (SSE2, NEON). Each lane does the plain
-// code's operations in their order, and a portable x86 build fuses none of them, so there its bits are the plain code's.
-// AVX2's four lanes, chosen at run time, took 1 to 5 % off a calibration's sweeps.
-#define RIGEL_IN_LANES inline __attribute__((always_inline))
-constexpr int LANES = 2;
-typedef double Lanes __attribute__((vector_size(16)));
-RIGEL_IN_LANES Lanes load(const double* p) {
-    Lanes v;
-    std::memcpy(&v, p, sizeof v);
-    return v;
-}
-RIGEL_IN_LANES void store(double* p, Lanes v) { std::memcpy(p, &v, sizeof v); }
-
-// `rigel::fast_exp_scalar` of x <= 0 or -inf, bit for bit: 0 below its cutoff.
-RIGEL_IN_LANES Lanes exp_lanes(Lanes x) {
-    using namespace rigel::detail;
-    typedef uint64_t Bits __attribute__((vector_size(16)));
-    const auto held = x >= EXP_CUTOFF;
-    const Lanes zero = {}, xc = held ? x : zero;
-    const Lanes shifted = xc * EXP_LOG2E + EXP_ROUND_BIAS;  // holds n in its low bits
-    const Lanes n = shifted - EXP_ROUND_BIAS;
-    const Lanes r = xc - n * EXP_LN2_HI - n * EXP_LN2_LO;
-    Lanes p = r * C11 + C10;
-    p = p * r + C9;
-    p = p * r + C8;
-    p = p * r + C7;
-    p = p * r + C6;
-    p = p * r + C5;
-    p = p * r + C4;
-    p = p * r + C3;
-    p = p * r + C2;
-    p = p * r + 1.0;
-    p = p * r + 1.0;
-    p = (Lanes)((Bits)p + ((Bits)shifted << 52));
-    return held ? p : zero;
-}
+// The solve works on two numbers side by side (`lanes.h`). AVX2's four, chosen at run time, would take 1 to 5 % off a
+// calibration's sweeps.
+using rigel::exp_row;
+using rigel::LANES;
+using rigel::load;
+using rigel::store;
+using Lanes = rigel::Lanes<>;
 
 // The compiler puts no two std::sqrt side by side, for one may have an error to report.
 RIGEL_IN_LANES Lanes sqrt_lanes(Lanes x) {
@@ -88,17 +60,6 @@ RIGEL_IN_LANES Lanes sqrt_lanes(Lanes x) {
 
 // A row's length where whole lanes run over its end.
 constexpr int whole_lanes(int K) { return (K + LANES - 1) / LANES * LANES; }
-
-// x[i] <- exp(x[i]) for every x[i] <= 0 (or -inf).
-inline void exp_row(double* x, size_t n) {
-#if RIGEL_HAS_NEON
-    rigel::fast_exp_inplace(x, n);
-#else
-    size_t i = 0;
-    for (; i + LANES <= n; i += LANES) store(x + i, exp_lanes(load(x + i)));
-    for (; i < n; ++i) x[i] = rigel::fast_exp_scalar(x[i]);
-#endif
-}
 
 // Sums that go side by side, for one alone waits on each of its additions.
 constexpr int SUMS = 4 * LANES;
@@ -197,8 +158,8 @@ double count_deviance(double x, double d, LogRatio&& log_ratio) {
     return d - x * log_mean_ratio;
 }
 
-// log NegBinom(g; mean mu, size r) at continuous g >= 0, mu >= 0, r in (0, +inf], one g and one r at any mean: a row reads
-// it at every node, and only the mean moves. Cancellation-free across the entire domain including the Poisson limit
+// log NegBinom(g; mean mu, size r) at continuous g >= 0, mu >= 0, r in (0, +inf], one g and one r at any mean: a row
+// reads it at every node, and only the mean moves. Cancellation-free across the entire domain including the Poisson limit
 // r -> +inf and fractional g.
 class NegBinomial {
     enum Form { ZERO, POISSON_SADDLE, SADDLE, POISSON, WIDE_SIZE, GAMMAS };
@@ -322,6 +283,66 @@ inline double strand_term_slope(double u_pos, double n, double a, double tau) {
     return a * ((u_pos > 0.0 ? u_pos / pc : 0.0) - (u_neg > 0.0 ? u_neg / (1.0 - pc) : 0.0));
 }
 
+// ---- the strand term where a place's split scatters -------------------------------------------------
+
+// How the RNA of one strand lies on the genome's plus column: at the rate `kappa` or 1 − kappa, by its strand. The split
+// that a slot's composition leads to expect is p = ½ f_g + (1 − f_g)·(that rate), and the split of its own place lies
+// `spread` from p, as a standard deviation, whatever the slot holds. So n fragments show a split p as surely as
+// n/(1 + (n − 1)·ρ) of a place that did not scatter, ρ = spread²/(p(1 − p)) (`alike`).
+//
+// Where the slot's RNA is of one strand, each composition is held against the split observed, q, at what the fragments are
+// worth where that composition holds: log L = −n/(1 + (n − 1)·ρ)·KL(q ‖ p). It reads a slot as the beta-binomial of the
+// same mean and spread does, without its log-gammas. So what the strands of a deep slot show is bounded. At a spread of 0 it
+// is the binomial of `strand_term`.
+struct StrandLaw {
+    double kappa = 0.5, spread = 0.0;
+
+    // At κ = ½ every composition leads to expect one split, and the strands are uninformative whatever the spread.
+    bool scatters() const { return spread > 0.0 && kappa != 0.5; }
+    // The correlation of two fragments' strands at a slot whose split is expected at p.
+    double alike(double p) const { return spread * spread / (p * (1.0 - p)); }
+
+    // A slot's two counts as the term reads them: how many, the share on the plus column, and that share's own log
+    // likelihood a fragment.
+    struct Seen {
+        double n, q, best;
+        Seen(double u_pos, double u_neg) : n(u_pos + u_neg), q(n > 0.0 ? u_pos / n : 0.5) {
+            best = (q > 0.0 ? q * std::log(q) : 0.0) + (q < 1.0 ? (1.0 - q) * std::log1p(-q) : 0.0);
+        }
+        // The term where the split is expected at p, from `alike(p)`, log p and log(1 − p).
+        double at(double alike, double log_p, double log_q) const {
+            const double fit = (q > 0.0 ? q * log_p : 0.0) + (q < 1.0 ? (1.0 - q) * log_q : 0.0);
+            return n / (1.0 + std::max(n - 1.0, 0.0) * alike) * (fit - best);
+        }
+    };
+    double at(const Seen& seen, double p) const {
+        const double held = strand_prob(p);
+        return seen.at(alike(held), std::log(held), std::log1p(-held));
+    }
+
+    // RNA that lay more often on the other strand than on its own would be that of the other strand. So at a slot that
+    // admits RNA of the + strand alone (`plus`), or of the − strand alone, the fragments on the other column count as long as
+    // they leave the mean of the place's own rate, whose law is a Beta of the library's mean and spread, no nearer to them
+    // than ½.
+    void cap(bool plus, double& u_pos, double& u_neg) const {
+        if (!scatters()) return;
+        const bool on_plus = plus == (kappa > 0.5);
+        double& other = on_plus ? u_neg : u_pos;
+        const double size = 1.0 / alike(kappa) - 1.0;
+        other = std::min(other, (on_plus ? u_pos : u_neg) + std::abs(2.0 * kappa - 1.0) * size);
+    }
+    // Where both strands' RNA may lie there, the tilt between them is integrated under the binomial, on the counts at what
+    // they are worth at the split they show, but no nearer 0 or 1 than RNA of one strand leads to expect.
+    void weigh(double& u_pos, double& u_neg) const {
+        const double n = u_pos + u_neg;
+        if (!scatters() || !(n > 1.0)) return;
+        const double edge = std::min(kappa, 1.0 - kappa);
+        const double worth = 1.0 / (1.0 + (n - 1.0) * alike(std::clamp(u_pos / n, edge, 1.0 - edge)));
+        u_pos *= worth;
+        u_neg *= worth;
+    }
+};
+
 // ---- row pieces (length K) ---------------------------------------------------------------------------
 
 inline double vmax(const double* r, int K) {
@@ -345,7 +366,7 @@ inline double vmin(const double* r, int K) {
 inline double ptp(const double* r, int K) { return vmax(r, K) - vmin(r, K); }
 
 // A row with no shape: its spread is within FLAT_ROW_SPREAD (a spread that is not a number counts as flat). Such a row
-// says nothing about the composition.
+// carries no information on the composition.
 inline bool is_flat(const double* r, int K) { return !(ptp(r, K) > FLAT_ROW_SPREAD); }
 
 // Copy src into dst shifted so its maximum is 0. An all-(-inf) row (every grid hypothesis impossible) has no finite
@@ -606,8 +627,9 @@ struct Premise {
 
     // The sent row's probabilities under the law, max-normalised, into out. Beyond the grid the sent row keeps its end
     // values, as in `blur_row`. Each output adds the displacements in order, the lower side of each first, and several go
-    // side by side. `padded` is scratch: the probabilities between zeros, which add nothing.
-    void read(const double* sent, std::vector<double>& padded, double* out) const {
+    // side by side. `padded` is scratch: the probabilities between zeros, which add nothing. `doubted` is how far the
+    // premise is open to doubt at all: for the rest the row stands as sent.
+    void read(const double* sent, std::vector<double>& padded, double* out, double doubted = 1.0) const {
         const int K = static_cast<int>(step.size());
         padded.assign(static_cast<size_t>(K) + 2 * SUMS, 0.0);
         double* p = padded.data() + SUMS;
@@ -623,6 +645,8 @@ struct Premise {
             }
             std::memcpy(out + j, sum, sizeof(double) * std::min(SUMS, K - j));
         }
+        if (doubted < 1.0)
+            for (int j = 0; j < K; ++j) out[j] = doubted * out[j] + (1.0 - doubted) * p[j];
         for (int j = 0; j < K; ++j) out[j] = std::log(out[j]);
         norm_inplace(out, K);
     }

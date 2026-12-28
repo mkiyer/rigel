@@ -1,7 +1,7 @@
 """`policy_benchmark.py` reads its two bars per stratum, strand half x capture, and never pools capture ON with OFF.
 
-A strand half's "beats silence on k/n" and "worst row" over capture ON and OFF together is read over two strata: a
-policy that wins every OFF row and loses every ON row reads as a draw.
+A strand half's count of rows better than the silent policy, and its "worst row", over capture ON and OFF together is
+read over two strata: a policy that wins every OFF row and loses every ON row reads as a draw.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ def _bars(table) -> str:
 
 
 def _lines(out: str) -> list[str]:
-    return [line for line in out.splitlines() if "beats silence" in line]
+    return [line for line in out.splitlines() if "worst row" in line]
 
 
 def test_one_on_row_and_one_off_row_are_two_strata():

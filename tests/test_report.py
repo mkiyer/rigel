@@ -45,15 +45,32 @@ from rigel.report.substrate import SUMMARY_KEYS, SubstrateError, SummaryReader, 
 from rigel.sim import GDNAConfig, ReadSimConfig, Scenario
 
 #: The ``summary.json`` schema the synthesized substrate mirrors, and the one the real writer must write.
-_SCHEMA = 12
+_SCHEMA = 13
 
 #: The output convention's four pools, as the report names them.
 _POOLS = ("Annotated transcripts", "Nascent RNA", "gDNA (EM)", "Intergenic gDNA")
 
 
+def _response(chance: float) -> dict:
+    """The summary's block on whether the library was captured and how its RNA was."""
+    return dict(
+        chance=chance,
+        boundaries_raised=1.0,
+        readings_trusted=1.0,
+        junction_evidence=0.0,
+        alike=1.0,
+        followed=1.0,
+        error=0.0,
+        part=1.0,
+        unevenness=0.0,
+        drift=0.0,
+        junction_pairs=0,
+    )
+
+
 def _write_substrate(d: Path) -> Path:
     d.mkdir(parents=True, exist_ok=True)
-    # The pools, as ``rigel quant`` books them: an intergenic fragment is gDNA, and so is the EM's share of the
+    # The pools, as ``rigel quant`` counts them: an intergenic fragment is gDNA, and so is the EM's share of the
     # multimappers at their intergenic alignments, which no fragment count holds
     annotated, nascent, gdna_em, intergenic, intergenic_em = 500.0, 60.0, 20.0, 70, 5.0
 
@@ -119,6 +136,7 @@ def _write_substrate(d: Path) -> Path:
             "gdna_bulk_density": None,
             "gdna_capture_weight": 0.0,
             "gdna_capture_saturation": 1.0,
+            "capture_response": _response(0.0),
             "fraction_rna_sense": 0.02,
             "n_regions": 1760,
         },
@@ -367,10 +385,13 @@ def _set(d: Path, key: str, value) -> Path:
 
 
 def _drop(d: Path, section: str, key: str) -> Path:
-    """Remove one key of a section (``""``: the top level) of the substrate's ``summary.json``."""
+    """Remove one key of a section (``""``: the top level, a dot between nested ones) of the substrate's
+    ``summary.json``."""
     path = d / "summary.json"
-    summary = json.loads(path.read_text())
-    (summary[section] if section else summary).pop(key)
+    summary = node = json.loads(path.read_text())
+    for step in section.split(".") if section else ():
+        node = node[step]
+    node.pop(key)
     path.write_text(json.dumps(summary))
     return d
 
@@ -443,11 +464,11 @@ def test_the_configuration_panel_escapes_every_group_key_and_value():
     assert all(a.startswith("esc(") for a in shown), shown
 
 
-def test_the_capture_answer_is_calibrations_bulk_and_enrichment(tmp_path):
+def test_the_capture_result_is_calibrations_bulk_and_enrichment(tmp_path):
     """The capture tile, KPIs and note read whether calibration read capture, its saturation (in canonical uncaptured-baseline
-    units, where baseline is 1.0) and decoupled intergenic bulk density: active capture renders enrichment even when
-    ``bulk_density`` is ``None`` (intergenic-free genome), a one-level landscape says nothing is enriched, and weight 0
-    says no capture reading."""
+    units, where baseline is 1.0), the chance that the library was captured and the decoupled intergenic bulk density:
+    active capture renders enrichment even when ``bulk_density`` is ``None`` (intergenic-free genome), and weight 0 that
+    no capture was read."""
 
     def view(name, **keys):
         return build_view_model(
@@ -459,15 +480,17 @@ def test_the_capture_answer_is_calibrations_bulk_and_enrichment(tmp_path):
         gdna_bulk_density=1.2e-4,
         gdna_capture_weight=1.0,
         gdna_capture_saturation=852.0,
+        capture_response=_response(0.99),
     )
     assert enriched["calibration"]["capture"] == {
         "bulk_density": 1.2e-4,
         "weight": 1.0,
         "saturation": 852.0,
+        "chance": 0.99,
     }
     tile = next(v for v in enriched["verdicts"] if v["k"] == "Capture")
-    assert (tile["fmt"], tile["s"]) == ("times", "info")
-    assert tile["v"] == pytest.approx(852.0)
+    assert (tile["v"], tile["fmt"], tile["s"]) == (0.99, "pct", "info")
+    assert {"v": 852.0, "fmt": "times"} in tile["n"]
     assert {"v": 1.2e-4, "fmt": "g4"} in tile["n"]
     assert [k["v"] for k in enriched["calibration"]["enrichment_kpis"]] == [
         1.2e-4,
@@ -479,25 +502,16 @@ def test_the_capture_answer_is_calibrations_bulk_and_enrichment(tmp_path):
         gdna_bulk_density=None,
         gdna_capture_weight=1.0,
         gdna_capture_saturation=852.0,
+        capture_response=_response(0.99),
     )
     tile = next(v for v in no_ig["verdicts"] if v["k"] == "Capture")
-    assert (tile["fmt"], tile["s"]) == ("times", "info")
-    assert tile["v"] == pytest.approx(852.0)
+    assert (tile["v"], tile["fmt"], tile["s"]) == (0.99, "pct", "info")
+    assert {"v": 852.0, "fmt": "times"} in tile["n"]
     assert "no intergenic bulk" in tile["n"][-1]
     assert [k["v"] for k in no_ig["calibration"]["enrichment_kpis"]] == [
         "None",
         pytest.approx(852.0),
     ]
-
-    one = view(
-        "off",
-        gdna_bulk_density=6e-3,
-        gdna_capture_weight=1.0,
-        gdna_capture_saturation=1.0,
-    )
-    tile = next(v for v in one["verdicts"] if v["k"] == "Capture")
-    assert (tile["v"], tile["fmt"]) == (1.0, "times")
-    assert "one gDNA level" in tile["n"][0]
 
     none = view(
         "none",
@@ -509,14 +523,69 @@ def test_the_capture_answer_is_calibrations_bulk_and_enrichment(tmp_path):
         "bulk_density": None,
         "weight": 0.0,
         "saturation": 1.0,
+        "chance": 0.0,
     }
     tile = next(v for v in none["verdicts"] if v["k"] == "Capture")
     assert (tile["v"], tile["fmt"]) == ("None", "text")
     assert [k["v"] for k in none["calibration"]["enrichment_kpis"]] == ["None"]
 
 
-def test_the_capture_note_never_says_a_mode_was_located(tmp_path):
-    """The reader locates no mode, so the note may not say it did — in any of its three cases — and it names
+def _capture_note(capture: dict) -> str:
+    """What the front end's note says of a capture result, in the branch that it takes for it: each value with its format
+    where the script puts it, and no markup."""
+    none, read = re.search(
+        r"if \(c\.weight <= 0\) \{\n(.*?)\n    \} else \{\n(.*)\n    \}",
+        _js_function("captureNote"),
+        re.S,
+    ).groups()
+    text = "".join(re.findall(r"`([^`]*)`", none if capture["weight"] <= 0.0 else read))
+    text = re.sub(
+        r"\$\{esc\(fmtValue\(c\.(\w+), \"(\w+)\"\)\)\}",
+        lambda value: f"[{capture[value[1]]:.4g}|{value[2]}]",
+        text,
+    )
+    return re.sub(r"<[^>]*>", "", text)
+
+
+@pytest.mark.parametrize(
+    "chance, level, stated",
+    [(0.9987, 900.0, "[0.9987|pct]"), (2e-5, 1.0001, "[2e-05|pct]")],
+    ids=["captured", "uncaptured"],
+)
+def test_the_capture_tile_and_note_state_the_chance_and_what_was_applied(
+    tmp_path, chance, level, stated
+):
+    """The chance that the library was captured is the tile's number, and the note begins with it, for a library that was
+    and for one that was not. Beside it stands the saturated enrichment, as it is applied at that chance. How far the
+    readings were trusted is in the summary, and the report leaves it out."""
+    d = _with_calibration(
+        _write_substrate(tmp_path / "run"),
+        gdna_bulk_density=1.2e-4,
+        gdna_capture_weight=0.4 * chance,
+        gdna_capture_saturation=level,
+        capture_response=_response(chance),
+    )
+    view = build_view_model(load_substrate(d))
+    tile = next(v for v in view["verdicts"] if v["k"] == "Capture")
+    assert (tile["v"], tile["fmt"], tile["s"]) == (chance, "pct", "info")
+    text = "".join(f"[{p['v']:.4g}|{p['fmt']}]" if isinstance(p, dict) else p for p in tile["n"])
+    assert text == (
+        f"chance that the library was captured; enrichment applied [{level:.4g}|times] · bulk [0.00012|g4] fragments/bp"
+    )
+    note = _capture_note(view["calibration"]["capture"])
+    assert note.startswith(f"The chance that the library was captured is {stated}, ")
+    assert f"saturates at [{level:.4g}|g4]×" in note
+    assert "Every em_effective_length the EM reads is scaled by the efficiencies" in note
+
+
+def test_the_capture_note_states_that_no_capture_was_read():
+    note = _capture_note(dict(weight=0.0))
+    assert note.startswith("No capture was read")
+    assert "every em_effective_length equals effective_length" in note
+
+
+def test_the_capture_note_never_states_that_a_mode_was_located(tmp_path):
+    """The reader locates no mode, so the note may not state that it did — in any of its three cases — and it names
     the bulk the efficiencies are read against."""
     note = _js_function("captureNote")
     assert "mode was located" not in note and "located" not in note
@@ -524,30 +593,34 @@ def test_the_capture_note_never_says_a_mode_was_located(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "spoil, said",
+    "spoil, message",
     [
-        (lambda d: _set(d, "schema_version", 11), "schema 11"),
+        (lambda d: _set(d, "schema_version", 12), "schema 12"),
         (lambda d: _drop(d, "calibration", "gdna_bulk_density"), "lacks ['gdna_bulk_density']"),
         (
             lambda d: _drop(d, "calibration", "gdna_capture_saturation"),
             "lacks ['gdna_capture_saturation']",
         ),
+        (
+            lambda d: _drop(d, "calibration.capture_response", "chance"),
+            "`calibration.capture_response` lacks ['chance']",
+        ),
         (lambda d: _drop(d, "", "calibration"), "no `calibration` section"),
         (lambda d: (d / "calibration_track.feather").unlink(), "calibration_track.feather"),
     ],
 )
-def test_a_report_on_another_version_or_a_partial_output_is_refused(tmp_path, spoil, said):
+def test_a_report_on_another_version_or_a_partial_output_is_refused(tmp_path, spoil, message):
     """No older version is read: a summary of another schema, one missing a key or a section the report reads, and an
     output directory missing a table ``rigel quant`` always writes are each refused, never read with a default."""
     d = _write_substrate(tmp_path / "run")
     spoil(d)
-    with pytest.raises(SubstrateError, match=re.escape(said)):
+    with pytest.raises(SubstrateError, match=re.escape(message)):
         load_substrate(d)
 
 
 def test_the_capture_note_reads_only_keys_the_view_model_writes(tmp_path):
     """A key the front end reads but the model never writes renders as ``NaN`` or ``undefined``, and
-    nothing fails, so every key the note reads off the capture answer must be one the model writes."""
+    nothing fails, so every key the note reads off the capture result must be one the model writes."""
     d = _with_calibration(
         _write_substrate(tmp_path / "run"),
         gdna_bulk_density=1.2e-4,
@@ -556,7 +629,7 @@ def test_the_capture_note_reads_only_keys_the_view_model_writes(tmp_path):
     )
     written = set(build_view_model(load_substrate(d))["calibration"]["capture"])
     read = set(re.findall(r"\bc\.(\w+)", _js_function("captureNote")))
-    assert read, "the capture note reads no key of the capture answer"
+    assert read, "the capture note reads no key of the capture result"
     assert read <= written, (
         f"report.js reads {sorted(read - written)}, which the model never writes"
     )
@@ -585,11 +658,11 @@ def test_each_table_reads_every_cell_the_view_model_writes_and_no_other(tmp_path
 
 
 @pytest.mark.parametrize("bulk_density", [1.2e-4, None])
-def test_the_report_shows_calibrations_rna_sense_fraction_whatever_capture_answers(
+def test_the_report_shows_calibrations_rna_sense_fraction_whatever_the_capture_result(
     tmp_path, bulk_density
 ):
-    """The sense fraction is a library scalar, not a capture number, so it is shown whatever calibration says
-    about capture."""
+    """The sense fraction is a library scalar, not a capture number, so it is shown whatever calibration
+    finds of capture."""
     d = _with_calibration(
         _write_substrate(tmp_path / "run"),
         fraction_rna_sense=0.973,
@@ -630,7 +703,7 @@ def test_every_format_tag_the_view_model_emits_is_one_the_front_end_formats(tmp_
 
 def test_each_pool_is_named_once_and_shows_the_summarys_own_count_and_fraction(tmp_path):
     """The bar, its legend, the donut, the table and the KPIs name each pool the same way, in the output
-    convention's words, and show the count and fraction ``summary.json`` holds for it. "Mature", "mRNA" and
+    convention's terms, and show the count and fraction ``summary.json`` holds for it. "Mature", "mRNA" and
     "nRNA" name nothing the report shows. The intergenic pool is the intergenic part of ``count_gdna``, the EM's
     share of the multimappers at their intergenic alignments included, so the four pools add to the three of
     ``summary.json``: the fixture's EM puts 5 there, which ``fragment_stats.intergenic`` does not count."""
@@ -684,7 +757,7 @@ def test_the_strandedness_tile_is_the_strand_models_own_verdict(
     tmp_path, live, read1_sense, specificity, shown, state
 ):
     """The tile shows ``strand_live``, the verdict calibration's strand channel reads, and draws no cut of its own
-    on the strand specificity. The two are set apart here so the test can tell which one the tile read: a live
+    on the strand specificity. The two are set apart here so the test can show which one the tile read: a live
     channel at a specificity of 0.55 reads stranded, a dead one at 0.98 unstranded. A stranded tile names the
     protocol's orientation, and warns where the strands have lost more information than they keep, past a specificity
     of ``(1 + √½) / 2 = 0.854``."""
@@ -712,7 +785,7 @@ def test_the_strandedness_tile_is_the_strand_models_own_verdict(
 )
 def test_the_tile_and_the_strand_panel_name_one_protocol(tmp_path, live, read1_sense, protocol):
     """One verdict, the strand model's: an unstranded library is unstranded in the tile, its note and the strand
-    panel, whatever orientation a dead channel's fit leans to, and the panel draws an orientation only for a live
+    panel, whatever orientation a dead channel's fit gives, and the panel draws an orientation only for a live
     call. The tile read "Unstranded" while its note and the panel named R1-antisense."""
     d = _with(
         _write_substrate(tmp_path / "run"),
@@ -762,7 +835,7 @@ def test_every_fragment_length_category_shows_one_readable_label(tmp_path):
     assert {r["category"] for r in specs["small_multiples"]["data"]["values"]} == set(facets)
 
 
-def test_the_tiles_cut_where_the_qc_constants_say(tmp_path, monkeypatch):
+def test_the_tiles_cut_at_the_qc_constants(tmp_path, monkeypatch):
     """Each headline tile's cuts are ``CONSTANTS.qc``'s display thresholds, so moving one moves the tile. The
     substrate maps 95 % of its records and holds 13.8 % gDNA and 85.7 % genic fragments."""
     d = _write_substrate(tmp_path / "run")
@@ -839,7 +912,7 @@ def test_every_cell_the_report_rounds_takes_its_decimals_from_qc(tmp_path, monke
     assert moved == (42000.0, 4200.0, 12.0, 0.6, 1.0)
 
 
-def test_the_charts_bin_cap_and_round_where_the_qc_constants_say(monkeypatch):
+def test_the_charts_bin_cap_and_round_at_the_qc_constants(monkeypatch):
     """The fragment-length overlay's bin width, the genome track's bins per reference, its reference cap and the
     rounding of its positions are ``CONSTANTS.qc``'s, so moving one moves the chart. chr1 spans 10 Mb in a
     thousand regions and holds the most gDNA, chr2 the next most."""
@@ -1027,8 +1100,8 @@ def test_build_report_inlines_vega_runtime(tmp_path):
 
 
 def test_bundling_the_charts_logs_no_error_and_leaves_the_loggers_as_they_were(caplog):
-    """The converter reports each pass of its tree shaker as an error. A report that builds says nothing of them, and any
-    other error of the converter's is still heard."""
+    """The converter reports each pass of its tree shaker as an error. A report that builds logs none of them, and any
+    other error of the converter's is still logged."""
     from rigel.report import html
 
     shaker = logging.getLogger("swc_ecma_transforms_optimization.simplify.dce")

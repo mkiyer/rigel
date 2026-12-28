@@ -1,9 +1,9 @@
-"""What a scenario's rows ask for is what the simulator draws.
+"""What a scenario's rows request is what the simulator draws.
 
 A transcript's own nascent abundance (``add_gene``'s ``nascent_abundance``) is independent of its mature one, so a
-transcript with no mature molecules still has nascent ones. And a draw that can place none of the fragments it was
-asked for raises, in every pool, rather than writing a library without them: the manifest would still record them,
-and the truth would agree with itself and hide it. Each gate carries the control it is read against.
+transcript with no mature molecules still has nascent ones. And a draw that can place none of the requested
+fragments raises, in every pool, rather than writing a library without them: the manifest would still record them,
+and the truth would agree with itself and mask it. Each gate carries the control it is read against.
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ def test_a_transcript_with_no_mature_molecules_keeps_its_own_nascent_ones(tmp_pa
     """Abundance 0 with a nascent abundance of 50: about half the 400 RNA fragments are T1's nascent reads (50
     molecules over its 2,000 bp span against 100 over T2's 1,000 spliced bases), so a gate on the mature abundance,
     which drew none, cannot pass by chance. The control: the build's own override (``nascent_abundance=`` on the build)
-    names the nascent abundance of every expressed multi-exon transcript, so T2 gets it and the silent T1 none."""
+    names the nascent abundance of every expressed multi-exon transcript, so T2 gets it and the unexpressed T1 none."""
     sc = _scenario(tmp_path / "own", abundance=0.0, nascent_abundance=50.0)
     result = sc.build_oracle(n_rna_fragments=400, sim_config=_SIM)
     assert sum(_origins(result.bam_path).values()) == 400
@@ -76,8 +76,8 @@ def test_a_transcript_with_no_mature_molecules_keeps_its_own_nascent_ones(tmp_pa
     assert set(by_span) == {3500}, by_span
 
 
-def test_rna_asked_of_a_scenario_with_no_abundance_is_refused(tmp_path):
-    """No row has a mature or nascent abundance, so no RNA fragment can be drawn: 500 asked for must raise before
+def test_rna_requested_from_a_scenario_with_no_abundance_is_refused(tmp_path):
+    """No row has a mature or nascent abundance, so no RNA fragment can be drawn: a request for 500 must raise before
     a BAM is written. The control: the same scenario with an abundance writes all 500."""
     sc = _scenario(tmp_path / "none", abundance=0.0, nascent_abundance=0.0, other=0.0)
     with pytest.raises(ValueError, match="500 RNA fragments"):
@@ -89,11 +89,11 @@ def test_rna_asked_of_a_scenario_with_no_abundance_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize("length, raises", [(100, True), (1000, False)])
-def test_gdna_asked_of_a_reference_too_short_to_hold_a_fragment_is_refused(
+def test_gdna_requested_from_a_reference_too_short_to_hold_a_fragment_is_refused(
     tmp_path, length, raises
 ):
     """The gDNA pool shares the allocation: a genomic reference shorter than every fragment length has no start for
-    any of them, so 50 gDNA fragments asked of it must raise. The control: a reference long enough writes all 50."""
+    any of them, so 50 gDNA fragments requested from it must raise. The control: a reference long enough writes all 50."""
     genome = MutableGenome(length=length, seed=7, name="ref")
     fasta = genome.write_fasta(tmp_path)
     sim = WholeGenomeSimulator(
@@ -141,8 +141,8 @@ def test_a_fixed_depth_split_reads_the_whole_length_law(tmp_path):
 
 
 def test_a_fixed_depth_no_template_can_hold_is_refused(tmp_path):
-    """Fragments asked of a library no template can hold, no transcript with molecules and no gDNA, are refused:
-    a library of no reads would agree with its own truth and hide the failure."""
+    """Fragments requested from a library no template can hold, no transcript with molecules and no gDNA, are refused:
+    a library of no reads would agree with its own truth and mask the failure."""
     sc = Scenario("empty", genome_length=2000, seed=5, work_dir=tmp_path / "empty")
     sc.add_gene("g", "+", [{"t_id": "t", "exons": [(500, 700)], "abundance": 0}])
     with pytest.raises(ValueError, match="no template can hold one"):

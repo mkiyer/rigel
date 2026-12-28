@@ -1,13 +1,16 @@
 // em_sum.h — Kahan summation for fixed-order EM reductions.
 #pragma once
 
+#include "lanes.h"
+
 namespace rigel {
 
 // A correction can live beside an existing output array. Recover the
 // rounding error in the next term without keeping a copy of every row.
-inline void compensated_add(double& sum, double& error, double term) {
-    const double y = term - error;
-    const double next = sum + y;
+template <class V>
+RIGEL_IN_LANES void compensated_add(V& sum, V& error, V term) {
+    const V y = term - error;
+    const V next = sum + y;
     error = (next - sum) - y;
     sum = next;
 }

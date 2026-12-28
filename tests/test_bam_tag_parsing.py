@@ -827,7 +827,7 @@ class TestTagReadPerRecord:
         assert counts == (n, 0, 0)
         assert sm.strand_specificity > 0.8
 
-    def test_an_unreadable_xs_does_not_hide_a_readable_ts(self, plus_strand_library):
+    def test_an_unreadable_xs_does_not_mask_a_readable_ts(self, plus_strand_library):
         work, result = plus_strand_library
         n = _retag(result.bam_path, work / "invalid_xs.bam", xs=".", ts="+")
         counts, invalid, sm = self._scan(work / "invalid_xs.bam", result.index, "auto")

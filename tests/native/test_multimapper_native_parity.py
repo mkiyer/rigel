@@ -37,7 +37,7 @@ from .test_multimapper_offer import (
 )
 
 #: The Tally's library-wide arrays: summed over the native set's references for the comparison.
-_LIBRARY_WIDE = {"pool_lengths", "deposited_lengths"}
+_LIBRARY_WIDE = {"pool_lengths", "intergenic_lengths", "deposited_lengths"}
 
 
 def _pair():
@@ -336,7 +336,7 @@ def test_a_random_battery_is_byte_identical():
 
 def test_an_unknown_reference_is_refused_on_one_placement_and_on_several():
     """A placement on a reference the set does not hold is refused whatever else is offered with it: the
-    several-placement path booked it as empty while the one-placement path refused it."""
+    several-placement path counted it as empty while the one-placement path refused it."""
     _, native = _pair()
     with pytest.raises(IndexError, match="ref_id 5"):
         native.offer([_pl(5, 100, 300)])

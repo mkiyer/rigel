@@ -927,7 +927,7 @@ def _cli_to_config(val: object, transform: str) -> object:
             raise ValueError("a scan buffer size must fit in the platform's byte count")
         size = int(val * 1024**3)  # GiB → bytes
         if val < 0 or (val > 0 and size == 0):
-            # 0 is a setting of its own (no spilling); a size that rounds to it would switch spilling off unasked
+            # 0 is a setting of its own (no spilling); a size that rounds to it would switch spilling off unrequested
             raise ValueError(
                 f"a size in GiB must be 0 (no spilling) or at least one byte; got {val!r}"
             )
@@ -1127,13 +1127,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _add_index_parser(subparsers) -> None:
-    """``rigel index``'s options. Every overridable default is ``None``, so ``resolve_index_args`` can tell a flag the
-    user gave from one the YAML or :class:`~rigel.config.IndexConfig` supplies; every default a help string names is
+    """``rigel index``'s options. Every overridable default is ``None``, so ``resolve_index_args`` can distinguish a flag
+    the user gave from one the YAML or :class:`~rigel.config.IndexConfig` supplies; every default a help string names is
     read from the config, never restated here."""
     from .config import FeatherCompression, GtfParseMode, IndexConfig
 
     idx = subparsers.add_parser("index", help="Build reference index from FASTA + GTF")
-    idx.add_argument("--fasta", help="Genome FASTA file (must be indexed with samtools faidx)")
+    idx.add_argument(
+        "--fasta", help="Genome FASTA file; its .fai index is written beside it if there is none"
+    )
     idx.add_argument("--gtf", help="Gene annotation GTF file (GENCODE recommended)")
     idx.add_argument("-o", "--output-dir", help="Output directory for index files")
     idx.add_argument(
@@ -1199,9 +1201,9 @@ def _add_index_parser(subparsers) -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "Build even if the annotation has no gene for the ribosomal RNA of a copy of the repeat in the genome. That "
-            "RNA is then counted as gDNA and as nascent RNA, so use this only for libraries without ribosomal RNA. "
-            "'rigel rrna' adds the genes. Default: refuse, naming the copies."
+            "Build even if the annotation lacks a gene for 18S, 5.8S or 28S at a copy of the ribosomal repeat in the "
+            "genome. That RNA is then counted as gDNA and as nascent RNA, so use this only for libraries without "
+            "ribosomal RNA. 'rigel rrna' adds the genes. Default: refuse, naming the places."
         ),
     )
     idx.add_argument(
@@ -1241,8 +1243,9 @@ def _add_rrna_parser(subparsers) -> None:
         help="Add the ribosomal RNA genes an annotation lacks",
         description=(
             "Find every copy of the ribosomal RNA repeat in a genome, and write the annotation with the genes it lacks "
-            "there: one for the whole unit with its spacers, one each for 18S, 5.8S and 28S, and one for the RNA read from "
-            "the other strand. The genes it already has stay as they are. The new annotation is ready for 'rigel index'."
+            "there: one for the whole unit with its spacers, one each for 18S, 5.8S and 28S, and one for the opposite "
+            "strand, on which the probes of kits that deplete ribosomal RNA lie. The genes it already has stay as they "
+            "are. Nothing is downloaded. The new annotation is ready for 'rigel index'."
         ),
     )
     rrna.add_argument(
@@ -1262,28 +1265,30 @@ def _add_rrna_parser(subparsers) -> None:
         "--units",
         help=(
             "FASTA of the species' own ribosomal unit, for a species other than human and mouse, whose units Rigel "
-            "carries: the sense strand, from the start of the precursor (45S, 35S) to its end. The header says where the "
-            "RNAs lie, counted from 1: '>name 18S=3658-5526 5.8S=6597-6753 28S=7921-12971' (25S and 26S are read as 28S). "
-            "Without it the copies are found all the same, but not their ends. In other vertebrates the spacers at both "
-            "ends get no gene. In insects, worms, fungi and plants one gene runs from the 18S to the 28S, up to 300 bases "
-            "short of either end, the 28S's own gene holds a third of it, and 5.8S has none of its own"
+            "carries: the sense strand, from the start of the precursor (45S, 35S) to its end. The header gives the "
+            "positions of the RNAs, counted from 1: '>name 18S=3658-5526 5.8S=6597-6753 28S=7921-12971' (25S and 26S "
+            "are read as 28S). Without it the copies are found all the same, but not their ends. In other vertebrates "
+            "the spacers at both ends get no gene. In insects, worms, fungi and plants one gene runs from the 18S to the "
+            "28S, up to 330 bases short of either end, the 28S's own gene holds a third of it, and 5.8S has none of its "
+            "own"
         ),
     )
     rrna.add_argument(
         "--sense-only",
         action="store_true",
         help=(
-            "Leave out the gene on the strand opposite each copy. It holds the ribosomal RNA read from the other "
-            "strand, which in a total RNA library can be most of it"
+            "Leave out the gene on the strand opposite each copy. Ribosomal RNA is not transcribed from there. The gene "
+            "holds the leftover probe of kits that deplete ribosomal RNA with antisense probes, which in total RNA can "
+            "outnumber the ribosomal RNA itself. A library not depleted in this way has none"
         ),
     )
     rrna.set_defaults(func=rrna_command)
 
 
 def _add_quant_parser(subparsers) -> None:
-    """``rigel quant``'s options, by group. Every overridable default is ``None``, so ``resolve_quant_args`` can tell
-    a flag the user gave from one the YAML or the config supplies; every default a help string names is read from the
-    config, never restated here."""
+    """``rigel quant``'s options, by group. Every overridable default is ``None``, so ``resolve_quant_args`` can
+    distinguish a flag the user gave from one the YAML or the config supplies; every default a help string names is read
+    from the config, never restated here."""
     quant = subparsers.add_parser(
         "quant",
         help="Single-pass BAM scan and Bayesian transcript abundance estimation",
@@ -1358,8 +1363,8 @@ def _add_quant_alignment_options(grp, qd: dict) -> None:
         "--sj-strand-tag",
         nargs="+",
         help=f"BAM tag(s) for splice-junction strand (default: {' '.join(qd['sj_strand_tag'])}). "
-        "'auto' reads XS and minimap2's ts on every spliced record; when both are present and disagree, the "
-        "junction's strand is ambiguous. Only auto uses unanimous annotation for untagged fragments. "
+        "'auto' reads XS and minimap2's ts on every spliced record; an alignment on which the two disagree is "
+        "dropped. Only auto uses unanimous annotation for untagged fragments. "
         "Name 'XS' (HISAT2, or STAR with --outSAMstrandField intronMotif) or "
         "'ts' (minimap2) to read only that tag, or list two to check in order (e.g. XS ts); 'none' reads no tag.",
     )
@@ -1464,8 +1469,8 @@ def _add_quant_advanced_options(grp, qd: dict) -> None:
         type=int,
         help=f"Calibration prior-bootstrap iterations (default {qd['calib_refit_iters']}). Each one re-fits the population gDNA "
         "landscape on the current solve, resets the belief, and re-solves; later iterations change the "
-        "answer little, and each costs one extra full sweep. 0 = the prior-free pass-0 alone, which fits no gDNA landscape and so applies no "
-        "capture correction. Advanced calibration knob.",
+        "result little, and each costs one extra full sweep. 0 = the prior-free pass-0 alone, which fits no gDNA "
+        "landscape and so applies no capture correction. Advanced calibration knob.",
     )
     grp.add_argument(
         "--sweep-block-slots",
@@ -1473,22 +1478,23 @@ def _add_quant_advanced_options(grp, qd: dict) -> None:
         help="Calibration working set: the chain is solved one locus block at a time, the pieces between "
         f"intergenic regions merged up to this many slots per block (default {qd['sweep_block_slots']}; the whole "
         "chain as one block is set only from Python, CalibrationConfig(sweep_block_slots=None)). "
-        "Performance only — the answer is the same for every value; it sizes the solver's per-thread "
-        "arena, so smaller blocks use less memory per sweep. Advanced "
-        "calibration knob.",
+        "Performance only — the result is the same for every value; it sizes the solver's per-thread "
+        "arena, so smaller blocks use less memory per sweep, down to the longest piece, which is never split. "
+        "Advanced calibration knob.",
     )
     grp.add_argument(
         "--intron-departure-prior",
         type=float,
         help="The intron abundance model's departure prior, strictly between 0 and 1 "
         f"(default {qd['intron_departure_prior']:g}): the probability that an intron's gDNA is not at the intergenic "
-        "background (a probe's reach, a copy-number change, unannotated transcription). It caps how far the background "
-        "can argue against an intron's own strand evidence. An unstranded library takes this value as it is, and answers "
-        "are flat across a wide range around the default. A stranded library measures its introns' own value from their "
-        "strands and takes this one only as the centre of its prior, so there it hardly moves an answer. The capture "
-        "reader takes it for the chance that an intron or an intergenic region is captured, and the test for capture on "
-        "an unstranded library allows for it, so a raised value can silence the unstranded-capture warning. Advanced "
-        "calibration knob.",
+        "background (a probe's reach, a copy-number change, unannotated transcription). It caps the weight of the "
+        "background against an intron's own strand evidence. An unstranded library takes this value as it is, and the "
+        "results are flat across a wide range around the default. A stranded library measures its introns' own value "
+        "from their strands and takes this one only as the centre of its prior, so its introns hardly depend on it. The "
+        "capture reader takes it for the chance that an intron or an intergenic region is captured. In every library the "
+        "boundaries of the exons are evidence for capture only as far as they leave the background more often than this "
+        "allows, so it moves the chance of capture. Without usable strands a raised value can suppress the "
+        "unstranded-capture warning and lets exons hold less gDNA. Advanced calibration knob.",
     )
     grp.add_argument(
         "--overhang-alpha",
@@ -1505,7 +1511,7 @@ def _add_quant_advanced_options(grp, qd: dict) -> None:
         help="Drop a candidate whose likelihood is below this fraction of the best candidate's at the same "
         "alignment, in [0,1). A multimapper's alignments are pruned each on its own "
         f"(default: {qd['pruning_min_posterior']:g}). A limit on time and memory: lower values keep more "
-        "candidates, and 0 keeps all but the hopeless.",
+        "candidates, and 0 keeps all but those of practically zero likelihood.",
     )
     grp.add_argument(
         "--intron-overhang-tolerance",
@@ -1516,7 +1522,7 @@ def _add_quant_advanced_options(grp, qd: dict) -> None:
         "is contradicted only by an intron holding more than K aligned bases, and an intron counts "
         "as lying in an unsequenced gap when it extends past neither end of the gap by more than "
         "K bp; a read's run into the intron from an exon within the junction's microhomology (as far "
-        "as the exon across reaches) is allowed at any length. Along a witness transcript it decides "
+        "as the exon across reaches) is allowed at any length. Along a supporting transcript it decides "
         "whether two mates are one molecule; it also "
         "shapes the candidates' lengths and the gap hypotheses calibration arbitrates. Junctions "
         "are matched exactly. "

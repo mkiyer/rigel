@@ -32,7 +32,7 @@ L1, L2, L3, L4, L5, L6, L7 = 1000, 4000, 7000, 10_000, 13_000, 16_000, 19_000
 DEEP, SHALLOW, CONTIGUOUS = 40, 4, 8
 
 #: Ballast sets the length pmf and touches no locus. The models do not smooth the global anchor
-#: (`_normalized`, not `_smooth_eb`), so ``global_pmf[L]`` is exactly 0 unless some deposited fragment had
+#: (`_normalized`), so ``global_pmf[L]`` is exactly 0 unless some deposited fragment had
 #: that length, and every ∅ hypothesis here is 600 bp. Keeping the pmf's source apart from the loci stops a
 #: length coincidence from doing the density term's work.
 #:
@@ -75,7 +75,7 @@ def _gtf() -> str:
     ]
     # Locus 7: opposite-strand isoforms whose introns have the same width (200 bp), so the two
     # hypotheses tie on implied length and, given equal depth, on rho. Only the strand can separate
-    # them. Their coordinates differ, so the two introns are not strand-coincident and the index is quiet.
+    # them. Their coordinates differ, so the two introns are not strand-coincident and the index build gives no warning.
     rows += [
         f'chr1\tt\texon\t{L7 + 1}\t{L7 + 600}\t.\t+\t.\tgene_id "gH"; transcript_id "tH";\n',
         f'chr1\tt\texon\t{L7 + 801}\t{L7 + 1200}\t.\t+\t.\tgene_id "gH"; transcript_id "tH";\n',
@@ -235,13 +235,13 @@ def _terms(payload, result, base: int) -> dict[tuple, tuple]:
     }
 
 
-# ── arms 1 and 2: the deep sj wins, and the answer flips when the depth moves ────────────────
+# ── arms 1 and 2: the deep sj wins, and the result flips when the depth moves ────────────────
 
 
 def test_the_sj_ids_the_scorer_reads_are_the_payload_axis_on_every_reference():
-    """The scorer asks the kernel for sj ids, and the kernel answers in its own reference-local slots.
+    """The scorer reads sj ids from the kernel, and the kernel returns its own reference-local slots.
     The payload's axis is their concatenation, so every reference but the first needs its base added, and
-    a fixture with one reference cannot tell a correct base from a missing one.
+    a fixture with one reference cannot distinguish a correct base from a missing one.
 
     So this builds two references whose sj blocks are both non-empty, and asserts the flat ids. It also
     pins the motif the lookup filters on: the observed one when the aligner wrote it, else the
@@ -308,10 +308,10 @@ def test_the_sj_ids_the_scorer_reads_are_the_payload_axis_on_every_reference():
     # not vacuous: the second reference's base is what makes the first two ids differ at all, and the
     # third fragment's junction is annotated: it is the motif that rejects it
     assert int(payload.ref_sj_offsets[1]) > 0
-    heard_none = dict(deferred.__dict__)
-    heard_none["sj_strand"] = np.array([int(Strand.NONE)] * 3, np.int64)
+    no_strand_read = dict(deferred.__dict__)
+    no_strand_read["sj_strand"] = np.array([int(Strand.NONE)] * 3, np.int64)
     with_none = resolve_intron_lookups(
-        SimpleNamespace(**{**payload.__dict__, "deferred": SimpleNamespace(**heard_none)}),
+        SimpleNamespace(**{**payload.__dict__, "deferred": SimpleNamespace(**no_strand_read)}),
         accumulators,
     )[0]
     assert with_none.tolist() == [0, 1, 2], "with no observed motif the implied strand must find it"
@@ -346,7 +346,7 @@ def test_the_strand_term_decides_when_rho_and_length_both_tie(scored):
 
     # And ∅'s own term must be symmetric here. This locus offers candidates on both strands, so there is
     # no locus orientation for an unspliced molecule to be sense or antisense to, and a rule that picked
-    # one anyway would make the answer depend on which annotation row was read first.
+    # one anyway would make the result depend on which annotation row was read first.
     d = payload.deferred.materialise()
     i = next(j for j in range(d.n_fragments) if int(d.start[j]) == L7 + 500)
     result = rescore(0.99)
@@ -375,7 +375,7 @@ def test_the_deep_sj_takes_the_larger_share(scored):
     assert shares[wide] == max(shares.values()), f"the deep sj must be the winner; got {shares}"
 
 
-def test_moving_the_depth_flips_the_answer(scored):
+def test_moving_the_depth_flips_the_result(scored):
     """Arm 2, the mirror, and the reason no threshold is needed in this module.
 
     Locus 2 is locus 1's geometry with the deep sj moved to the narrow intron. Every implied length is
@@ -409,7 +409,7 @@ def test_the_two_arms_differ_only_in_rho(scored):
 
 def test_a_deeply_crossed_gap_is_won_by_the_genomic_hypothesis(scored):
     """Arm 3. Locus 3's gap is crossed contiguously by ``DEEP`` fully-sequenced fragments and spliced by only
-    ``SHALLOW``, so the evidence says the molecule is genomic. Its intron spans exactly one region (one
+    ``SHALLOW``, so the evidence supports a genomic molecule. Its intron spans exactly one region (one
     isoform, so the intron's endpoints are adjacent region_bounds), where an evidence set of the boundaries
     strictly inside the intron would be empty and hand ∅ a structural ``rho = 0``.
 

@@ -8,7 +8,8 @@ another one: a test that states a property passes at any shift, one that states 
 
 `scripts/` is not a package: a script runs with its own directory first on the path and imports its siblings by
 name. Both trees a test imports from go first on the suite's path here, once, so a test imports a script module by
-name the same way (`import quant_accuracy`).
+name the same way (`import quant_accuracy`). The calibration tests' helpers are on it too, so that a test outside their
+directory that uses them runs by itself.
 """
 
 import sys
@@ -19,8 +20,8 @@ import pytest
 
 from _index_builder import MINI_GTF, build_test_index
 
-for _tree in ("design", "sim"):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / _tree))
+for _tree in ("scripts/design", "scripts/sim", "tests/calibration"):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / _tree))
 
 # ---------------------------------------------------------------------------
 # Global pytest options

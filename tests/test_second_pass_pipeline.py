@@ -27,8 +27,8 @@ from rigel.scan_payload import (
 
 SEED = 4242
 
-#: The four pools that are pure gDNA by construction. Named from the schema rather than by index, so a
-#: reordering of the pool axis cannot silently point this gate at the RNA row.
+#: The four pools of unspliced fragments. Named from the schema rather than by index, so a reordering of the pool axis
+#: cannot silently point this gate at the RNA row.
 GDNA_POOLS = (
     POOL_DNA_INTERGENIC,
     POOL_DNA_INTRONIC,
@@ -110,16 +110,15 @@ def test_the_fixture_actually_holds_fragments(scanned):
 
 
 def test_the_gdna_length_pools_do_not_move(scanned):
-    """The control, and it is exact: the four pure-gDNA pools are byte-identical after the drain.
+    """The control, and it is exact: the four pools of unspliced fragments are byte-identical after the drain.
 
     Not a tolerance. A held fragment's gap holds an annotated intron whose endpoints are region
     boundaries, so a chosen empty path crosses two boundaries — a multi-boundary crossing, which
     deliberately gets no pool because it is a gDNA/RNA mixture — and a chosen spliced path used an
-    annotated sj, so it is ``RNA_SPLICED``. Either way a drained fragment cannot enter a pure pool.
+    annotated sj, so it is ``RNA_SPLICED``. Either way a drained fragment cannot enter one of the four.
 
-    An impure pool is worse than a missing one, and these four are what the gDNA fragment-length model
-    is fitted from: a drained RNA fragment landing in ``DNA_INTRONIC`` would fit the gDNA length model
-    partly from RNA, and nothing downstream would look wrong.
+    gDNA's length law is read from the first of them: a drained RNA fragment landing there would fit it partly from RNA,
+    and nothing downstream would look wrong. Its two rows by strand, which the law reads, are pass one's.
     """
     index, strand_models, payload, cfg = scanned
     drained = drain_side_buffer(
@@ -134,10 +133,12 @@ def test_the_gdna_length_pools_do_not_move(scanned):
 
     for pool in GDNA_POOLS:
         assert np.array_equal(after[pool], before[pool]), (
-            f"pool {pool} is pure gDNA by construction and the drain moved it by "
+            f"pool {pool} holds unspliced fragments and the drain moved it by "
             f"{int(after[pool].sum() - before[pool].sum())} fragments. A drained fragment can only be a "
             f"multi-boundary crossing (no pool) or an annotated splice (RNA_SPLICED)."
         )
+    np.testing.assert_array_equal(drained.intergenic_lengths, payload.intergenic_lengths)
+    assert drained.intergenic_lengths[0].sum() > 0
     # And the delta is not zero everywhere — otherwise the gate above passes because nothing happened.
     assert after[POOL_RNA_SPLICED].sum() > before[POOL_RNA_SPLICED].sum(), (
         "the drain must have deposited spliced fragments into RNA_SPLICED, or this fixture drained nothing "
@@ -189,7 +190,7 @@ def test_calibration_sees_the_drained_tally(scenario):
         else:
             assert not matches, (
                 "pass one's tally and the drained tally give the SAME effective lengths, so this gate "
-                "cannot tell which one calibration used — the fixture drained too little to be decisive"
+                "cannot show which one calibration used — the fixture drained too little to be decisive"
             )
 
 
@@ -197,7 +198,7 @@ def test_the_drain_seed_is_its_own_and_is_not_the_em_seed(scanned):
     """Two independent RNG consumers must not share one field. If the drain read ``em.seed``, an EM
     A/B would silently re-draw every held fragment, so the arms would differ in the tally as well as
     in the estimator and the comparison would mean nothing. And reproducibility at the config level:
-    one seed, one answer.
+    one seed, one result.
     """
     index, strand_models, payload, _cfg = scanned
 
@@ -212,7 +213,7 @@ def test_the_drain_seed_is_its_own_and_is_not_the_em_seed(scanned):
 
     first, again, other = drained(1), drained(1), drained(2)
     assert np.array_equal(first.deposited_lengths, again.deposited_lengths), (
-        "one drain seed must give one answer"
+        "one drain seed must give one result"
     )
     assert not np.array_equal(first.deposited_lengths, other.deposited_lengths), (
         "a different drain seed must actually change the draw, or the seed is not reaching it"

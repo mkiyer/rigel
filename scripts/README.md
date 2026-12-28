@@ -8,7 +8,7 @@ against this file, in both directions, and checks that every script imports and 
 
 | dir | what it is |
 |---|---|
-| `design/` | The instruments: the debug loop, the panel harnesses, the truth-scoring instruments. Indexed by question in `CLAUDE.md`'s table; each module docstring is its manual. The `_`-prefixed helper modules answer no question of their own: `design/_shared.py` (paths and a panel's conditions, `--set`, strata and the release scope, sharding), `design/_oracle.py` (the calibration oracle: the production accumulator run on the BAM split by true fragment origin, checked sum-to-full), `design/_oracle_arms.py` (the oracle cache, the certified per-object truth and the per-object scorer), `design/_capture_truth.py` (simulator gDNA capture factors for the paired length diagnostic), `design/_field_uniformity.py` (shared boundary placements and the variance of crossing totals), `design/_calibration_context.py` (per-context oracle scores and the analytic chance floor) and `design/_scan_cache.py` (the scan cache every calibration instrument reads) |
+| `design/` | The instruments: the debug loop, the panel harnesses, the truth-scoring instruments. Indexed by question in `CLAUDE.md`'s table; each module docstring is its manual. The `_`-prefixed helper modules are no instruments of their own: `design/_shared.py` (paths and a panel's conditions, `--set`, strata and the release scope, sharding, and the reader of every table that names transcripts or genes), `design/_oracle.py` (the calibration oracle: the production accumulator run on the BAM split by true fragment origin, checked sum-to-full), `design/_oracle_arms.py` (the oracle cache, the certified per-object truth and the per-object scorer), `design/_capture_truth.py` (simulator gDNA capture factors for the paired length diagnostic), `design/_field_uniformity.py` (shared boundary placements and the variance of crossing totals), `design/_calibration_context.py` (per-context oracle scores and the analytic chance floor) and `design/_scan_cache.py` (the scan cache every calibration instrument reads) |
 | `sim/` | The whole-genome condition grid over the simulator engine in `src/rigel/sim/`, plus the panel configs in `sim/configs/`. `simulate_reads.py` simulates a panel from its YAML through the helper modules `sim/_sim_config.py` (the YAML and its parser), `sim/_sim_abundance.py` (base abundances and the nascent modes), `sim/_sim_grid.py` (the grid, one condition at a time, and the manifest) and `sim/_sim_truth.py` (the truth tables); `design_suite_probes.py` designs the capture panel, which tiles whole genes, and `design_scattered_probes.py` designs three that do not. `panel.py` drives a panel through build, simulate, cache, align, score, report and status; the reference it builds on is carved by `build_suite_reference.py`, and the test chromosome is rendered from `sim/test_reference/test_chr.yaml` by `build_test_reference.py` (recipe: `docs/TESTING.md` §0a) |
 | `profiling/` | Where the time and the memory go; this row is its index. `profiling/profiler.py` runs the whole pipeline on one library as a tree of named stages (the index load, the scan, the second pass, each index-derived geometry build, every calibration stage down to each sweep's builders and passes, every quant stage down to the locus EM), with calls, inclusive and self seconds, and peak and held RSS per stage. `--set SECTION.FIELD=VALUE` overrides any `PipelineConfig` field, `--scan-only` runs the scan alone for tuning its knobs, `--compare A.json B.json` joins two reports stage by stage, and `--self-test` falsifies the probe machinery with no BAM. Whether a change moved any number is `design/rename_identity.py --bam`'s question. Profile real libraries, never a panel condition |
 | `publishing/` | The release scripts: `release.sh` cuts the release, `post_release.sh` finishes it once PyPI has the sdist, `conda_publish.sh` uploads a conda package |
@@ -118,11 +118,11 @@ python scripts/sim/panel.py report   --config scripts/sim/configs/gdna_ladder.ya
 ```
 
 `score --arms base no_capture` reads simulated counts without building caches. For `oracle` and `noop`, run
-`cache` first. A failed build or composition check stops the workflow. A [density check](../docs/TESTING.md#interpreting-the-oracle-field-check)
-that fails or cannot run on every genomic reference leaves a composition-only table. The scan cache lets you rerun calibration
-without rescanning. The oracle cache contains origin-split truth (`gdna` /
-`annotated` / `nascent` partitions, checked sum-to-full against the scan cache, with the RNA split again by transcript
-strand into `rna_pos` / `rna_neg`).
+`cache` first. A failed build or composition check stops the workflow. A
+[density check](../docs/TESTING.md#interpreting-the-oracle-field-check) that fails or cannot run on every genomic
+reference leaves a composition-only table. The scan cache lets you rerun calibration without rescanning. The oracle
+cache contains origin-split truth (`gdna` / `annotated` / `nascent` partitions, checked sum-to-full against the scan
+cache, with the RNA split again by transcript strand into `rna_pos` / `rna_neg`).
 
 Rebuild both caches and the slot certificates when moving from 0.8.3 to this development tree.
 The key now checks both native scanner and resolver binaries, the indexed reference sequence
@@ -305,7 +305,7 @@ python scripts/design/compare_counts.py --index "$index" --truth "$truth" \
 Use RSEM's default versioned IDs without appended names. For featureCounts, pass one sample
 counted as fragments over exons grouped by `gene_id`, either the seven-column CLI table or a
 two-column TSV with `gene_id` and `count`. Transcript measures are blank for a gene counter.
-The `gene_*` columns compare totals after grouping. `excess`, `deficit`, `silent_mass` and
+The `gene_*` columns compare totals after grouping. `excess`, `deficit`, `unexpressed_mass` and
 `missed_mass` describe transcripts. `within_gene` is the amount of excess canceled by deficit
 inside genes. Transcript L1 equals gene L1 plus twice that amount.
 
@@ -395,8 +395,8 @@ score and no direct observations. Each result compares two mixtures, `first`
 with `second` and `third` with `fourth`. All four score columns are distinct.
 Within **each** mixture, allocate rate in proportion to the two reported lengths.
 The same two scores occur on each affected unit for both mixtures, counting
-missing candidates as impossible. Numbering, coverage votes and candidate
-ordering do not enter the comparison.
+missing candidates as impossible. Numbering, coverage-weighted initial counts and
+candidate ordering do not enter the comparison.
 
 If the length sums are `A` and `B`, the mixtures' contributions per unit of rate
 are proportional to `1/A` and `1/B`. Exchanging the same amount of rate between
@@ -408,7 +408,7 @@ on the mathematical objective given those inputs, before floating-point
 evaluation by the optimizer.
 
 `bounded` covers either direction of a single feasible exchange at the requested
-budget. It cannot say how much rate is available to withdraw. Do not add the
+budget. It does not show how much rate is available to withdraw. Do not add the
 exchanges together. `inconclusive` exceeds the budget, `no_pattern` found no
 such quartet, and `no_locus` identifies members outside a solved locus. None
 of these statuses establishes separate identification.
@@ -419,14 +419,14 @@ use two of the same methods and paths as above. The example assumes `run` is a f
 ```bash
 python scripts/design/paired_bounds.py --index "$index" --truth "$truth" \
     --transcriptome "$transcriptome" --first rigel "$run/rigel" \
-    --second salmon "$run/salmon/quant.sf" --allocations "$run/witness.tsv" > "$run/bounds.tsv"
+    --second salmon "$run/salmon/quant.sf" --allocations "$run/allocations.tsv" > "$run/bounds.tsv"
 ```
 
 The first method's absolute error minus the second's is negative when the first has lower error.
 `observed` uses the simulated labels. `lower` and `upper` let integer fragment truth move among copies
 of each identical full transcript sequence. Both tools are evaluated at **the same assignment**.
-The optional new witness file contains both assignments, separately for each endpoint. They can
-differ between genes and transcripts. Assignment checks allow 0.00001 counts for solver roundoff.
+The optional new allocation file contains the assignments that attain both bounds, separately for each
+endpoint. They can differ between genes and transcripts. Assignment checks allow 0.00001 counts for solver roundoff.
 An interval spanning positive and negative values means the sign can change. Treat near-zero
 differences as ties.
 

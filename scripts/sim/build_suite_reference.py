@@ -5,7 +5,7 @@ TSS/TES that fall strictly inside exons, where the region partition cuts; a gene
 these. A synthetic stress chromosome can be appended on top.
 
 The ERCC controls (`--ercc`) are kept on purpose: 92 tiny references cost about 83 kb and make the reference-id
-space non-trivial, so a reference-id mismatch cannot hide behind a single-reference index.
+space non-trivial, so a reference-id mismatch cannot be masked by a single-reference index.
 
     python scripts/sim/build_suite_reference.py --fasta G.fa.bgz --gtf A.gtf -o OUT \\
         --refs chr22 --ercc [--append-fasta S.fa --append-gtf S.gtf]

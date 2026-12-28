@@ -59,10 +59,10 @@ MAX_LENGTH = 1000
 
 #: Not zero, on purpose. Every deferred record is stamped with its source reference, because the second pass replays it
 #: through ``deposit`` onto that reference's region-bound axis; a wrong stamp would drain one chromosome's coordinates
-#: onto another's partition. The native accumulator knows its reference only because it is told. A single-reference
-#: fixture at ``REF = 0`` cannot tell a correct stamp from a constant, so the fixture's reference is 3, and the leading
-#: three references contribute no bounds, which is legal and exercises per-reference offset arithmetic that would go
-#: negative as a plain subtraction.
+#: onto another's partition. The native accumulator knows its reference only because it is given one. A single-reference
+#: fixture at ``REF = 0`` cannot distinguish a correct stamp from a constant, so the fixture's reference is 3, and the
+#: leading three references contribute no bounds, which is legal and exercises per-reference offset arithmetic that
+#: would go negative as a plain subtraction.
 REF = 3
 
 #: The partition's reference list: three empty references, then the real one at index ``REF``.
@@ -76,7 +76,7 @@ SJ = [
 ]
 
 
-#: Tally fields that are not ndarrays, and how the specification says to compare each. Each comparison is read off the
+#: Tally fields that are not ndarrays, and how the specification compares each. Each comparison is read off the
 #: reference, so there is no second definition: ``deferred`` in particular is a list of records, compared through the
 #: reference's canonical flattening. An unlisted non-array field fails the assertion in :func:`_assert_parity` rather
 #: than dropping out of the comparison.
@@ -162,7 +162,7 @@ def _assert_parity(reference, native, label: str) -> None:
             continue
         assert isinstance(expected_raw, np.ndarray), (
             f"{label}: {field.name} is neither an ndarray nor listed in _NON_ARRAY_FIELDS, so this "
-            f"gate does not know how the specification says to compare it"
+            f"gate does not know how the specification compares it"
         )
         _assert_array(actual, expected_raw, label, field.name)
 
@@ -181,7 +181,7 @@ INTRONIC_PATH = GapHypothesis(((201, 400),), sj_strand=Strand.POS)
 BOTH_SJ = GapHypothesis(((100, 200), (201, 900)), sj_strand=Strand.POS)
 
 #: ``(label, deposit kwargs)``. Ordered so that a fragment which changes state (the QC counters, the sj bank, the
-#: deferred queue) is followed by one that reads it, and every case says what it tests.
+#: deferred queue) is followed by one that reads it, and every case states what it tests.
 CASES: list[tuple[str, dict]] = [
     ("contained in an exonic region", dict(start=150, end=190)),
     ("contained, intergenic region (a gDNA pool)", dict(start=10, end=90)),
@@ -345,7 +345,7 @@ CASES: list[tuple[str, dict]] = [
         dict(start=50, end=950, hypotheses=(LONG_SJ, SHORT_SJ)),
     ),
     (
-        "the two paths in the OTHER order -> a different record, and the sort must say so",
+        "the two paths in the OTHER order -> a different record, and the sort must show it",
         dict(start=50, end=950, hypotheses=(SHORT_SJ, LONG_SJ)),
     ),
     (
@@ -431,7 +431,7 @@ def test_the_fragment_length_limit_agrees_including_the_pool_histogram_width():
             dict(start=150, end=400, hypotheses=(GapHypothesis(((201, 220),)),)),
         ),
         # When the filter would empty the set it keeps all of them: two hypotheses that are both too long are still two
-        # answers, so the fragment is deferred rather than deposited or dropped.
+        # hypotheses, so the fragment is deferred rather than deposited or dropped.
         (
             "every hypothesis over the limit AND there are two -> deferred, not TOO_LONG",
             dict(start=0, end=1000, hypotheses=(GapHypothesis(((201, 220),)), GENOMIC)),
@@ -663,7 +663,7 @@ def test_ten_thousand_random_fragments_are_byte_identical():
 
 
 def test_the_batched_sj_lookup_is_the_scalar_rule_written_out():
-    """`sj_edge_ids` answers many introns at once, and the second pass reads it instead of keeping its own copy of the
+    """`sj_edge_ids` looks up many introns at once, and the second pass reads it instead of keeping its own copy of the
     rule in Python.
 
     The oracle here is that rule written out: both endpoints must be region bounds, the CSR is walked from the donor,
@@ -725,7 +725,7 @@ def test_the_batched_sj_lookup_is_the_scalar_rule_written_out():
 
 def test_the_per_worker_merge_is_bit_identical_at_any_shard_count():
     """Integer addition is associative, so sharding the same corpus K ways and merging must reproduce the
-    single-accumulator answer exactly, on any machine and at any thread count; that is why every count channel is an
+    single-accumulator result exactly, on any machine and at any thread count; that is why every count channel is an
     integer. A float count would let the same BAM give different calibration output on different machines. The deferred
     queue is a list, so concatenated per-worker queues differ in order across worker counts; the export sorts on each
     record's own content, and this asserts it.
@@ -884,7 +884,7 @@ def test_a_generator_of_hypotheses_is_the_same_fragment_as_the_tuple():
     """The binding reads ``hypotheses`` in one pass, so a one-shot iterable marshals as its tuple does.
 
     A second pass over a generator would see nothing, and an empty set deposits as the unspliced fragment alone: an
-    implied intron would go uncut, a fragment that must be held would be deposited, and ``length_under`` would answer 0.
+    implied intron would go uncut, a fragment that must be held would be deposited, and ``length_under`` would return 0.
     So the specification receives each case's tuple and the native accumulator a generator over it; the two must stay
     byte-identical, and ``length_under`` must give the tuple's length under every hypothesis.
     """

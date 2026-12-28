@@ -351,8 +351,8 @@ def psi_marginal(
     n_tilt: int | None = None,
 ):
     """The θ-marginal the solve integrates, at the nodes ``lam`` (the kernel's ``marginalize``): ``(log_mass, f_pos,
-    f_neg)``, each ``(m, K)``, the log of the marginal and the RNA's mean share on each strand given λ. ``log_mass`` is
-    ``−inf`` where the solve skips the node as dead."""
+    f_neg)``, each ``(m, K)``, the log of the marginal and the RNA's mean share on each strand given λ. Where the solve
+    skips the node as negligible, ``log_mass`` is an upper bound and both shares are 0."""
     lam = np.ascontiguousarray(lam, np.float64)
     u_pos = np.ascontiguousarray(u_pos, np.float64)
     m, K = u_pos.shape[0], lam.shape[0]

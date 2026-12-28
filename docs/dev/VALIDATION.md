@@ -64,21 +64,5 @@ original input digests and solver options, then compare both counts and all six
 file hashes. Preserve flags and iteration limits even if the tables match.
 A change in BAM order is a separate experiment for the development line.
 
-The Armis2 scratch run is `rigel_dev_20261219`. Its private evidence uses the
-following relative paths. The paths are for audit while the run is retained.
-
-| Evidence | Path | Slurm job |
-|---|---|---:|
-| Per-file sizes and SHA-256 | `checks/allBytes84D/byte_exact.tsv` | 16115040 |
-| Full preflight | `panels/pub84D/preflight.log` | 16115032 |
-| Recipe | `compat/recipe84D/build.log` | 16115033 |
-| Native tests | `checks/pub84EG`, `checks/pub84EC` | 16116482, 16116483 |
-| Shared locks and cache | `checks/hostGate84E` | 16117223 |
-| Sanitizers | `checks/sanitize.16117224` | 16117224 |
-| Package equivalence and verification | `checks/gate84G` | 16117243 |
-
-The SHA-256 of `checks/gate84G/results.sha256` is
-`31446e9519d24ff5bbe138a71013753bd42899b788b8dadd8202a456882f7af8`.
-Verify that file first and check both `results.sha256` and `pins.sha256` in its
-directory. Check the per-library manifests separately when reproducing the
+Check the per-library manifests separately when reproducing the
 scientific comparison.

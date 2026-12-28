@@ -15,7 +15,7 @@ between the two is calibration's and what remains is the ruler's. ``--module FIL
 ``ruler(calibration, region_arrays, index, fl, **inputs)`` returning effective lengths, where ``inputs`` is
 ``calibrate_condition``'s debug bundle. ``--set SECTION.FIELD=VALUE`` prices a config value on every arm.
 
-Read the classes apart: the probed class is exact when its witness is, the unprobed class is where the bulk bites,
+Read the classes apart: the probed class is exact when its gDNA evidence is, the unprobed class is where the bulk matters,
 and the partial classes carry the junction price, which reads a junction's capture from the gDNA objects beside it
 (right on average, noisy per junction).
 
@@ -32,7 +32,7 @@ Usage::
 ``--panel-dir`` names a directory of conditions, never the index: pass ``--panel ladder`` with it for a
 ladder-derived panel, or the test chromosome's index is loaded against the ladder's BAM and nothing deposits.
 
-``--scale`` asks whether every hypothesis class's opportunities are on one scale: the E-step balances two hypotheses
+``--scale`` tests whether every hypothesis class's opportunities are on one scale: the E-step balances two hypotheses
 only if their opportunities are the same multiple of the yield the simulator drew them with. It prints L / Y,
 unanchored, for the locus gDNA component (``LocusPriors.gdna_eff_len`` against the gDNA-space yield over its
 footprint), the synthetic spans and the annotated transcripts (the shipped lengths against ``partition_array``), by
@@ -66,6 +66,7 @@ from _shared import (  # noqa: E402
     add_set_option,
     capture_config,
     configured,
+    read_tsv,
     refuse_unconsumed,
     refuses,
     sibling,
@@ -73,6 +74,9 @@ from _shared import (  # noqa: E402
 from rigel.calibration.calibrate import calibrate  # noqa: E402
 from rigel.calibration.capture_eff_length import (  # noqa: E402
     TranscriptFrame,
+    captured_as_gdna,
+    captured_as_rna,
+    fit_capture_response,
     fit_junction_cap,
     transcript_capture_eff_lengths,
 )
@@ -138,8 +142,8 @@ def sampler_truth(sampler: CaptureSampler, lengths, widths, pmf, off_target: flo
     """``(L_plain, factor_true, probed_frac)`` from the sampler's own partition.
 
     ``L_plain`` counts the starts the simulator could draw without capture, so a transcript's unknown bases (masked,
-    never drawn) leave its factor the capture's alone. The probed fraction is geometry, blind to how strongly each
-    probe binds: the share of its ``n`` known bases that lie under a probe part (``CaptureSampler.probed_bases``),
+    never drawn) leave its factor the capture's alone. The probed fraction is geometry, independent of how strongly
+    each probe binds: the share of its ``n`` known bases that lie under a probe part (``CaptureSampler.probed_bases``),
     a split probe's pieces counted base by base."""
     L = np.asarray(lengths, dtype=np.int64)
     n = L.size
@@ -260,9 +264,7 @@ def load_truth(index: TranscriptIndex, index_dir: Path, panel_dir: Path, conditi
     L = np.array([int(t.length) for t in sim.transcripts], dtype=np.int64)
     L_plain, factor, probed = sampler_truth(sim.sampler, L, sim.widths, sim.pmf, sim.off)
     t = index.t_df
-    truth = pd.read_csv(panel_dir / condition / "truth_abundances.tsv", sep="\t").set_index(
-        "transcript_id"
-    )
+    truth = read_tsv(panel_dir / condition / "truth_abundances.tsv", ["transcript_id"]).set_index("transcript_id")
     frags = truth["observed_total_rna_fragments"].reindex(t.t_id).fillna(0).to_numpy(float)
     abund = truth["pre_capture_total_rna"].reindex(t.t_id).fillna(0).to_numpy(float)
     return Truth(L_plain, factor, probed, transcript_kinds(t), frags, abund)
@@ -285,14 +287,26 @@ def calibrate_condition(index, region_arrays, panel_dir: Path, condition: str, c
     debug["scan_provenance"] = cache.provenance
     debug["gdna_fl_pmf"] = kw["gdna_fl_pmf"]
     debug["rna_fl_pmf"] = kw["rna_fl_pmf"]
-    # the EM's two length tables as production builds them on this payload: the shipped ruler reads them
-    debug["length_tables"] = length_tables(library_fl_models(kw["payload"], index, RegionArrays.from_index(index)), cal, region_arrays)
+    # the EM's two length tables as production builds them on this payload, from RNA's own response to capture: the
+    # shipped ruler reads them
+    models = library_fl_models(kw["payload"], index, RegionArrays.from_index(index))
+    debug["rna_pmf"] = models.rna_pmf
+    debug["length_tables"] = length_tables(
+        models, as_captured(cal, index, region_arrays, models.rna_pmf)[1], region_arrays
+    )
     return cal, debug
+
+
+def as_captured(result, index, region_arrays, rna_pmf):
+    """``result`` with gDNA's efficiencies and with RNA's, as the pipeline reads both from the library's own RNA."""
+    response = fit_capture_response(result, index, region_arrays, rna_pmf)
+    gdna = captured_as_gdna(result, response)
+    return gdna, captured_as_rna(gdna, response)
 
 
 def oracle_gdna_result(cal, region_arrays, panel_dir: Path, condition: str, inputs: dict, config: CalibrationConfig):
     """The same result with the ruler's gDNA masses replaced by the certified truth per object, read by the
-    shipped reader at the run's own settings on exact zero-variance truth counts: the ideal witness, with no estimator
+    shipped reader at the run's own settings on exact zero-variance truth counts: the ideal evidence, with no estimator
     noise."""
     from rigel.calibration.effective_length import observable_cut_shares
     from rigel.calibration.gdna_density import background_law
@@ -327,14 +341,14 @@ def oracle_gdna_result(cal, region_arrays, panel_dir: Path, condition: str, inpu
         S_bnd,
         obs_bnd,
         np.zeros_like(m_bnd, dtype=np.float64),
-        # every fragment counted is known to be gDNA, so its strands have no more to say than the count
+        # every fragment counted is known to be gDNA, so its strands carry no more information than the count
         strands=(up, held - up, no_rna, no_rna, 0.5, 0.0),
         ref_id=region_arrays.ref_id,
         start=region_arrays.start,
         end=region_arrays.end,
         gdna_fl_pmf=inputs["gdna_fl_pmf"],
         boundary_conserved_share=observable_cut_shares(region_arrays, inputs["gdna_fl_pmf"]),
-        # the shipped reader's witnesses: the RNA that fits one place
+        # the shipped reader's evidence of RNA: the RNA that fits one place
         rna_region=banks.region_contained.one_place(cal.region_conserved_mass - m_reg),
         rna_boundary=banks.boundary_unspliced.one_place(
             banks.boundary_unspliced.mass - m_bnd * cal.boundary_mass_per_crossing
@@ -455,7 +469,9 @@ def run_condition(index, region_arrays, index_dir, panel_dir, condition, config,
     frame = TranscriptFrame(index, region_arrays, inputs["length_tables"])
 
     def shipped_ruler(result):
-        # each result's lengths at its own junction cap, as the pipeline fits it
+        # each result's lengths at RNA's own response to its readings and at its own junction cap, as the pipeline
+        # fits them
+        result = as_captured(result, index, region_arrays, inputs["rna_pmf"])[1]
         cap = fit_junction_cap(result, frame)
         return transcript_capture_eff_lengths(result, frame, truth.L_plain, cap)
 
@@ -813,8 +829,8 @@ def junction_probed_flags(sim: Sim, index: TranscriptIndex) -> np.ndarray:
     """Per transcript: does a probe part in the transcript's own space strictly span one of its junctions?
 
     Read off the sampler's probe map (``probe_intervals("transcript", row)``) against the junction positions in transcript
-    coordinates, 5′ to 3′. These are the junction-probed transcripts, whose junction placements bind a probe no
-    gDNA witness can see."""
+    coordinates, 5′ to 3′. These are the junction-probed transcripts, whose junction placements bind a probe on
+    which gDNA gives no evidence."""
     from rigel.types import Strand
 
     t = index.t_df
@@ -1218,7 +1234,7 @@ def _check_strength(panel: _Panel, truth: Truth, check) -> None:
 
 
 def _check_score(panel: _Panel, truth: Truth, check) -> None:
-    """The anchored log error: zero on the truth, blind to a global scale, anchored on the probed class."""
+    """The anchored log error: zero on the truth, invariant to a global scale, anchored on the probed class."""
     p, u = panel.p, panel.u
     factor = truth.factor
     d, measured, n_zero = score(factor, truth, min_frags=20)

@@ -40,7 +40,7 @@ def _context():
         exon_pos=np.array([True, False, False]),
         exon_neg=np.zeros(3, dtype=bool),
         boundary_flags=np.zeros(3, dtype=np.uint16),
-        strand_live=True,
+        strand_kept=1.0,
         has_own_composition=np.ones(3, dtype=bool),
         n_grid=65,
         logodds_window=8.0,
@@ -48,7 +48,7 @@ def _context():
 
 
 def _prepare(context, kappa=0.99):
-    return _prepared(TransferPolicy(kappa), context, Library(0.1, 0.2, True))
+    return _prepared(TransferPolicy(kappa), context, Library(0.1, 0.2, 1.0))
 
 
 @pytest.mark.parametrize("counts", [(9, 0), (5, 4), (0, 9)])

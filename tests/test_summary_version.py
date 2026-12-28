@@ -6,7 +6,7 @@ import pytest
 from rigel import outputs
 
 
-@pytest.mark.parametrize("schema", [None, 11, 13, 12.0, 12])
+@pytest.mark.parametrize("schema", [None, 12, 14, 13.0, 13])
 def test_only_known_summary_verifies_generated_config(tmp_path, schema):
     cfg = tmp_path / outputs.CONFIG
     cfg.write_text(outputs.CONFIG_HEADER + "quant:\n  threads: 1\n", encoding="utf-8")

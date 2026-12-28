@@ -4,11 +4,12 @@ A hit is usable when its two mates can be one molecule: one reference, opposite 
 each 5' soft clip is walked back (a mate may run past the other's 5' end, as a 5'-trimmed read does). Its fragment
 length, the molecule's bases less every observed skip, must lie in 1..max_frag_length along the genome or along one
 annotated transcript that overlaps both mates (overlap, not containment) and holds every observed junction. A spliced
-hit is usable only if such a transcript exists; otherwise it is contradictory, a novel junction, or unsupported. The
-molecule is judged first, so the junction rule withholds only molecules. Hits come from geometry alone (every R1 place
-with every R2 place; STAR's HI is not read), one alignment written in several records is one place, and a hit off the
-index or with a chimeric mate (SA, or a hard-clipped 5' end) is dropped. A template left with no hit is withheld, not
-counted intergenic, by its first reason: off the index, chimeric, unannotated splice, else unpaired.
+hit is usable only if such a transcript exists and neither mate lies in what the other skips; otherwise it is
+contradictory, a novel junction, or unsupported. The molecule is judged first, so the junction rule withholds only
+molecules. Hits come from geometry alone (every R1 place with every R2 place; STAR's HI is not read), one alignment
+written in several records is one place, and a hit off the index or with a chimeric mate (SA, or a hard-clipped 5' end)
+is dropped. A template left with no hit is withheld, not counted intergenic, by its first reason: off the index,
+chimeric, unannotated splice, else unpaired.
 
 The toy reference, 0-based half-open:
 - tK (+): exons [1000,1200) [2100,2400), the intron [1200,2100) for the tolerance case;
@@ -256,8 +257,8 @@ def test_the_tolerance_lets_a_mate_run_k_bases_into_an_intron(index, tmp_path):
 
 # ── the tolerance K at its two sites: a gap's edge and the fragment's outer end ───────────────────────────────────
 
-#: O's second intron [1300,2400) is long, so a pair across it needs O as its witness; P's [5300,5500) is short, so a pair
-#: across it is one molecule along the genome and the resolver alone judges P.
+#: O's second intron [1300,2400) is long, so a pair across it needs O as its supporting transcript; P's [5300,5500) is
+#: short, so a pair across it is one molecule along the genome and the resolver alone judges P.
 OUTER = [
     ("gO", "O", [(1000, 1100), (1200, 1300), (2400, 2500)]),
     ("gP", "P", [(5000, 5100), (5200, 5300), (5500, 5600)]),
@@ -276,7 +277,9 @@ def index_outer(tmp_path_factory):
 
 
 @pytest.mark.parametrize("d, kept", OVERRUNS)
-def test_a_witness_forgives_k_bases_at_the_fragments_outer_end(index_outer, tmp_path, d, kept):
+def test_a_supporting_transcript_tolerates_k_bases_at_the_fragments_outer_end(
+    index_outer, tmp_path, d, kept
+):
     """F `50M` starts d bases inside O's first intron [1100,1200), at the fragment's outer end; R lies at [2420,2470) in
     O's third exon. The pair is 1,270 + d bases along the genome, so it needs O, whose second intron lies between the
     mates (L 170 + d). Up to K bases at the outer end leave O a path; at K + 1 the pair is too long."""
@@ -291,7 +294,9 @@ def test_a_witness_forgives_k_bases_at_the_fragments_outer_end(index_outer, tmp_
 
 
 @pytest.mark.parametrize("d, kept", OVERRUNS)
-def test_a_witness_cuts_the_gap_intron_beside_an_observed_splice(index_outer, tmp_path, d, kept):
+def test_a_supporting_transcript_cuts_the_gap_intron_beside_an_observed_splice(
+    index_outer, tmp_path, d, kept
+):
     """F `40M100N(100+d)M` at 1060 splices O's first intron and runs d bases into its second, [1300,2400), which spans
     the gap to R at [2420,2470): 1,310 bases along the genome less the observed junction. O's second intron is cut whole
     up to K bases inside the mate (L 210); at K + 1 O offers no path, and the pair is too long."""
@@ -345,13 +350,13 @@ def test_the_gap_intron_is_cut_within_k_beside_an_observed_splice(index_outer, t
 @pytest.mark.parametrize("K", [3, 10])
 def test_k_never_matches_a_junction(index, tmp_path, K):
     """F `50M901N50M` at 1150 observes [1200,2101), one base from tK's intron [1200,2100): no transcript holds it, so
-    the hit is a novel junction at any K. K forgives aligned bases inside an intron, never a junction that differs."""
+    the hit is a novel junction at any K. K tolerates aligned bases inside an intron, never a junction that differs."""
     records = _pair("off_by_one", 1150, "50M901N50M", 2200, "50M", xs="+")
     stats = _scan(tmp_path, index, records, intron_overhang_tolerance=K)
     assert stats.n_fragments == 0 and _rejected(stats)["novel_junction"] == 1
 
 
-def test_one_transcript_witnesses_the_whole_path(index, index_t3, tmp_path):
+def test_one_transcript_supports_the_whole_path(index, index_t3, tmp_path):
     """F `10M100N10M` at 10100 (T1's junction) and R `10M` at 11700: 1,510 along the genome and along T1. T2's
     intron [10300,11300) would give 510, but T2 does not hold the observed junction, so no hybrid path is formed.
     With T3, which holds both, the pair is a hit at L 510."""
@@ -362,12 +367,12 @@ def test_one_transcript_witnesses_the_whole_path(index, index_t3, tmp_path):
     assert with_t3.n_fragments == 1 and sum(_rejected(with_t3).values()) == 0
 
 
-def test_a_transcript_between_the_mates_is_no_witness(index, tmp_path):
+def test_a_transcript_between_the_mates_supports_no_path(index, tmp_path):
     """F at [800,900) and R at [2500,2600), both outside tK [1000,2400): 1,800 along the genome. Cutting tK's intron
     [1200,2100), which lies between them, would give 900, but tK overlaps neither mate, so it offers no path: a
-    witness overlaps both mates. Rejected for length."""
+    supporting transcript overlaps both mates. Rejected for length."""
     stats = _scan(tmp_path, index, _pair("between", 800, "100M", 2500, "100M"))
-    assert stats.n_fragments == 0, "a transcript that misses both mates witnessed their path"
+    assert stats.n_fragments == 0, "a transcript that misses both mates supported their path"
     assert _rejected(stats)["length"] == 1
     assert stats.n_withheld_unpaired == 1
 
@@ -380,7 +385,7 @@ def test_a_long_spliced_pair_whose_holders_miss_a_mate_is_too_long(index_t3, tmp
     stats = _scan(
         tmp_path, index_t3, _pair("long_spliced", 10100, "10M100N10M", 11850, "10M", xs="+")
     )
-    assert stats.n_fragments == 0, "a holder that misses a mate witnessed the path"
+    assert stats.n_fragments == 0, "a holder that misses a mate supported the path"
     assert _rejected(stats)["length"] == 1 and _rejected(stats)["unsupported"] == 0
 
 
@@ -792,7 +797,7 @@ def _scan_nm(base, index, records):
 
 def test_a_record_without_nm_is_counted_and_read_as_zero(index, tmp_path):
     """A record without NM is counted, and its edit distance read as 0: a disclosed approximation, which can favor an
-    alignment of unknown NM over one whose NM is known. STAR writes NM only when asked for it."""
+    alignment of unknown NM over one whose NM is known. STAR writes NM only on request."""
     records = [
         _record("no_nm", R1_FWD, 1010, "100M", 1100, nm=3),
         _record("no_nm", R2_REV, 1100, "100M", 1010, nm=None),
@@ -878,13 +883,13 @@ def test_an_nh_above_the_records_reported_is_counted(index, tmp_path):
     assert stats.n_multimapper_groups == 1 and stats.n_multimapper_alignments == 3
 
 
-def test_a_read_pair_written_in_two_places_is_counted_in_each_and_the_warning_says_to_collate(
+def test_a_read_pair_written_in_two_places_is_counted_in_each_and_the_warning_advises_collating(
     index, tmp_path, caplog
 ):
     """One template's two alignments (NH 2) written apart, another template between them, in a BAM that is not
     collated, as STAR's unsorted output can write a chimeric multimapper. The scan reads each run of the name as a
     template, so the pair is counted twice and each run's NH is above its records. The warning names both causes, a
-    truncated output and a pair split in an output that is not collated, and says to collate."""
+    truncated output and a pair split in an output that is not collated, and advises collating."""
     records = (
         _pair("split", 1010, "100M", 1100, "100M", nh=2)
         + _pair("between", 2150, "100M", 2250, "100M")
@@ -983,8 +988,8 @@ def test_annotated_junctions_no_one_transcript_holds_are_unsupported(index, inde
 
 def test_a_spliced_hit_needs_a_holder_overlapping_both_mates(index, tmp_path):
     """F splices across tK's intron [1200,2100) (`50M900N50M` from 1150); R lies wholly past tK's end, at [2450,2550).
-    Short along the genome (L 500), so no witness is needed for its length, but tK, its one holder, does not overlap R:
-    no one transcript explains both mates, so the hit is unsupported. R at [2350,2450) runs 50
+    Short along the genome (L 500), so no supporting transcript is needed for its length, but tK, its one holder, does
+    not overlap R: no one transcript explains both mates, so the hit is unsupported. R at [2350,2450) runs 50
     bases past tK's end and still overlaps it: overlap, not containment, so that hit is usable, its extra bases the
     EM's overhang."""
     past = _scan(tmp_path, index, _pair("past", 1150, "50M900N50M", 2450, "100M", xs="+"))
@@ -1000,6 +1005,57 @@ def test_mates_whose_junctions_overlap_unequal_contradict(index, tmp_path):
     carries both junctions."""
     stats = _scan(tmp_path, index, _pair("donor", 10100, "10M100N10M", 10105, "10M95N15M", xs="+"))
     assert _rejected(stats)["contradictory"] == 1 and stats.n_fragments == 0
+
+
+def test_a_mate_inside_the_junction_its_partner_skips_contradicts_it(index, tmp_path):
+    """F skips [1200,2100) and R lies wholly inside it. tK holds the junction and overlaps both mates, and the length
+    less the junction is in range, but one molecule cannot skip R's bases and hold them: the pair is withheld, no
+    fragment, and trains no strand."""
+    stats = _scan(tmp_path, index, _pair("inside", 1150, "50M900N50M", 1500, "100M", xs="+"))
+    assert stats.n_fragments == 0, "a mate was paired with a junction that removes it"
+    assert _rejected(stats)["contradictory"] == 1
+    assert _withheld(stats) == {"unpaired": 0, "unannotated_splice": 1}
+    assert stats.n_strand_trained == 0
+
+
+@pytest.mark.parametrize("d, kept", [(50, True), (51, False)])
+@pytest.mark.parametrize("side", ["donor", "acceptor"])
+def test_a_mate_may_run_past_the_splice_site_its_partner_splices_at(index, tmp_path, side, d, kept):
+    """One mate crosses tK's intron [1200,2100), 50 bases each side; the other is contiguous, 100 bases, and runs ``d``
+    of them into it past either splice site. An aligner leaves an overhang unspliced, which the scorer prices; a mate
+    with more bases inside the junction than beside it lies there, and is no part of the spliced molecule."""
+    if side == "donor":
+        records = _pair("run", 1100 + d, "100M", 1150, "50M900N50M", xs="+")
+    else:
+        records = _pair("run", 1150, "50M900N50M", 2100 - d, "100M", xs="+")
+    stats = _scan(tmp_path, index, records)
+    assert stats.n_fragments == int(kept)
+    assert _rejected(stats)["contradictory"] == int(not kept)
+
+
+@pytest.mark.parametrize("start, length, kept", [(10170, 180, True), (10160, 200, False)])
+def test_a_mates_bases_count_over_every_junction_its_partner_skips(
+    index_t3, tmp_path, start, length, kept
+):
+    """F skips [10110,10210) and [10300,11300), both T3's; R reads through the exon between them into both. The bases of
+    R that F skips are no more than half of it, 40 and 50 of 180, or more, 50 and 60 of 200."""
+    records = _pair("through", 10100, "10M100N90M1000N10M", start, f"{length}M", xs="+")
+    stats = _scan(tmp_path, index_t3, records)
+    assert stats.n_fragments == int(kept)
+    assert _rejected(stats)["contradictory"] == int(not kept)
+
+
+def test_a_contradicted_placement_leaves_the_pair_its_others(index, tmp_path):
+    """R2 lies inside the junction R1 skips and, in its other alignment, past it: one placement goes, and the pair is
+    a unique mapper that trains the strand model once."""
+    records = [
+        _record("other", R1_FWD, 1150, "50M900N50M", 1500, nh=2, xs="+"),
+        _record("other", R2_REV, 1500, "100M", 1150, nh=2),
+        _record("other", R2_REV | SECONDARY, 2150, "100M", 1150, nh=2),
+    ]
+    stats = _scan(tmp_path, index, records)
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (1, 0)
+    assert _rejected(stats)["contradictory"] == 1 and stats.n_strand_trained == 1
 
 
 def test_motifs_naming_both_strands_contradict(index, tmp_path):
@@ -1100,9 +1156,9 @@ def test_the_annotated_bam_labels_an_unannotated_splice(index, tmp_path):
     assert tags[("intergenic", True)] == tags[("intergenic", False)] == (0, "unannotated_splice")
 
 
-def test_witness_clips_overhanging_introns_to_fragment_bounds(tmp_path):
+def test_a_supporting_transcript_clips_overhanging_introns_to_fragment_bounds(tmp_path):
     """A 5' soft-clipped mate opens an uncovered stretch at [lo, aligned_start); with K > 0 an intron
-    starting up to K bases before lo (or ending up to K bases past hi) enters the witness's cut set.
+    starting up to K bases before lo (or ending up to K bases past hi) enters the transcript's cut set.
     Only the portion inside [lo, hi) may be subtracted from the fragment length."""
     rows = [
         ("gC", "tLead", [(500, 1188), (1198, 1300), (2400, 2500)]),

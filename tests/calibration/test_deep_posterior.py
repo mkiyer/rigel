@@ -1,8 +1,9 @@
 """The read-out of a posterior narrower than the lattice's cells, against integration that knows where the mass is.
 
-The solve starts at the λ lattice and halves the cells the posterior's mass is in, so its answer must not depend on how
-a peak's width compares with a cell or on where between two nodes the peak stands. The reference here integrates the same
-density on nodes laid geometrically around every point where a peak can stand, down to 10⁻⁹ of λ."""
+The solve starts at the λ lattice and halves the cells it would misread, so its answer must not depend on how a peak's
+width compares with a cell or on where between two nodes the peak stands. The reference here integrates the same
+density on nodes laid geometrically around every point where a peak can stand, down to 10⁻⁹ of λ (`_integrate`), or on
+a mesh finer than any feature of the density (`_assert_halves`)."""
 
 from __future__ import annotations
 
@@ -16,11 +17,14 @@ from _psi_reference import (
     ends,
     psi_solve,
     read_posterior,
+    row_at,
+    row_record,
 )
 from _synthetic import make_chain_parts
 from scipy.special import expit, gammaln, log_expit, logit
 
 from rigel.calibration.gdna_density import BackgroundLaw
+from rigel.calibration.landscape import fit_landscape
 from rigel.calibration.messages.silent import SilentPolicy
 from rigel.calibration.region_geometry import init_beliefs
 from rigel.calibration.signature import BIT_INTRON_POS
@@ -39,8 +43,8 @@ def _reference(lam):
 def _integrate(log_density, peaks):
     """``(median f_g, (least, most) error of log f_g, (least, most) variance of it)`` of a density over the lattice's
     span, by the trapezoid rule on a mesh geometric around each of ``peaks`` and dense everywhere else. The last two are
-    ranges: what each is with both its ends a hundredth of the mass inward and outward, the share a node must move to
-    earn its place in the solve's mesh."""
+    ranges: what each is with both its ends a hundredth of the mass inward and outward, an even share for one node of the
+    lattice."""
     steps = np.geomspace(1e-9, 20.0, 3000)
     lam = np.concatenate([LAM, *(p + s * steps for p in peaks for s in (-1.0, 1.0)), peaks])
     lam = np.unique(np.clip(np.r_[lam, np.linspace(-10.0, 10.0, 20_001)], -10.0, 10.0))
@@ -62,12 +66,23 @@ def _integrate(log_density, peaks):
     return expit(quantile(0.5)), error, np.square(wide)
 
 
-def _one_strand(plus, minus, extra=None):
+def _assert_halves(fg, log_density, nodes, even=20_001):
+    """Half of a posterior lies below the reported share, to within ``1/K`` of its mass, an even share for one node of the
+    lattice: by the trapezoid rule on ``even`` nodes over the lattice's span and the ``nodes`` where the density turns."""
+    lam = np.unique(np.r_[np.linspace(-10.0, 10.0, even), np.clip(nodes, -10.0, 10.0), logit(fg)])
+    log_w = log_density(lam)
+    w = np.exp(log_w - log_w.max())
+    cdf = np.r_[0.0, np.cumsum(0.5 * (w[1:] + w[:-1]) * np.diff(lam))]
+    below = np.interp(logit(fg), lam, cdf) / cdf[-1]
+    assert abs(below - 0.5) < 1.0 / LAM.size
+
+
+def _one_strand(plus, minus, extra=None, kappa=KAPPA):
     """A + strand slot: its binomial strand term under the reference, plus any further rows."""
 
     def log_density(lam):
         fg = expit(lam)
-        p = 0.5 * fg + KAPPA * (1 - fg)
+        p = 0.5 * fg + kappa * (1 - fg)
         out = plus * np.log(p) + minus * np.log1p(-p) + _reference(lam)
         return out if extra is None else out + extra(lam, fg)
 
@@ -79,9 +94,10 @@ def _strand_cap(plus, minus, kappa=KAPPA):
     return logit(1.0 - abs((plus / (plus + minus) - 0.5) / (kappa - 0.5)))
 
 
-def _both_strands(plus, minus, kappa=KAPPA):
+def _both_strands(plus, minus, kappa=KAPPA, levels=None):
     """A slot that admits both strands: RNA on both, at every tilt τ = sin θ with θ uniform, or on either alone, the
-    three at equal weight. The integral over θ is a trapezoid over twelve standard deviations about its best."""
+    three at equal weight, under any RNA ``levels`` it holds (a record for `row_at`). The integral over θ is a
+    trapezoid over twelve standard deviations of the strand term about its best."""
     n = plus + minus
     share = plus / n
     unit = np.linspace(0.0, 1.0, 801)
@@ -92,16 +108,24 @@ def _both_strands(plus, minus, kappa=KAPPA):
     def log_density(lam):
         out = np.empty(lam.size)
         for at in range(0, lam.size, 2000):
-            slope = expit(-lam[at : at + 2000]) * (kappa - 0.5)
-            best = np.clip((share - 0.5) / slope, -1.0, 1.0)
-            width = 12.0 * np.sqrt(share * (1.0 - share) / n) / np.abs(slope)
-            lo, hi = np.arcsin(np.clip([best - width, best + width], -1.0, 1.0))
+            fg = expit(lam[at : at + 2000])
+            slope = (1.0 - fg) * (kappa - 0.5)
+            if kappa == 0.5:
+                best, lo, hi = 0.0, np.full(fg.size, -0.5 * np.pi), np.full(fg.size, 0.5 * np.pi)
+            else:
+                best = np.clip((share - 0.5) / slope, -1.0, 1.0)
+                width = 12.0 * np.sqrt(share * (1.0 - share) / n) / np.abs(slope)
+                lo, hi = np.arcsin(np.clip([best - width, best + width], -1.0, 1.0))
             theta = lo[:, None] + (hi - lo)[:, None] * unit
+            tau = np.c_[np.sin(theta), np.ones(fg.size), -np.ones(fg.size)]  # and either alone
             top = strand(slope, best)
-            both = np.exp(strand(slope[:, None], np.sin(theta)) - top[:, None])
-            both = np.trapezoid(both, axis=1) * (hi - lo) / (unit.size - 1) / np.pi
-            one = np.exp(strand(slope, 1.0) - top) + np.exp(strand(slope, -1.0) - top)
-            out[at : at + 2000] = top + np.log((both + one) / 3.0)
+            given = strand(slope[:, None], tau) - top[:, None]
+            if levels is not None:
+                given = given + row_at(levels, fg, tau)
+            weight = np.exp(given)
+            both = np.trapezoid(weight[:, :-2], axis=1) * (hi - lo) / (unit.size - 1) / np.pi
+            with np.errstate(divide="ignore"):
+                out[at : at + 2000] = top + np.log((both + weight[:, -2] + weight[:, -1]) / 3.0)
         return out + _reference(lam)
 
     return log_density
@@ -137,37 +161,33 @@ def test_a_peak_is_read_at_any_width_and_phase(n):
     "plus,minus,kappa,tilt",
     [(int(p), 100_000 - int(p), 0.99, 0.0) for p in range(27_000, 31_001, 400)]
     + [(80_257, 215_916, 0.99, 0.0), (39_342, 85_373, 0.02, 0.0), (40_000, 123_150, 0.95, 0.0)]
-    + [(90, 210, 0.99, 0.0), (8_854_894, 1_807_074, 0.99, 0.3)],
+    + [(90, 210, 0.99, 0.0), (8_854_894, 1_807_074, 0.99, 0.3), (163_600, 17_721, 0.95, 1.0)],
 )
 def test_a_spike_on_a_shoulder_is_found(plus, minus, kappa, tilt):
     """A slot that admits both strands. RNA of both gives a broad shoulder below the strand cap, and RNA of one strand
     alone a spike at the cap, in a deep slot far narrower than a cell. The lattice sees the shoulder and, by where its
     nodes fall, all, some or none of the spike. The answer may not depend on that: at 296,173 fragments, a read of the
     lattice alone is 69,468 fragments off. A row that neighbours send, here a fall of ``tilt`` nats per unit of λ, lifts
-    the shoulder until the lattice no longer leads to the spike: without the node laid at the cap, a quarter of that slot's
-    fragments are misplaced."""
-    n = plus + minus
+    the shoulder until the density at the lattice's nodes no longer leads to the spike. Without the node laid at the cap,
+    the last slot's median is 0.06 of the mass off."""
     shape = _both_strands(plus, minus, kappa)
     kw = dict(kappa=kappa, n_grid=len(LAM), L=10.0, row_logprior=(-tilt * LAM)[None])
     fit = psi_solve([plus], [minus], [True], [True], **kw)
     expected = _integrate(lambda lam: shape(lam) - tilt * lam, [_strand_cap(plus, minus, kappa)])
-    assert fit.gdna_frac[0] * n == pytest.approx(expected[0] * n, abs=max(5.0, 1e-5 * n))
-    least, most = expected[1]
-    assert least < fit.gdna_frac_error[0] < most
+    _assert_reads(fit.gdna_frac[0], fit.gdna_frac_var[0], fit.gdna_frac_error[0], expected)
 
 
-def _intron(count, share, size, departure):
-    """One + strand intron of an unstranded library holding ``count`` fragments, ``share`` of them expected from the
-    background: the shipped read, and the intron's own λ density written out."""
+def _intron(plus, minus, mean, size, departure, kappa=0.5):
+    """One + strand intron holding ``plus`` and ``minus`` fragments, ``mean`` of them expected from the background, in a
+    library whose RNA keeps its strand at ``kappa``: the shipped read, and the intron's own λ density written out."""
+    count = plus + minus
     parts = make_chain_parts(
-        [0, BIT_INTRON_POS, 0],
-        region_pos=[0, count // 2, 0],
-        region_neg=[0, count - count // 2, 0],
+        [0, BIT_INTRON_POS, 0], region_pos=[0, plus, 0], region_neg=[0, minus, 0]
     )
-    slot, mean = 2, share * count
+    slot = 2
     exposure = parts.geometry.eff_gdna[slot]
     law = BackgroundLaw(np.log(mean / exposure), size, 1, exposure, departure, mean / exposure, 1.0)
-    strand = StrandBalance(0.5, 10_000, False)
+    strand = StrandBalance(kappa, 10_000, kappa != 0.5)
     fit = solve_chain(
         parts.chain,
         parts.statics,
@@ -192,8 +212,9 @@ def _intron(count, share, size, departure):
             - count * np.log1p(size / total)
         )
         row = np.logaddexp(np.log1p(-departure) + kept, np.log(departure / (count + 1)))
-        return row + _reference(lam)
+        return row + strands(lam)
 
+    strands = _one_strand(plus, minus, kappa=kappa)
     return fit.f_g[slot], fit.var_gdna[slot], fit.error_gdna[slot], log_density
 
 
@@ -209,8 +230,22 @@ def _intron(count, share, size, departure):
 def test_an_introns_background_peak_is_read_where_it_stands(count, share, size, departure):
     """An intron's row peaks at the background's share of its count, on the flat floor its departure prior leaves. A
     row interpolated between the lattice's nodes would lose the peak: the law is evaluated at every node read."""
-    *read, log_density = _intron(count, share, size, departure)
+    *read, log_density = _intron(count // 2, count - count // 2, share * count, size, departure)
     _assert_reads(*read, _integrate(log_density, [logit(share)]))
+
+
+@pytest.mark.parametrize(
+    "plus,minus,mean,kappa",
+    [(175, 6, 10.3516, 0.990072), (793, 207, 450.04, 0.989306), (1_797, 538, 937.1, 0.99)],
+)
+def test_a_cell_is_judged_at_its_own_width(plus, minus, mean, kappa):
+    """An intron whose strand cap and background peak each stand within three thousandths of a unit of λ of a node of the
+    lattice, at the two ends of one cell. The cell has a very narrow neighbour on either side, over which a straight line
+    misreads next to nothing. That is no evidence that the cell itself, which holds nearly half of the posterior, is read
+    well. The first intron is one of a simulated library."""
+    fg, _, _, log_density = _intron(plus, minus, mean, 1e9, 3e-4, kappa=kappa)
+    peaks = [logit(mean / (plus + minus)), _strand_cap(plus, minus, kappa)]
+    _assert_halves(fg, log_density, peaks)
 
 
 def test_rows_keep_their_own_coordinates_between_the_lattices_nodes():
@@ -245,6 +280,161 @@ def test_rows_keep_their_own_coordinates_between_the_lattices_nodes():
     )
     expected = _integrate(_one_strand(plus, n - plus, extra), [logit(0.52)])
     _assert_reads(out.gdna_frac[0], out.gdna_frac_var[0], out.gdna_frac_error[0], expected)
+
+
+def _laws(rng):
+    """Densities that a fitted law can have, each ``(log_rho, logP)``: the landscapes of twenty deep regions at one or
+    two levels; modes of any height, one step of the law's own grid wide, over a floor; and a plateau with a gap of two
+    steps."""
+    for levels in ((5.0,), (0.2,), (0.2, 9.0), (1.0, 1.6)):
+        count = rng.poisson(1000.0 * np.resize(levels, 20)).astype(float)
+        eff = np.full(21, 1000.0)
+        domain = (np.r_[count, 50_000.0], eff)
+        law = fit_landscape(count, count, eff[1:], 0 * count, anchor=count == 0, domain=domain)
+        yield law.log_rho, law.logP
+    for modes in (1, 1, 2, 3, 5, 8):
+        log_rho = np.linspace(-7.0, 4.0, 260)
+        density = np.full(log_rho.size, 1e-5)
+        np.add.at(density, rng.integers(60, 250, modes), rng.lognormal(0.0, 1.5, modes))
+        yield log_rho, np.log(density / density.sum())
+    density = np.where(abs(log_rho) < 0.7, 1.0, 1e-5)
+    density[165:167] = 1e-5
+    yield log_rho, np.log(density / density.sum())
+
+
+@pytest.mark.parametrize("kappa", [0.5, 0.9])
+def test_a_law_is_read_at_its_own_knots_wherever_the_nodes_stand(kappa):
+    """A law fitted to a few deep regions can have a mode a fifth of a cell wide, which can fall between two nodes of the
+    lattice, and so can a gap. The law is known at every knot, so none may be missed. Eleven laws, each read by slots of
+    50 to a million fragments at any density it covers."""
+    rng, m = np.random.default_rng(3), 20
+    for log_rho, logP in _laws(rng):
+        shift = rng.uniform(log_rho[60], log_rho[-1], m)  # the log of each slot's whole density
+        n = np.floor(np.exp(rng.uniform(np.log(50.0), np.log(1e6), m)))
+        truth = expit(rng.uniform(-5.0, 3.0, m))
+        plus = np.round(n * (0.5 * truth + kappa * (1.0 - truth)))
+        allow = np.ones(m, dtype=bool)
+        fit = psi_solve(
+            plus,
+            n - plus,
+            allow,
+            ~allow,
+            kappa=kappa,
+            n_grid=len(LAM),
+            L=10.0,
+            gdna_prior=(log_rho, logP),
+            gdna_support=(n, n / np.exp(shift)),
+        )
+        for i in range(m):
+
+            def law(lam, fg):
+                return np.interp(np.log(fg) + shift[i], log_rho, logP)
+
+            density = _one_strand(plus[i], n[i] - plus[i], law, kappa)
+            knots = logit(np.exp(np.minimum(log_rho - shift[i], -1e-9)))
+            _assert_halves(fit.gdna_frac[i], density, knots)
+
+
+def _limit(share, least, fragments):
+    """The log likelihood that a limit set by ``fragments``, of ``least`` at least, leaves to each ``share``."""
+    less = np.minimum(np.log(share / least), 0.0)
+    return fragments * (less - np.expm1(less))
+
+
+@pytest.mark.parametrize(
+    "both,least,fragments,most,level",
+    [
+        (False, 0.6, 2e4, 5_890, None),
+        (True, 0.6, 2e4, 5_890, None),
+        (True, 0.66, 2e5, 20_600, 0.43),
+    ],
+)
+def test_a_row_and_the_strands_that_contradict_it_agree_best_between_two_nodes(
+    both, least, fragments, most, level
+):
+    """The strands of a deep slot leave a fifth of it to gDNA. Its composition row is a limit, three fifths or two
+    thirds at ``least``, and costs ``most`` nats at most, so that far below the limit it is flat. Most of the posterior
+    is where the two agree best, a peak a twentieth of a cell wide that is neither's own. At both ends of the cell it
+    stands in, the density is at least 10 nats below that at the strand cap. The third slot holds an RNA ``level`` as
+    well, with which both peaks agree. The solve skips more than half of its nodes as negligible, and knows only a
+    bound of their density."""
+    n, cap = 200_000, 0.2
+    plus = round(n * (0.5 * cap + KAPPA * (1.0 - cap)))
+    message = np.logaddexp(_limit(expit(LAM), least, fragments), -float(most))
+    kw, strands = {}, (_both_strands if both else _one_strand)(plus, n - plus)
+    if level is not None:
+        given = _limit(np.exp(LAM), 1.0, 5e4), None, n, 1.0, level * n
+        kw["cube_rows"] = cube_rows_of({0: given}, LAM)
+        strands = _both_strands(plus, n - plus, levels=row_record(given[0], None, LAM, *given[2:]))
+    fit = psi_solve(
+        [plus],
+        [n - plus],
+        [True],
+        [both],
+        kappa=KAPPA,
+        n_grid=len(LAM),
+        L=10.0,
+        row_logprior=message[None],
+        **kw,
+    )
+    nodes = np.linspace(logit(cap) - 0.1, logit(least), 8001)
+    _assert_halves(
+        fit.gdna_frac[0], lambda lam: strands(lam) + np.interp(lam, LAM, message), nodes, even=2001
+    )
+
+
+def _under_levels(plus, minus, kappa, share, held, wall, message, near):
+    """Whether the solve halves the posterior of a slot open to both strands. Each strand in ``held`` has a level,
+    ``wall`` nats against any less RNA than ``share`` of the slot's fragments, and ``message`` is the slot's
+    composition row. The posterior is narrow around each λ in ``near``."""
+    n = plus + minus
+    level = np.where(np.arange(LAM.size) < 60, -wall, 0.0)
+    pos, neg = (level if strand in held else None for strand in "+-")
+    # the reference density that puts the level's edge, node 60 of the lattice, at the share
+    given = n, 1.0, share * n / np.exp(LAM[60])
+    fit = psi_solve(
+        [plus],
+        [minus],
+        [True],
+        [True],
+        kappa=kappa,
+        n_grid=len(LAM),
+        L=10.0,
+        row_logprior=message[None],
+        cube_rows=cube_rows_of({0: (pos, neg, *given)}, LAM),
+    )
+    strands = _both_strands(plus, minus, kappa, row_record(pos, neg, LAM, *given))
+    nodes = np.ravel(np.add.outer(near, np.linspace(-0.1, 0.1, 801)))
+    _assert_halves(
+        fit.gdna_frac[0], lambda lam: strands(lam) + np.interp(lam, LAM, message), nodes, even=2001
+    )
+
+
+@pytest.mark.parametrize(
+    "held,edge,wall,rise",
+    [(held, 2.78, 1000.0, 14.0) for held in ("+", "-", "+-")]
+    + [("+", 2.7, 60.0, 12.0), ("-", 2.7, 60.0, 12.0), ("+-", 2.76, 60.0, 12.0)],
+)
+def test_the_least_rna_that_a_level_leaves_is_read_inside_a_cell(held, edge, wall, rise):
+    """An unstranded slot. A level gives the least RNA of one strand, or of each, and the composition row rises toward
+    gDNA in the cell in which the level ends the posterior. At both ends of that cell the density is far below that of
+    a broad mass at low gDNA, though most of the posterior can lie between them."""
+    message = np.select([LAM < 0.0, LAM < edge], [-10.0, -rise], 0.0)
+    _under_levels(500, 500, 0.5, expit(-edge) / len(held), held, wall, message, [edge])
+
+
+@pytest.mark.parametrize("held", ["+", "-"])
+def test_a_level_and_the_strands_split_end_the_posterior_inside_a_cell(held):
+    """A stranded slot with a level on the strand whose RNA is the lesser part of the observed split. Either the RNA is
+    of both strands, no less than the level and the split together allow, which is a peak in the cell from 0.6 to 0.8.
+    Or it is of one strand, against the level, at the strand cap. Under this composition row the two hold about as much
+    of the posterior, and neither end of the cell shows the first."""
+    kappa, n, split, edge = 0.99, 1_000_000, 0.28, 0.76
+    sense = round(n * (0.5 + split * (kappa - 0.5)))
+    plus = n - sense if held == "+" else sense
+    message = -250.0 * np.maximum(1.0 - LAM, 0.0)
+    share = 0.5 * (expit(-edge) - split)
+    _under_levels(plus, n - plus, kappa, share, held, 54.0, message, [edge, logit(1.0 - split)])
 
 
 def test_two_strand_readout_uses_original_rna_rate_axis():

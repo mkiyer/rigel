@@ -60,7 +60,7 @@ def test_z2_and_it_departs_from_one_over_n_at_small_counts():
 
 def test_z3_a_zero_count_carries_a_finite_variance():
     """``trigamma(½) = π²/2``, so a zero-count object's log-density claim has sd 2.22 nats: loose but finite, a claim
-    rather than the silence an infinite variance forces."""
+    where an infinite variance would leave none."""
     v = R.count_logvar(0.0)
     assert v == pytest.approx(np.pi**2 / 2.0, rel=1e-12)
     assert np.isfinite(v) and v > 0.0
@@ -71,7 +71,7 @@ def test_z3_a_zero_count_carries_a_finite_variance():
 
 
 def test_z6_the_variance_is_monotone_in_the_count_across_zero():
-    """No step at ``n = 0 → 1``: a jump from silence to "as precise as the count allows" would let a whole population
+    """No step at ``n = 0 → 1``: a jump from no claim to "as precise as the count allows" would let a whole population
     fall off the boundary."""
     v = np.array([R.count_logvar(float(n)) for n in range(40)])
     assert np.all(np.diff(v) < 0.0), v[:6]
@@ -82,9 +82,9 @@ def test_z6_the_variance_is_monotone_in_the_count_across_zero():
 
 
 def test_z7_a_hop_priced_on_a_zero_count_is_finite_and_counting_alone():
-    """The transfer policy's hop price with a zero witness count on either side: no density ratio exists, so the price
-    is the two counts' counting and nothing more, finite and larger than the same hop priced on a positive count (a zero
-    count is the quietest measurement, not silence)."""
+    """The transfer policy's hop price with a zero count on either side: no density ratio exists, so the price is the two
+    counts' counting and nothing more, finite and larger than the same hop priced on a positive count (a zero count is
+    the least precise measurement, not a missing one)."""
     v0 = R.step_price(30.0, 100.0, 0.0, 100.0)
     assert np.isfinite(v0) and v0 == pytest.approx(
         polygamma(1, 30.5) + polygamma(1, 0.5), rel=1e-12
@@ -102,7 +102,7 @@ def test_z7_a_gene_edge_with_zero_counts_emits_a_level():
     level = R.poisson_level(u, 0.0, 5_000.0, 0.05)
     assert level is not None and np.all(np.isfinite(level))
     assert np.all(np.diff(level) <= 0.0) and level[0] == 0.0 and level[-1] < -1.0
-    assert np.ptp(level) > 0.0, "a zero count over a real opportunity is a claim, not silence"
+    assert np.ptp(level) > 0.0, "a zero count over a real opportunity is a claim, not a missing one"
 
 
 # ── the counting term's arithmetic: the native trigamma against scipy ────────────────────────────

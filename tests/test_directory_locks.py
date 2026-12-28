@@ -99,12 +99,12 @@ def test_unsupported_lock_never_proceeds(tmp_path, monkeypatch, kind, err):
             pytest.fail("continued without a lock")
 
 
-def test_shared_readonly_index_with_unreadable_lock_allows_load(tmp_path):
-    """A shared non-writable index whose .rigel.lock is mode 0600 (unreadable to another user)
-    falls back cleanly for readers while still refusing writers and invalid symlink locks."""
+def test_a_read_only_index_is_refused_only_where_its_lock_cannot_be_read(tmp_path):
+    """A reader that may not read the lock cannot tell whether the index is being rebuilt. It is refused, and the command
+    in the message is enough. An index in a folder without a lock is read as it is, for there is none to hold."""
     from _index_builder import MINI_GTF, write_fasta
 
-    from rigel.index import TranscriptIndex
+    from rigel.index import IndexLoadError, TranscriptIndex
 
     fasta = write_fasta(tmp_path / "genome.fa", {"chr1": 2000})
     gtf = tmp_path / "genes.gtf"
@@ -112,21 +112,49 @@ def test_shared_readonly_index_with_unreadable_lock_allows_load(tmp_path):
     idx_dir = tmp_path / "idx"
     TranscriptIndex.build(fasta, gtf, idx_dir, write_tsv=False)
     lock_file = idx_dir / outputs.LOCK
-    assert lock_file.is_file()
     try:
         lock_file.chmod(0o000)
         idx_dir.chmod(0o555)
         if os.access(idx_dir, os.W_OK) or os.access(lock_file, os.R_OK):
             pytest.skip("privileged user bypasses 0555/0000 permissions")
-        loaded = TranscriptIndex.load(idx_dir)
-        assert loaded.num_transcripts == 5
+        with pytest.raises(IndexLoadError, match="cannot be read") as refusal:
+            TranscriptIndex.load(idx_dir)
+        assert f"chmod a+r {lock_file}" in str(refusal.value)
+        assert "Rebuild" not in str(refusal.value)
         with pytest.raises(LockError):
             with directory_lock(idx_dir, exclusive=True, kind="index"):
                 pytest.fail("exclusive writer should not bypass unreadable lock")
+        lock_file.chmod(0o444)
+        assert TranscriptIndex.load(idx_dir).num_transcripts == 5
+        idx_dir.chmod(0o755)
+        lock_file.unlink()
+        idx_dir.chmod(0o555)
+        assert TranscriptIndex.load(idx_dir).num_transcripts == 5
+        assert not lock_file.exists()
+        with pytest.raises(LockError):
+            with directory_lock(idx_dir, exclusive=True, kind="index"):
+                pytest.fail("a writer went on without a lock")
     finally:
         idx_dir.chmod(0o755)
-        if lock_file.exists():
-            lock_file.chmod(0o644)
+
+
+@pytest.mark.parametrize("err", [errno.EROFS, errno.EACCES, errno.EPERM])
+def test_a_folder_that_can_hold_no_lock_can_be_read_and_not_written(tmp_path, monkeypatch, err):
+    """On a read-only file system no lock can be made, and nobody can be writing there: a reader goes on without one. A
+    writer does not."""
+    os_open = os.open
+
+    def refuse(path, flags, *args, **kwargs):
+        if flags & os.O_CREAT:
+            raise OSError(err, os.strerror(err), str(path))
+        return os_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", refuse)
+    with directory_lock(tmp_path, exclusive=False, kind="index"):
+        assert not (tmp_path / outputs.LOCK).exists()
+    with pytest.raises((LockError, OSError)):
+        with directory_lock(tmp_path, exclusive=True, kind="index"):
+            pytest.fail("a writer went on without a lock")
 
 
 def test_a_copy_made_of_hard_links_shares_the_lock_of_its_original(tmp_path):
@@ -168,14 +196,14 @@ def test_a_new_lock_takes_its_directorys_permissions(tmp_path, exclusive, direct
     assert stat.S_IMODE((tmp_path / outputs.LOCK).stat().st_mode) == lock
 
 
-def test_a_new_lock_asks_for_its_directorys_group(tmp_path, monkeypatch):
+def test_a_new_lock_requests_its_directorys_group(tmp_path, monkeypatch):
     """Whoever may write in a shared directory by its group must be able to hold the lock. The request is what is read,
     since some filesystems give a new file its directory's group by themselves."""
-    asked = []
-    monkeypatch.setattr(os, "fchown", lambda _fd, uid, gid: asked.append((uid, gid)))
+    requested = []
+    monkeypatch.setattr(os, "fchown", lambda _fd, uid, gid: requested.append((uid, gid)))
     with directory_lock(tmp_path, exclusive=True, kind="index"):
         pass
-    assert asked == [(-1, tmp_path.stat().st_gid)]
+    assert requested == [(-1, tmp_path.stat().st_gid)]
 
 
 @pytest.mark.parametrize("err", [errno.EPERM, errno.EINVAL, errno.ENOTSUP])

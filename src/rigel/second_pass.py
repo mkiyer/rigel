@@ -227,7 +227,7 @@ class _SharedJunctions:
         return cls(np.column_stack((p[keep], j[keep], h[keep])), traffic)
 
     def limit(self, log_gap: np.ndarray, alive: np.ndarray) -> np.ndarray:
-        """Scale down surviving paths within each placement whenever their combined claim exceeds a shared
+        """Scale down surviving paths within each placement whenever their combined traffic exceeds a shared
         junction's measured traffic, applying the tightest incident constraint once per path."""
         if self.incidences.shape[0] == 0:
             return log_gap
@@ -276,8 +276,8 @@ def _combine_joint(
 
     Emissions are applied in order (length pmf, strand fraction, sequence price) before the path prior, so impossible
     paths are excluded before shared-junction budgets, observed-junction caps and zero-traffic fallbacks are
-    evaluated. Each is skipped when zero for every surviving candidate, so a weaker factor never vetoes what a stronger
-    one left standing. The product is formed in logs with the maximum subtracted, so it cannot underflow.
+    evaluated. Each is skipped when zero for every surviving candidate, so a weaker factor never excludes what a stronger
+    one retained. The product is formed in logs with the maximum subtracted, so it cannot underflow.
     """
     per_record = np.diff(record_offsets)
     per_place = np.diff(path_offsets)
@@ -363,7 +363,7 @@ def _reference_batches(refs: np.ndarray):
 def resolve_intron_lookups(
     payload, accumulators, deferred=None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Answer, one reference at a time, the two questions the scoring loop asks of each hypothesis intron.
+    """Resolve, one reference at a time, the two values the scoring loop needs for each hypothesis intron.
 
     Which annotated junction it is, if any (the kernel's own ``Accumulator.sj_edge_ids``), and the local boundary
     range that separates the genomic path from a path splicing it (:func:`_distinguishing_boundaries`). Batched per
@@ -371,7 +371,7 @@ def resolve_intron_lookups(
 
     Returns three arrays over the flat hypothesis-intron axis (``hypothesis_intron_offsets`` indexes it): the
     payload's sj id or -1, and the range's two ends, local to the reference. ``deferred`` is the slice of the bank
-    asked about, the whole bank by default.
+    to resolve, the whole bank by default.
     """
     d = _whole(payload.deferred) if deferred is None else deferred
     n_intron = int(d.hypothesis_introns.shape[0]) // 2
@@ -402,7 +402,7 @@ def resolve_intron_lookups(
         hi = int(payload.ref_region_bound_offsets[ref + 1])
         s_here, e_here = starts[here], ends[here]
         first_of[here], last_of[here] = _distinguishing_boundaries(bounds[lo:hi], s_here, e_here)
-        # the accumulator answers in ref-local slots, whose base `_Accumulators` checked against `ref_sj_offsets`
+        # the accumulator returns ref-local slots, whose base `_Accumulators` checked against `ref_sj_offsets`
         local = np.asarray(
             accumulators[ref].sj_edge_ids(
                 starts=s_here, ends=e_here, sj_strand=np.ascontiguousarray(motif[here])
@@ -467,7 +467,7 @@ class _Accumulators:
         if slot_lo != int(payload.ref_sj_offsets[ref]):
             raise ValueError(
                 f"reference {ref}'s sj start at slot {slot_lo} in the index but the payload's "
-                f"ref_sj_offsets says {int(payload.ref_sj_offsets[ref])}; a sj id IS its rank, so "
+                f"ref_sj_offsets gives {int(payload.ref_sj_offsets[ref])}; a sj id IS its rank, so "
                 f"the two axes must agree."
             )
         accumulator.set_sj(
@@ -497,7 +497,7 @@ class PlacementPath:
 
     @property
     def spliced(self) -> bool:
-        """The deposit books the placement spliced: certified RNA under every one of its paths."""
+        """The deposit counts the placement as spliced: certified RNA under every one of its paths."""
         return bool(self.sj.size)
 
 
@@ -621,7 +621,7 @@ def placement_abundance(
 
     gDNA's floor: pass one counts only what it deposited, so a copy whose every fragment multimaps reads no traffic
     however much gDNA it holds. gDNA is one template at a uniform rate and capture only enriches, so a placement not
-    booked spliced reads ``max(A_p, bulk)``: a max, because ``A_p`` already holds gDNA's share where pass one saw it.
+    counted as spliced reads ``max(A_p, bulk)``: a max, because ``A_p`` already holds gDNA's share where pass one saw it.
     """
     kinds = np.concatenate(
         [
@@ -1080,7 +1080,7 @@ def drain(
 @dataclass(frozen=True, slots=True)
 class HeldDrain:
     """:func:`drain_held`'s result: the drained payload, the records whose lead was tied, and every record's choice
-    when they were asked for (an oracle's lift), else ``None``."""
+    when they were requested (an oracle's lift), else ``None``."""
 
     payload: AccumulatorPayload
     n_undecided: int

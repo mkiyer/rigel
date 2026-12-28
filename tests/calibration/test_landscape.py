@@ -318,10 +318,8 @@ def test_the_kernels_arm_is_numpys_interpolation_of_the_curve_to_the_bit():
     different implementation. An arm that extrapolated past the grid, or skipped a clip, would fail here.
 
     The held ends are copies and agree to the bit. Inside the grid the value is one multiply-add, ``fp[j] + s·(x −
-    xp[j])``, which a compiler may round once (fused) or twice. Clang on arm64 fuses it in the kernel and in numpy's
-    build alike. On x86-64 the kernel fuses it where the compiler's default target has FMA, as Ubuntu's GCC 15 does,
-    while numpy's wheel is built for a baseline without FMA. So the two agree to the bit only where they were built
-    alike, and within one ulp everywhere."""
+    xp[j])``, which the kernel rounds twice. numpy's compiler may round it once (fused), as on arm64, so there the two
+    agree within one ulp."""
     from scipy.special import expit
 
     from _psi_reference import gdna_arm
@@ -398,14 +396,26 @@ def test_the_native_sums_refuse_what_they_would_read_past():
 
 def test_the_landscape_keeps_its_own_density_beside_the_padded_one():
     """``logP_free`` is the rendered population before the one pseudo-region of ignorance, and ``logP`` is that
-    density plus the uniform pseudo-mass and nothing else: one affine map takes the first to the second exactly."""
+    density plus the uniform pseudo-mass and nothing else: one affine map takes the first to the second exactly. The
+    pseudo-region is one among all that the law is read at, and not among the regions that train it, which may be a
+    few exons of a large library: so the law may weigh against a density by the logarithm of their number."""
     count, mass, e, var = _two_mode()
-    ls = fit_landscape(count, mass, e, var, anchor=np.zeros(count.size, bool))
-    free, padded = np.exp(ls.logP_free), np.exp(ls.logP)
-    assert free.sum() == pytest.approx(1.0, abs=1e-12)
-    slope, intercept = np.polyfit(free, padded, 1)
-    np.testing.assert_allclose(padded, slope * free + intercept, rtol=0, atol=1e-15)
-    assert 0.0 < slope < 1.0 and intercept > 0.0
+    for times in (1, 50):
+        ls = fit_landscape(
+            count,
+            mass,
+            e,
+            var,
+            anchor=np.zeros(count.size, bool),
+            domain=(np.tile(mass, times), np.tile(e, times)),
+        )
+        free, padded = np.exp(ls.logP_free), np.exp(ls.logP)
+        assert free.sum() == pytest.approx(1.0, abs=1e-12)
+        slope, intercept = np.polyfit(free, padded, 1)
+        np.testing.assert_allclose(padded, slope * free + intercept, rtol=0, atol=1e-15)
+        read_at = times * count.size
+        assert slope == pytest.approx(read_at / (read_at + 1.0), rel=1e-9)
+        assert intercept == pytest.approx(1.0 / (free.size * (read_at + 1.0)), rel=1e-6)
 
 
 def _walls_around_a_tail(seed=0, n_long=20_000, n_dep=200, n_short=600, n_tail=12):

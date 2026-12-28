@@ -86,7 +86,7 @@ def test_scanner_checks_both_ends_of_wide_coordinates(built, tmp_path, pos, ciga
 
 
 def test_a_record_before_a_references_start_is_refused_by_its_position(built, tmp_path):
-    """Position -1 is a BAM's "none"; anything below it is corrupt, and the message must say where the record lies."""
+    """Position -1 is a BAM's "none"; anything below it is corrupt, and the message must state where the record lies."""
     path = tmp_path / "before.bam"
     with pysam.AlignmentFile(built.bam_path, "rb") as source:
         record = next(r for r in source.fetch(until_eof=True) if not r.is_unmapped)
@@ -300,10 +300,10 @@ def test_a_name_grouped_bam_lacks_no_mate(built, caplog):
 
 
 @pytest.mark.parametrize("case", ["no record", "every record QC-failed"])
-def test_a_bam_that_places_no_read_pair_says_so_and_asks_nothing_of_its_strands(
+def test_a_bam_that_places_no_read_pair_is_reported_without_a_strand_warning(
     built, tmp_path, caplog, case
 ):
-    """The counts are the news of such a run, so they are a warning, and a question about its strands would mislead."""
+    """The counts are the finding of such a run, so they are a warning, and a question about its strands would mislead."""
 
     def edit(r):
         r.is_qcfail = True
@@ -314,8 +314,8 @@ def test_a_bam_that_places_no_read_pair_says_so_and_asks_nothing_of_its_strands(
     with caplog.at_level(logging.WARNING):
         stats = _scan_counts(bam, built.index)
     assert stats.n_fragments == 0 and (stats.n_read_pairs == 0) == (case == "no record")
-    (said,) = (r.getMessage() for r in caplog.records)
-    assert f"{stats.n_read_pairs:,} read pairs: 0 placed" in said
+    (message,) = (r.getMessage() for r in caplog.records)
+    assert f"{stats.n_read_pairs:,} read pairs: 0 placed" in message
 
 
 def _drop_some_second_mates():
@@ -330,18 +330,18 @@ def _drop_some_second_mates():
 
 
 def _unsorted_header_coordinate_order(src, dst, tmp_path):
-    """The BAM sorted by coordinate, its header no longer saying so: the case the header check cannot see."""
+    """The BAM sorted by coordinate, its header no longer stating so: the case the header check cannot see."""
     coordinate = tmp_path / "coordinate.bam"
     pysam.sort("-o", str(coordinate), str(src))
     _reheader(coordinate, dst, lambda header: header.get("HD", {}).pop("SO", None))
 
 
-@pytest.mark.parametrize("case", ["mates removed", "sorted by coordinate, unsaid"])
+@pytest.mark.parametrize("case", ["mates removed", "sorted by coordinate, unstated"])
 def test_read_pairs_lacking_a_mate_their_flags_call_mapped_are_counted_and_warned(
     built, tmp_path, caplog, case
 ):
     """A record whose flag calls its mate mapped, in a run of records holding no record of that mate: the mates are
-    elsewhere in the BAM (sorted by coordinate, with no @HD SO to say so) or were filtered out record by record. The
+    elsewhere in the BAM (sorted by coordinate, with no @HD SO to state so) or were filtered out record by record. The
     scan counts such read pairs and warns with the count; no threshold decides anything."""
     bam = tmp_path / "input.bam"
     if case == "mates removed":
@@ -377,16 +377,16 @@ def test_the_scanner_refuses_a_count_below_one(built, bad):
 
 
 @pytest.mark.parametrize(
-    "policy, said",
+    "policy, message",
     [((0, 0), "max_fragment_length"), ((1000, -1), "intron_overhang_tolerance")],
     ids=["a-length-limit-below-one", "a-negative-overhang-tolerance"],
 )
-def test_each_pass_refuses_settings_it_cannot_resolve_under(built, policy, said):
+def test_each_pass_refuses_settings_it_cannot_resolve_under(built, policy, message):
     """A pass's own settings: a limit of 0 would refuse every pair, and a negative tolerance is not read as 0."""
     from rigel.native import BamAnnotationWriter, BamScanner
 
     for native_pass in (BamScanner, BamAnnotationWriter):
-        with pytest.raises(ValueError, match=said):
+        with pytest.raises(ValueError, match=message):
             native_pass(built.index.resolver, "ts", True, True, *policy)
 
 
@@ -425,6 +425,7 @@ def test_parallel_calibration_follows_single_worker_addition_order(built, worker
             "sj_inv_length_sum",
             "sj_mass",
             "pool_lengths",
+            "intergenic_lengths",
             "deposited_lengths",
         ):
             np.testing.assert_array_equal(serial[key], parallel[key], err_msg=key, strict=True)

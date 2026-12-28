@@ -8,7 +8,7 @@ import pytest
 from scipy.integrate import quad
 from scipy.special import betainc, betaincc, betaln
 
-from rigel.calibration.numeric import beta_interval_moments
+from rigel.calibration.numeric import beta_interval_moments, integrate_near
 
 
 def beta_span(a, b, x1, x2):
@@ -212,3 +212,30 @@ def test_beta_interval_extremes_and_validation():
         beta_interval_moments([2.0], [2.0], -0.1, 0.5)
     with pytest.raises(ValueError, match="shape"):
         beta_interval_moments([2.0, 3.0], [2.0], 0.99, 0.5)
+
+
+@pytest.mark.parametrize("width", [0.02, 0.2])
+@pytest.mark.parametrize(
+    "window",
+    [
+        (0.4, 0.6),
+        (0.2, 0.5),
+        (0.5, 0.9),
+        (0.2, 0.45),
+        (0.55, 0.9),
+        (0.0, 0.1),
+        (0.9, 1.0),
+        (0.0, 1.0),
+    ],
+)
+def test_the_integral_near_a_window_is_the_whole_one_wherever_the_window_lies(window, width):
+    """A likelihood that peaks at one half: a window that holds it, one that cuts it off at either end, one that lies
+    beside it and one far wider than it give the same integral and the same mean."""
+
+    def log_likelihood(at):
+        return -0.5 * ((at - 0.5) / width) ** 2
+
+    whole, at, held = integrate_near(log_likelihood, *window)
+    area = quad(lambda x: np.exp(log_likelihood(x)), 0.0, 1.0, points=[0.5], epsabs=1e-13)[0]
+    assert whole == pytest.approx(np.log(area), abs=1e-3)
+    assert held @ at == pytest.approx(0.5, abs=1e-3)

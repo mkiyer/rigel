@@ -12,8 +12,8 @@ shifts ``theta`` and with it the converged gDNA total. Every test here fixes ``r
 once. The tests reach it through its test binding, ``_em_impl.testing.apply_grouped_prior_update``.
 
 The RNA pseudocount is shared over the locus's RNA components in proportion to the evidence each already carries,
-with no component singled out for zero. The allocation echoes the EM's own belief, so it says nothing about the
-within-RNA split, and ``raw[i] == 0`` is absorbing.
+with no component singled out for zero. The allocation repeats the EM's own estimate, so it carries no information on
+the within-RNA split, and ``raw[i] == 0`` is absorbing.
 
 The C++ no-recipient gate is redundant with the zero-denominator branch below it: whenever it would zero
 ``rna_prior``, the total it divides by is zero too, so no input can distinguish the two.
@@ -105,7 +105,7 @@ def test_the_gdna_rna_split_lands_exactly_where_the_two_pseudocounts_put_it(raw)
     ids=["plain", "skewed", "five"],
 )
 def test_the_prior_changes_no_components_share_of_the_rna_pool(raw):
-    """The allocation echoes the EM's current belief, so it moves the gDNA:RNA split and nothing else: every RNA
+    """The allocation repeats the EM's current estimate, so it moves the gDNA:RNA split and nothing else: every RNA
     component's share of the pool is unchanged. Holding one component out would make the prior's factor uneven
     over the pool, letting the prior alone redistribute RNA."""
     raw = np.asarray(raw, dtype=np.float64)
@@ -200,7 +200,7 @@ def test_no_gdna_candidate_withholds_only_the_gdna_pseudocount():
     """``has_gdna_candidate == False`` withholds the gDNA pseudocount and nothing else.
 
     There is no gDNA component to receive it, but the RNA components exist regardless, so zeroing both would
-    withhold the RNA prior from every locus whose fragments are all spliced. Evidence-proportional weights hide
+    withhold the RNA prior from every locus whose fragments are all spliced. Evidence-proportional weights mask
     that defect (the common factor cancels under normalisation); an informative per-component weight does not.
     """
     raw = np.array([100.0, 30.0, 70.0], dtype=np.float64)
@@ -255,7 +255,7 @@ def test_a_weight_proportional_to_evidence_reproduces_the_shipped_rule():
 
 
 def test_the_weighted_branch_obeys_the_same_conservation_identity():
-    """Conservation is what makes an allocation safe to change: whatever the weights say, the RNA pool
+    """Conservation is what makes an allocation safe to change: whatever the weights are, the RNA pool
     still sums to ``rna_count + rna_prior``, so the gDNA:RNA split does not move with the allocation."""
     rng = np.random.default_rng(11)
     for _ in range(200):

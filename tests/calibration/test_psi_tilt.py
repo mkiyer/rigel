@@ -1124,12 +1124,13 @@ def test_non_uniform_large_grid_delivered_profile_matches_adaptive_reference():
 
 def _assert_marginals_match(got, cube):
     """The solve's marginal at each λ node, ``(log_mass, f_pos, f_neg)``, against the cube's cells, ``(psi, f_pos,
-    f_neg)``. A node the solve skips lies more than its margin of 50 nats below the best."""
+    f_neg)``. A node the solve skips holds no share, and a bound of its log mass more than 50 nats below the best."""
     log_mass, f_pos, f_neg = got
     psi, cell_pos, cell_neg = cube
     expected = lse(psi, axis=1)
-    kept = np.isfinite(log_mass)
-    assert kept.any() and np.all(expected[~kept] < expected.max() - 50.0)
+    kept = f_pos + f_neg > 0.0
+    assert kept.any() and np.all(expected[~kept] <= log_mass[~kept] + 1e-9)
+    assert np.all(log_mass[~kept] < expected.max() - 50.0)
     np.testing.assert_allclose(log_mass[kept], expected[kept], rtol=0, atol=1e-9)
     w = np.exp(psi - lse(psi, axis=1, keepdims=True))[kept]
     np.testing.assert_allclose(f_pos[kept], (w * cell_pos[kept]).sum(axis=1), rtol=1e-9, atol=1e-12)

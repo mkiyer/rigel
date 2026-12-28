@@ -21,11 +21,10 @@ current number), and lessons (`TRAPS.md`).
   fragment judged: two fragments with one sequence can come from either source, so the question is how many of each
   an object holds, never whether a fragment was called right (owner, 2026-11-21).
 - **In fragments, never as a percent of a previous version.** A result is reported as counts of fragments, in this
-  order: each pool's signed error (gDNA, nascent RNA, annotated RNA), then gene absolute error, then transcript
-  absolute error. The order is the priority: the preferred solution lowers the absolute error of the pools first,
-  then of the genes, then of the transcripts. A percent against the last version says neither how large an error is
-  nor whether the tool improved (owner, 2026-12-10). The per-object rule above still says what a gene's or a
-  transcript's error is.
+  order: each pool's signed error (gDNA, nascent RNA, annotated RNA), then gene absolute error, then transcript absolute
+  error. The order is the priority: the preferred solution lowers the absolute error of the pools first, then of the
+  genes, then of the transcripts. A percent against the last version shows neither how large an error is nor whether the
+  tool improved (owner, 2026-12-10). The per-object rule above still defines what a gene's or a transcript's error is.
 - **Against truth.** Every scorer reads the simulator's per-fragment truth — the oracle BAM's read names, the oracle
   caches split from them, the truth tables beside each condition — never the previous run.
 - **In a pinned, fractional pair.** An end-to-end arm runs with `--set scan.total_threads=1` (`OMP_NUM_THREADS=1` does
@@ -69,9 +68,9 @@ separately. DNA present in the RNA preparation limits the interpretation of sour
 | is CALIBRATION right? — what ranks a calibration mechanism | the calibration result against an oracle calibration | `calibration_vs_oracle.py`, `prior_vs_oracle.py` |
 | is THE TOOL right? — what the release ships on | the transcript table against per-transcript truth | `quant_accuracy.py`, through `panel.py score` |
 
-Neither stands in for the other. The transcript table is downstream of calibration, the prior assembler, the
-effective lengths and the EM, so it cannot say which of them moved, and ranking a calibration mechanism on it is
-refused; a calibration figure cannot say whether the user's number improved.
+Neither stands in for the other. The transcript table is downstream of calibration, the prior assembler, the effective
+lengths and the EM, so it cannot show which of them moved, and ranking a calibration mechanism on it is refused; a
+calibration figure cannot show whether the user's number improved.
 
 ## The calibration metric
 
@@ -115,13 +114,13 @@ that one thing is worth:
 | `noop`, `oracle_ruler_noop` | nothing, through the substitution path | must be byte-identical to `base` |
 
 Every prior arm wraps `assemble_priors`, which runs after the effective lengths are built, so only `oracle_ruler`
-reaches the lengths; say which call an arm patches and check it sits downstream of everything you mean to price
+reaches the lengths; state which call an arm patches and check it sits downstream of everything you mean to price
 (`TRAPS: a-symptom-is-not-a-second-defect`). `--bam` scores an aligner's BAM of the same reads against the same truth:
 the ladder's STAR rung (`TESTING.md` §0d).
 
 **The screen a change is read on** is every row there is, per stratum: the ladder's 16 conditions on the simulator's
-alignments and on the STAR rung; the low-gDNA side panel and the fl-gap side panels (`TESTING.md` §0); and the test
-chromosome's three probe designs at stranded capture-ON (`test_reference.yaml` and its two probe panels,
+alignments and on the STAR rung; the low-gDNA, high-gDNA and fl-gap side panels, and uncaptured libraries without gDNA at
+several depths (`TESTING.md` §0); and the test chromosome's three probe designs at stranded capture-ON (`test_reference.yaml` and its two probe panels,
 `TESTING.md` §0a). Read every capture-ON row beside `no_capture`. Include both capture states of the matched
 uneven-gDNA control (`test_reference_cnv.yaml`) at 5 % and 25 % gDNA: verify that capture-OFF stays within noise of
 `no_capture`, and on capture-ON record gene/pool gains and transcript-level cost against `no_capture` separately for
@@ -137,14 +136,16 @@ Each bar names its quantity, its strata and its truth. The thresholds are the ow
    on one strand, which are gDNA is a binomial draw no calibration can see (`calibration_vs_oracle.py`'s ranking). A
    row below 5 % gDNA is read in fragments against the no-capture line. The residual is attributed: to the assembler
    (`prior_vs_oracle.py`'s `O − S`), to the composition, or to a node class (`policy_benchmark.py --by-class`).
-2. **The zero controls read zero**: the `g00` rung, on every instrument that reads it. A stratum can read healthy on
-   every contaminated row and still claim gDNA in a library holding none.
-3. **The capture-contracted length is right because the composition is**, never patched: at `g00`, where no gDNA measures
-   capture, it reads 1 (`em_effective_length` equals `effective_length`), and elsewhere it tracks the simulator's yield
-   (`ruler_vs_truth.py --scale`). "Tracks the yield" is held to the within-gene spread of log(L / Y), which must not grow;
-   the gap between the class means has no threshold of its own and is judged by bar 5. A separate correction of the length
-   is a defect, not a fix: that is a factor applied to the built length, such as a class correction or a clamp. The
-   library's yes or no to capture and the junction cap act on the capture reading before the length is built, and stand.
+2. **The zero controls read zero**: the `g00` rung, on every instrument that reads it. A stratum can look accurate on
+   every contaminated row and still report gDNA in a library that holds none.
+3. **The capture-contracted length is right because the composition is**, never patched: at `g00`, where no gDNA
+   measures capture, it reads 1 to within what a chance of capture near 0 leaves (`em_effective_length` equals
+   `effective_length` on the simulator's alignments; on STAR's the two differ by a factor of 1.018 at most in 0.9.0),
+   and elsewhere it tracks the simulator's yield (`ruler_vs_truth.py --scale`). "Tracks the yield" is held to the within-gene spread of log(L / Y),
+   which must not grow; the gap between the class means has no threshold of its own and is judged by bar 5. A separate
+   correction of the length is a defect, not a fix: that is a factor applied to the built length, such as a class
+   correction or a clamp. The library's capture weight and the junction cap act on the capture reading before
+   the length is built, and stand.
 4. **The three in-scope strata improve, or at worst hold, on the transcript table**, in a pinned A/B pair decomposed
    by the arms, with the deferred stratum and the rest of the screen (the fl-gap panels, the low-gDNA panel, the
    probe designs) reported beside them.
@@ -202,4 +203,4 @@ A scan change is decided on the STAR rung (`TESTING.md` §0d), and once the scan
 (`panel.py cache --force`, which reaches `build_scan_cache.py`) before calibration is read. When dissecting rather than
 scoring: run the panel → take the worst **in-scope** scenario → dissect it to the highest-error node class
 (`policy_benchmark.py --by-class`) → find the mechanism → fix → re-run the panel. The worst scenario overall is in the
-deferred stratum, and picking it is how the ranking gets quietly re-inverted.
+deferred stratum, and picking it is how the ranking gets inverted again without notice.

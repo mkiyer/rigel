@@ -1,4 +1,4 @@
-"""Compare annotated fragment counts on one simulated library, including silent and missing targets.
+"""Compare annotated fragment counts on one simulated library, including unexpressed and missing targets.
 
 Use the same annotation for all tools. Pass the Rigel index that generated the simulation,
 its realized truth directory, the Rigel output directory, Salmon's quant.sf and kallisto's
@@ -10,7 +10,7 @@ Use --end-groups to pool nearby ends with identical intron chains using the same
 
 For one gene let E and D be the summed excess and deficit of its transcripts. Then transcript
 absolute error E + D equals gene absolute error |E - D| plus twice min(E, D). The last term
-measures cancellation when aggregating counts. It cannot tell which fragments changed hands.
+measures cancellation when aggregating counts. It cannot show which fragments moved.
 No normalization by assigned mass, and no attempt to infer unreported gDNA or nascent counts.
 """
 
@@ -31,6 +31,8 @@ import pysam
 from rigel._locking import directory_lock
 from rigel.index import TranscriptIndex, _linked_components
 from rigel.outputs import is_complete, shared_lock
+
+from _shared import read_tsv
 
 
 def _ids(series: pd.Series, label: str, *, unique: bool = True) -> pd.Series:
@@ -59,14 +61,11 @@ def read_estimate(tool: str, path: Path) -> pd.DataFrame:
                 path / "quant.feather", columns=["transcript_id", "gene_id", "count"]
             )
     if tool == "rsem":
-        return pd.read_csv(
-            path, sep="\t", usecols=["transcript_id", "gene_id", "expected_count"],
-            dtype={"transcript_id": str, "gene_id": str}, keep_default_na=False,
-        ).rename(columns={"expected_count": "count"})
+        ids = ["transcript_id", "gene_id"]
+        table = read_tsv(path, ids, usecols=[*ids, "expected_count"])
+        return table.rename(columns={"expected_count": "count"})
     name, count = {"salmon": ("Name", "NumReads"), "kallisto": ("target_id", "est_counts")}[tool]
-    table = pd.read_csv(
-        path, sep="\t", usecols=[name, count], dtype={name: str}, keep_default_na=False
-    )
+    table = read_tsv(path, [name], usecols=[name, count])
     return table.rename(columns={name: "transcript_id", count: "count"})
 
 
@@ -78,12 +77,10 @@ def read_featurecounts(path: Path) -> pd.DataFrame:
         )
     fields = header.rstrip("\r\n").split("\t")
     if fields == ["gene_id", "count"]:
-        return pd.read_csv(path, sep="\t", skiprows=skip, dtype={"gene_id": str}, keep_default_na=False)
+        return read_tsv(path, ["gene_id"], skiprows=skip)
     if len(fields) != 7 or fields[:6] != ["Geneid", "Chr", "Start", "End", "Strand", "Length"]:
         raise ValueError("Expected a single-sample featureCounts table or gene_id and count")
-    table = pd.read_csv(
-        path, sep="\t", skiprows=skip, usecols=[0, 6], dtype={"Geneid": str}, keep_default_na=False
-    )
+    table = read_tsv(path, ["Geneid"], skiprows=skip, usecols=[0, 6])
     table.columns = ["gene_id", "count"]
     return table
 
@@ -177,12 +174,9 @@ class CountComparison:
             raise ValueError("Aliases must map dropped IDs to retained targets")
         self.aliases = dict(zip(dropped, kept, strict=True))
 
-        data = pd.read_csv(
-            truth / "truth_abundances.tsv",
-            sep="\t",
-            keep_default_na=False,
-            usecols=["transcript_id", "gene_id", "observed_annotated_fragments"],
-            dtype={"transcript_id": str, "gene_id": str},
+        named = ["transcript_id", "gene_id"]
+        data = read_tsv(
+            truth / "truth_abundances.tsv", named, usecols=[*named, "observed_annotated_fragments"]
         )
         tid = _ids(data["transcript_id"], "Truth")
         if tid.isin(dropped).any():
@@ -277,7 +271,7 @@ class CountComparison:
                     "estimate": est,
                     "excess": delta.clip(lower=0),
                     "deficit": (-delta).clip(lower=0),
-                    "silent_mass": est.where(truth == 0, 0.0),
+                    "unexpressed_mass": est.where(truth == 0, 0.0),
                     "missed_mass": truth.where(est == 0, 0.0),
                 }
             )
@@ -350,7 +344,7 @@ def score_table(comparison: CountComparison, tool: str, path: Path, by_gene: boo
     net = ledger.estimate - ledger.truth
     ledger["gene_excess"] = net.clip(lower=0)
     ledger["gene_deficit"] = (-net).clip(lower=0)
-    ledger["gene_silent"] = ledger.estimate.where(ledger.truth == 0, 0.0)
+    ledger["gene_unexpressed"] = ledger.estimate.where(ledger.truth == 0, 0.0)
     ledger["gene_missed"] = ledger.truth.where(ledger.estimate == 0, 0.0)
     # A rank can look good when every tool exceeds the error of assigning no annotated RNA.
     ledger["gene_gain_over_zero"] = ledger.truth - ledger.gene_l1

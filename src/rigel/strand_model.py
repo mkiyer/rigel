@@ -1,9 +1,9 @@
-"""rigel.strand_model — the library strand model, learned from annotated splice junctions.
+"""rigel.strand_model — the library strand model, estimated from annotated splice junctions.
 
 A spliced fragment's genomic splice motif gives its true strand independently of library prep (the aligner reports it
 in ``XS`` / ``ts``), so comparing motif strand with alignment orientation over annotated spliced fragments measures the
 library's strand specificity, once splice artifacts (misaligned gDNA, which reads ½ in a stranded library) and
-reversed junctions are separated out (:func:`rigel.junction_fit.genuine_sense_fraction`). The scanner flips R2, so the
+reversed junctions are separated out (:func:`rigel.junction_fit.fit_junction_strand`). The scanner flips R2, so the
 alignment strand is read 1's genomic orientation and the estimand is ``p_r1_sense = P(align_strand == reference
 strand)``.
 
@@ -20,30 +20,36 @@ from functools import cached_property
 import numpy as np
 
 from .config import CONSTANTS
-from .junction_fit import fit_junction_strand
+from .junction_fit import JunctionStrandFit, fit_junction_strand, one_rate
 from .types import Strand
 
 logger = logging.getLogger(__name__)
 
 
+def strand_information(sense: float) -> float:
+    """How much information on an object's gDNA share a fragment's strand carries in a library of this sense fraction, as
+    a part of what it carries in a perfectly stranded one: ``4(sense − ½)²``, in an object that is almost pure gDNA, as an
+    unexpressed gene under capture is. Where RNA is the greater part it carries less."""
+    return 4.0 * (sense - 0.5) ** 2
+
+
 def weakly_stranded(sense: float) -> bool:
-    """Whether a library of this sense fraction has lost more strand information than it keeps. In an object that is all
-    but pure gDNA, as a silent gene under capture is, a fragment's strand says ``4(sense − ½)²`` times as much of the gDNA
-    share as in a perfectly stranded library, and that is under one half. Where RNA is the greater part it says less."""
-    return 4.0 * (sense - 0.5) ** 2 < 0.5
+    """Whether a library of this sense fraction has lost more strand information than it keeps
+    (:func:`strand_information`)."""
+    return strand_information(sense) < 0.5
 
 
 @dataclass(frozen=True, slots=True)
 class SJStrandTable:
     """Per-sj sense / antisense counts, the primary strand record.
 
-    Six parallel arrays, one row per junction ``(reference, start, end, junction strand)``, sorted in C++. The
-    junction strand comes from the tags or unanimous annotation in auto mode. Sense means that the alignment
-    orientation agrees with that strand. Each
-    strand-qualified fragment adds one observation, to its leftmost annotated sj: ``sj_strand`` is one value per
-    fragment, so crediting every sj it spans would count one observation K times.
+    Six parallel arrays, one row per junction ``(reference, start, end, junction strand)``, sorted in C++. The junction
+    strand comes from the tags or unanimous annotation in auto mode. Sense means that the alignment orientation agrees
+    with that strand. Each strand-qualified fragment adds one observation, to its first annotated sj in the direction of
+    transcription: ``sj_strand`` is one value per fragment, so crediting every sj it spans would count one observation K
+    times.
 
-    Read by the junction fit (:mod:`rigel.junction_fit`, through :attr:`StrandModel.genuine_n_same`) and by
+    Read by the junction fit (:mod:`rigel.junction_fit`, through :attr:`StrandModel.junction_fit`) and by
     ``summary.json``'s strand block.
     """
 
@@ -183,7 +189,7 @@ class StrandModel:
 
     @property
     def n_minor(self) -> int:
-        """Minor-orientation observations relative to the learned protocol."""
+        """Minor-orientation observations relative to the estimated protocol."""
         return min(self.n_same, self.n_opposite)
 
     @property
@@ -196,47 +202,38 @@ class StrandModel:
     # ------------------------------------------------------------------
 
     @cached_property
-    def junction_fit(self):
-        """Cached :func:`rigel.junction_fit.fit_junction_strand` result for this model's ``sj_table``."""
-        if self.sj_table is None or self.n_observations == 0:
-            return None
+    def junction_fit(self) -> JunctionStrandFit:
+        """The fit of this model's sense fraction: its junctions' (:func:`rigel.junction_fit.fit_junction_strand`), or that
+        of its counts at one rate where it has no table."""
+        if self.sj_table is None:
+            return one_rate(float(self.n_same), float(self.n_observations))
         return fit_junction_strand(self.sj_table.n_sense, self.sj_table.depth)
-
-    @cached_property
-    def genuine_n_same(self) -> float:
-        """The sense count of the genuine junctions: ``n_same`` without the splice artifacts and reversed junctions,
-        scaled so that ``(genuine_n_same + 1) / (n_obs + 2)`` is :func:`rigel.junction_fit.fit_junction_strand`'s ``κ``.
-
-        ``n_same`` itself where there is no per-sj table or no observation. Otherwise the oriented junction mixture
-        decides orientation and channel liveness against the unstranded null (½) and symmetric mixture. Where it finds no
-        live oriented channel its ``κ`` is ½, so this is ``½·n``: calibration then reads nothing from the strands, and the
-        scorer and the drain may take neither the lean of a handful of reads nor one deep outlier for a protocol."""
-        n = self.n_observations
-        fit = self.junction_fit
-        if fit is None:
-            return float(self.n_same)
-        return min(max(fit.kappa * (n + 2.0) - 1.0, 0.0), float(n))
 
     @property
     def p_r1_sense(self) -> float:
-        """P(read 1 aligns in gene-sense direction), from the genuine junctions (:attr:`genuine_n_same`).
+        """P(read 1 aligns in gene-sense direction), from the genuine junctions.
 
         High (≈ 0.95) for R1-sense libraries (e.g. KAPA Stranded).
         Low  (≈ 0.05) for R1-antisense libraries (e.g. Illumina TruSeq dUTP).
         Near 0.50 for weakly-stranded libraries.
         Returns 0.5 (uninformative) when no observations are available.
+
+        It is the mean of the posterior over an unstranded library and a stranded one
+        (:func:`rigel.junction_fit.strand_rate`), as calibration reads it (``strand_balance``). The fraction as it stands
+        would be 0 or 1 where a handful of spliced fragments agree, and RNA on the other strand impossible.
         """
-        n = self.n_observations
-        if n == 0:
-            return 0.5
-        return self.genuine_n_same / n
+        return self.junction_fit.kappa
+
+    @property
+    def rate_error(self) -> float:
+        """What the spliced fragments leave unknown of :attr:`p_r1_sense`: the standard deviation of that posterior."""
+        return self.junction_fit.error
 
     @property
     def strand_scatter(self) -> float:
         """The standard deviation of one genuine junction's own sense fraction about the library's
         (:func:`rigel.junction_fit.fit_junction_strand`); 0 where no junction table shows one."""
-        fit = self.junction_fit
-        return 0.0 if fit is None or fit.scatter is None else fit.scatter
+        return self.junction_fit.scatter or 0.0
 
     @property
     def p_r1_antisense(self) -> float:
@@ -258,28 +255,18 @@ class StrandModel:
         return self.p_r1_sense >= 0.5
 
     def posterior_variance(self) -> float:
-        """Variance of p_r1_sense using binomial variance."""
-        n = self.n_observations
-        if n == 0:
-            return 0.25  # max variance when unknown
-        p = self.p_r1_sense
-        return (p * (1.0 - p)) / n
+        """The variance of the posterior that p_r1_sense is the mean of."""
+        return self.rate_error**2
 
     def wald_interval_95(self) -> tuple[float, float]:
         """95% Wald interval for p_r1_sense; QC only (``summary.json``'s ``strand_model.ci_95``)."""
-        import math
-
         from scipy.special import ndtri
 
-        n = self.n_observations
-        if n == 0:
-            return (0.0, 1.0)
-        p = self.p_r1_sense
-        se = math.sqrt(p * (1.0 - p) / n)
-        z = float(ndtri(CONSTANTS.qc.strand_interval_quantile))
-        lo = max(0.0, p - z * se)
-        hi = min(1.0, p + z * se)
-        return (lo, hi)
+        p, reach = (
+            self.p_r1_sense,
+            self.rate_error * float(ndtri(CONSTANTS.qc.strand_interval_quantile)),
+        )
+        return max(0.0, p - reach), min(1.0, p + reach)
 
     def strand_specificity_ci_epsilon(self) -> float:
         """Upper credible limit on the pooled 2×2's minor-orientation rate ``n_minor / n``.
@@ -294,7 +281,7 @@ class StrandModel:
         n = self.n_observations
         if n == 0:
             return 0.5
-        # n_minor argues against perfect specificity, whichever side is sense.
+        # n_minor is evidence against perfect specificity, whichever side is sense.
         alpha = self.n_minor + 1.0
         beta = (n - self.n_minor) + 1.0
         # UCL on the pooled minor-orientation rate r = n_minor / n at the given confidence.
@@ -346,7 +333,7 @@ class StrandModels:
         )
 
     def warn_if_underpowered(self) -> None:
-        """Warn when the spliced population is too thin to identify the strand protocol."""
+        """Warn when the spliced observations are too few to identify the strand protocol."""
         n_obs = self.exonic_spliced.n_observations
         if n_obs == 0:
             logger.warning(
@@ -376,6 +363,11 @@ class StrandModels:
     def p_r1_sense(self) -> float:
         """RNA model's P(read 1 is sense)."""
         return self.exonic_spliced.p_r1_sense
+
+    @property
+    def rate_error(self) -> float:
+        """RNA model's :attr:`StrandModel.rate_error`."""
+        return self.exonic_spliced.rate_error
 
     @property
     def strand_scatter(self) -> float:

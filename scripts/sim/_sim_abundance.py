@@ -18,6 +18,7 @@ import pandas as pd
 from rigel.sim.transcriptome import assign_nascent_to_entities
 from rigel.transcript import Transcript
 
+from _shared import read_tsv
 from _sim_config import AbundanceConfig
 
 logger = logging.getLogger(__name__)
@@ -27,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 
 def assign_base_abundances(transcripts: list[Transcript], config: AbundanceConfig) -> bool:
-    """Set every transcript's base abundance, once for every condition, as ``config.mode`` says. Returns whether
+    """Set every transcript's base abundance, once for every condition, as ``config.mode`` sets. Returns whether
     the abundance file supplied the nascent levels, which replace the nascent sweep."""
     if config.mode == "random":
         assign_random_abundances(transcripts, config)
@@ -93,7 +94,7 @@ def _detect_abundance_format(path: str | Path) -> tuple[str, pd.DataFrame]:
     except OSError:
         pass
 
-    df = pd.read_csv(path, sep="\t", compression=compression)
+    df = read_tsv(path, ("Name", "target_id", "transcript_id"), compression=compression)
     cols = set(df.columns)
 
     # A condition's table is known by its realised column, whatever else it carries.
@@ -108,10 +109,6 @@ def _detect_abundance_format(path: str | Path) -> tuple[str, pd.DataFrame]:
         return "kallisto", df
     if {"transcript_id", "annotated_abundance"}.issubset(cols):
         return "sim", df
-    # kallisto, case-insensitively
-    if {"target_id", "tpm"}.issubset({c.lower() for c in df.columns}):
-        df.columns = [c.lower() for c in df.columns]
-        return "kallisto", df
 
     raise ValueError(
         f"Unrecognized abundance file format.  Columns: {sorted(cols)}.\n"
@@ -213,8 +210,8 @@ def apply_nascent_ratio(transcripts: list[Transcript], ratio: float) -> None:
 
 
 def _eligible_entities(transcripts: list[Transcript]) -> list[Transcript]:
-    """The nascent entities an expressed multi-exon transcript names, each once, in transcript order: a silent
-    gene's span must stay exactly 0."""
+    """The nascent entities an expressed multi-exon transcript names, each once, in transcript order: an
+    unexpressed gene's span must stay exactly 0."""
     by_index = {t.t_index: t for t in transcripts}
     eligible: list[Transcript] = []
     seen: set[int] = set()

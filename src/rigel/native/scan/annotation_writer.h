@@ -29,6 +29,7 @@ public:
         Array1<int8_t> frag_class;
         Array1<int32_t> n_candidates;
         Array1<int32_t> locus_id;
+        Array1<int32_t> hit;
         int64_t size;
     };
 

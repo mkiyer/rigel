@@ -209,7 +209,7 @@ def mask_from_store(
         if status != "complete":
             raise ValueError(
                 f"The alignable store {store_path} is {status!r}, not 'complete': a chunk it never computed reads as "
-                "unmappable, so its mask would hide sequence an aligner can place. Finish the store "
+                "unmappable, so its mask would exclude sequence an aligner can place. Finish the store "
                 "(alignable finalize) or rebuild the index with --no-mappability."
             )
         chroms = {str(k): int(v) for k, v in store.chromosomes.items()}

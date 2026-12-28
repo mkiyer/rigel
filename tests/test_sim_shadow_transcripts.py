@@ -67,8 +67,8 @@ def test_a_shadow_the_index_already_knows_is_refused(tmp_path):
 
 def test_a_shadow_fragment_is_filed_as_annotated_by_the_oracle():
     """No read-name change is needed: a shadow's fragment is named like any mature RNA fragment and
-    parses as RNA of that transcript, so the certified truth shows RNA where the annotation says there
-    is none."""
+    parses as RNA of that transcript, so the certified truth shows RNA where the annotation has
+    none."""
     name = format_rna_name("shadow_U1_SE2kb_plus", 100050, 100260, STRAND_FORWARD, 7, nascent=False)
     o = parse_origin(name)
     assert o.kind == "annotated"

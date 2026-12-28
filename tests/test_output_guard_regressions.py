@@ -257,7 +257,7 @@ def test_new_output_appears_during_index_load(run, held):
 def test_a_spill_directory_that_cannot_be_used_is_refused_before_the_index_loads(
     run, tmp_path, kind
 ):
-    """A deep library spills well into its scan, which is late to learn that the directory cannot be written."""
+    """A deep library spills well into its scan, which is late to find that the directory cannot be written."""
     _, args = run
     place = tmp_path / "spill"
     if kind == "file":

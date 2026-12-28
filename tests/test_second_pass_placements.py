@@ -190,7 +190,7 @@ def test_unique_contained_depth_in_a_3_to_1_ratio_scores_the_placements_3_to_1(t
             "the same geometry, three times the unique traffic"
         )
         np.testing.assert_allclose(scores.score[r0:r1], [0.75, 0.25], rtol=1e-12, atol=0.0)
-        # the other factors tie and say nothing: same L, same path, no contested intron, no motif
+        # the other factors tie and are uninformative: same L, same path, no contested intron, no motif
         assert scores.terms.length[r0] == scores.terms.length[r1 - 1]
         assert scores.terms.density[r0] == scores.terms.density[r1 - 1] == 0.0
         assert scores.terms.strand[r0] == scores.terms.strand[r1 - 1]
@@ -242,7 +242,7 @@ def test_unique_evidence_on_one_side_only_is_a_hard_zero_on_the_other(one_side_o
     drained = drain(payload, choices, region_types=region_types, sj=sj)
     exon2 = int(payload.ref_region_offsets[1]) + 1
     assert int(np.asarray(drained.region_contained_count)[exon2].sum()) == 0, (
-        "nothing reaches the silent copy"
+        "nothing reaches the copy without unique traffic"
     )
 
 
@@ -263,10 +263,10 @@ def test_a_copy_with_no_unique_traffic_reads_the_bulk_beside_one_that_has_some(
     one_side_only_over_a_bulk,
 ):
     """gDNA's floor: a copy every fragment of which multimaps reads no unique traffic, but gDNA is one template at a
-    uniform rate before capture and capture only enriches, so a place gDNA can be holds at least the bulk. The silent
-    copy reads the library's bulk, not a hard zero, and the draw weighs the copies by their terms.
+    uniform rate before capture and capture only enriches, so a place gDNA can be holds at least the bulk. The copy
+    without unique traffic reads the library's bulk, not a hard zero, and the draw weighs the copies by their terms.
 
-    Perturbation: without the floor the silent copy reads 0 and is never drawn; with a sum in place of the bound the
+    Perturbation: without the floor that copy reads 0 and is never drawn; with a sum in place of the bound the
     copy with traffic reads its own density plus the bulk.
     """
     from rigel.calibration.effective_length import observable_contained_eff_length
@@ -284,7 +284,9 @@ def test_a_copy_with_no_unique_traffic_reads_the_bulk_beside_one_that_has_some(
         r0, r1 = int(runs[i]), int(runs[i + 1])
         a = scores.terms.placement_abundance[r0:r1]
         assert a[0] == pytest.approx(own, rel=1e-12), "chr1's copy keeps its own unique density"
-        assert a[1] == pytest.approx(bulk, rel=1e-12), "chr2's silent copy reads the bulk"
+        assert a[1] == pytest.approx(bulk, rel=1e-12), (
+            "chr2's copy without unique traffic reads the bulk"
+        )
         np.testing.assert_allclose(scores.score[r0:r1], a / a.sum(), rtol=1e-12, atol=0.0)
 
 
@@ -364,7 +366,8 @@ def test_a_frame_of_another_partition_is_refused(three_to_one):
     ("tag", "splice_strand", "probabilities"),
     [
         ("XS", 0.5, [0.74246, 0.12334, 0.13421]),
-        ("auto", 1.0, [0.85219, 0.07078, 0.07702]),
+        # the rate that 30 agreeing fragments show, the posterior's mean
+        ("auto", 31 / 32, [0.84815, 0.07272, 0.07913]),
     ],
 )
 def test_a_singleton_placement_beside_a_multipath_placement_keeps_its_mass(
@@ -422,9 +425,10 @@ def test_a_singleton_placement_beside_a_multipath_placement_keeps_its_mass(
         # Exact joint whole-path prior: implied splice uses sj density, genomic paths use bare-path abundance.
         pi = np.array([t.density[0], t.placement_abundance[1], t.placement_abundance[2]])
         # All 30 untagged junction pairs agree with chr1's forward transcript in
-        # auto mode. Only the spliced path gains a factor of two. The two genomic
+        # auto mode. Only the spliced path gains a factor of nearly two. The two genomic
         # alternatives keep the same odds, even though one has a spliced sibling.
-        np.testing.assert_array_equal(t.strand, [splice_strand, 0.5, 0.5])
+        # Those 30 agree by chance, in a library that keeps no strand, once in 30 million.
+        np.testing.assert_allclose(t.strand, [splice_strand, 0.5, 0.5], rtol=1e-7)
         raw = pi * t.length_likelihood * t.strand
         expected = raw / raw.sum()
         np.testing.assert_allclose(scored.score, expected, rtol=1e-12, atol=0.0)
@@ -457,11 +461,11 @@ def test_native_spliced_gap_competes_with_unspliced_copy_at_zero_intron_crossing
 ):
     """End-to-end two-contig BAM: chr1 has 12 spliced reads across an intron and 0 unspliced intron crossings; chr2
     is a 398-bp single-exon copy with 199 contained L=200 starts (matching chr1's 199 junction starts) holding either
-    0 (silent) or 12 (equal-rate) unique reads.
+    0 (unexpressed) or 12 (equal-rate) unique reads.
 
     Both the pre-fix raw product and the conditional path prior failed here (zeroing chr1 when copy_reads=12, or
-    giving silent chr2 half the mass when copy_reads=0). Under the joint whole-path prior, the silent copy gets 0 and
-    the equal-rate copy splits 50/50, with bit-identical whole vs sliced drain across seeds.
+    giving the unexpressed copy half the mass when copy_reads=0). Under the joint whole-path prior, the unexpressed copy
+    gets 0 and the equal-rate copy splits 50/50, with bit-identical whole vs sliced drain across seeds.
     """
     from types import SimpleNamespace
 

@@ -2,15 +2,15 @@
 //
 //   prepare_block   the builders for one block (phase 0): the recipient's rule per directed face and the level lanes'
 //                   faces, written into tables the caller provides;
-//   OwnRows         what every node says of itself: its own claim, its own level on each lane;
+//   OwnRows         every node's own evidence: its own claim, its own level on each lane;
 //   Held            one directional pass (phase 1): what each recipient receives of what its neighbour sends (the face's
 //                   composition rule and each lane's level), written into a received table in place;
 //   solve_block     the solve (phase 2, the policy's half): the two received tables into ψ's two channels, the fused
 //                   λ rows and the cube delivery at the AMBIG nodes.
 //
-// Most nodes hold no fragment, and nothing reads most of what they would say or hear. So a row is made when it is first
-// read, from the solve back: a slot asks for what it holds, that for what its neighbour sent, and so on as far as the
-// faces are open. `Held::pass` makes a whole pass in chain order, for the gates and the diagnostics.
+// Most nodes hold no fragment, and nothing reads most of what they would send or receive. So a row is made when it is
+// first read, from the solve back: a slot reads what it holds, that reads what its neighbour sent, and so on as far as
+// the faces are open. `Held::pass` makes a whole pass in chain order, for the gates and the diagnostics.
 //
 // Every table is a view of raw pointers with its sizes, so the same kernels run on the block pipeline's arena
 // (`solve_kernel.cpp`: one native call per sweep, a thread pool over the blocks) and on numpy arrays passed through
@@ -114,7 +114,7 @@ struct Chain {
     const double *route_lo, *route_hi, *sj_lo, *sj_hi;  // (n, 2) by transcript strand
     const double* flux;                                 // the sj count over both strands
     const bool* terminal;  // the caller's terminals (`ChainView.terminal`): the regions that admit no RNA strand
-    double kappa;
+    double kappa, spread = 0.0;  // the strand law's (`StrandLaw`)
     AbundanceRows* abundance = nullptr;  // or nullptr: no slot has one
 
     // the two structural classes of a non-exon region: an intron admits a strand; an intergenic region admits none
@@ -136,6 +136,7 @@ struct Chain {
 
 struct RowsOut {  // optional rows over the nodes: a matrix (n, K), unfilled, and a presence mask (n,)
     double* rows; bool* mask; int K;
+    bool* counted = nullptr;  // (n,) or nullptr: whether a row rests on a count too, and not on strands alone
     double* at(int64_t i) { return rows + i * K; }
     const double* get(int64_t i) const { return mask[i] ? rows + i * K : nullptr; }
 };
@@ -178,7 +179,7 @@ struct FacesOut {  // the composition rules as typed tables over (destination, s
         set(s, i, FORWARD, 0.0, 0.0, c->a_g[s], c->a_g[i], c->a_r[s], c->a_r[i], 0.0);
     }
 
-    // Boundary b and its flank x tell each other their composition through one map: `spliced` fragments, at `rate` per
+    // Boundary b and its flank x send each other their composition through one map: `spliced` fragments, at `rate` per
     // unit of opportunity, join what the boundary sends into the flank and leave what the flank sends back.
     void spliced_between(int64_t b, int64_t x, double spliced, double rate) {
         set(b, x, TRANSPORT, c->n_u[b], spliced, c->a_g[b], c->a_g[x], c->a_r[b], c->a_r[x], rate);
@@ -186,10 +187,10 @@ struct FacesOut {  // the composition rules as typed tables over (destination, s
     }
 };
 
-struct LaneOut {  // a level lane's tables: faces, empty nodes, own levels, junction flux levels, witnesses
+struct LaneOut {  // a level lane's tables: faces, empty nodes, own levels, junction flux levels, empty nodes' evidence
     bool *face, *empty; RowsOut own_level;
     RowStore flux; int32_t* flux_index;      // the flux level per (exon, side): a row of the store, or -1
-    double* witness; bool* witness_mask;     // (n, 2), (n,)
+    double* evidence; bool* evidence_mask;   // (n, 2), (n,)
 };
 
 // ---- the builders of the faces ----------------------------------------------------------------------
@@ -303,7 +304,7 @@ inline void prepare_block(const Chain& c, FacesOut& F, LaneOut* gdna, LaneOut& p
     }
 }
 
-// ---- what every node says of itself -----------------------------------------------------------------
+// ---- every node's own evidence ----------------------------------------------------------------------
 
 // The pointwise minimum of bounds on one density, max-normalised: bounds intersect, they do not multiply. The first
 // part is copied, the rest folded.
@@ -341,7 +342,8 @@ class OwnRows {
     double rho_gdna, rho_rna;
     uint8_t* made;  // bit 0 the claim, bits 1-3 the levels, bits 4-7 the flux levels by strand and side
     Scratch* S;
-    std::vector<double> log_p, log_q;  // the strand claim's logs over the grid, a strand after the other
+    // the strand claim's logs over the grid, and how alike a slot's strands are there, a strand after the other
+    std::vector<double> log_p, log_q, alike;
 
     // Whether part `bit` of node x's rows is yet to be made; it is, from here on.
     bool first_read(int64_t x, int bit) {
@@ -353,15 +355,22 @@ class OwnRows {
     // Conditional on the observed total, two independent Poisson strand columns
     // have a binomial split. Its likelihood depends on observations, not a belief.
     void strand_profile(int64_t x, double* out) const {
-        const double u = c->cnt[2 * x], v = c->cnt[2 * x + 1];
+        double u = c->cnt[2 * x], v = c->cnt[2 * x + 1];
         const size_t at = c->fp[x] ? 0 : static_cast<size_t>(c->K);
-        for (int j = 0; j < c->K; ++j)
-            out[j] = (u > 0.0 ? u * log_p[at + j] : 0.0) + (v > 0.0 ? v * log_q[at + j] : 0.0);
+        const StrandLaw law{c->kappa, c->spread};
+        if (law.scatters()) {
+            law.cap(c->fp[x], u, v);
+            const StrandLaw::Seen seen(u, v);
+            for (int j = 0; j < c->K; ++j) out[j] = seen.at(alike[at + j], log_p[at + j], log_q[at + j]);
+        } else {
+            for (int j = 0; j < c->K; ++j)
+                out[j] = (u > 0.0 ? u * log_p[at + j] : 0.0) + (v > 0.0 ? v * log_q[at + j] : 0.0);
+        }
         norm_inplace(out, c->K);
     }
 
     // A node's own claim: its strand profile where it has a strand claim, and an intron's abundance row; where an intron
-    // has both they are two independent witnesses of one composition and add.
+    // has both they are independent evidence on one composition and add.
     void make_claim(int64_t x) {
         const int K = c->K;
         const double* r = c->abundance != nullptr && c->intron(x) ? c->abundance->row(x) : nullptr;
@@ -379,6 +388,7 @@ class OwnRows {
             std::copy(r, r + K, out);
         }
         claims.mask[x] = true;
+        if (claims.counted != nullptr) claims.counted[x] = abundance;
     }
 
     // Every full node's own gDNA level.
@@ -418,7 +428,7 @@ class OwnRows {
 
     // One strand's RNA source: at every node the strand admits, its own level (a single-strand profile read as an RNA
     // level) intersected with the certified flux level of each junction at its exon edges; an empty node's flux is its
-    // witness, at the opportunity that the read column would have needed to hold as many.
+    // evidence, at the opportunity that the read column would have needed to hold as many.
     void make_rna_level(int strand, int64_t x) {
         LaneOut& L = lanes[1 + strand];
         if (!(rho_rna > 0.0) || !(strand == 0 ? c->fp : c->fn)[x]) return;
@@ -443,9 +453,9 @@ class OwnRows {
         inter.finish();
         L.own_level.mask[x] = true;
         if (empty) {
-            L.witness[2 * x] = c_sum;
-            L.witness[2 * x + 1] = a_sum;
-            L.witness_mask[x] = true;
+            L.evidence[2 * x] = c_sum;
+            L.evidence[2 * x + 1] = a_sum;
+            L.evidence_mask[x] = true;
         }
     }
 
@@ -464,6 +474,7 @@ class OwnRows {
                 const double p = 0.5 * f + (1.0 - f) * q;
                 log_p.push_back(std::log(p));
                 log_q.push_back(std::log1p(-p));
+                alike.push_back(StrandLaw{c->kappa, c->spread}.alike(p));
             }
         }
     }
@@ -472,6 +483,8 @@ class OwnRows {
         if (first_read(x, 0)) make_claim(x);
         return claims.get(x);
     }
+    // Whether node x's claim, made before, rests on its count.
+    bool counted(int64_t x) const { return claims.counted != nullptr && claims.mask[x] && claims.counted[x]; }
     const double* level(int l, int64_t x) {
         if (first_read(x, 1 + l)) l == 0 ? make_gdna_level(x) : make_rna_level(l - 1, x);
         return lanes[l].own_level.get(x);
@@ -482,8 +495,8 @@ class OwnRows {
     }
     const double* abundance(int64_t x) { return c != nullptr && c->abundance != nullptr ? c->abundance->row(x) : nullptr; }
     // the count and opportunity an empty node's own RNA level stands on, or nullptr
-    const double* witness(int l, int64_t x) const {
-        return lanes[l].witness_mask[x] ? lanes[l].witness + 2 * x : nullptr;
+    const double* evidence(int l, int64_t x) const {
+        return lanes[l].evidence_mask[x] ? lanes[l].evidence + 2 * x : nullptr;
     }
     int flux_rows(int strand) const { return lanes[1 + strand].flux.n_rows; }
 };
@@ -507,7 +520,7 @@ struct FacesView {
 };
 
 struct LevelsView {  // one lane's received table, written in place
-    bool* present; double* profile; double* count; double* opportunity; bool* has_witness; double* rna_count;
+    bool* present; double* profile; double* count; double* opportunity; bool* has_evidence; double* rna_count;
     double* rna_count_var; int K;
     double* row(int i) { return profile + static_cast<size_t>(i) * K; }
     const double* row(int i) const { return profile + static_cast<size_t>(i) * K; }
@@ -515,6 +528,7 @@ struct LevelsView {  // one lane's received table, written in place
 
 struct ReceivedView {  // what every node holds from one side: the backbone's neighbour bit, the composition, three lanes
     bool* has_neighbour; bool* has_composition; double* composition; LevelsView lanes[3]; int K;
+    bool* counted = nullptr;  // or nullptr: whether the composition rests on some node's count, and not on strands alone
     double* comp(int i) { return composition + static_cast<size_t>(i) * K; }
     const double* comp(int i) const { return composition + static_cast<size_t>(i) * K; }
 };
@@ -523,26 +537,27 @@ struct LaneView {  // a level lane as the pass reads it
     bool built = false;
     const bool* face = nullptr; const bool* empty = nullptr;
     const double* count = nullptr; const double* a = nullptr;
-    const double* other = nullptr;  // the other column, or nullptr
+    const double* other = nullptr;  // the other column, or nullptr: the strands are uninformative
+    double kept = 1.0;              // the part of its information that a fragment's strand keeps
 };
 
 inline bool at2(const bool* m, int i, int side) { return m[static_cast<size_t>(i) * 2 + side]; }
 
-inline void levels_write(LevelsView& L, int i, const double* profile, double count, double opportunity, bool witness,
+inline void levels_write(LevelsView& L, int i, const double* profile, double count, double opportunity, bool evidence,
                          double rna_count, double rna_var) {
     L.present[i] = true;
     double* dest = L.row(i);
     if (dest != profile) std::copy(profile, profile + L.K, dest);
     L.count[i] = count;
     L.opportunity[i] = opportunity;
-    L.has_witness[i] = witness;
+    L.has_evidence[i] = evidence;
     const double nan = std::numeric_limits<double>::quiet_NaN();
-    L.rna_count[i] = witness ? rna_count : nan;
-    L.rna_count_var[i] = witness ? rna_var : nan;
+    L.rna_count[i] = evidence ? rna_count : nan;
+    L.rna_count_var[i] = evidence ? rna_var : nan;
 }
 
 // Row x of a lane's received table, read at node `at`'s own count and opportunity; with the other strand column, where
-// the protocol permits, the split witness (the columns' difference, and their sum as its variance).
+// the protocol permits, the evidence of the split (the columns' difference, and their sum as its variance).
 inline void levels_write_at(const LaneView& ln, LevelsView& L, int x, const double* profile, int at) {
     const double count = ln.count[at];
     if (ln.other == nullptr) {
@@ -558,7 +573,7 @@ inline void levels_forward(LevelsView& L, int s, int i) {
     std::copy(L.row(s), L.row(s) + L.K, L.row(i));
     L.count[i] = L.count[s];
     L.opportunity[i] = L.opportunity[s];
-    L.has_witness[i] = L.has_witness[s];
+    L.has_evidence[i] = L.has_evidence[s];
     L.rna_count[i] = L.rna_count[s];
     L.rna_count_var[i] = L.rna_count_var[s];
 }
@@ -574,9 +589,10 @@ inline bool strand_bf_favors(double c_hi, double c_lo) {
 }
 
 // Whether node s's own level may cross as a lower limit. On a stranded RNA lane a level can rest on the strand split
-// alone, and a coin-flip excess of counts dips as a real one does: at a recipient open to both strands it would speak
-// against every split with little of this strand's RNA, pure gDNA first. So the level crosses only where a junction's
-// flux, the strand split (`strand_bf_favors`) or the intron's own abundance (`intron_bf_favors`) speaks for RNA.
+// alone, and a chance excess of counts lowers the row at small levels as a real one does: at a recipient open to both
+// strands it would count against every split with little of this strand's RNA, pure gDNA first. So the level crosses only
+// where a junction's flux, the strand split (`strand_bf_favors`) or the intron's own abundance (`intron_bf_favors`) is
+// evidence for RNA.
 inline bool own_level_crosses(const LaneView& ln, int l, OwnRows& own, int K, const Scratch& S, int s) {
     if (ln.other == nullptr) return true;
     return own.flux(l - 1, s, 0) != nullptr || own.flux(l - 1, s, 1) != nullptr ||
@@ -584,8 +600,8 @@ inline bool own_level_crosses(const LaneView& ln, int l, OwnRows& own, int K, co
 }
 
 // What s sends toward x on lane l, written into row x; whether anything was sent. A level crosses as a lower limit
-// alone. Capture only raises a density, and by a factor no neighbour knows: a level read where no probe reached says
-// the least a probed object holds, and read as the most it would make the rest of that object's RNA gDNA.
+// alone. Capture only raises a density, and by a factor no neighbour gives: a level read where no probe reached is the
+// least a probed object holds, and read as the most it would make the rest of that object's RNA gDNA.
 inline bool lane_emit(const LaneView& ln, int l, OwnRows& rows, LevelsView& L, int K, int s, int x, Scratch& S) {
     const double* own = rows.level(l, s);
     const bool far = L.present[s];
@@ -602,8 +618,8 @@ inline bool lane_emit(const LaneView& ln, int l, OwnRows& rows, LevelsView& L, i
     if (!sent.any()) return false;
     sent.finish();
     if (ln.empty[s]) {
-        const double* w = rows.witness(l, s);
-        if (w == nullptr) throw std::runtime_error("an empty node with an own level has no flux witness");
+        const double* w = rows.evidence(l, s);
+        if (w == nullptr) throw std::runtime_error("an empty node with an own level has no flux evidence");
         levels_write(L, x, S.b.data(), w[0], w[1], false, 0.0, 0.0);
         return true;
     }
@@ -611,19 +627,20 @@ inline bool lane_emit(const LaneView& ln, int l, OwnRows& rows, LevelsView& L, i
     return true;
 }
 
-// a full recipient re-prices row x, a lower limit, in place
+// A full recipient re-prices row x, a lower limit, in place. How far the RNA of the two nodes differs beyond counting is
+// read off their strands as far as a fragment's strand keeps its information, and for the rest off their counts.
 inline void lane_receive(const LaneView& ln, LevelsView& L, int K, const double* lam, int x, Scratch& S) {
     const double n_sent = L.count[x], a_sent = L.opportunity[x];
     const double cnt = ln.count[x], a_x = ln.a[x];
     double v;
-    if (ln.other == nullptr || !L.has_witness[x]) {
+    if (ln.other == nullptr || !L.has_evidence[x]) {
         v = step_price(n_sent, a_sent, cnt, a_x);
     } else {
         const double n_s = L.rna_count[x], v_s = L.rna_count_var[x];
         const double n_x = cnt - ln.other[x], v_x = cnt + ln.other[x];
         // When opposite-strand RNA decisively exceeds this strand's read column on either side,
-        // the column difference c_s - c_o is blinded by opposite-strand RNA: price on the
-        // unblinded column counts.
+        // the column difference c_s - c_o no longer measures this strand's RNA: price on the
+        // column counts themselves.
         if (strand_bf_favors(n_sent - n_s, n_sent) || strand_bf_favors(ln.other[x], cnt)) {
             v = step_price(n_sent, a_sent, cnt, a_x);
         } else {
@@ -640,6 +657,7 @@ inline void lane_receive(const LaneView& ln, LevelsView& L, int K, const double*
                 const double l = (std::log(m_x) - std::log(a_x)) - (std::log(n_s) - std::log(a_sent));
                 if (l < 0.0) v += std::max(0.0, l * l - (v_s / (n_s * n_s) + count_logvar(cnt)));
             }
+            if (ln.kept < 1.0) v = ln.kept * v + (1.0 - ln.kept) * step_price(n_sent, a_sent, cnt, a_x);
         }
     }
     const double* p = L.row(x);
@@ -691,6 +709,7 @@ class Held {
     uint8_t* made;  // a bit a part
     Scratch& S;
     std::vector<double>& row;
+    double kept;  // the part of its information that a fragment's strand keeps
     std::vector<int> path[2];  // the nodes whose composition, or whose level, is to be made
 
     int side(int i) const { return from[i] < i ? 0 : 1; }
@@ -703,7 +722,7 @@ class Held {
 
     // The composition node i receives: the face's rule on what the sender sends, read under the premise that one
     // composition holds on both sides (`Premise`). A recipient with no claim of its own, which could not contradict a
-    // wrong message, takes the row as sent.
+    // wrong message, takes the row as sent; and one whose claim is its strands' alone, as far as they keep no information.
     void make_composition(int i) {
         const int s = static_cast<int>(from[i]);
         const double* own_s = own.claim(s);
@@ -713,13 +732,14 @@ class Held {
         faces_apply(F, i, side(i), own_s, held, lam, K, S, row.data());
         if (is_flat(row.data(), K)) return;
         norm_inplace(row.data(), K);
-        if (own.claim(i) != nullptr) S.premise.read(row.data(), S.blur, R.comp(i));
+        if (own.claim(i) != nullptr) S.premise.read(row.data(), S.blur, R.comp(i), own.counted(i) ? 1.0 : kept);
         else std::copy(row.begin(), row.begin() + K, R.comp(i));
         R.has_composition[i] = true;
+        if (R.counted != nullptr) R.counted[i] = own.counted(s) || (held != nullptr && R.counted[s]);
     }
 
-    // Lane l's level. A composition says all the gDNA level would, so that level crosses only where the face's rule had
-    // none to give; the rule is asked only where the sender has a level to send.
+    // Lane l's level. A composition holds all that the gDNA level would give, so that level crosses only where the face's
+    // rule had none to give; the rule is evaluated only where the sender has a level to send.
     void make_level(int l, int i) {
         const LaneView& ln = lanes[l];
         LevelsView& L = R.lanes[l];
@@ -735,9 +755,10 @@ class Held {
 
     // `made_` holds n bytes: 0 for a table to be made as it is read, EVERY_PART for one that is there.
     Held(const double* lam_, int K_, const int64_t* from_, const bool* term_, OwnRows& own_, const FacesView& F_,
-         const LaneView* lanes_, ReceivedView& R_, uint8_t* made_, Scratch& S_, std::vector<double>& row_)
+         const LaneView* lanes_, ReceivedView& R_, uint8_t* made_, Scratch& S_, std::vector<double>& row_,
+         double kept_ = 1.0)
         : lam(lam_), K(K_), from(from_), term(term_), own(own_), F(F_), lanes(lanes_), R(R_), made(made_), S(S_),
-          row(row_) {}
+          row(row_), kept(kept_) {}
 
     // Whether node i holds the part from this side.
     bool has(int part, int i) {
@@ -751,6 +772,8 @@ class Held {
         return part == 0 ? R.has_composition[i] : R.lanes[part - 1].present[i];
     }
     const double* composition(int i) { return has(0, i) ? R.comp(i) : nullptr; }
+    // Whether the composition that node i holds rests on some node's count, and not on strands alone.
+    bool counted(int i) { return has(0, i) && R.counted != nullptr && R.counted[i]; }
     const double* level(int l, int i) { return has(1 + l, i) ? R.lanes[l].row(i) : nullptr; }
     bool has_neighbour(int i) const { return R.has_neighbour[i]; }
 
@@ -769,11 +792,11 @@ class Held {
 
 // ═══ The solve (phase 2) ══════════════════════════════════════════════════════════════════════════════
 //
-// At every node the two held compositions add (independent witnesses about one slot). A held gDNA level on either
+// At every node the two held compositions add (independent evidence on one slot). A held gDNA level on either
 // side is read as the node's composition row through its own total (two bounds on one density intersect) and joins
 // them, and the fused row is re-normalised.
 // Ceilings at single-strand nodes: an RNA level of the node's live strand, read only from a face that sent no
-// composition, is intersected with the node's own junction flux at that face; it says "at most this much gDNA" and
+// composition, is intersected with the node's own junction flux at that face; it means "at most this much gDNA" and
 // joins the row. A face that sent a composition has used the flux already, to scale what it sent.
 // The cube at AMBIG nodes: per strand, the held levels intersected with the node's own level's lower side, delivered
 // with the node's total, RNA opportunity and the lanes' reference density; ψ evaluates them at its own θ nodes
@@ -796,7 +819,7 @@ struct BlockSolve {
     Scratch& S; double* bound; double* row;  // (K,) each
 
     // The held compositions at node i add, and a held gDNA level on either side, read through the node's own total,
-    // joins as one more witness; written into r, unnormalised. Whether anything fused.
+    // joins as one more term; written into r, unnormalised. Whether anything fused.
     bool fuse(int i, double* r) const {
         bool fused = false;
         for (int side = 0; side < 2; ++side) {
@@ -871,10 +894,10 @@ struct BlockSolve {
     }
 };
 
-// The two received tables into ψ's channels at every node asked for (`asked`; nullptr: every node): the fused λ rows
+// The two received tables into ψ's channels at every requested node (`requested`; nullptr: every node): the fused λ rows
 // (written in place, zero where nothing fused) and the cube delivery. Returns (live, the number of cube rows delivered).
 inline std::pair<bool, int> solve_block(const double* lam, int K, int n, Held sides[2], OwnRows& own, const SolveLane lanes[3],
-                                        const bool* free_pos, const bool* free_neg, const bool* asked,
+                                        const bool* free_pos, const bool* free_neg, const bool* requested,
                                         double* out_rows, CubeOut& cube, Scratch& S, std::vector<double>& bound,
                                         std::vector<double>& row) {
     const bool* free_of[2] = {free_pos, free_neg};
@@ -883,7 +906,7 @@ inline std::pair<bool, int> solve_block(const double* lam, int K, int n, Held si
     bool live = false;
     int d = 0;
     for (int i = 0; i < n; ++i) {
-        if (asked != nullptr && !asked[i]) continue;
+        if (requested != nullptr && !requested[i]) continue;
         double* r = out_rows + static_cast<size_t>(i) * K;
         std::fill_n(r, K, 0.0);
         if (solve.fuse(i, r)) { norm_inplace(r, K); live = true; }

@@ -1,4 +1,4 @@
-"""A hit's sequence: what tells a fragment's alignments apart beyond where they sit.
+"""A hit's sequence: what distinguishes a fragment's alignments beyond where they sit.
 
 Each read base of a hit is aligned or soft-clipped. At the library's mismatch rate ε an aligned base reads its
 reference base with probability 1 − ε and each of the three others with ε/3; a clipped base is placed nowhere and reads
@@ -6,9 +6,9 @@ at the composition of the four bases, ¼. Against an aligned base that matches, 
 log[ε / (3(1 − ε))] and a clipped base log[1 / (4(1 − ε))] (``rigel.scoring.sequence_log_penalties``).
 
 * ε is the library's own: NM over the read bases (M, =, X and I) of its unique unspliced hits. A junction's alignment
-  is the aligner's choice of where to cut, and a multimapper's hits are the question the prices answer.
+  is the aligner's choice of where to cut, and a multimapper's hits are what the prices decide between.
 * A hit carries its records' NM and soft clips, both mates'.
-* The prices are read only on a multimapper's hits, which they tell apart: one hit's sequence is common to all its
+* The prices are read only on a multimapper's hits, which they distinguish: one hit's sequence is common to all its
   candidates and cancels.
 * A candidate's own sequence is its junction mismatches: the bases its junction overhang reads that the exon across the
   junction does not share (`test_junction_microhomology.py`). Each is a mismatch of the read against that candidate
@@ -90,7 +90,7 @@ def test_a_rate_no_count_gives_is_refused(eps):
 @pytest.mark.parametrize("eps", [0.75, 0.9, 1.5])
 def test_at_or_past_three_quarters_the_sequence_prices_nothing(eps):
     """At ε = 3/4 a mismatch is as likely as a match and a clipped base as an aligned one: both prices are 0, the limit
-    they reach from below. Past it NM says no more, so the sequence is priced at nothing rather than refused."""
+    they reach from below. Past it NM carries no information, so the sequence is priced at nothing rather than refused."""
     assert sequence_log_penalties(eps) == (0.0, 0.0)
 
 
@@ -347,7 +347,7 @@ def test_a_library_whose_nm_outruns_its_bases_runs_with_its_sequence_unpriced(
     index, tmp_path, monkeypatch, caplog
 ):
     """NM counts deleted bases, which no read base aligns, so a library's NM per aligned base can reach 3/4 and pass it.
-    The run then prices no sequence, says so and finishes; it used to end in a ValueError after the scan."""
+    The run then prices no sequence, warns of it and finishes; it used to end in a ValueError after the scan."""
     import logging
 
     import rigel.pipeline as PL
@@ -380,7 +380,7 @@ def test_a_library_whose_nm_outruns_its_bases_runs_with_its_sequence_unpriced(
 
 def test_a_library_without_nm_runs_with_its_sequence_unpriced(index, tmp_path, monkeypatch, caplog):
     """No record carries NM, as STAR writes by default: the library's mismatches are unknown, so it has no rate and no
-    hit's sequence is priced; a run into an intron is priced as overhang. The run says so."""
+    hit's sequence is priced; a run into an intron is priced as overhang. The run warns of it."""
     import logging
 
     import rigel.pipeline as PL

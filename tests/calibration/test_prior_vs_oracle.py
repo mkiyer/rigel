@@ -3,7 +3,7 @@ against the origin-split oracle.
 
 Everything the instrument prints is a difference between two per-locus arrays of fragment counts, so every way of
 getting it wrong yields a plausible number: a lever that never fired, a reference that became the arm, a weight that
-rewards the solver for declining to answer, a projection that loses mass off the end of a locus. Each test covers one of
+rewards the solver for declining to solve, a projection that loses mass off the end of a locus. Each test covers one of
 those and perturbs its own input to show it can fail. The scenario is a single-reference toy, enough for the scoring and
 plumbing (arithmetic over two per-locus arrays plus the override lever) but not for the deposit path, which
 ``tests/native/`` covers.
@@ -152,7 +152,7 @@ def test_the_gdna_count_reads_exactly_the_two_gdna_mass_fields_and_the_fragment_
 
 def test_an_override_that_stops_writing_a_field_aborts_rather_than_scoring(measured, monkeypatch):
     """If ``override_masses`` stopped writing one of the six arrays, O would keep the shipped value there and be a
-    hybrid of truth and estimate, which would flatter calibration.
+    hybrid of truth and estimate, which would understate calibration's error.
     """
     cal = _rebuild_calibration(measured)
     full = measured.oracle.override_masses(measured.region_arrays)
@@ -191,7 +191,7 @@ def test_scoring_against_a_different_locus_partition_raises(measured):
     """
     p = measured.priors["P"].gdna_count
     o = measured.priors["O"].gdna_count
-    prior_vs_oracle.score_arm(p, o)  # the honest call
+    prior_vs_oracle.score_arm(p, o)  # the valid call
     with pytest.raises(ValueError, match="different locus partitions"):
         prior_vs_oracle.score_arm(p, o[:-1])
 
@@ -254,8 +254,8 @@ def test_at_zero_gdna_the_oracle_prior_is_zero_and_the_shipped_one_is_scored_on_
 ):
     """With no gDNA in the library the oracle's gDNA mass is exactly 0 at every object, so ``O.gdna_count`` must be
     exactly 0 at every locus, and anything the shipped prior puts there is an unambiguous false positive. Handing the
-    same assembler one fabricated gDNA fragment must take the prior off zero, so the test can tell "correct" from "not
-    wired".
+    same assembler one fabricated gDNA fragment must take the prior off zero, so the test can distinguish "correct" from
+    "not wired".
     """
     o = measured_zero.priors["O"]
     assert measured_zero.n_loci > 0, (
@@ -291,9 +291,7 @@ def test_a_run_that_never_reaches_assemble_priors_raises(measured, monkeypatch):
     """
     monkeypatch.setattr(prior_vs_oracle, "quant_from_buffer", lambda *a, **k: None)
     with pytest.raises(RuntimeError, match="never called"):
-        prior_vs_oracle.capture_priors(
-            None, None, None, None, None, None, None, None, None, PipelineConfig()
-        )
+        prior_vs_oracle.capture_priors(*[None] * 10, PipelineConfig())
 
 
 # ── Gate 7: the aggregate re-derives its rates, never averages them ──────────────────────────────
@@ -301,7 +299,7 @@ def test_a_run_that_never_reaches_assemble_priors_raises(measured, monkeypatch):
 
 def test_the_stratum_aggregate_is_a_ratio_of_sums_not_a_mean_of_ratios():
     """A condition at 10 M fragments and one at 10 k are not equally informative about a rate, and averaging their
-    ``rel`` values would give the shallow one equal say, so the aggregate recomputes from summed totals. The two rows
+    ``rel`` values would give the shallow one equal weight, so the aggregate recomputes from summed totals. The two rows
     differ 1,000x in depth with opposite-signed errors, so the mean of ratios and the ratio of sums are far apart.
     """
     deep = prior_vs_oracle.ArmScore(
@@ -335,8 +333,8 @@ def test_the_stratum_aggregate_is_a_ratio_of_sums_not_a_mean_of_ratios():
 
 
 def test_over_and_under_call_are_reported_separately_and_reconcile(measured):
-    """The library-level figure is ``|Σ(a − a*)|`` and the per-locus answer is ``Σ|a − a*|``; a large under-call beside
-    a large over-call makes the first flatter the second by ``cancellation``. Both halves must exist and reconcile
+    """The library-level figure is ``|Σ(a − a*)|`` and the per-locus one is ``Σ|a − a*|``; a large under-call beside
+    a large over-call makes the first understate the second by ``cancellation``. Both halves must exist and reconcile
     exactly::
 
         over − under == net        over + under == abs

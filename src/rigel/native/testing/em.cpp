@@ -7,9 +7,9 @@
 //   clamp_or_rollback            candidate state clamping / full-vector rollback on non-finite (`em_squarem.h`)
 //   normalise_map_counts         MAP probability-share normalisation (`em_squarem.h`)
 //   state_change                 convergence L1 state change (`em_squarem.h`)
-//   fast_exp                     the E-step's exponential (`fast_exp.h`) over an array, its NEON lanes and scalar tail
+//   fast_exp                     the E-step's exponential (`fast_exp.h`) over an array, in lanes and the scalar tail
 //   estep_lane_widths            the E-step lane widths this build runs on this processor (`em_estep.h`)
-//   estep_class_sums             one equivalence class's E-step column sums at one of those widths
+//   estep_class_sums             what the E-step sums over one equivalence class, at one of those widths
 //   EM_LOG_EPSILON               the EM's log floor
 //   VBEM_SQUAREM_PRIOR_FLOOR     VBEM's alpha support floor
 //   POSTERIOR_BLOCK_UNITS        the units a mega-locus's assignment computes posteriors for at a time
@@ -35,6 +35,7 @@
 #include "em_prior.h"
 #include "em_squarem.h"
 #include "fast_exp.h"
+#include "lanes.h"
 #include "ndarray_util.h"
 #include "testing/bind_testing.h"
 
@@ -44,24 +45,10 @@ namespace {
 
 using f64_1d = rigel::Array1<double>;
 
-nb::object fast_exp(f64_1d inputs) {
-    std::vector<double> out(inputs.data(), inputs.data() + inputs.shape(0));
-    rigel::fast_exp_inplace(out.data(), out.size());
-    return rigel::vec_to_ndarray(std::move(out));
-}
-
-// The lane widths the E-step runs at here: 1, the scalar code (NEON's on AArch64), always; 2 and 4 where the build
-// has the lane kernel, 4 only on a processor with AVX2.
+// The lane widths this build can run the E-step at on this processor.
 std::vector<int> estep_lane_widths() {
-    std::vector<int> widths{1};
-#if !RIGEL_HAS_NEON
-    widths.push_back(2);
-#if defined(__AVX2__)
-    widths.push_back(4);
-#elif defined(__x86_64__)
-    if (rigel::estep_has_avx2()) widths.push_back(4);
-#endif
-#endif
+    std::vector<int> widths{rigel::LANES};
+    if (rigel::estep_lanes() != rigel::LANES) widths.push_back(rigel::estep_lanes());
     return widths;
 }
 
@@ -88,21 +75,9 @@ nb::object estep_class_sums(nb::ndarray<const float, nb::ndim<2>, nb::c_contig> 
     ec.row_units.assign(row_units.data(), row_units.data() + n_sz);
     rigel::EStepScratch scratch(ec.k);
     std::vector<double> sums(k_sz);
-    if (lanes == 1) {
-        rigel::em_step_rows<1>(ec, log_weights.data(), sums.data(), scratch);
-    }
-#if !RIGEL_HAS_NEON
-    else if (lanes == 2) {
-        rigel::em_step_rows<2>(ec, log_weights.data(), sums.data(), scratch);
-    } else {
-#if defined(__AVX2__)
-        rigel::em_step_rows<4>(ec, log_weights.data(), sums.data(), scratch);
-#elif defined(__x86_64__)
-        rigel::em_step_rows_avx2(ec, log_weights.data(), sums.data(), scratch);
-#endif
-    }
-#endif
-    return rigel::vec_to_ndarray(std::move(sums));
+    double lse = 0.0, emitted = 0.0;
+    rigel::em_step_class(lanes, ec, log_weights.data(), sums.data(), scratch, &lse, &emitted);
+    return nb::make_tuple(rigel::vec_to_ndarray(std::move(sums)), lse, emitted);
 }
 
 }  // namespace
@@ -178,7 +153,13 @@ void rigel::bind_testing(nb::module_ m) {
     }, nb::arg("failing_worker"), nb::arg("second"),
        "Run both phases on one worker an entry of `second` and mark there those that ran the second; a worker out of "
        "memory in the first must reach the caller.");
-    m.def("fast_exp", &fast_exp, nb::arg("inputs"), "fast_exp over an array: the NEON lanes, then the scalar tail.");
+    m.def("fast_exp",
+          [](f64_1d inputs) {
+              std::vector<double> out(inputs.data(), inputs.data() + inputs.shape(0));
+              rigel::exp_row(out.data(), out.size());
+              return rigel::vec_to_ndarray(std::move(out));
+          },
+          nb::arg("inputs"), "fast_exp over an array: the lanes, then the scalar tail.");
     m.def("em_step",
           [](nb::ndarray<const float, nb::ndim<2>, nb::c_contig> log_liks, f64_1d state, f64_1d log_lengths,
              f64_1d unambig, double gdna_prior, double rna_prior, bool vbem, double log_rate, double n_all) {
@@ -300,8 +281,8 @@ void rigel::bind_testing(nb::module_ m) {
         "The E-step lane widths this build runs on this processor.");
     m.def("estep_class_sums", &estep_class_sums, nb::arg("log_liks"), nb::arg("comp_idx"), nb::arg("row_units"),
           nb::arg("log_weights"), nb::arg("lanes"),
-          "One class's E-step column sums at a lane width: log_liks (n, k) float32, its k components, the units each "
-          "row stands for and every component's log-weight.");
+          "(column sums, log-sum-exp, emitted units) of one class's E-step at a lane width: log_liks (n, k) float32, its "
+          "k components, the units each row stands for and every component's log-weight.");
     m.attr("EM_LOG_EPSILON") = rigel::EM_LOG_EPSILON;
     m.attr("VBEM_SQUAREM_PRIOR_FLOOR") = rigel::VBEM_SQUAREM_PRIOR_FLOOR;
     m.attr("POSTERIOR_BLOCK_UNITS") = rigel::POSTERIOR_BLOCK_UNITS;

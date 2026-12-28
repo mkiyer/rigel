@@ -270,7 +270,7 @@ int32_t FragmentResolver::IntronEntry::mismatches() const {
 }
 
 // The candidate set needs this test because `merge_sets` falls back to a union, which can hold a contradicted
-// transcript; the pair rule's witness and the gap enumeration ask it too. Abutting is fine (an intron may start where
+// transcript; the pair rule and the gap enumeration use it too. Abutting is fine (an intron may start where
 // a block ends), and K is the slack the gap match uses: an aligner routinely runs a read a base or two past a splice
 // site. Past K, bases within the junction's microhomology are the exon's own.
 bool FragmentResolver::transcript_contradicts_blocks(int32_t t, int32_t ref_id,
@@ -576,8 +576,8 @@ int32_t FragmentResolver::validate_pair(int32_t ref_id, const PairMate& f, const
     if (in_range(molecule.length)) return HIT_USABLE;
     const int64_t lo = molecule.lo, hi = molecule.hi;
 
-    // The witnesses: the transcripts over the forward mate that also overlap the reverse one, holding every observed
-    // junction when there is one; none that holds every junction it is asked without, and then by K alone.
+    // The supporting transcripts: those over the forward mate that also overlap the reverse one, holding every observed
+    // junction when there is one; with `without`, none that holds every one of those junctions, and then by K alone.
     auto& aside = scratch.pair_aside;
     aside.clear();
     if (without) junction_holders(*without, scratch, aside);
@@ -735,16 +735,17 @@ void FragmentResolver::read_junctions(const std::vector<IntronBlock>& introns, R
     if (out.sj_strand == STRAND_NONE && scratch.policy.infer_junction_strand) {
         // Use all transcripts holding the entire observed path, before candidate filtering. A first hit
         // alone can be misleading when both strands share a splice site. Never use the read's alignment
-        // orientation to predict the strand we compare it against when learning the protocol.
+        // orientation to predict the strand we compare it against when estimating the protocol.
         const auto& holders = scratch.sj_holders;
         const int32_t strand = transcript_strand(holders.front());
         if ((strand == STRAND_POS || strand == STRAND_NEG) &&
             std::all_of(holders.begin() + 1, holders.end(), [&](int32_t t) { return transcript_strand(t) == strand; }))
             out.sj_strand = strand;
     }
-    out.sj_key_ref = introns[0].ref_id;
-    out.sj_key_start = introns[0].start;
-    out.sj_key_end = introns[0].end;
+    const IntronBlock& first = out.sj_strand == STRAND_NEG ? introns.back() : introns.front();
+    out.sj_key_ref = first.ref_id;
+    out.sj_key_start = first.start;
+    out.sj_key_end = first.end;
 }
 
 /// The candidates and the splice type. A spliced fragment's candidates are the junctions' holders its blocks overlap,
@@ -868,7 +869,7 @@ void emit_unspliced_hypothesis(ResolvedFragment& out) {
 
 /// The holes between consecutive blocks on one reference, less every one an observed junction explains exactly. The
 /// walk also yields each observed CIGAR-N intron (`50M200N50M` is two blocks), and searching it again would let a nearby
-/// intron within ±K answer for it and shorten L. Those holes are dropped by exact (start, end) equality, never by
+/// intron within ±K match it and shorten L. Those holes are dropped by exact (start, end) equality, never by
 /// overlap, which would also drop a genuine gap intron abutting an observed one.
 void FragmentResolver::unsequenced_gaps(const std::vector<ExonBlock>& exons,
                                         const std::vector<IntronBlock>& observed_introns,

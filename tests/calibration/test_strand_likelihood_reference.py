@@ -112,7 +112,7 @@ def test_perturbation_giving_the_dead_strand_mass_breaks_the_collapse():
         np.testing.assert_allclose(both - both.mean(), ref - ref.mean(), rtol=0, atol=1e-9)
 
 
-def test_at_kappa_one_half_the_strand_says_nothing_about_composition():
+def test_at_kappa_one_half_the_strand_carries_no_information_about_composition():
     """On an unstranded library the strand channel carries no information about the gDNA fraction: the mixture rate is ½
     whatever ``f_g`` is, so the log-likelihood is flat over the grid. That is why an unstranded slot has no own
     composition evidence and why the message layer's value lies in that stratum."""

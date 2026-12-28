@@ -100,7 +100,7 @@ def test_every_read_pair_has_one_status_and_only_the_forecast_ones_are_scored(sh
 
 
 def test_the_hooks_change_no_count(toy, tmp_path):
-    """The record's run writes the annotated BAM and asks the EM for its class masses; neither may move a number."""
+    """The record's run writes the annotated BAM and requests the EM's class masses; neither may move a number."""
     cfg = PS.protocol_config([])
     hooked, units, mass, _ = PS.capture_run(toy.bam_path, toy.index, cfg, tmp_path / "a.bam")
     plain = run_pipeline(str(toy.bam_path), toy.index, cfg)
@@ -167,7 +167,7 @@ def test_offsetting_locus_errors_are_refused_even_if_the_library_closes(toy, tmp
 
 
 def test_a_swapped_class_on_a_real_run_is_refused(toy, tmp_path, monkeypatch):
-    """Break the fixed code: book the annotated column as gDNA and the gDNA column as annotated. The closure and the
+    """Break the fixed code: count the annotated column as gDNA and the gDNA column as annotated. The closure and the
     winner check must fire."""
     ann, gdna = PS.ANN, PS.GDNA
     monkeypatch.setattr(PS, "ANN", gdna)
@@ -179,7 +179,7 @@ def test_a_swapped_class_on_a_real_run_is_refused(toy, tmp_path, monkeypatch):
 
 
 def _plant_capture(monkeypatch):
-    """Plant a capture reading on the capture-OFF toy, whose reader reads none: the reader's own answer with half its
+    """Plant a capture reading on the capture-OFF toy, whose reader reads none: the reader's own result with half its
     regions at efficiency 3, saturated at 3, at weight 1. It moves the toy's pools, so a record that never reached
     the ``no_capture`` arm reads it."""
     calibrate = importlib.import_module("rigel.calibration.calibrate")
@@ -235,7 +235,7 @@ def test_a_no_capture_record_reads_no_capture_and_closes_on_quant_accuracys_no_c
 
 def test_a_no_capture_record_whose_run_read_capture_is_refused(toy, tmp_path, monkeypatch):
     """Break the arm: its wrapper installed, but the reading it replaces handed back untouched. The record must refuse
-    the run rather than book the shipped reading as ``no_capture``."""
+    the run rather than record the shipped reading as ``no_capture``."""
     qa = PS.sibling("quant_accuracy.py")
     _plant_capture(monkeypatch)
     real = qa.install_no_capture

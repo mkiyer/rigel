@@ -7,10 +7,10 @@
 # is the deferred stratum, and the ladder's own unstranded rows cover capture-OFF).
 #
 # What it exercises: the ladder steps from no gDNA to 5 %, and a capture reader can fail between them. With a few
-# thousand gDNA fragments in the library the gDNA landscape is fitted from almost nothing, an object's booked gDNA
-# is mostly calibration's uncertainty, and a reader that takes those bookings as a level reads capture that is not
+# thousand gDNA fragments in the library the gDNA landscape is fitted from almost nothing, an object's assigned
+# gDNA is mostly calibration's uncertainty, and a reader that takes those counts as a level reads capture that is not
 # there; across the 0.3–0.5 % transition band, probed exons hold a fragment or two of gDNA apiece and per-exon noise
-# can raise transcript error even as genes and pools improve. The ladder's `g00` and `g05` rows are both blind to that.
+# can raise transcript error even as genes and pools improve. The ladder's `g00` and `g05` rows both miss that.
 #
 #     label   g001        g003        g005        g01
 #     rate    0.001001    0.003009    0.005025    0.010101   (f_gdna = rate / (1 + rate))

@@ -58,7 +58,7 @@ gdna:
   frag_max: 500
 
 # 0.50 is unstranded: the strand channel is dead and density is all there is, so message passing must
-# win against silence. 0.99 is stranded: the local solve is strong, so the bar is minimal harm. 0.70
+# win against the `silent` policy. 0.99 is stranded: the local solve is strong, so the bar is minimal harm. 0.70
 # sits between and shows whether a policy degrades gracefully.
 strand_specificities: [0.50, 0.70, 0.99]
 

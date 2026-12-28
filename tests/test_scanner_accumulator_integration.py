@@ -125,7 +125,7 @@ class TestScannerAccumulatorIntegration:
         assert payload.n_boundaries == payload.n_regions - n_live_refs
 
     def test_fl_pools_emitted(self, oracle):
-        """The scan emits the five pure fragment-length pools, binned at the same L as every other
+        """The scan emits the five fragment-length pools, binned at the same L as every other
         bank. The pools are integer counts on a ``(N_FRAGMENT_POOLS, max_length + 1)`` grid: there
         is no ``fl_pool_mass`` and no separate ``fl_max_size``, because a pool is a histogram of the
         same molecule length the accumulator deposits by."""
@@ -141,22 +141,21 @@ class TestScannerAccumulatorIntegration:
 
     def test_at_least_some_mass_deposited(self, oracle):
         payload = _scan(oracle)
-        # One tally answers this: region_start_count is incremented once per accepted fragment, so its
+        # One tally shows this: region_start_count is incremented once per accepted fragment, so its
         # total is the deposit count.
         assert int(np.asarray(payload.region_start_count).sum()) > 0, "scanner deposited nothing"
         assert int(payload.qc.deposited) == int(np.asarray(payload.region_start_count).sum())
 
 
 class TestFragmentLengthAnchor:
-    """The empirical-Bayes anchor is the accumulator's unconditional histogram.
+    """The length laws' anchor is the accumulator's unconditional histogram.
 
-    ``build_fl_models`` EB-shrinks the accumulator's pure pools toward an anchor. An anchor taken
-    from the scanner would measure fragment length by another rule over another population, so
-    accumulator-frame pools would be shrunk toward a scanner-frame anchor.
+    ``build_fl_models`` reads each law as the anchor's times a smooth deviation. An anchor taken from the scanner would
+    measure fragment length by another rule over another population than the accumulator's pools do.
 
     The oracle classifies fragments the accumulator does not deposit (those whose mate gap may hold an
     annotated intron are held for the second pass), so the competing definitions disagree on it and a
-    value gate tells them apart.
+    value gate distinguishes them.
     """
 
     def test_the_anchor_is_the_accumulators_own_deposited_histogram(self, oracle):
@@ -204,7 +203,7 @@ class TestFragmentLengthAnchor:
 
 
 class TestSpliceCensus:
-    """The per-fragment splice breakdown is scanner QC, and it closes the books.
+    """The per-fragment splice breakdown is scanner QC, and its counts add up.
 
     Reading `rigel report`'s splice-type counts off the fragment-length category models would count
     only the fragments that contributed a length observation, a population gated by the
@@ -241,8 +240,8 @@ class TestSpliceCensus:
         offer does (:meth:`test_a_multimapper_is_censused_once` holds it where they differ).
 
         This is the same externally-checkable form as ``sum(deposited_lengths) == qc.deposited`` and
-        a different statement: that one says every deposited fragment was binned by length, this one
-        says every classified fragment was accounted for on its way to the deposit.
+        a different statement: that one states that every deposited fragment was binned by length, this one
+        that every classified fragment was accounted for on its way to the deposit.
         """
         from rigel.splice import SpliceType, census_field
 

@@ -97,7 +97,7 @@ class CalibrationResult:
     count_rna_region: np.ndarray
     #: float64[n_regions]: in a region with no annotated gene, the fragments beyond those the gDNA background expects of
     #: it, where the background does not explain its count (:func:`.gdna_density.above_background`); 0 everywhere else.
-    #: They are booked in ``count_gdna_region`` with the rest, though most such places hold RNA of a gene the annotation
+    #: They are counted in ``count_gdna_region`` with the rest, though most such places hold RNA of a gene the annotation
     #: lacks. Reported (``track``, ``summary.json``) and read by no estimate.
     unannotated_excess_region: np.ndarray
 
@@ -138,7 +138,7 @@ class CalibrationResult:
 
     #: int64[n_sj] each: the two regions an sj joins, as global region ids: the intron starts where ``sj_src_region``
     #: ends and ends where ``sj_dst_region`` begins. Geometry, identical under any split. It places an sj's conserved
-    #: mass on the locus that owns its exons (``assemble_priors``), which the sj axis alone cannot say.
+    #: mass on the locus that owns its exons (``assemble_priors``), which the sj axis alone does not give.
     sj_src_region: np.ndarray
     sj_dst_region: np.ndarray
 
@@ -162,10 +162,10 @@ class CalibrationResult:
     # --- the three-way composition ψ solves, per object ---
     #: float64[n_regions] / float64[n_boundaries]: the solved ``(f_g, f_pos, f_neg)`` at each object, the gDNA share
     #: and the two RNA strand shares of its unspliced population, over
-    #: ``{gDNA} ∪ {RNA+ if free_pos} ∪ {RNA− if free_neg}``. ``count_gdna_*`` and ``count_rna_*`` are this answer with
+    #: ``{gDNA} ∪ {RNA+ if free_pos} ∪ {RNA− if free_neg}``. ``count_gdna_*`` and ``count_rna_*`` are this solution with
     #: the two RNA strands summed. The three close by construction (ψ's ``compose``, ``native/psi_kernel.h``), a slot
-    #: the solve does not reach keeps its initial belief (signature-binary, or its strands' share at a departed
-    #: lock), and they are published as solved, never renormalised.
+    #: the solve does not reach keeps its initial belief (signature-binary, or the share that a departed lock
+    #: keeps), and they are published as solved, never renormalised.
     gdna_frac_region: np.ndarray
     rna_pos_frac_region: np.ndarray
     rna_neg_frac_region: np.ndarray
@@ -179,17 +179,20 @@ class CalibrationResult:
     #: intergenic background rate — decoupled from whether a capture field was fitted. ``None`` when the genome carries
     #: no intergenic opportunity or fewer than half a deconvolved intergenic gDNA fragment; otherwise positive and finite.
     gdna_bulk_density: float | None
-    #: 1 where the capture readings stand, and 0 where no object is read as captured, as where the library's own RNA speaks
-    #: against capture (`capture_efficiency.fit_capture_reading`). Then saturation and every efficiency are exactly 1.
+    #: The power, in ``[0, 1]``, that saturation and every efficiency are raised to: 1 as gDNA was read
+    #: (`capture_efficiency.fit_capture_reading`), and 0 where no capture is, and they are exactly 1. The pipeline raises
+    #: them to the chance that the library was captured, once its own RNA has shown that
+    #: (`capture_eff_length.fit_capture_response`, `captured_as_gdna`).
     gdna_capture_weight: float
     #: The capture reader's saturated level in canonical uncaptured-baseline units (uncaptured background = ``1.0``):
-    #: finite and at least ``1.0``, and ``1.0`` when capture is flat. It directly equals the physical fold enrichment
-    #: over the uncaptured baseline. The ruler's junction cap starts here and RNA's spliced fragments can raise it
+    #: finite and at least ``1.0``, and ``1.0`` when capture is flat. It is the level as applied: the fold enrichment
+    #: read, raised to the weight. The ruler's junction cap starts here and RNA's spliced fragments can raise it
     #: (`capture_eff_length.fit_junction_cap`).
     gdna_capture_saturation: float
     #: float64[n_regions]: each region's capture efficiency in canonical uncaptured-baseline units
     #: (`capture_efficiency.fit_capture_reading`): the median of what its own gDNA and the gDNA one fragment length around
-    #: it leave. Exactly ``1.0`` where being captured is the less likely, and everywhere when ``gdna_capture_weight == 0``.
+    #: it leave. Exactly ``1.0`` where being captured is the less likely, and everywhere when
+    #: ``gdna_capture_weight == 0``.
     gdna_capture_efficiency_region: np.ndarray
     #: float64[n_boundaries]: each boundary's capture efficiency, read alike from its crossing fragments, in the same
     #: units. The ruler and the locus prior price every conserved boundary share at it, and the
@@ -206,11 +209,15 @@ class CalibrationResult:
     n_boundaries: int
     n_sj: int
 
-    #: The library shows capture and its strands tell gDNA from RNA poorly or not at all
-    #: (`strand_model.weakly_stranded`): the gene edges hold gDNA the background does not explain
-    #: (`calibrate._captured_regime`), or the capture reader reads it. The split between gDNA and RNA on captured
-    #: exons can then be far off in either direction, and a run says so.
-    unstranded_capture: bool = False
+    #: The chance that the boundaries of the library's exons are raised above the background (`calibrate._boundaries_raised`).
+    #: What its RNA shows is added to it (`capture_eff_length.fit_capture_response`).
+    boundaries_raised: float = 1.0
+    #: How far gDNA's readings of its capture are measurements and not the solve's own estimate
+    #: (`calibrate._SweepInputs.capture_weight`): so far RNA that follows them is evidence that they are capture.
+    readings_trusted: float = 1.0
+    #: The part of its information that a fragment's strand keeps in this library
+    #: (`strand_balance.StrandBalance.information`).
+    strand_information: float = 1.0
 
     def __post_init__(self) -> None:
         for axis in ("n_regions", "n_boundaries", "n_sj"):
@@ -234,6 +241,9 @@ class CalibrationResult:
             )
         _check_unit_interval(self.rna_sense_frac, "rna_sense_frac")
         _check_unit_interval(self.gdna_capture_weight, "gdna_capture_weight")
+        _check_unit_interval(self.boundaries_raised, "boundaries_raised")
+        _check_unit_interval(self.readings_trusted, "readings_trusted")
+        _check_unit_interval(self.strand_information, "strand_information")
         self._check_capture()
 
     def _check_sj_regions(self) -> None:
@@ -379,7 +389,7 @@ class CalibrationResult:
     def library_rna_fragments(self) -> float:
         """RNA fragments in the library over all three axes, each converted by its own population's mass per crossing.
 
-        The raw incidences must never be summed instead: a fragment books ``max(K, 1)`` boundary crossings and one
+        The raw incidences must never be summed instead: a fragment counts as ``max(K, 1)`` boundary crossings and one
         incidence per sj it uses, so the sum over-counts, and differently for the two components because gDNA cannot
         splice. Adding the spliced crossings and the sj flux is not double counting: the deposit rule splits a spliced
         fragment's bases between ``boundary_spliced_mass`` and ``sj_mass``. A property for the same reason as

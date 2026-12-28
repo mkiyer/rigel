@@ -1,15 +1,15 @@
 """The no-RNA hypothesis: how often an object of an annotation class holds RNA, per library (layer 5).
 
 ψ's reference, Beta(½, ½), is a prior on how much of an object's unspliced count is RNA. It has a density, so it
-cannot say "none": with nothing against it, an object that holds gDNA alone is read at a median short of 1, by an
-amount that does not shrink with depth, and every such object leaks the same way. "Is there RNA here at all" is a
-question of its own, asked before "how much", with two answers::
+cannot represent "none": with nothing against it, an object that holds gDNA alone is read at a median short of 1, by an
+amount that does not shrink with depth, and it is so for every such object. Whether there is RNA at all is a
+separate question, decided before how much there is, between two hypotheses::
 
     no RNA    probability 1 − ε_c    every unspliced fragment of the object is gDNA: f_g = 1
     RNA       probability ε_c        the composition is ψ's, under its reference
 
 ε_c is one number per annotation class ``c`` (:func:`presence_class`) per library: the fitted share of its eligible
-objects with RNA detectable under the model. The two answers share every term of ψ (the strand term, the fitted gDNA
+objects with RNA detectable under the model. The two hypotheses share every term of ψ (the strand term, the fitted gDNA
 arm, an intron's abundance row, the delivered rows) and differ only in the prior on the composition, so "no RNA" is
 one more cell of ψ's lattice at its
 limit ``f_g = 1``, the atom, at the prior weight :func:`atom_log_odds` gives it (``native/psi_kernel.h``'s
@@ -17,7 +17,7 @@ limit ``f_g = 1``, the atom, at the prior weight :func:`atom_log_odds` gives it 
 
 **Certification.** A spliced molecule is the proof that an object holds RNA, since gDNA cannot splice
 (:func:`certified`). A certified object is never read as RNA-free: it has no atom, and it does not train ε, which is
-therefore the rate among the objects nothing vouches for.
+therefore the rate among the objects nothing certifies.
 
 **The fit.** A sweep that holds every eligible slot's atom at even prior odds reads back the atom's posterior odds,
 which are then the slot's Bayes factor ``B_i`` for "no RNA" against "RNA". Given those, a class's slots have the
@@ -25,7 +25,7 @@ likelihood ``Π_i (ε + (1 − ε)·B_i)``, and ε̂ is the mode of its posterio
 (:func:`fit_presence`). The final sweep holds each slot's atom at its class's ε̂.
 
 Three properties hold by construction. "No RNA" predicts an even strand split at every κ, so nothing in it reads the
-strand protocol: at κ = ½ the two answers' strand terms are equal and the density terms decide alone. The atom's
+strand protocol: at κ = ½ the two hypotheses' strand terms are equal and the density terms decide alone. The atom's
 likelihood carries the gDNA arm at the object's own density, so where the landscape holds little gDNA at that density
 the arm weighs against it. And the atom is mass at ``f_g = 1`` and nowhere else, read by the median of the mixture: it
 can only move an object toward gDNA, and it moves one to gDNA whole only where "no RNA" holds more than half of the
@@ -88,8 +88,8 @@ def certified(
     signature: np.ndarray,
     blocks: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> np.ndarray:
-    """``bool[n_slots]``: whether a spliced molecule certifies that the slot holds RNA. ``signature`` is each region's, and
-    ``blocks`` the :func:`exonic_blocks` it makes, where the caller has them.
+    """``bool[n_slots]``: whether a spliced molecule certifies that the slot holds RNA. ``signature`` is each region's,
+    and ``blocks`` the :func:`exonic_blocks` it makes, where the caller has them.
 
     * A molecule that crossed a boundary contiguously and spliced elsewhere (``spliced_count``) lay on both sides of
       it: it certifies the boundary and both regions the boundary joins.
@@ -99,10 +99,10 @@ def certified(
     * A strand's RNA crosses its own exon|exon boundaries freely, so an exon a molecule of the strand certifies
       certifies the strand's whole exonic block (:func:`exonic_block`): every exon region of it and the boundaries
       inside it, and no exon that only the other strand has. A junction's flux names its strand. A crossing is counted
-      by the strand its read aligned to, so it speaks for each strand that can cross there.
+      by the strand its read aligned to, so it is evidence for each strand that can cross there.
 
     The intron under a junction and the junction's own two boundaries are not certified by it: a spliced molecule
-    says nothing of what was left unspliced there.
+    carries no information on what was left unspliced there.
     """
     is_boundary = np.asarray(chain.kind) != REGION
     spliced = np.asarray(geometry.spliced_count, np.float64)
@@ -146,14 +146,18 @@ def presence_class(chain: RegionChain, statics: RegionStatics) -> np.ndarray:
     return 2 * np.where(np.asarray(chain.kind) == REGION, region_type, pair) + both
 
 
-def fit_presence(label, eligible, log_odds) -> np.ndarray:
+def fit_presence(label, eligible, log_odds, offered=None) -> np.ndarray:
     """``float64[n_slots]``: each eligible slot's ε̂, its class's share of objects that hold RNA; 1 at every other
     slot, which has no atom.
 
+    ``offered`` is each slot's chance that the hypothesis applies to it at all; without it that is 1 everywhere. Such a
+    slot holds no RNA with the prior probability ``offered·(1 − ε)``. So it enters its class's fit with the Bayes factor
+    ``offered·B + 1 − offered``, and its own ε is ``1 − offered·(1 − ε̂)``.
+
     ``label`` is :func:`presence_class`. ``log_odds`` is each slot's log Bayes factor for "no RNA" against "RNA",
     ``log B_i``: the atom's log posterior odds from a sweep that held it at even prior odds. ``eligible`` marks the
-    slots that train the fit and receive it; the caller's gate is a slot that admits RNA, holds a fragment and is not
-    certified. A class's log posterior is::
+    slots that train the fit and receive it: those that admit RNA, hold a fragment, are not certified and are offered the
+    hypothesis at all. A class's log posterior is::
 
         Σ_i log(ε + (1 − ε)·B_i) + m·log ε + m·log(1 − ε)
 
@@ -175,6 +179,14 @@ def fit_presence(label, eligible, log_odds) -> np.ndarray:
         )
     pseudo = float(CONSTANTS.calibration.presence_pseudo_slots)
     presence = np.ones(label.shape[0])
+    offered = np.ones(label.shape[0]) if offered is None else np.asarray(offered, np.float64)
+    part = np.flatnonzero(eligible & (offered < 1.0))
+    if part.size:
+        with np.errstate(divide="ignore"):
+            log_odds = log_odds.copy()
+            log_odds[part] = np.logaddexp(
+                np.log(offered[part]) + log_odds[part], np.log1p(-offered[part])
+            )
     for q in np.unique(label[eligible]):
         at = np.flatnonzero(eligible & (label == q))
         # the mixture's two groups: "no RNA" at weight 1 − ε, "RNA" at ε, a slot's evidence for the second −log B_i
@@ -185,6 +197,7 @@ def fit_presence(label, eligible, log_odds) -> np.ndarray:
 
         lo, hi = bisect_to_adjacent(lambda eps: slope(eps) > 0.0, 0.0, 1.0)
         presence[at] = 0.5 * (lo + hi)
+    presence[part] = 1.0 - offered[part] * (1.0 - presence[part])
     return presence
 
 
@@ -195,7 +208,7 @@ def atom_log_odds(presence) -> np.ndarray:
     if not np.all((presence > 0.0) & (presence <= 1.0)):
         raise ValueError(
             "a class's share of objects that hold RNA lies in (0, 1]: at 0 no object of the class could hold RNA, "
-            "which the fit's pseudo-slots never say"
+            "which the fit's pseudo-slots rule out"
         )
     out = np.full(presence.shape, -np.inf)
     held = presence < 1.0

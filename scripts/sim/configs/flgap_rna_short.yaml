@@ -27,14 +27,14 @@
 # 138 bp; std 20 keeps the short side near 75 bp and std 60 the long side near 250. A configured length is not a
 # realised one: read the gap from each condition's `truth_fragment_lengths.tsv`. The RNA side lands a little
 # short of its configuration because an RNA fragment must fit inside its transcript. There are two quotable gaps,
-# the library's (the raw deposit histograms) and the tool's (the fitted fl pmfs); say which.
+# the library's (the raw deposit histograms) and the tool's (the fitted fl pmfs); state which.
 #
 # Reads are capped at the fragment length by the simulator (`read_len = min(read_length, frag_len)`), so a 100 bp
 # read is safe against a 78 bp mean; most of the short side's fragments are shorter than a read and their two
 # reads overlap completely.
 #
 # One gDNA level (g50) by design: the panel probes one mechanism whose size the length gap sets, while the ladder
-# stays the ranking panel, and a 50/50 mix maximises the RNA share of the intron pool where the mechanism bites.
+# stays the ranking panel, and a 50/50 mix maximises the RNA share of the intron pool where the mechanism acts.
 #
 # The mirror arm is `flgap_rna_long.yaml`.
 #

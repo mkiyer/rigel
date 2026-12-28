@@ -47,7 +47,7 @@ namespace rigel::accumulator {
 inline constexpr std::size_t kNStrandColumns = 2;
 
 /// Array column for `align_strand`, or -1 if it names no single genome strand. The -1 must stay: mapping every
-/// non-POS strand to column 1 would book an undefined strand into the minus column.
+/// non-POS strand to column 1 would count an undefined strand in the minus column.
 inline int strand_column(std::int32_t align_strand) noexcept {
     if (align_strand == STRAND_POS) return 0;
     if (align_strand == STRAND_NEG) return 1;
@@ -70,7 +70,7 @@ static_assert(sizeof(Region) == 8, "Region must be 8 bytes with no padding");
 struct Boundary {
     std::uint32_t unspliced_count[kNStrandColumns];
     std::uint32_t spliced_count[kNStrandColumns];
-    /// One value: the aligned strand says nothing about gDNA vs RNA (the counts keep two for the strand model).
+    /// One value: the aligned strand carries no information on gDNA vs RNA (the counts keep two for the strand model).
     double unspliced_inv_length_sum;
     /// The conserved mass: where `unspliced_count` adds 1 on every boundary a fragment crosses, the mass adds up
     /// to one per fragment across them. One value: turning incidences into a fragment count has no strand in it.
@@ -90,7 +90,7 @@ struct SpliceJunction {
     /// sj, and each slice of a block shares its `slice_len / L` equally among the objects bounding it
     /// (`Accumulator::deposit`). Gate: tests/native/test_conserved_mass.py. Per strand, in `count`'s column, so
     /// `mass[c] / count[c]` is a per-strand mean: an artifactual junction accumulates on both strands as gDNA does,
-    /// and the count alone cannot tell a sj used by many short fragments from one used by few long ones.
+    /// and the count alone cannot distinguish a sj used by many short fragments from one used by few long ones.
     double mass[kNStrandColumns];
 };
 static_assert(sizeof(SpliceJunction) == 32, "SpliceJunction must be 32 bytes with no padding");
@@ -99,9 +99,9 @@ static_assert(sizeof(SpliceJunction) == 32, "SpliceJunction must be 32 bytes wit
 // the fragment-length pools
 // ============================================================================
 
-//: Five pools, each defined by structure. Only kRnaSpliced is certified (gDNA cannot splice); the four DNA pools
-//: are gDNA-dominated, not pure, and `calibration.fl` deconvolves them by a two-pool contrast. Exonic contained
-//: fragments and multi-boundary crossings have no pool: they are gDNA/RNA mixtures by structure.
+//: Five pools, each defined by structure. Only kRnaSpliced is certified (gDNA cannot splice). `calibration.fl` reads
+//: gDNA's length law from kDnaIntergenic, on the strands of `Accumulator::intergenic_lengths`; the other three DNA
+//: pools hold gDNA and RNA in unknown parts and are reported. Exonic contained fragments and multi-boundary crossings have no pool: they are mixtures by structure.
 enum class FragmentPool : std::uint8_t {
     kDnaIntergenic     = 0,  // contained in an intergenic region
     kDnaIntronic       = 1,  // contained in an intronic region
@@ -201,7 +201,7 @@ struct DepositScratch {
     std::vector<std::pair<std::int64_t, std::int64_t>> introns;   // normalised: sorted, disjoint, clipped
     std::vector<std::pair<std::int64_t, std::int64_t>> segments;  // the path, introns cut out
     std::vector<std::int32_t>                         sj_ids;     // annotated splice junctions used
-    /// The same resolution per intron position, -1 where unannotated, so the conserved mass can tell which of a
+    /// The same resolution per intron position, -1 where unannotated, by which the conserved mass finds which of a
     /// block's ends is a sj: block `i` is bounded by `sj_id_at_gap[i-1]` and `sj_id_at_gap[i]`.
     std::vector<std::int32_t>                         sj_id_at_gap;
     std::vector<ScoredHypothesis>                     survivors;  // arbitration, per fragment
@@ -265,6 +265,13 @@ public:
     const std::int64_t* pool_lengths_data() const noexcept { return pool_lengths_.data(); }
     std::size_t         pool_lengths_size() const noexcept { return pool_lengths_.size(); }
 
+    /// The fragments contained in an intergenic region, binned at L, in two rows of max_length + 1: those on a strand
+    /// that holds no more of its region's contained fragments than the other, then the rest. gDNA lies on both strands
+    /// alike and the RNA of a gene on one, so what RNA lies between genes is in the second row, and no length is
+    /// likelier in either. The rows sum to the kDnaIntergenic pool. Read it off a merged accumulator: which strand
+    /// holds fewer is not known before.
+    std::vector<std::int64_t> intergenic_lengths() const;
+
     /// Every deposited fragment binned at its L, unconditioned: the anchor for shrinking the conditioned pools, in
     /// their frame. Invariant: `sum(deposited_lengths) == sum(region_start_count) == deposited`.
     const std::uint32_t* deposited_lengths_data() const noexcept { return deposited_lengths_.data(); }
@@ -311,7 +318,7 @@ public:
                    DepositScratch& scratch, bool all_stand_if_empty, bool* any_spliced) const;
 
     /// Put the umbrella census back: the set's offer deposits a multi-placement fragment's one survivor through
-    /// `deposit`, whose census question has no single answer for such a fragment.
+    /// `deposit`, whose census has no single category for such a fragment.
     void restore_gap_census(const GapCensus& census) noexcept { gap_census_ = census; }
 
     /// `L` under one hypothesis, depositing nothing: what the second pass scores against, exposed so the tool has
@@ -387,7 +394,7 @@ private:
     /// segment into slices, and each slice's `slice_len / length` is shared equally among the objects bounding it, so
     /// the shares over a fragment sum to 1. The segment's own ends are bounds wherever its intron resolved to an
     /// annotated sj, its interior ends boundaries. Coverage-weighted rather than 1/K: both conserve, but only this one
-    /// says where the fragment sat. An unbounded segment yields nothing: the contained case, or an unannotated
+    /// shows where the fragment sat. An unbounded segment yields nothing: the contained case, or an unannotated
     /// intron's.
     template <class Visit>
     void for_each_mass_share(const PathSegment& segment, std::int64_t length,
@@ -409,8 +416,8 @@ private:
     std::vector<Boundary>       boundaries_;          // n_region_bounds - 2, the interior boundaries
     std::vector<SpliceJunction> sj_;                  // one per annotated sj on this reference
     // The start-region bank, flat [n_regions * kNStrandColumns] and separate so Region stays 8 bytes: the path's
-    // first covered base, by align strand. Its opportunity is the region length for every fragment length, blind
-    // to a wall only at the template's downstream end.
+    // first covered base, by align strand. Its opportunity is the region length for every fragment length, which
+    // neglects only a wall at the template's downstream end.
     std::vector<std::uint32_t>  region_start_count_;
 
     std::vector<std::int32_t>   sj_offsets_;          // n_region_bounds + 1, CSR over the low end's region_bound index
@@ -421,6 +428,12 @@ private:
     std::int32_t                ref_id_ = 0;          // stamped into every deferred record
     int                         max_length_ = 0;
     std::vector<std::int64_t>   pool_lengths_;        // kNFragmentPools * (max_length + 1)
+    // One per fragment contained in an intergenic region: its length is kept until its region's strands are counted.
+    struct Intergenic {
+        std::int32_t  region;
+        std::uint32_t column : 1, length : 31;
+    };
+    std::vector<Intergenic>     intergenic_;
     std::vector<std::uint32_t>  deposited_lengths_;   // max_length + 1 -- unconditional given deposit
     DepositCounters             counters_;
     GapCensus                   gap_census_;

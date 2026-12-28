@@ -57,7 +57,7 @@ def test_a_partition_the_em_can_read_runs():
 
 
 @pytest.mark.parametrize(
-    "part, transcripts, said",
+    "part, transcripts, message",
     [
         (
             _with(1, np.array([0, 1, 0, 3, 0, 1], np.int32)),
@@ -83,8 +83,8 @@ def test_a_partition_the_em_can_read_runs():
         (_locus([[0, 1]] * 3), [1, 0], "names its transcripts out of ascending order"),
     ],
 )
-def test_a_partition_the_em_cannot_read_is_refused(part, transcripts, said):
-    with pytest.raises(ValueError, match=said):
+def test_a_partition_the_em_cannot_read_is_refused(part, transcripts, message):
+    with pytest.raises(ValueError, match=message):
         _run(part, transcripts)
 
 
@@ -166,20 +166,20 @@ def test_the_em_reads_each_array_by_its_name_not_its_position():
 
 
 @pytest.mark.parametrize(
-    "rename, said",
+    "rename, message",
     [
         ({"gdna_excluded": None}, "has no array gdna_excluded"),
         ({"gdna_excluded": "is_spliced"}, "has no array gdna_excluded"),
         ({"intergenic_log_liks": None}, "has no array intergenic_log_liks"),
     ],
 )
-def test_a_partition_missing_a_named_array_is_refused(rename, said):
-    with pytest.raises(ValueError, match=said):
+def test_a_partition_missing_a_named_array_is_refused(rename, message):
+    with pytest.raises(ValueError, match=message):
         _run_named(_named(_locus([[0, 1]] * 3), **rename))
 
 
 def test_a_positional_partition_is_refused():
-    """A tuple carries no names, so nothing in it says which array is which."""
+    """A tuple carries no names, so nothing in it shows which array is which."""
     with pytest.raises(ValueError, match="has no array offsets"):
         _run_named(tuple(_locus([[0, 1]] * 3)))
 

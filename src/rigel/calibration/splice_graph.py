@@ -14,7 +14,7 @@ A region is a genomic interval; regions tile each reference in genomic order. A 
   (:class:`SpliceJunctionGeometry`); a contiguous boundary's reach columns hold 0.
 
 Every distinct exon endpoint is a region bound, and adjacent equal-signature regions are not merged, because a merged
-region hides every transcript terminus that falls strictly inside it. The transcript filter is :func:`_is_real`
+region loses every transcript terminus that falls strictly inside it. The transcript filter is :func:`_is_real`
 (``~is_synthetic``), shared by the builder and the validator; a real single-exon transcript passes it, since its
 termini are real.
 """

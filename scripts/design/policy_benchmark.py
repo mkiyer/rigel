@@ -8,9 +8,10 @@ re-scans nothing: each condition is read from its cached scan in the drained fra
 
 Read each stratum (strand half x capture) apart, never pooled: unstranded rows (`ss 0.50`) must win against
 `silent`, the floor; stranded rows (`ss 0.99`) must do minimal harm, so a ratio near 1.00x passes. A panel total
-hides a sign flip between them, a strand half's total hides one between capture ON and OFF, and a row at any other
-specificity (the test panel's `ss 0.70`) is counted apart, against neither bar. `--panel test` is the development loop (seconds) and `--panel ladder` the shipping judgement; a toy
-and the panel can rank differently, so a claim names its substrate.
+masks a sign flip between them, a strand half's total masks one between capture ON and OFF, and a row at any other
+specificity (the test panel's `ss 0.70`) is counted apart, against neither bar. `--panel test` is the development loop
+(seconds) and `--panel ladder` the shipping judgement; a toy and the panel can rank differently, so a claim names its
+substrate.
 
 `--by-class` sums the same error per node class (certified stratum, boundaries split by terminus flag, exons by
 reach: licensed intron face / edge only / walled) to show where a policy's remaining error sits. On the test
@@ -176,7 +177,7 @@ BARS = {"unstranded": "WIN", "stranded": "minimal harm"}
 
 def stratum_bars(table: dict, policies: list[str]) -> list[dict]:
     """Each policy against `silent`, once per stratum (strand half x capture), never pooled: the conditions it
-    beats silence on, of how many, and its worst ratio to silence. A stratum with no condition is absent."""
+    beats `silent` on, of how many, and its worst ratio to it. A stratum with no condition is absent."""
     out = []
     for st in strata(table):
         rows = [c for c in table if stratum(c) == st]
@@ -207,7 +208,7 @@ def _print_bars(table: dict, policies: list[str]) -> None:
     for b in stratum_bars(table, policies):
         label = " x ".join(b["stratum"])
         print(
-            f"   {label:<26} {b['scope']:<8} ({b['bar']:<13}) {b['policy']:>8}: beats silence on "
+            f"   {label:<26} {b['scope']:<8} ({b['bar']:<13}) {b['policy']:>8}: beats silent on "
             f"{b['better']}/{b['n']}   worst row {b['worst']:.2f}x"
         )
 

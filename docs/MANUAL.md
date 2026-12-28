@@ -55,10 +55,10 @@ rigel -v quant ...       # -v / --verbose: DEBUG-level logging for any subcomman
 
 ### Reference
 
-- Genome FASTA with `.fai` index (`samtools faidx genome.fa`)
+- Genome FASTA. Rigel writes its `.fai` index beside it if there is none, so that folder must then be writable
 - Gene annotation GTF (GENCODE format recommended; `exon` records required)
-- The genes of ribosomal RNA in it. Most annotations, GENCODE among them, lack them, and `rigel index` then refuses.
-  `rigel rrna` adds them ([rigel rrna](#rigel-rrna))
+- The genes of ribosomal RNA in it. Most annotations, GENCODE among them, lack most of them, and `rigel index` then
+  refuses. `rigel rrna` adds them ([rigel rrna](#rigel-rrna))
 - Every transcript on `+` or `-`: `rigel index` refuses one with strand `.` or `?` (StringTie writes `.` for a
   transcript it could not strand), and `--gtf-parse-mode warn-skip` drops it with a warning
 - Every exon with a `gene_id`: `rigel index` refuses one without, and `--gtf-parse-mode warn-skip` drops it with a
@@ -72,10 +72,10 @@ rigel -v quant ...       # -v / --verbose: DEBUG-level logging for any subcomman
   transcripts of any gene still spanning both strands and warns. To quantify both strands, supply distinct
   gene identifiers.
 - Every gene on one reference: `rigel index` refuses a `gene_id` whose transcripts sit on more than one (a
-  pseudoautosomal gene annotated on X and Y under one id, or a gene repeated on an alternate contig or a patch),
-  since the annotation does not say which copy is the gene's own. `--gtf-parse-mode warn-skip` keeps the copy on the
-  longest reference, the earlier in the FASTA among equals, and its warning names each gene, the reference kept and
-  those dropped. A dropped copy's transcripts are not in the index: where nothing else is annotated, an unspliced
+  pseudoautosomal gene annotated on X and Y under one id, or a gene repeated on an alternate contig or a patch), since
+  the annotation does not state which copy is the gene's own. `--gtf-parse-mode warn-skip` keeps the copy on the longest
+  reference, the earlier in the FASTA among equals, and its warning names the first five such genes, the reference kept
+  and those dropped. A dropped copy's transcripts are not in the index: where nothing else is annotated, an unspliced
   alignment there can only be gDNA and a spliced one is dropped (a read pair with another alignment keeps it). To
   quantify every copy, give each its own `gene_id`, or use a genome without alternate contigs
 - Optional: an **alignable Zarr store** built by the companion `alignable` tool for the
@@ -89,12 +89,13 @@ rigel -v quant ...       # -v / --verbose: DEBUG-level logging for any subcomman
   each 5' soft clip is walked back (a mate may run past the other's 5' end, as when a read was trimmed at its 5' end:
   the molecule spans both mates), with a fragment length from 1 to `max_frag_length` along the genome, or along one
   annotated transcript that overlaps both mates and holds every junction the pair observes; and, if it is spliced, only
-  if one annotated transcript overlapping both mates holds every junction it observes. Rigel does not assemble
-  transcripts: an alignment with a junction no transcript has, or with junctions no one transcript joins, is neither RNA
-  it can place nor gDNA. An alignment that fails is dropped; a read pair left with none is withheld, counted in
-  `summary.json` and written to the annotated BAM as unresolved. If both mates have locations but no pair shares a
-  reference on opposite strands, Rigel records one rejection across all combinations. Off-index takes precedence,
-  followed by chimeric, same strand on a shared reference, then different references
+  if one annotated transcript overlapping both mates holds every junction it observes and neither mate lies in what the
+  other skips (more of its bases inside the other's junctions than outside them). Rigel does not assemble transcripts:
+  an alignment with a junction no transcript has, with junctions no one transcript joins, or with a mate in the other's
+  junction is neither RNA it can place nor gDNA. An alignment that fails is dropped; a read pair left with none is
+  withheld, counted in `summary.json` and written to the annotated BAM as unresolved. If both mates have locations but
+  no pair shares a reference on opposite strands, Rigel records one rejection across all combinations. Off-index takes
+  precedence, followed by chimeric, same strand on a shared reference, then different references
 - **Name-sorted or collated** — a BAM whose header says `SO:coordinate` is refused, since its mates are not
   adjacent. One sorted by coordinate whose header does not say so, or one whose mates were removed record by record,
   shows as read pairs lacking a mate their records call mapped (FLAG 0x8 unset): `rigel quant` warns with their
@@ -123,13 +124,13 @@ rigel -v quant ...       # -v / --verbose: DEBUG-level logging for any subcomman
   length. A skipped intron (`N`) does not. Check `fragment_stats.hits_rejected.oversized` in `summary.json`. Other usable
   alignments of that pair still count. The longest fragment is 1,000 bases. Only Python can set it
   (`BamScanConfig.max_frag_length`), and raising it does not raise these limits.
-- **Multimappers from the alignments present** — a read pair's multiplicity is its usable alignments, whatever its `NH`
-  says, and `NH` is read only to find a truncated output: a read pair whose largest `NH` exceeds the records reported for
-  a mate was truncated by the aligner, or written in two places in an output that is not collated (counted, and warned of:
-  STAR reports every alignment with `--outSAMmultNmax -1`). The capture reading relies on it, since it counts only
-  fragments that fit one place
+- **Multimappers from the alignments present** — a read pair's multiplicity is its usable alignments, whatever the value
+  of its `NH`, and `NH` is read only to find a truncated output: a read pair whose largest `NH` exceeds the records
+  reported for a mate was truncated by the aligner, or written in two places in an output that is not collated (counted,
+  and warned of: STAR reports every alignment with `--outSAMmultNmax -1`). The capture reading relies on it, since it
+  counts only fragments that fit one place
 - **An `NM` tag on every record**, its edit distance (STAR writes it with `--outSAMattributes NH HI AS nM NM`). A
-  multimapper's alignments are told apart by their sequence: each mismatch and each soft-clipped base priced at the
+  multimapper's alignments are distinguished by their sequence: each mismatch and each soft-clipped base priced at the
   library's own mismatch rate, which Rigel reads on its unique unspliced alignments (`summary.json`'s
   `fragment_stats.mismatch_rate`). The same rate prices a read that runs into an intron against the transcript that
   splices it out. A record without `NM` has unknown mismatches: its bases are left out of the rate, and on a
@@ -204,11 +205,22 @@ rigel index --fasta genome.fa --gtf annotation_with_rrna.gtf --no-mappability -o
 Ribosomal RNA is most of the RNA in a cell. Its genes lie in the genome in copies of one repeat, and most annotations lack
 them, or hold only some. A fragment of it then has no transcript to belong to, and Rigel counts it as genomic DNA or as
 the nascent RNA of a gene that spans the repeat ([Known limitations](#known-limitations) shows how much that is). So
-`rigel index` looks for the copies too, and refuses an annotation without a gene for the 18S or the 28S of one.
+`rigel index` refuses an annotation to which this command would add a gene for 18S, 5.8S or 28S, and names the first
+five places.
+Both use one test, so an annotation that this command has written is accepted.
 
-**If your annotation has the genes already,** you need not run it. `rigel index` finds them and goes on. If you run it all
-the same, it says that every gene is there and writes the annotation unchanged. If it has only some, it gets the others,
-and those it has stay as they are.
+**Where the genes come from.** Rigel locates them in your own genome. You name no species and no sequence, and nothing
+is downloaded. It searches the genome for four short sequences, two of the 18S and two of the 28S, that are the same
+base for base in human, mouse, chicken, frog, fly, worm, yeast and Arabidopsis (`CONSERVED` in `src/rigel/rrna.py`). One
+of the four is enough to find a copy. That is how one command serves animals, plants and fungi: each of 46 others looked
+up in GenBank has at least one of them unchanged and most have all four, zebrafish, sea urchin, honey bee, rice, maize,
+fission yeast and Neurospora among them. Where each RNA begins and ends is then read by lining the copy up with a whole
+unit. For this alone the package carries two units, human's and mouse's (GenBank KY962518.1 and BK000964.3, in
+`src/rigel/data/ribosomal_units.fa`). For another species you can give its own with `--units` (below).
+
+**If your annotation has the genes already,** you need not run it. `rigel index` finds them and goes on. If you run it
+all the same, it reports that every gene is there and writes the annotation unchanged. If it has only some, it gets the
+others, and those it has stay as they are.
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -223,17 +235,22 @@ and those it has stay as they are.
 genome. Where the annotation already uses such a name for another copy, the numbers go on from its last. GRCh38 with
 GENCODE gets 32 genes at 8 copies, CHM13 1,109 at 224. It takes about 100 seconds and 1 GB on a human genome.
 
-**Keep the gene on the opposite strand** for libraries of total RNA. In K562 total RNA 73 % of the ribosomal RNA is read
-from that strand. Without the gene it is counted as genomic DNA, and takes ribosomal RNA of the genes' own strand with it.
-An index without it is built, and it and every run on it say so.
+**The gene on the opposite strand** holds no ribosomal RNA, which is transcribed from one strand only. Kits that deplete
+ribosomal RNA use probes antisense to it, and leftover probe is sequenced with the library. In K562 total RNA prepared
+with the Ribo-Zero Magnetic Kit (ENCODE ENCLB053ZZZ, SRR3192412), 204,861 of the 264,085 read pairs at the repeats come
+from the opposite strand: 44,792 of the 54,843 in 18S, 126,799 of the 166,270 in 28S and 33,245 of the 33,289 just past
+its end, but 3 of the 7,816 in the 5' external spacer and 11 of the 1,428 in the two internal ones. Antisense
+transcription, DNA or strand errors would cover these spacers as well. Without the gene, leftover probe is counted as
+genomic DNA and takes ribosomal RNA with it, so keep the gene for libraries of total RNA. An index without it is built
+with a warning, which every run on it repeats. A library that was not depleted with antisense probes has no such
+fragments. If you have no other libraries, `--sense-only` leaves the gene out.
 
-**Other species.** The copies are found in any animal, plant or fungus, by four short sequences of the 18S and 28S that
-are the same in all species compared. How far a copy reaches is read by lining it up with a whole unit, and Rigel carries
-those of human and mouse. In other vertebrates only the spacers at both ends then stay without a gene. In insects, worms,
-fungi and plants one gene runs from the 18S to the 28S, up to 300 bases short of either end, the 28S's own gene holds
-about a third of it, and the 5.8S has none of its own. The command says when no copy lines up from end to end. For whole
-genes give it the species' own unit with `--units`: a FASTA of the sense strand, from the start of the precursor to its
-end, whose header says where the RNAs lie, counted from 1:
+**Other species.** The farther a species is from human and mouse, the less of a copy lines up with their units. In other
+vertebrates only the spacers at both ends stay without a gene, though at most copies in chicken and zebrafish the 5.8S has
+none of its own. In insects, worms, fungi and plants one gene runs from the 18S to the 28S, up to 330 bases short of
+either end, the 28S's own gene holds about a third of it, and the 5.8S has none of its own. The command warns when no copy
+lines up from end to end. For whole genes give it the species' own unit with `--units`: a FASTA of the sense strand, from
+the start of the precursor to its end, whose header gives the positions of the RNAs, counted from 1:
 
 ```
 >yeast 18S=701-2500 5.8S=2862-3019 25S=3252-6647
@@ -247,7 +264,8 @@ the species' unit to the genome FASTA as one more sequence before aligning (GenB
 human, BK000964.3 bases 1 to 13,403 for mouse), and give the aligner, `rigel rrna` and `rigel index` that same FASTA.
 
 **What it does not do.** It does not look for 5S, mitochondrial, chloroplast or bacterial ribosomal genes. A copy cut off
-before the first of the four sequences is not found (1 of 225 in CHM13).
+before the first of the four sequences is not found (1 of 225 in CHM13). Some single-celled parasites, trypanosomes and
+Giardia among them, have none of the four, and their copies are not found.
 
 ### rigel index
 
@@ -260,7 +278,7 @@ rigel index --fasta genome.fa --gtf annotation.gtf --alignable-zarr alignable_ou
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--fasta` | required (CLI or `--config`) | Genome FASTA (must have a `.fai` index) |
+| `--fasta` | required (CLI or `--config`) | Genome FASTA (its `.fai` index is made if it is missing) |
 | `--gtf` | required (CLI or `--config`) | Annotation GTF (GENCODE recommended; `exon` records required) |
 | `-o`, `--output-dir` | required (CLI or `--config`) | Output directory for index files |
 | `--alignable-zarr PATH` | — | Alignable output directory or packaged store built for the same genome and aligner. The mask covers bases where no spanning pair was placed back at the longest read length (see Mappability below). Required unless `--no-mappability` is set. Rigel checks the store before writing. An unreadable or incomplete store, a reference length mismatch, or no overlap with FASTA reference names stops the build and leaves an existing index in place. |
@@ -268,7 +286,7 @@ rigel index --fasta genome.fa --gtf annotation.gtf --alignable-zarr alignable_ou
 | `--end-tolerance N` | `20` | Multi-exon transcripts whose start and end sites each lie within N bp of another's share one synthetic span, the nascent RNA they model, transitively; no span is made equal to a single-exon transcript within N bp of it (a single-exon transcript is its own nascent RNA) |
 | `--config FILE` | — | YAML config: the same keys as these flags, with underscores, at the top level or in an `index:` block. The two switches are `no_tsv` and `no_mappability`. CLI flags override it. See [YAML configuration](#yaml-configuration). |
 | `--collapse-duplicate-transcripts` / `--no-collapse-duplicate-transcripts` | off | Collapse transcripts sharing identical exon coordinates (keeps the lexicographically-smallest ID; `transcript_aliases` maps each collapsed ID to the one kept). Default: fail with a report. Useful for GENCODE, which has a few byte-identical annotations. |
-| `--allow-missing-rrna` | off | Build even if the annotation has no gene for the ribosomal RNA of a copy of the repeat in the genome. That RNA is then counted as gDNA and as nascent RNA, so use this only for libraries without ribosomal RNA. Every run on such an index warns. Default: refuse after about 90 seconds on a human genome, naming the copies and the command that adds the genes ([rigel rrna](#rigel-rrna)). |
+| `--allow-missing-rrna` | off | Build even if the annotation lacks a gene for 18S, 5.8S or 28S at a copy of the ribosomal repeat in the genome. That RNA is then counted as gDNA and as nascent RNA, so use this only for libraries without ribosomal RNA. Every run on such an index warns. Default: refuse after about 90 seconds on a human genome, naming the first five places and the command that adds the genes ([rigel rrna](#rigel-rrna)). |
 | `--gtf-parse-mode {strict,warn-skip}` | `strict` | Both modes accept trailing whitespace and join adjacent exons. `strict` fails on malformed records. `warn-skip` warns and skips unparseable lines, reversed coordinates, exons missing required IDs, inconsistent or overlapping exons, unstranded transcripts and transcripts outside the reference. It can recover damaged optional attributes, keeps the longest reference for a gene on multiple references, then drops any gene still on both strands. See [Reference](#reference) for the exact rules. |
 | `--feather-compression {lz4,zstd,uncompressed}` | `lz4` | Feather compression for index files |
 | `--tsv` / `--no-tsv` | on | Write TSV mirrors of the index files |
@@ -329,7 +347,7 @@ Every flag is also documented by `rigel <subcommand> --help`.
 |------|---------|-------------|
 | `--include-multimap` / `--no-include-multimap` | on | Include read pairs with more than one usable alignment; off, each is excluded, counted (`read_pairs.excluded_by_option`) and written to the annotated BAM as dropped (`ZF` 0x80) |
 | `--keep-duplicates` / `--no-keep-duplicates` | off | Keep reads marked PCR/optical duplicates |
-| `--sj-strand-tag TAG [...]` | `auto` | Splice-junction strand tag. `auto` reads `XS` and `ts` on every spliced record, and a record whose two tags disagree reads as ambiguous. Only `auto` uses unanimous annotation for untagged fragments. Name `XS` (HISAT2, or STAR with `--outSAMstrandField intronMotif`) or `ts` (minimap2) to read only that tag, both to take the first present on each record (`XS ts`, either order), or `none` to read no tag (the library is then quantified as unstranded). Any other value is refused. |
+| `--sj-strand-tag TAG [...]` | `auto` | Splice-junction strand tag. `auto` reads `XS` and `ts` on every spliced record. An alignment whose two tags disagree contradicts itself and is dropped. Only `auto` uses unanimous annotation for untagged fragments. Name `XS` (HISAT2, or STAR with `--outSAMstrandField intronMotif`) or `ts` (minimap2) to read only that tag, both to take the first present on each record (`XS ts`, either order), or `none` to read no tag (the library is then quantified as unstranded). Any other value is refused. |
 
 **Model parameters**
 
@@ -359,11 +377,11 @@ Every flag is also documented by `rigel <subcommand> --help`.
 |------|---------|-------------|
 | `--em-convergence-delta D` | `1e-6` | SQUAREM requires both the change over the iteration and the final plain update into the accepted state to be smaller than `D`. Measured in L1 distance between normalized shares. |
 | `--calib-refit-iters N` | `3` | Number of times calibration re-solves after refitting its population gDNA prior. `0` gives the prior-free first solve only, and with it no capture correction: no gDNA landscape is fitted, so every capture efficiency is 1. |
-| `--sweep-block-slots N` | `1000` | Calibration's working set: the chain is solved one locus block at a time, the pieces between intergenic regions merged up to this many slots per block. Performance only — the answer is the same for every value; smaller blocks use less memory per sweep. |
-| `--intron-departure-prior E` | `0.01` | The intron abundance model's departure prior, strictly between 0 and 1: the probability that a region's gDNA is not at the intergenic background. It caps how far the background can argue against an intron's own strand evidence. An unstranded library uses `E` as it is, and there raising it toward 1 turns the model off. A stranded library measures its introns' own value, with `E` only as the prior's centre, so there it hardly moves an answer. The same probability is the chance that an intron away from every exon is captured, and decides how far a library's gene edges must depart before it is warned about unstranded capture. |
+| `--sweep-block-slots N` | `1000` | Calibration's working set: the chain is solved one locus block at a time, the pieces between intergenic regions merged up to this many slots per block. Performance only — the result is the same for every value; smaller blocks use less memory per sweep. A piece longer than `N` is never split, so the longest one bounds the saving. |
+| `--intron-departure-prior E` | `0.01` | The intron abundance model's departure prior, strictly between 0 and 1: the probability that a region's gDNA is not at the intergenic background. It caps the weight of the background against an intron's own strand evidence. An unstranded library uses `E` as it is, and there raising it toward 1 turns the model off. A stranded library measures its introns' own value, with `E` only as the prior's centre, so there it hardly moves a result. The same probability is the chance that an intron away from every exon is captured, and how much more often than the space between genes the boundaries of the exons must leave the background before they are evidence for capture. |
 | `--overhang-alpha A` | `0.1` | Per-base overhang penalty in `[0,1]` for a read's bases that no exon of the transcript reads: past its ends, past the exon across a junction, or in an intron the read spans or lies inside. `0` = hard gate, `1` = no penalty. A read that runs into an intron from an exon is priced at the library's own mismatch rate instead, as far as the exon across reaches: each base that exon does not share costs the transcript one mismatch. A library with no mismatch rate (no record carries `NM`, or its `NM` per base is at or past 3/4) prices each such base at this penalty, its gate included. |
-| `--pruning-min-posterior P` | `1e-4` | Drops a candidate whose likelihood is below this fraction of the best candidate's at the same alignment, in [0, 1). It is a likelihood ratio, not a posterior, and a limit on time and memory, not a part of the model. A multimapper's alignments are pruned each on its own, so every one stays in the EM. Lower keeps more candidates; `0` keeps all but the hopeless, and takes up to nearly half as long again. |
-| `--intron-overhang-tolerance K` | `3` | Intron-overhang tolerance (bp) at annotated introns: how many bases an aligned read end may lie inside an intron, at the edge of a gap the reads did not sequence or at a fragment's outer end, as when an aligner runs a read a base or two across a splice site. An annotated intron in an unsequenced gap may overlap up to K aligned bases at either end and still count as lying in the gap, and a transcript is contradicted only by an intron holding more than K aligned bases, unless they are a read's run into it from an exon within the junction's microhomology (the bases the exon across shares with the intron, as far as that exon reaches); such a run also lets an intron at a gap's edge count as lying in the gap. Along a witness transcript it decides whether two mates are one molecule; it also shapes the candidates' lengths and the gap hypotheses calibration arbitrates, so it changes calibration's tally. Junctions are matched exactly. |
+| `--pruning-min-posterior P` | `1e-4` | Drops a candidate whose likelihood is below this fraction of the best candidate's at the same alignment, in [0, 1). It is a likelihood ratio, not a posterior, and a limit on time and memory, not a part of the model. A multimapper's alignments are pruned each on its own, so every one stays in the EM. Lower keeps more candidates; `0` keeps all but candidates of practically zero likelihood, and takes up to nearly half as long again. |
+| `--intron-overhang-tolerance K` | `3` | How many bases of a read may run into an annotated intron before the transcript that splices this intron out is ruled out. Aligners often carry a read a base or two past a splice site. The same number applies at a gap between two mates: an intron may overlap the reads beside the gap by up to K bases and still count as lying in it. A longer run is forgiven where the intron begins with the same bases as the next exon, as far as they agree. The option decides with others whether two mates are one molecule and how long it is, so it changes calibration's tally. Junctions are matched exactly. |
 | `--emit-locus-stats` / `--no-emit-locus-stats` | off | Write per-locus EM convergence profiling (iteration counts, timing, equivalence-class stats) to `locus_stats.feather` |
 
 #### External RNA controls
@@ -485,8 +503,8 @@ rigel report results/sample/ -o qc.html --title "Sample 42"
 
 The report covers alignment fates, fragment composition, the strand model, per-category fragment-length distributions, the
 split of the fragments into annotated transcripts, nascent RNA, gDNA (EM) and intergenic gDNA, calibration's capture
-answer (the gDNA bulk density and the saturated level over it), a genome-wide gDNA-density track, and a searchable
-gene-expression table, in one offline file.
+result (the chance that the library was captured, the enrichment applied and the gDNA bulk density), a genome-wide
+gDNA-density track, and a searchable gene-expression table, in one offline file.
 
 Without the `[report]` extra (see Installation) the report still builds, with every chart
 omitted.
@@ -495,23 +513,22 @@ omitted.
 
 ## Mappability
 
-Real genomes have regions where reads cannot map uniquely. Rigel can ingest a Zarr store built
-by the companion `alignable` tool (not yet on PyPI or Bioconda: install it from a checkout with
-`pip install -e /path/to/alignable`) for the *same*
-genome and aligner, at index time via `--alignable-zarr`. With Alignable 0.4.1, pass the
-**output directory** containing `mappability.zarr/` and its metadata, or the packaged
-`.zarr.zip` file. Passing the inner `mappability.zarr/` directory makes the reader look
-for another copy inside it. Match the aligner index, parameters, read lengths and fragment
-length distribution to the libraries being quantified. From the store the index
-records the **unobservable genome**. At the longest read length it masks every base where no
-spanning pair in the store was placed back. A pair anchored on known sequence can span a short N gap.
-Those bases can remain observable, while some known bases in repeats can be masked. Wherever
-Rigel divides a count by the number of
-places a fragment could have come from — gDNA's opportunity and every transcript's effective length
-— it counts only the places that avoid these bases; read over them, an N-filled region looks like an
-empty one and drags the library's gDNA estimate down. `summary.json`'s `observable_genome` block
-reports the mask each run read. A reference the store does not hold falls back to its N runs, with a
-warning. Partial mappability (bases an aligner places only some of the time) is not read.
+Real genomes have regions where reads cannot map uniquely. Rigel can ingest a Zarr store built by
+the companion `alignable` tool (not yet on PyPI or Bioconda: install it from a checkout with
+`pip install -e /path/to/alignable`) for the *same* genome and aligner, at index time via
+`--alignable-zarr`. With Alignable 0.4.1, pass the **output directory** containing
+`mappability.zarr/` and its metadata, or the packaged `.zarr.zip` file. Passing the inner
+`mappability.zarr/` directory makes the reader look for another copy inside it. Match the aligner
+index, parameters, read lengths and fragment length distribution to the libraries being quantified.
+From the store the index records the **unobservable genome**. At the longest read length it masks
+every base where no spanning pair in the store was placed back. A pair anchored on known sequence
+can span a short N gap. Those bases can remain observable, while some known bases in repeats can be
+masked. Wherever Rigel divides a count by the number of places a fragment could have come from —
+gDNA's opportunity and every transcript's effective length — it counts only the places that avoid
+these bases. If these bases were counted too, an N-filled region would look like an empty one and
+lower the library's gDNA estimate. `summary.json`'s `observable_genome` block reports the mask each
+run read. A reference the store does not hold falls back to its N runs, with a warning. Partial
+mappability (bases an aligner places only some of the time) is not read.
 
 For synthetic genomes, stranded-only benchmarks, or any setting where
 running `alignable` is unnecessary, pass `--no-mappability` (mutually
@@ -595,7 +612,7 @@ BAM, an index file, or one of these products), directly or through a link.
 | `gene_quant.feather` | Per-gene abundance, summed over each gene's annotated transcripts |
 | `nascent_quant.feather` | Nascent RNA: one row per synthetic span Rigel adds to model a multi-exon transcript's unspliced RNA |
 | `loci.feather` | Per-locus EM summary |
-| `summary.json` | Run-level QC manifest + calibration scalars (`schema_version` 12) |
+| `summary.json` | Run-level QC manifest + calibration scalars (`schema_version` 13) |
 | `fragment_lengths.feather` | Raw fragment-length histograms, tidy `(category, length, count)` |
 | `calibration_track.feather` | Per-region gDNA solution: `(ref, start, end, count_gdna, count_rna, gdna_density, fraction_gdna, unannotated_excess)` |
 | `calibration_track.bedgraph` | Per-region gDNA density as a genome-browser track (IGV / UCSC) |
@@ -635,7 +652,7 @@ synthetic nascent spans are rows of `nascent_quant`.
 | `start`, `end` | Genomic coordinates (0-based, half-open) |
 | `length` | Spliced exonic length (bp) |
 | `effective_length` | Length after fragment-length correction; the length `tpm` is normalised by, never contracted by capture |
-| `em_effective_length` | The yield the EM reads: `effective_length` scaled by the capture efficiency of every stretch the transcript's fragments land on (its exon pieces, the boundaries between them and its splice junctions), each read from the genomic DNA captured there or, for a junction, beside it; a fragment that runs out of an exon across a junction reads that junction's own level, up to `junction_capture_cap`, where it is the higher. Efficiencies are published relative to the library's uncaptured gDNA baseline (`1.0`), so `em_effective_length` equals `effective_length` off the probes and in a library without capture, and rises above it where capture enriched the transcript — to about `gdna_capture_saturation` times for a fully captured one, a junction's own level being capped at `junction_capture_cap`. `count / em_effective_length` is the capture-corrected abundance, and a zero-count transcript's abundance is below about `3 / em_effective_length` |
+| `em_effective_length` | The length the EM divides by: `effective_length`, with each position weighted by how strongly capture enriched it. Without capture the two are equal. A captured transcript's is larger, by a factor of up to about RNA's saturated enrichment if all of it is captured. That is `gdna_capture_saturation` where RNA was captured as gDNA was, and less where it was captured in part (`capture_response`). The enrichment is read, on the scale of the library's uncaptured gDNA (`1.0`), from the genomic DNA on the transcript's exons and at their boundaries. At a splice junction it is read from the DNA beside the junction, up to `junction_capture_cap`, and a fragment that runs out of an exon across a junction takes the junction's level where that is the higher. `count / em_effective_length` is the capture-corrected abundance, and a zero-count transcript's abundance is below about `3 / em_effective_length` |
 | `locus_id` | Locus ID; `-1` if not placed in an EM locus |
 | `nascent_id` | The transcript's synthetic nascent span, a row of `nascent_quant`; `"."` when it has none: a single-exon transcript, or a transcript whose span an annotated single-exon transcript covers, which reports that RNA as annotated on its own row |
 | `is_basic` | True if the transcript has the GENCODE `basic` tag |
@@ -701,11 +718,12 @@ models it, and its RNA is annotated, a row of `quant.feather`.
 A span's coordinates are its row in the index's `transcripts` table; spans are gene-neutral, so they carry
 no gene.
 
-**Overlapping spans.** Rigel makes one span per merged extent, so a gene with several isoform clusters
-carries several overlapping same-strand spans. The EM cannot tell overlapping spans apart, so how their
-nascent RNA splits among them is arbitrary: read nascent RNA per gene, or per family of overlapping spans,
-never per span. `quant.feather`'s `nascent_id` and `count_nascent` point each transcript at its own span,
-so a transcript's `count_nascent` can read near 0 while an overlapping span holds the family's fragments.
+**Overlapping spans.** Rigel makes one span per merged extent, so a gene with several isoform
+clusters carries several overlapping same-strand spans. The EM cannot distinguish overlapping spans,
+so how their nascent RNA splits among them is arbitrary: read nascent RNA per gene, or per family of
+overlapping spans, never per span. `quant.feather`'s `nascent_id` and `count_nascent` point each
+transcript at its own span, so a transcript's `count_nascent` can read near 0 while an overlapping
+span holds the family's fragments.
 
 ### loci.feather / loci.tsv
 
@@ -758,7 +776,7 @@ across genes, each participating gene can receive zero to the full group count,
 even if it carries several copies. For example, if genes A and B have 8 and 2
 private counts and share 30 more, their ranges are 8–38 and 2–32. Both maxima
 cannot occur together. The ranges describe sensitivity to relabeling with group
-totals fixed. They have no confidence level and make no claim that all assignments
+totals fixed. They have no confidence level and do not imply that all assignments
 fit the genomic alignments equally well. A near-end match or a numerical tie
 alone does not establish identical sequence.
 
@@ -809,31 +827,32 @@ first non-empty bin to the last. This is the plotting substrate for the fragment
 
 Per category, `count` sums to the matching `summary.json` →
 `fragment_length.<category>.n_observations`. The `gdna` / `rna` categories are
-the length models scoring and calibration use; the five pools are the observed
-histograms they are built from.
+the length models scoring and calibration use. They are built from
+`pool_gdna_intergenic` and `pool_rna_spliced`; the other three pools are observed
+and reported.
 
 ### summary.json
 
 Run-level QC manifest. It is a small, human-readable index — the bulky raw
 fragment-length histograms live in the `fragment_lengths.feather` companion
 (see above), not in the JSON. `schema_version` (integer) identifies the layout;
-the current version is **12**. Top-level keys:
+the current version is **13**. Top-level keys:
 
 | Key | Contents |
 |-----|----------|
-| `schema_version` | Manifest schema version (currently `12`) |
+| `schema_version` | Manifest schema version (currently `13`) |
 | `iteration_limit_loci` | Number of loci with an `iteration_limit` stop. A tolerance stop on the last iteration does not count. |
-| `unstranded_capture_warning` | True in a library that keeps the strand of fewer than 85 % of its fragments, where the genes' outer edges show capture or the capture reader lays at least half of the RNA on the exons to capture. The split between gDNA and RNA can be far off in either direction. Optional in schema 12, added in 0.9.0. |
+| `unstranded_capture_warning` | True where the library is likelier captured than not for the part of its information that a fragment's strand loses: the chance of capture (`calibration.capture_response.chance`) times that part is above one half. A library that is captured for certain is warned about where fewer than about 85 % of its fragments keep their strand. The split between gDNA and RNA can be far off in either direction. New in 0.9.0 (schema 13), and always present. |
 | `rigel_version`, `timestamp` | Version and run time |
 | `command` | Subcommand, resolved arguments (the BAM, index and output paths absolute), config-file path |
 | `configuration` | All resolved pipeline parameters |
 | `observable_genome` | The observable genome the run read: what the index's unobservable mask is and where it came from, and the bases a fragment can and cannot be observed on, over the genome and per reference (see below) |
-| `alignment_stats` | The alignment records: `total_reads`; `mapped_reads`, `unmapped_reads`, `secondary_reads`, `supplementary_reads`, `duplicate_reads`, `qc_fail_reads`, each the records carrying its flag; and `proper_pairs`, the primary records flagged as a proper pair. A `records` sub-block gives each record one status, summing to `total_reads`: `filtered` (unmapped, QC-failed, or a duplicate when duplicates are skipped), `used` (an alignment of a read pair's placement), `unused` (in a placed read pair but in none of its usable alignments: one the pair rule rejected, one that pairs with nothing, a supplementary record) and `unplaced` (in a read pair withheld or excluded by `--no-include-multimap`). An `sj_strand_tag` sub-block counts the spliced records the scan read (secondary and supplementary included) by what their junction-strand tags gave: `tagged` (a strand), `untagged` (none) and `conflicting` (XS and ts disagree, read as ambiguous), with `invalid` the tag values that were neither `+` nor `-`, each read as absent. `nm_tag` and `nh_tag` count the records without the tag (`missing`) and with it held as anything but an integer (`invalid`), each read as absent (`NM` unknown: 0 in a multimapper's price and left out of the mismatch rate; `NH` 1); `nm_tag.conflicting` counts the alignments whose records disagree on `NM`, each read with the largest |
-| `read_pairs` | One outcome per read pair (a read name's records), summing to `total`, decided in this order: `excluded` (every record filtered, as a pair whose mates are both unmapped is); `withheld`, with no usable alignment, by reason: `off_index` when one of its alignments lies on a reference the index does not hold, else `chimeric` when one of its alignments has a mate aligned in pieces, else `unannotated_splice` when one of its alignments is a molecule whose junctions no one annotated transcript holds, else `unpaired`, which `unpaired_by_reason` splits by the furthest check of the pair rule any of its alignments reached (`missing_mate`, `reference`, `strand`, `outward`, `length`, `oversized`); `excluded_by_option` (`--no-include-multimap`: more than one usable alignment); and `placed`, `unique` (one usable alignment) or `multimapping` (more). The report's read-fate bar shows every read pair by outcome |
-| `fragment_stats` | The fragments (the placed read pairs): `total`, `genic` and `intergenic` counts; `with_annotated_sj` (the annotated SJ count); a `splice` sub-block with the splice-type breakdown, one count per fragment, a multimapper as one representative hit, preferring one with a candidate, then ascending index reference, start, end, splice class and strand ambiguity (`unspliced`, `spliced_annotated`, `spliced_implicit`; a spliced fragment's junctions are always annotated, and `spliced_annotated` equals `with_annotated_sj`); `hits_rejected`, the pairings of an R1 alignment with an R2 alignment tried and dropped, by reason (`missing_mate`, `reference`, `strand`, `outward`, `length`: the two mates are not one molecule; `oversized` for a hit that exceeds the short-read limits; `contradictory`, `novel_junction`, `unsupported`: no one annotated transcript overlapping both mates holds the junctions it observes; `off_index`: both mates on one reference the index does not hold; `chimeric`: a mate aligned in pieces); `nh_above_reported`, the read pairs whose largest `NH` exceeds the records reported for a mate (a truncated output, whose multiplicity is read from the alignments present); and `mismatch_rate`, the library's mismatch rate read on its unique unspliced alignments (`rate`, `null` with none; `mismatches`, their summed `NM`; `bases`, the read bases aligned by their records that carry `NM`), at which a multimapper's alignments are priced against each other and a read's run into an intron against the transcript that splices it out |
-| `strand_model` | `read1_sense` (read 1 on the RNA's own strand: an R1-sense protocol, else R1-antisense), `strand_specificity`, `p_r1_sense`, `n_training_fragments`, the per-junction strand table's QC (`sj`: `n_sj`, `n_observations` and the junctions' depth, `depth_median`, `depth_p90`, `depth_p99`, `depth_max`), `posterior_variance`, `ci_95`; the junction fit behind κ — `kappa` (the spliced reads' sense fraction, `pooled` over every junction and `genuine` over the junctions the three-class fit credits to RNA), `junction_classes` (each class's share — `genuine`, `artifact`, `reversed` — `by_junction` and `by_fragment`; shallow splice artifacts are most of the junctions and few of the fragments; `null` where no class is told apart: a dead or weak strand channel, or one read at every junction. `genuine` is then the rate of all junctions together, or 0.5 where the channel is dead), `strand_live` (whether the protocol preserves strand, the decision calibration's strand channel reads) , `strand_overdispersion` (0, `binomial`: the solver's own strand term) and `strand_scatter` (the standard deviation of one junction's own sense fraction about κ: 0 where the junctions show none, `null` where the channel is dead or no junction is read twice; in a weakly stranded library that of all junctions, splice artifacts among them; the capture reader allows for it); and a `diagnostics` sub-block comparing the all-exonic model (`exonic_all_specificity`, `exonic_all_p_r1_sense`, `exonic_all_n_fragments`) to the spliced-only model (`contamination_gap` — a positive value flags unstranded gDNA contamination) |
+| `alignment_stats` | The alignment records: `total_reads`; `mapped_reads`, `unmapped_reads`, `secondary_reads`, `supplementary_reads`, `duplicate_reads`, `qc_fail_reads`, each the records carrying its flag; and `proper_pairs`, the primary records flagged as a proper pair. A `records` sub-block gives each record one status, summing to `total_reads`: `filtered` (unmapped, QC-failed, or a duplicate when duplicates are skipped), `used` (an alignment of a read pair's placement), `unused` (in a placed read pair but in none of its usable alignments: one the pair rule rejected, one that pairs with nothing, a supplementary record) and `unplaced` (in a read pair withheld or excluded by `--no-include-multimap`). An `sj_strand_tag` sub-block counts the spliced records the scan read (secondary and supplementary included) by what their junction-strand tags gave: `tagged` (a strand), `untagged` (none) and `conflicting` (XS and ts disagree, so the alignment is dropped), with `invalid` the tag values that were neither `+` nor `-`, each read as absent. `nm_tag` and `nh_tag` count the records without the tag (`missing`) and with it held as anything but an integer (`invalid`), each read as absent (`NM` unknown: 0 in a multimapper's price and left out of the mismatch rate; `NH` 1); `nm_tag.conflicting` counts the alignments whose records disagree on `NM`, each read with the largest |
+| `read_pairs` | One outcome per read pair (a read name's records), summing to `total`, decided in this order: `excluded` (every record filtered, as a pair whose mates are both unmapped is); `withheld`, with no usable alignment, by reason: `off_index` when one of its alignments lies on a reference the index does not hold, else `chimeric` when one of its alignments has a mate aligned in pieces, else `unannotated_splice` when no one annotated transcript explains the splicing of one of its alignments (a junction no transcript has, junctions no one transcript joins, or a mate that lies in the other's junction), else `unpaired`, which `unpaired_by_reason` splits by the furthest check of the pair rule any of its alignments reached (`missing_mate`, `reference`, `strand`, `outward`, `length`, `oversized`); `excluded_by_option` (`--no-include-multimap`: more than one usable alignment); and `placed`, `unique` (one usable alignment) or `multimapping` (more). The report's read-fate bar shows every read pair by outcome |
+| `fragment_stats` | The fragments (the placed read pairs): `total`, `genic` and `intergenic` counts; `with_annotated_sj` (the annotated SJ count); a `splice` sub-block with the splice-type breakdown, one count per fragment, a multimapper as one representative hit, preferring one with a candidate, then ascending index reference, start, end, splice class and strand ambiguity (`unspliced`, `spliced_annotated`, `spliced_implicit`; a spliced fragment's junctions are always annotated, and `spliced_annotated` equals `with_annotated_sj`); `hits_rejected`, the pairings of an R1 alignment with an R2 alignment tried and dropped, by reason (`missing_mate`, `reference`, `strand`, `outward`, `length`: the two mates are not one molecule; `oversized` for a hit that exceeds the short-read limits; `contradictory`: a mate lies in the other's junction, or their junctions overlap without being equal or name both strands; `novel_junction`, `unsupported`: no one annotated transcript overlapping both mates holds the junctions it observes; `off_index`: both mates on one reference the index does not hold; `chimeric`: a mate aligned in pieces); `nh_above_reported`, the read pairs whose largest `NH` exceeds the records reported for a mate (a truncated output, whose multiplicity is read from the alignments present); and `mismatch_rate`, the library's mismatch rate read on its unique unspliced alignments (`rate`, `null` with none; `mismatches`, their summed `NM`; `bases`, the read bases aligned by their records that carry `NM`), at which a multimapper's alignments are priced against each other and a read's run into an intron against the transcript that splices it out |
+| `strand_model` | `read1_sense` (read 1 on the RNA's own strand: an R1-sense protocol, else R1-antisense), `strand_specificity`, `p_r1_sense`, `n_training_fragments`, the per-junction strand table's QC (`sj`: `n_sj`, `n_observations` and the junctions' depth, `depth_median`, `depth_p90`, `depth_p99`, `depth_max`), `posterior_variance`, `ci_95`; the junction fit behind κ — `kappa` (the spliced reads' sense fraction, `pooled` over every junction, and `genuine` as every stage of the run reads it: over the junctions the three-class fit credits to RNA, and as near one half as the reads leave open that the library keeps no strands), `junction_classes` (each class's share — `genuine`, `artifact`, `reversed` — `by_junction` and `by_fragment`; shallow splice artifacts are most of the junctions and few of the fragments; `null` where the classes are not distinguished: in a weakly stranded library, or with one read at every junction. `genuine` is then one rate for all junctions together), `strand_live` (whether the strands are informative: the library's sense fraction lies further from one half than the rate of one place may differ from it), `strand_overdispersion` (`beta-binomial`: how far one place's strand split may lie from the one that its composition leads to expect, as a standard deviation, for its scatter and for what is unknown of κ, which calibration allows for at every object) and `strand_scatter` (the standard deviation of one junction's own sense fraction about κ; `null` where no junction is read twice; in a weakly stranded library that of all junctions, splice artifacts among them); and a `diagnostics` sub-block comparing the all-exonic model (`exonic_all_specificity`, `exonic_all_p_r1_sense`, `exonic_all_n_fragments`) to the spliced-only model (`contamination_gap` — a positive value flags unstranded gDNA contamination) |
 | `calibration` | Library-scalar calibration outputs (see below) |
-| `unannotated` | The places with no annotated gene that hold more fragments than the gDNA background explains (see below). Optional in schema 12, added in 0.9.0. |
+| `unannotated` | The places with no annotated gene that hold more fragments than the gDNA background explains (see below) |
 | `gdna_em_effective_length` | Summary of the loci table's column of that name: its `min`, `median`, `p95`, `max` |
 | `fragment_length` | Per-category FL **summary statistics only** (`n_observations`, `mean`, `std`, `median`, `mode`, `max_size`, `overflow_count`, `overflow_fraction`) for `global`, `gdna`, `rna` and the five pools. The raw per-bin histograms are in `fragment_lengths.feather` |
 | `length_tables` | The EM's two fragment-length tables and the decision behind them (see below) |
@@ -847,10 +866,23 @@ scalars:
   "calibration": {
     "gdna_density_global":        <float>,       // library-average gDNA density, per observable base of effective length (QC scalar)
     "gdna_bulk_density":          <float|null>,  // physical intergenic gDNA density (K_ig + 0.5) / E_ig in fragments/bp; null without intergenic gDNA
-    "gdna_capture_weight":        <float>,       // 1 where the capture readings stand, 0 where no capture is read
-    "gdna_capture_saturation":    <float>,       // saturated gDNA enrichment over the uncaptured baseline (>= 1; 1 when flat)
-    "junction_capture_cap":       <float>,       // the cap on a splice junction's capture over the uncaptured baseline; >= saturation
-    "fraction_rna_sense":         <float>,       // sense fraction used by calibration, 0.5 when unstranded
+    "gdna_capture_weight":        <float>,       // the power gDNA's capture readings are raised to: the chance below, 0 where none is read
+    "gdna_capture_saturation":    <float>,       // gDNA's saturated enrichment over the uncaptured baseline, as applied (>= 1; 1 when flat)
+    "capture_response": {                        // whether the library was captured, and how its RNA was
+      "chance":                   <float>,       //   the chance that the library was captured
+      "boundaries_raised":        <float>,       //   the chance that both kinds of exon boundary are raised, multiplied by the genes with an intron over the genes without (1 at most); 0 to 1
+      "readings_trusted":         <float>,       //   how far RNA that follows gDNA's readings is evidence for it, 0 to 1
+      "junction_evidence":        <float>,       //   the evidence of the RNA at splice junctions for it, in nats (natural logarithms of odds: 2.3 is ten to one); below 0 it is evidence against it
+      "alike":                    <float>,       //   the part of the sets of transcripts whose RNA was captured as gDNA was, 0 to 1
+      "followed":                 <float>,       //   there: how much of the differences among captured places RNA follows, 0 to 1
+      "error":                    <float>,       //   the standard error of that share
+      "part":                     <float>,       //   elsewhere: the share of the log of every enrichment that RNA has, 0 to 1
+      "unevenness":               <float>,       //   how much two such junctions differ anyway (a standard deviation of logs)
+      "drift":                    <float>,       //   how much coverage rises towards the 3' ends, in logs per kilobase
+      "junction_pairs":           <int>          //   the pairs of neighbouring junctions with the same transcripts
+    },
+    "junction_capture_cap":       <float>,       // the cap on a splice junction's capture over the uncaptured baseline; at least RNA's saturated enrichment, gdna_capture_saturation ^ (alike + (1 - alike) * part)
+    "fraction_rna_sense":         <float>,       // sense fraction used by calibration, 0.5 where the strands are not read
     "n_regions":                  <int>,         // number of calibration regions
     "n_boundaries":               <int>,         // number of contiguous boundaries between adjacent regions
     "n_sj":                       <int>          // number of splice junctions
@@ -858,7 +890,7 @@ scalars:
 }
 ```
 
-`gdna_capture_weight` and `gdna_capture_saturation` are calibration's capture answer. A probe captures fragments, so
+`gdna_capture_weight` and `gdna_capture_saturation` are calibration's capture result. A probe captures fragments, so
 wherever a probe lies the gDNA is raised for as far as a fragment that holds it reaches. Rigel does not know where the
 probes are, and reads capture from that gDNA alone:
 
@@ -866,67 +898,107 @@ probes are, and reads capture from that gDNA alone:
    has copies of its own, like the mitochondrial genome, is read against its own intergenic sequence, so that its many
    copies are not taken for capture.
 2. Each exon, and each boundary near one, is read from its own gDNA together with the gDNA of whatever lies within a
-   fragment's length of it. How far those surroundings are to be believed is learned from the library, as are the strength
-   of capture and the share of places captured: six numbers in all, and none is set by hand. How high an exon is captured
+   fragment's length of it. The weight of those surroundings is estimated from the library, as are the strength of capture
+   and the share of places captured: six numbers in all, and none is set by hand. The level at which an exon is captured
    is never read from the rest of its gene, since a panel may probe one exon and not the next.
 3. An intron away from any exon is read from its own gDNA alone. However many exons a panel probes, such an intron is
    taken for captured only where its own gDNA leaves the background.
-4. Whether an exon is captured at all is decided together with its own edges and, across each splice that RNA is seen to
-   cross, with the edge at the other end, because much RNA on an exon hides the gDNA beneath it. An exon and its edges
-   count as one as far as a fragment reaches. Farther off, and across a splice, how often they are captured alike is
-   learned from the library: nearly always where a panel tiles every exon, and next to never where it puts one probe on a
-   gene.
+4. Whether an exon is captured at all is inferred jointly with its own edges and, across each splice that RNA is seen to
+   cross, with the edge at the other end, because much RNA on an exon masks its gDNA. An exon and its edges count as one
+   as far as a fragment reaches. Farther off, and across a splice, how often they are captured alike is estimated from
+   the library: in most cases where a panel tiles every exon, and seldom where it puts one probe on a gene.
 5. In a stranded library an exon whose RNA can lie on one strand only is read by its strands, because gDNA lies on both.
-   RNA of the other strand, which no annotation explains, is allowed for. So are its surroundings, and the two are weighed
-   against each other.
+   RNA of the other strand, which no annotation explains, is allowed for. The exon's surroundings enter too, and the two
+   are weighed against each other.
 6. A region that is more likely uncaptured than captured reads exactly `1`.
 
-`gdna_capture_weight` says whether the readings stand. Capture that raised an exon's gDNA raised its RNA alike, so if the
-readings are true, much of what lies on exons must lie on those that are read as captured. Let `s` be the share of these
-fragments that capture is seen to have added. Where `s` is above a third every reading stands, and the weight is `1`. At a
-third or less nothing is read as captured, and the weight is `0`.
+**Is it capture?** gDNA's readings can be wrong. A few RNA fragments are always mistaken for gDNA, and where the library
+holds little of it they look like strong enrichment. Rigel uses two kinds of evidence, and adds them up.
 
-- `s` is an estimate, and a low one: a loud captured exon hides its gDNA, so most of the RNA that can tell is uncaptured.
-  A panel that holds well over half of the RNA can go unread for it.
-- Of the RNA only spliced fragments are asked, because a spliced fragment is certainly RNA, and only those that fit one
-  place. Where not two genes of the annotation have an intron, the RNA that calibration books is asked instead. Of the
-  gDNA what lies on the exons that are read as captured is asked, as far as it is known. In most libraries that is little
-  beside the RNA. In one of nearly gDNA alone it decides.
-- They are asked by what the strands of their exon say. In a library with almost no gDNA a few RNA fragments are always
-  mistaken for gDNA, and look like capture. The strands show that they are not gDNA. An exon with so much RNA that its
-  strands say nothing is taken to be like the others read as it is.
-- A library without strands cannot be asked so, nor one whose strands tell less than half as well as they could: one that
-  keeps fewer than 85 % of its fragments on their strand. There the gDNA known around an exon must show its capture, and
-  all other RNA speaks against it.
-- No one gene decides: the loudest counts for no more than all the others together, and what a single gene shows alone is
-  not taken for capture. Genes that touch, or that a transcript joins, count as one.
+*The boundaries of the exons.* Captured gDNA runs across them, and spliced RNA does not. They are of two kinds. A gene's
+outer edges are also crossed by RNA that runs past its annotated end, and the boundaries with introns by RNA that keeps
+its introns. gDNA lies on both strands and RNA on one, so in a stranded library Rigel looks at a boundary for fragments on
+the strand that RNA reaches by error alone, and such RNA drops out. Without strands it cannot. Uncaptured libraries of
+yeast and bacteria then show the first kind raised, and a library of total RNA can show the second. Capture raises both.
+So both have to be raised, more often than the space between genes is, to be evidence for capture. As RNA on both strands
+can always be the cause, the two together are worth odds of four to one at most, and the rest has to come from the RNA.
+Where few genes have an intron, they count for no more than as many others: `boundaries_raised` cannot exceed 0.044 in
+yeast, where 270 of 6,353 genes have one, however much its boundaries are raised. Where no gene of the annotation has an
+intron nothing can show capture, and the library is taken for uncaptured.
 
-The log reports `s`, and where no capture is read it says why. On a library without usable strands
+*The library's own RNA.* Probes raise gDNA and RNA alike, so if the readings are capture, RNA must follow them. RNA can
+only be compared with RNA where the same transcripts lie, for otherwise two places differ because their transcripts do.
+Rigel therefore compares pairs of neighbouring splice junctions that exactly the same annotated transcripts use. Whatever
+the isoforms' amounts are, every molecule that holds one junction holds the other. If gDNA's readings show one of the two
+enriched tenfold over the other and their spliced fragments agree, over many such pairs, those readings are no capture.
+Pairs of places that would look the same either way are uninformative. Degraded RNA selected by its tail thins out from
+the 3' end. That drift is measured on the same pairs and allowed for, so that it is not taken for capture.
+
+*No gene decides for a library.* A reading can be wrong, and a gene can have transcripts that the annotation lacks. So a
+part of the genes may be misread, and another part may differ for reasons of their own, which is as often against the
+readings as with them. One set of transcripts by itself is worth a few to one, six to one at most for capture, however
+many fragments it holds. Capture is seen where the RNA of several genes follows the readings.
+
+From these, some tens of thousands of pairs in a human library, Rigel estimates
+
+- `chance`, the chance that the library was captured. Every enrichment, gDNA's and RNA's, is raised to this power. It is
+  close to 0 in an uncaptured library, and every enrichment is then close to 1. It is 1 where RNA follows clearly;
+- `alike` and `followed`: at which part of the sets of transcripts RNA was captured as gDNA was, and how much of the
+  differences among captured places it follows there. Readings have errors, and what RNA does not follow is error for the
+  most part. RNA's enrichment is then nearer to the library's captured level than gDNA's reading. The contrast between a
+  captured place and an uncaptured one stays;
+- `part`: elsewhere, as when RNA that met no probe was mixed in, RNA takes this share of the logarithm of every
+  enrichment.
+
+Together RNA gets the power `alike + (1 - alike) * part` of the captured level. That number rises with the part of the RNA
+that was captured, but it is no measurement of that part. In the one real pair of pools that can be checked it lies near
+the truth where little or all of the RNA was captured, and above it between (`docs/EQUATIONS.md` §11). It also changes
+with the depth and the strands, because readings of few fragments are more often wrong: the RNA of one captured library of
+the cell line VCaP gets 0.90 with 19.5 million read pairs and 0.41 with a tenth of them, and 0.58 and 0.98 with the
+strands removed. So a low `alike` or `part` does not show that RNA was not captured.
+
+There is no limit at which a library counts as captured. One whose evidence is weak gets a chance in between, and its
+corrections come in part. Read the isoforms of such a library with care.
+
+**A panel of a few genes**, or one that covers its genes evenly, often loses its correction or a part of it. A few genes
+cannot make capture certain, and in a gene that is covered evenly every junction is captured alike, so that its RNA shows
+no difference. Then the boundaries of the exons are left, worth four to one at most. Over 119 simulated panels of this
+kind gene error is 3,952,351 fragments, where 0.8.3 had 5,187,267.
+
+**What a reading rests on.** In a stranded library gDNA is measured under RNA, because it lies on both strands and RNA
+on one. A library without strands cannot be measured so. What calibration calls gDNA under RNA is there an estimate that
+was made from the RNA, and RNA follows it whether or not the library was captured. So RNA that follows the readings
+counts as evidence for capture only as far as they are measurements, `readings_trusted`: near 1 with strands, and
+without them the chance that the boundaries of the exons are raised. A library that keeps part of its strands lies
+between. RNA that refutes the readings counts in full.
+
+The log reports the same numbers and, where no capture is read, the reason. On a library without usable strands
 calibration logs a warning where capture shows (see [Known limitations](#known-limitations)).
 
 Every efficiency and `gdna_capture_saturation` are published relative to the uncaptured background (`baseline = 1.0`).
-`gdna_capture_saturation` (`>= 1`) is the median efficiency of the captured exons, each weighed by the RNA that capture
-added to it. A region with nothing to read carries `1`. Where no capture is read (`gdna_capture_weight = 0`), saturation,
-junction cap and every efficiency equal `1`. `gdna_bulk_density` is the intergenic gDNA density. It is `null` when the
-reference has no intergenic opportunity, when fewer than half a deconvolved intergenic gDNA fragment lies there, and when
-no gDNA landscape is fitted (`--calib-refit-iters 0`). The report shows the intergenic bulk density and the saturated
-enrichment descriptively: no pass/fail verdict.
+`gdna_capture_saturation` (`>= 1`) is the median efficiency of the captured exons, each weighted by the RNA that capture
+added to it. Like every efficiency it is gDNA's, published as applied: the enrichment read, raised to that chance. A
+region without evidence carries `1`. Where no capture is read (`gdna_capture_weight = 0`), saturation, junction cap and
+every efficiency equal `1`. `gdna_bulk_density` is the intergenic gDNA density. It is `null` when the reference has no
+intergenic opportunity, when fewer than half a deconvolved intergenic gDNA fragment lies there, and when no gDNA landscape
+is fitted (`--calib-refit-iters 0`). The report shows the intergenic bulk density and the saturated enrichment
+descriptively: no pass/fail verdict.
 
-`summary.json` also records run-integrity metadata: `config_sha256` (digest of the generated `config.yaml`, required to
-match before retiring an existing `config.yaml` in place so handwritten, hand-edited, legacy or unverified configs are
-never overwritten), `retired_modes` (restrictive POSIX permission ceilings preserved when previously private derivatives
-such as `report.html` or exported tables are regenerated, also persisted across interrupted runs in the reserved
-`0600` recovery file `.rigel-pending-modes.json` until a new `summary.json` commits), and `annotated_bam_published`
-(`false` while tables are published and updated to `true` under the run directory's exclusive lock only after a verified
-`--annotated-bam` is atomically published).
+`summary.json` also records three things about the run itself:
+- `config_sha256`, the digest of the `config.yaml` that Rigel wrote. A later run into the same directory replaces that
+  file only if it still has this digest, so a `config.yaml` that you wrote or edited is never overwritten.
+- `retired_modes`, where there are any, the permissions of files that a later run made obsolete, such as `report.html`
+  or exported tables. If you had made one private, it is written again as private. An interrupted run keeps the list in
+  `.rigel-pending-modes.json`.
+- `annotated_bam_published`, only with `--annotated-bam`: `true` once that file is complete and in its place.
 
 `junction_capture_cap` is the level a splice junction's capture is capped at in `em_effective_length`, in the same
 uncaptured-baseline units as `gdna_capture_saturation`. Genomic DNA never crosses a junction, while RNA crosses it: each
 junction's spliced fragments are read against the unspliced RNA of the exons beside it, and where the library's
-junctions together support a level above `gdna_capture_saturation` the cap is raised to it. It equals
-`gdna_capture_saturation` wherever the spliced counts ask for no more, and `1` when capture is flat.
+junctions together support a level above RNA's saturated enrichment the cap is raised to it. It equals that enrichment
+wherever the spliced counts support no higher level, and `1` where no capture is read.
 
-A captured library whose gDNA is thin, or whose panel holds a small share of its RNA, can read no capture: see
+A captured library with little gDNA, or whose panel covers a few genes evenly, can read no capture: see
 [Known limitations](#known-limitations).
 
 The **`observable_genome`** block is the index's unobservable mask as the run read it (see
@@ -946,44 +1018,46 @@ could have come from, gDNA's and every transcript's alike, counts only the place
 }
 ```
 
-**`unannotated`** names the places where no gene is annotated and the library holds more fragments than its gDNA
+**`unannotated`** names the regions without an annotated gene in which the library holds more fragments than its gDNA
 background explains. A fragment there has no transcript to belong to, so Rigel counts it as gDNA. If a gene is missing
-from the annotation and its RNA is abundant, that is the largest error a run can make: the RNA is booked as gDNA, and
-calibration learns from it that the library holds gDNA it does not. Rigel cannot repair this, only show it.
+from the annotation and its RNA is abundant, that is the largest error a run can make: the RNA is counted as gDNA, and
+calibration infers from it gDNA that the library does not hold. Rigel cannot correct this, only report it.
 
 ```jsonc
 {
   "unannotated": {
-    "regions":              <int>,    // how many such places
+    "regions":              <int>,    // how many such regions
     "excess_fragments":     <float>,  // their fragments beyond the gDNA background, summed
-    "exceeds_loudest_gene": <bool>,   // whether that is more than any annotated gene holds; the run then logs a warning (not where capture is read without strands)
-    "loudest":              [ { "ref", "start", "end", "fragments", "excess_fragments" }, ... ]  // the five largest; start is 0-based
+    "exceeds_every_gene":   <bool>,   // whether that is more than any annotated gene holds; the run then logs a warning (not in a library without usable strands whose chance of capture is above one half)
+    "largest":              [ { "ref", "start", "end", "fragments", "excess_fragments" }, ... ]  // the five with the largest excess; start is 0-based
   }
 }
 ```
 
-`calibration_track.feather` holds the same excess for every region, in `unannotated_excess`. Look at the loudest places in
-a genome browser. If they are genes, add them to the annotation and rebuild the index. In a stranded library what lies on
-both strands alike is gDNA and is left out. Without strands captured gDNA between genes, or an amplified segment, is
-listed too, and needs nothing. A library without strands in which capture is read is therefore not warned, and its places
-are only listed. Only places outside every gene are looked at: a missing gene inside another gene's intron is not named.
+`calibration_track.feather` holds the same excess for every region, in `unannotated_excess`. Look at the regions with the
+largest excess in a genome browser. If they are genes, add them to the annotation and rebuild the index. In a stranded
+library, fragments that lie on both strands alike are gDNA and are left out. Without strands captured gDNA between genes,
+or an amplified segment, is listed too, and needs no action. A library without usable strands whose chance of capture is
+above one half is therefore not warned, and its regions are only listed. Only regions outside every gene are examined: a
+missing gene inside another gene's intron is not named.
 
-The RNA and gDNA fragment-length models calibration reads are
-reported under the top-level **`fragment_length`** key (as
-`fragment_length.rna` and `fragment_length.gdna`), alongside the global model
-and the five pools. The EM scores both origins with two tables built from them:
-RNA's law for both, unless the two laws differ by more than hybrid capture can
-make, when gDNA keeps its own law brought into RNA's captured frame. The
-**`length_tables`** block says which:
+The RNA and gDNA fragment-length models calibration reads are reported under the top-level **`fragment_length`** key (as
+`fragment_length.rna` and `fragment_length.gdna`), alongside the global model and the five pools. RNA's is that of the
+fragments spliced across an annotated junction and gDNA's that of the fragments that lie wholly between genes, in each
+region on the strand that holds fewer of them. That leaves out the RNA of genes that the annotation lacks, for the RNA of
+a gene lies on one strand and gDNA on both. In a library without strands it stays in, and gDNA's model then leans towards
+RNA's. The EM scores both origins with two tables built from them: RNA's law for both, as far as sampling noise and hybrid
+capture can explain the difference between the two laws. By the part of it that neither explains, gDNA's table moves
+towards gDNA's own law, brought into RNA's captured frame. The **`length_tables`** block shows how far:
 
 ```jsonc
 {
   "length_tables": {
     "weight":               <float>,  // 0 = one shared law, 1 = gDNA's own law; continuous between
     "rna_captured_fraction": <float>, // RNA's captured fraction, from calibration's capture efficiencies; 0 off capture
-    "captured":             <float>,  // the fraction of gDNA's law the capture mixture size-biases, in [0, rna_captured_fraction]
-    "contrast":             <float>,  // the two laws' Hellinger distance less their sampling noise
-    "bound":                <float>,  // the most hybrid capture at that fraction can make; weight = clip(contrast/bound - 1, 0, 1)
+    "captured":             <float>,  // the share of gDNA fragments whose lengths capture is taken to have shifted, in [0, rna_captured_fraction]
+    "contrast":             <float>,  // how far RNA's and gDNA's lengths differ beyond chance; 0 = alike
+    "bound":                <float>,  // the largest difference that capture alone can make; weight = max(contrast^2 - bound^2, 0) / (contrast^2 + noise)
     "noise":                <float>,  // the squared distance sampling noise alone adds
     "rna_table_mean":       <float>,  // the RNA table's mean, bp
     "gdna_table_mean":      <float>,  // the gDNA table's mean, bp
@@ -992,8 +1066,8 @@ make, when gDNA keeps its own law brought into RNA's captured frame. The
 }
 ```
 
-Off capture `bound` is 0, and any difference the noise does not explain keeps each
-origin's own law. The `calibration` block above is the complete set of
+Off capture `bound` is 0, and `weight` is the part of the difference that sampling
+noise does not explain. The `calibration` block above is the complete set of
 calibration keys.
 
 ### Annotated BAM
@@ -1021,16 +1095,16 @@ the scan. On failure the previous BAM stays in place. Keep the input BAM unchang
 | `ZJ` | int | Gene index into rigel reference (`-1` if unassigned) |
 | `ZF` | int | Assignment flags bitfield (see below) |
 | `ZW` | float | Posterior probability of the assignment |
-| `ZC` | string | Input-ambiguity class: `unambig`, `ambig_same_strand`, `ambig_opp_strand`, `multimapper`, or `.` for a fragment the EM never scored; `unused_alignment` on a placed read pair's record that is in none of its usable alignments (one the pair rule rejected, one that pairs with nothing, a supplementary record), with the fragment's other tags; for a read pair withheld with no usable alignment (`ZF` 0), `off_index` when one of its alignments lies on a reference the index does not hold, else `chimeric` when one of its alignments has a mate aligned in pieces, else `unannotated_splice` when one of its alignments is a molecule whose junctions no one annotated transcript holds, else `unpaired` |
-| `ZH` | int | Primary-hit flag: `1` on the records of the winning placement, `0` otherwise (reflects rigel's EM assignment, which may differ from the aligner's primary FLAG); a multimapper with an alignment in a gene that is given to gDNA names no placement, so all its records are `0` |
+| `ZC` | string | Input-ambiguity class: `unambig`, `ambig_same_strand`, `ambig_opp_strand`, `multimapper`, or `.` for a fragment the EM never scored; `unused_alignment` on a placed read pair's record that is in none of its usable alignments (one the pair rule rejected, one that pairs with nothing, a supplementary record), with the fragment's other tags; for a read pair withheld with no usable alignment (`ZF` 0), `off_index` when one of its alignments lies on a reference the index does not hold, else `chimeric` when one of its alignments has a mate aligned in pieces, else `unannotated_splice` when no one annotated transcript explains the splicing of one of its alignments, else `unpaired` |
+| `ZH` | int | `1` on two records of a read pair, one of each mate, at the placement it is assigned to, and `0` on its others, so the records with `ZH` 1 hold each resolved read pair (`ZF` bit 0) once. Where the assigned transcript, or gDNA, explains several of its alignments, the placement is the likeliest (of equal ones in a gene the first by genomic position, outside genes the first in the file). A read pair with no alignment in a gene is not scored, and is marked at its first usable alignment in the file. The placement may differ from the aligner's primary FLAG |
 | `ZN` | int | Number of competing candidate components |
-| `ZS` | string | The splice type of the record's own placement: `spliced_annot`, `spliced_implicit` or `unspliced`; `unknown` on a record that is no usable alignment |
+| `ZS` | string | The splice type of the record's own placement: `spliced_annot`, `spliced_implicit` or `unspliced`; `unknown` on a record that is no usable alignment or whose read pair was dropped by `--no-include-multimap` |
 | `ZL` | int | Locus ID (`-1` if no locus) |
 
 #### ZF assignment flags
 
-`ZF` is an 8-bit bitfield describing the fate of the fragment in the pipeline. Bits 1, 2 and 4 say which
-kind of candidate won, named for the category the tables report it under:
+`ZF` is an 8-bit bitfield describing the fate of the fragment in the pipeline. Bits 1, 2 and 4 give the
+kind of candidate the fragment was assigned to, named for the category the tables report it under:
 
 | Bit | Mask | Flag | Meaning |
 |-----|------|------|---------|
@@ -1057,7 +1131,8 @@ Canonical `ZF` values (the only ones produced):
 Pysam usage:
 
 ```python
-zf = read.get_tag("ZF")
+# a filtered record (QC failed, unmapped, a skipped duplicate) carries no tag
+zf = read.get_tag("ZF") if read.has_tag("ZF") else 0
 is_resolved   = (zf & 0x01) != 0
 is_annotated  = (zf & 0x02) != 0
 is_gdna       = (zf & 0x04) != 0
@@ -1070,32 +1145,31 @@ is_mm_dropped = (zf & 0x80) != 0
 
 ## Calibration
 
-Calibration is the middle stage of `rigel quant`: it runs once, in-process, between the BAM
-scan and the per-locus EM, on the fragment tallies the scanner deposits during its single pass
-(no extra read of the BAM). Rigel's model has three fragment origins — spliced RNA, unspliced
-RNA (nascent RNA among it), and genomic DNA contamination, which is unspliced,
-unstranded and genome-wide (and enriched on probed exons under hybrid capture). A spliced
-fragment is certified RNA; calibration's job is to split each genomic region's *unspliced* mass
-into sense RNA, antisense RNA and gDNA, using the strand tilt of the counts, what neighbouring
-regions and junctions say, and a library-wide prior on gDNA density fitted from the data. The
-theory is in `docs/EQUATIONS.md` and the design in `docs/DESIGN.md`.
+Calibration is the middle stage of `rigel quant`: it runs once, in-process, between the BAM scan and the per-locus EM, on
+the fragment tallies the scanner deposits during its single pass (no extra read of the BAM). Rigel distinguishes RNA of
+either strand, spliced or not, from genomic DNA contamination, which is unspliced, unstranded and genome-wide (and
+enriched on probed exons under hybrid capture). A spliced fragment is certified RNA; calibration's job is to split each
+genomic region's *unspliced* mass into sense RNA, antisense RNA and gDNA, using the balance of the counts between the
+strands, the evidence of neighbouring regions and junctions, and a library-wide prior on gDNA density fitted from the
+data. The theory is in `docs/EQUATIONS.md` and the design in `docs/DESIGN.md`.
 
 ### What calibration produces
 
 - **Library scalars**, in `summary.json` → `calibration`: `gdna_density_global`, `fraction_rna_sense` (the sense fraction
-  used by the solver, 0.5 when the strand channel is off), the physical intergenic gDNA density `gdna_bulk_density` (used
-  as the intergenic background rate for multimappers), whether capture was read (`gdna_capture_weight`), the saturated
-  enrichment over the uncaptured background `gdna_capture_saturation`, and the cap on a splice junction's capture,
-  `junction_capture_cap`. The junction fit behind κ, and how far one junction's strand rate scatters about it, are in
-  `strand_model`.
+  used by the solver, 0.5 in a library that is unstranded or whose strands are too weak to be read), the physical
+  intergenic gDNA density `gdna_bulk_density` (used as the intergenic background rate for multimappers), how far gDNA's
+  capture readings are applied (`gdna_capture_weight`), its saturated enrichment over the uncaptured background
+  `gdna_capture_saturation`, whether the library was captured and how its RNA was (`capture_response`), and the cap on a
+  splice junction's capture, `junction_capture_cap`. The junction fit behind κ, and how far one junction's strand rate
+  scatters about it, are in `strand_model`.
 - **A per-locus Dirichlet prior** — `count_gdna_prior` and `count_rna_prior` in `loci.feather`
   — which sets the gDNA-vs-RNA split each locus's EM starts from, plus the gDNA component's
   effective length. RNA is distributed among transcripts by the EM, not by calibration.
 - **A genome-browser track** of the solved gDNA density, `calibration_track.feather` /
   `.bedgraph`.
 
-The per-locus priors are priors: a decisive per-locus likelihood overrides them, so a locus that
-disagrees with calibration generally wins.
+The per-locus priors are priors: a decisive per-locus likelihood overrides them, so where a locus's
+own evidence contradicts calibration, that evidence generally prevails.
 
 ### The two knobs
 
@@ -1107,45 +1181,60 @@ Advanced; the defaults suit standard libraries.
 - `--intron-departure-prior E` (default `0.01`) — the intron abundance model's departure prior. Calibration reads every
   intron's unspliced count against the gDNA law of the library's own intergenic regions, and an intron's excess over that
   background is RNA. `E` is the probability that a region is not at the background (a probe's reach, a copy-number change,
-  a mappability gap). It caps how far the background can argue against an intron's own strand evidence, so a decisive
-  strand reading wins. How much of the intergenic sequence is transcribed is learned from the library, not set here. The
+  a mappability gap). It caps the weight of the background against an intron's own strand evidence, so decisive strand
+  evidence prevails. How much of the intergenic sequence is transcribed is estimated from the library, not set here. The
   same probability is used twice more. The capture reading takes it as the chance that an intron away from every exon is
-  captured, since a panel's exons say nothing of its introns. And the warning on unstranded captured libraries needs gene
-  edges that leave the background more often than `E` allows. Raising it makes that warning rarer.
+  captured, since a panel's exons carry no information on its introns. And the boundaries of the exons are evidence for
+  capture only as far as they leave the background more often than `E` allows, with strands and without. As far as a
+  library does not keep its strands, that also decides how far exons may hold more gDNA than the rest of the genome. As a
+  rule raising `E` makes a captured library harder to recognise. Where the evidence for capture is balanced it can move
+  the chance either way: a real mixture of which 20 % was captured goes from a chance of 0.12 to 0.33 at 0.005 and to 0.53
+  at 0.02.
 
   A stranded library measures its introns' own value from their strands, with `E` as the prior's centre, so there `E`
-  hardly moves an answer. The log reports the value, with the evidence for it over `E` in nats. A value near 1 says the
-  background misreads the library's introns, and their strands decide instead. A sparse library reads high this way: where
-  most introns hold less than one fragment of the background's gDNA, the background takes each fragment for RNA, and the
-  strands say it is gDNA. An unstranded library uses `E` itself.
+  hardly moves a result. The log reports the value, and how strongly the data prefer it to `E` (in nats, the natural
+  logarithm of the odds). A value near 1 means that the background describes the library's introns poorly, and that
+  their gDNA is read from their strands instead. A shallow library gives a high value for this reason: where the
+  background predicts less than one gDNA fragment for most introns, it attributes each fragment there to RNA, and the
+  strands show that it is gDNA. An unstranded library uses `E` itself.
 
   The background does not depend on `E`. Its rate, its spread and the share of intergenic regions that RNA reached are
   fitted together. RNA in intergenic regions (run-through past genes, enhancer RNA, nascent-RNA protocols such as GRO-seq,
   PRO-seq and TT-seq) raises the rate little while most regions are clean, and much once it reaches most of them. In 1,000
   simulated regions whose gDNA is unevenly spread, RNA of 2.5 times the median gDNA count makes the rate 1.6 times the
   true one where it reaches half of the regions and 2.1 times where it reaches seven in ten, and there at ten times the
-  count 4.5 times (0.8.3: 1.9, 2.5 and 6.9). No setting repairs that. The log reports the fitted background beside the
+  count 4.5 times (0.8.3: 1.9, 2.5 and 6.9). No setting corrects that. The log reports the fitted background beside the
   naive pooled rate and the number of regions at the background: a fitted rate far below the pooled one, or few regions at
-  the background, says the intergenic regions carry RNA.
+  the background, indicates that the intergenic regions carry RNA.
 
-`CalibrationConfig.sweep_logodds_step` sets the spacing of the log-odds grid for transferring evidence
-and estimating the probability of no RNA. A concentrated posterior can fall between grid points, so
-Rigel refines its median and uncertainty on a smaller interval. A sharp incoming message can still
+`CalibrationConfig.sweep_logodds_step` sets the spacing of the log-odds grid on which neighbouring
+regions pass evidence to one another. A region's own posterior is read between the grid's points wherever
+the grid would misread it, so its result hardly depends on the spacing. A sharp incoming message can still
 be underresolved on the original grid. See [§9 of the equations](EQUATIONS.md#9-priors-on-a-grid).
-The step is a Python setting. `--sweep-block-slots` controls the memory budget without changing the result.
+The step is a Python setting. `--sweep-block-slots` changes the memory a sweep takes, down to what its longest piece
+needs, and never the result.
 
 Every fixed number the code reads — the numerical methods' settings, the QC thresholds and the resource
 budgets — is in `rigel.config.CONSTANTS`, by component, each documented with why it has its value. They are
 not user-configurable.
 
-### When to suspect calibration is misfiring
+### When to suspect that calibration is wrong
 
 - A high `fraction_gdna` in `summary.json` → `quantification` on a presumed-clean library, or an implausible
-  `gdna_density_global`, has two usual causes. RNA of genes the annotation lacks is booked as gDNA: look at `unannotated`.
-  Or the strand signal is weak (near-unstranded data), so the solve is leaning on the prior: inspect
+  `gdna_density_global`, has two usual causes. RNA of genes the annotation lacks is counted as gDNA: look at
+  `unannotated`. Or the strand signal is weak (near-unstranded data), so the result rests mainly on the prior: inspect
   `strand_model.strand_specificity`.
 - Heavy nascent RNA in `nascent_quant.feather` for a short-fragment library is usually
   an identifiability limit within that locus rather than a calibration error.
+- You captured the library, and `calibration.capture_response.chance` is well below 1, as with a panel of a few genes, one
+  that covers its genes evenly, or next to no gDNA. Then little of the correction was applied, and the isoforms are about
+  as wrong as without one. Where only a part of the RNA was captured the correction can be too strong. See [Known
+  limitations](#known-limitations).
+- `unstranded_capture_warning` is `true`, or you captured a library that keeps no strands: the split between gDNA and RNA
+  can be far off in either direction. A captured library of a genome with few introns, such as yeast, is not warned about
+  and is no better.
+- `strand_model.n_training_fragments` is small, as in nearly pure DNA or a very small library: whether the library keeps
+  strands is then not known, nor is its share of DNA.
 
 ---
 
@@ -1188,6 +1277,7 @@ rule rigel_quant:
     output:
         quant   = "results/{sample}/quant.feather",
         summary = "results/{sample}/summary.json",
+        config  = "results/{sample}/config.yaml",
     params: outdir = "results/{sample}", config = config.get("rigel_config", ""),
     log:    "logs/rigel_{sample}.log",
     threads: 8
@@ -1231,7 +1321,7 @@ contradict each other even when one record is primary. Each usable alignment sti
 If no tag gives the fragment a strand, `auto` uses the transcripts that contain **all** its observed junctions.
 They must agree on a definite strand. This check precedes exon filtering and does not use the alignment
 orientation. An ambiguous annotation supplies no strand observation. As for tagged reads, a qualified
-fragment contributes once, at its leftmost junction. Tag counts in the log and in
+fragment contributes once, at the first of its junctions in the direction of transcription. Tag counts in the log and in
 `summary.json` (`alignment_stats.sj_strand_tag`) still describe the original records.
 
 An explicit tag or ordered list (e.g. `--sj-strand-tag XS ts`) uses the first usable requested tag on each record
@@ -1273,6 +1363,8 @@ same deposits exactly at any thread count, and the solver orders its inputs befo
 with `compare_repeats.py` as described in [TESTING.md](TESTING.md#repeatability-on-a-fixed-library).
 Timings and file paths can differ. Reordering indistinguishable reads can change the
 assignment of an individual read even when every count table agrees.
+A build for another processor can round the last digit of some mathematical functions differently.
+That can move fragments between near-identical isoforms, and hardly between genes.
 
 ### Inspect read assignments
 
@@ -1304,12 +1396,16 @@ rigel quant --bam sample.bam --index index/ -o results/ --emit-locus-stats  # ->
 - **Preserve completed runs.** Choose a fresh run directory and, when requested, a new annotated BAM
   for each version. Keep the original BAM and seed. For comparisons across versions record the actual
   thread count, assignment mode, solver and iteration budget. See [TESTING.md](TESTING.md) for checks.
-- **Ribosomal RNA genes are required.** `rigel index` refuses an annotation without them. Run `rigel rrna` on yours first,
-  or give `--allow-missing-rrna`. An index built by 0.8.3 still works, and every run on it warns that it does not say
-  whether it holds them. Rebuild it for libraries of total RNA.
-- **Index and summary.** 0.9.0 keeps index format 14 and summary schema 12. Existing format-14 indexes can be reused with
-  unchanged inputs and options. Regenerate scan caches and oracle partitions after a scanner change. Read optional fields
-  by name. A summary with no iteration-limit field predates that diagnostic.
+- **Ribosomal RNA genes are required.** `rigel index` refuses an annotation that lacks one. Run `rigel rrna` on yours
+  first, or give `--allow-missing-rrna`. An index built by 0.8.3 still works, and every run on it warns that the index
+  does not record whether it holds them. Rebuild it for libraries of total RNA.
+- **Index.** 0.9.0 keeps index format 14. Existing format-14 indexes can be reused with unchanged inputs and options.
+  Regenerate scan caches and oracle partitions after a scanner change.
+- **Summary schema `12 → 13`:** `summary.json` holds the chance that the library was captured and what shows it
+  (`calibration.capture_response`), and `rigel report` shows the chance. `gdna_capture_weight` is now that chance. In an
+  uncaptured library it is close to 0 and seldom exactly 0, so change a script that takes any value above 0 for capture.
+  Keep a 0.8.3 environment to render reports of 0.8.3's runs. A rerun into a directory that 0.8.3 wrote is refused until
+  its `config.yaml` is moved aside. A fresh directory is better.
 - **Numerical compatibility.** Estimates move. The scanner accumulates fractional weights exactly and
   revises splice handling. The solver sorts units within each locus and converges where 0.8.3 stopped at
   the iteration budget, so splits between weakly identified isoforms change most. Compare both transcripts and genes.
@@ -1337,18 +1433,20 @@ rigel quant --bam sample.bam --index index/ -o results/ --emit-locus-stats  # ->
   exits immediately with an error. If another job creates a new `quant` destination during index loading, the
   run also stops. A later rerun into a completed directory still replaces its results.
 - **Shared indices.** From 0.9.0 the index also uses `.rigel.lock`. Multiple jobs can load it together.
-  Give readers access to the lock file. Finish any build before starting jobs with older Rigel versions.
+  A reader who may not read the lock file is refused, since it could not tell whether the index is being rebuilt:
+  `chmod a+r index/.rigel.lock` opens it. The file is hidden, so `chmod a+r index/*` passes over it.
+  Finish any build before starting jobs with older Rigel versions.
   A legacy directory without a lock file must stay immutable when readers cannot create the file.
 - **Interrupted writes.** On filesystems that support hard links, Rigel links each temporary product to a hidden
   `.rigel-stage-*` entry while `quant` writes it. Both names share one copy. A retry under the same writer lock can
   reclaim a verified pair left by a killed writer. For a separate annotated BAM, request the same `--annotated-bam` path
   on the retry. Unpaired files, older temporary files and files left outside the linked write interval need manual review.
   Keep the lock and both links intact. Avoid deleting by wildcard.
-- **Safe retries.** Rigel verifies the generated header and exact bytes of `config.yaml` against the schema-12
+- **Safe retries.** Rigel verifies the generated header and exact bytes of `config.yaml` against the schema-13
   `summary.json` up front before loading the index. If an interruption left no marker, the private
   `.rigel-pending-modes.json` journal can supply the expected digest. The journal also preserves restrictive POSIX
   modes. A cleanup warning after summary publication leaves the completed tables usable. Use a fresh output directory
-  when rerunning a `0.8.2` / schema-11 job, or move any unverified `config.yaml` aside.
+  when rerunning a job of `0.8.3` or before, or move any unverified `config.yaml` aside.
 - **Replay to a different output directory.** If the saved run wrote an annotated BAM, pass a new
   `--annotated-bam` path explicitly. Use a distinct path per run. Rigel checks for collisions with known run
   products and spill directories. Separate runs cannot coordinate arbitrary files outside their directories.
@@ -1360,7 +1458,7 @@ rigel quant --bam sample.bam --index index/ -o results/ --emit-locus-stats  # ->
 
 ## Known limitations
 
-Rigel 0.9.0 ships with the accuracy summary and limitations below. Unless an entry says otherwise, each number was
+Rigel 0.9.0 ships with the accuracy summary and limitations below. Unless stated otherwise, each number was
 measured on simulated libraries with known truth. Where two versions are compared, both read the same alignments, with the
 same number of threads (eight, or four or one for the small libraries) and fractional assignment (`rigel quant
 --assignment-mode fractional`). 0.9.0 gives the same numbers at any number of threads. An entry that gives no 0.9.0 number
@@ -1371,16 +1469,16 @@ was measured on 0.8.3 or earlier. The libraries cover:
 - aligned both by the simulator and by STAR at the recommended settings ([Input requirements](#input-requirements)).
 
 They hold two chromosomes, 21 and 22, so 10 million fragments there are as deep as about 350 million over a whole genome.
-What changes at ordinary depth is under *A thin captured library shows only part of its capture*, below.
+What changes at ordinary depth is under *A shallow captured library shows only part of its capture*, below.
 
-The numbers show the size of an effect on those libraries, not a promise about yours. The simulated libraries draw about a
-fifth of their RNA from nascent RNA, against about 4 % in a typical library, so an error that moves nascent RNA is larger
-there than in most real data. Most limitations link to a GitHub issue, where the measurements are recorded and the work
-continues.
+The numbers give the size of an effect on those libraries, and do not predict it for yours. The simulated libraries
+without capture draw about a fifth of their RNA from nascent RNA, against about 4 % in a typical library, so an error that
+moves nascent RNA is larger there than in most real data. In the captured ones it is 2 %, because probes lie on exons.
+Most limitations link to a GitHub issue, where the measurements are recorded and the work continues.
 
 Where an entry counts fragments, a pool's error is its estimate minus its truth (signed), for each of the three pools
 (gDNA, nascent RNA, annotated RNA), followed by gene absolute error (`Σ|est − truth|`) and transcript absolute error
-(`Σ|est − truth|`). Strata are always reported separately and never pooled.
+(`Σ|est − truth|`). Libraries with and without strands, captured or not, are not summed together.
 
 ### Summary against 0.8.3
 
@@ -1389,66 +1487,92 @@ is the absolute error in fragments, summed over the four gDNA levels, 0.8.3 → 
 
 | Stratum | gene, STAR's alignments | transcript, STAR's | gene, the simulator's | transcript, the simulator's |
 |---|---:|---:|---:|---:|
-| Unstranded, no capture | 96,728 → 101,987 | 533,059 → 482,384 | 53,249 → 51,951 | 401,733 → 406,503 |
-| Stranded, no capture | 73,531 → 75,214 | 502,415 → 432,157 | 40,059 → 41,442 | 378,903 → 369,503 |
-| Stranded, captured | 443,410 → 409,289 | 1,766,784 → 1,624,254 | 326,955 → 304,869 | 1,544,414 → 1,437,728 |
-| Unstranded, captured (unsupported) | 1,050,066 → 850,842 | 2,852,773 → 2,152,191 | 849,412 → 701,435 | 2,525,405 → 1,972,861 |
+| Unstranded, no capture | 96,728 → 100,642 | 533,059 → 478,722 | 53,249 → 52,331 | 401,733 → 408,323 |
+| Stranded, no capture | 73,531 → 75,402 | 502,415 → 432,156 | 40,059 → 41,171 | 378,903 → 366,426 |
+| Stranded, captured | 443,410 → 403,048 | 1,766,784 → 1,546,154 | 326,955 → 313,231 | 1,544,414 → 1,406,514 |
+| Unstranded, captured (unsupported) | 1,050,066 → 804,532 | 2,852,773 → 2,041,529 | 849,412 → 703,605 | 2,525,405 → 1,914,010 |
 
 What got worse, and why:
-- **gene error without capture, aligned with STAR, at 0 and 5 % gDNA** (110,891 → 118,736 fragments over the four
-  libraries). The EM now converges where 0.8.3 stopped at its budget, which helps transcripts and moves reads between
-  genes that share sequence;
-- **isoforms of a captured library at 0.1 % gDNA**, where 0.8.3 read no capture (see *Captured libraries*, below);
-- **genes on an amplified segment of a captured library**, in the SEQC2 mixtures below;
-- **isoforms on some probe designs.** Transcript error rises on 15 of the 50 captured libraries summed below, above all
-  with sparse probes at 5 % gDNA (205,923 → 249,691), probes across junctions at 50 % (93,643 → 124,110) and one probe a
-  gene at 50 % (711,202 → 761,244);
-- **genes in captured libraries without strands at 1 % gDNA**, which stay unsupported: over six probe designs of 10
-  million fragments gene error goes 3,113,569 → 3,395,787, four of the six are worse, and isoform error falls, 20,353,997
-  → 16,162,459;
+- **gene error without capture, aligned with STAR, at 0 and 5 % gDNA** (62,882 → 69,956 fragments over the two libraries
+  without strands, 48,009 → 49,219 over the two with). The EM now converges where 0.8.3 stopped at its budget, which helps
+  transcripts and moves reads between genes that share sequence;
+- **isoforms of uncaptured libraries without strands on the simulator's own alignments** (401,733 → 408,323 over the four
+  levels of gDNA, worse at 0, 5 and 50 %), and the genes of those with strands there (60,788 → 62,124);
+- **gDNA among the loci of real uncaptured RNA with strands**: in 8 mixtures of K562 RNA with its DNA 442,542 → 442,441
+  fragments of gDNA are misplaced (without strands 368,568 → 391,728);
+- **genes on an amplified segment of a captured library with strands**, in the SEQC2 mixtures below;
+- **isoforms and genes on some probe designs.** Transcript error rises on 15 of the 50 captured libraries summed below,
+  most of all with one probe a gene at 1 % gDNA (2,569,252 → 2,905,002), one probe a gene of very different strength at
+  50 % gDNA (988,647 → 1,180,669), one probe a gene at 50 % gDNA (711,202 → 887,189), probes across junctions at 5 % gDNA
+  (267,224 → 417,886). Gene error rises on 17, most of all with uneven gDNA, its level drawn anew for every 1,500 bases,
+  at 25 % gDNA (29,966 → 93,488), one probe a gene at 1 % gDNA (420,358 → 439,131), uneven gDNA, its level drawn anew for
+  every 1,500 bases, at 5 % gDNA (11,537 → 28,180);
+- **genes of simulated captured libraries with strands and 98 and 99 % gDNA** (24,005 → 25,444, 17,066 → 18,732 fragments
+  a library);
 - **isoforms in small libraries of few genes, and agreement between repeats of near-identical isoforms** (see
-  *Near-identical transcripts*, below). In captured stranded libraries of 50 genes, 200,000 fragments each, isoform error
-  goes from 21,887 to 30,823 fragments a library, while gene error falls from 2,446 to 1,813. Most of it comes from the
-  EM: with no gDNA, where neither version reads capture, it goes from 23,279 to 30,579;
-- **libraries read against an annotation without any intron**, where nothing shows a library's strands (gene error
-  1,149,628 → 2,364,985 over ten captured yeast libraries, 427,572 → 501,174 over ten uncaptured ones).
+  *Near-identical transcripts*, below). In captured stranded libraries of 50 genes, 200,000 fragments each, isoform
+  error goes from 21,887 to 24,259 fragments a library, while gene error falls from 2,446 to 2,148.
+  It comes from the EM: with no gDNA, where neither version reads capture, it goes from 23,279 to 30,671;
+- **genes of some small captured panels, and of some that cover their genes evenly**, whose capture is applied in part or
+  not at all (see *Small panels*, below);
+- **captured DNA with a handful of RNA fragments.** 0.8.3 took two to five spliced reads that agree for perfect strands,
+  which happened to be right, and 0.9.0 leaves the strands open. In a library with one probe a gene and 10 RNA fragments
+  among 10 million gene error goes 696 → 250,857. With no RNA at all 0.9.0 is better (below);
+- **captured libraries of a compact genome**, because few or no introns can show the capture: read against an annotation
+  without an intron (gene error 572,357 → 2,666,457 over five yeast libraries with strands, 577,271 → 2,665,909 over five
+  without) and with the introns annotated (93,224 → 131,645 and 1,045,515 → 2,516,300). Uncaptured ones got better
+  (213,996 → 140,360 and 213,576 → 140,800 without an intron, 82,150 → 68,447 and 247,947 → 141,876 with).
 
 Row by row, with the gDNA pool, STAR's half of the table is in `docs/ROADMAP.md`. Over other sets of simulated libraries
 the errors sum to:
 
-| libraries | how many | gene error, 0.8.3 → 0.9.0 | transcript error, 0.8.3 → 0.9.0 |
-|---|---:|---:|---:|
-| Captured, ten million fragments, ten probe designs, 0 to 50 % gDNA | 50 | 7,387,312 → 6,179,409 | 73,712,136 → 66,482,486 |
-| Small, 0.2 to 10 million fragments, panels of five genes and more and none, much RNA of the other strand | 753 | 43,973,248 → 29,251,415 | 369,094,896 → 232,579,077 |
-| 50 to 100 % gDNA, captured and not, stranded and not | 59 | 10,626,855 → 5,090,844 | 15,028,712 → 8,839,644 |
-| Strands kept in 55 to 90 % of fragments | 32 | 3,419,988 → 2,793,028 | 15,552,243 → 10,895,580 |
-| No capture, no gDNA or 0.1 % at most, 0.3 to 20 million fragments | 64 | 1,442,168 → 1,110,298 | 10,347,898 → 6,233,865 |
-| Small, without strands, captured and not | 80 | 8,319,766 → 6,771,466 | 35,308,666 → 33,052,763 |
-| Yeast, captured and not, 0 to 95 % gDNA | 20 | 1,468,836 → 673,022 | 1,468,836 → 673,022 |
+| stratum | libraries | how many | gene error, 0.8.3 → 0.9.0 | transcript error, 0.8.3 → 0.9.0 |
+|---|---|---:|---:|---:|
+| With strands, not captured | small, 0.2 to 10 million fragments | 38 | 588,403 → 327,583 | 5,181,189 → 2,169,185 |
+|  | ten million fragments, 50 to 100 % gDNA | 8 | 65,461 → 67,765 | 351,739 → 341,892 |
+|  | strands kept in 90 % of the fragments | 4 | 76,523 → 78,402 | 508,469 → 437,289 |
+|  | 0.3 to 20 million fragments, no gDNA or 0.1 % at most | 38 | 864,718 → 472,962 | 7,894,893 → 3,689,402 |
+|  | yeast, 0 to 95 % gDNA | 5 | 82,150 → 68,447 | 82,150 → 68,447 |
+| Without strands, not captured | small, 0.2 to 10 million fragments | 14 | 100,457 → 96,977 | 853,808 → 816,613 |
+|  | ten million fragments, 50 to 100 % gDNA | 7 | 102,757 → 88,323 | 409,512 → 387,135 |
+|  | strands kept in 55 to 75 % of the fragments | 12 | 251,585 → 248,938 | 1,565,344 → 1,334,275 |
+|  | 0.3 to 20 million fragments, no gDNA or 0.1 % at most | 26 | 577,450 → 413,506 | 2,453,005 → 2,282,976 |
+|  | small, made without strands | 20 | 624,250 → 170,815 | 2,156,083 → 1,206,715 |
+|  | yeast, 0 to 95 % gDNA | 5 | 247,947 → 141,876 | 247,947 → 141,876 |
+| With strands, captured | 13 probe designs, 0 to 50 % gDNA, 40 of ten million fragments and ten of 1.17 million | 50 | 7,387,312 → 6,491,194 | 73,712,136 → 68,988,280 |
+|  | small, 0.2 to 10 million fragments, panels of five genes to all | 646 | 37,420,079 → 27,165,259 | 337,149,450 → 223,216,110 |
+|  | ten million fragments, 50 to 100 % gDNA | 25 | 740,317 → 945,145 | 2,118,113 → 2,284,633 |
+|  | strands kept in 90 % of the fragments | 4 | 573,991 → 512,578 | 2,657,844 → 2,076,835 |
+|  | yeast, 0 to 95 % gDNA | 5 | 93,224 → 131,645 | 93,224 → 131,645 |
+| Without strands, captured (unsupported) | small, 0.2 to 10 million fragments, panels of five genes to all | 55 | 5,864,310 → 4,420,791 | 25,910,449 → 23,042,473 |
+|  | ten million fragments, 50 to 100 % gDNA | 19 | 9,718,321 → 6,411,623 | 12,149,347 → 8,297,297 |
+|  | strands kept in 55 to 75 % of the fragments | 12 | 2,517,889 → 1,994,178 | 10,820,586 → 6,851,449 |
+|  | small, made without strands | 60 | 7,695,516 → 5,972,531 | 33,152,583 → 26,958,180 |
+|  | yeast, 0 to 95 % gDNA | 5 | 1,045,515 → 2,516,300 | 1,045,515 → 2,516,300 |
 
 **Libraries that are nearly all genomic DNA.** Ten million simulated fragments, absolute error in fragments, the mean of
 the libraries in each row, 0.8.3 → 0.9.0:
 
 | Stratum | gDNA | libraries | RNA fragments in each | gDNA error | gene error | transcript error |
 |---|---|---:|---:|---:|---:|---:|
-| Unstranded, no capture | 90 % | 1 | 1,000,000 | 70,559 → 66,398 | 17,808 → 14,035 | 57,604 → 52,714 |
-| Unstranded, no capture | 95 % | 1 | 500,000 | 63,228 → 56,373 | 17,024 → 11,760 | 42,960 → 37,461 |
-| Unstranded, no capture | 98 % | 2 | 200,000 | 86,808 → 84,365 | 11,149 → 9,746 | 29,008 → 27,765 |
-| Unstranded, no capture | 99 % | 1 | 100,000 | 11,488 → 12,250 | 7,840 → 7,792 | 21,052 → 20,761 |
-| Stranded, no capture | 90 % | 1 | 1,000,000 | 42,423 → 44,097 | 8,694 → 8,669 | 42,038 → 41,962 |
-| Stranded, no capture | 95 % | 1 | 500,000 | 45,460 → 45,414 | 7,831 → 7,636 | 34,731 → 34,582 |
-| Stranded, no capture | 98 % | 2 | 200,000 | 85,664 → 85,747 | 6,815 → 6,793 | 24,543 → 24,666 |
-| Stranded, no capture | 99 % | 1 | 100,000 | 13,922 → 13,055 | 6,006 → 5,870 | 17,944 → 17,720 |
-| Stranded, no capture | 100 % | 1 | 10 | 665 → 1,579 | 32 → 96 | 32 → 96 |
-| Stranded, captured | 90 % | 5 | 1,000,000 | 8,286 → 6,204 | 47,722 → 40,905 | 153,506 → 147,084 |
-| Stranded, captured | 95 % | 5 | 500,000 | 8,550 → 4,549 | 36,934 → 35,991 | 95,590 → 93,821 |
-| Stranded, captured | 98 % | 2 | 200,000 | 28,023 → 20,973 | 24,005 → 24,999 | 41,029 → 41,213 |
-| Stranded, captured | 99 % | 5 | 100,000 | 14,051 → 5,222 | 17,066 → 18,054 | 33,942 → 34,258 |
-| Stranded, captured | 100 % | 3 | 10 | 3,108 → 463 | 1,036 → 108 | 1,042 → 112 |
-| Unstranded, captured (unsupported) | 90 % | 5 | 1,000,000 | 1,804,637 → 556,193 | 631,728 → 316,851 | 846,628 → 465,267 |
-| Unstranded, captured (unsupported) | 95 % | 5 | 500,000 | 1,917,853 → 536,967 | 597,816 → 250,162 | 717,493 → 328,521 |
-| Unstranded, captured (unsupported) | 98 % | 2 | 200,000 | 1,101,123 → 305,382 | 169,298 → 103,337 | 198,605 → 130,501 |
-| Unstranded, captured (unsupported) | 99 % | 5 | 100,000 | 1,966,335 → 433,255 | 530,693 → 152,127 | 559,466 → 170,927 |
+| Unstranded, no capture | 90 % | 1 | 1,000,000 | 70,559 → 59,988 | 17,808 → 13,481 | 57,604 → 53,075 |
+| Unstranded, no capture | 95 % | 1 | 500,000 | 63,228 → 50,499 | 17,024 → 11,668 | 42,960 → 37,315 |
+| Unstranded, no capture | 98 % | 2 | 200,000 | 86,808 → 84,541 | 11,149 → 9,850 | 29,008 → 27,767 |
+| Unstranded, no capture | 99 % | 1 | 100,000 | 11,488 → 6,443 | 7,840 → 8,040 | 21,052 → 21,093 |
+| Stranded, no capture | 90 % | 1 | 1,000,000 | 42,423 → 42,950 | 8,694 → 8,668 | 42,038 → 41,961 |
+| Stranded, no capture | 95 % | 1 | 500,000 | 45,460 → 44,494 | 7,831 → 7,676 | 34,731 → 34,560 |
+| Stranded, no capture | 98 % | 2 | 200,000 | 85,664 → 85,176 | 6,815 → 6,751 | 24,543 → 24,679 |
+| Stranded, no capture | 99 % | 1 | 100,000 | 13,922 → 12,761 | 6,006 → 5,841 | 17,944 → 17,694 |
+| Stranded, no capture | 100 % | 1 | 10 | 665 → 8,153 | 32 → 1,931 | 32 → 1,931 |
+| Stranded, captured | 90 % | 5 | 1,000,000 | 8,286 → 9,149 | 47,722 → 41,190 | 153,506 → 151,982 |
+| Stranded, captured | 95 % | 5 | 500,000 | 8,550 → 5,808 | 36,934 → 36,621 | 95,590 → 96,570 |
+| Stranded, captured | 98 % | 2 | 200,000 | 28,023 → 18,030 | 24,005 → 25,444 | 41,029 → 40,777 |
+| Stranded, captured | 99 % | 5 | 100,000 | 14,051 → 5,465 | 17,066 → 18,732 | 33,942 → 34,580 |
+| Stranded, captured | 100 % | 3 | 10 | 3,108 → 124,114 | 1,036 → 84,743 | 1,042 → 84,747 |
+| Unstranded, captured (unsupported) | 90 % | 5 | 1,000,000 | 1,804,637 → 879,790 | 631,728 → 420,432 | 846,628 → 586,930 |
+| Unstranded, captured (unsupported) | 95 % | 5 | 500,000 | 1,917,853 → 678,498 | 597,816 → 251,194 | 717,493 → 327,860 |
+| Unstranded, captured (unsupported) | 98 % | 2 | 200,000 | 1,101,123 → 242,912 | 169,298 → 83,832 | 198,605 → 110,527 |
+| Unstranded, captured (unsupported) | 99 % | 5 | 100,000 | 1,966,335 → 1,192,914 | 530,693 → 490,884 | 559,466 → 512,115 |
 
 The same on public data. The SEQC2 onco-panel study (*Scientific Data* 2024, 11:892) captured the DNA and the RNA of one
 pool of ten cell lines with the same panel. Two such pairs were mixed read pair by read pair, on four chromosomes, so the
@@ -1456,61 +1580,86 @@ source of each is known. A gene's error is its count in the mixture less its cou
 
 | SEQC2 mixtures | DNA | mixtures | RNA read pairs in each | gDNA error | gene error | of it on the amplified segment | transcript error |
 |---|---|---:|---:|---:|---:|---:|---:|
-| Stranded | 50 % | 2 | 5,733,814 | 536,806 → 525,990 | 317,845 → 202,335 | 21,711 → 33,459 | 4,694,079 → 4,493,170 |
-| Stranded | 90 % | 2 | 674,156 | 234,229 → 166,469 | 44,070 → 45,777 | 4,139 → 5,450 | 416,218 → 431,875 |
-| Stranded | 95 % | 2 | 319,160 | 204,243 → 135,991 | 27,496 → 28,385 | 2,084 → 3,562 | 205,695 → 206,746 |
-| Stranded | 98 % | 2 | 123,836 | 194,234 → 123,248 | 16,506 → 18,911 | 1,405 → 2,922 | 94,100 → 95,656 |
-| Stranded | 99 % | 2 | 61,227 | 186,431 → 112,293 | 12,356 → 13,924 | 946 → 2,165 | 54,883 → 53,960 |
-| Without strands | 50 % | 1 | 5,726,884 | 3,714,564 → 2,597,103 | 1,220,594 → 520,617 | 186,151 → 82,176 | 3,371,144 → 4,637,741 |
-| Without strands | 90 % | 1 | 637,901 | 3,772,425 → 2,372,171 | 1,156,131 → 285,285 | 179,300 → 52,951 | 1,572,188 → 820,389 |
-| Without strands | 95 % | 1 | 302,066 | 3,786,495 → 2,220,757 | 1,131,410 → 265,433 | 178,362 → 50,485 | 1,359,419 → 530,030 |
-| Without strands | 98 % | 1 | 117,443 | 3,798,615 → 1,986,252 | 1,112,553 → 211,907 | 178,199 → 48,501 | 1,216,502 → 318,733 |
-| Without strands | 99 % | 1 | 58,014 | 3,797,985 → 1,793,595 | 1,100,486 → 177,842 | 177,915 → 43,226 | 1,155,606 → 232,852 |
-| No RNA added | 100 % | 2 | 0 | 4,143,133 → 1,464,779 | 1,041,871 → 87,510 | 178,747 → 26,798 | 1,041,871 → 87,510 |
+| Stranded | 50 % | 2 | 5,733,814 | 536,806 → 8,006 | 317,845 → 176,007 | 21,711 → 32,395 | 4,694,079 → 4,385,974 |
+| Stranded | 90 % | 2 | 674,156 | 234,229 → 1,775 | 44,070 → 40,931 | 4,139 → 4,540 | 416,218 → 396,919 |
+| Stranded | 95 % | 2 | 319,160 | 204,243 → 16,833 | 27,496 → 25,192 | 2,084 → 2,808 | 205,695 → 184,900 |
+| Stranded | 98 % | 2 | 123,836 | 194,234 → 30,166 | 16,506 → 16,220 | 1,405 → 2,408 | 94,100 → 84,448 |
+| Stranded | 99 % | 2 | 61,227 | 186,431 → 35,139 | 12,356 → 11,990 | 946 → 1,804 | 54,883 → 48,837 |
+| Without strands | 50 % | 1 | 5,726,884 | 3,714,564 → 2,690,405 | 1,220,594 → 533,465 | 186,151 → 71,323 | 3,371,144 → 4,305,416 |
+| Without strands | 90 % | 1 | 637,901 | 3,772,425 → 2,539,918 | 1,156,131 → 266,307 | 179,300 → 52,584 | 1,572,188 → 772,555 |
+| Without strands | 95 % | 1 | 302,066 | 3,786,495 → 2,382,368 | 1,131,410 → 213,980 | 178,362 → 45,639 | 1,359,419 → 462,310 |
+| Without strands | 98 % | 1 | 117,443 | 3,798,615 → 2,225,769 | 1,112,553 → 173,101 | 178,199 → 41,409 | 1,216,502 → 273,563 |
+| Without strands | 99 % | 1 | 58,014 | 3,797,985 → 2,050,766 | 1,100,486 → 142,748 | 177,915 → 33,521 | 1,155,606 → 192,063 |
+| No RNA added | 100 % | 2 | 0 | 4,143,133 → 1,945,112 | 1,041,871 → 51,097 | 178,747 → 17,017 | 1,041,871 → 51,097 |
 
-With strands, 1.1 to 3.9 % of the DNA is called RNA at 90 % DNA and above, and the genes hold but for those of one segment
+With strands, 0.0 to 0.6 % of the DNA is called RNA at 90 % DNA and above, and the genes hold but for those of one segment
 of chromosome 17 (57 to 62.5 Mb) that is amplified in the DNA. Without strands a captured library is unsupported (below).
-Capture is read there too, and gene error falls to a fraction of 0.8.3's, but a third to nearly half of the DNA is still
-called RNA.
+Capture is read there too. Gene error falls (1,220,594 → 533,465 at 50 % DNA, 1,156,131 → 266,307 at 90 %), but transcript
+error rises at 50 % (3,371,144 → 4,305,416), and a third to nearly half of the DNA is still called RNA.
 
-**Captured DNA with hardly any RNA, or none**, as a control may be. Twenty RNA fragments among millions are enough to
-learn the strands from. Over 22 simulated libraries with 20 to 1,000 of them, 216 million DNA fragments in all, 4,119,841
-→ 116,728 are called RNA. With none there is nothing to learn the strands from, and more is lost: 23,361,807 → 2,540,978
-of 165 million over 29 libraries. Over 8 random parts of SEQC2's captured DNA of 172,000 to 639,000 fragments it is
-1,840,927 → 1,162,749 of 3 million, most of it called nascent RNA in introns.
+**Captured DNA with hardly any RNA, or none**, as a control may be. The strandedness of a library is learned from its
+spliced reads, and that takes some hundred RNA fragments. Over 12 simulated libraries with 100 or 1,000 of them among
+millions of DNA, 119 million in all, 355,316 → 132,188 of the DNA are called RNA. Twenty RNA fragments leave open whether
+the library keeps strands at all: over 4 such libraries made with strands 2,013,007 → 315,855 of 38 million DNA fragments
+are called RNA, and over 6 made without 1,751,518 → 1,617,599 of 59 million. With none it is 13,633,775 → 2,075,921 of 102
+million over 17 made with strands and 9,728,032 → 1,791,828 of 63 million over 12 made without. Over 8 random parts of
+SEQC2's captured DNA of 172,000 to 639,000 fragments it is 1,840,927 → 1,290,034 of 3 million, most of it called nascent
+RNA in introns.
 
 ### Every library
 
 **Rigel quantifies only the RNA the annotation holds**
 ([issue #12](https://github.com/mkiyer/rigel/issues/12)). Four things happen to RNA the annotation leaves out:
-- an unspliced fragment no annotated transcript can explain is booked as genomic DNA;
+- an unspliced fragment no annotated transcript can explain is assigned to genomic DNA;
 - so is RNA that crosses an annotated exon or intron on the other strand. Its strand shows that it is not DNA, but where
-  the annotation admits one strand Rigel asks only for gDNA or that strand's RNA;
+  the annotation has transcripts on one strand only, Rigel considers only gDNA and that strand's RNA;
 - a read pair requiring a splice that no single annotated transcript supports is withheld
   (`unannotated_splice` under `read_pairs` in `summary.json`). After 0.8.3, if the junctions are known and
   microhomology permits a valid contiguous molecule, Rigel can count that molecule even when the far mate
   lies beyond the transcript's end.
 - the transcripts that remain absorb part of the rest.
 
-With a lncRNA left out of the annotation, more than half of its RNA was booked as gDNA, and the error on the genes left in
-rose 1.4–3.0 times. An annotation that is only worn does it too. With the 3' end cut from a quarter of the genes and one
-gene in twenty missing, a simulated library of 10 million fragments without gDNA books 400,303 as gDNA, against 3,221 with
-the whole annotation. A stranded one that holds 500,004 gDNA fragments books 914,104, against 498,550. 0.8.3 does the
-same. Use the most complete annotation you can.
+With a lncRNA left out of the annotation, more than half of its RNA was assigned to gDNA, and the error on the genes
+left in rose 1.4–3.0 times. An annotation that is merely incomplete has the same effect. With the 3' end cut from a
+quarter of the genes and one gene in twenty missing, a simulated library of 10 million fragments without gDNA has
+460,214 assigned to gDNA, against 2,947 with the whole annotation. A stranded one that holds 500,004 gDNA fragments has
+923,642 assigned to gDNA, against 498,640. 0.8.3 does the same. Use the most complete annotation you can.
+
+**Without strands, RNA that the annotation lacks raises gDNA's count.** gDNA's fragment lengths are measured between
+genes. In a stranded library the strand that holds fewer fragments shows them free of RNA. In an unstranded one the RNA of
+missing genes is measured with them, and where there is little gDNA it is most of what lies there. gDNA then looks as long
+as RNA, and some RNA is counted as gDNA. In eight mixtures of uncaptured K562 RNA with up to half gDNA, without strands,
+391,728 fragments of gDNA are missing or in excess, locus by locus, where it was 368,568 in 0.8.3. RNA without any gDNA
+shows the same with strands too, because its unspliced fragments are a little shorter than its spliced ones. In the K562
+library of 81 million pairs without added gDNA 1,453,894 fragments are counted as gDNA, where it was 1,124,908.
+
+**Where there is little gDNA and no capture, more RNA is counted as gDNA than in 0.8.3.** In uncaptured public RNA (SEQC2)
+with 18 % of K562's gDNA, with strands, 292,073 of 4.0 million RNA pairs are counted as gDNA (0.8.3: 253,427) and 110,482
+of 0.9 million gDNA pairs as RNA (115,281). Locus by locus 123,866 fragments of gDNA are missing or in excess, where it
+was 87,615. 0.8.3 took gDNA for longer than it is, so that hardly any short fragment could be gDNA. That lost short gDNA
+and spared short RNA. What is counted as gDNA now and was not then is short unspliced RNA, most of it in introns. The
+genes do not lose: against the same RNA read alone they are 11,700 fragments off, where it was 15,097. With captured gDNA
+the right lengths win: in captured RNA with half captured gDNA 511,920 of 5.7 million gDNA pairs are counted as RNA, where
+it was 1,032,934, and 592,872 of 5.7 million RNA pairs as gDNA, where it was 455,622.
 
 **A nascent span's own count is not identifiable when spans overlap**
 ([issue #13](https://github.com/mkiyer/rigel/issues/13)). Spans whose ends lie within `--end-tolerance` are one span.
-Spans that overlap with ends further apart stay separate, and the EM cannot tell them apart, so it can put a family's
+Spans that overlap with ends further apart stay separate, and the EM cannot distinguish them, so it can put a family's
 nascent RNA on any one of them. Read nascent RNA per gene, or per family of overlapping spans (Overlapping spans,
 under `nascent_quant`).
 
-**Near-identical transcripts can share nearly all their evidence**
-([issue #34](https://github.com/mkiyer/rigel/issues/34)). Small changes in the evidence or the iteration budget can shift
+**Near-identical transcripts can share nearly all their evidence** ([issue
+#34](https://github.com/mkiyer/rigel/issues/34)). Small changes in the evidence or the iteration budget can shift
 substantial counts between isoforms. A split can also affect genes when the copies belong to different genes. On one
-simulated library (STAR's alignments, stranded, no gDNA, no capture) two non-coding genes whose main transcripts agree in
-all 777 bases hold 4,556 of the 26,883 fragments of gene error. In 0.8.3 they held 3,799 of 25,761, and in a build shortly
-before this one 8,251 of 33,560. No reading of such a pair is better than its sum. Compare the group total and the
-individual estimates. Extending the VBEM budget can increase error even when the fixed-point residual decreases.
+simulated library (STAR's alignments, stranded, no gDNA, no capture) two non-coding genes whose main transcripts agree
+in all 777 bases hold 4,479 of the 26,854 fragments of gene error. In 0.8.3 they held 3,800 of
+25,761. For such a pair only the sum of the two genes is reliable. Compare the group total and the individual estimates.
+Since 0.9.0 the fit runs until it converges at most loci, and that is not always better: where many transcripts of a gene
+differ by little more than their ends, it tends to give all of their fragments to a few of them. Over five simulated
+libraries of the project's test chromosome, which has such clusters of ten, transcript error is 359,556 fragments against
+261,752 in 0.8.3, and gene error 37,426 against 36,908. For the same reason two runs on nearly the same reads agree
+less about such isoforms. When 1 % of gDNA is added to one real K562 library of two million pairs, 25,871 fragments move
+between isoforms, where it was 12,558 in 0.8.3. Between genes 9,149 move, where it was 6,483.
 
 Check `iteration_limit_loci` in `summary.json`. For individual loci run with `--emit-locus-stats`.
 In `locus_stats.feather`, use `squarem_stop_reason` to distinguish `iteration_limit` from `tolerance`.
@@ -1518,12 +1667,12 @@ The last allowed iteration can still meet tolerance.
 
 **A gDNA read the aligner splices counts as RNA** ([issue #140](https://github.com/mkiyer/rigel/issues/140)). A spliced
 fragment is certified RNA. An aligner can splice a genomic-DNA read without also reporting its contiguous alignment.
-Where the read's bases beyond the junction lie within the junction's microhomology, they are also the intron's, and
-Rigel reads the read contiguous itself ([issue #117](https://github.com/mkiyer/rigel/issues/117)); past it, Rigel reads
-it as RNA. At the recommended STAR settings STAR reports both. On the simulated libraries, before issue #117, such reads
-were under 0.11 % of the gDNA called RNA. Their share of real STAR output has not been measured.
+Where the read's bases beyond the junction are also those of the intron (microhomology), Rigel treats the read as
+unspliced ([issue #117](https://github.com/mkiyer/rigel/issues/117)). Where they are not, it counts the read as RNA. At
+the recommended STAR settings STAR reports both. On the simulated libraries, before issue #117, such reads were under
+0.11 % of the gDNA called RNA. Their share of real STAR output has not been measured.
 
-**A read spliced within a junction's microhomology tells calibration less**
+**A read spliced within a junction's microhomology is less informative for calibration**
 ([issue #120](https://github.com/mkiyer/rigel/issues/120)). Rigel reads such a read unspliced
 (issue #117), so calibration counts it as an unspliced read crossing the exon–intron boundary, although it is as likely
 spliced RNA as gDNA. Measured against Rigel without issue #117:
@@ -1544,119 +1693,250 @@ gDNA rate per locus, so inside that locus calibration's local gDNA estimates ent
 locus is also the one that most often reaches the iteration cap in these runs. The accuracy cost of
 pooling regions with different local gDNA rates remains uncertain.
 
-**Strand errors that differ from place to place are partly read as gDNA.** In a stranded library a small share of the RNA
-is read on the wrong strand, and gDNA is told from RNA by what exceeds that share. In real libraries the share is not the
-same everywhere: the spliced reads show it, and `strand_scatter` in `summary.json` gives its standard deviation from
-junction to junction (0.0037 about a mean of 0.0007 in K562 total RNA). Where a place's own share is above the library's,
-some of its RNA is booked as gDNA. The capture reading allows for this. The split between gDNA and RNA does not, and it
-costs most under capture. In simulated libraries of 4 million fragments of RNA alone 237,493 are booked as gDNA where the
-wrong-strand share scatters by 0.12 about a mean of 0.30, 55,611 at 0.06 about 0.12, and 6,699 at 0.007 about 0.012,
-against 1,037 to 3,233 without scatter (0.8.3: 267,770 in the first). Libraries with more than a few reads in a thousand
-on the wrong strand are the ones to check.
+**Strand errors that differ from place to place cost some accuracy.** In a stranded library a small share of the RNA is
+read on the wrong strand, and gDNA is distinguished from RNA by what exceeds that share. In real libraries the share is
+not the same everywhere: the spliced reads show it, and `strand_scatter` in `summary.json` gives its standard deviation
+from junction to junction (0.0038 about a mean of 0.0007 in K562 total RNA). Rigel allows for that at every place, so
+much RNA whose own share lies a little above the library's is no evidence of gDNA. Something is left. With the scatter
+of K562 total RNA laid on simulated stranded libraries of 10 million fragments, 5 % of them gDNA and 1 % of the RNA on
+the wrong strand, gene error goes from 12,461 to 13,762 fragments without capture and from 51,437 to 62,732 with it
+(0.8.3: 12,067 to 25,978, and 63,551 to 144,546). In simulated libraries of 4 million fragments of RNA alone 8,765
+are assigned to gDNA where the wrong-strand share scatters by 0.06 about a mean of 0.12, and 3,684 at 0.007 about
+0.012, against 1,429 to 1,692 without scatter (0.8.3: 44,548 in the first). Stranded libraries with more than
+a few reads in a thousand on the wrong strand are the ones to check.
 
-**A library with no gDNA still books a little** ([issue #131](https://github.com/mkiyer/rigel/issues/131)). On eight
-simulated libraries of 10 million fragments without gDNA, Rigel books 110 to 3,409 as gDNA (0.8.3: 101 to 5,093). Weak
-strands cost more, 9,268 where 55 % of the fragments keep theirs (0.8.3: 15,983), and strands that differ from place to
-place most (above). They are RNA where two genes overlap on opposite strands and, on STAR's alignments, reads placed on a
-paralog, a repeat or a pseudogene. What that does to the capture reading is under the next heading.
+Most unstranded libraries show a slight excess of one strand. Read as strand information it turned RNA with many
+fragments to gDNA. So calibration takes the strands of an object for what they are worth where the share of fragments
+that keep theirs differs from place to place, by the library's own junctions. In 16 public libraries with weak strands
+that is nothing or next to it, and the density of the fragments decides, for gDNA that nobody captured lies evenly. The
+log says how much of its information a fragment's strand keeps. The first 2 million read pairs of public libraries with
+weak strands:
+
+| library | strands kept | scatter | information left | counted as gDNA, 0.8.3 | with the strands read | 0.9.0 |
+|---|---:|---:|---:|---:|---:|---:|
+| fly SRR2891763 | 57.7 % | 0.125 | 0 | 93,621 | 189,309 | 71,164 |
+| worm SRR2015492 | 52.6 % | 0.031 | 0 | 226,062 | 222,047 | 225,355 |
+| worm SRR3289724 | 50.5 % | 0.032 | 0 | 74,377 | 79,189 | 61,434 |
+| yeast SRR18362107 | 51.1 % | 0.006 | 0.0001 | 937,568 | 567,851 | 613,973 |
+| mouse SRR3129827 | 50.5 % | 0.012 | 0 | 58,576 | 165,101 | 59,850 |
+| mouse SRR868734 | 50.4 % | 0.035 | 0 | 36,528 | 27,797 | 29,345 |
+| fly SRR891621 | 50.5 % | 0.013 | 0 | 35,016 | 20,666 | 18,860 |
+
+In a small library of few genes the density shows little, and there weak strands cost more (next heading).
+
+**In a library without gDNA a little RNA is still assigned to gDNA**
+([issue #131](https://github.com/mkiyer/rigel/issues/131)). On eight simulated libraries of 10 million fragments without
+gDNA, Rigel assigns 106 to 6,818 to gDNA (0.8.3: 101 to 5,093). In all of the four that keep their strands it is more than
+in 0.8.3 (181 → 1,319, 561 → 2,947, 1,184 → 5,127 and 3,689 → 6,818). It is no longer higher where strand information is
+weak: 3,165 where 55 % of the fragments keep their strand, for 6,818 in the same library where 99 % do (0.8.3: 15,983 and
+3,689). It is highest where strand errors differ from place to place (above). Such a library shows no fragment lengths of
+gDNA either. RNA's then stand in for them, and length no longer tells the two apart. These fragments are RNA where two
+genes overlap on opposite strands and, on STAR's alignments, reads placed on a paralog, a repeat or a pseudogene. What
+that does to the capture reading is under the next heading.
+
+Small libraries of few genes do worse where their strands are kept only in part. Over 60 simulated ones of 10,000 to
+500,000 fragments and 2 to 200 genes, none with gDNA, Rigel assigns 4,761 of their 7 million fragments to gDNA (0.8.3:
+26,594): 4,541 in the 36 that keep 55 to 90 % of their strands, 191 in the 12 that keep 99 % and 29 in the 12 that keep
+none. Gene error goes 31,074 → 8,198 over the 36 that keep 75 % of their strands or less, and rises, 3,299 → 4,374, over
+the 24 that keep 90 or 99 %. From 5 to 95 % gDNA it falls in the former (123,259 → 48,954 over 108) and hardly changes in
+the latter (27,571 → 27,649 over 72). Where 75 or 90 % of the strands are kept and gDNA is 0.1 % or less it goes 7,928 →
+12,380 over
+48. Where a library's strands are read from a few spliced fragments that mislead, every gene is misled the same way: one
+simulated library of 30,000 fragments that keeps 60 % of its strands read as 77 %, and its genes lost 16,121 of their
+27,074 fragments, nearly all to gDNA. One without strands read as 90 % on 15 spliced fragments, and lost 26,332 of its
+30,000 fragments of RNA to gDNA.
 
 ### Libraries without capture
 
-**Ribosomal RNA must have gene models** ([issue #122](https://github.com/mkiyer/rigel/issues/122)). It is most of the RNA
-in a cell, and most annotations have no gene for it. GRCh38 carries eight copies of the 45S repeat, and GENCODE none of
-their genes. Their RNA is then booked as nascent RNA inside the introns of the genes that span them, and as gDNA where the
-annotation holds nothing, or only a gene of the other strand. In a total RNA library that is the largest error there is.
-So since 0.9.0 `rigel index` refuses an annotation that lacks them, and `rigel rrna` adds them (see [rigel
-rrna](#rigel-rrna)). K562 total RNA, whose own gDNA is far below 1 %, with GENCODE alone and with the models:
+**Ribosomal RNA must have gene models** ([issue #122](https://github.com/mkiyer/rigel/issues/122)). It is most of the
+RNA in a cell, and most annotations lack its genes. GRCh38 carries eight copies of the 45S repeat, of which GENCODE has
+the 5.8S genes alone. The rest of their RNA is then counted as nascent RNA inside the introns of the genes that span
+them, and as gDNA where the annotation holds nothing, or only a gene of the other strand. In a total RNA library that is
+the largest error there is. So since 0.9.0 `rigel index` refuses an annotation that lacks them, and `rigel rrna` adds
+them (see [rigel rrna](#rigel-rrna)). K562 total RNA, whose own gDNA is far below 1 %, with GENCODE alone and with the
+models:
 
 | read pairs | index | annotated | nascent | gDNA | `gdna_capture_weight` |
 |---|---|---:|---:|---:|---:|
-| 2 million | GENCODE alone | 1,197,690 | 605,634 | 62,240 | 0.00 |
-| 2 million | with the models | 1,601,981 | 230,303 | 33,280 | 0.00 |
-| 81 million | GENCODE alone | 51,282,559 | 26,238,313 | 2,102,170 | 0.00 |
-| 81 million | with the models | 68,421,224 | 10,067,344 | 1,134,474 | 0.00 |
+| 2 million | GENCODE alone | 1,196,098 | 579,437 | 90,028 | 0.00 |
+| 2 million | with the models | 1,601,355 | 224,727 | 39,482 | 0.00 |
+| 81 million | GENCODE alone | 51,245,784 | 24,787,680 | 3,589,526 | 0.00 |
+| 81 million | with the models | 68,414,916 | 9,754,180 | 1,453,894 | 0.00 |
 
-Keep the models of both strands: in this library 73 % of the ribosomal RNA lies on the strand opposite the ribosomal
-genes.
+Keep the genes of both strands. This library was depleted of ribosomal RNA, and most of what is left at the repeats is
+antisense probe on the opposite strand ([rigel rrna](#rigel-rrna)).
 
-**Any other missing gene does the same, as far as it is loud** ([issue #12](https://github.com/mkiyer/rigel/issues/12)).
-In a simulated stranded library of 10 million fragments without gDNA, the loudest genes were taken out of the annotation:
+**Any other missing gene does the same, the more so the higher its expression**
+([issue #12](https://github.com/mkiyer/rigel/issues/12)). In a simulated stranded library of 10 million fragments without
+gDNA, the most highly expressed genes were taken out of the annotation:
 
-| genes left out | their RNA, with its nascent part | booked as gDNA | gene error, the genes left | transcript error, the genes left |
+| genes left out | their RNA, with its nascent part | assigned to gDNA | gene error, the genes left | transcript error, the genes left |
 |---|---:|---:|---:|---:|
-| none | 0 | +3,221 | 11,289 | 136,338 |
-| the loudest | 651,488 | +565,052 | 11,247 | 125,763 |
-| the 3 loudest | 1,007,134 | +616,146 | 50,876 | 160,147 |
-| the 10 loudest | 1,785,458 | +979,477 | 79,132 | 164,964 |
+| none | 0 | +2,947 | 11,173 | 133,268 |
+| the most highly expressed | 651,488 | +580,434 | 11,303 | 128,453 |
+| the 3 most highly expressed | 1,007,134 | +634,363 | 51,013 | 159,347 |
+| the 10 most highly expressed | 1,785,458 | +1,063,039 | 66,480 | 150,106 |
 
-Most of the missing genes' RNA is booked as gDNA, and the rest goes to their neighbours. The genes that remain are little
-harmed otherwise in a library without capture. The run names the loudest places without a gene, in the log
-and in `summary.json` (`unannotated`), and warns where together they hold more than any annotated gene.
+Most of the missing genes' RNA is assigned to gDNA, and the rest to their neighbours. Otherwise the genes that remain are
+little affected in a library without capture. The run names the regions without a gene that hold the largest
+excess, in the log and in `summary.json` (`unannotated`), and warns where together they hold more than any annotated
+gene.
 
-**Single-exon expression in highly contaminated, unstranded libraries.** A single-exon transcript cannot supply
-a splice junction of its own. In an unstranded library, a small amount of genuine RNA at such an exon can fit
-the local gDNA level. Rigel can then assign its unspliced count entirely to gDNA. A zero at such a gene can reflect this
-detection limit.
+**Genes of one exon in a library without strands.** A transcript of one exon has no splice junction, so in an unstranded
+library nothing measured on it shows directly that its fragments are RNA. Rigel compares their density with the gDNA
+densities that the rest of the library shows. Where gDNA is high and the gene's expression is low, its count can fit the
+local gDNA level and be assigned to gDNA whole. A zero at such a gene can reflect this detection limit.
 
-**An annotation without introns.** What strands a library keeps is learned from its spliced fragments. An annotation in
-which no gene has an intron, as of a bacterium, leaves none, and the library is read as unstranded. Yeast, where few genes
-have one, is read well: over 20 simulated libraries of 0 to 95 % gDNA the gene error sums to 673,022 fragments (0.8.3:
-1,468,836). Read against an annotation without any intron the same libraries come out worse than by 0.8.3, for nothing
-then tells the exons' gDNA from RNA: 1,149,628 → 2,364,985 fragments of gene error over the ten captured ones, and 427,572
-→ 501,174 over the ten uncaptured, where 116,000 to 117,000 of a million RNA fragments are booked as gDNA at 50 % gDNA
-(0.8.3: 76,000).
+A library of few genes, as of a small targeted panel or an amplicon library, shows little of its gDNA densities to
+compare with, and 0.8.3 could assign even a highly expressed gene to gDNA whole. In a simulated library of three genes
+without gDNA, one of them of a single exon with 8,424 fragments, it assigned all of these to gDNA, and 0.9.0 assigns
+2 of them. A stranded protocol is still the better choice for such libraries.
+
+**Yeast, bacteria and other compact genomes.** Rigel was made for genomes whose genes are spliced, and two things it
+relies on are scarce here:
+- *Spliced fragments.* A library's strandedness is estimated from them, and only they are certain to be RNA. Yeast has
+  enough. A bacterium has none, so its library is read as unstranded even where it is not, and only the density of a
+  gene's fragments distinguishes its RNA from gDNA. A gene expressed at no more than the gDNA's level cannot be quantified
+  there.
+- *The ends of the transcripts.* The public annotations of yeast and of bacteria hold coding sequences alone. Every
+  transcript runs past them, and a fragment that crosses an annotated end by more than a few bases fits no transcript
+  and is counted as gDNA, in every library. An annotation with the untranslated ends keeps these fragments.
+
+The first 2 million read pairs of eight public uncaptured libraries, aligned with STAR against the Ensembl annotation,
+with genomic read pairs of the same organism added (0.8.3 → 0.9.0). 0.8.3 reads the strands only from an `XS` tag, which
+these alignments lack, so it read all of them as unstranded:
+
+| library | its strands | RNA, no DNA added | gDNA found of 105,263 pairs added | of 500,000 | of 2,000,000 |
+|---|---|---:|---:|---:|---:|
+| yeast SRR453566 | none | 751,846 → 1,173,409 | 685,774 → 153,787 | 965,818 → 520,673 | 1,955,991 → 1,880,551 |
+| yeast SRR453569 | none | 671,206 → 1,009,607 | 113,079 → 149,598 | 389,046 → 502,058 | 1,625,241 → 1,856,712 |
+| yeast SRR18362107 | none | 519,745 → 845,362 | 170,760 → 96,335 | 558,027 → 442,666 | 1,586,676 → 1,770,406 |
+| yeast SRR28411571 | kept | 1,032,759 → 1,689,233 | −111,885 → 95,407 | 102,767 → 481,511 | 1,980,310 → 1,890,119 |
+| yeast SRR10440983 | kept | 179,221 → 1,220,868 | 90,709 → 103,516 | −192,766 → 491,040 | 1,615,282 → 1,881,858 |
+| *E. coli* DRR100428 | none | 364,059 → 1,232,338 | 17,922 → 127,720 | 339,840 → 546,583 | 1,689,413 → 2,020,091 |
+| *E. coli* SRR13520040 | kept, not seen | 121,220 → 713,681 | 58,240 → 101,367 | 420,132 → 477,850 | 1,764,159 → 1,895,745 |
+| *E. coli* SRR5912835 | kept, not seen | 184,511 → 1,023,493 | −114,562 → 100,620 | 152,508 → 485,066 | 1,447,437 → 1,910,858 |
+
+Two of the *E. coli* libraries are stranded, which Rigel cannot see. By their strands 1,677 genes hold 50
+fragments of RNA or more. 1,462 of these genes were given less than a tenth of their RNA by 0.8.3, and
+109 are now. The two yeast libraries that are stranded were read once more with their strands removed. Over
+their eight mixtures the genes are then 6,026,677 → 1,342,892 fragments off the reading with strands. Rigel remains a
+poor choice for bacteria. For yeast use a stranded protocol.
+
+On genomes simulated without introns, whose RNA ends where the annotation does, gene error over 240 uncaptured libraries
+with 0 to 50 % gDNA is 794,805 fragments of 77,035,100 (0.8.3: 3,393,605). Over 20 simulated yeast libraries of 0 to 95 %
+gDNA, five of a kind, it goes 82,150 → 68,447 in the uncaptured ones with strands and 247,947 → 141,876 in those without,
+93,224 → 131,645 in the captured ones with strands and 1,045,515 → 2,516,300 in those without. Over twenty libraries
+simulated from the same annotation without its introns it goes, with and without strands, 213,996 → 140,360 and 213,576 →
+140,800 in the uncaptured ones, and 572,357 → 2,666,457 and 577,271 → 2,665,909 in the captured. Do not use Rigel for a
+captured library on a genome without introns, nor for one without strands where few genes have introns, as in yeast. No
+capture is read there, and at every level of gDNA that was simulated, 0.5 to 95 %, about four fifths of the captured gDNA
+are counted as RNA.
+
+**RNA that lies near the 3' ends of its genes, without strands.** In a library without usable strands Rigel compares an
+exon's unspliced fragments with the spliced ones at its junctions, because the RNA of an exon is spliced to other exons
+and gDNA is not. Where most fragments come from the last few hundred bases of the transcripts, as after degradation and
+poly(A) selection, a last exon holds many fragments that are too far from its junction to be spliced, and part of them is
+assigned to gDNA. In twenty simulated libraries of 40 genes, most of whose fragments lie so and a tenth of which are gDNA,
+gene error is 20,483 fragments of 2 million (0.8.3: 54,809). A stranded protocol avoids it.
 
 **The sparse introns of an unstranded library** ([issue #82](https://github.com/mkiyer/rigel/issues/82)). Rigel reads
 an intron's gDNA against the library's own intergenic gDNA level. Where that level predicts under one fragment for the
-intron, every fragment the intron holds looks like an excess, so some gDNA there is booked as nascent RNA. On a
+intron, every fragment the intron holds looks like an excess, so some gDNA there is counted as nascent RNA. On a
 stranded library the introns' own strands correct this. On an unstranded library nothing does.
 
-**Capture is not read where there is none.** Of 157 simulated libraries without capture, with none to 100 % gDNA, 0.3 to
-20 million fragments and strands kept whole, in part or not at all, none reads a level above 1 anywhere (0.8.3: 33 of them
-do). The exception is an annotation without introns: of ten uncaptured yeast libraries read against one, both at 95 % gDNA
-read a level of 1.7 and 1.9. All of their RNA is booked as gDNA either way.
+**Capture is hardly ever read where there is none.** Of 225 simulated ones the chance of capture lies under 1 in 100 in
+167 and above one half in 5, and the enrichment applied exceeds 2 in 11, where it did in 21 in 0.8.3. They hold none to
+100 % gDNA in 0.3 to 20 million fragments, and keep their strands whole, in part or not at all. In 16 real mixtures of
+uncaptured K562 RNA with whole-genome DNA of the same line, none to 50 % DNA, the chance of capture is under 1 in 1,000,
+and in 67 runs on public libraries of yeast, *E. coli*, fission yeast, fly, worm, mouse and *Arabidopsis* it is 0.029 at
+most. Three things can still mislead it:
+- a segment of the genome that is present in more copies (below);
+- a small library with next to no gDNA, where three or four exons can suggest it. Of 1,068 random simulated ones of 2 to
+  80 genes that keep their strands one gets a chance above one half, and gene error over all of them is 3,099,954
+  fragments with what is applied and 3,080,838 without;
+- readings that are partly made from RNA, which RNA then follows: in a library with weak strands and much gDNA, or where
+  much RNA lies beside the genes and next to no gDNA is there. The highest chance of all, 0.74, goes to a library of 0.3
+  million fragments, none of them gDNA, with strands and with RNA of the other strand at 4 times what K562 total RNA
+  holds. An enrichment of 2534 is applied to it. Its gene error is 6,642 fragments (1,668 in 0.8.3) and its transcript
+  error 24,601 (21,067).
+
+**An amplified segment can look like weak capture.** gDNA alone cannot show whether a region is captured or present in
+more copies. Two things tell them apart. The space between genes is raised there as much as the genes are, and RNA's
+junctions do not follow where the copies differ within a gene. So the SEQC2 mixtures over four chromosomes, one of which
+K562 holds in more copies, get a chance under 0.001 where nothing was captured.
 
 ### Captured libraries
 
-**Capture is read from gDNA alone** ([issue #89](https://github.com/mkiyer/rigel/issues/89),
-[issue #83](https://github.com/mkiyer/rigel/issues/83)). Rigel reads hybrid-capture enrichment from the gDNA that the
-probes pulled down. With no gDNA nothing shows it: `gdna_capture_weight` is 0, the transcripts of a captured library are
-as wrong as with no capture model, and part of its nascent RNA is booked as annotated RNA. A little gDNA helps the genes
-first. In the simulated stranded captured libraries of 10 million fragments, 212,000 to 224,000 of them nascent RNA:
+**At 5 % gDNA calibration misses its own target** ([issue #91](https://github.com/mkiyer/rigel/issues/91)). In the
+simulated stranded captured library of 10 million fragments, calibration's error summed over exons, introns and their
+boundaries is 8.57 % of the gDNA beyond what chance explains (`(78,550 − 35,709) / 500,004`), where the target
+is 5 % and 0.8.3 reached 9.70 %. Every other supported library of that benchmark meets it. The captured ones without
+strands miss it, with 26.9 % at 5 % gDNA and 11.5 % at 50 %. Much of the error is at boundaries of
+exon and intron, where too much is assigned to gDNA. The library's totals can look right all the same, because errors in
+both directions cancel in them.
+
+**Capture is read from gDNA alone** ([issue #89](https://github.com/mkiyer/rigel/issues/89), [issue
+#83](https://github.com/mkiyer/rigel/issues/83)). Rigel reads hybrid-capture enrichment from the gDNA that the probes
+pulled down. With no gDNA nothing shows it: the transcripts of a captured library are as wrong as with no capture model,
+and part of its nascent RNA is counted as annotated RNA. The few readings that such a library has were made from RNA
+that was mistaken for gDNA. Captured RNA follows even these a little. The more junctions a library has the surer that
+looks, and then false readings are applied. Between two sequencing runs of SEQC2's captured RNA without gDNA, on four
+chromosomes, 582,298 fragments change transcripts (3,115,757 in 0.8.3), and 586,970 without any correction. With six
+times as many junctions, about as many as a whole genome has, it would be 957,605.
+
+A little gDNA helps the genes first. In the simulated stranded captured libraries of 10 million fragments, 212,000 to
+224,000 of them nascent RNA:
 
 | gDNA | gDNA fragments | `gdna_capture_weight` | gDNA pool | nascent pool | annotated pool | gene error, 0.8.3 → 0.9.0 | transcript error, 0.8.3 → 0.9.0 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 0 % | 0 | 0.00 | +1,232 | −84,539 | +83,306 | 201,954 → 202,071 | 786,863 → 788,087 |
-| 0.1 % | 10,000 | 1.00 | −4,283 | +11,634 | −7,351 | 205,606 → 163,786 | 789,852 → 944,442 |
-| 0.3 % | 30,000 | 1.00 | −6,783 | −1,602 | +8,385 | 125,955 → 74,611 | 1,441,972 → 642,007 |
-| 0.5 % | 50,000 | 1.00 | −3,890 | −8,688 | +12,577 | 101,865 → 80,164 | 965,097 → 533,022 |
-| 1 % | 100,000 | 1.00 | +754 | −9,596 | +8,842 | 69,456 → 56,560 | 755,916 → 475,536 |
-| 5 % | 500,004 | 1.00 | +8,016 | −20,139 | +12,123 | 58,504 → 44,102 | 501,088 → 413,284 |
+| 0 % | 0 | 0.00 | +1,319 | −84,592 | +83,273 | 201,954 → 202,040 | 786,863 → 788,097 |
+| 0.1 % | 10,000 | 0.80 | +5,151 | −52,368 | +47,216 | 205,606 → 174,695 | 789,852 → 718,353 |
+| 0.3 % | 30,000 | 1.00 | +4,583 | −27,009 | +22,426 | 125,955 → 91,644 | 1,441,972 → 622,234 |
+| 0.5 % | 50,000 | 1.00 | +681 | −17,634 | +16,953 | 101,865 → 83,740 | 965,097 → 537,949 |
+| 1 % | 100,000 | 1.00 | +1,303 | −15,983 | +14,679 | 69,456 → 56,273 | 755,916 → 472,461 |
+| 5 % | 500,004 | 1.00 | +12,485 | −28,693 | +16,208 | 58,504 → 51,372 | 501,088 → 391,559 |
 
-At 0.1 % gDNA a captured exon holds a fragment or two, and which exon happens to hold one decides between isoforms. Take
-the isoforms of such a library for unknown.
+At 0.1 % gDNA a captured exon holds a fragment or two, and the split between isoforms depends on which exon happens to
+hold one. Regard the isoforms of such a library as unknown.
 
-**What a reading gains depends on the probe design.** Rigel does not know where the probes are. It learns from each
-library how alike neighbouring exons are. Stranded captured libraries of 10 million fragments, absolute error in
-fragments, 0.8.3 → 0.9.0:
+**What a reading gains depends on the probe design.** Rigel does not know where the probes are. It estimates from each
+library how often neighbouring exons are captured alike. Stranded captured libraries of 10 million fragments, absolute
+error in fragments, 0.8.3 → 0.9.0:
 
 | probe design | gDNA | gene error | transcript error |
 |---|---:|---:|---:|
-| Every exon tiled | 1 % | 69,453 → 56,560 | 755,944 → 475,536 |
-|  | 5 % | 58,499 → 44,102 | 501,072 → 413,284 |
-|  | 50 % | 49,977 → 41,098 | 222,998 → 202,557 |
-| One probe a gene | 1 % | 420,358 → 360,183 | 2,569,252 → 2,344,484 |
-|  | 5 % | 302,569 → 119,806 | 1,531,033 → 1,269,181 |
-|  | 50 % | 147,649 → 104,563 | 711,202 → 761,244 |
-| Probes placed anywhere | 1 % | 163,894 → 120,702 | 2,184,099 → 1,927,911 |
-|  | 5 % | 121,902 → 102,199 | 1,388,717 → 1,416,420 |
-|  | 50 % | 106,615 → 85,211 | 757,512 → 701,910 |
-| Whole exons drawn at random | 1 % | 74,188 → 46,459 | 1,352,663 → 1,139,571 |
-|  | 5 % | 52,171 → 32,258 | 868,414 → 807,788 |
-|  | 50 % | 54,174 → 42,791 | 503,546 → 421,482 |
+| Every exon tiled | 1 % | 69,453 → 56,273 | 755,944 → 472,461 |
+|  | 5 % | 58,499 → 51,372 | 501,072 → 391,559 |
+|  | 50 % | 49,977 → 41,185 | 222,998 → 192,392 |
+| One probe a gene | 1 % | 420,358 → 439,131 | 2,569,252 → 2,905,002 |
+|  | 5 % | 302,569 → 121,396 | 1,531,033 → 1,456,386 |
+|  | 50 % | 147,649 → 100,194 | 711,202 → 887,189 |
+| Probes placed anywhere | 1 % | 163,894 → 118,071 | 2,184,099 → 1,937,745 |
+|  | 5 % | 121,902 → 100,035 | 1,388,717 → 1,434,298 |
+|  | 50 % | 106,615 → 83,478 | 757,512 → 699,584 |
+| Whole exons drawn at random | 1 % | 74,188 → 45,823 | 1,352,663 → 1,108,992 |
+|  | 5 % | 52,171 → 32,156 | 868,414 → 814,084 |
+|  | 50 % | 54,174 → 42,867 | 503,546 → 423,177 |
 
-A panel that tiles every exon is read best. One probe a gene is the hardest: most of the gene lies out of the probe's
-reach, and a loud exon there cannot show that it is not captured.
+At this depth isoform error is lowest where a panel tiles every exon, and gene error where it tiles every exon or holds
+whole exons drawn at random. One probe a gene is the hardest for the genes: most of the gene lies out of the probe's
+reach, and an exon there with much RNA cannot show that it is not captured.
+
+**On a real captured library.** RNA of the prostate cancer line VCaP was mixed with exome-captured DNA of the same line,
+whose read pairs are known by their names. By its genes the RNA was captured too: 98.5 % of it is of protein-coding genes,
+and `RN7SL1` and `RN7SK`, 5.5 % of K562's total RNA, hold 0.03 %. The mixture and a tenth of it, with their strands and
+with the strands removed:
+
+| read pairs | strands | of them DNA | counted as gDNA, 0.8.3 → 0.9.0 | as nascent RNA | `gdna_capture_weight` |
+|---|---|---:|---:|---:|---:|
+| 1,946,742 | with | 478,591 | 366,477 → 460,372 | 226,184 → 133,017 | 0.75 → 1.00 |
+|  | without | 478,591 | 136,303 → 269,350 | 354,908 → 265,670 | 0.00 → 1.00 |
+| 19,463,249 | with | 4,797,100 | 4,566,847 → 4,972,371 | 1,432,397 → 1,034,984 | 0.96 → 1.00 |
+|  | without | 4,797,100 | 1,837,918 → 3,616,465 | 3,105,819 → 2,135,614 | 0.05 → 1.00 |
+
+The gDNA that is not found is counted as RNA, most of it as nascent RNA. Without strands a captured library is unsupported
+(below), and the run warns.
 
 **Small panels.** Over 273 simulated captured libraries, nearly all of 2 million fragments and nearly all keeping
 the strand of 87 % of their fragments or more, with panels of five genes to all of them and RNA of the other strand at
@@ -1664,48 +1944,69 @@ none to four times what K562 total RNA holds, the summed errors go, 0.8.3 → 0.
 
 | panel | libraries | gene error | transcript error |
 |---|---:|---:|---:|
-| every exon tiled, 200 genes and more | 67 | 3,228,071 → 2,232,373 | 19,238,317 → 14,666,561 |
-| every exon tiled, 5 to 50 genes | 119 | 5,187,267 → 3,227,278 | 34,875,895 → 23,939,420 |
-| exons of both strands, 50 and 200 genes | 27 | 1,966,478 → 1,363,749 | 18,307,928 → 11,285,108 |
-| one probe a gene | 60 | 6,824,485 → 5,462,443 | 57,190,195 → 40,913,239 |
+| every exon tiled, 200 genes and more | 67 | 3,228,071 → 2,375,181 | 19,238,317 → 13,695,399 |
+| every exon tiled, 5 to 50 genes | 119 | 5,187,267 → 3,952,351 | 34,875,895 → 19,054,567 |
+| exons of both strands, 50 and 200 genes | 27 | 1,966,478 → 849,648 | 18,307,928 → 8,961,428 |
+| one probe a gene | 60 | 6,824,485 → 5,693,170 | 57,190,195 → 47,319,977 |
 
-A panel is not read where capture is seen to have added a third of the exons' fragments or less, nor one of a single gene.
-What is seen runs below the truth, because a loud exon hides its gDNA: of 357 small captured libraries with strands and at
-least 0.5 % gDNA, from this and two other sets, 47 were not read, and in 17 of those more than half of the RNA lay on the
-panel. They come out about as in 0.8.3.
+Panels that cover their genes evenly are the hardest to recognise. RNA shows how it was captured by differences between
+neighbouring junctions, and in such genes there are none but errors. A panel of a few genes has too few of them to be
+certain. Of 119 drawn panels that cover 5 to 50 genes evenly 55 get a chance of capture above one half: none of 16 with
+five genes, 10 of 42 with 20 genes, 45 of 61 with 50 genes. Gene error over all of them is 3,952,351 fragments, for
+5,187,267 in 0.8.3. But it rises in 45 of them, together 1,435,463 → 1,891,798, most of all in one with 50 genes (62,152 →
+162,835, at a chance of 0.10). Of 16 libraries of 2 million fragments whose panel covers the exons of every gene 14 get a
+chance above one half, 0.59 to 1.00. The others, of 1 % gDNA, get 0.35 and 0.48. In one of the 16, at a chance of 0.59,
+gene error goes 13,089 → 24,681.
 
-**A loud exon cannot show its own gDNA** ([issue #83](https://github.com/mkiyer/rigel/issues/83)). Under thousands of RNA
-fragments a few dozen of gDNA cannot be seen, even with strands. Rigel then asks the exon's edges and, across each splice,
-the edge at the other end. That leaves three things:
-- a captured loud exon whose neighbours are silent too reads `1`, and part of its RNA is given to other isoforms;
-- a long loud exon of which a probe covers only a part, such as one with an untranslated tail that the panel leaves out,
-  is read as captured from end to end, and its isoforms' lengths are then wrong;
-- an exon without a probe between two that have one is often taken for captured, above all in a thin library.
+**A library of which a part of the RNA was captured**, as when captured and uncaptured RNA are mixed, gets a correction
+that grows with that part and is too strong in between. In two graded series of real reads RNA gets 0.46 and 0.53 of the
+logarithm of gDNA's level where 40 % of it was captured, 0.64 and 0.64 at 60 % and 0.76 and 0.79 at 80 %. By the mixing it
+has 0.32 and 0.33, 0.40 and 0.42, and 0.51 and 0.53 (`docs/EQUATIONS.md` §11). Read the isoforms of such a library with
+care. In real mixtures with 44, 48 and 52 % captured RNA, each drawn eight times, no draw goes another way than the
+others: RNA gets 0.5 to 0.7 of the logarithm of gDNA's level. In the median pair of draws the genes differ by 57,000 to
+60,000 of 2 million fragments (67,000 to 81,000 in 0.8.3) and the transcripts by 473,000 to 478,000 (703,000 to 792,000).
+Where a fifth to two fifths of the RNA was captured the draw of the reads can decide whether capture is seen at all.
 
-**A thin captured library shows only part of its capture** ([issue #23](https://github.com/mkiyer/rigel/issues/23)). What
-a library can tell depends on how many gDNA fragments lie on a captured exon. Where most captured exons hold one or none,
-chance makes the same picture as weak capture, calibration takes part of the gDNA on them for RNA, and the EM follows it
-part of the way. Five simulated panels, thinned to the depth of about 35 million read pairs over a whole genome:
+**Much RNA masks an exon's gDNA** ([issue #83](https://github.com/mkiyer/rigel/issues/83)). Under thousands of RNA
+fragments a few dozen of gDNA cannot be seen, even with strands. Rigel then relies on the exon's edges and, across each
+splice, on the edge at the other end. That leaves three errors:
+- a captured exon with much RNA whose neighbours show no gDNA either reads `1`, and part of its RNA is given to other
+  isoforms;
+- a long, highly expressed exon of which a probe covers only a part, such as one with an untranslated tail that the panel
+  leaves out, is read as captured from end to end, and its isoforms' lengths are then wrong;
+- an exon without a probe between two that have one is often taken for captured, above all in a shallow library.
+
+**A shallow captured library shows only part of its capture** ([issue #23](https://github.com/mkiyer/rigel/issues/23)).
+What a library can show depends on how many gDNA fragments lie on a captured exon. Where most captured exons hold one or
+none, chance gives the same pattern as weak capture, calibration assigns part of the gDNA on them to RNA, and the EM
+partly follows it. Five simulated panels, downsampled to the depth of about 35 million read pairs over a whole
+genome:
 
 | gDNA | gDNA fragments | of them not found | gene error | transcript error |
 |---|---:|---:|---:|---:|
-| 1 % | 50,363 | 25,272 → 16,376 | 168,236 → 116,493 | 1,512,945 → 1,322,838 |
-| 5 % | 250,975 | 5,982 → 1,828 | 92,124 → 76,545 | 894,731 → 792,688 |
-| 50 % | 2,498,874 | −8,783 → −16,503 | 68,690 → 55,071 | 406,788 → 401,303 |
+| 1 % | 50,363 | 25,272 → 1,898 | 168,236 → 123,696 | 1,512,945 → 1,312,264 |
+| 5 % | 250,975 | 5,982 → −5,281 | 92,124 → 81,933 | 894,731 → 828,923 |
+| 50 % | 2,498,874 | −8,783 → −17,122 | 68,690 → 54,661 | 406,788 → 403,527 |
 
 Only more sequencing, more gDNA, or the probes' own coordinates would help such a library, and Rigel does not take the
 last.
 
 **Uneven gDNA and copy-number variation** ([issue #132](https://github.com/mkiyer/rigel/issues/132)). A region's gDNA
-density is the product of its copy number and its capture efficiency, and gDNA alone cannot separate the two. An amplified
-segment of a captured library reads as captured by more than its surroundings, though by less than its gDNA stands above
-theirs, and part of that gDNA is taken for RNA. In the SEQC2 mixtures above, whose DNA comes from a pool of cell lines,
-the genes of one such segment of chromosome 17 are read worse than in 0.8.3. Without capture, gDNA that is uneven
-everywhere is allowed for, because the background's own spread is learned from the library. On a tumour library check
-`gdna_capture_weight` in `summary.json`.
+density is the product of its copy number and its capture efficiency, and gDNA alone cannot separate the two. An
+amplified segment of a captured library is read as more strongly captured than its surroundings, though by less than its
+gDNA exceeds theirs, and part of that gDNA is assigned to RNA. In the SEQC2 mixtures above, whose DNA comes from a pool
+of cell lines, the genes of one such segment of chromosome 17 are quantified worse than in 0.8.3 with strands
+(21,711 → 32,395 fragments of error at 50 % DNA) and better without (186,151 → 71,323). Without capture, gDNA
+that is uneven everywhere is allowed for, because the background's own spread is estimated from the library. On a tumour
+library check `gdna_capture_weight` in `summary.json`.
+
+The ribosomal repeat is such a segment in every library: a genome holds hundreds of copies of it and the reference a few,
+so its gDNA looks captured. Where a capture correction is applied, the 28S and its precursor 45S can then hardly be
+distinguished, and small changes move reads between them (15,000 of 95,000 in one SEQC2 mixture). Read the ribosomal genes
+of a captured library as one group.
 
 **Probes that hold a fragment only by a long overlap are modelled in part**
-([issue #27](https://github.com/mkiyer/rigel/issues/27)). The EM tells gDNA from RNA partly by fragment length. It
+([issue #27](https://github.com/mkiyer/rigel/issues/27)). The EM distinguishes gDNA from RNA partly by fragment length. It
 measures gDNA's lengths where nothing is captured, and allows for capture to favour long fragments, at most in proportion
 to their length. A probe that needs a stretch of overlap before it holds a fragment at all favours them more. Some gDNA is
 then called nascent RNA.
@@ -1716,65 +2017,84 @@ exact copy of its target in an intron, a paralog or intergenic space. That shift
 simulated panel where every exact copy of a probe's target was captured as well as the target, the gDNA called RNA
 rose 2.7-fold.
 
-**Genes that share captured exons can trade RNA.** Where two genes overlap on exons that the panel holds, an error in how
-strongly those exons are read as captured looks like RNA of the other gene, and the EM gives it some. Read such genes as a
-group.
+**RNA can be assigned to the wrong one of two genes that share captured exons.** Where two genes overlap on exons that
+the panel holds, an error in how strongly those exons are read as captured looks like RNA of the other gene, and the EM
+assigns some RNA to that gene. Read such genes as a group.
 
-**Capture is assumed to deplete RNA as it depletes DNA** ([issue #46](https://github.com/mkiyer/rigel/issues/46)). The
-capture-aware length reads the panel from gDNA and applies the same enrichment to RNA, so it assumes that off-target
-RNA is depleted as off-target DNA is. Cross-hybridisation could make the depletion milder for RNA. This is untested,
-and it matters most for the split between isoforms. One sample sequenced both with the panel and without it would
-settle it.
+**RNA is taken to share gDNA's contrast between captured and uncaptured places**
+([issue #46](https://github.com/mkiyer/rigel/issues/46)). How much it follows of the differences among captured places is
+estimated from each library, at neighbouring junctions with the same transcripts. How much of the contrast itself, no
+library can show from the inside, because two genes cannot be compared. In SEQC2, where one pool of RNA was sequenced with
+the panel and without, RNA was enriched nearly as gDNA was, 182-fold where gDNA was 247-fold. A panel whose RNA uses up
+its probes would differ more.
 
-**An unstranded captured library is unsupported** ([issue #4](https://github.com/mkiyer/rigel/issues/4)). Without a strand
-channel gDNA on the captured exons is told from RNA only through the neighbouring regions, the fragment counts and the
-splices that RNA would have left, so the split can be far off, in either direction. The simulated captured library without
-strands, 10 million fragments:
+**An unstranded captured library is unsupported** ([issue #4](https://github.com/mkiyer/rigel/issues/4)). Without strand
+information gDNA on the captured exons is distinguished from RNA only through the neighbouring regions, the fragment
+counts and the splices that RNA would have left, so the split can be far off, in either direction. The simulated
+captured library without strands, 10 million fragments:
 
 | gDNA | alignments | `gdna_capture_weight` | gDNA pool | nascent pool | annotated pool | gene error, 0.8.3 → 0.9.0 | transcript error, 0.8.3 → 0.9.0 |
 |---|---|---:|---:|---:|---:|---:|---:|
-| 0 % | the simulator's | 0.00 | +195 | −86,505 | +86,310 | 294,739 → 294,730 | 873,827 → 873,405 |
-|  | STAR's | 0.00 | +834 | −86,895 | +83,214 | 320,341 → 320,188 | 909,782 → 907,112 |
-| 5 % | the simulator's | 1.00 | +25,407 | −42,944 | +17,537 | 153,423 → 134,686 | 952,859 → 537,629 |
-|  | STAR's | 1.00 | +17,281 | −32,354 | +11,751 | 213,786 → 148,546 | 1,110,431 → 543,306 |
-| 50 % | the simulator's | 1.00 | −198,907 | +136,495 | +62,412 | 270,670 → 203,878 | 540,676 → 467,004 |
-|  | STAR's | 1.00 | −283,888 | +203,260 | +73,030 | 307,935 → 243,574 | 593,398 → 535,595 |
-| 98 % | the simulator's | 1.00 | −223,095 | +176,055 | +47,040 | 130,579 → 68,141 | 158,043 → 94,823 |
-|  | STAR's | 1.00 | −387,669 | +256,066 | +119,743 | 208,004 → 138,533 | 239,162 → 166,178 |
+| 0 % | the simulator's | 0.00 | +211 | −86,548 | +86,337 | 294,739 → 294,748 | 873,827 → 873,389 |
+|  | STAR's | 0.00 | +866 | −86,961 | +83,247 | 320,341 → 319,387 | 909,782 → 906,503 |
+| 5 % | the simulator's | 1.00 | +51,057 | −86,589 | +35,532 | 153,423 → 143,251 | 952,859 → 496,113 |
+|  | STAR's | 1.00 | +40,750 | −70,788 | +26,715 | 213,786 → 151,677 | 1,110,431 → 516,764 |
+| 50 % | the simulator's | 1.00 | −157,584 | +87,891 | +69,693 | 270,670 → 198,332 | 540,676 → 450,195 |
+|  | STAR's | 1.00 | −221,521 | +130,120 | +83,802 | 307,935 → 233,079 | 593,398 → 491,521 |
+| 98 % | the simulator's | 1.00 | −211,707 | +168,219 | +43,488 | 130,579 → 67,274 | 158,043 → 94,313 |
+|  | STAR's | 1.00 | −274,117 | +184,253 | +78,004 | 208,004 → 100,389 | 239,162 → 126,740 |
 
-Capture is read there only where more than a third of what is asked is laid to capture (`gdna_capture_weight`, above), and
-only what lies beside gDNA that is known to be there counts for it. All other RNA speaks against it. In the SEQC2 mixtures
-without strands that is so at every share tried, from 50 % gDNA up. There 0.9.0 makes a sixth to two fifths of 0.8.3's
-gene error, and still calls a third to nearly half of the gDNA RNA.
+Capture is read there as far as the boundaries of the exons show it and RNA follows (above). In SEQC2's captured RNA with
+captured DNA added and the strands removed, two mixtures at each level, Rigel finds 493,268 of 639,291 at 5 %, 835,286 of
+1,348,839 at 10 % and 1,661,884 of 3,033,828 at 20 %.
 
-Strands that are kept only in part repair it in part. The same captured libraries, aligned with STAR, with more and more
+Partial strand information reduces the error in part. The same captured libraries, aligned with STAR, with more and more
 of their strands scrambled (absolute error in fragments of 10 million, 0.8.3 → 0.9.0):
 
 | gDNA | strands kept | gDNA error | gene error | transcript error |
 |---|---:|---:|---:|---:|
-| 5 % | 99 % | 8,249 → 8,840 | 106,297 → 83,256 | 615,686 → 505,506 |
-|  | 90 % | 8,567 → 10,538 | 126,607 → 92,364 | 688,142 → 549,934 |
-|  | 75 % | 15,274 → 13,472 | 142,439 → 98,128 | 764,357 → 483,396 |
-|  | 65 % | 15,402 → 26,943 | 144,278 → 114,131 | 823,860 → 509,863 |
-|  | 55 % | 70,352 → 39,723 | 218,444 → 144,700 | 1,010,118 → 569,260 |
-|  | 50 % | 154,605 → 17,281 | 213,786 → 148,546 | 1,110,431 → 543,306 |
-| 50 % | 99 % | 6,087 → 5,678 | 80,119 → 67,750 | 280,211 → 247,446 |
-|  | 90 % | 10,002 → 101 | 90,946 → 77,131 | 311,545 → 276,677 |
-|  | 75 % | 16,636 → 20,875 | 109,539 → 90,544 | 314,685 → 270,063 |
-|  | 65 % | 38,512 → 39,566 | 131,918 → 113,112 | 414,647 → 343,062 |
-|  | 55 % | 129,708 → 80,148 | 172,171 → 158,796 | 504,504 → 399,675 |
-|  | 50 % | 639,567 → 283,888 | 307,935 → 243,574 | 593,398 → 535,595 |
+| 5 % | 99 % | 8,249 → 12,590 | 106,297 → 80,350 | 615,686 → 450,765 |
+|  | 90 % | 8,567 → 11,713 | 126,607 → 98,339 | 688,142 → 482,103 |
+|  | 75 % | 15,274 → 15,240 | 142,439 → 100,828 | 764,357 → 475,380 |
+|  | 65 % | 15,402 → 19,880 | 144,278 → 126,199 | 823,860 → 520,028 |
+|  | 55 % | 70,352 → 38,915 | 218,444 → 156,298 | 1,010,118 → 551,961 |
+|  | 50 % | 154,605 → 40,750 | 213,786 → 151,677 | 1,110,431 → 516,764 |
+| 50 % | 99 % | 6,087 → 7,018 | 80,119 → 64,371 | 280,211 → 225,653 |
+|  | 90 % | 10,002 → 3,604 | 90,946 → 72,658 | 311,545 → 231,779 |
+|  | 75 % | 16,636 → 10,004 | 109,539 → 84,538 | 314,685 → 259,761 |
+|  | 65 % | 38,512 → 41,166 | 131,918 → 111,627 | 414,647 → 325,724 |
+|  | 55 % | 129,708 → 133,052 | 172,171 → 161,728 | 504,504 → 403,831 |
+|  | 50 % | 639,567 → 221,521 | 307,935 → 233,079 | 593,398 → 491,521 |
 
-In a library that keeps the strand of fewer than 85 % of its fragments, where a fragment tells RNA from gDNA less than
-half as well as with perfect strands, calibration looks for two signs of capture. It warns, and sets
-`unstranded_capture_warning` in `summary.json`, where it sees either: gDNA piled up at the genes' outer edges, where no
-annotated RNA lies, or a capture that is read. The warning changes no
-number and does not repair the library, and it can miss one, above all a small panel. RNA that runs past the annotated
-gene ends raises the same edges, so an uncaptured library with much of it could be warned about too. Use a stranded
-protocol for captured libraries.
+Rigel warns, and sets `unstranded_capture_warning` in `summary.json`, where the chance that the library was captured
+(`capture_response.chance`), times the part of its information that a fragment's strand loses in this library, is above
+one half. So a library that is captured for certain is warned about where fewer than about 85 % of its fragments keep
+their strand. The warning changes no number and does not correct the estimates. It can miss a captured library, above all
+one with a small panel or with next to no gDNA, and it misses one of a genome in which few genes have an intron, such as
+yeast or a bacterium, for nothing shows the capture there. A captured library that keeps 85 to 95 % of its strands can
+lose gDNA without a warning: of the 478,591 DNA pairs in the tenth of VCaP above 460,372 are found as sequenced, 438,963
+with the strand kept in 95 % of the pairs and 415,705 in 90 %. An uncaptured library is seldom warned about: 4 of 129
+simulated ones without strands, or with weak ones, are, no library of yeast or bacteria is, nor any of 20 public libraries
+of fly, worm, mouse, *Arabidopsis* and fission yeast, read without strands.
 
-**A captured library that is nearly all DNA** cannot teach its strands when it holds only a few spliced reads. It is then
-read as unstranded and belongs here. Take the DNA share of such a library for unknown.
+Of real captured RNA with captured DNA of the same samples, the strands removed, Rigel finds (0.8.3 → 0.9.0):
+
+| SEQC2 pair, DNA added | DNA pairs in the library | counted as gDNA | as annotated RNA | `gdna_capture_weight` |
+|---|---|---:|---:|---:|
+| pair 1, 2 % | 117,301 | 51,175 → 61,717 | 5,340,070 → 5,342,360 | 0.03 |
+| pair 1, 5 % | 302,922 | 106,737 → 252,494 | 5,382,462 → 5,138,907 | 1.00 |
+| pair 1, 10 % | 638,755 | 213,867 → 409,333 | 5,459,316 → 5,191,479 | 1.00 |
+| pair 1, 20 % | 1,435,636 | 479,634 → 817,280 | 5,630,798 → 5,210,121 | 1.00 |
+| pair 2, 2 % | 130,585 | 48,711 → 53,769 | 5,366,240 → 5,368,732 | 0.00 |
+| pair 2, 5 % | 336,369 | 102,022 → 240,775 | 5,417,896 → 5,213,441 | 1.00 |
+| pair 2, 10 % | 710,084 | 197,408 → 425,954 | 5,491,094 → 5,163,288 | 1.00 |
+| pair 2, 20 % | 1,598,192 | 399,460 → 844,604 | 5,562,844 → 5,212,616 | 1.00 |
+
+Use a stranded protocol for captured libraries.
+
+**A captured library that is nearly all DNA** does not show its strandedness when it holds only a few spliced reads. Its
+strands then count for less than they are worth, or for nothing (`strand_specificity` in the FAQ), and it belongs here.
+Regard the DNA share of such a library as unknown.
 
 ---
 
@@ -1807,20 +2127,23 @@ every transcript the span models, so never sum it over isoforms. Counts are frac
 Rigel trains the strand model from annotated spliced fragments only. On a
 stranded library it leaves out the junctions that are not genuine RNA: a
 splice artifact (genomic DNA the aligner wrote as spliced) reads near 50/50,
-and a reversed junction reads the opposite way. A library whose spliced reads do
-not prove a strand is read as unstranded at every stage: `strand_specificity`
-is then exactly 0.5 and `strand_live` is false. That is so for unstranded
-libraries, and for libraries with few spliced reads, such as nearly pure DNA.
-Until 0.9.0 the EM still took the lean of the few reads there were. The fit's
+and a reversed junction reads the opposite way. Whether the library keeps
+strands at all is part of what the reads must show. With few of them, as in
+nearly pure DNA, `strand_specificity` stays between 0.5 and what they read, and
+its error is wide. One spliced read gives 0.58, three that agree 0.70, ten 0.91.
+Before 0.9.0 the EM took the sense fraction of the few reads there were. The fit's
 numerical settings are `rigel.config.CONSTANTS.junction_fit`, each documented there;
 they are not exposed on the CLI.
 
 **How does calibration use strand information?**
 The per-strand counts are calibration's own composition signal: gDNA is unstranded, RNA is not, so
-a region's strand tilt says how much of its unspliced mass is gDNA, and the count sets how sharp
-that reading is. An unstranded or low-count region reads a flat tilt and its composition is then
-set by its neighbours and the library-wide gDNA-density prior. There is no strand-mode setting: whether
-the protocol preserves strand is decided from the junctions (`summary.json`'s `strand_model.strand_live`).
+the balance of a region's counts between the strands shows how much of its unspliced mass is gDNA,
+and the count sets how precise that reading is, up to how far the strand rate of one place may
+differ from the library's (`summary.json`'s `strand_model.strand_overdispersion`). In an unstranded
+library, or where a region holds few fragments, the balance is uninformative, and the composition is
+then set by the neighbouring regions and the library-wide gDNA-density prior. There is no
+strand-mode setting and no limit at which strands are switched on or off: they count for what the
+junctions show they are worth.
 
 **Do I need the alignable Zarr store?** For real genomes it is recommended — it provides the unobservable genome (its
 zero-mappability set; partial mappability is not read). For synthetic genomes or stranded-only benchmarks, pass
@@ -1834,8 +2157,8 @@ million alignments. A library of 10 million uniquely aligned read pairs fits, an
 Beside it each scan worker holds up to three chunks of `--scan-fragments-per-chunk` fragments (one it is filling, two
 finished in the scanner's queue), and the spill writer up to two until they are written; the index, the fragments the
 second pass holds, calibration and the EM take their own memory. Measured on an ENCODE K562 total RNA library at 8
-threads, a whole `rigel quant` run at 2 million read pairs takes 2 minutes and peaks at 5.5 GiB. At 81 million it takes 18
-minutes and peaks at 24 GiB with the ribosomal genes in the index (17 minutes and 19 GiB without).
+threads, a whole `rigel quant` run at 2 million read pairs takes 2 minutes and peaks at 5.8 GiB. At 81 million it takes
+17.3 minutes and peaks at 19.4 GiB on an index without the ribosomal genes, and at about 24 GiB with them.
 
 **Can I run Rigel on a cluster?**
 Yes. Each `rigel quant` is independent. Parallelise at the sample level via
@@ -1849,22 +2172,23 @@ second BAM pass and adds runtime overhead.
 No: `rigel quant` requires paired-end alignments and stops at the first unpaired record.
 
 **How are whole counts made, and why no per-fragment cutoff?**
-In `sample` mode every fragment goes to exactly one transcript (or to gDNA), and the counts come first.
-Each EM locus rounds its transcripts' fractional counts (the expected number of fragments each one
-produced) so that they still sum to the locus's fragments; a transcript expecting under about half a
-fragment gets none. Then each fragment is drawn from its own posterior, favouring the transcripts still
-short of their count, and a fragment left with every candidate full is moved along a short chain of
-swaps onto the counts. The whole counts therefore equal the fractional counts rounded, whatever the seed
-(where no assignment can reach that rounding exactly, every count ends within one of its fractional count);
-the seed decides only which fragment goes where, and `--annotated-bam` records that choice read by read.
-There is deliberately no cutoff on one fragment's posterior: a minor isoform can hold 0.5 % of every
-fragment it shares and still have produced dozens of them, and only its total says it is real.
+In `sample` mode every fragment goes to exactly one transcript (or to gDNA), and the counts come
+first. Each EM locus rounds its transcripts' fractional counts (the expected number of fragments
+each one produced) so that they still sum to the locus's fragments; a transcript whose expected
+count is under about half a fragment gets none. Then each fragment is drawn from its own posterior,
+favouring the transcripts still short of their count, and a fragment left with every candidate full
+is moved along a short chain of swaps onto the counts. Where an assignment can reach the rounded
+counts, they are the result whatever the seed, which decides only which fragment goes where. Where
+none can, every count still ends within one of its fractional count, and which of them is rounded up
+and which down can depend on the seed. `--annotated-bam` records the choice read by read. There is
+deliberately no cutoff on one fragment's posterior: a minor isoform can hold 0.5 % of every fragment
+it shares and still have produced dozens of them, and only its total shows that it is real.
 
-**Can a transcript's EM component die and never recover?**
+**Can a transcript's EM component fall to zero and never recover?**
 
-Yes. Under the default evidence-based prior, RNA at the floor receives no responsibility where another live component
-explains the read, and no share of the prior. The floor is `1e-300` for VBEM and zero for MAP-EM. A transcript can still
-have evidence of its own, for example a uniquely explained read. The two plain EM updates determine which components
-survive. SQUAREM preserves that support when it extrapolates: a live component the jump would remove is held at half of
-what the plain updates left it. With weak evidence the VBEM split can still depend on its coverage-weighted starting
-point.
+Yes. Under the default evidence-based prior, RNA at the floor receives no responsibility where a component above the
+floor explains the read, and no share of the prior. The floor is `1e-300` for VBEM and zero for MAP-EM. A transcript can
+still have evidence of its own, for example a uniquely explained read. The two plain EM updates determine which
+components stay above the floor. SQUAREM preserves that support when it extrapolates: a component above the floor that
+the jump would remove is held at half of what the plain updates left it. With weak evidence the VBEM split can still
+depend on its coverage-weighted starting point.

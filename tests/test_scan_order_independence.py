@@ -1,4 +1,4 @@
-"""One BAM gives one answer whatever the scan's thread count, for the fragment buffer the EM reads and for the
+"""One BAM gives one result whatever the scan's thread count, for the fragment buffer the EM reads and for the
 accumulator's tally alike.
 
 Workers send completed chunks in varying orders. The reader numbers each fragment, the scan sums
@@ -27,7 +27,7 @@ from rigel.scan_payload import (
 from rigel.sim import GDNAConfig, ReadSimConfig, Scenario
 
 
-# ── The fragment buffer: the pipeline's answer at every scan thread count ───────────────────────
+# ── The fragment buffer: the pipeline's result at every scan thread count ───────────────────────
 #
 # The remedy is an ordering by identity, not a per-fragment seed: a draw derived from a hash of the
 # fragment's content would also be order-independent, but identical fragments would all draw alike,
@@ -47,7 +47,7 @@ THREAD_COUNTS = (1, 4, 16)
 def oracle(tmp_path_factory):
     """A locus with two isoforms sharing an exon, so units land in different equivalence classes.
 
-    Fragments that are all interchangeable would be permuted with no effect on the answer: the
+    Fragments that are all interchangeable would be permuted with no effect on the result: the
     assignment only moves when units with *different* posteriors swap draws.
     ``t1``/``t2`` share their first exon and differ in the second, so a fragment in the shared region is
     ambiguous while one in the unique region is not.
@@ -97,8 +97,8 @@ REPEATS = 2
 
 
 @pytest.mark.parametrize("mode", ["sample", "fractional"])
-def test_the_answer_is_the_same_at_every_scan_thread_count(oracle, mode):
-    """The contract, for both assignment modes: one BAM and one seed give one answer.
+def test_the_result_is_the_same_at_every_scan_thread_count(oracle, mode):
+    """The contract, for both assignment modes: one BAM and one seed give one result.
 
     Byte-identical across thread counts and across repeats, which is strictly stronger than
     "reproducible at the default".
@@ -106,7 +106,7 @@ def test_the_answer_is_the_same_at_every_scan_thread_count(oracle, mode):
     Both modes, because each fails a different way. ``sample`` draws the units in order, so a
     permutation changes which fragment draws which transcript and, through the re-weighting toward
     the counts, which fragments the counts are met with. ``fractional`` scatters float posteriors into
-    shared accumulators, so a permutation reorders the summation and the answer drifts by ULPs. One
+    shared accumulators, so a permutation reorders the summation and the result drifts by ULPs. One
     ordering fixes both.
     """
     runs = [_counts(oracle, threads, mode) for threads in THREAD_COUNTS for _ in range(REPEATS)]
@@ -114,13 +114,13 @@ def test_the_answer_is_the_same_at_every_scan_thread_count(oracle, mode):
     for i, other in enumerate(runs[1:], start=1):
         assert np.array_equal(runs[0], other), (
             f"{mode}: run {i} of {len(runs)} disagrees with the first by up to "
-            f"{np.abs(runs[0] - other).max()}. The answer must not depend on the order the scanner "
+            f"{np.abs(runs[0] - other).max()}. The result must not depend on the order the scanner "
             f"happened to fill the fragment buffer in."
         )
 
 
-def test_the_shipped_defaults_give_one_answer_run_after_run(oracle):
-    """No seed given and the shipped sampled assignment: three runs of one BAM, one answer.
+def test_the_shipped_defaults_give_one_result_run_after_run(oracle):
+    """No seed given and the shipped sampled assignment: three runs of one BAM, one result.
 
     The gate above pins its own seed, so it cannot see the default; an entropy-seeded default would make
     two runs of one input differ by whole fragments.
@@ -143,7 +143,7 @@ def test_the_shipped_defaults_give_one_answer_run_after_run(oracle):
 
 
 def test_an_unset_seed_is_refused():
-    """``None`` would seed the draw from the OS's entropy, so it is refused rather than quietly
+    """``None`` would seed the draw from the OS's entropy, so it is refused rather than silently
     honoured."""
     with pytest.raises(TypeError, match="seed must be an integer"):
         EMConfig(seed=None)
@@ -205,7 +205,7 @@ def test_the_reported_gdna_total_is_the_loci_summed_in_locus_order(many_loci, em
 
 
 @pytest.mark.parametrize("mode", ["sample", "fractional"])
-def test_a_known_buffer_permutation_preserves_the_pipeline_answer(oracle, monkeypatch, mode):
+def test_a_known_buffer_permutation_preserves_the_pipeline_result(oracle, monkeypatch, mode):
     """Exercise a guaranteed permutation instead of requiring a scheduler race.
 
     Reverse whole scanner chunks, preserving every fragment and candidate array. The
@@ -291,7 +291,7 @@ def test_the_thread_split_is_derived_from_the_budget_and_an_explicit_one_wins():
     so the budget is divided by that ratio rather than by a fixed reservation.
 
     This gate holds the arithmetic: every thread is spent, none is spent twice, at least one worker
-    always runs, and an explicit request still overrides. That the answer cannot move with the split is
+    always runs, and an explicit request still overrides. That the result cannot move with the split is
     the tally's own gate below.
     """
     for total, expect in (
@@ -317,8 +317,8 @@ def test_the_thread_split_is_derived_from_the_budget_and_an_explicit_one_wins():
 # Every array must agree byte for byte. This exercises the scanner's worker
 # path, which a direct test of ``Accumulator.merge_from`` cannot: each worker builds its own
 # ``AccumulatorSet`` from the scanner's members, and the chunk-to-worker split is data-dependent, so
-# a worker whose set was constructed differently (the sj installed on the template but not on the
-# copies, say) shows up only here. Every bank of the tally must receive something, or a bit-identity
+# a worker whose set was constructed differently (for example, the sj installed on the template but not
+# on the copies) shows up only here. Every bank of the tally must receive something, or a bit-identity
 # gate over an all-zero array passes for the wrong reason.
 
 
@@ -529,7 +529,7 @@ def test_the_deferred_bank_holds_the_fragments_its_counter_claims(every_bank_ora
     nothing if the deferred term is a number with no fragments behind it.
 
     Two identities, and they are different statements: the bank holds as many records as the counter
-    says, and the umbrella census's three ``gap_deferred_*`` partition exactly that population. The
+    counts, and the umbrella census's three ``gap_deferred_*`` partition exactly that population. The
     payload refuses both at its door, so this test's real content is that the fixture reaches the
     population at all: a conservation identity over an empty term is satisfied by any bookkeeping.
     """
@@ -563,7 +563,7 @@ def test_the_handed_over_bank_orders_more_parts_than_sixteen_bits_address():
 def test_the_held_bank_has_one_order_at_every_thread_count(threads):
     """Past one task's worth of records each thread sorts a share of the bank and the shares are merged. The draw reads
     the records in that order, so a merge that slips changes the counts with the thread count. The parts come scattered,
-    so every share spans the whole order, and seven records at each placement, which only their mismatches tell apart,
+    so every share spans the whole order, and seven records at each placement, which only their mismatches distinguish,
     lie in different shares."""
     n, copies = 40_000, 7
     bank = NativeDeferred(deferred_bank_of_parts(n, threads, copies, 7919)).materialise()

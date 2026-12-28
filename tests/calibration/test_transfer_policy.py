@@ -190,7 +190,7 @@ def test_the_backbone_rows_equal_an_independent_recursive_reference_of_the_passe
         np.testing.assert_allclose(rows, _reference_rows(prepared, ctx), rtol=0, atol=1e-10)
 
 
-def test_perturbation_no_node_ever_hears_its_own_claim_back(sweep_inputs):
+def test_perturbation_no_node_ever_receives_its_own_claim_back(sweep_inputs):
     """The no-echo law: replace one node's own claim by a distinctive profile and re-run the passes; what that node
     holds from either side must not move (its claim never returns to it), while some other node's rows must (the claim
     did travel). Checked at an intron with two live faces and at a strand-live exon."""
@@ -217,7 +217,7 @@ def test_perturbation_no_node_ever_hears_its_own_claim_back(sweep_inputs):
             if a is None or b is None:
                 assert a is None and b is None
             else:
-                np.testing.assert_array_equal(a, b, err_msg=f"slot {i} heard its own claim back")
+                np.testing.assert_array_equal(a, b, err_msg=f"slot {i} received its own claim back")
         moved = [
             j for j in range(ctx.n_slots) if j != i and not np.array_equal(rows[j], base_rows[j])
         ]
@@ -227,8 +227,8 @@ def test_perturbation_no_node_ever_hears_its_own_claim_back(sweep_inputs):
 
 
 def test_a_dead_strand_channel_carries_no_own_claim(sweep_inputs):
-    """Where a node's strands say nothing of its composition, its own strand-borne claim is absent (an exon's and
-    a boundary's alike), so nothing of its own travels; a policy built without strand parameters carries no strand claim
+    """Where a node's strands carry no information on its composition, its own strand claim is absent (an exon's and a
+    boundary's alike), so nothing of its own travels; a policy built without strand parameters carries no strand claim
     anywhere."""
     import dataclasses as _dc
 
@@ -271,7 +271,7 @@ def test_every_directed_face_is_served_or_faces_structural_pure_gdna(sweep_input
         if y >= 0 and not intergenic[y] and not intergenic[x] and not lane.serves(x, y)
     ]
     assert not unserved, f"faces off the gDNA lane: {unserved[:8]}"
-    # a level never doubles a composition (no witness counted twice)
+    # a level never doubles a composition (no evidence counted twice)
     _rows, fl, br = _drive(prepared, ctx)
     for held in (fl, br):
         assert held.has_composition.any() and held.level_gdna.present.any()
@@ -292,7 +292,7 @@ def test_the_gdna_level_crosses_a_face_whose_rule_has_nothing_to_give(sweep_inpu
     n, K = len(own), int(ctx.n_grid)
     at_least = -0.5 * np.maximum(0.0, (0.5 - lane.u) / 0.3) ** 2
     claim = -0.5 * ((lane.lam - 1.0) / 0.5) ** 2
-    silent, gave = set(), set()
+    gave_none, gave = set(), set()
     for s, i in prepared.faces.pairs():
         if lane.empty[s] or lane.empty[i]:
             continue
@@ -304,9 +304,9 @@ def test_the_gdna_level_crosses_a_face_whose_rule_has_nothing_to_give(sweep_inpu
             _hop(prepared, s, i, received)
             composition = bool(received.has_composition[i])
             assert bool(received.level_gdna.present[i]) is not composition, (s, i)
-            (gave if composition else silent).add(prepared.faces.kind_at(s, i))
+            (gave if composition else gave_none).add(prepared.faces.kind_at(s, i))
         own.rows[s], own.mask[s] = kept[1], kept[0]
-    assert silent == gave == {FORWARD, TRANSPORT, SPLICE_OUT}
+    assert gave_none == gave == {FORWARD, TRANSPORT, SPLICE_OUT}
 
 
 # ── the solve's ceilings: an RNA level as an upper side on a single-strand node's gDNA share ─────
@@ -448,9 +448,9 @@ def test_the_flux_is_kept_per_face_and_a_licensed_face_keeps_the_ceiling_out(swe
     # every side that exists sent a composition
     all_comp = (fl.has_composition | ~fl.has_neighbour) & (br.has_composition | ~br.has_neighbour)
     single = (fp ^ fn) & ~prepared.ambig
-    quiet = single & all_comp
-    assert quiet.sum() > 0
-    np.testing.assert_allclose(rows[quiet], without[quiet], atol=1e-12)
+    inactive = single & all_comp
+    assert inactive.sum() > 0
+    np.testing.assert_allclose(rows[inactive], without[inactive], atol=1e-12)
 
 
 # ── the gDNA level lane: a level crosses a face as a lower bound the hop widens ──────────────────
@@ -458,7 +458,7 @@ def test_the_flux_is_kept_per_face_and_a_licensed_face_keeps_the_ceiling_out(swe
 
 def test_a_received_gdna_level_is_a_lower_bound_and_the_hop_widens_it():
     """The gDNA lane's hop between two full nodes: what the recipient holds is non-decreasing in u (a level crossing a
-    face says "at least this much gDNA" and nothing more), the sender's own two-sided level loses only its upper side,
+    face means "at least this much gDNA" and nothing more), the sender's own two-sided level loses only its upper side,
     and a hop across a density cliff (a larger price) widens it."""
     u = np.linspace(-10, 10, 60)
     two_sided = -0.5 * ((u - 1.0) / 0.4) ** 2
@@ -576,7 +576,7 @@ def test_the_hop_price_is_both_countings_and_the_discrepancy_beyond_them():
 def test_a_composition_arrives_only_through_a_face_with_a_composition_rule(sweep_inputs):
     """The table's ``has_composition`` against the face table, independently of the kernel that wrote it: on the live
     toy a node holds a composition from a side only where the directed face into it carries a composition rule, and a
-    node that heard something through a face with no rule heard a level.
+    node that received something through a face with no rule received a level.
     """
     ctx = _ctx_of(sweep_inputs)
     prepared = _prepared(_full_policy(sweep_inputs)[0], ctx)
@@ -587,11 +587,13 @@ def test_a_composition_arrives_only_through_a_face_with_a_composition_rule(sweep
         assert not (t.has_composition & ~ruled).any(), (
             "a composition arrived through a face with no rule"
         )
-        assert (t.heard & ~ruled & t.has_level).sum() == (t.heard & ~ruled).sum()
+        assert (t.has_message & ~ruled & t.has_level).sum() == (t.has_message & ~ruled).sum()
         assert (t.has_composition & ruled).any(), (
             "no composition crossed a ruled face: the gate is vacuous"
         )
-        assert (t.heard & ~ruled).any(), "no level crossed an unruled face: the gate is vacuous"
+        assert (t.has_message & ~ruled).any(), (
+            "no level crossed an unruled face: the gate is vacuous"
+        )
 
 
 def test_an_empty_node_forwards_the_level_it_holds_unchanged(sweep_inputs):
@@ -655,9 +657,9 @@ def test_the_face_table_holds_one_of_three_kinds_with_finite_parameters_at_real_
 
 def test_the_layer_reads_a_row_only_under_its_mask(sweep_inputs):
     """The tables are allocated unfilled, so this audits every reader on the kernel's own tables: every matrix the
-    builders returned is poisoned with NaN where its mask says no row (the claims and each lane's own levels; the face
+    builders returned is poisoned with NaN where its mask marks no row (the claims and each lane's own levels; the face
     rows and the flux store hold written rows only), and both received tables' compositions and level profiles are
-    poisoned whole before the passes. The pass's tables (every bit, count and witness, every present row) and the
+    poisoned whole before the passes. The pass's tables (every bit, count and variance, every present row) and the
     delivered channels must be bit-identical to the unpoisoned run, so any reader of an absent row, in the pass or the
     solve, would let NaN reach a number. The block pipeline's arena holds the same unfilled matrices and reads them
     through the same code (`native/solve_kernel.cpp`).
@@ -687,7 +689,9 @@ def test_the_layer_reads_a_row_only_under_its_mask(sweep_inputs):
         return tables, prepared.solve(*tables)
 
     plain, poisoned = run(False), run(True)
-    assert plain[0][0].heard.any() and plain[1].lam_rows is not None, "the toy must carry messages"
+    assert plain[0][0].has_message.any() and plain[1].lam_rows is not None, (
+        "the toy must carry messages"
+    )
     for a, b in zip(plain[0], poisoned[0]):
         for name, x, y in _leaves(a, b):
             if x.dtype != bool and x.ndim == 2:
@@ -701,8 +705,8 @@ def test_the_layer_reads_a_row_only_under_its_mask(sweep_inputs):
 
 def test_the_backbone_runs_the_sweep_in_one_native_call(sweep_inputs, monkeypatch):
     """`sweep.solve_chain` reaches `native.solve_blocks` once per sweep whatever the policy (a spy counts the calls and
-    reads the policy the kernel was told); the transfer sweep's capture holds received tables that heard something,
-    while the silent sweep runs no layer and holds none."""
+    reads the policy the kernel was given); the transfer sweep's capture holds received tables with messages in them,
+    while the silent policy's sweep runs no layer and holds none."""
     calls = []
     real = SW.solve_blocks
 
@@ -715,9 +719,9 @@ def test_the_backbone_runs_the_sweep_in_one_native_call(sweep_inputs, monkeypatc
     cap = SweepDiagnostics()
     SW.solve_chain(*sweep_inputs["args"], **sweep_inputs["kw"], policy=pol, diagnostics=cap)
     assert calls == [1] and cap.from_left is not None
-    assert Received.from_kernel(cap.from_left).heard.any() and cap.policy_name == "transfer"
-    quiet = SweepDiagnostics()
+    assert Received.from_kernel(cap.from_left).has_message.any() and cap.policy_name == "transfer"
+    inactive = SweepDiagnostics()
     SW.solve_chain(
-        *sweep_inputs["args"], **sweep_inputs["kw"], policy=SilentPolicy(), diagnostics=quiet
+        *sweep_inputs["args"], **sweep_inputs["kw"], policy=SilentPolicy(), diagnostics=inactive
     )
-    assert calls == [1, 0] and quiet.from_left is None and quiet.policy_name == "silent"
+    assert calls == [1, 0] and inactive.from_left is None and inactive.policy_name == "silent"

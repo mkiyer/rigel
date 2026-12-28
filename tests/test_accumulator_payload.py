@@ -83,9 +83,9 @@ def _deposited_lengths(total: int) -> np.ndarray:
 
 
 def _ledger_bank(total: int) -> np.ndarray:
-    """A flat uint32[n_regions x 2] region bank booking ``total`` fragments, all in the first column.
+    """A flat uint32[n_regions x 2] region bank counting ``total`` fragments, all in the first column.
 
-    ``region_start_count`` is the ledger: each deposited fragment books its first covered base in it, so
+    ``region_start_count`` is the ledger: it counts each deposited fragment once, at its first covered base, so
     it must sum, over both columns, to ``qc.deposited``.
     """
     n_regions = sum(max(len(region_bounds) - 1, 0) for region_bounds in REGION_BOUNDS_PER_REF)
@@ -120,7 +120,7 @@ def _calibration_dict(**overrides) -> dict:
         "ref_boundary_offsets": ref_boundary_offsets,
         "ref_sj_offsets": ref_sj_offsets,
         "region_contained_count": np.arange(n_regions * 2, dtype=np.uint32),
-        # The ledger bank books every deposited fragment once, so it cannot carry an arbitrary array: it
+        # The ledger bank counts every deposited fragment once, so it cannot carry an arbitrary array: it
         # sums to 41, matching qc.deposited below.
         "region_start_count": _ledger_bank(41),
         "boundary_unspliced_count": np.arange(n_boundaries * 2, dtype=np.uint32),
@@ -134,6 +134,13 @@ def _calibration_dict(**overrides) -> dict:
         "sj_inv_length_sum": np.arange(n_sj, dtype=np.float64),
         "sj_mass": np.arange(n_sj * 2, dtype=np.float64),
         "pool_lengths": np.arange(5 * (MAX_LENGTH + 1), dtype=np.int64),
+        # Its two rows sum to the intergenic pool, which is the first row above.
+        "intergenic_lengths": np.concatenate(
+            [
+                np.arange(MAX_LENGTH + 1) // 3,
+                np.arange(MAX_LENGTH + 1) - np.arange(MAX_LENGTH + 1) // 3,
+            ]
+        ),
         # The unconditional histogram must bin exactly the deposited fragments, so this fixture cannot
         # carry an arbitrary array: 41 here, matching qc.deposited below.
         "deposited_lengths": _deposited_lengths(41),
@@ -194,7 +201,7 @@ def test_the_two_column_banks_are_reshaped_and_the_one_column_ones_are_not():
     ):
         assert getattr(payload, name).shape == (rows, N_STRAND_COLUMNS), name
     # The length moments and the conserved masses carry one column: which strand a read aligned to
-    # says nothing about whether the molecule was gDNA or RNA, and every consumer summed the two.
+    # carries no information on whether the molecule was gDNA or RNA, and every consumer summed the two.
     for name, rows in (
         ("boundary_unspliced_inv_length_sum", n_boundaries),
         ("boundary_unspliced_mass", n_boundaries),
@@ -215,7 +222,7 @@ def test_the_dtypes_are_the_specifications_dtypes():
 
     Three ``Tally`` fields are not arrays (``qc`` and ``gap_resolution`` are dicts of counters and
     ``deferred`` is a list of records), and each is checked by its own test below. They are skipped by
-    asking the reference what type it holds, never by naming them here: a name would let a field that
+    the type the reference holds, never by naming them here: a name would let a field that
     stopped being an array drop silently out of this gate.
     """
     payload = _payload()
@@ -228,7 +235,7 @@ def test_the_dtypes_are_the_specifications_dtypes():
         assert getattr(payload, field.name).dtype == expected.dtype, field.name
         checked += 1
     # The floor moves only when the schema moves, and then deliberately: a floor that drifted down on its
-    # own would be this gate quietly narrowing. A bank gaining a strand axis does not move it (that is one
+    # own would be this gate silently narrowing. A bank gaining a strand axis does not move it (that is one
     # array either way, and its shape is gated by the test above).
     assert checked >= 12, f"only {checked} arrays compared; the gate has narrowed"
 
@@ -238,7 +245,7 @@ def test_the_deferred_bank_is_int64_throughout_and_carries_the_specifications_ar
 
     One dtype for the whole bank, and it is ``int64`` even for the two strand columns — which are
     ``int32`` everywhere else in the scanner. A narrowing conversion at the ABI would compare equal by value
-    and hide the change, so the dtype is checked.
+    and mask the change, so the dtype is checked.
     """
     payload = _payload()
     reference = Tally.zeros(n_regions=5, n_boundaries=3, n_sj=3, max_length=MAX_LENGTH)
@@ -258,7 +265,7 @@ def test_the_deferred_bank_is_int64_throughout_and_carries_the_specifications_ar
 def test_a_wrong_dtype_is_rejected_rather_than_coerced():
     """Checking the output dtype is not enough: ``ascontiguousarray(x, dtype=uint32)`` narrows an int64
     array, so a payload that *coerces* still reports the right dtype and passes a check on its own output,
-    hiding a C++ side that has stopped agreeing with the schema. So the wrong dtype has to arrive and be
+    masking a C++ side that has stopped agreeing with the schema. So the wrong dtype has to arrive and be
     refused.
     """
     with pytest.raises(ValueError, match="region_contained_count.*dtype"):
@@ -301,9 +308,9 @@ def test_a_reference_with_no_region_bounds_contributes_nothing_to_any_axis():
 # ---------------------------------------------------------------------------
 
 
-def test_qc_is_typed_so_a_misspelled_denominator_fails_loudly():
+def test_qc_is_typed_so_a_misspelled_denominator_raises():
     """Every denominator is emitted, and every conservation statement names its own. A dict would
-    answer a typo with a KeyError at the call site; a dataclass answers at the boundary, and the field
+    raise a KeyError on a typo at the call site; a dataclass raises at the boundary, and the field
     names are the specification's own."""
     payload = _payload()
     assert isinstance(payload.qc, ScanQC)
@@ -378,8 +385,8 @@ def test_a_native_bank_holding_nothing_is_adopted_as_the_empty_arrays():
 def test_a_truncated_deferred_csr_is_rejected_rather_than_indexed_off_the_end():
     """The second pass indexes every one of these arrays.
 
-    A bank whose offsets outrun its values does not fail loudly when it is read — it scores one fragment
-    against another fragment's hypotheses, or reads zeros, and returns a plausible answer. So the CSR is
+    A bank whose offsets outrun its values raises no error when it is read — it scores one fragment
+    against another fragment's hypotheses, or reads zeros, and returns a plausible result. So the CSR is
     re-derived at the door, exactly as ``ref_region_offsets`` is.
     """
     bank = _deferred_bank()
@@ -400,7 +407,7 @@ def test_a_truncated_deferred_csr_is_rejected_rather_than_indexed_off_the_end():
         _payload(deferred=widened)
 
 
-def test_a_wrapping_offset_cannot_hide_a_backwards_step():
+def test_a_wrapping_offset_cannot_mask_a_backwards_step():
     # All four differences are positive in int64 arithmetic, even across max to min.
     limit = np.iinfo(np.int64)
     bank = _deferred_bank()
@@ -427,7 +434,7 @@ def test_a_deferred_record_with_fewer_than_two_hypotheses_is_rejected():
     """A fragment is deferred because two or more hypotheses survived.
 
     A record carrying one is a bank that lost the others, and the second pass would then "choose" from a
-    set of one and deposit an answer nothing supported — the exact outcome the deferral exists to prevent.
+    set of one and deposit a path nothing supported — the exact outcome the deferral exists to prevent.
     """
     bank = _deferred_bank()
     # Drop the last record's second (unspliced) hypothesis, which carries no introns, so every other
@@ -442,7 +449,7 @@ def test_a_deferred_record_with_fewer_than_two_hypotheses_is_rejected():
         _payload(deferred=lone)
 
 
-def test_a_ledger_bank_that_does_not_book_every_deposited_fragment_is_rejected():
+def test_a_ledger_bank_that_does_not_count_every_deposited_fragment_is_rejected():
     """``Σ region_start_count == qc.deposited``, refused at the door.
 
     The start bank's sum is the accumulator's one non-tautological invariant: it is checkable against a
@@ -509,11 +516,24 @@ def test_the_payload_holds_views_and_does_not_copy():
     )
 
 
+def test_intergenic_lengths_that_do_not_sum_to_the_intergenic_pool_are_rejected():
+    """gDNA's length law is read from the first row, so a row that lost a fragment, or one of another pool, would be a
+    law of something else."""
+    good = _calibration_dict()["calibration"]["intergenic_lengths"]
+    assert _payload().intergenic_lengths.shape == (2, MAX_LENGTH + 1)
+    with pytest.raises(ValueError, match="do not sum to the intergenic pool"):
+        _payload(intergenic_lengths=good + (np.arange(good.size) == 3))
+    with pytest.raises(ValueError, match="intergenic_lengths has"):
+        _payload(intergenic_lengths=good[:-1])
+    with pytest.raises(ValueError, match="intergenic_lengths has dtype"):
+        _payload(intergenic_lengths=good.astype(np.uint32))
+
+
 def test_a_deposited_lengths_histogram_that_does_not_bin_every_fragment_is_rejected():
     """Refused at the door: ``sum(deposited_lengths)`` must equal ``qc.deposited``.
 
-    This histogram is the empirical-Bayes anchor for every fragment-length model in the tool, so an
-    off-by-N silently re-weights the anchor against the pools it anchors: the histogram must bin exactly
+    This histogram is the anchor of every fragment-length law in the tool, so an off-by-N silently
+    misstates how often a length occurs against the pools it anchors: the histogram must bin exactly
     the deposited fragments, in the pools' own frame. The check lives at the payload boundary because
     the payload is what a cached scan is rebuilt from.
     """

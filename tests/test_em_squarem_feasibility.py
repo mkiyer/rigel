@@ -244,7 +244,7 @@ def test_elbo_safeguard_converges_cleanly_on_grouped_prior_loci(mode):
 
 def test_the_step_is_the_ratio_of_the_norms_however_large():
     """A curvature the size of a rounding error proposes a step of 2^51. It is finite and feasible, so it is proposed as
-    it is: whether the jump is kept is the objective's to say, not a cap's."""
+    it is: whether the jump is kept is decided by the objective, not by a cap."""
     states = np.array([[1.0], [2.0], [np.nextafter(3.0, 2.0)]])
     candidate, step = em_test.extrapolate(*states, vbem=True)
     assert step == 2.0**51

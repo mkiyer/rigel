@@ -1,4 +1,4 @@
-"""The fitted strand protocol governs local RNA witnesses, independent of remote expression."""
+"""The fitted strand protocol governs the local evidence of RNA, independent of remote expression."""
 
 from dataclasses import fields, replace
 
@@ -44,7 +44,7 @@ def _local_context(both_strands=False, kappa=0.95):
         exon_pos=np.zeros(3, bool),
         exon_neg=np.array([False, False, both_strands]),
         boundary_flags=np.array([0, FLAG_TES_NEG if both_strands else 0, 0], np.uint16),
-        strand_live=True,
+        strand_kept=1.0,
         has_own_composition=np.array([True, True, not both_strands]),
         n_grid=101,
         logodds_window=10.0,
@@ -60,7 +60,7 @@ def _library_view(ctx, remote_count):
     data = {
         f.name: np.asarray(getattr(ctx, f.name)).copy()
         for f in fields(ChainView)
-        if f.name != "strand_live"
+        if f.name != "strand_kept"
     }
     tail = {
         name: np.zeros((3, *value.shape[1:]), dtype=value.dtype) for name, value in data.items()
@@ -76,20 +76,20 @@ def _library_view(ctx, remote_count):
     tail["left"][:] = tail["right"][:] = -1
     return ChainView(
         **{name: np.concatenate([value, tail[name]]) for name, value in data.items()},
-        strand_live=ctx.strand_live,
+        strand_kept=ctx.strand_kept,
     )
 
 
 @pytest.mark.parametrize("kappa", [0.95, 0.05])
 def test_counted_introns_do_not_need_a_counted_exon_to_use_the_strand_protocol(kappa):
     view = _library_view(_local_context(), 0.0)
-    assert TransferPolicy(kappa).library(view).split_live
+    assert TransferPolicy(kappa).library(view).split_kept == 1.0
 
 
-@pytest.mark.parametrize("kappa, live", [(0.5, False), (0.95, False)])
-def test_unavailable_strand_evidence_cannot_be_enabled_by_remote_expression(kappa, live):
-    view = replace(_library_view(_local_context(), 100.0), strand_live=live)
-    assert not TransferPolicy(kappa).library(view).split_live
+@pytest.mark.parametrize("kappa, kept", [(0.5, 0.0), (0.95, 0.0), (0.8, 0.36)])
+def test_unavailable_strand_evidence_cannot_be_enabled_by_remote_expression(kappa, kept):
+    view = replace(_library_view(_local_context(), 100.0), strand_kept=kept)
+    assert TransferPolicy(kappa).library(view).split_kept == kept
 
 
 @pytest.mark.parametrize("kappa", [0.95, 0.05])
@@ -132,5 +132,6 @@ def test_disconnected_expression_preserves_local_sources_messages_and_delivery(k
                 mask = getattr(a, "has_" + lane)
                 np.testing.assert_array_equal(mask, getattr(b, "has_" + lane))
                 np.testing.assert_array_equal(
-                    getattr(a, "profile_" + lane)[mask], getattr(b, "profile_" + lane)[mask]
+                    getattr(a, "profile_" + lane)[mask],
+                    getattr(b, "profile_" + lane)[mask],
                 )

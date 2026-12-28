@@ -55,7 +55,7 @@ inline double prior_weight_sum(const AggregatePrior& prior, int n_components) {
 //
 // Every RNA component, annotated transcript or synthetic span, receives its share: under evidence weights the prior
 // is the common factor `(1 + rna_prior/rna_count)` and moves only the gDNA:RNA split, while a withheld share would
-// move RNA between components the data cannot tell apart. Within one call the RNA components sum to
+// move RNA between components the data cannot distinguish. Within one call the RNA components sum to
 // `rna_count + rna_prior` and gDNA to `gdna_count + gdna_prior`, exactly.
 inline void apply_grouped_prior_update(
     const double* raw_counts,

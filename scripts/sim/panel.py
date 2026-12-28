@@ -17,7 +17,7 @@ drift apart; its value is sequencing and prerequisites, and any number it prints
 
 Every path derives from the config: `genome`, `gtf`, `outdir`, and `index`, the index the simulator reads. A
 config without `index:` gets the reference directory's sibling by convention, and `--index` overrides either.
-Each stage is expensive and resumable; `status` says where a panel stands and names the next stage.
+Each stage is expensive and resumable; `status` shows where a panel stands and names the next stage.
 """
 
 from __future__ import annotations
@@ -80,7 +80,7 @@ class Panel:
             if key not in cfg:
                 raise SystemExit(
                     f"⛔ {self.config.name} has no `{key}:`. This workflow derives every path from the "
-                    f"config; a panel that does not say where it lives cannot be driven by it."
+                    f"config; a panel that does not state where it lives cannot be driven by it."
                 )
         self.cfg = cfg
         # every path expanded as the simulator expands it (`~`, `$RIGEL_RUNS`)
@@ -183,7 +183,7 @@ def cmd_status(p: Panel, args) -> int:
     ]
     for stage, ok, what, path in rows:
         print(f"  {mark(ok)}  {stage:<12} {what:<34} {path}")
-    # an aligned input is optional, so it is shown and never asked for as the next stage
+    # an aligned input is optional, so it is shown and never named as the next stage
     for name, n in aligned_inputs(p).items():
         print(f"  {mark(n == len(conds))}  {'align':<12} {f'{name} {n}/{len(conds)}':<34} <condition>/{name}.bam")
     if arms:

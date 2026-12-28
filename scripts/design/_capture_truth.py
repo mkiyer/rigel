@@ -41,7 +41,7 @@ class GdnaFactors:
 
 
 def capture_key(manifest, index, condition: str, *, gdna=False) -> str:
-    """A capture label alone says nothing about probe contents, genome masks or exon coordinates."""
+    """A capture label alone does not identify probe contents, genome masks or exon coordinates."""
     import hashlib
 
     capture = capture_config(manifest, condition)

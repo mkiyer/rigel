@@ -2,7 +2,7 @@
 
 The repair's view holds a bit a candidate, set where the posterior is above zero, and reads each candidate's
 component off the partition: a transcript through the locus's map, then the gDNA component and the intergenic term
-after a unit's transcripts. A component read wrong books a moved fragment at one component and counts it at another,
+after a unit's transcripts. A component read wrong assigns a moved fragment to one component and counts it at another,
 so the whole counts leave the rounded fractional counts; a bit read wrong moves a fragment onto a candidate it cannot
 have come from. A mosaic of transcripts, gDNA and the intergenic term, a fifth of its candidates impossible and its
 widest units first, makes the draw strand fragments for the repair to move.

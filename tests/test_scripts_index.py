@@ -2,8 +2,9 @@
 
 `scripts/design/` is indexed by a table in `CLAUDE.md`, and `scripts/profiling/` and the `_`-prefixed helper modules
 of `design/` and `sim/` by `scripts/README.md`. Every script on disk must have a row and every row must name a file
-that exists; every script in the three trees must also import and carry a module docstring. The gates do not judge
-whether a row's prose is accurate, which no test can.
+that exists; every script in the three trees must also import, carry a module docstring, and read a table of
+transcripts or genes with the one reader they share. The gates do not judge whether a row's prose is accurate, which
+no test can.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ _checkout_only = pytest.mark.skipif(
 _ROW = re.compile(r"`design/([a-z0-9_]+\.py)`")
 
 #: the instruments — every design/ file except the package marker and the `_`-prefixed helper modules,
-#: which answer no question and have no row (they are still import- and docstring-gated below).
+#: which are no instruments and have no row (they are still import- and docstring-gated below).
 ON_DISK = frozenset(
     p.name
     for p in DESIGN_DIR.glob("*.py")
@@ -79,7 +80,7 @@ def _import_error(path: pathlib.Path) -> str | None:
     try:
         spec.loader.exec_module(module)
     except SystemExit:
-        pass  # a script that argues with argv at import is still connected
+        pass  # a script that exits on its arguments at import is still connected
     except Exception as exc:  # noqa: BLE001
         return f"{type(exc).__name__}: {exc}"
     finally:
@@ -137,14 +138,14 @@ def test_the_profiling_tree_is_indexed_in_the_scripts_readme():
     missing = sorted(on_disk - listed)
     ghosts = sorted(listed - on_disk)
     assert not missing, (
-        f"profiling instruments not named in scripts/README.md: {missing}. A reader takes the README's "
-        f"silence as 'that script does not exist' and rebuilds it."
+        f"profiling instruments not named in scripts/README.md: {missing}. A reader takes a script "
+        f"missing from the README as one that does not exist, and rebuilds it."
     )
     assert not ghosts, f"scripts/README.md names profiling files that do not exist: {ghosts}"
 
 
 def test_the_helper_modules_are_indexed_in_the_scripts_readme():
-    """The `_`-prefixed helper modules of `design/` and `sim/` answer no question of their own, so `CLAUDE.md`'s table
+    """The `_`-prefixed helper modules of `design/` and `sim/` are no instruments, so `CLAUDE.md`'s table
     has no row for them; `scripts/README.md` names each, tree-qualified, in both directions, so a reader can find
     the module an instrument imports by name.
     """
@@ -158,7 +159,7 @@ def test_the_helper_modules_are_indexed_in_the_scripts_readme():
     assert not ghosts, f"scripts/README.md names helper modules that do not exist: {ghosts}"
 
 
-def test_every_instrument_says_what_it_is_for():
+def test_every_instrument_states_what_it_is_for():
     """Every script in the three trees carries a module docstring, the only thing a reader has before
     running it.
     """
@@ -171,6 +172,14 @@ def test_every_instrument_says_what_it_is_for():
         f"scripts with no usable module docstring: {bare}. Lead with the QUESTION each answers — that "
         f"is what makes the shelf navigable."
     )
+
+
+def test_a_table_is_read_by_the_shared_reader():
+    """pandas' own reader takes a gene named NA for a missing value and one named 007 for a number, unless every call
+    sets it otherwise. `_shared.read_tsv` sets it once."""
+    reader = re.compile(r"\b(pd|pandas)\.read_(csv|table|fwf)\b")
+    own = sorted(_rel(p) for p in ALL_SCRIPTS if reader.search(p.read_text()))
+    assert own == ["design/_shared.py"], f"read these tables with `_shared.read_tsv`: {own}"
 
 
 @_checkout_only

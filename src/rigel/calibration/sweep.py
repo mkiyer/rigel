@@ -8,16 +8,16 @@ messages and the prior. The chain is a forest of linear paths, so this is exact 
 The sweep is one native call (``native.solve_blocks``, ``native/solve_kernel.cpp``). This module cuts the chain into
 locus blocks, reduces the policy's library over the whole chain, hands the kernel the chain's arrays, the blocks and
 the landscape's curve, and reads back the belief, ``has_composition`` and the assertions' counts. The kernel solves
-the blocks on a thread pool and reduces only integer counts across them, so the answer is bit-identical at every
+the blocks on a thread pool and reduces only integer counts across them, so the result is bit-identical at every
 thread count.
 
-What a message says belongs to a :mod:`~.messages` policy, built in the kernel; this module must not name what a
+The content of a message belongs to a :mod:`~.messages` policy, built in the kernel; this module must not name what a
 message is about. It owns the shape of the solve and two invariants no policy may break:
 
 - every delivered row is one finite row per slot, which catches a NaN reaching ψ (counted per block by the kernel and
   judged in :class:`AssertionCounts`);
 - the kernel sees only the two neighbour states: each destination's row is built from the source's claim and what the
-  source holds. The destination's own claim may say how far the row is doubted, and its belief is never read (enforced
+  source holds. The destination's own claim may set how far the row is doubted, and its belief is never read (enforced
   by construction).
 
 A terminal, a region that admits no RNA strand and so is structurally pure gDNA, receives nothing. Nothing crosses a
@@ -25,7 +25,7 @@ terminal, so the chain splits into independent loci there (``region_chain.locus_
 
 The solve gate (``solvable``): a slot is solved iff its signature admits at least one RNA strand and it has unspliced
 mass. A slot with no admissible RNA strand is a locked object that keeps its initial belief: signature-binary
-(all gDNA), or its strands' share at a departed lock. The emission gate, which messages a slot sends, is the
+(all gDNA), or the share that a departed lock keeps. The emission gate, which messages a slot sends, is the
 policy's.
 
 Gate: ``tests/calibration/test_sweep_backbone.py``.
@@ -74,7 +74,7 @@ __all__ = [
 #: the kernel's code for each policy name (`native/solve_kernel.cpp`): the silent policy runs no layer
 POLICY_KERNEL = {"silent": POLICY_SILENT, "transfer": POLICY_TRANSFER}
 
-#: the two assertions that run only where a channel was delivered — the kernel says per block whether it was
+#: the two assertions that run only where a channel was delivered — the kernel reports per block whether it was
 _DELIVERED = {"lam_rows_finite": "rows_delivered", "cube_rows_finite": "cube_delivered"}
 
 
@@ -125,8 +125,8 @@ class AssertionCounts(dict):
 @dataclass(frozen=True, slots=True)
 class PreparedChain:
     """What the sweeps of one calibration hand the kernel alike (:func:`prepare_chain`): the view a policy reads, the
-    policy's library, the locus blocks as ``(start, stop, end)`` rows, the chain's arrays under the kernel's argument names,
-    and which of a landscape's curves each slot is read by."""
+    policy's library, the locus blocks as ``(start, stop, end)`` rows, the chain's arrays under the kernel's argument
+    names, and which of a landscape's curves each slot is read by."""
 
     view: ChainView
     library: object
@@ -148,7 +148,7 @@ def prepare_chain(
     """The chain as every sweep under one policy and one strand model reads it. No belief and no landscape is in it."""
     view = ChainView(
         **view_fields(chain, statics, geometry, slot_structure(chain, region_arrays)),
-        strand_live=strand.live,
+        strand_kept=strand.information,
     )
     terminal = view.terminal
     return PreparedChain(
@@ -175,11 +175,12 @@ def solve_chain(
     gdna_prior=None,
     background=None,
     splices=None,
+    splice_weight: float = 1.0,
     policy,
     block_slots: int | None = None,
     n_threads: int = 1,
     diagnostics: SweepDiagnostics | None = None,
-    asked: np.ndarray | None = None,
+    requested: np.ndarray | None = None,
     atom: np.ndarray | None = None,
     atom_out: np.ndarray | None = None,
     tilt_cache=None,
@@ -192,7 +193,7 @@ def solve_chain(
     of up to ``block_slots`` slots (``None``: the whole chain as one block). Each block is solved on its own slice of
     every input, reading one slot past its range where that slot is the terminal its last node receives from. Only the
     policy's library (``policy.library``, reduced once over the whole chain) crosses a block boundary, and ψ's read-out
-    is chunk-exact (``simplex_logodds``), so the answer is the same for every ``block_slots``; the block size trades
+    is chunk-exact (``simplex_logodds``), so the result is the same for every ``block_slots``; the block size trades
     working set against per-block overhead.
 
     ``policy`` is the message policy (:mod:`~.messages`): a name the kernel switches on, a strand model and a library
@@ -203,8 +204,8 @@ def solve_chain(
 
     ``gdna_prior`` is the fitted landscape (``landscape.DensityLandscape``), or ``None`` for a prior-free solve in which
     ψ carries the Jeffreys reference measure alone on both arms. The prior-free pass only trains the population gDNA
-    hyperprior, so it need not answer objects it cannot solve. The kernel reads the curve at every cell on each slot's
-    own gDNA support (``region_geometry.region_gdna_geometry``), the exons by their own law
+    hyperprior, so it need not give a composition for objects it cannot solve. The kernel reads the curve at every cell
+    on each slot's own gDNA support (``region_geometry.region_gdna_geometry``), the exons by their own law
     (``DensityLandscape.curves``).
 
     ``background`` is the intergenic regions' gDNA law (``gdna_density.BackgroundLaw``), or ``None``. When it is
@@ -213,20 +214,21 @@ def solve_chain(
     law's departure prior, joins ψ, and under the transfer policy it is the intron's own claim, beside its strand claim
     where it has one.
 
-    ``splices`` is the splice witness (:func:`~.splice_witness.splice_witness`), or ``None``: per slot, the fragments that
-    bear RNA out and those its unspliced ones foretell. Its row joins ψ beside the delivered ones, and no message reads
-    it. It bounds the slot's RNA and is no composition of its own (``has_composition``).
+    ``splices`` is the splice evidence (:func:`~.splice_evidence.splice_evidence`), or ``None``: per slot, the fragments
+    that support RNA and the spliced ones that its unspliced ones predict. Its row joins ψ beside the delivered ones, and
+    no message reads it. It bounds the slot's RNA and is no composition of its own (``has_composition``).
+    ``splice_weight``, in ``[0, 1]``, is how far a missing splice counts against RNA.
 
-    ``strand`` is the library's strand balance (:class:`~.strand_balance.StrandBalance`): κ, and the spliced
-    observations behind it, whose Bayes factor decides whether the strand channel is live.
+    ``strand`` is the library's strand law (:class:`~.strand_balance.StrandBalance`): κ, and how far one place's rate may
+    lie from it.
 
-    ``diagnostics``, a record instruments and tests pass, asks the kernel for its diagnostic arrays and is filled with
-    them (:class:`~.diagnostics.SweepDiagnostics`); production passes none.
+    ``diagnostics``, a record instruments and tests pass, makes the kernel return its diagnostic arrays and is filled
+    with them (:class:`~.diagnostics.SweepDiagnostics`); production passes none.
 
-    ``asked`` marks the slots whose answer the caller reads, or is ``None``: every one. Of those the sweep solves the ones
-    that admit a strand and hold a fragment, and of the messages it makes what bears on them. Any other slot keeps its
-    ``belief``, and with ``asked`` given its ``has_composition`` says no more than that a locked slot has one, except under
-    ``diagnostics``, which are told of every slot. No answer turns on which others are asked for.
+    ``requested`` marks the slots whose solution the caller reads, or is ``None``: every one. Of those the sweep solves
+    the ones that admit a strand and hold a fragment, and of the messages it makes those that reach them. Any other slot
+    keeps its ``belief``, and with ``requested`` given its ``has_composition`` records only that a locked slot has one,
+    except under ``diagnostics``, which cover every slot. No slot's solution depends on which others are requested.
 
     ``atom`` is each slot's no-RNA atom, or ``None`` for a sweep with none: the log prior odds that the slot holds gDNA
     and nothing else, against the lattice's reference mass (``rna_presence.atom_log_odds``), ``−inf`` at a slot with no
@@ -239,16 +241,14 @@ def solve_chain(
     ``tilt_cache`` is the calibration's :class:`~rigel.native.TiltCache`, or ``None``. A λ row's tilt integral reads the
     slot's counts, κ, the lattice and its delivered RNA level row, and none of what the refits change, so a slot whose
     inputs a previous sweep on this lattice kept bit for bit reads its rows back instead of integrating them again. The
-    answer is the same bits with or without it.
+    result is the same bits with or without it.
 
-    ``prepared`` is :func:`prepare_chain` of the same chain, strand model, policy and block size, which a caller of several
-    sweeps works out once, or ``None``. ``overwrite_belief`` writes the answer over ``belief``, for a caller with no more use
-    for it; no sweep reads a belief, it only hands on the slots it does not solve.
+    ``prepared`` is :func:`prepare_chain` of the same chain, strand model, policy and block size, which a caller of
+    several sweeps works out once, or ``None``. ``overwrite_belief`` writes the result over ``belief``, for a caller with
+    no more use for it; no sweep reads a belief, it only hands on the slots it does not solve.
     """
     if diagnostics is not None:
         check_diagnostic_size(chain.n_slots, n_grid)
-    # A dead channel has constant likelihood, including at depth where even a small
-    # sampling fluctuation in the fitted fraction would otherwise dominate the posterior.
     kappa = strand.channel_kappa
     if prepared is None:
         prepared = prepare_chain(
@@ -268,7 +268,7 @@ def solve_chain(
     }
     if not overwrite_belief:
         out = {k: v.copy() for k, v in out.items()}
-    has_composition = np.zeros(int(chain.n_slots), dtype=bool)
+    has_composition, counted = (np.zeros(int(chain.n_slots), dtype=bool) for _ in range(2))
     buffers = None if diagnostics is None else _diagnostic_buffers(chain.n_slots, lam.shape[0])
     res = solve_blocks(
         **prepared.arrays,
@@ -290,17 +290,20 @@ def solve_chain(
         if background is None or not background.informative
         else (float(background.log_rate), float(background.size), float(background.departure)),
         splices=None if splices is None else np.ascontiguousarray(splices, np.float64),
+        splice_weight=float(splice_weight),
         out_fpos=out["f_pos"],
         out_fneg=out["f_neg"],
         out_fg=out["f_g"],
         out_var=out["var_gdna"],
         out_error=out["error_gdna"],
         out_has_composition=has_composition,
+        out_counted=counted,
         atom=None if atom is None else np.ascontiguousarray(atom, np.float64),
         out_atom=atom_out,
         diagnostics=buffers,
         tilt_cache=tilt_cache,
-        asked=None if asked is None else np.ascontiguousarray(asked, bool),
+        requested=None if requested is None else np.ascontiguousarray(requested, bool),
+        spread=strand.spread,
         n_threads=int(n_threads),
     )
     if tilt_cache is not None:
@@ -323,17 +326,17 @@ def solve_chain(
         _record_sweep(diagnostics, prepared.view, out, buffers, res, blocks, geometry, lam)
         diagnostics.backbone_assertions = counts
         diagnostics.policy_name = str(policy.name)
-    return RegionBelief(**out, has_composition=has_composition)
+    return RegionBelief(**out, has_composition=has_composition, counted=counted)
 
 
 def _library_args(library) -> dict:
     """The policy's library as the kernel takes it; the silent policy has none."""
     if library is None:
-        return dict(rho_gdna=0.0, rho_rna=0.0, split_live=False)
+        return dict(rho_gdna=0.0, rho_rna=0.0, split_kept=0.0)
     return dict(
         rho_gdna=float(library.rho_gdna),
         rho_rna=float(library.rho_rna),
-        split_live=bool(library.split_live),
+        split_kept=float(library.split_kept),
     )
 
 
@@ -383,8 +386,8 @@ def _chain_arrays(view: ChainView, terminal) -> dict:
 @dataclass(frozen=True, slots=True)
 class SlotStructure:
     """The per-slot structural classes, from the signature: the exon region (the splice-in message's destination
-    class, a policy input rather than a gate) and the signature's two exon bits, which tell a strand's intron from its
-    exon inside an overlapping locus. The terminal is the view's own predicate (``ChainView.terminal``)."""
+    class, a policy input rather than a gate) and the signature's two exon bits, which distinguish a strand's intron from
+    its exon inside an overlapping locus. The terminal is the view's own predicate (``ChainView.terminal``)."""
 
     is_exon_region: np.ndarray
     exon_pos: np.ndarray

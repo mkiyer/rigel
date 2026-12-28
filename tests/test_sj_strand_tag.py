@@ -1,5 +1,5 @@
 """The splice-junction strand tag a library is read with: what the user names is checked, what the tags gave is
-counted and said, and a library whose spliced reads carry no tag is not quantified as unstranded in silence.
+counted and logged, and a library whose spliced reads carry no tag is not silently quantified as unstranded.
 
 Auto reads XS and minimap2's ts on every spliced record and accepts a unanimous annotation when the fragment
 lacks a usable tag. Explicit tag choices disable inference. An unknown spec is refused.
@@ -71,26 +71,25 @@ def _run(library, spec):
     return run_pipeline(library.bam_path, library.index, config=config)
 
 
-def test_auto_is_kept_and_what_the_tags_gave_is_said(spliced_library, caplog):
-    """``auto`` is a mode the scan reads with, so the result keeps it; the log says what the tags gave, record by
+def test_auto_is_kept_and_what_the_tags_gave_is_logged(spliced_library, caplog):
+    """``auto`` is a mode the scan reads with, so the result keeps it; the log reports what the tags gave, record by
     record, and every spliced record is counted once."""
     with caplog.at_level(logging.INFO, logger="rigel.pipeline"):
         pr = _run(spliced_library, "auto")
     assert pr.pipeline_config.scan.sj_strand_tag == "auto"
     st = pr.stats
     assert st.n_sj_tag_tagged > 0 and st.n_sj_tag_untagged == 0 and st.n_sj_tag_conflicting == 0
-    said = [
+    messages = [
         r.getMessage()
         for r in caplog.records
         if "splice-junction strand tag auto" in r.getMessage()
     ]
-    assert said and f"{st.n_sj_tag_tagged} with a strand" in said[0], said
+    assert messages and f"{st.n_sj_tag_tagged} with a strand" in messages[0], messages
 
 
-def test_spliced_reads_with_no_tag_are_not_quantified_unstranded_in_silence(
-    spliced_library, caplog
-):
-    """With no tag the strand model cannot train on the junctions, and the library reads as unstranded: say so."""
+def test_spliced_reads_with_no_tag_are_not_silently_quantified_unstranded(spliced_library, caplog):
+    """With no tag the strand model cannot train on the junctions, and the library reads as unstranded: a warning
+    reports it."""
     with caplog.at_level(logging.WARNING, logger="rigel.pipeline"):
         _run(spliced_library, "none")
     warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]

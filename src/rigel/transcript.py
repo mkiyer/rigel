@@ -176,7 +176,7 @@ class Transcript:
                 _malformed_exon(warnings, f"{where} of transcript {t_id} has no gene_id")
                 continue
             # The scorer reads a stranded fragment against its transcript's strand, and calibration's partition holds
-            # stranded transcripts only, so a strandless one's RNA would be booked as gDNA
+            # stranded transcripts only, so a strandless one's RNA would be counted as gDNA
             if f.strand not in ("+", "-"):
                 _malformed_exon(
                     warnings,

@@ -139,8 +139,8 @@ class NativeFragmentScorer {
     bool oh_gate_;
     double oh_log_pen_;
     // Log penalties per NM mismatch and per soft-clipped base (`rigel.scoring.sequence_log_penalties`); 0 for both when
-    // the library has no rate to price sequence at. A hit's are read only on a multimapper's hits, which they tell
-    // apart; a single hit's sequence is common to its candidates and cancels. In a library with no mismatches a
+    // the library has no rate to price sequence at. A hit's are read only on a multimapper's hits, which they
+    // distinguish; a single hit's sequence is common to its candidates and cancels. In a library with no mismatches a
     // mismatch is -inf: the hit drops out of the sum over places.
     double mismatch_log_pen_;
     double clip_log_pen_;
@@ -170,7 +170,7 @@ class NativeFragmentScorer {
     /// Whether gDNA can have produced an alignment, for a single fragment and every hit of a multimapper alike:
     ///   UNSPLICED      yes.
     ///   IMPLICIT       yes: its mate gap is unobserved, so gDNA reads it unbroken at the footprint and a transcript
-    ///                  at its own length, and the fragment length tells them apart.
+    ///                  at its own length, and the fragment length distinguishes them.
     ///   SPLICED_ANNOT  no: it carries a sequenced junction.
     /// Whether gDNA then competes is the likelihood's to decide (`gdna_competes`).
     inline bool gdna_can_explain(int stype) const {
@@ -309,37 +309,42 @@ private:
         // Each row's log place weight, applied to every multimapper candidate at that place; nullptr reads 0. A unique
         // fragment's is common to its candidates and never applied.
         const float*    lw;
+        // Each row's log of gDNA's place weight over RNA's, on gDNA's term alone, at one place and at a multimapper's
+        // alike: capture may put the two there in different measure. nullptr reads 0.
+        const float*    lg;
         int N;
     };
 
     // A component's term at one hit of a multimapper. The key is a transcript (annotated or synthetic span), or for the
-    // locus's gDNA the hit's reference; the genomic extent `[start, end)` tells the component's places apart.
+    // locus's gDNA the hit's reference; the genomic extent `[start, end)` distinguishes the component's places; `hit`
+    // is the hit's number in its group, in the order the scan buffered them.
     struct PlaceTerm {
         int32_t key, start;
         int64_t end;
         double  log_lik;
-        int32_t count_col;
+        int32_t count_col, hit;
         double  coverage_wt;
     };
 
     // A candidate's term (a transcript's, or for gDNA a reference's) and what the unit records of it: one hit's, or a
-    // multimapper's summed over its places with the count column and weight of its best hit.
+    // multimapper's summed over its places with the count column, the weight and the number of its best hit.
     struct Candidate {
         int32_t key;
         double  log_lik;
-        int32_t count_col;
+        int32_t count_col, best_hit;
         double  coverage_wt;
     };
 
     // Each key's term is the sum over its places, for RNA and gDNA alike: hits whose extents overlap are alternatives
-    // at one place and count once, at the best of them; distinct places add. The unit records the count column and
-    // coverage weight of the best hit. Ties use genomic extent, then the two recorded values, so collating
-    // the same alignments in another order cannot change the splice count or the coverage warm start.
+    // at one place and count once, at the best of them; distinct places add. The unit records the count column, the
+    // coverage weight and the number of the best hit. Ties use genomic extent, then the count column and the weight, so
+    // collating the same alignments in another order cannot change the splice count or the coverage warm start; hits
+    // alike in all of these are taken in their order.
     static void merge_places(std::vector<PlaceTerm>& terms, std::vector<Candidate>& out) {
         out.clear();
         std::sort(terms.begin(), terms.end(), [](const PlaceTerm& a, const PlaceTerm& b) {
-            return std::tie(a.key, a.start, a.end, a.count_col, a.coverage_wt) <
-                   std::tie(b.key, b.start, b.end, b.count_col, b.coverage_wt);
+            return std::tie(a.key, a.start, a.end, a.count_col, a.coverage_wt, a.hit) <
+                   std::tie(b.key, b.start, b.end, b.count_col, b.coverage_wt, b.hit);
         });
         for (size_t i = 0; i < terms.size();) {
             const int32_t key = terms[i].key;
@@ -357,7 +362,7 @@ private:
                 }
                 if (place > NEG_INF) places.add(place);
             }
-            out.push_back({key, places.value(), best->count_col, best->coverage_wt});
+            out.push_back({key, places.value(), best->count_col, best->hit, best->coverage_wt});
         }
     }
 
@@ -369,6 +374,14 @@ private:
         for (const auto& mc : per_key)
             if (mc.log_lik > NEG_INF) all.add(mc.log_lik);
         return all.value();
+    }
+
+    // The number of the best hit among terms `merge_places` has sorted, the first of equals; -1 for no term.
+    static int32_t best_hit(const std::vector<PlaceTerm>& terms) {
+        const auto best = std::max_element(terms.begin(), terms.end(), [](const PlaceTerm& a, const PlaceTerm& b) {
+            return a.log_lik < b.log_lik;
+        });
+        return best == terms.end() ? -1 : best->hit;
     }
 
     // How the scored fragments were routed.
@@ -406,7 +419,8 @@ private:
         // merged over places at the flush. Each intergenic hit is its own place.
         std::vector<PlaceTerm> gdna_terms;
         std::vector<Candidate> gdna_merged;
-        std::vector<double> intergenic;
+        std::vector<std::pair<double, int32_t>> intergenic;  // each one's term and the hit's number
+        int32_t n_hits = 0;
         // The flush's scratch: each term's place, each place's best, and the terms kept within their place
         std::vector<TermSpan> spans;
         std::vector<size_t> place_of;
@@ -420,6 +434,7 @@ private:
             gdna_merged.clear();
             fid = -1;
             has_hits = false;
+            n_hits = 0;
             intergenic.clear();
         }
     };
@@ -444,8 +459,13 @@ private:
         // The fragments a hard gate dropped, and their classes (populated only when emit_annotations is true)
         std::vector<int64_t> gated_fid;
         std::vector<int8_t>  gated_fclass;
-        // Multimappers whose only places left by the gates are intergenic (populated only when emit_annotations is true)
+        // Multimappers whose only places left by the gates are intergenic, and the best of them (populated only when
+        // emit_annotations is true)
         std::vector<int64_t> intergenic_fid;
+        std::vector<int32_t> intergenic_hit;
+        // Each multimapper unit's best hits, by their numbers: each of its candidates' in their order, then its gDNA's
+        // and its intergenic term's, -1 without one (populated only when emit_annotations is true)
+        std::vector<int32_t> best_hits;
         // Unambiguous counts, [n_transcripts, ua_ncols], the caller's array
         double* ua_counts = nullptr;
         int ua_ncols = 0;
@@ -500,14 +520,15 @@ private:
         c.log_lik = log_strand + rna_fl_.log_lik(flen) + oh * oh_log_pen_;
         c.log_lik += jm * jm_log_pen_;
         c.count_col = count_col(cp.s_type[row], exon_str, t_idx);
+        c.best_hit = 0;  // of one hit; `merge_places` finds a multimapper's
         c.coverage_wt = (genomic_start >= 0 && flen > 0) ? coverage_weight(genomic_start, flen, t_idx) : 1.0;
         return true;
     }
 
-    // gDNA's term at a hit, before any term the hit shares: the gDNA length law at the genomic footprint, and ½ for a
-    // strand it does not prefer.
-    inline double gdna_term(int32_t footprint) const {
-        return gdna_fl_.log_lik(footprint) + LOG_HALF;
+    // gDNA's term at a hit, before any term the hit shares: the gDNA length law at the genomic footprint, ½ for a
+    // strand it does not prefer, and what capture gives gDNA there over RNA.
+    inline double gdna_term(const ChunkPtrs& cp, int row) const {
+        return gdna_fl_.log_lik(cp.g_fp[row]) + LOG_HALF + (cp.lg ? static_cast<double>(cp.lg[row]) : 0.0);
     }
 
     // Scores one multimapper alignment from the current chunk: appends its candidates to st.mm.terms and updates the
@@ -525,10 +546,11 @@ private:
         const int nm = cp.nm[row], clip = cp.clip[row];
         const double log_seq = (nm > 0 ? nm * mismatch_log_pen_ : 0.0) + (clip > 0 ? clip * clip_log_pen_ : 0.0);
         const double log_w = cp.lw ? static_cast<double>(cp.lw[row]) : 0.0;
-        // The hit's genomic extent, which tells a component's places apart.
+        // The hit's genomic extent, which distinguishes a component's places.
         int32_t gfp_val = cp.g_fp[row];
         const int32_t hit_start = cp.g_sta[row];
         const int64_t hit_end = static_cast<int64_t>(hit_start) + std::max(gfp_val, 1);
+        const int32_t hit = st.mm.n_hits++;
 
         // gDNA's term is summed over every place it can explain, since the molecule came from one of them. A place
         // with a transcript candidate is the locus's, on the candidates' reference; a place with none is intergenic.
@@ -536,12 +558,12 @@ private:
         // rate and length.
         if (gdna_can_explain(stype))
         {
-            double hit_log_ll = gdna_term(gfp_val) + log_seq + log_w;
+            double hit_log_ll = gdna_term(cp, row) + log_seq + log_w;
             if (std::isfinite(hit_log_ll)) {
                 if (n_cand > 0)
-                    st.mm.gdna_terms.push_back({t_ref_[cp.t_ind[start]], hit_start, hit_end, hit_log_ll, 0, 0.0});
+                    st.mm.gdna_terms.push_back({t_ref_[cp.t_ind[start]], hit_start, hit_end, hit_log_ll, 0, hit, 0.0});
                 else
-                    st.mm.intergenic.push_back(hit_log_ll);
+                    st.mm.intergenic.push_back({hit_log_ll, hit});
             }
         }
 
@@ -552,7 +574,7 @@ private:
             if (!candidate_term(cp, row, k, c)) continue;
             const double ll = c.log_lik + log_seq + log_w;
             if (std::isfinite(ll))
-                st.mm.terms.push_back({c.key, hit_start, hit_end, ll, c.count_col, c.coverage_wt});
+                st.mm.terms.push_back({c.key, hit_start, hit_end, ll, c.count_col, hit, c.coverage_wt});
         }
     }
 
@@ -674,16 +696,28 @@ private:
         // the order can affect even the float32 value sent to the EM.
         std::sort(mm.intergenic.begin(), mm.intergenic.end());
         LogSumExp background;
-        for (double ll : mm.intergenic) background.add(ll);
+        for (const auto& [ll, _] : mm.intergenic) background.add(ll);
         const double ig_ll = background.value();
+        // The likeliest intergenic place, the first of equals
+        const auto likeliest = std::max_element(mm.intergenic.begin(), mm.intergenic.end(),
+                                                [](const auto& a, const auto& b) { return a.first < b.first; });
+        const int32_t ig_hit = likeliest == mm.intergenic.end() ? -1 : likeliest->second;
         if (st.cand_cur > emit_start) {
             // The intergenic term is kept whenever a place survived: its rate and the locus's rates and lengths are not
             // in these scores, so no difference of scores bounds its posterior.
             close_unit(st, mm.fid, FRAG_MULTIMAPPER, gdna_ll > NEG_INF, gdna_ll, ig_ll);
+            if (st.emit_annotations) {
+                for (const Candidate& c : mm.merged) st.best_hits.push_back(c.best_hit);
+                st.best_hits.push_back(best_hit(mm.gdna_kept));
+                st.best_hits.push_back(ig_hit);
+            }
             ++st.stats.multimapper;
         } else if (ig_ll > NEG_INF) {
             ++st.stats.intergenic;
-            if (st.emit_annotations) st.intergenic_fid.push_back(mm.fid);
+            if (st.emit_annotations) {
+                st.intergenic_fid.push_back(mm.fid);
+                st.intergenic_hit.push_back(ig_hit);
+            }
         } else {
             gate(st, mm.fid, FRAG_MULTIMAPPER);
         }
@@ -736,7 +770,7 @@ private:
         double gdna_ll = 0.0;
         bool has_gdna = false;
         if (gdna_can_explain(stype)) {
-            gdna_ll = gdna_term(cp.g_fp[i]);
+            gdna_ll = gdna_term(cp, i);
             has_gdna = gdna_competes(gdna_ll, best_ll);
         }
         // One place: no intergenic reading beside a resolved hit.
@@ -866,6 +900,7 @@ class StreamingScorer {
     SegmentedVec<int64_t> gated_fid_;
     SegmentedVec<int8_t> gated_fclass_;
     SegmentedVec<int64_t> intergenic_fid_;
+    SegmentedVec<int32_t> intergenic_hit_, best_hits_;
 
     void drain_state(NativeFragmentScorer::FillState& s) {
         ti_.append(s.ti);
@@ -884,6 +919,8 @@ class StreamingScorer {
         gated_fid_.append(s.gated_fid);
         gated_fclass_.append(s.gated_fclass);
         intergenic_fid_.append(s.intergenic_fid);
+        intergenic_hit_.append(s.intergenic_hit);
+        best_hits_.append(s.best_hits);
         for (size_t cell : s.count_cells) st_.ua_counts[cell] += 1.0;
 
         s.ti.clear();
@@ -903,6 +940,8 @@ class StreamingScorer {
         s.gated_fid.clear();
         s.gated_fclass.clear();
         s.intergenic_fid.clear();
+        s.intergenic_hit.clear();
+        s.best_hits.clear();
         s.count_cells.clear();
     }
 
@@ -993,8 +1032,8 @@ public:
         offsets_.push_back(0);
     }
 
-    // One chunk's arrays, by name (`FinalizedChunk.to_scoring_arrays`); `log_weight`, each row's place weight, is
-    // optional and reads 0. Lengths, CSR monotonicity, transcript indices and splice types are validated once here so
+    // One chunk's arrays, by name (`FinalizedChunk.to_scoring_arrays`). `log_weight`, each row's place weight, and
+    // `gdna_log_weight`, gDNA's there over RNA's, are optional and read 0. Lengths, CSR monotonicity, transcript indices and splice types are validated once here so
     // the scoring loops run unguarded.
     void score_chunk(nb::dict arrays) {
         if (finished_) throw std::runtime_error("StreamingScorer: score_chunk called after finish");
@@ -1021,14 +1060,17 @@ public:
             nm_arr.shape(0) != n_rows || clip_arr.shape(0) != n_rows)
             throw std::invalid_argument("StreamingScorer: per-row chunk arrays must share length");
 
-        Array1<float> lw_arr;
-        const float* lw_ptr = nullptr;
-        if (arrays.contains("log_weight") && !arrays["log_weight"].is_none()) {
-            lw_arr = chunk_array_view<float>(arrays, "log_weight");
-            if (lw_arr.shape(0) != n_rows)
-                throw std::invalid_argument("StreamingScorer: log_weight length must equal chunk row count");
-            lw_ptr = lw_arr.data();
-        }
+        const auto row_weights = [&](const char* name, Array1<float>& view) -> const float* {
+            if (!arrays.contains(name) || arrays[name].is_none()) return nullptr;
+            view = chunk_array_view<float>(arrays, name);
+            if (view.shape(0) != n_rows)
+                throw std::invalid_argument(std::string("StreamingScorer: ") + name +
+                                            " length must equal chunk row count");
+            return view.data();
+        };
+        Array1<float> lw_arr, lg_arr;
+        const float* lw_ptr = row_weights("log_weight", lw_arr);
+        const float* lg_ptr = row_weights("gdna_log_weight", lg_arr);
 
         if (t_off_arr.shape(0) != n_rows + 1)
             throw std::invalid_argument("StreamingScorer: t_offsets must have length n_rows + 1");
@@ -1061,6 +1103,7 @@ public:
         cp.nm     = nm_arr.data();
         cp.clip   = clip_arr.data();
         cp.lw     = lw_ptr;
+        cp.lg     = lg_ptr;
         cp.N      = static_cast<int>(n_rows);
 
         int err_kind = 0;  // 1: t_off decreasing, 2: splice_type, 3: t_ind
@@ -1142,6 +1185,9 @@ public:
         out["gated_fids"] = gated_fid_.to_ndarray(pool);
         out["gated_classes"] = gated_fclass_.to_ndarray(pool);
         out["intergenic_fids"] = intergenic_fid_.to_ndarray(pool);
+        // the hits the annotated BAM can mark: a multimapper unit's best ones, and an intergenic multimapper's
+        out["best_hits"] = best_hits_.to_ndarray(pool);
+        out["intergenic_hits"] = intergenic_hit_.to_ndarray(pool);
         pool_.reset();
         // the routing counts
         out["n_deterministic"] = n.deterministic;

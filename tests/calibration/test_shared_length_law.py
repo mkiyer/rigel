@@ -1,13 +1,15 @@
 """``shared_length_law``: one length table for both origins unless the data show a difference capture cannot make.
 
 On equal chemistry the scorer's two tables are one array however strong the capture, because a captured census of gDNA's
-law sits inside the bound; a real gap is kept whole, never partly shrunk; capture only lengthens, so an RNA census no
-longer than gDNA's law moves nothing; the mixture stays within RNA's captured fraction, and more capture never widens
-what is left; the bound is the worst case over every capture response that rewards length at most proportionally, and
-only over those; the weight and the mixture are continuous in every input; with no capture each origin keeps its own
-law; an RNA law no spliced fragment measured is one law; and the geometric path is exact at both ends. On laws built
-from nested pools and handed over as the pipeline hands them, equal chemistry under capture is one law at every RNA pool
-size, a gap the spliced fragments measure is kept whole, and RNA with no spliced fragment is one law.
+law sits inside the bound; of a real gap the table keeps the part that neither capture nor sampling noise can make, so
+nothing jumps as a library deepens and two noisy draws of one law are never told apart in full; capture only lengthens,
+so an RNA census no longer than gDNA's law moves nothing; the mixture stays within RNA's captured fraction, and more
+capture never widens what is left; the bound is the worst case over every capture response that rewards length at most
+proportionally, and only over those; the weight and the mixture are continuous in every input; with no capture and no
+noise each origin keeps its own law; a law that no fragment of its own measured gives one law; and the geometric path is
+exact at both ends. On laws built from nested pools and handed over as the pipeline hands them, equal chemistry under capture
+is one law at every RNA pool size, most of a gap that the spliced fragments measure is kept, and RNA with no spliced
+fragment is one law.
 """
 
 from __future__ import annotations
@@ -47,7 +49,7 @@ G = _law(225.0, 82.0)
 
 
 def _tables(r, g, kappa, var_r=ZERO, var_g=ZERO):
-    return shared_length_law(r, g, var_r, var_g, kappa, rna_measured=True)
+    return shared_length_law(r, g, var_r, var_g, kappa, measured=True)
 
 
 # ── one law where capture explains the difference ──────────────────────────────────────────────────────
@@ -71,42 +73,95 @@ def test_a_saturating_capture_response_is_one_table_too():
         assert _tables(r, G, 0.9).decision.weight == 0.0
 
 
+def _drawn(rng, law: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """``n`` fragments drawn from a law: the law they show, and its plug-in variance."""
+    p = rng.multinomial(n, law) / n
+    return p, p / n
+
+
 def test_sampling_noise_alone_is_one_table_under_capture():
     """Two independent draws of one law, each with its plug-in variance: the noise term absorbs the difference."""
     rng = np.random.default_rng(11)
-    for n_g, n_r in ((2e4, 1e5), (2e5, 1e6)):
+    for n_g, n_r in ((20_000, 100_000), (200_000, 1_000_000)):
         for _ in range(20):
-            cg = rng.multinomial(int(n_g), G).astype(np.float64)
-            cr = rng.multinomial(int(n_r), size_biased(G, 0.5)).astype(np.float64)
-            g, r = cg / cg.sum(), cr / cr.sum()
-            var_g = np.divide(g * g, cg, out=np.zeros_like(g), where=cg > 0)
-            var_r = np.divide(r * r, cr, out=np.zeros_like(r), where=cr > 0)
+            (g, var_g), (r, var_r) = _drawn(rng, G, n_g), _drawn(rng, size_biased(G, 0.5), n_r)
             assert _tables(r, g, 0.9, var_r, var_g).decision.weight == 0.0
 
 
-# ── a real gap is kept whole ───────────────────────────────────────────────────────────────────────────
+# ── of a real gap, what neither noise nor capture can make ──────────────────────────────────────────────
+
+
+def _distance_sq(a: np.ndarray, b: np.ndarray) -> float:
+    """The squared Hellinger distance by the two laws' overlap."""
+    return 2.0 * (1.0 - float(np.sqrt(a * b).sum()))
 
 
 @pytest.mark.parametrize(
     "g_mean, r_mean", [(130.0, 260.0), (260.0, 130.0), (200.0, 300.0), (300.0, 200.0)]
 )
-def test_a_real_gap_is_never_partly_shrunk(g_mean, r_mean):
-    """A gap far beyond what capture can make takes the tilted law whole: ``w = 1`` exactly, the table ``G_c``."""
+def test_a_real_gap_keeps_the_part_that_capture_cannot_make(g_mean, r_mean):
+    """A gap far beyond what capture can make, between two laws that are known: the table lies nearly all the way to the
+    tilted law, short of it by the share of the squared distance that capture could account for."""
     g, r = _law(g_mean, 70.0), _law(r_mean, 80.0)
     t = _tables(r, g, 0.9)
-    assert t.decision.weight == 1.0
+    w = 1.0 - _distance_sq(g, size_biased(g, 0.9)) / _distance_sq(g, r)
+    assert t.decision.weight == pytest.approx(w, rel=1e-9) and 0.9 < w < 1.0
     tilted, _ = capture_mixture(g, r, 0.9)
-    np.testing.assert_array_equal(t.gdna, tilted)
+    between = r ** (1.0 - w) * tilted**w
+    np.testing.assert_allclose(t.gdna, between / between.sum(), rtol=1e-6, atol=1e-300)
     np.testing.assert_array_equal(t.rna, r)
 
 
-def test_the_weight_is_the_guaranteed_real_part_of_the_difference():
-    """``w = D/B − 1``: 0 up to the bound, 1 from twice the bound, linear in the distance between."""
-    assert trust(0.0, 0.04) == 0.0
-    assert trust(0.04, 0.04) == 0.0
-    assert trust(0.09, 0.04) == pytest.approx(0.5)
-    assert trust(0.16, 0.04) == 1.0
-    assert trust(1.0, 0.04) == 1.0
+@pytest.mark.parametrize(
+    "distance_sq, noise, bound_sq, weight",
+    [
+        (0.0, 0.0, 0.0, 0.0),
+        (0.0, 0.01, 0.04, 0.0),
+        (0.04, 0.0, 0.04, 0.0),  # all of it may be capture's
+        (0.04, 0.04, 0.0, 0.0),  # or all of it noise
+        (0.10, 0.07, 0.04, 0.0),  # or the two together
+        (0.16, 0.0, 0.04, 0.75),
+        (0.16, 0.04, 0.0, 0.75),
+        (0.16, 0.04, 0.04, 0.5),
+        (0.16, 0.0, 0.0, 1.0),  # nothing but a difference
+    ],
+)
+def test_the_weight_is_the_part_of_the_distance_that_is_left(distance_sq, noise, bound_sq, weight):
+    """``max(D² − N − B², 0) / D²``."""
+    assert trust(distance_sq, noise, bound_sq) == pytest.approx(weight, abs=1e-12)
+
+
+def test_the_weight_rises_with_the_distance_and_never_reaches_one_under_noise():
+    distances = np.geomspace(1e-6, 2.0, 4001)
+    for noise, bound_sq in ((1e-6, 0.0), (1e-3, 0.0), (0.0, 0.04), (0.02, 0.04)):
+        w = np.array([trust(x, noise, bound_sq) for x in distances])
+        assert np.all(np.diff(w) >= 0.0) and w[0] == 0.0 and w[-1] > 0.9
+        assert w.max() < 1.0
+        # and more of either leaves less
+        assert trust(0.1, 2.0 * noise, 2.0 * bound_sq) < trust(0.1, noise, bound_sq)
+
+
+def test_two_noisy_draws_of_one_law_are_hardly_told_apart():
+    """Two pools of one law, without capture, each with its own plug-in variance. They lie a little further apart than
+    noise expects more often than not. The table then moves by as little, and never to the noisy law whole."""
+    rng, weight = np.random.default_rng(3), []
+    for _ in range(60):
+        (g, var_g), (r, var_r) = _drawn(rng, G, 100_000), _drawn(rng, G, 100_000)
+        weight.append(_tables(r, g, 0.0, var_r, var_g).decision.weight)
+    assert np.count_nonzero(weight) > 30
+    assert np.mean(weight) < 0.2 and max(weight) < 0.35
+
+
+def test_the_table_moves_without_a_step_as_a_library_deepens():
+    """One pair of laws read at depths from a hundred fragments to ten million. The noise falls with the depth, and
+    gDNA's table goes from RNA's law to its own by small steps alone."""
+    g, r = _law(200.0, 70.0), _law(230.0, 75.0)
+    read = [_tables(r, g, 0.0, r / n, g / n).gdna for n in np.geomspace(1e2, 1e7, 400)]
+    step = [0.5 * np.abs(b - a).sum() for a, b in zip(read, read[1:])]
+    apart = 0.5 * np.abs(g - r).sum()
+    np.testing.assert_array_equal(read[0], r)
+    assert 0.5 * np.abs(read[-1] - g).sum() < 0.01 * apart
+    assert max(step) < 0.03 * apart
 
 
 # ── capture only lengthens ─────────────────────────────────────────────────────────────────────────────
@@ -209,14 +264,15 @@ def test_a_response_rewarding_length_faster_than_proportionally_can_exceed_the_b
 # ── continuous in every input ──────────────────────────────────────────────────────────────────────────
 
 
-def test_the_weight_is_continuous_in_the_contrast_and_the_bound():
-    bound = 0.04
-    contrasts = np.linspace(0.0, 0.25, 20001)
-    w = np.array([trust(x, bound) for x in contrasts])
-    assert np.max(np.abs(np.diff(w))) < 1e-3
-    bounds = np.linspace(1e-4, 0.3, 20001)
-    w = np.array([trust(0.1, b) for b in bounds])
-    assert np.max(np.abs(np.diff(w))) < 1e-2
+def test_the_weight_is_continuous_in_the_distance_the_noise_and_the_bound():
+    """No step of a 20,000th of the range moves it by more than a thousandth."""
+    distances, others = np.linspace(0.0, 0.25, 20_001), np.linspace(0.0, 0.3, 20_001)
+    for w in (
+        [trust(x, 0.01, 0.03) for x in distances],
+        [trust(0.1, x, 0.03) for x in others],
+        [trust(0.1, 0.01, x) for x in others],
+    ):
+        assert np.ptp(w) > 0.5 and np.abs(np.diff(w)).max() < 1e-3
 
 
 def test_the_mixture_is_continuous_in_kappa_and_through_equal_means():
@@ -235,8 +291,8 @@ def test_the_mixture_is_continuous_in_kappa_and_through_equal_means():
 # ── no capture, and the ends of the path ─────────────────────────────────────────────────────────────────
 
 
-def test_with_no_capture_each_origin_keeps_its_own_law():
-    """``kappa = 0``: no mixture, no bound, and any resolved difference whole: gDNA's own law, bit for bit."""
+def test_with_no_capture_and_no_noise_each_origin_keeps_its_own_law():
+    """``kappa = 0``: no mixture, no bound, and the whole of a difference that is known: gDNA's own law, bit for bit."""
     g, r = _law(200.0, 70.0), _law(215.0, 75.0)
     t = _tables(r, g, 0.0)
     assert t.decision.captured == 0.0 and t.decision.bound == 0.0 and t.decision.weight == 1.0
@@ -253,20 +309,21 @@ def test_noise_that_covers_the_difference_is_one_table_even_without_capture():
     np.testing.assert_array_equal(t.gdna, r)
 
 
-def test_a_noisy_near_empty_tail_of_one_law_does_not_hide_a_real_gap():
-    """Where gDNA's law is all but empty (its EB floor) and RNA's is not, a plug-in variance carried there must not read
-    as a reason for one law: the noise is the null's, read at the two laws' common mass (as when gDNA's law sits near
-    100 bp, RNA's near 260, and gDNA's contrast variance spreads over RNA's lengths).
+def test_a_noisy_near_empty_tail_of_one_law_does_not_mask_a_real_gap():
+    """Where gDNA's law is all but empty and RNA's is not, a variance carried there must not read as a reason for one law:
+    the noise is the null's, read at the two laws' common mass (as when gDNA's law sits near 100 bp, RNA's near 260, and
+    gDNA's variance spreads over RNA's lengths).
     """
     g, r = _law(110.0, 30.0), _law(260.0, 60.0)
     g = (g + 1e-12) / (g + 1e-12).sum()
-    # at RNA's own lengths gDNA's law sits at its floor, while the contrast's intronic pool, which carries RNA there,
-    # gives it a plug-in variance in proportion to RNA's mass, inflated by the inversion's coefficient
+    # at RNA's own lengths gDNA's law sits at its floor, with a variance there in proportion to RNA's mass
     var_g = np.where(L > 200.0, 1e-3 * r, 1e-9 * g)
     var_r = 1e-9 * r
     t = _tables(r, g, 0.7, var_r=var_r, var_g=var_g)
-    assert t.decision.weight == 1.0
-    assert t.decision.noise < 0.5 * hellinger_sq(g, r)
+    assert t.decision.noise == pytest.approx(((var_g + var_r) / (2.0 * (g + r))).sum(), rel=1e-9)
+    distance, bound = _distance_sq(g, r), _distance_sq(g, size_biased(g, 0.7))
+    w = 1.0 - (t.decision.noise + bound) / distance
+    assert t.decision.weight == pytest.approx(w, rel=1e-9) and w > 0.75
 
 
 def test_the_geometric_path_is_exact_at_both_ends_and_a_law_between():
@@ -286,7 +343,7 @@ def test_an_rna_law_no_spliced_fragment_measured_shows_no_difference():
     from gDNA's law, with or without capture."""
     g, anchor = _law(200.0, 70.0), _law(260.0, 80.0)
     for kappa in (0.0, 0.7):
-        t = shared_length_law(anchor, g, ZERO, ZERO, kappa, rna_measured=False)
+        t = shared_length_law(anchor, g, ZERO, ZERO, kappa, measured=False)
         d = t.decision
         assert d.weight == 0.0 and d.contrast == 0.0 and d.captured == 0.0 and d.noise == 0.0
         assert d.rna_captured_fraction == kappa and d.bound == pytest.approx(
@@ -295,6 +352,28 @@ def test_an_rna_law_no_spliced_fragment_measured_shows_no_difference():
         np.testing.assert_array_equal(t.gdna, anchor)
         np.testing.assert_array_equal(t.rna, anchor)
         np.testing.assert_array_equal(t.gdna_uncaptured, g)
+
+
+def test_a_law_without_a_fragment_of_its_own_gives_one_table(monkeypatch):
+    """`pipeline.length_tables` tells the decision whether both laws were measured. A library with no fragment between
+    genes, or with none spliced, takes one table for both origins, however far the anchor lies from the law it has."""
+    import rigel.calibration.capture_eff_length as capture
+    from rigel.calibration.fl import fl_models_from_histograms
+    from rigel.pipeline import length_tables
+
+    monkeypatch.setattr(capture, "rna_captured_fraction", lambda *_: 0.0)
+    gdna, rna = np.round(_law(260.0, 80.0) * 1e6), np.round(_law(200.0, 70.0) * 1e6)
+
+    def tables(rna_pool, gdna_pool):
+        laws = fl_models_from_histograms(
+            global_counts=gdna + rna, rna_counts=rna_pool, gdna_counts=gdna_pool, max_size=1000
+        )
+        return length_tables(laws, None, None)
+
+    assert tables(rna, gdna).decision.weight > 0.9
+    for t in (tables(rna, ZERO), tables(ZERO, gdna)):
+        assert t.decision.weight == 0.0
+        np.testing.assert_array_equal(t.gdna, t.rna)
 
 
 # ── the decision on built laws: pools nested in the anchor as production's are ─────────────────────────────
@@ -349,14 +428,18 @@ def test_equal_chemistry_under_capture_is_one_law_at_every_rna_pool_size(monkeyp
 
 
 @pytest.mark.parametrize("kappa", [0.0, 0.6])
-def test_a_real_gap_measured_by_spliced_fragments_is_kept_whole(monkeypatch, kappa):
+def test_most_of_a_real_gap_measured_by_spliced_fragments_is_kept(monkeypatch, kappa):
+    """The more of it, the more spliced fragments measured it."""
     g = _built_law(225.0, 82.0)
     for r_law in (_built_law(130.0, 50.0), _built_law(300.0, 90.0)):
-        for n_rna in (1_000, 100_000):
-            for seed in range(3):
-                assert (
-                    _built_tables(monkeypatch, g, r_law, n_rna, kappa, seed).decision.weight == 1.0
-                )
+        bound = _distance_sq(g, size_biased(g, kappa)) / _distance_sq(g, r_law)
+        for seed in range(3):
+            few, many = (
+                _built_tables(monkeypatch, g, r_law, n, kappa, seed).decision.weight
+                for n in (1_000, 100_000)
+            )
+            assert 0.5 < few < many < 1.0
+            assert many == pytest.approx(1.0 - bound, abs=0.02)
 
 
 @pytest.mark.parametrize("kappa", [0.0, 0.6])
@@ -377,4 +460,4 @@ def test_the_decision_reports_what_it_read():
     assert d.rna_captured_fraction == 0.7 and 0.0 <= d.captured <= 0.7
     assert d.contrast == pytest.approx(np.sqrt(hellinger_sq(g, r)))
     assert d.bound == pytest.approx(np.sqrt(capture_bound(g, 0.7)))
-    assert d.noise == 0.0 and d.weight == 1.0
+    assert d.noise == 0.0 and d.weight == pytest.approx(1.0 - (d.bound / d.contrast) ** 2)

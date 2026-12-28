@@ -325,7 +325,7 @@ def nonuniform_reason(manifest: Mapping, condition: str) -> str | None:
     """Why a condition's gDNA field is uneven by design, or ``None`` for an even one: capture concentrates gDNA on
     the probes, and a panel's level field (the manifest's ``gdna.level_size``) draws one level per segment. A panel
     recorded before the field existed names no ``level_size``, and is even."""
-    # A custom label or a single implicit setting says nothing about the presence of probes.
+    # A custom label or a single implicit setting carries no information on the presence of probes.
     has_config = manifest.get("capture_configs") or "capture" in manifest or any(
         c["name"] == condition and "capture_config" in c for c in manifest.get("conditions", ())
     )

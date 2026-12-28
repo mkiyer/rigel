@@ -109,20 +109,21 @@ inline Chain chain_of(const ChainArrays& a, const ChainSums& s, int n, const int
 // level lanes (0 gDNA, 1 RNA+, 2 RNA−).
 struct BuilderTables {
     struct Lane {
-        std::vector<uint8_t> face, empty, own_mask, witness_mask;       // (n, 2), (n,) the rest
+        std::vector<uint8_t> face, empty, own_mask, evidence_mask;       // (n, 2), (n,) the rest
         RowMatrix own_rows;                                             // (n, K)
-        std::vector<double> witness, flux_store;                        // (n, 2), the flux level rows
+        std::vector<double> evidence, flux_store;                       // (n, 2), the flux level rows
         std::vector<int32_t> flux_index;                                // (n, 2): a row of flux_store, or -1
     };
     int K = 0;
     RowMatrix own_rows;                       // (n, K)
     std::vector<double> f_par[7];             // (n, 2) each
-    std::vector<uint8_t> own_mask, made;      // (n,) each: which claims there are, and which rows are made
+    std::vector<uint8_t> own_mask, counted, made;  // (n,) each: which claims there are, which rest on a count, and which
+                                                   // rows are made
     std::vector<int8_t> f_kind;
     Lane lanes[3];
 
-    // The builders on chain c into the tables, and the rows its nodes will say of themselves, to be made in them as they
-    // are read. The gDNA lane is built only where the library has a gDNA coordinate.
+    // The builders on chain c into the tables, and its nodes' own rows, to be made in them as they are read. The gDNA
+    // lane is built only where the library has a gDNA coordinate.
     OwnRows build(const Chain& c, double rho_gdna, double rho_rna, Scratch& S) {
         size(c.n, c.K);
         FacesOut F{&c, f_kind.data(), f_par[0].data(), f_par[1].data(), f_par[2].data(),
@@ -131,10 +132,11 @@ struct BuilderTables {
         for (int l = 0; l < 3; ++l) {
             Lane& L = lanes[l];
             out[l] = LaneOut{as_bool(L.face), as_bool(L.empty), RowsOut{L.own_rows.data(), as_bool(L.own_mask), K},
-                             RowStore{&L.flux_store, K}, L.flux_index.data(), L.witness.data(), as_bool(L.witness_mask)};
+                             RowStore{&L.flux_store, K}, L.flux_index.data(), L.evidence.data(), as_bool(L.evidence_mask)};
         }
         prepare_block(c, F, rho_gdna > 0.0 ? &out[0] : nullptr, out[1], out[2]);
-        return OwnRows(&c, RowsOut{own_rows.data(), as_bool(own_mask), K}, out, rho_gdna, rho_rna, made.data(), &S);
+        return OwnRows(&c, RowsOut{own_rows.data(), as_bool(own_mask), K, as_bool(counted)}, out, rho_gdna, rho_rna,
+                       made.data(), &S);
     }
 
     FacesView faces() const {
@@ -149,16 +151,16 @@ private:
         K = K_;
         const size_t nk = static_cast<size_t>(n) * K;
         grow(own_rows, nk);
-        grow(own_mask, n); grow(made, n);
+        grow(own_mask, n); grow(counted, n); grow(made, n);
         for (auto& v : f_par) grow(v, 2 * n);
         grow(f_kind, 2 * n);
         std::fill_n(own_mask.begin(), n, 0);
         std::fill_n(f_kind.begin(), 2 * n, static_cast<int8_t>(NONE));
         for (Lane& L : lanes) {
-            grow(L.face, 2 * n); grow(L.empty, n); grow(L.own_mask, n); grow(L.witness_mask, n);
-            grow(L.own_rows, nk); grow(L.witness, 2 * n); grow(L.flux_index, 2 * n);
+            grow(L.face, 2 * n); grow(L.empty, n); grow(L.own_mask, n); grow(L.evidence_mask, n);
+            grow(L.own_rows, nk); grow(L.evidence, 2 * n); grow(L.flux_index, 2 * n);
             std::fill_n(L.own_mask.begin(), n, 0);
-            std::fill_n(L.witness_mask.begin(), n, 0);
+            std::fill_n(L.evidence_mask.begin(), n, 0);
             std::fill_n(L.flux_index.begin(), 2 * n, -1);
         }
     }
@@ -168,31 +170,32 @@ private:
 // three level lanes.
 struct ReceivedStore {
     struct Lane {
-        std::vector<uint8_t> present, has_witness;
+        std::vector<uint8_t> present, has_evidence;
         RowMatrix profile;
         std::vector<double> count, opportunity, rna_count, rna_count_var;
     };
-    std::vector<uint8_t> has_neighbour, has_composition;
+    std::vector<uint8_t> has_neighbour, has_composition, counted;
     RowMatrix composition;
     Lane lanes[3];
 
     // The table's view over n nodes, its presence bits cleared and its neighbour bits read from nbr (-1: none).
     ReceivedView view(int n, int K, const int64_t* nbr) {
         const size_t nk = static_cast<size_t>(n) * K;
-        grow(has_neighbour, n); grow(has_composition, n); grow(composition, nk);
+        grow(has_neighbour, n); grow(has_composition, n); grow(counted, n); grow(composition, nk);
         std::fill_n(has_composition.begin(), n, 0);
         ReceivedView R;
         R.has_neighbour = as_bool(has_neighbour);
         R.has_composition = as_bool(has_composition);
+        R.counted = as_bool(counted);
         R.composition = composition.data();
         R.K = K;
         for (int l = 0; l < 3; ++l) {
             Lane& L = lanes[l];
-            grow(L.present, n); grow(L.has_witness, n); grow(L.profile, nk);
+            grow(L.present, n); grow(L.has_evidence, n); grow(L.profile, nk);
             for (auto* v : {&L.count, &L.opportunity, &L.rna_count, &L.rna_count_var}) grow(*v, n);
             std::fill_n(L.present.begin(), n, 0);
             R.lanes[l] = LevelsView{as_bool(L.present), L.profile.data(), L.count.data(), L.opportunity.data(),
-                                    as_bool(L.has_witness), L.rna_count.data(), L.rna_count_var.data(), K};
+                                    as_bool(L.has_evidence), L.rna_count.data(), L.rna_count_var.data(), K};
         }
         for (int i = 0; i < n; ++i) R.has_neighbour[i] = nbr[i] >= 0;
         return R;
@@ -218,7 +221,7 @@ struct ReceivedStore {
             const Lane& L = lanes[l];
             Lane& D = out.lanes[l];
             D.present.assign(L.present.begin(), L.present.begin() + sn);
-            D.has_witness.assign(sn, 0);
+            D.has_evidence.assign(sn, 0);
             D.profile.assign(nk, 0.0);
             D.count.assign(sn, 0.0);
             D.opportunity.assign(sn, 0.0);
@@ -229,8 +232,8 @@ struct ReceivedStore {
                 std::copy_n(L.profile.data() + i * sk, sk, D.profile.data() + i * sk);
                 D.count[i] = L.count[i];
                 D.opportunity[i] = L.opportunity[i];
-                D.has_witness[i] = L.has_witness[i];
-                if (D.has_witness[i]) {
+                D.has_evidence[i] = L.has_evidence[i];
+                if (D.has_evidence[i]) {
                     D.rna_count[i] = L.rna_count[i];
                     D.rna_count_var[i] = L.rna_count_var[i];
                 }

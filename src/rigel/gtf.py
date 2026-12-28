@@ -207,8 +207,8 @@ class GTFRecord:
             match = cls.ATTR_TOKEN_PATTERN.match(text, pos)
             if match is None:
                 if recover is not None:
-                    # Only skip a self-contained unquoted clause. A broken quote can hide
-                    # semicolons, and a missing separator can hide an essential identifier.
+                    # Only skip a self-contained unquoted clause. A broken quote can mask
+                    # semicolons, and a missing separator can mask an essential identifier.
                     start = pos
                     stop = text.find(";", start)
                     clause = text[start : stop if stop >= 0 else end].strip()

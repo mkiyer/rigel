@@ -16,12 +16,12 @@ boundary, split by whether a splice was visible::
 C1   sound: the retained coefficient is the raw count, and no opportunity ratio can reach it
 C2   not sound: with ``q`` unknown the profile likelihood in ``f_g`` is exactly flat on [0,1)
 C2b  and ``S = 0`` is flat on the closed interval, so a zero count is not vertex evidence either
-C3   the raw-count term is one-sided and unbounded: at ``S = 1000`` it answers ~0 whatever the truth
+C3   the raw-count term is one-sided and unbounded: at ``S = 1000`` it gives ~0 whatever the truth
 C4   sound: reference + term is exactly Beta(½, ½+S), so ``S = 0`` recovers the reference ψ identically
 ===  ==========================================================================================
 
 The realised ``q`` is not small enough for the dropped term to be a correction, so keeping only the retained term
-would be an assumption about ``q`` rather than evidence, and it is worst where a slot is gDNA-rich. ψ is blind to
+would be an assumption about ``q`` rather than evidence, and it is worst where a slot is gDNA-rich. ψ does not read
 this channel.
 """
 
@@ -151,9 +151,9 @@ def test_c2b_a_zero_certified_count_is_flat_on_the_closed_interval(M):
 
 @pytest.mark.parametrize("S,ceiling", [(10.0, 0.07), (100.0, 8e-3), (1000.0, 8e-4)])
 def test_c3_the_raw_count_term_is_one_sided_and_unbounded_in_s(S, ceiling):
-    """The term can only lower ``f_g``, never raise it, and does so without limit: the answer is ``Beta(½, ½+S)``'s
+    """The term can only lower ``f_g``, never raise it, and does so without limit: the result is ``Beta(½, ½+S)``'s
     median whatever gDNA the slot holds, and ``M`` never enters. At a gDNA-rich boundary with a large certified count it
-    answers near zero against a truth near one.
+    is near zero against a truth near one.
     """
     med = float(_Beta.ppf(0.5, 0.5, 0.5 + S))
     assert med < ceiling, (S, med)

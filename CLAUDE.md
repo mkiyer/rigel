@@ -50,8 +50,8 @@ number moves except which fragments the sampled repair moves.
 0.8.3 also holds:
 - **a two-component negative-binomial capture reader** (issue #118) behind a test of the whole library. 0.9.0 replaced
   both;
-- **blinded cross-capture transfer** (issue #135): an RNA level crosses to a neighbour only where something speaks for it.
-  0.9.0 keeps the intron's Bayes factor and asks the rest where a level is sent (`docs/EQUATIONS.md` §12);
+- **cross-capture transfer** (issue #135): an RNA level crosses to a neighbour only where there is evidence for it.
+  0.9.0 keeps the intron's Bayes factor and tests the rest where a level is sent (`docs/EQUATIONS.md` §12);
 - **calibration's binomial strand term** (`8b65f1e7`, 2026-12-13; `docs/EQUATIONS.md` §5.1): replaces the fixed-variance
   Gaussian strand term, removing the 50-gene panel's 298,453-fragment annotated-to-nascent shift;
 - **the short-anchor microhomology rule** (`2528b459`, 2026-12-12; issue #117; `docs/DESIGN.md` §3.1–§3.2,
@@ -75,28 +75,46 @@ and `docs/MANUAL.md` for the original comparisons.
 
 **0.9.0 is in development** (0.8.4 was never released; its fixes are here). The measured comparison with 0.8.3 and what
 got worse are in `docs/ROADMAP.md`, 0.9.0 development. These changes move numbers:
-- **the EM converges** at most loci 0.8.3 stopped at its budget (`docs/DESIGN.md` §9.6): better isoforms on a whole genome
-  aligned with STAR, worse on 50-gene panels and on panels with probes over junctions. The counts are the EM's own fixed
-  point, no longer read once more from its shares;
+- **the EM converges** at most loci 0.8.3 stopped at its budget (`docs/DESIGN.md` §9.6): better isoforms on the
+  benchmark's uncaptured libraries aligned with STAR, worse on 50-gene panels and on the test chromosome. The counts are
+  the EM's own fixed point, no longer read once more from its shares;
 - **the capture reader is new** (`docs/DESIGN.md` §7.2, `docs/EQUATIONS.md` §11b). Capture belongs to probes, so an object
   is read from the gDNA within a fragment's length of it and is never read by its gene (the owner, 2026-12-22). The
-  background is the solve's own intergenic law, and everything else it needs is learned from the library. A loud exon
-  hides its gDNA, so whether it is captured is decided with its edges and, across each splice, the edge at the other end:
-  an exon and its edge are one as far as a fragment reaches, and beyond that the agreement is learned. RNA of a strand
-  without a gene is told from capture by the strands, and no one gene decides for the library. It replaces 0.8.3's two
-  regimes and library test. An uncaptured library reads a small weight, not exactly 0;
-- **the intergenic background learns how much of it RNA reached** (`docs/EQUATIONS.md` §7.1), where 0.8.3 assumed one
-  region in a hundred. A library with little gDNA and much unannotated transcription no longer takes that transcription
-  for gDNA;
+  background is the solve's own intergenic law, and everything else it needs is estimated from the library. Much RNA masks
+  an exon's gDNA, so whether the exon is captured is inferred jointly with its edges and, across each splice, the edge at
+  the other end: an exon and its edge are one as far as a fragment reaches, and beyond that the agreement is estimated.
+  The strands distinguish RNA of a strand without a gene from capture. Two kinds of evidence show whether the library was
+  captured at all, and they are added up to a chance, with no cutoff (the owner, 2026-12-26, who refused the third of the
+  RNA that decided before): the boundaries of the exons, both kinds together, and the library's own RNA, compared only
+  where exactly the same transcripts lie, at neighbouring junctions that the same annotated transcripts use. No gene
+  decides for a library: one set of transcripts by itself counts at a few to one. As far as strands are kept the
+  boundaries are read on the strand that RNA reaches by error alone. Without them a reading is partly made from RNA, and
+  RNA that follows it counts for less. The reader replaces 0.8.3's two regimes and library test;
+- **the share of the intergenic regions that RNA reached is estimated** (`docs/EQUATIONS.md` §7.1), where 0.8.3 assumed
+  one region in a hundred. A library with little gDNA and much unannotated transcription no longer takes that
+  transcription for gDNA;
 - **a composition message is read under a law of how often a neighbour differs**, not a width fitted to the pair
   (`docs/EQUATIONS.md` §3.5h);
 - **an RNA level crosses as a lower bound alone**, as a gDNA level does, since capture only raises one (`docs/DESIGN.md`
   §6b);
-- **an intron's gDNA is read from its total count** by the intergenic law (`docs/EQUATIONS.md` §7.1).
+- **an intron's gDNA is read from its total count** by the intergenic law (`docs/EQUATIONS.md` §7.1);
+- **the exons have a gDNA density law of their own** (`docs/DESIGN.md` §7.1);
+- **the strands are read for what they are worth in every library**, by one law without a switch (`docs/EQUATIONS.md` §6,
+  §7.5): the junctions measure how alike the strands of one place's fragments are. What the strands do not show of a
+  capture the boundaries of the exons do, both with intergenic space and with introns (§7.4). That one chance weighs the
+  exons' law, what an object beside the genes counts for above the background, and the no-RNA hypothesis where no splice
+  could refute it. All were settled on public reads of eight organisms (2026-12-26);
+- **missing splices are evidence against RNA on exons**, never on introns (`docs/EQUATIONS.md` §9h);
+- **the split's integral follows the fitted gDNA law at its own knots** (`docs/EQUATIONS.md` §9g), so no peak falls
+  between two nodes;
+- **two mates that contradict each other are no molecule**: a mate that lies in its partner's skipped junction is
+  refused (`docs/DESIGN.md` §3);
+- **ribosomal RNA genes are part of the reference.** `rigel rrna` adds them for any animal, plant or fungus, and `rigel
+  index` refuses an annotation without them (the owner, 2026-12-25).
 
-An unstranded library is warned about where the genes' outer edges show capture or the reader lays most of the exon RNA to
-it (`docs/EQUATIONS.md` §7.4). The warning changes no number, and an unstranded captured library stays unsupported
-(issue #4).
+A library is warned about where it is likelier captured than not, by that one chance, for the part of its information that
+its strands do not show (`docs/EQUATIONS.md` §7.4). The warning changes no number, and an unstranded captured library
+stays unsupported (issue #4).
 
 See the issue tracker for open problems and `docs/TESTING.md` for the experimental controls.
 
@@ -108,8 +126,8 @@ order of work are in `docs/ROADMAP.md`, at its top and under Next.
 
 The full 0.8.0 development and validation history lives in `docs/ROADMAP.md` (and release notes in `CHANGELOG.md`).
 - **Every error is read per object** (the owner, 2026-11-21): Σ|estimate − truth| over objects, never a library net
-  (`docs/SUCCESS.md`). Bar 5 holds on every in-scope row; bar 1 holds on every row except stranded capture ON at 5 %
-  gDNA (`8.98 %` on the 0.9.0 line, `9.70 %` in 0.8.3; issue #91), which ships stated.
+  (`docs/SUCCESS.md`). Bar 5 holds on every in-scope row (0.9.0 against 0.7.1 on 24 rows, 2026-12-27); bar 1 holds on
+  every row except stranded capture ON at 5 % gDNA (`8.57 %` in 0.9.0, `9.70 %` in 0.8.3; issue #91), which ships stated.
 - **No session has a pass bar:** each improves the current state, and what is left ships stated in `docs/MANUAL.md`.
   One `src/` writer at a time, in the main checkout.
 - The **capture reader** is developed together with the owner. Its working memory is `docs/dev/CAPTURE_IDEAS.md`.
@@ -165,8 +183,8 @@ An import may point down a layer or sideways, never up. `src/rigel/calibration/_
 | how many places a fragment could have sat | **2 · opportunity**: `effective_length` `capture_eff_length` `sj_opportunity` `gdna_opportunity` `gdna_density` `fl` `shared_length_law` |
 | one slot's own numbers and ψ | **3 · geometry + the per-slot solve**: `region_geometry` `simplex_logodds` |
 | which strand a fragment came from | **4 · strand**: `strand_balance` |
-| how dense a component is, and the priors | **5 · density and prior**: `landscape` `capture_efficiency` `intron_departure` `lock_departure` `other_strand` `rna_presence` `splice_witness` |
-| what one neighbour tells another | **6 · the solve**: `sweep` + `diagnostics` + `messages/` |
+| how dense a component is, and the priors | **5 · density and prior**: `landscape` `capture_efficiency` `intron_departure` `lock_departure` `other_strand` `rna_presence` `splice_evidence` |
+| what one neighbour sends another | **6 · the solve**: `sweep` + `diagnostics` + `messages/` |
 | turning the solve into a result | **7 · assemble**: `calibrate` `priors` `result` `track` |
 
 The sweep is one native call (`native.solve_blocks`). `message_policy = "transfer"` ships; `"silent"` is the measured
@@ -183,11 +201,13 @@ floor.
   session, and score against the oracle BAM's read names, never against the previous run.
 - **No legacy, no backwards compatibility, no speculative code.** No version suffixes in file names, and no Greek
   letters in identifiers.
-- **Real data is a test input, never a design input.** Read a timing only from back-to-back A/B pairs.
+- **Real data is a test input, never a design input, and nothing is settled on simulations alone** (the owner,
+  2026-12-26). A rule that is best on simulated libraries is tried on public ones drawn at random before it ships. Read a
+  timing only from back-to-back A/B pairs.
 - **A speed-up is held to a tolerance, not to the bit** (the owner, 2026-11-22): the payload, the calibration result
   and the tables' lengths and priors within `rename_identity.py --check --rtol 1e-9` of the tree it starts from, and
   the EM's counts unmoved beyond noise against truth on the ladder (`panel.py score`, A/B per stratum): the EM's split of
-  near-tied isoforms moves with any last-bit change, main's own scan thread count included. Write the clean, fast
+  near-tied isoforms moves with any last-bit change. Write the clean, fast
   formulation; no contortion to keep the last bit.
 - **Renames and refactors:** run `rename_identity.py --check` after each stage.
 - **The owner drives commits.** Do not commit unless asked.
@@ -207,13 +227,13 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-On Armis2, GCC and Clang each passed the full checkout suite with `-W error` and no skips: 7,036 tests per compiler on
-2026-12-25 (Clang 23 from a conda-forge environment on scratch). Native Apple Silicon validation is still to run. At the
+On Armis2, GCC and Clang each passed the full checkout suite with `-W error` and no skips: 7,555 tests per compiler on
+2026-12-27 (Clang 23 from a conda-forge environment on scratch). Native Apple Silicon validation is still to run. At the
 0.8.3 release Ubuntu CI observed 5,332 passed, 0 failed, 0 skipped (2026-12-15). **On Apple Silicon the last recorded
-release run was 5,186 passed, 0 failed, 74 skipped, 5,260 collected** (full suite, 2026-12-15). The E-step's lane kernel
-exists only on x86, so `tests/test_em_lanes.py` runs its 72 width cases there and skips them on arm64; the other 2 skips
-are `tests/test_build_packaging.py`'s, which need CMake and Ninja on the PATH. Recheck the current suite on Apple Silicon
-before release. The package omits `.git`, `.github` and `CLAUDE.md`. Ten checks that read them skip in a source
+release run was 5,186 passed, 0 failed, 74 skipped, 5,260 collected** (full suite, 2026-12-15). Of those skips 72 were the
+E-step's lane kernel, which now runs on arm64 too. A Mac skips the ten checks that read Linux's processes and CPU affinity
+and, where CMake and Ninja are not on the PATH, two of `tests/test_build_packaging.py`. Recheck the current suite on Apple
+Silicon before release. The package omits `.git`, `.github` and `CLAUDE.md`. Ten checks that read them skip in a source
 distribution. Treat unexpected skips, failures and new warnings as regressions.
 - Re-derive the count; never edit it by hand. Only adding or removing a test moves it.
 - A golden update (`--update-golden`) is where a regression gets laundered into "intended". Read the diff and check the
@@ -253,7 +273,7 @@ Each instrument's module docstring and `--help` are its manual. `docs/SUCCESS.md
 | `sim/build_test_reference.py` | Renders the test chromosome from `test_chr.yaml` (`docs/TESTING.md` §0a) |
 | `sim/configs/gdna_ladder.yaml` | The 16-condition panel the tool is ranked on |
 | `sim/configs/flgap_rna_long.yaml`, `flgap_rna_short.yaml` | The fl-gap side panels; read both, per stratum, beside the ladder |
-| `sim/configs/gdna_ladder_lowg.yaml` | The low-gDNA side panel: 0.1 % and 1 % gDNA, stranded, beside the ladder's `g00` and `g05` |
+| `sim/configs/gdna_ladder_lowg.yaml` | The low-gDNA side panel: 0.1, 0.3, 0.5 and 1 % gDNA, stranded, beside the ladder's `g00` and `g05` |
 | `sim/configs/gdna_ladder_highg.yaml` | The high-gDNA side panel: 90, 95, 99 and 100 % gDNA, beside the ladder's `g50` and `g98` |
 
 ## CLI

@@ -19,9 +19,9 @@ def build_gdna_track(calibration, region_arrays, ref_names) -> pd.DataFrame:
     Rows are in genomic order, the order of the result's per-region arrays. ``count_gdna`` and ``count_rna`` are the
     region's contained fragments as deconvolved; ``gdna_density`` is ``count_gdna / gdna_region_eff_len``;
     ``fraction_gdna`` is gDNA's share of the contained count; ``unannotated_excess`` is what a region with no annotated
-    gene holds beyond the gDNA background (``CalibrationResult.unannotated_excess_region``). Boundaries are left out: a 0-bp boundary has no extent
-    to occupy a row, and assigning its crossings to a flank would report a density where those fragments were never
-    contained.
+    gene holds beyond the gDNA background (``CalibrationResult.unannotated_excess_region``). Boundaries are left out: a
+    0-bp boundary has no extent to occupy a row, and assigning its crossings to a flank would report a density where
+    those fragments were never contained.
     """
     gdna = np.asarray(calibration.count_gdna_region, dtype=np.float64)
     rna = np.asarray(calibration.count_rna_region, dtype=np.float64)

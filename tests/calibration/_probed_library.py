@@ -117,7 +117,7 @@ class Library:
         return background_law(count[at], S[at], CalibrationConfig().intron_departure_prior)
 
     def rna(self, density: float | np.ndarray = 0.05) -> np.ndarray:
-        """Each region's RNA: ``density`` fragments an exon base before capture, caught as its gDNA is."""
+        """Each region's RNA: ``density`` fragments an exon base before capture, captured as its gDNA is."""
         S, _ = self.opportunity()
         n = self.n_regions
         return self.exon * density * np.maximum(S[:n], 1.0) * self.truth()[:n]
@@ -128,8 +128,8 @@ class Library:
         return source, source + 2
 
     def spliced(self, rna: np.ndarray) -> np.ndarray:
-        """The RNA spliced at each junction where the regions hold ``rna`` whole: of what its two exons hold a base, a mean
-        fragment's worth."""
+        """The RNA spliced at each junction where the regions hold ``rna`` whole: of what its two exons hold a base, a
+        mean fragment's worth."""
         S, _ = self.opportunity()
         each = rna / np.maximum(S[: self.n_regions], 1.0)
         a, b = self.junctions()
@@ -146,10 +146,10 @@ class Library:
         second: int | None = None,
         **changes,
     ) -> CE.CaptureReading:
-        """The reading of these counts, each known to a log ``error``, with ``rna`` whole on the regions and spliced between
-        them alike. ``strands`` are the reader's own and by default those of a library that keeps none; ``changes`` replace
-        the reader's arguments.
-        From region ``second`` on the library lies on a second reference, and no fragment crosses onto it."""
+        """The reading of these counts, each known to a log ``error``, with ``rna`` whole on the regions and spliced
+        between them alike. ``strands`` is the reader's own argument and by default that of a library that keeps none;
+        ``changes`` replace the reader's arguments. From region ``second`` on the library lies on a second reference,
+        and no fragment crosses onto it."""
         S, weight = self.opportunity()
         n = self.n_regions
         rna = self.rna() if rna is None else rna
@@ -196,11 +196,11 @@ class Library:
         return CE.fit_capture_reading(**(args | changes))
 
 
-def booked(total, against, kappa: float, uncaptured) -> tuple[np.ndarray, np.ndarray]:
-    """The gDNA the solve books on objects with RNA of one strand, and its log error. Of their ``total`` fragments
-    ``against`` lie on the column which that RNA reaches only by the share ``1 - kappa``. Where the columns show gDNA by
-    three standard errors it is what they show. Elsewhere the solve holds an object to be ``uncaptured``, and books that
-    many to a log error of 0.8."""
+def assigned(total, against, kappa: float, uncaptured) -> tuple[np.ndarray, np.ndarray]:
+    """The gDNA that the solve assigns to objects with RNA of one strand, and its log error. Of their ``total``
+    fragments ``against`` lie on the column which that RNA reaches only by the share ``1 - kappa``. Where the columns
+    show gDNA by three standard errors it is what they show. Elsewhere the solve presumes an object to be
+    ``uncaptured``, and assigns that many to a log error of 0.8."""
     shown = (against - (1.0 - kappa) * total) / (kappa - 0.5)
     blur = np.sqrt(np.maximum(against, 1.0)) / (kappa - 0.5)
     seen = shown >= 3.0 * blur

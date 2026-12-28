@@ -18,8 +18,9 @@ _SCHEMA = "https://vega.github.io/schema/vega-lite/v5.json"
 # Overlay compares the deconvolved pools; per-category small multiples show all.
 _OVERLAY_CATEGORIES = ["rna", "gdna"]
 
-#: The label shown for each fragment-length category ``rigel quant`` writes: the anchor, the two modelled pools, and
-#: the five structural pools they are built from. The summary table, the overlay legend and the facets all read it.
+#: The label shown for each fragment-length category ``rigel quant`` writes: the anchor, the two modelled laws' own
+#: histograms, and the five structural pools, of which the intergenic and the spliced one are read for them. The summary
+#: table, the overlay legend and the facets all read it.
 FL_CATEGORY_LABELS = {
     "global": "All fragments",
     "gdna": "gDNA",

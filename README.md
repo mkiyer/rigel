@@ -6,21 +6,20 @@
   <strong>Bayesian RNA-seq quantification of annotated transcripts, nascent RNA and genomic DNA in one model</strong>
 </p>
 
-<p align="center">
-  <a href="https://github.com/mkiyer/rigel/actions"><img src="https://img.shields.io/github/actions/workflow/status/mkiyer/rigel/ci.yml?branch=main&label=CI" alt="CI"></a>
-  <a href="https://pypi.org/project/rigel-rnaseq/"><img src="https://img.shields.io/pypi/v/rigel-rnaseq" alt="PyPI"></a>
-  <a href="https://anaconda.org/bioconda/rigel"><img src="https://img.shields.io/conda/vn/bioconda/rigel" alt="Bioconda"></a>
-  <a href="https://pypi.org/project/rigel-rnaseq/"><img src="https://img.shields.io/pypi/pyversions/rigel-rnaseq" alt="Python"></a>
-  <a href="https://github.com/mkiyer/rigel/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License"></a>
-</p>
+<p align="center"> <a href="https://github.com/mkiyer/rigel/actions"><img
+src="https://img.shields.io/github/actions/workflow/status/mkiyer/rigel/ci.yml?branch=main&label=CI" alt="CI"></a> <a
+href="https://pypi.org/project/rigel-rnaseq/"><img src="https://img.shields.io/pypi/v/rigel-rnaseq" alt="PyPI"></a> <a
+href="https://anaconda.org/bioconda/rigel"><img src="https://img.shields.io/conda/vn/bioconda/rigel" alt="Bioconda"></a>
+<a href="https://pypi.org/project/rigel-rnaseq/"><img src="https://img.shields.io/pypi/pyversions/rigel-rnaseq"
+alt="Python"></a> <a href="https://github.com/mkiyer/rigel/blob/main/LICENSE"><img
+src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License"></a> </p>
 
 ---
 
 ## Overview
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/mkiyer/rigel/main/docs/images/rigel_overview.png" alt="Rigel Overview" width="85%"/>
-</p>
+<p align="center"> <img src="https://raw.githubusercontent.com/mkiyer/rigel/main/docs/images/rigel_overview.png"
+alt="Rigel Overview" width="85%"/> </p>
 
 Rigel quantifies RNA-seq alignments while explicitly modeling three sources of
 signal in the same library:
@@ -30,21 +29,22 @@ signal in the same library:
 - Genomic DNA contamination (gDNA)
 
 A single-pass native BAM scan feeds a calibration stage that separates RNA from gDNA
-genome-wide, and a locus-level EM then assigns the RNA to transcripts. Nascent RNA is
-represented as one synthetic span per merged span — transcripts whose start and end sites each lie within
-`--end-tolerance` on one strand — shared by every transcript in it, so isoforms that start and
-end at about the same coordinates do not multiply nascent states.
+genome-wide, and a locus-level EM then assigns the RNA to transcripts. Nascent RNA is counted on
+synthetic spans that run from a gene's transcription start to its end, introns included. Isoforms that
+start and end at about the same places (within `--end-tolerance`) share one span.
 
 ### Key features
 
 - Joint quantification of annotated transcripts, nascent RNA and gDNA in one locus-level model
 - Single-pass C++ BAM scanner using htslib, with memory-bounded buffering and spill-to-disk support
 - Automatic strand-model training from annotated spliced fragments; protocol auto-detection (`R1-sense` / `R1-antisense`)
-- gDNA/RNA calibration that solves each genomic region's unspliced mass into sense RNA, antisense RNA and gDNA, with a gDNA-density prior fitted from the library itself
+- gDNA/RNA calibration that solves each genomic region's unspliced mass into sense RNA, antisense RNA and gDNA, with a
+  gDNA-density prior fitted from the library itself
 - Calibrated per-locus gDNA priors feeding the EM
 - MAP-EM and variational Bayes EM (VBEM, default) with safeguarded SQUAREM acceleration
 - Optional report for identical spliced sequences
-- Post-EM assignment: `sample` (default: whole counts, each fragment to one transcript or gDNA) or `fractional` (posterior weights)
+- Post-EM assignment: `sample` (default: whole counts, each fragment to one transcript or gDNA) or `fractional`
+  (posterior weights)
 - Parallel BAM scanning, calibration, and locus EM controlled through one `--threads` setting
 - Feather and TSV outputs plus optional annotated BAM output with per-fragment assignment tags
 
@@ -94,7 +94,7 @@ pip install --no-build-isolation -e .
 
 - Python 3.12+
 - Wheels are published for Linux (x86_64 and aarch64, manylinux_2_28) and macOS 15+ on Apple silicon; anywhere
-  else pip builds from source, which needs a C++17-capable compiler, CMake ≥ 3.15, pkg-config and htslib
+  else pip builds from source, which needs GCC 9 or later or Clang, CMake ≥ 3.15, pkg-config and htslib
   (`mamba_env.yaml` installs all of them)
 - Runtime dependencies (from `pyproject.toml`): `pysam>=0.22`, `numpy>=1.26`, `pandas>=2.1`,
   `pyarrow>=14.0`, `pyyaml>=6.0`, `scipy>=1.12`
@@ -112,9 +112,7 @@ xcode-select --install
 ### 1. Build an index
 
 ```bash
-samtools faidx genome.fa          # the FASTA needs a .fai index
-
-# add the ribosomal RNA genes that the annotation lacks (most annotations, GENCODE among them, have none)
+# add the ribosomal RNA genes that the annotation lacks (most annotations, GENCODE among them, lack most of them)
 rigel rrna --fasta genome.fa --gtf annotation.gtf -o annotation_with_rrna.gtf
 
 rigel index \
@@ -125,8 +123,8 @@ rigel index \
 ```
 
 Ribosomal RNA is most of the RNA in a cell. Without its genes Rigel would count it as genomic DNA, so `rigel index` stops
-where the genome holds a copy of the repeat that the annotation has no genes for. An annotation that has them already needs
-no `rigel rrna`.
+where the genome holds a copy of the repeat and the annotation lacks a gene there. An annotation that has them already
+needs no `rigel rrna`.
 
 `rigel index` requires either `--alignable-zarr PATH` (the store the companion `alignable` tool
 builds for the same genome and aligner, whose unobservable regions Rigel reads; recommended for real
@@ -152,7 +150,7 @@ Input BAM requirements:
   (minimap2). In the default `auto` mode an untagged fragment can also train the strand model if every
   transcript holding all its observed junctions has the same strand
 - With STAR, align with `--sjdbScore 0 --outFilterMultimapScoreRange 2`, so an unspliced reading competes
-  with an annotated splice (the manual's input requirements say why)
+  with an annotated splice (the manual's input requirements explain why)
 
 ### 3. Inspect outputs
 
@@ -177,9 +175,9 @@ Produces a single self-contained HTML QC file from the files `rigel quant` alrea
 reports can be built later and in bulk. Its charts need the `[report]` extra (see
 [Installation](#pypi)).
 
-The six subcommands are `rrna` (adds the ribosomal RNA genes an annotation lacks), `index`, `quant`, `sim` (a small synthetic scenario from a YAML
-file), `export` (Feather to TSV or Parquet) and `report`. `rigel --version` prints the version;
-`rigel -v <subcommand>` (`--verbose`) enables DEBUG-level logging. See
+The six subcommands are `rrna` (adds the ribosomal RNA genes an annotation lacks), `index`, `quant`, `sim` (a small
+synthetic scenario from a YAML file), `export` (Feather to TSV or Parquet) and `report`. `rigel --version` prints the
+version; `rigel -v <subcommand>` (`--verbose`) enables DEBUG-level logging. See
 [docs/MANUAL.md](https://github.com/mkiyer/rigel/blob/main/docs/MANUAL.md) for every flag.
 
 ---
@@ -221,7 +219,7 @@ BAM ──▶ 1. scan       C++ single pass: resolve fragments, train the strand
 ```
 
 A spliced fragment is certified RNA, so calibration's problem is the unspliced mass. Its
-answer enters the EM as a prior that a decisive locus likelihood can override. The design and
+result enters the EM as a prior that a decisive locus likelihood can override. The design and
 its rulings are in [docs/DESIGN.md](https://github.com/mkiyer/rigel/blob/main/docs/DESIGN.md); the derivations are in
 [docs/EQUATIONS.md](https://github.com/mkiyer/rigel/blob/main/docs/EQUATIONS.md).
 

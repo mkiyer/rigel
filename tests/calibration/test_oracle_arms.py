@@ -2,9 +2,9 @@
 reads.
 
 Every number the scorer prints is a difference between two per-object arrays, so every way of getting it wrong yields a
-plausible answer; each test breaks the thing it guards and asserts the guard notices. The toy serves the cache and
+plausible number; each test breaks the thing it guards and asserts the guard notices. The toy serves the cache and
 sum-to-full tests; the scoring tests run on synthetic arrays. A single-reference toy cannot judge the deposit path,
-since it hides ref-id mismatches; ``tests/native/`` covers that path.
+since it masks ref-id mismatches; ``tests/native/`` covers that path.
 """
 
 from __future__ import annotations
@@ -184,7 +184,7 @@ def test_an_arm_on_a_different_basis_is_refused():
 
 def test_an_object_with_no_mass_is_absent_not_a_confident_zero():
     """No data must be inert, neither "100 % gDNA" nor "0 % gDNA". Most regions in a real index carry no fragments, so a
-    scorer turning 0/0 into a number would report a good answer for most of the genome. The mass-weighted mean gives a
+    scorer turning 0/0 into a number would report a good result for most of the genome. The mass-weighted mean gives a
     zero-mass object zero weight and so cannot see this; the test is on the count of scored objects, where a floored 0
     would show.
     """
@@ -207,7 +207,7 @@ def test_an_object_with_no_mass_is_absent_not_a_confident_zero():
 
 
 def test_the_directional_split_is_reported_and_the_net_is_their_difference():
-    """A library-level net hides a large under-call beside a large over-call, so the two directions are separate fields
+    """A library-level net masks a large under-call beside a large over-call, so the two directions are separate fields
     and their relationship is an identity. An arm whose errors all point one way must have one direction exactly zero,
     or the split would be measuring noise.
     """

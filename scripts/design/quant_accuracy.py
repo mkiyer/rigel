@@ -71,6 +71,7 @@ from _shared import (  # noqa: E402
     configured,
     oracle_cache_dir,
     panel_conditions,
+    read_tsv,
     run_shards,
     set_args,
     sibling,
@@ -87,7 +88,7 @@ from _scan_cache import ScanCacheKeyError, publish_npz, read_panel_cache  # noqa
 
 #: ``oracle_alloc_seed`` hands the EM the true relative abundances as allocation weights and keeps the shipped
 #: coverage seed. It is no headroom claim: truth-derived weights also hand over the true support (a zero weight is
-#: absorbing, so every silent transcript is switched off for free).
+#: absorbing, so every unexpressed transcript is switched off for free).
 #:
 #: The ruler arms substitute the lengths the EM divides by. The ruler (``transcript_capture_eff_lengths``) is built
 #: by ``pipeline.transcript_geometry`` before ``assemble_priors`` runs, so no prior arm reaches it::
@@ -138,7 +139,7 @@ def load_oracle(index, pipeline_config, suite: Path, cache_root: Path, tag: str)
 
     Sum-to-full is asserted against the condition's undrained scan cache, so a partition built from another scan
     is refused. ``read_scan_cache`` refuses a payload whose ``graph_hash``, ``reach_digest``,
-    ``payload_schema_digest`` or scan config does not match this index, so a stale cache fails loudly.
+    ``payload_schema_digest`` or scan config does not match this index, so a stale cache raises an error.
     """
     scan = pipeline_config.scan
     try:
@@ -211,7 +212,7 @@ def _count_scores(t: np.ndarray, e: np.ndarray) -> dict:
     """The count-against-count scores of a transcript or gene row: truth ``t`` and estimate ``e``, aligned."""
     d = e - t
     expressed = t > 0.0
-    silent = ~expressed
+    unexpressed = ~expressed
     sp, pe = _spearman_pearson(t[expressed], e[expressed])
     # symmetric MARD over the expressed set: bounded in [0, 1], finite at a zero estimate
     denom = np.abs(e[expressed]) + np.abs(t[expressed])
@@ -226,9 +227,9 @@ def _count_scores(t: np.ndarray, e: np.ndarray) -> dict:
         "count_net_err": float(d.sum()),
         "count_over": float(np.maximum(d, 0.0).sum()),
         "count_under": float(np.maximum(-d, 0.0).sum()),
-        #: contamination the deconvolution left on a silent transcript
-        "fp_mass": float(e[silent].sum()),
-        "fp_n": int((e[silent] > 0).sum()),
+        #: contamination the deconvolution left on an unexpressed transcript
+        "fp_mass": float(e[unexpressed].sum()),
+        "fp_n": int((e[unexpressed] > 0).sum()),
         #: real RNA the tool did not assign to the transcript that produced it
         "fn_mass": float(t[expressed & (e == 0.0)].sum()),
         "fn_n": int((expressed & (e == 0.0)).sum()),
@@ -256,7 +257,7 @@ def score_transcripts(quant: pd.DataFrame, truth: pd.DataFrame) -> dict:
     # truth TPM uses the tool's own effective length, so the length model cancels and the row measures assignment.
     # A transcript with no effective length has no rate: a shadow transcript the tool does not hold, or one it holds
     # at length 0. It carries no TPM on either side, so it is out of both vectors and both denominators; its
-    # fragments are reported apart, never hidden, and the length-free count rows still score them.
+    # fragments are reported apart, never omitted, and the length-free count rows still score them.
     eff = m["effective_length"].to_numpy(np.float64)
     has_len = eff > 0.0
     rate = np.where(has_len, t / np.where(has_len, eff, 1.0), 0.0)
@@ -273,20 +274,27 @@ def score_transcripts(quant: pd.DataFrame, truth: pd.DataFrame) -> dict:
     }
 
 
+def _reconciled(rows: pd.DataFrame, quant: pd.DataFrame, truth: pd.DataFrame) -> pd.DataFrame:
+    """The rows about to be scored, once their totals are those of the two tables: a join or a grouping that drops a row
+    drops its error with it."""
+    for column, table in (("count", quant), ("observed_annotated_fragments", truth)):
+        scored, total = float(rows[column].sum()), float(table[column].sum())
+        if not np.isclose(scored, total, rtol=1e-12, atol=0.0):
+            raise ValueError(f"the scored {column} ({scored!r}) is not the table's ({total!r})")
+    return rows
+
+
 def _joined(quant: pd.DataFrame, truth: pd.DataFrame, estimate_cols: list[str]) -> pd.DataFrame:
     """Truth and estimate over the union of their transcripts, one row each: a transcript only one side holds reads 0
     on the other. Each side must name a transcript once (a repeated id would count its fragments twice), and every
-    estimated fragment must survive the join: the scored total is reconciled against the table's."""
+    fragment must survive the join (:func:`_reconciled`)."""
     m = truth.merge(
         quant[["transcript_id", *estimate_cols]], on="transcript_id", how="outer", validate="one_to_one"
     )
     m["observed_annotated_fragments"] = m["observed_annotated_fragments"].fillna(0.0)
     for col in estimate_cols:
         m[col] = m[col].fillna(0.0)
-    scored, table = float(m["count"].sum()), float(quant["count"].sum())
-    if not np.isclose(scored, table, rtol=1e-12, atol=0.0):
-        raise ValueError(f"the scored estimate ({scored!r}) is not the table's ({table!r})")
-    return m
+    return _reconciled(m, quant, truth)
 
 
 def _per_million(x: np.ndarray) -> np.ndarray:
@@ -301,8 +309,9 @@ def score_genes(quant: pd.DataFrame, truth: pd.DataFrame) -> dict:
     Summing a gene's isoforms removes the error of not knowing which isoform a fragment came from. What remains is
     error in deciding whether a fragment was RNA from this gene at all, the question Rigel is for. Genes come from
     the truth table's ``gene_id``, so both sides share one grouping; a transcript the truth does not hold is grouped
-    by the estimate's own ``gene_id``, which it must then carry. Synthetic nascent entities are absent from ``quant``
-    (``get_counts_df`` drops them); their mass is on the library row as ``nascent_est``.
+    by the estimate's own ``gene_id``, which it must then carry. A transcript that neither side gives a gene would drop
+    out of the grouping, so its fragments are missed in the total and the row is refused. Synthetic nascent entities are
+    absent from ``quant`` (``get_counts_df`` drops them); their mass is on the library row as ``nascent_est``.
     """
     extra = ~quant["transcript_id"].isin(truth["transcript_id"])
     m = _joined(quant, truth, ["count"])
@@ -314,6 +323,7 @@ def score_genes(quant: pd.DataFrame, truth: pd.DataFrame) -> dict:
         gene = gene.where(gene.notna(), m["transcript_id"].map(estimate_gene))
         m["gene_id"] = gene
     g = m.groupby("gene_id", observed=True)[["observed_annotated_fragments", "count"]].sum()
+    g = _reconciled(g, quant, truth)
     # `n_tx` counts genes here, named as on the transcript row so one table renders both
     return _count_scores(g["observed_annotated_fragments"].to_numpy(np.float64), g["count"].to_numpy(np.float64))
 
@@ -414,7 +424,7 @@ def aligner_loss(bam: Path, origin_counts: dict) -> dict:
     """What an aligner left out, by true origin: the templates of its BAM with no mapped record.
 
     The simulator's truth counts every fragment it drew, including gDNA drawn over N runs no aligner can place,
-    so these counts say how much of a pool's gap is the aligner's. A template is lost only when none of its
+    so these counts show how much of a pool's gap is the aligner's. A template is lost only when none of its
     records is mapped; one placed mate reached Rigel. The BAM must hold each simulator template once, in one run
     of records (the read name gives its origin); anything else is refused."""
     import pysam
@@ -502,7 +512,7 @@ def anchor_capture_factor(factor, probed_frac, plain_length) -> np.ndarray:
     simulator's factor carries the off-target weight in both its counts, so it is already on that scale; it is divided
     by the median over the unprobed class (probed fraction 0), which reads 1 where the simulator's convention holds,
     and kept as it is when every transcript is probed. The identity where the factor is undefined (no plain length).
-    ``ruler_vs_truth.score`` compares shapes, blind to a global scale, and anchors its errors on its own."""
+    ``ruler_vs_truth.score`` compares shapes, invariant to a global scale, and anchors its errors on its own."""
     f = np.asarray(factor, dtype=np.float64)
     ok = np.isfinite(f) & (f > 0.0) & (np.asarray(plain_length, dtype=np.float64) > 0.0)
     logf = np.where(ok, np.log(np.where(ok, f, 1.0)), 0.0)
@@ -617,7 +627,7 @@ def install_ruler_arm(arm: str, factor: np.ndarray, held: np.ndarray, gdna: Gdna
 def check_ruler_arm(condition: str, arm: str, fired: dict) -> None:
     """Refuse a ruler arm that could not have measured what it names: the ruler must have run, the substituting
     arm must move the EM's lengths wherever the truth differs from the shipped ones (where it does not, the identity
-    is the answer), and the noop must move nothing."""
+    is the result), and the noop must move nothing."""
     axes = [("", "ruler")]
     if arm in _PAIRED_RULER_ARMS:
         axes.append(("gdna_", "gdna"))
@@ -637,7 +647,7 @@ def check_ruler_arm(condition: str, arm: str, fired: dict) -> None:
 def install_no_capture():
     """Read every capture efficiency as 1. Returns ``(restore, fired)``.
 
-    ``calibrate._capture_fields`` is where the result takes the reader's answer, and the wrapper replaces it: every
+    ``calibrate._capture_fields`` is where the result takes the reader's output, and the wrapper replaces it: every
     region's and boundary's efficiency is 1 and the saturated level is 1, as a library with one gDNA level reads, at a
     capture weight of 0, and the bulk density is calibration's own. Everything downstream (the transcripts' lengths, the
     locus gDNA lengths, a multimapper's place weights, RNA's captured fraction) then reads no capture. The arm prices the
@@ -779,7 +789,7 @@ def run_condition(arm: str, suite: Path, index, condition: str, pipeline_config,
     """One arm on one condition: its transcript, gene and library rows."""
     check_input_bam(suite, [condition], arm, bam_name)
     bam = str(suite / condition / bam_name)
-    truth = pd.read_csv(suite / condition / "truth_abundances.tsv", sep="\t")
+    truth = read_tsv(suite / condition / "truth_abundances.tsv", ("transcript_id", "gene_id"))
     summary = json.loads((suite / condition / "truth_summary.json").read_text())
 
     restore, fired = install_condition_arm(arm, suite, index, condition, pipeline_config, oracle_cache, truth)
@@ -816,9 +826,11 @@ def run_condition(arm: str, suite: Path, index, condition: str, pipeline_config,
             common["ruler_" + field] = fired[field]
     library = score_library(result, quant, summary)
     library.update(pair_accounting(library, result.stats))
-    # what the library's capture was read at, beside the errors it bears on
+    # what the library's capture was read at, beside the errors it affects
     library["gdna_capture_weight"] = float(result.calibration.gdna_capture_weight)
     library["gdna_capture_saturation"] = float(result.calibration.gdna_capture_saturation)
+    library["capture_chance"] = float(result.capture_response.chance)
+    library["rna_followed"] = float(result.capture_response.followed)
     if bam_name != ORACLE_BAM:
         library.update(aligned_library_truth(library, Path(bam), summary))
     return [
@@ -873,7 +885,7 @@ _MD_HOW_TO_READ = (
     "- **The gDNA estimate includes intergenic fragments**, which reach no locus and never enter "
     "the EM. Off capture they are more than half of all gDNA.",
     "- **Percent error is undefined where the truth is zero** and is printed `n/a`. At `g00` the "
-    "true gDNA count is exactly 0; the raw count beside it is the whole of the answer there.",
+    "true gDNA count is exactly 0; the raw count beside it is the whole of the result there.",
     "- **Read per stratum, never pooled.** Three strata are in scope. `unstranded × capture ON` is "
     "DEFERRED — reported on every benchmark, never a development target — and it carries most of "
     "the error, so a pooled total would be its total.",
@@ -888,7 +900,7 @@ _MD_HOW_TO_READ = (
     "- **`false-negative mass` is the truth on the expressed transcripts the estimate gives EXACTLY "
     "zero.** A component the EM left at its floor is assigned nothing, so the tool reports the "
     "transcript as absent, under fractional assignment too. It is the part of `under-assigned` "
-    "the tool gave up whole, as `false-positive mass` is the part of `over-assigned` on a silent "
+    "the tool gave up whole, as `false-positive mass` is the part of `over-assigned` on an unexpressed "
     "transcript; `detected` counts the estimates above zero.",
     "- **`MARD` is the SYMMETRIC mean absolute relative difference**, `|est−true| / (|est|+|true|)` "
     "averaged over the expressed set, so it is bounded in [0, 1] and finite at a zero estimate — "
@@ -917,7 +929,7 @@ _MD_AXES = (
     ("transcript", "2. Transcript level — inside the annotated RNA pool",
      "Scored over the annotated transcripts alone: gDNA and the synthetic nascent entities are "
      "excluded, so what is left is how well the tool splits the RNA it kept. `Σ|Δ|` sums "
-     "`|estimate − truth|` over every annotated transcript, SILENT ONES INCLUDED, and splits into "
+     "`|estimate − truth|` over every annotated transcript, UNEXPRESSED ONES INCLUDED, and splits into "
      "`over-assigned` + `under-assigned`; `false-positive mass` is the part of the over-assignment "
      "that landed on a transcript the simulator gave ZERO fragments, so it is a subset of `Σ|Δ|` "
      "and the number this tool exists for. `false-negative mass` is its mirror, the truth on an "
@@ -1231,8 +1243,8 @@ def _print_pool_rows(a: dict, conds, label: str, sel) -> None:
 
 
 def _print_pools_per_condition(arms, conds) -> None:
-    """⑦: the same three pools, intergenic-inclusive gDNA, one line per condition: the stratum roll-up says which
-    stratum is off, this says what happened in each scenario."""
+    """⑦: the same three pools, intergenic-inclusive gDNA, one line per condition: the stratum roll-up shows which
+    stratum is off, this shows what happened in each scenario."""
     for a, name in arms:
         probe = next((a[(c, "library")] for c in conds if (c, "library") in a), None)
         if probe is None or any(f not in probe for f in _POOL_FIELDS):
@@ -1283,7 +1295,7 @@ def _print_errors_per_condition(arms, conds) -> None:
 
 
 def report(paths: list[Path]) -> None:
-    """Print one or more arms' tables per stratum, never pooled: a panel total hides a sign flip between strata."""
+    """Print one or more arms' tables per stratum, never pooled: a panel total masks a sign flip between strata."""
     arms = [(_load(p), Path(p).stem) for p in paths]
     _check_comparable(arms)
     conds = sorted({c for c, _ax in arms[0][0]})

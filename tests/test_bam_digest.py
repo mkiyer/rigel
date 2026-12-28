@@ -127,6 +127,34 @@ def test_annotation_refuses_nh_tag_transition_between_passes(tmp_path, first_nh,
     assert not tagged.exists()
 
 
+def test_annotation_refuses_a_bam_that_lost_the_alignment_a_pair_is_placed_at(tmp_path):
+    """A read pair is placed at its second alignment, the one without a mismatch, and the BAM read again holds only the
+    first: the pass is refused by its counts, as after any other change."""
+    index = two_gene_index(tmp_path)
+    first = tmp_path / "active.bam"
+    second = tmp_path / "replacement.bam"
+    tagged = tmp_path / "annotated.bam"
+
+    def pair(name, offset, *, nm=0, nh=1, extra=0):
+        at = 110 + offset, 210 + offset
+        return [
+            record(name, R1_FWD | extra, at[0], "75M", at[1], nh=nh, nm=nm),
+            record(name, R2_REV | extra, at[1], "75M", at[0], nh=nh, nm=0),
+        ]
+
+    held = [r for i in range(3) for r in pair(str(i), 0)] + pair("two", 0, nm=1, nh=2)
+    write_bam(first, held + pair("two", 1000, nh=2, extra=SECONDARY), {"chr1": 2500})
+    write_bam(second, held, {"chr1": 2500})
+    with pytest.raises(RuntimeError, match="did not see what the scan saw"):
+        run_pipeline(
+            first,
+            index,
+            config=_pipeline_cfg(tagged),
+            before_annotated_bam=lambda _res: second.replace(first),
+        )
+    assert not tagged.exists()
+
+
 @pytest.mark.parametrize(
     "r1_nms, expected_conflicts, expected_mm, expected_bases",
     [

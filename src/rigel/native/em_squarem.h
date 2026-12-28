@@ -58,7 +58,7 @@ inline double safe_projected_live_entry(double s2, double floor) {
 // allowed), or leave a locus sum that cannot be normalised. Then the step halves its excess over 1, the plain double
 // step `state2`, and is tried again; `backtracks` counts the halvings.
 // A live component (`state2` strictly above the floor) that the jump would take to or below the floor shortens
-// nothing: it is held above the floor by itself (`safe_projected_live_entry`), so one dying transcript does not stall a
+// nothing: it is held above the floor by itself (`safe_projected_live_entry`), so one transcript that falls to zero does not stall a
 // large locus. Where no live component is left to move, the jump is infeasible. A component `state2` itself takes to
 // the floor stays there.
 inline double propose_squarem_step(
@@ -681,7 +681,7 @@ inline std::vector<double> seed_uncovered_viable_rows(
     const int n_locus = ig.idx >= 0 ? ig.idx : n_components;
     std::vector<double> seeded(static_cast<size_t>(n_components), 0.0);
     // MAP has no implicit epsilon mass. Give candidates supported by a
-    // viable likelihood but missed by coverage a single shared start vote.
+    // viable likelihood but missed by coverage a single shared initial count.
     // This is initialization only, never a prior or a per-step pseudocount.
     const bool map = floor == 0.0;
     std::vector<uint8_t> viable(map ? static_cast<size_t>(n_locus) : 0, 0);

@@ -362,7 +362,7 @@ def _check_gdna_fraction(
     gdna_fraction: float | None, n_rna_fragments: int | None, gdna_config: GDNAConfig | None
 ) -> None:
     """Refuse a ``gdna_fraction`` :meth:`Scenario.build_oracle` would ignore, which would simulate no gDNA from a
-    call that asked for some."""
+    call that requested some."""
     if gdna_fraction is None:
         return
     if n_rna_fragments is None:

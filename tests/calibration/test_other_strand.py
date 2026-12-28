@@ -1,7 +1,7 @@
-"""Gate for ``other_strand``: what an object's two strands say for RNA of the strand its annotation admits none on.
+"""Gate for ``other_strand``: the evidence of an object's strands for RNA of the strand its annotation admits none on.
 
-The evidence is held to its definition by quadrature, the share to objects drawn at a known one. What the capture reader
-makes of it is in ``test_capture_efficiency``."""
+The evidence is held to its definition by quadrature, the share to objects drawn at a known one. How the capture reader
+uses it is in ``test_capture_efficiency``."""
 
 from __future__ import annotations
 
@@ -52,13 +52,13 @@ def test_the_evidence_is_its_definition(own, other, kappa):
     assert _evidence(own, other, kappa)[0] == pytest.approx(np.log(some / without), rel=1e-7)
 
 
-def test_the_strands_tell_the_other_strands_rna_from_gdna():
+def test_the_strands_distinguish_the_other_strands_rna_from_gdna():
     """gDNA lies on both strands, alone or beside RNA of the object's own strand. What lies on the other strand alone, or
     there and hardly less on its own, is RNA."""
     assert _evidence(20, 20)[0] < -1.0
     assert _evidence(0, 20)[0] > 5.0 and _evidence(5, 40)[0] > 5.0
     assert np.all(np.diff(_evidence(np.arange(21), 20)) < 0.0)
-    # beside plenty of its own RNA they cannot tell, and lean neither way
+    # beside plenty of its own RNA they cannot distinguish the two, and favour neither
     assert np.abs(_evidence([2000, 20000], [20, 2])).max() < 0.05
 
 
@@ -73,7 +73,7 @@ def test_the_strands_tell_the_other_strands_rna_from_gdna():
         ("a library without strands", dict(kappa=0.5)),
     ],
 )
-def test_strands_that_cannot_say_say_nothing(case, given):
+def test_uninformative_strands_give_no_evidence(case, given):
     args = dict(
         plus=np.array([0.0, 3.0, 9.0]),
         minus=np.array([9.0, 5.0, 4.0]),
@@ -86,7 +86,7 @@ def test_strands_that_cannot_say_say_nothing(case, given):
 
 
 def test_which_strand_and_which_protocol_make_no_difference():
-    """The genome turned over, and the protocol that reads the other strand of every RNA, say the same."""
+    """The genome turned over, and the protocol that reads the other strand of every RNA, give the same evidence."""
     rng = np.random.default_rng(1)
     plus, minus = rng.poisson(6.0, (2, 200)).astype(float)
     pos = rng.random(200) < 0.5
@@ -98,7 +98,7 @@ def test_which_strand_and_which_protocol_make_no_difference():
     )
 
 
-def test_what_an_object_says_depends_on_no_thread_and_no_other_object():
+def test_an_objects_evidence_depends_on_no_thread_and_no_other_object():
     """More objects than a thread takes at a time, no two alike."""
     own, other = (x.ravel().astype(float) for x in np.mgrid[0:100, 1:101])
     pos = np.ones(own.size, bool)
@@ -122,9 +122,9 @@ def _drawn(rng, size: int, gdna: float, own: float, other: float, kappa: float =
 @pytest.mark.parametrize("rna", [0.0, 30.0])
 def test_gdna_is_not_the_other_strands_rna(gdna, rna):
     """gDNA, shallow or deep, half of the objects with RNA of their own beside it: none of the other strand's is read. A
-    shallow object is looked at only because its one or two fragments happen to lie on the other column, and read without
-    regard to that most of them would hold it. Where no object holds RNA of its own, as in no library, a few in a hundred
-    may seem to."""
+    shallow object is examined only because its one or two fragments happen to lie on the other column, and, read
+    without regard to that, most of them would seem to hold it. Where no object holds RNA of its own, as in no library,
+    a few in a hundred may seem to."""
     rng = np.random.default_rng(2)
     own, other = _drawn(rng, 20000, gdna, rna, 0.0)
     share = other_strand_share(_evidence(own, other), (other > 0.0).astype(float))
@@ -133,24 +133,26 @@ def test_gdna_is_not_the_other_strands_rna(gdna, rna):
 
 @pytest.mark.parametrize("held", [0.2, 0.6, 1.0])
 def test_the_share_of_objects_that_hold_it_is_found(held):
-    """A part of the objects hold the other strand's RNA and no gDNA to speak of, the rest gDNA."""
+    """A part of the objects hold the other strand's RNA and next to no gDNA, the rest gDNA."""
     rng = np.random.default_rng(3)
     size = 6000
     at = rng.random(size) < held
     dna, rna = _drawn(rng, size, 12.0, 20.0, 0.0), _drawn(rng, size, 0.1, 20.0, 12.0)
     own, other = (np.where(at, a, b) for a, b in zip(rna, dna))
     share = other_strand_share(_evidence(own, other), (other > 0.0).astype(float))
-    # an object with plenty of its own RNA says little, and the share stays short of 1 where all of them hold it
+    # an object with plenty of its own RNA carries little information, and the share stays short of 1 where all of them
+    # hold it
     assert share == pytest.approx(held, abs=0.1) if held < 1.0 else share > 0.7
 
 
-def test_a_set_that_says_little_stands_at_even_odds():
-    """One object sure to hold the other strand's RNA and one sure not to are counted beside the set. So one that says
-    nothing stands at a half, a lone object that leans one way moves it little, and many that lean together settle it."""
+def test_a_set_with_little_evidence_stands_at_even_odds():
+    """One object certain to hold the other strand's RNA and one certain not to are counted beside the set. So the share
+    of a set without evidence stands at a half, a lone object with weak evidence moves it little, and many whose weak
+    evidence agrees settle it."""
     assert other_strand_share(np.zeros(1000), np.ones(1000)) == pytest.approx(0.5, abs=1e-12)
     assert 0.5 < other_strand_share(np.array([0.7]), np.ones(1)) < 0.6
     assert other_strand_share(np.full(1000, 0.7), np.ones(1000)) > 0.99
-    # an object counts as far as it is looked at
+    # an object counts as far as its weight
     evidence = np.array([8.0, 8.0, -4.0, 0.0])
     assert 0.5 < other_strand_share(evidence, np.array([1.0, 1.0, 1.0, 0.0])) < 0.75
     assert other_strand_share(evidence, np.array([0.0, 0.0, 1.0, 1.0])) < 0.5

@@ -1,7 +1,7 @@
 """Design capture panels that do not tile whole genes, to judge a capture reader on.
 
-`design_suite_probes.py` tiles every exon of a captured gene, so any rule that lets one exon speak for another looks
-right on it. Real probe sets are not held to that. Three designs, each drawn from its own fixed seed:
+`design_suite_probes.py` tiles every exon of a captured gene, so any rule that takes one exon as evidence for another
+looks right on it. Real probe sets are not held to that. Three designs, each drawn from its own fixed seed:
 
   whole-exons   every merged exonic block is targeted with probability 1/2, independently of its gene, and tiled
   one-per-gene  half the genes get exactly one probe, centred on a random exonic base

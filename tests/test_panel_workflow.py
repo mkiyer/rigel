@@ -97,7 +97,7 @@ def test_every_path_is_expanded_as_the_simulator_expands_it(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("missing", ["genome", "gtf", "outdir"])
 def test_a_config_missing_a_path_key_is_refused(tmp_path, missing):
-    """Not defaulted, not guessed. A panel that does not say where it lives cannot be driven, and
+    """Not defaulted, not guessed. A panel that does not state where it lives cannot be driven, and
     inventing a path here is how a run writes tens of gigabytes into the wrong directory."""
     cfg = _config(tmp_path)
     body = yaml.safe_load(cfg.read_text())
@@ -133,7 +133,7 @@ def test_no_panel_directory_is_zero_conditions_not_a_crash(tmp_path):
 
 
 def test_need_names_what_to_run_next():
-    """A refusal that does not say what to run next is a traceback with better manners."""
+    """A refusal must state what to run next."""
     with pytest.raises(SystemExit) as e:
         panel.need(False, "the oracle cache", "panel.py cache")
     assert "the oracle cache" in str(e.value) and "panel.py cache" in str(e.value)
@@ -358,7 +358,7 @@ def test_the_parameter_file_is_read_as_the_aligner_reads_it(tmp_path):
 
 
 def test_the_rung_aligns_with_the_manuals_recommended_star_settings():
-    """The STAR rung is the input the user's manual tells a user to make: its parameter file carries the two
+    """The STAR rung is the input the user's manual recommends to a user: its parameter file carries the two
     settings the manual recommends, so the benchmark cannot drift from the advice."""
     opts = " ".join(panel.star_options(panel.STAR_PARAMS))
     manual = (ROOT / "docs" / "MANUAL.md").read_text()
@@ -382,7 +382,7 @@ def test_align_refuses_without_the_aligner_or_its_index(tmp_path):
 
 
 def _fake_aligner(tmp_path):
-    """An executable that answers `--version`, writes the pair it is handed (read through `--readFilesCommand`) to
+    """An executable that responds to `--version`, writes the pair it is handed (read through `--readFilesCommand`) to
     `<prefix>reads_seen`, and writes the condition's simulator BAM as its alignment, every template, as `align`
     checks."""
     script = tmp_path / "fake_aligner"
@@ -507,7 +507,7 @@ def _one_condition_to_align(tmp_path):
 
 
 def test_an_alignment_under_other_parameters_is_refused_not_kept(tmp_path):
-    """An edited parameter file under the same output name: the alignment on disk answers another request, so it is
+    """An edited parameter file under the same output name: the alignment on disk was made for another request, so it is
     refused (never silently kept) until `--force` replaces it."""
     p, d, params, args = _one_condition_to_align(tmp_path)
     assert panel.cmd_align(p, args) == 0

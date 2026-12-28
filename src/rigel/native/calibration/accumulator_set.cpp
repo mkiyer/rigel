@@ -285,7 +285,7 @@ DepositOutcome AccumulatorSet::offer(const Placement* placements, std::size_t n,
     arbitrate_union(sc);
     if (sc.union_survivors.size() == 1) {
         // One pair left: deposited at its placement with that hypothesis alone, and the umbrella census restored,
-        // since its question has no single answer for this fragment.
+        // since it has no single category for this fragment.
         const auto [k, h] = sc.union_survivors[0];
         const std::size_t p = sc.kept[k];
         Accumulator& a = accumulator_of(p);

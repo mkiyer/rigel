@@ -727,8 +727,9 @@ def _gated_chunk(route):
     ],
 )
 def test_a_gated_fragment_is_annotated_unresolved(route, fragment_class):
-    """A fragment a hard gate drops reaches no pool, and the annotated BAM says so: its row is unresolved (ZF 0) with
-    its class. Without a row the annotation pass would take it for the intergenic fast path and stamp it gDNA."""
+    """A fragment a hard gate drops reaches no pool, and the annotated BAM shows it: its row is unresolved (ZF 0) with
+    its class, and placed at none of its hits. Without a row the annotation pass would take it for the intergenic fast
+    path and stamp it gDNA."""
     from rigel.annotate import AF_UNRESOLVED, AnnotationTable
 
     index = _Index(
@@ -755,15 +756,16 @@ def test_a_gated_fragment_is_annotated_unresolved(route, fragment_class):
         annotations.best_tid[0],
         annotations.tx_flags[0],
         annotations.frag_class[0],
+        annotations.hit[0],
     )
-    assert row == (1, -1, AF_UNRESOLVED, fragment_class)
+    assert row == (1, -1, AF_UNRESOLVED, fragment_class, -1)
 
 
 # ── which fragments may be gDNA: one rule, by alignment ───────────────────────────────────────────
 #
 # gDNA can explain an alignment it can produce: an unspliced one, and an implicit one (an unspliced pair whose
-# mate gap could hold an annotated intron, where the gap is unobserved and only the fragment length tells the
-# readings apart). A multimapper can be gDNA if any of its alignments can, and its gDNA term is the sum over those
+# mate gap could hold an annotated intron, where the gap is unobserved and only the fragment length distinguishes the
+# readings). A multimapper can be gDNA if any of its alignments can, and its gDNA term is the sum over those
 # alignments.
 # gDNA's term is the unspliced term at the footprint whatever the label, and gDNA then competes exactly as an
 # RNA candidate does: it is pruned when its likelihood falls more than -log(pruning_min_posterior) below the
@@ -1148,7 +1150,7 @@ _CASES = (
 
 @pytest.mark.parametrize("exons,genomic_start,flen", _CASES)
 @pytest.mark.parametrize("strand", ["minus", "plus"])
-def test_every_fragment_weighs_what_the_coverage_model_says(exons, genomic_start, flen, strand):
+def test_every_fragment_weighs_what_the_coverage_model_gives(exons, genomic_start, flen, strand):
     """Against an independent evaluation of the coverage model on the interval the fragment occupies. The weight
     is stored as a float32, so the bound is float32's."""
     t = 0 if strand == "minus" else 1

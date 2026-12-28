@@ -1,5 +1,5 @@
 """Tests for the transfer policy's per-face message builders, every row recomputed on the live toy by a second
-implementation so a policy bug cannot hide. The row constructors and flag predicates are the native ones
+implementation so a policy bug cannot go unseen. The row constructors and flag predicates are the native ones
 (`_solve_impl.testing`), and a rule is applied to a claim by driving one hop of the native pass
 (`_transfer_harness._rule`).
 
@@ -245,7 +245,7 @@ def _expected_splice_out_rows(si, ctx, kappa, lam):
 def test_the_splice_out_row_is_the_count_form_widened_by_the_marginal():
     """The splice-out row's three analytic properties: (i) with equal face and region geometry its mode sits at f_b =
     f_E (U+S)/U, the enrichment ratio cancelling; (ii) more gDNA at the boundary than in the exon whenever S > 0, which
-    a reversed subtraction cannot give; (iii) the marginal over log rho is wider at a thin face than at a deep one."""
+    a reversed subtraction cannot give; (iii) the marginal over log rho is wider at a shallow face than at a deep one."""
 
     lam = np.linspace(-8, 8, 801)
     sig = 1 / (1 + np.exp(-lam))
@@ -269,7 +269,7 @@ def test_the_splice_out_row_is_the_count_form_widened_by_the_marginal():
     )
     assert _mode_f(deep) == pytest.approx(f_e * (2000 + 3000) / 2000, abs=0.01)
     assert _mode_f(deep) > f_e
-    thin = R.splice_out_row(
+    shallow = R.splice_out_row(
         row_e,
         lam,
         n_u=6.0,
@@ -281,10 +281,10 @@ def test_the_splice_out_row_is_the_count_form_widened_by_the_marginal():
         splice_rate=9.0 / 210.0,
         nodes=MARGINAL_NODES,
     )
-    assert _lambda_variance(thin, lam) > 3 * _lambda_variance(deep, lam), (
-        "a thin face must deliver a much wider claim"
+    assert _lambda_variance(shallow, lam) > 3 * _lambda_variance(deep, lam), (
+        "a shallow face must deliver a much wider claim"
     )
-    assert abs(float(deep.max())) < 1e-12 and abs(float(thin.max())) < 1e-12
+    assert abs(float(deep.max())) < 1e-12 and abs(float(shallow.max())) < 1e-12
     assert not R.splice_out_row(
         row_e,
         lam,
@@ -301,9 +301,9 @@ def test_the_splice_out_row_is_the_count_form_widened_by_the_marginal():
 
 def _expected_boundary_rows(si, ctx, kappa, lam):
     """The boundary→intron rows recomputed independently of the policy: for every intron|exon pair whose boundary admits
-    the intron's single strand set and whose strands the solver lets speak (``own_evidence`` at the boundary, which has no
-    abundance row), the boundary's
-    conditional-binomial strand row on the intron's count frame, summed at the intron."""
+    the intron's single strand set and whose strands the solver takes as evidence (``own_evidence`` at the boundary, which
+    has no abundance row), the boundary's conditional-binomial strand row on the intron's count frame, summed at the
+    intron."""
     pairs, _n = _expected_pairs(si)
     fp, fn = np.asarray(ctx.free_pos, bool), np.asarray(ctx.free_neg, bool)
     live = np.asarray(ctx.has_own_composition, bool)
@@ -395,7 +395,7 @@ def test_the_intron_face_carries_the_density_mixture_and_the_face_map(sweep_inpu
 def test_the_exon_and_boundary_own_claims_are_the_strand_rows_and_the_rules_the_maps(
     sweep_inputs,
 ):
-    """The two strand-borne rules, as claims and rules: at every licensed face of a strand-live exon the rule
+    """The two rules that carry strand claims, as claims and rules: at every licensed face of a strand-live exon the rule
     exon → boundary applied to the exon's claim, summed per boundary as sent, equals the independently
     recomputed splice-out rows; at every intron|exon pair sharing one strand with a live boundary,
     the rule boundary → intron preserves density odds and the boundary's claim, summed per intron, equals
@@ -423,7 +423,7 @@ def test_the_exon_and_boundary_own_claims_are_the_strand_rows_and_the_rules_the_
                 continue
             other = left[b] if right[b] == e else right[b]
             if other < 0 or not intron[other]:
-                continue  # the terminus and alternative-splice rules leave through exon|exon faces and have their own tests
+                continue  # the terminus and alternative-splice rules leave by exon|exon faces and have their own tests
             r = _rule(prepared, e, b, claim=None)
             if r is not None and np.ptp(r) > 1e-9:
                 got[int(b)] = got.get(int(b), 0.0) + (r - r.max())
@@ -518,7 +518,7 @@ def test_the_terminus_orientation_reads_the_flag_alone():
     assert R.outside_flank(FLAG_TSS_NEG, 7, 9) == 9
     assert R.outside_flank(FLAG_TSS_POS | FLAG_TES_POS, 7, 9) is None, "both ways: no side"
     assert R.outside_flank(0, 7, 9) is None, "no terminus: no side"
-    # the sj+terminus families: the terminus decides, the junction says where its flux belongs
+    # the sj+terminus families: the terminus decides, the junction sets where its flux belongs
     assert (
         R.outside_flank(FLAG_TSS_POS | FLAG_ACCEPTOR_POS, 7, 9) == 7
     )  # a start at an exon's low edge
@@ -594,11 +594,11 @@ def test_a_junctions_flux_is_counted_at_the_terminus_where_its_exon_is_outside(s
     assert min(seen.values()) > 0, seen
 
 
-def test_a_genes_edge_tells_its_exon_the_least_gdna_it_holds(sweep_inputs):
+def test_a_genes_edge_gives_its_exon_the_least_gdna_it_holds(sweep_inputs):
     """No RNA crosses out of a gene, so what crosses its edge is gDNA. The edge's level is its count's Poisson at its own
     opportunity, it reaches the exon through the gDNA lane as a lower limit at the pair's price (capture may lift the
-    exon's inside over its edge), and no composition crosses beside it. An edge nothing crossed says nothing: darkness
-    under capture is not absence."""
+    exon's inside over its edge), and no composition crosses beside it. An edge nothing crossed is uninformative: under
+    capture, no fragments does not mean no gDNA."""
     import dataclasses
 
     pol, _g, _w = _full_policy(sweep_inputs)
@@ -629,10 +629,10 @@ def test_a_genes_edge_tells_its_exon_the_least_gdna_it_holds(sweep_inputs):
         np.testing.assert_allclose(held.level_gdna.profile[e], want, rtol=0, atol=1e-9)
     for b, _e in edges:
         count[b] = 0.0
-    dark = _prepared(pol, dataclasses.replace(ctx, unspliced_count=count))
+    uncrossed = _prepared(pol, dataclasses.replace(ctx, unspliced_count=count))
     for b, e in served:
-        assert dark.own[b] is None and dark.lanes["gdna"].own_level[b] is None
-        assert not _hop(dark, b, e).level_gdna.present[e]
+        assert uncrossed.own[b] is None and uncrossed.lanes["gdna"].own_level[b] is None
+        assert not _hop(uncrossed, b, e).level_gdna.present[e]
 
 
 def test_the_terminus_rules_land_at_the_outside_pair_and_nowhere_once_flags_clear(sweep_inputs):

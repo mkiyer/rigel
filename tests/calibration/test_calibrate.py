@@ -80,8 +80,9 @@ def test_sj_flux_is_exported_verbatim_and_never_deconvolved():
 
 
 def test_the_result_names_the_two_regions_each_sj_joins():
-    """The sj axis alone cannot say where an sj is, so the result carries the splice graph's own answer, unswapped: the
-    fixture's sj runs region 0 → region 2, and a consumer placing its conserved mass on a locus reads those."""
+    """The sj axis alone does not give where an sj is, so the result carries the splice graph's own endpoints,
+    unswapped: the fixture's sj runs region 0 → region 2, and a consumer placing its conserved mass on a locus reads
+    those."""
     result = _run()
     np.testing.assert_array_equal(result.sj_src_region, [0])
     np.testing.assert_array_equal(result.sj_dst_region, [2])
@@ -119,8 +120,8 @@ def test_masses_bounded_by_their_own_totals():
 
 def test_an_intergenic_region_is_all_gdna():
     """Region 2 carries no exon or intron bit, so no RNA can be contained in it: a structural lock, not an inference.
-    ``count_rna_region[2] == 0`` exactly; a floored or smoothed answer would manufacture RNA where the annotation says
-    none exists.
+    ``count_rna_region[2] == 0`` exactly; a floored or smoothed value would manufacture RNA where the annotation admits
+    none.
     """
     result = _run()
     assert result.count_rna_region[2] == 0.0
@@ -176,28 +177,28 @@ def _strand_models_from(n_sense, n_antisense):
 
 def test_an_empty_spliced_census_calibrates_as_unstranded():
     """No spliced read gives κ = ½ and a dead strand channel, never an exception: calibration must work with no RNA."""
-    from rigel.calibration.strand_balance import strand_is_live
+    from rigel.calibration.strand_balance import fit_strand_balance
 
-    result = _run(strand=_strand_models_from([], []))
-    assert result.rna_sense_frac == 0.5
-    assert not strand_is_live(result.rna_sense_frac, 0)
+    models = _strand_models_from([], [])
+    assert _run(strand=models).rna_sense_frac == 0.5
+    assert not fit_strand_balance(models).live
 
 
 @pytest.mark.parametrize("sense", [0.4, 0.6])
 @pytest.mark.parametrize("refits", [0, 2])
-def test_silent_strand_channel_uses_half_throughout_calibration(sense, refits):
-    """Sampling noise around one half cannot give any composition information once the channel is off."""
+def test_an_uninformative_strand_channel_uses_half_throughout_calibration(sense, refits):
+    """Sampling noise around one half gives no composition any information: κ is known no better than it lies from ½."""
     from rigel.calibration.diagnostics import CalibrationDiagnostics
     from rigel.calibration.strand_balance import fit_strand_balance
 
     model = make_strand_models(sense, 40)
     balance = fit_strand_balance(model)
     assert model.sj_table.contingency()[0] != 20
-    assert balance.rna_sense_frac == 0.5 and not balance.live
+    assert balance.rna_sense_frac != 0.5 and not balance.live and balance.channel_kappa == 0.5
     config = CalibrationConfig(calib_refit_iters=refits)
     diagnostics = CalibrationDiagnostics()
     observed = _run(config, strand=model, diagnostics=diagnostics)
-    assert diagnostics.rna_sense_frac == balance.rna_sense_frac
+    assert diagnostics.rna_sense_frac == balance.channel_kappa
     neutral = _run(config, strand=make_strand_models(0.5, 40))
     for axis in ("region", "boundary"):
         for family in ("gdna", "rna_pos", "rna_neg"):

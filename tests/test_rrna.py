@@ -19,6 +19,7 @@ from rigel.index import TranscriptIndex
 from rigel.pipeline import warn_of_missing_rrna
 from rigel.rrna import (
     CONSERVED,
+    OPPOSITE,
     Exons,
     _lined_up,
     annotate,
@@ -77,13 +78,18 @@ def _build(fasta, gtf, out, **kwargs):
     return out
 
 
+def _found(sequence, unit):
+    """The copies in a sequence and the pieces of each, as a genome's are read."""
+    return dict(_lined_up(sequence, find_copies("u", sequence, unit), load_units()))
+
+
 def _of(genes, rna):
-    """Where the genes of one RNA lie; ``None`` is the other strand's."""
+    """Where the genes of one RNA lie; ``None`` is the opposite strand's."""
     return sorted((g.ref, g.start, g.end) for g in genes if g.rna == rna)
 
 
 def _part(source, target, keep):
-    """The annotation without those of the tool's genes whose name ``keep`` says no to."""
+    """The annotation without those of the tool's genes whose name ``keep`` rejects."""
     target.write_text(
         "".join(
             line
@@ -211,6 +217,9 @@ def test_a_copy_ends_where_a_stretch_is_out_of_turn_at_a_gap_and_out_of_reach(hu
         # the second has lost its first two stretches, or the first its last two
         ((a, b, c, d, c, d), 2),
         ((a, b, a, b, c, d), 2),
+        # pieces that hold one stretch each, and the same one
+        ((d, d), 2),
+        ((a, b, c, d, d), 2),
         ((a, b, b"N" * human.seed, c, d), 2),
         ((a, b, b"A" * human.reach, c, d), 2),
     ):
@@ -256,6 +265,36 @@ def test_copies_in_a_row_keep_to_themselves(tmp_path, far, back, lost):
         assert np.abs(np.array(found) - np.array(truth)).max() <= 5, rna
 
 
+def test_copies_are_numbered_in_the_order_of_the_genome_whatever_their_strand(human, tmp_path):
+    rng = np.random.default_rng(4)
+    ends = _spacer(rng, 1000), _spacer(rng, 4000), _spacer(rng, 1000)
+    chrom = ends[0] + reverse_complement(human.sequence) + ends[1] + human.sequence + ends[2]
+    fasta = _write(tmp_path / "g.fa", {"chr1": chrom})
+    genes = annotate(fasta, _annotation(tmp_path / "a.gtf"), tmp_path / "b.gtf")
+    assert [(g.copy, g.strand) for g in genes if g.rna == "18S"] == [
+        (1, Strand.NEG),
+        (2, Strand.POS),
+    ]
+
+
+@pytest.mark.parametrize("lost", [100, 600])
+def test_an_rna_whose_first_bases_are_gone_starts_where_the_rest_of_it_does(human, lost):
+    """A copy lacks the last bases of the spacer before 28S and the first ``lost`` bases of 28S. The gene for the rest of
+    28S starts at the deletion, and does not reach into the spacer before it."""
+    rng = np.random.default_rng(4)
+    unit, (first, last) = human.sequence, human.parts["28S"]
+    sequence = _spacer(rng, 2000) + unit[: first - 50] + unit[first + lost :] + _spacer(rng, 2000)
+    for back, here in ((False, sequence), (True, reverse_complement(sequence))):
+        (gene,) = (
+            g
+            for g in missing_genes(_found(here, human), Exons([]), sense_only=True)
+            if g.rna == "28S"
+        )
+        start = len(here) - gene.end if back else gene.start
+        assert abs(start - (2000 + first - 50)) <= 5
+        assert abs(gene.end - gene.start - (last - first - lost)) <= 5
+
+
 def test_a_copy_with_an_insertion_keeps_each_gene_in_order(human):
     """Elements that insert into the 28S gene of many insects lengthen a copy by thousands of bases. Every gene of it
     must start before it ends, and hold only its own part."""
@@ -268,9 +307,9 @@ def test_a_copy_with_an_insertion_keeps_each_gene_in_order(human):
             _spacer(rng, 2000) + unit[:at] + _spacer(rng, extra) + unit[at:] + _spacer(rng, 2000)
         )
         for here in (sequence, reverse_complement(sequence)):
-            copies = find_copies("u", here, human)
-            ((copy, pieces),) = _lined_up(here, copies, load_units())
-            genes = missing_genes(copy, pieces, Exons([]), 1, sense_only=True)
+            found = _found(here, human)
+            assert len(found) == 1
+            genes = missing_genes(found, Exons([]), sense_only=True)
             sizes = {g.rna: g.end - g.start for g in genes}
             assert sizes == {
                 "45S": len(unit) + extra,
@@ -311,25 +350,73 @@ def test_the_genes_make_the_index_build_and_say_where_each_copy_lies(genome, fil
     assert set(index.t_df[index.t_df.g_name.isin([g.name for g in genes])].g_type) == {"rRNA"}
 
 
-def test_whatever_genes_are_there_no_base_of_a_copy_is_left_without_one(human):
-    """Of a copy's five genes the annotation may hold any. What it holds is not added again, and with what is added every
-    base of the copy lies in a gene on both strands."""
+@pytest.mark.parametrize("kind", ["whole", "two pieces", "stray stretch"])
+def test_whatever_genes_are_there_no_base_of_a_copy_is_left_without_one(human, kind):
+    """Of a copy's genes the annotation may hold any. What it holds is not added again, no two genes are the same exon, which
+    an index refuses, and with what is added every base of the copy lies in a gene on both strands. The same holds where two
+    pieces are found as one copy, because the first differs in the second stretch of the 18S and the other lacks the first,
+    and where a stretch of the 28S lies outside the 28S."""
     rng = np.random.default_rng(6)
-    sequence = _spacer(rng, 2000) + human.sequence + _spacer(rng, 2000)
-    ((copy, pieces),) = _lined_up(sequence, find_copies("u", sequence, human), load_units())
-    everything = missing_genes(copy, pieces, Exons([]), 1)
-    assert [g.rna for g in everything] == ["45S", "18S", "5.8S", "28S", None]
+    unit, (first, last), large = human.sequence, human.parts["18S"], human.parts["28S"][0]
+    differs = unit.replace(STRETCHES[1], STRETCHES[1][::-1])[first : large + 2800]
+    piece = unit[unit.find(STRETCHES[1]) - 200 : last]
+    stray = unit[first:last] + _spacer(rng, 300) + STRETCHES[3] + _spacer(rng, 800)
+    sequence, rnas = {
+        "whole": (unit, ["45S", "18S", "5.8S", "28S", None]),
+        "two pieces": (differs + _spacer(rng, 500) + piece, ["18S", "5.8S", "28S", None]),
+        "stray stretch": (stray + unit[large : large + 3400], ["45S", "18S", "28S", None]),
+    }[kind]
+    found = _found(_spacer(rng, 2000) + sequence + _spacer(rng, 2000), human)
+    everything = missing_genes(found, Exons([]))
+    assert [g.rna for g in everything] == rnas
     whole = everything[0].start, everything[0].end
     for n in range(len(everything) + 1):
         for there in itertools.combinations(everything, n):
             exons = Exons((g.ref, g.strand, g.start, g.end) for g in there)
-            added = missing_genes(copy, pieces, exons, 1)
-            assert not {g.name for g in added} & {g.name for g in there}
-            both = Exons((g.ref, g.strand, g.start, g.end) for g in (*there, *added))
+            both = [
+                (g.ref, g.strand, g.start, g.end) for g in (*there, *missing_genes(found, exons))
+            ]
+            assert len(set(both)) == len(both), [g.name for g in there]
+            both = Exons(both)
             for strand in (Strand.POS, Strand.NEG):
                 assert both.hold("u", strand, *whole), [g.name for g in there]
-            assert not copy.lacking(both)
-            assert missing_genes(copy, pieces, both, 1) == []
+            assert missing_genes(found, both) == []
+
+
+def test_an_exon_over_a_part_of_an_rna_is_not_its_gene(human):
+    """An RNA has a gene where exons hold the middle of it and each of its conserved stretches. An exon that ends before one
+    of these does not count, and one that is a little shorter than the RNA does. The opposite strand has a gene where one
+    exon runs from the first stretch to the last and the RNAs and spacers beyond them lie in exons too. The same holds for
+    a copy on the minus strand."""
+    rng = np.random.default_rng(14)
+    unit, size = human.sequence, len(human.sequence)
+    (first, last), others = human.parts["28S"], [human.parts["18S"], human.parts["5.8S"]]
+    near, far = (unit.find(stretch) for stretch in STRETCHES[2:])
+    cut = first + 2800
+    found = {}
+    for length, strand in itertools.product((size, cut), (Strand.POS, Strand.NEG)):
+        sequence = _spacer(rng, 2000) + unit[:length] + _spacer(rng, 2000)
+        turned = strand == Strand.NEG
+        found[length, strand] = _found(reverse_complement(sequence) if turned else sequence, human)
+    for length, own, opposite, missing in (
+        (size, [*others, (first + 100, last - 100)], [(0, size)], ["45S"]),
+        (size, [*others, (first, far)], [(0, size)], ["45S", "28S"]),
+        (size, [*others, (near, last)], [(0, size)], ["45S", "28S"]),
+        (size, [(0, size)], [(others[0][0], last)], [None]),
+        (size, [(0, size)], [(0, first), (first, size)], [None]),
+        (cut, [(0, cut)], [(0, first)], [None]),
+        (cut, [(0, cut)], [(0, cut)], []),
+    ):
+        for strand in (Strand.POS, Strand.NEG):
+            exons = Exons(
+                ("u", on, 2000 + a, 2000 + b)
+                if strand == Strand.POS
+                else ("u", on, 2000 + length - b, 2000 + length - a)
+                for on, spans in ((strand, own), (OPPOSITE[strand], opposite))
+                for a, b in spans
+            )
+            genes = missing_genes(found[length, strand], exons)
+            assert [g.rna for g in genes] == missing, (own, opposite, strand)
 
 
 def test_a_piece_of_an_rna_whose_stretches_are_gone_gets_its_gene(human):
@@ -338,12 +425,11 @@ def test_a_piece_of_an_rna_whose_stretches_are_gone_gets_its_gene(human):
     rng = np.random.default_rng(7)
     first, _ = human.parts["28S"]
     sequence = _spacer(rng, 2000) + human.sequence[: first + 2800] + _spacer(rng, 2000)
-    ((copy, pieces),) = _lined_up(sequence, find_copies("u", sequence, human), load_units())
-    assert {site.rna for site in copy.sites} == {"18S"}
+    found = _found(sequence, human)
+    assert [{site.rna for site in copy.sites} for copy in found] == [{"18S"}]
     a, b = human.parts["18S"]
     there = Exons([("u", Strand.POS, 2000 + a, 2000 + b)])
-    assert copy.lacking(there) == []
-    added = {g.rna: g.end - g.start for g in missing_genes(copy, pieces, there, 1)}
+    added = {g.rna: g.end - g.start for g in missing_genes(found, there)}
     # a base or two past the cut may agree by chance
     assert abs(added["28S"] - 2800) <= 5 and abs(added["45S"] - first - 2800) <= 5
     assert "18S" not in added
@@ -366,20 +452,45 @@ def test_the_rnas_alone_leave_the_spacers_and_the_other_strand(two, tmp_path):
         assert [start for _, start, _ in _of(genes, rna)] == list(starts)
 
 
+def test_an_rna_annotated_on_both_sides_of_an_insertion_has_its_gene(human, tmp_path):
+    """The fly's annotation holds a 28S with a mobile element in it as two exons, which cover every base of the RNA. The RNA
+    has its gene then, whether the element lies in the middle of the 28S or between its conserved stretches, and whether it
+    is shorter or longer than the rest of the copy. No exon runs through it, so the gene of the whole unit is added."""
+    rng = np.random.default_rng(13)
+    unit, (first, last) = human.sequence, human.parts["28S"]
+    chroms, lines = {}, []
+    for at in ((first + last) // 2, unit.find(STRETCHES[3]) - 100):
+        for extra in (300, 6000):
+            ref = f"chr{len(chroms) + 1}"
+            element = _spacer(rng, extra)
+            chroms[ref] = _spacer(rng, 2000) + unit[:at] + element + unit[at:] + _spacer(rng, 2000)
+            for rna, *exons in (
+                ("18S", human.parts["18S"]),
+                ("5.8S", human.parts["5.8S"]),
+                ("28S", (first, at), (at + extra, last + extra)),
+            ):
+                named = f'gene_id "{rna}{ref}"; transcript_id "{rna}{ref}"; gene_type "rRNA";'
+                for a, b in exons:
+                    lines.append(f"{ref}\tuser\texon\t{a + 2001}\t{b + 2000}\t.\t+\t.\t{named}\n")
+    fasta = _write(tmp_path / "g.fa", chroms)
+    given = _annotation(tmp_path / "a.gtf", "".join(lines))
+    genes = annotate(fasta, given, tmp_path / "with.gtf")
+    assert [g.rna for g in genes] == ["45S", None] * 4
+    _build(fasta, given, tmp_path / "index")
+
+
 def test_genes_end_to_end_are_no_gene_of_the_whole_unit(human):
     """Yeast's annotation holds a gene for each RNA and each spacer. No base is without one, yet a fragment across the
     end of any fits none."""
     rng = np.random.default_rng(6)
-    sequence = _spacer(rng, 2000) + human.sequence + _spacer(rng, 2000)
-    ((copy, pieces),) = _lined_up(sequence, find_copies("u", sequence, human), load_units())
+    found = _found(_spacer(rng, 2000) + human.sequence + _spacer(rng, 2000), human)
     ends = [0, *(x for part in human.parts.values() for x in part), len(human.sequence)]
     there = [("u", Strand.POS, 2000 + a, 2000 + b) for a, b in itertools.pairwise(ends)]
-    assert not copy.lacking(Exons(there))
-    genes = missing_genes(copy, pieces, Exons(there), 1)
+    genes = missing_genes(found, Exons(there))
     assert [g.rna for g in genes] == ["45S", None]
 
 
-def test_the_gene_on_the_other_strand_is_added_only_where_none_is(two, tmp_path):
+def test_the_gene_on_the_opposite_strand_is_added_only_where_none_is(two, tmp_path):
     fasta, _, full, _ = two
     part = _part(full, tmp_path / "part.gtf", lambda n: n.startswith("18S") or "antisense" in n)
     genes = annotate(fasta, part, tmp_path / "with.gtf")
@@ -428,7 +539,7 @@ def test_a_name_the_annotation_holds_is_never_given_again(two, tmp_path):
     _build(fasta, out, tmp_path / "index")
 
 
-# ---- what the command says ----
+# ---- the command's messages ----
 
 
 def _done(caplog):
@@ -449,7 +560,7 @@ def test_the_last_line_tells_added_from_nothing_missing_and_from_no_repeat(two, 
         with caplog.at_level(logging.INFO):
             annotate(*given, tmp_path / "out.gtf")
         assert words in _done(caplog)
-    # the other strand's genes were not asked for, and are not there
+    # the opposite strand's genes were not asked for, and are not there
     sense = _part(full, tmp_path / "sense.gtf", lambda n: "antisense" not in n)
     caplog.clear()
     with caplog.at_level(logging.INFO):
@@ -465,12 +576,12 @@ def test_whole_copies_give_no_warning_whatever_is_added(two, tmp_path, caplog):
     assert _warnings(caplog) == []
 
 
-def test_a_genome_of_pieces_is_told_from_a_far_species(human, far, tmp_path, caplog):
+def test_a_genome_of_pieces_is_distinguished_from_a_far_species(human, far, tmp_path, caplog):
     rng = np.random.default_rng(8)
     gtf = _annotation(tmp_path / "a.gtf")
     a, b = _spacer(rng, 3000), _spacer(rng, 3000)
     at = human.sequence.find(STRETCHES[2])
-    said = {}
+    message = {}
     for name, held in (
         ("pieces", human.sequence[at - 100 : at + 300]),
         ("none", b""),
@@ -480,13 +591,13 @@ def test_a_genome_of_pieces_is_told_from_a_far_species(human, far, tmp_path, cap
         caplog.clear()
         with caplog.at_level(logging.WARNING):
             annotate(fasta, gtf, tmp_path / "out.gtf")
-        (said[name],) = _warnings(caplog)
-    assert "only in pieces" in said["pieces"] and "before aligning" in said["pieces"]
+        (message[name],) = _warnings(caplog)
+    assert "only in pieces" in message["pieces"] and "before aligning" in message["pieces"]
     # the units it names are those the package carries
-    assert all(unit.name in said["pieces"] for unit in load_units())
-    assert "No copy" in said["none"] and "before aligning" in said["none"]
-    assert "--units" in said["far"] and "pieces" not in said["far"]
-    # the species' own unit answers it, also one that does not say where its RNAs lie: that is another matter
+    assert all(unit.name in message["pieces"] for unit in load_units())
+    assert "No copy" in message["none"] and "before aligning" in message["none"]
+    assert "--units" in message["far"] and "pieces" not in message["far"]
+    # the species' own unit settles it, also one that does not give the positions of its RNAs: that is another matter
     unnamed = tmp_path / "unnamed.fa"
     unnamed.write_text(f">own\n{far[0].decode()}\n")
     for units, warned in ((_own(tmp_path / "own.fa", far), 0), (unnamed, 1)):
@@ -495,7 +606,7 @@ def test_a_genome_of_pieces_is_told_from_a_far_species(human, far, tmp_path, cap
             genes = annotate(fasta, gtf, tmp_path / "out.gtf", units=units)
         assert _of(genes, "45S") == [("chr1", 3000, 3000 + len(far[0]))]
         assert len(_warnings(caplog)) == warned
-        assert all("where its 18S or its 5.8S or its 28S lies" in w for w in _warnings(caplog))
+        assert all("the position of its 18S or its 5.8S or its 28S" in w for w in _warnings(caplog))
     # and an annotation that has the genes needs no unit
     caplog.clear()
     with caplog.at_level(logging.WARNING):
@@ -541,14 +652,20 @@ def test_a_gene_on_the_wrong_strand_is_named_and_the_right_one_added(two, tmp_pa
             for at in starts
         ),
     )
-    with pytest.raises(ValueError, match="At 2 of these it has an exon on the other strand only"):
+    with pytest.raises(
+        ValueError, match="At 2 of these it has an exon on the opposite strand only"
+    ):
         _build(fasta, given, tmp_path / "index")
+    # an exon that covers only a part of the first copy there is not taken for its gene
+    part = _annotation(tmp_path / "part.gtf", given.read_text().replace("\t17332\t", "\t9000\t"))
+    with pytest.raises(ValueError, match="At 1 of these it has an exon on the opposite strand"):
+        _build(fasta, part, tmp_path / "index")
     out = tmp_path / "with.gtf"
     with caplog.at_level(logging.WARNING):
         genes = annotate(fasta, given, out)
-    (said,) = _warnings(caplog)
-    assert "At 2 copies" in said and "its strand is wrong" in said
-    # the user's gene covers the other strand: a second one there would be its duplicate, which the index refuses
+    (message,) = _warnings(caplog)
+    assert "At 2 copies" in message and "its strand is wrong" in message
+    # the user's gene covers the opposite strand: a second one there would be its duplicate, which the index refuses
     assert {g.rna for g in genes} == {"45S", "18S", "5.8S", "28S"}
     _build(fasta, out, tmp_path / "index")
     # the gene the command itself puts there is no wrong one
@@ -586,8 +703,8 @@ def test_a_reference_with_the_repeat_and_no_exon_is_named(human, tmp_path, caplo
     fasta = _write(tmp_path / "g.fa", {"chr1": _spacer(rng, 2000), "scaffold_7": held})
     with caplog.at_level(logging.WARNING):
         annotate(fasta, _annotation(tmp_path / "a.gtf"), tmp_path / "out.gtf")
-    (said,) = _warnings(caplog)
-    assert "no exon on scaffold_7" in said
+    (message,) = _warnings(caplog)
+    assert "no exon on scaffold_7" in message
 
 
 def test_what_cannot_be_written_or_read_is_refused_before_the_genome_is_searched(
@@ -671,7 +788,7 @@ def test_the_header_is_read_as_people_write_it(far, tmp_path):
 
 def test_an_rna_the_header_gives_no_place_for_is_told_of(far, tmp_path, caplog):
     """A name the tool does not know, a blank within a place, or no name before the first: that RNA gets no gene, and the
-    others' places must not hide it."""
+    others' places must not mask it."""
     sequence, parts = far
     at = {rna: f"{a + 1}-{b}" for rna, (a, b) in parts.items()}
     own = tmp_path / "own.fa"
@@ -688,7 +805,7 @@ def test_an_rna_the_header_gives_no_place_for_is_told_of(far, tmp_path, caplog):
         with caplog.at_level(logging.WARNING):
             load_units(own)
         assert len(_warnings(caplog)) == bool(lost)
-        assert all(f"does not say where its {lost} lies" in w for w in _warnings(caplog))
+        assert all(f"does not give the position of its {lost}" in w for w in _warnings(caplog))
     # an RNA alone needs no place
     own.write_text(f">small\n{sequence[slice(*parts['18S'])].decode()}\n")
     caplog.clear()
@@ -701,7 +818,7 @@ def test_a_unit_that_cannot_be_used_is_refused_by_file_and_record(human, far, tm
     own = tmp_path / "own.fa"
     unit = human.sequence.decode()
     for text, words in (
-        (">none\nACGTACGTACGTACGTACGT\n", "record none: the sequences that every species'"),
+        (">none\nACGTACGTACGTACGTACGT\n", "record none: it holds none of the four sequences"),
         (f">back\n{reverse_complement(human.sequence).decode()}\n", "and the sense strand"),
         (f">long 18S=1-99999\n{unit}\n", "'18S=1-99999' is no stretch of its 13,332 bases"),
         (f">turned 18S=5526-3658\n{unit}\n", "'18S=5526-3658' is no stretch of its 13,332 bases"),
@@ -733,8 +850,8 @@ def test_a_user_who_gave_the_unit_is_not_told_to_give_it(far, tmp_path, caplog):
         caplog.clear()
         with caplog.at_level(logging.WARNING):
             annotate(fasta, gtf, tmp_path / "out.gtf", units=units)
-        (said,) = _warnings(caplog)
-        assert words in said
+        (message,) = _warnings(caplog)
+        assert words in message
 
 
 def test_the_rnas_as_records_of_their_own_make_one_copy(far, tmp_path):
@@ -753,14 +870,37 @@ def test_the_rnas_as_records_of_their_own_make_one_copy(far, tmp_path):
 # ---- the index ----
 
 
-def test_an_index_of_a_genome_whose_repeat_has_no_gene_is_refused(genome, tmp_path):
-    fasta, gtf, _ = genome
+def test_an_index_of_a_genome_whose_repeat_has_no_gene_is_refused(genome, human, tmp_path):
+    fasta, gtf, copies = genome
     with pytest.raises(ValueError, match="rigel rrna --fasta") as refusal:
         _build(fasta, gtf, tmp_path / "index")
-    said = str(refusal.value)
-    assert "4 copies of the ribosomal RNA repeat" in said and "the RNA of 4 of them" in said
-    assert "18S and 28S" in said and "(-)" in said and "other strand" not in said
+    message = str(refusal.value)
+    assert "4 copies of the ribosomal RNA repeat" in message and "the RNA of 4 of them" in message
+    # from the first base of 18S to the last of 28S, which on the minus strand is the first
+    ref, _, end, strand = copies["minus"]
+    first, last = human.parts["18S"][0], human.parts["28S"][1]
+    assert f"18S, 5.8S and 28S at {ref}:{end - last + 1:,}-{end - first:,} ({strand})" in message
+    assert "opposite" not in message
     assert not (tmp_path / "index").exists(), "a refused build must write nothing"
+
+
+@pytest.mark.parametrize("lost", ["28S-rRNA-3", "28S-rRNA-4", "5.8S-rRNA-1", "18S-rRNA-2"])
+def test_an_index_needs_the_gene_of_every_rna_a_copy_holds(genome, filled, tmp_path, lost):
+    """The third and the fourth copy are cut off inside the 28S, before the first of the stretches it is found by, and
+    5.8S has no such stretch. An index without one of these genes would count that RNA as gDNA, although every stretch in
+    the genome has a gene. It requires the genes that the command adds, and the message gives the missing one's place."""
+    full, genes = filled
+    fasta, number = genome[0], lost[-1]
+    # the gene over the whole unit covers each of them
+    part = _part(full, tmp_path / "part.gtf", lambda n: n not in (lost, f"45S-rRNA-{number}"))
+    gene = next(g for g in genes if g.name == lost)
+    where = f"{gene.rna} at {gene.ref}:{gene.start + 1:,}-{gene.end:,} ({gene.strand.to_str()})"
+    with pytest.raises(ValueError, match="lacks genes for the RNA of 1 of them") as refusal:
+        _build(fasta, part, tmp_path / "index")
+    assert f"({where})." in str(refusal.value)
+    added = annotate(fasta, part, tmp_path / "with.gtf")
+    assert {g.name for g in added} == {lost, f"45S-rRNA-{number}"}
+    _build(fasta, tmp_path / "with.gtf", tmp_path / "index")
 
 
 def test_the_index_looks_before_it_reads_the_whole_annotation(two, tmp_path):
@@ -775,7 +915,7 @@ def test_the_index_looks_before_it_reads_the_whole_annotation(two, tmp_path):
 
 def test_ribosomal_genes_lost_as_the_annotation_is_read_are_missed(genome, filled, tmp_path):
     """Two copies on two references under one name: a strict build refuses the second's records as malformed, and one that
-    skips them must see that its genes are gone, and say what to do, for `rigel rrna` finds nothing missing."""
+    skips them must see that its genes are gone, and state what to do, for `rigel rrna` finds nothing missing."""
     fasta = genome[0]
     given = _annotation(tmp_path / "a.gtf", filled[0].read_text().replace("rRNA-3", "rRNA-1"))
     with pytest.raises(ValueError, match="Malformed GTF"):
@@ -786,13 +926,14 @@ def test_ribosomal_genes_lost_as_the_annotation_is_read_are_missed(genome, fille
 
 
 def test_the_index_and_every_run_say_what_else_the_tool_adds(two, tmp_path, caplog):
-    """The genes of 18S and 28S are enough to build an index. The rest matters to a total RNA library, so its user must
-    hear of it."""
+    """The genes of the RNAs are enough to build an index. The rest matters to a total RNA library, so its user is
+    warned."""
     fasta, _, full, _ = two
     for keep, words in (
         (
             lambda n: n[:3] in ("18S", "28S", "5.8"),
-            "2 have no gene over the whole unit with its spacers and 2 have no gene on the other strand.",
+            "2 have no gene over the whole unit, for the precursor with its spacers, and 2 have no gene on the opposite "
+            "strand, for the antisense probes",
         ),
         (lambda n: "antisense" not in n, "2 copies of the ribosomal RNA repeat, 2 have no gene on"),
         (lambda n: n != "45S-rRNA-1", "2 copies of the ribosomal RNA repeat, 1 has no gene over"),
@@ -801,7 +942,7 @@ def test_the_index_and_every_run_say_what_else_the_tool_adds(two, tmp_path, capl
     ):
         part = _part(full, tmp_path / "part.gtf", keep)
         if words is None:
-            with pytest.raises(ValueError, match="no gene for the RNA of 2 of them"):
+            with pytest.raises(ValueError, match="lacks genes for the RNA of 2 of them"):
                 _build(fasta, part, tmp_path / "index")
             continue
         for run in (
@@ -811,13 +952,52 @@ def test_the_index_and_every_run_say_what_else_the_tool_adds(two, tmp_path, capl
             caplog.clear()
             with caplog.at_level(logging.WARNING):
                 run()
-            said = _warnings(caplog)
-            assert len(said) == bool(words) and all(words in w for w in said)
+            message = _warnings(caplog)
+            assert len(message) == bool(words) and all(words in w for w in message)
+
+
+def test_a_gene_from_18s_to_28s_leaves_the_outer_spacers_without_one(two, human, tmp_path, caplog):
+    """It holds every stretch of a copy and runs from the first to the last. The precursor reaches farther on both sides,
+    so the command adds the gene of the whole unit, and the index warns that it is missing."""
+    fasta, _, full, starts = two
+    first, last = human.parts["18S"][0], human.parts["28S"][1]
+    given = _part(full, tmp_path / "given.gtf", lambda n: "antisense" in n)
+    with open(given, "a") as out:
+        for at in starts:
+            named = f'gene_id "u{at}"; transcript_id "u{at}"; gene_name "u{at}"; gene_type "rRNA";'
+            out.write(f"chr1\tuser\texon\t{at + first + 1}\t{at + last}\t.\t+\t.\t{named}\n")
+    with caplog.at_level(logging.WARNING):
+        _build(fasta, given, tmp_path / "index")
+    (message,) = _warnings(caplog)
+    assert "2 have no gene over the whole unit" in message and "opposite" not in message
+    assert [g.rna for g in annotate(fasta, given, tmp_path / "with.gtf")] == ["45S", "45S"]
+
+
+def test_what_the_command_writes_with_another_species_unit_is_an_index(far, tmp_path, caplog):
+    """An index is built without the unit that the command was given. Whatever that was, whole, without the places of its
+    RNAs or in pieces, the genes it led to are complete by the units the package carries."""
+    rng = np.random.default_rng(9)
+    unit, parts = far
+    fasta = _write(tmp_path / "g.fa", {"chr1": _spacer(rng, 3000) + unit + _spacer(rng, 3000)})
+    gtf, out = _annotation(tmp_path / "a.gtf"), tmp_path / "with.gtf"
+    records = {
+        "whole": _own(tmp_path / "whole.fa", far).read_text(),
+        "unnamed": f">own\n{unit.decode()}\n",
+        "18S": f">small\n{unit[slice(*parts['18S'])].decode()}\n",
+        "28S": f">large\n{unit[slice(*parts['28S'])].decode()}\n",
+    }
+    for name, text in records.items():
+        own = _annotation(tmp_path / f"{name}.fa", text)
+        assert annotate(fasta, gtf, out, units=own)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            _build(fasta, out, tmp_path / "index")
+        assert _warnings(caplog) == [], name
 
 
 def test_one_copy_let_pass_does_not_hide_what_the_others_lack(two, tmp_path, caplog):
-    """Yeast's annotation lacks the gene of one small piece. Who lets that pass must still hear that the whole copies have
-    none on the other strand: there a total RNA library loses all of its ribosomal RNA to gDNA."""
+    """Yeast's annotation lacks the gene of one small piece. Who lets that pass must still get the warning that the whole
+    copies have none on the opposite strand."""
     fasta, _, full, _ = two
     part = _part(full, tmp_path / "part.gtf", lambda n: "rRNA-1" in n and "antisense" not in n)
     for run in (
@@ -829,23 +1009,23 @@ def test_one_copy_let_pass_does_not_hide_what_the_others_lack(two, tmp_path, cap
             run()
         lacking, other = _warnings(caplog)
         assert "the RNA of 1" in lacking
-        assert "2 copies of the ribosomal RNA repeat, 1 has no gene on the other strand." in other
+        assert "2 copies of the ribosomal RNA repeat, 1 has no gene on the opposite strand" in other
 
 
 def test_an_index_built_without_them_says_so_in_every_run(genome, tmp_path, caplog):
     fasta, gtf, _ = genome
     with caplog.at_level(logging.WARNING):
         _build(fasta, gtf, tmp_path / "index", allow_missing_rrna=True)
-    (said,) = _warnings(caplog)
-    assert "--allow-missing-rrna was given" in said
+    (message,) = _warnings(caplog)
+    assert "--allow-missing-rrna was given" in message
     manifest = json.loads((tmp_path / "index" / "manifest.json").read_text())
     assert manifest["build_flags"]["allow_missing_rrna"] is True
     assert manifest["ribosomal"]["copies"] == len(manifest["ribosomal"]["unmodelled"]) == 4
     caplog.clear()
     with caplog.at_level(logging.WARNING):
         warn_of_missing_rrna(TranscriptIndex.load(tmp_path / "index"))
-    (said,) = _warnings(caplog)
-    assert "4 copies of the ribosomal repeat" in said and "rigel rrna" in said
+    (message,) = _warnings(caplog)
+    assert "4 copies of the ribosomal repeat" in message and "rigel rrna" in message
 
 
 def test_a_genome_without_the_repeat_asks_for_nothing(tmp_path):

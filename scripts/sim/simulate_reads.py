@@ -10,12 +10,12 @@ import sys
 import time
 from pathlib import Path
 
-from _sim_config import parse_yaml_config
-from _sim_grid import run_simulation
-
-# the data root the in-repo configs name their paths under (`$RIGEL_RUNS`), as every instrument spells it
+# the helpers every instrument shares, for this script and the modules it imports: the data root the in-repo configs name
+# their paths under (`$RIGEL_RUNS`), and the reader of a table that names transcripts
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "design"))
 from _shared import RUNS  # noqa: E402
+from _sim_config import parse_yaml_config  # noqa: E402
+from _sim_grid import run_simulation  # noqa: E402
 
 
 def build_arg_parser() -> argparse.ArgumentParser:

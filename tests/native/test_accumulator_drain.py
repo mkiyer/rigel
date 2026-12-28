@@ -180,7 +180,7 @@ def test_the_drain_leaves_the_arbitration_census_alone():
 
 def test_a_choice_vector_of_the_wrong_length_is_refused():
     """The choices index the canonical queue. A length mismatch means the producer of the scores and the consumer of the
-    draw walked different queues, a wrong answer that looks plausible."""
+    draw walked different queues, a wrong result that looks plausible."""
     accumulator = _fresh()
     _offer_held(accumulator, n=3)
     with pytest.raises(ValueError, match="choices"):
@@ -212,7 +212,7 @@ def test_the_draw_respects_the_scores_and_is_reproducible():
     first = choose_hypotheses(uniform, payload, seed=7)
     again = choose_hypotheses(uniform, payload, seed=7)
     other = choose_hypotheses(uniform, payload, seed=8)
-    assert np.array_equal(first, again), "one seed must give one answer"
+    assert np.array_equal(first, again), "one seed must give one result"
     assert set(first.tolist()) == {0, 1, 2}, (
         f"the draw must reach every hypothesis; got {set(first)}"
     )
@@ -304,9 +304,12 @@ def test_the_fixture_reaches_all_three_hypotheses_and_they_differ():
 
 def test_every_additive_channel_is_named_in_additive_axes():
     """The drain adds only what ``ADDITIVE_AXES`` names. A channel the accumulator fills but the table omits would go
-    short by exactly the drained fragments, and ``pool_lengths`` has no externally checkable sum to show it.
+    short by exactly the drained fragments, and ``pool_lengths`` has no externally checkable sum to show it. One channel
+    is meant to: ``intergenic_lengths`` holds the fragments that fit one place, as pass one saw them.
     """
     named = {name for name, _axis in ADDITIVE_AXES}
+    assert "intergenic_lengths" not in named
+    named |= {"intergenic_lengths"}
     array_fields = {
         f.name
         for f in dataclasses.fields(Tally)
@@ -935,7 +938,7 @@ def _held_banks(scanned_two_contigs, spliced_multimappers):
     ]
 
 
-def test_the_batch_reads_answer_as_the_per_record_bindings(
+def test_the_batch_reads_return_what_the_per_record_bindings_do(
     scanned_two_contigs, spliced_multimappers
 ):
     """``held_reads`` reads one reference's held placements straight off the bank. Every hypothesis's ``L`` and every
@@ -1148,19 +1151,19 @@ def test_a_factor_that_is_constant_and_positive_already_cancels():
     )
 
 
-def test_a_weaker_factor_cannot_veto_what_a_stronger_one_left_standing():
+def test_a_weaker_factor_cannot_exclude_what_a_stronger_one_retained():
     """Factors are applied strongest evidence first, and a weaker one only refines within the survivors.
 
-    Traffic favours candidate 0 and the strand term candidate 1, with the length term allowing both. A blind product
-    would zero both and toss a coin. The ordered rule lets the strand term, which rests on the library's whole spliced
-    population, narrow to candidate 1; traffic is then flat zero among the survivors and says nothing. Each factor
+    Traffic favours candidate 0 and the strand term candidate 1, with the length term allowing both. A plain product
+    would zero both and draw at random. The ordered rule lets the strand term, which rests on the library's whole spliced
+    population, narrow to candidate 1; traffic is then flat zero among the survivors and is uninformative. Each factor
     either narrows a non-empty set or is skipped, so the product never collapses to zero everywhere.
     """
     scores, undecided = _score_one(rho=[1.0, 0.0], f=[0.5, 0.5], s=[0.0, 1.0])
     assert not undecided
     assert np.allclose(scores, [0.0, 1.0]), (
         f"the strand term excluded candidate 0; traffic is zero for the one survivor and so is "
-        f"uninformative, not a veto. got {scores}"
+        f"uninformative, not an exclusion. got {scores}"
     )
 
 
@@ -1246,8 +1249,8 @@ def test_survivors_are_weighted_by_likelihood_not_tossed_for():
 # With any constant c for ∅ the orientation discrimination is [c/p] / [c/(1-p)] = (1-p)/p, so c cancels
 # and 0.5 is the value that is a probability. An orientation-dependent ∅ term q/(1-q) from a
 # library-wide genic marginal would give q(1-p)/p(1-q), moving ∅ in the same direction as the spliced
-# term and destroying most of the signal; a global value says nothing about one fragment, whose gene may
-# be silent (pure gDNA) or highly expressed.
+# term and destroying most of the signal; a global value carries no information on one
+# fragment, whose gene may be unexpressed (pure gDNA) or highly expressed.
 
 
 def test_gdna_is_strand_symmetric_in_both_orientations():
@@ -1315,7 +1318,7 @@ def test_an_unstranded_library_gives_a_neutral_strand_term():
         assert spliced == pytest.approx(0.5) and genomic == pytest.approx(0.5)
 
 
-def test_an_ambiguous_implied_strand_says_nothing():
+def test_an_ambiguous_implied_strand_is_uninformative():
     """One path claimed by both strands names no orientation to compare against, so the spliced candidate cannot be
     scored on strand either and falls back to symmetric."""
     spliced, genomic = strand_terms(

@@ -196,7 +196,7 @@ def test_every_placement_excluded_rejects_once_and_names_the_strand_only_if_it_w
 
 def test_every_pair_over_the_limit_means_all_stand_and_the_fragment_is_held():
     """Two contiguous placements of 1,500 bp, both over the 1,000 bp limit: the filter would empty the union, so every
-    pair stands and the fragment is held with both, as the gap rule says."""
+    pair stands and the fragment is held with both, as the gap rule requires."""
     acc = _fresh()
     assert acc.offer((_pl(0, 100, 1600), _pl(1, 100, 1600))) is DepositOutcome.DEFERRED_PLACEMENTS
     assert len(acc.tally.deferred) == 1 and acc.tally.deferred[0].n_placements == 2
@@ -232,7 +232,7 @@ def test_one_survivor_across_placements_deposits_there_and_leaves_the_gap_census
 
 
 def test_two_contained_placements_are_held_whole_in_canonical_order_any_hit_order():
-    """The paralog case: a fragment contained in an exon on each reference, nothing to tell them apart.
+    """The paralog case: a fragment contained in an exon on each reference, nothing to distinguish them.
     Held whole, both placements, each with its unspliced hypothesis, the placements in their own order."""
     a, b = _pl(1, 1100, 1400), _pl(0, 1150, 1450)
     forward, backward = _fresh(), _fresh()

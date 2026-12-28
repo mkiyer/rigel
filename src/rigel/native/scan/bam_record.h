@@ -84,7 +84,7 @@ enum class SJTagMode : uint8_t {
 /// The junction-strand tag spec as a mode. Any other spec is refused.
 SJTagMode parse_sj_tag_spec(const std::string& spec);
 
-/// What the junction-strand tag said on each spliced record. A tag holding neither '+' nor '-' reads as absent; under
+/// What the junction-strand tag gave on each spliced record. A tag holding neither '+' nor '-' reads as absent; under
 /// AUTO a record whose XS and ts both give a strand and disagree is AMBIGUOUS.
 struct SJTagCounts {
     int64_t tagged = 0;       // spliced records given a strand

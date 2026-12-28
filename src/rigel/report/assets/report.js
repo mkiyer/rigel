@@ -413,7 +413,7 @@
     });
   }
 
-  /* ---------- capture note: calibration's own answer ---------- */
+  /* ---------- capture note: calibration's own result ---------- */
   function captureNote() {
     const n = $("capture-note"); if (!n) return;
     const c = M.calibration.capture;
@@ -423,14 +423,12 @@
     if (c.weight <= 0) {
       n.innerHTML = `<b>No capture was read</b> (${bulkPhrase}), so every capture efficiency ` +
         `is 1 and every <span class="num">em_effective_length</span> equals <span class="num">effective_length</span>.`;
-    } else if (c.saturation > 1) {
-      n.innerHTML = `<b>The gDNA landscape holds levels above its uncaptured baseline</b>, saturating at ` +
-        `<span class="num">${esc(fmtValue(c.saturation, "g4"))}×</span> the baseline (${bulkPhrase}). Every ` +
-        `<span class="num">em_effective_length</span> the EM reads is scaled by each region's capture efficiency.`;
     } else {
-      n.innerHTML = `<b>The gDNA landscape is one level</b> (${bulkPhrase}), with nothing enriched above the ` +
-        `uncaptured baseline: every capture efficiency is 1, so every <span class="num">em_effective_length</span> ` +
-        `equals <span class="num">effective_length</span>.`;
+      n.innerHTML = `<b>The chance that the library was captured is ` +
+        `<span class="num">${esc(fmtValue(c.chance, "pct"))}</span></b>, and every capture efficiency is raised to it. ` +
+        `The enrichment applied saturates at <span class="num">${esc(fmtValue(c.saturation, "g4"))}×</span> the ` +
+        `uncaptured baseline (${bulkPhrase}). Every <span class="num">em_effective_length</span> the EM reads is ` +
+        `scaled by the efficiencies of its regions.`;
     }
   }
 

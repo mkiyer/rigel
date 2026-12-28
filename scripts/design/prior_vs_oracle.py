@@ -64,6 +64,7 @@ from _scan_cache import bam_identity  # noqa: E402
 
 import rigel.calibration.priors as PRIORS  # noqa: E402
 from rigel.calibration.calibrate import calibrate  # noqa: E402
+from rigel.calibration.capture_eff_length import captured_as_gdna, captured_as_rna, fit_capture_response  # noqa: E402
 from rigel.calibration.region_arrays import RegionArrays  # noqa: E402
 from rigel.index import TranscriptIndex  # noqa: E402
 from rigel.pipeline import (  # noqa: E402
@@ -91,7 +92,7 @@ class ArmScore:
     total_arm: float  #: Σ a, the arm's own fragment total
     total_ref: float  #: Σ a*, the reference's
     net_err: float  #: Σ (a − a*). What a library-level figure would see
-    abs_err: float  #: Σ |a − a*|. What the per-locus answer is
+    abs_err: float  #: Σ |a − a*|. What the per-locus result is
     over_call: float  #: Σ (a − a*)+
     under_call: float  #: Σ (a* − a)+
 
@@ -134,7 +135,7 @@ def score_arm(arm: np.ndarray, ref: np.ndarray, select: np.ndarray | None = None
 # ── the arms ─────────────────────────────────────────────────────────────────────────────────────
 
 
-def capture_priors(buffer, index, strand_models, tables, region_arrays, stats, calibration,
+def capture_priors(buffer, index, strand_models, tables, region_arrays, stats, calibration, rna_calibration,
                    junction_cap, geometry, pipeline_config):
     """Run the production quant path far enough to get ``(multi_loci, LocusPriors)``, then stop.
 
@@ -157,8 +158,8 @@ def capture_priors(buffer, index, strand_models, tables, region_arrays, stats, c
     PRIORS.assemble_priors = _wrapper
     try:
         quant_from_buffer(
-            buffer, index, strand_models, tables, region_arrays, stats, calibration, junction_cap, geometry,
-            em_config=pipeline_config.em, scoring=pipeline_config.scoring,
+            buffer, index, strand_models, tables, region_arrays, stats, calibration, rna_calibration, junction_cap,
+            geometry, em_config=pipeline_config.em, scoring=pipeline_config.scoring,
         )
     except _StopAfterPriors:
         pass
@@ -245,11 +246,14 @@ def _calibrate_and_prior(payload, strand_model, buffer, stats, index, ra, pipeli
         sj=build_sj_geometry_arrays(index),
         boundary_flags=build_boundary_flags_array(index),
     )
-    # the EM's length tables and the junction cap, as production decides them
-    tables = length_tables(fl, cal, ra)
-    junction_cap, geometry = transcript_geometry(index, length_models(tables)[0], cal, ra, tables)
+    # RNA's response to capture, the EM's length tables and the junction cap, as production decides them
+    response = fit_capture_response(cal, index, ra, fl.rna_pmf)
+    cal = captured_as_gdna(cal, response)
+    rna = captured_as_rna(cal, response)
+    tables = length_tables(fl, rna, ra)
+    junction_cap, geometry = transcript_geometry(index, length_models(tables)[0], rna, ra, tables)
     multi_loci, priors = capture_priors(
-        buffer, index, strand_model, tables, ra, stats, cal, junction_cap, geometry, pipeline_config,
+        buffer, index, strand_model, tables, ra, stats, cal, rna, junction_cap, geometry, pipeline_config,
     )
     return cal, multi_loci, priors
 
@@ -396,7 +400,7 @@ def _print_drained_frame(rows: list[dict]) -> None:
 
 
 def _print_per_condition(rows: list[dict]) -> None:
-    """④: ``P`` and ``O`` per condition, since a stratum total hides the shape."""
+    """④: ``P`` and ``O`` per condition, since a stratum total masks the shape."""
     print()
     print("  ④ PER CONDITION — gdna_count, P and O as fragment totals")
     print(f"    {'condition':<44} {'true f_g':>9} {'O_g':>13} {'P_g':>13} {'P/O':>8} "

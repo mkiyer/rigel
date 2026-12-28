@@ -10,7 +10,7 @@ to the reported effective lengths within each pair. The reported loss_upper
 applies in either direction as long as rates stay nonnegative. A missing
 pattern gives no guarantee about other ways the rates could trade off.
 
---pairs (TSV headed first and second) asks about each pair alone.
+--pairs (TSV headed first and second) tests each pair alone.
 
 Hold the pair total positive and every other rate fixed. For one fragment
 the likelihood at fraction x on the first member is

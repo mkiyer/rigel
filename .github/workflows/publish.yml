@@ -119,7 +119,7 @@ jobs:
             PKG_CONFIG_PATH="/opt/homebrew/lib/pkgconfig:/usr/local/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
             MACOSX_DEPLOYMENT_TARGET="${{ matrix.macos_target }}"
           # Smoke test: the wheel installs its own runtime deps from pyproject.toml; load every native extension
-          # (rigel.native binds all five) and calibration (scipy's betaincc, 1.12+), exercise a native kernel call,
+          # (rigel.native binds all seven) and calibration (scipy's betaincc, 1.12+), exercise a native kernel call,
           # and run the CLI, so a wheel that compiles but cannot load never uploads.
           CIBW_TEST_COMMAND: >-
             python -c "import numpy as np, rigel, rigel.native, rigel.calibration; from rigel.calibration.effective_length import conserved_cut_shares; assert rigel.native.transfer_rows.ARM_EPS > 0; conserved_cut_shares(np.array([0.0, 1.0]), np.array([10.0]), np.array([10.0]), np.array([10.0]), np.array([10.0]), n_threads=2); print('OK', rigel.__version__)" &&

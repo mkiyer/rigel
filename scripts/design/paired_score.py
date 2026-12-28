@@ -44,7 +44,7 @@ The scores are sums over fragments, in fragment units, split by the read name's 
   frequency at which fragments forecast there are gDNA); OVER − UNDER is the net gDNA pool error over the forecast
   fragments, so the pair shows what a net error cancels;
 - the three-way Brier scores gDNA, annotated and nascent jointly. A single-exon annotated transcript that serves as
-  its own nascent entity books its nascent fragments as annotated, so the three-way score carries that asymmetry as
+  its own nascent entity counts its nascent fragments as annotated, so the three-way score carries that asymmetry as
   ``quant_accuracy.py``'s pool rows do;
 - where the wrong-source mass lies: per source, the quartiles of the forecast weighted by the wrong-source mass,
   and that mass's share forecast at certainty (``p`` exactly 0 or 1).
@@ -645,7 +645,7 @@ def capture_run(bam: Path, index, pipeline_config, annotated_bam: Path, *,
     def em(self, partitions, *args, **kw):
         nonlocal group_mass
         if kw.get("emit_class_mass") or kw.get("unit_group") is not None:
-            raise RuntimeError("the pipeline already asks for the posterior audit")
+            raise RuntimeError("the pipeline already requests the posterior audit")
         if group_by_fragment is not None:
             fids = np.concatenate([p.frag_ids for p in partitions])
             if np.any(fids < 0) or np.any(fids >= group_by_fragment.size):
@@ -1177,7 +1177,7 @@ def check_pair_file(rows: list[dict]) -> None:
         if (a["condition"] != row["condition"] or b["condition"] != row["condition"]
                 or a["bam"] != b["bam"] or a["arm"] != row["arms"]["a"] or b["arm"] != row["arms"]["b"]):
             raise SystemExit(f"⛔ mismatched arm, condition or input stamps for {row['condition']}")
-        # The common settings matter too. An unchanged difference can hide a change to both arms.
+        # The common settings matter too. An unchanged difference can mask a change to both arms.
         arms = [{k: v for k, v in stamp.items() if k not in ("condition", "bam_sha256")} for stamp in (a, b)]
         signatures.add(json.dumps([arms, row["varies"]], sort_keys=True))
     if len(signatures) != 1:
@@ -1495,7 +1495,7 @@ def _record(args) -> int:
     label = args.label or args.out.name
     qa_arm = args.arm or "base"
     if args.jobs > 1 and len(names) > 1:
-        # each shard writes its records to --out itself; the scratch directory run_shards asks for is this run's own
+        # each shard writes its records to --out itself; the scratch directory run_shards requires is this run's own
         args.work_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=args.work_dir, prefix=f".{label}_shards_") as scratch:
             run_shards(Path(__file__).resolve(), names, args.jobs, Path(scratch),

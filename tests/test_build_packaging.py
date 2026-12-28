@@ -103,8 +103,7 @@ def test_cmake_gates_fp_flags_behind_non_debug_and_avoids_ffast_math():
     assert "-fapprox-func" not in code
 
     # Generator expressions apply to the actual configuration, including multi-config builds.
-    assert '"$<$<CONFIG:Release>:-fno-math-errno;-fno-trapping-math;-ffp-contract=fast>"' in code
-    assert '"$<$<CONFIG:Release>:-ffp-contract=fast>"' in code
+    assert '"$<$<CONFIG:Release>:-fno-math-errno;-fno-trapping-math>"' in code
     assert "INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE" in code
 
 
@@ -712,18 +711,34 @@ def _configure(build, *args, env=None, multi=False):
     )
 
 
-def test_multiconfig_scoring_commands_respect_debug(tmp_path):
+def test_multiconfig_commands_respect_debug_and_no_module_fuses(tmp_path):
+    """No file of any module, in any configuration, may be compiled with products fused into sums: one copy of a formula
+    would then round where another does not. `tests/test_em_lanes.py` holds the E-step's results to the same rule."""
     build = tmp_path / "build"
     result = _configure(build, "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", multi=True)
     assert result.returncode == 0, result.stdout + result.stderr
     rows = json.loads((build / "compile_commands.json").read_text())
+    sources = {str(p) for p in (ROOT / "src/rigel").rglob("*.c*") if p.suffix in {".c", ".cpp"}}
+    assert sources <= {row["file"] for row in rows}
+    for row in rows:
+        if row["file"] in sources:
+            contract = [f for f in shlex.split(row["command"]) if f.startswith("-ffp-contract")]
+            assert contract[-1:] == ["-ffp-contract=off"], row["command"]
     commands = [row["command"] for row in rows if row["file"].endswith("/native/scoring.cpp")]
     debug = shlex.split(next(command for command in commands if "/Debug/" in command))
     release = shlex.split(next(command for command in commands if "/Release/" in command))
-    targeted = {"-fno-math-errno", "-fno-trapping-math", "-ffp-contract=fast"}
+    targeted = {"-fno-math-errno", "-fno-trapping-math"}
     assert targeted <= set(release)
     assert not (targeted | {"-DNDEBUG", "-O3"}) & set(debug)
     assert not any(flag.startswith("-flto") for flag in debug)
+
+
+def test_the_native_code_takes_no_cosine():
+    """A compiler may take the sine and the cosine of one angle from a single library call, which rounds otherwise than
+    two do, and the numbers then depend on the compiler. The native code takes sines alone and has a cosine by algebra."""
+    sources = [p for p in (ROOT / "src/rigel/native").rglob("*") if p.suffix in (".h", ".cpp")]
+    assert len(sources) > 20
+    assert [p.name for p in sources if re.search(r"\b(sin)?cosf?\s*\(", p.read_text())] == []
 
 
 def test_static_htslib_reported_by_pkg_config_is_refused(tmp_path):

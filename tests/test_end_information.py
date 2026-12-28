@@ -12,8 +12,8 @@ from end_information import _loss_bounds, end_risk, insert_law, main
 
 def _enumerate(n, length, gap, sizes, law):
     # Average over all shuffles of the labels. The oracle sees (insert
-    # length, marker) for each read. Positions conditional on those tell
-    # nothing further about which transcript generated a common start.
+    # length, marker) for each read. Positions conditional on those carry
+    # no further information on which transcript generated a common start.
     mark = gap / (length + gap - sizes + 1)
     short = np.r_[law, np.zeros_like(law)]
     long = np.r_[law * (1 - mark), law * mark]

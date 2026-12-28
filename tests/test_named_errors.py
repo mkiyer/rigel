@@ -41,7 +41,7 @@ def _quant(bam, index_dir, out):
 
 
 @pytest.mark.parametrize(
-    "damage, said",
+    "damage, message",
     [
         (
             lambda d: (d / "manifest.json").write_text("{"),
@@ -55,12 +55,12 @@ def _quant(bam, index_dir, out):
     ],
     ids=["truncated-json", "a-json-scalar", "a-corrupt-table"],
 )
-def test_a_damaged_index_is_a_named_error(built, tmp_path, damage, said):
+def test_a_damaged_index_is_a_named_error(built, tmp_path, damage, message):
     index_dir, reads = built
     copy = tmp_path / "index"
     shutil.copytree(index_dir, copy)
     damage(copy)
-    with pytest.raises(SystemExit, match=said):
+    with pytest.raises(SystemExit, match=message):
         _quant(reads, copy, tmp_path / "out")
 
 

@@ -87,7 +87,7 @@ def test_local_sources_survive_when_the_exon_reduction_is_zero(empty_single):
 @pytest.mark.parametrize("kappa", [0.99, 0.5])
 def test_flux_survives_when_every_unspliced_object_is_empty(strand, side, kappa):
     ctx, policy = _flux_only(strand, side=side), TransferPolicy(kappa)
-    ctx = replace(ctx, strand_live=kappa != 0.5)
+    ctx = replace(ctx, strand_kept=float(kappa != 0.5))
     facts = policy.library(ctx)
     assert facts.rho_rna > 0.0
     prepared = _prepared(policy, ctx, facts)
@@ -100,7 +100,7 @@ def test_flux_survives_when_every_unspliced_object_is_empty(strand, side, kappa)
     # on the scale of the column that the next node reads the strand's RNA on, which holds the protocol's share of it
     column = max(kappa, 1.0 - kappa) * 0.02
     assert received.opportunity[target] == pytest.approx(40.0 / column, rel=1e-12)
-    assert not received.has_witness[target]
+    assert not received.has_evidence[target]
 
 
 @pytest.mark.parametrize("kind", ["observed", "flux"])
@@ -139,7 +139,10 @@ def test_an_empty_protocol_aligned_column_does_not_remove_the_coordinate(sense):
     policy = TransferPolicy(sense)
     a = policy.library(ctx)
     reflected = replace(
-        ctx, unspliced_count=counts[:, ::-1].copy(), free_pos=ctx.free_neg, free_neg=ctx.free_pos
+        ctx,
+        unspliced_count=counts[:, ::-1].copy(),
+        free_pos=ctx.free_neg,
+        free_neg=ctx.free_pos,
     )
     b = policy.library(reflected)
     assert a.rho_rna > 0.0 and a.rho_rna == b.rho_rna
@@ -152,9 +155,9 @@ def test_existing_positive_coordinate_and_other_library_facts_are_preserved():
     counts[-2] = [60.0, 63.0]
     view = replace(view, unspliced_count=counts)
     a = policy.library(view)
-    assert a.rho_rna == 1.23 and a.rho_gdna == 1.0 and a.split_live
+    assert a.rho_rna == 1.23 and a.rho_gdna == 1.0 and a.split_kept == 1.0
     b = policy.library(ctx)
-    assert b.rho_gdna == a.rho_gdna and b.split_live == a.split_live
+    assert b.rho_gdna == a.rho_gdna and b.split_kept == a.split_kept
 
 
 @pytest.mark.parametrize("count,rate", [(0.0, 0.0), (40.0, 0.0), (0.0, 0.02)])
@@ -169,7 +172,9 @@ def test_absent_or_invalid_flux_cannot_create_a_coordinate_or_source(count, rate
 def test_intergenic_counts_alone_cannot_create_an_rna_source():
     ctx = _local_context()
     ctx = replace(
-        ctx, free_pos=np.zeros(ctx.n_slots, bool), has_own_composition=np.zeros(ctx.n_slots, bool)
+        ctx,
+        free_pos=np.zeros(ctx.n_slots, bool),
+        has_own_composition=np.zeros(ctx.n_slots, bool),
     )
     policy = TransferPolicy(0.95)
     facts = policy.library(ctx)

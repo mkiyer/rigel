@@ -8,8 +8,8 @@ The chain interleaves REGION and BOUNDARY slots in genomic order. A reference wi
 It starts and ends with a REGION, so every boundary has a region on both sides: boundary ``i`` lies between regions
 ``i`` and ``i + 1``, an implicit relation computed only here. A slot is addressed by ``(kind, obj_idx)``, where
 ``obj_idx`` indexes the region axis or the contiguous-boundary axis, so every per-object statistic stays in its own
-payload-shaped array (:func:`on_object_axis` places a per-slot array back on one). Splice junctions are not slots: each closes an undirected loop, so a sj is a factor on its
-endpoints, never a message channel.
+payload-shaped array (:func:`on_object_axis` places a per-slot array back on one). Splice junctions are not slots: each
+closes an undirected loop, so a sj is a factor on its endpoints, never a message channel.
 
 Gate: ``tests/calibration/test_region_geometry.py``.
 """
@@ -174,7 +174,7 @@ def locus_blocks(
 
     A locus is the run of slots between two terminals. ``terminal`` flags the slots where message passing ends in
     both directions (in the sweep, a REGION that admits no RNA strand); a reference start is also a cut. The
-    two-phase solve is not an iteration, so a node's answer depends only on messages that can reach it, and none
+    two-phase solve is not an iteration, so a node's solution depends only on messages that can reach it, and none
     crosses a terminal: the sweep over the blocks, in any order, is exactly the sweep over the chain.
 
     ``block_slots`` trades a block's working set against per-block overhead and moves no number; ``None`` makes one

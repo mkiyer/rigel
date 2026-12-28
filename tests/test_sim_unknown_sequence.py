@@ -170,7 +170,7 @@ def test_the_draws_avoid_unknown_bases_and_follow_the_masked_weights(enabled, ma
     admissible start, on a draw large enough to see a weight the mask got wrong.
 
     Perturbation: drawing the off-target share uniformly over every start, or reading the binding landscape
-    unmasked, puts mass where the weights say none."""
+    unmasked, puts mass where the weights are 0."""
     layout = LAYOUTS["two probes"]
     sampler = _sampler(layout, enabled=enabled)
     sampler.mask_unknown("transcript", 0, MASKS[mask])
@@ -190,7 +190,7 @@ def test_the_draws_avoid_unknown_bases_and_follow_the_masked_weights(enabled, ma
 
 def test_a_mask_is_kept_sorted_and_merged_whatever_order_it_arrives_in():
     """The blocked starts are read off the runs in order, so a mask given out of order, or overlapping, is put in
-    order on install: given unsorted, one run could hide the other entirely. An empty or negative run is refused.
+    order on install: given unsorted, one run could mask the other entirely. An empty or negative run is refused.
 
     Perturbation: storing the runs as given."""
     sampler = _sampler([])
@@ -205,9 +205,9 @@ def test_a_mask_is_kept_sorted_and_merged_whatever_order_it_arrives_in():
             sampler.mask_unknown("transcript", 0, bad)
 
 
-def test_fragments_asked_of_a_template_with_no_known_start_are_refused():
+def test_fragments_requested_from_a_template_with_no_known_start_are_refused():
     """A template whose every start covers an unknown base has no opportunity, so the allocation gives it no
-    fragment; asked for some anyway, the sampler refuses and names why rather than drawing over the gap."""
+    fragment; where some are requested anyway, the sampler refuses and names why rather than drawing over the gap."""
     sampler = _sampler([], enabled=False)
     sampler.mask_unknown("transcript", 0, [(100, 900)])
     with pytest.raises(ValueError, match="unknown base"):

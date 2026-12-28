@@ -9,9 +9,9 @@ lengths are the fl-marginal ones bit-identically; a piece prices at its region, 
 junction at its two splice sites' boundaries less the intron beside them, bounded by the larger of the junction cap and
 the best object it touches; a placement that leaves a cut's exons across a junction at that junction's crossing level
 where it is higher; the cap is the saturated level, raised as far as each junction's spliced fragments support
-against the unspliced RNA of its own exons; one factor on every efficiency is one factor on every length; a transcript of exons
-shorter than a fragment is read through its cuts; and the ruler reads the result's efficiencies and the geometry, never
-the counts.
+against the unspliced RNA of its own exons; one factor on every efficiency is one factor on every length; a transcript of
+exons shorter than a fragment is read through its cuts; and the ruler reads the result's efficiencies and the geometry,
+never the counts.
 """
 
 from __future__ import annotations
@@ -21,6 +21,9 @@ import dataclasses
 import numpy as np
 import pandas as pd
 import pytest
+from _capture_result import MU, PMF
+from _capture_result import capture_result as _cal
+from _capture_result import flank_mean as _flank_mean
 from _index_builder import build_test_index
 from _synthetic import contained_support, normal_pmf
 
@@ -35,7 +38,6 @@ from rigel.calibration.capture_eff_length import (
 )
 from rigel.calibration.effective_length import contained_eff_length
 from rigel.calibration.region_arrays import RegionArrays, boundary_region_indices
-from rigel.calibration.result import CalibrationResult
 from rigel.calibration.shared_length_law import LengthTables
 from rigel.calibration.signature import RegionType, coarse_type_array
 
@@ -43,10 +45,6 @@ from rigel.calibration.signature import RegionType, coarse_type_array
 def transcript_objects(index, region_arrays, pmf):
     """Every transcript's pieces and cuts with its conserved share of each, on one pmf."""
     return object_shares(transcript_pieces(index, region_arrays), pmf)
-
-
-PMF = normal_pmf()
-MU = float(np.dot(np.arange(PMF.shape[0]), PMF))
 
 
 def _one_law(pmf) -> LengthTables:
@@ -59,83 +57,6 @@ def _lengths(cal, ra, idx, fl, tables, junction_cap: float | None = None) -> np.
     counts raise nothing (``fit_junction_cap``'s starting point)."""
     cap = cal.gdna_capture_saturation if junction_cap is None else junction_cap
     return transcript_capture_eff_lengths(cal, TranscriptFrame(idx, ra, tables), fl, cap)
-
-
-def _flank_mean(ra: RegionArrays, c) -> np.ndarray:
-    """A boundary's efficiency on a field where capture adds over bases and both flanks are longer than a fragment: its
-    crossing fragments lie half on each side, so it reads its two flanks' mean."""
-    lo, hi = boundary_region_indices(np.asarray(ra.ref_id))
-    c = np.asarray(c, dtype=np.float64)
-    return 0.5 * (c[lo] + c[hi])
-
-
-def _cal(
-    ra: RegionArrays,
-    efficiency,
-    bulk: float | None,
-    boundary=None,
-    saturation: float = 1.0,
-    rna_region=None,
-    sj_mass=None,
-    *,
-    weight: float | None = None,
-    resolved: np.ndarray | None = None,
-) -> CalibrationResult:
-    """A result whose capture efficiencies are stated outright (a region's, and a boundary's, its flanks' mean unless
-    given), with counts that carry nothing unless given (``rna_region``, each region's unspliced RNA; ``sj_mass``, each
-    junction's conserved spliced mass, on the sj axis); the supports are the geometry the ruler reads to find an intron
-    piece too short to contain a fragment. ``bulk`` ``None`` with default ``weight`` is a library with no capture
-    (``gdna_capture_weight == 0``), where saturation and every efficiency are 1; passing ``weight > 0`` with
-    ``bulk=None`` exercises active capture on an intergenic-free reference."""
-    n = int(ra.n_regions)
-    lo, _hi = boundary_region_indices(np.asarray(ra.ref_id))
-    ne = lo.shape[0]
-    z = np.zeros(n)
-    ez = np.zeros(ne)
-    c = np.asarray(efficiency, dtype=np.float64)
-    sj = np.zeros(0) if sj_mass is None else np.asarray(sj_mass, dtype=np.float64)
-    w = (0.0 if bulk is None else 1.0) if weight is None else float(weight)
-    sat = 1.0 if w == 0.0 else float(saturation)
-    res = np.ones(n, dtype=bool) if resolved is None else np.asarray(resolved, dtype=bool)
-    return CalibrationResult(
-        count_gdna_region=z.copy(),
-        count_rna_region=z.copy() if rna_region is None else np.asarray(rna_region, np.float64),
-        unannotated_excess_region=z.copy(),
-        count_gdna_boundary=ez.copy(),
-        count_rna_boundary=ez.copy(),
-        count_rna_spliced_boundary=ez.copy(),
-        boundary_mass_per_crossing=np.ones(ne),
-        count_rna_sj=sj,
-        boundary_spliced_mass_per_crossing=np.ones(ne),
-        sj_mass_per_crossing=np.ones(sj.shape[0]),
-        # not read here: the ruler and the cap take each junction's regions from the index
-        sj_src_region=np.zeros(sj.shape[0], dtype=np.int64),
-        sj_dst_region=np.zeros(sj.shape[0], dtype=np.int64),
-        gdna_region_eff_len=contained_eff_length(
-            np.asarray(ra.region_size_bp, dtype=np.float64), PMF
-        ),
-        gdna_boundary_eff_len=np.full(ne, MU - 1.0),
-        gdna_boundary_conserved_len=np.full(ne, MU - 1.0),
-        gdna_frac_region=z.copy(),
-        rna_pos_frac_region=z.copy(),
-        rna_neg_frac_region=z.copy(),
-        gdna_frac_boundary=ez.copy(),
-        rna_pos_frac_boundary=ez.copy(),
-        rna_neg_frac_boundary=ez.copy(),
-        gdna_density_global=0.01,
-        gdna_bulk_density=bulk,
-        gdna_capture_weight=w,
-        gdna_capture_saturation=sat,
-        gdna_capture_efficiency_region=c,
-        gdna_capture_efficiency_boundary=(
-            _flank_mean(ra, c) if boundary is None else np.asarray(boundary, dtype=np.float64)
-        ),
-        gdna_capture_resolved_region=res,
-        rna_sense_frac=0.9,
-        n_regions=n,
-        n_boundaries=ne,
-        n_sj=sj.shape[0],
-    )
 
 
 def _exon_mask(ra: RegionArrays, a: int, b: int) -> np.ndarray:
@@ -335,6 +256,30 @@ def test_the_pieces_are_on_the_transcripts_own_reference(two_ref_index):
     np.testing.assert_array_equal(np.asarray(ra.ref_id)[obj.piece], ref_of_t[obj.t])
 
 
+def test_the_lengths_come_in_gradually_with_the_weight(multiexon_index):
+    """Exons captured a hundredfold, the second and the last not at all, and each efficiency applied at a weight. At a
+    weight next to nothing every length is the uncorrected one, at a weight next to one it is the fully corrected one,
+    and between the two no step of a hundredth moves a length by more than a few hundredths."""
+    idx = multiexon_index
+    ra = RegionArrays.from_index(idx)
+    fl = contained_support(idx.t_df["length"].to_numpy(), PMF)
+    starts = np.arange(1000, 6500, 1000)
+    c = np.ones(ra.n_regions)
+    for s in np.delete(starts, [1, 5]):
+        c[_exon_mask(ra, s, s + 500)] = 100.0
+
+    def lengths(w: float) -> np.ndarray:
+        cal = _cal(ra, c**w, 0.01, boundary=_flank_mean(ra, c) ** w, saturation=100.0**w, weight=w)
+        return _lengths(cal, ra, idx, fl, _one_law(PMF))
+
+    none, whole = lengths(0.0), lengths(1.0)
+    assert np.abs(np.log(whole / none)).max() > 0.5
+    np.testing.assert_allclose(lengths(1e-9), none, rtol=1e-6)
+    np.testing.assert_allclose(lengths(1.0 - 1e-9), whole, rtol=1e-6)
+    steps = np.log([lengths(w) for w in np.linspace(0.0, 1.0, 101)])
+    assert np.abs(np.diff(steps, axis=0)).max() < 0.05
+
+
 def test_each_share_is_what_the_deposit_rule_gives_the_object(pieces_index):
     """Per object, on the index path: every placement of ``t0`` (cut into 1–48 bp pieces by its siblings' exon ends,
     spliced twice) through the reference accumulator on the index's own partition. Each piece's contained units are its
@@ -463,10 +408,10 @@ def test_the_length_is_the_share_weighted_mean_of_the_objects_efficiencies(multi
 def test_a_junction_adds_its_two_sides_it_does_not_average_them(multiexon_index):
     """A fragment across a junction between two captured exons is all captured exon, while the gDNA fragments across its
     low and high boundaries are half exon, half intron. With every exon at 1, every intron at 0.001 and every boundary
-    at its flanks' mean (0.5005), the annotated RNA's junctions price at ``0.5005 + 0.5005 − 0.001 = 1`` and the annotated RNA reads its
-    full length. Pricing a junction at the mean of its two boundaries (0.5005) would read it near half. (The mean of its
-    adjacent pieces is right on this uniform field but wrong where a piece beside the junction holds no fragment; the
-    tiny-exon and short-intron tests below cover that.)
+    at its flanks' mean (0.5005), the annotated RNA's junctions price at ``0.5005 + 0.5005 − 0.001 = 1`` and the
+    annotated RNA reads its full length. Pricing a junction at the mean of its two boundaries (0.5005) would read it near
+    half. (The mean of its adjacent pieces is right on this uniform field but wrong where a piece beside the junction
+    holds no fragment; the tiny-exon and short-intron tests below cover that.)
     """
     idx = multiexon_index
     ra = RegionArrays.from_index(idx)
@@ -484,9 +429,9 @@ def test_a_junction_is_captured_no_more_than_a_fully_captured_piece(multiexon_in
     captured exons is captured no more than one wholly inside either. Where probes tile the exons to their edges, a gDNA
     fragment crossing an exon's boundary still binds most of a probe, so the boundary reads most of the exon's level
     rather than half, and the plain sum ``c_lo + c_hi − ½(c_intron,lo + c_intron,hi)`` would price the junction well
-    above 1. With every exon at 1, every intron at 0.001 and every boundary at 0.835, the annotated RNA's junctions price at 1,
-    it reads its full fl-marginal length, and no transcript reads longer than its own. The uncapped sum would read the
-    annotated RNA long; a cap at the boundaries' own level would read it short.
+    above 1. With every exon at 1, every intron at 0.001 and every boundary at 0.835, the annotated RNA's junctions price
+    at 1, it reads its full fl-marginal length, and no transcript reads longer than its own. The uncapped sum would read
+    the annotated RNA long; a cap at the boundaries' own level would read it short.
     """
     idx = multiexon_index
     ra = RegionArrays.from_index(idx)
@@ -557,8 +502,8 @@ def test_a_junction_beside_an_object_above_saturation_may_reach_that_objects_lev
     """Capture saturates per level: an object of a stronger probe reads above the library's saturated level, and a
     junction beside it is captured as that object is, not cut back to the library's level. Saturation 100, every exon
     and boundary at 300, the introns at the bulk: the sum ``599`` is bounded by the best touched object, 300, and the
-    annotated RNA reads every object at 300. A bound at saturation alone would price the junctions at 100, under the exons beside
-    them.
+    annotated RNA reads every object at 300. A bound at saturation alone would price the junctions at 100, under the
+    exons beside them.
     """
     idx = multiexon_index
     ra = RegionArrays.from_index(idx)
@@ -577,7 +522,7 @@ def test_a_junction_beside_an_object_above_saturation_may_reach_that_objects_lev
 def test_one_factor_on_every_efficiency_is_one_factor_on_every_length(multiexon_index):
     """The unit is free: scaling every efficiency and the saturated level by one factor scales every transcript's length
     by exactly that factor (spliced, unspliced and nascent alike), so the EM, which reads every component in the same
-    unit, cannot tell the units apart."""
+    unit, cannot distinguish the units."""
     idx = multiexon_index
     ra = RegionArrays.from_index(idx)
     rng = np.random.default_rng(5)
@@ -598,7 +543,7 @@ def test_one_factor_on_every_efficiency_is_one_factor_on_every_length(multiexon_
 
 def test_an_intron_piece_too_short_to_contain_a_fragment_reads_its_far_boundary(short_intron_index):
     """A 50 bp intron holds no gDNA fragment against a 100–300 bp pmf, so its own efficiency is the population's and
-    says nothing about it: the junction reads the boundary on the intron's far side instead (both splice sites'
+    carries no information on it: the junction reads the boundary on the intron's far side instead (both splice sites'
     boundaries here, so their mean), and the intron's own efficiency moves nothing.
     """
     idx = short_intron_index
@@ -696,9 +641,9 @@ def test_a_transcript_of_exons_shorter_than_a_fragment_is_read_through_its_cuts(
     ne = int(boundary_region_indices(np.asarray(ra.ref_id))[0].shape[0])
     eff = _lengths(_cal(ra, half, 1.0, boundary=np.full(ne, 0.5)), ra, idx, fl, _one_law(PMF))
     assert eff[t] == pytest.approx(0.5 * fl[t], rel=1e-12)
-    loud = half.copy()
-    loud[exons] = 0.9
-    eff2 = _lengths(_cal(ra, loud, 1.0, boundary=np.full(ne, 0.5)), ra, idx, fl, _one_law(PMF))
+    raised = half.copy()
+    raised[exons] = 0.9
+    eff2 = _lengths(_cal(ra, raised, 1.0, boundary=np.full(ne, 0.5)), ra, idx, fl, _one_law(PMF))
     assert eff2[t] == eff[t]
 
 
@@ -711,7 +656,7 @@ def test_the_ruler_reads_the_efficiencies_and_nothing_from_the_counts(multiexon_
     c[_exon_mask(ra, 1000, 1500)] = 1.0
     fl = contained_support(idx.t_df["length"].to_numpy(), PMF)
     cal = _cal(ra, c, 1.0)
-    loud = dataclasses.replace(
+    raised = dataclasses.replace(
         cal,
         count_gdna_region=np.full(ra.n_regions, 1e6),
         count_gdna_boundary=np.full(cal.n_boundaries, 1e6),
@@ -719,7 +664,7 @@ def test_the_ruler_reads_the_efficiencies_and_nothing_from_the_counts(multiexon_
     )
     np.testing.assert_array_equal(
         _lengths(cal, ra, idx, fl, _one_law(PMF)),
-        _lengths(loud, ra, idx, fl, _one_law(PMF)),
+        _lengths(raised, ra, idx, fl, _one_law(PMF)),
     )
 
 
@@ -937,7 +882,7 @@ def _observable_starts(idx, t: int, pmf=PMF) -> float:
     return total
 
 
-def test_the_fixture_masks_what_it_says(masked_index):
+def test_the_fixture_masks_the_runs_it_names(masked_index):
     """Every template holds masked bases, the single-exon one end to end; the spliced transcript's nascent span is
     there to be read."""
     idx = masked_index
@@ -945,9 +890,9 @@ def test_the_fixture_masks_what_it_says(masked_index):
     assert len(idx.unobservable_df) == len(_MASKED_RUNS["chr1"])
 
 
-def _pieces_base_by_base(transcripts, region_of, hidden, first, past):
+def _pieces_base_by_base(transcripts, region_of, is_masked, first, past):
     """The pieces and cuts of transcripts ``[first, past)``, read off their bases one at a time. ``transcripts`` is each
-    one's ``(reference, exons)``, ``region_of[reference]`` every base's region and ``hidden[reference]`` whether it is
+    one's ``(reference, exons)``, ``region_of[reference]`` every base's region and ``is_masked[reference]`` whether it is
     masked. The fields are ``TranscriptPieces``'s, in its order."""
     pieces, masked = (
         [],
@@ -956,9 +901,9 @@ def _pieces_base_by_base(transcripts, region_of, hidden, first, past):
     for t in range(first, past):
         ref, exons = transcripts[t]
         bases = [(x, i) for i, (a, b) in enumerate(exons) for x in range(a, b)] if ref >= 0 else []
-        masked.append(sum(bool(hidden[ref][x]) for x, _ in bases))
+        masked.append(sum(bool(is_masked[ref][x]) for x, _ in bases))
         for u, (x, i) in enumerate(bases):
-            if hidden[ref][x]:
+            if is_masked[ref][x]:
                 continue
             here = (t, region_of[ref][x], i)
             if pieces and pieces[-1][:3] == here and pieces[-1][4] == u:
@@ -1016,11 +961,11 @@ def _pieces_base_by_base(transcripts, region_of, hidden, first, past):
 
 
 @pytest.mark.parametrize("seed", range(6))
-def test_the_pieces_and_cuts_are_what_the_bases_say(seed):
+def test_the_pieces_and_cuts_are_what_the_bases_give(seed):
     """Random transcripts over random regions and masked runs, against a walk along their bases: regions of one base, runs
     that split a region, trim it, cover it or span several, exons that meet, transcripts on a reference the partition does
-    not carry. The rows are the same on any number of threads, and a block's count from its own first row. A thread takes 256
-    transcripts at a time, so there are enough of them here for three."""
+    not carry. The rows are the same on any number of threads, and a block's count from its own first row. A thread takes
+    256 transcripts at a time, so there are enough of them here for three."""
     from rigel.calibration.region_arrays import overlapping_region_runs
     from rigel.native import cut_transcripts
 
@@ -1035,12 +980,12 @@ def test_the_pieces_and_cuts_are_what_the_bases_say(seed):
         offsets[r] + np.searchsorted(b, np.arange(size), side="right") - 1
         for r, b in enumerate(bounds)
     ]
-    hidden = np.zeros((n_refs, size), dtype=bool)
+    is_masked = np.zeros((n_refs, size), dtype=bool)
     mask = []
     for r in range(n_refs):
         ends = np.sort(rng.choice(size + 1, 2 * int(rng.integers(0, 6)), replace=False))
         for a, b in ends.reshape(-1, 2):
-            hidden[r, a:b] = True
+            is_masked[r, a:b] = True
             mask.append((r, a, b))
     transcripts = []
     for _ in range(600):
@@ -1055,7 +1000,7 @@ def test_the_pieces_and_cuts_are_what_the_bases_say(seed):
     row = np.cumsum([0] + [len(exons) for _, exons in transcripts])
     runs = np.array(mask, dtype=np.int64).reshape(-1, 3)
     for first, past in ((0, 600), (17, 43), (5, 5)):
-        want = _pieces_base_by_base(transcripts, region_of, hidden, first, past)
+        want = _pieces_base_by_base(transcripts, region_of, is_masked, first, past)
         for n_threads in (1, 3):
             got = cut_transcripts(
                 row, *exon.T.copy(), *covers, first, past, start, end, runs, n_threads
@@ -1207,8 +1152,8 @@ def test_a_templates_place_weights_carry_its_lengths_excess_on_the_uncaptured_la
     """``Σ_x g(ℓ_x) (w(x) − 1) = eff_em_t − fl_t`` over every observable placement of a template on its own path,
     junctions included, on a field at or above 1. ``w(x) = Σ_o m_o(x) c_o`` is the native deposit's masses at the
     reader's efficiencies (a junction at its price), the weight a multimapper's place carries (``place_log_weights``),
-    and ``g`` is the law the efficiencies are read on (``tables.gdna_uncaptured``), not the scorer's table, here another law
-    (``T_R = T_G ≠ g``). So the weight and the length the EM divides a transcript by carry one excess, in the frame
+    and ``g`` is the law the efficiencies are read on (``tables.gdna_uncaptured``), not the scorer's table, here another
+    law (``T_R = T_G ≠ g``). So the weight and the length the EM divides a transcript by carry one excess, in the frame
     calibration measures capture in; the uncaptured part of the length is RNA's own on its own table, which a place's
     weight, common to every candidate there, does not carry. A placement touching a masked base is never observed and
     weighs nothing. Both are handed one junction cap: at a cap other than the result's saturated level (9 against 4) the
@@ -1658,9 +1603,9 @@ def _exon_regions(ra: RegionArrays) -> np.ndarray:
 
 def _split_at(idx, ra, c, price, tables=None, rate=None):
     """``(rna_region, sj_mass)``: the unspliced and spliced RNA of a library in which every annotated transcript's
-    fragments split between its objects exactly as the ruler's terms say with every junction priced at ``price``. A
-    transcript at rate ``ρ`` leaves ``ρ · (its contained share) · ĉ`` in an exon region at efficiency ``c`` and
-    ``ρ · (its junction share) · p̂`` on a junction, ``ĉ = 1 + (c − 1)·k`` above 1 with ``k`` the object's share on
+    fragments split between its objects exactly in the ratio of the ruler's terms with every junction priced at
+    ``price``. A transcript at rate ``ρ`` leaves ``ρ · (its contained share) · ĉ`` in an exon region at efficiency ``c``
+    and ``ρ · (its junction share) · p̂`` on a junction, ``ĉ = 1 + (c − 1)·k`` above 1 with ``k`` the object's share on
     gDNA's uncaptured law over its share on gDNA's table, as the ruler carries an excess, and ``c`` as read at 1 or
     below. ``rate`` is ``ρ`` by transcript id, 1 where not given."""
     from rigel.calibration.splice_graph import build_sj_geometry_arrays
@@ -1740,7 +1685,7 @@ def _grid_step(lo: float, hi: float) -> float:
 
 def test_the_junction_cap_is_the_level_rnas_spliced_split_supports(cap_index):
     """The saturated level is 100, and every junction's spliced mass sits against its exons' unspliced RNA as a
-    junction price of 600 says: the cap is 600, to the search grid's spacing, whatever each transcript's abundance. The
+    junction price of 600 implies: the cap is 600, to the search grid's spacing, whatever each transcript's abundance. The
     saturated level alone would price every junction at the best object beside it, 400.
     """
     idx = cap_index
@@ -1805,9 +1750,9 @@ def test_the_junction_cap_reads_the_split_on_the_rulers_own_terms_near_one(cap_i
 
 def test_the_spliced_counts_raise_the_junction_cap_and_never_lower_it(cap_index):
     """Every exon and boundary at 60, the saturated level 100: a junction is priced ``min(119, max(cap, 60))``, so a cap
-    between 60 and 119 is what it reads. The spliced counts say 70, under the saturated level, and the cap stays the
+    between 60 and 119 is what it reads. The spliced counts support 70, under the saturated level, and the cap stays the
     saturated level exactly: gDNA's law, through which the split's opportunity is read, can be wrong on aligned input,
-    and a cap the counts could lower would then fall to the best object beside every junction. Counts that say 110
+    and a cap the counts could lower would then fall to the best object beside every junction. Counts that support 110
     raise it.
     """
     idx = cap_index
@@ -1831,10 +1776,10 @@ def test_the_spliced_counts_raise_the_junction_cap_and_never_lower_it(cap_index)
     assert cap_at(110.0) == pytest.approx(110.0, rel=_grid_step(100.0, 119.0))
 
 
-def test_a_cap_the_counts_cannot_tell_apart_stays_the_saturated_level(cap_index):
-    """Every exon and boundary at 400, the saturated level 100, and spliced counts that say 150: each junction already
+def test_a_cap_the_counts_cannot_distinguish_stays_the_saturated_level(cap_index):
+    """Every exon and boundary at 400, the saturated level 100, and spliced counts that support 150: each junction already
     reads the best object beside it, 400, at every cap up to 400, so the likelihood is flat from 100 to 400 and falls
-    above. Of the caps the counts cannot tell apart the fit keeps the first, the saturated level exactly: a junction
+    above. Of the caps the counts cannot distinguish the fit keeps the first, the saturated level exactly: a junction
     outside the fit, with weaker objects beside it, would read any larger one.
     """
     idx = cap_index
@@ -1848,7 +1793,7 @@ def test_a_cap_the_counts_cannot_tell_apart_stays_the_saturated_level(cap_index)
 def test_the_junction_cap_is_the_saturated_level_where_no_capture_is_read(cap_index):
     """A library whose landscape has no level above the bulk has a saturated level of exactly 1, and the cap is 1 to the
     bit. The reader may still read an intron under 1, and then conservation prices a junction above 1 (here
-    ``1 + 1 − 0.2 = 1.8``) and the spliced counts ask for 1.5; with no capture read there is none for a junction to
+    ``1 + 1 − 0.2 = 1.8``) and the spliced counts support 1.5; with no capture read there is none for a junction to
     exceed, and a cap fitted there would move a library that was never captured. With no landscape at all the cap is 1.
     """
     idx = cap_index
@@ -1926,9 +1871,9 @@ def cap_masked_index(tmp_path_factory):
 def test_a_junctions_own_exon_keeps_its_evidence_where_the_mask_splits_it(cap_masked_index):
     """The mask cuts ``b2``'s own second exon into two observable parts of one region and one transcript. The footprint
     counts each transcript once per region and gives the region the sum of its parts' shares, so with ``b2`` the only
-    isoform carrying fragments its junction is still fitted: the cap is the price its split says, and a fourfold change
-    in that exon's unspliced RNA moves it. Counted part by part, one transcript would cover the exon twice, the exon
-    would belong to no junction, and nothing would be left to fit."""
+    isoform carrying fragments its junction is still fitted: the cap is the price its split supports, and a fourfold
+    change in that exon's unspliced RNA moves it. Counted part by part, one transcript would cover the exon twice, the
+    exon would belong to no junction, and nothing would be left to fit."""
     idx = cap_masked_index
     ra = RegionArrays.from_index(idx)
     start, end = np.asarray(ra.start), np.asarray(ra.end)
@@ -2114,9 +2059,11 @@ def test_a_run_builds_each_transcripts_pieces_once_and_each_tables_shares_once_a
     tmp_path_factory, monkeypatch
 ):
     """The junction cap's fit, the observable lengths and the capture-contracted lengths read one frame, built a block
-    of transcripts at a time: a run builds every transcript's pieces once, in one block, and each length table's shares
-    once per block. On a whole genome the pieces are tens of millions of rows and a table's shares seconds of work, so
-    a reader that rebuilt them would cost seconds and move no number."""
+    of transcripts at a time: every transcript's pieces once, in one block, and each length table's shares once per
+    block. On a whole genome the pieces are tens of millions of rows and a table's shares seconds of work, so a reader
+    that rebuilt them would cost seconds and move no number. RNA's response to capture is read before it, in one pass of
+    its own over the annotated transcripts that splice. A run without capture builds nothing, and one whose RNA does not
+    respond to it no frame."""
     from _constants import replaced
     from _prior_toy import build_toy
 
@@ -2137,8 +2084,18 @@ def test_a_run_builds_each_transcripts_pieces_once_and_each_tables_shares_once_a
         priced.append((blocks[-1], np.asarray(pmf, dtype=np.float64).tobytes()))
         return shares(frame_pieces, pmf, *rest, **kwargs)
 
-    # Active capture forces both fit_junction_cap and transcript_capture_eff_lengths to read the shared frame.
-    real_cal = PL._calibrate
+    # Active capture forces both fit_junction_cap and transcript_capture_eff_lengths to read the shared frame. The toy's
+    # readings are all alike, so its own fit shows nothing of the share that RNA follows, and the chance is stated.
+    real_cal, real_fit, passes = PL._calibrate, CEL.fit_capture_response, []
+
+    def respond(chance):
+        def fit(*args, **kwargs):
+            shown = real_fit(*args, **kwargs)
+            assert abs(shown.evidence) < 1e-6 and shown.alike == pytest.approx(1.0 / 3.0)
+            passes.append(len(blocks))
+            return CEL.CaptureResponse(chance=chance, followed=0.5)
+
+        return fit
 
     def active_cal(*args, **kwargs):
         res, fl_models = real_cal(*args, **kwargs)
@@ -2165,12 +2122,24 @@ def test_a_run_builds_each_transcripts_pieces_once_and_each_tables_shares_once_a
 
     # Under active capture, both cap fit and effective lengths read one shared frame built once per block.
     monkeypatch.setattr(PL, "_calibrate", active_cal)
-    run_pipeline(str(toy.bam_path), toy.index, PipelineConfig())
-    assert len(blocks) > 1, "the toy's frame is one block: a block rebuilt would go unseen"
-    assert [first for first, _ in blocks] == [0] + [end for _, end in blocks[:-1]]
-    assert blocks[-1][1] == toy.index.t_df.shape[0]
-    assert priced, "the toy never priced a transcript: no shares were built"
-    assert len(priced) == len(set(priced))
+    t_df = toy.index.t_df
+    exons = np.diff(toy.index.build_exon_csr()[0])
+    n_spliced = int(np.count_nonzero(~t_df["is_synthetic"].to_numpy(bool) & (exons > 1)))
+    for chance, n_read in ((0.5, [n_spliced, len(t_df)]), (0.0, [n_spliced])):
+        monkeypatch.setattr(CEL, "fit_capture_response", respond(chance))
+        blocks.clear(), priced.clear(), passes.clear()
+        run_pipeline(str(toy.bam_path), toy.index, PipelineConfig())
+        (own,) = passes
+        for part, shares_of, n in zip(
+            (blocks[:own], blocks[own:]), (priced[:own], priced[own:]), (*n_read, 0)
+        ):
+            if n:
+                assert len(part) > 1, "one block: a block rebuilt would go unseen"
+                assert [first for first, _ in part] == [0] + [end for _, end in part[:-1]]
+                assert part[-1][1] == n
+                assert len(shares_of) == len(set(shares_of)) > 0
+            else:
+                assert part == [] and shares_of == []
 
 
 # a spliced transcript, then one whose middle exon is shorter than a fragment, so its junctions' placements leave

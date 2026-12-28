@@ -216,7 +216,7 @@ def check_bam_identity(recorded, bam: str | Path | None) -> dict:
     """
     if not isinstance(recorded, dict) or not {"size", "mtime_ns", "blake2b"} <= recorded.keys():
         raise ScanCacheKeyError(
-            "the cache records no identity for its BAM, only a path, and a path says nothing about the bytes. "
+            "the cache records no identity for its BAM, only a path, and a path does not identify the bytes. "
             "Re-scan."
         )
     path = Path(bam)
@@ -911,6 +911,7 @@ def _payload_from_parts(arrays: dict, scalars: dict) -> AccumulatorPayload:
             f"expected ({N_FRAGMENT_POOLS}, {max_length + 1})"
         )
     cal["pool_lengths"] = pool_lengths
+    cal["intergenic_lengths"] = _require_array(arrays, "intergenic_lengths")
     cal["deposited_lengths"] = _require_array(arrays, "deposited_lengths")
 
     cal["deferred"] = {

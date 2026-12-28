@@ -1,19 +1,22 @@
-"""Every architecture checks the E-step against weighted posteriors. On x86 all widths agree bitwise.
+"""The E-step gives the same bits at every lane width and on every architecture: those of plain arithmetic.
 
-An x86 build computes a class's rows two columns at a time (SSE2) or four (AVX2, where the processor has it). Each lane
-runs fast_exp's and the Kahan step's operations in the scalar code's order with no contraction, a row's maximum is
-exact in any order, and a row's sum is still added one column at a time, so the width moves no bit. A lane sum, a fused
-multiply-add or another rounding would move the column sums by ulps, and SQUAREM turns those into whole isoforms.
+A class's columns are computed two at a time (SSE2, NEON) or four (AVX2, where the processor has it). Each lane runs the
+scalar code's operations in their order, none of them fused into another, a row's maximum is exact in any order, and a
+row's sum is still added one column at a time. So every width is held to one reference, computed here in Python's doubles,
+which round each operation once. A lane sum, a fused multiply-add or another rounding would move the column sums by ulps,
+and SQUAREM turns those into whole isoforms.
 """
 
 from __future__ import annotations
 
-import platform
+import math
 
 import numpy as np
 import pytest
+from numpy._core._multiarray_umath import __cpu_features__
 from scipy.special import softmax
 from rigel._em_impl.testing import estep_class_sums, estep_lane_widths
+from test_fast_exp import plain_exp
 
 WIDTHS = estep_lane_widths()
 
@@ -37,16 +40,39 @@ def _class(n, k, seed):
     return log_liks, comp_idx, row_units, log_weights
 
 
-def test_an_x86_build_has_the_lane_kernel():
-    if platform.machine().lower() in ("x86_64", "amd64"):
-        assert 2 in WIDTHS, (
-            "an x86 build must run the E-step two lanes at a time, or this gate holds nothing"
-        )
+def _plain_sums(log_liks, comp_idx, row_units, log_weights):
+    """The kernel's sums by their definition, over the rows that a component can emit: each row's posteriors, normalised
+    by their sum in column order, and its log-sum-exp, both times the row's units and with Kahan's correction; and the
+    units."""
+    weights = log_weights[comp_idx].tolist()
+    total, carry, emitted = [0.0] * (len(weights) + 1), [0.0] * (len(weights) + 1), 0.0
+    for row, units in zip(log_liks.tolist(), row_units.tolist()):
+        scores = [score + weight for score, weight in zip(row, weights)]
+        top = max(scores)
+        if top == -math.inf:
+            continue
+        likelihood = [plain_exp(score - top) for score in scores]
+        row_sum = 0.0
+        for x in likelihood:  # not sum(), which carries a correction of its own
+            row_sum += x
+        scale = units / row_sum
+        terms = [x * scale for x in likelihood] + [units * (top + math.log(row_sum))]
+        for j, term in enumerate(terms):
+            y = term - carry[j]
+            t = total[j] + y
+            carry[j] = (t - total[j]) - y
+            total[j] = t
+        emitted += units
+    return np.array(total[:-1]), total[-1], emitted
+
+
+def test_the_e_step_takes_four_columns_at_once_where_the_processor_has_avx2():
+    """By numpy's own reading of the processor. At two columns the numbers would be the same and every step slower."""
+    assert WIDTHS == ((2, 4) if __cpu_features__.get("AVX2") else (2,))
 
 
 @pytest.mark.parametrize("shape", SHAPES)
 def test_native_estep_matches_weighted_posteriors(shape):
-    """Width one includes NEON on arm64. Check it independently even with no wider kernel."""
     for seed in range(3):
         ll, comp_idx, row_units, log_weights = _class(*shape, seed=seed)
         scores = ll.astype(np.float64) + log_weights[comp_idx]
@@ -54,23 +80,23 @@ def test_native_estep_matches_weighted_posteriors(shape):
         posterior = softmax(scores[supported], axis=1)
         expected = (row_units[supported, None] * posterior).sum(axis=0)
 
-        actual = estep_class_sums(ll, comp_idx, row_units, log_weights, 1)
+        actual, _, _ = estep_class_sums(ll, comp_idx, row_units, log_weights, WIDTHS[0])
         # Allow for fast_exp's polynomial and the order of the row sum. Keep exact zeros.
         np.testing.assert_allclose(actual, expected, rtol=5e-14, atol=0, equal_nan=False)
         assert actual.sum() == pytest.approx(row_units[supported].sum(), rel=5e-14, abs=0)
 
 
-@pytest.mark.parametrize("width", [w for w in WIDTHS if w > 1])
+@pytest.mark.parametrize("width", WIDTHS)
 @pytest.mark.parametrize("shape", SHAPES)
-def test_every_lane_width_gives_the_scalar_bits(shape, width):
+def test_every_lane_width_gives_the_bits_of_plain_arithmetic(shape, width):
     for seed in range(3):
-        ll, comp_idx, row_units, log_weights = _class(*shape, seed=seed)
-        scalar = estep_class_sums(ll, comp_idx, row_units, log_weights, 1)
-        lanes = estep_class_sums(ll, comp_idx, row_units, log_weights, width)
-        assert np.isfinite(scalar).all()
-        assert np.array_equal(lanes.view(np.int64), scalar.view(np.int64)), (
-            f"{width} lanes moved a column sum by {np.abs(lanes - scalar).max()!r} at shape {shape}, seed {seed}"
+        data = _class(*shape, seed=seed)
+        (plain, *plain_rest), (lanes, *rest) = _plain_sums(*data), estep_class_sums(*data, width)
+        assert np.isfinite(plain).all()
+        assert np.array_equal(lanes.view(np.int64), plain.view(np.int64)), (
+            f"{width} lanes moved a column sum by {np.abs(lanes - plain).max()!r} at shape {shape}, seed {seed}"
         )
+        assert rest == plain_rest, "the class's log-sum-exp or the units it emits"
 
 
 def test_a_width_the_build_lacks_is_refused():

@@ -1,5 +1,5 @@
 // capture_places.cpp — the binding of capture_places.h: `CapturePlaces`, one library's regions, target and gDNA length
-// law, and what the gDNA around every object says of it.
+// law, and the evidence on it from the gDNA around every object.
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -8,12 +8,15 @@
 #include <array>
 #include <cmath>
 #include <iterator>
+#include <limits>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
 #include "capture_places.h"
+#include "lanes.h"
 #include "ndarray_util.h"
 
 namespace nb = nanobind;
@@ -111,12 +114,12 @@ public:
 
     nb::object known_count() const { return rigel::vec_to_ndarray(places::known_count(seen_)); }
 
-    nb::object loglik(Vec theta, bool booked) {
-        const places::Slope sum = pair_loglik<places::Slope>(theta, booked);
+    nb::object loglik(Vec theta, double in_full) {
+        const places::Slope sum = pair_loglik<places::Slope>(theta, in_full);
         return nb::make_tuple(sum.v, rigel::vec_to_ndarray(std::vector<double>(std::begin(sum.d), std::end(sum.d))));
     }
 
-    double value(Vec theta, bool booked) { return pair_loglik<double>(theta, booked); }
+    double value(Vec theta, double in_full) { return pair_loglik<double>(theta, in_full); }
 
     nb::object posterior(Vec theta) {
         check(theta);
@@ -124,20 +127,20 @@ public:
         places::Array chance = places::array_of(2 * n), shape = places::array_of(2 * n), rate = places::array_of(2 * n);
         {
             nb::gil_scoped_release release;
-            places::posterior(at_.layout, seen_, uncaptured(false), at_bait(theta), theta.data(), false, chance.get(),
+            places::posterior(at_.layout, seen_, uncaptured(0.0), at_bait(theta), theta.data(), 0.0, chance.get(),
                               shape.get(), rate.get(), at_.pool);
         }
         return nb::make_tuple(owned(std::move(chance), {2, n}), owned(std::move(shape), {2, n}),
                               owned(std::move(rate), {2, n}));
     }
 
-    nb::object booked_chance(Vec theta) {
+    nb::object assigned_chance(Vec theta) {
         check(theta);
         const size_t n = at_.n_objects();
         places::Array chance = places::array_of(2 * n);
         {
             nb::gil_scoped_release release;
-            places::posterior(at_.layout, seen_, uncaptured(true), at_bait(theta), theta.data(), true, chance.get(), nullptr,
+            places::posterior(at_.layout, seen_, uncaptured(1.0), at_bait(theta), theta.data(), 1.0, chance.get(), nullptr,
                               nullptr, at_.pool);
         }
         return owned(std::move(chance), {2, n});
@@ -146,17 +149,17 @@ public:
     nb::object own_evidence(Vec theta, Vec total, Vec other, Vec kappa, double sigma, double share) {
         check(theta), check_strands(total, other, kappa, sigma, share);
         const size_t n = at_.n_objects();
-        places::Array says = places::array_of(n), by_strands = places::array_of(n), gdna = places::array_of(n),
+        places::Array log_odds = places::array_of(n), by_strands = places::array_of(n), gdna = places::array_of(n),
                       error = places::array_of(n);
         {
             nb::gil_scoped_release release;
             const places::AtBait& at = at_bait(theta);
             const places::Strands strands(seen_, at, total.data(), other.data(), kappa.data(), sigma, share);
-            places::own_evidence(at_.layout, seen_, at, theta.data(), strands, says.get(), by_strands.get(), gdna.get(),
-                                 error.get(), at_.pool);
+            places::own_evidence(at_.layout, seen_, at, theta.data(), strands, log_odds.get(), by_strands.get(),
+                                 gdna.get(), error.get(), at_.pool);
         }
-        return nb::make_tuple(owned(std::move(says), {n}), owned(std::move(by_strands), {n}), owned(std::move(gdna), {n}),
-                              owned(std::move(error), {n}));
+        return nb::make_tuple(owned(std::move(log_odds), {n}), owned(std::move(by_strands), {n}),
+                              owned(std::move(gdna), {n}), owned(std::move(error), {n}));
     }
 
     nb::object posterior_by_strands(Vec theta, Vec total, Vec other, Vec kappa, double sigma, double share) {
@@ -167,7 +170,7 @@ public:
             nb::gil_scoped_release release;
             const places::AtBait& at = at_bait(theta);
             const places::Strands strands(seen_, at, total.data(), other.data(), kappa.data(), sigma, share);
-            places::posterior_by_strands(at_.layout, seen_, uncaptured(false), at, theta.data(), strands, chance.get(),
+            places::posterior_by_strands(at_.layout, seen_, uncaptured(0.0), at, theta.data(), strands, chance.get(),
                                          shape.get(), rate.get(), at_.pool);
         }
         return nb::make_tuple(owned(std::move(chance), {2, n}), owned(std::move(shape), {2, n}),
@@ -196,17 +199,18 @@ private:
     }
 
     template <class R>
-    R pair_loglik(const Vec& theta, bool booked) {
+    R pair_loglik(const Vec& theta, double in_full) {
         check(theta);
+        if (!(in_full >= 0.0 && in_full <= 1.0)) throw std::invalid_argument("PlaceEvidence: in_full lies in [0, 1]");
         nb::gil_scoped_release release;
-        return places::pair_loglik<R>(at_.layout, seen_, uncaptured(booked), at_bait(theta), theta.data(), booked, at_.pool);
+        return places::pair_loglik<R>(at_.layout, seen_, uncaptured(in_full), at_bait(theta), theta.data(), in_full, at_.pool);
     }
 
-    // What no number of the model moves is found at the first asking, and what the bait alone moves is kept until it does:
-    // most of a fit's steps hold it where it is.
-    const places::Array& uncaptured(bool booked) {
-        places::Array& bare = uncaptured_[booked];
-        if (bare == nullptr) bare = places::uncaptured(at_.layout, seen_, booked, at_.pool);
+    // What no number of the model moves is computed once, when it is first needed, and what the bait alone moves is
+    // kept until it does: most of a fit's steps hold it where it is.
+    const places::Array& uncaptured(double in_full) {
+        places::Array& bare = uncaptured_[in_full];
+        if (bare == nullptr) bare = places::uncaptured(at_.layout, seen_, in_full, at_.pool);
         return bare;
     }
     const places::AtBait& at_bait(const Vec& theta) {
@@ -216,28 +220,28 @@ private:
 
     CapturePlaces& at_;
     places::Observed seen_;
-    std::array<places::Array, 2> uncaptured_;
+    std::map<double, places::Array> uncaptured_;  // by how far the counts are taken in full
     places::AtBait at_bait_;
 };
 
-double likeliest_share(Vec says, Vec weight, int n_threads) {
-    const int64_t n = static_cast<int64_t>(says.shape(0));
-    if (weight.shape(0) != says.shape(0)) throw std::invalid_argument("likeliest_share: one weight an object");
+double likeliest_share(Vec log_odds, Vec weight, int n_threads) {
+    const int64_t n = static_cast<int64_t>(log_odds.shape(0));
+    if (weight.shape(0) != log_odds.shape(0)) throw std::invalid_argument("likeliest_share: one weight an object");
     nb::gil_scoped_release release;
     rigel::ThreadPool pool(threads_for(n_threads, n));
-    return places::likeliest_share(says.data(), weight.data(), n, pool);
+    return places::likeliest_share(log_odds.data(), weight.data(), n, pool);
 }
 
 using Index = rigel::Array1<int64_t>;
 
-nb::object chance_together(Vec says, double share, Index first, Index second, Vec agree, int n_threads) {
-    const int64_t n = static_cast<int64_t>(says.shape(0)), links = static_cast<int64_t>(first.shape(0));
+nb::object chance_together(Vec log_odds, double share, Index first, Index second, Vec agree, int n_threads) {
+    const int64_t n = static_cast<int64_t>(log_odds.shape(0)), links = static_cast<int64_t>(first.shape(0));
     if (static_cast<int64_t>(second.shape(0)) != links || static_cast<int64_t>(agree.shape(0)) != links)
         throw std::invalid_argument("chance_together: first, second and agree must have one entry a link");
     if (!(share > 0.0 && share < 1.0)) throw std::invalid_argument("chance_together: the share must lie inside (0, 1)");
     if (n > INT32_MAX) throw std::invalid_argument("chance_together: too many objects");
     for (int64_t i = 0; i < n; ++i)
-        if (!std::isfinite(says(i))) throw std::invalid_argument("chance_together: the evidence must be finite");
+        if (!std::isfinite(log_odds(i))) throw std::invalid_argument("chance_together: the evidence must be finite");
     for (int64_t l = 0; l < links; ++l)
         if (!(first(l) >= 0 && first(l) < n && second(l) >= 0 && second(l) < n && agree(l) >= 0.0 && agree(l) <= 1.0))
             throw std::invalid_argument("chance_together: a link must join two objects at a chance in [0, 1]");
@@ -245,9 +249,140 @@ nb::object chance_together(Vec says, double share, Index first, Index second, Ve
     {
         nb::gil_scoped_release release;
         rigel::ThreadPool pool(threads_for(n_threads, n));
-        chance = places::chance_together(says.data(), n, share, first.data(), second.data(), agree.data(), links, pool);
+        chance = places::chance_together(log_odds.data(), n, share, first.data(), second.data(), agree.data(), links,
+                                         pool);
     }
     return rigel::vec_to_ndarray(std::move(chance));
+}
+
+// The log of a product of ratios Γ(x + k)/Γ(x), by Stirling's series, which leaves out less than 1e-9 from x = 8 on. A
+// smaller x is taken eight steps up. Written in k/x, so that it is as exact where x is huge.
+struct Rising {
+    double sum = 0.0, above = 1.0, below = 1.0;
+    void add(double x, double k) {
+        if (x < 8.0) {
+            for (int i = 0; i < 8; ++i) {
+                above *= x + k + i;
+                below *= x + i;
+            }
+            x += 8.0;
+        }
+        const auto rest = [](double v) { return (1.0 / 12.0 - (1.0 / 360.0 - 1.0 / (1260.0 * v * v)) / (v * v)) / v; };
+        sum += k * std::log(x) + (x + k - 0.5) * std::log1p(k / x) - k + rest(x + k) - rest(x);
+    }
+    double log() const { return above == below ? sum : sum - std::log(above / below); }
+};
+
+nb::object split_log_likelihood(Vec first, Vec second, Vec log_ratio, double size, rigel::Array1<int64_t> of,
+                                size_t n_sets) {
+    const size_t n = first.shape(0);
+    if (second.shape(0) != n || log_ratio.shape(0) != n || of.shape(0) != n)
+        throw std::invalid_argument("split_log_likelihood: each pair has two counts, an expected log ratio and a set");
+    if (!(size > 0.0 && std::isfinite(size))) throw std::invalid_argument("split_log_likelihood: size must be positive");
+    for (size_t i = 0; i < n; ++i)
+        if (of(i) < 0 || static_cast<size_t>(of(i)) >= n_sets)
+            throw std::invalid_argument("split_log_likelihood: a pair's set lies past the last");
+    places::Array sum(new double[n_sets]());
+    {
+        nb::gil_scoped_release release;
+        // past the root of what a double holds a ratio is taken for that, so that its odds times the size are a number
+        const double most = 0.5 * std::log(std::numeric_limits<double>::max());
+        for (size_t i = 0; i < n; ++i) {
+            const double odds = std::exp(std::clamp(log_ratio(i), -most, most));
+            Rising parts, whole;
+            parts.add(size * (odds / (1.0 + odds)), first(i));
+            parts.add(size / (1.0 + odds), second(i));
+            whole.add(size, first(i) + second(i));
+            sum[of(i)] += parts.log() - whole.log();
+        }
+    }
+    return owned(std::move(sum), {n_sets});
+}
+
+// Sets of which each is as it was `read`, or `alike` where that was an error, or of some `other` kind: the likelihoods of
+// the three, over the largest of them.
+struct ThreeKinds {
+    std::vector<double> read, alike, other;
+    double most = 0.0;  // the logs of the largest, summed
+
+    ThreeKinds(const Vec& log_read, const Vec& log_alike, const Vec& log_other) {
+        for (size_t i = 0; i < log_read.shape(0); ++i) {
+            const double top = std::max({log_read(i), log_alike(i), log_other(i)});
+            add(std::exp(log_read(i) - top), std::exp(log_alike(i) - top), std::exp(log_other(i) - top));
+            most += top;
+        }
+        while (read.size() % rigel::LANES != 0) add(1.0, 1.0, 1.0);  // a set that shows nothing
+    }
+
+    // The log likelihood where a share `wrong` of the readings are errors and a share of the sets, the likeliest, is of the
+    // other kind. The sum is concave in that share, so its slope falls, and Newton's steps are kept between the shares that
+    // are known to be too low and too high. `share` is where they start and where they end.
+    double log_likelihood(double wrong, double& share) const {
+        for (double low = -1.0, high = 2.0;;) {
+            const auto [slope, bend] = slope_at(wrong, share);
+            if (bend == 0.0) break;  // sets that show nothing leave the sum flat
+            const double step = slope / bend;
+            if (step * step * bend < 1e-10) break;  // near its peak the sum is a parabola, and half of this is left
+            (slope > 0.0 ? low : high) = share;
+            const double next = std::clamp(share + step, 0.0, 1.0);
+            share = low < next && next < high ? next : 0.5 * (std::max(low, 0.0) + std::min(high, 1.0));
+            if (!(low < share && share < high)) break;  // two neighbouring doubles, or an end of the range
+        }
+        double sum = most, product = 1.0;
+        for (size_t i = 0; i < read.size(); ++i) {
+            const double v = read[i] + wrong * (alike[i] - read[i]);
+            // at the likeliest share no factor is so small that it could underflow the product
+            if ((product *= v + share * (other[i] - v)) < 1e-150) sum += std::log(product), product = 1.0;
+        }
+        return sum + std::log(product);
+    }
+
+  private:
+    void add(double r, double a, double o) { read.push_back(r), alike.push_back(a), other.push_back(o); }
+
+    // The slope of that log likelihood in the share of the other kind, and what it falls by.
+    std::pair<double, double> slope_at(double wrong, double share) const {
+        rigel::Lanes<> slope{}, bend{};
+        for (size_t i = 0; i < read.size(); i += rigel::LANES) {
+            const auto r = rigel::load(&read[i]), v = r + wrong * (rigel::load(&alike[i]) - r);
+            const auto more = rigel::load(&other[i]) - v, part = more / (v + share * more);
+            slope += part, bend += part * part;
+        }
+        return {slope[0] + slope[1], bend[0] + bend[1]};
+    }
+};
+
+nb::tuple mixed_log_likelihood(Vec read, Vec alike, Vec other, Vec node, Vec weight, double depth) {
+    const size_t k = node.shape(0);
+    if (alike.shape(0) != read.shape(0) || other.shape(0) != read.shape(0))
+        throw std::invalid_argument("mixed_log_likelihood: each set has three likelihoods");
+    if (k < 4 || weight.shape(0) != k) throw std::invalid_argument("mixed_log_likelihood: four nodes or more, each with a weight");
+    double whole = 0.0, right = 0.0;
+    {
+        nb::gil_scoped_release release;
+        const ThreeKinds sets(read, alike, other);
+        std::vector<double> logs(k);
+        double low = 0.0, high = 1.0, share = 1.0 / static_cast<double>(sets.read.size() + 1);
+        const auto wrong = [&](size_t j) { return low + (high - low) * node(j); };
+        for (;;) {
+            for (size_t j = 0; j < k; ++j) logs[j] = sets.log_likelihood(wrong(j), share) + std::log(2.0 * (1.0 - wrong(j)));
+            const double top = *std::max_element(logs.begin(), logs.end());
+            size_t first = 0, last = k - 1;
+            while (logs[first] < top - depth) ++first;
+            while (logs[last] < top - depth) --last;
+            if (first <= 1 && last + 2 >= k) {
+                for (size_t j = 0; j < k; ++j) {
+                    const double held = weight(j) * std::exp(logs[j] - top);
+                    whole += held, right += held * (1.0 - wrong(j));
+                }
+                right /= whole, whole = top + std::log(whole * (high - low));
+                break;
+            }
+            const double from = first > 1 ? wrong(first - 1) : low, to = last + 2 < k ? wrong(last + 1) : high;
+            low = from, high = to;
+        }
+    }
+    return nb::make_tuple(whole, right);
 }
 
 }  // namespace
@@ -274,36 +409,51 @@ void bind_capture_places(nb::module_& m) {
              nb::arg("places"), nb::arg("count"), nb::arg("mean"), nb::arg("error"), nb::arg("weight"), nb::arg("scatter"),
              nb::arg("elsewhere"))
         .def("known_count", &PlaceEvidence::known_count,
-             "The gDNA fragments the solve knows to hold each object's target bases: its own, and those around it.")
-        .def("loglik", &PlaceEvidence::loglik, nb::arg("theta"), nb::arg("booked") = false,
+             "The gDNA fragments that are known to hold each object's target bases: its own, and those around it.")
+        .def("loglik", &PlaceEvidence::loglik, nb::arg("theta"), nb::arg("in_full") = 0.0,
              "(value, gradient) of how well the surroundings predict every object's count, at theta = (log X, V, the "
-             "shared part of V, q, log pi, the bait as a share of the longest fragment). booked: take each count in full, "
-             "whatever its error.")
-        .def("value", &PlaceEvidence::value, nb::arg("theta"), nb::arg("booked") = false, "The value of loglik alone.")
+             "shared part of V, q, log pi, the bait as a share of the longest fragment). in_full: how far, from 0 to 1, "
+             "each count is taken in full, as the solve assigned it, whatever its error.")
+        .def("value", &PlaceEvidence::value, nb::arg("theta"), nb::arg("in_full") = 0.0, "The value of loglik alone.")
         .def("posterior", &PlaceEvidence::posterior, nb::arg("theta"),
              "(chance, shape, rate), two rows an array: of each object being captured as what surrounds it is, and by "
              "itself, with the Gamma of its efficiency.")
-        .def("booked_chance", &PlaceEvidence::booked_chance, nb::arg("theta"),
+        .def("assigned_chance", &PlaceEvidence::assigned_chance, nb::arg("theta"),
              "The chances of posterior with each count taken in full, whatever its error.")
         .def("own_evidence", &PlaceEvidence::own_evidence, nb::arg("theta"), nb::arg("total"), nb::arg("other"),
              nb::arg("kappa"), nb::arg("sigma"), nb::arg("share"),
-             "(says, by_strands, gdna, error): what each object's own fragments say for its capture at theta, in nats, its "
-             "booked count or its strands where they say more, and its strands by themselves; the gDNA that its strands leave it "
-             "if it is captured, and the standard error of its log. total: its unspliced fragments; other: those on the column "
-             "its RNA reaches only by the strand error, whose mean is kappa and whose standard deviation from place to place is "
-             "sigma, or on the lesser column where kappa < 0, for RNA of both strands; share: how many of the other objects "
-             "hold RNA of the other strand, which the annotation does not know. 0 where no gDNA is expected or no target base "
-             "can be held.")
+             "(log_odds, by_strands, gdna, error): the evidence of each object's own fragments for its capture at theta, "
+             "in nats (how much likelier they are if it is captured than if it is not), that of its assigned count or of "
+             "its strands, whichever supports capture more, and that of its strands by themselves; the gDNA that its "
+             "strands leave it if it is captured, and the standard error of its log. total: its unspliced fragments; "
+             "other: those on the column its RNA reaches only by the strand error, whose mean is kappa and whose "
+             "standard deviation from place to place is sigma, or on the lesser column where kappa < 0, for RNA of both "
+             "strands; share: how many of the other objects hold unannotated RNA of the other strand. 0 where no gDNA is "
+             "expected or no target base can be held.")
         .def("posterior_by_strands", &PlaceEvidence::posterior_by_strands, nb::arg("theta"), nb::arg("total"),
              nb::arg("other"), nb::arg("kappa"), nb::arg("sigma"), nb::arg("share"),
-             "(chance, shape, rate) as posterior gives them, of an object that is captured, by its strands in place of the "
-             "count it is booked with. The arguments are those of own_evidence.");
-    m.def("likeliest_share", &likeliest_share, nb::arg("says"), nb::arg("weight"), nb::arg("n_threads") = 1,
-          "The likeliest share of a set of objects that follow the second of two laws, which makes each likelier than the "
-          "first does by says (nats). Each counts as far as its weight, with one object sure to follow either law besides.");
-    m.def("chance_together", &chance_together, nb::arg("says"), nb::arg("share"), nb::arg("first"), nb::arg("second"),
+             "(chance, shape, rate) as posterior gives them, of an object that is captured, by its strands in place of "
+             "the count assigned to it. The arguments are those of own_evidence.");
+    m.def("likeliest_share", &likeliest_share, nb::arg("log_odds"), nb::arg("weight"), nb::arg("n_threads") = 1,
+          "The likeliest share of a set of objects that follow the second of two laws, under which each is likelier than "
+          "under the first by log_odds (nats). Each counts as far as its weight, with one object certain to follow each "
+          "law besides.");
+    m.def("chance_together", &chance_together, nb::arg("log_odds"), nb::arg("share"), nb::arg("first"), nb::arg("second"),
           nb::arg("agree"), nb::arg("n_threads") = 1,
-          "The chance that each object is captured, given what every one says for itself (nats) and the links between "
-          "them: two linked objects are captured alike with the chance agree, 1 being for sure, else each at the share by "
-          "itself. Exact on the forest of the links that close no loop, taken in the order given.");
+          "The chance that each object is captured, inferred jointly from the evidence of every one's own fragments "
+          "(log_odds, in nats) and the links between them: two linked objects are captured alike with the chance agree, "
+          "1 being certainty, else each at the share by itself. Exact on the forest of the links that close no loop, "
+          "taken in the order given.");
+    m.def("split_log_likelihood", &split_log_likelihood, nb::arg("first"), nb::arg("second"), nb::arg("log_ratio"),
+          nb::arg("size"), nb::arg("of"), nb::arg("n_sets"),
+          "The log likelihood of how the fragments of many pairs of places split into first and second, summed over the "
+          "pairs of each set, which `of` names: beta-binomial, the two shapes size together and log_ratio the log of their "
+          "ratio. Without the binomial coefficients, which do not depend on it.");
+    m.def("mixed_log_likelihood", &mixed_log_likelihood, nb::arg("read"), nb::arg("alike"), nb::arg("other"),
+          nb::arg("node"), nb::arg("weight"), nb::arg("depth"),
+          "(log likelihood, mean) of sets that are each as `read`, or `alike` where that was an error, or of "
+          "some `other` kind, given the log likelihoods of the three. The share m of the errors is integrated out with the "
+          "density 2(1 - m), and the share of the other kind is the likeliest at every m. The mean is that of 1 - m. "
+          "`node` and `weight` are a rule on [0, 1], laid over the part of the range where the integrand is within `depth` "
+          "nats of its largest value.");
 }

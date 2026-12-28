@@ -109,7 +109,7 @@ def write_quant_outputs(
         summary = _summary(result, index, command, tables, fl_summary)
         _log_unannotated(
             summary["unannotated"],
-            captured=summary["calibration"]["gdna_capture_weight"] > 0.0
+            captured=summary["calibration"]["gdna_capture_weight"] > 0.5
             and not summary["strand_model"]["strand_live"],
         )
         summary["config_sha256"] = digest
@@ -228,7 +228,7 @@ def _write_calibration_track(
 
 def _summary(result, index, command: dict, tables: dict, fl_summary: dict) -> dict:
     """``summary.json``: the run's command and configuration, then what the scan saw, the strand and calibration
-    answers, the length laws and the quantification's pools."""
+    results, the length laws and the quantification's pools."""
     from . import __version__
 
     stats = result.stats
@@ -244,8 +244,10 @@ def _summary(result, index, command: dict, tables: dict, fl_summary: dict) -> di
         "read_pairs": _read_pair_summary(stats),
         "fragment_stats": _fragment_summary(stats),
         "strand_model": _strand_model_summary(result.strand_models),
-        "calibration": _calibration_summary(result.calibration, result.junction_cap),
-        "unstranded_capture_warning": bool(result.calibration.unstranded_capture),
+        "calibration": _calibration_summary(
+            result.calibration, result.junction_cap, result.capture_response
+        ),
+        "unstranded_capture_warning": bool(result.capture_response.unstranded),
         "iteration_limit_loci": result.estimator.iteration_limit_loci,
         "unannotated": unannotated_summary(result.calibration_track, tables["gene_quant"]["count"]),
         "gdna_em_effective_length": _series_summary(tables["loci"], "gdna_em_effective_length"),
@@ -259,21 +261,21 @@ def _summary(result, index, command: dict, tables: dict, fl_summary: dict) -> di
 
 def unannotated_summary(track, gene_count) -> dict:
     """The regions with no annotated gene that hold more fragments than the gDNA background explains: how many, their
-    ``excess_fragments`` over it, and the ``loudest`` by that excess, each with its place and all its ``fragments``.
+    ``excess_fragments`` over it, and the ``largest`` by that excess, each with its place and all its ``fragments``.
 
     A fragment there has no transcript to belong to. If it is RNA of a gene the annotation lacks, it is counted as gDNA,
-    and it misleads what calibration learns of gDNA. ``exceeds_loudest_gene`` says that the excess of all these places,
+    and it biases calibration's estimate of gDNA. ``exceeds_every_gene`` states whether the excess of all these regions,
     over which one missing gene may be spread, is more than any annotated gene holds (``gene_count``)."""
     import numpy as np
 
     found = track[track["unannotated_excess"] > 0.0]
-    loudest = found.nlargest(CONSTANTS.qc.report_examples, "unannotated_excess")
+    largest = found.nlargest(CONSTANTS.qc.report_examples, "unannotated_excess")
     excess = float(found["unannotated_excess"].sum())
     return {
         "regions": len(found),
         "excess_fragments": round(excess, SUMMARY_DECIMALS),
-        "exceeds_loudest_gene": bool(excess > np.max(np.asarray(gene_count), initial=0.0)),
-        "loudest": [
+        "exceeds_every_gene": bool(excess > np.max(np.asarray(gene_count), initial=0.0)),
+        "largest": [
             {
                 "ref": str(x.ref),
                 "start": int(x.start),
@@ -281,37 +283,40 @@ def unannotated_summary(track, gene_count) -> dict:
                 "fragments": round(float(x.count_gdna + x.count_rna), SUMMARY_DECIMALS),
                 "excess_fragments": round(float(x.unannotated_excess), SUMMARY_DECIMALS),
             }
-            for x in loudest.itertuples()
+            for x in largest.itertuples()
         ],
     }
 
 
 def _log_unannotated(found: dict, *, captured: bool = False) -> None:
-    """Name the loudest places with no annotated gene, as a warning where together they outnumber the loudest gene. In a
-    ``captured`` library without strands nothing tells such RNA from the gDNA that probes pulled down between the genes, so
-    the places are named and nothing is warned of."""
+    """Name the regions without an annotated gene whose excess is largest, as a warning where all such regions together
+    hold more excess fragments than the gene with the most fragments holds. In a library without strands that is likelier
+    ``captured`` than not nothing distinguishes such RNA from the gDNA that probes pulled down between the genes, so the
+    regions are named without a warning."""
     if not found["regions"]:
         return
     places = "; ".join(
         f"{x['ref']}:{x['start'] + 1:,}-{x['end']:,} ({x['excess_fragments']:,.0f})"
-        for x in found["loudest"]
+        for x in found["largest"]
     )
-    more = found["regions"] - len(found["loudest"])
+    more = found["regions"] - len(found["largest"])
     places += f" and {more:,} more" if more else ""
-    said = (
-        f"{found['excess_fragments']:,.0f} fragments lie where no gene is annotated and the gDNA background does not "
-        f"explain them: {places}"
+    message = (
+        f"Regions without an annotated gene hold {found['excess_fragments']:,.0f} fragments more than the gDNA "
+        f"background explains: {places}"
     )
     if captured:
-        logging.info("%s. In a captured library that may be gDNA that the probes pulled down", said)
-    elif found["exceeds_loudest_gene"]:
+        logging.info(
+            "%s. In a captured library that may be gDNA that the probes pulled down", message
+        )
+    elif found["exceeds_every_gene"]:
         logging.warning(
             "%s. That is more than any annotated gene holds. If it is RNA of genes the annotation lacks, it is counted "
-            "here as gDNA and misleads the calibration: add the genes to the annotation and rebuild the index.",
-            said,
+            "here as gDNA and biases the calibration: add the genes to the annotation and rebuild the index.",
+            message,
         )
     else:
-        logging.info("%s", said)
+        logging.info("%s", message)
 
 
 def observable_genome_summary(index) -> dict:
@@ -502,17 +507,16 @@ def _significant(x: float, digits: int) -> float:
 def strand_fit_summary(strand_models) -> dict:
     """``summary.json``'s view of the junction fit behind κ.
 
-    κ, the spliced reads' sense fraction, pooled over every junction and over the junctions the three-class fit
-    credits to genuine RNA; each class's share of the junctions and of their fragments (shallow splice artifacts
-    are most of the junctions and few of the fragments); whether the strand channel is live, the protocol decision
-    calibration's strand channel reads, made here by the same two functions on the same 2×2; the overdispersion of
-    the solve's strand term, 0 by policy for gDNA and RNA alike, so that term is binomial; and the scatter of a genuine
-    junction's own sense fraction about κ, which the capture reader takes. A weakly stranded library has one rate for
-    every junction and no class shares, and its scatter is that of all junctions, artifacts among them. One whose
-    junctions hold a single read each has no scatter to report either. Where the channel is dead there is none of these,
-    and the genuine κ is ½, what calibration and the EM read, whatever the pooled counts lean to."""
+    κ, the spliced reads' sense fraction, pooled over every junction and as every reader takes it (``genuine``): over the
+    junctions the three-class fit credits to genuine RNA, and as near ½ as the reads leave open that the library keeps no
+    strands. Each class's share of the junctions and of their fragments (shallow splice artifacts are most of the
+    junctions and few of the fragments), where the classes are distinguished. Whether the strands are informative
+    (``strand_live``, :attr:`.StrandBalance.live`). The solve's strand term is beta-binomial, and its overdispersion is
+    how far one place's split may differ from the law's, as a standard deviation: what is unknown of κ and the scatter of
+    a junction's own sense fraction about it together, of which ``strand_scatter`` is the second, ``None`` where no
+    junction holds two reads. A weakly stranded library has one rate for every junction and no class shares, and its
+    scatter is that of all junctions, artifacts among them."""
     from .calibration.strand_balance import fit_strand_balance
-    from .junction_fit import fit_junction_strand
 
     table = strand_models.sj_table
     n_sense, depth = float(table.n_sense.sum()), float(table.depth.sum())
@@ -527,41 +531,50 @@ def strand_fit_summary(strand_models) -> dict:
         )
 
     balance = fit_strand_balance(strand_models)
-    live = balance.live
-    if live:
-        fit = strand_models.exonic_spliced.junction_fit
-        if fit is None:
-            fit = fit_junction_strand(table.n_sense, table.depth)
-        genuine = round(fit.kappa, SUMMARY_DECIMALS)
-        by_junction, by_fragment = shares(fit.by_junction), shares(fit.by_fragment)
-        scatter = fit.scatter
-    else:
-        genuine = round(balance.rna_sense_frac, SUMMARY_DECIMALS)
-        by_junction = by_fragment = scatter = None
+    fit = strand_models.exonic_spliced.junction_fit
     return {
-        "kappa": {"pooled": pooled, "genuine": genuine},
-        "junction_classes": {"by_junction": by_junction, "by_fragment": by_fragment},
-        "strand_live": live,
-        "strand_overdispersion": {"value": 0.0, "model": "binomial"},
-        "strand_scatter": scatter,
+        "kappa": {"pooled": pooled, "genuine": round(fit.kappa, SUMMARY_DECIMALS)},
+        "junction_classes": {
+            "by_junction": shares(fit.by_junction),
+            "by_fragment": shares(fit.by_fragment),
+        },
+        "strand_live": balance.live,
+        "strand_overdispersion": {"value": balance.spread, "model": "beta-binomial"},
+        "strand_scatter": fit.scatter,
     }
 
 
-def _calibration_summary(cal, junction_cap: float) -> dict:
-    """Calibration's library scalars and the junction cap fitted from them, never a per-region dict."""
+def _calibration_summary(cal, junction_cap: float, response) -> dict:
+    """Calibration's library scalars, RNA's response to capture and the junction cap fitted from them, never a per-region
+    dict."""
     return {
         # full precision: a density is a few fragments per Mb, which a fixed count of decimals rounds to 0
         "gdna_density_global": float(cal.gdna_density_global),
         # physical intergenic gDNA bulk density (None when no intergenic opportunity or <0.5 intergenic gDNA
-        # fragments) and calibration's capture field: whether it was read (weight 1; 0 = flat 1 everywhere) and its level
-        # in canonical uncaptured-baseline units (uncaptured background = 1.0, so saturation == physical enrichment)
+        # fragments) and gDNA's capture field: the chance that the library was captured (the weight; 0 = flat 1 everywhere)
+        # and its level over the uncaptured background (the enrichment read, raised to the weight)
         "gdna_bulk_density": (
             None if cal.gdna_bulk_density is None else float(cal.gdna_bulk_density)
         ),
         "gdna_capture_weight": float(cal.gdna_capture_weight),
         "gdna_capture_saturation": float(cal.gdna_capture_saturation),
+        # the chance that the library was captured, to which gDNA's readings are raised, what shows it (the boundaries of
+        # the exons by the chance that they are raised, the RNA at the junctions in nats), and how the RNA was captured
+        "capture_response": {
+            "chance": round(float(response.chance), SUMMARY_DECIMALS),
+            "boundaries_raised": round(float(cal.boundaries_raised), SUMMARY_DECIMALS),
+            "readings_trusted": round(float(cal.readings_trusted), SUMMARY_DECIMALS),
+            "junction_evidence": round(float(response.evidence), SUMMARY_DECIMALS),
+            "alike": round(float(response.alike), SUMMARY_DECIMALS),
+            "followed": round(float(response.followed), SUMMARY_DECIMALS),
+            "error": round(float(response.error), SUMMARY_DECIMALS),
+            "part": round(float(response.part), SUMMARY_DECIMALS),
+            "unevenness": round(float(response.unevenness), SUMMARY_DECIMALS),
+            "drift": round(float(response.drift), SUMMARY_DECIMALS),
+            "junction_pairs": int(response.pairs),
+        },
         # the cap on a junction's capture price in the EM's lengths, in canonical uncaptured-baseline units:
-        # starts at the saturated level and rises as far as RNA's own spliced fragments support
+        # starts at RNA's saturated level and rises as far as RNA's own spliced fragments support
         "junction_capture_cap": float(junction_cap),
         "fraction_rna_sense": round(float(cal.rna_sense_frac), SUMMARY_DECIMALS),
         "n_regions": int(cal.n_regions),
@@ -624,8 +637,9 @@ def fragment_length_report(fl_models):
     ``gdna`` / ``rna``
         the two modelled pools, the empirical views of what scoring and calibration actually use.
     the five ``pool_*`` rows
-        the five pools unaggregated (none is pure). ``gdna`` is the fitted uniform-frame gDNA
-        histogram and ``rna`` the de-tilted ``pool_rna_spliced``; the two ``*_exon`` crossing rows are
+        the five pools unaggregated. ``gdna`` is the de-tilted histogram of ``pool_gdna_intergenic``'s
+        fragments on the strand that holds fewer of them, region by region, and ``rna`` that of
+        ``pool_rna_spliced``; the two ``*_exon`` crossing rows are
         the on-target gDNA, shown on their own so the off-target / on-target comparison is an output.
 
     There are no per-splice-type histograms: the scanner measures those by other rules than ``L``. The splice

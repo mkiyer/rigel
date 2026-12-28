@@ -6,8 +6,8 @@ fragment count only where every region is longer than every fragment, which many
 needs no conversion, since a contained fragment deposits on exactly one region; the crossing term is converted by the
 accumulator's own conserved ``mass / count`` share at that boundary. That share is one number for both components,
 because the accumulator sees them mixed, so on the gDNA count the mixture's share stands in for gDNA's own: a
-compositional bias that a total over both components would conserve and hide, and that an equal-length substrate cannot
-see. Until a per-component share exists, the biased value is the specified value and is asserted exactly. Every mass
+compositional bias that a total over both components would conserve and mask, and that an equal-length substrate cannot
+show. Until a per-component share exists, the biased value is the specified value and is asserted exactly. Every mass
 here is the deposition law enumerated through the specification, so a failure is a defect, not noise.
 """
 
@@ -71,7 +71,7 @@ def _mass_per_crossing(region_len, rho_g, rho_r, pmf_g, pmf_r) -> np.ndarray:
     specification, read off its conserved-mass bank as ``mass / count``. For a point-mass pmf, every start at unit
     weight is the analytic uniform field the masses model, so the fixture is one self-consistent library.
 
-    One share for both components, as ``assemble_priors`` uses: the accumulator cannot tell the populations apart, so
+    One share for both components, as ``assemble_priors`` uses: the accumulator cannot distinguish the populations, so
     the pooled share is ``(rho_g·m_g + rho_r·m_r) / (rho_g·c_g + rho_r·c_r)``, exact where the two components share a
     mean length and an approximation where they do not.
     """
@@ -271,7 +271,9 @@ def test_the_gdna_count_carries_exactly_the_pooled_share_bias(name, gdna_bias):
     ==================  ==========
     tiling              gDNA
     ==================  ==========
-    coarse / medium     exact fine (12 x 100)     −19.9 % ragged (mixed)      −2.6 %
+    coarse / medium     exact
+    fine (12 x 100)     −19.9 %
+    ragged (mixed)      −2.6 %
     ==================  ==========
 
     gDNA is the shorter component here (50 bp against 200), so its own ``q_g`` is the larger and the pooled share drags

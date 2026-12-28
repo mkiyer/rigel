@@ -1,38 +1,60 @@
 """rigel.junction_fit — the genuine junctions' strand rate κ, fitted over the per-junction strand table.
 
-In a stranded library an annotated junction is genuine RNA, whose reads fall on the minority strand at rate κ; a splice
-artifact (gDNA the aligner wrote as spliced), at ½; or reversed, at 1 − κ. The fit maximises that three-class binomial
-mixture over κ and the class shares together, orients genuine vs reversed RNA by fitted junction support, compares the
-oriented mixture against both the unstranded null (½) and the symmetric (unoriented) mixture, and reads κ as the
-``Beta(1, 1)`` posterior mean over the reads the maximum credits to RNA (:func:`fit_junction_strand`,
-:func:`genuine_sense_fraction`). How far one place's rate lies from κ is read off the same table
-(:func:`_strand_scatter`). Every setting of the search is ``rigel.config.CONSTANTS.junction_fit``.
+In a stranded library an annotated junction is genuine RNA, whose reads fall on the minority strand at one rate; a splice
+artifact (gDNA the aligner wrote as spliced), at ½; or reversed, at one less that rate. The fit maximises that three-class
+binomial mixture over the rate and the class shares together, orients genuine vs reversed RNA by fitted junction support,
+and compares the oriented mixture against both the unstranded null (½) and the symmetric (unoriented) mixture
+(:func:`fit_junction_strand`). The rate is the ``Beta(1, 1)`` posterior mean over the reads the maximum credits to RNA.
 
-Read by :attr:`rigel.strand_model.StrandModel.genuine_n_same` and by ``summary.json``'s strand block. Gate:
+Where the classes cannot be told apart one rate holds for every junction, from which each may differ (:func:`_common_rate`).
+
+Whether the library keeps strands at all is as uncertain as those reads leave it. So κ is the mean of the rate's posterior
+over both answers, ½ and that rate, and its error the standard deviation (:func:`strand_rate`). No read leaves κ = ½, a few
+that agree leave it a little off ½ with a wide error, and many determine it. How far one place's rate lies from κ is read
+off the same table (:func:`_correlation`). Every setting of the search is ``rigel.config.CONSTANTS.junction_fit``.
+
+Read by :attr:`rigel.strand_model.StrandModel.junction_fit` and by ``summary.json``'s strand block. Gate:
 ``tests/test_strand_model.py``'s ``TestGenuineKappa`` and ``tests/test_junction_fit.py``.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import numpy as np
+from scipy.special import betaln, expit
 
 from .config import CONSTANTS
 
 
 @dataclass(frozen=True, slots=True)
 class JunctionStrandFit:
-    """The oriented three-class junction fit: the genuine junctions' sense fraction κ, whether the oriented mixture
-    identifies a live strand channel over the unstranded null (½) and symmetric mixture, and each class's share —
+    """The junctions' sense fraction κ with its ``error``, the mean and the standard deviation of its posterior
+    (:func:`strand_rate`); whether one that keeps its strands is the likelier (``live``); and each class's share —
     genuine RNA, splice artifact, reversed — of the junctions and of their fragments (``None`` where the classes are not
-    told apart: no live oriented channel, or one rate for every junction). ``scatter`` is the standard deviation, about
-    κ, of one genuine junction's own sense fraction (:func:`_strand_scatter`), or of any junction's where one rate holds
-    for all, and ``None`` where the channel is dead or no junction is read twice."""
+    distinguished and one rate holds for every junction). ``scatter`` is the standard deviation, about κ, of one genuine
+    junction's own sense fraction (:func:`_scatter`), or of any junction's where one rate holds for all, and ``None`` where
+    no junction is read twice."""
 
     kappa: float
+    error: float
     live: bool
     by_junction: tuple[float, float, float] | None = None
     by_fragment: tuple[float, float, float] | None = None
     scatter: float | None = None
+
+
+def strand_rate(rate: float, reads: float, log_odds: float) -> tuple[float, float]:
+    """κ and its error: the mean and the standard deviation of the sense fraction's posterior over two answers. The library
+    keeps no strand, and the fraction is ½; or it keeps them, and the fraction is Beta with the mean ``rate`` that
+    ``reads`` fragments leave under a flat prior. ``log_odds`` are the odds of the second at even odds beforehand."""
+    kept, off = float(expit(log_odds)), rate - 0.5
+    variance = kept * (rate * (1.0 - rate) / (reads + 3.0) + (1.0 - kept) * off * off)
+    return 0.5 + kept * off, float(np.sqrt(variance))
+
+
+def one_rate(n_sense: float, n_total: float) -> JunctionStrandFit:
+    """The fit of ``n_sense`` sense fragments of ``n_total`` at one rate, whatever their junctions."""
+    rate, log_odds = (n_sense + 1.0) / (n_total + 2.0), _log_bf_split(n_sense, n_total - n_sense)
+    return JunctionStrandFit(*strand_rate(rate, n_total, log_odds), live=log_odds > 0.0)
 
 
 def _binom_ll(k: float, n: float, p: float) -> float:
@@ -46,45 +68,37 @@ def _binom_ll(k: float, n: float, p: float) -> float:
 
 
 def fit_junction_strand(n_sense, n_total) -> JunctionStrandFit:
-    """Fit and orient the three-class junction mixture over the full per-junction table, and decide whether the
-    oriented mixture identifies a live strand channel over both the unstranded null (½) and the unoriented symmetric
-    mixture (``w_0 == w_2``).
+    """Fit and orient the three-class junction mixture over the full per-junction table, and weigh the oriented mixture
+    against both the unstranded null (½) and the unoriented symmetric mixture (``w_0 == w_2``).
 
     When every junction has depth 1, the three-class mixture is unidentifiable (``w_0·κ + w_1·½ + w_2·(1 − κ)`` fixes
     only one scalar rate), so the one-class binomial fit is used directly. Otherwise :func:`genuine_mixture` fits all
-    junctions together, classes 0 and 2 are swapped if fitted reversed junction support exceeds genuine support, and
-    the channel is live only when the oriented fit beats both ``Binomial(n, ½)`` and the symmetric mixture and clears
-    :func:`~rigel.calibration.strand_balance.strand_is_live`.
+    junctions together, and classes 0 and 2 are swapped if fitted reversed junction support exceeds genuine support.
 
-    Near ½ the classes merge. The scatter of genuine junctions that all lean a little then also fits many artifacts
-    beside a few junctions that lean far, and that reading can overstate the lean several times. So where the rate it
-    finds is weakly stranded (:func:`~rigel.strand_model.weakly_stranded`), one rate holds for every junction. Artifacts,
-    if there are any, make the pooled lean smaller, and the solve then reads too little gDNA. A reversed junction that
-    holds a large part of such a library's spliced reads is no longer set aside and can turn the lean over. What takes a
-    junction from that rate is not told apart either, so all of it is the scatter: with artifacts in it the strands count
-    for less than they are worth, and without it a rate that does scatter would pass for exact."""
-    from .calibration.strand_balance import strand_is_live
+    The classes are told apart only where the oriented fit beats both ``Binomial(n, ½)`` and the symmetric mixture, has
+    more genuine junctions than reversed ones, and finds a rate that is not weakly stranded
+    (:func:`~rigel.strand_model.weakly_stranded`). Otherwise one rate holds for every junction (:func:`_common_rate`).
+    Near ½ the classes merge. The scatter of genuine junctions that all have a small excess of one strand then also fits
+    many artifacts beside a few junctions with a large excess, and that reading can overstate the excess several times.
+    Artifacts, if there are any, make the common excess smaller, and the solve then reads too little gDNA. The causes of a
+    junction's deviation from that rate are not distinguished either, so all of it is the scatter: with artifacts in it the
+    strands count for less than they are worth, and without it a rate that does scatter would be taken as exact."""
     from .strand_model import weakly_stranded
 
     s = np.asarray(n_sense, dtype=np.float64)
     n = np.asarray(n_total, dtype=np.float64)
     keep = n > 0
     s, n = s[keep], n[keep]
-    dead = JunctionStrandFit(0.5, False)
-    if n.size == 0:
-        return dead
 
     n_reads = float(n.sum())
     s_tot = float(s.sum())
+    if not np.any(n >= 2.0):
+        return one_rate(s_tot, n_reads)
     flip_init = s_tot > 0.5 * n_reads
     k = n - s if flip_init else s
     kn, cnt = np.unique(np.stack([k, n], axis=1), axis=0, return_counts=True)
     k_u, n_u, c_u = kn[:, 0], kn[:, 1], cnt.astype(np.float64)
     m_tot = float(c_u.sum())
-    pooled = (s_tot + 1.0) / (n_reads + 2.0)
-    at_one_rate = JunctionStrandFit(pooled, True) if strand_is_live(pooled, n_reads) else dead
-    if not np.any(n >= 2.0):
-        return at_one_rate
 
     fit = genuine_mixture(k_u, n_u, c_u)
 
@@ -105,60 +119,88 @@ def fit_junction_strand(n_sense, n_total) -> JunctionStrandFit:
     n_share_params = max(int(np.count_nonzero(shares > CONSTANTS.junction_fit.kkt_slack)) - 1, 0)
     occam = 0.5 * float(np.log(n_reads)) + 0.5 * n_share_params * float(np.log(max(m_tot, 1.0)))
     binom_loglik = _binom_ll(s_tot, n_reads, s_tot / n_reads)
-    if not (
+    rate = _sense_fraction(fit.minority, fit.reads, flip)
+    log_odds = min(
+        _log_bf_split(rate * (m + 2.0) - 1.0, (1.0 - rate) * (m + 2.0) - 1.0)
+        for m in (fit.reads, n_reads)
+    )
+    oriented = (
         (fit.loglik - null_loglik) > occam
         or (binom_loglik - null_loglik) > 0.5 * float(np.log(n_reads))
-    ):
-        return dead
-
-    if m_tot > 1.0:
-        sym_loglik = _symmetric_mixture_loglik(k_u, n_u, c_u)
-        if not (fit.loglik - sym_loglik) > 0.5 * float(np.log(m_tot)):
-            return dead
-        if not _log_bf_split(m_gen, m_rev) > 0.0:
-            return dead
-
-    kappa = _sense_fraction(fit.minority, fit.reads, flip)
-    if not (strand_is_live(kappa, fit.reads) and strand_is_live(kappa, n_reads)):
-        return dead
-    if weakly_stranded(kappa):
-        if at_one_rate.live:
-            rate, all_genuine = min(pooled, 1.0 - pooled), np.array([1.0, 0.0, 0.0])
-            scatter = _strand_scatter(k_u, n_u, c_u, rate, all_genuine)
-            at_one_rate = replace(at_one_rate, scatter=scatter)
-        return at_one_rate
+    ) and (
+        m_tot == 1.0
+        or (
+            (fit.loglik - _symmetric_mixture_loglik(k_u, n_u, c_u)) > 0.5 * float(np.log(m_tot))
+            and _log_bf_split(m_gen, m_rev) > 0.0
+        )
+    )
+    if not (oriented and log_odds > 0.0) or weakly_stranded(rate):
+        return _common_rate(k_u, n_u, c_u, flip_init)
 
     fragments = resp @ (c_u * n_u)
+    kappa, error = strand_rate(rate, fit.reads, log_odds)
     return JunctionStrandFit(
         kappa=kappa,
+        error=error,
         live=True,
         by_junction=tuple(float(x) for x in shares),
         by_fragment=tuple(float(x) for x in fragments / fragments.sum()),
-        scatter=_strand_scatter(k_u, n_u, c_u, fit.kappa, fit.shares),
+        scatter=_scatter(fit.kappa, *_correlation(k_u, n_u, c_u, fit.kappa, fit.shares), m_tot),
     )
 
 
-def _strand_scatter(
-    k: np.ndarray, n: np.ndarray, c: np.ndarray, kappa: float, shares: np.ndarray
-) -> float:
-    """How far the minority rate of one genuine junction lies from the library's κ, as a standard deviation.
+def _common_rate(k: np.ndarray, n: np.ndarray, c: np.ndarray, flip: bool) -> JunctionStrandFit:
+    """The fit of one rate for every junction, from which each differs by its own scatter: ``c`` junctions have ``k`` of
+    ``n`` reads on the minority side, which is the sense side unless ``flip``.
 
-    The rate is Beta with mean κ and intra-class correlation ρ, so a genuine junction's minority reads are
-    beta-binomial, and a reversed one's majority reads are. κ and the class shares are the binomial fit's. ρ is at its
-    maximum likelihood, and stands only where it gains more than the Schwarz price of one number over the junctions.
-    Otherwise every junction has the library's rate and the scatter is 0. The search is κ's: a scan over log ρ, then
-    Brent's method in its best cell. It starts at one part in all the reads, where the scatter would widen no
-    junction's count by more than its own counting does."""
+    Where junctions scatter, the reads of one are no independent draws from the library's rate: ``n`` of them tell as much
+    of it as ``n / (1 + (n − 1)·ρ)`` would that were (ρ the correlation of two of them), at most ``1/ρ`` however deep the
+    junction. The rate is the mean over the reads weighed so, and what they are worth together is what is known of it. So
+    no deep junction sets the rate of a library whose junctions disagree. The rate and ρ are found in turn."""
+    constants = CONSTANTS.junction_fit
+    alone, m = np.array([1.0, 0.0, 0.0]), float(c.sum())
+    rate, worth, correlation = 0.5, n, None
+    for _ in range(constants.newton_steps):
+        was, reads = rate, float(c @ worth)
+        rate = (float(c @ (worth * k / n)) + 1.0) / (reads + 2.0)
+        if correlation is not None and abs(rate - was) <= constants.rate_tolerance:
+            break
+        correlation = _correlation(k, n, c, rate, alone, correlation)
+        shared = _supported(*correlation, m)
+        worth = n / (1.0 + (n - 1.0) * shared)
+    log_odds = _log_bf_split(rate * (reads + 2.0) - 1.0, (1.0 - rate) * (reads + 2.0) - 1.0)
+    kappa, error = strand_rate(1.0 - rate if flip else rate, reads, log_odds)
+    return JunctionStrandFit(
+        kappa, error, live=log_odds > 0.0, scatter=_scatter(rate, *correlation, m)
+    )
+
+
+def _correlation(
+    k: np.ndarray,
+    n: np.ndarray,
+    c: np.ndarray,
+    kappa: float,
+    shares: np.ndarray,
+    last: tuple[float, float] | None = None,
+) -> tuple[float, float]:
+    """How alike the reads of one genuine junction are, ρ, and what it gains over none in log likelihood.
+
+    A junction's rate is Beta with mean κ and intra-class correlation ρ, so a genuine junction's minority reads are
+    beta-binomial, and a reversed one's majority reads are. κ and the class shares are given. ρ is at its maximum
+    likelihood. The search is κ's: a scan over log ρ, or the neighbourhood of the ``last`` one found, then Brent's method
+    in its best cell. It starts at one part in all the reads, where the scatter would widen no junction's count by more
+    than its own counting does."""
     from scipy.optimize import minimize_scalar
-    from scipy.special import betaln
 
     constants = CONSTANTS.junction_fit
-    with np.errstate(divide="ignore"):
-        log_shares = np.log(shares)[:, None]
+    used = np.flatnonzero(shares > 0.0)
+    log_shares, sides = np.log(shares[used])[:, None], {0: (k, n - k), 2: (n - k, k)}
     artifact = n * np.log(0.5)
 
-    def loglik(genuine: np.ndarray, reversed_: np.ndarray) -> float:
-        rows = log_shares + np.stack([genuine, artifact, reversed_])
+    def loglik(genuine_like) -> float:
+        rows = log_shares + np.stack(
+            [artifact if j == 1 else genuine_like(*sides[j]) for j in used.tolist()]
+        )
         top = rows.max(axis=0)
         return float(c @ (top + np.log(np.exp(rows - top).sum(axis=0))))
 
@@ -166,9 +208,12 @@ def _strand_scatter(
         size = np.expm1(-log_rho)
         a, b = kappa * size, (1.0 - kappa) * size
         whole = betaln(a, b)
-        return loglik(betaln(k + a, n - k + b) - whole, betaln(n - k + a, k + b) - whole)
+        return loglik(lambda x, y: betaln(x + a, y + b) - whole)
 
     grid = np.linspace(-float(np.log(c @ n)), 0.0, constants.kappa_scan_points)[:-1]
+    if last is not None:
+        i = int(np.searchsorted(grid, np.log(last[0])))
+        grid = grid[max(i - 2, 0) : i + 2]
     scanned = [scattered(x) for x in grid]
     i = int(np.argmax(scanned))
     found = minimize_scalar(
@@ -177,32 +222,37 @@ def _strand_scatter(
         method="bounded",
         options={"xatol": constants.kappa_tolerance},
     )
-    log_rho = float(found.x) if -found.fun >= scanned[i] else float(grid[i])
-    genuine, _, reversed_ = _class_log_likelihoods(k, n, kappa)
-    if not scattered(log_rho) - loglik(genuine, reversed_) > 0.5 * float(np.log(c.sum())):
-        return 0.0
-    return float(np.sqrt(kappa * (1.0 - kappa) * np.exp(log_rho)))
+    log_rho, best = (
+        (float(found.x), -float(found.fun)) if -found.fun >= scanned[i] else (grid[i], scanned[i])
+    )
+    alike = loglik(lambda x, y: x * np.log(kappa) + y * np.log1p(-kappa))
+    return float(np.exp(log_rho)), best - alike
 
 
-def genuine_sense_fraction(n_sense, n_total) -> float:
-    """The genuine junctions' sense fraction κ: the ``Beta(1, 1)`` posterior mean ``(minority + 1) / (reads + 2)`` over
-    the reads the oriented three-class mixture credits to RNA at its maximum (:func:`fit_junction_strand`), or ½ when
-    no live oriented strand channel is identified. Where every junction is genuine and the library is stranded that is
-    exactly ``(n_same + 1) / (n_obs + 2)``; it is never 0."""
-    return fit_junction_strand(n_sense, n_total).kappa
+def _supported(rho: float, gain: float, junctions: float) -> float:
+    """ρ as the junctions support it: the mean over a library whose junctions scatter so and one whose junctions do not, at
+    the odds of its gain in log likelihood less Schwarz's price of the one number, half the log of the junctions."""
+    return rho * float(expit(gain - 0.5 * np.log(junctions)))
+
+
+def _scatter(rate: float, rho: float, gain: float, junctions: float) -> float:
+    """How far the rate of one junction lies from the library's, as a standard deviation, at the correlation its reads
+    support."""
+    return float(np.sqrt(rate * (1.0 - rate) * _supported(rho, gain, junctions)))
 
 
 def _sense_fraction(minority: float, reads: float, flip: bool) -> float:
-    """κ from the RNA classes' expected minority reads and reads: their ``Beta(1, 1)`` posterior mean, turned back to
+    """The rate from the RNA classes' expected minority reads and reads: their ``Beta(1, 1)`` posterior mean, turned back to
     the sense side when the table was oriented by flipping it."""
     kappa = (minority + 1.0) / (reads + 2.0)
     return 1.0 - kappa if flip else kappa
 
 
 def _log_bf_split(pos: float, neg: float) -> float:
-    """Log Bayes factor of a free Binomial rate under ``Beta(1, 1)`` against ½ on support ``(pos, neg)``."""
-    from scipy.special import betaln
-
+    """Log Bayes factor of a free Binomial rate under ``Beta(1, 1)`` against ½ on support ``(pos, neg)``: the log odds that
+    a library with that many fragments on either strand keeps its strands, at even odds beforehand. For a large total
+    ``N`` it is about ``½·[z² − ln(2N/π)]``, ``z`` how far the split lies from ½ in standard errors. So a sampling
+    fluctuation of an unstranded library is not read as a protocol. 0 on no fragment."""
     total = pos + neg
     if not total > 0.0:
         return 0.0
@@ -329,7 +379,7 @@ def _class_shares(f: np.ndarray, c: np.ndarray) -> tuple[float, np.ndarray]:
     maximum (:func:`_boundary_candidates`); only an interior maximum needs the log-barrier ascent
     (:func:`_interior_maximum`). ``f`` is (3, G), each column scaled by its own constant (which only shifts the
     objective). A candidate on which some junction has no probability scores −∞, so the arithmetic warnings it raises
-    are silenced, never acted on."""
+    are suppressed, never acted on."""
     constants = CONSTANTS.junction_fit
     with np.errstate(divide="ignore", invalid="ignore", over="ignore", under="ignore"):
 

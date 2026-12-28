@@ -1,4 +1,4 @@
-"""Hybrid-capture runtime: probe loading, and the questions the read engine asks of a panel.
+"""Hybrid-capture runtime: probe loading, and the quantities the read engine needs from a panel.
 
 ``CaptureSampler`` holds one probe panel as weighted intervals in two coordinate spaces, ``"transcript"`` keyed by
 transcript row (nascent entities included) and ``"gdna"`` keyed by reference. For a template and a fragment width it
@@ -655,14 +655,14 @@ class CaptureSampler:
         n_free = int(self.admissible_counts(space, [key], np.array([int(seq_len)]), frag_len)[0])
         if n_free <= 0:
             raise ValueError(
-                f"{count} fragments of {frag_len} bp asked of {space} template {key!r}, where every start covers an "
-                "unknown base: its opportunity is 0, so it can be allocated none"
+                f"{count} fragments of {frag_len} bp requested from {space} template {key!r}, where every start covers "
+                "an unknown base: its opportunity is 0, so it can be allocated none"
             )
         if not self.enabled or self.config.binding_per_base <= 0:
             if self.config.off_target_weight <= 0.0:
                 raise ValueError(
-                    f"{count} fragments of {frag_len} bp asked of {space} template {key!r}, whose capture weight is "
-                    "0 at every admissible start: its opportunity is 0, so it can be allocated none"
+                    f"{count} fragments of {frag_len} bp requested from {space} template {key!r}, whose capture weight "
+                    "is 0 at every admissible start: its opportunity is 0, so it can be allocated none"
                 )
             return self._uniform_starts(space, key, eff_len, frag_len, count, rng)
 
@@ -673,7 +673,7 @@ class CaptureSampler:
         total_mass = baseline_mass + extra_mass
         if total_mass <= 0.0:
             raise ValueError(
-                f"{count} fragments of {frag_len} bp asked of {space} template {key!r}, whose capture mass is 0 at "
+                f"{count} fragments of {frag_len} bp requested from {space} template {key!r}, whose capture mass is 0 at "
                 "every admissible start: its opportunity is 0, so it can be allocated none"
             )
         if raw_total <= 0.0:
@@ -717,8 +717,8 @@ class CaptureSampler:
         sub_lo, sub_hi, sub_seg = self._free_segment_slices(space, key, eff_len, frag_len, segment)
         if sub_lo.size == 0:
             raise ValueError(
-                f"{count} fragments of {frag_len} bp asked of {space} template {key!r}, where every start covers an "
-                "unknown base: its opportunity is 0, so it can be allocated none"
+                f"{count} fragments of {frag_len} bp requested from {space} template {key!r}, where every start covers "
+                "an unknown base: its opportunity is 0, so it can be allocated none"
             )
 
         if self.config.off_target_weight > 0.0:
@@ -741,7 +741,7 @@ class CaptureSampler:
         total_mass = baseline_mass + extra_mass
         if not (total_mass > 0.0):
             raise ValueError(
-                f"{count} fragments of {frag_len} bp asked of {space} template {key!r}, whose weighted capture "
+                f"{count} fragments of {frag_len} bp requested from {space} template {key!r}, whose weighted capture "
                 "opportunity is 0 at every admissible start: it can be allocated none"
             )
 
@@ -980,7 +980,7 @@ class CaptureSampler:
 
     def probed_bases(self, space: str, keys: Iterable[int | str]) -> np.ndarray:
         """Per template, how many of its bases lie under a probe part and are known to the reference: the panel's
-        geometry, blind to how strongly each probe binds."""
+        geometry, independent of how strongly each probe binds."""
         keys = list(keys)
         out = np.zeros(len(keys), dtype=np.int64)
         if not self.enabled:
@@ -1019,7 +1019,7 @@ class CaptureSampler:
         frag_len: int,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Start positions and their best single-part weights (strength times overlap), ascending by position, read
-        out of `_run_landscape`. Not cached: `sample_starts` asks for each ``(key, fragment length)`` pair once.
+        out of `_run_landscape`. Not cached: `sample_starts` requests each ``(key, fragment length)`` pair once.
         """
         width = int(frag_len)
         eff_len = int(seq_len) - width + 1

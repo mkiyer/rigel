@@ -482,7 +482,7 @@ class TestPseudogene:
         return sc
 
     def test_parent_only(self, tmp_path):
-        """Only parent gene expressed — pseudogene silent.
+        """Only the parent gene is expressed, the pseudogene is not.
         Budget must be conserved.  The EM may split counts between
         parent and pseudo since most reads don't span the splice
         sj, but the total should match expected."""

@@ -1,10 +1,10 @@
-"""What a slot says of its own composition with no message, and the signature classification its chain slots carry.
+"""A slot's own evidence on its composition, with no message, and the signature classification its chain slots carry.
 
 One test per information source: the structural lock, the strands where the library's protocol preserves them, and
-none. Each reads the solve's ``f_*`` and ``own_evidence``, whether the slot speaks for itself. The last block tests the
-``free_*`` (RNA-crossing) masks ``build_region_statics`` carries onto the chain; that classification is signature-only,
-so counts are irrelevant to it, and it is asserted across every region type and all four boundary types. The strand
-decision itself is ``test_strand_balance.py``'s.
+none. Each reads the solve's ``f_*`` and ``own_evidence``, whether the slot has evidence of its own. The last block
+tests the ``free_*`` (RNA-crossing) masks ``build_region_statics`` carries onto the chain; that classification is
+signature-only, so counts are irrelevant to it, and it is asserted across every region type and all four boundary types.
+The strand decision itself is ``test_strand_balance.py``'s.
 """
 
 from __future__ import annotations
@@ -81,10 +81,10 @@ def _init(kappa=0.9):
 # ── the strands ────────────────────────────────────────────────────────────────────────────────────────────
 
 
-def test_a_single_strand_slot_speaks_through_its_strands_where_they_say_anything():
+def test_a_single_strand_slot_has_its_strands_as_evidence_where_they_are_informative():
     """A single-strand exon solves f_g from its strand split: it holds gDNA and sense RNA, and no antisense, because the
-    − axis is structurally dead. On an unstranded library the same counts say nothing, and the slot has no evidence of
-    its own."""
+    − axis is structurally dead. On an unstranded library the same counts carry no information, and the slot has no
+    evidence of its own."""
     ex = 2  # exon+ region slot
     ni = _init(kappa=0.95)
     assert ni.own_evidence[ex]
@@ -93,7 +93,7 @@ def test_a_single_strand_slot_speaks_through_its_strands_where_they_say_anything
     assert not _init(kappa=0.5).own_evidence[ex]
 
 
-def test_a_slot_with_no_read_has_nothing_to_say():
+def test_a_slot_with_no_read_has_no_evidence_of_its_own():
     """The scenario's boundaries hold no fragment. Their strand sets and the live channel are the exon's, and still they
     have no evidence of their own."""
     chain, *_ = _scenario()
@@ -101,7 +101,7 @@ def test_a_slot_with_no_read_has_nothing_to_say():
     assert empty.any() and not _init(kappa=0.95).own_evidence[empty].any()
 
 
-def test_where_both_strands_admit_rna_the_split_says_nothing_of_the_share():
+def test_where_both_strands_admit_rna_the_split_is_no_evidence_of_the_share():
     """The strand split is one number. At an AMBIG region the RNA's own tilt is free, and any gDNA share fits the split
     with some tilt, so the slot's strands place the tilt alone and are no evidence of its gDNA."""
     ni = _init(kappa=0.9)

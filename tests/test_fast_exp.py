@@ -2,8 +2,8 @@
 reference rather than a second approximation).
 
 Accuracy over the full range and at near-zero, moderate and deep-negative inputs; the edge cases (zero, the cutoff,
-negative infinity, short and empty arrays); agreement between the vector lanes and the scalar tail; and the
-worst-case error in ULP.
+negative infinity, short and empty arrays); the bits of the vector lanes and of the scalar tail, which are those of plain
+arithmetic; and the worst-case error in ULP.
 """
 
 import math
@@ -12,6 +12,21 @@ import numpy as np
 import numpy.testing as npt
 
 from rigel._em_impl.testing import fast_exp
+
+LOG2_E, LN2_HI, LN2_LO = 1.4426950408889634, 6.93147180369123816490e-01, 1.90821492927058500170e-10
+
+
+def plain_exp(x: float) -> float:
+    """`fast_exp` in Python's doubles, which round each operation once: Cody and Waite's reduction to a power of two and a
+    remainder, and Taylor's polynomial of the remainder by Horner's rule."""
+    if x < -708.0:
+        return 0.0
+    n = round(x * LOG2_E)
+    r = x - n * LN2_HI - n * LN2_LO
+    p = 1.0 / math.factorial(11)
+    for k in range(10, -1, -1):
+        p = p * r + 1.0 / math.factorial(k)
+    return math.ldexp(p, n)
 
 
 # ---------------------------------------------------------------------------
@@ -109,29 +124,17 @@ class TestFastExpEdgeCases:
 # ---------------------------------------------------------------------------
 
 
-class TestFastExpNeonScalarConsistency:
-    """Lanes the vector path computes match lanes the scalar tail computes (NEON 2-wide, AVX2 4-wide, AVX-512
-    8-wide)."""
+class TestFastExpBits:
+    """The vector lanes and the scalar tail give the bits of plain arithmetic, on every architecture."""
 
-    def test_paired_vs_tail(self):
-        """Three identical values: on NEON the first two take the vector path and the third the scalar tail,
-        and all three agree exactly."""
-        val = -123.456
-        x = np.array([val, val, val])
-        result = fast_exp(x)
-        # All three should be identical
-        assert result[0] == result[1] == result[2]
-
-    def test_large_array_consistency(self):
-        """Random values at sizes that leave a scalar tail after the vector blocks."""
+    def test_lanes_and_tail_give_the_bits_of_plain_arithmetic(self):
+        """Random values at sizes that leave a scalar tail after the vector blocks and at one that is all tail, and values
+        half way between two powers of two, where the reduction rounds to the even one."""
         rng = np.random.default_rng(99)
-        for size in [3, 5, 7, 11, 101, 1001]:
-            x = rng.uniform(-708.0, 0.0, size=size)
-            result = fast_exp(x)
-            expected = np.array([math.exp(v) for v in x])
-            npt.assert_allclose(
-                result, expected, rtol=1e-14, atol=0, err_msg=f"Mismatch for size={size}"
-            )
+        ties = -(np.arange(20) + 0.5) / LOG2_E
+        for x in [rng.uniform(-708.0, 0.0, size=size) for size in (1, 3, 5, 1001)] + [ties]:
+            for part in (x, x[1:]):  # the last number in a lane once, and once in the tail
+                npt.assert_array_equal(fast_exp(part), [plain_exp(v) for v in part.tolist()])
 
 
 # ---------------------------------------------------------------------------
@@ -144,7 +147,7 @@ class TestFastExpULP:
 
     def test_max_ulp_error(self):
         """The max ULP error over 1M values in [-708, 0] is under 50: the degree-11 Horner truncation (about
-        25 ULP) plus FMA rounding."""
+        25 ULP) plus rounding."""
         rng = np.random.default_rng(42)
         x = rng.uniform(-708.0, 0.0, size=1_000_000)
         result = fast_exp(x)

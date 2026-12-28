@@ -391,7 +391,7 @@ def test_gdna_mass_conservation_regions_plus_boundaries():
     priors = assemble_priors(cal, ra, [_ml(0, [(0, 0, 300)])])
     # The locus covers every region, so it collects every region and every boundary, and the count is their total. Here
     # the count equals the raw sum, 11.0, only because this fixture's q is the identity 1.0; the q ≠ 1 test below and
-    # `test_prior_units.py` tell the two rules apart.
+    # `test_prior_units.py` distinguish the two rules.
     np.testing.assert_allclose(priors.gdna_count, [11.0])
     np.testing.assert_allclose(cal.boundary_mass_per_crossing, 1.0)  # the reason it coincides
     np.testing.assert_allclose(
@@ -450,7 +450,7 @@ def test_the_sj_flux_does_not_enter_the_gdna_count():
     )
     import dataclasses
 
-    loud = dataclasses.replace(
+    after = dataclasses.replace(
         base,
         count_rna_sj=np.array([10_000.0]),
         sj_mass_per_crossing=np.ones(1),
@@ -460,10 +460,12 @@ def test_the_sj_flux_does_not_enter_the_gdna_count():
     )
     ra = _regions([0, 100], [100, 200])
     ml = [_ml(0, [(0, 0, 200)])]
-    quiet_priors = assemble_priors(base, ra, ml)
-    loud_priors = assemble_priors(loud, ra, ml)
-    np.testing.assert_array_equal(quiet_priors.gdna_count, loud_priors.gdna_count)
-    np.testing.assert_allclose(loud_priors.fragment_count - quiet_priors.fragment_count, [10_000.0])
+    priors_before = assemble_priors(base, ra, ml)
+    priors_after = assemble_priors(after, ra, ml)
+    np.testing.assert_array_equal(priors_before.gdna_count, priors_after.gdna_count)
+    np.testing.assert_allclose(
+        priors_after.fragment_count - priors_before.fragment_count, [10_000.0]
+    )
 
 
 # --- the fragment count: what the gDNA count is a share of ---------------------------------------
@@ -546,7 +548,7 @@ def test_an_sj_belongs_to_the_locus_of_the_exon_regions_it_joins():
     )
     ra = _regions([0, 100, 200, 300, 400], [100, 200, 300, 400, 500])
     loci = [_ml(0, [(0, 0, 100)]), _ml(1, [(0, 200, 500)])]
-    quiet = assemble_priors(base, ra, loci).fragment_count
+    before = assemble_priors(base, ra, loci).fragment_count
     inside = dataclasses.replace(
         base,
         count_rna_sj=np.array([12.0]),
@@ -555,14 +557,16 @@ def test_an_sj_belongs_to_the_locus_of_the_exon_regions_it_joins():
         sj_dst_region=np.array([4], dtype=np.int64),
         n_sj=1,
     )
-    np.testing.assert_allclose(assemble_priors(inside, ra, loci).fragment_count - quiet, [0.0, 6.0])
+    np.testing.assert_allclose(
+        assemble_priors(inside, ra, loci).fragment_count - before, [0.0, 6.0]
+    )
     outside = dataclasses.replace(
         inside,
         sj_src_region=np.array([1], dtype=np.int64),
         sj_dst_region=np.array([1], dtype=np.int64),
     )
     np.testing.assert_allclose(
-        assemble_priors(outside, ra, loci).fragment_count - quiet, [0.0, 0.0]
+        assemble_priors(outside, ra, loci).fragment_count - before, [0.0, 0.0]
     )
 
 
@@ -691,14 +695,14 @@ def test_stray_mass_on_a_zero_opportunity_boundary_never_reaches_the_eff_len():
         list(range(0, 700, 100)), list(range(100, 800, 100)), signature=[0] + [BIT_EXON_POS] * 6
     )
     ml = [_ml(0, [(0, 100, 700)])]  # the locus is regions 1-6; region 0 is intergenic and dropped
-    quiet = assemble_priors(_stray_on_a_dead_boundary_cal(0.0), ra, ml).gdna_eff_len[0]
+    before = assemble_priors(_stray_on_a_dead_boundary_cal(0.0), ra, ml).gdna_eff_len[0]
     for stray in (20.0, 5000.0):
-        loud = assemble_priors(_stray_on_a_dead_boundary_cal(stray), ra, ml)
-        np.testing.assert_allclose(loud.gdna_eff_len, [quiet], rtol=1e-12)
+        after = assemble_priors(_stray_on_a_dead_boundary_cal(stray), ra, ml)
+        np.testing.assert_allclose(after.gdna_eff_len, [before], rtol=1e-12)
         # the locus is contracted (region 1 at efficiency 0.2)
-        assert quiet < 6 * 100.0 + 5 * 50.0
+        assert before < 6 * 100.0 + 5 * 50.0
         # and the stray mass is not discarded: the count still counts it.
-        assert loud.gdna_count[0] == pytest.approx(
+        assert after.gdna_count[0] == pytest.approx(
             assemble_priors(_stray_on_a_dead_boundary_cal(0.0), ra, ml).gdna_count[0] + stray
         )
 

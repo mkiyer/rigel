@@ -17,7 +17,7 @@ deposit rule gives an object, so a template's objects share its fl-marginal leng
 place at all); with nothing masked each equals its plain form to the bit.
 
 An object with no opportunity returns 0, and the caller must treat 0 as "no evidence" rather than floor it: a short
-region cannot measure a long component, and a floored division turns no data into a confident wrong answer.
+region cannot measure a long component, and a floored division turns no data into a confident wrong estimate.
 
 Gate: ``tests/calibration/test_effective_length.py``.
 """

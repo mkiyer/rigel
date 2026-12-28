@@ -1,11 +1,16 @@
 """Capture-aware EM effective lengths: a transcript's conserved shares of its objects at their capture efficiencies.
 
 Layer 2 (opportunity). Under hybrid capture only the probe-enriched part of a transcript's footprint is sampled, and
-contracting gDNA alone would concentrate it against RNA, so every transcript's EM length is contracted by
-calibration's own per-object gDNA capture efficiencies, on the objects the deposit rule uses. A transcript's pieces
-are the regions its exons cover (an unspliced entity's single exon is its span); between consecutive pieces is a cut,
-a boundary or a junction. With ``S_p`` its contained share of piece ``p`` and ``M_k`` its conserved share at cut ``k``
-(``effective_length.conserved_cut_shares``), which together total the fl-marginal length exactly,
+contracting gDNA alone would concentrate it against RNA, so every transcript's EM length is contracted by the capture
+efficiencies of the objects the deposit rule uses. gDNA's are calibration's readings, raised to the chance that the
+library was captured. RNA's are gDNA's, as far as the library's own spliced fragments follow them where neighbouring
+junctions belong to exactly the same transcripts (:func:`fit_capture_response`, :func:`captured_as_gdna`,
+:func:`captured_as_rna`).
+
+A transcript's pieces are the regions its exons cover (an unspliced entity's single exon is its span); between
+consecutive pieces is a cut, a boundary or a junction. With ``S_p`` its contained share of piece ``p`` and ``M_k`` its
+conserved share at cut ``k`` (``effective_length.conserved_cut_shares``), which together total the fl-marginal length
+exactly,
 
     eff_t = fl_t · (Σ_pieces S_p c_p + Σ_cuts M_k c_k) / (Σ_pieces S_p + Σ_cuts M_k).
 
@@ -23,18 +28,20 @@ Gate: ``tests/calibration/test_capture_eff_length.py``.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
-from functools import cached_property
-from typing import TYPE_CHECKING, NamedTuple
+from functools import cached_property, lru_cache, partial
+from typing import TYPE_CHECKING, Callable, NamedTuple
 
 import numpy as np
 import pandas as pd
-from scipy.special import xlogy
+from scipy.special import expit, log_expit, logit, logsumexp, xlogy
 
 from ..config import CONSTANTS
-from ..native import cut_transcripts
+from ..native import cut_transcripts, likeliest_share, mixed_log_likelihood, split_log_likelihood
 from ..types import Strand
 from .effective_length import conserved_cut_shares, contained_eff_length
+from .numeric import integrate_near, likelihood_range, unit_leggauss
 from .region_arrays import overlapping_region_runs, region_right_boundary
 from .signature import RegionType, coarse_type_array
 
@@ -46,8 +53,13 @@ if TYPE_CHECKING:
     from .splice_graph import SpliceJunctionGeometry
 
 __all__ = [
+    "CaptureResponse",
+    "GdnaPlaceWeights",
     "TranscriptFrame",
     "TranscriptObjects",
+    "captured_as_gdna",
+    "captured_as_rna",
+    "fit_capture_response",
     "fit_junction_cap",
     "observable_fl_eff_lengths",
     "place_efficiencies",
@@ -512,6 +524,567 @@ def _junction_parts(
     return summed, np.maximum.reduce(touched)
 
 
+@dataclass(frozen=True, slots=True)
+class CaptureResponse:
+    """What the library's own spliced RNA shows of capture, at neighbouring junctions with the same transcripts
+    (:func:`fit_capture_response`)."""
+
+    #: The chance that the library was captured. Every efficiency, gDNA's and RNA's, is raised to this power.
+    chance: float
+    #: The part of the sets of transcripts whose RNA was captured as gDNA was. For the rest it was in part.
+    alike: float = 1.0
+    #: Where RNA was captured as gDNA was: how much it follows of the differences among captured places, in ``[0, 1]``,
+    #: and the standard deviation of what is known of that.
+    followed: float = 1.0
+    error: float = 0.0
+    #: Where it was in part: the share of the log of every efficiency that RNA has, in ``[0, 1]``.
+    part: float = 1.0
+    #: What the RNA shows for capture, in nats.
+    evidence: float = 0.0
+    #: The standard deviation, in logs, by which two such junctions differ beyond counting, capture and drift.
+    unevenness: float = 0.0
+    #: How much coverage rises along a transcript towards its 3' end, in logs per kilobase.
+    drift: float = 0.0
+    #: The pairs of junctions it was read on.
+    pairs: int = 0
+    #: For the part that its strands do not show, the library is likelier captured than not. The split between gDNA and RNA
+    #: on captured exons can then be far off in either direction, and a run warns of it.
+    unstranded: bool = False
+
+
+def fit_capture_response(
+    calibration: "CalibrationResult",
+    index: "TranscriptIndex",
+    region_arrays: "RegionArrays",
+    rna_pmf: np.ndarray,
+    n_threads: int = 1,
+    *,
+    junctions: SpliceJunctionGeometry | None = None,
+) -> CaptureResponse:
+    """Whether the library was captured, and how its RNA was if it was.
+
+    A probe raises RNA and gDNA alike, so readings that RNA does not follow are no capture: they are RNA mistaken for
+    gDNA, or gDNA that is uneven for another reason.
+
+    RNA can be compared with RNA only where the same transcripts lie. Two junctions that exactly the same annotated
+    transcripts use hold the same molecules. Whatever the isoforms' amounts are, their spliced counts differ by what the
+    length law gives each, by counting, by the unevenness of any library, by where on the transcripts they lie, and by
+    capture. RNA that breaks and is selected by one end thins out from it exponentially, so coverage drifts along every
+    transcript by one slope in its log. Only neighbours along the transcript are compared, each junction once, and the
+    drift between them is allowed for. With ``k`` a junction's conserved spliced mass, ``a`` its conserved share under
+    RNA's length law, ``x`` its place on its transcripts towards their 3' ends and ``r`` its price in RNA's efficiencies,
+    the first junction of a pair holds of the pair's fragments::
+
+        k₁ | k₁ + k₂  ~  BetaBinomial( p, τ ),      logit p = log(a₁/a₂) + g·(x₁ − x₂) + log(r₁/r₂)
+
+    ``τ`` is the library's unevenness and ``g`` its drift, unknown and the same for all pairs. With ``c`` the junction's
+    price by gDNA's readings (:func:`cut_efficiencies` at the saturated level) and ``S`` that level, the RNA is one of
+    three:
+
+    * left alone, ``r = 1``;
+    * captured as gDNA was, ``r = c`` but for the readings' errors, which make captured places differ that do not: ``r``
+      is ``c`` pulled towards ``S`` (:func:`_pulled`). The least that this expects is that a captured place differs from an
+      uncaptured one, and pairs that lie at one level are uninformative;
+    * captured in part, ``r = c^β`` for a ``β`` from 0 to 1, as where RNA that met no probe was mixed in.
+
+    The two latter are held against the first (:func:`_weighing`), as likely as each other.
+
+    The pairs of one set of transcripts are weighed together, and no set decides for the library. In a share of the sets
+    the difference that was read is an error, as where a captured exon holds no gDNA fragment by chance, and there RNA is
+    alike on both sides. In another share, under every hypothesis, the RNA is of another kind, as where the annotation
+    does not describe it: its unevenness is its own, or it differs by as much as the readings do, but as often against
+    them as with them. Both shares are the library's own. So one set is evidence at a few to one, whatever it
+    holds, and capture is seen where RNA follows the readings at many sets.
+
+    RNA from which a reading was made follows it whether or not the library was captured. So its evidence for capture
+    counts as far as the readings are measurements (``calibration.readings_trusted``), and its evidence against capture
+    counts in full.
+
+    The other evidence is that of the boundaries of the exons (``calibration.boundaries_raised``). A captured library
+    raises both of their kinds. In one that was not captured RNA that the annotation lacks, on either strand, may raise
+    them, and how often is not known, so as often as not: both together are evidence for capture at four to one and no
+    more, and boundaries that are not raised are evidence against it. The two are added up to the chance that the library
+    was captured. RNA was captured as gDNA was at the part of the sets whose pairs follow the readings, as far as that
+    explains them better than having been left alone, and in part for the rest. That part is known better than either how
+    often a reading is an error or how far RNA follows the others. Nothing is decided: the chances and the shares go on as
+    they are.
+    """
+    from .splice_graph import build_sj_geometry_arrays
+
+    if calibration.gdna_capture_weight == 0.0:
+        return CaptureResponse(chance=0.0)
+    geo = build_sj_geometry_arrays(index) if junctions is None else junctions
+    src, dst, strand_of = (
+        np.asarray(x, dtype=np.int64) for x in (geo.src_region, geo.dst_region, geo.strand)
+    )
+    share, priced, name, place = _annotated_junctions(
+        calibration, index, region_arrays, rna_pmf, (src, dst, strand_of), n_threads
+    )
+    # sorted by the transcripts that use them and then along the genome, neighbours are neighbours in this order, and of
+    # two with the same transcripts the second lies wholly beyond the first
+    order = np.lexsort((dst, src, name))
+    a, b = order[:-1], order[1:]
+    # each is compared once, the first of a set with the second and the third with the fourth: two pairs that share a
+    # junction share its unevenness too, and are not independent
+    first = np.flatnonzero(np.r_[True, name[a] != name[b]])
+    within = np.arange(order.size) - np.repeat(first, np.diff(np.r_[first, order.size]))
+    mass = np.asarray(calibration.sj_conserved_mass, dtype=np.float64)
+    same = (name[a] == name[b]) & (within[:-1] % 2 == 0)
+    same &= (share[a] > 0.0) & (share[b] > 0.0) & (mass[a] + mass[b] > 0.0)
+    a, b = a[same], b[same]
+    level = float(np.log(calibration.gdna_capture_saturation))
+    price = np.log(priced[a] / share[a]), np.log(priced[b] / share[b])
+    apart = price[0] - price[1]
+    least = _pulled(price[0], level, 0.0) - _pulled(price[1], level, 0.0)
+    weigh = _weighing(
+        mass[a],
+        mass[b],
+        np.log(share[a] / share[b]),
+        np.where(strand_of[a] == int(Strand.POS), 1.0, -1.0) * (place[a] - place[b]) / 1000.0,
+        np.unique(name[a], return_inverse=True)[1],
+        n_threads,
+    )
+    # that captured places differ by no more than the readings' errors is as likely as not
+    alike = weigh(_Form(least, apart - least, at_rest=0.5))
+    # with a share of 0 the RNA was left alone
+    part = weigh(_Form(np.zeros_like(apart), apart, at_rest=0.0))
+    evidence = float(
+        np.logaddexp(alike.captured, part.captured) - np.logaddexp(alike.alone, part.alone)
+    )
+    with np.errstate(divide="ignore"):
+        boundaries = np.log(2.0 * 2.0 * calibration.boundaries_raised)  # each of the two kinds
+    chance = float(expit(boundaries + min(evidence, calibration.readings_trusted * evidence)))
+    return CaptureResponse(
+        chance=chance,
+        alike=float(expit(alike.log_odds)) * alike.right,
+        followed=alike.share,
+        error=alike.error,
+        part=part.right * part.share,
+        evidence=evidence,
+        unevenness=alike.unevenness,
+        drift=alike.drift,
+        pairs=int(a.size),
+        unstranded=(1.0 - calibration.strand_information) * chance > 0.5,
+    )
+
+
+def _pulled(log_c: np.ndarray, level: float, followed: float) -> np.ndarray:
+    """RNA's log efficiency where gDNA's is ``log_c`` and the captured level's is ``level``::
+
+        log r = log S · ( t + (1 − β)(1 − t)·min(t, 1) ),      t = log c / log S
+
+    An uncaptured place (``t = 0``) and one at the captured level (``t = 1``) keep gDNA's. Between them RNA lies nearer
+    to the captured level, the nearer the less it follows (``β``, ``followed``). A place above the level comes down to
+    it by the same part. At ``β = 1`` RNA's efficiencies are gDNA's."""
+    if not level > 0.0:
+        return log_c
+    t = log_c / level
+    return level * (t + (1.0 - followed) * (1.0 - t) * np.minimum(t, 1.0))
+
+
+class _Form(NamedTuple):
+    """One way in which RNA may have been captured: beyond the length law, the log ratio expected of the two junctions
+    of a pair is ``least + β·more`` for one ``β`` from 0 to 1, the same for all pairs."""
+
+    least: np.ndarray
+    more: np.ndarray
+    #: How likely it is, before the pairs, that ``β`` is 0. For the rest it is anything from 0 to 1: as likely one as
+    #: another where it may be 0, and the likelier the larger, ``2β``, where it may not.
+    at_rest: float
+
+
+class _Weighed(NamedTuple):
+    """What the pairs show of a form (:func:`_weighing`)."""
+
+    #: The log likelihood of RNA that was captured so, and that of RNA that was left alone beside the same readings.
+    captured: float
+    alone: float
+    #: The part of the sets where the difference that was read is no error.
+    right: float
+    #: The mean and the standard deviation of ``β`` there.
+    share: float
+    error: float
+    #: The unevenness that the pairs show, as a standard deviation of the log ratio of two junctions that expect as much.
+    unevenness: float
+    #: The drift that they show, per unit of their distances.
+    drift: float
+
+    @property
+    def log_odds(self) -> float:
+        """How much better the form explains the pairs than RNA that was left alone, in nats."""
+        return self.captured - self.alone
+
+
+def _weighing(
+    first: np.ndarray,
+    second: np.ndarray,
+    offset: np.ndarray,
+    distance: np.ndarray,
+    sets: np.ndarray,
+    n_threads: int = 1,
+) -> Callable[[_Form], _Weighed]:
+    """What weighs the pairs: a function that tells what they show of a form, and of RNA that was left alone. ``first``
+    and ``second`` are the two junctions' fragments, ``offset`` the log ratio that the length law gives them, ``distance``
+    how much nearer the first lies to the 3' end, and ``sets`` which set of transcripts each pair is of.
+
+    A set follows the form with the chance ``1 − m``. With the chance ``m`` the difference that was read there is an error,
+    and its RNA was left as alike as RNA left alone. ``m`` is unknown and integrated out with the density ``2(1 − m)``,
+    which vanishes where every difference is an error, for RNA that ignores all of them was left alone. So at any ``β``
+    ``n`` sets that do not follow take a form no more than ``log((n + 1)(n + 2)/2)`` nats below RNA that was left alone,
+    however many fragments they hold.
+
+    Under every hypothesis a share ``e`` of the sets holds RNA of another kind, as where a transcript that the annotation
+    lacks begins between two junctions of a gene. As likely as not such a set's unevenness is its own, any from 0 to 1 as
+    likely as another. Otherwise its RNA differs by as much as the form expects, as likely one way as the other: of many
+    sets that differ, some differ as the readings do by chance, and as many the other way. ``e`` is the likeliest one. So
+    at any ``β`` ``n`` sets take a form no more than ``n·log 4`` nats above, whatever they hold.
+
+    Coverage drifts along a transcript by one slope for the library, unknown like the rest. It is the one that is
+    likeliest if every set follows the form, or a likeliest one of RNA that was left alone, in which sets whose unevenness
+    is their own have no part: whichever explains the pairs best, under either hypothesis from the same few. So what a
+    drift explains is no evidence for capture, and capture is not taken for a drift. The pair that :func:`_drift` counts
+    besides counts under both hypotheses, so that neither has a steep slope for nothing.
+
+    A form that can expect of every pair what RNA left alone does, at a ``β`` of 0, has the density ``2β``, which vanishes
+    there. RNA that was left alone has an even one. Its ``β`` is only by how much its sets of another kind differ, and
+    that may be next to nothing. With one density for both, RNA that ignores the readings altogether would tell the two
+    apart no better in a library of many pairs than in one of few.
+
+    A pair's split is beta-binomial. The correlation ``ρ`` of its fragments is the unevenness: ``√ρ`` is the standard
+    deviation of a deep pair's split, as a part of the largest that it could be. It is unknown and integrated out under
+    every hypothesis, uniform on ``[0, 1]``. So few pairs, whose unevenness could be anything, are never taken for
+    certain, and pairs of which two hypotheses expect the same are evidence for neither. One ``ρ`` for all pairs makes
+    those whose junctions differ most the more uneven ones, in logs. In real captured libraries they are, since readings
+    have errors. Where it is a factor, alike at every pair, ``β`` is understated: by 0.04 or 0.05 of 1 where the logs of
+    the factor vary by 0.3, and by about 0.1 where they do by 0.5."""
+    held = first + second
+    depth = CONSTANTS.calibration.integral_depth
+    reach = float(np.sqrt(2.0 * depth)) + 1.0
+    nodes, weights, *_ = unit_leggauss(CONSTANTS.calibration.integral_nodes, 1)
+    set_of = np.asarray(sets, dtype=np.int64)
+    n_sets = int(set_of.max(initial=-1)) + 1
+    half = np.log(0.5)
+
+    def slope_of(uneven: float, ratio: np.ndarray | float, kept: np.ndarray | float = 1.0) -> float:
+        return _drift(first, held, offset + ratio, distance, uneven, kept)[0]
+
+    def by_set(uneven: float, ratio: np.ndarray | float, slope: float) -> np.ndarray:
+        """That of the pairs of each set, if beyond the length law they expect these log ratios and this drift, at one
+        unevenness."""
+        size = 1.0 / uneven**2 - 1.0
+        return split_log_likelihood(
+            first, second, offset + ratio + slope * distance, size, set_of, n_sets
+        )
+
+    # sets whose unevenness is their own, any from 0 to 1, and which follow no drift
+    laws = np.array([by_set(uneven, 0.0, 0.0) for uneven in nodes])
+    by_itself = logsumexp(laws + np.log(weights)[:, None], axis=0)
+
+    def besides(slope: float, apart: float) -> float:
+        """The pair that :func:`_drift` counts besides, over its value without a drift."""
+        return float(log_expit(slope * apart) + log_expit(-slope * apart) - 2.0 * half)
+
+    @lru_cache(maxsize=None)
+    def left_alone(uneven: float) -> dict[float, np.ndarray]:
+        """What every set shows of RNA that was left alone, at the likeliest slopes of that RNA. Sets of another kind would
+        pull at it. So a pair counts for it at the chance that its set's unevenness is not its own, which is read at the
+        slope before, again and again as long as that explains the pairs better in the first half of the digits. The
+        likelihood can have several peaks, so this is begun twice, at the slope of all pairs and at none."""
+        apart, found = _apart(held, distance, uneven), {}
+        digits = np.sqrt(np.finfo(np.float64).eps)
+        for slope in (slope_of(uneven, 0.0), 0.0):
+            last = -np.inf
+            while True:
+                alike = by_set(uneven, 0.0, slope)
+                whole, _ = mixed_log_likelihood(alike, alike, by_itself, nodes, weights, depth)
+                whole += besides(slope, apart)
+                if not whole > last + digits * abs(whole - by_itself.sum()):
+                    break
+                last, best = whole, (slope, alike)
+                astray = likeliest_share(by_itself - alike, np.ones(n_sets))
+                slope = slope_of(uneven, 0.0, expit(alike - by_itself - logit(astray))[set_of])
+            found[best[0]] = best[1]
+        return found
+
+    def both(uneven: float, ratio: np.ndarray) -> tuple[float, float, float, float, float]:
+        """The log likelihood of all pairs where RNA follows these log ratios, but for a share of the sets where they are
+        errors, and that where it was left alone beside them. Then the mean of the share where they are no errors, and the
+        slope that either has."""
+        own = slope_of(uneven, ratio)
+        apart, found = _apart(held, distance, uneven), []
+        for slope, alike in {own: by_set(uneven, 0.0, own), **left_alone(uneven)}.items():
+            read, against = by_set(uneven, ratio, slope), by_set(uneven, -ratio, slope)
+            # sets whose unevenness is their own or, as likely, whose RNA differs by as much one way or the other
+            other = np.logaddexp(by_itself, np.logaddexp(read, against) + half) + half
+            captured, right = mixed_log_likelihood(read, alike, other, nodes, weights, depth)
+            alone, _ = mixed_log_likelihood(alike, alike, other, nodes, weights, depth)
+            pair = besides(slope, apart)
+            found.append((captured + pair, alone + pair, right, slope))
+        captured, _, right, slope = max(found)
+        _, alone, _, still = max(found, key=lambda x: x[1])
+        return captured, alone, right, slope, still
+
+    def weigh(form: _Form) -> _Weighed:
+        def ratio(share: float) -> np.ndarray:
+            return form.least + share * form.more
+
+        def around(uneven: float) -> tuple[float, float]:
+            """Where the share lies at one unevenness, to within its error, and that error: those of the binomial of the
+            counts at what they are worth, the drift at its likeliest beside every share. By Newton's method, which halves
+            what is left where a step would leave it."""
+            worth = _worth(held, uneven)
+            low, share, high = 0.0, 0.5, 1.0
+            while form.more.any():
+                here = ratio(share)
+                slope, slope_known = _drift(first, held, offset + here, distance, uneven)
+                p = expit(offset + here + slope * distance)
+                bend = worth * held * p * (1.0 - p)
+                # less what a drift could be taken for
+                known = float(bend @ form.more**2)
+                known -= float(bend @ (form.more * distance)) ** 2 / slope_known
+                if not known > 0.0:
+                    break
+                error = known**-0.5
+                step = error**2 * float((worth * (first - held * p)) @ form.more)
+                low, high = (share, high) if step > 0.0 else (low, share)
+                inside = low < share + step < high
+                share = share + step if inside else 0.5 * (low + high)
+                if abs(step) < error or high - low < error:
+                    return share, error
+            return share, np.inf
+
+        def at_share(uneven: float, share: float) -> list[float]:
+            captured, alone, right, *_ = both(uneven, ratio(share))
+            return [captured, alone, right, right * share, right * share**2, uneven, uneven]
+
+        def over_shares(uneven: float) -> np.ndarray:
+            """The sums over the share at one unevenness."""
+
+            def at_all(shares: np.ndarray) -> np.ndarray:
+                rows = np.array([at_share(uneven, share) for share in shares])
+                # that of RNA left alone may as well be 0
+                rows[:, 0] += 0.0 if form.at_rest > 0.0 else np.log(2.0 * shares)
+                return rows
+
+            # the binomial knows a share too well where many pairs fit none
+            share, error = around(uneven)
+            ends = max(share - reach * error, 0.0), min(share + reach * error, 1.0)
+            moving = _summed(at_all, *ends)
+            if not form.at_rest > 0.0:
+                return moving
+            chances = np.log([1.0 - form.at_rest, form.at_rest])
+            return _pooled(chances, np.array([moving, at_share(uneven, 0.0)]))
+
+        def over_threads(what: Callable[[float], list | np.ndarray], at: np.ndarray) -> np.ndarray:
+            with ThreadPoolExecutor(n_threads or None) as pool:
+                return np.array(list(pool.map(what, at)))
+
+        def likeliest(uneven: float) -> float:
+            shares = (around(uneven)[0], *((0.0,) if form.at_rest > 0.0 else ()))
+            return max(max(at_share(uneven, share)[:2]) for share in shares)
+
+        ends = likelihood_range(partial(over_threads, likeliest))
+        sums = _summed(partial(over_threads, over_shares), *ends)
+        captured, alone, right, share, square, root, root_alone = map(float, sums)
+        share, square, chance = share / right, square / right, float(expit(captured - alone))
+        root = chance * root + (1.0 - chance) * root_alone
+        *_, slope, still = both(root, ratio(share))
+        return _Weighed(
+            captured=captured,
+            alone=alone,
+            right=right,
+            share=share,
+            error=float(np.sqrt(max(square - share**2, 0.0))),
+            unevenness=2.0 * root / float(np.sqrt(1.0 - root**2)),
+            drift=chance * slope + (1.0 - chance) * still,
+        )
+
+    return weigh
+
+
+def _pooled(log_weight: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """Several values of a parameter together, at these weights. A row holds the log likelihoods of RNA that was captured
+    and of RNA that was left alone, then means under the first, and last a mean under the second."""
+    captured, alone = (logsumexp(log_weight + rows[:, k]) for k in (0, 1))
+    means = np.exp(log_weight + rows[:, 0] - captured) @ rows[:, 2:-1]
+    return np.r_[captured, alone, means, np.exp(log_weight + rows[:, 1] - alone) @ rows[:, -1]]
+
+
+def _summed(at_all: Callable[[np.ndarray], np.ndarray], low: float, high: float) -> np.ndarray:
+    """The rows of :func:`_pooled` summed over a parameter that is thought to lie from ``low`` to ``high``. The nodes are
+    those of the two hypotheses together, so that what a node misses it misses for both."""
+    last: dict[str, np.ndarray] = {}
+
+    def either(at: np.ndarray) -> np.ndarray:
+        last["rows"] = rows = at_all(at)
+        last["logs"] = np.logaddexp(rows[:, 0], rows[:, 1])
+        return last["logs"]
+
+    whole, _, held = integrate_near(either, low, high)
+    with np.errstate(divide="ignore"):
+        log_weight = np.log(held) + whole - last["logs"]
+    return _pooled(log_weight, last["rows"])
+
+
+def _drift(
+    first: np.ndarray,
+    held: np.ndarray,
+    expected: np.ndarray,
+    distance: np.ndarray,
+    uneven: float,
+    kept: np.ndarray | float = 1.0,
+) -> tuple[float, float]:
+    """The likeliest slope of the pairs' log ratio in their ``distance``, beside the one ``expected`` of them, at one
+    unevenness, and how well it is known, as the inverse of its variance: those of the binomial of the counts at what
+    they are worth, each pair for the part ``kept`` of it, by Newton's method. One pair is counted besides (Laplace's
+    rule), as far apart as the fragments' own pairs are (:func:`_apart`), whose two fragments lie one at each
+    junction. It counts for two fragments among all, so that few pairs give no steep slope. The first step moves no
+    pair's log ratio by more than 1, and each later one by no more than twice what the one before might. The slopes
+    known to be too low and too high close in on the one sought, and the last step moves no log ratio in the first
+    half of its digits."""
+    far = float(np.abs(distance).max(initial=0.0))
+    if not far > 0.0:
+        return 0.0, np.inf
+    worth, apart, slope = kept * _worth(held, uneven), _apart(held, distance, uneven), 0.0
+    low, high, most = -np.inf, np.inf, 1.0 / far
+    while True:
+        p, q = expit(expected + slope * distance), float(expit(slope * apart))
+        rise = float((worth * (first - held * p)) @ distance) + (1.0 - 2.0 * q) * apart
+        known = float((worth * held * p * (1.0 - p)) @ distance**2) + 2.0 * q * (1.0 - q) * apart**2
+        # far past the slope sought every split is certain, and only the way back is known
+        step = rise / known if known > 0.0 else np.sign(rise) * most
+        step, most = float(np.clip(step, -most, most)), 2.0 * most
+        if abs(step) * far < np.sqrt(np.finfo(np.float64).eps):
+            return slope + step, known
+        low, high = (slope, high) if rise > 0.0 else (low, slope)
+        slope = slope + step if low < slope + step < high else 0.5 * (low + high)
+        if not low < slope < high:
+            return slope, known
+
+
+def _apart(held: np.ndarray, distance: np.ndarray, uneven: float) -> float:
+    """How far apart the two junctions of a pair lie: the geometric mean over the fragments, each at what it is worth. So
+    no pair sets it by itself, however far apart its junctions lie."""
+    lie = distance != 0.0
+    fragments = (held * _worth(held, uneven))[lie]
+    if not fragments.any():
+        return 0.0
+    return float(np.exp(fragments @ np.log(np.abs(distance[lie])) / fragments.sum()))
+
+
+def _worth(held: np.ndarray, uneven: float) -> np.ndarray:
+    """What each of ``held`` fragments of one pair is worth where its split varies by the unevenness ``√ρ``: together they
+    tell as much as ``n/(1 + (n − 1)·ρ)`` independent ones."""
+    return 1.0 / (1.0 + np.maximum(held - 1.0, 0.0) * uneven**2)
+
+
+def _annotated_junctions(
+    calibration, index, region_arrays, rna_pmf, junctions, n_threads
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """``(share, priced, name, place)`` per junction of the sj axis: the conserved shares, on RNA's length law, of the annotated
+    transcripts that use it, summed; the same with each share times gDNA's price of it; and a number that names the set of
+    those transcripts; and how many of their bases lie before it along the genome, the mean over them. Two junctions have
+    one name where exactly the same transcripts use both: every transcript draws 64 bits, and a set's name is the sum of its
+    own."""
+    src, dst, strand_of = junctions
+    n_sj, n_regions = src.size, int(region_arrays.n_regions)
+    spans = _spans(index, region_arrays)
+    exons = np.diff(spans.offsets)
+    spliced = np.flatnonzero(~index.t_df["is_synthetic"].to_numpy(dtype=bool) & (exons > 1))
+    own = np.isin(np.repeat(np.arange(exons.size), exons), spliced)
+    spans = _Spans(
+        np.r_[0, np.cumsum(exons[spliced])],
+        *(x[own] for x in (spans.rid, spans.a, spans.b, spans.lo, spans.hi)),
+    )
+    strand = index.t_df["strand"].to_numpy(dtype=np.int64)[spliced]
+    ticket = np.random.default_rng(0).integers(1, 1 << 64, spliced.size, dtype=np.uint64)
+    keys = _sj_keys(junctions, n_regions)
+    c_region, c_boundary, contained = (
+        np.asarray(x, dtype=np.float64)
+        for x in (
+            calibration.gdna_capture_efficiency_region,
+            calibration.gdna_capture_efficiency_boundary,
+            calibration.gdna_region_eff_len,
+        )
+    )
+    right_of = region_right_boundary(np.asarray(region_arrays.ref_id))
+    share, priced = np.zeros(n_sj), np.zeros(n_sj)
+    users, place = np.zeros(n_sj), np.zeros(n_sj)
+    name = np.zeros(n_sj, dtype=np.uint64)
+    for block in _blocks(spans):
+        pieces = transcript_pieces(index, region_arrays, block, spans, n_threads)
+        objects = object_shares(pieces, rna_pmf, n_threads)
+        price = cut_efficiencies(
+            objects,
+            region_arrays,
+            c_region,
+            c_boundary,
+            contained,
+            float(calibration.gdna_capture_saturation),
+            right_of=right_of,
+        )
+        cut = np.flatnonzero(objects.is_junction)
+        low = objects.cut_row[cut]
+        t = objects.t[low]
+        row = _sj_rows(keys, (objects.piece[low], objects.piece[low + 1], strand[t]), n_regions)
+        known = row >= 0
+        row, t, cut = row[known], t[known], cut[known]
+        np.add.at(name, row, ticket[t])
+        share += np.bincount(row, objects.cut_share[cut], n_sj)
+        priced += np.bincount(row, objects.cut_share[cut] * price[cut], n_sj)
+        users += np.bincount(row, minlength=n_sj)
+        place += np.bincount(row, pieces.through[cut], n_sj)
+    return share, priced, name, place / np.maximum(users, 1.0)
+
+
+def captured_as_gdna(
+    calibration: "CalibrationResult", response: CaptureResponse
+) -> "CalibrationResult":
+    """``calibration`` with gDNA's capture efficiencies: its readings, and their saturated level, raised to the chance
+    that the library was captured."""
+    power = response.chance
+    if power == 1.0 or calibration.gdna_capture_weight == 0.0:
+        return calibration
+    region, boundary = (x**power for x in _efficiencies(calibration))
+    return replace(
+        calibration,
+        gdna_capture_weight=float(calibration.gdna_capture_weight * power),
+        gdna_capture_saturation=float(calibration.gdna_capture_saturation**power),
+        gdna_capture_efficiency_region=region,
+        gdna_capture_efficiency_boundary=boundary,
+    )
+
+
+def captured_as_rna(
+    calibration: "CalibrationResult", response: CaptureResponse
+) -> "CalibrationResult":
+    """``calibration``, at gDNA's efficiencies (:func:`captured_as_gdna`), with RNA's in their place: those of RNA
+    captured as gDNA was (:func:`_pulled`) at the part of the sets where it was, and those of RNA captured in part for the
+    rest, on the scale of the logs."""
+    level = float(np.log(calibration.gdna_capture_saturation))
+    if not level > 0.0:
+        return calibration
+
+    def rna(log_c: np.ndarray) -> np.ndarray:
+        alike = _pulled(log_c, level, response.followed)
+        return np.exp(response.alike * alike + (1.0 - response.alike) * response.part * log_c)
+
+    region, boundary = (rna(np.log(x)) for x in _efficiencies(calibration))
+    return replace(
+        calibration,
+        gdna_capture_saturation=float(rna(np.asarray(level))),
+        gdna_capture_efficiency_region=region,
+        gdna_capture_efficiency_boundary=boundary,
+    )
+
+
+def _efficiencies(calibration: "CalibrationResult") -> tuple[np.ndarray, np.ndarray]:
+    return (
+        np.asarray(calibration.gdna_capture_efficiency_region, dtype=np.float64),
+        np.asarray(calibration.gdna_capture_efficiency_boundary, dtype=np.float64),
+    )
+
+
 def fit_junction_cap(
     calibration: "CalibrationResult",
     frame: TranscriptFrame,
@@ -523,10 +1096,10 @@ def fit_junction_cap(
 
     The saturated level is gDNA's, and gDNA never deposits on a junction; RNA does. In an exon region RNA and gDNA are
     the same placements under the same probes, so a transcript's fragments split between a junction and an exon region
-    beside it as the ruler's own terms say: its conserved share at the junction times the junction's price, against its
-    contained share of the region times the region's efficiency, each as the ruler carries excess above ``1``
-    (:func:`_carried`). With ``W`` a junction's conserved spliced mass and ``m`` the unspliced RNA calibration booked
-    in the exon regions beside it::
+    beside it in the ratio of the ruler's own terms: its conserved share at the junction times the junction's price,
+    against its contained share of the region times the region's efficiency, each as the ruler carries excess above ``1``
+    (:func:`_carried`). With ``W`` a junction's conserved spliced mass and ``m`` the unspliced RNA calibration assigned
+    to the exon regions beside it::
 
         W | W + m  ~  Binomial( a(C) / (a(C) + D) ),      a(C) = mean_t [ X_t + X'_t·(p_t(C) − 1) ]
 
@@ -537,7 +1110,7 @@ def fit_junction_cap(
     ``min(summed, C)`` where that is higher (:func:`_best_part`); ``D`` is the ruler's term of those regions at their
     efficiencies. The cap is the ``C`` that maximises the junctions' joint likelihood on a geometric grid from the
     saturated level to the largest uncapped price the fit reads, the first maximum taken. The counts can raise the cap
-    and never lower it, so where they ask for no more the rule is the saturated level's, bit for bit.
+    and never lower it, so where they support no more the rule is the saturated level's, bit for bit.
 
     A junction's evidence is its own footprint. An exon region beside it enters only when every annotated transcript
     covering the region uses the junction, so no other junction's and no other isoform's fragments are read; a
@@ -985,6 +1558,74 @@ def place_log_weights(
     with np.errstate(divide="ignore"):
         out[weighted] = np.log(w[weighted])
     return out
+
+
+class GdnaPlaceWeights:
+    """gDNA's capture weight at the place of an unspliced fragment, over the weight RNA has there.
+
+    gDNA and RNA compete for an unspliced fragment, and capture puts each there in its own measure. The transcripts of a
+    place all take RNA's, so it is common to them. gDNA takes its own, and the ratio of the two belongs to its term. A
+    placement's weight is the deposit rule's masses times the efficiencies, as in :func:`place_log_weights`. A contiguous
+    one lies in one region whole, or it is cut into slices by the boundaries it crosses, and each slice's bases count
+    for the boundaries that bound it, a half each where there are two. ``gdna`` and ``rna`` are calibration's result as
+    each is captured (:func:`captured_as_rna`)."""
+
+    def __init__(
+        self,
+        gdna: "CalibrationResult",
+        rna: "CalibrationResult",
+        region_arrays: "RegionArrays",
+        index: "TranscriptIndex",
+    ) -> None:
+        self.start = np.asarray(region_arrays.start, dtype=np.int64)
+        self.end = np.asarray(region_arrays.end, dtype=np.int64)
+        ref_id = np.asarray(region_arrays.ref_id, dtype=np.int64)
+        # one axis for every reference, so one search finds a position on any of them
+        self.stride = int(self.end.max(initial=0)) + 1
+        self.at = ref_id * self.stride + self.start
+        code, names = pd.factorize(index.t_df["ref"])
+        self.ref_of_transcript = np.array(
+            [index.ref_name_to_id.get(str(name), -1) for name in names], dtype=np.int64
+        )[code]
+        self.right_of = region_right_boundary(ref_id)
+        self.fields = [self._field(calibration) for calibration in (gdna, rna)]
+
+    def _field(self, calibration) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The efficiencies of the regions and of the boundary to the right of each, and the running total over the
+        regions of what each gives as a slice between two boundaries."""
+        region = np.asarray(calibration.gdna_capture_efficiency_region, dtype=np.float64)
+        boundary = np.asarray(calibration.gdna_capture_efficiency_boundary, dtype=np.float64)
+        right = np.zeros(region.size)
+        has = self.right_of >= 0
+        right[has] = boundary[self.right_of[has]]
+        left = np.r_[0.0, right[:-1]]
+        return region, right, np.cumsum(0.5 * (self.end - self.start) * (left + right))
+
+    def log_ratio(self, t_offsets, t_indices, start, footprint) -> np.ndarray:
+        """``log w_gDNA − log w_RNA`` per buffered row, float32, for the contiguous placement of ``footprint`` bases from
+        ``start`` on its candidates' reference. 0 for a row with no candidate: an intergenic place is uncaptured."""
+        t_offsets = np.asarray(t_offsets, dtype=np.int64)
+        out = np.zeros(t_offsets.size - 1, dtype=np.float32)
+        row = np.flatnonzero(np.diff(t_offsets) > 0)
+        ref = self.ref_of_transcript[np.asarray(t_indices)[t_offsets[row]]]
+        first = np.asarray(start, dtype=np.int64)[row]
+        stop = first + np.asarray(footprint, dtype=np.int64)[row]
+        held = (ref >= 0) & (first >= 0) & (stop > first)
+        row, ref, first, stop = row[held], ref[held], first[held], stop[held]
+        lo = np.searchsorted(self.at, ref * self.stride + first, side="right") - 1
+        # past the reference's end the scanner clips a fragment, and so does its last region
+        hi = np.searchsorted(self.at, ref * self.stride + stop - 1, side="right") - 1
+        across = np.flatnonzero(hi > lo)
+        below, above = self.end[lo[across]] - first[across], stop[across] - self.start[hi[across]]
+        weights = []
+        for region, right, between in self.fields:
+            w = region[lo]
+            low, last = lo[across], hi[across] - 1
+            bases = below * right[low] + above * right[last] + between[last] - between[low]
+            w[across] = bases / (stop[across] - first[across])
+            weights.append(w)
+        out[row] = np.log(weights[0] / weights[1])
+        return out
 
 
 def _place_best_part(

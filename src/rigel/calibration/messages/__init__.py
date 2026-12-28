@@ -35,7 +35,7 @@ class ChainView:
     """
 
     # ── observations: readable at either end of a step ─────────────────────────────────────────────────────────
-    eff_gdna: np.ndarray  # per-slot gDNA opportunity (the capture-blind effective length)
+    eff_gdna: np.ndarray  # per-slot gDNA opportunity (the effective length that ignores capture)
     eff_rna: np.ndarray  # per-slot RNA opportunity
     sj_count: np.ndarray  # [n, 2] sj fragment count by transcript strand (both faces)
     #: the same flux split by which genomic end of its sj this boundary is: the count matching
@@ -62,17 +62,18 @@ class ChainView:
     free_neg: np.ndarray  # …and RNA−?
     #: the region signature's two exon bits per slot (False at a boundary): a strand's opportunity geometry. A region
     #: that admits strand ``s`` and carries no exon of ``s`` is ``s``'s intron whatever the other strand does there,
-    #: which the coarse ``is_exon_region`` cannot say and the RNA level lanes need
+    #: which the coarse ``is_exon_region`` does not record and the RNA level lanes need
     exon_pos: np.ndarray
     exon_neg: np.ndarray
     #: the terminus and junction bits per boundary slot (0 at a region): which faces composition may cross, the outside
     #: flank of a terminus, the junction's exon side (read by the builders in ``native/transfer_kernel.h``)
     boundary_flags: np.ndarray
 
-    # ── the library's strand verdict (neither observation nor belief) ─────────────────────────────────────────────
-    #: the library's strand protocol decision (``strand_balance.strand_is_live``). When it is False no slot's strands
-    #: speak for its composition, which a policy reading the split as an RNA witness must know before it prices a step
-    strand_live: bool = False
+    # ── what the library's strands are worth (neither observation nor belief) ─────────────────────────────────────
+    #: the part of its information that a fragment's strand keeps (``strand_balance.StrandBalance.information``). Where it
+    #: is 0 no slot's strands carry information on its composition, and a policy that reads the split as evidence of RNA
+    #: must know how far to before it prices a step
+    strand_kept: float = 0.0
 
     @property
     def terminal(self) -> np.ndarray:

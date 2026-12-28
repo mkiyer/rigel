@@ -1,9 +1,9 @@
 """The simulator's two gDNA overdispersion knobs: the strand split's, and the level's along the genome.
 
 `GDNAConfig.strand_overdispersion` must convert to the internal Beta concentration correctly and produce
-per-region sense rates with the overdispersion it asked for, so the suite can generate the
+per-region sense rates with the requested overdispersion, so the suite can generate the
 overdispersed-gDNA conditions the Beta-Binomial strand fit is developed against. A knob that
-converted wrongly would leave every such condition quietly at the default dispersion.
+converted wrongly would leave every such condition silently at the default dispersion.
 
 `GDNAConfig.level_size` cuts each genomic reference into segments and gives each a gamma level, so a region's
 gDNA count is negative binomial as a real library's is, not Poisson about one exact level. With no size the
@@ -234,7 +234,7 @@ def test_gdna_follows_its_level_field_and_keeps_its_drawn_counts(tmp_path, level
 
     The band: Pearson's statistic over the 70 segments has 68 degrees of freedom under the field (each reference's
     total is fixed) and must not be rejected at 1e-3; against one even level the same counts must be rejected beyond
-    1e-12, or the test could not tell a field from none. Perturbation: writing the sampler's starts unthinned fails
+    1e-12, or the test could not distinguish a field from none. Perturbation: writing the sampler's starts unthinned fails
     the first; a sharded worker that redrew its own field fails it too."""
     simulator = _level_simulator(
         level_genome, _gdna_law(level_size=LEVEL_SIZE, level_segment=LEVEL_SEGMENT)
@@ -279,7 +279,7 @@ def test_gdna_follows_its_level_field_and_keeps_its_drawn_counts(tmp_path, level
 
     dof = sum(len(counts) for counts in observed.values()) - len(refs)
     assert min(float(e.min()) for e in under_field.values()) >= 5.0, (
-        "a cell too thin for Pearson's statistic"
+        "a cell with too few counts for Pearson's statistic"
     )
     assert chi2.sf(pearson(under_field), dof) > 1e-3
     assert chi2.sf(pearson(under_even), dof) < 1e-12

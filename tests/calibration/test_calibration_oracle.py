@@ -2,8 +2,8 @@
 
 Which references are genomic is an input to the simulator (the manifest's ``gdna.genomic_refs``), never an
 inference from where gDNA landed: an annotated reference can be an RNA-only spike-in. A gate that derives the set
-from the realized gDNA counts certifies whatever it is shown, so these tests plant gDNA where the manifest says
-none can be.
+from the realized gDNA counts certifies whatever it is shown, so these tests plant gDNA where the manifest allows
+none.
 """
 
 from __future__ import annotations

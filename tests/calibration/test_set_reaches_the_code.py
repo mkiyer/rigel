@@ -93,8 +93,8 @@ def test_the_rulers_oracle_arm_reads_the_true_counts_at_the_runs_setting(
     prior, monkeypatch, tmp_path
 ):
     """The arm on certified counts fits its background itself, so a ``--set`` must reach that fit as it reaches the
-    shipped arm's, or the two are read under different settings. Its witnesses are the shipped arm's too: the RNA that
-    fits one place."""
+    shipped arm's, or the two are read under different settings. Its evidence of RNA is the shipped arm's too: the RNA
+    that fits one place."""
     lib = partly_probed(1, n_genes=4)
     n, count, (S, _) = lib.n_regions, lib.draw(0.01, 1), lib.opportunity()
     certified = SimpleNamespace(

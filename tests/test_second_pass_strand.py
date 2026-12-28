@@ -114,7 +114,7 @@ def _spliced_placements(scanned):
 
 
 def test_an_untagged_annotated_splice_reads_its_junctions_strand(scanned_untagged):
-    """The deposit books a placement spliced when an observed intron resolves to an annotated junction, whatever the
+    """The deposit counts a placement as spliced when an observed intron resolves to an annotated junction, whatever the
     aligner tagged; so the draw reads it as RNA on the strand of the transcripts holding the junction, ``1 - p`` for
     R1 on the other strand, never gDNA's ½.
 
@@ -145,7 +145,7 @@ def test_an_observed_annotated_splice_reads_the_rna_length_law(scanned):
 
 def test_a_spliced_placement_never_takes_gdnas_bound(scanned):
     """gDNA's floor holds a placement at least at the library's bulk only where gDNA can be. A placement the deposit
-    books spliced holds no gDNA, so it keeps its own junction traffic even where that is none: chr2's junction,
+    counts as spliced holds no gDNA, so it keeps its own junction traffic even where that is none: chr2's junction,
     which no unique fragment crossed, reads 0 beside a bulk of 1, and chr1's reads its own traffic.
 
     Perturbation: flooring every placement reads chr2's junction at the bulk.

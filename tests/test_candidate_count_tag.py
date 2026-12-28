@@ -48,17 +48,16 @@ def test_the_em_counts_every_candidate_of_a_unit():
 
 def test_the_annotation_table_holds_the_count_whole():
     table = AnnotationTable.create(1)
-    for _ in range(2):  # the second row grows the table
-        table.add_batch(
-            frag_ids=np.zeros(1, dtype=np.int64),
-            best_tids=np.zeros(1, dtype=np.int32),
-            best_gids=np.zeros(1, dtype=np.int32),
-            tx_flags=np.zeros(1, dtype=np.uint8),
-            posteriors=np.ones(1, dtype=np.float32),
-            frag_classes=np.zeros(1, dtype=np.int8),
-            n_candidates=np.full(1, N_WIDE, dtype=np.int32),
-        )
-    assert table.n_candidates[: table.size].tolist() == [N_WIDE, N_WIDE]
+    table.add_batch(
+        frag_ids=np.zeros(1, dtype=np.int64),
+        best_tids=np.zeros(1, dtype=np.int32),
+        best_gids=np.zeros(1, dtype=np.int32),
+        tx_flags=np.zeros(1, dtype=np.uint8),
+        posteriors=np.ones(1, dtype=np.float32),
+        frag_classes=np.zeros(1, dtype=np.int8),
+        n_candidates=np.full(1, N_WIDE, dtype=np.int32),
+    )
+    assert table.n_candidates.tolist() == [N_WIDE]
 
 
 @pytest.fixture

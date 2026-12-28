@@ -142,6 +142,16 @@ nb::object summed(const AccumulatorSet& set, size_t n, Bins bins, Size size, con
     return vec_to_ndarray(std::move(total));
 }
 
+/// The two rows of every reference's `intergenic_lengths`, summed.
+nb::object intergenic_lengths(const AccumulatorSet& set, size_t pool_row) {
+    std::vector<int64_t> total(2 * pool_row, 0);
+    for (size_t f = 0; f < set.n_refs(); ++f) {
+        const std::vector<int64_t> rows = set.at(static_cast<int32_t>(f)).intergenic_lengths();
+        for (size_t i = 0; i < total.size(); ++i) total[i] += rows.at(i);
+    }
+    return vec_to_ndarray(std::move(total));
+}
+
 /// Every bank of the tally under the specification's `Tally` field names, each a fresh owning array, emitted flat (the
 /// two-column ones are reshaped in Python), so Python's buffers are independent of the accumulators' struct layout.
 void put_banks(nb::dict& cal, const AccumulatorSet& set, size_t pool_row) {
@@ -188,6 +198,7 @@ void put_banks(nb::dict& cal, const AccumulatorSet& set, size_t pool_row) {
     cal["pool_lengths"] = summed<int64_t>(
         set, kNFragmentPools * pool_row, [](const A& a) { return a.pool_lengths_data(); },
         [](const A& a) { return a.pool_lengths_size(); }, "pool");
+    cal["intergenic_lengths"] = intergenic_lengths(set, pool_row);
     cal["deposited_lengths"] = summed<uint32_t>(
         set, pool_row, [](const A& a) { return a.deposited_lengths_data(); },
         [](const A& a) { return a.deposited_lengths_size(); }, "deposited-length");

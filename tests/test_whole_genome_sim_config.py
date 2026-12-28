@@ -66,7 +66,7 @@ def _entity(transcript_id: str, start: int, end: int, t_index: int) -> Transcrip
 def test_sparse_nascent_pools_onto_entities_and_the_span_is_the_unit():
     """Nascent molecules live on the index's nascent entities, and under the sparse model the entity
     is also the unit of the on/off draw: one gene span is transcribed or it is not, however many
-    isoforms share it. A span whose only contributor is silent gets nothing, single-exon transcripts
+    isoforms share it. A span whose only contributor is unexpressed gets nothing, single-exon transcripts
     contribute nothing, and the contributors themselves end at ``nascent_abundance = 0``. Drawing per
     contributor instead compounds the probability over the isoforms, so the intron slots calibration
     reads would be several times less sparse than configured."""
@@ -87,7 +87,7 @@ def test_sparse_nascent_pools_onto_entities_and_the_span_is_the_unit():
     # the two contributors share one span, so the span is one draw, not one per isoform
     assert shared.nascent_abundance == pytest.approx(150.0)
     assert lone.nascent_abundance == 0.0, (
-        "a span whose only contributor is silent is not transcribed"
+        "a span whose only contributor is unexpressed is not transcribed"
     )
     assert all(t.nascent_abundance == 0.0 for t in (multi_a, multi_b, single, off))
     assert realized_ratio == pytest.approx(150.0 / 600.0)
@@ -461,7 +461,7 @@ def test_the_on_off_draw_is_per_span_not_per_isoform():
     a per-contributor draw gives that span a ``1 - (1 - p)^k`` chance of carrying nascent (at
     ``p = 0.1`` and ``k = 5`` that is 41 %, four times the configured sparsity), while a per-span draw
     gives exactly ``p``. The intron slots calibration reads belong to the span, so the per-span reading
-    makes the configured number mean what it says.
+    makes the configured number the realized one.
 
     Perturbation: switching to per-contributor drawing passes every other test in this file, because
     the shared-span test runs at ``on_fraction = 1.0`` where the two are indistinguishable.
@@ -736,7 +736,7 @@ def test_a_run_that_died_before_its_manifest_resumes_from_each_conditions_record
 
 def test_an_output_no_record_describes_is_refused(tiny_reference, tmp_path):
     """Output with no record of it, its own or the panel's (a run that died mid-condition, or a directory copied in),
-    says nothing about the config it came from."""
+    carries no information on the config it came from."""
     from _sim_grid import CONDITION_RECORD
 
     genome, gtf, index = tiny_reference
@@ -790,7 +790,7 @@ def test_the_length_sampler_is_unbiased_and_its_law_is_exact():
 def test_the_length_law_is_the_rounded_normals_mass_at_each_integer():
     """`fl_pmf` is the Normal's mass on ``[k − ½, k + ½)`` at each length of the window, renormalised: the law of a
     rounded draw. The Normal's density at ``k`` is a different law, only nearly the same at a spread of
-    98 bases, where the mean gate above cannot tell them apart; at a spread of a base and a half they differ by
+    98 bases, where the mean gate above cannot distinguish them; at a spread of a base and a half they differ by
     percents. Checked by quadrature there, and against the sampler.
 
     Perturbation: the density at each integer departs from the quadrature by percents."""

@@ -7,14 +7,15 @@ _resolve_impl : fragment overlap resolution against the reference index
 _scoring_impl : per-fragment likelihood scoring (strand, coverage, splice)
 _em_impl      : the locus-level EM, and the connected components that find its loci
 _solve_impl   : the calibration solve: the sweep's block pipeline in one call (``solve_blocks``), the cut shares of the
-                effective lengths (``side_shares``), what the gDNA around an object says of its capture
-                (``CapturePlaces``, ``PlaceEvidence``), what linked objects say of one another's
-                (``chance_together``) and how many of a set follow the second of two laws
-                (``likeliest_share``), and ``rows``: ``read_column``, ``ARM_EPS`` and ``T_NATS``, the
-                kernel's values its Python readers share
+                effective lengths (``side_shares``), what the gDNA around an object shows of its capture
+                (``CapturePlaces``, ``PlaceEvidence``), what linked objects show of one another's
+                (``chance_together``), how many of a set follow the second of two laws (``likeliest_share``), how the
+                fragments of pairs of places split (``split_log_likelihood``) and how likely a mixture of three
+                kinds of them is (``mixed_log_likelihood``), and ``rows``: ``read_column``,
+                ``ARM_EPS`` and ``T_NATS``, the kernel's values its Python readers share
 _density_impl : calibration's density fits, object by object: the landscape's kernels (``kernel_sums``) and their
-                widths (``neighbour_distances``), and what a pool of counts says of the gDNA background's law
-                (``BackgroundPool``)
+                widths (``neighbour_distances``), and the evidence of a pool of counts on the gDNA background's
+                law (``BackgroundPool``)
 _frame_impl   : the transcripts' observable pieces and the cuts between them (``cut_transcripts``), which the
                 capture-aware lengths are read on
 
@@ -81,13 +82,15 @@ from ._solve_impl import TiltCache
 # one side's conserved cut share per cut (`effective_length._side_share`)
 from ._solve_impl import side_shares
 
-# what the gDNA around every object says of its capture (`capture_efficiency`)
+# what the gDNA around every object shows of its capture (`capture_efficiency`)
 from ._solve_impl import CapturePlaces
 from ._solve_impl import PlaceEvidence
 from ._solve_impl import chance_together
 
 # how many of a set of objects follow the second of two laws (`capture_efficiency`, `other_strand`)
 from ._solve_impl import likeliest_share
+from ._solve_impl import split_log_likelihood
+from ._solve_impl import mixed_log_likelihood
 
 # the policy codes the block pipeline switches on; it refuses any other
 from ._solve_impl import POLICY_SILENT
@@ -152,6 +155,8 @@ __all__ = [
     "PlaceEvidence",
     "chance_together",
     "likeliest_share",
+    "split_log_likelihood",
+    "mixed_log_likelihood",
     # The density fits
     "kernel_sums",
     "neighbour_distances",

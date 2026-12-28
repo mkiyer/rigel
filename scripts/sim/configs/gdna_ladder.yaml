@@ -18,7 +18,7 @@
 #   · `g00`, the zero-gDNA control: its truth is exactly 0, so every gDNA call is a false positive with
 #     nothing to cancel it. It is the false-positive check on every stratum.
 #   · unstranded × capture-ON is the deferred stratum: not a development target, but reported on every
-#     benchmark, since it is where the tool is worst and where a mechanism that helps elsewhere can hide a
+#     benchmark, since it is where the tool is worst and where a mechanism that helps elsewhere can mask a
 #     catastrophe. Read it on its own; a pooled total is mostly this cell.
 #   · at least three gDNA levels: a channel that returns a near-constant scores well at a single level and is
 #     refuted as soon as a second exists.
@@ -26,7 +26,7 @@
 #
 # The depth model fixes `n_total_fragments` and lets the rate decide only the split
 # (`resolve_depths` in `scripts/sim/_sim_grid.py`, gated by `tests/test_sim_fixed_total_depth.py`), as a sequencing run
-# has a fixed budget that contamination divides. The RNA side thins as gDNA rises, so per-transcript accuracy
+# has a fixed budget that contamination divides. The RNA side shrinks as gDNA rises, so per-transcript accuracy
 # degrades at the top of the ladder; that is a property of such libraries. With f_gdna = rate / (1 + rate):
 #
 #     rate    0.0     0.052632    1.0     49.0

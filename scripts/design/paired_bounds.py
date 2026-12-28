@@ -179,7 +179,7 @@ def label_bounds(
     their paired contrast on exactly the same RNA, keeping the assignment fixed
     across doses. Alternatively, add the paired differences for every
     additional library using a single assignment throughout. Include
-    silent targets explicitly.
+    unexpressed targets explicitly.
     """
     if not truth.index.is_unique or truth.index.hasnans:
         raise ValueError("Truth needs unique transcript IDs")
@@ -230,12 +230,12 @@ def label_bounds(
     for x, change in _optimize(
         counts[variable], target[variable], family[variable], fixed, estimates, weights
     ):
-        witness = truth_int.copy()
-        witness.iloc[np.flatnonzero(variable)] = x
-        value = score(np.bincount(target, weights=witness, minlength=len(names)))
+        allocation = truth_int.copy()
+        allocation.iloc[np.flatnonzero(variable)] = x
+        value = score(np.bincount(target, weights=allocation, minlength=len(names)))
         if abs(value - score(fixed) - change) > 1e-5:
             raise RuntimeError("Reconstructed error disagrees with the optimization")
-        solutions.append((value, witness))
+        solutions.append((value, allocation))
     (low, left), (high, right) = solutions
     if low > observed + 1e-5 or high < observed - 1e-5:
         raise RuntimeError("The bounds exclude the supplied truth")

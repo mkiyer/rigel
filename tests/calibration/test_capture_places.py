@@ -1,10 +1,11 @@
-"""Gate for ``native.CapturePlaces`` and ``native.PlaceEvidence``: what the gDNA around an object says of its capture.
+"""Gate for ``native.CapturePlaces`` and ``native.PlaceEvidence``: the evidence for capture in the gDNA around an
+object.
 
-A capture probe acts on fragments, so what an object's surroundings may say of it reaches as far as one fragment can and
-no further. The geometry is held to an enumeration of every fragment, and the likelihood, its gradient and the posterior
-to the model's own definition written out with scipy. So are what an object's own fragments say for its capture and
-``native.chance_together``, what linked objects make of it, this one by a sum over every state of a few, and
-``native.likeliest_share``, by the likelihood it is to be the highest point of."""
+A capture probe acts on fragments, so the surroundings of an object carry information on it as far as one fragment can
+reach and no further. The geometry is held to an enumeration of every fragment, and the likelihood, its gradient and the
+posterior to the model's own definition written out with scipy. So is the evidence of an object's own fragments for its
+capture. The joint inference over linked objects, ``native.chance_together``, is held to a sum over every state of a
+few, and ``native.likeliest_share`` to the likelihood that it is to be the highest point of."""
 
 from __future__ import annotations
 
@@ -123,7 +124,8 @@ def test_the_geometry_is_what_enumeration_gives(seed):
 
 
 def test_nothing_reaches_past_a_shared_target_base():
-    """One object's gDNA is seen by exactly the objects whose fragments can hold a target base its own can hold."""
+    """One object's gDNA lies around exactly those objects whose fragments can hold a target base that its own can
+    hold."""
     for seed in range(6):
         lay = _small(seed)
         cover, _ = _covers(lay)
@@ -135,8 +137,9 @@ def test_nothing_reaches_past_a_shared_target_base():
 
 
 def test_the_genome_turned_over_has_the_same_surroundings():
-    """The objects are taken a thousand regions or so at a time. A fragment may hold more than half as many short ones, so that
-    what lies past one share's end lies past the next one's too. Read from the other end the shares begin elsewhere."""
+    """The objects are taken a thousand regions or so at a time. A fragment may hold more than half as many short ones,
+    so that what lies past one share's end lies past the next one's too. Read from the other end the shares begin
+    elsewhere."""
     rng = np.random.default_rng(8)
     n, fl = 3000, np.eye(602)[601]
     target, value, end = rng.random(n) < 0.5, rng.random(2 * n - 1), np.arange(1, n + 1)
@@ -154,8 +157,8 @@ def test_the_genome_turned_over_has_the_same_surroundings():
 
 @pytest.mark.parametrize("seed", range(12))
 def test_a_region_and_its_end_touch_as_often_as_their_fragments_share_a_base(seed):
-    """Every fragment that a target region holds whole, paired with every one that crosses its end. A region too short to
-    hold any is one with its end, and off the target nothing is asked."""
+    """Every fragment that a target region holds whole, paired with every one that crosses its end. A region too short
+    to hold any is one with its end, and off the target the chance is given as 0."""
     lay = _small(seed)
     lengths = [(w, p) for w, p in enumerate(lay.fl) if p > 0.0]
     want = np.where(lay.target, 1.0, 0.0)
@@ -197,7 +200,7 @@ def test_a_layout_that_is_none_is_refused(change, message):
 @pytest.mark.parametrize("bad", [np.nan, np.inf, -1.0, None])
 def test_evidence_that_is_none_is_refused(axis, bad):
     """A count, mean, error or weight that is negative, not finite or missing (``None``) is refused by the reader's one
-    way in, so no answer can be a silent NaN."""
+    way in, so no result can silently be NaN."""
     places = CapturePlaces(**_LAYOUT)
     arrays = [np.ones(3) for _ in range(4)]
     PlaceEvidence(places, *arrays, 0.1, 0.01)
@@ -268,9 +271,9 @@ def _log_count(k, mean, extra):
     )  # fmt: skip
 
 
-def _log_booked(k, known, mean, extra):
-    """The same for a booked count, of which ``known`` is the part the solve measured. A count between two whole numbers
-    is one of them, the higher as often as its fraction says."""
+def _log_assigned(k, known, mean, extra):
+    """The same for a count as the solve assigned it, of which ``known`` is the part that it measured. A count between
+    two whole numbers is one of them, the higher as often as its fraction gives."""
     low, over = np.floor(k), k % 1.0
     chances = [(1.0 - over, low), (over, low + 1.0)]
     return np.logaddexp.reduce(
@@ -288,16 +291,17 @@ _OFF = 0.03
 
 
 def _expected(c: _Counts, scatter: float, theta: np.ndarray, in_full: bool = False):
-    """What the model says of each object that expects gDNA before its own count is read: the object, the part of its count
-    that is known (all of it if ``in_full``), the log chance of what surrounds it, the log chances of the three ways its gDNA
-    came about, uncaptured, captured as what surrounds it is and captured by itself, and the law of its count in each."""
+    """What the model predicts of each object that is expected to hold gDNA, before its own count is read: the object,
+    the part of its count that is known (all of it if ``in_full``), the log chance of what surrounds it, the log chances
+    of the three ways its gDNA came about, uncaptured, captured as what surrounds it is and captured by itself, and the
+    law of its count in each."""
     X, V, common, q = np.exp(theta[0]), *theta[1:4]
     nu, phi = V * common, V * (1.0 - common)
     T = c.places().target_share(theta[5] * c.places().longest_fragment)[0]
     e = np.where(c.k > 0.0, c.error, 0.0)
     K, M0, MT, slip = (c.layout.around(c.weight * v) for v in (c.k, c.mean, c.mean * T, c.k * e))
     for i in np.flatnonzero(c.mean > 0.0):
-        # the target's places do not say how often an object that can hold no target base is captured
+        # the target's places do not show how often an object that can hold no target base is captured
         pi = theta[4] if T[i] > 0.0 else np.log(_OFF)
         bare = np.log1p(-np.exp(pi))
         # a count k known to a log error e weighs as the 1/(1/k + e²) fragments that leave the same one
@@ -347,7 +351,7 @@ def _defined(c: _Counts, scatter: float, theta: np.ndarray):
     total, chance = 0.0, np.zeros((2, c.k.size))
     shape, rate = np.ones((2, c.k.size)), np.ones((2, c.k.size))
     for i, own, on, seen, ways, laws in _expected(c, scatter, theta):
-        own_seen = [_log_booked(c.k[i], own, *law) for law in laws]
+        own_seen = [_log_assigned(c.k[i], own, *law) for law in laws]
         if on:
             total += c.weight[i] * (seen + _log_mix(ways, own_seen))
         chance[:, i] = np.exp(np.add(ways, own_seen)[1:] - _log_mix(ways, own_seen))
@@ -384,17 +388,17 @@ def test_the_likelihood_and_the_posterior_are_their_definition(theta, scatter):
     np.testing.assert_allclose(got[2], defined[2], rtol=1e-6)
 
 
-@pytest.mark.parametrize("ask", ["loglik", "value", "posterior", "booked_chance"])
-def test_the_first_bait_asked_for_may_be_none(ask):
-    """No bait is shorter than one base, and none has been read yet when the first is asked for."""
+@pytest.mark.parametrize("method", ["loglik", "value", "posterior", "assigned_chance"])
+def test_the_first_bait_requested_may_be_none(method):
+    """No bait is shorter than one base, and none has been read yet when the first is requested."""
     c, theta = _counts(5), _THETAS[0].copy()
-    said = []
+    values = []
     for bait in (1.0 / c.places().longest_fragment, 0.0):
         theta[5] = bait
-        answer = getattr(c.evidence(0.02), ask)(theta)
-        parts = answer if isinstance(answer, tuple) else (answer,)
-        said.append(np.concatenate([np.ravel(x) for x in parts]))
-    np.testing.assert_array_equal(*said)
+        result = getattr(c.evidence(0.02), method)(theta)
+        parts = result if isinstance(result, tuple) else (result,)
+        values.append(np.concatenate([np.ravel(x) for x in parts]))
+    np.testing.assert_array_equal(*values)
 
 
 def test_a_chance_of_a_target_base_that_adds_to_no_sum_moves_no_other_object():
@@ -425,7 +429,7 @@ _ENDS = {1: (0.0, 1.0), 2: (0.0, 1.0), 3: (0.0, 1.0), 4: (-np.inf, 0.0), 5: (0.0
 def test_the_gradient_is_the_likelihoods_slope(theta, scatter):
     """By differences on both sides, or at an end of a number's range by the side that lies within. The slope turns fast
     near an end, so a step is a ten-thousandth of the way there; the agreement and the share of places are kept a
-    thousandth off theirs, where a step can still be told from none."""
+    thousandth off theirs, where a step can still be distinguished from none."""
     theta = theta.copy()
     theta[3] = np.clip(theta[3], 1e-3, 1.0 - 1e-3)
     theta[4] = min(theta[4], -1e-3)
@@ -487,7 +491,8 @@ def test_a_way_that_is_ruled_out_sets_no_scale():
 def test_a_chance_too_small_for_a_double_still_weighs():
     """An exon and its edges hold half a million times what the background expects, whose own level varies four
     hundredfold. Such a level explains the edges better than capture does, by more than a double's exponent holds; the
-    exon's own count speaks for capture as its surroundings are by more still. Weighed as logs, the exon is captured."""
+    exon's own count supports its capture together with its surroundings by more still. Weighed as logs, the exon is
+    captured."""
     fl = np.zeros(321)
     fl[[120, 180, 240, 320]] = 0.2, 0.3, 0.3, 0.2
     lay = _Small(
@@ -503,10 +508,10 @@ def test_a_chance_too_small_for_a_double_still_weighs():
     assert c.evidence(388.0).loglik(theta)[0] == pytest.approx(total, rel=1e-9)
 
 
-def test_a_count_the_solve_does_not_know_says_nothing():
+def test_a_count_the_solve_does_not_know_carries_no_information():
     """Raising one count fiftyfold moves its own posterior and those of the objects around it. At an error past every
-    scale it moves neither: its own count is worth no fragment, and it takes the same worth from the sum its neighbours
-    see."""
+    scale it moves neither: its own count is worth no fragment, and neither is the sum around each neighbour, of which
+    it is a part."""
     c, theta = _counts(3), _THETAS[0]
     reads = (c.mean > 0.0) & (c.places().target_share(1.0)[0] > 0.0)
     one = np.arange(c.k.size) == np.flatnonzero(reads & (c.k > 5.0) & (c.weight > 0.5))[5]
@@ -541,7 +546,8 @@ def test_a_count_is_worth_the_fragments_that_leave_its_error(seed):
 @pytest.mark.parametrize("n_threads", [1, 3])
 def test_the_same_gene_has_the_same_surroundings_wherever_it_lies(n_threads):
     """The reader's threads take a thousand regions or so at a time, and what surrounds an object does not end with the
-    share that holds it. Here every tenth region starts another copy of one gene, and all of them know the same."""
+    share that holds it. Here every tenth region starts another copy of one gene, and what is known is the same in all
+    of them."""
     pieces = np.array([6000] + [300, 100] * 4 + [300])
     length, target = np.tile(pieces, 300), np.tile(pieces == 300, 300)
     end, n = np.cumsum(length), length.size
@@ -559,10 +565,10 @@ def test_the_same_gene_has_the_same_surroundings_wherever_it_lies(n_threads):
 
 
 @pytest.mark.parametrize("seed", range(3))
-def test_the_counts_as_booked_are_counts_without_an_error(seed):
-    """The same evidence answers for the counts at what they are worth and for the counts as they are booked, in whichever
-    order it is asked, at a bait that moves and one that stays. At an error past every scale what lies around an object is
-    worth nothing, and as it is booked all of it."""
+def test_the_counts_in_full_are_counts_without_an_error(seed):
+    """One evidence object serves for the counts at what they are worth and for the counts in full, as they were
+    assigned, in whichever order these are requested, at a bait that moves and one that stays. At an error past every
+    scale what lies around an object is worth nothing, and in full all of it."""
     c = _counts(seed)
     c = dataclasses.replace(c, error=np.where(np.arange(c.k.size) % 5 == 0, 1e160, c.error))
     sure, evidence = (
@@ -570,47 +576,54 @@ def test_the_counts_as_booked_are_counts_without_an_error(seed):
         c.evidence(0.02),
     )
     for theta in (_THETAS[0], _THETAS[1], _THETAS[1] + 0.01 * np.eye(6)[0], _THETAS[0]):
-        for booked, other in ((True, sure), (False, c.evidence(0.02)), (True, sure)):
-            value, gradient = evidence.loglik(theta, booked)
+        for in_full, other in ((True, sure), (False, c.evidence(0.02)), (True, sure)):
+            value, gradient = evidence.loglik(theta, in_full)
             reference = other.loglik(theta)
-            assert value == evidence.value(theta, booked) == pytest.approx(reference[0], rel=1e-12)
+            assert value == evidence.value(theta, in_full) == pytest.approx(reference[0], rel=1e-12)
             np.testing.assert_allclose(gradient, reference[1], rtol=1e-9)
         np.testing.assert_allclose(
-            evidence.booked_chance(theta), sure.posterior(theta)[0], rtol=1e-12, atol=1e-300
+            evidence.assigned_chance(theta), sure.posterior(theta)[0], rtol=1e-12, atol=1e-300
         )
     assert evidence.value(theta, True) != pytest.approx(evidence.value(theta), rel=1e-3)
 
 
 def test_no_number_depends_on_the_threads():
-    """A layout of several thousand regions, so that more than one thread has work, as many links between its regions, and a
-    set of objects that is summed in parts."""
+    """A layout of several thousand regions, so that more than one thread has work, as many links between its regions,
+    and a set of objects that is summed in parts."""
     out, theta = [], _THETAS[0]
     rng = np.random.default_rng(4)
     first = np.arange(1, 5000)
     second = first - rng.integers(1, 4, first.size) % first - 1
-    says, agree, many = rng.normal(0.0, 3.0, 5000), rng.random(first.size), rng.normal(size=200_000)
+    log_odds, agree, many = (
+        rng.normal(0.0, 3.0, 5000),
+        rng.random(first.size),
+        rng.normal(size=200_000),
+    )
     for n_threads in (1, 4):
         c = _counts(4, n=4000, n_threads=n_threads)
         evidence = c.evidence(0.02)
         assert c.places().n_threads == n_threads
         out.append(
             (*evidence.loglik(theta), *evidence.loglik(theta, True), evidence.value(theta))
-            + (*evidence.posterior(theta), evidence.booked_chance(theta), evidence.known_count())
+            + (*evidence.posterior(theta), evidence.assigned_chance(theta), evidence.known_count())
             + evidence.own_evidence(theta, *_columns(3, c.k.size, 0.02), 0.02, 0.1)
             + evidence.posterior_by_strands(theta, *_columns(3, c.k.size, 0.02), 0.02, 0.1)
-            + (chance_together(says, 0.2, first, second, agree, n_threads), c.places().touching())
+            + (
+                chance_together(log_odds, 0.2, first, second, agree, n_threads),
+                c.places().touching(),
+            )
             + (likeliest_share(many, np.abs(many), n_threads),)
         )
     for a, b in zip(*out):
         np.testing.assert_array_equal(a, b)
 
 
-# --- what an object's own fragments say, and what linked objects make of it ---------------------------------------
+# --- the evidence of an object's own fragments, and the joint inference over linked objects ------------------------
 
 
 def _columns(seed: int, n: int, sigma: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Unspliced fragments, those on the other column and the strand channel's error, or -1 where it says nothing. An
-    object's own error lies about that one with a standard deviation ``sigma``."""
+    """Unspliced fragments, those on the other column and the strand channel's error, or -1 where the strands are
+    uninformative. An object's own error lies about that one with a standard deviation ``sigma``."""
     rng = np.random.default_rng(seed)
     total = rng.choice([0, 1, 2, 5, 30, 200, 1000], n)
     kappa = rng.choice([-1.0, 0.0 if sigma == 0.0 else 0.001, 0.01, 0.2], n)
@@ -630,8 +643,8 @@ def _seen_with(own: float, other: float, kappa: float, sigma: float, share: floa
     """``log P(own, other)`` for every number ``G`` of these fragments that may be gDNA. ``x`` of it lies on the other
     column, as likely as on this one. The rest is RNA, as many on the other column as its error there has them: a
     binomial's at ``kappa``, a beta-binomial's if that varies by ``sigma``, and any number at all where ``kappa`` is
-    below 0. Where it is not, RNA of the other strand lies there at the chance ``share``, and then each number of the RNA is
-    as likely as the next."""
+    below 0. Where it is not, RNA of the other strand lies there at the chance ``share``, and then each number of the
+    RNA is as likely as the next."""
     G, x = np.arange(own + other + 1.0)[:, None], np.arange(other + 1.0)
     rna, across = own + other - G, other - x
     seen = binom.logpmf(x, G, 0.5)
@@ -650,10 +663,10 @@ def _seen_with(own: float, other: float, kappa: float, sigma: float, share: floa
 @pytest.mark.parametrize("theta", [_THETAS[i] for i in (0, 1, 3, 4)])
 @pytest.mark.parametrize("scatter", [0.0, 0.02, 2.0])
 @pytest.mark.parametrize("sigma, share", [(0.0, 0.0), (0.02, 0.0), (0.0, 0.3), (0.02, 0.004)])
-def test_what_an_objects_own_fragments_say_is_its_definition(theta, scatter, sigma, share):
-    """The count it is booked with is likelier by so much under capture; so are its strands, summed over every number of
-    its fragments that may be gDNA and every way that these may lie on the two columns; and the one that says more for
-    capture speaks, and the strands by themselves beside it. With them goes the gDNA that the same sum leaves a captured
+def test_the_evidence_of_an_objects_own_fragments_is_its_definition(theta, scatter, sigma, share):
+    """How much likelier the count assigned to it is under capture, or its strands, summed over every number of its
+    fragments that may be gDNA and every way that these may lie on the two columns, whichever supports capture more; and
+    the evidence of the strands by themselves beside it. With them goes the gDNA that the same sum leaves a captured
     object on average, and the standard error of its log."""
     c = _counts(2)
     total, other, kappa = _columns(3, c.k.size, sigma)
@@ -670,13 +683,13 @@ def test_what_an_objects_own_fragments_say_is_its_definition(theta, scatter, sig
             _seen_with(total[i] - other[i], other[i], kappa[i], sigma, share),
             np.arange(total[i] + 1.0),
         )
-        booked, strands = [], []
+        by_count, strands = [], []
         for mean, extra in laws:
             each = [law[i] for law in (mean, extra)]
-            booked.append(_log_booked(c.k[i], 1.0, *each))
+            by_count.append(_log_assigned(c.k[i], 1.0, *each))
             strands.append(columns + np.array([_log_count(g, *each) for g in G]))
         alone[i] = logsumexp(strands[1]) - logsumexp(strands[0])
-        want[i] = max(booked[1] - booked[0], alone[i])
+        want[i] = max(by_count[1] - by_count[0], alone[i])
         chance = np.exp(strands[1] - logsumexp(strands[1]))
         held[i] = chance @ G
         slip[i] = np.sqrt(chance @ (G - held[i]) ** 2) / held[i] if held[i] > 0.0 else 0.0
@@ -708,9 +721,9 @@ def test_the_posterior_by_strands_is_its_definition(theta, scatter, sigma, share
         columns = _seen_with(total[i] - other[i], other[i], kappa[i], sigma, share)
         G = np.arange(total[i] + 1.0)
         strands = [columns + np.array([_log_count(g, *law) for g in G]) for law in laws[1:]]
-        said = np.add(ways[1:], [logsumexp(x) for x in strands])
+        values = np.add(ways[1:], [logsumexp(x) for x in strands])
         held = [np.exp(x - logsumexp(x)) @ G for x in strands]
-        want[:, :, i] = np.exp(said - logsumexp(said)), *_gammas(laws, held, c.mean[i])
+        want[:, :, i] = np.exp(values - logsumexp(values)), *_gammas(laws, held, c.mean[i])
     got = c.evidence(scatter).posterior_by_strands(theta, total, other, kappa, sigma, share)
     assert np.sum(want[0].max(axis=0) > 0.9) > 20
     np.testing.assert_allclose(got[0], want[0], atol=0.02)
@@ -742,17 +755,17 @@ def test_strands_with_two_peaks_are_summed_over_both(own, other, kappa, sigma):
     def each(value):
         return np.where(np.arange(c.k.size) == i, float(value), 0.0)
 
-    says, _, gdna, _ = c.evidence(0.02).own_evidence(
+    log_odds, _, gdna, _ = c.evidence(0.02).own_evidence(
         _THETAS[0], each(own + other), each(other), np.full(c.k.size, kappa), sigma, 0.0
     )
-    assert says[i] == pytest.approx(logsumexp(captured) - logsumexp(without), abs=0.05)
+    assert log_odds[i] == pytest.approx(logsumexp(captured) - logsumexp(without), abs=0.05)
     assert gdna[i] == pytest.approx(np.exp(captured - logsumexp(captured)) @ G, rel=0.01)
 
 
 @pytest.mark.parametrize("kappa, sigma", [(-1.0, 0.0), (0.01, 0.0), (0.01, 0.005)])
 def test_an_object_of_more_fragments_than_are_looked_up_is_summed_alike(kappa, sigma):
-    """What the sums over an object's fragments look up reaches 65,536 of them, and past that it is computed. An object of a
-    few hundred more says hardly anything else."""
+    """What the sums over an object's fragments look up reaches 65,536 of them, and past that it is computed. The
+    evidence of an object of a few hundred more hardly differs."""
     c, theta = _counts(2), _THETAS[0]
     T = c.places().target_share(theta[5] * c.places().longest_fragment)[0]
     one = np.arange(c.k.size) == np.argmin(
@@ -799,11 +812,11 @@ def test_an_object_of_more_fragments_than_are_looked_up_is_summed_alike(kappa, s
     ],
 )
 def test_strands_that_are_none_are_refused(change):
-    """An error of the strand channel that lies about its mean by more than any share about that mean can is none, and
-    neither is a share of all the objects."""
+    """A strand error that scatters about its mean by more than any share of that mean can is invalid, and so is a share
+    of all the objects."""
     evidence = PlaceEvidence(CapturePlaces(**_LAYOUT), *(np.ones(3) for _ in range(4)), 0.1, 0.01)
     args = dict(total=np.ones(3), other=np.zeros(3), kappa=np.zeros(3), sigma=0.0, share=0.0)
-    for ask, shapes in (
+    for method, shapes in (
         (evidence.own_evidence, [(3,)] * 4),
         (evidence.posterior_by_strands, [(2, 3)] * 3),
     ):
@@ -812,17 +825,17 @@ def test_strands_that_are_none_are_refused(change):
             dict(kappa=np.array([0.01, 0.01, -1.0]), sigma=0.0994),
             dict(share=0.99),
         ):
-            out = ask(_THETAS[0], **args | good)
+            out = method(_THETAS[0], **args | good)
             assert [x.shape for x in out] == shapes and np.all(np.isfinite(out))
         with pytest.raises(ValueError, match="strands"):
-            ask(_THETAS[0], **args | change)
+            method(_THETAS[0], **args | change)
 
 
-def _in_every_state(says, share, links) -> np.ndarray:
+def _in_every_state(log_odds, share, links) -> np.ndarray:
     """Each object's chance of capture, by the sum over every state of them all."""
-    states = np.array(list(itertools.product([0, 1], repeat=len(says))))
+    states = np.array(list(itertools.product([0, 1], repeat=len(log_odds))))
     prior = np.array([1.0 - share, share])
-    weight = np.prod(prior[states], axis=1) * np.exp(states @ np.asarray(says))
+    weight = np.prod(prior[states], axis=1) * np.exp(states @ np.asarray(log_odds))
     for a, b, agree in links:
         one = (states[:, a] == states[:, b]) / prior[states[:, a]]
         weight = weight * (agree * one + (1.0 - agree))
@@ -830,11 +843,11 @@ def _in_every_state(says, share, links) -> np.ndarray:
 
 
 @pytest.mark.parametrize("seed", range(8))
-def test_what_linked_objects_say_together_is_the_sum_over_every_state(seed):
+def test_the_chances_of_linked_objects_are_the_sum_over_every_state(seed):
     """Ten objects and fifteen links in a drawn order. A link that joins two objects joined already closes a loop, and is
     as though it were not there."""
     rng = np.random.default_rng(seed)
-    says, share = rng.normal(0.0, 3.0, 10), rng.uniform(0.02, 0.9)
+    log_odds, share = rng.normal(0.0, 3.0, 10), rng.uniform(0.02, 0.9)
     first, second = np.array([rng.choice(10, 2, replace=False) for _ in range(15)]).T
     agree = rng.choice([0.0, 0.3, 0.9, 0.999, 1.0], 15)
     kept, joined = [], [{i} for i in range(10)]
@@ -845,49 +858,50 @@ def test_what_linked_objects_say_together_is_the_sum_over_every_state(seed):
                 joined[i] = joined[a]
             kept.append((a, b, each))
     assert len(kept) < 10
-    want = _in_every_state(says, share, kept)
-    got = chance_together(says, share, first, second, agree)
+    want = _in_every_state(log_odds, share, kept)
+    got = chance_together(log_odds, share, first, second, agree)
     np.testing.assert_allclose(got, want, rtol=1e-10)
     a, b, each = (np.array(x) for x in zip(*kept[::-1]))
-    np.testing.assert_allclose(chance_together(says, share, b, a, each), want, rtol=1e-10)
+    np.testing.assert_allclose(chance_together(log_odds, share, b, a, each), want, rtol=1e-10)
 
 
-def test_an_object_that_nothing_links_answers_for_itself():
-    says, none = np.array([-3.0, 0.0, 2.0]), np.zeros(0, np.int64)
-    got = chance_together(says, 0.2, none, none, np.zeros(0))
-    np.testing.assert_allclose(got, 1.0 / (1.0 + 4.0 * np.exp(-says)), rtol=1e-14)
+def test_the_chance_of_an_object_without_a_link_rests_on_its_own_evidence():
+    log_odds, none = np.array([-3.0, 0.0, 2.0]), np.zeros(0, np.int64)
+    got = chance_together(log_odds, 0.2, none, none, np.zeros(0))
+    np.testing.assert_allclose(got, 1.0 / (1.0 + 4.0 * np.exp(-log_odds)), rtol=1e-14)
 
 
 def test_objects_that_are_captured_alike_for_sure_are_one():
-    """A thousand objects in a row, each captured as the next one is: every one of them hears all that the others say, and
-    no more, however loud some are."""
+    """A thousand objects in a row, each captured as the next one is: the chance of every one of them rests on the
+    evidence of all, each counted once, however strong some of it is."""
     rng = np.random.default_rng(3)
-    says = rng.normal(0.0, 3.0, 1000)
-    says[[10, 500, 990]] = 900.0, -2000.0, 1e3
-    says[-1] += 1.5 - says.sum()
+    log_odds = rng.normal(0.0, 3.0, 1000)
+    log_odds[[10, 500, 990]] = 900.0, -2000.0, 1e3
+    log_odds[-1] += 1.5 - log_odds.sum()
     chain = np.arange(999)
-    got = chance_together(says, 0.2, chain, chain + 1, np.ones(999))
+    got = chance_together(log_odds, 0.2, chain, chain + 1, np.ones(999))
     np.testing.assert_allclose(got, 1.0 / (1.0 + 4.0 * np.exp(-1.5)), rtol=1e-9)
 
 
-def test_a_long_chain_and_words_past_any_double_stay_numbers():
-    """A hundred thousand objects in a row, all of them silent but a few that are as sure as can be."""
+def test_a_long_chain_and_evidence_past_any_double_stay_numbers():
+    """A hundred thousand objects in a row, none with evidence of its own but a few whose evidence is as strong as can
+    be."""
     n = 100_000
-    says = np.zeros(n)
-    says[0], says[n // 2], says[-1] = 1e5, -1e5, 700.0
+    log_odds = np.zeros(n)
+    log_odds[0], log_odds[n // 2], log_odds[-1] = 1e5, -1e5, 700.0
     chain = np.arange(n - 1)
-    got = chance_together(says, 0.1, chain, chain + 1, np.full(n - 1, 0.9))
+    got = chance_together(log_odds, 0.1, chain, chain + 1, np.full(n - 1, 0.9))
     assert np.all((got >= 0.0) & (got <= 1.0))
     assert got[0] == 1.0 and got[n // 2] == 0.0 and got[-1] == 1.0
     assert got[1] > got[2] > got[3] > 0.1 > got[n // 2 + 1]
-    assert got[n // 4] == pytest.approx(0.1, rel=1e-9)  # out of everyone's hearing
+    assert got[n // 4] == pytest.approx(0.1, rel=1e-9)  # no evidence reaches so far
 
 
 @pytest.mark.parametrize(
     "change",
     [
-        dict(says=np.array([0.0, np.nan, 0.0])),
-        dict(says=np.array([0.0, np.inf, 0.0])),
+        dict(log_odds=np.array([0.0, np.nan, 0.0])),
+        dict(log_odds=np.array([0.0, np.inf, 0.0])),
         dict(share=0.0),
         dict(share=1.0),
         dict(share=np.nan),
@@ -902,7 +916,7 @@ def test_a_long_chain_and_words_past_any_double_stay_numbers():
 )
 def test_links_that_are_none_are_refused(change):
     args = dict(
-        says=np.zeros(3),
+        log_odds=np.zeros(3),
         share=0.2,
         first=np.array([0]),
         second=np.array([1]),
@@ -919,32 +933,33 @@ def test_links_that_are_none_are_refused(change):
 @pytest.mark.parametrize("n", [0, 1, 40, 30_000])
 @pytest.mark.parametrize("lean", [-6.0, 0.0, 3.0])
 def test_the_likeliest_share_is_the_highest_point_of_its_likelihood(n, lean):
-    """Objects that say little, much and all there is to say, each as far as its weight counts, and besides them one that
-    follows either law for sure. No thread count moves a bit."""
+    """Objects with little evidence, much and as much as there can be, each counted as far as its weight, and besides
+    them one certain to follow each law. No thread count moves a bit."""
     rng = np.random.default_rng(n)
-    says = np.where(rng.random(n) < 0.1, 0.0, rng.normal(lean, 4.0, n))
-    says[:4] = [1e5, -1e5, 800.0, -800.0][: says[:4].size]
+    log_odds = np.where(rng.random(n) < 0.1, 0.0, rng.normal(lean, 4.0, n))
+    log_odds[:4] = [1e5, -1e5, 800.0, -800.0][: log_odds[:4].size]
     weight = rng.random(n)
 
     def height(share):
-        each = np.logaddexp(np.log1p(-share), np.log(share) + says)
+        each = np.logaddexp(np.log1p(-share), np.log(share) + log_odds)
         return np.log(share) + np.log1p(-share) + (weight * each).sum()
 
-    share = likeliest_share(says, weight)
+    share = likeliest_share(log_odds, weight)
     assert 0.0 < share < 1.0
     step = 0.02 * min(share, 1.0 - share)
     assert height(share) > max(height(share - step), height(share + step))
-    assert {likeliest_share(says, weight, t) for t in (2, 5)} == {share}
+    assert {likeliest_share(log_odds, weight, t) for t in (2, 5)} == {share}
     if n == 0:
         assert share == 0.5
 
 
 def test_a_set_that_is_summed_in_parts_is_summed_whole():
-    """A few hundred objects, each of them seven hundred times over, are those few hundred at that many times their weight."""
+    """A few hundred objects, each of them seven hundred times over, are those few hundred at that many times their
+    weight."""
     rng = np.random.default_rng(0)
-    says, weight = rng.normal(0.5, 4.0, 300), rng.random(300)
-    many = likeliest_share(np.tile(says, 700), np.tile(weight, 700))
-    assert many == pytest.approx(likeliest_share(says, 700.0 * weight), rel=1e-12)
+    log_odds, weight = rng.normal(0.5, 4.0, 300), rng.random(300)
+    many = likeliest_share(np.tile(log_odds, 700), np.tile(weight, 700))
+    assert many == pytest.approx(likeliest_share(log_odds, 700.0 * weight), rel=1e-12)
 
 
 def test_a_share_needs_one_weight_an_object():

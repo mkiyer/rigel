@@ -13,7 +13,7 @@ def library(tmp_path):
     pd.DataFrame(
         {
             "t_id": ["a", "b", "NA", "span"],
-            "g_id": ["g", "g", "silent", "n"],
+            "g_id": ["g", "g", "unexpressed", "n"],
             "is_synthetic": [False, False, False, True],
         }
     ).to_feather(tmp_path / "transcripts.feather")
@@ -36,7 +36,7 @@ def test_count_comparison_uses_counts_and_realized_truth(tmp_path, library, tool
         pd.DataFrame(
             {
                 "transcript_id": ["a", "b", "NA"],
-                "gene_id": ["g", "g", "silent"],
+                "gene_id": ["g", "g", "unexpressed"],
                 "count": [11, 2, 1.5],
             }
         ).to_feather(tmp_path / "quant.feather")
@@ -45,7 +45,7 @@ def test_count_comparison_uses_counts_and_realized_truth(tmp_path, library, tool
         path = tmp_path / "sample.isoforms.results"
         path.write_text(
             "transcript_id\tgene_id\tTPM\texpected_count\n"
-            "b\tg\t1.5\t2\nNA\tsilent\t0\t1.5\na\tg\t9\t1\nalias\tg\t0\t10\n"
+            "b\tg\t1.5\t2\nNA\tunexpressed\t0\t1.5\na\tg\t9\t1\nalias\tg\t0\t10\n"
         )
     else:
         path = tmp_path / "estimates"
@@ -54,14 +54,40 @@ def test_count_comparison_uses_counts_and_realized_truth(tmp_path, library, tool
     rows = library.by_gene(compare.read_estimate(tool, path))
     assert rows.loc["g", ["transcript_l1", "gene_l1", "within_gene"]].tolist() == [5, 1, 2]
     assert rows.loc["missing", "missed_mass"] == 3
-    assert rows.loc["silent", "silent_mass"] == 1.5
+    assert rows.loc["unexpressed", "unexpressed_mass"] == 1.5
     assert rows.truth.sum() == 15 and rows.estimate.sum() == 14.5
     assert rows.transcript_l1.sum() == 9.5 and rows.gene_l1.sum() == 5.5
     np.testing.assert_allclose(rows.transcript_l1, rows.gene_l1 + 2 * rows.within_gene)
     total = compare.score_table(library, tool, path, False).iloc[0]
     assert total.gene_excess == 2.5 and total.gene_deficit == 3
-    assert total.gene_silent == 1.5 and total.gene_missed == 3
+    assert total.gene_unexpressed == 1.5 and total.gene_missed == 3
     assert total.gene_gain_over_zero == 9.5 and total.transcript_gain_over_zero == 5.5
+
+
+@pytest.mark.parametrize("tool", ["salmon", "kallisto", "rsem", "featurecounts"])
+def test_names_that_are_numbers_are_kept_as_text(tmp_path, tool):
+    """A tool assigns the thousand fragments of gene 007, whose transcript is 01, to gene 7 with its transcript 1. In
+    every table these names are text: as numbers the two genes would be one, and so would the transcripts."""
+    estimates = dict(
+        salmon="Name\tNumReads\n01\t0\n1\t1000\n",
+        kallisto="target_id\test_counts\n01\t0\n1\t1000\n",
+        rsem="transcript_id\tgene_id\texpected_count\n01\t007\t0\n1\t7\t1000\n",
+        featurecounts="gene_id\tcount\n007\t0\n7\t1000\n",
+    )
+    pd.DataFrame({"t_id": ["01", "1"], "g_id": ["007", "7"], "is_synthetic": False}).to_feather(
+        tmp_path / "transcripts.feather"
+    )
+    pd.DataFrame({"dropped_t_id": [], "kept_t_id": []}, dtype=str).to_feather(
+        tmp_path / "transcript_aliases.feather"
+    )
+    (tmp_path / "truth_summary.json").write_text('{"origin_counts": {"annotated": 1000}}')
+    (tmp_path / "truth_abundances.tsv").write_text(
+        "transcript_id\tgene_id\tobserved_annotated_fragments\n01\t007\t1000\n1\t7\t0\n"
+    )
+    (tmp_path / "estimates").write_text(estimates[tool])
+    library = compare.CountComparison(tmp_path, tmp_path)
+    scores = compare.score_table(library, tool, tmp_path / "estimates", False).iloc[0]
+    assert scores.gene_l1 == 2000
 
 
 @pytest.mark.parametrize(
@@ -90,9 +116,9 @@ def test_gain_over_zero_keeps_losses_and_gene_cancellation(
 @pytest.mark.parametrize(
     "table",
     [
-        "gene_id\tcount\nsilent\t1.5\ng\t13\n",
+        "gene_id\tcount\nunexpressed\t1.5\ng\t13\n",
         "# Program:featureCounts\nGeneid\tChr\tStart\tEnd\tStrand\tLength\tsample.bam\n"
-        "g\tchr1\t2\t7\t+\t6\t13\nsilent\tchr2\t2\t4\t-\t3\t1.5\n",
+        "g\tchr1\t2\t7\t+\t6\t13\nunexpressed\tchr2\t2\t4\t-\t3\t1.5\n",
     ],
 )
 def test_gene_counter_uses_common_truth_without_transcript_estimates(library, tmp_path, table):
@@ -100,7 +126,7 @@ def test_gene_counter_uses_common_truth_without_transcript_estimates(library, tm
     path.write_text(table)
     rows = compare.score_table(library, "featurecounts", path, True).set_index("gene_id")
     assert rows.loc["missing", "gene_missed"] == 3
-    assert rows.loc["silent", "gene_silent"] == 1.5
+    assert rows.loc["unexpressed", "gene_unexpressed"] == 1.5
     assert rows.loc["g", "gene_excess"] == 1
     fasta = tmp_path / "transcripts.fa"
     fasta.write_text(">a\nAAA\n>alias\nAAA\n>b\nAAA\n>NA\nAAA\n")
@@ -109,7 +135,7 @@ def test_gene_counter_uses_common_truth_without_transcript_estimates(library, tm
     assert total.truth == 15 and total.estimate == 14.5
     assert total.gene_l1 == total.gene_set_l1 == 5.5
     assert total.gene_gain_over_zero == 9.5
-    assert rows.loc["silent", "gene_gain_over_zero"] == -1.5
+    assert rows.loc["unexpressed", "gene_gain_over_zero"] == -1.5
     assert "transcript_gain_over_zero" not in total and "transcript_gain_over_zero" not in rows
     assert "transcript_l1" not in total and "sequence_l1" not in total
     assert "within_gene" not in total
@@ -159,7 +185,7 @@ def test_comparison_rejects_wrong_gene_or_library(library, tmp_path):
 
 
 def test_sequence_sensitivity_preserves_raw_scores_and_partial_overlaps(library, tmp_path):
-    # g and silent have one indistinguishable sequence in common. Only g has b.
+    # g and unexpressed have one indistinguishable sequence in common. Only g has b.
     fasta = tmp_path / "transcripts.fa"
     fasta.write_text(">NA\nACT\n>a name\nac\nt\n>alias\nACT\n>b\nAGT\n")
     estimate = pd.DataFrame({"transcript_id": ["alias", "b", "NA"], "count": [1, 4, 7]})
@@ -263,9 +289,9 @@ def end_library(tmp_path):
         ("a", "g", 100, "+"),
         ("z", "g", 100, "+"),
         ("b", "g", 112, "+"),
-        ("NA", "silent", 124, "+"),
+        ("NA", "unexpressed", 124, "+"),
         ("x", "opp", 124, "-"),
-        ("y", "silent", 137, "+"),
+        ("y", "unexpressed", 137, "+"),
     ):
         exons = [(start, 400)] if name == "x" else [(start, 200), (301, 400)]
         for lo, hi in exons:
@@ -331,14 +357,18 @@ def test_end_group_comparison_cli(end_library, tmp_path, monkeypatch, capsys):
 
     (tmp_path / "summary.json").write_text("{}")
     pd.DataFrame(
-        {"transcript_id": ["a", "b", "NA"], "gene_id": ["g", "g", "silent"], "count": [1, 4, 7]}
+        {
+            "transcript_id": ["a", "b", "NA"],
+            "gene_id": ["g", "g", "unexpressed"],
+            "count": [1, 4, 7],
+        }
     ).to_feather(tmp_path / "quant.feather")
     (tmp_path / "salmon").write_text("Name\tNumReads\nNA\t7\na\t1\nb\t4\n")
     (tmp_path / "kallisto").write_text("target_id\test_counts\nb\t4\nNA\t7\nz\t1\n")
     (tmp_path / "rsem").write_text(
-        "transcript_id\tgene_id\texpected_count\na\tg\t1\nb\tg\t4\nNA\tsilent\t7\n"
+        "transcript_id\tgene_id\texpected_count\na\tg\t1\nb\tg\t4\nNA\tunexpressed\t7\n"
     )
-    (tmp_path / "fc").write_text("gene_id\tcount\ng\t5\nsilent\t7\n")
+    (tmp_path / "fc").write_text("gene_id\tcount\ng\t5\nunexpressed\t7\n")
     paths = dict(
         index=end_library,
         truth=tmp_path,
@@ -392,7 +422,7 @@ def test_split_contrast_checks_both_orders_and_keeps_truth_only_labels(library):
     before = pd.DataFrame({"transcript_id": ["b", "alias", "a", "NA"], "count": [3, 2, 7, 1]})
     after = pd.DataFrame({"transcript_id": ["a", "b"], "count": [6, 12]})
     a = compare(library, before, after)
-    assert set(a.index) == {"g", "silent", "missing", "n"}
+    assert set(a.index) == {"g", "unexpressed", "missing", "n"}
     assert a.index.name == "gene_id"
     g = a.loc["g"]
     assert (g.truth, g.before, g.after, g.movement) == (12, 12, 18, 12)
@@ -405,8 +435,8 @@ def test_split_contrast_checks_both_orders_and_keeps_truth_only_labels(library):
     assert (g.split_effect, g.mass_effect, g.interaction) == (5, 3, -2)
     assert a.loc["missing", "transcript_l1_after"] == 3
     assert a.loc["missing", "movement"] == 0
-    assert a.loc["silent", "mass_effect"] == -1
-    assert a.loc["silent", "split_effect"] == 0
+    assert a.loc["unexpressed", "mass_effect"] == -1
+    assert a.loc["unexpressed", "split_effect"] == 0
     assert a.loc["n"].eq(0).all()
     for data, suffix in [(before, "before"), (after, "after")]:
         old = library.by_gene(data)

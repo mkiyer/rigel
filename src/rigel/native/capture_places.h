@@ -8,40 +8,40 @@
 //   cover    t_o(x), the chance that a fragment of o holds the target base x;
 //   share    T_o = E[min(target bases held, b)] / b, for a bait that holds at most b bases;
 //   around   what the other objects' fragments show on o's target bases, for any value v a fragment-weighted sum:
-//            Σ_x t_o(x) Σ_{j≠o} v_j t_j(x) / Σ_x t_o(x), the count a base drawn from o's fragments sees.
+//            Σ_x t_o(x) Σ_{j≠o} v_j t_j(x) / Σ_x t_o(x), the count at a base drawn from o's fragments.
 //
 // All three are exact in f: a cover changes by one tail of f per base, and a share is a sum over one end of the fragment
-// with the other end's sum read off a cumulative tail. Work goes by chunks of regions, so no answer depends on threads.
+// with the other end's sum read off a cumulative tail. Work goes by chunks of regions, so no result depends on threads.
 //
-// An object expects μ gDNA fragments uncaptured and μ·(1 + c·T) captured, with c the capture level of its place. Around
-// it lie K fragments where M0 were expected uncaptured and M0 + c·MT captured. The uncaptured mean itself varies from
-// place to place by a relative variance ψ, the background law's. A place is captured with the chance π, at a level c of mean
-// X and relative variance V (Gamma). An object shares the capture of what surrounds it with the chance q, and then the part
-// ν of V is common to them and the rest, φ = V − ν, its own. Otherwise it is captured, or not, by itself. How alike the
-// library's places are says nothing of such an object, so its level is the exponential of mean X, the law that knows a
-// mean and no more (a relative variance of 1). With NB(m, v) a count whose mean m varies by the variance v, L = M0 + X·MT
-// and g the chances of the surroundings given K:
+// An object is expected to hold μ gDNA fragments uncaptured and μ·(1 + c·T) captured, with c the capture level of its
+// place. Around it lie K fragments where M0 were expected uncaptured and M0 + c·MT captured. The uncaptured mean itself
+// varies from place to place by a relative variance ψ, the background law's. A place is captured with the chance π, at
+// a level c of mean X and relative variance V (Gamma). An object shares the capture of what surrounds it with the
+// chance q, and then the part ν of V is common to them and the rest, φ = V − ν, its own. Otherwise it is captured, or
+// not, by itself. How alike the library's places are carries no information on such an object, so its level is the
+// exponential of mean X, the law that assumes a mean and no more (a relative variance of 1). With NB(m, v) a count
+// whose mean m varies by the variance v, L = M0 + X·MT and g the chances of the surroundings given K:
 //
 //   P(K)     = (1 − π)·NB(M0, ψM0²) + π·NB(L, ψM0² + ν(X·MT)²)
 //   P(k | K) = [q·(1 − g) + (1 − q)(1 − π)]·NB(μ, ψμ²)
 //              + q·g·NB(μ(1 + c̄T), ψμ² + (ν̄ + φ)(c̄T·μ)²) + (1 − q)·π·NB(μ(1 + XT), ψμ² + (XT·μ)²)
 //
 // c̄ is the level that K leads to expect here, the peak of c's posterior in log c, and ν̄ the relative variance that is
-// left. Of K's fragments the share s is what capture added, and only those speak of c. Of K's scatter the share κ is
-// counting. The rest is the background's own unevenness, which more fragments do not average away:
+// left. Of K's fragments the share s is what capture added, and only those carry information on c. Of K's scatter the
+// share κ is counting. The rest is the background's own unevenness, which more fragments do not average away:
 //
 //   (1 − c̄/X) + νκ(K·s − c̄·MT) = 0,   s = c̄MT/(M0 + c̄MT),   κ = L/(L + ψM0²),        ν̄ = ν/(1 + νκK·s²)
 //
 // With nothing around, K = M0 = MT = 0 and the object is read by itself, captured with the chance π.
 //
-// A count the solve knows to a log error e weighs as the 1/(1/k + e²) fragments that leave the same error: k and μ
-// alike are scaled by 1/(1 + k·e²), and K, M0 and MT by 1/(1 + K·E²), with E the mean error of K's fragments.
+// A count known to a log error e weighs as the 1/(1/k + e²) fragments that leave the same error: k and μ alike are
+// scaled by 1/(1 + k·e²), and K, M0 and MT by 1/(1 + K·E²), with E the mean error of K's fragments.
 //
-// `pair_loglik` is Σ weight·(log P(K) + log P(k | K)), every object together with what surrounds it, with its gradient in
-// the six numbers: X, V, the part ν/V, q, π, and the bait b inside T and MT, as a share of the longest fragment. V, ν/V, q
-// and b are read as they are, not through a log or a log odds, so the slope does not die out towards an end of their
-// range. The caller keeps q and π short of 0 and 1: at 0 or 1 itself a way has no chance at all, and the slope can say
-// nothing of it.
+// `pair_loglik` is Σ weight·(log P(K) + log P(k | K)), every object together with what surrounds it, with its gradient
+// in the six numbers: X, V, the part ν/V, q, π, and the bait b inside T and MT, as a share of the longest fragment. V,
+// ν/V, q and b are read as they are, not through a log or a log odds, so the slope does not vanish towards an end of
+// their range. The caller keeps q and π short of 0 and 1: at 0 or 1 itself a way has no chance at all, and the slope
+// carries no information on it.
 #pragma once
 
 #include <algorithm>
@@ -49,7 +49,6 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -59,6 +58,7 @@
 #include <vector>
 
 #include "em_squarem.h"
+#include "lanes.h"
 #include "log_gamma.h"
 #include "thread_pool.h"
 #include "transfer_rows.h"
@@ -94,7 +94,7 @@ struct Lengths {
     std::vector<double> tail;        // S(s) = Σ_{w>=s} f(w), s = 0..W+1
     std::vector<double> tail_sum;    // Σ_{t<=s} S(t), t from 1
     std::vector<double> tail_first;  // Σ_{t<=s} t·S(t)
-    std::vector<double> crossing;    // φ(d) = Σ_w f(w)(w-1-d)+ / Σ_w f(w)(w-1): a crossing fragment holds the base at distance d
+    std::vector<double> crossing;    // φ(d) = Σ_w f(w)(w-1-d)+ / Σ_w f(w)(w-1): one that crosses holds the base at d
     double crossings;                // Σ_w f(w)(w-1)
 
     Lengths(const double* f, int64_t n) {
@@ -169,7 +169,7 @@ void over_chunks(ThreadPool& pool, int64_t n, Body&& body) {
     });
 }
 
-constexpr int64_t CHUNK = 1024;  // regions a thread takes at a time: a unit of work, read by no answer
+constexpr int64_t CHUNK = 1024;  // regions a thread takes at a time: a unit of work that no result depends on
 
 // An array left as it comes: the threads that fill it are the first to touch it.
 typedef std::unique_ptr<double[]> Array;
@@ -293,8 +293,8 @@ inline void target_shares(const Layout& L, const Lengths& f, double b, double* s
     });
 }
 
-// For each target region, the chance that a fragment it holds shares a base with one that crosses its end: as far the two
-// are one place to a probe. 0 off the target.
+// For each target region, the chance that a fragment it holds shares a base with one that crosses its end: as far as
+// they do, the two are one place to a probe. 0 off the target.
 inline std::vector<double> touching(const Layout& L, const Lengths& f, ThreadPool& pool) {
     std::vector<double> chance(static_cast<size_t>(L.n_regions), 0.0);
     over_chunks(pool, (L.n_regions + CHUNK - 1) / CHUNK, [&](int64_t c) {
@@ -306,12 +306,10 @@ inline std::vector<double> touching(const Layout& L, const Lengths& f, ThreadPoo
 
 inline double dot(const double* a, const double* b, int64_t n) {
     // two numbers side by side: a processor works on both in the time of one
-    typedef double Two __attribute__((vector_size(2 * sizeof(double))));
-    const auto two = [](const double* x) { Two y; std::memcpy(&y, x, sizeof y); return y; };
-    Two one{}, next{};
+    Lanes<> one{}, next{};
     double sum = 0.0;
     int64_t i = 0;
-    for (; i + 4 <= n; i += 4) one += two(a + i) * two(b + i), next += two(a + i + 2) * two(b + i + 2);
+    for (; i + 4 <= n; i += 4) one += load(a + i) * load(b + i), next += load(a + i + 2) * load(b + i + 2);
     for (; i < n; ++i) sum += a[i] * b[i];
     return sum + ((one[0] + one[1]) + (next[0] + next[1]));
 }
@@ -561,11 +559,12 @@ inline Slope log_count(double k, const Slope& mean, const Slope& extra) {
     return chain(log_count(k, m, extra.v), mean, (k - m) / (m * (1.0 + v * m)) - 2.0 * v * by_v / m, extra, by_v / (m * m));
 }
 
-// The log mass of a booked count, of which `known` is the part the solve measured. The solve books an object's gDNA as a
-// share of its fragments, and no object holds a part of a fragment: a booked 0.4 is one fragment four times in ten and
-// none otherwise. So a count between two whole numbers is either, as often as its mean asks.
+// The log mass of a count as the solve assigned it, of which `known` is the part that it measured. The solve assigns
+// gDNA to an object as a share of its fragments, and no object holds a part of a fragment: a count of 0.4 is one
+// fragment four times in ten and none otherwise. So a count between two whole numbers is either, as often as its mean
+// requires.
 template <class R>
-inline R log_booked(double k, double known, const R& mean, const R& extra) {
+inline R log_assigned(double k, double known, const R& mean, const R& extra) {
     const double low = std::floor(k), over = k - low;
     const R fewer = log_count(known * low, mean, extra);
     if (over == 0.0) return fewer;
@@ -578,7 +577,8 @@ inline R log_booked(double k, double known, const R& mean, const R& extra) {
 
 // One library's counts on its layout: the gDNA k and the uncaptured mean μ of each of the n objects (regions, then
 // boundaries; μ = 0 where it has no opportunity), the weight that counts each fragment once, and what lies around each
-// object. `booked` takes each count in full, whatever its error.
+// object. `in_full` is how far each count is taken in full, as the solve assigned it, whatever its error: at 0 its error
+// counts whole, at 1 not at all, and between them that part of the error's square which is left.
 struct Observed {
     int64_t n;
     Array k, mean, weight, around;  // around: K and M0, two an object
@@ -586,19 +586,24 @@ struct Observed {
     double scatter;                 // of the background's own level from place to place, ψ
     double elsewhere;               // the chance that an object that can hold no target base is captured
 
-    double own(int64_t i, bool booked) const { return booked ? 1.0 : known[i]; }
-    double part(int64_t i, bool booked) const { return booked ? 1.0 : known_around[i]; }
+    double own(int64_t i, double in_full) const { return taken(known[i], in_full); }
+    double part(int64_t i, double in_full) const { return taken(known_around[i], in_full); }
+    // m = 1/(1 + k·e²) of a count is measured, and 1/(1 + (1 − in_full)·k·e²) taken. An error past every scale leaves m = 0.
+    static double taken(double m, double in_full) {
+        if (in_full == 0.0) return m;
+        return in_full == 1.0 ? 1.0 : m / (m + (1.0 - in_full) * (1.0 - m));
+    }
 };
 
 // log P(K) and log P(k) of every object if it is uncaptured, two an object: no number of the model moves them.
-inline Array uncaptured(const Layout& L, const Observed& o, bool booked, ThreadPool& pool) {
+inline Array uncaptured(const Layout& L, const Observed& o, double in_full, ThreadPool& pool) {
     Array bare = array_of(2 * o.n);
     over_objects(pool, L, [&](int64_t, int64_t first, int64_t past) {
         for (int64_t i = first; i < past; ++i) {
-            const double part = o.part(i, booked), K = part * o.around[2 * i], M0 = part * o.around[2 * i + 1];
-            const double known = o.own(i, booked), mu = known * o.mean[i];
+            const double part = o.part(i, in_full), K = part * o.around[2 * i], M0 = part * o.around[2 * i + 1];
+            const double known = o.own(i, in_full), mu = known * o.mean[i];
             bare[2 * i] = M0 > 0.0 ? log_count(K, M0, o.scatter * M0 * M0) : 0.0;
-            bare[2 * i + 1] = o.mean[i] > 0.0 ? log_booked(o.k[i], known, mu, o.scatter * mu * mu) : 0.0;
+            bare[2 * i + 1] = o.mean[i] > 0.0 ? log_assigned(o.k[i], known, mu, o.scatter * mu * mu) : 0.0;
         }
     });
     return bare;
@@ -633,7 +638,7 @@ inline Observed observe(const Layout& L, const Overlaps& near, const double* k, 
     return o;
 }
 
-// The gDNA fragments the solve knows to hold each object's target bases: its own count, and what the other objects put
+// The gDNA fragments that are known to hold each object's target bases: its own count, and what the other objects put
 // there.
 inline std::vector<double> known_count(const Observed& o) {
     std::vector<double> n(static_cast<size_t>(o.n));
@@ -641,8 +646,8 @@ inline std::vector<double> known_count(const Observed& o) {
     return n;
 }
 
-// Every object's target share at a bait and what its surroundings expect at it, with the slopes in the bait. The bait is a
-// share of the longest fragment.
+// Every object's target share at a bait and what is expected of its surroundings at it, with the slopes in the bait.
+// The bait is a share of the longest fragment.
 struct AtBait {
     double bait = std::numeric_limits<double>::quiet_NaN();  // at none yet, and no bait equals it
     Array share, slope, around;                              // around: MT and its slope, two an object
@@ -687,17 +692,17 @@ inline Levels<R> levels(const double* theta) {
     return {X, 1.0 / X, V * part, V * (1.0 - part), chance(log(q)), chance(log(1.0 - q)), pi, chance(log(1.0 - exp(pi)))};
 }
 
-// What the surroundings say of an object before its own count is read.
+// What the surroundings predict of an object before its own count is read.
 template <class R>
 struct Expected {
     R surroundings;                                    // log P(K)
     // the ways the object's gDNA came about, uncaptured, captured as what surrounds it is and captured by itself: each
-    // one's log chance given K, and with log P(k | it) once its own count is heard
+    // one's log chance given K, and with log P(k | it) once `update` has added its own count
     R bare, with, alone;
     R mean_with, extra_with, mean_alone, extra_alone;  // the count expected captured, and the variance of that mean
 
-    // `part` and `known`: how much of K, and of the object's own count, the solve measured; around and share: MT and T, what
-    // the uncaptured gDNA around and in the object's own fragments fills of a bait
+    // `part` and `known`: how much of K, and of the object's own count, the solve measured; around and share: MT and T,
+    // what the uncaptured gDNA around and in the object's own fragments fills of a bait
     Expected(const Levels<R>& v, const Observed& o, const Array& uncaptured, int64_t i, double part, double known,
              const R& around, const R& share)
         : surroundings(0.0), bare(v.not_pi), with(NEG_INF), alone(v.pi) {
@@ -711,12 +716,12 @@ struct Expected {
             surroundings = log_mix(log_around + v.not_pi, v.pi + captured);
             bare = v.not_pi + log_mix(v.q + (log_around - surroundings), v.not_q);
             with = v.q + v.pi + captured - surroundings, alone = v.not_q + v.pi;
-            // the part of the scatter of K that is counting; the rest says as little of the level
+            // K counts at the share of its scatter that is counting: more fragments do not average the rest away
             const R counting = v.nu * (L / (extra + L));
             const R r = v.per_X + counting * MT, b = (1.0 + K * counting) * MT - M0 * r;
             const R root = sqrt(b * b + M0 * (4.0 * r * MT));
             level = value(b) > 0.0 ? (b + root) / (2.0 * r * MT) : 2.0 * M0 / (root - b);
-            if (K > 0.0) {  // no fragment there says nothing of the spread
+            if (K > 0.0) {  // without a fragment there is no information on the spread
                 const R s = level * MT / (M0 + level * MT);
                 spread = v.nu / (1.0 + K * counting * s * s);
             }
@@ -727,26 +732,26 @@ struct Expected {
         mean_alone = mu + itself, extra_alone = extra + itself * itself;
     }
 
-    void hear(double k, double known, double if_uncaptured) {
+    void update(double k, double known, double if_uncaptured) {
         bare = if_uncaptured + bare;
-        with = with + log_booked(k, known, mean_with, extra_with), alone = alone + log_booked(k, known, mean_alone, extra_alone);
+        with = with + log_assigned(k, known, mean_with, extra_with), alone = alone + log_assigned(k, known, mean_alone, extra_alone);
     }
 };
 
 // Σ weight·(log P(K) + log P(k | K)), every object together with what surrounds it.
 template <class R>
 inline R pair_loglik(const Layout& L, const Observed& o, const Array& bare, const AtBait& at, const double* theta,
-                     bool booked, ThreadPool& pool) {
+                     double in_full, ThreadPool& pool) {
     const Levels<R> v = levels<R>(theta);
     std::vector<R> part(static_cast<size_t>(object_runs(L)), R(0.0));  // summed in order
     over_objects(pool, L, [&](int64_t run, int64_t first, int64_t past) {
         R sum(0.0);
         for (int64_t i = first; i < past; ++i) {
             if (!(o.weight[i] > 0.0) || !at.reads(o, i)) continue;
-            const double known = o.own(i, booked);
-            Expected<R> e(v, o, bare, i, o.part(i, booked), known, moved<R>(at.around[2 * i], BAIT, at.around[2 * i + 1]),
+            const double known = o.own(i, in_full);
+            Expected<R> e(v, o, bare, i, o.part(i, in_full), known, moved<R>(at.around[2 * i], BAIT, at.around[2 * i + 1]),
                           moved<R>(at.share[i], BAIT, at.slope[i]));
-            e.hear(o.k[i], known, bare[2 * i + 1]);
+            e.update(o.k[i], known, bare[2 * i + 1]);
             sum = sum + o.weight[i] * (e.surroundings + log_mix(e.bare, e.with, e.alone));
         }
         part[static_cast<size_t>(run)] = sum;
@@ -756,13 +761,14 @@ inline R pair_loglik(const Layout& L, const Observed& o, const Array& bare, cons
     return sum;
 }
 
-// What the surroundings and the object's own count together say: the chance that it is captured as what surrounds it is,
-// and that it is captured by itself, each with the Gamma (shape, rate) of its efficiency. Two an object, one row after the
-// other. A probe may lie where no target is annotated, so an object that can hold no target base may be captured too, by
-// itself: it has nothing around it, how much of a bait its fragments fill is not known (T = 1), and how often the target's
-// places are captured says nothing of it. Chances of 0 where no gDNA is expected. Without a shape the chances alone are given.
+// The posterior of every object, given what surrounds it and its own count: the chance that it is captured as what
+// surrounds it is, and that it is captured by itself, each with the Gamma (shape, rate) of its efficiency. Two an
+// object, one row after the other. A probe may lie where no target is annotated, so an object that can hold no target
+// base may be captured too, by itself: it has nothing around it, how much of a bait its fragments fill is not known
+// (T = 1), and how often the target's places are captured carries no information on it. Chances of 0 where no gDNA is
+// expected. Without a shape the chances alone are given.
 inline void posterior(const Layout& L, const Observed& o, const Array& bare, const AtBait& at,
-                      const double* theta, bool booked, double* chance, double* shape, double* rate, ThreadPool& pool) {
+                      const double* theta, double in_full, double* chance, double* shape, double* rate, ThreadPool& pool) {
     const Levels<double> v = levels<double>(theta);
     Levels<double> off = v;
     off.pi = std::log(o.elsewhere), off.not_pi = std::log1p(-o.elsewhere);
@@ -773,9 +779,9 @@ inline void posterior(const Layout& L, const Observed& o, const Array& bare, con
             if (shape != nullptr) shape[i] = shape[n + i] = rate[i] = rate[n + i] = 1.0;
             if (!(o.mean[i] > 0.0)) continue;
             const bool on = at.share[i] > 0.0;
-            const double known = o.own(i, booked);
-            Expected<double> e(on ? v : off, o, bare, i, o.part(i, booked), known, at.around[2 * i], on ? at.share[i] : 1.0);
-            e.hear(o.k[i], known, bare[2 * i + 1]);
+            const double known = o.own(i, in_full);
+            Expected<double> e(on ? v : off, o, bare, i, o.part(i, in_full), known, at.around[2 * i], on ? at.share[i] : 1.0);
+            e.update(o.k[i], known, bare[2 * i + 1]);
             const double all = log_mix(e.bare, e.with, e.alone);
             chance[i] = std::exp(e.with - all), chance[n + i] = std::exp(e.alone - all);
             if (shape == nullptr) continue;
@@ -787,18 +793,19 @@ inline void posterior(const Layout& L, const Observed& o, const Array& bare, con
 }
 
 // ----------------------------------------------------------------
-// Whether the exons' objects are captured, decided together
+// Whether the exons' objects are captured, inferred jointly
 // ----------------------------------------------------------------
 
-// How far apart a sum over counts asks its terms, `room` counts from the nearest one at which a factor of them begins or
-// ends. A factor is about √room wide there, and the trapezoid takes what lies between two terms.
+// How far apart the terms of a sum over counts are taken, `room` counts from the nearest one at which a factor of them
+// begins or ends. A factor is about √room wide there, and the trapezoid takes what lies between two terms.
 inline int64_t count_step(int64_t room) {
     return room < 8 ? 1 : static_cast<int64_t>(std::sqrt(0.5 * static_cast<double>(room)));
 }
 // How wide the term between two steps is, in halves.
 inline int64_t halves(int64_t before, int64_t next) { return std::max<int64_t>(before, 1) + std::max<int64_t>(next, 1); }
 
-// log Γ(i + a + b) of the whole numbers i up to `most`, looked up as far as there is room: few objects hold more fragments.
+// log Γ(i + a + b) of the whole numbers i up to `most`, looked up as far as there is room: few objects hold more
+// fragments.
 class LogGammas {
 public:
     LogGammas(double a, double b, int64_t most) : a_(a), b_(b), at_(static_cast<size_t>(std::min(most + 1, ROOM))) {
@@ -825,9 +832,9 @@ struct Logs {
 };
 
 // How an object's RNA lies on the two strand columns, any number of it as likely as another: z fragments on the other
-// column, which it reaches only by the strand channel's error, and w on its own. That error differs from place to place, a
-// Beta of mean κ and standard deviation σ. Under κ < 0 both strands' RNA may lie there, and one split is as likely as
-// another.
+// column, which it reaches only by the strand channel's error, and w on its own. That error differs from place to
+// place, a Beta of mean κ and standard deviation σ. Under κ < 0 both strands' RNA may lie there, and one split is as
+// likely as another.
 class RnaColumns {
 public:
     RnaColumns(double kappa, double sigma, int64_t most, const Logs& logs)
@@ -854,14 +861,14 @@ private:
     LogGammas other_, own_, all_;
 };
 
-// log P(own, other | G of the fragments are gDNA, which lies on either column alike, and the rest are RNA), where that is RNA
-// of one strand and where it is RNA of both. The two sums share their terms' places, and each stops by itself.
+// log P(own, other | G of the fragments are gDNA, which lies on either column alike, and the rest are RNA), where that
+// is RNA of one strand and where it is RNA of both. The two sums share their terms' places, and each stops by itself.
 struct Columns { LogSum one, both; };
-inline Columns log_columns(int64_t own, int64_t other, int64_t G, const RnaColumns& rna, bool ask_one, bool ask_both) {
+inline Columns log_columns(int64_t own, int64_t other, int64_t G, const RnaColumns& rna, bool need_one, bool need_both) {
     const Logs& logs = rna.logs;
     const int64_t low = std::max<int64_t>(G - own, 0), high = std::min(G, other);  // of the gDNA on the other column
     const double all = logs.factorial(G) - static_cast<double>(G) * std::log(2.0);
-    const double rest = ask_one ? rna.of_all(own + other - G) : 0.0;
+    const double rest = need_one ? rna.of_all(own + other - G) : 0.0;
     Columns sum;
     const auto step = [&](int64_t x, int64_t left) {
         return std::min(count_step(std::min(std::min(x, G - x), std::min(other - x, own - G + x))), left);
@@ -877,11 +884,11 @@ inline Columns log_columns(int64_t own, int64_t other, int64_t G, const RnaColum
     // from the even split either way
     const int64_t even = std::min(std::max(G / 2, low), high);
     const int64_t up = step(even, high - even), down = step(even, even - low);
-    bool one = ask_one, both = ask_both;
+    bool one = need_one, both = need_both;
     add(even, halves(up, down), one, both);
     for (const int64_t way : {1, -1}) {
         int64_t x = even, before = way > 0 ? up : down;
-        for (one = ask_one, both = ask_both; before > 0 && (one || both);) {
+        for (one = need_one, both = need_both; before > 0 && (one || both);) {
             x += way * before;
             const int64_t next = step(x, way > 0 ? high - x : x - low);
             add(x, halves(before, next), one, both);
@@ -895,17 +902,17 @@ inline Columns log_columns(int64_t own, int64_t other, int64_t G, const RnaColum
 struct CountLaw {
     double mean, extra;
 };
-// What an object's strands say if its gDNA follows a law: the log chance of its two columns, how many of its fragments are
-// gDNA, on average, and the standard error of that number's log.
-struct StrandWord {
+// The evidence of an object's strands if its gDNA follows a law: the log chance of its two columns, how many of its
+// fragments are gDNA, on average, and the standard error of that number's log.
+struct StrandEvidence {
     double columns, gdna, error;
 };
-typedef std::array<StrandWord, 2> StrandWords;
+typedef std::array<StrandEvidence, 2> StrandEvidencePair;
 
-// The strands of a library's objects: the fragments `n` of each, those of them on the `other` column, and the strand error
-// `kappa`, whose own value at one place has the standard deviation `sigma`. RNA of the other strand, which the annotation
-// does not know, may lie on a `share` of the objects whose strands tell the two apart (kappa >= 0): there any split of the
-// RNA is as likely as another. Only objects that can hold a target base are asked.
+// The strands of a library's objects: the fragments `n` of each, those of them on the `other` column, and the strand
+// error `kappa`, whose own value at one place has the standard deviation `sigma`. Unannotated RNA of the other strand
+// may lie on a `share` of the objects whose strands distinguish gDNA from RNA (kappa >= 0): there any split of the RNA
+// is as likely as another. Only objects that can hold a target base are read.
 class Strands {
 public:
     Strands(const Observed& o, const AtBait& at, const double* n, const double* other, const double* kappa, double sigma,
@@ -915,8 +922,8 @@ public:
             if (at.reads(o, i)) rna_.try_emplace(kappa[i], kappa[i], sigma, most_, logs_);
     }
 
-    // Object i's strands, if its gDNA follows the one law and if it follows the other.
-    StrandWords words(int64_t i, const std::array<CountLaw, 2>& laws) const {
+    // The evidence of object i's strands, if its gDNA follows the one law and if it follows the other.
+    StrandEvidencePair evidence(int64_t i, const std::array<CountLaw, 2>& laws) const {
         const RnaColumns& rna = rna_.at(kappa_[i]);
         const int64_t n = static_cast<int64_t>(n_[i]), other = static_cast<int64_t>(other_[i]), own = n - other;
         if (n == 0) return {{{log_count(0.0, laws[0].mean, laws[0].extra), 0.0, 0.0},
@@ -935,8 +942,8 @@ public:
                 columns = either.value();
             }
             const double g = static_cast<double>(G), width = logs_.half[static_cast<size_t>(halves(before, next))];
-            // the columns' chance may rise again after a dip, but it is a chance, and a count's law has one peak: where both
-            // laws alone are lost beside the largest term so far, so is all beyond
+            // the columns' chance may rise again after a dip, but it is a chance, and a count's law has one peak: where
+            // both laws alone are lost beside the largest term so far, so is all beyond
             over = true;
             for (size_t l = 0; l < 2; ++l) {
                 const double alone = width + log_count(g, laws[l].mean, laws[l].extra), term = columns + alone;
@@ -946,12 +953,12 @@ public:
             over = over || next == 0;
             G += next, before = next;
         }
-        StrandWords words;
+        StrandEvidencePair evidence;
         for (size_t l = 0; l < 2; ++l) {
             const double all = chance[l].value(), mean = gdna[l].value() - all, spread = square[l].value() - all - 2.0 * mean;
-            words[l] = {all, std::exp(mean), std::sqrt(std::max(std::expm1(spread), 0.0))};
+            evidence[l] = {all, std::exp(mean), std::sqrt(std::max(std::expm1(spread), 0.0))};
         }
-        return words;
+        return evidence;
     }
 
 private:
@@ -964,35 +971,37 @@ private:
 
     const double *n_, *other_, *kappa_;
     double share_;
-    int64_t most_;  // the fragments of the deepest object asked
+    int64_t most_;  // the fragments of the deepest object read
     Logs logs_;
     std::map<double, RnaColumns> rna_;  // by the strand error
 };
 
-// What each object that can hold a target base `says` for its own capture, in nats: the count it is booked with, or its
-// strands where they say more for it. The solve holds most exons to be uncaptured, so under much RNA it books little gDNA
-// whatever lies there. Such a count is the solve's prior and not evidence against capture, unless the strands bear it out.
-// What the strands say by themselves (`by_strands`) comes beside it, for the solve also books RNA as gDNA, and with it the
-// gDNA that they leave the object if it is captured, and the standard error of its log.
+// The evidence of each object that can hold a target base for its own capture, in nats (`log_odds`: how much likelier
+// its fragments are if it is captured than if it is not), by the count assigned to it or by its strands, whichever
+// supports capture more. The solve presumes most exons to be uncaptured, so under much RNA it assigns little gDNA
+// whatever lies there. Such a count reflects the solve's prior and is not evidence against capture, unless the strands
+// support it. The evidence of the strands by themselves (`by_strands`) comes beside it, for the solve also assigns RNA
+// to gDNA, and with it the gDNA that they leave the object if it is captured, and the standard error of its log.
 inline void own_evidence(const Layout& L, const Observed& o, const AtBait& at, const double* theta, const Strands& strands,
-                         double* says, double* by_strands, double* gdna, double* error, ThreadPool& pool) {
+                         double* log_odds, double* by_strands, double* gdna, double* error, ThreadPool& pool) {
     const Levels<double> v = levels<double>(theta);
     over_objects(pool, L, [&](int64_t, int64_t first, int64_t past) {
         for (int64_t i = first; i < past; ++i) {
-            says[i] = by_strands[i] = gdna[i] = error[i] = 0.0;
+            log_odds[i] = by_strands[i] = gdna[i] = error[i] = 0.0;
             if (!at.reads(o, i)) continue;
             const double mu = o.mean[i], add = v.X * at.share[i] * mu, extra = o.scatter * mu * mu;
             const CountLaw bare{mu, extra}, captured{mu + add, extra + (v.nu + v.phi) * add * add};
-            const auto [without, with] = strands.words(i, {bare, captured});
+            const auto [without, with] = strands.evidence(i, {bare, captured});
             by_strands[i] = with.columns - without.columns, gdna[i] = with.gdna, error[i] = with.error;
-            const double booked = log_booked(o.k[i], 1.0, captured.mean, captured.extra) - log_booked(o.k[i], 1.0, mu, extra);
-            says[i] = std::max(booked, by_strands[i]);
+            const double by_count = log_assigned(o.k[i], 1.0, captured.mean, captured.extra) - log_assigned(o.k[i], 1.0, mu, extra);
+            log_odds[i] = std::max(by_count, by_strands[i]);
         }
     });
 }
 
-// What `posterior` says of each object that can hold a target base with its strands in place of the count it is booked with,
-// given that it is captured: the chances of the two ways, and the Gamma (shape, rate) of its efficiency in either.
+// What `posterior` gives for each object that can hold a target base, with its strands in place of the count assigned
+// to it and given that it is captured: the chances of the two ways, and the Gamma (shape, rate) of its efficiency in
+// either.
 inline void posterior_by_strands(const Layout& L, const Observed& o, const Array& bare, const AtBait& at, const double* theta,
                                  const Strands& strands, double* chance, double* shape, double* rate, ThreadPool& pool) {
     const Levels<double> v = levels<double>(theta);
@@ -1002,14 +1011,14 @@ inline void posterior_by_strands(const Layout& L, const Observed& o, const Array
             chance[i] = 0.0, chance[n + i] = shape[i] = shape[n + i] = rate[i] = rate[n + i] = 1.0;
             if (!at.reads(o, i)) continue;
             // its strands are all that is known of its own gDNA, so its mean counts in full
-            const Expected<double> e(v, o, bare, i, o.part(i, false), 1.0, at.around[2 * i], at.share[i]);
+            const Expected<double> e(v, o, bare, i, o.part(i, 0.0), 1.0, at.around[2 * i], at.share[i]);
             const std::array<CountLaw, 2> laws{{{e.mean_with, e.extra_with}, {e.mean_alone, e.extra_alone}}};
-            const StrandWords words = strands.words(i, laws);
-            const double odds = e.with + words[0].columns - e.alone - words[1].columns;
+            const StrandEvidencePair evidence = strands.evidence(i, laws);
+            const double odds = e.with + evidence[0].columns - e.alone - evidence[1].columns;
             chance[i] = 1.0 / (1.0 + std::exp(-odds)), chance[n + i] = 1.0 / (1.0 + std::exp(odds));
             for (int64_t way = 0; way < 2; ++way) {
                 const auto [mean, extra] = laws[static_cast<size_t>(way)];
-                shape[way * n + i] = mean * (mean / extra) + words[static_cast<size_t>(way)].gdna;
+                shape[way * n + i] = mean * (mean / extra) + evidence[static_cast<size_t>(way)].gdna;
                 rate[way * n + i] = (mean / extra + 1.0) * o.mean[i];
             }
         }
@@ -1052,22 +1061,22 @@ double sum_by_halves(ThreadPool& pool, const Term& term, int64_t n) {
     return part[0];
 }
 
-// The likeliest share of a set of objects that follow the second of two laws, which makes each likelier than the first does
-// by `says` nats. Each counts as far as its `weight`, and besides them one object sure to follow either law (Laplace's
-// rule). The likelihood's slope falls from +∞ to −∞ as the share grows from 0 to 1, and bisection ends at the two floats
-// beside its root.
-inline double likeliest_share(const double* says, const double* weight, int64_t n, ThreadPool& pool) {
+// The likeliest share of a set of objects that follow the second of two laws, under which each is likelier than under
+// the first by `log_odds` nats. Each counts as far as its `weight`, and besides them one object certain to follow each
+// law (Laplace's rule). The likelihood's slope falls from +∞ to −∞ as the share grows from 0 to 1, and bisection ends
+// at the two floats beside its root.
+inline double likeliest_share(const double* log_odds, const double* weight, int64_t n, ThreadPool& pool) {
     std::vector<double> less(static_cast<size_t>(n));  // the less likely law's likelihood, over the other's
     over_chunks(pool, (n + CHUNK - 1) / CHUNK, [&](int64_t c) {
-        for (int64_t i = c * CHUNK; i < std::min(n, (c + 1) * CHUNK); ++i) less[i] = std::exp(-std::abs(says[i]));
+        for (int64_t i = c * CHUNK; i < std::min(n, (c + 1) * CHUNK); ++i) less[i] = std::exp(-std::abs(log_odds[i]));
     });
     const auto slope = [&](double share) {
         const double rest = 1.0 - share;
         return sum_by_halves(pool, [&](int64_t i) {
-            if (i >= n) return i == n ? 1.0 / share : -1.0 / rest;  // the two that are sure
+            if (i >= n) return i == n ? 1.0 / share : -1.0 / rest;  // the two that are certain
             const double e = less[static_cast<size_t>(i)];
             if (e == 1.0) return 0.0;
-            return weight[i] * (says[i] > 0.0 ? (1.0 - e) / (rest * e + share) : (e - 1.0) / (rest + share * e));
+            return weight[i] * (log_odds[i] > 0.0 ? (1.0 - e) / (rest * e + share) : (e - 1.0) / (rest + share * e));
         }, n + 2);
     };
     double low = 0.0, high = 1.0, mid;
@@ -1075,11 +1084,11 @@ inline double likeliest_share(const double* says, const double* weight, int64_t 
     return mid;
 }
 
-// The chance that each object is captured, given what every one of them says for itself, in nats. A link joins the objects
-// `first` and `second`: with the chance `agree` they are captured alike, one draw at `share`, and otherwise each is drawn
-// by itself. A link that would close a loop is left out, the later ones first, so all an object hears it hears once, and
-// the chances are exact.
-inline std::vector<double> chance_together(const double* says, int64_t n, double share, const int64_t* first,
+// The chance that each object is captured, inferred jointly from the evidence of every one's own fragments (`log_odds`,
+// in nats). A link joins the objects `first` and `second`: with the chance `agree` they are captured alike, one draw at
+// `share`, and otherwise each is drawn by itself. A link that would close a loop is left out, the later ones first, so
+// the evidence of one object reaches another once, and the chances are exact.
+inline std::vector<double> chance_together(const double* log_odds, int64_t n, double share, const int64_t* first,
                                            const int64_t* second, const double* agree, int64_t n_links, ThreadPool& pool) {
     std::vector<int64_t> kept, begin(n + 1, 0);
     UnionFind sets(static_cast<int32_t>(n));
@@ -1091,8 +1100,8 @@ inline std::vector<double> chance_together(const double* says, int64_t n, double
     for (int64_t i = 0; i < n; ++i) begin[i + 1] += begin[i];
     std::vector<int64_t> at(begin.begin(), begin.end() - 1), joins(2 * kept.size());
     for (const int64_t l : kept) joins[at[first[l]]++] = l, joins[at[second[l]]++] = l;
-    // one tree after another and every object after the one it hangs from; whole trees, about CHUNK objects, are a thread's
-    // unit of work
+    // one tree after another and every object after the one it hangs from; whole trees, about CHUNK objects, are a
+    // thread's unit of work
     std::vector<int64_t> order, from(n, -1), by(n, -1), trees(1, 0);
     order.reserve(n);
     for (int64_t root = 0; root < n; ++root) {
@@ -1106,8 +1115,9 @@ inline std::vector<double> chance_together(const double* says, int64_t n, double
             }
     }
     trees.push_back(order.size());
-    // what a neighbour's log odds, without what it heard from here, say for this end of the link
-    auto heard = [&](int64_t l, double odds) {
+    // the message along link l, in nats: the evidence at this end from the neighbour's log odds, which leave out the
+    // message from here
+    auto message = [&](int64_t l, double odds) {
         const double apart = std::log1p(-agree[l]), less = std::log1p(std::exp(-std::abs(odds)));
         // log( agree·P/prior + 1 − agree ), P the chance whose log odds are x
         auto state = [&](double x, double prior) {
@@ -1118,14 +1128,14 @@ inline std::vector<double> chance_together(const double* says, int64_t n, double
         };
         return state(odds, share) - state(-odds, 1.0 - share);
     };
-    std::vector<double> odds(says, says + n), up(n, 0.0);
-    for (double& x : odds) x += std::log(share) - std::log1p(-share);
+    std::vector<double> odds(log_odds, log_odds + n), up(n, 0.0);
+    for (double& x : odds) x += std::log(share) - std::log1p(-share);  // and the prior odds
     over_chunks(pool, static_cast<int64_t>(trees.size()) - 1, [&](int64_t c) {
         const int64_t first_in = trees[c], past = trees[c + 1];
         for (int64_t j = past; j-- > first_in;)
-            if (const int64_t i = order[j]; by[i] >= 0) up[i] = heard(by[i], odds[i]), odds[from[i]] += up[i];
+            if (const int64_t i = order[j]; by[i] >= 0) up[i] = message(by[i], odds[i]), odds[from[i]] += up[i];
         for (int64_t j = first_in; j < past; ++j)
-            if (const int64_t i = order[j]; by[i] >= 0) odds[i] += heard(by[i], odds[from[i]] - up[i]);
+            if (const int64_t i = order[j]; by[i] >= 0) odds[i] += message(by[i], odds[from[i]] - up[i]);
         for (int64_t j = first_in; j < past; ++j) odds[order[j]] = 1.0 / (1.0 + std::exp(-odds[order[j]]));
     });
     return odds;

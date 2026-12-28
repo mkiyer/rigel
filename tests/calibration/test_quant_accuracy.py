@@ -12,12 +12,14 @@ from __future__ import annotations
 import dataclasses
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from rigel.config import EMConfig, PipelineConfig
+from rigel.stats import PipelineStats
 import _shared
 import quant_accuracy as qa
 from _prior_toy import build_toy
@@ -104,7 +106,7 @@ def test_the_noop_arm_reproduces_base_byte_identically_through_the_whole_pipelin
     )
 
     perturbed_result, _ = _run(toy, "oracle", toy_oracle)
-    # The witness is the EM's gDNA count, not the transcript `count` column: on this toy the mass the oracle's gDNA
+    # The evidence is the EM's gDNA count, not the transcript `count` column: on this toy the mass the oracle's gDNA
     # count moves lands between gDNA and nascent RNA, while the annotated transcripts move by under one fragment, which
     # one seeded draw need not flip.
     assert not perturbed_result.estimator.get_loci_df(toy.index)["count_gdna"].equals(base_gdna), (
@@ -117,7 +119,7 @@ def test_the_noop_arm_reproduces_base_byte_identically_through_the_whole_pipelin
 
 def test_base_is_the_shipped_config_and_a_pinned_arm_reproduces_itself(toy):
     """``base`` must be the shipped configuration, so the instrument's seed is the shipped one, and two runs of one arm
-    must return one answer, or no arm comparison is attributable.
+    must return one result, or no arm comparison is attributable.
     """
     a, _ = _quant(toy, "base", None)
     b, _ = _quant(toy, "base", None)
@@ -154,9 +156,9 @@ def test_an_injection_that_never_fires_raises_rather_than_reporting_no_effect(
 def test_the_scorer_reads_the_realised_fragment_column_and_refuses_the_molar_table(tmp_path):
     """The panel ships two truth tables holding different quantities. A condition's ``truth_abundances.tsv`` gives the
     realised observed fragment count (``observed_annotated_fragments``) beside the pre-capture molar abundance
-    (``pre_capture_annotated_abundance``); the suite-level ``truth_abundances_nascent_<label>.tsv`` gives the molar abundance
-    alone, as ``annotated_abundance``. Scoring a fragment estimate against a molar truth would charge the tool for hybrid
-    capture, which it never claims to invert.
+    (``pre_capture_annotated_abundance``); the suite-level ``truth_abundances_nascent_<label>.tsv`` gives the molar
+    abundance alone, as ``annotated_abundance``. Scoring a fragment estimate against a molar truth would charge the tool
+    for hybrid capture, which it never claims to invert.
 
     Both tables are written by the simulator's own writers and read as the instrument reads them. The scorer must score
     the realised count exactly, refuse the molar table, and see a molar truth placed in the realised column as error.
@@ -192,8 +194,9 @@ def test_the_scorer_reads_the_realised_fragment_column_and_refuses_the_molar_tab
         fastq_path=fastq,
     )
     write_molar_truth(transcripts, tmp_path / "truth_abundances_nascent_none.tsv")
-    realised = pd.read_csv(cond / "truth_abundances.tsv", sep="\t")
-    molar = pd.read_csv(tmp_path / "truth_abundances_nascent_none.tsv", sep="\t")
+    names = ("transcript_id", "gene_id")
+    realised = _shared.read_tsv(cond / "truth_abundances.tsv", names)
+    molar = _shared.read_tsv(tmp_path / "truth_abundances_nascent_none.tsv", names)
 
     quant = pd.DataFrame(
         {
@@ -221,13 +224,13 @@ def test_the_scorer_reads_the_realised_fragment_column_and_refuses_the_molar_tab
     )
 
 
-# ── Gate 4: the two false-positive channels are separated, and neither hides ─────────────────────
+# ── Gate 4: the two false-positive channels are separated, and neither is masked ─────────────────
 
 
 def test_false_positive_and_false_negative_mass_are_separate_and_reconcile():
     """``fp_mass`` (estimate on a transcript the simulator gave zero fragments) and ``fn_mass`` (real RNA assigned
     nowhere) are different failures with different fixes, which a single ``Σ|Δ|`` cannot separate. Flipping one
-    transcript from silent to expressed must move its mass out of ``fp_mass``; a scorer keyed on the estimate rather
+    transcript from unexpressed to expressed must move its mass out of ``fp_mass``; a scorer keyed on the estimate rather
     than the truth would keep it there.
     """
     truth = pd.DataFrame(
@@ -276,7 +279,7 @@ def test_the_gene_row_collapses_isoform_ambiguity_and_sees_real_gene_error():
     assert tx["count_abs_err"] == pytest.approx(200.0)
     assert gene["count_abs_err"] == pytest.approx(0.0), (
         "a pure isoform swap inside one gene shows up at gene level — the grouping is not collapsing "
-        "isoform ambiguity and the gene row answers nothing the transcript row did not"
+        "isoform ambiguity and the gene row shows nothing the transcript row did not"
     )
 
     leaked = pd.DataFrame({"transcript_id": ["a1", "a2", "b1"], "count": [60.0, 0.0, 90.0]})
@@ -287,9 +290,64 @@ def test_the_gene_row_collapses_isoform_ambiguity_and_sees_real_gene_error():
     )
 
 
-def test_pair_accounting_distinguishes_withheld_gated_and_intergenic():
-    from rigel.stats import PipelineStats
+@pytest.mark.parametrize(
+    "names",
+    [
+        [("t1", "NA"), ("t2", "007"), ("0003", "7")],
+        [("03", "70"), ("3", "007"), ("4", "7")],
+    ],
+    ids=["one named NA", "numbers alone"],
+)
+def test_a_gene_whose_name_reads_like_a_missing_value_or_a_number_keeps_its_error(
+    tmp_path, monkeypatch, names
+):
+    """The largest error of a condition lies on a gene named NA, and two others are named 007 and 7. By default pandas
+    drops the first and, in a column of numbers alone, merges the last two, and their error is not in the gene row."""
+    truth, transcripts = tmp_path / "c1" / "truth_abundances.tsv", [t for t, _ in names]
+    truth.parent.mkdir()
+    (truth.parent / "truth_summary.json").write_text(
+        json.dumps({"origin_counts": {"annotated": 1040, "gdna": 0}})
+    )
+    quant = pd.DataFrame(
+        dict(transcript_id=transcripts, count=[100.0, 10.0, 30.0], count_em=0.0, tpm=0.0)
+    )
+    result = _FakeResult(synthetic_count=0.0, gdna_em_count=0.0, n_intergenic=0)
+    result.estimator.get_counts_df = lambda index: quant.assign(effective_length=100.0)
+    result.stats = PipelineStats(n_read_pairs=1040, n_placed_unique=1040, n_fragments=1040)
+    result.calibration = SimpleNamespace(gdna_capture_weight=0.0, gdna_capture_saturation=1.0)
+    result.capture_response = SimpleNamespace(chance=0.0, followed=0.5)
+    monkeypatch.setattr(qa, "run_pipeline", lambda *_: result)
 
+    def gene_row(rows) -> dict:
+        header = "transcript_id\tgene_id\tobserved_annotated_fragments\n"
+        truth.write_text(header + "".join(f"{t}\t{g}\t{n}\n" for (t, g), n in rows))
+        scored = qa.run_condition("base", tmp_path, None, "c1", PipelineConfig(), None)
+        return next(row for row in scored if row["axis"] == "gene")
+
+    gene = gene_row(zip(names, [1000, 30, 10]))
+    assert gene["n_tx"] == 3 and gene["count_abs_err"] == 900.0 + 20.0 + 20.0
+    # an empty field is a missing name, and no name may be missing
+    with pytest.raises(ValueError, match="gene_id is empty in 1 of 2 rows"):
+        gene_row([(("t1", ""), 1000), (("t2", "007"), 30)])
+
+
+@pytest.mark.parametrize("fragments", [(1000.0, 0.0), (0.0, 100.0), (0.1, 0.0), (0.0, 0.1)])
+def test_a_gene_row_that_loses_fragments_is_refused(fragments):
+    """The grouping by gene drops a transcript without a gene, and its error with it. The totals are reconciled after the
+    grouping too, the truth's and the estimate's, to a small part of a fragment."""
+    truth = pd.DataFrame(
+        {
+            "transcript_id": ["t1", "t2"],
+            "gene_id": [None, "B"],
+            "observed_annotated_fragments": [fragments[0], 30.0],
+        }
+    )
+    quant = pd.DataFrame({"transcript_id": ["t1", "t2"], "count": [fragments[1], 30.0]})
+    with pytest.raises(ValueError, match="is not the table's"):
+        qa.score_genes(quant, truth)
+
+
+def test_pair_accounting_distinguishes_withheld_gated_and_intergenic():
     stats = PipelineStats(
         n_read_pairs=15,
         n_excluded=1,
@@ -446,7 +504,7 @@ def test_the_count_metrics_do_not_move_when_the_length_model_does():
     )
 
 
-# ── Gate 5: a missing condition is a refusal, never a quiet average ──────────────────────────────
+# ── Gate 5: a missing condition is a refusal, never averaged over without notice ─────────────────
 
 
 def test_the_report_refuses_arms_with_different_row_sets(tmp_path):
@@ -610,7 +668,7 @@ def test_the_ruler_arm_hands_the_em_the_lengths_it_names_and_its_noop_is_inert(t
 def test_the_ruler_guard_refuses_an_arm_that_could_not_have_measured():
     """The arm must move the lengths wherever the truth differs from the shipped ruler, its noop must not move them, and
     a shrinkage that never ran is no measurement. Where the truth is the shipped ruler (capture-OFF: the plain length on
-    both sides) the arm is the identity and says so rather than refusing."""
+    both sides) the arm is the identity and is accepted as such rather than refused."""
     fired = dict(n=1, ruler=1, max_abs_delta=3.0, truth_delta=3.0)
     qa.check_ruler_arm("c", "oracle_ruler", fired)
     qa.check_ruler_arm("c", "oracle_ruler", dict(fired, max_abs_delta=0.0, truth_delta=0.0))
@@ -699,11 +757,11 @@ def test_the_references_without_gdna_are_the_manifests_never_the_counts():
         qa.gdna_free_transcripts(manifest, index, "g50")
 
 
-def test_the_no_capture_arm_replaces_the_readers_answer_and_nothing_else(monkeypatch):
+def test_the_no_capture_arm_replaces_the_readers_result_and_nothing_else(monkeypatch):
     """The arm's wrapper sits on the one place the result takes its capture reading. A reading with capture in it (a
     saturated level of 50, efficiencies of 7 and 3) comes out as no capture at all: every efficiency exactly 1 and the
-    saturated level 1, with calibration's bulk density kept, since the bulk is not the reader's answer about capture.
-    The reading returned beside the fields, which the diagnostics and the log carry, is the same flat one and says the
+    saturated level 1, with calibration's bulk density kept, since the bulk is not the reader's result on capture. The
+    reading returned beside the fields, which the diagnostics and the log carry, is the same flat one and states that the
     arm made it. After ``restore`` the reading is the reader's again."""
     import importlib
 
@@ -724,7 +782,6 @@ def test_the_no_capture_arm_replaces_the_readers_answer_and_nothing_else(monkeyp
         resolved_region=read["gdna_capture_resolved_region"],
         saturation=50.0,
         weight=0.9,
-        added_share=0.75,
         background_rate=1e-4,
         background_spread=0.0,
         places=None,
@@ -912,15 +969,15 @@ def test_the_report_scores_gdna_including_the_intergenic_fragments(tmp_path):
 
 def test_a_percent_error_is_refused_where_the_truth_is_zero(tmp_path):
     """The `g00` rung's true gDNA count is exactly 0, and a percent error there would invent a scale. The raw count is
-    the whole answer; the ratio is `n/a`."""
+    the whole result; the ratio is `n/a`."""
     md = _render(tmp_path, gdna_true=0.0)
     assert "n/a" in md
     assert "inf" not in md.lower() and "nan %" not in md.lower()
 
 
 def test_the_three_pools_are_reported_apart_and_the_synthetic_one_by_name(tmp_path):
-    """The split is on ``is_synthetic``, and the report must say so: a single-exon annotated transcript
-    (``is_single_exon``) belongs to the annotated pool. Folding the two RNA pools together would hide the false-positive
+    """The split is on ``is_synthetic``, and the report must state it: a single-exon annotated transcript
+    (``is_single_exon``) belongs to the annotated pool. Folding the two RNA pools together would mask the false-positive
     channel the nascent row exposes."""
     md = _render(tmp_path)
     assert "SYNTHETIC entities only" in md
@@ -969,7 +1026,7 @@ def test_the_deferred_stratum_is_marked_wherever_it_appears(tmp_path):
 
 def test_the_report_presents_the_false_negative_mass_beside_the_under_assignment(tmp_path):
     """``fn_mass`` is the truth on the expressed transcripts the estimate gives exactly zero. A component the EM left at
-    its floor is assigned nothing, so the column fires under fractional assignment too, and leaving it out would hide
+    its floor is assigned nothing, so the column fires under fractional assignment too, and leaving it out would mask
     real RNA the tool reports as absent. It is a part of ``count_under``, which stays beside it.
     """
     md = _render(tmp_path)
@@ -1072,8 +1129,9 @@ def test_a_strand_specificity_in_neither_half_is_reported_apart_never_pooled(tmp
 
 def _alloc_truth_table():
     """Two annotated transcripts and the synthetic span of each of their genes, as the simulator writes them: a
-    synthetic span's fragments are ``observed_nascent_fragments`` on its own row, and its ``observed_annotated_fragments`` is
-    zero because a synthetic span emits no mature RNA. A single-exon annotated transcript carries both columns."""
+    synthetic span's fragments are ``observed_nascent_fragments`` on its own row, and its
+    ``observed_annotated_fragments`` is zero because a synthetic span emits no mature RNA. A single-exon annotated
+    transcript carries both columns."""
     return pd.DataFrame(
         {
             "transcript_id": ["t_spliced", "t_single_exon", "nascent_gene_a", "nascent_gene_b"],
@@ -1110,9 +1168,9 @@ def _weighted_counts(toy, weights):
 
 def test_the_allocation_arm_moves_the_em_and_its_guard_counts_only_weights_the_em_reads(toy):
     """``oracle_alloc_seed`` sets ``rna_prior_weight`` on the estimator's batch call, which the pipeline never passes,
-    so weights must move the EM's answer, or every allocation ceiling the arm reports is zero. The native prior shares a
-    locus whose weights sum to zero by the evidence rule, the shipped one, so weights on no transcript the EM solves are
-    a silent ``base``: the guard counts only a call whose weights reach a solved transcript, and ``run_condition``
+    so weights must move the EM's result, or every allocation ceiling the arm reports is zero. The native prior shares a
+    locus whose weights sum to zero by the evidence rule, the shipped one, so weights on no transcript the EM solves give
+    ``base`` without notice: the guard counts only a call whose weights reach a solved transcript, and ``run_condition``
     refuses a count of zero.
     """
     n = int(toy.index.num_transcripts)
@@ -1124,7 +1182,7 @@ def test_the_allocation_arm_moves_the_em_and_its_guard_counts_only_weights_the_e
     )
     missed, fired = _weighted_counts(toy, np.zeros(n))
     assert fired["n"] == 0, "weights the EM never reads were counted as an injection"
-    np.testing.assert_array_equal(missed, base)  # the silent base the guard exists to refuse
+    np.testing.assert_array_equal(missed, base)  # the unchanged base the guard exists to refuse
 
 
 def test_the_allocation_arm_never_weighs_an_rna_emitting_transcript_at_zero():
@@ -1144,7 +1202,7 @@ def test_the_allocation_arm_never_weighs_an_rna_emitting_transcript_at_zero():
         "a transcript the simulator gave RNA fragments received a weight of ZERO — a zero weight is "
         "a suppression, not an allocation"
     )
-    assert np.all(w[emits == 0] == 0.0), "a silent transcript received prior mass"
+    assert np.all(w[emits == 0] == 0.0), "a transcript without RNA received prior mass"
     # the weights are the RNA the simulator realised, mature and nascent alike
     np.testing.assert_allclose(w, [900.0, 107.0, 300.0, 50.0], rtol=1e-12)
 
@@ -1311,7 +1369,7 @@ def test_paired_ruler_reaches_both_lengths_and_retains_the_prior(
     sample = request.getfixturevalue(fixture)
     index = sample.index
     ra = RegionArrays.from_index(index)
-    # Use constant but distinct multipliers, so the answer per locus is independent
+    # Use constant but distinct multipliers, so the result per locus is independent
     # of how its boundaries were shared. This toy's fitted capture enrichment is next to none.
     dna = GdnaFactors(np.full(ra.n_regions, 3.0), np.full(ra.n_boundaries, 3.0), 0, 0)
     monkeypatch.setattr(qa, "gdna_capture_truth", lambda *args: dna)

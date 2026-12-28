@@ -5,7 +5,7 @@ both-stranded locus needs.
 The hops are single hops of the native pass (`_transfer_harness._hop`) and the row constructors the native ones
 (`_solve_impl.testing`). The tests cover the faces derived from the flag bits per strand, the level coordinate and its
 round trip, the hop priced on the strand's own counts, the flux level, which nodes are sources, the no-echo law, the
-level that crosses as a lower limit at the pair's price, the split witness that reads a node's estimate of one strand's
+level that crosses as a lower limit at the pair's price, the split evidence that reads a node's estimate of one strand's
 RNA from its column asymmetry, an exon under a probe inside the other strand's intron, a one-sided profile surviving
 the map onto the cube, the bracket theorem (three lower bounds plus the strand equation give a two-sided gDNA share),
 and the cube row as the intersected held levels plus the node's own flux.
@@ -148,7 +148,7 @@ def test_the_rna_coordinate_round_trips_where_it_resolves():
 
 
 def test_the_rna_hop_is_priced_by_the_strands_own_counts():
-    """`step_price` on an RNA lane's own witness: two nodes with equal totals but strand counts 30 and 3
+    """`step_price` on an RNA lane's own counts: two nodes with equal totals but strand counts 30 and 3
     pay the strand counts' price, not the totals'; a zero count on either side pays counting alone and
     stays finite."""
 
@@ -217,12 +217,12 @@ def test_the_rna_sources_are_single_strand_claims_and_the_flux_at_the_exon_only(
             if lv is not None:
                 n_src += 1
                 assert free[x]
-                # an empty source is an exon piece beside a lit junction, its level the flux's alone, travelling with
-                # the flux's witness
+                # an empty source is an exon piece beside a junction with flux, its level the flux's alone, travelling
+                # with the flux's evidence
                 if lane.empty[x]:
                     assert is_exon[x] and (lane.flux_index[x] >= 0).any()
-                    assert lane.flux_witness[x] is not None
-                    assert lane.flux_witness[x][0] > 0.0
+                    assert lane.flux_evidence[x] is not None
+                    assert lane.flux_evidence[x][0] > 0.0
     assert n_src > 0
     fluxed = [e for e in np.flatnonzero(is_exon) if sc[[ctx.left[e], ctx.right[e]]].sum() > 0]
     assert fluxed and any(
@@ -232,7 +232,7 @@ def test_the_rna_sources_are_single_strand_claims_and_the_flux_at_the_exon_only(
 
 def test_a_node_is_empty_on_a_lane_without_room_for_its_molecules(sweep_inputs):
     """A level is a density, so a node that holds no fragment, or has no room for one, has none. A place too short for
-    gDNA's fragments may hold RNA's, and the other way about: each lane asks after its own."""
+    gDNA's fragments may hold RNA's, and the other way about: each lane counts its own room."""
     ctx, _ = _rna_lanes_of(sweep_inputs)
     eff_gdna, eff_rna = np.array(ctx.eff_gdna), np.array(ctx.eff_rna)
     holds = np.asarray(ctx.unspliced_count).sum(axis=1) > 0.0
@@ -350,8 +350,8 @@ def _solved(parts, background=None):
 def test_an_exon_probed_inside_the_other_strands_intron_is_not_sure_to_be_gdna(strand, raised):
     """A library without gDNA: one strand's exon lies in the other strand's intron, and its probe raises both strands'
     RNA. The two strands' counts come out nearly equal there, as gDNA's are, and only the intron's RNA away from the
-    probe can tell. It holds a third or an eighth of what the exon does: as the least the exon may hold it leaves the
-    split open, and as the most it would make the rest gDNA, near certain."""
+    probe can distinguish them. It holds a third or an eighth of what the exon does: as the least the exon may hold it
+    leaves the split open, and as the most it would make the rest gDNA, near certain."""
     from _synthetic import delta_pmf, make_chain_parts
     from rigel.calibration.signature import (
         BIT_EXON_NEG,
@@ -382,16 +382,17 @@ def test_an_exon_probed_inside_the_other_strands_intron_is_not_sure_to_be_gdna(s
     at = int(np.flatnonzero(seen.cube_rows.slot == 2)[0])
     level = getattr(seen.cube_rows, "profile_" + strand)[at]
     assert getattr(seen.cube_rows, "has_" + strand)[at] and level[0] < -1.0, "no level arrived"
-    assert np.all(np.diff(level) >= -1e-9), "the intron's level says the most the exon may hold"
+    assert np.all(np.diff(level) >= -1e-9), "the intron's level is the most the exon may hold"
     error = float(belief.error_gdna[2])
     assert error > 0.5, f"{belief.f_g[2]:.2f} of the exon is gDNA, give or take {error:.3f}"
 
 
 def test_two_reads_beside_it_do_not_rule_an_object_of_both_strands_not_pure_gdna():
     """1,000 fragments split evenly between the strands, on a region where two genes of opposite strands overlap, beside
-    pieces of each gene that hold two reads of its strand: a coin's work, and no sign of RNA. Each piece says that its
-    strand holds at least a little RNA here too, which costs the hypotheses without it a nat or so. Read as a certainty
-    it would leave the overlap no answer in which one strand alone holds RNA, and book a twelfth of the gDNA as RNA."""
+    pieces of each gene that hold two reads of its strand: chance explains them, and they are no sign of RNA. Each piece
+    indicates that its strand holds at least a little RNA here too, which costs the hypotheses without it a nat or so.
+    Read as a certainty it would leave the overlap no solution in which one strand alone holds RNA, and assign a twelfth
+    of the gDNA to RNA."""
     from _synthetic import delta_pmf, make_chain_parts
     from rigel.calibration.signature import BIT_EXON_NEG, BIT_EXON_POS
 
@@ -413,9 +414,9 @@ def test_two_reads_beside_it_do_not_rule_an_object_of_both_strands_not_pure_gdna
 
 def test_the_gdna_level_reaches_an_object_whose_neighbour_has_no_composition_to_give():
     """A + gene's exon, a piece of which lies in the intron of a - gene. The exon beside the piece holds gDNA alone, and
-    its level says how much the crossing at the piece's other end holds at least. On the way it passes a face of the
+    its level gives the least that the crossing at the piece's other end holds. On the way it passes a face of the
     exon's composition rule whose sender, the piece, is open to both strands and has no composition to give: with the
-    level stopped there, the crossing's gDNA is booked as RNA."""
+    level stopped there, the crossing's gDNA is assigned to RNA."""
     from _synthetic import delta_pmf, make_chain_parts
     from rigel.calibration.gdna_density import BackgroundLaw
     from rigel.calibration.signature import (
@@ -497,27 +498,27 @@ def _two_node_lane(count, a, other=None) -> LevelLane:
     )
 
 
-def _priced(lane, *witness):
-    """Row 1 after the hop 0 → 1 from the empty sender holding the profile with ``witness``."""
+def _priced(lane, *evidence):
+    """Row 1 after the hop 0 → 1 from the empty sender holding the profile with ``evidence``."""
     held = Received.empty(2, _HOP_U.shape[0])
-    held.level_rna_pos.write(0, _HOP_PROF, *witness)
+    held.level_rna_pos.write(0, _HOP_PROF, *evidence)
     _hop(_lane_prepared(lane, [-1, 0], [1, -1]), 0, 1, held)
     assert held.level_rna_pos.present[1]
     return held.level_rna_pos
 
 
-def _lit_price() -> float:
-    """The price between the lit pair: their counting plus the squared log ratio of their asymmetries per
-    opportunity, beyond the asymmetries' own counting."""
+def _asymmetry_price() -> float:
+    """The price between two nodes with strand asymmetry: their counting plus the squared log ratio of their asymmetries
+    per opportunity, beyond the asymmetries' own counting."""
     n_s, v_s, n_x, v_x = 69.0, 69.0, 188.0, 208.0
     r = (n_x / 227.0) / (n_s / 14054.0)
     counting = float(polygamma(1, 69.5) + polygamma(1, 198.5))
     return counting + max(0.0, np.log(r) ** 2 - (v_s / n_s**2 + v_x / n_x**2))
 
 
-def test_two_dark_nodes_cross_a_column_cliff_at_counting_alone():
-    """Two dark nodes (no asymmetry) agree whatever their column densities do, so a level crosses at counting alone,
-    where a column witness would blur it by a 100-fold cliff."""
+def test_two_strand_balanced_nodes_cross_a_column_cliff_at_counting_alone():
+    """Two strand-balanced nodes (no asymmetry) agree whatever their column densities do, so a level crosses at counting
+    alone, where the column counts as evidence would blur it by a 100-fold cliff."""
     # this strand's read column, and the other column: no asymmetry on either node
     lane = _two_node_lane([5.0, 367.0], [277.0, 223.0], other=[8.0, 400.0])
     held = _priced(lane, 5.0, 277.0, 5.0 - 8.0, 13.0)
@@ -527,31 +528,31 @@ def test_two_dark_nodes_cross_a_column_cliff_at_counting_alone():
     v_column = R.step_price(5.0, 277.0, 367.0, 223.0)
     assert v_column > v_counting + 5.0
     assert not np.allclose(got, R.blur_row(_HOP_PROF, _HOP_U, v_column), atol=1e-3), (
-        "the column count is the witness again: two dark nodes were charged a cliff"
+        "the column count is the evidence again: two strand-balanced nodes were charged a cliff"
     )
     assert (
-        held.has_witness[1]
+        held.has_evidence[1]
         and held.rna_count[1] == 367.0 - 400.0
         and held.rna_count_var[1] == 767.0
     )
 
 
-def test_two_lit_nodes_at_a_cliff_disagree_by_their_asymmetries_ratio():
-    """Two lit nodes at a cliff disagree by the ratio of their asymmetries per opportunity, beyond the asymmetries' own
-    Poisson counting."""
-    lit = _two_node_lane([69.0, 198.0], [14054.0, 227.0], other=[0.0, 10.0])
-    got = _priced(lit, 69.0, 14054.0, 69.0, 69.0).profile[1]
-    v_lit = _lit_price()
-    assert v_lit > 20.0  # log(170)^2 ~ 26 nats^2
-    np.testing.assert_allclose(got, R.blur_row(_HOP_PROF, _HOP_U, v_lit), atol=1e-9)
+def test_two_strand_asymmetric_nodes_at_a_cliff_disagree_by_their_asymmetries_ratio():
+    """Two strand-asymmetric nodes at a cliff disagree by the ratio of their asymmetries per opportunity, beyond the
+    asymmetries' own Poisson counting."""
+    with_rna = _two_node_lane([69.0, 198.0], [14054.0, 227.0], other=[0.0, 10.0])
+    got = _priced(with_rna, 69.0, 14054.0, 69.0, 69.0).profile[1]
+    v_asymmetry = _asymmetry_price()
+    assert v_asymmetry > 20.0  # log(170)^2 ~ 26 nats^2
+    np.testing.assert_allclose(got, R.blur_row(_HOP_PROF, _HOP_U, v_asymmetry), atol=1e-9)
     counting = float(polygamma(1, 69.5) + polygamma(1, 198.5))
     assert not np.allclose(got, R.blur_row(_HOP_PROF, _HOP_U, counting), atol=1e-3), (
-        "the exemption is back: a lit claim crossed a cliff at counting alone"
+        "the exemption is back: a strand-asymmetric claim crossed a cliff at counting alone"
     )
 
 
-def test_the_witness_rides_across_an_empty_node_to_the_next_full_one():
-    """The full source emits, the empty node forwards the level with the source's witness, and the next full node
+def test_the_evidence_is_carried_across_an_empty_node_to_the_next_full_one():
+    """The full source emits, the empty node forwards the level with the source's evidence, and the next full node
     prices against the source."""
     source = RowTable(3, _HOP_U.shape[0])
     source[0] = _HOP_PROF
@@ -577,16 +578,16 @@ def test_the_witness_rides_across_an_empty_node_to_the_next_full_one():
     assert lv.present[1] and lv.rna_count[1] == 69.0 and lv.rna_count_var[1] == 69.0
     assert (lv.count[1], lv.opportunity[1]) == (69.0, 14054.0)
     _hop(chain, 1, 2, held)
-    want = R.blur_row(R.lower_side(_HOP_PROF), _HOP_U, _lit_price())
+    want = R.blur_row(R.lower_side(_HOP_PROF), _HOP_U, _asymmetry_price())
     np.testing.assert_allclose(lv.profile[2], want, atol=1e-9)
 
 
-def test_with_no_other_column_the_column_count_is_the_witness():
+def test_with_no_other_column_the_column_count_is_the_evidence():
     """`step_price` on the two column counts."""
     held = _priced(_two_node_lane([69.0, 198.0], [14054.0, 227.0]), 69.0, 14054.0)
     want = R.blur_row(_HOP_PROF, _HOP_U, R.step_price(69.0, 14054.0, 198.0, 227.0))
     np.testing.assert_allclose(held.profile[1], want, atol=1e-9)
-    assert not held.has_witness[1]
+    assert not held.has_evidence[1]
 
 
 def test_a_lower_only_profile_stays_one_sided_on_the_cube():
@@ -760,18 +761,18 @@ def _empty_piece_ctx(flux: float = 40.0, rate: float = 0.02, sense: float = 0.9)
         has_own_composition=np.array([False, False, False, False, True]),
         n_grid=41,
         logodds_window=10.0,
-        # where the protocol preserves strand, the full exon's split is a witness
-        strand_live=sense != 0.5,
+        # where the protocol preserves strand, the full exon's split is evidence
+        strand_kept=float(sense != 0.5),
     )
 
 
-def test_an_empty_exon_piece_beside_a_lit_junction_is_a_flux_source():
+def test_an_empty_exon_piece_beside_a_junction_with_flux_is_a_flux_source():
     """The junction's flux measures the exon's RNA whether or not the exon piece holds a fragment of its own. At an
     empty piece the flux level is built (lower-sided), priced by `step_price` on the piece's zero count (counting alone,
-    the rule every hop pays), and emitted from the piece with the flux's own witness (the spliced count on the route
+    the rule every hop pays), and emitted from the piece with the flux's own evidence (the spliced count on the route
     rate's opportunity, as one strand column sees it), so the next full node prices the hop as `flux_level` is priced at a
-    full exon: the junction's rate against its own strand column. A silent junction builds nothing and the piece forwards as
-    usual.
+    full exon: the junction's rate against its own strand column. A junction without flux builds nothing and the piece
+    forwards as usual.
     """
     from rigel.calibration.messages.transfer import TransferPolicy
 
@@ -780,7 +781,7 @@ def test_an_empty_exon_piece_beside_a_lit_junction_is_a_flux_source():
     room = 40.0 / (0.99 * 0.02)
     prepared = _prepared(pol, ctx)
     lane = prepared.lanes["pos"]
-    assert lane.empty[2], "the piece must be EMPTY for this gate to say anything"
+    assert lane.empty[2], "the piece must be EMPTY for this gate to test anything"
     assert lane.serves(2, 3) and lane.serves(3, 4)
     own = lane.own_level[2]
     assert own is not None, "no flux level at the empty piece: the source was skipped"
@@ -789,10 +790,10 @@ def test_an_empty_exon_piece_beside_a_lit_junction_is_a_flux_source():
     # the price is `step_price` on the piece's own (zero) count: counting alone, both counts
     v = R.step_price(40.0, 40.0 / 0.02, 0.0, 0.0)
     np.testing.assert_allclose(own, R.flux_level(lane.u, 40.0, 0.02, lane.rho_ref, v), atol=1e-12)
-    # the piece emits its level with the flux's witness (the empty boundary beyond it does not price)
+    # the piece emits its level with the flux's evidence (the empty boundary beyond it does not price)
     sent = _hop(prepared, 2, 3).level_rna_pos
     assert sent.present[3]
-    assert sent.count[3] == 40.0 and not sent.has_witness[3]
+    assert sent.count[3] == 40.0 and not sent.has_evidence[3]
     assert sent.opportunity[3] == pytest.approx(room, rel=1e-12)
     np.testing.assert_allclose(sent.profile[3], R.lower_side(own), atol=1e-12)
     # then through the empty boundary unchanged, and priced at the full exon by the junction's rate against the exon's
@@ -805,19 +806,20 @@ def test_an_empty_exon_piece_beside_a_lit_junction_is_a_flux_source():
     got = table.level_rna_pos.profile[4]
     v4 = R.step_price(40.0, room, float(lane.count[4]), float(lane.a[4]))
     np.testing.assert_allclose(got, R.blur_row(R.lower_side(own), lane.u, v4), atol=1e-9)
-    # a silent junction builds no source, and the empty piece forwards nothing
-    quiet = _prepared(TransferPolicy(kappa=0.99), _empty_piece_ctx(flux=0.0, rate=0.0))
-    assert quiet.lanes["pos"].own_level[2] is None
-    assert not _hop(quiet, 2, 3).level_rna_pos.present[3]
+    # a junction without flux builds no source, and the empty piece forwards nothing
+    no_flux = _prepared(TransferPolicy(kappa=0.99), _empty_piece_ctx(flux=0.0, rate=0.0))
+    assert no_flux.lanes["pos"].own_level[2] is None
+    assert not _hop(no_flux, 2, 3).level_rna_pos.present[3]
 
 
 @pytest.mark.parametrize("kappa", [0.99, 0.7, 0.5])
 def test_a_level_past_an_empty_piece_has_no_disagreement_when_the_pair_agrees_in_strand_units(
     kappa,
 ):
-    """The junction's flux is RNA of a known strand, whole. The next full exon is read on one strand column, which holds the
-    protocol's share of that strand's RNA. Where the exon's density is the junction's rate the two agree, so the level that
-    crosses the empty piece between them pays the two counts' own noise and nothing more, whatever that share is."""
+    """The junction's flux is RNA of a known strand, whole. The next full exon is read on one strand column, which holds
+    the protocol's share of that strand's RNA. Where the exon's density is the junction's rate the two agree, so the level
+    that crosses the empty piece between them pays the two counts' own noise and nothing more, whatever that share
+    is."""
     from rigel.calibration.messages.transfer import TransferPolicy
 
     ctx = _empty_piece_ctx(flux=40.0, rate=400.0 / 800.0, sense=kappa)
@@ -836,7 +838,7 @@ def test_a_level_past_an_empty_piece_has_no_disagreement_when_the_pair_agrees_in
 # ══════════════════════════════════════════════════════════════════════════════════════════════════════
 #
 # A single-exon TB− over a two-exon TA+ must still deliver its RNA level, and three unrelated conditions could each
-# silence the lanes: the intron factory having no rows (no coarse intron in the chain), the gDNA lane having no
+# disable the lanes: the intron factory having no rows (no coarse intron in the chain), the gDNA lane having no
 # coordinate (a gDNA-free library), and the + strand having no coordinate (TA+'s exons are both AMBIG, so no
 # single-strand + exon anywhere). A whole chromosome never shows any of the three, so only a small chain like this
 # exercises them.
@@ -879,7 +881,7 @@ def _neg_only_ctx():
         has_own_composition=np.array([False, False, False, False, True, False, False]),
         n_grid=41,
         logodds_window=10.0,
-        strand_live=True,
+        strand_kept=1.0,
     )
 
 
@@ -892,7 +894,7 @@ def test_the_rna_lanes_are_built_without_a_gdna_lane():
     ctx = _neg_only_ctx()
     lib = pol.library(ctx)
     assert lib.rho_rna > 0.0, "the gate's premise: the RNA coordinate exists"
-    gdna_free = Library(0.0, lib.rho_rna, lib.split_live)
+    gdna_free = Library(0.0, lib.rho_rna, lib.split_kept)
     prepared = _prepared(pol, ctx, gdna_free)
     assert "gdna" not in prepared.lanes
     assert "neg" in prepared.lanes, "the − lane died with the gDNA lane"
@@ -937,18 +939,18 @@ def test_a_junctions_flux_is_a_source_when_the_strand_has_no_single_strand_exon(
     flags[5] = FLAG_ACCEPTOR_POS  # the + junction's acceptor, its exon (slot 6) to the right
     sj_hi, rr_hi = np.zeros((7, 2)), np.zeros((7, 2))
     sj_hi[5, 0], rr_hi[5, 0] = 40.0, 0.02
-    lit = dataclasses.replace(
+    with_rna = dataclasses.replace(
         base, boundary_flags=flags, sj_count=sj_hi.copy(), sj_count_hi=sj_hi, route_rate_hi=rr_hi
     )
-    prepared = _prepared(pol, lit)
+    prepared = _prepared(pol, with_rna)
     lane = prepared.lanes["pos"]
     assert lane.own_level[6] is not None, "the + junction's flux built no level at its exon"
-    K = int(lit.n_grid)
+    K = int(with_rna.n_grid)
     cube = prepared.solve(Received.empty(7, K), Received.empty(7, K)).cube_rows
     assert cube is not None and 6 in cube.slot, "the + flux level was not delivered"
     assert cube.has_pos[list(cube.slot).index(6)]
-    dark = _prepared(pol, base)
-    assert dark.lanes["pos"].own_level[6] is None
+    without_rna = _prepared(pol, base)
+    assert without_rna.lanes["pos"].own_level[6] is None
 
 
 def _flux_pair_ctx(kappa: float):
@@ -990,15 +992,15 @@ def _flux_pair_ctx(kappa: float):
         has_own_composition=np.zeros(n, bool),
         n_grid=41,
         logodds_window=10.0,
-        strand_live=kappa > 0.5,
+        strand_kept=float(kappa > 0.5),
     )
 
 
 def test_the_flux_price_has_no_disagreement_when_the_pair_agrees_in_strand_units():
     """A junction's flux is whole-strand RNA of a known strand, and its route rate a whole-strand density; the exon's
     reads land on the two genome-strand columns by the protocol's kappa. When the exon's strand-s RNA density equals the
-    junction's rate the pair agrees, so the hop's price is the two witnesses' counting and nothing more, at every kappa.
-    A witness read as a column count on the exon's whole opportunity would be priced against the whole-strand rate as a
+    junction's rate the pair agrees, so the hop's price is the counting of the two counts and nothing more, at every
+    kappa. A column count read on the exon's whole opportunity would be priced against the whole-strand rate as a
     log(kappa)² disagreement that is not there.
     """
     from rigel.calibration.messages.transfer import TransferPolicy

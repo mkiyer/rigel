@@ -282,7 +282,7 @@ class TestWholeGenomeOracleBamOrientation:
 
 
 class TestWholeGenomeOracleBamHeader:
-    """What the oracle BAM says about itself, and the quality both writers give a base."""
+    """What the oracle BAM records about itself, and the quality both writers give a base."""
 
     def test_the_header_names_the_rigel_version_and_every_base_has_the_one_quality(self, tmp_path):
         """The @PG version is the installed Rigel's, not a number of the simulator's own; the FASTQ writer and
@@ -322,7 +322,7 @@ class TestWholeGenomeOracleBamHeader:
 
 
 class TestSequencingErrors:
-    """Simulated reads carry substitution errors at the configured rate, and the oracle BAM says how many each
+    """Simulated reads carry substitution errors at the configured rate, and the oracle BAM records how many each
     record holds (`NM`), as an aligner would: every record carries the tag, 0 on an error-free read."""
 
     def _simulate(self, tmp_path, error_rate):

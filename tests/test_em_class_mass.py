@@ -3,7 +3,7 @@ locus's gDNA and the intergenic term (`run_batch_locus_em_partitioned(emit_class
 
 A paired proper score reads a source forecast per fragment, and the annotated BAM holds only the winner's class and
 its float32 posterior. The masses are the posterior the assignment itself keeps or draws from, so they must be a
-distribution per unit, add up to the pools the EM books, sit in the per-unit annotation's row order, and change no
+distribution per unit, add up to the pools the EM counts, sit in the per-unit annotation's row order, and change no
 count. The fixture holds every class: two loci, one with an annotated transcript, a synthetic span, gDNA candidates
 and units with an intergenic place, and one of two annotated transcripts.
 """
@@ -96,7 +96,7 @@ def test_each_units_masses_are_a_distribution_in_the_annotations_row_order(mode)
     assert mass.shape == (n_units, len(EM_CLASSES)) and mass.dtype == np.float64
     assert (mass >= 0.0).all()
     np.testing.assert_allclose(mass.sum(axis=1), 1.0, rtol=0, atol=_gamma(3 * len(EM_CLASSES) + 2))
-    # every class is reached, so a class booked into another's column would show
+    # every class is reached, so a class counted in another's column would show
     assert (mass.sum(axis=0) > 1.0).all(), mass.sum(axis=0)
     # the winner's class holds at least the winner's posterior (float32): the rows are the annotation's rows
     cls = np.where(
@@ -111,7 +111,7 @@ def test_each_units_masses_are_a_distribution_in_the_annotations_row_order(mode)
 
 
 def test_under_fractional_assignment_the_columns_are_the_pools():
-    """The class columns add up to what the EM booked: the annotated transcripts' and the spans' counts, each locus's
+    """The class columns add up to what the EM counted: the annotated transcripts' and the spans' counts, each locus's
     gDNA and the intergenic term's mass. The EM sums in canonical order and emits masses in input order."""
     est, out = _run("fractional", emit_class_mass=True)
     total_gdna, _, locus_gdna, *_, mass = out
@@ -132,7 +132,7 @@ def test_under_fractional_assignment_the_columns_are_the_pools():
 
 
 @pytest.mark.parametrize("mode", ["fractional", "sample"])
-def test_asking_for_the_masses_changes_no_count(mode):
+def test_requesting_the_masses_changes_no_count(mode):
     off_est, off = _run(mode, emit_class_mass=False)
     on_est, on = _run(mode, emit_class_mass=True)
     assert len(on) == len(off) + 1
@@ -143,7 +143,7 @@ def test_asking_for_the_masses_changes_no_count(mode):
     assert off_est.gdna_intergenic_em_count == on_est.gdna_intergenic_em_count
 
 
-def test_no_masses_are_made_unless_asked():
+def test_no_masses_are_made_unless_requested():
     _, out = _run("fractional", emit_class_mass=False)
     assert len(out) == 6
 
@@ -168,7 +168,7 @@ def _stats_and_counts(parts):
 
 def test_units_with_identical_rows_share_one_row_of_the_e_step():
     """The fixture's 87 units hold 6 distinct log-likelihood rows, gDNA and intergenic terms included (4 in the first
-    locus's 3 candidate sets, 2 in the second's one), so the E-step reads 16 entries, not 228. Its answer is the one
+    locus's 3 candidate sets, 2 in the second's one), so the E-step reads 16 entries, not 228. Its result is the one
     the units give as distinct rows: nudging each unit's first log-likelihood by its own few parts in 1e7 merges
     nothing and moves no count beyond the nudge, while a merged row that lost its units' weight would move whole
     fragments."""

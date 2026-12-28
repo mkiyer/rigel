@@ -1,3 +1,3 @@
 transcript_id	gene_id	gene_name	gene_type	ref	strand	start	end	length	effective_length	em_effective_length	locus_id	nascent_id	is_basic	is_mane	is_single_exon	count	count_unambig	count_em	count_spliced	count_nascent	tpm	tpm_total_rna	posterior_mean
-t1	g1	g1	protein_coding	golden_wide_intron	+	500	20300	600	405.52200000311063	405.52200000311063	0	RIGEL_NASCENT_golden_wide_intron_1_500_20300	True	False	False	689.0	330.0	359.0	330.0	0.0	625344.3268762362	625344.3268762362	1.0
-t_h	g_h	g_h	protein_coding	golden_wide_intron	-	25000	25500	500	305.5220000031107	305.5220000031107	1	.	True	False	True	310.9999999939493	0.0	310.9999999939493	0.0	0.0	374655.6731237637	374655.6731237637	0.9999999999805446
+t1	g1	g1	protein_coding	golden_wide_intron	+	500	20300	600	405.52200000311063	405.52200000311063	0	RIGEL_NASCENT_golden_wide_intron_1_500_20300	True	False	False	689.0	330.0	359.0	330.0	0.0	625344.326895592	625344.326895592	1.0
+t_h	g_h	g_h	protein_coding	golden_wide_intron	-	25000	25500	500	305.5220000031107	305.5220000031107	1	.	True	False	True	310.99999996825613	0.0	310.99999996825613	0.0	0.0	374655.673104408	374655.673104408	0.9999999998979296

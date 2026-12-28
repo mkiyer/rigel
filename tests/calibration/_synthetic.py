@@ -28,7 +28,7 @@ def make_synthetic_payload() -> tuple[AccumulatorPayload, RegionArrays]:
     """A 1-reference, 3-region payload with aligned :class:`RegionArrays`, every bank distinct.
 
     chr1 is cut at 0/100/200/300, so it owns 3 regions and 2 contiguous boundaries; the axes are off by one per
-    reference, and one length for both would hide an axis mix-up. One sj boundary makes the third axis non-trivial.
+    reference, and one length for both would mask an axis mix-up. One sj boundary makes the third axis non-trivial.
 
     Regions: n0 +exon, n1 −exon, n2 intergenic. No two banks share a value, so a consumer reading the wrong one cannot
     pass by coincidence::
@@ -83,6 +83,7 @@ def make_synthetic_payload() -> tuple[AccumulatorPayload, RegionArrays]:
         # the same.
         sj_mass=np.asarray(sj, np.float64) / 10.0,
         pool_lengths=np.zeros((N_FRAGMENT_POOLS, 201), dtype=np.int64),
+        intergenic_lengths=np.zeros((2, 201), dtype=np.int64),
         deposited_lengths=np.zeros(201, dtype=np.uint32),
         # Nothing was deferred here, a real state: this fixture has no annotated intron in any mate gap. The empty
         # spellings live on the classes so a hand-built payload cannot get the `[0]`-not-`[]` offset wrong.
@@ -118,7 +119,7 @@ def make_synthetic_sj():
     """The :class:`SpliceJunctionGeometry` matching :func:`make_synthetic_payload`'s one sj boundary. ``calibrate``
     refuses a sj axis whose length differs from the payload's ``n_sj``, because an axis addressing another graph would
     place every splice on the wrong boundary. The sj runs ``region 0 → region 2``, splicing over region 1, so its donor
-    and acceptor are different boundaries (0 and 1); a ``0 → 1`` sj would put both on one boundary and hide an endpoint
+    and acceptor are different boundaries (0 and 1); a ``0 → 1`` sj would put both on one boundary and mask an endpoint
     mix-up.
     """
     from rigel.calibration.splice_graph import SpliceJunctionGeometry

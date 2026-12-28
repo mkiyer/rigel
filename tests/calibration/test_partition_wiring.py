@@ -4,7 +4,7 @@
 :meth:`RegionArrays.from_index` reads the same frame, so the calibration geometry and the scanner cannot address
 different partitions. The case exercised throughout is an alternative TSS strictly inside another transcript's exon:
 both flanks carry the same ``exon_pos`` signature, so a signature-merged partition would delete that region bound and
-hide the terminus from the scanner, and such termini are a large share of human transcript termini. A benchmark cannot
+withhold the terminus from the scanner, and such termini are a large share of human transcript termini. A benchmark cannot
 replace these tests, since an annotation with no mergeable adjacency gives the same partition either way; so they assert
 directly that the bound is emitted, the scanner is handed it, the two builders agree, and the cache key moves with it.
 """

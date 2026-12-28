@@ -120,8 +120,8 @@ def test_positive_warm_start_is_invariant_to_unused_transcripts(mode, assignment
     base_counts, base_gdna = _solve(1, warm=1.0, mode=mode, assignment_mode=assignment_mode)
     assert base_counts[0] > 0.0
     if mode == "vbem" and assignment_mode == "fractional":
-        # nothing but the priors, 10 and 30, tells the transcript from gDNA: of the 30 units it holds the x at which the
-        # odds are those of the two terms' own weights
+        # nothing but the priors, 10 and 30, distinguishes the transcript from gDNA: of the 30 units it holds the x at
+        # which the odds are those of the two terms' own weights
         own = brentq(lambda x: digamma(10 + x) - digamma(60 - x) - np.log(x / (30 - x)), 1, 29)
         assert base_counts[0] == pytest.approx(own, abs=1e-5)
 
@@ -198,7 +198,7 @@ def test_vbem_dead_component_is_not_revived_by_squarem_extrapolation_with_interg
     leaves dead entries at 0.0 while ``state0`` holds ``VBEM_SQUAREM_PRIOR_FLOOR``, yielding
     ``extrap[d] = floor * (step - 1)^2 > floor`` and reviving dead components on the stabilising step.
     Even when RNA is impossible (``-inf``), a revived RNA component steals ``rna_prior`` and shifts gDNA vs
-    intergenic away from the ``rna_prior=0`` answer."""
+    intergenic away from the ``rna_prior=0`` result."""
     ref_locus = _intergenic_locus(30, warm=0.0, rna_log_lik=rna_log_lik)
     ref_est = AbundanceEstimator(
         1,
@@ -305,7 +305,7 @@ def test_sole_viable_candidate_conserves_fragments_and_is_invariant_to_unused_tr
 ):
     """When a row has zero starting mass and exactly one candidate can emit it (here ``t0``, with gDNA and
     intergenic unable to emit), ``t0`` must be seeded from the row so all 30 fragments are conserved on ``t0``
-    and adding unused transcripts leaves the answer invariant."""
+    and adding unused transcripts leaves the result invariant."""
     n_units = 30
     for n_transcripts in (1, 2, 5):
         locus = _intergenic_locus(

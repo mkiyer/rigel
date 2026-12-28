@@ -21,6 +21,7 @@ BROKEN = {
         "kappa_floor": 0.25,
         "kappa_scan_points": 2,
         "kappa_tolerance": 0.0,
+        "rate_tolerance": 0.0,
         "kkt_slack": 1.0,
         "edge_margin": 0.5,
         "barrier_floor": 0.0,
@@ -51,6 +52,8 @@ BROKEN = {
         "track_floor": 0.0,
         "rate_log_floor": 0.0,
         "junction_cap_grid_points": 1,
+        "integral_nodes": 2,
+        "integral_depth": 0.0,
         "background_rate_shape": 0.0,
         "background_fit_tolerance": 1.0,
         "beta_quadrature_nodes": 0,
@@ -62,7 +65,6 @@ BROKEN = {
         "presence_pseudo_slots": 0.0,
     },
     "fragment_length": {
-        "pool_prior_ess": -1.0,
         "law_step_min": 0.0,
         "law_step_max": CONSTANTS.fragment_length.law_step_min,
         "law_step_tolerance": 0.0,
@@ -71,7 +73,7 @@ BROKEN = {
         "law_variance_block": 0,
         "min_effective_length": 0.0,
     },
-    "scoring": {"strand_probability_floor": 0.5, "pruning_floor": 0.0},
+    "scoring": {"pruning_floor": 0.0},
     "qc": {
         "strand_min_observations": -1,
         "strand_ci_confidence": 1.0,
@@ -221,7 +223,7 @@ def test_no_bare_numeric_constant_outside_config():
     )
 
 
-def test_the_gate_tells_a_written_number_from_a_derived_one():
+def test_the_gate_distinguishes_a_written_number_from_a_derived_one():
     """The gate's own perturbation: a planted constant of each written form is caught; a derived one is not."""
     written = ("1e-12", "0.25", "(0.15 * 2.0) ** 2", "1 << 20", "np.log(10.0)", "-3")
     derived = ("float(_rows.EPS)", "-np.log(np.finfo(np.float64).eps)", "2 * _Y", '("a", 1)')
@@ -231,19 +233,20 @@ def test_the_gate_tells_a_written_number_from_a_derived_one():
         assert not _written_down(ast.parse(text, mode="eval").body), text
 
 
-# ── The same gate inside calibration's functions, where a threshold hides from the one above ────────────────────
+# ── The same gate inside calibration's functions, where the one above cannot find a threshold ───────────────────
 
 #: Values with one meaning everywhere: an identity, a sign, a square, a half.
 _STRUCTURAL = {0, 1, 2, 0.5}
 
 #: Every other number written inside a function of ``calibration/``, with what it is. Each is mathematics, a format or
 #: a numerical method's own coefficient. A number that decides what a library is, or how strongly something is
-#: believed, belongs in ``CONSTANTS`` with its reason, not here.
+#: weighted, belongs in ``CONSTANTS`` with its reason, not here.
 FUNCTION_NUMBERS = {
-    ("calibrate.py", "_log_summary"): ({100.0}, "a percentage in a log line"),
     ("capture_eff_length.py", "object_shares"): ({3}, "columns of a table"),
+    ("capture_eff_length.py", "_annotated_junctions"): ({64}, "the bits of a random name"),
+    ("capture_eff_length.py", "fit_capture_response"): ({1000.0}, "the bases of a kilobase"),
     ("fl.py", "_factor_hessian"): ({10.0}, "a ridge's decade step"),
-    ("numeric.py", "_unit_leggauss"): ({16}, "a cached rule's size"),
+    ("numeric.py", "unit_leggauss"): ({16}, "a cached rule's size"),
     ("numeric.py", "_log1p_minus_x"): ({0.25, 0.2, 3.0, 6.0}, "a series' range and coefficients"),
     ("region_arrays.py", "_mask_from_frame"): ({3}, "columns of a table"),
     ("shared_length_law.py", "sampling_noise"): ({4.0}, "a variance's algebra"),

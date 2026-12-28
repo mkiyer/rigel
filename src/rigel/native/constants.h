@@ -66,9 +66,10 @@ static constexpr int32_t HIT_STRAND       = 2;  // on one strand
 static constexpr int32_t HIT_OUTWARD      = 3;  // their 5' ends facing away from each other
 static constexpr int32_t HIT_LENGTH       = 4;  // no path gives a fragment length in [1, max_fragment_length]
 static constexpr int32_t HIT_MISSING_MATE = 5;  // one mate only: no fragment length at all
-// Or they are, and no one annotated transcript explains the hit: holds every junction it observes and overlaps both
-// mates (the annotated-path rule, `FragmentResolver::pair_holders`):
-static constexpr int32_t HIT_CONTRADICTORY  = 6;  // two junctions overlap unequal, or their motifs name both strands
+// Or they are, and no one annotated transcript explains the hit's splicing: its mates contradict each other, or no
+// transcript holds every junction it observes and overlaps both mates (the annotated-path rule,
+// `FragmentResolver::pair_holders`):
+static constexpr int32_t HIT_CONTRADICTORY  = 6;  // a mate lies in the other's skip, or junctions no molecule joins
 static constexpr int32_t HIT_NOVEL_JUNCTION = 7;  // a junction no transcript holds
 static constexpr int32_t HIT_UNSUPPORTED    = 8;  // each junction held, but no one holder of them all over both mates
 // Or it lies where Rigel can place nothing:
@@ -77,7 +78,8 @@ static constexpr int32_t HIT_CHIMERIC       = 10;  // a mate aligned in pieces: 
 static constexpr int32_t HIT_OVERSIZED     = 11;  // merged aligned bases, NM or soft clips exceed uint16
 static constexpr int32_t N_HIT_VERDICTS    = 12;
 
-/// A molecule the annotated-path rule withheld: its template, left with no usable hit, is an unannotated splice.
+/// A molecule whose splicing no annotated transcript explains: its template, left with no usable hit, is an
+/// unannotated splice.
 inline bool is_unannotated_splice(int32_t verdict) {
     return verdict == HIT_CONTRADICTORY || verdict == HIT_NOVEL_JUNCTION || verdict == HIT_UNSUPPORTED;
 }
@@ -86,7 +88,7 @@ inline bool is_unannotated_splice(int32_t verdict) {
 // BAM's ZC and the stats export's name.
 static constexpr int32_t WITHHELD_NONE               = 0;
 static constexpr int32_t WITHHELD_UNPAIRED           = 1;  // no hit yields a representable molecule
-static constexpr int32_t WITHHELD_UNANNOTATED_SPLICE = 2;  // the annotated-path rule withheld one of its hits
+static constexpr int32_t WITHHELD_UNANNOTATED_SPLICE = 2;  // no transcript explains the splicing of one of its hits
 static constexpr int32_t WITHHELD_OFF_INDEX          = 3;  // one of its hits lies on a reference outside the index
 static constexpr int32_t WITHHELD_CHIMERIC           = 4;  // one of its hits has a mate aligned in pieces
 static constexpr int32_t N_WITHHELD                  = 5;
@@ -162,7 +164,7 @@ static constexpr int32_t EM_WINNER_NONE       = -1;
 static constexpr int32_t EM_WINNER_GDNA       = -2;
 static constexpr int32_t EM_WINNER_INTERGENIC = -3;
 
-// The columns of a unit's class masses, which the EM returns when asked (`batch_locus_em_partitioned`'s
+// The columns of a unit's class masses, which the EM returns on request (`batch_locus_em_partitioned`'s
 // `t_is_synthetic`): its posterior on the annotated transcripts, on the synthetic (nascent) spans, on the locus's gDNA
 // component and on the intergenic term. `_em_impl` exports their names in this order.
 static constexpr int EM_CLASS_ANNOTATED  = 0;
@@ -179,9 +181,9 @@ static constexpr int N_EM_CLASSES        = 4;
 static constexpr int POLICY_SILENT   = 0;
 static constexpr int POLICY_TRANSFER = 1;
 
-// The chance, before anything is seen, that one composition holds on both sides of a face (`Premise`). A choice: even
-// odds, for nothing says beforehand which it is. Of 0.1, 0.25, 0.5 and 0.9 it books the most gDNA rightly on simulated
-// libraries whose strands or background can be read, and the four differ little there.
+// The prior probability that one composition holds on both sides of a face (`Premise`). A choice: even odds, for there is
+// no prior evidence on which it is. Of 0.1, 0.25, 0.5 and 0.9 it assigns the most gDNA correctly on simulated libraries
+// whose strands or background can be read, and the four differ little there.
 static constexpr double PREMISE_HOLDS = 0.5;
 
 // ================================================================

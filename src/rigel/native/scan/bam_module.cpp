@@ -46,7 +46,7 @@ constexpr int64_t stride_of() {
 }
 
 /// The held bank's arrays (`DeferredFragments`), read in place: placement `p` with a run of its hypotheses becomes
-/// the `OfferedFragment` the per-record bindings marshal from the same record, so a batch over the bank answers as
+/// the `OfferedFragment` the per-record bindings marshal from the same record, so a batch over the bank returns what
 /// those calls would, one Python call per reference instead of one per placement and hypothesis.
 struct HeldBank {
     Array1<int64_t> start, end, align_strand, sj_strand, observed_intron_offsets, observed_introns,
@@ -190,6 +190,10 @@ void bind_accumulator_banks(nb::class_<Accumulator>& c) {
             const Accumulator& a = acc(h);
             const size_t row = static_cast<size_t>(a.max_length()) + 1;
             return table_view(h, a.pool_lengths_data(), kNFragmentPools, row, static_cast<int64_t>(row));
+        })
+        .def_prop_ro("intergenic_lengths", [acc](nb::handle h) {
+            const Accumulator& a = acc(h);
+            return vec_to_ndarray(a.intergenic_lengths(), {size_t{2}, static_cast<size_t>(a.max_length()) + 1});
         })
         .def_prop_ro("deposited_lengths", [acc](nb::handle h) {
             const Accumulator& a = acc(h);
@@ -512,20 +516,21 @@ void bind_annotation_writer(nb::module_& m) {
                 Array1<int64_t> frag_ids, Array1<int32_t> best_tid, Array1<int32_t> best_gid,
                 Array1<uint8_t> tx_flags, Array1<float> posterior,
                 Array1<int8_t> frag_class, Array1<int32_t> n_candidates,
-                Array1<int32_t> locus_id, const std::vector<std::string>& t_ids,
+                Array1<int32_t> locus_id, Array1<int32_t> hit, const std::vector<std::string>& t_ids,
                 const std::vector<std::string>& g_ids, const std::vector<std::string>& g_names,
                 bool parallel_compression) {
                  const size_t n = frag_ids.shape(0);
                  for (const size_t len : {best_tid.shape(0), best_gid.shape(0), tx_flags.shape(0), posterior.shape(0),
-                                          frag_class.shape(0), n_candidates.shape(0), locus_id.shape(0)})
+                                          frag_class.shape(0), n_candidates.shape(0), locus_id.shape(0), hit.shape(0)})
                      if (len != n) throw std::invalid_argument("write: the annotation arrays are not one length");
                  const Writer::Annotations annotations{frag_ids,   best_tid,     best_gid, tx_flags, posterior,
-                                                       frag_class, n_candidates, locus_id, static_cast<int64_t>(n)};
+                                                       frag_class, n_candidates, locus_id, hit,
+                                                       static_cast<int64_t>(n)};
                  return w.write(bam_path, output_path, annotations, t_ids, g_ids, g_names, parallel_compression);
              },
              nb::arg("bam_path"), nb::arg("output_path"), nb::arg("ann_frag_ids"), nb::arg("ann_best_tid"),
              nb::arg("ann_best_gid"), nb::arg("ann_tx_flags"), nb::arg("ann_posterior"), nb::arg("ann_frag_class"),
-             nb::arg("ann_n_candidates"), nb::arg("ann_locus_id"), nb::arg("t_ids"),
+             nb::arg("ann_n_candidates"), nb::arg("ann_locus_id"), nb::arg("ann_hit"), nb::arg("t_ids"),
              nb::arg("g_ids"), nb::arg("g_names"), nb::arg("parallel_compression") = false,
              "Stamp annotation tags and write BAM.\n\n"
              "Parameters\n"
@@ -534,7 +539,7 @@ void bind_annotation_writer(nb::module_& m) {
              "    Path to name-sorted input BAM.\n"
              "output_path : str\n"
              "    Path for output annotated BAM.\n"
-             "ann_frag_ids .. ann_locus_id : ndarray\n"
+             "ann_frag_ids .. ann_hit : ndarray\n"
              "    Annotation arrays, one entry per fragment, all one length.\n"
              "t_ids, g_ids, g_names : list[str]\n"
              "    Transcript / gene ID / gene name lookup arrays.\n"

@@ -165,7 +165,7 @@ def test_a_scenario_refuses_a_gdna_fraction_it_would_ignore(tmp_path):
     """``Scenario.build_oracle`` reads ``gdna_fraction`` only on top of a fixed RNA depth (``n_rna_fragments``) and
     with a ``GDNAConfig`` to draw gDNA from. A fixed total (``n_fragments``) is split by the gDNA config's abundance
     instead, so a fraction passed there, or without a gDNA config, would simulate a library with no gDNA from a call
-    that asked for some. Both are refused before anything is written.
+    that requested some. Both are refused before anything is written.
 
     Perturbation: the same fraction on a fixed RNA depth with a ``GDNAConfig`` is read, and adds its gDNA fragments.
     """

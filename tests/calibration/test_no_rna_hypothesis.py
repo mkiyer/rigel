@@ -1,13 +1,13 @@
 """The no-RNA hypothesis: an object holds RNA with its class's probability, and otherwise is gDNA whole.
 
-ψ's reference, Beta(½, ½), answers "how much of this object is RNA" and has a density, so with nothing against it the
-median it reads lies inside (0, 1): an object that holds gDNA alone is booked short of whole however deep the library.
-The hypothesis asks the question before it, "is there RNA here at all", with a point mass at ``f_g = 1`` whose prior
-weight is the share of the object's annotation class that holds none.
+ψ's reference, Beta(½, ½), is a prior on how much of an object is RNA. It has a density, so with nothing against it the
+posterior's median lies inside (0, 1): an object that holds gDNA alone is assigned less gDNA than it holds, however deep
+the library. The hypothesis decides first whether the object holds RNA at all, with a point mass at ``f_g = 1`` whose
+prior weight is the share of the object's annotation class that holds none.
 
 The first half reads the kernel's atom through `sweep.solve_chain` on hand-built slots. The second runs the whole
-solve (`calibrate._sweep_inputs` and `_solve`) on a library of two-exon genes in which some are silent, some are
-transcribed and spliced, and some are transcribed with no spliced molecule to vouch for them.
+solve (`calibrate._sweep_inputs` and `_solve`) on a library of two-exon genes in which some are unexpressed, some are
+transcribed and spliced, and some are transcribed with no spliced molecule to certify their RNA.
 """
 
 from __future__ import annotations
@@ -103,10 +103,10 @@ def _sweep(
     )
 
 
-def test_an_object_whose_strands_say_no_rna_reads_whole_with_the_atom_and_short_without_it():
+def test_an_object_whose_strands_show_no_rna_reads_whole_with_the_atom_and_short_without_it():
     """A + exon of a κ = 0.99 library holding 50 fragments on each strand: RNA would put 99 in 100 on one, so the
-    strands say there is none. Without the atom the reference's density keeps the median short of 1. With an atom at
-    even prior odds, "no RNA" wins the posterior, so the median is exactly 1."""
+    strands indicate that there is none. Without the atom the reference's density keeps the median short of 1. With an
+    atom at even prior odds, "no RNA" holds more than half of the posterior, so the median is exactly 1."""
     parts, slot = _exons([50.0], [50.0])
     n = int(parts.chain.n_slots)
     without = _sweep(parts, LIVE)
@@ -115,7 +115,7 @@ def test_an_object_whose_strands_say_no_rna_reads_whole_with_the_atom_and_short_
     assert without.f_g[slot[0]] < 0.98, without.f_g[slot[0]]
     assert with_atom.f_g[slot[0]] == 1.0
     assert with_atom.f_pos[slot[0]] == with_atom.f_neg[slot[0]] == 0.0
-    # the posterior prefers "no RNA", by a few to one: the strands' evidence at this depth
+    # the posterior odds favour "no RNA" by a few to one: the strands' evidence at this depth
     assert 1.0 < odds[slot[0]] < 3.0, odds[slot[0]]
     np.testing.assert_allclose(
         with_atom.f_pos + with_atom.f_neg + with_atom.f_g, 1.0, rtol=0, atol=1e-12
@@ -136,8 +136,8 @@ def test_an_object_whose_strands_show_rna_keeps_it_under_any_atom():
 
 
 def test_with_no_evidence_the_posterior_odds_are_the_prior_odds():
-    """An unstranded library's strands say nothing and nothing else speaks here, so the posterior is the prior: the
-    atom's posterior odds against the finite lattice equal its prior odds."""
+    """An unstranded library's strands carry no information and there is no other evidence here, so the posterior is the
+    prior: the atom's posterior odds against the finite lattice equal its prior odds."""
     parts, slot = _exons([30.0, 4.0], [30.0, 3.0])
     n = int(parts.chain.n_slots)
     for prior in (0.0, np.log(4.0), -np.log(9.0)):
@@ -219,7 +219,7 @@ def test_deep_strand_odds_use_the_balanced_endpoint_in_log_space(plus, minus):
 @pytest.mark.parametrize("log_odds", [-3.0, 3.0])
 def test_a_sharp_slab_is_weighed_against_the_atom_by_its_whole_integral(log_odds):
     """A slab a twentieth of a cell wide. Its evidence is its integral, not what the lattice's nodes happen to hold, so
-    the atom's prior decides between the two exactly where that integral says."""
+    the prior odds at which the atom and the slab are equally likely are exactly those that the integral gives."""
     plus, minus = 73_520, 26_480
     parts, slot = _exons([plus], [minus])
     n, i = int(parts.chain.n_slots), slot[0]
@@ -330,26 +330,26 @@ def test_the_null_beside_a_neighbours_level_reads_the_density_curve_as_the_rest_
 
 
 def test_the_null_beside_a_neighbours_level_reads_the_introns_background():
-    """58 fragments where the background expects 20 speak against no RNA, and where it expects 58 for it."""
+    """58 fragments are evidence against "no RNA" where 20 are expected of the background, and for it where 58 are."""
     both = BIT_INTRON_POS | BIT_INTRON_NEG
     low, none, even = (_odds_beside_a_level(both, background=m) for m in (20.0, None, 58.0))
     assert low < none < even
 
 
 @pytest.mark.parametrize("minus", [False, True])
-def test_a_level_of_either_strand_speaks_against_the_null(minus):
-    """The null answers for the level as every other share does: the more RNA the exon beside it holds, up to the region's
-    own density, the less likely that the region holds none."""
+def test_a_level_of_either_strand_is_evidence_against_the_null(minus):
+    """The null is evaluated under the level as every other share is: the more RNA the exon beside the region holds, up
+    to the region's own density, the less likely that the region holds none."""
     both = BIT_EXON_POS | BIT_EXON_NEG
     odds = [_odds_beside_a_level(both, held=held, minus=minus) for held in (20, 40, 100)]
     assert odds[0] - odds[1] > 2.0 and odds[1] - odds[2] > 10.0
 
 
 @pytest.mark.parametrize("mean", [30.0, 10.0, 3.0])
-def test_the_null_answers_for_the_composition_a_neighbour_sent(mean):
-    """Without strands an intron's count against the background is the one word its boundary has of its own RNA. The
-    boundary's fragments are of the same molecules, so it reads the intron's claim at the same density odds, and no RNA
-    answers for that claim as every other share does."""
+def test_the_null_is_evaluated_under_the_composition_a_neighbour_sent(mean):
+    """Without strands an intron's count against the background is the only evidence that its boundary has on its own
+    RNA. The boundary's fragments are of the same molecules, so it reads the intron's claim at the same density odds,
+    and the null is evaluated under that claim as every other share is."""
     parts = make_chain_parts(
         [0, BIT_EXON_POS, BIT_INTRON_POS, BIT_EXON_POS, 0],
         region_pos=[0, 0, 15, 0, 0],
@@ -433,9 +433,9 @@ def test_no_atom_is_the_solve_without_one_bit_for_bit():
 
 
 def test_the_atom_is_read_per_slot_in_every_block_and_at_every_thread_count():
-    """Each slot reads its own atom: of two identical exons, the one handed an atom reads whole and the other does
-    not, and each is written its own odds. The atom is part of one slot's own solve, so the answer and the odds are
-    the same to the bit with the chain as one block, cut into blocks of a few loci, and with those blocks on three
+    """Each slot reads its own atom: of two identical exons, the one handed an atom reads whole and the other does not,
+    and each is written its own odds. The atom is part of one slot's own solve, so the solution and the odds are the
+    same to the bit with the chain as one block, cut into blocks of a few loci, and with those blocks on three
     threads."""
     parts, slot = _exons([40.0] * 300, [40.0] * 300)
     n = int(parts.chain.n_slots)
@@ -476,12 +476,23 @@ EXON_RNA = 900  # unspliced RNA fragments per exon of a transcribed gene
 INTRON_RNA = 450  # … in its intron
 BOUNDARY_RNA = 36  # … across each exon|intron boundary
 JUNCTION = 80  # spliced molecules across the intron of a spliced gene
-#: each gene's kind, in a fixed cycle of ten: four silent (gDNA alone), three transcribed and spliced, two transcribed
-#: with no spliced molecule, and one whose only RNA is spliced (its exons hold gDNA alone, and its junction vouches
-#: for them)
-SILENT, SPLICED, UNSPLICED, QUIET = 0, 1, 2, 3
+#: each gene's kind, in a fixed cycle of ten: four unexpressed (gDNA alone), three transcribed and spliced, two
+#: transcribed with no spliced molecule, and one whose only RNA is spliced (its exons' unspliced fragments are gDNA
+#: alone, and its junction certifies the exons)
+UNEXPRESSED, SPLICED, UNSPLICED, SPLICED_ONLY = 0, 1, 2, 3
 KIND = np.array(
-    [SILENT, SPLICED, UNSPLICED, SILENT, SPLICED, QUIET, SILENT, UNSPLICED, SPLICED, SILENT]
+    [
+        UNEXPRESSED,
+        SPLICED,
+        UNSPLICED,
+        UNEXPRESSED,
+        SPLICED,
+        SPLICED_ONLY,
+        UNEXPRESSED,
+        UNSPLICED,
+        SPLICED,
+        UNEXPRESSED,
+    ]
 )[np.arange(N_GENES) % 10]
 LEAKY = StrandBalance(0.7, 10_000, False)
 
@@ -531,9 +542,10 @@ def _library(seed: int, strand: StrandBalance):
         boundary(held(FRAGMENT - 1, BOUNDARY_RNA))
         region(exon, EXON, held(EXON - FRAGMENT + 1, EXON_RNA))
         boundary(gdna(FRAGMENT - 1))
-        if KIND[k] in (SPLICED, QUIET):
-            strand_code = int(Strand.POS if on_plus else Strand.NEG)
-            sj.append((first, first + 2, strand_code, 100.0, 100.0, float(JUNCTION)))
+        # every gene's junction is annotated, whether a molecule was spliced there or not
+        strand_code = int(Strand.POS if on_plus else Strand.NEG)
+        spliced = float(JUNCTION) * (KIND[k] in (SPLICED, SPLICED_ONLY))
+        sj.append((first, first + 2, strand_code, 100.0, 100.0, spliced))
     region(0, INTERGENIC, gdna(INTERGENIC - FRAGMENT + 1))
     return make_chain_parts(
         sig,
@@ -598,19 +610,19 @@ def _slots(parts):
     )
 
 
-def _booked(belief, s, slots):
-    """The share of ``slots``' fragments the solve booked as gDNA."""
+def _gdna_share(belief, s, slots):
+    """The share of ``slots``' fragments that the solve assigned to gDNA."""
     slots = np.ravel(slots)
     return float((np.asarray(belief.f_g)[slots] * s.count[slots]).sum() / s.count[slots].sum())
 
 
-def _silent(s):
-    """The silent genes' objects by class: their exons, introns and exon|intron boundaries."""
-    silent = KIND == SILENT
+def _unexpressed(s):
+    """The unexpressed genes' objects by class: their exons, introns and exon|intron boundaries."""
+    unexpressed = KIND == UNEXPRESSED
     return (
-        ("exons", s.exon[silent]),
-        ("introns", s.intron[silent]),
-        ("exon|intron boundaries", s.inner[silent]),
+        ("exons", s.exon[unexpressed]),
+        ("introns", s.intron[unexpressed]),
+        ("exon|intron boundaries", s.inner[unexpressed]),
     )
 
 
@@ -618,9 +630,9 @@ def _silent(s):
     "policy", [SilentPolicy(), TransferPolicy(kappa=KAPPA)], ids=["silent", "transfer"]
 )
 def test_nothing_before_the_solve_reads_the_atom(policy):
-    """Only ψ reads the atom. Which slots speak for themselves, the rows the message layer delivers and the bit that
-    says a slot holds a composition are the same to the bit with an atom at every slot and with none, on a chain whose
-    genes exchange messages; the solve is not."""
+    """Only ψ reads the atom. Which slots have evidence of their own, the rows the message layer delivers and which
+    slots hold a composition are the same to the bit with an atom at every slot and with none, on a chain whose genes
+    exchange messages; the solve is not."""
     parts = _library(7, LIVE)
     n = int(parts.chain.n_slots)
     plain_seen, atom_seen = SweepDiagnostics(), SweepDiagnostics()
@@ -635,36 +647,39 @@ def test_nothing_before_the_solve_reads_the_atom(policy):
 
 
 def test_objects_holding_gdna_alone_with_no_spliced_molecule_read_whole(monkeypatch):
-    """A silent gene's exons, intron and exon|intron boundaries hold gDNA alone, and nothing spliced vouches for them.
-    Their strands are even, which RNA at κ = 0.99 could not leave them, and each class is booked gDNA whole or nearly: 99
-    fragments in 100 on the introns, which hold 42 each, 97 on the exons, which hold 12, and 86 at the boundaries, which hold
-    three. This library's gDNA lies everywhere at one density, and the law fitted to it is narrower than so few fragments
-    can be counted, so what chance adds to three is taken for RNA. The solve without the hypothesis books fewer in every
-    class."""
+    """An unexpressed gene's exons, intron and exon|intron boundaries hold gDNA alone, and no spliced molecule certifies
+    them. Their strands are even, which RNA at κ = 0.99 could not leave them, and each class is assigned to gDNA whole
+    or nearly: 99 fragments in 100 on the introns, which hold 42 each, 97 on the exons, which hold 12, and 86 at the
+    boundaries, which hold three. This library's gDNA lies everywhere at one density, and the law fitted to it is
+    narrower than so few fragments can be counted, so what chance adds to three is taken for RNA. The solve without the
+    hypothesis assigns fewer to gDNA in every class."""
     parts = _library(7, LIVE)
     belief = _solve(monkeypatch, parts, LIVE)
     s = _slots(parts)
-    for name, slots in _silent(s):
+    for name, slots in _unexpressed(s):
         whole = {"exons": 0.96, "introns": 0.98}.get(name, 0.85)
-        assert _booked(belief, s, slots) > whole, (name, _booked(belief, s, slots))
+        assert _gdna_share(belief, s, slots) > whole, (name, _gdna_share(belief, s, slots))
     without = _solve_without_the_hypothesis(monkeypatch, parts, LIVE)
-    for name, slots in _silent(s):
-        assert _booked(without, s, slots) < 0.975, (name, _booked(without, s, slots))
+    for name, slots in _unexpressed(s):
+        assert _gdna_share(without, s, slots) < 0.975, (name, _gdna_share(without, s, slots))
 
 
 @pytest.mark.parametrize("strand", [LEAKY, DEAD], ids=["0.70", "unstranded"])
-def test_a_weak_or_dead_strand_channel_still_closes_most_of_the_shortfall(monkeypatch, strand):
+def test_a_weak_or_dead_strand_channel_still_closes_part_of_the_shortfall(monkeypatch, strand):
     """ "No RNA" predicts an even strand split at every κ, so nothing in it reads the protocol. At κ = 0.70 the strands
-    say less per fragment, and at κ = ½ nothing: the two hypotheses' strand terms are then equal and the density terms
-    decide alone. The silent genes' objects sit at the library's own gDNA density, which "gDNA whole" explains. The
-    fragments they are booked short of whole fall by two fifths or more on the exons, by a third or more on the introns and
-    by a seventh or more at the boundaries, which hold three each."""
+    carry less information per fragment, and at κ = ½ none: the two hypotheses' strand terms are then equal and the
+    density terms decide alone. The unexpressed genes' objects sit at the library's own gDNA density, which "gDNA whole"
+    explains. The number of their fragments that are not assigned to gDNA falls by two fifths or more on the exons, by a
+    third or more on the introns and by a seventh or more at the boundaries, which hold three each."""
     parts = _library(7, strand)
     belief = _solve(monkeypatch, parts, strand)
     without = _solve_without_the_hypothesis(monkeypatch, parts, strand)
     s = _slots(parts)
-    for name, slots in _silent(s):
-        short, short_without = 1.0 - _booked(belief, s, slots), 1.0 - _booked(without, s, slots)
+    for name, slots in _unexpressed(s):
+        short, short_without = (
+            1.0 - _gdna_share(belief, s, slots),
+            1.0 - _gdna_share(without, s, slots),
+        )
         assert short_without > 0.04, (name, short_without)  # there is a shortfall to close
         left = {"exons": 0.65, "introns": 0.7}.get(name, 0.87)
         assert short < left * short_without, (name, short, short_without)
@@ -672,9 +687,9 @@ def test_a_weak_or_dead_strand_channel_still_closes_most_of_the_shortfall(monkey
 
 @pytest.mark.parametrize("strand", [LIVE, LEAKY, DEAD], ids=["0.99", "0.70", "unstranded"])
 def test_the_hypothesis_moves_no_slot_away_from_gdna(monkeypatch, strand):
-    """The atom is mass at ``f_g = 1`` in a slot's final solve and nowhere else, and no message reads it. So against
-    the solve without the hypothesis no slot books less gDNA, some book more, and a slot the hypothesis does not
-    reach (a locked one, an empty one, a certified one) is the same to the bit."""
+    """The atom is mass at ``f_g = 1`` in a slot's final solve and nowhere else, and no message reads it. So against the
+    solve without the hypothesis no slot is assigned less gDNA, some are assigned more, and a slot the hypothesis does
+    not reach (a locked one, an empty one, a certified one) is the same to the bit."""
     parts = _library(7, strand)
     belief = _solve(monkeypatch, parts, strand)
     without = _solve_without_the_hypothesis(monkeypatch, parts, strand)
@@ -682,10 +697,10 @@ def test_the_hypothesis_moves_no_slot_away_from_gdna(monkeypatch, strand):
     assert np.all(belief.f_g >= without.f_g)
     assert int((belief.f_g > without.f_g + 0.01).sum()) > 500
     certified = np.zeros(int(parts.chain.n_slots), bool)
-    certified[np.ravel(s.exon[np.isin(KIND, (SPLICED, QUIET))])] = True
+    certified[np.ravel(s.exon[np.isin(KIND, (SPLICED, SPLICED_ONLY))])] = True
     untouched = ~s.solved | certified
     assert untouched.sum() > 2000 and (s.solved & certified).sum() == 2 * int(
-        np.isin(KIND, (SPLICED, QUIET)).sum()
+        np.isin(KIND, (SPLICED, SPLICED_ONLY)).sum()
     )
     for field in ("f_pos", "f_neg", "f_g", "var_gdna", "error_gdna"):
         assert np.array_equal(
@@ -694,45 +709,50 @@ def test_the_hypothesis_moves_no_slot_away_from_gdna(monkeypatch, strand):
 
 
 def test_an_uncertified_object_that_holds_rna_keeps_it(monkeypatch):
-    """A gene transcribed without a spliced molecule is in the same classes as the silent genes and has an atom as
-    they do. Its own strands refute "no RNA", so its exons and intron keep their RNA: they book about the gDNA they
-    hold, 12 fragments in 912 and 42 in 492, exactly as the solve without the hypothesis does."""
+    """A gene transcribed without a spliced molecule is in the same classes as the unexpressed genes and has an atom as
+    they do. Its own strands refute "no RNA", so its exons and intron keep their RNA: they are assigned about the gDNA
+    they hold, 12 fragments in 912 and 42 in 492, exactly as in the solve without the hypothesis."""
     parts = _library(7, LIVE)
     belief = _solve(monkeypatch, parts, LIVE)
     without = _solve_without_the_hypothesis(monkeypatch, parts, LIVE)
     s = _slots(parts)
     unspliced = KIND == UNSPLICED
-    assert _booked(belief, s, s.exon[unspliced]) < 0.03
-    assert _booked(belief, s, s.intron[unspliced]) < 0.10
+    assert _gdna_share(belief, s, s.exon[unspliced]) < 0.03
+    assert _gdna_share(belief, s, s.intron[unspliced]) < 0.10
     for slots in (s.exon[unspliced], s.intron[unspliced]):
-        assert _booked(belief, s, slots) == pytest.approx(_booked(without, s, slots), abs=1e-6)
+        assert _gdna_share(belief, s, slots) == pytest.approx(
+            _gdna_share(without, s, slots), abs=1e-6
+        )
 
 
 def test_a_certified_object_has_no_atom(monkeypatch):
     """A gene whose only RNA is spliced: its exons hold a few fragments of gDNA and nothing else unspliced, exactly as
-    a silent gene's do, and its junction's molecules lie in them. A spliced molecule is the proof that an object holds
-    RNA, so these exons are never read as RNA-free: they are booked short of whole, where a silent gene's are booked
-    whole. Removing certification also changes the class's training set. Some of these quiet exons then read 1."""
+    an unexpressed gene's do, and its junction's molecules lie in them. A spliced molecule is the proof that an object
+    holds RNA, so these exons are never read as RNA-free: they are assigned less gDNA than they hold, where an
+    unexpressed gene's are assigned to gDNA whole. Removing certification also changes the class's training set. Some of
+    these exons then read 1."""
     parts = _library(7, LIVE)
     s = _slots(parts)
-    quiet, silent = KIND == QUIET, KIND == SILENT
+    spliced_only, unexpressed = KIND == SPLICED_ONLY, KIND == UNEXPRESSED
     belief = _solve(monkeypatch, parts, LIVE)
     without = _solve_without_the_hypothesis(monkeypatch, parts, LIVE)
-    slots = s.exon[quiet]
+    slots = s.exon[spliced_only]
     np.testing.assert_array_equal(belief.f_g[slots], without.f_g[slots])
-    assert _booked(belief, s, s.exon[quiet]) < 0.95, _booked(belief, s, s.exon[quiet])
-    assert _booked(belief, s, s.exon[silent]) > 0.96
+    assert _gdna_share(belief, s, s.exon[spliced_only]) < 0.95, _gdna_share(
+        belief, s, s.exon[spliced_only]
+    )
+    assert _gdna_share(belief, s, s.exon[unexpressed]) > 0.96
     monkeypatch.setattr(CAL, "certified", lambda chain, *a, **k: np.zeros(int(chain.n_slots), bool))
-    knocked = _solve(monkeypatch, parts, LIVE)
-    assert np.all(knocked.f_g[slots] >= belief.f_g[slots])
-    assert np.any((knocked.f_g[slots] == 1.0) & (belief.f_g[slots] < 1.0))
+    uncertified = _solve(monkeypatch, parts, LIVE)
+    assert np.all(uncertified.f_g[slots] >= belief.f_g[slots])
+    assert np.any((uncertified.f_g[slots] == 1.0) & (belief.f_g[slots] < 1.0))
 
 
 def test_one_sweep_at_even_odds_then_the_final_sweep_at_the_fitted_shares(monkeypatch):
     """The hypothesis's own two sweeps, read off what `calibrate` hands `solve_chain`. The refits' sweeps carry no
     atom. Then one sweep under the last landscape holds an atom at even prior odds at every slot that is solved and
     not certified, and at no other, and the odds it writes are what the fit reads. The last sweep, whose belief is the
-    answer, holds each of those slots' atoms at its class's fitted share."""
+    result, holds each of those slots' atoms at its class's fitted share."""
     parts = _library(7, LIVE)
     sweeps, fits = [], []
     solve, fit = CAL.solve_chain, CAL.fit_presence
@@ -749,8 +769,11 @@ def test_one_sweep_at_even_odds_then_the_final_sweep_at_the_fitted_shares(monkey
         )
         return belief
 
-    def spy_fit(label, eligible, log_odds):
-        presence = fit(label, eligible, log_odds)
+    def spy_fit(label, eligible, log_odds, offered):
+        assert np.all(
+            offered == 1.0
+        )  # in a stranded library every eligible slot is offered the hypothesis
+        presence = fit(label, eligible, log_odds, offered)
         fits.append(
             SimpleNamespace(eligible=np.array(eligible), log_odds=log_odds, presence=presence)
         )
@@ -768,7 +791,7 @@ def test_one_sweep_at_even_odds_then_the_final_sweep_at_the_fitted_shares(monkey
 
     s = _slots(parts)
     certified = np.zeros(int(parts.chain.n_slots), bool)
-    certified[np.ravel(s.exon[np.isin(KIND, (SPLICED, QUIET))])] = True
+    certified[np.ravel(s.exon[np.isin(KIND, (SPLICED, SPLICED_ONLY))])] = True
     eligible = s.solved & ~certified
     assert np.array_equal(fitted.eligible, eligible) and (s.solved & certified).sum() == 480
     assert np.all(even.atom[eligible] == 0.0)

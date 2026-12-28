@@ -152,7 +152,7 @@ def test_the_crossing_probability_is_a_probability_and_saturates_at_one():
 
 
 def test_a_single_exon_annotation_makes_the_correction_inert_not_a_division_by_zero():
-    """No sj anywhere means no opportunity anywhere, so the correction has nothing to say and must neither divide by
+    """No sj anywhere means no opportunity anywhere, so the correction has no information and must neither divide by
     zero nor delete the pool."""
     pi = crossing_probability(*_csr([[500], [900]]), np.array([1.0, 1.0]), 600)
     assert not pi.any()
@@ -213,7 +213,7 @@ def test_the_correction_recovers_the_library_distribution_from_an_enumerated_poo
     want = library * (pool.sum() / library.sum())
     np.testing.assert_allclose(corrected, want, rtol=1e-12, atol=1e-12)
 
-    # and the raw pool is not already the answer, or the test would pass with no correction at all
+    # and the raw pool is not already the library's law, or the test would pass with no correction at all
     assert not np.allclose(pool, want, rtol=1e-3)
 
 
@@ -316,7 +316,7 @@ def test_the_index_adapter_uses_the_real_transcripts_and_only_those(mini_index):
 
 def test_the_index_adapter_agrees_with_the_enumerating_oracle_on_a_real_index(mini_index):
     """The adapter, the kernel and a hand enumeration on the same three transcripts, so a wrong exon-length unpacking
-    cannot hide behind the kernel."""
+    cannot be masked by the kernel."""
     pi = crossing_probability_from_index(mini_index, 400)
     real = np.nonzero(~mini_index.t_df["is_synthetic"].to_numpy())[0]
     transcripts = [[int(b - a) for a, b in mini_index.get_exon_intervals(int(i))] for i in real]

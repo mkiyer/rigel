@@ -72,7 +72,7 @@ def test_index_reads_its_settings_from_a_yaml_and_a_flag_overrides_it(tmp_path):
 
 
 def test_index_refuses_an_unknown_yaml_key(tmp_path):
-    """`nascent_tolerance` (the old name) must not build with the default tolerance in silence."""
+    """`nascent_tolerance` (the old name) must not silently build with the default tolerance."""
     cfg = tmp_path / "rigel.yaml"
     cfg.write_text("index:\n  nascent_tolerance: 7\n")
     args = build_parser().parse_args(["index", "--config", str(cfg)])
@@ -286,7 +286,7 @@ _AFTER_THE_SCAN = {
         TypeError,
         "EMConfig.convergence_delta",
     ),
-    # read as all cores, as 0 is, which is not what a negative count asks for
+    # read as all cores, as 0 is, which is not what a negative count requests
     "negative EM threads": (lambda: EMConfig(n_threads=-1), ValueError, "EMConfig.n_threads"),
     # the router's progress log divides by it
     "logging every 0 fragments": (
@@ -408,17 +408,17 @@ def test_quant_reports_an_index_missing_a_file_as_an_error_not_a_traceback(
 
 
 @pytest.mark.parametrize(
-    "text, said",
+    "text, message",
     [("em_iterations: [500\n", "is not valid YAML"), ("1: 500\n", "unknown config key")],
 )
-def test_quant_refuses_a_malformed_config_with_an_error_not_a_traceback(tmp_path, text, said):
+def test_quant_refuses_a_malformed_config_with_an_error_not_a_traceback(tmp_path, text, message):
     """A config YAML cannot parse, or names a key that is not a name: each is refused as an error."""
     cfg = tmp_path / "cfg.yaml"
     cfg.write_text(text)
     args = _parse_quant("--config", str(cfg))
     with pytest.raises(SystemExit) as exited:
         args.func(args)
-    assert str(exited.value.code).startswith("Error: ") and said in str(exited.value.code)
+    assert str(exited.value.code).startswith("Error: ") and message in str(exited.value.code)
 
 
 def test_quant_refuses_a_missing_config_with_an_error_not_a_traceback(tmp_path):

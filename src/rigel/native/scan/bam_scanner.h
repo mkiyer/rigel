@@ -60,7 +60,7 @@ struct StrandObservations {
     StrandContingency exonic;
 
     // The per-junction strand table, keyed by (ref, start, end, motif strand): each strand-qualified fragment credits
-    // its leftmost annotated junction with one sense (align_strand == sj_strand) or antisense observation. Its marginal
+    // its first annotated junction, in the direction of transcription, with one sense (align_strand == sj_strand) or antisense observation. Its marginal
     // over motif strand is the spliced strand model's 2×2 (Python's `exonic_spliced`); the table also keeps the
     // dispersion across junctions.
     std::unordered_map<SJKey, SJStrandCounts, SJKeyHash> sj_strand_table;

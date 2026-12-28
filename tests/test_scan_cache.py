@@ -688,7 +688,7 @@ class TestTheCacheDescribesItsBAM:
             read_scan_cache(cache_dir, index)
 
     def test_a_cache_recording_only_the_bam_path_is_refused(self, scanned, tmp_path):
-        """A manifest that records only a path is refused: a path says nothing about the bytes."""
+        """A manifest that records only a path is refused: a path carries no information on the bytes."""
         index, local, cache_dir = self._cache_of(scanned, tmp_path)
         manifest = json.loads((cache_dir / "manifest.json").read_text())
         manifest["bam"] = str(local)
@@ -697,7 +697,7 @@ class TestTheCacheDescribesItsBAM:
             read_scan_cache(cache_dir, index)
 
     def test_the_build_script_finds_a_stale_cache_from_the_manifest_alone(self, scanned, tmp_path):
-        """`build_scan_cache.py` asks `check_scan_cache` before it skips an existing cache, so a BAM re-simulated
+        """`build_scan_cache.py` calls `check_scan_cache` before it skips an existing cache, so a BAM re-simulated
         in place is re-scanned; the check reads the manifest and never the arrays."""
         index, local, cache_dir = self._cache_of(scanned, tmp_path)
         check_scan_cache(cache_dir, index, local)
@@ -713,7 +713,7 @@ class TestTheCacheDescribesItsBAM:
 
 class TestNothingDerivableFromTheIndexIsStored:
     def test_the_cache_holds_no_region_arrays_or_boundary_flags(self, scanned, tmp_path):
-        """They are cheap to rebuild, and a stale copy of them is a silent wrong answer."""
+        """They are cheap to rebuild, and a stale copy of them is a silent wrong result."""
         cache_dir, _cache = round_trip(scanned, tmp_path)
         stored = {p.name for p in cache_dir.iterdir()}
         assert not any("region" in name or "boundary" in name for name in stored), stored

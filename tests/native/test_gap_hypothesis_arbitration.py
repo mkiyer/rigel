@@ -56,7 +56,7 @@ L_TB = 2400 - 2000  # 400
 
 def test_the_two_compatible_paths_have_the_lengths_the_owner_computed():
     """Checked apart from the arbitration: a bank holding the right fragment with wrong hypothesis lengths still defers
-    it, and the second pass would then choose between two wrong answers."""
+    it, and the second pass would then choose between two wrong lengths."""
     assert (L_TA, L_TB) == (450, 400)
     acc = _acc()
     for path, expected in ((TA, L_TA), (TB, L_TB)):
@@ -65,7 +65,7 @@ def test_the_two_compatible_paths_have_the_lengths_the_owner_computed():
 
 
 def test_two_compatible_paths_are_buffered_and_neither_is_chosen():
-    """450 bp and 400 bp are both real molecules and nothing sequenced says which."""
+    """450 bp and 400 bp are both real molecules and nothing sequenced distinguishes them."""
     acc = _acc()
     outcome = acc.deposit(0, 1800, 4200, hypotheses=(TA, TB))
     assert outcome is DepositOutcome.DEFERRED
@@ -75,7 +75,7 @@ def test_two_compatible_paths_are_buffered_and_neither_is_chosen():
     assert int(t.pool_lengths.sum()) == 0
     assert len(t.deferred) == 1
     held = t.deferred[0].placements[0]
-    # Stored whole, with both paths: the second pass cannot choose between answers it was not given.
+    # Stored whole, with both paths: the second pass cannot choose between hypotheses it was not given.
     assert held.hypotheses == (TA, TB)
     # Both are spliced and neither is the unspliced hypothesis: the molecule is certified RNA and only the structure is
     # open.
@@ -84,7 +84,7 @@ def test_two_compatible_paths_are_buffered_and_neither_is_chosen():
 
 def test_the_same_fragment_deposits_when_only_one_transcript_is_compatible():
     """The ambiguity is a property of the annotation, not of the fragment: drop TB from the candidate set and the same
-    molecule has one answer, so it deposits at TA's 450 bp.
+    molecule has one path, so it deposits at TA's 450 bp.
     """
     acc = _acc()
     assert acc.deposit(0, 1800, 4200, hypotheses=(TA,)) is DepositOutcome.DEPOSITED
@@ -142,13 +142,13 @@ def test_the_genomic_hypothesis_is_the_empty_path_and_needs_no_flag():
     outcome = acc.deposit(0, 1800, 4200, hypotheses=(TA, GapHypothesis()))
     assert outcome is DepositOutcome.DEFERRED
     # The genomic path against exactly one spliced path: the open question is RNA or gDNA, the composition question
-    # calibration answers.
+    # calibration resolves.
     assert acc.tally.gap_resolution["gap_deferred_rna_or_gdna"] == 1
     assert acc.tally.gap_resolution["gap_deferred_which_introns"] == 0
 
 
 def test_a_fragment_with_no_gap_hypothesis_is_not_in_the_umbrella_at_all():
-    """A fragment that never had a question to answer must not be counted as having answered one, or the umbrella's
+    """A fragment that never had a gap to resolve must not be counted as having resolved one, or the umbrella's
     denominator becomes the whole library."""
     acc = _acc()
     assert acc.deposit(0, 1800, 2400) is DepositOutcome.DEPOSITED
@@ -189,7 +189,7 @@ def test_under_the_limit_the_unspliced_hypothesis_survives_and_is_deferred():
 def test_every_offered_fragment_is_accounted_for_exactly_once():
     """``deposited + deferred + dropped_* == offered``, exactly.
 
-    Until the second pass drains the bank the tally is thinner by design (the ambiguous mass is retained, not yet
+    Until the second pass drains the bank the tally is incomplete by design (the ambiguous mass is retained, not yet
     deposited), so conservation, not calibration accuracy, is what shows nothing was lost. Every branch is exercised,
     since a conservation identity over a single route is satisfied by any bookkeeping.
     """
@@ -321,8 +321,8 @@ GENOME = 8_000
 #: Three pairs, each isolating one behaviour.
 #:
 #: tP/tM share the observed sj ``(1200,1400)`` on opposite strands and cover the same sequenced blocks, so only the
-#: sequenced motif can separate them. Their gap introns differ in width (400 vs 200 bp), so the deposited ``L`` says
-#: which one was believed.
+#: sequenced motif can separate them. Their gap introns differ in width (400 vs 200 bp), so the deposited ``L`` shows
+#: which one was used.
 #:
 #: tQ/tR imply the same gap intron on opposite strands: one path whose two strands disagree.
 GTF = (
@@ -418,7 +418,7 @@ def _lengths(payload) -> dict[int, int]:
 def test_an_observed_sj_pins_the_gap_hypotheses_to_its_own_strand(scanned):
     """``tP`` and ``tM`` cover the same sequenced blocks and share the observed sj's coordinates, so only the motif
     separates them. A ``+`` motif leaves only tP's 400 bp gap intron and a ``-`` motif only tM's 200 bp one, and the
-    deposited ``L`` says which was believed. Without the pin both transcripts survive and the fragment is deferred, so
+    deposited ``L`` shows which was used. Without the pin both transcripts survive and the fragment is deferred, so
     the count fails as well as the lengths.
     """
     lengths = _lengths(scanned)
@@ -468,7 +468,7 @@ def test_one_path_claimed_by_both_strands_is_marked_ambiguous(scanned):
     first supporter's would assert a strand the evidence does not support (swapping the two GTF lines would flip it).
     ``AMBIGUOUS`` is the codebase's value for contradictory evidence: the fragment-level ``sj_strand`` uses it the same
     way, and ``deposit`` refuses to credit a sj on it. Human annotation never puts one sj coordinate pair on both
-    strands, but the case is handled so the answer cannot depend on GTF row order.
+    strands, but the case is handled so the result cannot depend on GTF row order.
     """
     hypotheses = _hypotheses(scanned, _record(scanned, 3050))
     spliced = [(path, strand) for path, strand in hypotheses if path]
@@ -480,7 +480,7 @@ def test_one_path_claimed_by_both_strands_is_marked_ambiguous(scanned):
     assert path == [(3200, 3600)]
     assert strand == int(Strand.AMBIGUOUS), (
         f"the merged hypothesis reports strand {strand}, but its two supporters disagree. Taking the "
-        f"first supporter's strand makes the answer depend on GTF line order."
+        f"first supporter's strand makes the result depend on GTF line order."
     )
 
 

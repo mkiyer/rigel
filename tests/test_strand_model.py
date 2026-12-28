@@ -10,6 +10,7 @@ would satisfy every marginal check and silently fall back to the pooled κ, spli
 
 import numpy as np
 import pytest
+from scipy.special import betaln, expit
 
 from rigel.types import Strand
 from rigel.strand_model import SJStrandTable, StrandModel, StrandModels
@@ -157,15 +158,34 @@ class TestSJStrandTable:
 
 
 class TestStrandModelPosterior:
-    """MLE probability computation."""
+    """The posterior mean of the rate over two answers at even odds: the library keeps no strand, and the rate is ½, or it
+    keeps them, and the rate is anything from 0 to 1."""
+
+    @staticmethod
+    def _mean(n_same, n_opposite):
+        n = n_same + n_opposite
+        log_odds = n * np.log(2.0) + betaln(n_same + 1.0, n_opposite + 1.0)
+        return 0.5 + expit(log_odds) * ((n_same + 1.0) / (n + 2.0) - 0.5)
 
     def test_no_observations(self):
         assert StrandModel().p_r1_sense == 0.5
 
+    @pytest.mark.parametrize(
+        "n_same, n_opposite", [(1, 0), (0, 1), (3, 0), (0, 40), (7, 2), (10**6, 0)]
+    )
+    def test_the_rate_is_the_posterior_mean(self, n_same, n_opposite):
+        """The rate is never 0 and never 1, however many fragments agree, and the rate of the other protocol is its
+        complement."""
+        sm = _model([(Strand.POS, Strand.POS, n_same), (Strand.NEG, Strand.POS, n_opposite)])
+        assert sm.p_r1_sense == pytest.approx(self._mean(n_same, n_opposite), rel=1e-12)
+        assert 0.0 < sm.p_r1_sense < 1.0 and 0.0 < sm.p_r1_antisense < 1.0
+        other = _model([(Strand.NEG, Strand.POS, n_same), (Strand.POS, Strand.POS, n_opposite)])
+        assert other.p_r1_sense == pytest.approx(sm.p_r1_antisense, rel=1e-12)
+
     def test_strong_fr_library(self):
         """A strongly R1-sense library (most same-direction)."""
         sm = _model([(Strand.POS, Strand.POS, 95), (Strand.POS, Strand.NEG, 5)])
-        assert sm.p_r1_sense == pytest.approx(0.95)
+        assert sm.p_r1_sense == pytest.approx(96 / 102)
         assert sm.strand_specificity > 0.9
         assert sm.read1_sense is True
 
@@ -181,11 +201,12 @@ class TestStrandModelPosterior:
 class TestStrandModelProperties:
     def test_posterior_variance_with_data(self):
         sm = _model([(Strand.POS, Strand.POS, 80), (Strand.POS, Strand.NEG, 20)])
-        # p = 80/100 = 0.8, variance = 0.8 * 0.2 / 100 = 0.0016
-        assert sm.posterior_variance() == pytest.approx(0.0016)
+        # Beta(81, 21), for 80 of 100 on one strand leave next to no chance that the library keeps none
+        assert sm.posterior_variance() == pytest.approx(81 * 21 / 102**2 / 103, rel=1e-5)
 
     def test_posterior_variance_no_observations(self):
-        assert StrandModel().posterior_variance() == 0.25
+        # ½, or anything from 0 to 1, one as likely as the other
+        assert StrandModel().posterior_variance() == pytest.approx(0.5 / 12.0)
 
     def test_wald_interval_95(self):
         sm = _model([(Strand.POS, Strand.POS, 95), (Strand.POS, Strand.NEG, 5)])
@@ -217,9 +238,9 @@ class TestStrandModelsContainer:
         assert models.read1_sense == models.exonic_spliced.read1_sense
         assert models.n_observations == models.exonic_spliced.n_observations
 
-    def test_mle_from_scan(self):
+    def test_the_rate_from_a_scan(self):
         models = StrandModels.from_scan(self._scan_dict([(Strand.POS, 10, 0)]))
-        assert models.p_r1_sense == pytest.approx(1.0)
+        assert models.p_r1_sense == pytest.approx(TestStrandModelPosterior._mean(10, 0), rel=1e-12)
 
     def test_spliced_2x2_is_the_table_marginal(self):
         """The container's spliced model has one source of truth: the sj table."""
@@ -271,9 +292,15 @@ class TestTheScannersExonicCounts:
 
         # Two genes on opposite strands, imperfectly stranded, so every cell holds fragments.
         sc = Scenario("exonic_2x2", genome_length=5000, seed=11, work_dir=tmp_path / "exonic_2x2")
-        sc.add_gene("g1", "+", [{"t_id": "t1", "exons": [(200, 400), (600, 800)], "abundance": 80}])
         sc.add_gene(
-            "g2", "-", [{"t_id": "t2", "exons": [(2500, 2700), (3000, 3200)], "abundance": 30}]
+            "g1",
+            "+",
+            [{"t_id": "t1", "exons": [(200, 400), (600, 800)], "abundance": 80}],
+        )
+        sc.add_gene(
+            "g2",
+            "-",
+            [{"t_id": "t2", "exons": [(2500, 2700), (3000, 3200)], "abundance": 30}],
         )
         sim = ReadSimConfig(
             frag_mean=200,
@@ -311,6 +338,37 @@ class TestTheScannersExonicCounts:
         )
 
 
+@pytest.mark.parametrize("strand", ["+", "-"])
+def test_a_fragment_counts_at_the_first_junction_that_was_transcribed(tmp_path, strand):
+    """A read across two junctions is one observation of the library's strand. It counts at the first of them in the
+    direction of transcription, the right one of a gene on the minus strand, so that the table of a genome read from its
+    other end is the same."""
+    from _bam_builder import R1_FWD, R2_REV, record, write_bam
+    from _index_builder import build_index
+
+    from rigel.config import BamScanConfig
+    from rigel.pipeline import scan_and_buffer
+
+    exons = [(1000, 1100), (1200, 1260), (1400, 1700)]
+    gtf = "".join(
+        f'chr1\tt\texon\t{s + 1}\t{e}\t.\t{strand}\t.\tgene_id "g"; transcript_id "t";\n'
+        for s, e in exons
+    )
+    index = build_index(tmp_path, gtf, {"chr1": 5000})
+    records = [
+        record("q", R1_FWD, 1070, "30M100N60M140N10M", 1500, xs=strand),
+        record("q", R2_REV, 1500, "100M", 1070, xs=strand),
+    ]
+    bam = write_bam(tmp_path / "q.bam", records, {"chr1": 5000})
+    _stats, strands, buffer, _payload = scan_and_buffer(bam, index, BamScanConfig(total_threads=1))
+    buffer.cleanup()
+    table = strands.exonic_spliced.sj_table
+    assert [(int(a), int(b)) for a, b in zip(table.start, table.end)] == [
+        (1100, 1200) if strand == "+" else (1260, 1400)
+    ]
+    assert int(table.n_sense.sum() + table.n_antisense.sum()) == 1
+
+
 class TestGenuineKappa:
     """κ from the genuine junctions only.
 
@@ -345,11 +403,11 @@ class TestGenuineKappa:
     def test_the_junction_classes_split_the_junctions_and_their_fragments(self):
         """The fit's class shares, read as a library diagnostic: the shallow artifacts are most of the junctions
         and few of the fragments, and κ is the one the strand model reads."""
-        from rigel.junction_fit import fit_junction_strand, genuine_sense_fraction
+        from rigel.junction_fit import fit_junction_strand
 
         table = self._contaminated()
         classes = fit_junction_strand(table.n_sense, table.depth)
-        assert classes.kappa == genuine_sense_fraction(table.n_sense, table.depth)
+        assert classes.kappa == StrandModel.from_sj_table(table).p_r1_sense
         assert classes.by_junction == pytest.approx((200 / 610, 400 / 610, 10 / 610), abs=0.02)
         assert classes.by_fragment == pytest.approx(
             (20_000 / 21_100, 900 / 21_100, 200 / 21_100), abs=0.01
@@ -369,10 +427,7 @@ class TestGenuineKappa:
         """A million spliced reads, every junction genuine: κ is finite and is the shipped posterior mean."""
         model = StrandModel.from_sj_table(_table([(Strand.POS, 10, 990)] * 1000))
         expect = (model.n_same + 1.0) / (model.n_observations + 2.0)
-        assert np.isfinite(model.p_r1_sense)
-        assert (model.genuine_n_same + 1.0) / (model.n_observations + 2.0) == pytest.approx(
-            expect, rel=1e-6
-        )
+        assert model.p_r1_sense == pytest.approx(expect, rel=1e-6)
 
     @staticmethod
     def _independent_maximum(table):
@@ -386,7 +441,9 @@ class TestGenuineKappa:
         from rigel.junction_fit import genuine_mixture
 
         kn, cnt = np.unique(
-            np.stack([table.n_sense, table.depth], axis=1).astype(float), axis=0, return_counts=True
+            np.stack([table.n_sense, table.depth], axis=1).astype(float),
+            axis=0,
+            return_counts=True,
         )
         k, n, c = kn[:, 0], kn[:, 1], cnt.astype(float)
         if c @ k > 0.5 * (c @ n):
@@ -474,7 +531,7 @@ class TestGenuineKappa:
         ],
         ids=["one-read", "one-read-reversed", "three-of-four", "three-of-five", "44-reads"],
     )
-    def test_reads_that_teach_no_strand_leave_every_reader_at_one_half(self, rows):
+    def test_reads_that_teach_no_strand_leave_every_reader_near_one_half(self, rows):
         """A handful of spliced reads leans by chance: one read is all sense or all antisense. Calibration then takes
         nothing from the strands, and the EM's scorer and the drain, which read ``p_r1_sense``, may not take the lean for a
         protocol: at one read they would hold every fragment on the other strand impossible for RNA."""
@@ -484,12 +541,12 @@ class TestGenuineKappa:
         assert models.exonic_spliced.n_same != models.exonic_spliced.n_opposite
         balance = fit_strand_balance(models)
         assert not balance.live and balance.channel_kappa == 0.5
-        assert models.p_r1_sense == models.exonic_spliced.p_r1_antisense == 0.5
-        assert models.strand_specificity == 0.5
+        assert models.p_r1_sense == 1.0 - models.exonic_spliced.p_r1_antisense
+        assert models.p_r1_sense == balance.rna_sense_frac == pytest.approx(0.5, abs=0.1)
 
     def test_an_unstranded_library_reads_one_half(self):
-        """The strand-live gate reads the pooled counts. On this unstranded table the three-class fit, applied anyway,
-        would read its one-sided junctions as genuine and reversed RNA and put κ near 0."""
+        """On this unstranded table the three-class fit, applied anyway, would read its one-sided junctions as genuine and
+        reversed RNA and put κ near 0."""
         model = StrandModel.from_sj_table(
             _table(
                 [(Strand.POS, 3, 0)] * 40
@@ -499,4 +556,5 @@ class TestGenuineKappa:
                 + [(Strand.POS, 0, 1)] * 200
             )
         )
-        assert model.p_r1_sense == model.n_same / model.n_observations == 0.5
+        assert model.p_r1_sense == pytest.approx(0.5, abs=1e-12)
+        assert model.n_same == 0.5 * model.n_observations

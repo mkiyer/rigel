@@ -11,8 +11,8 @@
 
 namespace rigel::accumulator {
 
-/// One hypothesis about what a fragment's unsequenced gaps contain. Each candidate transcript implies one answer (its
-/// own introns inside the gaps); transcripts implying the same introns are one hypothesis. The empty hypothesis is the
+/// One hypothesis about what a fragment's unsequenced gaps contain. Each candidate transcript implies one (its own
+/// introns inside the gaps); transcripts implying the same introns are one hypothesis. The empty hypothesis is the
 /// unspliced one, the gap read as real template (gDNA, or RNA unspliced there), so no separate gDNA flag or
 /// synthetic-span hypothesis is needed. `introns` are the implied ones only; introns the CIGAR states are cut under
 /// every hypothesis and live on `OfferedFragment`.
@@ -46,7 +46,7 @@ struct OfferedFragment {
     std::int32_t         clip = 0;
 };
 
-/// ``fragment``, an empty hypothesis set answered as the unspliced one (the specification's default
+/// ``fragment``, an empty hypothesis set treated as the unspliced one (the specification's default
 /// `UNSPLICED_ONLY`).
 inline OfferedFragment with_unspliced_default(const OfferedFragment& fragment) noexcept {
     OfferedFragment out = fragment;

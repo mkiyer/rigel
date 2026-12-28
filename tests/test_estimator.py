@@ -986,7 +986,7 @@ class TestWholeCounts:
         )
 
     def test_a_minority_under_one_percent_on_every_fragment_keeps_its_count(self):
-        """A share that is small on every fragment is not small in total, and only the total says whether a
+        """A share that is small on every fragment is not small in total, and only the total shows whether a
         transcript is real, so no per-fragment floor may drop it."""
         units, unambig = [[0, 1]] * 2000, ((0, 995.0), (1, 5.0))
         frac, _, _, _ = _one_locus(units, mode="fractional", unambig=unambig)
@@ -1112,7 +1112,7 @@ def _estimator(n_t: int, *, mode: str = "vbem") -> AbundanceEstimator:
 
 @pytest.mark.parametrize("mode,advantage", [("vbem", 0.0625), ("map", 1.0)])
 def test_profile_distinguishes_the_incoming_step_from_the_next_step(mode, advantage):
-    """For five identical votes, replay one accelerated iteration on a single RNA share and verify
+    """For five identical units, replay one accelerated iteration on a single RNA share and verify
     that profiling records the incoming stabilizing step separately from the post-convergence step."""
     from scipy.special import digamma, expit, logit
 
@@ -1443,9 +1443,9 @@ def test_positive_gdna_prior_produces_finite_outputs():
 # The RNA pseudocount is distributed over the locus's RNA components in proportion to the evidence
 # each already carries, and no component is singled out for zero: whether the annotation asserts a
 # given RNA component is no fact about the locus's composition, so the allocation does not read it.
-# Withholding the share from any component (the synthetic spans, say) would make the prior's factor
+# Withholding the share from any component (for example, the synthetic spans) would make the prior's factor
 # un-common over the pool, so the prior alone would redistribute RNA between entities the data cannot
-# tell apart. These gates pin the rule and its one guard: a component with no evidence cannot be
+# distinguish. These gates pin the rule and its one guard: a component with no evidence cannot be
 # revived by prior mass, because the weights are the evidence.
 
 
@@ -1569,7 +1569,7 @@ def test_the_rna_prior_moves_no_components_share_of_the_rna_pool_under_map(shape
 
     The RNA pseudocount reaches every RNA component as the same factor `(1 + rna_prior/rna_count)`,
     and under MAP `theta` is proportional to those counts, so the factor cancels and no prior magnitude
-    can move the answer. A per-component eligibility test breaks it: hold one component out and the
+    can move the result. A per-component eligibility test breaks it: hold one component out and the
     factor stops being common, and since the withheld factor compounds once per M-step, on a tied
     two-component locus the held-out component loses essentially all of its mass.
 
@@ -1697,8 +1697,8 @@ def _warm_start_partition(
     coverage: tuple[float, ...] | None = None,
 ):
     """The default finite gDNA term keeps both pools available. Use -inf
-    to exercise a locus with no DNA candidate. Coverage defaults to one
-    vote per transcript in each unit."""
+    to exercise a locus with no DNA candidate. The coverage weight
+    defaults to one per transcript in each unit."""
     n_t = len(log_liks)
     offsets = np.arange(n_units + 1, dtype=np.int64) * n_t
     return em_partition(
@@ -1755,7 +1755,7 @@ def _warm_start_run(
 
 def test_the_weight_moves_the_converged_split_into_the_weights_ratio():
     """Two components whose likelihoods are identical, so the data cannot separate them and only the
-    prior says where mass belongs. At the fixed point ``theta_i`` is proportional to ``raw_i + a_i``;
+    prior determines where mass belongs. At the fixed point ``theta_i`` is proportional to ``raw_i + a_i``;
     with flat likelihoods ``raw_i`` is itself proportional to ``theta_i``, so the algebra collapses to
     ``theta_i = a_i / Σa``, the weights' ratio."""
     part = _warm_start_partition(n_units=100, log_liks=(0.0, 0.0))
@@ -1789,10 +1789,10 @@ def test_the_split_is_monotone_in_the_weight_ratio():
 
 def test_the_coverage_weights_change_the_seed_but_not_a_unique_fixed_point():
     """The coverage weights change where the EM starts, not where it ends: when the fixed point is
-    unique, seeds from two sets of weights converge to the same answer. So the weights are shown on the
-    iteration: truncated to a single pass the two seeds give visibly different answers, and at
-    convergence they agree. A test that only compared converged values could not tell weights that reach
-    the seed from weights that do not, and the start-independence gate makes its starts through them.
+    unique, seeds from two sets of weights converge to the same result. So the weights are shown on the
+    iteration: truncated to a single pass the two seeds give visibly different results, and at
+    convergence they agree. A test that only compared converged values could not distinguish weights that
+    reach the seed from weights that do not, and the start-independence gate makes its starts through them.
     """
     kw = dict(weight=[3.0, 1.0], rna_prior=40.0, gdna_prior=5.0)
 
@@ -1833,7 +1833,7 @@ def test_the_rna_prior_reaches_a_locus_with_no_gdna_candidate(mode):
 
     A locus with no gDNA candidate is one whose fragments are all spliced (a gDNA candidate is
     appended to every unspliced unit), so that would withhold the RNA prior from exactly the loci
-    whose RNA is most certain. The shipped weights hide the defect, since the evidence-proportional
+    whose RNA is most certain. The shipped weights mask the defect, since the evidence-proportional
     rule enters as a common factor that cancels under normalisation; an informative per-component
     weight cancels nothing, so the gate runs both.
     """
@@ -1845,7 +1845,7 @@ def test_the_rna_prior_reaches_a_locus_with_no_gdna_candidate(mode):
     assert weighted[0] / weighted[1] == pytest.approx(3.0, rel=0.05), (
         "the RNA prior was discarded at a locus with no gDNA candidate"
     )
-    # and the shipped weights cancel there, which is what hides the defect by default
+    # and the shipped weights cancel there, which is what masks the defect by default
     shipped = _warm_start_run(_warm_start_estimator(2, mode=mode), part, [0, 1], rna_prior=40.0)
     assert shipped[0] == pytest.approx(shipped[1], rel=1e-9)
 
@@ -1960,7 +1960,7 @@ def _synthetic_span_share(ratio: float, *, n: int = 20_000, gdna_prior: float = 
 def test_a_synthetic_span_holding_nothing_decays_to_zero_as_the_longer_component(ratio):
     """The threshold is `L_g / L_n = 1`, derived, not chosen.
 
-    Every fragment here is gDNA, so the only correct answer is that the synthetic span holds none of
+    Every fragment here is gDNA, so the only correct result is that the synthetic span holds none of
     them. While the span's effective length is at least the gDNA component's, `theta_n = 0` is the
     fixed point the EM reaches and stays at: the span's density is multiplied by `L_g/L_n <= 1` each
     iteration and collapses.

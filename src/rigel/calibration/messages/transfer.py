@@ -5,14 +5,14 @@ gDNA share, carried across one face by a derived map) or a population level (an 
 density, carried where composition cannot cross, as a lower bound). Each node states its own claim from data only; each
 directed face carries the recipient's rule (stop, forward, or a map); and the two passes and the solve do the rest. A
 message is built from the source's claim and the recipient's constants and observations, never from the recipient's
-belief; a flat profile is no claim, never a zero-filled one; and no node hears its own claim back. The builders
+belief; a flat profile is no claim, never a zero-filled one; and no node receives its own claim back. The builders
 (``splice_faces``, ``terminus_rules``, ``alternative_splice_site``, ``gdna_faces``, ``rna_faces``), the passes and the
 solve are native: ``native/transfer_kernel.h``, with the row constructors in ``native/transfer_rows.h``,
 run per block by ``native/solve_kernel.cpp``.
 
-What stays in Python is the library (:meth:`TransferPolicy.library`): the level lanes' two coordinates and whether the
-strand split is a live witness, reduced once per sweep over the whole chain from observations and geometry. They are
-the only things a message knows about slots outside its own block.
+What stays in Python is the library (:meth:`TransferPolicy.library`): the level lanes' two coordinates and how far the
+strand split counts as evidence, reduced once per sweep over the whole chain from observations and geometry. They are
+the only information a message holds about slots outside its own block.
 
 Gate: ``tests/calibration/test_transfer_policy.py``.
 """
@@ -31,18 +31,18 @@ __all__ = ["TransferPolicy"]
 
 @dataclass(frozen=True, slots=True)
 class Library:
-    """What the whole library says, reduced once per sweep and read by every block.
+    """The statistics of the whole library, reduced once per sweep and read by every block.
 
     ``rho_gdna``: the structurally pure gDNA density, the gDNA lane's coordinate (``0.0``: no positive density
     anywhere, so no level lane can be built). ``rho_rna``: the RNA lanes' one coordinate, the unspliced RNA density
     over the single-strand exons with both strands pooled, or over every exon when none has RNA opportunity; when that
     is zero, the available RNA count/opportunity pairs supply the scale. A level is absolute and the coordinate only
-    its origin, so one coordinate serves both strands. ``split_live``: whether the library's protocol verdict permits
-    local strand-difference witnesses."""
+    its origin, so one coordinate serves both strands. ``split_kept``: how far a local strand difference is evidence, the
+    part of its information that a fragment's strand keeps in this library."""
 
     rho_gdna: float
     rho_rna: float
-    split_live: bool
+    split_kept: float
 
 
 class TransferPolicy:
@@ -55,7 +55,7 @@ class TransferPolicy:
     def __init__(self, kappa: float):
         self.kappa = float(kappa)
 
-    # ── the library: the lanes' coordinates and the strand witness's liveness, once ─────────────────
+    # ── the library: the lanes' coordinates and how far the strand split is evidence, once ──────────
     def library(self, view: ChainView) -> Library:
         is_exon = np.asarray(view.is_exon_region, bool)
         fp, fn = np.asarray(view.free_pos, bool), np.asarray(view.free_neg, bool)
@@ -74,10 +74,7 @@ class TransferPolicy:
             den = float(a_g[pos_g].sum())
             rho = float(n_u[pos_g].sum()) / den if den > 0.0 else 0.0
         kappa = self.kappa
-        # the split is a witness of a strand's RNA only where the library's strand channel is live
-        # (``ChainView.strand_live``); each step reads its own observations.
         single = fp != fn
-        split_live = bool(view.strand_live)
         # the RNA lanes' coordinate: the unspliced RNA density over the single-strand exons, each strand read on its
         # own column (the kernel's ``read_column``: its own under a sense protocol, the other under an antisense one),
         # both strands pooled; every exon when none has RNA opportunity
@@ -105,4 +102,4 @@ class TransferPolicy:
                 den += float((flux[available] / rate[available]).sum())
             if num > 0.0:
                 rho_rna = num / den
-        return Library(rho, rho_rna, split_live)
+        return Library(rho, rho_rna, float(view.strand_kept))

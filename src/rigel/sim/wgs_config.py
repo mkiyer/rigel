@@ -42,7 +42,7 @@ class GDNASimConfig:
     rates: list[float] = field(default_factory=lambda: [0.0])
     rate_labels: list[str] | None = None
     #: The references genomic DNA is drawn from: an explicit input, never inferred from the annotation.
-    #: Every other reference is RNA-only. A config that asks for gDNA with this ``None`` is refused.
+    #: Every other reference is RNA-only. A config that requests gDNA with this ``None`` is refused.
     genomic_refs: list[str] | None = None
     # the gDNA length law's defaults are the scenario API's (`GDNAConfig`)
     frag_mean: float = GDNAConfig.frag_mean

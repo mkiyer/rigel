@@ -739,7 +739,7 @@ def test_boundary_numbering_matches_the_chain_built_from_the_payload_offsets():
     left_slot = np.asarray(chain.left)[is_boundary]
     right_slot = np.asarray(chain.right)[is_boundary]
 
-    # the chain's own answer: boundary obj_idx e sits between these two region obj_idx values
+    # the chain's own adjacency: boundary obj_idx e sits between these two region obj_idx values
     chain_edge_id = obj[is_boundary]
     chain_lo = obj[left_slot]
     chain_hi = obj[right_slot]
@@ -843,7 +843,7 @@ def test_obj_idx_is_a_bijection_onto_each_axis():
 
 def test_an_inconsistent_boundary_count_is_refused_with_the_arithmetic_named():
     """Both offset arrays come from one payload, so a mismatch is an accumulator inconsistency rather than a stale
-    index, and the error must say so."""
+    index, and the error must state it."""
     with pytest.raises(ValueError, match="k regions has exactly k-1"):
         build_region_chain(np.array([0, 4], np.int64), np.array([0, 4], np.int64))
 
@@ -912,7 +912,7 @@ def test_there_is_exactly_one_entry_per_boundary_and_no_padding(index):
 
 def test_each_entry_carries_the_flags_of_its_own_genomic_position(index):
     """Each boundary's flags are checked by genomic position rather than index, so an off-by-one in the index arithmetic
-    cannot hide."""
+    cannot go unseen."""
     flags = build_boundary_flags_array(index)
     positions = _boundary_positions(index)
     regions, boundaries = index.regions_df, index.edges_df
@@ -948,7 +948,7 @@ def test_the_terminus_and_splice_site_predicates(index):
 def test_flags_align_with_a_really_scanned_payload(tmp_path):
     """The array indexes the payload the C++ accumulator actually produced. ``RegionStatics`` then places each
     boundary's bits on the right chain slot, asserted through the chain because that is a second place an off-by-one
-    could hide.
+    could go unseen.
     """
     from rigel.calibration.region_chain import BOUNDARY, build_region_chain
     from rigel.calibration.region_geometry import build_region_statics

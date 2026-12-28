@@ -98,7 +98,7 @@ class PipelineStats:
     n_hits_rejected_length: int = 0  # no path gives a fragment length in [1, max_frag_length]
     n_hits_rejected_oversized: int = 0  # aligned bases, NM or soft-clipped bases exceed 65,535
     n_hits_rejected_contradictory: int = (
-        0  # a molecule whose junctions overlap unequal or name both strands
+        0  # a mate lies in what the other skips, or junctions overlap unequal or name both strands
     )
     n_hits_rejected_novel_junction: int = (
         0  # a molecule with a junction no annotated transcript holds
@@ -117,7 +117,7 @@ class PipelineStats:
     n_withheld_unpaired_length: int = 0
     n_withheld_unpaired_oversized: int = 0
     n_withheld_unannotated_splice: int = (
-        0  # templates whose molecules no annotated transcript holds
+        0  # templates whose splicing no annotated transcript explains
     )
     n_withheld_off_index: int = 0  # templates with a hit on a reference outside the index
     n_withheld_chimeric: int = 0  # templates with a chimeric hit, none usable

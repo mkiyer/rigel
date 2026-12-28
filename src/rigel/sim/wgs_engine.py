@@ -343,7 +343,7 @@ class WholeGenomeSimulator:
         if unknown:
             raise ValueError(
                 f"genomic_refs not in the reference FASTA: {unknown}. "
-                "A mis-named genomic reference must fail loudly, not silently emit no gDNA."
+                "A mis-named genomic reference must raise an error, not silently emit no gDNA."
             )
         wanted = set(genomic_refs)
         #: The references gDNA is drawn from, in FASTA order.
@@ -492,7 +492,7 @@ class WholeGenomeSimulator:
         Returns ``(widths, weights_per_width, counts_per_width)``: the ascending distinct lengths, each one's
         unnormalised per-template weights, and its new fragment count; ``counts.sum() == len(drawn_lengths)``.
         Raises when no template of the ``pool`` named can hold any drawn length: writing none of the requested
-        fragments must raise, or the truth would agree with itself and hide it.
+        fragments must raise, or the truth would agree with itself and mask it.
         """
         widths, drawn_counts = np.unique(drawn_lengths, return_counts=True)
         weights = [weights_at(int(width)) for width in widths]
@@ -575,7 +575,7 @@ class WholeGenomeSimulator:
         if n_gdna == 0:
             return {}
         if not self.genomic_refs:
-            # Writing none of the requested fragments must raise: the truth would agree with itself and hide it.
+            # Writing none of the requested fragments must raise: the truth would agree with itself and mask it.
             raise ValueError(
                 f"{n_gdna} gDNA fragments requested but no genomic reference was declared "
                 "(genomic_refs is empty)"
@@ -927,7 +927,7 @@ class WholeGenomeSimulator:
     def rna_gdna_split(self, n_total: int, gdna_abundance: float) -> tuple[int, int]:
         """Split ``n_total`` fragments into ``(n_rna, n_gdna)`` by abundance × effective length over each side's length
         law, gDNA weighing ``gdna_abundance`` × the genomic references' effective length. The nascent share of
-        ``n_rna`` is not imposed. Raises when fragments are asked for and no template can hold one."""
+        ``n_rna`` is not imposed. Raises when fragments are requested and no template can hold one."""
         rna_w = self._rna_weight()
         gdna_w = self._gdna_weight(gdna_abundance) if self.genomic_refs else 0.0
         total = rna_w + gdna_w

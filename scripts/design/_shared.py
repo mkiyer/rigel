@@ -6,7 +6,8 @@ shares the module. The module also holds the data root and the panels' paths, a 
 oracle cache, ``set_field`` (the one ``SECTION.FIELD=VALUE`` parser behind every ``--set``), the option
 that feeds it and the refusal of one the run would never read (``refuse_unconsumed``), the stamp a row carries
 (``config_overrides``, ``code_revision``), the override fields, the strata and the release scope, the pool
-ledger, the subprocess sharder behind every ``--jobs`` and the self-tests' refusal check.
+ledger, ``read_tsv`` (the one reader of a table that names transcripts or genes), the subprocess sharder behind
+every ``--jobs`` and the self-tests' refusal check.
 
 Usage::
 
@@ -162,13 +163,29 @@ def stratum_selections(conds, label=" x ".join) -> list[tuple[str, typing.Callab
 def pool_ledger(condition_dir: Path) -> dict:
     """The simulator's starting fragment count per origin pool (``gdna``, ``annotated``, ``nascent``).
 
-    ``calibrate`` answers in gDNA and RNA only, so its RNA answer is scored against ``annotated + nascent``; the
+    ``calibrate`` estimates gDNA and RNA only, so its RNA estimate is scored against ``annotated + nascent``; the
     split between annotated and nascent RNA is the EM's, scored in ``quant_accuracy.py``'s pool table. Read
     from ``truth_summary.json``, never from the condition name; a missing pool reads 0, a missing file raises.
     """
     summary = json.loads((Path(condition_dir) / "truth_summary.json").read_text())
     counts = summary["origin_counts"]
     return {k: float(counts.get(k, 0.0)) for k in ("gdna", "annotated", "nascent")}
+
+
+def read_tsv(path, identifiers: typing.Iterable[str], **options):
+    """A tab-separated table whose ``identifiers``, the columns that name a transcript or a gene, are the text the file
+    holds; ``options`` go to ``pandas.read_csv``. By itself pandas takes a gene named NA, nan or null for a missing value,
+    which a join or a grouping then drops with all its fragments, and one named 007 for the number 7. Here an empty field
+    alone is missing, and no identifier may be."""
+    import pandas as pd
+
+    text = dict.fromkeys(identifiers, str)
+    table = pd.read_csv(path, sep="\t", dtype=text, keep_default_na=False, na_values=[""], **options)
+    for column in text.keys() & table.columns:
+        unnamed = int(table[column].fillna("").str.strip().eq("").sum())
+        if unnamed:
+            raise ValueError(f"{path}: {column} is empty in {unnamed} of {len(table)} rows")
+    return table
 
 
 def capture_label(cond: str) -> str:

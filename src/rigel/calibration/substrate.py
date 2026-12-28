@@ -60,13 +60,13 @@ class PopulationView:
 
     def one_place(self, fragments: np.ndarray) -> np.ndarray:
         """float64[n]: those of these ``fragments`` of the population that fit one place. One that fits several was laid
-        here by a draw, and says nothing of what lies here."""
+        here by a draw, and carries no information on what lies here."""
         return fragments if self.one_place_share is None else fragments * self.one_place_share
 
     def _require(self, channel: str) -> np.ndarray:
         """The channel, or an error that names the population.
 
-        A missing channel is ``None``, never zeros: zeros could not be told apart from "measured and got nothing",
+        A missing channel is ``None``, never zeros: zeros could not be distinguished from "measured and got nothing",
         which is an ordinary state.
         """
         value = getattr(self, channel)

@@ -1,6 +1,6 @@
-// template_hits.h — one template (a read pair's records) judged as both passes judge it: its candidate hits, found by
-// geometry; each hit's verdict; the template's outcome, booked on the ledger both passes keep; and a usable hit's
-// fragment, resolved.
+// template_hits.h — one template (a read pair's records) judged as both passes judge it: its usable hits, found by
+// geometry, and its rejected pairings counted by reason; the template's outcome, counted in the ledger both passes keep;
+// and a usable hit's fragment, resolved.
 #pragma once
 
 #include <array>
@@ -21,9 +21,8 @@
 
 namespace rigel {
 
-/// One candidate hit: an R1 location and an R2 location, either absent for a one-mate hit. A spliced hit none of whose
-/// junctions is evidenced is read unspliced (`judge_template`): each mate's one block then stands for its record's
-/// blocks and junctions.
+/// One hit: an R1 location and an R2 location. A spliced hit none of whose junctions is evidenced is read unspliced
+/// (`judge_hit`): each mate's one block then stands for its record's blocks and junctions.
 struct Hit {
     ParsedAlignment* r1 = nullptr;
     ParsedAlignment* r2 = nullptr;
@@ -32,8 +31,8 @@ struct Hit {
     std::array<std::pair<int32_t, int32_t>, 2> blocks{};  // R1's, R2's
 };
 
-/// A template's candidate hits; and, per record, the record it is written with in the annotated BAM when it carries no
-/// hit of its own, an alias of an alignment another record represents (-1 otherwise).
+/// A template's usable hits, in the order of their R1 and then their R2 locations' first records; and, per record, the
+/// record that represents its alignment, when that is another (-1 otherwise).
 struct TemplateHits {
     std::vector<Hit> hits;
     std::vector<int32_t> alias_of;
@@ -63,12 +62,11 @@ struct PairLedger {
     void export_to(nanobind::dict& out) const;
 };
 
-/// A template's judgment: its hits, its outcome (a `WITHHELD_*` reason, `PAIR_EXCLUDED_BY_OPTION` or a
-/// `PAIR_PLACED_*`) and its usable hits, its multiplicity.
+/// A template's judgment: its usable hits, whose number is its multiplicity, and its outcome (a `WITHHELD_*` reason,
+/// `PAIR_EXCLUDED_BY_OPTION` or a `PAIR_PLACED_*`).
 struct TemplateJudgment {
     TemplateHits hits;
     int32_t outcome = WITHHELD_UNPAIRED;
-    int32_t n_usable = 0;
 
     bool placed() const { return outcome == PAIR_PLACED_UNIQUE || outcome == PAIR_PLACED_MULTIMAPPING; }
 };
@@ -83,13 +81,13 @@ struct HitReadings {
     std::tuple<int32_t, int32_t, int64_t, int64_t, int64_t, int32_t> rank{};
 };
 
-/// The working memory of judging one template, beside the resolver's: a hit's junctions while it is judged, each hit's
-/// verdict, and which records are used; and `keep_readings_once`'s: each hit's readings, the order they are taken in,
-/// the hits kept and dropped, the junctions a twin stopped short of, a spliced hit's junctions, and the transcripts
-/// that pair a spliced hit and its twin.
+/// The working memory of judging one template, beside the resolver's: how many of its pairings were rejected, by
+/// reason; a hit's junctions while it is judged; which records are used; and `keep_readings_once`'s: each hit's
+/// readings, the order they are taken in, the hits kept and dropped, the junctions a twin stopped short of, a spliced
+/// hit's junctions, and the transcripts that pair a spliced hit and its twin.
 struct JudgeScratch {
+    std::array<int64_t, N_HIT_VERDICTS> rejected{};
     std::vector<IntronBlock> junctions;
-    std::vector<int32_t> verdicts;
     std::vector<char> used;
     std::vector<HitReadings> readings;
     std::vector<size_t> order;
@@ -99,9 +97,6 @@ struct JudgeScratch {
     std::vector<IntronBlock> splice;
     std::vector<int32_t> holders;
     std::vector<int32_t> twin_holders;
-    // Exact counts of same-reference opposite-strand pairs pruned by the O(M1 + M2) coordinate window.
-    int64_t skipped_outward = 0;
-    int64_t skipped_length = 0;
 };
 
 /// One template in the reader's batch or the annotation pass's own buffer.
@@ -121,16 +116,15 @@ struct TemplateRecords {
     ParsedAlignment& operator[](std::size_t k) const { return first[k]; }
 };
 
-/// Judge one template and book it on ``ledger``. Its hits are found by geometry (`template_hits`) and each is judged
-/// (`hit_verdict`, into ``js.verdicts``): a hit is usable when its two mates can be one molecule and one annotated
-/// transcript holds every observed junction. A hit too large for the fragment buffer is rejected before counting
-/// multiplicity. With no usable hit a template is withheld as off the index, chimeric, an unannotated splice or
-/// unpaired, in that order. A usable spliced hit that proves no splice is read unspliced
-/// (`read_unspliced_if_unevidenced`), and each reading is then kept once (`keep_readings_once`): of hits
-/// that read alike one, and of a proven splice and its twin stopped short of it the splice. The multimap option
-/// excludes a template with more than one usable hit; any other is placed, its records' statuses into ``js.used``
-/// (`records_used`). The ledger takes its outcome, its records and its part of the digest. Both passes judge here, so
-/// the annotated BAM says what the scan counted.
+/// Judge one template and count it in ``ledger``. Its pairings are found by geometry and each is judged (`judge_hit`): a
+/// hit is usable when its two mates can be one molecule and one annotated transcript explains its splicing, and only a
+/// usable hit is kept; the others are counted by reason, into ``js.rejected``. A usable spliced hit that proves no
+/// splice is read unspliced (`read_unspliced_if_unevidenced`), and each reading is then kept once
+/// (`keep_readings_once`): of hits that read alike one, and of a proven splice and its twin stopped short of it the
+/// splice. With no usable hit a template is withheld as off the index, chimeric, an unannotated splice or unpaired, in
+/// that order. The multimap option excludes a template with more than one usable hit; any other is placed, its records'
+/// statuses into ``js.used`` (`records_used`). The ledger takes its outcome, its records and its part of the digest. Both
+/// passes judge here, so the annotated BAM agrees with what the scan counted.
 TemplateJudgment judge_template(TemplateRecords records, int64_t frag_id, size_t name_hash,
                                 bool include_multimap, const FragmentResolver& resolver, ResolverScratch& scratch,
                                 JudgeScratch& js, PairLedger& ledger);

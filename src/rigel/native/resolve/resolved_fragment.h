@@ -39,8 +39,8 @@ struct ResolvedFragment {
 
     int32_t genomic_end() const noexcept { return genomic_start + genomic_footprint; }
 
-    // The per-junction strand table's key: the leftmost observed junction (-1 when none), completed by `sj_strand`. A
-    // strand-qualified fragment carries one strand bit (mates whose XS/ts tags disagree OR to STRAND_AMBIGUOUS and are
+    // The per-junction strand table's key: the observed junction that is transcribed first (-1 when none), the same from
+    // either end of the genome, completed by `sj_strand`. A strand-qualified fragment carries one strand bit (mates whose XS/ts tags disagree OR to STRAND_AMBIGUOUS and are
     // rejected), so all its junctions agree, and crediting one junction per fragment keeps the 2×2 marginal identity.
     // Every observed junction is annotated (the scan's annotated-path rule), so the pick is an annotated junction.
     int32_t sj_key_ref = -1;

@@ -12,6 +12,7 @@ import importlib
 import logging
 import math
 import warnings
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -22,7 +23,7 @@ from _probed_library import (
     LENGTHS,
     PROBE,
     Library,
-    booked,
+    assigned,
     efficiency,
     library,
     partly_probed,
@@ -34,14 +35,17 @@ from scipy.special import gammainc
 
 import rigel.calibration.capture_efficiency as CE
 from rigel.calibration.capture_efficiency import CaptureReading, effective_counts
+from rigel.calibration.diagnostics import CalibrationDiagnostics
 from rigel.calibration.effective_length import UNBOUNDED_REACH
 from rigel.calibration.gdna_density import reference_rates
 from rigel.calibration.other_strand import other_strand_evidence, strand_columns
 from rigel.calibration.region_arrays import boundary_region_indices
+from rigel.calibration.region_chain import REGION
 from rigel.calibration.signature import BIT_EXON_POS, BIT_INTRON_POS
 from rigel.config import CONSTANTS, CalibrationConfig
 from rigel.native import CapturePlaces, PlaceEvidence
 from rigel.scan_payload import OnePlaceShares
+from rigel.types import Strand
 
 #: The longest distance between two bases of one fragment.
 _REACH = int(LENGTHS.max()) - 1
@@ -121,7 +125,7 @@ def test_a_gene_probed_in_part_is_read_in_part(partial):
     assert mixed.size > 20 and beyond.sum() > 80 and probed.sum() > 120
     assert np.sum(efficiency(reading)[beyond] != 1.0) < 4
     assert np.quantile(np.abs(_doublings(reading, truth, probed)), 0.9) < 0.8
-    # the exons within reach of a probe that hold none of it: some read captured until gDNA of their own says otherwise
+    # the exons within reach of a probe that hold none of it: some read captured until gDNA of their own shows otherwise
     near = exon & (truth == 1.0) & ~beyond
     assert np.mean(efficiency(reading)[near] == 1.0) > 0.8
 
@@ -155,7 +159,7 @@ def test_one_probe_in_a_gene_of_a_hundred_exons_is_read_where_it_lies():
     assert np.abs(_doublings(reading, truth, small)).max() < 0.5
 
 
-def test_a_probe_says_nothing_of_an_exon_a_fragment_cannot_reach(partial):
+def test_a_probe_is_no_evidence_for_an_exon_a_fragment_cannot_reach(partial):
     """At fixed numbers, an exon's own gDNA moves the posterior of the objects within one fragment of its target bases
     and of no other, however many exons of the same gene lie beyond."""
     lib, _, count, reading = partial
@@ -208,9 +212,9 @@ def test_a_40_base_exon_is_read_from_the_fragments_around_it():
 
 
 def test_a_library_of_small_exons_is_read_from_the_fragments_on_their_edges():
-    """An exon of 150 bases holds few fragments whole. In a thin library a probed one has a tenth of a fragment of its own
-    and two or three across each edge, and those show its capture: they speak for the library's, and nine in ten of
-    the probed exons read near their truth."""
+    """An exon of 150 bases holds few fragments whole. In a shallow library a probed one has a tenth of a fragment of
+    its own and two or three across each edge, and those show its capture: they are evidence for the library's, and nine
+    in ten of the probed exons read near their truth."""
     pieces = [(True, 150), (False, 900), (True, 150), (False, 900), (True, 150)]
     probes = tile(0, 150) + tile(1050, 150) + tile(2100, 150)
     lib = library([(pieces, each) for each in [probes, []] * 150])
@@ -241,8 +245,8 @@ def test_an_exon_with_no_gdna_of_its_own_is_read_from_its_surroundings():
 
 
 def test_exons_covered_at_their_ends_alone_are_read_captured():
-    """Probes over both ends of a long exon raise the fragments on its edges far more than those inside it. An exon
-    that falls short of the level its edges share is still captured, and reads so at every draw of a thin library."""
+    """Probes over both ends of a long exon raise the fragments on its edges far more than those inside it. An exon that
+    falls short of the level its edges share is still captured, and reads so at every draw of a shallow library."""
     pieces = [(True, 900), (False, 2000)] * 2 + [(True, 900)]
     ends = [first + at for first in (0, 2900, 5800) for at in (-PROBE // 2, 900 - PROBE // 2)]
     lib = library([(pieces, [] if g % 5 else ends) for g in range(40)])
@@ -271,7 +275,7 @@ def test_a_probe_in_an_intron_is_read_where_it_lies():
     n = lib.n_regions
     holds = _objects(lib, lib.intron & (truth[:n] > 1.0)) & (S > 0.0)
     bare = _objects(lib, lib.intron & (truth[:n] == 1.0))
-    # the introns of a gene whose first exon is probed catch the probes' edges as well: those that hold their own
+    # the introns of a gene whose first exon is probed hold the probes' edges as well: those that hold their own
     held = holds & (truth > 20.0)
     assert held.sum() > 3 and bare.sum() > 60
     assert (
@@ -285,8 +289,9 @@ def test_a_probe_in_an_intron_is_read_where_it_lies():
 
 
 def test_an_intron_is_not_captured_because_the_exons_are():
-    """Every exon of the library is probed and no intron is. How often a place on the target is captured says nothing of
-    an intron, so one that holds the few gDNA fragments the background expects of it, or none, reads 1."""
+    """Every exon of the library is probed and no intron is. How often a place on the target is captured carries no
+    information on an intron, so one that holds the few gDNA fragments the background expects of it, or none, reads
+    1."""
     pieces = [(True, 400), (False, 2500), (True, 400), (False, 2500), (True, 400)]
     lib = library([(pieces, tile(0, 400) + tile(2900, 400) + tile(5800, 400))] * 100)
     count = lib.draw(4e-4, 1)
@@ -302,9 +307,9 @@ def test_an_intron_is_not_captured_because_the_exons_are():
 
 
 def test_what_one_intron_holds_moves_no_other_introns_reading():
-    """An intron holds none of the target, so nothing around it speaks for it and it speaks for nothing. Millions of
-    fragments booked on one, as an unannotated transcript's might be, leave every other object's reading as it was, to
-    the precision a reading is searched to, the weakly probed introns' among them."""
+    """An intron holds none of the target, so nothing around it is evidence for it and it is evidence for nothing else.
+    Millions of fragments assigned to the gDNA of one, as an unannotated transcript's might be, leave every other
+    object's reading as it was, to the precision a reading is searched to, the weakly probed introns' among them."""
     genes = []
     for g in range(300):
         starts = tile(0, 300) + tile(1800, 500) + tile(3800, 500) if g % 3 == 0 else []
@@ -346,10 +351,11 @@ def test_annotation_cuts_do_not_move_an_evenly_probed_exons_reading():
 
 
 def test_two_capture_levels_read_near_their_own():
-    """Probes that catch well and probes that catch poorly, a gene each: every exon reads near its own truth, and the
-    library's one level pulls neither toward the other."""
-    tiers = [(0.05, [(s, 0.05) for s in tile(0, 900)]), (5.0, tile(0, 900)), (0.0, [])]
-    lib = library([([(True, 900)], tiers[g % 3][1]) for g in range(240)])
+    """Probes that capture well and probes that capture poorly, a gene each: every exon reads near its own truth, and
+    the library's one level pulls neither toward the other."""
+    pieces, both = [(True, 900), (False, 900), (True, 900)], tile(0, 900) + tile(1800, 900)
+    tiers = [[(s, 0.05) for s in both], both, []]
+    lib = library([(pieces, tiers[g % 3]) for g in range(120)])
     truth = lib.truth()
     reading = lib.read(lib.draw(0.02, 4))
     exon = _objects(lib, lib.exon)
@@ -362,13 +368,14 @@ def test_two_capture_levels_read_near_their_own():
 
 
 def test_levels_that_vary_widely_leave_the_uncaptured_exons_at_1():
-    """Of six probed genes five are caught weakly and one strongly, so the levels vary more than an exponential does. The
-    fit takes the widest law that does not pile up at zero. A wider one would describe exons that are not captured. Over
-    twelve draws none of these sixty read above 1 at the widest law allowed, and up to three at the one the counts ask
-    for, whose relative variance is 3.8."""
+    """Of six probed genes five are captured weakly and one strongly, so the levels vary more than an exponential does.
+    The fit takes the widest law that does not pile up at zero. A wider one would describe exons that are not captured.
+    Over twelve draws none of these sixty read above 1 at the widest law allowed, and up to three at the one that fits
+    the counts best, whose relative variance is 3.8."""
     gains = [0.02] * 5 + [5.0]
-    probes = [[(s, gain) for s in tile(0, 900)] for gain in gains] + [[], []]
-    lib = library([([(True, 900)], probes[g % 8]) for g in range(240)])
+    pieces, both = [(True, 900), (False, 900), (True, 900)], tile(0, 900) + tile(1800, 900)
+    probes = [[(s, gain) for s in both] for gain in gains] + [[], []]
+    lib = library([(pieces, probes[g % 8]) for g in range(120)])
     truth = lib.truth()
     reading = lib.read(lib.draw(0.01, 8))
     exon = _objects(lib, lib.exon)
@@ -380,11 +387,11 @@ def test_levels_that_vary_widely_leave_the_uncaptured_exons_at_1():
 
 
 @pytest.mark.parametrize("rate, apart", [(3e-6, 0.3), (1e-5, 0.42)])
-def test_a_thin_library_sets_no_exon_far_apart_from_its_like(rate, apart):
+def test_a_shallow_library_sets_no_exon_far_apart_from_its_like(rate, apart):
     """Every other gene is probed at each of its eight exons, 1.1 kilobases apart, and a probed exon holds a fragment or
-    less. Two isoforms take the odd and the even exons, which are captured alike, so their lengths should come out alike:
-    the chance of a fragment may part them by this many doublings on average. A fit that leaves out how likely each
-    object's surroundings are does not see how many places are captured, and parts them by 0.56 and 0.59."""
+    less. Two isoforms take the odd and the even exons, which are captured alike, so their lengths should come out
+    alike: the chance of a fragment may part them by this many doublings on average. A fit that leaves out how likely
+    each object's surroundings are does not show how many places are captured, and parts them by 0.56 and 0.59."""
     pieces = [(True, 200), (False, 900)] * 7 + [(True, 200)]
     probes = [p for i in range(8) for p in tile(1100 * i, 200)]
     lib = library([(pieces, each) for each in [probes, []] * 60])
@@ -419,7 +426,7 @@ def _small_exon_error(lib: Library, rate: float) -> tuple[float, float]:
     return wrong[0], wrong[1]
 
 
-def test_surroundings_mend_the_small_exons_of_a_library_probed_by_the_gene():
+def test_surroundings_improve_the_small_exons_of_a_library_probed_by_the_gene():
     """Where neighbours are probed alike, exons that hold a fragment or two of their own are read nearer their truth
     with their surroundings than alone."""
     rng = np.random.default_rng(6)
@@ -444,7 +451,7 @@ def test_surroundings_cost_little_where_every_exon_is_probed_or_not_on_its_own(p
     assert near < 1.4 * alone
 
 
-# --- what teaches the library, and what each object is read at ----------------------------------------------------
+# --- what the library's numbers are fitted to, and what each object is read at ------------------------------------
 
 
 def _bare(n_genes: int = 200) -> Library:
@@ -461,46 +468,47 @@ def _bare(n_genes: int = 200) -> Library:
     return library([(pieces, [])] * n_genes)
 
 
-def _misbooked(lib: Library, rate: float, seed: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """A library with no capture, one in fifty of whose loud exons books a part of its RNA as gDNA: its counts, its RNA
-    and those exons."""
+def _misassigned(lib: Library, rate: float, seed: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """A library with no capture, where a part of the RNA of twelve of the 300 most highly expressed exons is assigned
+    to gDNA: its counts, its RNA and those exons."""
     rng = np.random.default_rng(seed)
     count = lib.draw(rate, seed)
     rna = lib.rna(np.exp(rng.normal(0.0, 1.5, lib.gene.max() + 2))[lib.gene])
-    loud = np.sort(np.argsort(rna)[-300:][::25])
-    count[loud] += np.round(0.05 * rna[loud])
-    assert rna[loud].sum() < 0.1 * rna.sum()
-    return count, rna, loud
+    high = np.sort(np.argsort(rna)[-300:][::25])
+    count[high] += np.round(0.05 * rna[high])
+    assert rna[high].sum() < 0.1 * rna.sum()
+    return count, rna, high
 
 
 @pytest.mark.parametrize("rate", [2e-6, 4e-5, 4e-3])
-def test_rna_booked_as_gdna_is_not_capture(rate):
-    """A dozen loud exons hold RNA the solve booked as gDNA, many times what the background expects. They carry less than
-    a tenth of all RNA, and capture that raised them would have raised their RNA alike, so none is read, with hardly a
-    gDNA fragment in the library or with many."""
+def test_rna_assigned_to_gdna_moves_the_exons_that_hold_it_alone(rate):
+    """A dozen highly expressed exons hold RNA that the solve assigned to gDNA, many times what the background expects,
+    with hardly a gDNA fragment in the library or with many. A reading describes the gDNA assigned to its object, so
+    those exons read captured. Every other object reads exactly 1."""
     lib = _bare()
-    count, rna, loud = _misbooked(lib, rate, 3)
-    assert np.median(count[loud] / (rate * lib.opportunity()[0][loud])) > 5.0
+    count, rna, high = _misassigned(lib, rate, 3)
+    assert np.median(count[high] / (rate * lib.opportunity()[0][high])) > 5.0
     reading = lib.read(count, rna=rna)
     assert reading.places.level > 50.0
-    _assert_flat(reading)
+    np.testing.assert_array_equal(np.flatnonzero(efficiency(reading) > 1.0), high)
 
 
-def test_a_count_the_solve_is_unsure_of_teaches_nothing():
-    """In a library that keeps no strand the solve guesses what lies under RNA. RNA booked as gDNA and stated with a wide
-    error teaches the library nothing, where the same count stated as known looks like places captured a hundredfold."""
+def test_a_count_the_solve_is_uncertain_of_does_not_train_the_fit():
+    """In a library that keeps no strand the solve does not measure what lies under RNA. RNA assigned to gDNA and stated
+    with a wide error adds nothing to the library's numbers, where the same count stated as known looks like places
+    captured a hundredfold."""
     lib = _bare()
-    count, rna, loud = _misbooked(lib, 0.004, 3)
+    count, rna, high = _misassigned(lib, 0.004, 3)
     error = np.zeros(count.size)
-    error[loud] = 3.0
+    error[high] = 3.0
     sure, unsure = (lib.read(count, rna=rna, error=e).places for e in (0.0, error))
     assert sure.level > 50.0 and unsure.level < 0.1
 
 
-def test_a_captured_exons_level_is_what_is_known_around_it_not_its_own_unsure_count(partial):
-    """An exon loud with RNA leaves the solve unsure of its gDNA, which may be booked at a fifth or at five times what
-    it holds. Among probed exons it still reads captured, about a doubling from its truth at most: the fragments across
-    its edges and the library's own level say how high, and its own count hardly does."""
+def test_a_captured_exons_level_is_what_is_known_around_it_not_its_own_uncertain_count(partial):
+    """In a highly expressed exon the solve is uncertain of the gDNA, and may assign a fifth or five times what the exon
+    holds. Among probed exons it still reads captured, about a doubling from its truth at most: the fragments across its
+    edges and the library's own level show how high, and its own count hardly does."""
     lib, truth, count, _ = partial
     n = lib.n_regions
     probed = np.flatnonzero(lib.exon & (truth[:n] > 100.0) & (lib.length >= 300))[::4]
@@ -512,14 +520,15 @@ def test_a_captured_exons_level_is_what_is_known_around_it_not_its_own_unsure_co
         error[probed] = 3.0
         read.append(np.log2(lib.read(stated, error=error).efficiency_region[probed]))
         assert np.median(np.abs(read[-1] - np.log2(truth[probed]))) < 1.2
-    # booked 25 times apart, they read less than half a doubling apart
+    # assigned 25 times apart, they read less than half a doubling apart
     assert np.quantile(np.ptp(read, axis=0), 0.9) < 0.5
 
 
-def test_whether_an_object_is_captured_is_asked_of_the_count_it_is_booked_with(partial):
-    """In a captured library the gDNA booked on a loud bare exon, or in a loud bare intron, may be RNA. The solve says
-    it is unsure, so the library learns nothing of it; but the EM's prior holds the object to that gDNA, and one booked
-    at forty times the background is read as captured, for no uncaptured object would hold it."""
+def test_whether_an_object_is_captured_is_decided_on_the_count_assigned_to_it(partial):
+    """In a captured library the gDNA assigned to a bare exon with much RNA, or to a bare intron with much, may be RNA.
+    The solve states that it is uncertain, so the library's numbers take nothing from it; but the EM's prior holds the
+    object to that gDNA, and one assigned forty times the background is read as captured, for no uncaptured object would
+    hold it."""
     lib, truth, count, reading = partial
     n = lib.n_regions
     S = lib.opportunity()[0][:n]
@@ -537,7 +546,7 @@ def test_whether_an_object_is_captured_is_asked_of_the_count_it_is_booked_with(p
 
 
 @pytest.mark.parametrize("copies", [3.0, 10.0, 100.0, 1000.0])
-def test_an_amplified_gene_does_not_hide_the_librarys_capture(copies):
+def test_an_amplified_gene_does_not_mask_the_librarys_capture(copies):
     """One bare gene at up to a thousand copies, its introns too: the captured exons still read near their truth and
     the bare genes 1."""
     pieces = [(True, 400), (False, 900), (True, 400)]
@@ -568,16 +577,15 @@ def _with_a_second_genome(
     return dataclasses.replace(lib, start=end - length, end=end), first, copies
 
 
-@pytest.mark.parametrize("rate", [2e-5, 4e-3])
-def test_a_genome_of_many_copies_is_not_capture(rate):
+@pytest.mark.parametrize("rate, most", [(2e-5, 1.5), (4e-3, 1.05)])
+def test_a_genome_of_many_copies_is_not_capture(rate, most):
     """A cell holds thousands of mitochondrial genomes. Their genes' gDNA stands far above the nuclear background with
-    no probe near them, and so does what lies between them: they are not captured, however much of the RNA is theirs."""
+    no probe near them, and so does what lies between them. It is read against the latter, so by chance alone they read
+    above 1, and by little."""
     lib, first, copies = _with_a_second_genome([])
-    rna = lib.rna(0.05) * np.where(copies > 1.0, 100.0, 1.0)
     for seed in range(3):
-        reading = lib.read(lib.draw(rate, seed, copies), rna=rna, second=first)
-        assert np.average(np.log2(reading.efficiency_region), weights=rna) < 0.25
-        assert np.all(reading.efficiency_region[first:] < 1.5)
+        reading = lib.read(lib.draw(rate, seed, copies), second=first)
+        assert reading.efficiency_region.max() < most
 
 
 @pytest.mark.parametrize("gap", [121, 130, 180])
@@ -599,10 +607,10 @@ def test_a_genome_whose_copies_show_in_a_fragment_or_two_is_not_captured(gap):
 
 
 @pytest.mark.parametrize("probes", [[], tile(0, 400) + tile(1300, 400)])
-def test_a_genome_with_nothing_off_its_exons_reads_1_and_teaches_nothing(probes, caplog):
-    """The many copies lie in genes 60 bases apart, so no fragment lies between them to say how many they are. Nothing
-    tells that gDNA from captured gDNA: the genome reads 1, the log says so, and beside a captured nuclear genome or an
-    uncaptured one the library reads as it does without it."""
+def test_a_genome_with_nothing_off_its_exons_reads_1_and_trains_nothing(probes, caplog):
+    """The many copies lie in genes 60 bases apart, so no fragment lies between them to show how many they are. Nothing
+    distinguishes that gDNA from captured gDNA: the genome reads 1, the log reports it, and beside a captured nuclear
+    genome or an uncaptured one the library reads as it does without it."""
     lib, first, copies = _with_a_second_genome(probes, gap=60)
     truth, count = lib.truth(), lib.draw(0.004, 5, copies)
     rna = lib.rna(0.05) * np.where(copies > 1.0, 20.0, 1.0)
@@ -612,14 +620,16 @@ def test_a_genome_with_nothing_off_its_exons_reads_1_and_teaches_nothing(probes,
     assert "1 reference sequences hold gDNA and nothing off the exons" in caplog.text
     n = lib.n_regions
     np.testing.assert_array_equal(reading.efficiency_region[first:], 1.0)
-    assert reading.weight == 1.0 if probes else reading.weight < 0.15
-    # and none of its RNA counts among the RNA that capture is asked to account for
+    # and none of its RNA sets the level of the library's
     more = lib.read(count, rna=rna * np.where(copies > 1.0, 100.0, 1.0), second=first)
-    assert more.added_share == pytest.approx(reading.added_share, rel=1e-9)
+    assert more.saturation == reading.saturation
+    np.testing.assert_array_equal(efficiency(more), efficiency(reading))
     probed = lib.exon & (truth[:n] > 100.0)
     if probes:
         error = np.log2(reading.efficiency_region[probed] / truth[:n][probed])
         assert probed.sum() == 120 and np.quantile(np.abs(error), 0.9) < 0.3
+    else:
+        assert reading.efficiency_region.max() < 1.1
 
 
 def test_a_genome_of_many_copies_leaves_the_librarys_capture_as_it_reads():
@@ -663,33 +673,33 @@ def _assert_flat(reading: CaptureReading) -> None:
     assert reading.reason
 
 
+def _claimed_and_held(lib: Library, count: np.ndarray, reading: CaptureReading, rate: float):
+    """On the exons and their edges, the gDNA that the readings take capture to have added, and what the objects hold
+    above the uncaptured ``rate``: both in standard errors of the count that lies there at that rate."""
+    on = _objects(lib, lib.exon, lib.exon[1:] | lib.exon[:-1])
+    mean = (rate * lib.opportunity()[0])[on]
+    claimed = (mean * (efficiency(reading)[on] - 1.0)).sum()
+    return np.array([claimed, np.maximum(count[on] - mean, 0.0).sum()]) / np.sqrt(mean.sum())
+
+
 @pytest.mark.parametrize("rate", [2e-6, 2e-5, 2e-4, 4e-3, 4e-2])
-def test_a_library_with_no_capture_reads_1(rate):
-    """Uncaptured libraries at every depth: whatever the fit makes of chance, no object is read above 1."""
-    lib = _bare()
-    for seed in range(3):
-        _assert_flat(lib.read(lib.draw(rate, seed)))
-
-
-def test_what_the_solve_books_on_every_exon_by_default_is_not_capture():
-    """A library without gDNA: the solve still books a hundredth of a fragment on each exon, known to no better than a
-    factor of eight, and over six hundred exons that comes to many times what the intergenic regions hold. No exon is
-    seen to be captured, so whatever the fit makes of it, none is read above 1."""
-    lib = library([([(True, 300), (False, 900), (True, 600)], [])] * 300)
-    n = lib.n_regions
-    exon = _objects(lib, lib.exon)
-    for seed in range(3):
-        count = np.zeros(2 * n - 1)
-        count[exon] = 0.01 * np.random.default_rng(seed).exponential(size=exon.sum())
-        count[np.flatnonzero(lib.signature == 0)[::200]] = 1.0
-        reading = lib.read(count, rna=100.0 * lib.exon, error=np.where(exon, 2.15, 0.0))
-        assert reading.places.level > 5.0
-        _assert_flat(reading)
+def test_a_library_with_no_capture_reads_1_but_for_chance(rate):
+    """Uncaptured libraries at every depth, of 800 exons and of twenty. Some exons hold a little more than the
+    intergenic regions by chance. The readings take that much for capture and no more, within four standard errors of
+    the count on all of the exons. Off the exons and their edges every object reads 1."""
+    few = library([([(True, 400), (False, 900), (True, 400)], [])] * 10)
+    for lib, seeds in ((_bare(), range(2)), (few, range(6))):
+        for seed in seeds:
+            count = lib.draw(rate, seed)
+            reading = lib.read(count)
+            claimed, held = _claimed_and_held(lib, count, reading, rate)
+            assert claimed <= held + 1e-9 and claimed < 4.0
+            np.testing.assert_array_equal(reading.efficiency_region[~lib.exon], 1.0)
 
 
 def test_gdna_uneven_from_place_to_place_is_not_capture():
-    """Uncaptured gDNA whose level varies by a third from region to region, held by hundreds of fragments each, far
-    more than counting them can vary. The background's law has learned that scatter from the intergenic regions, so the
+    """Uncaptured gDNA whose level varies by a third from region to region, held by hundreds of fragments each, far more
+    than counting them can vary. The background's law has that scatter, estimated from the intergenic regions, so the
     exons that lie above it move the RNA by a fiftieth of a doubling at most. Read against a background without scatter
     they would move it by a quarter of a doubling and more."""
     lib = _bare()
@@ -712,7 +722,8 @@ def test_gdna_uneven_from_place_to_place_is_not_capture():
 
 
 def test_no_gdna_reads_no_capture():
-    """Without one gDNA fragment capture is not measurable, whatever the RNA: the reading is flat and says why."""
+    """Without one gDNA fragment capture is not measurable, whatever the RNA: the reading is flat and gives the
+    reason."""
     lib = partly_probed(4)
     count = np.zeros(2 * lib.n_regions - 1)
     reading = lib.read(count)
@@ -720,23 +731,28 @@ def test_no_gdna_reads_no_capture():
     assert reading.places is None and "no gDNA" in reading.reason
 
 
-def test_no_gdna_where_the_reads_are_claims_no_capture(partial):
-    """The captured level is seen on the exons' edges alone, and the exons that carry the RNA lie where no probe
-    reaches them or their edges: nothing the gDNA shows accounts for a read, and no capture is claimed."""
-    lib, truth, count, _ = partial
+def test_where_the_unspliced_rna_lies_moves_no_reading(partial):
+    """The readings are gDNA's own. The unspliced RNA of the same library may lie on the captured exons, on the others
+    or on a single gene, or there may be none: not one of them moves. Only the saturated level, which is the RNA's
+    median, can."""
+    lib, truth, count, reading = partial
     n = lib.n_regions
-    bare = lib.exon & (truth[:n] == 1.0) & (count[:n] == 0.0)
-    # on one reference, region r lies between the boundaries r - 1 and r
-    bare[1:-1] &= (truth[n:-1] == 1.0) & (truth[n + 1 :] == 1.0)
-    assert bare.sum() > 100
-    reading = lib.read(np.where(_objects(lib, lib.exon), 0.0, count), rna=250.0 * bare)
-    _assert_flat(reading)
-    assert reading.background_rate > 0.0 and reading.places is not None
-    assert "speak against capture" in reading.reason
+    captured, spliced = lib.exon & (truth[:n] > 100.0), lib.spliced(lib.rna())
+    for on in (captured, lib.exon & ~captured, lib.gene == 3, np.zeros(n, bool)):
+        crossing = 90.0 * (on[1:] | on[:-1])
+        other = lib.read(
+            count,
+            rna=250.0 * on,
+            rna_boundary=crossing,
+            rna_junction=spliced,
+            obs_region=count[:n] + lib.rna(),
+        )
+        np.testing.assert_array_equal(efficiency(other), efficiency(reading))
+        assert other.places == reading.places and other.background_rate == reading.background_rate
 
 
 @pytest.mark.parametrize("rate", [1e-6, 1e-5, 4e-5, 2e-4])
-def test_a_thin_library_is_read_or_stood_down_and_never_breaks(rate):
+def test_a_shallow_library_gives_finite_readings_of_at_least_1(rate):
     """Few fragments, evenly captured: what is published is finite and at least 1, and the fitted level is within a
     few-fold of the most a probe adds."""
     pieces = [(True, 300), (False, 900), (True, 200)]
@@ -751,13 +767,14 @@ def test_a_thin_library_is_read_or_stood_down_and_never_breaks(rate):
 
 def test_a_library_with_no_intergenic_sequence_is_read_on_its_introns(partial):
     """Where genes cover every base there is no intergenic region to read the background from. The introns take their
-    place, and the exons read as they do beside intergenic regions. The library holds no RNA: genes that touch count as one,
-    and what one gene alone shows is not read."""
+    place, and the exons read as they do beside intergenic regions."""
     lib, truth, count, reading = partial
+    rna = dict(junctions=lib.junctions(), rna_junction=lib.spliced(lib.rna()))
     covered = np.where(lib.signature == 0, BIT_INTRON_POS, lib.signature).astype(np.uint8)
     lib = dataclasses.replace(lib, signature=covered)
     assert not lib.background(count).informative
-    alone = lib.read(count, rna=0.0 * lib.rna())
+    alone = lib.read(count, **rna)
+    assert alone.weight == reading.weight == 1.0
     assert alone.background_rate == pytest.approx(0.004, rel=0.3)
     probed = _objects(lib, lib.exon) & (truth > 100.0)
     np.testing.assert_allclose(efficiency(alone)[probed], efficiency(reading)[probed], rtol=0.3)
@@ -793,114 +810,80 @@ def _share_of(lib: Library, args: dict, monkeypatch) -> float:
 
 
 @pytest.mark.parametrize("keeps", [True, False])
-def test_the_library_is_read_by_the_share_of_its_exons_fragments_that_capture_has_added(
-    keeps, monkeypatch
-):
-    """A spliced fragment is asked at the better seen of the two boundaries it may lie on, or half at each where neither is
-    seen better, and the gDNA where it lies, once and as far as it is known. In a library that ``keeps`` its strands an exon or an edge
-    says that it is captured, or that it is not, by ``tanh(d/2)``, where ``d`` nats is what its strands say. In another it
-    says yes by the chance ``1 − e^−g`` that gDNA is known around it, if it is read as captured, and no by all the rest. Of
-    the fragments on the objects that are read as captured, at a median ``c`` of what is known, as much is captured as says
-    yes among all that says anything, and capture added ``1 − 1/c`` of that; and so on the others, where it added all. One
-    fragment says yes and one no to begin with, in either set and of the whole. Where the odds of the share that capture
-    added are one half or less no capture is read, and above that all of it is. The saturated level is the
-    median efficiency of the RNA that capture is seen to have added, the gene that holds the most of it counted as the
-    next, and of anything else no gene counts for more than all the others together."""
+def test_the_saturated_level_is_the_median_of_the_rna_that_capture_has_added(keeps):
+    """Of the RNA on an object that reads ``c`` capture added ``1 − 1/c``, as far as gDNA is known to lie around it at
+    all: by the chance ``1 − e^−g`` where ``g`` is known. A spliced fragment is divided between its two boundaries in
+    proportion to what capture is seen to have added at each, in halves where it is seen at neither. The saturated level
+    is the median efficiency of that RNA, each object read by its own assigned count, and the gene that holds the most
+    of it counts as the next, however much more it holds. Whether the library ``keeps`` its strands makes no difference
+    to the rule."""
     pieces = [(True, 200), (False, 900), (True, 400)]
-    probes = tile(0, 200) + tile(1100, 400)
-    lib = library([(pieces, each) for each in [probes, []] * 100])
-    n, captured, source = lib.n_regions, lib.truth() > 1.0, lib.junctions()[0]
+    weak = [(at, 0.4) for at in tile(0, 200)]
+    lib = library([(pieces, weak + tile(1100, 400) if g % 2 else []) for g in range(200)])
+    n, (source, target) = lib.n_regions, lib.junctions()
     gene_of = np.r_[lib.gene, np.maximum(lib.gene[:-1], lib.gene[1:])]
-    args = dict(count=lib.draw(3e-4, 3), error=np.zeros(2 * n - 1), rna=lib.rna())
-    if keeps:
-        args = _with_the_other_strands_rna(lib, np.zeros(2 * n - 1), 3e-4, 3)
-    others = _share_of(lib, args, monkeypatch)
-    count, error = args["count"], np.where(args["count"] > 0.0, args["error"], 0.0)
-    unspliced, odds = np.r_[args["rna"], args.get("rna_boundary", np.zeros(n - 1))], []
-
-    def heard(fragments, of):
-        by_gene = np.bincount(gene_of[of], fragments, minlength=1)
-        return min(by_gene.sum(), 2.0 * (by_gene.sum() - by_gene.max()))
-
-    on, weight = _objects(lib, lib.exon, lib.exon[1:] | lib.exon[:-1]), lib.opportunity()[1]
-    for loud in (0.2, 1.0, 1.5, 100.0):
-        spliced = 1000.0 * np.where(captured[source], 1.0, loud)
-        reading = lib.read(**args, rna_junction=spliced)
+    count, error = lib.draw(3e-4, 3), np.zeros(2 * n - 1)
+    strands, levels = _that_keeps_its_strands(count, lib) if keeps else None, []
+    for high in (1.0, 30.0):
+        # one captured gene holds much more RNA than any other, or as much
+        rna = lib.rna() * np.where(lib.gene == 41, high, 1.0)
+        spliced = 1000.0 * np.where(lib.gene[source] == 41, high, 1.0)
+        reading = lib.read(count, rna=rna, rna_junction=spliced, strands=strands)
         evidence, theta = _evidence(lib, count, error), _theta(reading)
         known, *law = evidence.posterior(theta)
         added = 1.0 - 1.0 / CE._median_efficiency(known, *law)
-        shows = -np.expm1(-evidence.known_count())
-        yes = np.where(added > 0.0, shows, 0.0)
-        no = 1.0 - yes
-        if keeps:
-            columns = strand_columns(*args["strands"][:5])
-            word = np.tanh(evidence.own_evidence(theta, *columns, 0.0, others)[1] / 2.0)
-            word = np.where(
-                columns[2] >= 0.0, word, 0.0
-            )  # nothing where RNA of one strand alone cannot lie
-            yes, no = np.maximum(word, 0.0), np.maximum(-word, 0.0)
-        ends = np.array([n + source, n + source + 1])
-        seen = (added * shows)[ends]
-        better = (seen == seen.max(axis=0)) / (seen == seen.max(axis=0)).sum(axis=0)
-        spliced_at = np.bincount(ends.ravel(), (spliced * better).ravel(), minlength=count.size)
-        asked = spliced_at + np.where(added > 0.0, weight * count / (1.0 + count * error**2), 0.0)
-        by_capture = by_others = 1.0
-        for group in (added > 0.0, added == 0.0):
-            of = np.flatnonzero(on & group)
-            says_yes, says_no = (1.0 + heard((asked * word)[of], of) for word in (yes, no))
-            held = heard((asked * np.where(added > 0.0, added, 1.0))[of], of)
-            held *= says_yes / (says_yes + says_no)
-            by_capture, by_others = by_capture + held, by_others + heard(asked[of], of) - held
-        odds.append(by_capture / by_others)
-        if odds[-1] <= 0.5:
-            _assert_flat(reading)
-            continue
-        assert reading.weight == 1.0
-        assert reading.added_share == pytest.approx(by_capture / (by_capture + by_others), rel=1e-9)
-        raised = (unspliced + spliced_at) * added * shows
+        seen = added * -np.expm1(-evidence.known_count())
+        ends = np.array([n + source, n + target - 1])
+        both = seen[ends].sum(axis=0)
+        parts = np.where(both > 0.0, seen[ends] / np.maximum(both, 1e-300), 0.5)
+        held = np.r_[rna, np.zeros(n - 1)]
+        held += np.bincount(ends.ravel(), (spliced * parts).ravel(), minlength=held.size)
+        raised = held * seen
         by_gene = np.array([raised[gene_of == g].sum() for g in range(200)])
         second, first = np.sort(by_gene)[-2:]
         raised[gene_of == by_gene.argmax()] *= second / first
-        alone = CE._median_efficiency(_evidence(lib, count, 0.0).posterior(theta)[0], *law)
-        assert reading.saturation == pytest.approx(CE._weighted_median(alone, raised), rel=1e-9)
-        assert reading.saturation > 1.0 and np.any(alone != efficiency(reading))
-    assert odds[0] > 1.0 and 0.5 < min(odds[1:3]) < 1.0 and odds[3] < 0.1, odds
+        alone = CE._median_efficiency(evidence.assigned_chance(theta), *law)
+        levels.append(CE._weighted_median(alone, raised))
+        assert reading.saturation == pytest.approx(levels[-1], rel=1e-9)
+        assert reading.saturation > 1.0
+    assert levels[0] == pytest.approx(levels[1], rel=0.1)
 
 
-@pytest.mark.parametrize("loud", [1.0, 10.0, 1e4])
-def test_one_loud_gene_does_not_show_capture(loud):
-    """An uncaptured library whose loudest gene holds ``loud`` times the RNA of all the others. RNA on that gene's other
-    strand is booked as gDNA, forty times the background, so its exons are read as captured. No other gene shows
-    capture, so none is read, however loud the one is."""
+@pytest.mark.parametrize("high", [1.0, 10.0, 1e4])
+def test_what_one_highly_expressed_gene_holds_moves_no_other_reading(high):
+    """An uncaptured library whose most highly expressed gene holds ``high`` times the RNA of all the others. RNA on
+    that gene's other strand is assigned to gDNA, forty times the background, and its exons read so. No other object
+    reads above 1, however highly the one gene is expressed."""
     lib = library([([(True, 600), (False, 900), (True, 400)], [])] * 150)
     count = lib.draw(0.002, 3)
     at = np.flatnonzero(lib.exon & (lib.gene == 40))
     count[at] = 40.0 * 0.002 * lib.opportunity()[0][at]
     rna = lib.rna()
-    rna[at] = loud * rna[lib.exon].sum() / at.size
+    rna[at] = high * rna[lib.exon].sum() / at.size
     crossing = np.zeros(lib.n_regions - 1)  # as much again over the edges of the gene's exons
     crossing[at - 1] = crossing[at] = rna[at]
-    reading = lib.read(count, rna=rna, rna_boundary=crossing)
-    assert reading.weight < 0.01 and efficiency(reading).max() < 1.1
+    read = efficiency(lib.read(count, rna=rna, rna_boundary=crossing))
+    assert np.all(np.abs(np.log2(read[at] / 40.0)) < 0.5)
+    np.testing.assert_array_equal(np.delete(read, at), 1.0)
 
 
-@pytest.mark.parametrize("loud", [1.0, 10.0, 1e4])
-def test_one_loud_gene_does_not_hide_the_librarys_capture(loud):
-    """A captured library whose loudest gene holds no probe and ``loud`` times the RNA of all the others: the captured
-    exons read as they do without it."""
+@pytest.mark.parametrize("high", [1.0, 10.0, 1e4])
+def test_one_highly_expressed_gene_does_not_mask_the_librarys_capture(high):
+    """A captured library whose most highly expressed gene holds no probe and ``high`` times the RNA of all the others:
+    the captured exons read as they do without it."""
     pieces = [(True, 600), (False, 900), (True, 400)]
     lib = library([(pieces, probes) for probes in [tile(0, 600) + tile(1500, 400), []] * 75])
     count, rna = lib.draw(0.002, 3), lib.rna()
     without = lib.read(count, rna=rna)
     at = np.flatnonzero(lib.exon & (lib.gene == 1))  # a gene with no probe
-    rna[at] = loud * rna[lib.exon].sum() / at.size
+    rna[at] = high * rna[lib.exon].sum() / at.size
     reading = lib.read(count, rna=rna)
     assert without.weight == reading.weight == 1.0
     np.testing.assert_array_equal(efficiency(reading), efficiency(without))
     assert reading.saturation == pytest.approx(without.saturation, rel=0.05)
 
 
-def test_one_loud_gene_does_not_set_the_saturated_level():
+def test_one_highly_expressed_gene_does_not_set_the_saturated_level():
     """A captured library with a gene of a hundred copies that holds ten times the RNA of all the others: the saturated
     level is that of the captured genes, not that of the one."""
     pieces = [(True, 600), (False, 900), (True, 400)]
@@ -915,7 +898,7 @@ def test_one_loud_gene_does_not_set_the_saturated_level():
     assert reading.saturation == pytest.approx(without, rel=0.1)
 
 
-def test_which_of_two_loud_genes_is_the_louder_does_not_move_the_saturated_level():
+def test_which_of_two_highly_expressed_genes_holds_more_rna_does_not_move_the_saturated_level():
     """Two captured genes hold most of the RNA, one thirty times above the others' level and one ten times below it. The
     level lies between the two whichever holds the more, and stays where it is when the other overtakes."""
     pieces = [(True, 600), (False, 900), (True, 400)]
@@ -941,15 +924,15 @@ def _with_the_other_strands_rna(
     rate: float,
     seed: int,
     copies: np.ndarray | None = None,
-    louder: np.ndarray | float = 1.0,
+    expression: np.ndarray | float = 1.0,
 ) -> dict:
     """The reader's arguments for a stranded library whose objects hold ``across`` fragments of the other strand's RNA:
-    the solve books what lies against the strand as gDNA (``booked``), and the rest as the object's own RNA. ``copies`` are
-    the regions' own multiples of the gDNA, and ``louder`` those of their RNA."""
+    the solve assigns what lies against the strand to gDNA (``assigned``), and the rest to the object's own RNA.
+    ``copies`` are the regions' own multiples of the gDNA, and ``expression`` those of their RNA."""
     rng = np.random.default_rng(seed)
     n, kappa = lib.n_regions, 0.99
     gdna = lib.draw(rate, seed, copies=copies)
-    own = rng.poisson(np.concatenate([louder * lib.rna(), np.zeros(n - 1)])).astype(float)
+    own = rng.poisson(np.concatenate([expression * lib.rna(), np.zeros(n - 1)])).astype(float)
     across = rng.poisson(across).astype(float)
     total = gdna + own + across
     up = rng.binomial(gdna.astype(int), 0.5) + rng.binomial(own.astype(int), kappa)
@@ -958,7 +941,7 @@ def _with_the_other_strands_rna(
     inside = lib.signature != 0
     free = np.concatenate([inside, inside[1:] & inside[:-1]])
     against = total - up
-    solved, blur = booked(total, against, kappa, rate * lib.opportunity()[0])
+    solved, blur = assigned(total, against, kappa, rate * lib.opportunity()[0])
     count, error = np.where(free, solved, gdna), np.where(free, blur, 0.0)
     return dict(
         count=count,
@@ -971,15 +954,8 @@ def _with_the_other_strands_rna(
     )
 
 
-def _told(lib: Library, args: dict, evidence: np.ndarray) -> CaptureReading:
-    """The reading of these counts where the strands are taken to say ``evidence`` for the other strand's RNA."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(CE, "other_strand_evidence", lambda *_: evidence)
-        return lib.read(**args)
-
-
 def _blind(lib: Library, args: dict) -> CaptureReading:
-    """The reading of these counts by a reader that knows of no RNA on the other strand."""
+    """The reading of these counts by a reader that does not allow for RNA on the other strand."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(CE, "other_strand_share", lambda *_: 0.0)
         return lib.read(**args)
@@ -994,24 +970,26 @@ def _on_every_so_many_exons(lib: Library, step: int, fragments: float = 20.0):
 
 
 @pytest.mark.parametrize("rate", [2e-5, 4e-4, 4e-3, 2e-2])
-def test_the_other_strands_rna_is_not_capture(rate):
-    """An uncaptured library in which a ninth, a third or all of the exons hold RNA the annotation does not know, on the
-    other strand. The solve books it as gDNA, at many times the background, and those exons' own RNA bears it out as
-    capture would. Their strands show no gDNA there, so no capture is read. A reader that knows of no such RNA reads it on
-    all of the exons that hold it, where all of them do."""
+def test_the_other_strands_rna_is_allowed_for(rate):
+    """An uncaptured library in which a ninth, a third or all of the exons hold unannotated RNA on the other strand. The
+    solve assigns it to gDNA, at many times the background, and it looks like capture. gDNA lies on both strands and
+    that RNA on one. So the objects that hold it are read less than half as far above 1, on the scale of the log, as by
+    a reader that does not allow for such RNA. Hardly another object reads above 1."""
     lib = _bare()
     for step in (9, 3, 1):
-        across, _ = _on_every_so_many_exons(lib, step)
+        across, on = _on_every_so_many_exons(lib, step)
         args = _with_the_other_strands_rna(lib, across, rate, 3)
-        _assert_flat(lib.read(**args))
-    assert np.sum(efficiency(_blind(lib, args)) > 2.0) > 1000
+        holds = _objects(lib, on, on[1:] | on[:-1])
+        read, blindly = efficiency(lib.read(**args)), efficiency(_blind(lib, args))
+        assert np.log2(read[holds]).mean() < 0.5 * np.log2(blindly[holds]).mean()
+        assert np.mean(blindly[holds] > 1.0) > 0.6 and np.mean(read[~holds] > 1.0) < 0.01
 
 
 @pytest.mark.parametrize("held", [0.5, 1.0])
 def test_a_captured_library_full_of_the_other_strands_rna_is_read(partial, held):
     """A captured library in which half of the unprobed exons hold RNA of the other strand, or all: more exons look
-    captured for that RNA than for a probe. The probed ones still bear the capture out, by the odds that what they show is
-    gDNA. The probed exons read near their truth, and the others lower than by a reader that knows of no such RNA."""
+    captured for that RNA than for a probe. The probed exons read near their truth all the same, and the others lower
+    than by a reader that does not allow for such RNA."""
     lib, truth, _, _ = partial
     n = lib.n_regions
     bare = np.flatnonzero(lib.exon & (truth[:n] == 1.0))
@@ -1020,7 +998,6 @@ def test_a_captured_library_full_of_the_other_strands_rna_is_read(partial, held)
     across = 20.0 * np.concatenate([on, 0.3 * (on[1:] | on[:-1])])
     args = _with_the_other_strands_rna(lib, across, 4e-4, 7)
     reading, blind = lib.read(**args), _blind(lib, args)
-    assert reading.weight == blind.weight == 1.0
     probed = _objects(lib, lib.exon) & (truth > 100.0)
     assert np.median(np.abs(_doublings(reading, truth, probed))) < 0.8
     read, blindly = reading.efficiency_region[on], blind.efficiency_region[on]
@@ -1031,8 +1008,8 @@ def test_a_captured_library_full_of_the_other_strands_rna_is_read(partial, held)
 @pytest.mark.parametrize("rate", [1e-4, 4e-4, 4e-3])
 def test_a_small_panel_is_read_by_the_strands_of_its_exons(genes, rate):
     """A few probed genes among a hundred, in a library that keeps its strands. Each probed exon holds thousands of RNA
-    fragments and from 10 to 1,000 of gDNA, which its strands show or half hide. All of them read as captured, within two
-    doublings and a half of the truth or closer, and no other exon does."""
+    fragments and from 10 to 1,000 of gDNA, which its strands show in full or in part. All of them read as captured,
+    within two doublings and a half of the truth or closer, and no other exon does."""
     pieces = [(True, 300), (False, 900), (True, 200), (False, 900), (True, 400)]
     probed = tile(0, 300) + tile(1200, 200) + tile(2300, 400)
     lib = library([(pieces, probed)] * genes + [(pieces, [])] * 100)
@@ -1040,22 +1017,20 @@ def test_a_small_panel_is_read_by_the_strands_of_its_exons(genes, rate):
     for seed in range(2):
         args = _with_the_other_strands_rna(lib, np.zeros(2 * lib.n_regions - 1), rate, seed)
         reading = lib.read(**args)
-        assert reading.weight == 1.0
         off = np.abs(np.log2(reading.efficiency_region / truth))[exon & (truth > 100.0)]
         assert off.max() < (2.5 if rate < 2e-4 else 1.3 if rate < 2e-3 else 0.5)
         np.testing.assert_array_equal(reading.efficiency_region[exon & (truth == 1.0)], 1.0)
 
 
 def test_the_other_strands_rna_moves_no_probed_exons_reading(partial):
-    """A captured library in which a ninth of the exons hold RNA of the other strand besides. The probed exons without it
-    read as they do where no exon holds any, and to a tenth as by a reader that knows of no such RNA."""
+    """A captured library in which a ninth of the exons hold RNA of the other strand besides. The probed exons without
+    it read as they do where no exon holds any, and to a tenth as by a reader that does not allow for such RNA."""
     lib, truth, _, _ = partial
     n = lib.n_regions
     across, on = _on_every_so_many_exons(lib, 9)
     without = lib.read(**_with_the_other_strands_rna(lib, 0.0 * across, 0.004, 11))
     args = _with_the_other_strands_rna(lib, across, 0.004, 11)
     reading, blind = lib.read(**args), _blind(lib, args)
-    assert without.weight == reading.weight == blind.weight == 1.0
     probed = _objects(lib, lib.exon & (truth[:n] > 100.0) & ~on)
     for other, apart in ((without, 0.7), (blind, np.log2(1.1))):
         moved = _doublings(reading, efficiency(other), probed)
@@ -1063,66 +1038,67 @@ def test_the_other_strands_rna_moves_no_probed_exons_reading(partial):
 
 
 def test_what_surrounds_an_object_is_taken_anew_by_the_strands(monkeypatch, partial):
-    """The places are read twice: every object first as the solve books it, and then those whose strands tell gDNA from RNA
-    by the gDNA that these leave a captured one, known as far as they leave it known."""
+    """The places are read twice: every object first by the count that the solve assigns to it, and then those whose
+    strands distinguish gDNA from RNA by the gDNA that these leave a captured one, known as far as they leave it
+    known."""
     lib, _, _, _ = partial
-    made, said, native = [], [], CE.PlaceEvidence
+    made, given, native = [], [], CE.PlaceEvidence
 
     class Recorded:
         def __init__(self, places, k, mean, error, *rest):
             made.append((np.array(k), np.array(error)))
             self.native = native(places, k, mean, error, *rest)
 
-        def own_evidence(self, *told):
-            said.append(self.native.own_evidence(*told))
-            return said[-1]
+        def own_evidence(self, *handed):
+            given.append(self.native.own_evidence(*handed))
+            return given[-1]
 
         def __getattr__(self, name):
             return getattr(self.native, name)
 
     monkeypatch.setattr(CE, "PlaceEvidence", Recorded)
     args = _with_the_other_strands_rna(lib, np.zeros(2 * lib.n_regions - 1), 0.004, 7)
-    assert lib.read(**args).weight == 1.0
-    (booked_count, its_error), (count, error) = made
-    _, _, gdna, slip = said[0]
+    lib.read(**args)
+    (assigned_count, its_error), (count, error) = made
+    _, _, gdna, slip = given[0]
     on = np.concatenate([lib.exon, lib.exon[:-1] | lib.exon[1:]])
     on &= strand_columns(*args["strands"][:5])[2] >= 0.0
-    assert on.sum() > 500 and np.sum(~on & (booked_count > 0.0)) > 500
-    np.testing.assert_array_equal(count, np.where(on, gdna, booked_count))
+    assert on.sum() > 500 and np.sum(~on & (assigned_count > 0.0)) > 500
+    np.testing.assert_array_equal(count, np.where(on, gdna, assigned_count))
     np.testing.assert_array_equal(error, np.where(on, slip, its_error))
     assert np.mean(np.abs(slip - its_error)[on] > 0.05) > 0.2
 
 
-def test_a_loud_exons_misread_rna_is_not_taken_for_an_amplified_segment():
-    """A twentieth of the genes hold RNA in tens of thousands of fragments, and beside it a few hundred of the other strand's
-    on each exon, which the solve books as ten times the gDNA that lies there. The exons' own strands cannot tell it from
-    gDNA. The quiet boundaries around them hold no more than anywhere else, and so they are read."""
+def test_misread_rna_of_a_highly_expressed_exon_is_not_taken_for_an_amplified_segment():
+    """A twentieth of the probed genes hold RNA in tens of thousands of fragments, and beside it a few hundred of the
+    other strand's on each exon, for which the solve assigns ten times the gDNA that lies there. The exons' own strands
+    cannot distinguish it from gDNA. The boundaries around them, with little RNA, hold no more than anywhere else, and
+    so they are read."""
     pieces = [(True, 200), (True, 200), (False, 900), (True, 200), (True, 200)]
     lib = library([(pieces, probes) for probes in [tile(0, 400) + tile(1300, 400), []] * 60])
     n, truth = lib.n_regions, lib.truth()[: lib.n_regions]
-    loud = lib.exon & (lib.gene % 40 == 0)
+    high = lib.exon & (lib.gene % 40 == 0)
     gdna = 4e-3 * (lib.opportunity()[0] * lib.truth())
-    across = 5.0 * gdna * np.concatenate([loud, loud[1:] & loud[:-1]])
-    args = _with_the_other_strands_rna(lib, across, 4e-3, 4, louder=np.where(loud, 50.0, 1.0))
+    across = 5.0 * gdna * np.concatenate([high, high[1:] & high[:-1]])
+    args = _with_the_other_strands_rna(lib, across, 4e-3, 4, expression=np.where(high, 50.0, 1.0))
     reading = lib.read(**args)
-    assert loud.sum() == 12 and args["rna"][loud].min() > 1e4 and reading.weight == 1.0
-    assert np.all(args["count"][:n][loud] > 5.0 * gdna[:n][loud])
-    assert np.median(np.abs(np.log2(reading.efficiency_region / truth))[loud]) < 1.0
+    assert high.sum() == 12 and args["rna"][high].min() > 1e4
+    assert np.all(args["count"][:n][high] > 5.0 * gdna[:n][high])
+    assert np.median(np.abs(np.log2(reading.efficiency_region / truth))[high]) < 1.0
 
 
-def test_exons_that_genes_of_both_strands_reach_do_not_speak_against_capture():
-    """Where RNA of either strand may lie any split of it is as likely as another, so an exon's strands cannot show its gDNA,
-    whatever it holds, and they say nothing. A third of the genes are probed. The library is read alike where these are
-    annotated on one strand and where they are on both."""
+def test_exons_that_genes_of_both_strands_reach_are_read_like_the_others():
+    """Where RNA of either strand may lie any split of it is as likely as another, so an exon's strands cannot show its
+    gDNA, whatever it holds, and they are no evidence. A third of the genes are probed, and hold nearly all of the RNA.
+    The library is read alike where all of these are annotated on one strand and where every other one is on both."""
     pieces = [(True, 600), (False, 900), (True, 600)]
     lib = library([(pieces, [] if g % 3 else tile(0, 600) + tile(1500, 600)) for g in range(150)])
     truth, exon = lib.truth()[: lib.n_regions], lib.exon
     args = _with_the_other_strands_rna(lib, np.zeros(2 * lib.n_regions - 1), 4e-3, 3)
     plus, minus, free, _, *of_the_library = args.pop("strands")
     gene = np.concatenate([lib.gene, np.maximum(lib.gene[1:], lib.gene[:-1])])
-    for both in (np.zeros(free.size, bool), free & (gene % 3 == 0)):
+    for both in (np.zeros(free.size, bool), free & (gene % 6 == 0)):
         reading = lib.read(**args, strands=(plus, minus, free, both, *of_the_library))
-        assert reading.weight == 1.0
         off = np.abs(np.log2(reading.efficiency_region / truth))[exon & (truth > 100.0)]
         assert np.median(off) < 0.5
         np.testing.assert_array_equal(reading.efficiency_region[exon & (truth == 1.0)], 1.0)
@@ -1141,68 +1117,66 @@ def test_a_library_without_the_other_strands_rna_reads_the_same_with_the_check(p
     assert np.mean(moved > 0.1) < 0.03
 
 
-def test_an_exon_that_shows_no_gdna_is_not_asked(monkeypatch):
-    """An exon on which no gDNA is booked has next to nothing to explain. Its strands hardly speak for the share, however
-    surely they deny the other strand's RNA there."""
+def test_an_exon_that_shows_no_gdna_does_not_count(monkeypatch):
+    """An exon to which no gDNA is assigned has next to nothing to explain. Its strands hardly count for the share,
+    however strong their evidence against the other strand's RNA there."""
     lib = _bare()
     across, on = _on_every_so_many_exons(lib, 9)
     args = _with_the_other_strands_rna(lib, across, 0.004, 3)
-    silent = np.zeros(across.size, bool)
-    silent[np.flatnonzero(lib.exon & ~on)[::2]] = True
+    empty = np.zeros(across.size, bool)
+    empty[np.flatnonzero(lib.exon & ~on)[::2]] = True
     for name in ("count", "error"):
-        args[name] = np.where(silent, 0.0, args[name])
+        args[name] = np.where(empty, 0.0, args[name])
     evidence = other_strand_evidence(*args["strands"][:5])
     shares = []
-    for said in (-6.0, 0.0, 6.0):
-        told = np.where(silent, said, evidence)
-        monkeypatch.setattr(CE, "other_strand_evidence", lambda *_: told)
+    for given in (-6.0, 0.0, 6.0):
+        handed = np.where(empty, given, evidence)
+        monkeypatch.setattr(CE, "other_strand_evidence", lambda *_: handed)
         shares.append(_share_of(lib, args, monkeypatch))
     assert min(shares) > 0.8 and np.ptp(shares) < 0.02
 
 
-def test_the_other_strands_rna_on_introns_says_nothing_of_the_exons(partial, monkeypatch):
-    """A captured library whose introns hold RNA of the other strand, and its exons none. The question is how many of the
-    exons that look captured hold it, so the introns are not asked, and the capture is borne out as without it."""
+def test_the_other_strands_rna_on_introns_is_no_evidence_on_the_exons(partial, monkeypatch):
+    """A captured library whose introns hold RNA of the other strand, and its exons none. What is estimated is how many
+    of the exons that look captured hold it, so the introns do not count."""
     lib, _, _, _ = partial
     n = lib.n_regions
     intron = (lib.signature != 0) & ~lib.exon
     across = 60.0 * np.concatenate([intron, np.zeros(n - 1, bool)])
     args = _with_the_other_strands_rna(lib, across, 4e-4, 5)
-    assert _share_of(lib, args, monkeypatch) < 0.01 and lib.read(**args).weight == 1.0
-
-
-def test_a_spliced_fragment_is_asked_at_the_better_seen_of_its_two_ends():
-    """Half of the genes hold a probe on the exon before their intron and none on the one after it, and all of their RNA is
-    spliced across. It is asked at the edge that shows the gDNA, and bears the capture out."""
-    pieces = [(True, 600), (False, 900), (True, 600)]
-    lib = library([(pieces, tile(0, 600)), (pieces, [])] * 60)
-    spliced = np.where(np.arange(120) % 2, 1.0, 200.0)
-    reading = lib.read(
-        count := lib.draw(0.004, 5),
-        strands=_that_keeps_its_strands(count, lib),
-        rna=np.zeros(lib.n_regions),
-        rna_junction=spliced,
-    )
-    assert reading.added_share > 0.95 and reading.weight == 1.0
+    assert _share_of(lib, args, monkeypatch) < 0.01
 
 
 def test_a_gene_is_the_exons_that_touch_or_a_junction_joins():
-    """Genes of three exons with a probe on the first and the last, whose RNA is spliced to the bare one between them: it
-    is seen before one junction and after the other. In one gene, for the junctions join its exons, they are one witness
-    and no capture is read, exactly. Two genes bear each other out, but not where the last exon of one touches the first of
-    the other: that is one gene."""
+    """Three exons of one gene, joined in a row by two junctions, two exons that touch, and one alone, between introns
+    and intergenic regions. A boundary belongs to the exon beside it."""
+    layout = [(True, 200), (False, 300), (True, 200), (False, 300), (True, 200)]
+    lib = library([(layout, []), ([(True, 200), (True, 90)], []), ([(True, 400)], [])])
+    exon, n = lib.exon, lib.n_regions
+    lo = np.arange(n - 1)
+    label = CE._genes(exon, lo, lo + 1, lib.junctions())
+    assert lib.junctions()[0].size == 2
+    own = [set(label[:n][exon & (lib.gene == g)].tolist()) for g in range(3)]
+    assert [len(labels) for labels in own] == [1, 1, 1] and len(set.union(*own)) == 3
+    for cut in np.flatnonzero(exon[:-1] | exon[1:]):
+        beside = cut if exon[cut] else cut + 1
+        assert label[n + cut] == label[beside]
+
+
+def test_what_one_gene_shows_alone_sets_no_level():
+    """The level is a median over genes. In a library with one captured gene there is nothing to take it over, and the
+    saturated level is the one that the captured places were fitted to. The gene itself is read as it is beside a second
+    one."""
     gene = [(True, 600), (False, 900), (True, 600), (False, 900), (True, 600)]
     probes = tile(0, 600) + tile(3000, 600)
-    after = [p + 3600 for p in probes]
-    readings = []
-    for captured in ([(gene, probes)] * 2, [(gene, probes)], [(gene + gene, probes + after)]):
-        lib = library(captured + [(gene, [])] * 100)
-        readings.append(lib.read(lib.draw(0.004, 5)))
-    two, *one = readings
-    assert two.weight == 1.0 and two.reason == ""
-    for reading in one:
-        assert reading.places.level > 100.0
-        _assert_flat(reading)
+    for captured in (1, 2):
+        lib = library([(gene, probes)] * captured + [(gene, [])] * 100)
+        reading, truth = lib.read(lib.draw(0.004, 5)), lib.truth()
+        probed = _objects(lib, lib.exon) & (truth > 100.0)
+        assert probed.sum() == 2 * captured
+        assert np.abs(_doublings(reading, truth, probed)).max() < 0.5
+        fitted = 1.0 + reading.places.level
+        assert (reading.saturation == pytest.approx(fitted, rel=1e-12)) == (captured == 1)
 
 
 @pytest.mark.parametrize("genes", [3, 10])
@@ -1214,20 +1188,19 @@ def test_a_panel_of_a_few_genes_is_read(genes):
     lib = library([(pieces, probed if g % (200 // genes) == 0 else []) for g in range(200)])
     count, truth = lib.draw(0.002, 7), lib.truth()
     caught = lib.exon & (truth[: lib.n_regions] > 1.0)
-    loudest = caught & (lib.gene == 0)
+    largest = caught & (lib.gene == 0)
     rna = 3e5 * (0.4 * (lib.exon & ~caught) / (lib.exon & ~caught).sum())
     rna += 3e5 * (
-        0.27 * loudest / loudest.sum() + 0.33 * (caught & ~loudest) / (caught & ~loudest).sum()
+        0.27 * largest / largest.sum() + 0.33 * (caught & ~largest) / (caught & ~largest).sum()
     )
     reading = lib.read(count, rna=rna)
-    assert reading.weight == 1.0
-    near = _doublings(reading, truth, _objects(lib, caught))
-    assert np.abs(near).max() < 0.7
+    assert np.abs(_doublings(reading, truth, _objects(lib, caught))).max() < 0.7
+    assert reading.saturation == pytest.approx(np.median(truth[: lib.n_regions][caught]), rel=0.5)
 
 
-def test_the_rna_of_exons_shorter_than_a_fragment_bears_capture_out():
-    """Genes of 60-base exons, each probed whole. No fragment lies inside an exon: the RNA is spliced or across an edge,
-    and the gDNA that shows the capture crosses the same edges. Every RNA fragment lies where capture is seen."""
+def test_the_rna_of_exons_shorter_than_a_fragment_sets_the_saturated_level():
+    """Genes of 60-base exons, each probed whole. No fragment lies inside an exon: the RNA is spliced, and the gDNA that
+    shows the capture crosses the exons' edges. The level is that of the edges."""
     genes = [
         (
             [(True, 60), (False, 900)] * 3 + [(True, 60)],
@@ -1242,15 +1215,17 @@ def test_the_rna_of_exons_shorter_than_a_fragment_bears_capture_out():
         count, rna=np.zeros(n), rna_boundary=np.zeros(n - 1),
         rna_junction=np.ones(junctions[0].size), junctions=junctions,
     )  # fmt: skip
-    assert reading.added_share > 0.9 and reading.weight == 1.0
+    edges = reading.efficiency_boundary[lib.exon[1:] | lib.exon[:-1]]
+    assert edges.min() > 100.0 and reading.saturation == pytest.approx(np.median(edges), rel=0.02)
 
 
-def test_the_introns_rna_says_nothing_of_the_librarys_weight(partial):
-    """Capture answers for the exons' RNA alone: ten times as much on the introns leaves the library's share as it was."""
+def test_the_introns_rna_does_not_move_the_saturated_level(partial):
+    """The level is the exons' RNA's: ten times as much on the introns leaves it as it was, and every reading too."""
     lib, _, count, reading = partial
     nascent = 10.0 * lib.rna().sum() * lib.intron / lib.intron.sum()
     more = lib.read(count, rna=lib.rna() + nascent)
-    assert 0.5 < reading.added_share == pytest.approx(more.added_share, rel=1e-3)
+    assert more.saturation == reading.saturation
+    np.testing.assert_array_equal(efficiency(more), efficiency(reading))
 
 
 def _that_keeps_its_strands(count: np.ndarray, lib: Library) -> tuple:
@@ -1261,10 +1236,10 @@ def _that_keeps_its_strands(count: np.ndarray, lib: Library) -> tuple:
     return up, count - up, free, np.zeros(free.size, bool), 0.99, 0.0
 
 
-def test_the_numbers_are_fitted_to_the_booked_counts_where_the_strands_tell(partial):
-    """In a library without strands a count under RNA is the solve's guess: known exactly and to a log error of 2, each
-    fit's numbers make the counts far likelier at its own error than the other fit's do. In one that keeps its strands the
-    counts are fitted as they are booked, whatever the error."""
+def test_the_numbers_are_fitted_to_the_assigned_counts_where_the_strands_are_informative(partial):
+    """In a library without strands a count under RNA is no measurement, and its error shows that: with the counts known
+    exactly and to a log error of 2, each fit's numbers make them far likelier at its own error than the other fit's do.
+    In one that keeps its strands the counts are fitted in full as they are assigned, whatever the error."""
     lib, _, count, sure = partial
     unsure = lib.read(count, error=2.0)
     for error, own, other in ((0.0, sure, unsure), (2.0, unsure, sure)):
@@ -1278,8 +1253,8 @@ def test_the_numbers_are_fitted_to_the_booked_counts_where_the_strands_tell(part
 
 
 def test_calibrate_hands_the_reader_every_rna_fragment_of_the_library(monkeypatch):
-    """A panel may lie on exons shorter than its fragments, and nearly all of their RNA is then spliced or across an edge.
-    The weight asks where the exons' RNA lies, so every fragment of it is handed over, and once."""
+    """A panel may lie on exons shorter than its fragments, and nearly all of their RNA is then spliced or across an
+    edge. The saturated level is that RNA's, so every fragment of it is handed over, and once."""
     module = importlib.import_module("rigel.calibration.calibrate")
     handed, read = {}, module.fit_capture_reading
 
@@ -1305,10 +1280,10 @@ def test_calibrate_hands_the_reader_every_rna_fragment_of_the_library(monkeypatc
     "kappa, own_rates",
     [(0.99, False), (0.999, True), (0.01, False), (0.8, False), (0.2, False), (0.5, False)],
 )
-def test_calibrate_hands_the_reader_what_the_strands_say(monkeypatch, kappa, own_rates):
+def test_calibrate_hands_the_reader_the_strand_counts(monkeypatch, kappa, own_rates):
     """Every object's two columns and the strand its annotation admits, each on its own object, and the library's sense
-    fraction with how far the junctions show it to scatter; nothing where the library keeps no strand, or where its strands
-    tell less than half as well as they could."""
+    fraction with how far off it may be at one place: as far as the junctions show it to scatter, and as their fragments
+    leave it unknown. So it is at any strandedness, and one half where the library keeps no strand."""
     module = importlib.import_module("rigel.calibration.calibrate")
     handed, read = {}, module.fit_capture_reading
 
@@ -1327,20 +1302,32 @@ def test_calibrate_hands_the_reader_what_the_strands_say(monkeypatch, kappa, own
     gene = (signature & (BIT_EXON_POS | BIT_INTRON_POS)) != 0
     lo, hi = boundary_region_indices(args["region_arrays"].ref_id)
     plus, minus = np.concatenate([region, boundary]).T
-    *handed_over, sense, scatter = handed["strands"]
+    *handed_over, sense, off = handed["strands"]
     want = plus, minus, np.concatenate([gene, gene[lo] & gene[hi]]), np.zeros(plus.size)
     for x, y in zip(handed_over, want, strict=True):
         np.testing.assert_array_equal(x, y)
-    if 0.15 < kappa < 0.85:
-        assert (sense, scatter) == (0.5, 0.0)
-        return
     assert sense == result.rna_sense_frac
-    assert scatter == args["strand_model"].strand_scatter and (scatter > 0.001) == own_rates
+    if kappa == 0.5:
+        assert sense == 0.5
+        return
+    strand_model = args["strand_model"]
+    most = sense * (1.0 - sense)  # the variance of a rate that is 0 or 1 at every place
+    depth = strand_model.sj_table.depth
+    if (
+        0.15 < kappa < 0.85
+    ):  # one rate for all junctions: the reads of one are alike, and are worth the fewer for it
+        depth = depth / (1.0 + (depth - 1.0) * strand_model.strand_scatter**2 / most)
+    unknown = most / (depth.sum() + 3.0)
+    own = strand_model.strand_scatter**2 * (1.0 - unknown / most)
+    assert sense == pytest.approx(kappa, abs=0.01)
+    assert off == pytest.approx(np.sqrt(unknown + own), rel=1e-6)
+    # what chance explains of the junctions' scatter stays below what their fragments leave unknown of the rate
+    assert (strand_model.strand_scatter > np.sqrt(unknown)) == own_rates
 
 
-def test_a_fragment_that_fits_several_places_bears_no_witness(monkeypatch):
-    """A fragment of a gene with copies was laid on one of them by a draw. The copies would bear each other out, so the
-    reader is handed the fragments that fit one place, on every kind of object."""
+def test_a_fragment_that_fits_several_places_sets_no_level(monkeypatch):
+    """A fragment of a gene with copies was laid on one of them by a draw, and shows nothing of how that one was
+    captured. The reader is handed the RNA that fits one place, on every kind of object."""
     module = importlib.import_module("rigel.calibration.calibrate")
     handed, read = [], module.fit_capture_reading
 
@@ -1381,104 +1368,89 @@ def test_a_fragment_that_fits_several_places_bears_no_witness(monkeypatch):
         + spliced * one_place.boundary_spliced_mass,
         rtol=1e-9,
     )
-    # nothing else of the calibration asks how a fragment came to lie where it does
+    # nothing else of the calibration depends on how a fragment came to lie where it does
     np.testing.assert_array_equal(results[0].count_gdna_region, results[1].count_gdna_region)
 
 
-def test_an_annotation_without_a_junction_is_asked_by_the_rna_the_solve_books():
-    """Genes of one exon hold no RNA that is certain to be RNA, so what the solve books on them is asked instead. It bears
-    out the capture of a library whose probed genes hold most of it, and where a few loud exons of an uncaptured one hold
-    RNA booked as gDNA it speaks against them."""
-    probed = library([([(True, 900)], tile(0, 900) if g % 2 else []) for g in range(200)])
-    assert probed.junctions()[0].size == 0
-    reading, truth = probed.read(probed.draw(0.002, 3)), probed.truth()
-    captured = _objects(probed, probed.exon) & (truth > 1.0)
-    assert reading.weight == 1.0
-    assert np.abs(_doublings(reading, truth, captured)).max() < 0.7
-    bare = library([([(True, 900)], [])] * 600)
-    rna = bare.rna(
-        np.exp(np.random.default_rng(3).normal(0.0, 1.5, bare.gene.max() + 2))[bare.gene]
+def test_a_fragment_that_fits_several_places_raises_no_boundary(monkeypatch):
+    """Whether the exons' boundaries hold more gDNA than the background is read on the fragments that fit one place alone,
+    of the regions as of the boundaries. One that fits several was laid there by a draw. The next step already reads all
+    fragments, wherever they were laid."""
+    module = importlib.import_module("rigel.calibration.calibrate")
+    read, raised, lock = {}, module._boundaries_raised, module._lock_by_count
+
+    def spied(chain, statics, geometry, *rest):
+        read["chain"], read["raised"] = chain, geometry.unspliced_count
+        return raised(chain, statics, geometry, *rest)
+
+    def locked(statics, geometry, *rest):
+        read["all"] = geometry.unspliced_count
+        return lock(statics, geometry, *rest)
+
+    monkeypatch.setattr(module, "_boundaries_raised", spied)
+    monkeypatch.setattr(module, "_lock_by_count", locked)
+    args, rng = _captured_payload(0.99, capture_on=True), np.random.default_rng(0)
+    payload = args["payload"]
+    one_place = OnePlaceShares(
+        region_contained_count=rng.random(payload.n_regions),
+        boundary_unspliced_mass=rng.random(payload.n_boundaries),
+        boundary_spliced_mass=rng.random(payload.n_boundaries),
+        sj_mass=rng.random(payload.n_sj),
     )
-    count, loud = bare.draw(0.002, 3), np.argsort(rna)[-300:][::25]
-    count[loud] += np.round(0.05 * rna[loud])
-    reading = bare.read(count, rna=rna)
-    assert reading.places.level > 20.0
-    _assert_flat(reading)
+    module.calibrate(**args | {"payload": dataclasses.replace(payload, one_place=one_place)})
+    chain, share = read["chain"], np.empty(read["all"].shape[0])
+    at_region = np.asarray(chain.kind) == REGION
+    share[at_region] = one_place.region_contained_count[chain.obj_idx[at_region]]
+    share[~at_region] = one_place.boundary_unspliced_mass[chain.obj_idx[~at_region]]
+    assert (read["all"].sum(axis=1)[~at_region] > 0.0).any()
+    np.testing.assert_allclose(read["raised"], read["all"] * share[:, None], rtol=1e-12)
+
+
+@pytest.mark.parametrize("spliced_genes", [0, 1, 2])
+def test_capture_is_read_without_a_single_junction(spliced_genes):
+    """Half of 200 genes are probed, and the gDNA shows it. No gene has a junction, or one or two have, and the captured
+    exons read near their truth all the same: the readings are the gDNA's, and no spliced RNA has to support them."""
+    one, three = [(True, 900)], [(True, 900), (False, 900)] * 2 + [(True, 900)]
+    all_three = tile(0, 900) + tile(1800, 900) + tile(3600, 900)
+    genes = [(one, tile(0, 900) if g % 2 else []) for g in range(200)]
+    lib = library(genes + [(three, all_three)] * spliced_genes)
+    assert lib.junctions()[0].size == 2 * spliced_genes
+    reading, truth = lib.read(lib.draw(0.002, 3)), lib.truth()
+    probed = _objects(lib, lib.exon) & (truth > 100.0)
+    assert np.abs(_doublings(reading, truth, probed)).max() < 0.7
+    assert np.mean(reading.efficiency_region[lib.exon & ~probed[: lib.n_regions]] == 1.0) > 0.98
 
 
 @pytest.mark.parametrize("strays", [0, 1, 5])
-def test_a_captured_library_of_gdna_alone_is_read_whatever_is_booked_as_rna(strays):
-    """With no RNA to learn the strands from the solve books all that lies on some captured exons as RNA. Those then look
-    uncaptured and hold most of what is booked so. Two hundred genes have a junction that would show RNA to be RNA, and none
-    is spliced at any, or one stray fragment at each of a few that no probe holds. The gDNA is asked beside them, and there
-    is a thousand times as much of it."""
+def test_a_captured_library_of_gdna_alone_is_read_whatever_is_assigned_to_rna(strays):
+    """With no RNA to estimate the strands from the solve assigns all that lies on some captured exons to RNA. The
+    others read near their truth all the same, with no spliced fragment at any junction or with one stray at each of a
+    few that no probe holds."""
     pieces = [(True, 400), (False, 900), (True, 400)]
     probes = tile(0, 400) + tile(1300, 400)
     lib = library([(pieces, probes if g % 2 else []) for g in range(200)])
     n, count, truth = lib.n_regions, lib.draw(0.002, 3), lib.truth()
-    hidden = lib.exon & (truth[:n] > 1.0) & (lib.gene % 8 == 1)
-    rna, spliced = np.where(hidden, count[:n], 0.0), np.zeros(lib.junctions()[0].size)
-    assert hidden.sum() == 50 and rna.sum() > 1000.0
-    count[:n][hidden], spliced[2 * np.arange(strays)] = 0.0, 1.0
+    masked = lib.exon & (truth[:n] > 1.0) & (lib.gene % 8 == 1)
+    rna, spliced = np.where(masked, count[:n], 0.0), np.zeros(lib.junctions()[0].size)
+    assert masked.sum() == 50 and rna.sum() > 1000.0
+    count[:n][masked], spliced[2 * np.arange(strays)] = 0.0, 1.0
     reading = lib.read(count, rna=rna, rna_junction=spliced)
-    assert reading.weight == 1.0
-    seen = np.flatnonzero(lib.exon & (truth[:n] > 1.0) & ~hidden)
+    seen = np.flatnonzero(lib.exon & (truth[:n] > 1.0) & ~masked)
     assert np.abs(_doublings(reading, truth, seen)).max() < 1.0
 
 
-def test_the_background_on_unprobed_exons_does_not_speak_against_a_small_panel():
+def test_a_panel_of_two_genes_in_much_gdna_is_read():
     """Two of 200 genes are probed, and the gDNA stands some twenty times above the background there. It is plentiful, and
-    most of what lies on exons lies on the other genes'. There is little RNA beside it, and nearly half of that is the
-    probed genes'. The background shows that the panel is small, and not that there is none."""
+    most of what lies on exons lies on the other genes'. That shows that the panel is small, and not that there is
+    none: the two genes read near their truth."""
     pieces = [(True, 400), (False, 900), (True, 400)]
     weak = [(at, 0.15) for at in tile(0, 400) + tile(1300, 400)]
     lib = library([(pieces, weak if g % 80 == 40 else []) for g in range(200)])
     n, count, truth = lib.n_regions, lib.draw(0.3, 3), lib.truth()
     probed = lib.exon & (truth[:n] > 1.0)
     assert probed.sum() == 4 and count[:n][lib.exon & ~probed].sum() > 2.0 * count[:n][probed].sum()
-    rna = np.where(probed, 90.0, 1.0) * lib.exon
-    reading = lib.read(count, rna=rna)
-    assert reading.weight == 1.0
+    reading = lib.read(count, rna=np.where(probed, 90.0, 1.0) * lib.exon)
     assert np.abs(_doublings(reading, truth, np.flatnonzero(probed))).max() < 0.5
-
-
-def test_an_annotation_with_a_junction_in_one_gene_is_asked_so_too():
-    """The same uncaptured library with an intron in one of its genes. No two genes could show RNA that is certain, so the
-    solve's booking is asked. Where that lies in one gene too nothing is read."""
-    genes = [([(True, 900)], [])] * 599 + [([(True, 900), (False, 900), (True, 900)], [])]
-    lib = library(genes)
-    each = np.exp(np.random.default_rng(3).normal(0.0, 1.5, lib.gene.max() + 2))[lib.gene]
-    rna = lib.rna(each)
-    count, loud = lib.draw(0.002, 3), np.argsort(rna)[-300:][::25]
-    count[loud] += np.round(0.05 * rna[loud])
-    assert lib.junctions()[0].size == 1 and lib.spliced(rna)[0] > 1.0
-    for held in (rna, np.where(lib.gene == 599, rna, 0.0)):
-        reading = lib.read(count, rna=held)
-        assert reading.places.level > 20.0
-        _assert_flat(reading)
-    assert "one gene" in reading.reason
-
-
-def test_rna_on_exons_the_solve_is_unsure_of_speaks_neither_way():
-    """Half of the genes are probed, and the others hold as much spliced RNA. Where the solve knows the others to hold the
-    background's gDNA their RNA speaks against capture, one for one. Where it books forty times as much on them, known to
-    no better than a factor of twenty, their exons look captured and it cannot tell: their RNA speaks neither way, and what
-    the probed exons show stands alone."""
-    pieces = [(True, 600), (False, 900), (True, 600)]
-    lib = library([(pieces, tile(0, 600) + tile(1500, 600)), (pieces, [])] * 50)
-    count, S = lib.draw(0.004, 3), lib.opportunity()[0]
-    bare = np.flatnonzero(
-        _objects(lib, lib.exon, lib.exon[1:] | lib.exon[:-1]) & (lib.truth() == 1.0)
-    )
-    spliced = np.full(lib.junctions()[0].size, 1e5)
-    stated, error = count.copy(), np.zeros(count.size)
-    stated[bare], error[bare] = np.round(40.0 * 0.004 * S[bare]), 3.0
-    known, unsure = (
-        lib.read(k, rna_junction=spliced, error=e, strands=_that_keeps_its_strands(k, lib))
-        for k, e in ((count, 0.0), (stated, error))
-    )
-    assert known.added_share == pytest.approx(0.5, abs=0.03)
-    assert unsure.added_share > 0.9
 
 
 def test_the_uncaptured_rate_is_the_one_it_is_handed(partial):
@@ -1490,38 +1462,13 @@ def test_the_uncaptured_rate_is_the_one_it_is_handed(partial):
 
 
 def test_little_gdna_does_not_temper_a_captured_librarys_reading(partial):
-    """At a gDNA fragment every hundred thousand bases the captured exons still hold a few fragments each. That is
-    enough to see what capture added to their RNA, so the reading is published whole."""
-    lib = partial[0]
+    """At a gDNA fragment every fifty thousand bases the captured exons still hold a few fragments each. That is enough to
+    see that they were captured several hundredfold, as a library two hundred times as deep shows."""
+    lib, _, _, deep = partial
     for seed in range(4):
-        count = lib.draw(1e-5, seed)
-        assert count.sum() < 1000.0
-        assert lib.read(count).weight > 0.99
-
-
-def test_rna_off_the_captured_exons_speaks_against_the_readings():
-    """Half of the genes are probed from end to end. The more of the RNA lies on the others, the less it bears the capture
-    out. Down to odds of one half every reading stands as it is, and below them none is above 1. The gDNA's own picture does
-    not move."""
-    pieces = [(True, 600), (False, 900), (True, 600)]
-    lib = library([(pieces, tile(0, 600) + tile(1500, 600)), (pieces, [])] * 50)
-    count, rna, captured = lib.draw(0.004, 3), lib.rna(50.0), lib.truth()[: lib.n_regions] > 1.0
-    level = rna[lib.exon & captured].mean() / rna[lib.exon & ~captured].mean()
-    strands = _that_keeps_its_strands(count, lib)
-    read = [
-        lib.read(count, strands=strands, rna=np.where(captured, rna, times * level * rna))
-        for times in (1.0 / level, 0.5, 1.5, 3.0)
-    ]
-    whole, still, less, none = read
-    assert whole.added_share > 0.95 > still.added_share > 0.5 > less.added_share > 1.0 / 3.0
-    assert np.sum(efficiency(whole) > 1.5) > 200
-    for reading in (still, less):
-        assert reading.weight == whole.weight == 1.0
-        np.testing.assert_array_equal(efficiency(whole), efficiency(reading))
-    _assert_flat(none)
-    for reading in (still, less, none):
-        assert reading.places == whole.places
-        assert reading.background_rate == whole.background_rate
+        count = lib.draw(2e-5, seed)
+        assert count.sum() < 2000.0
+        assert 0.3 < lib.read(count).saturation / deep.saturation < 3.0
 
 
 # --- the parts of the reading ------------------------------------------------------------------------------------
@@ -1554,6 +1501,13 @@ def test_weighted_median_has_50pct_breakdown_and_stays_finite():
     assert CE._weighted_median(np.array([1.0e305, 500.0]), np.array([0.49, 0.51])) == 500.0
     assert CE._weighted_median(np.array([1.0e305, 500.0]), np.array([0.51, 0.49])) == 1.0e305
     assert CE._weighted_median(np.array([10.0, 20.0]), np.zeros(2)) is None
+    # of two genes the one with more of the RNA is scaled to the other's, so half of the weight ends exactly at the lower
+    # reading: that one, and never by the rounding of the sums the other
+    rng = np.random.default_rng(0)
+    for _ in range(500):
+        gene = np.repeat([0, 1], rng.integers(2, 12, 2))
+        held = rng.lognormal(0.0, 2.0, gene.size)
+        assert CE._saturated_level(np.where(gene == 0, 3.0, 5.0), held, gene) == 3.0
 
 
 # --- effective_counts: the supported (count, opportunity) pairs ---------------------------------------------
@@ -1598,8 +1552,8 @@ def test_invalid_sources_and_subfloor_exposures_are_unresolved():
 
 
 def test_a_count_above_its_observation_is_unresolved():
-    """Calibration books a share of what it observed, so a gDNA count above the unspliced fragments it was split from
-    is inconsistent: the pair is unresolved, and the pair beside it is untouched."""
+    """Calibration assigns to gDNA a share of what it observed, so a gDNA count above the unspliced fragments it was
+    split from is inconsistent: the pair is unresolved, and the pair beside it is untouched."""
     k, S = np.array([2.0, 1.0, 1.0]), np.full(3, 1000.0)
     obs, v = np.array([1.0, 1.0, 5.0]), np.zeros(3)
     kk, SS = effective_counts(k, S, obs, v)
@@ -1643,9 +1597,9 @@ def test_a_boundary_axis_that_disagrees_with_the_reference_layout_is_refused():
 
 
 def test_a_rejected_observation_moves_no_published_number(partial):
-    """An object whose uncertainty is not finite is rejected: it teaches nothing and reads 1. A rejected intron holding
-    ten million fragments, booked empty or half gDNA, and a rejected exon holding a thousand or a billion fragments of
-    RNA leave every published number where it was."""
+    """An object whose uncertainty is not finite is rejected: nothing is estimated from it and it reads 1. A rejected
+    intron holding ten million fragments, none or half of them assigned to gDNA, and a rejected exon holding a thousand
+    or a billion fragments of RNA leave every published number where it was."""
     lib, truth, count, _ = partial
     n = lib.n_regions
     intron = np.flatnonzero(lib.intron & (lib.length > 500))[0]
@@ -1653,9 +1607,9 @@ def test_a_rejected_observation_moves_no_published_number(partial):
     error = np.zeros(count.size)
     error[[intron, exon]] = np.inf
 
-    def read(intron_booked: float, exon_rna: float) -> CaptureReading:
+    def read(intron_gdna: float, exon_rna: float) -> CaptureReading:
         k, rna = count.copy(), lib.rna()
-        k[intron], rna[intron] = intron_booked, 1.0e7 - intron_booked
+        k[intron], rna[intron] = intron_gdna, 1.0e7 - intron_gdna
         k[exon], rna[exon] = 1.0, exon_rna
         spliced = lib.spliced(lib.rna())
         return lib.read(
@@ -1721,7 +1675,7 @@ def test_a_bait_of_one_base_is_left_where_a_longer_one_explains_more(seed):
 def test_the_climbs_find_the_length_of_the_bait(rate, seeds):
     """Nine genes in ten hold exons of 200 bases, each with one probe of 120 at its middle. The likelihood has lower
     peaks at longer baits: a first climb free to move the bait lands on one in every other draw of the deep library, and
-    climbs that all move it after the first can stay on one in the thin. Held and let go in turn, the fit ends at the
+    climbs that all move it after the first can stay on one in the shallow. Held and let go in turn, the fit ends at the
     probe's own length, but for one draw in fifty."""
     exons = [(True, 200), (False, 900)]
     probes = [p for at in (0, 1100, 2200) for p in tile(at, 200)]
@@ -1732,10 +1686,10 @@ def test_the_climbs_find_the_length_of_the_bait(rate, seeds):
 
 @pytest.mark.parametrize("seed", [4, 8, 19, 31])
 def test_the_fit_ends_at_the_highest_peak(seed, monkeypatch):
-    """A library with no capture, two of whose exons were amplified. A few places captured much and all of them captured a
-    little make the same excess, and each is a peak of the likelihood. A climb from the level half of the excess lies above
-    ends two units of log-likelihood or more below the other in one draw in four, these among them. No start of a grid
-    climbs higher than the fit ends."""
+    """A library with no capture, two of whose exons were amplified. A few places captured much and all of them captured
+    a little make the same excess, and each is a peak of the likelihood. A climb from the level half of the excess lies
+    above ends two units of log-likelihood or more below the other in one draw in four, these among them. No start of a
+    grid climbs higher than the fit ends."""
     climb, fit_places, climbed, fits = CE._climb, CE._fit_places, [], []
 
     def one_climb(loss, x, bounds):
@@ -1849,8 +1803,9 @@ def test_the_other_numbers_are_at_their_best_beside_the_bait_the_fit_ends_at(mon
 
 def test_one_exon_that_contradicts_its_surroundings_does_not_stop_the_climb(caplog):
     """In genes probed whole or not at all every object is captured as what surrounds it is, and the climb's first steps
-    make a rule of it. One exon with more gDNA than its probes explain is then all but impossible, and the slope there is
-    a cliff. Kept one object short of the rule, the climb sees the exception and goes on to the top."""
+    make a rule of it. One exon with more gDNA than its probes explain is then all but impossible, and the likelihood
+    falls off steeply there. Kept one object short of the rule, the climb allows for the exception and goes on to the
+    top."""
     exons = [(True, 300), (False, 900)]
     probes = [p for at in (0, 1200, 2400) for p in tile(at, 300)]
     lib = library([((exons * 3)[:-1], probes if g % 2 else []) for g in range(40)])
@@ -1882,8 +1837,8 @@ def test_a_likelihood_that_is_no_number_ends_the_fit(partial, monkeypatch):
         def __init__(self, *args):
             self._evidence = PlaceEvidence(*args)
 
-        def loglik(self, theta, booked):
-            value, gradient = self._evidence.loglik(theta, booked)
+        def loglik(self, theta, assigned):
+            value, gradient = self._evidence.loglik(theta, assigned)
             return (math.nan, np.zeros(gradient.size)) if climbs else (value, gradient)
 
         def __getattr__(self, name):
@@ -1925,8 +1880,8 @@ def test_a_level_that_piles_up_at_zero_reads_one_and_ends(monkeypatch):
 
 
 def test_the_step_budget_is_logged(partial, monkeypatch, caplog):
-    """The fit stops at its step budget when its tolerance is not yet met, and says so in the log. At the shipped budget
-    the same library converges silently."""
+    """The fit stops at its step budget when its tolerance is not yet met, and the log warns of it. At the shipped
+    budget the same library converges without a warning."""
     lib, _, count, _ = partial
     logger = "rigel.calibration.capture_efficiency"
     with caplog.at_level(logging.WARNING, logger=logger):
@@ -1937,7 +1892,7 @@ def test_the_step_budget_is_logged(partial, monkeypatch, caplog):
     assert "the fit of the captured places stopped short" in caplog.text
 
 
-def test_no_answer_depends_on_the_threads():
+def test_no_result_depends_on_the_threads():
     """A layout of several thousand regions, so that more than one thread has work."""
     lib = partly_probed(3, n_genes=260)
     count = lib.draw(0.002, 5)
@@ -1973,7 +1928,6 @@ def test_calibrate_publishes_exactly_one_and_no_bulk_without_a_landscape(caplog)
     from _synthetic import make_strand_models, make_synthetic_payload, make_synthetic_sj
 
     from rigel.calibration import calibrate
-    from rigel.calibration.diagnostics import CalibrationDiagnostics
     from rigel.calibration.effective_length import conserved_cut_shares
     from rigel.config import CalibrationConfig
 
@@ -2018,7 +1972,6 @@ def test_calibrate_publishes_the_capture_reading_on_an_intergenic_free_reference
     from _synthetic import make_strand_models
 
     from rigel.calibration import calibrate
-    from rigel.calibration.diagnostics import CalibrationDiagnostics
     from rigel.calibration.region_arrays import RegionArrays
     from rigel.calibration.splice_graph import SpliceJunctionGeometry
     from rigel.config import CalibrationConfig
@@ -2032,6 +1985,9 @@ def test_calibrate_publishes_the_capture_reading_on_an_intergenic_free_reference
 
     n_reg = 40
     n_bnd = n_reg - 1
+    # genes of two exons: 1 with 3, 5 with 7, and so on
+    source = np.arange(1, n_reg - 2, 4)
+    spliced = np.full(source.size, 50, dtype=np.uint32)
     reg_len = 2000
     sigs = np.array(
         [BIT_INTRON_POS if i % 2 == 0 else BIT_EXON_POS for i in range(n_reg)], dtype=np.uint8
@@ -2048,7 +2004,7 @@ def test_calibrate_publishes_the_capture_reading_on_an_intergenic_free_reference
         ref_region_bound_offsets=np.array([0, n_reg + 1], dtype=np.int64),
         ref_region_offsets=np.array([0, n_reg], dtype=np.int64),
         ref_boundary_offsets=np.array([0, n_bnd], dtype=np.int64),
-        ref_sj_offsets=np.array([0, 0], dtype=np.int64),
+        ref_sj_offsets=np.array([0, source.size], dtype=np.int64),
         region_contained_count=contained,
         region_start_count=contained.copy(),
         boundary_unspliced_count=np.zeros((n_bnd, 2), dtype=np.uint32),
@@ -2056,10 +2012,11 @@ def test_calibrate_publishes_the_capture_reading_on_an_intergenic_free_reference
         boundary_unspliced_mass=np.zeros(n_bnd, dtype=np.float64),
         boundary_spliced_count=np.zeros((n_bnd, 2), dtype=np.uint32),
         boundary_spliced_mass=np.zeros(n_bnd, dtype=np.float64),
-        sj_count=np.zeros((0, 2), dtype=np.uint32),
-        sj_inv_length_sum=np.zeros(0, dtype=np.float64),
-        sj_mass=np.zeros((0, 2), dtype=np.float64),
+        sj_count=np.column_stack([spliced, 0 * spliced]),
+        sj_inv_length_sum=spliced / 200.0,
+        sj_mass=np.column_stack([spliced, 0 * spliced]).astype(np.float64),
         pool_lengths=np.zeros((N_FRAGMENT_POOLS, 201), dtype=np.int64),
+        intergenic_lengths=np.zeros((2, 201), dtype=np.int64),
         deposited_lengths=np.zeros(201, dtype=np.uint32),
         deferred=DeferredFragments.empty(),
         gap_resolution=GapCensus.zeros(),
@@ -2087,12 +2044,12 @@ def test_calibrate_publishes_the_capture_reading_on_an_intergenic_free_reference
         }
     )
     ra = RegionArrays.from_frame(region_df, {"chr1": 0})
-    empty_sj = SpliceJunctionGeometry(
-        src_region=np.zeros(0, dtype=np.int64),
-        dst_region=np.zeros(0, dtype=np.int64),
-        strand=np.zeros(0, dtype=np.int8),
-        reach_lo=np.zeros(0, dtype=np.float64),
-        reach_hi=np.zeros(0, dtype=np.float64),
+    sj = SpliceJunctionGeometry(
+        src_region=source,
+        dst_region=source + 2,
+        strand=np.full(source.size, int(Strand.POS), dtype=np.int8),
+        reach_lo=np.full(source.size, float(reg_len)),
+        reach_hi=np.full(source.size, float(reg_len)),
     )
     pmf = np.zeros(251)
     pmf[150:251] = 1.0 / 101.0
@@ -2105,7 +2062,7 @@ def test_calibrate_publishes_the_capture_reading_on_an_intergenic_free_reference
             gdna_fl_pmf=pmf,
             rna_fl_pmf=spike_pmf(),
             config=CalibrationConfig(calib_refit_iters=2),
-            sj=empty_sj,
+            sj=sj,
             boundary_flags=np.zeros(n_bnd, np.uint16),
             diagnostics=diag,
         )
@@ -2122,9 +2079,12 @@ def test_calibrate_publishes_the_capture_reading_on_an_intergenic_free_reference
     assert "no intergenic bulk" in caplog.text
 
 
-def _captured_payload(strand_frac: float, capture_on: bool) -> dict:
+def _captured_payload(
+    strand_frac: float, capture_on: bool, *, silent: bool = False, n_spliced: int = 200
+) -> dict:
     """``calibrate``'s arguments for a library of 40 exons, two to a gene, each at fifty times its gDNA where captured, on
-    20 intergenic regions' background."""
+    20 intergenic regions' background. ``silent``: every other gene holds no RNA, and the genes lie between intergenic
+    regions and not between introns. ``n_spliced`` fragments show the strand rate."""
     import pandas as pd
     from _synthetic import make_strand_models
 
@@ -2154,18 +2114,22 @@ def _captured_payload(strand_frac: float, capture_on: bool) -> dict:
         [0] * n_ig + [BIT_INTRON_POS if i % 2 == 0 else BIT_EXON_POS for i in range(n_genic)],
         dtype=np.uint8,
     )
+    expressed = np.ones(n_reg)
+    if silent:
+        sigs[n_ig::4] = 0
+        expressed[n_ig:] = np.arange(n_genic) // 4 % 2 == 0
     # one gDNA density off the captured exons, on the boundaries too: 40 fragments to 1801 starts, 4 to 199
     g_cnt = np.where(sigs == BIT_EXON_POS, 2000.0 if capture_on else 40.0, 40.0)
-    rna_cnt = np.where(sigs == BIT_EXON_POS, 4000.0, 0.0)
+    rna_cnt = np.where(sigs == BIT_EXON_POS, 4000.0 * expressed, 0.0)
     c_pos = np.round(0.5 * g_cnt + strand_frac * rna_cnt).astype(np.uint32)
     c_neg = np.round(0.5 * g_cnt + (1.0 - strand_frac) * rna_cnt).astype(np.uint32)
     contained = np.column_stack([c_pos, c_neg])
     bounds = np.arange(0, (n_reg + 1) * reg_len, reg_len, dtype=np.int64)
-    # each gene's junction certifies RNA even when unstranded: 199 starts at the density of its exons' 1801
+    # an expressed gene's junction certifies RNA even when unstranded: 199 starts at the density of its exons' 1801
     exons = np.flatnonzero(sigs == BIT_EXON_POS)
-    n_sj, crossing = exons.size // 2, 442.0
-    sj_pos = np.full(n_sj, int(round(strand_frac * crossing)), dtype=np.uint32)
-    sj_neg = np.full(n_sj, int(round((1.0 - strand_frac) * crossing)), dtype=np.uint32)
+    n_sj, crossing = exons.size // 2, 442.0 * expressed[exons[::2]]
+    sj_pos = np.round(strand_frac * crossing).astype(np.uint32)
+    sj_neg = np.round((1.0 - strand_frac) * crossing).astype(np.uint32)
     sj_counts = np.column_stack([sj_pos, sj_neg])
     bnd_u = np.full((n_bnd, 2), 50 if capture_on else 2, dtype=np.uint32)
     bnd_u[:n_ig] = 2
@@ -2183,9 +2147,10 @@ def _captured_payload(strand_frac: float, capture_on: bool) -> dict:
         boundary_spliced_count=np.zeros((n_bnd, 2), dtype=np.uint32),
         boundary_spliced_mass=np.zeros(n_bnd, dtype=np.float64),
         sj_count=sj_counts,
-        sj_inv_length_sum=np.full(n_sj, crossing / 200.0, dtype=np.float64),
-        sj_mass=np.full(n_sj, crossing, dtype=np.float64),
+        sj_inv_length_sum=crossing / 200.0,
+        sj_mass=crossing,
         pool_lengths=np.zeros((N_FRAGMENT_POOLS, 201), dtype=np.int64),
+        intergenic_lengths=np.zeros((2, 201), dtype=np.int64),
         deposited_lengths=np.zeros(201, dtype=np.uint32),
         deferred=DeferredFragments.empty(),
         gap_resolution=GapCensus.zeros(),
@@ -2230,7 +2195,7 @@ def _captured_payload(strand_frac: float, capture_on: bool) -> dict:
     return dict(
         payload=payload,
         region_arrays=ra,
-        strand_model=make_strand_models(strand_frac, 200),
+        strand_model=make_strand_models(strand_frac, n_spliced),
         gdna_fl_pmf=pmf,
         rna_fl_pmf=spike_pmf(),
         config=CalibrationConfig(calib_refit_iters=2),
@@ -2239,31 +2204,72 @@ def _captured_payload(strand_frac: float, capture_on: bool) -> dict:
     )
 
 
-def test_calibrate_warns_when_capture_is_detected_on_an_unstranded_library(caplog):
-    """Unstranded capture is a known limitation: ``calibrate`` logs a WARNING where a library without strands is read as
-    captured. A stranded captured library and an uncaptured unstranded one raise none."""
+def test_a_library_without_strands_is_read_as_captured_as_far_as_its_boundaries_show_it():
+    """A captured library's exons are read as captured, with strands and without: without, the boundaries of its exons
+    show that the readings are measurements. An uncaptured library without strands is read at 1."""
     from rigel.calibration import calibrate
 
-    def _run(strand_frac: float, capture_on: bool):
-        caplog.clear()
-        with caplog.at_level(logging.WARNING, logger="rigel.calibration.calibrate"):
-            res = calibrate(**_captured_payload(strand_frac, capture_on))
-        return res, [rec.getMessage() for rec in caplog.records]
+    for strand_frac, capture_on in ((0.5, True), (0.99, True), (0.5, False)):
+        res = calibrate(**_captured_payload(strand_frac, capture_on, silent=True))
+        assert (res.boundaries_raised > 0.5) == capture_on
+        assert (res.strand_information > 0.5) == (strand_frac > 0.9)
+        exon = _captured_payload(0.5, True, silent=True)["region_arrays"].signature == BIT_EXON_POS
+        if capture_on:
+            assert res.readings_trusted > 0.8
+            assert np.median(res.gdna_capture_efficiency_region[exon]) > 20.0
+        else:
+            assert res.readings_trusted < 0.05
 
-    # Unstranded + capture ON -> WARNING logged
-    res_uc, msgs_uc = _run(0.50, capture_on=True)
-    assert res_uc.gdna_capture_weight > 0.0
-    assert any("unstranded" in m and "known limitation" in m for m in msgs_uc), msgs_uc
 
-    # Stranded + capture ON -> no warning
-    res_sc, msgs_sc = _run(0.99, capture_on=True)
-    assert res_sc.gdna_capture_weight > 0.0
-    assert not any("unstranded" in m for m in msgs_sc), msgs_sc
+@pytest.mark.parametrize("chance", [0.0, 0.3, 1.0])
+@pytest.mark.parametrize("kappa", [0.5, 0.75, 0.9, 0.01])
+def test_calibrate_states_how_far_the_readings_are_trusted_and_takes_them_in_full(
+    monkeypatch, kappa, chance
+):
+    """A strand measures the gDNA under RNA as far as it keeps its information, ``4(κ − ½)²``, here at a rate that a
+    million fragments show. For the rest a reading is trusted at the chance that the boundaries of the exons are raised.
+    The result states that trust and that chance as they are, for what the RNA shows is weighed by them later. The readings
+    are taken in full however far they are trusted: a library with half of its strands' information or less was captured
+    as strongly as another. Where nothing could show capture none is read."""
+    module = importlib.import_module("rigel.calibration.calibrate")
+    monkeypatch.setattr(module, "_boundaries_raised", lambda *_: chance)
+    args = _captured_payload(kappa, capture_on=True, n_spliced=1_000_000)
+    result = module.calibrate(**args)
+    kept = 4.0 * (kappa - 0.5) ** 2
+    assert result.readings_trusted == pytest.approx(kept + (1.0 - kept) * chance, abs=2e-3)
+    assert result.boundaries_raised == chance
+    assert result.gdna_capture_weight == float(chance > 0.0)
+    exon = args["region_arrays"].signature == BIT_EXON_POS
+    raised = np.median(result.gdna_capture_efficiency_region[exon])
+    assert raised == 1.0 if chance == 0.0 else kappa == 0.5 or raised > 20.0
 
-    # Unstranded + capture OFF -> no warning
-    res_u0, msgs_u0 = _run(0.50, capture_on=False)
-    assert res_u0.gdna_capture_weight < 0.01
-    assert not any("unstranded" in m for m in msgs_u0), msgs_u0
+
+def test_the_trust_in_the_readings_has_no_step():
+    """As a library keeps more of its strands, and as the boundaries of its exons show capture better, the readings are
+    trusted further, and never by a jump. Without strands the trust is that chance alone, and a library that keeps them
+    all needs no other evidence."""
+    from rigel.calibration.strand_balance import StrandBalance
+
+    module = importlib.import_module("rigel.calibration.calibrate")
+    weigh = module._SweepInputs.capture_weight.fget
+    rates, chances = np.linspace(0.5, 0.9999, 1001), np.linspace(0.0, 1.0, 101)
+    for n, scatter in ((1_000, 0.05), (10**6, 0.0)):
+        strands = [StrandBalance(rate, n, False, scatter) for rate in rates]
+        weight = np.array(
+            [
+                [weigh(SimpleNamespace(strand=s, boundaries_raised=c)) for c in chances]
+                for s in strands
+            ]
+        )
+        np.testing.assert_allclose(weight[0], chances, atol=1e-12)
+        assert 0.7 < weight[-1].min() and weight.max() <= 1.0
+        for axis, most in ((0, 0.005), (1, 0.011)):
+            step = np.diff(weight, axis=axis)
+            assert step.min() > -1e-12 and step.max() < most
+        other = StrandBalance(1.0 - rates[700], n, False, scatter)
+        assert weigh(SimpleNamespace(strand=other, boundaries_raised=0.3)) == pytest.approx(
+            weigh(SimpleNamespace(strand=strands[700], boundaries_raised=0.3)), rel=1e-9
+        )
 
 
 def _with_own_strand_rates(d: dict, wrong_share: float, size: float, seed: int) -> dict:
@@ -2297,35 +2303,51 @@ def _with_own_strand_rates(d: dict, wrong_share: float, size: float, seed: int) 
     return d
 
 
-@pytest.mark.parametrize(
-    "wrong_share, size, weight, level",
-    [(1e-3, 200.0, 0.1, (40.0, 60.0)), (0.2, 25.0, 0.3, (25.0, 100.0))],
-    ids=["strongly stranded", "weakly stranded"],
-)
-def test_strand_errors_that_vary_from_place_to_place_are_not_capture(
-    wrong_share, size, weight, level
-):
+def test_strand_errors_that_vary_from_place_to_place_are_allowed_for(monkeypatch):
     """In real libraries the share of RNA that reads on the wrong strand differs from place to place. The solve takes
     one rate for all, so an abundant exon above it holds gDNA that is RNA, and that looks like capture. The junctions
-    show how far the rates scatter, and the reader weighs each count by it: the weight of an uncaptured library falls
-    from 0.18 to 0.02 over six draws, and where one read in five lies on the wrong strand from 0.70 to 0.22. Exons
-    captured some fifty times read at that level, and not at five times as much."""
-    from rigel.calibration import calibrate
+    show how far the rates scatter, and the reader weighs each count by it: in six uncaptured libraries the exon that
+    reads highest reads little more than half as high as if every exon were taken to have the library's rate. Exons
+    captured some fifty times read at that level."""
+    module = importlib.import_module("rigel.calibration.calibrate")
+    fit = module.fit_strand_balance
 
     def read(captured, seed):
-        library = _captured_payload(1.0 - wrong_share, captured)
-        return calibrate(**_with_own_strand_rates(library, wrong_share, size, seed))
+        library = _captured_payload(0.999, captured)
+        return module.calibrate(**_with_own_strand_rates(library, 1e-3, 200.0, seed))
 
-    assert np.mean([read(False, seed).gdna_capture_weight for seed in range(6)]) < weight
-    captured = read(True, 0)
-    assert captured.gdna_capture_weight == 1.0
-    assert level[0] < captured.gdna_capture_saturation < level[1]
+    def highest():
+        return np.mean([read(False, s).gdna_capture_efficiency_region.max() for s in range(6)])
+
+    weighed, captured = highest(), read(True, 0)
+    monkeypatch.setattr(
+        module, "fit_strand_balance", lambda model: dataclasses.replace(fit(model), scatter=0.0)
+    )
+    assert weighed < 0.7 * highest()
+    assert captured.gdna_capture_weight > 0.98
+    assert 40.0 < captured.gdna_capture_saturation < 60.0
+
+
+@pytest.mark.parametrize("kept", [0.6, 0.7, 0.8, 0.9])
+def test_strands_kept_in_part_show_the_gdna_of_a_small_library(kept):
+    """The same uncaptured library where one read in ten to four in ten lie on the wrong strand, everywhere alike. Its
+    regions hold 4,000 fragments of gDNA, spread evenly. They are few, so without strands the density leaves a third of
+    the two million fragments of RNA to gDNA. Its strands leave less than a hundredth of them there, at any of these rates.
+
+    They do not leave none. The exons have a gDNA law of their own as far as the strands keep their information, and it
+    learns from what the strands could not rule out, so two to five times the gDNA that is there is assigned."""
+    from rigel.calibration import calibrate
+
+    for seed in range(3):
+        library = _with_own_strand_rates(_captured_payload(kept, False), 1.0 - kept, 1e6, seed)
+        total = library["payload"].region_contained_count.sum()
+        gdna = calibrate(**library).count_gdna_region.sum()
+        assert 0.9 * 4000.0 < gdna < 4000.0 + 0.01 * (total - 4000.0)
 
 
 def test_the_reader_is_handed_the_law_as_the_intergenic_pool_was_fitted(monkeypatch):
-    """The introns read the background at the departure their strands measure, which can be nearly all of them. The reader
-    asks the law of intergenic regions, so it is handed the pool's own."""
-    from rigel.calibration.calibrate import CalibrationDiagnostics
+    """The introns read the background at the departure their strands measure, which can be nearly all of them. The
+    reader needs the law of intergenic regions, so it is handed the pool's own."""
     from rigel.calibration.intron_departure import DepartureFit
 
     module = importlib.import_module("rigel.calibration.calibrate")
@@ -2344,9 +2366,9 @@ def test_the_reader_is_handed_the_law_as_the_intergenic_pool_was_fitted(monkeypa
     assert handed["background"] == dataclasses.replace(diagnostics.background, departure=setting)
 
 
-def test_where_no_object_is_read_above_1_nothing_says_that_capture_is_read():
-    """In a library of gDNA alone no RNA speaks against the readings, and they are believed. Where chance leaves none of
-    them above 1 the library is published as one without capture: its weight is 0 and its saturated level 1."""
+def test_where_no_object_is_read_above_1_the_library_is_published_without_capture():
+    """Whatever the readings are trusted at. Where chance leaves none of them above 1 the library is published as one
+    without capture: its weight is 0 and its saturated level 1."""
     lib, none = _bare(), 0
     for seed in range(3):
         for rate in (2e-5, 2e-4):
@@ -2359,27 +2381,32 @@ def test_where_no_object_is_read_above_1_nothing_says_that_capture_is_read():
     assert none > 1
 
 
-def test_how_many_hold_the_other_strands_rna_is_asked_of_those_that_look_captured(monkeypatch):
-    """Each exon and each of its edges, by the chance that it is captured and as far as gDNA is known to lie there at all.
-    In a thin library of genes probed in part many are captured as likely as not, and on many hardly a fragment lies."""
+def test_how_many_hold_the_other_strands_rna_is_estimated_from_those_that_look_captured(
+    monkeypatch,
+):
+    """Each exon and each of its edges counts by the chance that it is captured and as far as gDNA is known to lie there
+    at all. In a shallow library of genes probed in part many are captured as likely as not, and on many hardly a
+    fragment lies."""
     lib = partly_probed(1)
-    count, asked, fitted = lib.draw(3e-5, 11), [], CE.other_strand_share
+    count, counted, fitted = lib.draw(3e-5, 11), [], CE.other_strand_share
     monkeypatch.setattr(
-        CE, "other_strand_share", lambda says, weight, *a: asked.append(weight) or fitted(says, weight, *a)
+        CE, "other_strand_share", lambda log_odds, weight, *a: counted.append(weight) or fitted(log_odds, weight, *a)
     )  # fmt: skip
     reading = lib.read(count, strands=_that_keeps_its_strands(count, lib))
     evidence = _evidence(lib, count)
     captured = evidence.posterior(_theta(reading))[0].sum(axis=0)
     shows = -np.expm1(-evidence.known_count())
     on = np.concatenate([lib.exon, lib.exon[:-1] | lib.exon[1:]])
-    np.testing.assert_allclose(asked[0], np.where(on, captured * shows, 0.0), rtol=1e-6, atol=1e-12)
+    np.testing.assert_allclose(
+        counted[0], np.where(on, captured * shows, 0.0), rtol=1e-6, atol=1e-12
+    )
     assert np.sum(on & (captured > 0.1) & (captured < 0.9)) > 50
     assert np.sum(on & (captured > 0.1) & (shows < 0.5)) > 50
 
 
 def test_the_saturated_level_is_set_by_the_rna_where_gdna_shows():
-    """In a thin library an exon may be read as captured from a part of a fragment, at a level that is hardly its own. Its
-    RNA counts for the saturated level by the chance that gDNA lies there at all."""
+    """In a shallow library an exon may be read as captured from a part of a fragment, at a level that is hardly its
+    own. Its RNA counts for the saturated level by the chance that gDNA lies there at all."""
     pieces = [(True, 200), (False, 900), (True, 400)]
     probes = [(s, 0.2) for s in tile(0, 200)] + tile(1100, 400)
     lib = library([(pieces, probes)] * 300)
@@ -2389,7 +2416,7 @@ def test_the_saturated_level_is_set_by_the_rna_where_gdna_shows():
     known, *law = evidence.posterior(theta)
     raised = 1.0 - 1.0 / CE._median_efficiency(known, *law)[:n]
     shows = -np.expm1(-evidence.known_count())[:n]
-    alone = CE._median_efficiency(evidence.booked_chance(theta), *law)[:n]
+    alone = CE._median_efficiency(evidence.assigned_chance(theta), *law)[:n]
     levels = []
     for part in (shows, np.ones(n)):
         added = rna * raised * part
@@ -2404,9 +2431,9 @@ def test_the_saturated_level_is_set_by_the_rna_where_gdna_shows():
 
 @pytest.mark.parametrize("median", [None, 1.0])
 def test_a_library_that_is_read_has_a_level_above_1(partial, monkeypatch, median):
-    """The saturated level is the median reading of the RNA that capture is seen to have added, each object read by its own
-    count. Where no two genes show any, or where the RNA lies on objects that read 1 by themselves and are captured by their
-    neighbours' word, it is the level that the captured places were fitted to."""
+    """The saturated level is the median reading of the RNA that capture is seen to have added, each object read by its
+    own count. Where no two genes show any, or where the RNA lies on objects that read 1 by themselves and are captured
+    on the evidence of their neighbours, it is the level that the captured places were fitted to."""
     lib, _, count, _ = partial
     monkeypatch.setattr(CE, "_saturated_level", lambda *_: median)
     reading = lib.read(count)
@@ -2415,8 +2442,8 @@ def test_a_library_that_is_read_has_a_level_above_1(partial, monkeypatch, median
 
 
 def test_the_rna_across_an_exons_edges_sets_the_saturated_level_as_well():
-    """A fragment across an edge of a captured exon holds fewer of its bases than one inside it, and is caught less. Where
-    all of the RNA lies across such edges the saturated level is theirs, and not the exons' own."""
+    """A fragment across an edge of a captured exon holds fewer of its bases than one inside it, and is captured less.
+    Where all of the RNA lies across such edges the saturated level is theirs, and not the exons' own."""
     pieces = [(True, 600), (False, 2500), (True, 600)]
     lib = library([(pieces, tile(0, 600) + tile(3100, 600) if g % 2 else []) for g in range(100)])
     n, count = lib.n_regions, lib.draw(0.004, 5)

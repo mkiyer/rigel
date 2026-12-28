@@ -45,13 +45,15 @@ N_STRAND_COLUMNS = 2
 N_FRAGMENT_POOLS = 5
 
 #: The pool axis, named: the accumulator's enum, kept with the schema so that no consumer holds its own copy.
-#: The two DNA_* contained pools are gDNA-dominated, not pure (`calibration.fl` deconvolves them by a two-pool
-#: contrast). RNA_SPLICED used an annotated sj on the fragment's one surviving path, sequenced or implied; gDNA cannot
-#: be spliced. The two *_EXON crossing pools hold the gDNA that capture moves out of containment and enter the gDNA
-#: model through their own opportunity. An exonic contained fragment and a multi-boundary crossing have no pool:
-#: they are gDNA/RNA mixtures by structure.
-POOL_DNA_INTERGENIC = 0  # contained in an intergenic region — gDNA-dominated
-POOL_DNA_INTRONIC = 1  # contained in an intronic region — gDNA-dominated
+#: `calibration.fl` reads gDNA's length law from DNA_INTERGENIC, on the strands that hold fewer
+#: (`AccumulatorPayload.intergenic_lengths`), and RNA's from RNA_SPLICED: an annotated sj on the fragment's one surviving
+#: path, sequenced or implied, and gDNA cannot be spliced. The other three hold gDNA and RNA in unknown parts, the two
+#: *_EXON crossing pools the gDNA that capture moves out of containment, and are reported. An exonic contained fragment
+#: and a multi-boundary crossing have no pool: they are gDNA/RNA mixtures by structure.
+POOL_DNA_INTERGENIC = (
+    0  # contained in an intergenic region — gDNA, and RNA of genes the annotation lacks
+)
+POOL_DNA_INTRONIC = 1  # contained in an intronic region — gDNA and unspliced RNA
 POOL_DNA_INTRON_EXON = 2  # crossing one boundary, flanks {intron, exon} — on-target gDNA
 POOL_DNA_INTERGENIC_EXON = 3  # crossing one boundary, {intergenic, exon} — on-target gDNA
 POOL_RNA_SPLICED = 4  # used an annotated sj on its one surviving path — certified RNA
@@ -228,7 +230,8 @@ ADDITIVE_AXES: tuple[tuple[str, str], ...] = (
 @dataclass(frozen=True, slots=True)
 class OnePlaceShares:
     """What share of each object's fragments fit one place, for the banks that hold a fragment of an object once; 1
-    where nothing lies. One that fits several lies at one of them by a draw, and says nothing of what lies there."""
+    where nothing lies. One that fits several lies at one of them by a draw, and carries no information on what lies
+    there."""
 
     region_contained_count: np.ndarray  # float64[n_regions]
     boundary_unspliced_mass: np.ndarray  # float64[n_boundaries]
@@ -467,7 +470,7 @@ def _int64_columns(deferred: dict[str, Any], names: list[str]) -> dict[str, np.n
         if array.dtype != np.int64:
             raise ValueError(
                 f"deferred[{name!r}] has dtype {array.dtype}, expected int64. One bank, one dtype — "
-                f"a narrowed or widened array compares equal by value and would hide the change."
+                f"a narrowed or widened array compares equal by value and would mask the change."
             )
         if array.ndim != 1:
             raise ValueError(f"deferred[{name!r}] has shape {array.shape}, expected one dimension")
@@ -513,7 +516,7 @@ class AccumulatorPayload:
     ref_boundary_offsets: np.ndarray  # int64[n_refs + 1] — contiguous boundaries
     ref_sj_offsets: np.ndarray  # int64[n_refs + 1] — splice junctions
 
-    # -- regions: two banks, each two genome-strand columns; a contained path books both --
+    # -- regions: two banks, each two genome-strand columns; a contained path counts in both --
     region_contained_count: (
         np.ndarray
     )  # uint32[n_regions, 2] — the whole path lies inside the region
@@ -528,7 +531,7 @@ class AccumulatorPayload:
     )  # float64[n_boundaries] — one column, strand-agnostic
     #: float64[n_boundaries] — the conserved mass. ``boundary_unspliced_count`` adds 1 on every boundary a fragment
     #: crosses; this sums to one per fragment, so a consumer can turn an object total into a fragment count. One
-    #: column: the question it answers has no strand.
+    #: column, since a fragment count has no strand.
     boundary_unspliced_mass: np.ndarray
     #: uint32[n_boundaries, 2] — certified RNA, since gDNA cannot be spliced. Count and mass only: nothing
     #: deconvolves a certified-RNA crossing, so its length moments are not kept.
@@ -553,6 +556,12 @@ class AccumulatorPayload:
 
     # -- the fragment-length pools, binned at L, once per fragment --
     pool_lengths: np.ndarray  # int64[5, max_length + 1]
+
+    #: int64[2, max_length + 1] — the DNA_INTERGENIC pool as pass one saw it, by the strands of each region: the fragments
+    #: on a strand that holds no more of them than the other, then the rest. gDNA lies on both strands alike and a gene's
+    #: RNA on one, so the first row holds the least RNA, whatever its length. The drain adds nothing to it: a held
+    #: fragment lies at one of several places by a draw, and its strand there carries no information on what lies there.
+    intergenic_lengths: np.ndarray
 
     #: uint32[max_length + 1] — every deposited fragment, binned at its own L, with no purity condition. The five
     #: pools are conditioned, so none is unconditional; this is the anchor `calibration.fl` builds the length laws
@@ -581,7 +590,7 @@ class AccumulatorPayload:
     graph_hash: str | None = None
 
     #: Set once the second pass has drained this tally, ``None`` while the side buffer is held. A drained payload has
-    #: the same shape (an empty bank, zero held counters), so this is the only way to tell the two apart; pass one's
+    #: the same shape (an empty bank, zero held counters), so this is the only way to distinguish the two; pass one's
     #: numbers are in it (:class:`DrainQC`).
     drain: DrainQC | None = None
 
@@ -692,7 +701,7 @@ class AccumulatorPayload:
     ) -> "AccumulatorPayload":
         """The scan's ``result["calibration"]`` dict, validated: every bank's dtype, shape and axis, the partition's
         offsets against its region-bound axis, and the ledgers that must close (the start bank and the length
-        histogram each book every deposited fragment once; the deferred bank holds exactly the fragments the held
+        histogram each count every deposited fragment once; the deferred bank holds exactly the fragments the held
         counters count)."""
         cal = scan_result["calibration"]
         n_refs = int(cal["n_refs"])
@@ -717,20 +726,21 @@ class AccumulatorPayload:
             banks[name] = _single_column_bank(cal, name, rows_on[axis], dtype)
 
         qc = ScanQC.from_dict(cal["qc"])
-        # The ledger: every deposited fragment books its first covered base in region_start_count, once.
-        n_booked = int(banks["region_start_count"].sum())
-        if n_booked != qc.deposited:
+        # The ledger: region_start_count counts every deposited fragment once, at its first covered base.
+        n_counted = int(banks["region_start_count"].sum())
+        if n_counted != qc.deposited:
             raise ValueError(
-                f"region_start_count sums to {n_booked} but {qc.deposited} fragments were deposited; "
-                f"the ledger books every deposited fragment exactly once in region_start_count."
+                f"region_start_count sums to {n_counted} but {qc.deposited} fragments were deposited; "
+                f"the ledger counts every deposited fragment exactly once in region_start_count."
             )
-        pool_lengths, deposited_lengths = _length_banks(cal, max_length, qc)
+        pool_lengths, intergenic_lengths, deposited_lengths = _length_banks(cal, max_length, qc)
         deferred, gap_resolution = _held_fragments(cal, qc)
         return cls(
             region_bounds=region_bounds,
             **offsets,
             **banks,
             pool_lengths=pool_lengths,
+            intergenic_lengths=intergenic_lengths,
             deposited_lengths=deposited_lengths,
             deferred=deferred,
             gap_resolution=gap_resolution,
@@ -781,14 +791,28 @@ def _partition(cal: dict[str, Any], n_refs: int) -> tuple[np.ndarray, dict[str, 
 
 def _length_banks(
     cal: dict[str, Any], max_length: int, qc: ScanQC
-) -> tuple[np.ndarray, np.ndarray]:
-    """The five pools' length histograms, ``[5, max_length + 1]``, and the unconditional one, which must bin every
-    deposited fragment exactly once: it anchors every length law."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The five pools' length histograms, ``[5, max_length + 1]``; the intergenic one's two rows by strand, which must
+    sum to it; and the unconditional one, which must bin every deposited fragment exactly once: it anchors every length
+    law."""
     pool_lengths = _exact_dtype(cal, "pool_lengths", np.int64)
     if pool_lengths.size != N_FRAGMENT_POOLS * (max_length + 1):
         raise ValueError(
             f"pool_lengths has {pool_lengths.size} entries, expected "
             f"{N_FRAGMENT_POOLS} x (max_length + 1) = {N_FRAGMENT_POOLS * (max_length + 1)}"
+        )
+    pool_lengths = pool_lengths.reshape(N_FRAGMENT_POOLS, max_length + 1)
+    by_strand = _exact_dtype(cal, "intergenic_lengths", np.int64)
+    if by_strand.size != N_STRAND_COLUMNS * (max_length + 1):
+        raise ValueError(
+            f"intergenic_lengths has {by_strand.size} entries, expected "
+            f"{N_STRAND_COLUMNS} x (max_length + 1) = {N_STRAND_COLUMNS * (max_length + 1)}"
+        )
+    by_strand = by_strand.reshape(N_STRAND_COLUMNS, max_length + 1)
+    if not np.array_equal(by_strand.sum(axis=0), pool_lengths[POOL_DNA_INTERGENIC]):
+        raise ValueError(
+            "the two rows of intergenic_lengths do not sum to the intergenic pool of pool_lengths: each of its fragments "
+            "lies on a strand that holds no more than the other, or on one that holds more."
         )
     deposited_lengths = _exact_dtype(cal, "deposited_lengths", np.uint32)
     if deposited_lengths.shape != (max_length + 1,):
@@ -801,7 +825,7 @@ def _length_banks(
             f"deposited_lengths sums to {n_binned} but {qc.deposited} fragments were "
             "deposited; the unconditional length histogram must bin every one of them exactly once."
         )
-    return pool_lengths.reshape(N_FRAGMENT_POOLS, max_length + 1), deposited_lengths
+    return pool_lengths, by_strand, deposited_lengths
 
 
 def _held_fragments(
@@ -861,7 +885,7 @@ def _exact_dtype(cal: dict[str, Any], name: str, dtype: type) -> np.ndarray:
     if array.dtype != dtype:
         raise ValueError(
             f"{name} has dtype {array.dtype}, expected {np.dtype(dtype)}. A widened or narrowed array "
-            f"compares equal by value and would hide the change."
+            f"compares equal by value and would mask the change."
         )
     return array
 

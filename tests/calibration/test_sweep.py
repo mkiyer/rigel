@@ -70,7 +70,7 @@ def test_a_slot_starts_as_all_gdna_and_is_sure_of_it_only_where_no_rna_may_lie()
 
 
 def test_precision_state_count_resolution():
-    """The log-density solver's precision state is how surely it knows ``log f_g``. It reflects evidence: a region with
+    """The log-density solver's precision state is how surely ``log f_g`` is known. It reflects evidence: a region with
     more fragments of the same composition resolves its log density more sharply. (In log space a confident ``f_g→0``
     region has a wide error, since a near-zero gDNA density carries little gDNA-density information, so the ordering of
     the errors of ``f_g`` itself does not carry over.) A region with no fragments reports none.
@@ -165,7 +165,7 @@ def test_interior_anchor_is_immovable_and_produces_no_nan():
     would be ``∞`` and spread a nan through the chain. On the factor-1 chain, whose two intergenic regions are such
     anchors interior to the chain:
 
-    1. no nan anywhere: beliefs and variances stay finite (``∞`` is the honest "unsolved" state and is allowed on a
+    1. no nan anywhere: beliefs and variances stay finite (``∞`` marks the "unsolved" state and is allowed on a
        variance; nan never is);
     2. the anchor is immovable: it reads back the true ρ exactly beside a wrong AMBIG neighbour, because a `g1_locked`
        region is never `solvable`, so its ψ output is discarded and its own count stands.
@@ -215,7 +215,7 @@ def test_a_zero_gdna_chain_reads_rna_at_every_strand_decisive_slot():
         n_grid=40,
     )
     # Slots 0 and 4 are the single-strand introns, 1 and 3 the boundaries beside the AMBIG region, each tilted 95:5 or
-    # 40:2 toward its RNA strand. A slot whose strand term says nothing reads f_g = 0.5, so the bound sits well below
+    # 40:2 toward its RNA strand. A slot whose strand term is uninformative reads f_g = 0.5, so the bound sits well below
     # that: at κ = 0.95 a 95:5 tilt puts f_g under 0.05. The AMBIG region (slot 2) is not asserted: its strand is
     # balanced, so its strand likelihood is degenerate (a balanced count fits gDNA and balanced ±RNA equally), and with
     # no prior and nothing sent to it, it stays near its all-gDNA init.
@@ -227,8 +227,8 @@ def test_a_zero_gdna_chain_reads_rna_at_every_strand_decisive_slot():
 
 
 def _gdna_share_row(n_grid, mode_share, prec):
-    """A claim on the gDNA share delivered as a λ-row on the solve grid, the message layer's one currency: a Gaussian on
-    ``log f_g`` at ``log mode_share`` with precision ``prec``."""
+    """A claim on the gDNA share delivered as a λ-row on the solve grid, the one form in which the message layer
+    delivers it: a Gaussian on ``log f_g`` at ``log mode_share`` with precision ``prec``."""
     from scipy.special import log_expit
 
     from rigel.calibration.simplex_logodds import logodds_grid
@@ -278,7 +278,7 @@ def test_a_weak_row_defers_to_a_decisive_strand():
 
 # --- the mature-exon chain: an expressed exon between two gDNA-only introns ---------------------------
 # Under the silent policy every slot is solved on its own evidence: the introns' balanced counts must read gDNA and the
-# exon's sense-tilted count RNA. The spliced reads over the introns move no slot's answer here (the ``spliced=False``
+# exon's sense-tilted count RNA. The spliced reads over the introns move no slot's result here (the ``spliced=False``
 # chain solves identically); the policies that carry them have their own tests.
 
 
@@ -344,7 +344,7 @@ def _sweep(args, kappa=0.95):
         geom,
         belief,
         ra,
-        # The strand channel is live iff the protocol decision on (κ, N_rna) says so, so the fixture supplies the
+        # The strand channel is live by the protocol decision on (κ, N_rna) alone, so the fixture supplies the
         # spliced sample behind its κ.
         strand=StrandBalance(kappa, 10_000, False),
         n_grid=60,
@@ -414,7 +414,7 @@ def test_mature_no_nascent_hallucination_in_introns():
 
 def test_mature_measurement_recovers_exon_rna():
     """The same chain's expressed exon is recovered as mostly RNA (true f_g ≈ ρ_g·E_g/(ρ_g·E_g+ρ_m·E_r) ≈ 0.32), read
-    off its own + strand tilt; the gDNA-only introns beside it do not starve it of RNA."""
+    off its own + strand tilt; the gDNA-only introns beside it do not lower its RNA."""
     fin_m, _ = _sweep(_mature_exon_chain(spliced=True))
     fg_exon = float(fin_m.f_g[MX_EXON])
     assert fg_exon < 0.45, fg_exon  # truth ≈0.32; comfortably RNA-dominated, not pinned to gDNA
@@ -511,7 +511,7 @@ def _solve_in_chunks(args, kw, edges):
 
 
 def test_the_psi_solve_is_chunk_exact_so_a_block_split_moves_no_number():
-    """The answer at a slot is a function of that slot's inputs and the grid, never of which rows share its tile. Whole,
+    """The solution at a slot is a function of that slot's inputs and the grid, never of which rows share its tile. Whole,
     in halves, in thirds and one row at a time must agree to the bit on every field of both paths (the single-strand
     solve and the AMBIG cube). The read-out reduces every row in a fixed order (a contiguous ψ and per-row moment sums
     that avoid BLAS), because a layout- or row-count-dependent reduction would move the last ulp.

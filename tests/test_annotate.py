@@ -1,12 +1,12 @@
 """`rigel.annotate` — writing the scanner's per-fragment decisions back out as BAM tags.
 
-The annotation table itself: what it stores per fragment, how it grows, the canonical ZF values,
-and the category a transcript's win is stamped with. Then the writer, through a real
-`run_pipeline`: the annotated BAM must be valid, its tag values must lie in their domains, a
-transcript's win must read annotated or nascent as the output tables do, its per-class counts must
-agree with the run's own, and it must preserve every input record and its collation, multimappers
-included, because an annotated BAM that silently drops records is not the same library the numbers
-describe; a filtered passthrough record carries none of its tags.
+The annotation table itself: what it stores per fragment, the canonical ZF values, and the category
+a transcript's win is stamped with. Then the writer, through a real `run_pipeline`: the annotated
+BAM must be valid, its tag values must lie in their domains, a transcript's win must read annotated
+or nascent as the output tables do, its per-class counts must agree with the run's own, and it must
+preserve every input record and its collation, multimappers included, because an annotated BAM that
+silently drops records is not the same library the numbers describe; a filtered passthrough record
+carries none of its tags.
 """
 
 import shutil
@@ -99,7 +99,7 @@ class TestAnnotationTable:
     def test_create_empty(self):
         tbl = AnnotationTable.create(100)
         assert tbl.size == 0
-        assert tbl.capacity == 100
+        assert tbl.frag_ids.size == tbl.hit.size == 100
 
     @staticmethod
     def _rows(n: int, start: int = 0) -> dict:
@@ -126,16 +126,6 @@ class TestAnnotationTable:
         assert tbl.frag_class[0] == 0
         assert tbl.n_candidates[0] == 3
         assert tbl.locus_id[0] == -1  # left for write_annotated_bam to fill
-
-    def test_grow(self):
-        tbl = AnnotationTable.create(2)
-        for i in range(10):
-            tbl.add_batch(**self._rows(1, start=i))
-        assert tbl.size == 10
-        assert tbl.capacity >= 10
-        np.testing.assert_array_equal(tbl.frag_ids[: tbl.size], np.arange(10))
-        np.testing.assert_array_equal(tbl.best_tid[: tbl.size], np.arange(10))
-        assert (tbl.locus_id[: tbl.size] == -1).all()
 
     def test_zf_canonical_values(self):
         """All canonical ZF values satisfy the invariants, and none sets an unused bit (0x08, 0x40)."""
@@ -683,7 +673,7 @@ class TestAnnotatedBamIntegration:
     def _annotate_with_intergenic_sentinel(scenario, tmp_path, *, spliced: bool):
         """Run the pipeline over the scenario's library plus one pair moved to 6,000, past every transcript
         (genome 8,000, genes end by 5,500), and return the sentinel's annotated records. The donor pair is
-        spliced (a CIGAR with an N) or not, as asked."""
+        spliced (a CIGAR with an N) or not, as requested."""
         from collections import defaultdict
 
         import pysam
@@ -1195,7 +1185,9 @@ def _shared_mate_index(tmp_path):
     return build_index(idx_dir, gtf, {"chr1": 5000})
 
 
-def _write_shared_mate_annotated(tmp_path, index, records, winner_tid_name="T_unspliced"):
+def _write_shared_mate_annotated(tmp_path, index, records, hit, winner_tid_name="T_unspliced"):
+    """The one read pair's records as the writer stamps them, the pair placed at its usable hit number ``hit``: R1
+    location by R1 location, each with its R2 locations, in record order."""
     import pysam
     from rigel.annotate import _tag_strings
     from rigel.buffer import FRAG_MULTIMAPPER
@@ -1226,6 +1218,7 @@ def _write_shared_mate_annotated(tmp_path, index, records, winner_tid_name="T_un
         np.array([FRAG_MULTIMAPPER], dtype=np.int8),
         np.array([2], dtype=np.int32),
         np.array([0], dtype=np.int32),
+        np.array([hit], dtype=np.int32),
         _tag_strings(index.t_df["t_id"].values),
         _tag_strings(index.g_df["g_id"].values),
         _tag_strings(index.g_df["g_name"].values),
@@ -1248,7 +1241,7 @@ def test_shared_mate_multimapper_two_physical_r1_copies_preserve_winner_tags_and
         record("frag0", R1_FWD | SECONDARY, 1050, "50M", 1250, nh=2, nm=0),
         record("frag0", R2_REV | SECONDARY, 1250, "50M", 1050, nh=2, nm=0),
     ]
-    out = _write_shared_mate_annotated(tmp_path, index, records)
+    out = _write_shared_mate_annotated(tmp_path, index, records, hit=1)
 
     assert len(out) == 4
     assert [(r.flag, r.reference_start) for r in out] == [
@@ -1315,7 +1308,7 @@ def test_shared_mate_multimapper_two_physical_r1_with_hi_both_orders(tmp_path, w
         ),
     ]
     records = winner + loser if winner_first else loser + winner
-    out = _write_shared_mate_annotated(tmp_path, index, records)
+    out = _write_shared_mate_annotated(tmp_path, index, records, hit=0 if winner_first else 1)
 
     assert len(out) == 4
     assert [(r.flag, r.reference_start) for r in out] == [
@@ -1330,7 +1323,8 @@ def test_shared_mate_multimapper_two_physical_r1_with_hi_both_orders(tmp_path, w
 
 def test_shared_mate_multimapper_identical_mate_coords_disambiguated_by_hi(tmp_path):
     """When two R2 alignments share the exact same genomic start (different CIGARs) so both R1
-    records carry identical mpos, HI tags disambiguate physical mate ownership."""
+    records carry identical mpos, HI tags disambiguate physical mate ownership. Without HI nothing
+    does, and the primary R1 record is the marked one, whichever of the two is written first."""
     from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
 
     index = _shared_mate_index(tmp_path)
@@ -1340,7 +1334,7 @@ def test_shared_mate_multimapper_identical_mate_coords_disambiguated_by_hi(tmp_p
         record("frag0", R1_FWD | SECONDARY, 1050, "50M", 1175, nh=2, hi=2, nm=0),
         record("frag0", R2_REV | SECONDARY, 1175, "50M", 1050, nh=2, hi=2, nm=0),
     ]
-    out = _write_shared_mate_annotated(tmp_path, index, records)
+    out = _write_shared_mate_annotated(tmp_path, index, records, hit=1)
 
     assert len(out) == 4
     assert [(r.flag, r.reference_start) for r in out] == [
@@ -1352,6 +1346,13 @@ def test_shared_mate_multimapper_identical_mate_coords_disambiguated_by_hi(tmp_p
         (1, "unspliced", "multimapper"),
         (1, "unspliced", "multimapper"),
     ]
+
+    for r in records:
+        r.set_tag("HI", None)
+    for ordered, hit in ((records, 1), (records[2:] + records[:2], 0)):
+        out = _write_shared_mate_annotated(tmp_path, index, ordered, hit)
+        marked = {(r.is_read1, r.is_secondary, r.get_tag("ZS")) for r in out if r.get_tag("ZH")}
+        assert marked == {(True, False, "unspliced"), (False, True, "unspliced")}
 
 
 def test_shared_mate_multimapper_single_physical_r1_gets_winner_tags(tmp_path):
@@ -1366,7 +1367,7 @@ def test_shared_mate_multimapper_single_physical_r1_gets_winner_tags(tmp_path):
         record("frag0", R2_REV, 1175, "25M200N25M", 1050, nh=2, nm=0, xs="+"),
         record("frag0", R2_REV | SECONDARY, 1250, "50M", 1050, nh=2, nm=0),
     ]
-    out = _write_shared_mate_annotated(tmp_path, index, records)
+    out = _write_shared_mate_annotated(tmp_path, index, records, hit=1)
 
     assert len(out) == 3
     assert [(r.flag, r.reference_start) for r in out] == [
@@ -1381,8 +1382,8 @@ def test_shared_mate_multimapper_single_physical_r1_gets_winner_tags(tmp_path):
 
 def test_shared_mate_multimapper_extra_r1_alias_stays_used_and_unused_r2_is_marked(tmp_path):
     """Three physical R1 aliases with two usable hits and one rejected R2 (too long): each usable
-    pair's mates match, the third R1 alias stays used (winner fallback on tie), the rejected R2 is
-    marked unused_alignment, and exact input record order is preserved."""
+    pair's mates match, the third R1 alias stays used but marks no second copy of the winning pair, the rejected
+    R2 is marked unused_alignment, and exact input record order is preserved."""
     from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
 
     index = _shared_mate_index(tmp_path)
@@ -1394,7 +1395,7 @@ def test_shared_mate_multimapper_extra_r1_alias_stays_used_and_unused_r2_is_mark
         record("frag0", R1_FWD | SECONDARY, 1050, "50M", 3500, nh=3, nm=0),
         record("frag0", R2_REV | SECONDARY, 3500, "50M", 1050, nh=3, nm=0),
     ]
-    out = _write_shared_mate_annotated(tmp_path, index, records)
+    out = _write_shared_mate_annotated(tmp_path, index, records, hit=1)
 
     assert len(out) == 6
     assert [(r.flag, r.reference_start) for r in out] == [
@@ -1405,7 +1406,7 @@ def test_shared_mate_multimapper_extra_r1_alias_stays_used_and_unused_r2_is_mark
         (0, "spliced_annot", "multimapper"),
         (1, "unspliced", "multimapper"),
         (1, "unspliced", "multimapper"),
-        (1, "unspliced", "multimapper"),
+        (0, "spliced_annot", "multimapper"),
         (0, "unknown", "unused_alignment"),
     ]
 
@@ -1425,14 +1426,14 @@ def test_shared_mate_multimapper_leftover_primary_rep_does_not_leak_unused(tmp_p
         record("frag0", R1_FWD | SECONDARY, 1050, "50M", 1250, nh=3, nm=0),
         record("frag0", R2_REV | SECONDARY, 1250, "50M", 1050, nh=3, nm=0),
     ]
-    out = _write_shared_mate_annotated(tmp_path, index, records)
+    out = _write_shared_mate_annotated(tmp_path, index, records, hit=1)
 
     assert len(out) == 6
     assert [(r.flag, r.reference_start) for r in out] == [
         (r.flag, r.reference_start) for r in records
     ]
     assert [(r.get_tag("ZH"), r.get_tag("ZS"), r.get_tag("ZC")) for r in out] == [
-        (1, "unspliced", "multimapper"),
+        (0, "spliced_annot", "multimapper"),
         (0, "unknown", "unused_alignment"),
         (0, "spliced_annot", "multimapper"),
         (0, "spliced_annot", "multimapper"),
@@ -1502,7 +1503,8 @@ def test_physical_pairs_reserved_before_inferred_cross_combinations(
         ),
     ]
     records = winner + loser if winner_first else loser + winner
-    out = _write_shared_mate_annotated(tmp_path, index, records)
+    hit = 0 if winner_first else 1 + 2 * shift
+    out = _write_shared_mate_annotated(tmp_path, index, records, hit)
 
     assert len(out) == 4
     assert [(r.flag, r.reference_start) for r in out] == [
@@ -1516,9 +1518,8 @@ def test_physical_pairs_reserved_before_inferred_cross_combinations(
 
 
 def test_extra_alias_on_winning_r2_does_not_upgrade_losing_physical_pair(tmp_path):
-    """In a shifted-R1 multimapper with an extra alias at the winning R2 location (hi=3), Phase 2
-    must not treat that extra alias as a genuinely shared-mate hit and upgrade R1@1050 (hi=1)
-    from the losing physical pair."""
+    """In a shifted-R1 multimapper with an extra alias at the winning R2 location (hi=3), the winning
+    pair is marked once: neither that alias nor R1@1050 (hi=1) of the losing physical pair is."""
     from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
 
     index = _shared_mate_index(tmp_path)
@@ -1529,7 +1530,7 @@ def test_extra_alias_on_winning_r2_does_not_upgrade_losing_physical_pair(tmp_pat
         record("pair", R2_REV | SECONDARY, 1250, "50M", 1051, nh=3, hi=2, nm=0),
         record("pair", R2_REV | SECONDARY, 1250, "50M", 1400, nh=3, hi=3, nm=0),
     ]
-    out = _write_shared_mate_annotated(tmp_path, index, records)
+    out = _write_shared_mate_annotated(tmp_path, index, records, hit=3)
 
     assert len(out) == 5
     assert [(r.flag, r.reference_start) for r in out] == [
@@ -1540,7 +1541,7 @@ def test_extra_alias_on_winning_r2_does_not_upgrade_losing_physical_pair(tmp_pat
         (0, "spliced_annot", "multimapper"),
         (1, "unspliced", "multimapper"),
         (1, "unspliced", "multimapper"),
-        (1, "unspliced", "multimapper"),
+        (0, "unspliced", "multimapper"),
     ]
 
 
@@ -1555,7 +1556,7 @@ def test_shared_mate_multimapper_single_physical_r1_with_distinct_hi_upgrades(tm
         record("frag0", R2_REV, 1175, "25M200N25M", 1050, nh=2, hi=1, nm=0, xs="+"),
         record("frag0", R2_REV | SECONDARY, 1250, "50M", 1050, nh=2, hi=2, nm=0),
     ]
-    out = _write_shared_mate_annotated(tmp_path, index, records)
+    out = _write_shared_mate_annotated(tmp_path, index, records, hit=1)
 
     assert len(out) == 3
     assert [(r.flag, r.reference_start) for r in out] == [
@@ -1570,9 +1571,9 @@ def test_shared_mate_multimapper_single_physical_r1_with_distinct_hi_upgrades(tm
 
 @pytest.mark.parametrize("unpaired_mpos", [1051, 1400], ids=["points_to_winner_r1", "stray_mpos"])
 def test_unpaired_winning_r2_does_not_clobber_losing_physical_pair(tmp_path, unpaired_mpos):
-    """With two observed physical pairs (losing R1@1050/R2@1175 and winning R1@1051/R2@1250, no HI)
-    plus an extra unpaired winning R2@1260, the template already has a winning R1 (R1@1051), so
-    Phase 2 must not upgrade R1@1050 from the losing physical pair."""
+    """Two observed physical pairs (losing R1@1050/R2@1175 and winning R1@1051/R2@1250, no HI) and an
+    extra R2@1260, which T_unspliced holds with either R1 as well: only the hit the pair is placed at is
+    marked, never another that its transcript could explain."""
     from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
 
     index = _shared_mate_index(tmp_path)
@@ -1583,7 +1584,7 @@ def test_unpaired_winning_r2_does_not_clobber_losing_physical_pair(tmp_path, unp
         record("pair", R2_REV | SECONDARY, 1250, "50M", 1051, nh=3, nm=0),
         record("pair", R2_REV | SECONDARY, 1260, "50M", unpaired_mpos, nh=3, nm=0),
     ]
-    out = _write_shared_mate_annotated(tmp_path, index, records)
+    out = _write_shared_mate_annotated(tmp_path, index, records, hit=4)
 
     assert len(out) == 5
     assert [(r.flag, r.reference_start) for r in out] == [
@@ -1594,14 +1595,14 @@ def test_unpaired_winning_r2_does_not_clobber_losing_physical_pair(tmp_path, unp
         (0, "spliced_annot", "multimapper"),
         (1, "unspliced", "multimapper"),
         (1, "unspliced", "multimapper"),
-        (1, "unspliced", "multimapper"),
+        (0, "unspliced", "multimapper"),
     ]
 
 
 def test_one_way_mpos_physical_pairs_reserved_before_cross_combinations(tmp_path):
     """When R1 records point to their R2 partners (mpos=1175 / 1250) and R2 records carry no mpos
-    (-1) and no HI, one-way mate pointers (score=2) still reserve both observed physical pairs in
-    Phase 1 before unbacked Cartesian cross-combinations (score=1)."""
+    (-1) and no HI, one-way mate pointers (score=2) still place every record with its partner,
+    before the unbacked Cartesian cross-combinations (score=1)."""
     from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
 
     index = _shared_mate_index(tmp_path)
@@ -1613,7 +1614,7 @@ def test_one_way_mpos_physical_pairs_reserved_before_cross_combinations(tmp_path
     ]
     for r in (records[1], records[3]):
         r.next_reference_id = -1
-    out = _write_shared_mate_annotated(tmp_path, index, records)
+    out = _write_shared_mate_annotated(tmp_path, index, records, hit=3)
 
     assert len(out) == 4
     assert [(r.flag, r.reference_start) for r in out] == [
@@ -1630,9 +1631,8 @@ def test_one_way_mpos_physical_pairs_reserved_before_cross_combinations(tmp_path
 @pytest.mark.parametrize("winner_first", [False, True], ids=["loser_first", "winner_first"])
 def test_reserve_both_observed_pairs_at_the_same_geometry(tmp_path, winner_first):
     """Two distinct observed physical pairs at the same geometry (1050, 1175) with HI=1 and HI=3
-    (both losing) plus one winning pair at (1051, 1250) with HI=2: global maximum-weight matching
-    must reserve BOTH observed losing pairs rather than letting the Cartesian cross-combination
-    (1050, 1250) steal HI=3."""
+    (both losing) plus one winning pair at (1051, 1250) with HI=2: every record of the losing pairs
+    takes the splice type of its own pair, never that of the cross-combination (1050, 1250)."""
     from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
 
     index = _shared_mate_index(tmp_path)
@@ -1696,7 +1696,7 @@ def test_reserve_both_observed_pairs_at_the_same_geometry(tmp_path, winner_first
         ),
     ]
     records = winning + losing1 + losing2 if winner_first else losing1 + winning + losing2
-    out = _write_shared_mate_annotated(tmp_path, index, records)
+    out = _write_shared_mate_annotated(tmp_path, index, records, hit=0 if winner_first else 3)
 
     assert len(out) == 6
     assert [(r.flag, r.reference_start) for r in out] == [
@@ -1713,8 +1713,8 @@ def test_reserve_both_observed_pairs_at_the_same_geometry(tmp_path, winner_first
 @pytest.mark.parametrize("n_pairs", [2, 256, 257])
 def test_unique_complete_pairing_with_partial_hit_indices(tmp_path, winner_first, n_pairs):
     """When HI tags appear on only one mate of each pair (u0 HI=None / v0 HI=2 losing; u1 HI=1 /
-    v1 HI=None winning) with identical mate coordinates, there is a unique conflict-free complete
-    matching {(u0, v0), (u1, v1)}. Global matching must select it regardless of input order."""
+    v1 HI=None winning) with identical mate coordinates, u0 matches v1 as well as v0. The winning
+    pair is u1's and v1's, so u0 and v0 take the hit they write together, regardless of input order."""
     from _bam_builder import R1_FWD, R2_REV, SECONDARY, record
 
     index = _shared_mate_index(tmp_path)
@@ -1772,7 +1772,9 @@ def test_unique_complete_pairing_with_partial_hit_indices(tmp_path, winner_first
                 record("pair", R2_REV | SECONDARY, 1250, "50M", 1080, nh=n_pairs, hi=hi, nm=0),
             ]
         )
-    out = _write_shared_mate_annotated(tmp_path, index, records)
+    # R1 and R2 have a location each per pair, but the additional pairs share theirs
+    hit = 0 if winner_first else min(n_pairs, 3) + 1
+    out = _write_shared_mate_annotated(tmp_path, index, records, hit)
 
     assert len(out) == 2 * n_pairs
     assert [(r.flag, r.reference_start) for r in out] == [
@@ -1781,7 +1783,8 @@ def test_unique_complete_pairing_with_partial_hit_indices(tmp_path, winner_first
     exp_l = [(0, "spliced_annot", "multimapper"), (0, "spliced_annot", "multimapper")]
     exp_w = [(1, "unspliced", "multimapper"), (1, "unspliced", "multimapper")]
     assert [(r.get_tag("ZH"), r.get_tag("ZS"), r.get_tag("ZC")) for r in out] == (
-        (exp_w + exp_l if winner_first else exp_l + exp_w) + exp_w * (n_pairs - 2)
+        (exp_w + exp_l if winner_first else exp_l + exp_w)
+        + [(0, "unspliced", "multimapper")] * 2 * (n_pairs - 2)
     )
 
 
@@ -1813,7 +1816,7 @@ def test_cross_pair_winning_transcript_marks_winning_mates_with_zh1(tmp_path, wi
         record("pair", R1_FWD | SECONDARY, 1175, "25M200N25M", 1650, nh=2, hi=hi2, nm=0, xs="+"),
         record("pair", R2_REV | SECONDARY, 1650, "50M", 1175, nh=2, hi=hi2, nm=0),
     ]
-    out = _write_shared_mate_annotated(tmp_path, index, records, winner_tid_name="T_w")
+    out = _write_shared_mate_annotated(tmp_path, index, records, hit=1, winner_tid_name="T_w")
 
     assert len(out) == 4
     assert [(r.flag, r.reference_start) for r in out] == [

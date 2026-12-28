@@ -118,8 +118,8 @@ class TestFragmentLengthModelEffectiveLength:
 
 
 def test_a_raw_count_model_refuses_a_pmf():
-    """A model built from raw counts is a statistics view with no pmf, so asking for one refuses rather
-    than returning None."""
+    """A model built from raw counts is a statistics view with no pmf, so a request for one is refused
+    rather than returning None."""
     model = FragmentLengthModel(max_size=100, counts=np.ones(101))
     with pytest.raises(ValueError, match="from_pmf"):
         model.pmf()

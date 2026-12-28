@@ -108,15 +108,15 @@ def _acquire(path: Path, kind: str, exclusive: bool, marker: str | None) -> _Lea
     try:
         fd = os.open(path, flags, 0o666)
     except OSError as exc:
-        # A reader may need to open an immutable, legacy directory with no lock, or a shared
-        # non-writable directory whose existing lock file is unreadable (e.g. mode 0600).
-        if not exclusive and exc.errno in (errno.EACCES, errno.EROFS, errno.EPERM):
-            if flags & os.O_CREAT and not os.path.lexists(path):
-                return None
-            if not (flags & os.O_CREAT) and not os.access(path.parent, os.W_OK):
-                _refresh(path.parent)
-                return None
-        raise
+        if exclusive or exc.errno not in (errno.EACCES, errno.EROFS, errno.EPERM):
+            raise
+        if not os.path.lexists(path):
+            # An immutable directory without a lock: nobody holds what is not there.
+            return None
+        raise LockError(
+            f"{kind} lock {path} cannot be read, so a process that is writing in this directory would go unnoticed. "
+            f"Its owner can make it readable: chmod a+r {path}"
+        ) from exc
     try:
         key = _identity(os.fstat(fd), path, kind)
         if flags & os.O_CREAT:

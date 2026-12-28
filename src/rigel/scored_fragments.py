@@ -46,6 +46,10 @@ class ScoredFragments:
         int64[n_units] — buffer frag_id for each EM unit, or None once freed after locus building.
     frag_class : np.ndarray or None
         int8[n_units] — fragment class code per unit, or None when not annotating.
+    best_hits : np.ndarray or None
+        int32 — for each multimapper unit in turn, the hit its every candidate scores best at, then its gDNA's and its
+        intergenic term's (-1 without one), or None when not annotating. A hit is named by its number among the read
+        pair's usable hits as the scan buffers them: those with a transcript candidate first, then the intergenic ones.
     n_units : int
         Number of units the EM resolves.
     n_candidates : int
@@ -61,6 +65,7 @@ class ScoredFragments:
     gdna_log_liks: np.ndarray
     frag_ids: np.ndarray | None = None
     frag_class: np.ndarray | None = None
+    best_hits: np.ndarray | None = None
     n_units: int = 0
     n_candidates: int = 0
     intergenic_log_liks: np.ndarray | None = None

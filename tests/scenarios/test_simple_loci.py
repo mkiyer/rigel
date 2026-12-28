@@ -2,8 +2,8 @@
 single-exon unspliced gene, a spliced two-exon gene, and two genes at distant
 non-overlapping loci. Each block runs the whole pipeline on simulated data and
 sweeps abundance ratio, gDNA contamination, nascent RNA and strand specificity,
-checking alignment rate, fragment accountability, per-transcript accuracy and a
-silent negative-control transcript.
+checking alignment rate, fragment accountability, per-transcript accuracy and an
+unexpressed negative-control transcript.
 """
 
 import pytest

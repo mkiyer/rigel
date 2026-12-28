@@ -3,7 +3,7 @@
 Layer 3, beneath the sweep. Everything here is a pure function of the accumulator substrate, the region geometry, the
 sj axis and the fragment-length pmfs, with no sweep state and no global prior. There is no per-face quantity: a
 contiguous boundary is 0 bp wide, so it has one set of numbers seen identically from both sides and one crossing
-divisor, and the index states each sj's ``(src, dst, strand)``, so the chain's adjacency says which flank a spliced
+divisor, and the index states each sj's ``(src, dst, strand)``, so the chain's adjacency gives the flank a spliced
 deposit belongs to. The accumulator deposits ``+1`` on every object a fragment touched, so a slot's count is both
 its density numerator and its Poisson ``n``, and ``Var(log rho) = 1/n`` holds against it. The boundary flags pass
 through :class:`RegionStatics` uninterpreted; the transfer builders read them (``native/transfer_kernel.h``).
@@ -11,7 +11,7 @@ through :class:`RegionStatics` uninterpreted; the transfer builders read them (`
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -135,6 +135,18 @@ def build_region_geometry(
     )
 
 
+def at_one_place(geometry: RegionGeometry, chain: RegionChain, substrate) -> RegionGeometry:
+    """``geometry`` with those unspliced fragments alone that fit one place. One that fits several was laid where it is by a
+    draw, and is no evidence on what lies there."""
+    regions, boundaries = substrate.region_contained, substrate.boundary_unspliced
+    share = _on_slots(
+        object_rows(chain),
+        regions.one_place(np.ones(regions.count.shape[0])),
+        boundaries.one_place(np.ones(boundaries.count.shape[0])),
+    )
+    return replace(geometry, unspliced_count=geometry.unspliced_count * share[:, None])
+
+
 def object_rows(chain: RegionChain) -> np.ndarray:
     """``int64[n_slots]`` — each slot's object, as a row of the region axis with the boundary axis laid after it."""
     is_boundary = np.asarray(chain.kind) == BOUNDARY
@@ -234,12 +246,14 @@ class RegionBelief:
 
     ``var_gdna`` is the variance of the normal whose central 95 % is as wide as the posterior's, by which a slot counts in
     the training of the landscape prior (``calibrate._fit_gdna_hyperprior``). It is small only where a slot shows that it
-    holds gDNA at all, so a slot whose strands say little counts for little, whichever way chance made it lean.
+    holds gDNA at all, so a slot whose strands carry little information counts for little, whichever way chance shifts its
+    estimate.
 
     ``error_gdna`` is the standard deviation of the normal whose middle half is as wide as the posterior's. Like the
     median ``f_g`` it is set by where the posterior's mass lies. By it a slot has a location, without which it does not
-    train the landscape, and the capture reader takes it for what a count can teach (``capture_efficiency``). By the wider
-    part an object with a well-known handful of gDNA fragments, and a small chance of none, would do neither.
+    train the landscape, and the capture reader takes from it how much information a count carries
+    (``capture_efficiency``). By the wider part an object with a well-known handful of gDNA fragments, and a small chance
+    of none, would do neither.
 
     A locked slot that its strands moved is not solved. Both numbers are then the plain variance of its ``log f_g`` over
     the lock and the departure, and its root (``calibrate._lock_belief``).
@@ -253,9 +267,12 @@ class RegionBelief:
     #: Whether the slot holds a composition: its own composition channel, structural certainty, or a composition
     #: row from a neighbour. A level, a ceiling or a cube row is only a bound and does not count, because a
     #: bound-only slot settles where the prior puts it, and training the prior on it would train it on its own
-    #: echo. Published by ``sweep.solve_chain``; ``None`` on the initial belief, before any solve.
+    #: output. Published by ``sweep.solve_chain``; ``None`` on the initial belief, before any solve.
     #: Gate: ``tests/calibration/test_landscape_training_population.py``.
     has_composition: np.ndarray | None = None
+    #: The same without what rests on strands alone: whether some count is evidence of the slot's composition, its own
+    #: against the background or a neighbour's.
+    counted: np.ndarray | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -268,7 +285,7 @@ def g1_locked(free_pos, free_neg) -> np.ndarray:
 
     :func:`init_beliefs` holds these slots at ``{0,0,1}`` with no error. It applies to regions and
     boundaries alike: an intergenic region and an intergenic|exon boundary are both G1. This is the one definition,
-    and every instrument imports it. The predicate says the composition is certain, not that the count is clean: a
+    and every instrument imports it. The predicate states that the composition is certain, not that the count is clean: a
     G1 boundary can still sit beside RNA-carrying exons.
     """
     return ~np.asarray(free_pos, bool) & ~np.asarray(free_neg, bool)
@@ -333,8 +350,8 @@ def build_region_statics(
 
 
 def slot_signature(chain: RegionChain, signature: np.ndarray) -> np.ndarray:
-    """``[n_slots]``, of ``signature``'s own type — each REGION slot's region signature, and 0 (no transcript feature) at a
-    BOUNDARY slot."""
+    """``[n_slots]``, of ``signature``'s own type — each REGION slot's region signature, and 0 (no transcript feature) at
+    a BOUNDARY slot."""
     signature = np.asarray(signature)
     at = np.flatnonzero(np.asarray(chain.kind) == REGION)
     out = np.zeros(int(chain.n_slots), dtype=signature.dtype)

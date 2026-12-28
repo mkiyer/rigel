@@ -215,7 +215,7 @@ class TestImplicitSpliceDiscriminant:
         No annotated transcript explains this fragment as spliced, so the only hypothesis is the
         unspliced one: the molecule is gDNA, or RNA that retains intron 1, and the gap is real template.
         A partially spliced unannotated path (intron 2 removed, intron 1 retained) is not a hypothesis,
-        because unannotated junctions are out of scope, so the answer is unspliced.
+        because unannotated junctions are out of scope, so the fragment is unspliced.
         """
         index, set_k = with_tolerance
         set_k(3)
@@ -434,7 +434,7 @@ def test_one_candidate_transcript_deposits_with_the_strand_inferred_from_it(scen
 def test_two_candidates_implying_different_introns_are_deferred(scenario):
     """The ambiguous case: two isoforms whose introns start at different places inside the same gap.
 
-    Their implied ``L`` differs by 100 bp, so there is no answer to deposit — picking either is picking a
+    Their implied ``L`` differs by 100 bp, so there is no one length to deposit — picking either is picking a
     fragment length at random.
     """
     payload = _scan(
@@ -457,7 +457,7 @@ def test_two_candidates_implying_different_introns_are_deferred(scenario):
 def test_a_retained_intron_isoform_alone_is_enough_to_defer(scenario):
     """``t2`` covers the whole locus as one exon, so for it the mate gap holds no intron at all: the
     fragment is unspliced with an ``L`` that includes the gap. That is a different hypothesis from
-    ``t1``'s spliced ``L``, so "implies nothing here" has to count as a distinct answer — and GENCODE is
+    ``t1``'s spliced ``L``, so "implies nothing here" has to count as a distinct hypothesis — and GENCODE is
     full of retained-intron isoforms.
 
     The locus is tight on purpose, a 300 bp intron, so the unspliced hypothesis's ``L`` is about

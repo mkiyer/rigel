@@ -8,7 +8,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .native import PackedCoverage, PackedLikelihoods
+from .buffer import FRAG_MULTIMAPPER
+from .native import EM_WINNER_GDNA, EM_WINNER_INTERGENIC, PackedCoverage, PackedLikelihoods
 from .scored_fragments import ScoredFragments
 
 
@@ -32,6 +33,7 @@ class LocusView:
     intergenic_log_liks: np.ndarray
     _global_frag_ids: np.ndarray | None = None
     _global_frag_class: np.ndarray | None = None
+    _global_best_hits: np.ndarray | None = None
 
     @property
     def frag_ids(self) -> np.ndarray | None:
@@ -65,6 +67,7 @@ def view_and_free(
         intergenic_log_liks = np.full(len(gdna_log_liks), -np.inf, dtype=np.float32)
     frag_ids = em_data.frag_ids
     frag_class = em_data.frag_class
+    best_hits = em_data.best_hits
     if frag_class is not None and frag_class.dtype in (np.bool_, np.int8):
         frag_class = frag_class.view(np.uint8)
 
@@ -80,6 +83,7 @@ def view_and_free(
         "intergenic_log_liks",
         "frag_ids",
         "frag_class",
+        "best_hits",
     ):
         setattr(em_data, attr, None)
 
@@ -104,6 +108,33 @@ def view_and_free(
             intergenic_log_liks=intergenic_log_liks,
             _global_frag_ids=frag_ids,
             _global_frag_class=frag_class,
+            _global_best_hits=best_hits,
         )
     del cand_counts, eligible
     return views
+
+
+def winning_hits(views: list[LocusView], winner_tid: np.ndarray) -> np.ndarray:
+    """The hit each unit is placed at, over the views' units in turn, given each one's winner (a transcript or an
+    ``EM_WINNER_*`` code): the one a multimapper's winner scores best at (``ScoredFragments.best_hits``), 0 for a
+    fragment with one hit, and -1 where nothing won (a winner of -1)."""
+    shared = views[0]  # every view reads the same global arrays
+    hits = np.where(winner_tid == -1, -1, 0).astype(np.int32)
+    unit = np.concatenate([v.unit_indices for v in views])
+    placed = np.flatnonzero((shared._global_frag_class[unit] == FRAG_MULTIMAPPER) & (hits == 0))
+    unit, winner = unit[placed], winner_tid[placed]
+    stop = shared.offsets[unit + 1]
+    # a unit's candidates ascend, so its winner is found by halving
+    at, last = shared.offsets[unit], stop - 1
+    while (at < last).any():
+        middle = (at + last) // 2
+        below = shared.t_indices[middle] < winner
+        at, last = np.where(below, middle + 1, at), np.where(below, last, middle)
+    # a multimapper's hits are its candidates', then its gDNA's and its intergenic term's: counted from their end
+    back = np.where(
+        winner == EM_WINNER_INTERGENIC, 1, np.where(winner == EM_WINNER_GDNA, 2, stop - at + 2)
+    )
+    multi = np.flatnonzero(shared._global_frag_class == FRAG_MULTIMAPPER)
+    ends = np.cumsum(shared.offsets[multi + 1] - shared.offsets[multi] + 2)
+    hits[placed] = shared._global_best_hits[ends[np.searchsorted(multi, unit)] - back]
+    return hits

@@ -26,12 +26,7 @@ from rigel.calibration.effective_length import (
     observable_crossing_eff_length,
     observable_cut_shares,
 )
-from rigel.calibration.gdna_opportunity import (
-    contained_opportunity,
-    crossing_opportunity,
-    observable_gdna_opportunity,
-    total_opportunity,
-)
+from rigel.calibration.gdna_opportunity import contained_opportunity, intergenic_probability
 from rigel.calibration.signature import RegionType, coarse_type_array
 from rigel.calibration.region_arrays import (
     RegionArrays,
@@ -199,24 +194,15 @@ def test_with_nothing_masked_every_function_is_its_plain_forms_number_to_the_bit
         pmf, ra.region_size_bp[lo], ra.region_size_bp[hi], UNBOUNDED_REACH, UNBOUNDED_REACH
     )
     np.testing.assert_array_equal(observable_cut_shares(ra, pmf), left + right)
-    # the pools over whole regions: contained by each region's type, crossing by its flanks' sorted pair
+    # the chance that a fragment lies between genes, over whole regions and references
     width = pmf.shape[0] - 1
-    types = coarse_type_array(ra.signature)
     length = (ra.end - ra.start).astype(np.int64)
-    lo, hi = boundary_region_indices(ra.ref_id)
-    pairs = np.sort(np.stack([types[lo], types[hi]]), axis=0)
-    intron_exon = (pairs[0] == RegionType.INTRON) & (pairs[1] == RegionType.EXON)
-    intergenic_exon = (pairs[0] == RegionType.INTERGENIC) & (pairs[1] == RegionType.EXON)
-    whole = (
-        contained_opportunity(length[types == RegionType.INTERGENIC], width),
-        contained_opportunity(length[types == RegionType.INTRON], width),
-        crossing_opportunity(length[lo][intron_exon], length[hi][intron_exon], width),
-        crossing_opportunity(length[lo][intergenic_exon], length[hi][intergenic_exon], width),
-        total_opportunity(np.array([2000, 1500]), width),
+    between = length[coarse_type_array(ra.signature) == RegionType.INTERGENIC]
+    np.testing.assert_array_equal(
+        intergenic_probability(ra, width),
+        contained_opportunity(between, width)
+        / contained_opportunity(np.array([2000, 1500]), width),
     )
-    observable = observable_gdna_opportunity(ra, width)
-    for got, want in zip(observable.pools + (observable.total,), whole):
-        np.testing.assert_array_equal(got, want)
 
 
 def test_the_frame_carries_the_index_mask(tmp_path_factory):

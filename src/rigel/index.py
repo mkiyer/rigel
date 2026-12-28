@@ -39,12 +39,15 @@ import pysam
 from ._locking import LOCK, LockError, directory_lock
 from .config import CONSTANTS, GtfParseMode, IndexConfig
 from .rrna import (
-    OPPOSITE,
+    PRECURSOR,
+    RNAS,
     Copy,
     Exons,
     check_annotation,
     counted,
+    lacking_rnas,
     load_units,
+    missing_genes,
     open_genome,
     read_annotation,
     scan_genome,
@@ -224,7 +227,7 @@ def _duplicate_transcript_groups(transcripts: list[Transcript]) -> dict[tuple, l
     """Group transcripts by identical exon structure.
 
     Two transcripts are duplicates when they share reference, strand and sorted ``(start, end)`` exon tuple; no read
-    data can tell them apart. Transcripts that share an intron chain but differ at a UTR end are not duplicates.
+    data can distinguish them. Transcripts that share an intron chain but differ at a UTR end are not duplicates.
 
     Returns ``{(ref, strand, exon_tuple): [transcript list-index, ...]}`` for the groups of two or more. Exon-less
     transcripts are ignored.
@@ -1185,85 +1188,86 @@ def _read_genome(fasta_file: str | Path, alignable_zarr_path: str | Path | None)
     return genome
 
 
-def _ribosomal_copies(fasta_file) -> tuple[list[str], list[Copy]]:
-    """The genome's references, and the copies of the ribosomal RNA repeat they hold."""
+def _ribosomal_copies(fasta_file) -> tuple[list[str], dict[Copy, list]]:
+    """The genome's references, and the copies of the ribosomal RNA repeat they hold (:func:`~.rrna.scan_genome`)."""
     logger.info("[START] Looking for copies of the ribosomal RNA repeat in the genome")
     with open_genome(fasta_file):
         # a reference too long for a coordinate is refused before any is read
         refs = list(load_reference_lengths(fasta_file))
-    copies = [copy for _, _, held in scan_genome(fasta_file, load_units()) for copy in held]
-    logger.info("[DONE] %s", counted(len(copies), "copy", "copies"))
-    return refs, copies
+    found = scan_genome(fasta_file, load_units())
+    logger.info("[DONE] %s", counted(len(found), "copy", "copies"))
+    return refs, found
 
 
-def _without_ribosomal_genes(copies: list[Copy], exons: Exons, gtf_file) -> tuple[list[str], str]:
-    """The copies of the ribosomal RNA repeat with a stretch every copy shares in no exon of its strand, and what to say
-    of them."""
-    missing = [
-        f"{copy}, {' and '.join(dict.fromkeys(site.rna for site in lacking))}"
-        for copy in copies
-        if (lacking := copy.lacking(exons))
-    ]
+def _without_ribosomal_genes(found: dict[Copy, list], exons: Exons, gtf_file) -> tuple[dict, str]:
+    """The manifest's record of the genome's ribosomal RNA, and the message for the RNAs of it that have no gene.
+
+    The genes that count as missing are those `rigel rrna` would add. The record holds the number of copies of the repeat,
+    the places where an RNA has none, and at how many of the other copies the whole unit, spacers included, has none, or
+    the opposite strand. The last two matter to total RNA libraries alone, so they give a warning and no refusal."""
+    genes = missing_genes(found, exons)
+    missing = lacking_rnas(genes)
+    lacking = {gene.copy for gene in genes if gene.rna in RNAS}
+    others = [gene.rna for gene in genes if gene.copy not in lacking]
+    record = {
+        "copies": len(found),
+        "unmodelled": missing,
+        "without_whole_unit": others.count(PRECURSOR),
+        "without_other_strand": others.count(None),
+    }
     what = (
-        f"The genome holds {counted(len(copies), 'copy', 'copies')} of the ribosomal RNA repeat, whole or in part, and the "
-        f"annotation {gtf_file} has no gene for the RNA of {len(missing)} of them "
+        f"The genome holds {counted(len(found), 'copy', 'copies')} of the ribosomal RNA repeat, whole or in part, and the "
+        f"annotation {gtf_file} lacks genes for the RNA of {len(missing)} of them "
         f"({CONSTANTS.qc.examples(missing, sep='; ')})."
     )
-    turned = sum(copy.turned(exons) for copy in copies)
+    turned = sum(copy.turned(exons) for copy in found)
     if turned:
         what += (
-            f" At {turned} of these it has an exon on the other strand only. If that is meant to be the ribosomal gene, "
-            "its strand is wrong."
+            f" At {turned} of these it has an exon on the opposite strand only. If that is meant to be the ribosomal "
+            "gene, its strand is wrong."
         )
-    return missing, (
+    return record, (
         f"{what} Ribosomal RNA is most of the RNA in a cell, and without its genes it is counted as gDNA and as the "
         "nascent RNA of the genes around it."
     )
 
 
-def _require_ribosomal_genes(copies: list[Copy], refs: list[str], fasta_file, gtf_file) -> None:
-    """Refuse an annotation without a gene for the RNA of a copy. The exons alone tell, and reading them takes a fraction
+def _require_ribosomal_genes(
+    found: dict[Copy, list], refs: list[str], fasta_file, gtf_file
+) -> None:
+    """Refuse an annotation without a gene for an RNA of a copy. The exons alone decide, and reading them takes a fraction
     of the time the whole annotation does."""
     check_annotation(gtf_file, refs)
-    exons, _ = read_annotation(gtf_file, {copy.ref for copy in copies})
-    missing, what = _without_ribosomal_genes(copies, exons, gtf_file)
-    if missing:
+    exons, _ = read_annotation(gtf_file, {copy.ref for copy in found})
+    record, what = _without_ribosomal_genes(found, exons, gtf_file)
+    if record["unmodelled"]:
         raise ValueError(
-            f"{what}\nAdd the genes, then index the new annotation:\n\n"
+            f"{what}\nAdd the genes that are missing, then index the new annotation. Those it has stay as they are:\n\n"
             f"    rigel rrna --fasta {fasta_file} --gtf {gtf_file} -o annotation_with_rrna.gtf\n\n"
             "For libraries without ribosomal RNA, --allow-missing-rrna builds the index as it is."
         )
 
 
 def _ribosomal_record(
-    copies: list[Copy], transcripts: list[Transcript], gtf_file, allow_missing: bool
+    found: dict[Copy, list], transcripts: list[Transcript], gtf_file, allow_missing: bool
 ) -> dict:
-    """The manifest's record of the genome's ribosomal RNA: how many copies of the repeat it holds, those whose RNA has
-    no gene among the transcripts read, and how many of the others have none over the whole unit, spacers included, or
-    none on the other strand. The last two matter to total RNA libraries alone, so they are told and not refused."""
-    refs = {copy.ref for copy in copies}
+    """The manifest's record of the genome's ribosomal RNA (:func:`_without_ribosomal_genes`), by the transcripts read."""
+    refs = {copy.ref for copy in found}
     exons = Exons(
         (t.ref, t.strand, e.start, e.end) for t in transcripts if t.ref in refs for e in t.exons
     )
-    missing, what = _without_ribosomal_genes(copies, exons, gtf_file)
-    if missing and not allow_missing:
-        raise ValueError(
-            f"{what}\nIt holds records of these genes, but they were skipped as malformed (see the warnings above). Take "
-            "them out, then add the genes with 'rigel rrna'."
-        )
-    others = [copy for copy in copies if not copy.lacking(exons)]
-    record = {
-        "copies": len(copies),
-        "unmodelled": missing,
-        "without_whole_unit": sum(not c.spanned(exons, c.strand) for c in others),
-        "without_other_strand": sum(not c.spanned(exons, OPPOSITE[c.strand]) for c in others),
-    }
-    if missing:
+    record, what = _without_ribosomal_genes(found, exons, gtf_file)
+    if record["unmodelled"]:
+        if not allow_missing:
+            raise ValueError(
+                f"{what}\nIt holds records of these genes, but they were skipped as malformed (see the warnings above). "
+                "Take them out, then add the genes with 'rigel rrna'."
+            )
         logger.warning(
             "%s --allow-missing-rrna was given, so the index is built without them.", what
         )
-    if said := shortfall(record):
-        logger.warning(said)
+    if message := shortfall(record):
+        logger.warning(message)
     return record
 
 
@@ -1668,9 +1672,9 @@ class TranscriptIndex:
             (``IndexConfig.end_tolerance``): the synthetic spans that model the transcripts' nascent RNA are merged
             so, and none is made equal to a single-exon transcript.
         allow_missing_rrna : bool
-            When ``False`` (default), a genome that holds copies of the ribosomal RNA repeat the annotation has no gene
-            for raises ``ValueError``, naming them and the command that adds the genes. When ``True``, the copies are
-            recorded in the manifest and every run against the index warns of them.
+            When ``False`` (default), an annotation without a gene for 18S, 5.8S or 28S at a copy of the ribosomal RNA
+            repeat in the genome raises ``ValueError``, naming the places and the command that adds the genes. When
+            ``True``, the places are recorded in the manifest and every run against the index warns of them.
         alignable_zarr_path : path, optional
             Path to an alignable Zarr store built for the same genome and aligner, whose zero set is the
             unobservable mask (`rigel.observable`).  When ``None``, the mask is the FASTA's unknown runs.
@@ -1715,9 +1719,9 @@ class TranscriptIndex:
             records = initial.record(inputs, output_dir)
             logger.info("[DONE] Sources digested")
 
-            refs, copies = _ribosomal_copies(fasta_file)
-            if copies and not allow_missing_rrna:
-                _require_ribosomal_genes(copies, refs, fasta_file, gtf_file)
+            refs, found = _ribosomal_copies(fasta_file)
+            if found and not allow_missing_rrna:
+                _require_ribosomal_genes(found, refs, fasta_file, gtf_file)
             genome = _read_genome(fasta_file, alignable_zarr_path)
             logger.info(f"[START] Reading transcripts from {gtf_file}")
             transcripts = read_transcripts(
@@ -1731,7 +1735,7 @@ class TranscriptIndex:
                     f"GTF {gtf_file} yields no transcripts; an index needs at least one"
                 )
             logger.info(f"[DONE] Read {len(transcripts)} transcripts")
-            ribosomal = _ribosomal_record(copies, transcripts, gtf_file, allow_missing_rrna)
+            ribosomal = _ribosomal_record(found, transcripts, gtf_file, allow_missing_rrna)
 
             # Build and validate every table and digest every input before creating/mutating output_dir
             # or unlinking an existing manifest.json.

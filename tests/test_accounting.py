@@ -17,7 +17,10 @@ index holds chr1 only, so chr2 is off the index.
 
 from __future__ import annotations
 
+import itertools
+import multiprocessing
 import random
+import sys
 
 import pysam
 import pytest
@@ -32,6 +35,7 @@ from test_hit_verdict import (
     R2_REV,
     SECONDARY,
     SUPPLEMENTARY,
+    TOY,
     _bam,
     _index,
     _pair,
@@ -260,6 +264,125 @@ def test_an_unpaired_read_pair_is_withheld_for_the_furthest_check_any_hit_reache
     assert stats.n_withheld_unpaired == stats.n_withheld_unpaired_length == 1
 
 
+#: An alignment of a read pair for each reason to withhold it, in their order: both mates on chr2; R1 hard-clipped at its
+#: 5' end; a junction one base longer than tK's; 1,550 bases along the genome.
+REFUSED = {
+    "off_index": dict(f_pos=1000, f_cigar="50M", r_pos=1200, r_cigar="50M", ref=1),
+    "chimeric": dict(f_pos=15000, f_cigar="5H45M", r_pos=15200, r_cigar="50M"),
+    "unannotated_splice": dict(f_pos=1150, f_cigar="50M901N50M", r_pos=2200, r_cigar="50M"),
+    "unpaired": dict(f_pos=17000, f_cigar="50M", r_pos=18500, r_cigar="50M"),
+}
+
+
+@pytest.mark.parametrize("first, second", list(itertools.combinations(REFUSED, 2)))
+def test_a_read_pair_is_withheld_for_the_first_of_its_reasons(index, tmp_path, first, second):
+    """One alignment refused for each of two reasons: the earlier of the two, whichever the aligner wrote first."""
+    for order in ((first, second), (second, first)):
+        records = [
+            r
+            for k, reason in enumerate(order)
+            for r in _pair("two_reasons", **REFUSED[reason], nh=2, secondary=k > 0)
+        ]
+        stats, _strand, _buffer, _payload = scan_and_buffer(
+            _bam_as_given(tmp_path, records), index, BamScanConfig(total_threads=1)
+        )
+        assert getattr(stats, f"n_withheld_{first}") == stats.n_read_pairs == 1
+
+
+# ── every R1 location with every R2 location: each rejection is counted, and none is stored ──────────────────────
+
+
+def _locations(rng, n, chimeric=None):
+    """``n`` alignments of one mate over tK and past it, some on chr2, off the index, on either strand, and some
+    hard-clipped at the read's 5' end, so chimeric: ``(ref, reverse, position, CIGAR)`` each. Where ``chimeric`` is a
+    strand, reverse or not, every one on it is."""
+    some = []
+    for pos in rng.sample(range(1000, 5000), n):
+        reverse, clipped = rng.random() < 0.5, rng.random() < 0.2
+        clipped = clipped or reverse == chimeric
+        cigar = ("45M5H" if reverse else "5H45M") if clipped else "50M"
+        some.append((int(rng.random() < 0.3), reverse, pos, cigar))
+    return some
+
+
+def _located(name, r1s, r2s):
+    """One read pair with these alignments of its mates, the first of each its primary one."""
+    return [
+        _record(name, flags[reverse] | (SECONDARY if k else 0), pos, cigar, pos, ref=ref)
+        for flags, some in (((R1_FWD, R1_REV), r1s), ((R2_FWD, R2_REV), r2s))
+        for k, (ref, reverse, pos, cigar) in enumerate(some)
+    ]
+
+
+@pytest.mark.parametrize(
+    "seed, chimeric", [(0, None), (1, None), (2, None), (3, None), (4, False), (4, True)]
+)
+def test_a_template_counts_every_combination_as_that_pair_alone_is_judged(
+    index, tmp_path, seed, chimeric
+):
+    """Every R1 location goes with every R2 location on one reference and opposite strands. A template of 21 locations a
+    mate has the usable hits, and the rejections by reason, of those combinations each written as a read pair alone. One
+    of them is a molecule of exactly the longest length. In two templates all R1 locations on one strand, the forward or
+    the reverse one, are chimeric."""
+    rng = random.Random(seed)
+    r1s, r2s = _locations(rng, 20, chimeric), _locations(rng, 20)
+    # the longest molecule begins past every other location, and its R1 lies on the strand where R1 can be whole
+    longest = [(0, False, 5000, "50M"), (0, True, 4950 + BamScanConfig().max_frag_length, "50M")]
+    r1s.append(longest[chimeric is False]), r2s.append(longest[chimeric is not False])
+    alone = [
+        record
+        for i, a in enumerate(r1s)
+        for j, b in enumerate(r2s)
+        if a[0] == b[0] and a[1] != b[1]
+        for record in _located(f"p{i:02d}_{j:02d}", [a], [b])
+    ]
+
+    def scan(records, name):
+        return scan_and_buffer(
+            _bam(tmp_path, records, name), index, BamScanConfig(total_threads=1)
+        )[0]
+
+    whole, each = scan(_located("whole", r1s, r2s), "whole.bam"), scan(alone, "alone.bam")
+    reasons = [f"n_hits_rejected_{r}" for r in ("outward", "length", "off_index", "chimeric")]
+    assert _counters(whole, reasons) == _counters(each, reasons)
+    assert all(_counters(each, reasons).values()) and each.n_fragments > 1
+    assert whole.n_multimapper_alignments == each.n_fragments
+
+
+def _scan_rejected_combinations(base, n):
+    """In a process of its own, whose peak memory is its own: scan one read pair of ``n`` locations a mate, off the
+    index and so rejected in all ``n * n`` combinations, after one of a single location."""
+    import resource
+
+    index = _index(base)
+    peak = []
+    for m in (1, n):
+        records = [
+            r
+            for i in range(m)
+            for r in _pair("q", 100 + i, "50M", 200 + i, "50M", nh=m, secondary=i > 0, ref=1)
+        ]
+        stats = scan_and_buffer(
+            _bam(base, records, f"{m}.bam"), index, BamScanConfig(total_threads=1)
+        )[0]
+        assert stats.n_hits_rejected_off_index == m * m
+        assert stats.n_withheld_off_index == stats.n_read_pairs == 1
+        peak.append(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    unit = 1 if sys.platform == "darwin" else 1024  # what `ru_maxrss` counts in
+    assert (peak[1] - peak[0]) * unit < n * n, "a rejected combination takes memory"
+
+
+def test_a_rejected_combination_takes_no_memory(tmp_path):
+    """4,000 locations a mate and 16 million rejected combinations: the scan's peak grows by less than a byte for
+    each."""
+    child = multiprocessing.get_context("spawn").Process(
+        target=_scan_rejected_combinations, args=(tmp_path, 4000)
+    )
+    child.start()
+    child.join()
+    assert child.exitcode == 0
+
+
 @pytest.mark.parametrize(
     "field",
     [
@@ -300,18 +423,20 @@ def test_the_scan_checks_its_counts(index, tmp_path, monkeypatch):
 # ── the annotated BAM stamps what the scan decided ─────────────────────────────────────────────────────────────────
 
 
-def _annotated(tmp_path, index, records, **scan):
-    """Each record's ZF, ZC, ZH and ZS in a run's annotated BAM, keyed by (name, flag, reference, position)."""
-    from rigel.config import EMConfig, PipelineConfig
+def _annotated(tmp_path, index, records, write=None, scoring=None, **scan):
+    """Each record's ZF, ZC, ZH and ZS in a run's annotated BAM, keyed by (name, flag, reference, position). ``write``
+    writes the input BAM, `_bam` unless given."""
+    from rigel.config import EMConfig, FragmentScoringConfig, PipelineConfig
     from rigel.pipeline import run_pipeline
 
     out = tmp_path / "annotated.bam"
     config = PipelineConfig(
         scan=BamScanConfig(total_threads=1, **scan),
         em=EMConfig(seed=1, assignment_mode="fractional"),
+        scoring=scoring or FragmentScoringConfig(),
         annotated_bam_path=out,
     )
-    run_pipeline(_bam(tmp_path, records), index, config=config)
+    run_pipeline((write or _bam)(tmp_path, records), index, config=config)
     with pysam.AlignmentFile(str(out), "rb") as f:
         return {
             (r.query_name, r.flag, r.reference_name, r.reference_start): {
@@ -397,6 +522,106 @@ def test_an_unused_alignment_is_stamped_unused(index, tmp_path):
             assert t["ZC"] != "unused_alignment" and t["ZS"] == "unspliced", key
 
 
+def _placed_at(tags):
+    """The records with ZH 1 by read pair: ``{name: sorted (read 1, reference, position)}``."""
+    placed = {name: [] for name, *_ in tags}
+    for (name, flag, ref, pos), t in tags.items():
+        if t.get("ZH"):
+            placed[name].append((bool(flag & 0x40), ref, pos))
+    return {name: sorted(at, reverse=True) for name, at in placed.items()}
+
+
+def test_the_records_with_zh_1_hold_each_read_pair_once(index, tmp_path):
+    """A placed read pair has one read-1 and one read-2 record with ZH 1, whatever its records: two placements; an
+    alignment written beside each of two partners, both or only one of them usable (``repeat``); records in no usable
+    alignment. A withheld one has none."""
+    records = _counters_bam_records()
+    records += _pair("repeat", 6500, "50M", 6700, "50M", nh=2)
+    records += _pair("repeat", 6500, "50M", 9900, "50M", nh=2, secondary=True)
+    tags = _annotated(tmp_path, index, records)
+    placed = {"a_unique", "b_multi", "c_rejected", "d_nohit", "e_supp", "q_repeat", "repeat"}
+    mates = {name: [read1 for read1, *_ in at] for name, at in _placed_at(tags).items()}
+    assert {name for name, at in mates.items() if at == [True, False]} == placed
+    assert all(not at for name, at in mates.items() if name not in placed)
+
+
+def test_a_read_pair_that_nothing_can_have_made_has_no_placement(tmp_path):
+    """Where no base may lie past an exon, a read pair that runs 10 and 30 bases into an intron has no candidate left. The
+    scorer drops it, so the annotated BAM gives it to nothing and marks neither of its records as its placement."""
+    from rigel.config import FragmentScoringConfig
+
+    index = _index(tmp_path, [*TOY, ("gS", "tS", [(15000, 15300)])])
+    records = [r for i in range(50) for r in _pair(f"a{i:02d}", 1010 + i, "50M", 1090 + i, "50M")]
+    records += _pair("dropped", 15250, "70M", 15260, "80M")
+    tags = _annotated(tmp_path, index, records, scoring=FragmentScoringConfig(overhang_alpha=0.0))
+    dropped = [(t["ZF"], t["ZH"]) for (name, *_), t in tags.items() if name == "dropped"]
+    assert dropped == [(0, 0), (0, 0)]
+    assert len(_placed_at(tags)["a00"]) == 2
+
+
+def test_a_read_pair_outside_every_gene_is_marked_at_its_first_alignment_in_the_file(
+    index, tmp_path
+):
+    """Two alignments that nothing scores. The first is written twice, its primary records last."""
+    first, second = (6500, "50M", 6700, "50M"), (8000, "50M", 8200, "50M")
+    records = [
+        *_pair("outside", *first, nh=2, secondary=True),
+        *_pair("outside", *second, nh=2, secondary=True),
+        *_pair("outside", *first, nh=2),
+    ]
+    tags = _annotated(tmp_path, index, records, write=_bam_as_given)
+    assert _placed_at(tags) == {"outside": [(True, "chr1", 6500), (False, "chr1", 6700)]}
+
+
+#: Two alignments of one read pair that tK holds, across its intron and in its last exon.
+HELD_TWICE = [(1150, "50M900N50M", 2150, "50M"), (2200, "100M", 2300, "50M")]
+
+
+@pytest.mark.parametrize("better", [0, 1])
+@pytest.mark.parametrize("better_first", [True, False])
+def test_the_placement_marked_is_the_one_its_transcript_scores_best(
+    index, tmp_path, better, better_first
+):
+    """tK holds both alignments of a read pair, one of them with a mismatch, in a library that has none otherwise, so
+    that alignment has no likelihood: the other one is the placement, wherever the aligner wrote it. Marking every
+    alignment the transcript holds counts the read pair twice."""
+    records = [
+        r
+        for k in range(100)
+        for r in _pair(f"spliced{k:03d}", 1160, "40M900N60M", 2150 + k, "50M", xs="+")
+        + _pair(f"exonic{k:03d}", 2110 + k, "50M", 2160 + k, "50M")
+    ]
+    for at in (better, 1 - better) if better_first else (1 - better, better):
+        f_pos, f_cigar, r_pos, r_cigar = HELD_TWICE[at]
+        secondary = SECONDARY if (at == better) != better_first else 0
+        nm = int(at != better)
+        records += [
+            _record("twice", R1_FWD | secondary, f_pos, f_cigar, r_pos, nh=2, nm=nm),
+            _record("twice", R2_REV | secondary, r_pos, r_cigar, f_pos, nh=2),
+        ]
+    tags = _annotated(tmp_path, index, records)
+    f_pos, _, r_pos, _ = HELD_TWICE[better]
+    assert _placed_at(tags)["twice"] == [(True, "chr1", f_pos), (False, "chr1", r_pos)]
+
+
+def test_a_read_pair_given_to_gdna_is_marked_at_its_likeliest_alignment(index, tmp_path):
+    """gDNA tiles the reference, one read pair in four with a mismatch. A read pair with two alignments in tK's
+    intron, the first with two mismatches, is the EM's gDNA, and marked at the second."""
+    records = [
+        r
+        for k, pos in enumerate(range(100, GENOME - 200, 20))
+        for r in _pair(f"gdna{k:04d}", pos, "50M", pos + 100, "50M")
+    ]
+    for r in records[::8]:
+        r.set_tag("NM", 1)
+    records += _pair("intron", 1300, "50M", 1400, "50M", nh=2)
+    records[-2].set_tag("NM", 2)
+    records += _pair("intron", 1700, "50M", 1800, "50M", nh=2, secondary=True)
+    tags = _annotated(tmp_path, index, records)
+    assert {t["ZF"] for (name, *_), t in tags.items() if name == "intron"} == {0x05}
+    assert _placed_at(tags)["intron"] == [(True, "chr1", 1700), (False, "chr1", 1800)]
+
+
 def test_a_read_pair_the_multimap_option_drops_has_no_winning_alignment(index, tmp_path):
     """The option drops b and q, each with two usable hits; c and d, one usable hit each, are placed."""
     tags = _annotated(tmp_path, index, _counters_bam_records(), include_multimap=False)
@@ -466,7 +691,7 @@ def test_the_annotation_pass_sees_what_the_scan_saw(index, tmp_path):
 
 
 def test_an_annotation_pass_that_judges_otherwise_stops_the_run(index, tmp_path, monkeypatch):
-    """The pass re-judges every read pair; one told another fragment-length limit than the scan's judges otherwise,
+    """The pass re-judges every read pair; one given another fragment-length limit than the scan's judges otherwise,
     and the run stops, the annotated BAM deleted, rather than stamp what the scan did not decide."""
     import dataclasses
 
@@ -474,10 +699,10 @@ def test_an_annotation_pass_that_judges_otherwise_stops_the_run(index, tmp_path,
 
     real = rigel.annotate.write_annotated_bam
 
-    def told_another_limit(*args, scan, **kwargs):
+    def given_another_limit(*args, scan, **kwargs):
         return real(*args, scan=dataclasses.replace(scan, max_frag_length=100), **kwargs)
 
-    monkeypatch.setattr(rigel.annotate, "write_annotated_bam", told_another_limit)
+    monkeypatch.setattr(rigel.annotate, "write_annotated_bam", given_another_limit)
     with pytest.raises(RuntimeError, match="annotation pass"):
         _run_with_annotation(tmp_path, index, _bam(tmp_path, _counters_bam_records()))
     assert not (tmp_path / "annotated.bam").exists()
@@ -485,7 +710,7 @@ def test_an_annotation_pass_that_judges_otherwise_stops_the_run(index, tmp_path,
 
 def test_an_annotation_pass_given_other_read_pairs_stops_the_run(index, tmp_path):
     """Two read pairs alike in every count, their names swapped in the BAM the pass reads: the same outcomes, records
-    and statuses, but other read pairs, which only their names tell apart, so the run stops."""
+    and statuses, but other read pairs, which only their names distinguish, so the run stops."""
     import shutil
 
     bam = _bam_as_given(tmp_path, _two_placed_pairs("x1", "x2"), "pairs.bam")

@@ -1,4 +1,4 @@
-"""SQUAREM does not let the start choose the locus EM's answer.
+"""SQUAREM does not let the start choose the locus EM's result.
 
 SQUAREM jumps ahead along the EM's own path. A jump that clamped a shrinking component at the floor would let the
 warm start decide which of the components sharing fragments survives, since a component at the floor takes no
@@ -13,9 +13,9 @@ that transcript, and one that lowers every transcript's leans every unspliced fr
 
 The fixtures are three captured loci (every array the locus EM reads, the transcripts renumbered 0..n-1, and the two
 pseudocounts ``pipeline.em_pseudocounts`` gave them). Listed are the (locus, mode) pairs whose plain, unaccelerated EM
-reaches one answer from every leaning start, and on each a clamping jump forks the coverage seed from some leaning
+reaches one result from every leaning start, and on each a clamping jump forks the coverage seed from some leaning
 start by whole fragments, so every case can fire. VBEM at locus751 is not listed: two of its transcripts compete for
-the same fragments and whichever starts ahead keeps them, under the plain EM as well, so VBEM itself has two answers
+the same fragments and whichever starts ahead keeps them, under the plain EM as well, so VBEM itself has two results
 there and the start rightly picks one.
 """
 
@@ -49,7 +49,7 @@ PAIRS = [
     ("locus803", "vbem"),
 ]
 # A hundredfold: under a clamping jump every listed pair forks at a lean of 30 (locus303 does not at 10), and VBEM's
-# own answer at locus303 and locus803 moves, under the plain EM too, only between a lean of 1e4 and 1e5.
+# own result at locus303 and locus803 moves, under the plain EM too, only between a lean of 1e4 and 1e5.
 LEAN = 100.0
 # Fragments: orders of magnitude below the whole fragments a clamping jump forks the starts by, and above the
 # solver's own convergence residue at 10,000 iterations and δ 1e-9.
@@ -107,7 +107,7 @@ def _solve(locus: str, mode: str, lean=None):
 
 
 @pytest.mark.parametrize("locus,mode", PAIRS)
-def test_every_start_reaches_one_answer(locus, mode):
+def test_every_start_reaches_one_result(locus, mode):
     coverage, _ = _solve(locus, mode)
     for lean in _leans(locus):
         leaning, _ = _solve(locus, mode, lean)

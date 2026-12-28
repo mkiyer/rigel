@@ -190,6 +190,7 @@ def test_parallel_scoring_preserves_every_output_across_split_multimappers(annot
     chunk = _repeated_scoring_chunk(17037)
     n = len(chunk["frag_id"])
     chunk["log_weight"] = np.linspace(-1, 0, n, dtype=np.float32)
+    chunk["gdna_log_weight"] = np.linspace(0, 1, n, dtype=np.float32)
     expected = _scored(chunk, threads=1, cuts=[0, n], annotations=annotations)
     assert expected["n_em_multimapper"] == 17037
     assert expected["n_deterministic"] == 17037
@@ -228,6 +229,7 @@ def test_parallel_scoring_cuts_rows_of_many_candidates_between_fragments():
         "nm": rng.integers(0, 3, n).astype(np.uint16),
         "clip": np.zeros(n, np.uint16),
         "log_weight": np.linspace(-1, 0, n, dtype=np.float32),
+        "gdna_log_weight": np.linspace(0, 1, n, dtype=np.float32),
     }
     kw = dict(cuts=[0, n], annotations=True, n_transcripts=n_t)
     expected = _scored(chunk, threads=1, **kw)
@@ -285,7 +287,7 @@ def test_a_scorer_that_saw_no_fragment_hands_over_empty_columns():
 def test_a_row_reads_the_same_wherever_it_starts_in_a_word(mode, assignment, width):
     """A packed column keeps 64 candidates' flags to a word, so where a unit's row starts decides which words the EM's
     sort, warm start and posteriors read it from. The same units laid out in another order, behind another locus's
-    rows of odd length, must give the same answer to the last bit. The units tie in likelihood by the dozen, so the
+    rows of odd length, must give the same result to the last bit. The units tie in likelihood by the dozen, so the
     order they sort in also reads their coverage and then their count columns."""
     rng = np.random.default_rng(width)
     n = 193 if width == 2 else 96
@@ -335,7 +337,7 @@ def test_a_row_reads_the_same_wherever_it_starts_in_a_word(mode, assignment, wid
             np.testing.assert_array_equal(got, want, strict=True)
 
 
-def test_the_first_vote_reads_the_packed_coverage():
+def test_the_initial_allocation_reads_the_packed_coverage():
     """Two transcripts no likelihood separates, and one EM step from the coverage-weighted start under MAP without a
     prior: each unit is shared by its two weights alone, whatever word they lie in."""
     rng = np.random.default_rng(3)
@@ -357,9 +359,9 @@ def test_the_first_vote_reads_the_packed_coverage():
         em_config=EMConfig(mode="map", assignment_mode="fractional", n_threads=1, iterations=5),
     )
     est.run_batch_locus_em_partitioned([part], [np.array([0, 1], np.int32)], np.zeros(1))
-    votes = (weights / weights.sum(axis=1, keepdims=True, dtype=np.float64)).sum(axis=0)
-    assert votes[0] > votes[1]
-    np.testing.assert_allclose(est.em_counts.sum(axis=1), votes, rtol=1e-12)
+    allocated = (weights / weights.sum(axis=1, keepdims=True, dtype=np.float64)).sum(axis=0)
+    assert allocated[0] > allocated[1]
+    np.testing.assert_allclose(est.em_counts.sum(axis=1), allocated, rtol=1e-12)
 
 
 @pytest.mark.parametrize(
@@ -422,7 +424,11 @@ def test_streaming_scorer_emit_annotations_false_skips_annotation_arrays_and_kee
     assert len(out_with["det_fids"]) == 1
     assert len(out_with["gated_fids"]) == 2
     assert len(out_with["gated_classes"]) == 2
-    assert len(out_with["intergenic_fids"]) == 1
+    assert len(out_with["intergenic_fids"]) == len(out_with["intergenic_hits"]) == 1
+    multimapper = out_with["frag_classes"] == FRAG_MULTIMAPPER
+    n_candidates = np.diff(out_with["offsets"])[multimapper].sum()
+    # one for each candidate, one for gDNA and one for the intergenic term
+    assert len(out_with["best_hits"]) == n_candidates + 2
 
     # Annotation-only arrays are empty with exact dtypes when emit_annotations=False
     expected_empty = {
@@ -432,6 +438,8 @@ def test_streaming_scorer_emit_annotations_false_skips_annotation_arrays_and_kee
         "gated_fids": np.int64,
         "gated_classes": np.int8,
         "intergenic_fids": np.int64,
+        "intergenic_hits": np.int32,
+        "best_hits": np.int32,
     }
     for key, dtype in expected_empty.items():
         arr = out_without[key]

@@ -22,14 +22,14 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 #: ``(the script under scripts/, gates, the line the instrument prints when they all fire)``. Re-derive a count from
-#: the instrument's own output rather than adjusting it here: a self-test that quietly lost a case reads exactly like
+#: the instrument's own output rather than adjusting it here: a self-test that silently lost a case reads exactly like
 #: one that never had it.
 INSTRUMENTS = [
     ("design/calibration_vs_oracle.py", 31, "{n}/{n} self-test gates fired"),
     ("design/ruler_vs_truth.py", 50, "{n}/{n} self-test gates fired"),
     ("design/paired_score.py", 47, "{n}/{n} self-test gates fired"),
     ("design/calibration_oracle.py", 18, "self-test: {n} passed, 0 failed"),
-    ("design/rename_identity.py", 43, "{n}/{n} comparator perturbations fire"),
+    ("design/rename_identity.py", 45, "{n}/{n} comparator perturbations fire"),
     ("design/preflight.py", 17, "self-test: {n} passed, 0 failed"),
     ("sim/build_test_reference.py", 51, "self-test: {n} passed, 0 failed"),
 ]

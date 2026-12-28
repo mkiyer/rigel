@@ -38,9 +38,9 @@ levels is a floor (`TRAPS: a-single-level-panel-cannot-see-a-constant`). Report 
 pairs over a whole genome, so a tenth of a rung is an ordinary library of 35 million. On the captured 1 % rung of the
 low-gDNA panel a captured exon holds nine gDNA fragments at the median, and one at that depth. Judge a change to the
 capture reader, or to what trains the density prior, on the captured rungs thinned to a tenth as well, at the panel's
-strand specificity and at 0.9 (`TRAPS: a-deep-benchmark-hides-what-thin-data-do`). `samtools view -b --subsample 0.1
---subsample-seed 7` keeps read pairs whole. The truth is then counted from the read names that are left, not from the
-condition's tables.
+strand specificity and at 0.9 (`TRAPS: a-deep-benchmark-masks-errors-at-ordinary-depth`).
+`samtools view -b --subsample 0.1 --subsample-seed 7` keeps read pairs whole. The truth is then counted from the read
+names that are left, not from the condition's tables.
 
 **The fl-gap side panels** are never a ladder rung: the ladder equalises lengths, so it is a null for any mechanism
 that reads a gDNA-vs-RNA length difference. The two arms have opposite sign (RNA is not reliably longer than gDNA), so
@@ -58,8 +58,8 @@ EM, because a length gap hands the EM part of the answer (`TRAPS: a-length-gap-b
 
 **The low-gDNA side panel** (`scripts/sim/configs/gdna_ladder_lowg.yaml`, `suite/ladder_lowg/`) is the ladder with four
 gDNA rates between its `g00` and `g05` rungs, stranded only, everything else the ladder's own. The ladder steps from no
-gDNA to 5 %, and a capture reader can fail between them (issue #1) or inflate isoform noise across the 0.3–0.5 %
-transition band where probed exons hold a fragment or two of gDNA apiece (issue #83).
+gDNA to 5 %, and a capture reader can fail between them (issue #1) or apply capture only in part, as 0.9.0 does at
+0.1 %, where a probed exon holds a gDNA fragment or two and which one holds any decides between the isoforms (issue #83).
 
 | rung | g001 | g003 | g005 | g01 |
 |---|---|---|---|---|
@@ -82,8 +82,8 @@ in fragments beside the RNA it holds.
 | RNA fragments of 10 M | 1,000,000 | 500,000 | 100,000 | 10 |
 
 A capture reader must also be run on uncaptured libraries without gDNA, at several depths, with RNA of the other strand
-and with strands kept in part (`TRAPS: no-gdna-is-where-false-capture-lives`). The ladder's `g00` rows are the least of
-it.
+and with strands kept in part (`TRAPS: false-capture-appears-without-gdna`). The ladder's `g00` rows cover only a small
+part of this.
 
 **The test chromosome's fl arms** (`scripts/sim/configs/test_reference_fl_{rna_long,gdna_long,equal200}.yaml`, the 30
 conditions of §0a each) set gDNA / RNA to 100 ± 50 / 250 ± 150, 250 ± 150 / 100 ± 50, and 200 ± 100 for both. The
@@ -189,7 +189,7 @@ A green preflight verifies dependencies and cache identity. It does not score th
 * **Estimates.** First check order sensitivity within a single build as above. Then compare
   versions on fixed inputs using truth. Report gene and transcript error by stratum.
   Compare stopping reasons and a longer iteration budget. Compare the matched controls with and without capture.
-  Include a locus with viable transcripts that have no starting votes. In MAP with
+  Include a locus with viable transcripts that have no initial count. In MAP with
   no gDNA candidate, varying a pooled RNA prior alone must preserve the fit. Positive
   component weights must still change an ambiguous split.
 * **Large loci.** Compare a chain of ambiguous pairs with a known split to one
@@ -251,16 +251,16 @@ python scripts/design/policy_benchmark.py --panel test
 
 A failed FIELD gate at certification is reported, not fatal: the row is then COMPOSITION-certified. ⛔ **Rebuild after
 every edit to the YAML**: the FASTA, index, reads, caches and `slot_truth.npz` all describe the annotation they were
-built from, and a benchmark on stale caches answers a different question.
+built from, and a benchmark on stale caches still scores the old annotation.
 
-**How to read the benchmark — two halves, two bars.** `silent` is the measured floor. On strand-specific data a sighted
-exon's own strand solve is excellent and a message can mostly only disturb it; message passing exists for unstranded
-data, where the strand channel is dead and the local answer is a default.
+**How to read the benchmark — two halves, two bars.** `silent` is the measured floor. On strand-specific data the solve
+of an exon from its own strands is excellent where these are informative, and a message can mostly only disturb it;
+message passing exists for unstranded data, where the strand channel is dead and the local solution is a default.
 
 | rows | the bar |
 |---|---|
 | unstranded (`ss 0.50`) | the policy must win — this is what the message layer is for |
-| stranded (`ss 0.99`) | the policy must do as little harm as possible — near 1.00× of silence is a pass |
+| stranded (`ss 0.99`) | the policy must do as little harm as possible — near 1.00× of `silent` is a pass |
 
 `ss 0.70` rows count against neither bar. Never pool the halves, nor conditions within them; confirm on the ladder,
 since a toy and the panel have inverted a ranking before (`TRAPS: panel-before-src`).
@@ -273,8 +273,8 @@ since a toy and the panel have inverted a ranking before (`TRAPS: panel-before-s
 
 | block | what it stresses | gene types |
 |---|---|---|
-| anchored twin | the message layer's five controls on one shape (exon 1 kb · intron 7 kb · exon 1 kb · intron 7 kb · exon 1 kb), each varying one bit — probed, nascent, silent — × five abundance blocks | `clean` `nasc` `cap` `capnasc` `silent` |
-| mono | single-exon: no junction, the gene edge the only message source | `mono` `capmono` + two silent controls |
+| anchored twin | the message layer's five controls on one shape (exon 1 kb · intron 7 kb · exon 1 kb · intron 7 kb · exon 1 kb), each varying one bit — probed, nascent, unexpressed — × five abundance blocks | `clean` `nasc` `cap` `capnasc` `silent` |
+| mono | single-exon: no junction, the gene edge the only message source | `mono` `capmono` + two unexpressed controls |
 | isoform | a host and a second isoform, replicated across A ≫ B, A ≪ B, A ≈ B | `altstart` `altss` |
 | walled | exon pieces with no licensed face | `chain` `tssalt` `tandem` `altlast` |
 | terminus-cluster | ten transcript ends 126–147 bp into a shared last exon (after MIR99AHG) | `cluster` `capcluster` |
@@ -324,10 +324,10 @@ python scripts/design/ruler_vs_truth.py --panel test --condition C --module prot
 ```
 
 `shipped` is the length in `src/`; `oracle_gdna` feeds the same code the certified true gDNA per object, so the gap is
-calibration's and the rest the length rule's or the geometry's. `--module` runs prototype rulers beside the shipped
-one on the same calibration, and `--set` prices a config value on every arm. Read the classes apart: the probed class
-is where the formula is exact when its witness is, the unprobed where the bulk bites, the partial where the junction
-price lives. `--scale` is the one-scale read-out of `SUCCESS.md`.
+calibration's and the rest the length rule's or the geometry's. `--module` runs prototype rulers beside the shipped one
+on the same calibration, and `--set` prices a config value on every arm. Read the classes apart: for the probed class
+the formula is exact when its gDNA evidence is, in the unprobed class the bulk matters, and the partial classes carry
+the junction price. `--scale` is the one-scale read-out of `SUCCESS.md`.
 
 **The gDNA-depth ladder**: `test_reference_depth_d10.yaml` (117 k fragments) and `test_reference_depth_d100.yaml`
 (11.7 k), each at `g00 g001 g01 g05 g25 g50`, and `test_reference_depth_full_lowg.yaml` (1.17 M at `g001 g01`),
@@ -381,14 +381,14 @@ and the parameters, after the BAM was checked to hold every template drawn. `pan
 scores the base arm against the same truth, adding what the aligner left unplaced by true origin (`unaligned_*`) and
 the gDNA fraction's truth over what it placed (`gdna_frac_true_aligned`).
 
-A scan change is decided here, pinned, fractional and per stratum, because these settings report the ambiguity the
-simulator's own alignments hide; the simulator's alignments stay the regression check, which a scan change that should
-not touch them leaves identical. The rung holds one realisation per condition.
+A scan change is decided here, pinned, fractional and per stratum, because these settings report the ambiguity that the
+simulator's own alignments do not show; the simulator's alignments stay the regression check, which a scan change that
+should not touch them leaves identical. The rung holds one realisation per condition.
 
 Read gene error here with and without the 137 annotated genes on chr21's short arm. Of the read pairs STAR places there
 64 % fit more than one place, against 6 % elsewhere, so which copy a pair came from is a guess. On the stranded captured
-library these genes hold 29,946 of the 83,256 fragments of gene error at 5 % gDNA, and 16,249 of 67,750 at 50 %. On the
-simulator's own alignments they hold 417 and 715.
+library these genes held 29,946 of the 83,256 fragments of gene error at 5 % gDNA, and 16,249 of 67,750 at 50 %, on the
+build of 2026-12-24. On the simulator's own alignments they held 417 and 715.
 
 ## 1. The simulated backbone
 
@@ -503,10 +503,10 @@ python -m pytest tests/ --seed-shift 1         # every simulated draw of the sui
 ```
 
 A test on a simulated draw holds what the method promises, not what one draw happened to show. `--seed-shift N` gives
-every seeded generator of the suite another draw, so run a new or changed test under several shifts before trusting it. A
-few tests still fail on one draw in twenty or so, where the bound is a statistical one. Tests that compare with one draw's
-stored output (`tests/golden/`, the frozen tilt profiles, the simulator's frozen sample) fail under any shift, and say
-nothing by it.
+every seeded generator of the suite another draw, so run a new or changed test under several shifts before trusting it.
+A few tests still fail on one draw in twenty or so, where the bound is a statistical one. Tests that compare with one
+draw's stored output (`tests/golden/`, the frozen tilt profiles, the simulator's frozen sample) fail under any shift,
+and those failures carry no information.
 
 The goldens use fractional assignment, one EM thread and a pinned seed
 (`tests/test_golden_output.py`). Regenerate twice and diff after intentional numerical changes.
@@ -563,4 +563,4 @@ the zero control and the two capture-ON strata:
     python scripts/design/rename_identity.py --check --suite $S/ladder --index $S/rigel_index \
       --condition gdna_g05_ss_0.99_nascent_mid_capture_off --reference $P/identity_head_g05off.json
     python scripts/design/rename_identity.py --check --index $RIGEL_RUNS/refs/rigel_index \
-      --bam <a real library's BAM> --reference $P/identity_head_real.json
+      --bam <the VCaP mixture's STAR alignments, collated> --reference $P/identity_head_vcap.json

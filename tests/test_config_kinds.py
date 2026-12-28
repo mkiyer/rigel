@@ -24,7 +24,7 @@ def _from_yaml(tmp_path, body: str):
         ("calib_refit_iters: 1.5\n", TypeError),
         ("intron_overhang_tolerance: 2.5\n", TypeError),
         ('scan_buffer_size: "2"\n', TypeError),
-        # 0 means no spilling: a size that rounds to it would switch spilling off unasked
+        # 0 means no spilling: a size that rounds to it would switch spilling off unrequested
         ("scan_buffer_size: 1.0e-12\n", ValueError),
         ("scan_buffer_size: -1\n", ValueError),
     ],

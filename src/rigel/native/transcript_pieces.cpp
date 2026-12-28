@@ -24,7 +24,7 @@ namespace {
 using Index = rigel::Array1<int64_t>;
 using Runs = nb::ndarray<const int64_t, nb::shape<-1, 3>, nb::c_contig>;
 
-// Transcripts a thread takes at a time: a unit of work, read by no answer. A few tenths of a millisecond.
+// Transcripts a thread takes at a time: a unit of work, on which no result depends. A few tenths of a millisecond.
 constexpr int64_t TRANSCRIPTS_PER_TASK = 256;
 
 // The exons of the transcripts, the regions each covers and the masked runs of the genome.

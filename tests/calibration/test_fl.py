@@ -1,20 +1,17 @@
-"""gDNA / RNA fragment-length laws: the pools, RNA's own-count law, gDNA's smooth-EB build and two-pool contrast, and
-each law's sampling variance.
+"""gDNA / RNA fragment-length laws: the pools, the one rule that reads a law from its own pool's counts, and each law's
+sampling variance.
 
-The pools are defined by structure and none is pure: only the RNA pool is certified, since gDNA cannot splice, while RNA
-inside introns and unannotated transcription reach the gDNA pools too. The partition tests hold the pool accessors
-exhaustive and disjoint. RNA's law is its own counts', read at their junction-crossing chance: a small pool is not
-pulled toward the majority's law, a length the pool could reach and did not is evidence, an unreachable one is not, and
-an empty pool is the global anchor exactly. gDNA's build shrinks a sparse pool smoothly toward the global anchor with no
-threshold, and the accessor tests cover the raw empirical views the QC report reads. ``gdna_pmf`` is the uniform-frame
-law the chemistry makes and the opportunity and prior mathematics assume: the contrast's alone. Each component pmf
-carries its per-length sampling variance (RNA's from its posterior, gDNA's its raw law's plug-in at its empirical-Bayes
-weight squared), which the EM's two length tables read to tell a difference from noise.
+RNA's pool is the fragments spliced across an annotated junction, gDNA's those that lie wholly between genes, on the
+strand of each region that holds fewer of them. The pool tests hold that each law reads its own pool and no other. A law
+is its own counts', read at the chance its pool holds a length: a small pool is not pulled toward the majority's law, a
+length the pool could reach and did not is evidence, an unreachable one is not, and an empty pool is the global anchor
+exactly. gDNA lies between genes on both strands, captured or not, and the RNA of a gene on one: gDNA's law must not depend
+on how unevenly gDNA lies there, on a gene that the annotation lacks, nor on what the introns hold. The accessor
+tests cover the raw empirical views the QC report reads. Each law carries its per-length posterior variance, which the
+EM's two length tables read to distinguish a difference from noise.
 """
 
 from __future__ import annotations
-
-from functools import partial
 
 from types import SimpleNamespace
 
@@ -53,6 +50,19 @@ def _pools(n_bins: int = 5) -> np.ndarray:
     return pools
 
 
+def _payload(pools: np.ndarray, deposited=None, between_genes=None) -> SimpleNamespace:
+    """A payload's length banks. ``between_genes``: the intergenic pool's two rows, the strand that holds fewer first;
+    by default both strands hold as many, so that all of it is in the first."""
+    if between_genes is None:
+        between_genes = np.stack([pools[POOL_DNA_INTERGENIC], 0 * pools[POOL_DNA_INTERGENIC]])
+    return SimpleNamespace(
+        pool_lengths=pools,
+        intergenic_lengths=between_genes,
+        deposited_lengths=pools.sum(0) if deposited is None else deposited,
+        max_length=pools.shape[1] - 1,
+    )
+
+
 def test_the_pool_indices_are_the_specifications_fragment_pool():
     """The reference enum, the C++ enum and these constants are one axis. A disagreement would re-label every pool (the
     gDNA model fitted from the RNA pool) with nothing looking wrong, so this checks against the executable specification
@@ -68,57 +78,64 @@ def test_the_pool_indices_are_the_specifications_fragment_pool():
     assert POOL_RNA_SPLICED == FragmentPool.RNA_SPLICED
 
 
-def test_gdna_fl_mass_is_all_four_gdna_pools():
-    """All four, because the contained pair alone measures the short half of one population. Under hybrid capture the
-    surviving off-target gDNA sits beside a probe, and a fragment beside a probe reaches the exon boundary, so it
-    becomes crossing rather than contained; the contained pair alone reads short under capture, while all four, each
-    divided by its own opportunity, stay close to truth in both regimes. The histogram means something only with the
-    matching divisor: the four pools tilt in opposite directions, so the raw sum is biased long, and nothing consumes it
-    alone.
-    """
-    g = gdna_fl_mass(SimpleNamespace(pool_lengths=_pools()))
-    np.testing.assert_allclose(g, [0.0, 0.0, 701.0, 903.0, 0.0])
-
-
-def test_gdna_fl_mass_excludes_the_rna_pool():
-    """The gDNA length model must never see a certified-RNA fragment."""
-    pools = np.zeros((N_FRAGMENT_POOLS, 5), dtype=np.int64)
-    pools[POOL_RNA_SPLICED, 1] = 12345
-    assert float(gdna_fl_mass(SimpleNamespace(pool_lengths=pools)).sum()) == 0.0
-
-
-def test_rna_fl_mass_is_the_annotated_sj_pool_alone():
+def test_each_law_reads_its_own_pool_and_no_other():
     """gDNA cannot be spliced, so a fragment on an annotated sj certifies RNA, and only that pool does. The accumulator
     admits a splice whether sequenced or implied by the one hypothesis that survived arbitration: pool membership is by
-    determinacy, not provenance."""
-    r = rna_fl_mass(SimpleNamespace(pool_lengths=_pools()))
-    np.testing.assert_allclose(r, [0.0, 0.0, 0.0, 0.0, 11.0])
-
-
-def test_the_two_component_accessors_partition_every_pool():
-    """``gdna_fl_mass`` and ``rna_fl_mass`` are the two component accessors and must be exhaustive and disjoint: a pool
-    no accessor returns is discarded evidence, and one two return is double-counted; neither shows in a single-accessor
-    test.
-    """
-    payload = SimpleNamespace(pool_lengths=_pools())
-    total = float(gdna_fl_mass(payload).sum()) + float(rna_fl_mass(payload).sum())
-    assert total == float(_pools().sum()), "the two component accessors must be exhaustive"
-
+    determinacy, not provenance. gDNA's pool is the fragments between genes on the strand that holds fewer: the other
+    strand holds the RNA of genes that the annotation lacks. The introns and the fragments across a boundary hold RNA in
+    amounts no length law may be corrected for. None of these enters."""
+    payload = _payload(_pools())
+    np.testing.assert_allclose(gdna_fl_mass(payload), [0.0, 0.0, 1.0, 0.0, 0.0])
+    np.testing.assert_allclose(rna_fl_mass(payload), [0.0, 0.0, 0.0, 0.0, 11.0])
     for pool in range(N_FRAGMENT_POOLS):
         one = np.zeros((N_FRAGMENT_POOLS, 5), dtype=np.int64)
         one[pool, 1] = 5
-        p = SimpleNamespace(pool_lengths=one)
+        p = _payload(one)
         reached = [float(gdna_fl_mass(p).sum()), float(rna_fl_mass(p).sum())]
-        assert sorted(reached) == [0.0, 5.0], (
-            f"pool {pool} reaches {reached}, expected exactly one component"
-        )
+        want = {POOL_DNA_INTERGENIC: [5.0, 0.0], POOL_RNA_SPLICED: [0.0, 5.0]}
+        assert reached == want.get(pool, [0.0, 0.0]), f"pool {pool} reaches {reached}"
+    fewer_and_more = np.array([[0, 2, 0, 0, 0], [0, 0, 0, 9, 0]])
+    np.testing.assert_allclose(
+        gdna_fl_mass(_payload(_pools(), between_genes=fewer_and_more)), [0.0, 2.0, 0.0, 0.0, 0.0]
+    )
+
+
+def test_no_other_pool_stands_in_for_an_empty_one():
+    """No fragment lies between genes, and the introns are full of them: gDNA's law is measured by none."""
+    from rigel.calibration.fl import build_fl_models
+
+    pools = np.zeros((N_FRAGMENT_POOLS, 501))
+    pools[POOL_DNA_INTRONIC], pools[POOL_DNA_INTERGENIC_EXON] = (
+        _spike(300, 5e5, 501),
+        _spike(150, 5e5, 501),
+    )
+    pools[POOL_RNA_SPLICED] = _spike(200, 1e6, 501)
+    m = build_fl_models(_payload(pools), sj_opportunity=np.ones(501), gdna_opportunity=np.ones(501))
+    assert m.n_gdna == 0.0 and m.n_rna == 1e6
+    np.testing.assert_array_equal(m.gdna_pmf, m.global_pmf)
+
+
+def test_fragments_at_lengths_the_pool_cannot_hold_measure_nothing():
+    """All 50 lie at a length whose chance is 0, as where a pair spans unknown bases. The law is the anchor, and it must
+    not pass for a measured one: the length decision would then take the all-fragment law for gDNA's."""
+    chance = np.ones(501)
+    chance[300:] = 0.0
+    m = fl_models_from_histograms(
+        global_counts=_spike(100, 1e6, 501) + _spike(300, 1e5, 501),
+        rna_counts=_spike(100, 1e6, 501),
+        gdna_counts=_spike(300, 50.0, 501),
+        gdna_selection=chance,
+        max_size=500,
+    )
+    assert m.n_gdna == 0.0 and m.n_rna == 1e6
+    np.testing.assert_array_equal(m.gdna_pmf, m.global_pmf)
 
 
 def test_build_fl_large_pool_is_empirical():
-    glob = _spike(100, 1.0e6)
     gdna = _spike(300, 1.0e7)  # huge gDNA pool, dominated by its own evidence
+    glob = _spike(100, 1.0e8) + gdna  # most fragments have another length
     fl = fl_models_from_histograms(
-        global_counts=glob, rna_counts=glob, gdna_counts=gdna, max_size=1000
+        global_counts=glob, rna_counts=_spike(100, 1.0e6), gdna_counts=gdna, max_size=1000
     )
     assert int(np.argmax(fl.gdna_pmf)) == 300
     np.testing.assert_allclose(fl.gdna_pmf.sum(), 1.0)
@@ -137,16 +154,18 @@ def test_build_fl_empty_pool_collapses_to_global():
     assert fl.n_gdna == 0.0
 
 
-def test_build_fl_small_pool_shrinks_toward_global_no_cliff():
-    glob = _spike(100, 1.0e6)  # global mode at 100
-    gdna = _spike(300, 1.0)  # a single gDNA fragment at 300
-    fl = fl_models_from_histograms(
-        global_counts=glob, rna_counts=glob, gdna_counts=gdna, max_size=1000
+def test_one_fragment_moves_the_law_and_does_not_make_it():
+    """No threshold on a pool's size: a single gDNA fragment at 300 draws the law towards its length, and the anchor's
+    other length keeps most of it."""
+    glob = _spike(100, 1.0e6) + _spike(300, 1.0e6)
+    before = fl_models_from_histograms(
+        global_counts=glob, rna_counts=glob, gdna_counts=np.zeros(1001), max_size=1000
     )
-    # Smooth shrinkage (no threshold): with pool_total=1 ≪ the prior's effective size the global
-    # anchor (bin 100) dominates the lone gDNA fragment (bin 300).
-    assert fl.gdna_pmf[100] > fl.gdna_pmf[300]
-    assert fl.gdna_pmf[300] > 0.0  # but the empirical fragment still nudges its bin
+    after = fl_models_from_histograms(
+        global_counts=glob, rna_counts=glob, gdna_counts=_spike(300, 1.0), max_size=1000
+    )
+    assert before.gdna_pmf[300] == pytest.approx(0.5)
+    assert 0.5 < after.gdna_pmf[300] < 1.0 and after.gdna_pmf[100] > 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -165,7 +184,7 @@ def test_build_fl_stores_raw_aligned_counts():
     assert fl.global_counts.shape == (1001,)
     assert int(np.argmax(fl.rna_counts)) == 200
     assert int(np.argmax(fl.gdna_counts)) == 300
-    # Raw counts are the empirical evidence, not the EB-smoothed pmf.
+    # Raw counts are the empirical evidence, not the smoothed pmf.
     assert fl.rna_counts[200] == 300.0
     assert fl.gdna_counts[300] == 40.0
     assert float(fl.global_counts.sum()) == 500.0
@@ -177,8 +196,10 @@ def test_build_fl_counts_overflow_folds_into_last_bin():
     """Counts beyond max_size fold into the overflow bin when aligned."""
     over = np.zeros(1201, dtype=np.float64)
     over[1150] = 7.0  # beyond max_size=1000
+    everything = over.copy()
+    everything[100] = 10.0
     fl = fl_models_from_histograms(
-        global_counts=_spike(100, 10.0),
+        global_counts=everything,
         rna_counts=_spike(100, 10.0),
         gdna_counts=over,
         max_size=1000,
@@ -213,106 +234,65 @@ def test_accessors_return_empirical_models():
     assert length_summary(gdna_m)["mode"] == 325
 
 
-# ── the two estimands of the gDNA length law, and the routing guarantee between them ─────────
+# ── the variance: never None, because the length decision reads it unconditionally ────────────────
 
 
-def _models(**kw):
-    rng = np.random.default_rng(5)
-    g = rng.random(101)
-    r = rng.random(101)
-    return fl_models_from_histograms(
-        global_counts=g + r, rna_counts=r, gdna_counts=g, max_size=100, **kw
-    )
-
-
-def _eb_weight(m) -> float:
-    """The empirical-Bayes weight the build gave gDNA's own law, read off what the build did to its pmf, not restated:
-    the shrinkage is ``gdna_pmf = w·law + (1 − w)·anchor`` at every length, asserted here, so ``w`` is one number the
-    variance must carry too."""
-    law = m.gdna_counts / m.gdna_counts.sum()
-    gap = law - m.global_pmf
-    at = int(np.argmax(np.abs(gap)))
-    w = float((m.gdna_pmf[at] - m.global_pmf[at]) / gap[at])
-    np.testing.assert_allclose(
-        m.gdna_pmf, w * law + (1.0 - w) * m.global_pmf, rtol=1e-9, atol=1e-15
-    )
-    assert 0.0 < w < 1.0, w
-    return w
-
-
-# ── the field exists and is never None: the scorer must be able to read it unconditionally ───────
-
-
-def test_gdnas_pmf_carries_its_raw_laws_variance_at_its_eb_weight_squared():
-    """``Var(pmf_l) = (n / (n + prior_ess))² · law_l² / count_l``: a length's relative variance is one over its
-    count, and the EB step shrinks the variance with the law."""
-    m = _models()
-    law = m.gdna_counts / m.gdna_counts.sum()
-    weight = _eb_weight(m)
-    np.testing.assert_allclose(
-        m.gdna_pmf_var, weight * weight * law * law / m.gdna_counts, rtol=1e-12
-    )
-
-
-def test_a_gdna_length_with_no_count_carries_no_variance():
-    counts = np.zeros(101)
-    counts[[20, 40, 60]] = (5.0, 50.0, 500.0)
-    m = fl_models_from_histograms(
-        global_counts=counts + 1.0, rna_counts=counts, gdna_counts=counts, max_size=100
-    )
-    assert np.count_nonzero(m.gdna_pmf_var) == 3
-    np.testing.assert_array_equal(m.gdna_pmf_var == 0.0, counts == 0.0)
-
-
-def test_more_evidence_carries_proportionally_less_variance():
-    """gDNA's raw law's variance is one over its counts, so ten times the counts is a tenth of it, read through each
-    model's own EB weight."""
-    from rigel.config import CONSTANTS
-
+def test_more_evidence_carries_less_variance():
+    """Each law's variance is its posterior's: ten times the counts, less variance at every length the law holds."""
     rng = np.random.default_rng(3)
     counts = rng.random(101) * 100.0
-    one = fl_models_from_histograms(
-        global_counts=counts, rna_counts=counts, gdna_counts=counts, max_size=100
+    one, ten = (
+        fl_models_from_histograms(
+            global_counts=counts, rna_counts=k * counts, gdna_counts=k * counts, max_size=100
+        )
+        for k in (1.0, 10.0)
     )
-    ten = fl_models_from_histograms(
-        global_counts=counts, rna_counts=10.0 * counts, gdna_counts=10.0 * counts, max_size=100
+    for few, many, law in (
+        (one.rna_pmf_var, ten.rna_pmf_var, one.rna_pmf),
+        (one.gdna_pmf_var, ten.gdna_pmf_var, one.gdna_pmf),
+    ):
+        on = law > 1e-4
+        assert np.all(many[on] < few[on])
+
+
+def test_a_pool_without_a_fragment_carries_no_variance():
+    """Its law is the anchor, a fallback that no count measured: the length decision must see that it is none."""
+    glob = _spike(100, 1.0e3) + _spike(200, 1.0e3)
+    fl = fl_models_from_histograms(
+        global_counts=glob, rna_counts=glob, gdna_counts=np.zeros(1001), max_size=1000
     )
-
-    def raw_var(m):
-        # gDNA's law is its anchor's here, so no shrinkage shows: the weight is read from the code's own constant
-        weight = m.n_gdna / (m.n_gdna + CONSTANTS.fragment_length.pool_prior_ess)
-        return m.gdna_pmf_var / (weight * weight)
-
-    np.testing.assert_allclose(raw_var(ten), raw_var(one) / 10.0, rtol=1e-12)
-    # RNA's is its posterior's: more evidence, less variance at every length its law holds
-    on = one.rna_pmf > 1e-4
-    assert np.all(ten.rna_pmf_var[on] < one.rna_pmf_var[on])
+    assert fl.n_gdna == 0.0
+    np.testing.assert_array_equal(fl.gdna_pmf, fl.global_pmf)
+    assert not np.any(fl.gdna_pmf_var)
 
 
-def test_the_contrasts_own_variance_is_carried_at_its_eb_weight():
-    rng = np.random.default_rng(4)
-    supplied = rng.random(101) * 1e-6
-    m = _models(gdna_var=supplied)
-    weight = _eb_weight(m)
-    np.testing.assert_allclose(m.gdna_pmf_var, weight * weight * supplied, rtol=1e-12)
-
-
-def test_de_tilting_adds_no_evidence_to_the_rna_law():
-    """The builder reads the spliced pool's RAW counts at their sj opportunity: de-tilting rescales a length and adds
-    no evidence, so the law and its variance are the own-count law of the raw counts, never of the de-tilted ones."""
-    from rigel.calibration.fl import own_count_law
+def test_de_tilting_adds_no_evidence_to_a_law():
+    """The builder reads each pool's RAW counts at its opportunity: de-tilting rescales a length and adds no evidence, so
+    a law and its variance are the own-count law of the raw counts, never of the de-tilted ones."""
+    from rigel.calibration.fl import build_fl_models, own_count_law
 
     rng = np.random.default_rng(8)
     pools = np.zeros((N_FRAGMENT_POOLS, 101))
     pools[POOL_RNA_SPLICED] = np.round(rng.random(101) * 200.0)
     pools[POOL_DNA_INTERGENIC] = np.round(rng.random(101) * 50.0)
-    pools[POOL_RNA_SPLICED, :5] = 0.0
-    payload = SimpleNamespace(pool_lengths=pools, deposited_lengths=pools.sum(0), max_length=100)
-    pi = np.linspace(0.0, 1.0, 101)
-    m = _rna_law_models(payload, pi)
-    law, var, _ = own_count_law(pools[POOL_RNA_SPLICED], pi, m.global_pmf)
-    np.testing.assert_array_equal(m.rna_pmf, law)
-    np.testing.assert_array_equal(m.rna_pmf_var, var)
+    pools[POOL_RNA_SPLICED, :5] = pools[POOL_DNA_INTERGENIC, 96:] = 0.0
+    payload = _payload(pools)
+    rises, falls = np.linspace(0.0, 1.0, 101), np.clip(np.linspace(1.0, -0.05, 101), 0.0, None)
+    m = build_fl_models(payload, sj_opportunity=rises, gdna_opportunity=falls)
+    for pmf, var, pool, chance in (
+        (m.rna_pmf, m.rna_pmf_var, POOL_RNA_SPLICED, rises),
+        (m.gdna_pmf, m.gdna_pmf_var, POOL_DNA_INTERGENIC, falls),
+    ):
+        law, want, _ = own_count_law(pools[pool], chance, m.global_pmf)
+        np.testing.assert_array_equal(pmf, law)
+        np.testing.assert_array_equal(var, want)
+    # the report shows them de-tilted, at the same total
+    for shown, pool, chance in (
+        (m.rna_counts, POOL_RNA_SPLICED, rises),
+        (m.gdna_counts, POOL_DNA_INTERGENIC, falls),
+    ):
+        want = np.divide(pools[pool], chance, out=np.zeros(101), where=chance > 0.0)
+        np.testing.assert_allclose(shown, want * pools[pool].sum() / want.sum())
 
 
 def _rna_law_models(payload, pi):
@@ -350,10 +330,7 @@ def _rna_payload(n_rna: int, seed: int = 20261026, *, anchor_from: int = 50):
     if n_rna:
         pools[POOL_RNA_SPLICED] = rng.multinomial(n_rna, (truth * pi) / (truth * pi).sum())
     pools[POOL_DNA_INTERGENIC] = np.round(anchor * 1e6)
-    payload = SimpleNamespace(
-        pool_lengths=pools, deposited_lengths=np.round(anchor * 5e6), max_length=500
-    )
-    return payload, pi, truth
+    return _payload(pools, np.round(anchor * 5e6)), pi, truth
 
 
 def _h2(a: np.ndarray, b: np.ndarray) -> float:
@@ -383,7 +360,7 @@ def test_a_deep_rna_pool_is_its_own_law():
 
 def test_a_length_the_pool_could_reach_and_did_not_is_evidence():
     """Past RNA's support the pool reached every length (its crossing chance is high there) and drew nothing, so the law
-    is low there. The all-fragment law's long tail is gDNA's and says nothing about RNA."""
+    is low there. The all-fragment law's long tail is gDNA's and carries no information on RNA."""
     payload, pi, truth = _rna_payload(2_000)
     m = _rna_law_models(payload, pi)
     assert m.rna_pmf[300:].sum() < 10.0 * truth[300:].sum() + 1e-3
@@ -394,9 +371,9 @@ def test_where_the_pool_cannot_reach_the_law_keeps_the_anchors_shape():
     all-fragment law's shape, held at one ratio."""
     payload, pi, _ = _rna_payload(2_000, anchor_from=10)
     m = _rna_law_models(payload, pi)
-    dark = (pi == 0.0) & (m.global_pmf > 0.0)
-    assert dark.sum() >= 10
-    ratio = m.rna_pmf[dark] / m.global_pmf[dark]
+    unreachable = (pi == 0.0) & (m.global_pmf > 0.0)
+    assert unreachable.sum() >= 10
+    ratio = m.rna_pmf[unreachable] / m.global_pmf[unreachable]
     np.testing.assert_allclose(ratio, ratio[0], rtol=1e-9)
 
 
@@ -536,418 +513,134 @@ def test_a_pool_count_the_anchor_does_not_hold_is_refused():
         own_count_law(_spike(200, 5.0), None, anchor)
 
 
-def test_the_contrasts_variance_falls_as_its_evidence_grows():
-    """The two-pool contrast's per-length variance runs through its own coefficients: ten times the contained
-    counts, at the same purities and the same shapes, is a tenth of the variance."""
-    import dataclasses
+# ── gDNA's law: its own, however unevenly it lies between genes, and whatever RNA lies there ───────
 
-    from _fl_fixture import build_fixture
 
-    from rigel.calibration.fl import deconvolved_gdna_counts
+def _captured_library(n_intergenic: int = 450_000, n_intronic: int = 1_600_000, rna: float = 0.08):
+    """The pools of a captured library that holds as much gDNA as RNA, as public mixtures of captured DNA and captured RNA
+    show them: gDNA N(222, 60), RNA N(177, 65), and the introns part RNA. How the fragments lie over the regions, a
+    quarter of them at the background and the rest beside probes, is no part of the payload that the laws read."""
+    rng = np.random.default_rng(20261227)
+    gdna, spliced = _gauss(222.0, 60.0), _gauss(177.0, 65.0)
+    pools = np.zeros((N_FRAGMENT_POOLS, 501))
+    pools[POOL_DNA_INTERGENIC] = rng.multinomial(n_intergenic, gdna)
+    pools[POOL_DNA_INTRONIC] = rng.multinomial(n_intronic, (1.0 - rna) * gdna + rna * spliced)
+    pools[POOL_RNA_SPLICED] = rng.multinomial(2_800_000, spliced)
+    deposited = pools.sum(0) + rng.multinomial(6_000_000, 0.5 * gdna + 0.5 * spliced)
+    return _payload(pools, deposited), gdna, spliced
 
-    payload, opp, regions = build_fixture()
-    counts, var = deconvolved_gdna_counts(payload, opp, regions)
-    assert counts is not None
-    assert np.all(np.isfinite(var)) and np.all(var >= 0.0) and var.sum() > 0.0
-    scaled = dataclasses.replace(
-        payload,
-        pool_lengths=np.asarray(payload.pool_lengths, dtype=np.float64) * 10.0,
-        region_contained_count=np.asarray(payload.region_contained_count, dtype=np.float64) * 10.0,
+
+def test_capture_between_genes_does_not_bend_gdnas_law():
+    """gDNA's law is that of the fragments between genes, whatever share of them capture put there.
+
+    An earlier rule took whatever lay between genes beyond an even background for RNA, and removed it by contrast with the
+    introns. In a captured library that was gDNA that probes had captured, three quarters of the pool. The contrast then
+    overshot: it read the law 17 bases too long and without its shortest tenth, so short gDNA fragments looked like RNA,
+    and it multiplied the counts' noise. The EM took a tenth of a library's gDNA for RNA."""
+    from rigel.calibration.fl import build_fl_models
+
+    payload, gdna, _spliced = _captured_library()
+    flat = np.ones(501)
+    m = build_fl_models(payload, sj_opportunity=flat, gdna_opportunity=flat)
+    assert float(_L @ m.gdna_pmf) == pytest.approx(float(_L @ gdna), abs=1.0)
+    # its short side above all: the 5 % quantile, and the share of the fragments below 170 bases
+    assert np.interp(0.05, np.cumsum(m.gdna_pmf), _L) == pytest.approx(
+        np.interp(0.05, np.cumsum(gdna), _L), abs=2.0
     )
-    counts10, var10 = deconvolved_gdna_counts(scaled, opp, regions)
-    assert counts10 is not None
-    np.testing.assert_allclose(
-        counts10 / counts10.sum(), counts / counts.sum(), rtol=1e-9, atol=1e-15
+    assert m.gdna_pmf[:170].sum() == pytest.approx(gdna[:170].sum(), rel=0.03)
+
+
+def test_what_the_introns_hold_does_not_move_gdnas_law():
+    from rigel.calibration.fl import build_fl_models
+
+    flat = np.ones(501)
+    payload, _gdna, spliced = _captured_library()
+    other = _payload(payload.pool_lengths.copy(), payload.deposited_lengths)
+    other.pool_lengths[POOL_DNA_INTRONIC] = np.round(spliced * 1.6e6)
+    a, b = (
+        build_fl_models(p, sj_opportunity=flat, gdna_opportunity=flat).gdna_pmf
+        for p in (payload, other)
     )
-    np.testing.assert_allclose(var10, var / 10.0, rtol=1e-9, atol=1e-30)
+    np.testing.assert_array_equal(a, b)
 
 
-def _clipping_contrast_payload(scale: float = 1.0):
-    """The fixture with RNA in both contained pools at different shares and with different laws, so the two-pool
-    inversion's premise (one contaminant shape) fails and it runs negative, and clips, at the intron's RNA lengths:
-    intergenic region 0 carries RNA, region 4 is the clean object the one-sided rate reads, and the intron carries more
-    and longer RNA."""
-    import dataclasses
+def test_the_rna_of_a_gene_that_the_annotation_lacks_does_not_reach_gdnas_law():
+    """300 regions between genes hold gDNA on both strands, and every third a gene of its own, ten times as dense and on
+    either strand. The fragments are counted by the specification. gDNA's law is gDNA's, where the pool as a whole is
+    mostly RNA's."""
+    from native._accumulator_reference import Accumulator, Partition, Strand
 
-    from _fl_fixture import MAX_SIZE, RHO, build_fixture
+    from rigel.calibration.fl import build_fl_models
 
-    payload, opp, regions = build_fixture()
-    L = np.arange(MAX_SIZE + 1, dtype=np.float64)
-    g_law = np.exp(-0.5 * ((L - 45.0) / 10.0) ** 2)
-    r_ig = np.exp(-0.5 * ((L - 55.0) / 10.0) ** 2)
-    r_in = np.exp(-0.5 * ((L - 80.0) / 10.0) ** 2)
-    g_law[0] = r_ig[0] = r_in[0] = 0.0
-    g_law, r_ig, r_in = g_law / g_law.sum(), r_ig / r_ig.sum(), r_in / r_in.sum()
-    counts = np.array(payload.region_contained_count, dtype=np.float64, copy=True) * 400.0
-    gdna_ig = float(counts[0].sum() + counts[4].sum())
-    gdna_in = float(counts[2].sum())
-    rna_ig, rna_in = 0.25 * gdna_ig, 1.0 * gdna_in
-    counts[0] += rna_ig / 2.0
-    counts[2] += rna_in / 2.0
-    pools = np.array(payload.pool_lengths, dtype=np.float64, copy=True)
-    pools[0] = g_law * gdna_ig + r_ig * rna_ig
-    pools[1] = g_law * gdna_in + r_in * rna_in
-    expected = dataclasses.replace(
-        payload, pool_lengths=pools * scale, region_contained_count=counts * scale
-    )
-    return expected, opp, regions, RHO
+    rng = np.random.default_rng(5)
+    gdna, rna = _gauss(260.0, 30.0), _gauss(120.0, 20.0)
+    bounds = np.arange(0, 601_000, 1000)
+    acc = Accumulator(Partition.from_region_bounds([bounds], region_types=[[0, 2] * 300]), 500)
 
+    def lay(region, strand, law, n):
+        for length in rng.choice(501, size=n, p=law):
+            start = 2000 * region + int(rng.integers(0, 1000 - length))
+            acc.deposit(0, start, start + int(length), align_strand=strand)
 
-def test_the_contrasts_variance_is_its_own_estimators_through_the_clip():
-    """Redrawn many times from the pools' own Poisson counts and pushed through the contrast, the law's per-length
-    variance matches the plug-in the contrast reports: the inverse's coefficient where the inversion is open, the
-    mixture's alone where the clip holds it at zero. Charging the inverse's coefficient through the clip would overstate
-    a clipped length's variance many times over.
-    """
-    import dataclasses
-
-    from rigel.calibration.fl import contained_purities, deconvolved_gdna_counts
-
-    payload, opp, regions, _rho = _clipping_contrast_payload()
-    counts, var = deconvolved_gdna_counts(payload, opp, regions)
-    _rate, (a0, a1), _n = contained_purities(payload, regions)
-    assert counts is not None and a0 > a1
-    law = counts / counts.sum()
-    pools = np.asarray(payload.pool_lengths, dtype=np.float64)
-    inverse = (1.0 - a1) * pools[0] / pools[0].sum() - (1.0 - a0) * pools[1] / pools[1].sum()
-    open_ = (inverse > 0.0) & (law > 1e-3)
-    clipped = (inverse < -1e-3) & (pools[1] > 0.0)  # well inside the clip, away from the kink
-    assert clipped.sum() >= 3 and open_.sum() >= 5, (
-        "the fixture must clip somewhere and stay open elsewhere"
-    )
-
-    rng = np.random.default_rng(17)
-    draws = []
-    for _ in range(400):
-        drawn = pools.copy()
-        drawn[:2] = rng.poisson(pools[:2]).astype(np.float64)
-        c, _v = deconvolved_gdna_counts(
-            dataclasses.replace(payload, pool_lengths=drawn), opp, regions
-        )
-        assert c is not None
-        draws.append(c / c.sum())
-    mc = np.var(np.array(draws), axis=0, ddof=1)
-    ratio = mc[open_] / var[open_]
-    assert np.all((ratio > 0.6) & (ratio < 1.6)), (
-        f"Monte Carlo over plug-in where open: {np.round(ratio, 2)}"
-    )
-    # through the clip only the mixture's small share is left, and the plug-in says so: both are at the law's own
-    # scale there, many orders below what the inverse's coefficient would charge
-    assert np.all(var[clipped] <= 4.0 * mc[clipped] + 1e-15) and np.all(
-        mc[clipped] <= 4.0 * var[clipped] + 1e-15
-    )
+    for region in range(300):
+        lay(region, Strand.POS, gdna, rng.poisson(4.0))
+        lay(region, Strand.NEG, gdna, rng.poisson(4.0))
+        if region % 3 == 0:
+            lay(region, (Strand.POS, Strand.NEG)[region % 2], rna, 80)
+    t = acc.tally
+    pool = t.pool_lengths[POOL_DNA_INTERGENIC]
+    np.testing.assert_array_equal(t.intergenic_lengths.sum(axis=0), pool)
+    assert pool[:180].sum() > 0.7 * pool.sum()  # RNA's lengths
+    payload = _payload(t.pool_lengths, t.deposited_lengths, t.intergenic_lengths)
+    m = build_fl_models(payload, sj_opportunity=np.ones(501), gdna_opportunity=np.ones(501))
+    assert m.n_gdna > 600
+    assert float(_L @ m.gdna_pmf) == pytest.approx(260.0, abs=4.0)
+    assert m.gdna_pmf[:180].sum() < 0.02
 
 
-# ── the RNA law the census reads: a law, whatever its scale, and the one FLModels carries ───────────
+def test_rna_between_genes_draws_the_laws_together_and_never_apart():
+    """Without strands the RNA of genes that the annotation lacks lies on both, and stays in the pool. gDNA's law then lies
+    between the two true ones: the EM tells them apart less well, and by no difference that is not there."""
+    from rigel.calibration.fl import build_fl_models
+    from rigel.calibration.shared_length_law import hellinger_sq
 
-
-def _normal_law(L, mu) -> np.ndarray:
-    """A normal length law of sd 30 centred on *mu*, over the lengths *L*, with no mass at 0."""
-    p = np.exp(-0.5 * ((L - mu) / 30.0) ** 2)
-    p[0] = 0.0
-    return p / p.sum()
-
-
-def _tie_fixture(rna_in_introns: float, rna_in_intergenic: float = 0.0):
-    """Four intergenic and four intronic 20-kb regions of pure gDNA at the uniform expectation, and four probed exons:
-    the contained pools carry the uniform-frame law ``g`` (mean 150), the two crossing pools a capture-selected law
-    (mean 200) at ten times their mass. Every off-target region holds exactly its expected count, so the one-sided rate
-    is the pooled one and both purities are 1, the exact tie of a near-pure captured library. ``rna_in_introns`` adds
-    RNA (mean 120) to the introns per unit of opportunity, which pulls the intronic purity below 1 and resolves the
-    tie. The same amount in both pools (``rna_in_intergenic``, its own RNA law, mean 100) keeps the
-    purities tied below 1 with the two pools' shapes apart. Returns ``(payload, opportunity, regions, L)``."""
-    from _fl_fixture import regions_of
-
-    from rigel.calibration.effective_length import contained_eff_length
-
-    n = 400
-    L = np.arange(n + 1, dtype=np.float64)
-    law = partial(_normal_law, L)
-    g, g_captured, r, r_ig = law(150.0), law(200.0), law(120.0), law(100.0)
-    lengths = np.full(12, 20_000.0)
-    lengths[8:] = 300.0
-    types = np.array([0] * 4 + [1] * 4 + [2] * 4, dtype=np.uint8)  # intergenic / intron / exon
-    e = contained_eff_length(lengths, g)
-    counts = np.zeros((12, 2))
-    counts[:8, 0] = 0.05 * e[:8]
-    # the RNA sits in two regions of a pool at twice the pool rate, so the one-sided rate still reads
-    # the gDNA level off the other two and the pool's purity falls below 1
-    counts[4:6, 0] += 2.0 * rna_in_introns * e[4:6]
-    counts[0:2, 0] += 2.0 * rna_in_intergenic * e[0:2]
-    counts[8:, 0] = 1e4
-    a_ig = np.clip(lengths[:4].sum() - L + 1.0, 0.0, None)
-    a_in = np.clip(lengths[4:8].sum() - L + 1.0, 0.0, None)
-    a_x = 8.0 * np.clip(L - 1.0, 0.0, None)
-    total = a_ig + a_in + 2.0 * a_x
-    rna = 2.0 * rna_in_introns * float(e[4:6].sum())
-    rna_ig = 2.0 * rna_in_intergenic * float(e[0:2].sum())
-    pools = np.zeros((N_FRAGMENT_POOLS, n + 1))
-    pools[POOL_DNA_INTERGENIC] = g * a_ig / (g * a_ig).sum() * (counts[:4].sum() - rna_ig)
-    if rna_ig > 0.0:
-        pools[POOL_DNA_INTERGENIC] += r_ig * a_ig / (r_ig * a_ig).sum() * rna_ig
-    pools[POOL_DNA_INTRONIC] = g * a_in / (g * a_in).sum() * (counts[4:8].sum() - rna)
-    if rna > 0.0:
-        pools[POOL_DNA_INTRONIC] += r * a_in / (r * a_in).sum() * rna
-    pools[POOL_DNA_INTRON_EXON] = pools[POOL_DNA_INTERGENIC_EXON] = (
-        g_captured * a_x / (g_captured * a_x).sum() * 5e5
-    )
-    pools[POOL_RNA_SPLICED] = r * 1e5
-    payload = SimpleNamespace(
-        pool_lengths=pools,
-        region_contained_count=counts,
-        max_length=n,
-        deposited_lengths=pools.sum(axis=0),
-    )
-    opportunity = SimpleNamespace(
-        pools=(a_ig, a_in, a_x, a_x),
-        total=total,
-        combined_probability=lambda: (a_ig + a_in + 2.0 * a_x) / total,
-    )
-    return payload, opportunity, regions_of(lengths, types), L
-
-
-def _mean_length(p, L) -> float:
-    p = np.asarray(p, dtype=np.float64)
-    return float((L[: p.size] * p).sum() / p.sum())
-
-
-def test_a_purity_tie_returns_the_contained_pairs_own_mixture():
-    """At an exact purity tie (``a_0 = a_1``) the contrast's resolution weight is 0, so its answer is the contained
-    pair's own de-tilted mixture, the limit its fade approaches and what the boundary pair returns at its own tie. It
-    does not decline: declining would hand the uniform-frame law to the capture-selected four-pool census, which reads
-    long.
-    """
-    from rigel.calibration.fl import contained_purities, deconvolved_gdna_counts
-
-    payload, opp, regions, L = _tie_fixture(0.0)
-    with np.errstate(divide="raise", invalid="raise"):  # a tie never divides by its zero separation
-        counts, _var = deconvolved_gdna_counts(payload, opp, regions)
-    _rate, (a0, a1), _n = contained_purities(payload, regions)
-    assert a0 == a1 == 1.0
-    assert counts is not None
-    assert _mean_length(counts, L) == pytest.approx(150.0, abs=0.5)
-
-
-def test_the_uniform_law_is_continuous_through_a_purity_tie():
-    """No cliff at the purity axis, end to end through ``build_fl_models``: the uniform-frame law just past the tie
-    (intronic purity below 1) and at the tie must agree, and both must read the uniform-frame law, not the
-    capture-selected census 50 bp longer."""
-    from rigel.calibration.fl import contained_purities, build_fl_models
-
-    means, seps = [], []
-    for rna in (0.0, 0.0005):
-        payload, opp, regions, L = _tie_fixture(rna)
-        _rate, (a0, a1), _n = contained_purities(payload, regions)
-        seps.append(a0 - a1)
-        m = build_fl_models(
-            payload, sj_opportunity=np.ones(L.size), gdna_opportunity=opp, regions=regions
-        )
-        means.append(_mean_length(m.gdna_pmf, L))
-    assert seps[0] == 0.0 < seps[1]  # the fixture straddles the tie
-    assert abs(means[0] - means[1]) < 0.5, (
-        f"{means[0]:.1f} at the tie against {means[1]:.1f} just past it"
-    )
-    assert means[0] == pytest.approx(150.0, abs=1.0)
-
-
-def test_a_tie_below_full_purity_is_the_pairs_mixture_too():
-    """Two pools of equal purity carry no contrast whatever that purity is, so a tie below 1 also answers with the
-    pair's de-tilted mixture, contaminant included. The ``errstate`` guards hold that a tie never divides by its zero
-    separation: at ``sep = 0`` the inversion's ``0/0`` would only fall through to the mixture by accident.
-    """
-    from rigel.calibration.fl import contained_purities, deconvolved_gdna_counts
-    from rigel.calibration.sj_opportunity import detilt_pool
-
-    payload, opp, regions, L = _tie_fixture(0.005, 0.005)
-    with np.errstate(divide="raise", invalid="raise"):
-        counts, _var = deconvolved_gdna_counts(payload, opp, regions)
-    _rate, (a0, a1), _n = contained_purities(payload, regions)
-    assert a0 - a1 == 0.0 and a0 < 1.0
-    assert counts is not None and np.isfinite(counts).all()
-    pools = np.asarray(payload.pool_lengths)
-    f = [
-        detilt_pool(pools[p], np.asarray(opp.pools[i]) / opp.total)
-        for i, p in enumerate((POOL_DNA_INTERGENIC, POOL_DNA_INTRONIC))
-    ]
-    n = [float(payload.region_contained_count[m].sum()) for m in (slice(0, 4), slice(4, 8))]
-    mixture = n[0] * f[0] / f[0].sum() + n[1] * f[1] / f[1].sum()
-    np.testing.assert_allclose(counts / counts.sum(), mixture / mixture.sum(), atol=1e-12)
-
-
-# ── the convergence law: no cliffs, and the two estimands merge when the split is unresolvable ───
-
-
-def test_resolution_weight_is_a_smooth_signal_to_noise_ratio():
-    """`lam = S/(S+N)`: 0 when the split is pure noise, 1 when noise vanishes, ½ at S = N, and monotone in between. No
-    threshold, so behaviour never jumps."""
-    from rigel.calibration.fl import resolution_weight
-
-    assert resolution_weight(0.0, 1.0) == 0.0
-    assert resolution_weight(1.0, 0.0) == 1.0
-    assert resolution_weight(1.0, 1.0) == pytest.approx(0.5)
-    prev = -1.0
-    for s in np.linspace(0.0, 10.0, 60):
-        lam = resolution_weight(float(s), 1.0)
-        assert 0.0 <= lam <= 1.0 and lam >= prev
-        prev = lam
+    flat, was = np.ones(501), None
+    payload, gdna, spliced = _captured_library()
+    true = hellinger_sq(gdna, spliced)
+    for share in (0.0, 0.2, 0.5, 0.9):
+        payload.intergenic_lengths[0] = np.round(450_000 * ((1.0 - share) * gdna + share * spliced))
+        m = build_fl_models(payload, sj_opportunity=flat, gdna_opportunity=flat)
+        apart = hellinger_sq(m.gdna_pmf, m.rna_pmf)
+        assert apart < 1.02 * true and (was is None or apart < was), share
+        was = apart
 
 
 # ── the length law over observable bases ───────────────────────────────────────────────────────────
 
-#: The masked genome's unknown runs: the first intergenic region ([0, 20 000)) N end to end, and the middle
-#: half of the second ([25 000, 35 000)).
-_UNKNOWN = [(0, 20_000), (25_000, 35_000)]
-
-
-#: The observable pieces of the masked genome's eight off-target regions, written out by hand from ``_UNKNOWN``:
-#: the all-N region has none, the half-N one two 5-kb pieces, the rest are whole.
-_PIECES = [[], [5_000, 5_000]] + [[20_000]] * 6
-
-
-def _masked_fixture(rna_intergenic: float, rna_intronic: float = 0.05, mask=_UNKNOWN):
-    """`_tie_fixture`'s genome (four intergenic and four intronic 20-kb regions and four probed exons) with the unknown
-    sequence a real assembly has. No fragment is drawn on N, so every count is per observable start: gDNA (mean 150) at
-    ``RHO``, RNA of one law (mean 120) at *rna_intronic* in two introns and at *rna_intergenic* in two intergenic
-    regions, so the contrast's premise (one contaminant law in both pools) holds exactly. The opportunity is the frame's
-    own (`observable_gdna_opportunity`), so each contained pool is its exact expectation. Returns ``(payload,
-    opportunity, regions, L)``."""
-    from _fl_fixture import regions_of
-
-    from rigel.calibration.effective_length import contained_eff_length
-    from rigel.calibration.gdna_opportunity import observable_gdna_opportunity
-
-    rho = 0.05
-    n = 400
-    L = np.arange(n + 1, dtype=np.float64)
-    law = partial(_normal_law, L)
-    g, g_captured, r = law(150.0), law(200.0), law(120.0)
-    lengths = np.full(12, 20_000)
-    lengths[8:] = 300
-    types = np.array([0] * 4 + [1] * 4 + [2] * 4)
-    regions = regions_of(lengths, types, mask)
-
-    def support(pmf):
-        return np.array([contained_eff_length(np.array(ps, float), pmf).sum() for ps in _PIECES])
-
-    e_g, e_r = support(g), support(r)
-    counts = np.zeros((12, 2))
-    counts[:8, 0] = rho * e_g
-    counts[2:4, 0] += rna_intergenic * e_r[2:4]
-    counts[4:6, 0] += rna_intronic * e_r[4:6]
-    counts[8:, 0] = 1e4
-    opportunity = observable_gdna_opportunity(regions, n)
-    whole = np.clip(20_000.0 - L + 1.0, 0.0, None)  # the RNA regions are unmasked 20-kb regions
-    pools = np.zeros((N_FRAGMENT_POOLS, n + 1))
-    pools[POOL_DNA_INTERGENIC] = rho * g * opportunity.intergenic_contained
-    pools[POOL_DNA_INTERGENIC] += 2.0 * rna_intergenic * r * whole
-    pools[POOL_DNA_INTRONIC] = rho * g * opportunity.intronic_contained
-    pools[POOL_DNA_INTRONIC] += 2.0 * rna_intronic * r * whole
-    pools[POOL_DNA_INTRON_EXON] = pools[POOL_DNA_INTERGENIC_EXON] = g_captured * 1e3
-    pools[POOL_RNA_SPLICED] = r * 1e5
-    payload = SimpleNamespace(
-        pool_lengths=pools,
-        region_contained_count=counts,
-        max_length=n,
-        deposited_lengths=pools.sum(axis=0),
-    )
-    # the pools' own arithmetic: every contained count is in exactly one pool
-    assert pools[POOL_DNA_INTERGENIC].sum() == pytest.approx(counts[:4, 0].sum(), rel=1e-12)
-    assert pools[POOL_DNA_INTRONIC].sum() == pytest.approx(counts[4:8, 0].sum(), rel=1e-12)
-    return payload, opportunity, regions, L
-
-
-def test_the_one_sided_rate_and_the_purities_read_observable_support():
-    """A region of N carries no fragment. Read over its whole length it would be the cleanest region of all (a zero
-    count against 20 kb of exposure) and pull the one-sided rate to a hundredth of the truth; read over its pieces it is
-    no object at all, and a half-N region is the density it holds. So the rate is the estimator on each region's
-    observable support (written out by hand here), and each pool's gDNA share reads the same support; the half-N region
-    read whole would overstate the intergenic share by a fifth. On exact-expectation counts the estimator itself reads a
-    few percent above ``RHO``, because its dispersion term expects scatter that exact counts lack; that is independent
-    of the genome and not what this test is about.
-    """
-    from rigel.calibration.fl import (
-        contained_purities,
-        deconvolved_gdna_counts,
-    )
-    from rigel.calibration.effective_length import contained_eff_length
-    from rigel.calibration.gdna_density import one_sided_rate
-
-    payload, opportunity, regions, _L = _masked_fixture(rna_intergenic=0.005)
-    counts_law, _var = deconvolved_gdna_counts(payload, opportunity, regions)
-    got_rate, (a_ig, a_in), _n = contained_purities(payload, regions)
-    pooled = np.asarray(payload.pool_lengths, float)[[POOL_DNA_INTERGENIC, POOL_DNA_INTRONIC]].sum(
-        axis=0
-    )
-    pooled /= pooled.sum()
-    support = np.array([contained_eff_length(np.array(ps, float), pooled).sum() for ps in _PIECES])
-    counts = payload.region_contained_count[:8].sum(axis=1)
-    live = support > 0.0  # the all-N region is no object
-    rate = one_sided_rate(counts[live], support[live]).rate
-    assert counts_law is not None
-    assert got_rate == pytest.approx(rate, rel=1e-12)
-    for share, pool in ((a_ig, slice(0, 4)), (a_in, slice(4, 8))):
-        assert share == pytest.approx(
-            min(rate * support[pool].sum() / counts[pool].sum(), 1.0), rel=1e-12
-        )
-    assert 0.9 < a_ig < 1.0  # RNA in the intergenic pool: the share does not clip
-
-
-def test_over_observable_bases_the_contrast_recovers_the_uniform_law():
-    """End to end through the contrast: with the intergenic pool pure, its gDNA share clips at 1 and the contrast is
-    that pool's de-tilted histogram, the uniform-frame law (mean 150 bp), moved toward the pools' mixture only by the
-    resolution weight, which resolves the shares' separation almost whole. With the rate read over whole lengths, both
-    shares would fall near zero, their separation drown in its error, the resolution weight go to zero, and the law
-    become the pools' mixture, pulled short by the introns' RNA (mean 120).
-    """
-    from rigel.calibration.fl import contained_purities, deconvolved_gdna_counts
-
-    payload, opportunity, regions, L = _masked_fixture(rna_intergenic=0.0)
-    counts, _var = deconvolved_gdna_counts(payload, opportunity, regions)
-    _rate, (a_ig, _a_in), _n = contained_purities(payload, regions)
-    assert counts is not None
-    assert a_ig == 1.0
-    assert _mean_length(counts, L) == pytest.approx(150.0, abs=0.1)
-
 
 def test_the_length_law_reads_the_index_mask(tmp_path, monkeypatch):
-    """`pipeline.library_fl_models` hands `build_fl_models` the index's frame, carrying its unobservable mask, and
-    the gDNA opportunity over that observable genome: an index whose genome holds an N run gets both, and the
-    pools' total ``T(w)`` counts no start on N."""
+    """`pipeline.library_fl_models` hands `build_fl_models` the chance that a gDNA fragment lies between genes over the
+    index's observable genome: an index whose genome holds an N run counts no start on it."""
     import rigel.calibration.fl as fl
     from _index_builder import MINI_GTF, write_fasta
 
-    from rigel.calibration.gdna_opportunity import observable_gdna_opportunity, total_opportunity
+    from rigel.calibration.gdna_opportunity import intergenic_probability
     from rigel.calibration.region_arrays import RegionArrays
     from rigel.index import TranscriptIndex
     from rigel.pipeline import library_fl_models
 
-    fasta = write_fasta(tmp_path / "g.fa", {"chr1": 2000}, {"chr1": [(1500, 1800)]})
-    gtf = tmp_path / "a.gtf"
-    gtf.write_text(MINI_GTF)
-    TranscriptIndex.build(fasta, gtf, tmp_path / "idx", write_tsv=False)
-    index = TranscriptIndex.load(tmp_path / "idx")
-    seen = {}
-    monkeypatch.setattr(fl, "build_fl_models", lambda payload, **kw: seen.update(kw))
-    library_fl_models(SimpleNamespace(max_length=200), index, RegionArrays.from_index(index))
-
-    assert seen["regions"].unobservable.tolist() == [[0, 1500, 1800]]
-    want = observable_gdna_opportunity(RegionArrays.from_index(index), 200)
-    got = seen["gdna_opportunity"]
-    for got_pool, want_pool in zip(got.pools + (got.total,), want.pools + (want.total,)):
-        np.testing.assert_array_equal(got_pool, want_pool)
-    assert np.all(
-        got.total < total_opportunity(np.array([2000]), 200)
-    )  # the whole reference's starts
-
-
-def test_a_frame_of_another_partition_is_refused():
-    """The contrast reads each region's count against that region's support, so the frame must be the partition the
-    payload was deposited into: one with another region count is refused, never truncated."""
-    from _fl_fixture import regions_of
-
-    from rigel.calibration.fl import deconvolved_gdna_counts
-
-    payload, opportunity, _regions, _L = _tie_fixture(0.0)  # twelve regions
-    other = regions_of([20_000] * 11, [0] * 11)
-    with pytest.raises(ValueError, match="different partitions"):
-        deconvolved_gdna_counts(payload, opportunity, other)
+    seen = []
+    monkeypatch.setattr(fl, "build_fl_models", lambda payload, **kw: seen.append(kw))
+    for name, unknown in (("masked", [(1500, 1800)]), ("whole", [])):
+        fasta = write_fasta(tmp_path / f"{name}.fa", {"chr1": 2000}, {"chr1": unknown})
+        gtf = tmp_path / f"{name}.gtf"
+        gtf.write_text(MINI_GTF)
+        TranscriptIndex.build(fasta, gtf, tmp_path / name, write_tsv=False)
+        index = TranscriptIndex.load(tmp_path / name)
+        regions = RegionArrays.from_index(index)
+        library_fl_models(SimpleNamespace(max_length=200), index, regions)
+        np.testing.assert_array_equal(
+            seen[-1]["gdna_opportunity"], intergenic_probability(regions, 200)
+        )
+    masked, whole = (kw["gdna_opportunity"] for kw in seen)
+    assert np.any(masked != whole)

@@ -53,7 +53,7 @@ def _chain(boundary, intron, exon=(3, 90)):
         exon_pos=np.array([True, False, False]),
         exon_neg=np.zeros(3, dtype=bool),
         boundary_flags=np.zeros(3, dtype=np.uint16),
-        strand_live=True,
+        strand_kept=1.0,
         has_own_composition=np.array([sum(c) > 0 for c in (exon, boundary, intron)]),
         n_grid=161,
         logodds_window=8.0,

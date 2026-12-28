@@ -4,7 +4,7 @@ The genomic set is stated, not derived from the annotation: "has an annotation" 
 spike-in reference carrying one transcript would otherwise receive gDNA molecules, which cannot exist, on exactly the
 references whose truth abundance is the false-positive control. The fixture's spike-in reference is annotated, so an
 annotation-derived set would include it. At least two genomic references are required because a single-reference
-index hides a reference-id mismatch that drops nearly every fragment inside ``deposit()``, and the gDNA intergenic
+index masks a reference-id mismatch that drops nearly every fragment inside ``deposit()``, and the gDNA intergenic
 branch is its own path through the scanner.
 """
 
@@ -165,7 +165,7 @@ class TestTheClassificationIsAnInput:
             simulator.close()
 
     def test_an_unknown_reference_name_raises(self, tmp_path, mixed_reference):
-        """A typo must not silently produce zero gDNA, which is a request answered with nothing."""
+        """A typo must not silently produce zero gDNA where gDNA was requested."""
         fasta, transcripts, _lengths = mixed_reference
         with pytest.raises(ValueError, match="not in the reference"):
             WholeGenomeSimulator(
