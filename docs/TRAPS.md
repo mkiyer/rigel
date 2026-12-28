@@ -235,7 +235,7 @@ fragments needs no correction.
 
 **one-reference-for-all.** Score two versions against one reference, not each against its own reading of the same RNA without the gDNA. A version
 that counts more RNA as gDNA in both libraries looks perfect in the difference. The first repair of the length law did: its
-total was 3,342 fragments off, and a sixth more RNA than before was counted as gDNA. Count the gDNA lost and the RNA taken apart, or score each read.
+total was 3,342 fragments off, and a third more RNA than before was counted as gDNA. Count the gDNA lost and the RNA taken apart, or score each read.
 
 **two-divisors-opposite-sign.** Differentiate two divisors built from one pmf before hunting a bug in either; they can
 respond with opposite sign. Read the simulator's sampling code, not its docstring, before pricing a selection.

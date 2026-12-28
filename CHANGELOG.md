@@ -43,19 +43,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that of the boundaries of the exons, which captured gDNA crosses: the genes' outer edges and the boundaries with
   introns. They are read on the strand that RNA reaches by error alone, as far as the library keeps its strands, and by
   their counts for the rest. Both kinds have to be raised, because unannotated RNA raises either alone in real libraries
-  that were never captured, and together they are worth odds of four to one at most. The second is the library's own RNA.
-  Probes raise gDNA and RNA alike, so readings that RNA does not follow are no capture. RNA is compared with RNA only at
-  neighbouring splice junctions that exactly the same annotated transcripts use, where the isoforms' amounts cancel, and
-  the drift of degraded RNA towards the 3' ends is allowed for. No gene decides for a library: some are misread and some
-  hold RNA that the annotation does not describe, so one set of transcripts by itself counts at a few to one. Without
-  strands a reading is partly made from the RNA, so RNA that follows it counts for less, and RNA that refutes it counts in
-  full. The sum is the chance that the library was captured, and every enrichment is raised to it. RNA's enrichments are
-  gDNA's at the part of the genes whose RNA follows, but for the differences among captured places that it does not
-  follow, and elsewhere a share of them. There is no limit at which a library counts as captured. In uncaptured K562
-  mixtures the chance is under 1 in 1,000, and in 67 runs on public libraries of yeast, *E. coli*, fission yeast, fly,
-  worm, mouse and *Arabidopsis* it is 0.029 at most, where 0.8.3 read capture in some at full weight. In captured human
-  RNA with captured DNA, diluted into the uncaptured of both, it is above one half from 40 % captured RNA on.
-  `summary.json` holds each kind of evidence as `capture_response` (#1, #46,
+  that were never captured, and together they are worth odds of four to one at most. The second is the library's own
+  RNA. Probes raise gDNA and RNA alike, so readings that RNA does not follow are no capture. RNA is compared with RNA
+  only at neighbouring splice junctions that exactly the same annotated transcripts use, where the isoforms' amounts
+  cancel, and the drift of degraded RNA towards the 3' ends is allowed for. No gene decides for a library: some are
+  misread and some hold RNA that the annotation does not describe, so one set of transcripts by itself counts at a few
+  to one. Without strands a reading is partly made from the RNA, so RNA that follows it counts for less, and RNA that
+  refutes it counts in full. The sum is the chance that the library was captured, and every enrichment is raised to it.
+  RNA's enrichments are gDNA's at the part of the genes whose RNA follows, but for the differences among captured places
+  that it does not follow, and elsewhere a share of them. No limit is set on that chance, but one on the first kind of
+  evidence: raised boundaries count only where they exceed the intergenic regions' share by one percentage point. So a
+  panel of few genes is recognised by its RNA alone, and without strands not at all. In uncaptured K562 mixtures the
+  chance is under 1 in 1,000, and in 67 runs on public libraries of yeast, *E. coli*, fission yeast, fly, worm, mouse
+  and *Arabidopsis* it is 0.029 at most, where 0.8.3 read capture in some at full weight. In captured human RNA with
+  captured DNA, diluted into the uncaptured of both, it is above one half from 40 % captured RNA on. `summary.json`
+  holds each kind of evidence as `capture_response` (#1, #46,
   #121).
 - One amplified gene no longer masks a library's capture.
 - Every reference sequence is read against its own intergenic gDNA, so the many copies of the mitochondrial genome, or of
@@ -122,19 +124,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   365,982 → 212,242 over 252 that keep 90 or 97 %. The ones that lose half of their RNA go 155 → 3 and 8 → 0.
 - **What is worse than in 0.8.3.** Isoforms of simulated captured libraries of 50 genes and 200,000 fragments (21,887 to
   24,259 a library, though gene error falls from 2,446 to 2,148), because the EM now converges. Genes on a segment of a
-  captured library that is amplified (one of chromosome 17, eight SEQC2 mixtures of 90 to 99 % DNA with strands: 17,148 to
-  23,119, and off it 183,711 to 165,547). Gene error of uncaptured libraries of 5 % gDNA and less aligned with STAR
+  captured library that is amplified (one of chromosome 17, eight SEQC2 mixtures of 90 to 99 % DNA with strands: 17,148
+  to 23,119, and off it 183,711 to 165,547). Gene error of uncaptured libraries of 5 % gDNA and less aligned with STAR
   (62,882 → 69,956 over the two of 0 and 5 % without strands, 48,009 → 49,219 over the two with). gDNA among the loci of
-  real uncaptured K562 RNA with strands (442,542 → 442,441 misplaced fragments over 8 mixtures; without strands 368,568 →
-  391,728). Isoforms on 15 of 50 captured libraries of 13 probe designs, most of all one probe a gene at 1 % gDNA
+  real uncaptured K562 RNA with strands (442,542 → 442,441 misplaced fragments over 8 mixtures; without strands 368,568
+  → 391,728). Isoforms on 15 of 50 captured libraries of 13 probe designs, most of all one probe a gene at 1 % gDNA
   (2,569,252 → 2,905,002), one probe a gene of very different strength at 50 % gDNA (988,647 → 1,180,669), one probe a
-  gene at 50 % gDNA (711,202 → 887,189), probes across junctions at 5 % gDNA (267,224 → 417,886). Genes on 17 of them, and
-  of some small captured panels, whose capture is applied in part or not at all. Captured DNA with a handful of RNA
-  fragments, whose few spliced reads no longer pass for proof of perfect strands (with no RNA at all, less DNA is called
-  RNA than before). And captured libraries of a compact genome: read against an annotation without an intron, where
-  nothing shows its strandedness (yeast, gene error 572,357 → 2,666,457 over five libraries with strands and 577,271 →
-  2,665,909 over five without; uncaptured ones improve), and with the introns annotated, since few genes have one (93,224
-  → 131,645 and 1,045,515 → 2,516,300).
+  gene at 50 % gDNA (711,202 → 887,189), probes across junctions at 5 % gDNA (267,224 → 417,886). Genes on 17 of them,
+  and of some small captured panels, whose capture is applied in part or not at all (real reads at 30 probed genes:
+  25,892 → 36,278). Captured libraries with next to no strands left: between strand rates of 50.0 and 50.3 % the genes
+  of one move by 11,247 fragments in 0.8.3 and by 86,074 now. Captured DNA with a handful of RNA fragments, whose few
+  spliced reads no longer pass for proof of perfect strands (with no RNA at all, less DNA is called RNA than before).
+  And captured libraries of a compact genome: read against an annotation without an intron, where nothing shows its
+  strandedness (yeast, gene error 572,357 → 2,666,457 over five libraries with strands and 577,271 → 2,665,909 over five
+  without; uncaptured ones improve), and with the introns annotated, since few genes have one (93,224 → 131,645 and
+  1,045,515 → 2,516,300).
 - Calibration now weighs a neighbour's message about composition against the evidence at its recipient. Where the
   capture level changes between neighbours, strong evidence at the recipient outweighs a message it contradicts, and one
   stray read does not. A fitted width used to let a single read cancel the strongest message. On the stranded captured
@@ -191,17 +195,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads added, the genes were 6,026,677 fragments off the reading with strands, and are 1,342,892 now. Over 240 simulated
   genomes without introns gene error goes from 3,393,605 to 794,805. The manual states what remains (Yeast, bacteria and
   other compact genomes).
-- **Strands count for what they are worth.** RNA does not keep its strand at one rate everywhere, and a few spliced reads
-  leave the rate open. Calibration now reads the strands of every object at what its own rate may be off by, which the
-  library's junctions show. So a deep object's strands are no longer certain. A slight excess of one strand, which most
-  unstranded libraries show, made RNA with many fragments look like gDNA: in a public fly library 93,621 fragments were
-  counted as gDNA, and 71,164 are now. In simulated libraries with next to no gDNA the false gDNA goes 904,034 → 175,479
-  fragments over 26 without usable strands, and rises over 38 with strands (940,023 → 1,205,984, 0.45 to 0.58 % of their
-  fragments), where nothing shows how long gDNA's fragments are. Below 85 % of strands several other readings changed at
-  once, at one limit. They now follow by degrees. One choice is left at that limit, whether the junctions that show the
-  strand rate are told apart in three classes or read at one rate, and it moves next to nothing there. One case is worse:
-  an uncaptured library of few genes that keeps about 80 % of its strands was read exactly, and now some 0.3 % of its RNA
-  is assigned to gDNA. At 60 and 70 % the same library lost a third of its RNA, and loses less than 1 % now.
+- **Strands count for what they are worth.** RNA does not keep its strand at one rate everywhere, and a few spliced
+  reads leave the rate open. Calibration now reads the strands of every object at what its own rate may be off by, which
+  the library's junctions show. So a deep object's strands are no longer certain. A slight excess of one strand, which
+  most unstranded libraries show, made RNA with many fragments look like gDNA: in a public fly library 93,621 fragments
+  were counted as gDNA, and 71,164 are now. In simulated libraries with next to no gDNA the false gDNA goes 904,034 →
+  175,479 fragments over 26 without usable strands, and rises over 38 with strands (940,023 → 1,205,984, 0.45 to 0.58 %
+  of their fragments), where nothing shows how long gDNA's fragments are. Below 85 % of strands several other readings
+  changed at once, at one limit. They now follow by degrees. One choice is left at that limit, whether the junctions
+  that show the strand rate are told apart in three classes or read at one rate. It moves the rate by 0.002 and 10,616
+  of 3.6 million gene fragments in a captured library, most of them in one gene, and 314 of 1.6 million in uncaptured
+  K562. One case is worse: an uncaptured library of few genes that keeps about 80 % of its strands was read exactly, and
+  now some 0.3 % of its RNA is assigned to gDNA. At 60 and 70 % the same library lost a third of its RNA, and loses less
+  than 1 % now.
 - **Two mates that contradict each other are no molecule.** A mate aligned inside a junction that its partner skips was
   accepted with it, counted as spliced RNA and used to train the strand model. That placement is now rejected and the
   pair's others stay; a pair left with none is withheld (`unannotated_splice`).

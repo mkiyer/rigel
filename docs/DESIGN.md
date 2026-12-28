@@ -135,11 +135,13 @@ with `em_*.h` and `connected_components.h`) and `_solve_impl` (`solve_kernel.cpp
 landscape and its background's law, and `_frame_impl` (`transcript_pieces.cpp`) cuts the transcripts into their observable
 pieces. The resolver's overlap index is the vendored `cgranges`, compiled into `_resolve_impl` and `_bam_impl`.
 
-**Where a number lives.** `config` holds what a run may set (`PipelineConfig`; `IndexConfig` for `rigel index`) and
-what the code fixes (`CONSTANTS`, each field documented with why it has its value). Code reads a constant by name and
-never restates one; an experiment varies one on a copy (`dataclasses.replace`). Outside `config` live only identifiers
-and formats, named mathematical definitions, and values the kernels export (`native.transfer_rows.ARM_EPS`, and
-to the gates `_solve_impl.testing`'s `JEFFREYS_REF`); `tests/test_constants.py` refuses any other bare module constant.
+**Where a number lives.** `config` holds what a run may set (`PipelineConfig`; `IndexConfig` for `rigel index`) and what
+the code fixes (`CONSTANTS`, each field documented with why it has its value). Code reads a constant by name and never
+restates one; an experiment varies one on a copy (`dataclasses.replace`). Outside `config` live only identifiers and
+formats, named mathematical definitions, and values the kernels export (`native.transfer_rows.ARM_EPS`, and to the gates
+`_solve_impl.testing`'s `JEFFREYS_REF`). `tests/test_constants.py` refuses any other bare module constant. It does not
+see a number inside an expression that is 0, ½, 1 or 2, nor any of the C++ code, and there the rule is broken in several
+places. `ROADMAP.md`, *Chosen numbers that are left*, names them.
 
 ---
 
@@ -1029,10 +1031,12 @@ calibration's final sweep, on its counts and never back into them. It is seven s
    intron away from the exons is not corrected: one that holds such RNA is read by its assigned count, up to 58 times too
    high in one simulated library, which moves the lengths of the nascent spans over it and moved no count.
 7. **Two kinds of evidence show whether the library was captured and how its RNA was, and nothing is decided**
-   (2026-12-27; `EQUATIONS.md` §7.4, §11). The one is that of the boundaries of the exons, the other that of the library's
-   own spliced RNA. The two are added up, and the sum is a chance. No number of this statement has a limit at which it
-   changes its course, and no gene decides for a library. Only the search for the slope along the transcripts can still
-   move the evidence by a step, by 1.1 nats at most in 43 series of drawn libraries.
+   (2026-12-27; `EQUATIONS.md` §7.4, §11). The one is that of the boundaries of the exons, the other that of the
+   library's own spliced RNA. The two are added up, and the sum is a chance. No limit is set on the chance, and no gene
+   decides for a library. But the first kind of evidence has a limit, found on 2026-12-28: a kind of boundary counts for
+   capture only where its raised share exceeds that of the intergenic regions by more than the departure prior, 0.01,
+   and against it otherwise (`EQUATIONS.md` §7.4). Only the search for the slope along the transcripts can still move
+   the evidence by a step, by 1.1 nats at most in 43 series of drawn libraries.
    - *The boundaries of the exons.* Captured gDNA crosses them, and mature RNA does not. RNA that the annotation lacks
      does: it raises the genes' outer edges where transcripts run past their annotated ends, and the boundaries with
      introns where RNA keeps its introns. As far as a library keeps its strands a boundary is read on the column that RNA
@@ -1084,14 +1088,15 @@ calibration's final sweep, on its counts and never back into them. It is seven s
    - *What it replaces.* Until 2026-12-26 the readings were applied to gDNA and RNA alike, all of them where capture was
      estimated to explain more than a third of the exons' fragments, and none below. The owner called the third an
      arbitrary number and a cliff, and it was both. A library near the limit changed its course with the draw of its
-     reads, and the estimate itself compared places whose transcripts differ. A rule that rose between one and two thirds
-     took its place for a day and went for the same reasons. *What is left of it.* The chance has no limit, and it can
-     still be steep. In real mixtures of which 23 % was captured, RNA and DNA alike, it runs from under 0.1 % to 97 % over
-     eight draws. The genes of two draws that go different ways lie 60,689 fragments apart in the median, where sampling
-     alone makes 54,486 of that. The hard limit, at its own place and with half as many reads, made 45,150 of 38,419. From
-     that form to this one transcript error on the main benchmark's captured libraries with strands goes from 4,536,758 to
-     4,143,482 fragments and gene error from 933,786 to 947,247. Over 307 small panels transcript error goes from
-     104,957,787 to 90,939,518 and gene error from 12,941,539 to 13,110,196.
+     reads, and the estimate itself compared places whose transcripts differ. A rule that rose between one and two
+     thirds took its place for a day and went for the same reasons. *What is left of it.* The chance has no limit, but
+     the evidence of the boundaries has (above), and the chance can be steep. In real mixtures of which 23 % was
+     captured, RNA and DNA alike, it runs from under 0.1 % to 97 % over eight draws. The genes of two draws that go
+     different ways lie 60,689 fragments apart in the median, where sampling alone makes 54,486 of that. The hard limit,
+     at its own place and with half as many reads, made 45,150 of 38,419. From that form to this one transcript error on
+     the main benchmark's captured libraries with strands goes from 4,536,758 to 4,143,482 fragments and gene error from
+     933,786 to 947,247. Over 307 small panels transcript error goes from 104,957,787 to 90,939,518 and gene error from
+     12,941,539 to 13,110,196.
    - *Refused on measurement: how the pairs are weighed.*
 
      | Instead | What it did |

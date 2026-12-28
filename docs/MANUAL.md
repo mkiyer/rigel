@@ -127,8 +127,9 @@ rigel -v quant ...       # -v / --verbose: DEBUG-level logging for any subcomman
 - **Multimappers from the alignments present** — a read pair's multiplicity is its usable alignments, whatever the value
   of its `NH`, and `NH` is read only to find a truncated output: a read pair whose largest `NH` exceeds the records
   reported for a mate was truncated by the aligner, or written in two places in an output that is not collated (counted,
-  and warned of: STAR reports every alignment with `--outSAMmultNmax -1`). The capture reading relies on it, since it
-  counts only fragments that fit one place
+  and warned of: STAR reports every alignment with `--outSAMmultNmax -1`). The capture reading relies on it. At the
+  boundaries of the exons, and for the captured level, it counts only fragments that fit one place. Its gDNA and the
+  spliced fragments at the junctions include those that fit several, at the place that a draw gave them
 - **An `NM` tag on every record**, its edit distance (STAR writes it with `--outSAMattributes NH HI AS nM NM`). A
   multimapper's alignments are distinguished by their sequence: each mismatch and each soft-clipped base priced at the
   library's own mismatch rate, which Rigel reads on its unique unspliced alignments (`summary.json`'s
@@ -957,8 +958,12 @@ with the depth and the strands, because readings of few fragments are more often
 the cell line VCaP gets 0.90 with 19.5 million read pairs and 0.41 with a tenth of them, and 0.58 and 0.98 with the
 strands removed. So a low `alike` or `part` does not show that RNA was not captured.
 
-There is no limit at which a library counts as captured. One whose evidence is weak gets a chance in between, and its
-corrections come in part. Read the isoforms of such a library with care.
+The result is a chance, and a library whose evidence is weak gets one in between and its corrections in part. One part
+of the evidence does have a limit. The boundaries of the exons count for capture only where they are raised more often
+than the regions between genes are by more than one percentage point, `calibration.intron_departure_prior`. On a whole
+human annotation that is at about 2 % of the genes' edges, some 600 genes. With strands the library's own RNA can
+outweigh it, in real reads from 30 to 100 genes on. Without them nothing can (*Small panels*, under Known limitations).
+Read the isoforms of such a library with care.
 
 **A panel of a few genes**, or one that covers its genes evenly, often loses its correction or a part of it. A few genes
 cannot make capture certain, and in a gene that is covered evenly every junction is captured alike, so that its RNA shows
@@ -1214,9 +1219,11 @@ be underresolved on the original grid. See [§9 of the equations](EQUATIONS.md#9
 The step is a Python setting. `--sweep-block-slots` changes the memory a sweep takes, down to what its longest piece
 needs, and never the result.
 
-Every fixed number the code reads — the numerical methods' settings, the QC thresholds and the resource
-budgets — is in `rigel.config.CONSTANTS`, by component, each documented with why it has its value. They are
-not user-configurable.
+The numerical methods' settings, the QC thresholds and the resource budgets are in `rigel.config.CONSTANTS`, by
+component, each documented with why it has its value. Other fixed numbers stand in the code that reads them: the prior
+odds of the capture decision, the limits on strandedness, one of the scan, and those of the calibration's solve.
+`docs/ROADMAP.md`, *Chosen numbers that are left*, lists what was chosen by hand and what it moves. What is no setting
+of a command cannot be configured.
 
 ### When to suspect that calibration is wrong
 
@@ -1958,6 +1965,29 @@ five genes, 10 of 42 with 20 genes, 45 of 61 with 50 genes. Gene error over all 
 chance above one half, 0.59 to 1.00. The others, of 1 % gDNA, get 0.35 and 0.48. In one of the 16, at a chance of 0.59,
 gene error goes 13,089 → 24,681.
 
+Real reads show where a panel becomes too small. The reads of SEQC2's captured RNA and DNA at 10 to 727 of the probed
+genes of four chromosomes were kept, and everywhere else uncaptured reads of the same RNA and of K562's DNA took their
+place, at the density that the captured libraries have off their probes or at a tenth of it, as with a tenfold higher
+enrichment. The chance is that of capture, which should be 1:
+
+| genes captured | the rest | RNA read pairs at them | elsewhere | chance, with strands | gene error, 0.8.3 → 0.9.0 | transcript error, 0.8.3 → 0.9.0 | chance, without strands |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 10 | full | 184,960 | 615,590 | 0.00 | 19,891 → 21,236 | 84,053 → 70,769 | 0.00 |
+| 30 | full | 402,403 | 608,200 | 0.00 | 25,892 → 36,278 | 308,055 → 103,708 | 0.00 |
+| 100 | full | 976,124 | 592,636 | 0.93 | 58,223 → 59,659 | 1,387,756 → 331,275 | 0.00 |
+| 300 | full | 2,971,847 | 538,711 | 1.00 | 131,187 → 96,259 | 3,356,340 → 1,100,513 | 0.00 |
+| 727 | full | 5,273,115 | 452,816 | 1.00 | 242,292 → 143,642 | 5,842,503 → 1,638,397 | 0.25 |
+| 10 | a tenth | 184,960 | 61,683 | 0.30 | 5,235 → 11,702 | 307,795 → 38,330 | 0.00 |
+| 30 | a tenth | 402,403 | 60,972 | 1.00 | 14,156 → 11,854 | 551,635 → 226,952 | 0.00 |
+| 100 | a tenth | 976,124 | 59,445 | 1.00 | 47,378 → 28,089 | 1,253,118 → 654,259 | 0.00 |
+| 300 | a tenth | 2,971,847 | 54,067 | 1.00 | 88,818 → 54,519 | 2,535,248 → 1,172,070 | 0.04 |
+| 727 | a tenth | 5,273,115 | 45,517 | 1.00 | 179,418 → 98,828 | 4,065,931 → 1,771,971 | 0.09 |
+
+With strands gene error is about as in 0.8.3 at 100 genes and lower from there on. At 10 and 30 genes it is higher in
+three of the four libraries, mostly because the boundaries of so few genes count against capture. The isoforms are
+nearer to the truth at every size. Without strands no panel of 300 genes or fewer is recognised, and none of these
+libraries is warned about: `unstranded_capture_warning` needs a chance above one half.
+
 **A library of which a part of the RNA was captured**, as when captured and uncaptured RNA are mixed, gets a correction
 that grows with that part and is too strong in between. In two graded series of real reads RNA gets 0.46 and 0.53 of the
 logarithm of gDNA's level where 40 % of it was captured, 0.64 and 0.64 at 60 % and 0.76 and 0.79 at 80 %. By the mixing it
@@ -2048,6 +2078,11 @@ Capture is read there as far as the boundaries of the exons show it and RNA foll
 captured DNA added and the strands removed, two mixtures at each level, Rigel finds 493,268 of 639,291 at 5 %, 835,286 of
 1,348,839 at 10 % and 1,661,884 of 3,033,828 at 20 %.
 
+There is a step where the strands end. They are not read at all where a rate of 50 % lies within one standard deviation
+of the library's own. SEQC2's captured RNA with 18 % captured DNA, its strands weakened to 50.0 % and to 50.3 %, differs
+by 86,074 of 3.6 million gene fragments between the two, where 0.8.3 differs by 11,247, and by 2,291 if the strands are
+read in neither. Just above the step such weak strands still sway the result: from 50.3 to 51.5 % another 99,557 move.
+
 Partial strand information reduces the error in part. The same captured libraries, aligned with STAR, with more and more
 of their strands scrambled (absolute error in fragments of 10 million, 0.8.3 → 0.9.0):
 
@@ -2136,14 +2171,14 @@ numerical settings are `rigel.config.CONSTANTS.junction_fit`, each documented th
 they are not exposed on the CLI.
 
 **How does calibration use strand information?**
-The per-strand counts are calibration's own composition signal: gDNA is unstranded, RNA is not, so
-the balance of a region's counts between the strands shows how much of its unspliced mass is gDNA,
-and the count sets how precise that reading is, up to how far the strand rate of one place may
-differ from the library's (`summary.json`'s `strand_model.strand_overdispersion`). In an unstranded
-library, or where a region holds few fragments, the balance is uninformative, and the composition is
-then set by the neighbouring regions and the library-wide gDNA-density prior. There is no
-strand-mode setting and no limit at which strands are switched on or off: they count for what the
-junctions show they are worth.
+The per-strand counts are calibration's own composition signal: gDNA is unstranded, RNA is not, so the balance of a
+region's counts between the strands shows how much of its unspliced mass is gDNA, and the count sets how precise that
+reading is, up to how far the strand rate of one place may differ from the library's (`summary.json`'s
+`strand_model.strand_overdispersion`). In an unstranded library, or where a region holds few fragments, the balance is
+uninformative, and the composition is then set by the neighbouring regions and the library-wide gDNA-density prior.
+There is no strand-mode setting. The strands count for what the junctions show they are worth, down to one limit: where
+a rate of 50 % lies within one standard deviation of the library's own, they are not read at all. In a library that was
+not captured that limit moves next to nothing. In a captured one it moves much (see *An unstranded captured library*).
 
 **Do I need the alignable Zarr store?** For real genomes it is recommended — it provides the unobservable genome (its
 zero-mappability set; partial mappability is not read). For synthetic genomes or stranded-only benchmarks, pass
