@@ -1206,7 +1206,7 @@ def _write_shared_mate_annotated(tmp_path, index, records, hit, winner_tid_name=
     best_tid = int(row["t_index"])
     best_gid = int(row["g_index"])
 
-    writer = BamAnnotationWriter(index.resolver, "auto", True, True, 1000, 0)
+    writer = BamAnnotationWriter(index.resolver, "auto", True, True, 1000)
     writer.write(
         str(in_bam),
         str(out_bam),

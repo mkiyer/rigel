@@ -44,6 +44,7 @@ struct TemplateHits {
 struct PairLedger {
     int64_t n_read_pairs = 0;
     int64_t n_excluded = 0;  // every record filtered
+    int64_t n_excluded_duplicates = 0;                      // of them those left out as copies
     std::array<int64_t, N_WITHHELD> withheld{};            // by `WITHHELD_*` outcome
     std::array<int64_t, N_HIT_VERDICTS> unpaired_reason{};  // the unpaired ones by `unpaired_reason`
     int64_t n_excluded_by_option = 0;
@@ -54,9 +55,12 @@ struct PairLedger {
     int64_t n_records_used = 0;
     int64_t n_records_unused = 0;
     int64_t n_records_unplaced = 0;
-    int64_t filtered = 0;  // records dropped as unmapped, QC-failed or a skipped duplicate
+    int64_t filtered = 0;  // records dropped: unmapped, or of a read pair left out (`leaves_pair_out`)
     uint64_t template_digest = 0;
 
+    /// The read pair just read, by all its records' ``flags`` together: whether they leave it out. If so its
+    /// ``n_eligible`` records, not yet counted as filtered, are, and it is counted as a copy if it is one.
+    bool leaves_out(uint16_t flags, bool skip_duplicates, size_t n_eligible);
     void merge_from(const PairLedger& o);
     /// Every count under its stats-export key.
     void export_to(nanobind::dict& out) const;
@@ -83,20 +87,18 @@ struct HitReadings {
 
 /// The working memory of judging one template, beside the resolver's: how many of its pairings were rejected, by
 /// reason; a hit's junctions while it is judged; which records are used; and `keep_readings_once`'s: each hit's
-/// readings, the order they are taken in, the hits kept and dropped, the junctions a twin stopped short of, a spliced
-/// hit's junctions, and the transcripts that pair a spliced hit and its twin.
+/// readings, the order they are taken in, the hits kept (written without a splice, then with one) and dropped, the
+/// junctions a twin stopped short of, and a spliced hit's junctions.
 struct JudgeScratch {
     std::array<int64_t, N_HIT_VERDICTS> rejected{};
     std::vector<IntronBlock> junctions;
     std::vector<char> used;
     std::vector<HitReadings> readings;
     std::vector<size_t> order;
-    std::vector<size_t> kept;
+    std::array<std::vector<size_t>, 2> kept;
     std::vector<char> dropped;
     std::vector<IntronBlock> stopped;
     std::vector<IntronBlock> splice;
-    std::vector<int32_t> holders;
-    std::vector<int32_t> twin_holders;
 };
 
 /// One template in the reader's batch or the annotation pass's own buffer.

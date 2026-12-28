@@ -33,7 +33,7 @@ def capture_result(
     *,
     weight: float | None = None,
     resolved: np.ndarray | None = None,
-    boundaries_raised: float = 1.0,
+    exons_raised: float = 1.0,
     readings_trusted: float = 1.0,
     strand_information: float = 1.0,
 ) -> CalibrationResult:
@@ -42,8 +42,8 @@ def capture_result(
     junction's conserved spliced mass, on the sj axis); the supports are the geometry the ruler reads to find an intron
     piece too short to contain a fragment. ``bulk`` ``None`` with default ``weight`` is a library with no capture
     (``gdna_capture_weight == 0``), where saturation and every efficiency are 1; passing ``weight > 0`` with
-    ``bulk=None`` exercises active capture on an intergenic-free reference. ``boundaries_raised`` is the
-    chance that the exons' boundaries hold more than the background, ``readings_trusted`` how far the efficiencies are
+    ``bulk=None`` exercises active capture on an intergenic-free reference. ``exons_raised`` is the
+    chance that the exons are raised, ``readings_trusted`` how far the efficiencies are
     measurements, and ``strand_information`` the part of its information that a fragment's strand keeps."""
     n = int(ra.n_regions)
     lo, _hi = boundary_region_indices(np.asarray(ra.ref_id))
@@ -93,7 +93,7 @@ def capture_result(
         n_regions=n,
         n_boundaries=ne,
         n_sj=sj.shape[0],
-        boundaries_raised=boundaries_raised,
+        exons_raised=exons_raised,
         readings_trusted=readings_trusted,
         strand_information=strand_information,
     )

@@ -35,15 +35,16 @@ from typing import TYPE_CHECKING, Callable, NamedTuple
 
 import numpy as np
 import pandas as pd
-from scipy.special import expit, log_expit, logit, logsumexp, xlogy
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+from scipy.special import expit, logsumexp, xlogy
 
 from ..config import CONSTANTS
-from ..native import cut_transcripts, likeliest_share, mixed_log_likelihood, split_log_likelihood
+from ..native import cut_transcripts, mixed_log_likelihood, split_log_likelihood
 from ..types import Strand
 from .effective_length import conserved_cut_shares, contained_eff_length
 from .numeric import integrate_near, likelihood_range, unit_leggauss
 from .region_arrays import overlapping_region_runs, region_right_boundary
-from .signature import RegionType, coarse_type_array
 
 if TYPE_CHECKING:
     from ..index import TranscriptIndex
@@ -64,7 +65,6 @@ __all__ = [
     "observable_fl_eff_lengths",
     "place_efficiencies",
     "place_log_weights",
-    "rna_captured_fraction",
     "transcript_capture_eff_lengths",
 ]
 
@@ -531,7 +531,7 @@ class CaptureResponse:
 
     #: The chance that the library was captured. Every efficiency, gDNA's and RNA's, is raised to this power.
     chance: float
-    #: The part of the sets of transcripts whose RNA was captured as gDNA was. For the rest it was in part.
+    #: The part of the genes whose RNA was captured as gDNA was. For the rest it was in part.
     alike: float = 1.0
     #: Where RNA was captured as gDNA was: how much it follows of the differences among captured places, in ``[0, 1]``,
     #: and the standard deviation of what is known of that.
@@ -567,15 +567,19 @@ def fit_capture_response(
     gDNA, or gDNA that is uneven for another reason.
 
     RNA can be compared with RNA only where the same transcripts lie. Two junctions that exactly the same annotated
-    transcripts use hold the same molecules. Whatever the isoforms' amounts are, their spliced counts differ by what the
-    length law gives each, by counting, by the unevenness of any library, by where on the transcripts they lie, and by
-    capture. RNA that breaks and is selected by one end thins out from it exponentially, so coverage drifts along every
-    transcript by one slope in its log. Only neighbours along the transcript are compared, each junction once, and the
-    drift between them is allowed for. With ``k`` a junction's conserved spliced mass, ``a`` its conserved share under
-    RNA's length law, ``x`` its place on its transcripts towards their 3' ends and ``r`` its price in RNA's efficiencies,
-    the first junction of a pair holds of the pair's fragments::
+    transcripts use hold the same molecules. Their spliced counts differ by what the length law gives each, by counting,
+    by the unevenness of any library, by where on the transcripts they lie, and by capture. RNA that breaks and is
+    selected by one end thins out from it exponentially, so coverage drifts along every transcript by one slope in its
+    log. Only neighbours along the transcript are compared, each junction for one in all, and the drift between them is
+    allowed for. With ``k`` a junction's conserved spliced mass, ``a`` the conserved share that a transcript has there
+    under RNA's length law, ``x`` its place on its transcripts towards their 3' ends and ``r`` its price in RNA's
+    efficiencies, the first junction of a pair holds of the pair's fragments::
 
         k₁ | k₁ + k₂  ~  BetaBinomial( p, τ ),      logit p = log(a₁/a₂) + g·(x₁ − x₂) + log(r₁/r₂)
+
+    ``a₁/a₂`` is the same in all of the transcripts but where one of them ends within a fragment of either junction. There
+    it is known only to lie between the least and the largest of theirs, by amounts that are not known. So two
+    hypotheses are compared at the amounts that tell them apart least, and what some amounts explain is no evidence.
 
     ``τ`` is the library's unevenness and ``g`` its drift, unknown and the same for all pairs. With ``c`` the junction's
     price by gDNA's readings (:func:`cut_efficiencies` at the saturated level) and ``S`` that level, the RNA is one of
@@ -589,25 +593,30 @@ def fit_capture_response(
 
     The two latter are held against the first (:func:`_weighing`), as likely as each other.
 
-    The pairs of one set of transcripts are weighed together, and no set decides for the library. In a share of the sets
-    the difference that was read is an error, as where a captured exon holds no gDNA fragment by chance, and there RNA is
+    The pairs of one gene are weighed together, and no gene decides for the library. In a share of the genes the
+    difference that was read is an error, as where a captured exon holds no gDNA fragment by chance, and there RNA is
     alike on both sides. In another share, under every hypothesis, the RNA is of another kind, as where the annotation
     does not describe it: its unevenness is its own, or it differs by as much as the readings do, but as often against
-    them as with them. Both shares are the library's own. So one set is evidence at a few to one, whatever it
-    holds, and capture is seen where RNA follows the readings at many sets.
+    them as with them. Both shares are the library's own. So one gene is evidence at a few to one, whatever it holds, and
+    capture is seen where RNA follows the readings at many genes. A gene may be captured in one part alone: RNA follows
+    the readings there too, for they differ between the parts.
 
     RNA from which a reading was made follows it whether or not the library was captured. So its evidence for capture
     counts as far as the readings are measurements (``calibration.readings_trusted``), and its evidence against capture
     counts in full.
 
-    The other evidence is that of the boundaries of the exons (``calibration.boundaries_raised``). A captured library
-    raises both of their kinds. In one that was not captured RNA that the annotation lacks, on either strand, may raise
-    them, and how often is not known, so as often as not: both together are evidence for capture at four to one and no
-    more, and boundaries that are not raised are evidence against it. The two are added up to the chance that the library
-    was captured. RNA was captured as gDNA was at the part of the sets whose pairs follow the readings, as far as that
-    explains them better than having been left alone, and in part for the rest. That part is known better than either how
-    often a reading is an error or how far RNA follows the others. Nothing is decided: the chances and the shares go on as
-    they are.
+    RNA that follows no reading refutes RNA's capture and not gDNA's. Where a panel covers its genes evenly the readings
+    differ within a gene by their errors alone, and RNA is alike on both sides whatever was captured. Of the captured
+    libraries every other is taken to be of that kind, so RNA is evidence against capture at two to one and no more.
+
+    The other evidence is that of the exons (``calibration.exons_raised``). Where the readings are capture the exons
+    are raised. Where they are not, either nobody captured the library, and then none is, or it was captured and holds
+    next to no gDNA, so that the readings were made from RNA. Then the exons may be raised or not. Each case is taken to
+    be as likely as its alternative, so there the exons are raised one time in four: they are evidence for the readings at
+    four to one and no more. The two kinds of evidence are added up to the chance that the readings are capture. RNA was
+    captured as gDNA was at the part of the genes whose pairs follow the readings, and in part for the rest, either as far
+    as it explains the pairs better than RNA that was left alone. So the RNA of a library whose gDNA was captured, and which
+    follows no reading, is left as it is. Nothing is decided: the chances and the shares go on as they are.
     """
     from .splice_graph import build_sj_geometry_arrays
 
@@ -617,31 +626,27 @@ def fit_capture_response(
     src, dst, strand_of = (
         np.asarray(x, dtype=np.int64) for x in (geo.src_region, geo.dst_region, geo.strand)
     )
-    share, priced, name, place = _annotated_junctions(
+    pairs, price = _neighbouring_junctions(
         calibration, index, region_arrays, rna_pmf, (src, dst, strand_of), n_threads
     )
-    # sorted by the transcripts that use them and then along the genome, neighbours are neighbours in this order, and of
-    # two with the same transcripts the second lies wholly beyond the first
-    order = np.lexsort((dst, src, name))
-    a, b = order[:-1], order[1:]
-    # each is compared once, the first of a set with the second and the third with the fourth: two pairs that share a
-    # junction share its unevenness too, and are not independent
-    first = np.flatnonzero(np.r_[True, name[a] != name[b]])
-    within = np.arange(order.size) - np.repeat(first, np.diff(np.r_[first, order.size]))
     mass = np.asarray(calibration.sj_conserved_mass, dtype=np.float64)
-    same = (name[a] == name[b]) & (within[:-1] % 2 == 0)
-    same &= (share[a] > 0.0) & (share[b] > 0.0) & (mass[a] + mass[b] > 0.0)
-    a, b = a[same], b[same]
+    # each junction counts for one, by half with either neighbour where it has two, whatever they hold: pairs that share a
+    # junction are not independent
+    pairs_of = np.bincount(np.r_[pairs["first"], pairs["second"]], minlength=mass.size)
+    pairs["weight"] = 0.5 / pairs_of[pairs["first"]] + 0.5 / pairs_of[pairs["second"]]
+    pairs = pairs[mass[pairs["first"]] + mass[pairs["second"]] > 0.0]
+    a, b = (pairs[x].to_numpy() for x in ("first", "second"))
     level = float(np.log(calibration.gdna_capture_saturation))
-    price = np.log(priced[a] / share[a]), np.log(priced[b] / share[b])
-    apart = price[0] - price[1]
-    least = _pulled(price[0], level, 0.0) - _pulled(price[1], level, 0.0)
+    apart = price[a] - price[b]
+    least = _pulled(price[a], level, 0.0) - _pulled(price[b], level, 0.0)
     weigh = _weighing(
         mass[a],
         mass[b],
-        np.log(share[a] / share[b]),
-        np.where(strand_of[a] == int(Strand.POS), 1.0, -1.0) * (place[a] - place[b]) / 1000.0,
-        np.unique(name[a], return_inverse=True)[1],
+        pairs["low"].to_numpy(),
+        pairs["high"].to_numpy(),
+        np.where(strand_of[a] == int(Strand.POS), -1.0, 1.0) * pairs["distance"].to_numpy(),
+        np.unique(pairs["gene"], return_inverse=True)[1],
+        pairs["weight"].to_numpy(),
         n_threads,
     )
     # that captured places differ by no more than the readings' errors is as likely as not
@@ -651,19 +656,22 @@ def fit_capture_response(
     evidence = float(
         np.logaddexp(alike.captured, part.captured) - np.logaddexp(alike.alone, part.alone)
     )
+    # where the readings are no capture: every other library was captured, and of these every other one has raised exons
+    raised, otherwise = calibration.exons_raised, 0.5 * 0.5
     with np.errstate(divide="ignore"):
-        boundaries = np.log(2.0 * 2.0 * calibration.boundaries_raised)  # each of the two kinds
-    chance = float(expit(boundaries + min(evidence, calibration.readings_trusted * evidence)))
+        exons = np.log(raised) - np.log(otherwise * raised + (1.0 - otherwise) * (1.0 - raised))
+    follows = min(evidence, calibration.readings_trusted * evidence)
+    chance = float(expit(exons + np.logaddexp(0.0, follows) - np.log(2.0)))
     return CaptureResponse(
         chance=chance,
         alike=float(expit(alike.log_odds)) * alike.right,
         followed=alike.share,
         error=alike.error,
-        part=part.right * part.share,
+        part=float(expit(part.log_odds)) * part.right * part.share,
         evidence=evidence,
         unevenness=alike.unevenness,
         drift=alike.drift,
-        pairs=int(a.size),
+        pairs=len(pairs),
         unstranded=(1.0 - calibration.strand_information) * chance > 0.5,
     )
 
@@ -683,8 +691,8 @@ def _pulled(log_c: np.ndarray, level: float, followed: float) -> np.ndarray:
 
 
 class _Form(NamedTuple):
-    """One way in which RNA may have been captured: beyond the length law, the log ratio expected of the two junctions
-    of a pair is ``least + β·more`` for one ``β`` from 0 to 1, the same for all pairs."""
+    """One way in which RNA may have been captured: beyond the length law and the drift, the log ratio expected of the two
+    junctions of a pair is ``least + β·more`` for one ``β`` from 0 to 1, the same for all pairs."""
 
     least: np.ndarray
     more: np.ndarray
@@ -699,7 +707,7 @@ class _Weighed(NamedTuple):
     #: The log likelihood of RNA that was captured so, and that of RNA that was left alone beside the same readings.
     captured: float
     alone: float
-    #: The part of the sets where the difference that was read is no error.
+    #: The part of the genes where the difference that was read is no error.
     right: float
     #: The mean and the standard deviation of ``β`` there.
     share: float
@@ -718,35 +726,42 @@ class _Weighed(NamedTuple):
 def _weighing(
     first: np.ndarray,
     second: np.ndarray,
-    offset: np.ndarray,
+    low: np.ndarray,
+    high: np.ndarray,
     distance: np.ndarray,
-    sets: np.ndarray,
+    genes: np.ndarray,
+    weight: np.ndarray,
     n_threads: int = 1,
 ) -> Callable[[_Form], _Weighed]:
     """What weighs the pairs: a function that tells what they show of a form, and of RNA that was left alone. ``first``
-    and ``second`` are the two junctions' fragments, ``offset`` the log ratio that the length law gives them, ``distance``
-    how much nearer the first lies to the 3' end, and ``sets`` which set of transcripts each pair is of.
+    and ``second`` are the two junctions' fragments, ``low`` and ``high`` the least and the largest log ratio that the
+    length law may give them, ``distance`` how much nearer the first lies to the 3' end, ``genes`` which gene each pair is
+    of, and ``weight`` how much it counts for.
 
-    A set follows the form with the chance ``1 − m``. With the chance ``m`` the difference that was read there is an error,
+    Where the length law's log ratio is known within a range alone, RNA that was left alone may show any of it, and RNA
+    that follows a form any of the range moved by what the form expects. The two are compared at the ends that lie
+    nearest to each other, and where the ranges meet the pair is no evidence. Of all the transcripts' amounts those tell
+    the two apart least (Huber's least favourable ones): under any others the pair shows no more, on average, for the one
+    that is wrong. How well either explains the pair is counted from the best of RNA that was left alone.
+
+    A gene follows the form with the chance ``1 − m``. With the chance ``m`` the difference that was read there is an error,
     and its RNA was left as alike as RNA left alone. ``m`` is unknown and integrated out with the density ``2(1 − m)``,
     which vanishes where every difference is an error, for RNA that ignores all of them was left alone. So at any ``β``
-    ``n`` sets that do not follow take a form no more than ``log((n + 1)(n + 2)/2)`` nats below RNA that was left alone,
+    ``n`` genes that do not follow take a form no more than ``log((n + 1)(n + 2)/2)`` nats below RNA that was left alone,
     however many fragments they hold.
 
-    Under every hypothesis a share ``e`` of the sets holds RNA of another kind, as where a transcript that the annotation
-    lacks begins between two junctions of a gene. As likely as not such a set's unevenness is its own, any from 0 to 1 as
-    likely as another. Otherwise its RNA differs by as much as the form expects, as likely one way as the other: of many
-    sets that differ, some differ as the readings do by chance, and as many the other way. ``e`` is the likeliest one. So
-    at any ``β`` ``n`` sets take a form no more than ``n·log 4`` nats above, whatever they hold.
+    Under every hypothesis a share ``e`` of the genes holds RNA of another kind, as where a transcript that the annotation
+    lacks begins between two junctions. As likely as not such a gene's unevenness is its own, any from 0 to 1 as likely as
+    another. Otherwise its RNA differs by as much as the form expects, as likely one way as the other: of many genes that
+    differ, some differ as the readings do by chance, and as many the other way. ``e`` is the likeliest one. So at any
+    ``β`` ``n`` genes take a form no more than ``n·log 4`` nats above, whatever they hold.
 
-    Coverage drifts along a transcript by one slope for the library, unknown like the rest. It is the one that is
-    likeliest if every set follows the form, or a likeliest one of RNA that was left alone, in which sets whose unevenness
-    is their own have no part: whichever explains the pairs best, under either hypothesis from the same few. So what a
-    drift explains is no evidence for capture, and capture is not taken for a drift. The pair that :func:`_drift` counts
-    besides counts under both hypotheses, so that neither has a steep slope for nothing.
+    Coverage drifts along a transcript by one slope for the library, or not at all. The slope is the one that the pairs
+    show (:func:`_drift`), the same for every hypothesis, and each has the likelier of the two. So what a drift explains
+    is no evidence for capture, and capture is not taken for a drift.
 
     A form that can expect of every pair what RNA left alone does, at a ``β`` of 0, has the density ``2β``, which vanishes
-    there. RNA that was left alone has an even one. Its ``β`` is only by how much its sets of another kind differ, and
+    there. RNA that was left alone has an even one. Its ``β`` is only by how much its genes of another kind differ, and
     that may be next to nothing. With one density for both, RNA that ignores the readings altogether would tell the two
     apart no better in a library of many pairs than in one of few.
 
@@ -761,68 +776,44 @@ def _weighing(
     depth = CONSTANTS.calibration.integral_depth
     reach = float(np.sqrt(2.0 * depth)) + 1.0
     nodes, weights, *_ = unit_leggauss(CONSTANTS.calibration.integral_nodes, 1)
-    set_of = np.asarray(sets, dtype=np.int64)
-    n_sets = int(set_of.max(initial=-1)) + 1
+    gene_of = np.asarray(genes, dtype=np.int64)
+    n_genes = int(gene_of.max(initial=-1)) + 1
     half = np.log(0.5)
 
-    def slope_of(uneven: float, ratio: np.ndarray | float, kept: np.ndarray | float = 1.0) -> float:
-        return _drift(first, held, offset + ratio, distance, uneven, kept)[0]
-
-    def by_set(uneven: float, ratio: np.ndarray | float, slope: float) -> np.ndarray:
-        """That of the pairs of each set, if beyond the length law they expect these log ratios and this drift, at one
+    def by_gene(uneven: float, ratio: np.ndarray, slope: float) -> np.ndarray:
+        """That of the pairs of each gene, if beyond the length law they expect these log ratios and this drift, at one
         unevenness."""
+        rest = slope * distance
         size = 1.0 / uneven**2 - 1.0
         return split_log_likelihood(
-            first, second, offset + ratio + slope * distance, size, set_of, n_sets
+            first, second, low + rest, high + rest, ratio, size, gene_of, n_genes, weight
         )
 
-    # sets whose unevenness is their own, any from 0 to 1, and which follow no drift
-    laws = np.array([by_set(uneven, 0.0, 0.0) for uneven in nodes])
+    # genes whose unevenness is their own, any from 0 to 1, and which follow no drift
+    none = np.zeros(held.size)
+    laws = np.array([by_gene(uneven, none, 0.0) for uneven in nodes])
     by_itself = logsumexp(laws + np.log(weights)[:, None], axis=0)
 
-    def besides(slope: float, apart: float) -> float:
-        """The pair that :func:`_drift` counts besides, over its value without a drift."""
-        return float(log_expit(slope * apart) + log_expit(-slope * apart) - 2.0 * half)
+    def drift(uneven: float) -> float:
+        return _drift(first, second, low, high, distance, weight * _worth(held, uneven))
 
     @lru_cache(maxsize=None)
     def left_alone(uneven: float) -> dict[float, np.ndarray]:
-        """What every set shows of RNA that was left alone, at the likeliest slopes of that RNA. Sets of another kind would
-        pull at it. So a pair counts for it at the chance that its set's unevenness is not its own, which is read at the
-        slope before, again and again as long as that explains the pairs better in the first half of the digits. The
-        likelihood can have several peaks, so this is begun twice, at the slope of all pairs and at none."""
-        apart, found = _apart(held, distance, uneven), {}
-        digits = np.sqrt(np.finfo(np.float64).eps)
-        for slope in (slope_of(uneven, 0.0), 0.0):
-            last = -np.inf
-            while True:
-                alike = by_set(uneven, 0.0, slope)
-                whole, _ = mixed_log_likelihood(alike, alike, by_itself, nodes, weights, depth)
-                whole += besides(slope, apart)
-                if not whole > last + digits * abs(whole - by_itself.sum()):
-                    break
-                last, best = whole, (slope, alike)
-                astray = likeliest_share(by_itself - alike, np.ones(n_sets))
-                slope = slope_of(uneven, 0.0, expit(alike - by_itself - logit(astray))[set_of])
-            found[best[0]] = best[1]
-        return found
+        """What every gene shows of RNA that was left alone, without a drift and at the one that the pairs show."""
+        return {slope: by_gene(uneven, none, slope) for slope in (0.0, drift(uneven))}
 
-    def both(uneven: float, ratio: np.ndarray) -> tuple[float, float, float, float, float]:
-        """The log likelihood of all pairs where RNA follows these log ratios, but for a share of the sets where they are
-        errors, and that where it was left alone beside them. Then the mean of the share where they are no errors, and the
-        slope that either has."""
-        own = slope_of(uneven, ratio)
-        apart, found = _apart(held, distance, uneven), []
-        for slope, alike in {own: by_set(uneven, 0.0, own), **left_alone(uneven)}.items():
-            read, against = by_set(uneven, ratio, slope), by_set(uneven, -ratio, slope)
-            # sets whose unevenness is their own or, as likely, whose RNA differs by as much one way or the other
+    def both(uneven: float, ratio: np.ndarray) -> tuple[float, float, float]:
+        """The log likelihood of all pairs where RNA follows these log ratios, but for a share of the genes where they are
+        errors, the mean of the share where they are none, and the log likelihood where it was left alone beside them."""
+        found = []
+        for slope, alike in left_alone(uneven).items():
+            read, against = by_gene(uneven, ratio, slope), by_gene(uneven, -ratio, slope)
+            # genes whose unevenness is their own or, as likely, whose RNA differs by as much one way or the other
             other = np.logaddexp(by_itself, np.logaddexp(read, against) + half) + half
             captured, right = mixed_log_likelihood(read, alike, other, nodes, weights, depth)
             alone, _ = mixed_log_likelihood(alike, alike, other, nodes, weights, depth)
-            pair = besides(slope, apart)
-            found.append((captured + pair, alone + pair, right, slope))
-        captured, _, right, slope = max(found)
-        _, alone, _, still = max(found, key=lambda x: x[1])
-        return captured, alone, right, slope, still
+            found.append((captured, right, alone))
+        return *max(found)[:2], max(alone for *_, alone in found)
 
     def weigh(form: _Form) -> _Weighed:
         def ratio(share: float) -> np.ndarray:
@@ -830,31 +821,29 @@ def _weighing(
 
         def around(uneven: float) -> tuple[float, float]:
             """Where the share lies at one unevenness, to within its error, and that error: those of the binomial of the
-            counts at what they are worth, the drift at its likeliest beside every share. By Newton's method, which halves
-            what is left where a step would leave it."""
+            counts at what they are worth. It says where to integrate, so the pairs' weights and the drift are left out.
+            By Newton's method, which halves what is left where a step would leave it."""
             worth = _worth(held, uneven)
-            low, share, high = 0.0, 0.5, 1.0
+            least, share, most = 0.0, 0.5, 1.0
             while form.more.any():
                 here = ratio(share)
-                slope, slope_known = _drift(first, held, offset + here, distance, uneven)
-                p = expit(offset + here + slope * distance)
-                bend = worth * held * p * (1.0 - p)
-                # less what a drift could be taken for
-                known = float(bend @ form.more**2)
-                known -= float(bend @ (form.more * distance)) ** 2 / slope_known
+                beyond = np.maximum(np.abs(here) - (high - low), 0.0)
+                p = expit(np.where(here > 0.0, high + beyond, low - beyond))
+                tells = worth * (beyond > 0.0)
+                known = float((tells * held * p * (1.0 - p)) @ form.more**2)
                 if not known > 0.0:
                     break
                 error = known**-0.5
-                step = error**2 * float((worth * (first - held * p)) @ form.more)
-                low, high = (share, high) if step > 0.0 else (low, share)
-                inside = low < share + step < high
-                share = share + step if inside else 0.5 * (low + high)
-                if abs(step) < error or high - low < error:
+                step = error**2 * float((tells * (first - held * p)) @ form.more)
+                least, most = (share, most) if step > 0.0 else (least, share)
+                inside = least < share + step < most
+                share = share + step if inside else 0.5 * (least + most)
+                if abs(step) < error or most - least < error:
                     return share, error
             return share, np.inf
 
         def at_share(uneven: float, share: float) -> list[float]:
-            captured, alone, right, *_ = both(uneven, ratio(share))
+            captured, right, alone = both(uneven, ratio(share))
             return [captured, alone, right, right * share, right * share**2, uneven, uneven]
 
         def over_shares(uneven: float) -> np.ndarray:
@@ -888,7 +877,6 @@ def _weighing(
         captured, alone, right, share, square, root, root_alone = map(float, sums)
         share, square, chance = share / right, square / right, float(expit(captured - alone))
         root = chance * root + (1.0 - chance) * root_alone
-        *_, slope, still = both(root, ratio(share))
         return _Weighed(
             captured=captured,
             alone=alone,
@@ -896,7 +884,7 @@ def _weighing(
             share=share,
             error=float(np.sqrt(max(square - share**2, 0.0))),
             unevenness=2.0 * root / float(np.sqrt(1.0 - root**2)),
-            drift=chance * slope + (1.0 - chance) * still,
+            drift=drift(root),
         )
 
     return weigh
@@ -928,48 +916,26 @@ def _summed(at_all: Callable[[np.ndarray], np.ndarray], low: float, high: float)
 
 def _drift(
     first: np.ndarray,
-    held: np.ndarray,
-    expected: np.ndarray,
+    second: np.ndarray,
+    low: np.ndarray,
+    high: np.ndarray,
     distance: np.ndarray,
-    uneven: float,
-    kept: np.ndarray | float = 1.0,
-) -> tuple[float, float]:
-    """The likeliest slope of the pairs' log ratio in their ``distance``, beside the one ``expected`` of them, at one
-    unevenness, and how well it is known, as the inverse of its variance: those of the binomial of the counts at what
-    they are worth, each pair for the part ``kept`` of it, by Newton's method. One pair is counted besides (Laplace's
-    rule), as far apart as the fragments' own pairs are (:func:`_apart`), whose two fragments lie one at each
-    junction. It counts for two fragments among all, so that few pairs give no steep slope. The first step moves no
-    pair's log ratio by more than 1, and each later one by no more than twice what the one before might. The slopes
-    known to be too low and too high close in on the one sought, and the last step moves no log ratio in the first
-    half of its digits."""
-    far = float(np.abs(distance).max(initial=0.0))
-    if not far > 0.0:
-        return 0.0, np.inf
-    worth, apart, slope = kept * _worth(held, uneven), _apart(held, distance, uneven), 0.0
-    low, high, most = -np.inf, np.inf, 1.0 / far
-    while True:
-        p, q = expit(expected + slope * distance), float(expit(slope * apart))
-        rise = float((worth * (first - held * p)) @ distance) + (1.0 - 2.0 * q) * apart
-        known = float((worth * held * p * (1.0 - p)) @ distance**2) + 2.0 * q * (1.0 - q) * apart**2
-        # far past the slope sought every split is certain, and only the way back is known
-        step = rise / known if known > 0.0 else np.sign(rise) * most
-        step, most = float(np.clip(step, -most, most)), 2.0 * most
-        if abs(step) * far < np.sqrt(np.finfo(np.float64).eps):
-            return slope + step, known
-        low, high = (slope, high) if rise > 0.0 else (low, slope)
-        slope = slope + step if low < slope + step < high else 0.5 * (low + high)
-        if not low < slope < high:
-            return slope, known
-
-
-def _apart(held: np.ndarray, distance: np.ndarray, uneven: float) -> float:
-    """How far apart the two junctions of a pair lie: the geometric mean over the fragments, each at what it is worth. So
-    no pair sets it by itself, however far apart its junctions lie."""
-    lie = distance != 0.0
-    fragments = (held * _worth(held, uneven))[lie]
-    if not fragments.any():
+    worth: np.ndarray,
+) -> float:
+    """The slope of the pairs' log ratio in their ``distance``: the median of those that every pair shows by itself, each
+    counted for its fragments at what they are ``worth``, and drawn as a line between two neighbouring ones. So no pair
+    pulls it far, however its junctions differ and however far apart they lie. A pair that the length law gives a range
+    of log ratios shows a range of slopes, and counts by half at either end. Half a fragment more is taken at either
+    junction."""
+    shown = np.log(first + 0.5) - np.log(second + 0.5)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        slopes = np.concatenate([(shown - end) / distance for end in (low, high)])
+    fragments, finite = np.tile(worth * (first + second), 2), np.isfinite(slopes)
+    if not finite.any():
         return 0.0
-    return float(np.exp(fragments @ np.log(np.abs(distance[lie])) / fragments.sum()))
+    order = np.flatnonzero(finite)[np.argsort(slopes[finite])]
+    held = np.cumsum(fragments[order])
+    return float(np.interp(0.5 * held[-1], held - 0.5 * fragments[order], slopes[order]))
 
 
 def _worth(held: np.ndarray, uneven: float) -> np.ndarray:
@@ -978,14 +944,15 @@ def _worth(held: np.ndarray, uneven: float) -> np.ndarray:
     return 1.0 / (1.0 + np.maximum(held - 1.0, 0.0) * uneven**2)
 
 
-def _annotated_junctions(
+def _neighbouring_junctions(
     calibration, index, region_arrays, rna_pmf, junctions, n_threads
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """``(share, priced, name, place)`` per junction of the sj axis: the conserved shares, on RNA's length law, of the annotated
-    transcripts that use it, summed; the same with each share times gDNA's price of it; and a number that names the set of
-    those transcripts; and how many of their bases lie before it along the genome, the mean over them. Two junctions have
-    one name where exactly the same transcripts use both: every transcript draws 64 bits, and a set's name is the sum of its
-    own."""
+) -> tuple[pd.DataFrame, np.ndarray]:
+    """Every two neighbouring junctions that exactly the same annotated transcripts use, and the log of every junction's
+    price by gDNA's readings, the mean over the transcripts' conserved shares of it on RNA's length law. A pair's
+    ``first`` and ``second`` are rows of the sj axis, the second the next one along the genome, ``low`` and ``high`` the
+    least and the largest log ratio of their shares in one of the transcripts, ``distance`` how many kilobases of the
+    transcripts lie between them, the mean over them, and ``gene`` the gene that they are of. Genes that share a junction
+    are one. The same transcripts are told by a number: each draws 64 bits, and a junction has the sum of its own."""
     src, dst, strand_of = junctions
     n_sj, n_regions = src.size, int(region_arrays.n_regions)
     spans = _spans(index, region_arrays)
@@ -997,7 +964,6 @@ def _annotated_junctions(
         *(x[own] for x in (spans.rid, spans.a, spans.b, spans.lo, spans.hi)),
     )
     strand = index.t_df["strand"].to_numpy(dtype=np.int64)[spliced]
-    ticket = np.random.default_rng(0).integers(1, 1 << 64, spliced.size, dtype=np.uint64)
     keys = _sj_keys(junctions, n_regions)
     c_region, c_boundary, contained = (
         np.asarray(x, dtype=np.float64)
@@ -1008,9 +974,7 @@ def _annotated_junctions(
         )
     )
     right_of = region_right_boundary(np.asarray(region_arrays.ref_id))
-    share, priced = np.zeros(n_sj), np.zeros(n_sj)
-    users, place = np.zeros(n_sj), np.zeros(n_sj)
-    name = np.zeros(n_sj, dtype=np.uint64)
+    rows = []
     for block in _blocks(spans):
         pieces = transcript_pieces(index, region_arrays, block, spans, n_threads)
         objects = object_shares(pieces, rna_pmf, n_threads)
@@ -1024,17 +988,40 @@ def _annotated_junctions(
             right_of=right_of,
         )
         cut = np.flatnonzero(objects.is_junction)
-        low = objects.cut_row[cut]
-        t = objects.t[low]
-        row = _sj_rows(keys, (objects.piece[low], objects.piece[low + 1], strand[t]), n_regions)
+        at = objects.cut_row[cut]
+        t = objects.t[at]
+        row = _sj_rows(keys, (objects.piece[at], objects.piece[at + 1], strand[t]), n_regions)
         known = row >= 0
-        row, t, cut = row[known], t[known], cut[known]
-        np.add.at(name, row, ticket[t])
-        share += np.bincount(row, objects.cut_share[cut], n_sj)
-        priced += np.bincount(row, objects.cut_share[cut] * price[cut], n_sj)
-        users += np.bincount(row, minlength=n_sj)
-        place += np.bincount(row, pieces.through[cut], n_sj)
-    return share, priced, name, place / np.maximum(users, 1.0)
+        cut = cut[known]
+        rows.append((row[known], t[known], objects.cut_share[cut], price[cut], pieces.through[cut]))
+    row, t, share, price, place = (np.concatenate(x) for x in zip(*rows, strict=True))
+    name = np.zeros(n_sj, dtype=np.uint64)
+    np.add.at(
+        name,
+        row,
+        np.random.default_rng(0).integers(1, 1 << 64, spliced.size, dtype=np.uint64)[t],
+    )
+    # a transcript's junctions lie in the genome's order, and so do those of them with one name
+    order = np.lexsort((name[row], t))
+    a, b = order[:-1], order[1:]
+    beside = (t[a] == t[b]) & (name[row[a]] == name[row[b]])
+    a, b = a[beside], b[beside]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.log(share[a]) - np.log(share[b])
+        priced = np.log(np.bincount(row, share * price, n_sj) / np.bincount(row, share, n_sj))
+    apart = (place[b] - place[a]) / 1000.0
+    pairs = (
+        pd.DataFrame(dict(first=row[a], second=row[b], low=ratio, high=ratio, distance=apart))
+        .groupby("first", as_index=False)
+        .agg(dict(second="first", low="min", high="max", distance="mean"))
+        # nothing is known of transcripts that are too short for any fragment
+        .fillna(dict(low=-np.inf, high=np.inf))
+    )
+    genes = n_sj + index.t_df["g_index"].to_numpy(dtype=np.int64)[spliced][t]
+    size = n_sj + index.num_genes
+    joined = coo_matrix((np.ones(row.size, dtype=bool), (row, genes)), shape=(size, size))
+    pairs["gene"] = connected_components(joined, directed=False)[1][pairs["first"]]
+    return pairs, priced
 
 
 def captured_as_gdna(
@@ -1059,8 +1046,8 @@ def captured_as_rna(
     calibration: "CalibrationResult", response: CaptureResponse
 ) -> "CalibrationResult":
     """``calibration``, at gDNA's efficiencies (:func:`captured_as_gdna`), with RNA's in their place: those of RNA
-    captured as gDNA was (:func:`_pulled`) at the part of the sets where it was, and those of RNA captured in part for the
-    rest, on the scale of the logs."""
+    captured as gDNA was (:func:`_pulled`) at the part of the genes where it was, and those of RNA captured in part for
+    the rest, on the scale of the logs."""
     level = float(np.log(calibration.gdna_capture_saturation))
     if not level > 0.0:
         return calibration
@@ -1761,27 +1748,3 @@ def _carried(
     or below ``1`` carries nothing and enters as read, and so does an object ``T_G`` has no share of."""
     carry = (c > 1.0) & (share_table > 0.0)
     return np.where(carry, 1.0 + (c - 1.0) * _carry_factor(share_uncaptured, share_table), c)
-
-
-def rna_captured_fraction(calibration: "CalibrationResult", region_arrays: "RegionArrays") -> float:
-    """``kappa``: the fraction of RNA's fragments that capture added,
-    ``Σ_{resolved exons} n_RNA (1 − 1 / c)₊ / Σ_{resolved exons} n_RNA``.
-
-    ``c`` is each exon region's gDNA capture efficiency in canonical uncaptured-baseline units (uncaptured background =
-    ``1``): at a resolved exon with ``c > 1`` the uncaptured background accounts for ``1 / c`` and capture for the rest.
-    Unresolved exons (``~calibration.gdna_capture_resolved_region``) publish exact canonical neutral ``1.0`` and are
-    excluded so unknown-status exons do not depress ``kappa``. RNA's count weights the exons, because the question is
-    what capture did to RNA's census. 0 when ``gdna_capture_weight == 0``, or with no RNA at any resolved exon.
-    """
-    if calibration.gdna_capture_weight == 0.0:
-        return 0.0
-    c = np.asarray(calibration.gdna_capture_efficiency_region, dtype=np.float64)
-    resolved = np.asarray(calibration.gdna_capture_resolved_region, dtype=bool)
-    n = np.asarray(calibration.count_rna_region, dtype=np.float64)
-    exon = (coarse_type_array(region_arrays.signature) == int(RegionType.EXON)) & resolved
-    n = np.where(exon, n, 0.0)
-    total = float(n.sum())
-    if total <= 0.0:
-        return 0.0
-    gain = np.where(c > 1.0, 1.0 - 1.0 / np.where(c > 1.0, c, 1.0), 0.0)
-    return float((n * gain).sum() / total)

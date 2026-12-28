@@ -199,8 +199,7 @@ class CalibrationResult:
     #: ruler prices a junction from the efficiencies beside it (`capture_eff_length`).
     gdna_capture_efficiency_boundary: np.ndarray
     #: bool[n_regions]: whether each region had positive readout opportunity when the capture field was read.
-    #: Unresolved regions publish exact canonical neutral ``1.0``; ``rna_captured_fraction`` excludes them so
-    #: unmeasured exons do not depress ``kappa``.
+    #: Unresolved regions publish exact canonical neutral ``1.0``.
     gdna_capture_resolved_region: np.ndarray
     rna_sense_frac: float  # in [0, 1], the RNA sense fraction κ the solve read the strands by
 
@@ -209,9 +208,9 @@ class CalibrationResult:
     n_boundaries: int
     n_sj: int
 
-    #: The chance that the boundaries of the library's exons are raised above the background (`calibrate._boundaries_raised`).
+    #: The chance that the library's exons are raised, as captured gDNA raises them (`calibrate._exons_raised`).
     #: What its RNA shows is added to it (`capture_eff_length.fit_capture_response`).
-    boundaries_raised: float = 1.0
+    exons_raised: float = 1.0
     #: How far gDNA's readings of its capture are measurements and not the solve's own estimate
     #: (`calibrate._SweepInputs.capture_weight`): so far RNA that follows them is evidence that they are capture.
     readings_trusted: float = 1.0
@@ -241,7 +240,7 @@ class CalibrationResult:
             )
         _check_unit_interval(self.rna_sense_frac, "rna_sense_frac")
         _check_unit_interval(self.gdna_capture_weight, "gdna_capture_weight")
-        _check_unit_interval(self.boundaries_raised, "boundaries_raised")
+        _check_unit_interval(self.exons_raised, "exons_raised")
         _check_unit_interval(self.readings_trusted, "readings_trusted")
         _check_unit_interval(self.strand_information, "strand_information")
         self._check_capture()

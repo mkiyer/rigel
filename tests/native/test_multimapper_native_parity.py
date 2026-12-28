@@ -37,7 +37,7 @@ from .test_multimapper_offer import (
 )
 
 #: The Tally's library-wide arrays: summed over the native set's references for the comparison.
-_LIBRARY_WIDE = {"pool_lengths", "intergenic_lengths", "deposited_lengths"}
+_LIBRARY_WIDE = {"pool_lengths", "deposited_lengths"}
 
 
 def _pair():
@@ -102,6 +102,17 @@ def _assert_parity(reference: Accumulator, native: NativeSet, label: str) -> Non
                 for f in range(native.n_refs)
             )
             assert np.array_equal(got, np.asarray(want, dtype=np.int64)), f"{label}: {field.name}"
+            continue
+        if field.name == "intergenic_fragments":
+            # a region is named by its place on its own reference in the native set, and on the flat axis here
+            got = np.concatenate(
+                [
+                    getattr(native.at(f), field.name)
+                    + np.array([partition.ref_region_offsets[f], 0, 0], dtype=np.int32)
+                    for f in range(native.n_refs)
+                ]
+            )
+            assert got.dtype == want.dtype and np.array_equal(got, want), f"{label}: {field.name}"
             continue
         axis = (
             "region"

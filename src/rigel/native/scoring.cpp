@@ -140,14 +140,11 @@ class NativeFragmentScorer {
     double oh_log_pen_;
     // Log penalties per NM mismatch and per soft-clipped base (`rigel.scoring.sequence_log_penalties`); 0 for both when
     // the library has no rate to price sequence at. A hit's are read only on a multimapper's hits, which they
-    // distinguish; a single hit's sequence is common to its candidates and cancels. In a library with no mismatches a
-    // mismatch is -inf: the hit drops out of the sum over places.
+    // distinguish; a single hit's sequence is common to its candidates and cancels.
     double mismatch_log_pen_;
     double clip_log_pen_;
     // A candidate's junction mismatches are its own and priced on every unit: each at the mismatch price, or, with no
-    // rate to price one at, at the overhang price its base paid before it was the exon across's. A price of -inf (no
-    // mismatch in the library, or the overhang gate with no rate) is a gate, as the overhang's is: a candidate with
-    // one is no candidate.
+    // rate to price one at, at the overhang price its base paid before it was the exon across's, its gate included.
     bool jm_gate_;
     double jm_log_pen_;
     // Fragment-length log-probability tables, RNA's and gDNA's
@@ -246,9 +243,8 @@ public:
         oh_log_pen_(std::isinf(oh_log_pen) && oh_log_pen < 0.0 ? 0.0 : oh_log_pen),
         mismatch_log_pen_(mismatch_log_pen),
         clip_log_pen_(clip_log_pen),
-        jm_gate_(mismatch_log_pen == 0.0 ? std::isinf(oh_log_pen) && oh_log_pen < 0.0
-                                         : std::isinf(mismatch_log_pen) && mismatch_log_pen < 0.0),
-        jm_log_pen_(mismatch_log_pen == 0.0 ? oh_log_pen_ : (std::isinf(mismatch_log_pen) ? 0.0 : mismatch_log_pen)),
+        jm_gate_(mismatch_log_pen == 0.0 && oh_gate_),
+        jm_log_pen_(mismatch_log_pen == 0.0 ? oh_log_pen_ : mismatch_log_pen),
         rna_fl_(fl_log_prob_obj),
         gdna_fl_(gdna_fl_log_prob_obj),
         t_strand_(copy_of(t_strand_arr)),
@@ -493,8 +489,8 @@ private:
         return std::max(rl - static_cast<int>(cp.e_bp[k]), 0);
     }
 
-    // Whether a hard gate drops candidate entry `k` of row `row`: overhang under the overhang gate, or a junction
-    // mismatch at a price of -inf.
+    // Whether the overhang gate drops candidate entry `k` of row `row`: on its overhang, or on a junction mismatch that
+    // is priced as overhang.
     inline bool gated(const ChunkPtrs& cp, int row, int64_t k) const {
         return (oh_gate_ && overhang(cp, row, k) > 0) || (jm_gate_ && cp.j_mm[k] > 0);
     }
@@ -518,7 +514,7 @@ private:
         const int32_t genomic_start = cp.g_sta[row];
         c.key = t_idx;
         c.log_lik = log_strand + rna_fl_.log_lik(flen) + oh * oh_log_pen_;
-        c.log_lik += jm * jm_log_pen_;
+        if (jm > 0) c.log_lik += jm * jm_log_pen_;
         c.count_col = count_col(cp.s_type[row], exon_str, t_idx);
         c.best_hit = 0;  // of one hit; `merge_places` finds a multimapper's
         c.coverage_wt = (genomic_start >= 0 && flen > 0) ? coverage_weight(genomic_start, flen, t_idx) : 1.0;

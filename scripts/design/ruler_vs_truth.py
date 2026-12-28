@@ -291,9 +291,7 @@ def calibrate_condition(index, region_arrays, panel_dir: Path, condition: str, c
     # shipped ruler reads them
     models = library_fl_models(kw["payload"], index, RegionArrays.from_index(index))
     debug["rna_pmf"] = models.rna_pmf
-    debug["length_tables"] = length_tables(
-        models, as_captured(cal, index, region_arrays, models.rna_pmf)[1], region_arrays
-    )
+    debug["length_tables"] = length_tables(models)
     return cal, debug
 
 

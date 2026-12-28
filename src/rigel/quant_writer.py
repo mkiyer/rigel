@@ -363,7 +363,8 @@ def _alignment_summary(stats) -> dict:
         "proper_pairs": stats.proper_pair,
         "duplicate_reads": stats.duplicate,
         "qc_fail_reads": stats.qc_fail,
-        # One status per record, summing to ``total_reads``: filtered (unmapped, QC-failed or a skipped duplicate),
+        # One status per record, summing to ``total_reads``: filtered (unmapped, or of a read pair left out whole for a
+        # record that is QC-failed or a skipped duplicate),
         # used (a usable alignment's), unused (in a placed read pair, in no usable alignment), or unplaced (in a read
         # pair withheld or excluded by the multimap option)
         "records": {
@@ -395,11 +396,13 @@ def _alignment_summary(stats) -> dict:
 
 def _read_pair_summary(stats) -> dict:
     """One outcome per read pair (a run of records sharing a name), summing to ``total``: excluded (every record
-    filtered), withheld with no usable alignment by reason (an unpaired one also by the furthest check any of its
-    alignments reached), excluded by the multimap option, or placed, unique or multimapping."""
+    filtered; ``excluded_duplicates`` of them as copies), withheld with no usable alignment by reason (an unpaired one
+    also by the furthest check any of its alignments reached), excluded by the multimap option, or placed, unique or
+    multimapping."""
     return {
         "total": stats.n_read_pairs,
         "excluded": stats.n_excluded,
+        "excluded_duplicates": stats.n_excluded_duplicates,
         "withheld": {
             "unpaired": stats.n_withheld_unpaired,
             "unannotated_splice": stats.n_withheld_unannotated_splice,
@@ -507,40 +510,25 @@ def _significant(x: float, digits: int) -> float:
 def strand_fit_summary(strand_models) -> dict:
     """``summary.json``'s view of the junction fit behind κ.
 
-    κ, the spliced reads' sense fraction, pooled over every junction and as every reader takes it (``genuine``): over the
-    junctions the three-class fit credits to genuine RNA, and as near ½ as the reads leave open that the library keeps no
-    strands. Each class's share of the junctions and of their fragments (shallow splice artifacts are most of the
-    junctions and few of the fragments), where the classes are distinguished. Whether the strands are informative
-    (``strand_live``, :attr:`.StrandBalance.live`). The solve's strand term is beta-binomial, and its overdispersion is
-    how far one place's split may differ from the law's, as a standard deviation: what is unknown of κ and the scatter of
-    a junction's own sense fraction about it together, of which ``strand_scatter`` is the second, ``None`` where no
-    junction holds two reads. A weakly stranded library has one rate for every junction and no class shares, and its
-    scatter is that of all junctions, artifacts among them."""
+    κ, the spliced reads' sense fraction, pooled over every read, and as every reader takes it (``genuine``): each junction
+    counts by what its reads are worth, the few that are like none of the others are left out, and κ is as near ½ as the
+    reads leave open that the library keeps no strands. Whether the strands are informative (``strand_live``,
+    :attr:`.StrandBalance.live`). The solve's strand term is beta-binomial, and its overdispersion is how far one place's
+    split may differ from the law's, as a standard deviation: what is unknown of κ and the scatter of a junction's own
+    sense fraction about it together, of which ``strand_scatter`` is the second."""
     from .calibration.strand_balance import fit_strand_balance
 
     table = strand_models.sj_table
     n_sense, depth = float(table.n_sense.sum()), float(table.depth.sum())
-    pooled = round((n_sense + 1.0) / (depth + 2.0), SUMMARY_DECIMALS)
-    names = ("genuine", "artifact", "reversed")
-
-    def shares(values):
-        return (
-            None
-            if values is None
-            else {k: round(v, SUMMARY_DECIMALS) for k, v in zip(names, values)}
-        )
-
     balance = fit_strand_balance(strand_models)
-    fit = strand_models.exonic_spliced.junction_fit
     return {
-        "kappa": {"pooled": pooled, "genuine": round(fit.kappa, SUMMARY_DECIMALS)},
-        "junction_classes": {
-            "by_junction": shares(fit.by_junction),
-            "by_fragment": shares(fit.by_fragment),
+        "kappa": {
+            "pooled": round((n_sense + 1.0) / (depth + 2.0), SUMMARY_DECIMALS),
+            "genuine": round(balance.rna_sense_frac, SUMMARY_DECIMALS),
         },
         "strand_live": balance.live,
         "strand_overdispersion": {"value": balance.spread, "model": "beta-binomial"},
-        "strand_scatter": fit.scatter,
+        "strand_scatter": balance.scatter,
     }
 
 
@@ -562,7 +550,7 @@ def _calibration_summary(cal, junction_cap: float, response) -> dict:
         # the exons by the chance that they are raised, the RNA at the junctions in nats), and how the RNA was captured
         "capture_response": {
             "chance": round(float(response.chance), SUMMARY_DECIMALS),
-            "boundaries_raised": round(float(cal.boundaries_raised), SUMMARY_DECIMALS),
+            "exons_raised": round(float(cal.exons_raised), SUMMARY_DECIMALS),
             "readings_trusted": round(float(cal.readings_trusted), SUMMARY_DECIMALS),
             "junction_evidence": round(float(response.evidence), SUMMARY_DECIMALS),
             "alike": round(float(response.alike), SUMMARY_DECIMALS),
@@ -599,19 +587,17 @@ def _series_summary(df, column: str) -> dict[str, float]:
 def _length_tables_summary(tables) -> dict:
     """The EM's two length tables and the decision behind them (`calibration.shared_length_law`): ``weight`` 0 is one
     shared law for both origins, 1 gDNA's own law brought into RNA's captured frame, continuous between.
-    ``rna_captured_fraction`` is RNA's captured fraction, ``captured`` the capture mixture's fraction, ``contrast``
-    and ``bound`` the Hellinger distances the weight compares, ``noise`` the squared distance sampling noise alone
-    adds; the three means are the two tables' and gDNA's uncaptured law's, in bp."""
+    ``captured`` is the fraction of a capture that would explain RNA's lengths best, ``contrast`` and ``explained`` the
+    Hellinger distances the weight compares, ``noise`` the squared distance that chance alone adds; the three means are the two tables' and gDNA's uncaptured law's, in bp."""
     import numpy as np
 
     d = tables.decision
     L = np.arange(tables.rna.size, dtype=np.float64)
     return {
         "weight": round(float(d.weight), SUMMARY_DECIMALS),
-        "rna_captured_fraction": round(float(d.rna_captured_fraction), SUMMARY_DECIMALS),
         "captured": round(float(d.captured), SUMMARY_DECIMALS),
         "contrast": round(float(d.contrast), SUMMARY_DECIMALS),
-        "bound": round(float(d.bound), SUMMARY_DECIMALS),
+        "explained": round(float(d.explained), SUMMARY_DECIMALS),
         "noise": round(float(d.noise), SUMMARY_DECIMALS),
         "rna_table_mean": round(float(tables.rna @ L), SUMMARY_LENGTH_DECIMALS),
         "gdna_table_mean": round(float(tables.gdna @ L), SUMMARY_LENGTH_DECIMALS),
@@ -638,9 +624,8 @@ def fragment_length_report(fl_models):
         the two modelled pools, the empirical views of what scoring and calibration actually use.
     the five ``pool_*`` rows
         the five pools unaggregated. ``gdna`` is the de-tilted histogram of ``pool_gdna_intergenic``'s
-        fragments on the strand that holds fewer of them, region by region, and ``rna`` that of
-        ``pool_rna_spliced``; the two ``*_exon`` crossing rows are
-        the on-target gDNA, shown on their own so the off-target / on-target comparison is an output.
+        fragments, each as far as it is read, and ``rna`` that of ``pool_rna_spliced``; the two ``*_exon`` crossing
+        rows are the on-target gDNA, shown on their own so the off-target / on-target comparison is an output.
 
     There are no per-splice-type histograms: the scanner measures those by other rules than ``L``. The splice
     counts come from the scanner's census instead.
@@ -681,7 +666,8 @@ def length_summary(model) -> dict:
     total = model.total_weight
     overflow = model.overflow_count
     return {
-        "n_observations": int(model.n_observations),
+        # the weight that the statistics rest on: a fragment between genes counts by the part of it that is read
+        "n_observations": float(round(total, SUMMARY_COUNT_DECIMALS)),
         "mean": float(round(model.mean, SUMMARY_LENGTH_DECIMALS)),
         "std": float(round(model.std, SUMMARY_LENGTH_DECIMALS)),
         "median": float(round(model.median, SUMMARY_LENGTH_DECIMALS)),

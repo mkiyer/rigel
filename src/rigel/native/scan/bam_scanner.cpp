@@ -96,12 +96,12 @@ std::unique_ptr<AccumulatorSet> ScanPartition::make_set() const {
 }
 
 BamScanner::BamScanner(const FragmentResolver& resolver, const std::string& sj_tag_spec, bool skip_duplicates,
-                       bool include_multimap, int32_t max_fragment_length, int32_t intron_overhang_tolerance)
+                       bool include_multimap, int32_t max_fragment_length)
     : resolver_(&resolver),
       sj_tag_mode_(parse_sj_tag_spec(sj_tag_spec)),
       skip_duplicates_(skip_duplicates),
       include_multimap_(include_multimap),
-      policy_(max_fragment_length, intron_overhang_tolerance, sj_tag_mode_ == SJTagMode::AUTO) {}
+      policy_(max_fragment_length, sj_tag_mode_ == SJTagMode::AUTO) {}
 
 void BamScanner::set_regions(Array1<int64_t> region_bounds, Array1<int64_t> ref_region_bound_offsets,
                              int32_t n_refs, Array1<uint8_t> region_types, int max_length) {
@@ -177,7 +177,9 @@ struct QnameBatch {
     std::vector<ParsedAlignment> records;
     size_t used = 0;
 
-    bool pending() const { return used != (groups.empty() ? 0 : groups.back().end); }
+    /// The records of the read pair being read, which is no group yet.
+    size_t pending() const { return used - (groups.empty() ? 0 : groups.back().end); }
+    void drop_pending() { used -= pending(); }
 
     ParsedAlignment& append() {
         if (used == records.size()) records.emplace_back();
@@ -693,12 +695,20 @@ void BamScanner::read_bam(const std::string& bam_path, int n_decomp_threads, int
 
     ReadPairRuns runs;
     MateCheck mates;
+    // The read pair being read: all its records' flags together, and what its eligible ones held
+    uint16_t pair_flags = 0;
+    RecordCounts pair_records;
     size_t name_hash = 0;
     int64_t frag_id = 0;
-    // Close the read pair just read: one with an eligible record is a group, given the next frag_id; one without is
-    // excluded. False when the queue was aborted.
+    // Close the read pair just read: one with an eligible record is a group, given the next frag_id; one without, or
+    // one its flags leave out, is excluded. False when the queue was aborted.
     const auto close_pair = [&]() -> bool {
         stats_.n_read_pairs_lacking_mate += mates.close();
+        if (stats_.pairs.leaves_out(std::exchange(pair_flags, 0), skip_duplicates_, batch.pending()))
+            batch.drop_pending();
+        else
+            stats_.records.merge_from(pair_records);
+        pair_records = {};
         if (!batch.pending()) {
             stats_.pairs.n_excluded++;
             return true;
@@ -717,13 +727,14 @@ void BamScanner::read_bam(const std::string& bam_path, int n_decomp_threads, int
             stats_.pairs.n_read_pairs++;
         }
         mates.add(flag);
-        if (is_filtered(flag, skip_duplicates_)) {
+        pair_flags |= flag;
+        if ((flag & BAM_FUNMAP) || leaves_pair_out(pair_flags, skip_duplicates_)) {
             stats_.pairs.filtered++;
             continue;
         }
         require_paired_record(b.get());
         if (!batch.pending()) name_hash = runs.name_hash();
-        parser.parse(b.get(), &stats_.records, batch.append());
+        parser.parse(b.get(), &pair_records, batch.append());
     }
     if (read_ret < -1) throw read_error(bam_path, read_ret, stats_.total);
     if (runs.open() && !close_pair()) return;

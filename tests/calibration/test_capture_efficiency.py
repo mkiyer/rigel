@@ -1263,6 +1263,8 @@ def test_calibrate_hands_the_reader_every_rna_fragment_of_the_library(monkeypatc
         return read(*args, **given)
 
     monkeypatch.setattr(module, "fit_capture_reading", reader)
+    # its genes have two exons, so nothing there could show capture
+    monkeypatch.setattr(module, "_exons_raised", lambda *_: 1.0)
     args = _captured_payload(0.99, capture_on=True)
     crossed = np.zeros_like(args["payload"].boundary_spliced_count)
     crossed[20:, 0] = 3
@@ -1292,6 +1294,8 @@ def test_calibrate_hands_the_reader_the_strand_counts(monkeypatch, kappa, own_ra
         return read(*args, **given)
 
     monkeypatch.setattr(module, "fit_capture_reading", reader)
+    # its genes have two exons, so nothing there could show capture
+    monkeypatch.setattr(module, "_exons_raised", lambda *_: 1.0)
     args = _captured_payload(kappa, capture_on=True)
     if own_rates:
         args = _with_own_strand_rates(args, 1e-3, 200.0, 0)
@@ -1311,18 +1315,10 @@ def test_calibrate_hands_the_reader_the_strand_counts(monkeypatch, kappa, own_ra
         assert sense == 0.5
         return
     strand_model = args["strand_model"]
-    most = sense * (1.0 - sense)  # the variance of a rate that is 0 or 1 at every place
-    depth = strand_model.sj_table.depth
-    if (
-        0.15 < kappa < 0.85
-    ):  # one rate for all junctions: the reads of one are alike, and are worth the fewer for it
-        depth = depth / (1.0 + (depth - 1.0) * strand_model.strand_scatter**2 / most)
-    unknown = most / (depth.sum() + 3.0)
-    own = strand_model.strand_scatter**2 * (1.0 - unknown / most)
     assert sense == pytest.approx(kappa, abs=0.01)
-    assert off == pytest.approx(np.sqrt(unknown + own), rel=1e-6)
-    # what chance explains of the junctions' scatter stays below what their fragments leave unknown of the rate
-    assert (strand_model.strand_scatter > np.sqrt(unknown)) == own_rates
+    assert off == module.fit_strand_balance(strand_model).spread > strand_model.strand_scatter
+    if own_rates:
+        assert strand_model.strand_scatter == pytest.approx(np.sqrt(1e-3 * 0.999 / 201.0), rel=0.3)
 
 
 def test_a_fragment_that_fits_several_places_sets_no_level(monkeypatch):
@@ -1338,6 +1334,8 @@ def test_a_fragment_that_fits_several_places_sets_no_level(monkeypatch):
         return read(*args, **given)
 
     monkeypatch.setattr(module, "fit_capture_reading", reader)
+    # held here: whether the boundaries are raised is read on the same fragments, which the next test shows
+    monkeypatch.setattr(module, "_exons_raised", lambda *_: 0.5)
     args = _captured_payload(0.99, capture_on=True)
     payload = args["payload"]
     crossed = np.zeros_like(payload.boundary_spliced_count)
@@ -1368,26 +1366,26 @@ def test_a_fragment_that_fits_several_places_sets_no_level(monkeypatch):
         + spliced * one_place.boundary_spliced_mass,
         rtol=1e-9,
     )
-    # nothing else of the calibration depends on how a fragment came to lie where it does
+    # nothing else of the calibration depends on how a fragment came to lie where it does, to the last bit
     np.testing.assert_array_equal(results[0].count_gdna_region, results[1].count_gdna_region)
 
 
-def test_a_fragment_that_fits_several_places_raises_no_boundary(monkeypatch):
-    """Whether the exons' boundaries hold more gDNA than the background is read on the fragments that fit one place alone,
-    of the regions as of the boundaries. One that fits several was laid there by a draw. The next step already reads all
+def test_a_fragment_that_fits_several_places_raises_no_exon(monkeypatch):
+    """Whether exons hold more gDNA than their introns is read on the fragments that fit one place alone, of the regions as
+    of the boundaries. One that fits several was laid there by a draw. The next step already reads all
     fragments, wherever they were laid."""
     module = importlib.import_module("rigel.calibration.calibrate")
-    read, raised, lock = {}, module._boundaries_raised, module._lock_by_count
+    read, raised, lock = {}, module._exons_raised, module._lock_by_count
 
-    def spied(chain, statics, geometry, *rest):
+    def spied(chain, geometry, *rest):
         read["chain"], read["raised"] = chain, geometry.unspliced_count
-        return raised(chain, statics, geometry, *rest)
+        return raised(chain, geometry, *rest)
 
     def locked(statics, geometry, *rest):
         read["all"] = geometry.unspliced_count
         return lock(statics, geometry, *rest)
 
-    monkeypatch.setattr(module, "_boundaries_raised", spied)
+    monkeypatch.setattr(module, "_exons_raised", spied)
     monkeypatch.setattr(module, "_lock_by_count", locked)
     args, rng = _captured_payload(0.99, capture_on=True), np.random.default_rng(0)
     payload = args["payload"]
@@ -1965,7 +1963,9 @@ def test_calibrate_publishes_exactly_one_and_no_bulk_without_a_landscape(caplog)
     assert np.all(res.gdna_boundary_conserved_len < res.gdna_boundary_eff_len - 1.0)
 
 
-def test_calibrate_publishes_the_capture_reading_on_an_intergenic_free_reference(caplog):
+def test_calibrate_publishes_the_capture_reading_on_an_intergenic_free_reference(
+    caplog, monkeypatch
+):
     """A reference with zero intergenic regions publishes ``gdna_bulk_density=None`` while still reading capture, and
     the result's capture fields are the reading ``CalibrationDiagnostics.capture_reading`` holds."""
     import pandas as pd
@@ -1983,6 +1983,9 @@ def test_calibrate_publishes_the_capture_reading_on_an_intergenic_free_reference
         ScanQC,
     )
 
+    # its genes have two exons, so nothing there could show capture
+    module = importlib.import_module("rigel.calibration.calibrate")
+    monkeypatch.setattr(module, "_exons_raised", lambda *_: 1.0)
     n_reg = 40
     n_bnd = n_reg - 1
     # genes of two exons: 1 with 3, 5 with 7, and so on
@@ -2016,7 +2019,7 @@ def test_calibrate_publishes_the_capture_reading_on_an_intergenic_free_reference
         sj_inv_length_sum=spliced / 200.0,
         sj_mass=np.column_stack([spliced, 0 * spliced]).astype(np.float64),
         pool_lengths=np.zeros((N_FRAGMENT_POOLS, 201), dtype=np.int64),
-        intergenic_lengths=np.zeros((2, 201), dtype=np.int64),
+        intergenic_fragments=np.zeros((0, 3), dtype=np.int32),
         deposited_lengths=np.zeros(201, dtype=np.uint32),
         deferred=DeferredFragments.empty(),
         gap_resolution=GapCensus.zeros(),
@@ -2083,8 +2086,8 @@ def _captured_payload(
     strand_frac: float, capture_on: bool, *, silent: bool = False, n_spliced: int = 200
 ) -> dict:
     """``calibrate``'s arguments for a library of 40 exons, two to a gene, each at fifty times its gDNA where captured, on
-    20 intergenic regions' background. ``silent``: every other gene holds no RNA, and the genes lie between intergenic
-    regions and not between introns. ``n_spliced`` fragments show the strand rate."""
+    20 intergenic regions' background. The genes lie between introns, as if in a longer one. ``silent``: every other gene
+    holds no RNA. ``n_spliced`` fragments show the strand rate."""
     import pandas as pd
     from _synthetic import make_strand_models
 
@@ -2116,7 +2119,6 @@ def _captured_payload(
     )
     expressed = np.ones(n_reg)
     if silent:
-        sigs[n_ig::4] = 0
         expressed[n_ig:] = np.arange(n_genic) // 4 % 2 == 0
     # one gDNA density off the captured exons, on the boundaries too: 40 fragments to 1801 starts, 4 to 199
     g_cnt = np.where(sigs == BIT_EXON_POS, 2000.0 if capture_on else 40.0, 40.0)
@@ -2150,7 +2152,7 @@ def _captured_payload(
         sj_inv_length_sum=crossing / 200.0,
         sj_mass=crossing,
         pool_lengths=np.zeros((N_FRAGMENT_POOLS, 201), dtype=np.int64),
-        intergenic_lengths=np.zeros((2, 201), dtype=np.int64),
+        intergenic_fragments=np.zeros((0, 3), dtype=np.int32),
         deposited_lengths=np.zeros(201, dtype=np.uint32),
         deferred=DeferredFragments.empty(),
         gap_resolution=GapCensus.zeros(),
@@ -2204,21 +2206,21 @@ def _captured_payload(
     )
 
 
-def test_a_library_without_strands_is_read_as_captured_as_far_as_its_boundaries_show_it():
-    """A captured library's exons are read as captured, with strands and without: without, the boundaries of its exons
-    show that the readings are measurements. An uncaptured library without strands is read at 1."""
+def test_a_library_without_strands_is_read_as_captured_as_far_as_its_exons_show_it():
+    """A captured library's exons are read as captured, with strands and without: without, the ends of its unexpressed
+    exons show that the readings are measurements. An uncaptured library without strands is read at 1."""
     from rigel.calibration import calibrate
 
     for strand_frac, capture_on in ((0.5, True), (0.99, True), (0.5, False)):
         res = calibrate(**_captured_payload(strand_frac, capture_on, silent=True))
-        assert (res.boundaries_raised > 0.5) == capture_on
+        assert (res.exons_raised > 0.5) == capture_on
         assert (res.strand_information > 0.5) == (strand_frac > 0.9)
         exon = _captured_payload(0.5, True, silent=True)["region_arrays"].signature == BIT_EXON_POS
         if capture_on:
             assert res.readings_trusted > 0.8
             assert np.median(res.gdna_capture_efficiency_region[exon]) > 20.0
         else:
-            assert res.readings_trusted < 0.05
+            assert res.readings_trusted < 0.2
 
 
 @pytest.mark.parametrize("chance", [0.0, 0.3, 1.0])
@@ -2227,17 +2229,17 @@ def test_calibrate_states_how_far_the_readings_are_trusted_and_takes_them_in_ful
     monkeypatch, kappa, chance
 ):
     """A strand measures the gDNA under RNA as far as it keeps its information, ``4(κ − ½)²``, here at a rate that a
-    million fragments show. For the rest a reading is trusted at the chance that the boundaries of the exons are raised.
+    million fragments show. For the rest a reading is trusted at the chance that the exons are raised.
     The result states that trust and that chance as they are, for what the RNA shows is weighed by them later. The readings
     are taken in full however far they are trusted: a library with half of its strands' information or less was captured
     as strongly as another. Where nothing could show capture none is read."""
     module = importlib.import_module("rigel.calibration.calibrate")
-    monkeypatch.setattr(module, "_boundaries_raised", lambda *_: chance)
+    monkeypatch.setattr(module, "_exons_raised", lambda *_: chance)
     args = _captured_payload(kappa, capture_on=True, n_spliced=1_000_000)
     result = module.calibrate(**args)
     kept = 4.0 * (kappa - 0.5) ** 2
     assert result.readings_trusted == pytest.approx(kept + (1.0 - kept) * chance, abs=2e-3)
-    assert result.boundaries_raised == chance
+    assert result.exons_raised == chance
     assert result.gdna_capture_weight == float(chance > 0.0)
     exon = args["region_arrays"].signature == BIT_EXON_POS
     raised = np.median(result.gdna_capture_efficiency_region[exon])
@@ -2256,10 +2258,7 @@ def test_the_trust_in_the_readings_has_no_step():
     for n, scatter in ((1_000, 0.05), (10**6, 0.0)):
         strands = [StrandBalance(rate, n, False, scatter) for rate in rates]
         weight = np.array(
-            [
-                [weigh(SimpleNamespace(strand=s, boundaries_raised=c)) for c in chances]
-                for s in strands
-            ]
+            [[weigh(SimpleNamespace(strand=s, exons_raised=c)) for c in chances] for s in strands]
         )
         np.testing.assert_allclose(weight[0], chances, atol=1e-12)
         assert 0.7 < weight[-1].min() and weight.max() <= 1.0
@@ -2267,8 +2266,8 @@ def test_the_trust_in_the_readings_has_no_step():
             step = np.diff(weight, axis=axis)
             assert step.min() > -1e-12 and step.max() < most
         other = StrandBalance(1.0 - rates[700], n, False, scatter)
-        assert weigh(SimpleNamespace(strand=other, boundaries_raised=0.3)) == pytest.approx(
-            weigh(SimpleNamespace(strand=strands[700], boundaries_raised=0.3)), rel=1e-9
+        assert weigh(SimpleNamespace(strand=other, exons_raised=0.3)) == pytest.approx(
+            weigh(SimpleNamespace(strand=strands[700], exons_raised=0.3)), rel=1e-9
         )
 
 
@@ -2310,6 +2309,8 @@ def test_strand_errors_that_vary_from_place_to_place_are_allowed_for(monkeypatch
     reads highest reads little more than half as high as if every exon were taken to have the library's rate. Exons
     captured some fifty times read at that level."""
     module = importlib.import_module("rigel.calibration.calibrate")
+    # its genes have two exons, so nothing there could show capture
+    monkeypatch.setattr(module, "_exons_raised", lambda *_: 1.0)
     fit = module.fit_strand_balance
 
     def read(captured, seed):
@@ -2334,8 +2335,9 @@ def test_strands_kept_in_part_show_the_gdna_of_a_small_library(kept):
     regions hold 4,000 fragments of gDNA, spread evenly. They are few, so without strands the density leaves a third of
     the two million fragments of RNA to gDNA. Its strands leave less than a hundredth of them there, at any of these rates.
 
-    They do not leave none. The exons have a gDNA law of their own as far as the strands keep their information, and it
-    learns from what the strands could not rule out, so two to five times the gDNA that is there is assigned."""
+    The exons have a gDNA law of their own as far as the strands keep their information, and it learns from what the
+    strands could not rule out. But it is weighed against all exons, known or not. So at seven strands in ten and more no
+    more than a third too much is assigned, and at six in ten up to three times what is there."""
     from rigel.calibration import calibrate
 
     for seed in range(3):
@@ -2343,6 +2345,7 @@ def test_strands_kept_in_part_show_the_gdna_of_a_small_library(kept):
         total = library["payload"].region_contained_count.sum()
         gdna = calibrate(**library).count_gdna_region.sum()
         assert 0.9 * 4000.0 < gdna < 4000.0 + 0.01 * (total - 4000.0)
+        assert gdna < 4000.0 * (4.0 / 3.0 if kept > 0.6 else 3.0)
 
 
 def test_the_reader_is_handed_the_law_as_the_intergenic_pool_was_fitted(monkeypatch):
@@ -2359,6 +2362,8 @@ def test_the_reader_is_handed_the_law_as_the_intergenic_pool_was_fitted(monkeypa
         return read(*args, **given)
 
     monkeypatch.setattr(module, "fit_capture_reading", reader)
+    # its genes have two exons, so nothing there could show capture
+    monkeypatch.setattr(module, "_exons_raised", lambda *_: 1.0)
     diagnostics = CalibrationDiagnostics()
     module.calibrate(**_captured_payload(0.99, capture_on=True), diagnostics=diagnostics)
     setting = CalibrationConfig().intron_departure_prior

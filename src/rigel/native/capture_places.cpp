@@ -273,11 +273,12 @@ struct Rising {
     double log() const { return above == below ? sum : sum - std::log(above / below); }
 };
 
-nb::object split_log_likelihood(Vec first, Vec second, Vec log_ratio, double size, rigel::Array1<int64_t> of,
-                                size_t n_sets) {
+nb::object split_log_likelihood(Vec first, Vec second, Vec low, Vec high, Vec ratio, double size,
+                                rigel::Array1<int64_t> of, size_t n_sets, Vec weight) {
     const size_t n = first.shape(0);
-    if (second.shape(0) != n || log_ratio.shape(0) != n || of.shape(0) != n)
-        throw std::invalid_argument("split_log_likelihood: each pair has two counts, an expected log ratio and a set");
+    for (const Vec* v : {&second, &low, &high, &ratio, &weight})
+        if (v->shape(0) != n) throw std::invalid_argument("split_log_likelihood: every array must have one entry a pair");
+    if (of.shape(0) != n) throw std::invalid_argument("split_log_likelihood: every pair belongs to a set");
     if (!(size > 0.0 && std::isfinite(size))) throw std::invalid_argument("split_log_likelihood: size must be positive");
     for (size_t i = 0; i < n; ++i)
         if (of(i) < 0 || static_cast<size_t>(of(i)) >= n_sets)
@@ -288,12 +289,22 @@ nb::object split_log_likelihood(Vec first, Vec second, Vec log_ratio, double siz
         // past the root of what a double holds a ratio is taken for that, so that its odds times the size are a number
         const double most = 0.5 * std::log(std::numeric_limits<double>::max());
         for (size_t i = 0; i < n; ++i) {
-            const double odds = std::exp(std::clamp(log_ratio(i), -most, most));
-            Rising parts, whole;
-            parts.add(size * (odds / (1.0 + odds)), first(i));
-            parts.add(size / (1.0 + odds), second(i));
+            if (!(first(i) + second(i) > 0.0)) continue;
+            Rising whole;
             whole.add(size, first(i) + second(i));
-            sum[of(i)] += parts.log() - whole.log();
+            const auto split = [&](double log_ratio) {
+                const double odds = std::exp(std::clamp(log_ratio, -most, most));
+                Rising parts;
+                parts.add(size * (odds / (1.0 + odds)), first(i));
+                parts.add(size / (1.0 + odds), second(i));
+                return parts.log() - whole.log();
+            };
+            const double beyond = std::max(std::abs(ratio(i)) - (high(i) - low(i)), 0.0);
+            const double near = ratio(i) > 0.0 ? high(i) : low(i);
+            const double seen = std::clamp(std::log(first(i) / second(i)), low(i), high(i));
+            double value = split(near + std::copysign(beyond, ratio(i)));
+            if (seen != near) value += split(seen) - split(near);
+            sum[of(i)] += weight(i) * value;
         }
     }
     return owned(std::move(sum), {n_sets});
@@ -444,11 +455,14 @@ void bind_capture_places(nb::module_& m) {
           "(log_odds, in nats) and the links between them: two linked objects are captured alike with the chance agree, "
           "1 being certainty, else each at the share by itself. Exact on the forest of the links that close no loop, "
           "taken in the order given.");
-    m.def("split_log_likelihood", &split_log_likelihood, nb::arg("first"), nb::arg("second"), nb::arg("log_ratio"),
-          nb::arg("size"), nb::arg("of"), nb::arg("n_sets"),
+    m.def("split_log_likelihood", &split_log_likelihood, nb::arg("first"), nb::arg("second"), nb::arg("low"),
+          nb::arg("high"), nb::arg("ratio"), nb::arg("size"), nb::arg("of"), nb::arg("n_sets"), nb::arg("weight"),
           "The log likelihood of how the fragments of many pairs of places split into first and second, summed over the "
-          "pairs of each set, which `of` names: beta-binomial, the two shapes size together and log_ratio the log of their "
-          "ratio. Without the binomial coefficients, which do not depend on it.");
+          "pairs of each set, which `of` names, each times its weight: beta-binomial, the two shapes size together. The "
+          "log of their ratio is `ratio` beyond one that is known to lie from low to high alone. Where that is a range, "
+          "a pair has its likelihood at a ratio of 0 and the best one of the range, and what the ratio adds is read "
+          "between the end of the range that lies nearest to it and the nearest one of the range moved by it. Without the "
+          "binomial coefficients, which do not depend on it.");
     m.def("mixed_log_likelihood", &mixed_log_likelihood, nb::arg("read"), nb::arg("alike"), nb::arg("other"),
           nb::arg("node"), nb::arg("weight"), nb::arg("depth"),
           "(log likelihood, mean) of sets that are each as `read`, or `alike` where that was an error, or of "

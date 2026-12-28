@@ -15,6 +15,7 @@ import dataclasses
 import numpy as np
 import pytest
 
+from _length_models import one_a_region
 from rigel._bam_impl.testing import deferred_bank_of_parts
 from rigel.scan_payload import (
     N_STRAND_COLUMNS,
@@ -134,13 +135,8 @@ def _calibration_dict(**overrides) -> dict:
         "sj_inv_length_sum": np.arange(n_sj, dtype=np.float64),
         "sj_mass": np.arange(n_sj * 2, dtype=np.float64),
         "pool_lengths": np.arange(5 * (MAX_LENGTH + 1), dtype=np.int64),
-        # Its two rows sum to the intergenic pool, which is the first row above.
-        "intergenic_lengths": np.concatenate(
-            [
-                np.arange(MAX_LENGTH + 1) // 3,
-                np.arange(MAX_LENGTH + 1) - np.arange(MAX_LENGTH + 1) // 3,
-            ]
-        ),
+        # Their lengths are the intergenic pool's, which is the first row above.
+        "intergenic_fragments": one_a_region(np.arange(MAX_LENGTH + 1)).ravel(),
         # The unconditional histogram must bin exactly the deposited fragments, so this fixture cannot
         # carry an arbitrary array: 41 here, matching qc.deposited below.
         "deposited_lengths": _deposited_lengths(41),
@@ -516,17 +512,19 @@ def test_the_payload_holds_views_and_does_not_copy():
     )
 
 
-def test_intergenic_lengths_that_do_not_sum_to_the_intergenic_pool_are_rejected():
-    """gDNA's length law is read from the first row, so a row that lost a fragment, or one of another pool, would be a
-    law of something else."""
-    good = _calibration_dict()["calibration"]["intergenic_lengths"]
-    assert _payload().intergenic_lengths.shape == (2, MAX_LENGTH + 1)
-    with pytest.raises(ValueError, match="do not sum to the intergenic pool"):
-        _payload(intergenic_lengths=good + (np.arange(good.size) == 3))
-    with pytest.raises(ValueError, match="intergenic_lengths has"):
-        _payload(intergenic_lengths=good[:-1])
-    with pytest.raises(ValueError, match="intergenic_lengths has dtype"):
-        _payload(intergenic_lengths=good.astype(np.uint32))
+def test_intergenic_fragments_that_are_not_the_intergenic_pool_are_rejected():
+    """gDNA's length law is read from them, so a fragment lost, or one of another pool, would make it a law of something
+    else."""
+    good = _calibration_dict()["calibration"]["intergenic_fragments"]
+    assert _payload().intergenic_fragments.shape == (np.arange(MAX_LENGTH + 1).sum(), 3)
+    with pytest.raises(ValueError, match="are not those of the intergenic pool"):
+        _payload(intergenic_fragments=good + (np.arange(good.size) == 2).astype(np.int32))
+    with pytest.raises(ValueError, match="are not those of the intergenic pool"):
+        _payload(intergenic_fragments=good[3:])
+    with pytest.raises(ValueError, match="not three a fragment"):
+        _payload(intergenic_fragments=good[:-1])
+    with pytest.raises(ValueError, match="intergenic_fragments has dtype"):
+        _payload(intergenic_fragments=good.astype(np.int64))
 
 
 def test_a_deposited_lengths_histogram_that_does_not_bin_every_fragment_is_rejected():

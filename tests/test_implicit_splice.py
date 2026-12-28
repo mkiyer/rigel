@@ -3,14 +3,12 @@ was never read.
 
 The first block gates the per-intron ``SPLICED_IMPLICIT`` discriminant of the C++ ``FragmentResolver``, through the
 test driver ``_resolution_reference.resolve_fragment``, over an acceptance matrix of transcript geometries from one
-session-scoped GTF fixture; each test sets ``intron_overhang_tolerance`` explicitly, so no case depends on execution
-order. It also gates that gap introns are searched whatever the splice type. The second block gates the scanner on a
-real scan: a determined path deposits, and an undetermined one is held in the deferred bank with every hypothesis.
+session-scoped GTF fixture. It also gates that gap introns are searched whatever the splice type. The second block gates
+the scanner on a real scan: a determined path deposits, and an undetermined one is held in the deferred bank with every
+hypothesis.
 """
 
 from __future__ import annotations
-
-import dataclasses
 
 import textwrap
 
@@ -75,33 +73,12 @@ def implicit_index(tmp_path_factory):
     return build_test_index(tmp_path_factory, IMPLICIT_GTF, genome_size=70000, name="implicit_idx")
 
 
-@dataclasses.dataclass
-class _Tuned:
-    """An index and the intron-overhang tolerance a test resolves under, its own: the setting is a pass's, never the
-    shared resolver's."""
-
-    index: object
-    K: int = 0
-
-
-@pytest.fixture
-def with_tolerance(implicit_index):
-    """Yield (tuned index, set_K): each test chooses its K, which only its own resolves read."""
-    tuned = _Tuned(implicit_index)
-
-    def _set(k: int) -> None:
-        tuned.K = int(k)
-
-    return tuned, _set
-
-
 def _exon(start: int, end: int) -> GenomicInterval:
     return GenomicInterval("chr1", start, end, Strand.POS)
 
 
-def _resolve(tuned, exons, introns=()):
-    frag = make_fragment(exons=exons, introns=introns)
-    return resolve_fragment(frag, tuned.index, intron_overhang_tolerance=tuned.K)
+def _resolve(index, exons, introns=(), nm=0):
+    return resolve_fragment(make_fragment(exons=exons, introns=introns), index, nm=nm)
 
 
 # ---------------------------------------------------------------------------
@@ -112,79 +89,63 @@ def _resolve(tuned, exons, introns=()):
 class TestImplicitSpliceDiscriminant:
     """15-case acceptance matrix for the per-intron implicit-splice predicate."""
 
-    # (a) intron strictly inside PE gap, K=0 → SPLICED_IMPLICIT
-    def test_a_intron_strictly_in_gap_k0(self, with_tolerance):
-        index, set_k = with_tolerance
-        set_k(0)
+    # (a) intron strictly inside PE gap → SPLICED_IMPLICIT
+    def test_a_intron_strictly_in_gap(self, implicit_index):
         # Fragment: blocks (149,200),(299,350); gap = (200,299) == t_short intron.
-        result = _resolve(index, exons=(_exon(149, 200), _exon(299, 350)))
+        result = _resolve(implicit_index, exons=(_exon(149, 200), _exon(299, 350)))
         assert result is not None
         assert result.splice_type == int(SpliceType.SPLICED_IMPLICIT)
 
     # (b) PE gap does not overlap any candidate intron → UNSPLICED
-    def test_b_intron_not_in_gap(self, with_tolerance):
-        index, set_k = with_tolerance
-        set_k(0)
+    def test_b_intron_not_in_gap(self, implicit_index):
         # Two blocks both inside exon 1 of t_short / t_three (PE gap inside an exon).
         # blocks (120,150),(160,190); gap = (150,160) — entirely inside exon 1.
         # No candidate intron overlaps the gap.
-        result = _resolve(index, exons=(_exon(120, 150), _exon(160, 190)))
+        result = _resolve(implicit_index, exons=(_exon(120, 150), _exon(160, 190)))
         assert result is not None
         assert result.splice_type == int(SpliceType.UNSPLICED)
 
-    # (c) intron protrudes 2 bp left of gap, K=3 → SPLICED_IMPLICIT
-    def test_c_protrusion_within_k(self, with_tolerance):
-        index, set_k = with_tolerance
-        set_k(3)
-        # t_short intron is (200,299). gap (202,299): left protrusion = 2.
+    # (c) a block runs 2 bp into the intron beside the gap, both mismatches of the read → SPLICED_IMPLICIT
+    def test_c_an_overhang_of_mismatches(self, implicit_index):
+        # t_short intron is (200,299), and neither of its first two bases is exon 2's. gap (202,299).
         # blocks (149,202),(299,350).
-        result = _resolve(index, exons=(_exon(149, 202), _exon(299, 350)))
+        result = _resolve(implicit_index, exons=(_exon(149, 202), _exon(299, 350)), nm=2)
         assert result is not None
         assert result.splice_type == int(SpliceType.SPLICED_IMPLICIT)
 
-    # (d) intron protrudes 5 bp left of gap, K=3 → UNSPLICED
-    def test_d_protrusion_exceeds_k(self, with_tolerance):
-        index, set_k = with_tolerance
-        set_k(3)
-        # gap (205,299): left protrusion = 5 bp > K=3.
-        # blocks (149,205),(299,350).
-        result = _resolve(index, exons=(_exon(149, 205), _exon(299, 350)))
+    # (d) the same with one mismatch: the read holds a base of the intron → UNSPLICED
+    def test_d_a_base_of_the_intron(self, implicit_index):
+        result = _resolve(implicit_index, exons=(_exon(149, 202), _exon(299, 350)), nm=1)
         assert result is not None
         assert result.splice_type == int(SpliceType.UNSPLICED)
 
-    # (e) 200 bp slice of a 50 kb intron lies in gap, K=3 → UNSPLICED
-    def test_e_slice_of_long_intron(self, with_tolerance):
-        index, set_k = with_tolerance
-        set_k(3)
+    # (e) 200 bp slice of a 50 kb intron lies in gap → UNSPLICED
+    def test_e_slice_of_long_intron(self, implicit_index):
         # t_long intron is (1100, 51099). Fragment block 1 is in exon 1 (1050,1100),
         # block 2 falls inside the intron at (10000,10100); both intron boundaries
         # lie far outside the (1100,10000) gap.
         # block 2 lands intronic → empty t_set for that block.
-        result = _resolve(index, exons=(_exon(1050, 1100), _exon(10000, 10100)))
+        result = _resolve(implicit_index, exons=(_exon(1050, 1100), _exon(10000, 10100)))
         assert result is not None
         assert result.splice_type == int(SpliceType.UNSPLICED)
 
-    # (f) 4 bp microintron entirely in gap, K=3 → SPLICED_IMPLICIT
-    def test_f_microintron_in_gap(self, with_tolerance):
-        index, set_k = with_tolerance
-        set_k(3)
+    # (f) 4 bp microintron entirely in gap → SPLICED_IMPLICIT
+    def test_f_microintron_in_gap(self, implicit_index):
         # t_micro micro-intron (800,804). gap (800,804); blocks (750,800),(804,850).
-        result = _resolve(index, exons=(_exon(750, 800), _exon(804, 850)))
+        result = _resolve(implicit_index, exons=(_exon(750, 800), _exon(804, 850)))
         assert result is not None
         assert result.splice_type == int(SpliceType.SPLICED_IMPLICIT)
 
     # (g) 4 bp microintron entirely inside aligned block → UNSPLICED
-    def test_g_microintron_in_block(self, with_tolerance):
-        index, set_k = with_tolerance
-        set_k(3)
+    def test_g_microintron_in_block(self, implicit_index):
         # blocks (750,810),(820,850); gap = (810,820). Microintron (800,804) lies
         # entirely in block 1, not in the gap.
-        result = _resolve(index, exons=(_exon(750, 810), _exon(820, 850)))
+        result = _resolve(implicit_index, exons=(_exon(750, 810), _exon(820, 850)))
         assert result is not None
         assert result.splice_type == int(SpliceType.UNSPLICED)
 
     # (h) two-intron transcript, only one intron contained → SPLICED_IMPLICIT
-    def test_h_any_intron_satisfies(self, with_tolerance):
+    def test_h_any_intron_satisfies(self, implicit_index):
         """One of a transcript's introns in the gap is enough; the others need not be anywhere near it.
 
         Block 1 sits wholly inside exon 2, so intron 1 falls outside the fragment entirely and only
@@ -192,16 +153,14 @@ class TestImplicitSpliceDiscriminant:
         across intron 1 instead would make this case (h2): a transcript the read contradicts, which is a
         candidate for nothing.
         """
-        index, set_k = with_tolerance
-        set_k(3)
         # t_three has introns (200,299) and (400,499). Block 1 is inside exon 2, block 2 inside exon 3.
         # blocks (320,400),(499,550); gap = (400,499) == intron 2; intron 1 is outside the fragment.
-        result = _resolve(index, exons=(_exon(320, 400), _exon(499, 550)))
+        result = _resolve(implicit_index, exons=(_exon(320, 400), _exon(499, 550)))
         assert result is not None
         assert result.splice_type == int(SpliceType.SPLICED_IMPLICIT)
 
     # (h2) a transcript the read contradicts is not a candidate → UNSPLICED
-    def test_h2_a_contradicted_transcript_is_not_a_candidate(self, with_tolerance):
+    def test_h2_a_contradicted_transcript_is_not_a_candidate(self, implicit_index):
         """A candidate is any transcript with a compatible combination of introns and exons, and
         ``cr.t_inds`` is not that set: it comes from ``merge_sets``, which falls back to a union when the
         intersection is empty, so a transcript the reads contradict can be in it.
@@ -217,9 +176,7 @@ class TestImplicitSpliceDiscriminant:
         A partially spliced unannotated path (intron 2 removed, intron 1 retained) is not a hypothesis,
         because unannotated junctions are out of scope, so the fragment is unspliced.
         """
-        index, set_k = with_tolerance
-        set_k(3)
-        result = _resolve(index, exons=(_exon(149, 400), _exon(499, 550)))
+        result = _resolve(implicit_index, exons=(_exon(149, 400), _exon(499, 550)))
         assert result is not None
         assert 1 in list(result.t_inds), (
             "t_three must still be in the overlap-derived candidate set, or this test proves nothing "
@@ -232,21 +189,17 @@ class TestImplicitSpliceDiscriminant:
         assert result.splice_type == int(SpliceType.UNSPLICED)
 
     # (i) single-block fragment → UNSPLICED (gate exons.size() >= 2 trips)
-    def test_i_single_block(self, with_tolerance):
-        index, set_k = with_tolerance
-        set_k(3)
+    def test_i_single_block(self, implicit_index):
         # Single block over exon 1 only.
-        result = _resolve(index, exons=(_exon(120, 180),))
+        result = _resolve(implicit_index, exons=(_exon(120, 180),))
         assert result is not None
         assert result.splice_type == int(SpliceType.UNSPLICED)
 
     # (j) CIGAR-spliced annotated fragment → SPLICED_ANNOT (gate not entered)
-    def test_j_cigar_spliced_annot_unaffected(self, with_tolerance):
-        index, set_k = with_tolerance
-        set_k(3)
+    def test_j_cigar_spliced_annot_unaffected(self, implicit_index):
         # Annotated SJ for t_short / t_three: (200, 299).
         result = _resolve(
-            index,
+            implicit_index,
             exons=(_exon(149, 200), _exon(299, 350)),
             introns=(GenomicInterval("chr1", 200, 299, Strand.POS),),
         )
@@ -254,39 +207,31 @@ class TestImplicitSpliceDiscriminant:
         assert result.splice_type == int(SpliceType.SPLICED_ANNOT)
 
     # (k) CIGAR-spliced, its junction held by no transcript → refused
-    def test_k_a_spliced_fragment_no_transcript_holds_is_refused(self, with_tolerance):
+    def test_k_a_spliced_fragment_no_transcript_holds_is_refused(self, implicit_index):
         """A junction inside exon 1 that no transcript has. The scan withholds such a hit before it reaches the
         resolver (the annotated-path rule), so the resolver takes every junction it is handed to be held by one
         transcript, and refuses a fragment whose junctions are not."""
-        index, set_k = with_tolerance
-        set_k(3)
         with pytest.raises(ValueError, match="annotated transcript"):
             _resolve(
-                index,
+                implicit_index,
                 exons=(_exon(120, 150), _exon(170, 195)),
                 introns=(GenomicInterval("chr1", 150, 170, Strand.POS),),
             )
 
     # (l) two candidates, only one has contained intron → SPLICED_IMPLICIT
-    def test_l_any_candidate_semantics(self, with_tolerance):
-        index, set_k = with_tolerance
-        set_k(3)
+    def test_l_any_candidate_semantics(self, implicit_index):
         # g5 locus: t_one_exon (single span 60000..60500) and t_split with intron
         # (60100, 60399). blocks (60050,60100),(60399,60450); gap = (60100,60399).
         # Only t_split has an intron in the gap.
-        result = _resolve(index, exons=(_exon(60050, 60100), _exon(60399, 60450)))
+        result = _resolve(implicit_index, exons=(_exon(60050, 60100), _exon(60399, 60450)))
         assert result is not None
         assert result.splice_type == int(SpliceType.SPLICED_IMPLICIT)
 
-    # (m) nearby but disjoint intron within K bp of gap → UNSPLICED
-    def test_m_disjoint_intron_within_k(self, with_tolerance):
-        index, set_k = with_tolerance
-        set_k(3)
-        # t_short intron (200,299). gap (302,350): intron_end 299 < gap_start 302.
-        # No positive overlap (despite 3 bp distance ≤ K). Predicate requires
-        # positive overlap before applying slack.
+    # (m) an intron just before the gap, which the block before it reads → UNSPLICED
+    def test_m_an_intron_beside_the_gap(self, implicit_index):
+        # t_short intron (200,299). gap (302,350): the intron ends 3 bp before the gap.
         # blocks (149,302),(350,399). Both blocks are in exon 1+2 footprints.
-        result = _resolve(index, exons=(_exon(149, 302), _exon(350, 399)))
+        result = _resolve(implicit_index, exons=(_exon(149, 302), _exon(350, 399)))
         assert result is not None
         assert result.splice_type == int(SpliceType.UNSPLICED)
 
@@ -331,10 +276,8 @@ class TestGapIntronsAreSearchedWhateverTheSpliceType:
         )
 
     # U1: a spliced fragment's gap intron is found.
-    def test_u1_a_spliced_fragment_has_the_intron_in_its_mate_gap_found(self, with_tolerance):
-        index, set_k = with_tolerance
-        set_k(3)
-        result = self._resolve_mixed(index, self.MIXED_BLOCKS, self.OBSERVED)
+    def test_u1_a_spliced_fragment_has_the_intron_in_its_mate_gap_found(self, implicit_index):
+        result = self._resolve_mixed(implicit_index, self.MIXED_BLOCKS, self.OBSERVED)
         assert result is not None
         assert self._emitted(result) == [[self.IMPLIED]], (
             "the annotated intron inside the unsequenced mate gap was not found on a fragment that "
@@ -343,10 +286,8 @@ class TestGapIntronsAreSearchedWhateverTheSpliceType:
         assert result.n_gap_hypotheses == 1
 
     # U2: the observed CIGAR-N gap is not re-derived.
-    def test_u2_the_observed_cigar_n_intron_is_not_re_derived(self, with_tolerance):
-        index, set_k = with_tolerance
-        set_k(3)
-        result = self._resolve_mixed(index, self.MIXED_BLOCKS, self.OBSERVED)
+    def test_u2_the_observed_cigar_n_intron_is_not_re_derived(self, implicit_index):
+        result = self._resolve_mixed(implicit_index, self.MIXED_BLOCKS, self.OBSERVED)
         assert result is not None
         assert all(self.OBSERVED not in path for path in self._emitted(result)), (
             "the gap finder walks consecutive aligned blocks, so a CIGAR-N intron is also a 'hole'. "
@@ -354,10 +295,8 @@ class TestGapIntronsAreSearchedWhateverTheSpliceType:
         )
 
     # U4: the classification does not move; a gap intron changes L, not the label.
-    def test_u4_splice_type_does_not_move_when_a_gap_intron_is_found(self, with_tolerance):
-        index, set_k = with_tolerance
-        set_k(3)
-        result = self._resolve_mixed(index, self.MIXED_BLOCKS, self.OBSERVED)
+    def test_u4_splice_type_does_not_move_when_a_gap_intron_is_found(self, implicit_index):
+        result = self._resolve_mixed(implicit_index, self.MIXED_BLOCKS, self.OBSERVED)
         assert result is not None
         assert result.splice_type == int(SpliceType.SPLICED_ANNOT), (
             "detection is unconditional but the SPLICE_SPLICED_IMPLICIT PROMOTION stays unspliced-only: "

@@ -28,17 +28,17 @@ std::vector<Block> read_blocks(const FragmentResolver& resolver, nb::object bloc
     return out;
 }
 
-/// A fragment-like object (``exons``, ``introns``) resolved as the scan resolves a hit, its junctions sorted as the
-/// scan hands them over; None when it has no exon block.
+/// A fragment-like object (``exons``, ``introns``) with ``nm`` mismatches resolved as the scan resolves a hit, its
+/// junctions sorted as the scan hands them over; None when it has no exon block.
 nb::object resolve_fragment(const FragmentResolver& resolver, nb::object frag, int32_t max_fragment_length,
-                            int32_t intron_overhang_tolerance) {
+                            int32_t nm) {
     std::vector<ExonBlock> exons = read_blocks<ExonBlock>(resolver, frag.attr("exons"));
     if (exons.empty()) return nb::none();
     std::vector<IntronBlock> introns = read_blocks<IntronBlock>(resolver, frag.attr("introns"));
     sort_unique_junctions(introns);
-    ResolverScratch scratch(resolver.n_transcripts(), ResolverPolicy(max_fragment_length, intron_overhang_tolerance));
+    ResolverScratch scratch(resolver.n_transcripts(), ResolverPolicy(max_fragment_length));
     ResolvedFragment out;
-    resolver.resolve(exons, introns, out, scratch);
+    resolver.resolve(exons, introns, nm, out, scratch);
     return nb::cast(std::move(out));
 }
 
@@ -105,7 +105,7 @@ void bind_testing(nb::module_ m) {
              "Finalize to a dict of numpy arrays, leaving the accumulator empty.");
 
     m.def("resolve_fragment", &resolve_fragment, nb::arg("resolver"), nb::arg("frag"), nb::arg("max_fragment_length"),
-          nb::arg("intron_overhang_tolerance"),
+          nb::arg("nm"),
           "Resolve a Fragment object to its candidate transcript set (t_inds), as the scan resolves a hit, under the\n"
           "settings given (a pass's own).\n"
           "A candidate need not be compatible with the alignment: the merge falls\n"

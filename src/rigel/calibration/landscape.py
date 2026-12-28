@@ -41,7 +41,8 @@ class DensityLandscape:
 
     log_rho: np.ndarray
     logP: np.ndarray
-    n_train: int
+    #: what trained it: the objects, each as far as it counts (:func:`fit_landscape`)
+    weight: float
     #: the population's own rendered density on the same grid, without the one object of ignorance
     #: (:func:`fit_landscape`); ``-inf`` where no kernel puts mass. ψ reads ``logP``.
     logP_free: np.ndarray
@@ -235,7 +236,7 @@ def fit_landscape(
     every: bool = False,
     n_threads: int = 1,
 ) -> "DensityLandscape | None":
-    """Fit the landscape from a previous solve's per-region deconvolved gDNA; ``None`` if it cannot be fit.
+    """Fit the landscape from a previous solve's per-region deconvolved gDNA; ``None`` where nothing gives it a grid.
 
     One entry per training region: ``count`` the deconvolved gDNA mass ``f_g·M``, ``mass`` the total unspliced mass
     ``M`` (which bounds the achievable density and so the grid top), ``eff`` the effective length, ``var`` the
@@ -247,9 +248,10 @@ def fit_landscape(
     population (a slot with no composition does not train). The grid then spans the consumers while the kernels stay
     the training set's; without it, a consumer above the training set's top density would read a flat prior.
 
-    ``prev`` is the previous refit's landscape, or ``None`` at the first fit; ``every`` places each kernel by it, not only
-    those without a location (:func:`_render`). ``n_threads`` is the thread budget (0: every core); the fit is
-    bit-identical at every count.
+    ``prev`` is the previous refit's landscape, or ``None`` at the first fit. With ``every`` it is the law that the objects
+    start from: each kernel is placed by it, not only those without a location (:func:`_render`), and it counts for one
+    object beside them, so there is a law where none of them shows anything. ``n_threads`` is the thread budget (0: every
+    core); the fit is bit-identical at every count.
 
     The estimator is a weighted sum of zero-native per-region kernels at the population resolution, with no EM, no
     competition between components and no iteration: it is deterministic, every region's contribution is traceable,
@@ -260,40 +262,36 @@ def fit_landscape(
     eff = np.asarray(eff, dtype=np.float64)
     anchor = np.asarray(anchor, dtype=bool)
     live = np.isfinite(count) & np.isfinite(eff) & np.isfinite(mass) & (eff > _EPS)
-    if int(live.sum()) < 2:
-        return None
     count, mass, eff, anchor = np.maximum(count[live], 0.0), mass[live], eff[live], anchor[live]
     var = np.asarray(var, dtype=np.float64)[live]
     counted = 1.0 if weight is None else np.asarray(weight, dtype=np.float64)[live]
 
-    if domain is None:
-        grid = log_rate_grid(mass, eff)
-    else:
-        d_mass = np.asarray(domain[0], dtype=np.float64)
-        d_eff = np.asarray(domain[1], dtype=np.float64)
-        d_live = np.isfinite(d_mass) & np.isfinite(d_eff) & (d_eff > _EPS)
-        if not d_live.all():
-            d_mass, d_eff = d_mass[d_live], d_eff[d_live]
-        grid = log_rate_grid(d_mass, d_eff) if d_mass.size else log_rate_grid(mass, eff)
-    centres = np.clip(np.log10(np.maximum(count, 1.0)) - np.log10(eff), grid[0], grid[-1])
-    widths = knn_widths(centres, float(grid[1] - grid[0]), n_threads)
-    weights = _reliability(count, var, anchor) * counted
-    density = _render(count, eff, grid, prev, weights, widths, every, n_threads)
-    total = float(density.sum())
-    if not (total > 0.0 and np.isfinite(total)):
+    d_mass, d_eff = (mass, eff) if domain is None else (np.asarray(x, np.float64) for x in domain)
+    d_live = np.isfinite(d_mass) & np.isfinite(d_eff) & (d_eff > _EPS)
+    if not d_live.any():
         return None
+    grid = log_rate_grid(d_mass[d_live], d_eff[d_live])
+    weights = _reliability(count, var, anchor) * counted
+    density = np.zeros_like(grid)
+    if count.size:
+        centres = np.clip(np.log10(np.maximum(count, 1.0)) - np.log10(eff), grid[0], grid[-1])
+        widths = knn_widths(centres, float(grid[1] - grid[0]), n_threads)
+        density = _render(count, eff, grid, prev, weights, widths, every, n_threads)
+    if every:
+        before = np.exp(np.interp(grid * _LN10, prev.log_rho, prev.logP))
+        density += before / before.sum()
 
     # one object of complete ignorance, spread uniformly, among all of the domain: Laplace smoothing where the
     # "one" is one object, so no constant. It bounds how strong the prior can be: any density is left the chance of one
-    # object among them. It is not one among those that train the law, which may be a few exons of a large library.
-    free = density / total
-    read_at = count.size if domain is None else d_mass.size
-    density = (density + total / (grid.size * max(read_at, 1))) / total
+    # object among them. It is not one among those that train the law, which may be a few exons of a large library. Where
+    # none trains it, any density is as likely as another.
+    free = density / max(float(density.sum()), _EPS)
+    density = free + 1.0 / (grid.size * int(d_live.sum()))
     with np.errstate(divide="ignore"):
-        log_free = np.log(free / free.sum())
+        log_free = np.log(free)
     return DensityLandscape(
         log_rho=grid * _LN10,
         logP=np.log(density / density.sum()),
-        n_train=int(live.sum()),
+        weight=float(weights.sum()) + every,
         logP_free=log_free,
     )

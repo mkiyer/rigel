@@ -212,15 +212,13 @@ def test_effective_length_handles_inf_reaches_without_nan_or_warning():
     np.testing.assert_allclose(xe, expected_xe, rtol=0.0, atol=0.0)
 
 
-def test_capture_mixture_at_kappa_one_with_mass_at_zero_and_rejects_gt_one():
+def test_capture_mixture_with_mass_at_length_zero():
     g = np.array([0.1, 0.4, 0.5], dtype=np.float64)
     r = np.array([0.05, 0.25, 0.7], dtype=np.float64)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        tilted, c = capture_mixture(g, r, kappa=1.0)
+        tilted, c = capture_mixture(g, r)
     assert np.all(np.isfinite(tilted)) and 0.0 <= c < 1.0
-    with pytest.raises(ValueError, match="kappa"):
-        capture_mixture(g, r, kappa=1.5)
 
 
 def test_capture_reader_sanitizes_negative_and_nonfinite_inputs():

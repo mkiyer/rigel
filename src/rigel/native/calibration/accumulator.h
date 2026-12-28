@@ -27,6 +27,7 @@
  */
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -100,7 +101,7 @@ static_assert(sizeof(SpliceJunction) == 32, "SpliceJunction must be 32 bytes wit
 // ============================================================================
 
 //: Five pools, each defined by structure. Only kRnaSpliced is certified (gDNA cannot splice). `calibration.fl` reads
-//: gDNA's length law from kDnaIntergenic, on the strands of `Accumulator::intergenic_lengths`; the other three DNA
+//: gDNA's length law from kDnaIntergenic, region by region (`Accumulator::intergenic_fragments`); the other three DNA
 //: pools hold gDNA and RNA in unknown parts and are reported. Exonic contained fragments and multi-boundary crossings have no pool: they are mixtures by structure.
 enum class FragmentPool : std::uint8_t {
     kDnaIntergenic     = 0,  // contained in an intergenic region
@@ -265,12 +266,10 @@ public:
     const std::int64_t* pool_lengths_data() const noexcept { return pool_lengths_.data(); }
     std::size_t         pool_lengths_size() const noexcept { return pool_lengths_.size(); }
 
-    /// The fragments contained in an intergenic region, binned at L, in two rows of max_length + 1: those on a strand
-    /// that holds no more of its region's contained fragments than the other, then the rest. gDNA lies on both strands
-    /// alike and the RNA of a gene on one, so what RNA lies between genes is in the second row, and no length is
-    /// likelier in either. The rows sum to the kDnaIntergenic pool. Read it off a merged accumulator: which strand
-    /// holds fewer is not known before.
-    std::vector<std::int64_t> intergenic_lengths() const;
+    /// Every fragment of the kDnaIntergenic pool, three numbers each: its region, its strand column and its L. What a
+    /// length there is worth depends on the others of its region, on both strands, so they are kept one by one. Sorted,
+    /// because the order of the deposits depends on the number of workers.
+    std::vector<std::int32_t> intergenic_fragments() const;
 
     /// Every deposited fragment binned at its L, unconditioned: the anchor for shrinking the conditioned pools, in
     /// their frame. Invariant: `sum(deposited_lengths) == sum(region_start_count) == deposited`.
@@ -428,12 +427,7 @@ private:
     std::int32_t                ref_id_ = 0;          // stamped into every deferred record
     int                         max_length_ = 0;
     std::vector<std::int64_t>   pool_lengths_;        // kNFragmentPools * (max_length + 1)
-    // One per fragment contained in an intergenic region: its length is kept until its region's strands are counted.
-    struct Intergenic {
-        std::int32_t  region;
-        std::uint32_t column : 1, length : 31;
-    };
-    std::vector<Intergenic>     intergenic_;
+    std::vector<std::array<std::int32_t, 3>> intergenic_;  // region, strand column and L of each fragment of kDnaIntergenic
     std::vector<std::uint32_t>  deposited_lengths_;   // max_length + 1 -- unconditional given deposit
     DepositCounters             counters_;
     GapCensus                   gap_census_;

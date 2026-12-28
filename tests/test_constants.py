@@ -18,20 +18,8 @@ from rigel.config import CONSTANTS, Constants
 #: One out-of-range value per field, per section.
 BROKEN = {
     "junction_fit": {
-        "kappa_floor": 0.25,
-        "kappa_scan_points": 2,
-        "kappa_tolerance": 0.0,
-        "rate_tolerance": 0.0,
-        "kkt_slack": 1.0,
-        "edge_margin": 0.5,
-        "barrier_floor": 0.0,
-        "barrier_start": CONSTANTS.junction_fit.barrier_floor / 2.0,
-        "barrier_shrink": 1.0,
-        "newton_steps": 0,
-        "newton_tolerance": 0.0,
-        "boundary_fraction": 1.0,
-        "line_search_shrink": 1.0,
-        "line_search_floor": 0.0,
+        "worths": 0,
+        "turns": 0,
     },
     "landscape": {
         "grid_points": 1,
@@ -45,7 +33,6 @@ BROKEN = {
         "capture_fit_max_steps": 1,
     },
     "calibration": {
-        "min_training_regions": 0,
         "opportunity_floor": -1.0,
         "mass_floor": -1.0,
         "fraction_tolerance": 1.0,
@@ -243,8 +230,10 @@ _STRUCTURAL = {0, 1, 2, 0.5}
 #: weighted, belongs in ``CONSTANTS`` with its reason, not here.
 FUNCTION_NUMBERS = {
     ("capture_eff_length.py", "object_shares"): ({3}, "columns of a table"),
-    ("capture_eff_length.py", "_annotated_junctions"): ({64}, "the bits of a random name"),
-    ("capture_eff_length.py", "fit_capture_response"): ({1000.0}, "the bases of a kilobase"),
+    ("capture_eff_length.py", "_neighbouring_junctions"): (
+        {64, 1000.0},
+        "the bits of a random name, the bases of a kilobase",
+    ),
     ("fl.py", "_factor_hessian"): ({10.0}, "a ridge's decade step"),
     ("numeric.py", "unit_leggauss"): ({16}, "a cached rule's size"),
     ("numeric.py", "_log1p_minus_x"): ({0.25, 0.2, 3.0, 6.0}, "a series' range and coefficients"),

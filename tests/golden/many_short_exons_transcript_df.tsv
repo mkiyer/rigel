@@ -1,3 +1,3 @@
 transcript_id	gene_id	gene_name	gene_type	ref	strand	start	end	length	effective_length	em_effective_length	locus_id	nascent_id	is_basic	is_mane	is_single_exon	count	count_unambig	count_em	count_spliced	count_nascent	tpm	tpm_total_rna	posterior_mean
-t1	g1	g1	protein_coding	golden_short_exons	+	500	3150	900	704.103000184351	704.103000184351	0	RIGEL_NASCENT_golden_short_exons_1_500_3150	True	False	False	859.0	788.0	71.0	788.0	0.0	724611.3892428088	724611.3892428088	1.0
-t_h	g_h	g_h	protein_coding	golden_short_exons	-	6000	6500	500	304.1030001843509	304.1030001843509	1	.	True	False	True	140.99979884121169	0.0	140.99979884121169	0.0	0.0	275388.61075719126	275388.61075719126	0.999998573341927
+t1	g1	g1	protein_coding	golden_short_exons	+	500	3150	900	704.103000184351	704.103000184351	0	RIGEL_NASCENT_golden_short_exons_1_500_3150	True	False	False	859.0	788.0	71.0	788.0	0.0	724618.0938627755	724618.0938627755	1.0
+t_h	g_h	g_h	protein_coding	golden_short_exons	-	6000	6500	500	304.1030001843509	304.1030001843509	1	.	True	False	True	140.99506146898426	0.0	140.99506146898426	0.0	0.0	275381.90613722464	275381.90613722464	0.9999649749573352

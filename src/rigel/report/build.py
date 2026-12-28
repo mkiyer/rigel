@@ -63,11 +63,13 @@ def _validate_report_destination(
         or out_path.is_dir()
     ):
         raise SubstrateError(f"Report destination {out_path} is a directory; pass a file path.")
-    if out_path.name == outputs.PENDING or outputs.paths_collide(
+    if out_path.name.casefold() == outputs.PENDING or outputs.paths_collide(
         out_path, output_dir / outputs.PENDING
     ):
         raise SubstrateError(f"Report destination {out_path} names a reserved mode journal")
-    if out_path.name == outputs.LOCK or outputs.paths_collide(out_path, output_dir / outputs.LOCK):
+    if out_path.name.casefold() == outputs.LOCK or outputs.paths_collide(
+        out_path, output_dir / outputs.LOCK
+    ):
         raise SubstrateError(f"Report destination {out_path} names a reserved run lock")
     try:
         outputs.check_reserved_directory(output_dir, out_path.parent)

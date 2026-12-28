@@ -51,7 +51,7 @@ def _write_bam(path, records_spec: list[dict], ref_len: int = 5000) -> None:
 
 
 def _installed_scanner(resolver: FragmentResolver) -> BamScanner:
-    scanner = BamScanner(resolver, "auto", True, True, 1000, 0)
+    scanner = BamScanner(resolver, "auto", True, True, 1000)
     scanner.set_regions(
         np.array([0, 200, 400, 1000], dtype=np.int64),
         np.array([0, 4], dtype=np.int64),
@@ -394,7 +394,7 @@ def test_bam_scanner_failed_set_sj_does_not_mark_has_sj(tmp_path):
     """If set_sj throws on invalid CSR, partition_.has_sj must remain false so scan() refuses."""
     bam = tmp_path / "empty.bam"
     _write_bam(bam, [])
-    scanner = BamScanner(_simple_resolver(), "auto", True, True, 1000, 0)
+    scanner = BamScanner(_simple_resolver(), "auto", True, True, 1000)
     scanner.set_regions(
         np.array([0, 200, 400, 1000], dtype=np.int64),
         np.array([0, 4], dtype=np.int64),
@@ -436,7 +436,7 @@ def test_scanner_and_writer_refuse_malformed_paired_mate_flags(tmp_path, bad_fla
     with pytest.raises(RecordError, match="mate flags"):
         scanner.scan(str(bam), lambda _c: None, 10, 1, 0, 4)
 
-    writer = BamAnnotationWriter(r, "auto", True, True, 1000, 0)
+    writer = BamAnnotationWriter(r, "auto", True, True, 1000)
     empty_i64 = np.empty(0, dtype=np.int64)
     empty_i32 = np.empty(0, dtype=np.int32)
     empty_u8 = np.empty(0, dtype=np.uint8)
@@ -496,7 +496,7 @@ def test_annotation_writer_strips_all_duplicate_tags(tmp_path):
             out.write(a)
 
     out_bam = tmp_path / "annotated.bam"
-    writer = BamAnnotationWriter(_simple_resolver(), "auto", True, True, 1000, 0)
+    writer = BamAnnotationWriter(_simple_resolver(), "auto", True, True, 1000)
     writer.write(
         str(bam),
         str(out_bam),

@@ -305,11 +305,11 @@ def test_the_fixture_reaches_all_three_hypotheses_and_they_differ():
 def test_every_additive_channel_is_named_in_additive_axes():
     """The drain adds only what ``ADDITIVE_AXES`` names. A channel the accumulator fills but the table omits would go
     short by exactly the drained fragments, and ``pool_lengths`` has no externally checkable sum to show it. One channel
-    is meant to: ``intergenic_lengths`` holds the fragments that fit one place, as pass one saw them.
+    is meant to: ``intergenic_fragments`` holds the fragments that fit one place, as pass one saw them.
     """
     named = {name for name, _axis in ADDITIVE_AXES}
-    assert "intergenic_lengths" not in named
-    named |= {"intergenic_lengths"}
+    assert "intergenic_fragments" not in named
+    named |= {"intergenic_fragments"}
     array_fields = {
         f.name
         for f in dataclasses.fields(Tally)

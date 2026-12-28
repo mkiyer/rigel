@@ -1,7 +1,6 @@
 """gDNA and RNA each at their own capture, from the BAM to the lengths, the scores, the log and the report.
 
-The capture readings are gDNA's. The boundaries of the exons and the library's own spliced fragments show whether they
-are capture, and those fragments how the RNA was captured. gDNA is priced at its readings to the chance that the library
+The capture readings are gDNA's. The exons and the library's own spliced fragments show whether they are capture, and those fragments how the RNA was captured. gDNA is priced at its readings to the chance that the library
 was captured, in its lengths and priors. All that prices RNA reads RNA's own efficiencies: the length tables, the
 transcripts' lengths, the junctions' cap and a multimapper's places. gDNA's term at a place takes what capture gives it
 there over RNA. Three simulated libraries of the same twelve genes show the two ends and the case without capture: RNA
@@ -18,7 +17,6 @@ import numpy as np
 import pandas as pd
 import pysam
 import pytest
-from scipy.special import expit
 
 import rigel.calibration.capture_eff_length as CEL
 import rigel.calibration.priors as priors
@@ -38,7 +36,7 @@ from rigel.sim.read_name import parse_origin
 from rigel.sim.wgs_config import GDNASimConfig, SimulationParams
 from rigel.sim.wgs_engine import WholeGenomeSimulator
 
-N_GENES, N_RNA, N_GDNA = 12, 8000, 3000
+N_GENES, N_SILENT, N_RNA, N_GDNA = 12, 36, 8000, 12_000
 CONFIG = PipelineConfig(
     em=EMConfig(assignment_mode="fractional", n_threads=1), scan=BamScanConfig(total_threads=1)
 )
@@ -70,16 +68,18 @@ class Libraries:
 
 @pytest.fixture(scope="module")
 def libraries(tmp_path_factory) -> Libraries:
-    """Twelve genes of four exons, all as highly expressed. Probes tile the first two exons of every other gene, and
-    raise a fragment they hold in full some thirty times. So of a probed gene's three junctions the first lies between
-    two captured exons, the second at the end of one, and the third far from any probe."""
+    """Twelve genes of four exons, all as highly expressed, and three times as many without RNA, whose exons can show the
+    capture: a few would not. Probes tile the first two exons of every other gene, and raise a fragment they hold in full
+    some thirty times. So of a probed gene's three junctions the first lies between two captured exons, the second at the
+    end of one, and the third far from any probe."""
     base = tmp_path_factory.mktemp("response")
-    genome, probes = MutableGenome(8000 * N_GENES + 4000, seed=1, name="chr1"), []
+    n = N_GENES + N_SILENT
+    genome, probes = MutableGenome(8000 * n + 4000, seed=1, name="chr1"), []
     genes = GeneBuilder(genome)
-    for g in range(N_GENES):
+    for g in range(n):
         start = 4000 + 8000 * g
         exons = [(start + 1500 * i, start + 1500 * i + 600) for i in range(4)]
-        transcript = {"t_id": f"t{g}", "exons": exons, "abundance": 1.0}
+        transcript = {"t_id": f"t{g}", "exons": exons, "abundance": float(g < N_GENES)}
         genes.add_gene(f"g{g}", "+-"[g // 2 % 2], [transcript])
         if g % 2 == 0:
             probes += [f"t{g}\t{at}\t{at + 120}\n" for at in range(0, 1200, 120)]
@@ -142,7 +142,7 @@ def handed(monkeypatch) -> dict:
     the calibration that the priors read, the ones that the length laws and the transcripts' lengths read, and the one
     that prices a multimapper's places."""
     seen = dict(readings=[], columns=[], rows=[], priors=[], lengths=[], places=[])
-    laws, geometry = PL.length_tables, PL.transcript_geometry
+    geometry = PL.transcript_geometry
     fit, arrays_of, assemble, price = (
         CEL.fit_capture_response,
         FragmentRouter._scoring_arrays,
@@ -165,10 +165,6 @@ def handed(monkeypatch) -> dict:
         seen["priors"].append(calibration)
         return assemble(calibration, *args, **kwargs)
 
-    def length_tables(fl_models, calibration, *args, **kwargs):
-        seen["lengths"].append(calibration)
-        return laws(fl_models, calibration, *args, **kwargs)
-
     def transcript_geometry(index, pmf, calibration, *args, **kwargs):
         seen["lengths"].append(calibration)
         return geometry(index, pmf, calibration, *args, **kwargs)
@@ -181,20 +177,20 @@ def handed(monkeypatch) -> dict:
     monkeypatch.setattr(FragmentRouter, "_scoring_arrays", scoring_arrays)
     monkeypatch.setattr(priors, "assemble_priors", assemble_priors)
     monkeypatch.setattr(CEL, "place_efficiencies", place_efficiencies)
-    monkeypatch.setattr(PL, "length_tables", length_tables)
     monkeypatch.setattr(PL, "transcript_geometry", transcript_geometry)
     return seen
 
 
 def test_rna_shows_whether_a_library_was_captured(libraries, handed):
-    """The first two of every gene's three junctions are compared, and what they show is weighed with the chance that the
-    boundaries of the exons are raised. Captured by the same probes, RNA follows gDNA: the library was captured for certain, RNA as
-    gDNA was, gDNA's readings are applied as they are, and a probed transcript's length rises many times over. Where
-    gDNA alone was captured its readings are as high and RNA does not follow them. That is evidence against capture, as much
-    as twelve genes can give, and
-    every length stays within a fifth of what it was. Without capture the readings are next to 1, there is nothing to
-    follow and RNA shows nothing. What is left are the boundaries, and they lie no higher than what is between the genes.
-    No library moves the length of a gene without a probe."""
+    """Each of every gene's three junctions is compared with the next, and what they show is weighed with the chance
+    that the exons are raised. Captured by the same probes, RNA follows gDNA: the library was captured
+    for certain, RNA as gDNA was, gDNA's readings are applied as they are, and a probed transcript's length rises many
+    times over. Where gDNA alone was captured its readings are as high and RNA does not follow them. That is evidence
+    against capture at two to one and no more, for RNA of evenly covered genes looks the same. The exons show the capture,
+    so gDNA's readings are applied for the most part, and RNA's lengths stay within a fifth of what they were. Without
+    capture the readings are next to 1, there is nothing to follow and RNA shows nothing. What is left are the
+    exons, and their ends hold no more than what lies beyond them. No library moves the length of a gene without a
+    probe."""
     fit, probed, read, applied = {}, {}, {}, {}
     for name, bam in libraries.bam.items():
         result = run_pipeline(bam, libraries.index, CONFIG)
@@ -206,17 +202,18 @@ def test_rna_shows_whether_a_library_was_captured(libraries, handed):
         if handed["readings"][-1].gdna_capture_weight > 0.0:
             shown = fit[name].evidence
             counted = min(shown, result.calibration.readings_trusted * shown)
-            odds = np.log(4.0 * result.calibration.boundaries_raised) + counted
-            assert fit[name].chance == pytest.approx(expit(odds))
+            raised = result.calibration.exons_raised
+            odds = raised / (0.25 * raised + 0.75 * (1.0 - raised)) * 0.5 * (1.0 + np.exp(counted))
+            assert fit[name].chance == pytest.approx(odds / (1.0 + odds))
     both, alone, none = (
         fit[name] for name in ("both captured", "gDNA alone captured", "none captured")
     )
-    assert both.pairs == alone.pairs == N_GENES
+    assert both.pairs == alone.pairs == 2 * N_GENES
     assert both.chance > 0.999 and both.alike > 0.8 and both.followed > 0.5
     assert probed["both captured"].min() > 8.0
     assert applied["both captured"] == pytest.approx(read["both captured"], rel=1e-2)
     assert read["both captured"] > 20.0 and read["gDNA alone captured"] > 20.0
-    assert alone.chance < 0.2 and alone.evidence < -2.0
+    assert 0.5 < alone.chance < 0.7 and alone.evidence < -2.0
     assert abs(none.evidence) < 0.5 and none.chance < 0.3 and read["none captured"] < 1.5
     for name in ("gDNA alone captured", "none captured"):
         np.testing.assert_allclose(probed[name], 1.0, atol=0.2)
@@ -240,7 +237,7 @@ def test_gdna_and_rna_are_each_priced_at_their_own_capture(
     assert result.capture_response is handed["stated"] and reading.gdna_capture_saturation > 20.0
     assert [read is gdna for read in handed["priors"]] == [True]
     assert (gdna is reading) == (chance == 1.0) and rna is not gdna
-    assert [read is rna for read in handed["lengths"]] == [True, True]
+    assert [read is rna for read in handed["lengths"]] == [True]
     own = CEL.captured_as_rna(gdna, handed["stated"])
     for name in ("saturation", "efficiency_region", "efficiency_boundary"):
         before, after, theirs, want = (
@@ -279,7 +276,7 @@ def test_a_run_without_capture_weighs_no_place(libraries, handed):
     result = run_pipeline(libraries.bam["none captured"], libraries.index, config)
     assert result.calibration.gdna_capture_weight == 0.0
     assert result.capture_response == CEL.CaptureResponse(chance=0.0)
-    for read, times in (("readings", 1), ("priors", 1), ("lengths", 2), ("places", 1)):
+    for read, times in (("readings", 1), ("priors", 1), ("lengths", 1), ("places", 1)):
         assert [one is result.calibration for one in handed[read]] == [True] * times
     for ratio in libraries.lengths(result):
         np.testing.assert_array_equal(ratio, 1.0)
@@ -329,11 +326,11 @@ def test_the_log_the_summary_and_the_report_state_the_response(libraries, tmp_pa
     with caplog.at_level(logging.INFO, logger="rigel.pipeline"):
         result = run_pipeline(bam, index, CONFIG)
     fit, level = result.capture_response, result.calibration.gdna_capture_saturation
-    raised = result.calibration.boundaries_raised
+    raised = result.calibration.exons_raised
     assert (fit.chance > 0.99) == (name == "both captured") and level > 1.0
     (whether, how) = [m for m in caplog.messages if m.startswith("capture: ")]
     for stated in (
-        f"the library was captured is {fit.chance:.4g}, by the boundaries of its exons",
+        f"the library was captured is {fit.chance:.4g}, by its exons",
         f"(raised at a chance of {raised:.4g})",
         f"at {fit.pairs} pairs of neighbouring junctions",
         f"({fit.evidence:.1f} nats, evidence for capture counting {result.calibration.readings_trusted:.3g}; "
@@ -342,7 +339,7 @@ def test_the_log_the_summary_and_the_report_state_the_response(libraries, tmp_pa
     ):
         assert stated in whether, whether
     for stated in (
-        f"as gDNA was at {fit.alike:.4g} of the sets of transcripts",
+        f"as gDNA was at {fit.alike:.4g} of the genes",
         f"following {fit.followed:.3f} ± {fit.error:.3f} of",
         f"otherwise has {fit.part:.3f} of every log efficiency",
     ):
@@ -356,10 +353,10 @@ def test_the_log_the_summary_and_the_report_state_the_response(libraries, tmp_pa
     shown = ("chance", "alike", "followed", "error", "part", "unevenness", "drift")
     assert stated == {
         **{number: pytest.approx(getattr(fit, number), abs=1e-5) for number in shown},
-        "boundaries_raised": pytest.approx(raised, abs=1e-5),
+        "exons_raised": pytest.approx(raised, abs=1e-5),
         "readings_trusted": pytest.approx(result.calibration.readings_trusted, abs=1e-5),
         "junction_evidence": pytest.approx(fit.evidence, abs=1e-5),
-        "junction_pairs": N_GENES,
+        "junction_pairs": 2 * N_GENES,
     }
     tile = next(tile for tile in build_view_model(substrate)["verdicts"] if tile["k"] == "Capture")
     assert (tile["v"], tile["fmt"]) == (pytest.approx(fit.chance, abs=1e-5), "pct")
@@ -368,8 +365,8 @@ def test_the_log_the_summary_and_the_report_state_the_response(libraries, tmp_pa
 
 def test_a_captured_library_without_strands_is_warned_about(libraries, tmp_path, caplog):
     """The split between gDNA and RNA is not to be relied on in a captured library without strands. The log and the
-    summary say so, once. A captured library with strands is not warned about, nor is one without them whose gDNA alone
-    was captured or that was not captured at all."""
+    summary say so, once, whether its RNA was captured too or its gDNA alone. A captured library with strands is not
+    warned about, nor is one without them that was not captured."""
     warned = {}
     for strands, bams in (("kept", libraries.bam), ("lost", libraries.unstranded)):
         for name, bam in bams.items():
@@ -394,4 +391,5 @@ def test_a_captured_library_without_strands_is_warned_about(libraries, tmp_path,
                     PL._log_capture_response(turned, result.capture_response)
                 assert "only 70.0 % of its fragments" in caplog.text
             warned[strands, name] = bool(told)
-    assert [at for at, told in warned.items() if told] == [("lost", "both captured")]
+    captured = [("lost", "both captured"), ("lost", "gDNA alone captured")]
+    assert [at for at, told in warned.items() if told] == captured

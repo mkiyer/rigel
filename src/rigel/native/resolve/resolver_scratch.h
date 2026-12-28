@@ -23,12 +23,14 @@ struct GapBlock {
 };
 
 /// One mate of a candidate pair, as `FragmentResolver::validate_pair` reads it: its aligned blocks, split at each
-/// CIGAR N and ascending, so the holes between consecutive blocks are its observed skips; and the soft clips at the
-/// alignment's two ends (the read's 5' clip is the leading one on a forward mate, the trailing one on a reverse mate).
+/// CIGAR N and ascending, so the holes between consecutive blocks are its observed skips; the soft clips at the
+/// alignment's two ends (the read's 5' clip is the leading one on a forward mate, the trailing one on a reverse mate);
+/// and its mismatches (NM).
 struct PairMate {
     const std::vector<std::pair<int32_t, int32_t>>* blocks;
     int32_t clip_lead;
     int32_t clip_trail;
+    int32_t nm;
 };
 
 /// The cgranges query buffer and its capacity, owned. `cr_overlap` grows it with `realloc` through the addresses of
@@ -57,20 +59,14 @@ struct OverlapQueryBuffer {
 
 /// The settings one pass resolves under, its own (a run's setting, never the shared index's): the pair rule's
 /// fragment-length limit L (`BamScanConfig.max_frag_length`: no pair whose molecule is longer, along the genome and
-/// along every supporting transcript, is one) and the intron-overhang tolerance K (bp: how many bases an aligned read end
-/// may lie inside an annotated intron, at the edge of an unsequenced gap or at a fragment's outer end; an annotated
-/// intron in an unaligned gap may overlap up to K aligned bases and is still cut whole, and only an intron holding more
-/// than K aligned bases contradicts a transcript). Refused unless L >= 1 (at 0 no pair is one) and K >= 0.
+/// along every supporting transcript, is one). Refused unless L >= 1 (at 0 no pair is one).
 struct ResolverPolicy {
     int32_t max_fragment_length;
-    int32_t intron_overhang_tolerance;
 
     bool infer_junction_strand;  // only in auto mode, when no tag gave a strand
 
-    ResolverPolicy(int32_t L, int32_t K, bool infer = false)
-        : max_fragment_length(L), intron_overhang_tolerance(K), infer_junction_strand(infer) {
+    explicit ResolverPolicy(int32_t L, bool infer = false) : max_fragment_length(L), infer_junction_strand(infer) {
         if (L < 1) throw std::invalid_argument("max_fragment_length must be >= 1, got " + std::to_string(L));
-        if (K < 0) throw std::invalid_argument("intron_overhang_tolerance must be >= 0, got " + std::to_string(K));
     }
 };
 

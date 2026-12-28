@@ -33,7 +33,6 @@ from rigel.calibration.capture_eff_length import (
     TranscriptFrame,
     object_shares,
     transcript_pieces,
-    rna_captured_fraction,
     transcript_capture_eff_lengths,
 )
 from rigel.calibration.effective_length import contained_eff_length
@@ -794,52 +793,6 @@ def test_each_efficiency_is_carried_by_the_anchors_share_over_the_tables(multiex
     np.testing.assert_allclose(eff, fl * num / den, rtol=1e-12)
     # and it is not the efficiencies as read
     assert not np.allclose(eff, _lengths(cal, ra, idx, fl, _one_law(PMF)))
-
-
-# --- kappa: the fraction of RNA's fragments capture added --------------------------------------------------------------
-
-
-def test_rna_captured_fraction_weights_each_exons_captured_share_by_its_rna(multiexon_index):
-    idx = multiexon_index
-    ra = RegionArrays.from_index(idx)
-    exon = coarse_type_array(ra.signature) == int(RegionType.EXON)
-    c = np.where(exon, 1.0, 5.0)
-    rna = np.zeros(ra.n_regions)
-    e = np.flatnonzero(exon)
-    assert e.size >= 3
-    c[e[:3]] = (2.0, 4.0, 0.8)
-    rna[e[:3]] = (1.0, 3.0, 6.0)
-    rna[~exon] = 100.0  # RNA outside exons does not count, whatever its region's efficiency
-    cal = dataclasses.replace(_cal(ra, c, 1.0), count_rna_region=rna)
-    expected = (1.0 * 0.5 + 3.0 * 0.75 + 6.0 * 0.0) / 10.0
-    assert rna_captured_fraction(cal, ra) == pytest.approx(expected, rel=1e-15)
-
-
-def test_rna_captured_fraction_is_zero_with_no_landscape_or_no_enrichment(multiexon_index):
-    idx = multiexon_index
-    ra = RegionArrays.from_index(idx)
-    rna = np.full(ra.n_regions, 10.0)
-    assert (
-        rna_captured_fraction(
-            dataclasses.replace(_cal(ra, np.ones(ra.n_regions), None), count_rna_region=rna), ra
-        )
-        == 0.0
-    )
-    assert (
-        rna_captured_fraction(
-            dataclasses.replace(_cal(ra, np.full(ra.n_regions, 0.9), 1.0), count_rna_region=rna), ra
-        )
-        == 0.0
-    )
-    assert (
-        rna_captured_fraction(
-            dataclasses.replace(
-                _cal(ra, np.full(ra.n_regions, 3.0), 1.0), count_rna_region=0.0 * rna
-            ),
-            ra,
-        )
-        == 0.0
-    )
 
 
 # --- the observable genome: a template's length is over the starts the mask leaves -----------------------------
@@ -2266,7 +2219,7 @@ def test_the_pipeline_fits_the_cap_once_and_hands_it_to_both_readers(tmp_path_fa
     assert result.junction_cap == 7.25
 
 
-# --- Canonical uncaptured baseline (1.0), decoupled B_ig=None, and unresolved-exon kappa ---------------------------
+# --- Canonical uncaptured baseline (1.0) and decoupled B_ig=None ----------------------------------------------------
 
 _SHORT_AND_SPLICED_GTF = (
     'chr1\ttest\texon\t1001\t1500\t.\t+\t.\tgene_id "gs"; transcript_id "spliced";\n'
@@ -2374,50 +2327,6 @@ def test_active_capture_works_when_intergenic_bulk_density_is_none(cap_index):
     eff = transcript_capture_eff_lengths(cal, frame, fl, cap)
     np.testing.assert_array_equal(eff, transcript_capture_eff_lengths(base_cal, frame, fl, cap))
     assert not np.allclose(eff, fl)
-
-    assert rna_captured_fraction(cal, ra) > 0.9
-
-
-def test_rna_captured_fraction_excludes_unresolved_exons(multiexon_index):
-    """In canonical uncaptured-baseline units, unresolved exons (``gdna_capture_resolved_region == False``) carry the
-    prior's geometric anchor rescaled by ``1 / u_raw > 1``. ``rna_captured_fraction`` must exclude them so they neither
-    hallucinate captured RNA on uncaptured exons nor distort ``kappa`` on captured panels."""
-    idx = multiexon_index
-    ra = RegionArrays.from_index(idx)
-    exons = np.flatnonzero(coarse_type_array(ra.signature) == int(RegionType.EXON))
-    assert exons.size >= 3
-
-    # Case 1: All resolved exons sit at baseline 1.0; one unresolved exon carries 20.0 with huge RNA -> kappa == 0.
-    c = np.ones(ra.n_regions, dtype=np.float64)
-    resolved = np.ones(ra.n_regions, dtype=bool)
-    c[exons[0]] = 20.0
-    resolved[exons[0]] = False
-    rna = np.zeros(ra.n_regions)
-    rna[exons[0]] = 10_000.0
-    rna[exons[1]] = 50.0
-    cal_uncap = _cal(ra, c, None, saturation=20.0, rna_region=rna, weight=1.0, resolved=resolved)
-    assert rna_captured_fraction(cal_uncap, ra) == 0.0
-
-    # Case 2: One resolved exon captured at 10.0 (gain = 0.9), one resolved uncaptured at 1.0 (gain = 0.0), equal RNA,
-    # plus unresolved exon at 20.0 with huge RNA -> kappa == 0.45 (unresolved excluded from numerator and denominator).
-    c[exons[1]] = 10.0
-    c[exons[2]] = 1.0
-    rna[exons[1]] = 10.0
-    rna[exons[2]] = 10.0
-    cal_mix = _cal(ra, c, None, saturation=20.0, rna_region=rna, weight=1.0, resolved=resolved)
-    assert rna_captured_fraction(cal_mix, ra) == pytest.approx(0.45, rel=1e-15)
-
-    # Case 3: No resolved exons -> 0.0 cleanly.
-    cal_none_res = _cal(
-        ra,
-        c,
-        None,
-        saturation=20.0,
-        rna_region=rna,
-        weight=1.0,
-        resolved=np.zeros(ra.n_regions, dtype=bool),
-    )
-    assert rna_captured_fraction(cal_none_res, ra) == 0.0
 
 
 @pytest.mark.parametrize("rows", [2, 10000])

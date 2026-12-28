@@ -34,7 +34,7 @@ from functools import lru_cache
 
 import numpy as np
 from scipy.optimize import minimize, minimize_scalar
-from scipy.special import betaln, digamma, expit, gammaln, log_expit, xlogy
+from scipy.special import betaln, digamma, expit, gammaln, log_expit
 
 from ..config import CONSTANTS
 from ..native import BackgroundPool
@@ -309,7 +309,7 @@ def background_chance(
     gdna = np.exp(law.log_rate) * np.asarray(exposure, dtype=np.float64)
     mean = gdna + others
     size = law.size
-    if np.any(others):
+    if np.any(others) or np.any(others_spread):
         # that of the two variances together, beyond what counting adds
         beyond = gdna**2 / law.size + np.square(others_spread)
         size = np.divide(mean**2, beyond, out=np.full(n.shape, np.inf), where=beyond > 0.0)
@@ -346,31 +346,3 @@ def reference_rates(counts, exposure, ref_id, n_refs: int, size: float) -> np.nd
         own = order[ends[r - 1] if r else 0 : ends[r]]
         rate[r] = one_sided_rate(n[own], e[own], size)
     return rate
-
-
-def excess_share_gain(
-    raised: int, n: int, elsewhere: int, n_elsewhere: int, departure: float
-) -> float:
-    """The log-likelihood ratio, in nats, for one pool's raised share being its own rather than the other pool's share
-    plus ``departure``; 0 where it is no higher.
-
-    Two binomial counts. The other pool's share is fitted under both readings, so a pool of three objects, which
-    hardly measures one, supports little."""
-    if n == 0 or n_elsewhere == 0 or raised / n <= elsewhere / n_elsewhere + departure:
-        return 0.0
-
-    def log_lik(share: float, own: float) -> float:
-        return float(
-            xlogy(raised, own)
-            + xlogy(n - raised, 1.0 - own)
-            + xlogy(elsewhere, share)
-            + xlogy(n_elsewhere - elsewhere, 1.0 - share)
-        )
-
-    shared = minimize_scalar(
-        lambda share: -log_lik(share, share + departure),
-        bounds=(0.0, 1.0 - departure),
-        method="bounded",
-        options=dict(xatol=CONSTANTS.calibration.background_fit_tolerance),
-    )
-    return log_lik(elsewhere / n_elsewhere, raised / n) + float(shared.fun)

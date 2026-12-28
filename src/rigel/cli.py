@@ -235,6 +235,10 @@ def quant_command(args: argparse.Namespace) -> int:
                 summary = write_quant_outputs(
                     result, index, output_dir, args, sequence_groups=groups, _locked=True
                 )
+                # Now that the tables exist, a path the disk takes for one of them shows
+                _check_annotated_bam_target(
+                    pipeline_config.annotated_bam_path, bam_path, index_dir, output_dir
+                )
 
             run_pipeline(
                 bam_path,
@@ -414,9 +418,9 @@ def _check_annotated_bam_target(
         sys.exit(f"Error: {exc}")
     raw_target = str(annotated)
     target = Path(annotated)
-    if target.name == outputs.LOCK:
+    if target.name.casefold() == outputs.LOCK:
         sys.exit(f"Error: --annotated-bam {annotated} names a reserved run lock")
-    if target.name == outputs.PENDING:
+    if target.name.casefold() == outputs.PENDING:
         sys.exit(f"Error: --annotated-bam {annotated} names a reserved mode journal")
     try:
         outputs.check_foreign_product(output_dir, target)
@@ -828,7 +832,6 @@ PARAM_SPECS: tuple[ParamSpec, ...] = (
     ParamSpec("em_mode", "em.mode"),
     # -- BamScanConfig: direct --
     ParamSpec("include_multimap", "scan.include_multimap"),
-    ParamSpec("intron_overhang_tolerance", "scan.intron_overhang_tolerance"),
     ParamSpec("scan_bgzf_threads", "scan.bgzf_threads"),
     ParamSpec("scan_fragments_per_chunk", "scan.fragments_per_chunk"),
     ParamSpec("scan_read_name_batch_size", "scan.read_name_batch_size"),
@@ -1492,8 +1495,8 @@ def _add_quant_advanced_options(grp, qd: dict) -> None:
         "results are flat across a wide range around the default. A stranded library measures its introns' own value "
         "from their strands and takes this one only as the centre of its prior, so its introns hardly depend on it. The "
         "capture reader takes it for the chance that an intron or an intergenic region is captured. In every library the "
-        "boundaries of the exons are evidence for capture only as far as they leave the background more often than this "
-        "allows, so it moves the chance of capture. Without usable strands a raised value can suppress the "
+        "exons are evidence for capture only as far as more of them are raised at both ends than this allows, so it "
+        "moves the chance of capture. Without usable strands a raised value can suppress the "
         "unstranded-capture warning and lets exons hold less gDNA. Advanced calibration knob.",
     )
     grp.add_argument(
@@ -1512,21 +1515,6 @@ def _add_quant_advanced_options(grp, qd: dict) -> None:
         "alignment, in [0,1). A multimapper's alignments are pruned each on its own "
         f"(default: {qd['pruning_min_posterior']:g}). A limit on time and memory: lower values keep more "
         "candidates, and 0 keeps all but those of practically zero likelihood.",
-    )
-    grp.add_argument(
-        "--intron-overhang-tolerance",
-        type=int,
-        help="Intron-overhang tolerance K (bp): how many bases an aligned read end may lie inside "
-        "an annotated intron, at the edge of a gap the reads did not sequence or at a fragment's "
-        "outer end, as when an aligner runs a read a base or two across a splice site. A transcript "
-        "is contradicted only by an intron holding more than K aligned bases, and an intron counts "
-        "as lying in an unsequenced gap when it extends past neither end of the gap by more than "
-        "K bp; a read's run into the intron from an exon within the junction's microhomology (as far "
-        "as the exon across reaches) is allowed at any length. Along a supporting transcript it decides "
-        "whether two mates are one molecule; it also "
-        "shapes the candidates' lengths and the gap hypotheses calibration arbitrates. Junctions "
-        "are matched exactly. "
-        f"Default: {qd['intron_overhang_tolerance']}.",
     )
     grp.add_argument(
         "--emit-locus-stats",

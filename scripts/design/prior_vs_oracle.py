@@ -250,7 +250,7 @@ def _calibrate_and_prior(payload, strand_model, buffer, stats, index, ra, pipeli
     response = fit_capture_response(cal, index, ra, fl.rna_pmf)
     cal = captured_as_gdna(cal, response)
     rna = captured_as_rna(cal, response)
-    tables = length_tables(fl, rna, ra)
+    tables = length_tables(fl)
     junction_cap, geometry = transcript_geometry(index, length_models(tables)[0], rna, ra, tables)
     multi_loci, priors = capture_priors(
         buffer, index, strand_model, tables, ra, stats, cal, rna, junction_cap, geometry, pipeline_config,

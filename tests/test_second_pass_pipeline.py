@@ -137,8 +137,8 @@ def test_the_gdna_length_pools_do_not_move(scanned):
             f"{int(after[pool].sum() - before[pool].sum())} fragments. A drained fragment can only be a "
             f"multi-boundary crossing (no pool) or an annotated splice (RNA_SPLICED)."
         )
-    np.testing.assert_array_equal(drained.intergenic_lengths, payload.intergenic_lengths)
-    assert drained.intergenic_lengths[0].sum() > 0
+    np.testing.assert_array_equal(drained.intergenic_fragments, payload.intergenic_fragments)
+    assert drained.intergenic_fragments.shape[0] > 0
     # And the delta is not zero everywhere — otherwise the gate above passes because nothing happened.
     assert after[POOL_RNA_SPLICED].sum() > before[POOL_RNA_SPLICED].sum(), (
         "the drain must have deposited spliced fragments into RNA_SPLICED, or this fixture drained nothing "

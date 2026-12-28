@@ -56,7 +56,7 @@ estimated from the library, and nothing else is assumed about them.
    their gDNA, carry little information on one another, and weakly expressed places carry much: an exon in an amplified
    segment is expected to hold much gDNA, and one whose own strands alone show an excess is not.
 6. **The readings are not judged here.** They describe gDNA, each efficiency and the saturated level as read. Whether
-   they are capture at all, and how far RNA follows them, the boundaries of the exons and the library's own RNA show
+   they are capture at all, and how far RNA follows them, the exons and the library's own RNA show
    (``capture_eff_length.fit_capture_response``). Every enrichment is then raised to the chance that they are, for it is
    a factor and is shrunk towards 1 on the scale of its log. A reading is a measurement as far as a strand told the gDNA
    under RNA from the RNA. Where a library keeps none, the gDNA that the solve assigns to an exon is its own guess, and

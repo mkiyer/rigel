@@ -7,10 +7,14 @@ Calibration's effective lengths read the laws (gDNA opportunities on the gDNA la
 so does the EM's scorer; this is not a per-fragment length likelihood.
 
 Between genes lies gDNA, and RNA of genes that the annotation lacks. How densely a place is covered does not tell them
-apart: it may be such a gene, or gDNA that a probe captured, and a correction that takes the one for the other makes a law
-that no fragment has. The strands do. gDNA lies on both alike, captured or not, and the RNA of a gene on one. So of each
-region between genes the strand is read that holds fewer fragments, both where they hold as many. No length is likelier on
-either, so what is read is a fair sample of gDNA's lengths, and nothing is subtracted.
+apart: it may be such a gene, or gDNA that a probe captured, and a correction that takes the one for the other makes a
+law that no fragment has. The strands do. gDNA lies on both alike, captured or not, and the RNA of a gene on one. So a
+fragment between genes is read by the chance that its strand is the one that holds fewer, as the region's other fragments
+show it (:func:`_read_share`). That says nothing of its own length, so what is read is a fair sample of gDNA's lengths,
+and nothing is subtracted.
+
+No region decides by itself. gDNA's law leaves the library's only as far as the other regions still show it when any one
+is left out (:func:`_support`), so where one region has all the evidence it is the library's.
 
 RNA stays in it where genes of both strands lie in one region, and in a library without strands, whose RNA lies on both.
 It draws gDNA's law towards that RNA's lengths, and the lengths then ask for more gDNA than there is, by up to one over the
@@ -23,12 +27,14 @@ calibration's capture efficiencies. Layer 2, opportunity.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
+from scipy.special import betainc
 
 from ..config import CONSTANTS
+from .shared_length_law import geometric_path
 from .sj_opportunity import detilt_pool
 from ..scan_payload import N_FRAGMENT_POOLS, POOL_RNA_SPLICED
 
@@ -58,13 +64,14 @@ class FLModels:
     ``rna_pmf_var`` and ``gdna_pmf_var`` are each law's per-length posterior variance at its fitted smoothing, which
     :mod:`rigel.calibration.shared_length_law` reads to distinguish a difference from noise. Where no fragment measures a
     law (``n_rna`` or ``n_gdna`` 0) it is ``global_pmf`` and the variance zero, which is no precision.
+    ``gdna_support``, in ``[0, 1)``, is how well a law of gDNA's own stands without any one region (:func:`_support`).
     """
 
     global_pmf: np.ndarray  # unconditional anchor (no prior)
     rna_pmf: np.ndarray  # from the spliced pool's own counts (own_count_law)
     gdna_pmf: (
         np.ndarray
-    )  # from those between genes, on the strand that holds fewer, by the same rule
+    )  # from those between genes, on the strand that holds fewer, as far as it is supported
     global_counts: np.ndarray  # the accumulator's deposited_lengths — every deposited fragment at L
     rna_counts: np.ndarray  # the spliced pool's histogram, de-tilted
     gdna_counts: np.ndarray  # that of those between genes, de-tilted
@@ -76,6 +83,7 @@ class FLModels:
     pool_counts: np.ndarray
     rna_pmf_var: np.ndarray
     gdna_pmf_var: np.ndarray
+    gdna_support: float
 
     def _empirical(self, counts: np.ndarray) -> "FragmentLengthModel":
         """Wrap a raw count vector as an unfinalized ``FragmentLengthModel``, so its summary statistics read the
@@ -97,15 +105,64 @@ class FLModels:
         return self._empirical(self.gdna_counts)
 
 
+def _read_share(payload: "AccumulatorPayload") -> np.ndarray:
+    """How far each fragment between genes (``payload.intergenic_fragments``) is read as gDNA: the chance that its strand is
+    the one that holds fewer, by the ``own`` other fragments of its region on that strand and the ``other`` on the other
+    one, whatever split was as likely beforehand, ``I_½(own + 1, other + 1)``.
+
+    A fragment of gDNA is as likely on either strand whatever the others are, so it is read by half on average, in a region
+    of one fragment as in one of a million. One of a gene's RNA is read the less the more of it there is. The chance has no
+    step: where the strands hold nearly as many, one fragment more or less moves it by next to nothing.
+    """
+    region, column, _ = payload.intergenic_fragments.T
+    held = np.bincount(2 * region + column, minlength=2 * (int(region.max(initial=-1)) + 1))
+    held = held.reshape(-1, 2)
+    return betainc(np.maximum(held, 1), held[:, ::-1] + 1.0, 0.5)[region, column]
+
+
 def gdna_fl_mass(payload: "AccumulatorPayload") -> np.ndarray:
-    """The gDNA length histogram: the fragments that lie wholly in one intergenic region, on the strand of it that holds
-    fewer of them (``payload.intergenic_lengths``).
+    """The gDNA length histogram: the fragments that lie wholly in one intergenic region, each as far as it is read
+    (:func:`_read_share`).
 
     Binned at ``L``, the molecule length, never the covered length, which would collapse gDNA to a spike at twice the
     read length. The accumulator's ``L`` includes the mate gap and excludes spliced-out introns, so it is the molecule
     length for both origins.
     """
-    return np.asarray(payload.intergenic_lengths, dtype=np.float64)[0].copy()
+    length = payload.intergenic_fragments[:, 2]
+    return np.bincount(length, _read_share(payload), minlength=int(payload.max_length) + 1)
+
+
+def _support(payload: "AccumulatorPayload", laws: FLModels, chance: np.ndarray) -> float:
+    """How well a length law of gDNA's own stands without any one of the regions between genes.
+
+    ``z`` is what a fragment that is read whole adds to the log likelihood ratio of gDNA's law to RNA's over the pool, at
+    the ``chance`` that the pool holds a length, and ``w`` how far it is read. Fragments of one region may be alike for a
+    reason of its own: a gene that the annotation lacks, copies of one molecule, the lengths that fit in it. So each region
+    is left out in turn. What the others still show is worth ``k = (Σ w z)² / Σ w z²`` fragments, as many as would show it
+    as clearly if all were alike: ``Σ w z²`` is the scatter of ``Σ w z`` where what is read is a count, as the law takes it.
+    The support is ``1 − 1/k`` at the least ``k``: 0 where one region has all the evidence but for one fragment, where the
+    others contradict it, and where no fragment measures gDNA's law, and near 1 where many regions show it."""
+    if laws.n_gdna <= 0.0:
+        return 0.0
+    region, _, length = payload.intergenic_fragments.T
+    g, r = laws.gdna_pmf, laws.rna_pmf
+    held, log_ratio = (g > 0.0) & (r > 0.0), np.zeros(g.size)
+    log_ratio[held] = np.log(g[held] / r[held])
+    chance = _fitted(chance, g.size)
+    z = (log_ratio - np.log((chance @ g) / (chance @ r)))[length]
+    shown = _read_share(payload) * z
+    others, scatter = (_without_each(np.bincount(region, x)) for x in (shown, shown * z))
+    k = np.maximum(others, 0.0) * np.divide(
+        others, scatter, out=np.zeros(others.size), where=scatter > 0.0
+    )
+    return 1.0 - 1.0 / max(float(k.min()), 1.0)
+
+
+def _without_each(x: np.ndarray) -> np.ndarray:
+    """For each entry the sum of the others, added up from both ends: taken off the whole, what one entry leaves would be
+    lost in the rounding of a sum that it makes up."""
+    before, after = np.cumsum(x[:-1]), np.cumsum(x[:0:-1])[::-1]
+    return np.concatenate([[0.0], before]) + np.concatenate([after, [0.0]])
 
 
 def rna_fl_mass(payload: "AccumulatorPayload") -> np.ndarray:
@@ -378,9 +435,11 @@ def build_fl_models(
     * ``gdna_opportunity`` — the chance it lies wholly between genes (:mod:`rigel.calibration.gdna_opportunity`); longer
       ones do so less often.
 
-    :func:`fl_models_from_histograms` is the kernel over three free histograms, for tests.
+    :func:`fl_models_from_histograms` is the kernel over three free histograms, for tests. A histogram does not tell one
+    region from another, so its support is read here: gDNA's law lies on the geometric path from the all-fragment law to
+    the one that its pool shows, at :func:`_support`.
     """
-    return fl_models_from_histograms(
+    laws = fl_models_from_histograms(
         global_counts=payload.deposited_lengths,
         rna_counts=rna_fl_mass(payload),
         rna_selection=sj_opportunity,
@@ -388,6 +447,12 @@ def build_fl_models(
         gdna_selection=gdna_opportunity,
         max_size=int(payload.max_length),
         pool_counts=payload.pool_lengths,
+    )
+    support = _support(payload, laws, gdna_opportunity)
+    return replace(
+        laws,
+        gdna_pmf=geometric_path(laws.global_pmf, laws.gdna_pmf, support),
+        gdna_support=support,
     )
 
 
@@ -436,4 +501,5 @@ def fl_models_from_histograms(
         max_size=int(max_size),
         rna_pmf_var=rna_var,
         gdna_pmf_var=gdna_var,
+        gdna_support=float(n_gdna > 0.0),
     )

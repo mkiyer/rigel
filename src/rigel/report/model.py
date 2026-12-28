@@ -164,14 +164,16 @@ def _alignment(summary: SummaryReader) -> dict:
     unique = summary["read_pairs.placed"]["unique"]
     multi = summary["read_pairs.placed"]["multimapping"]
     withheld = sum(summary["read_pairs.withheld"].values())
-    excluded = pairs["excluded"]
+    copies = pairs["excluded_duplicates"]
+    excluded = pairs["excluded"] - copies
     by_option = pairs["excluded_by_option"]
 
     fate = [
         {"label": "Placed, unique", "value": unique, "cls": _C[1]},
         {"label": "Placed, multimapping", "value": multi, "cls": _C[3]},
         {"label": "Withheld", "value": withheld, "cls": _C[6]},
-        {"label": "Unmapped or filtered", "value": excluded, "cls": "fmuted"},
+        {"label": "Duplicates", "value": copies, "cls": _C[7]},
+        {"label": "Unmapped or QC-failed", "value": excluded, "cls": "fmuted"},
         {"label": "Excluded: multimapping", "value": by_option, "cls": _C[5]},
     ]
     fate = [seg for seg in fate if seg["value"] > 0]
@@ -189,7 +191,8 @@ def _alignment(summary: SummaryReader) -> dict:
         ["  placed, unique", unique, _pct(unique, n_pairs)],
         ["  placed, multimapping", multi, _pct(multi, n_pairs)],
         ["  withheld", withheld, _pct(withheld, n_pairs)],
-        ["  unmapped or filtered", excluded, _pct(excluded, n_pairs)],
+        ["  duplicates", copies, _pct(copies, n_pairs)],
+        ["  unmapped or QC-failed", excluded, _pct(excluded, n_pairs)],
         ["  excluded: multimapping", by_option, _pct(by_option, n_pairs)],
         ["Alignment records", total, 1.0 if total else 0.0],
         ["  mapped", mapped, _pct(mapped, total)],

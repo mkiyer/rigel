@@ -25,13 +25,12 @@ namespace nb = nanobind;
 namespace rigel {
 
 BamAnnotationWriter::BamAnnotationWriter(const FragmentResolver& resolver, const std::string& sj_tag_spec,
-                                         bool skip_duplicates, bool include_multimap, int32_t max_fragment_length,
-                                         int32_t intron_overhang_tolerance)
+                                         bool skip_duplicates, bool include_multimap, int32_t max_fragment_length)
     : resolver_(&resolver),
       sj_tag_mode_(parse_sj_tag_spec(sj_tag_spec)),
       skip_duplicates_(skip_duplicates),
       include_multimap_(include_multimap),
-      policy_(max_fragment_length, intron_overhang_tolerance, sj_tag_mode_ == SJTagMode::AUTO) {}
+      policy_(max_fragment_length, sj_tag_mode_ == SJTagMode::AUTO) {}
 
 namespace {
 
@@ -269,6 +268,9 @@ private:
     std::vector<BamRecord> pending_;
     std::vector<bam1_t*> eligible_;
     std::vector<ParsedAlignment> records_;
+    // All its records' flags together, and what its eligible ones held
+    uint16_t pair_flags_ = 0;
+    RecordCounts pair_records_;
     size_t name_hash_ = 0;
     int64_t frag_id_ = 0;
 
@@ -340,7 +342,8 @@ nb::dict AnnotationPass::run() {
             if (pair_open) close_pair();
             ledger_.n_read_pairs++;
         }
-        const bool filtered = is_filtered(b->core.flag, skip_duplicates_);
+        pair_flags_ |= b->core.flag;
+        const bool filtered = (b->core.flag & BAM_FUNMAP) || leaves_pair_out(pair_flags_, skip_duplicates_);
         if (filtered) {
             ++ledger_.filtered;
             // A prefix (including an entirely filtered run) needs no buffering.
@@ -359,7 +362,7 @@ nb::dict AnnotationPass::run() {
         eligible_.push_back(pending_.back().get());
         // The scan's own parser, so the annotated BAM sees the evidence the scan saw
         records_.emplace_back();
-        parser_.parse(b.get(), &record_counts_, records_.back());
+        parser_.parse(b.get(), &pair_records_, records_.back());
     }
     if (read_ret < -1) throw read_error(bam_path_, read_ret, n_records_read_);
     if (runs.open()) close_pair();
@@ -377,14 +380,19 @@ nb::dict AnnotationPass::run() {
 }
 
 /// Close the read pair just read: one with an eligible record is written as a template, given the next frag_id as the
-/// scan gives it; one without is excluded.
+/// scan gives it; one without, or one its flags leave out, is excluded and written as it came.
 void AnnotationPass::close_pair() {
+    if (ledger_.leaves_out(std::exchange(pair_flags_, 0), skip_duplicates_, records_.size()))
+        records_.clear();
+    else
+        record_counts_.merge_from(pair_records_);
+    pair_records_ = {};
     if (records_.empty()) {
         ledger_.n_excluded++;
-        return;
+    } else {
+        stamp_template();
+        ++frag_id_;
     }
-    stamp_template();
-    ++frag_id_;
     for (const auto& record : pending_) emit(record.get());
     records_.clear();
     eligible_.clear();

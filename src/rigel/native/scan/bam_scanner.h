@@ -147,7 +147,7 @@ struct ScanPartition {
 class BamScanner {
 public:
     BamScanner(const FragmentResolver& resolver, const std::string& sj_tag_spec, bool skip_duplicates,
-               bool include_multimap, int32_t max_fragment_length, int32_t intron_overhang_tolerance);
+               bool include_multimap, int32_t max_fragment_length);
 
     /// Install the region partition the accumulator deposits onto, before scan(); `set_sj` follows, a separate call
     /// because this one refuses to run twice. ``ref_region_bound_offsets`` has n_refs + 1 entries; a reference with

@@ -53,7 +53,7 @@ def test_unchanged_bam_control_passes_annotation_check(tmp_path, nm_kind):
     assert tagged.is_file()
     if nm_kind == "zero":
         assert result.stats.n_unique_unspliced_bases == 450
-        assert result.stats.mismatch_rate == 0.0
+        assert result.stats.mismatch_rate == 1 / 452
     else:
         assert result.stats.n_unique_unspliced_bases == 0
         assert result.stats.mismatch_rate is None

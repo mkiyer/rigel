@@ -70,7 +70,7 @@ def test_the_scorer_refuses_a_count_matrix_of_another_shape(shape):
 
 
 def test_the_writer_refuses_annotation_arrays_of_unequal_length(tmp_path):
-    writer = BamAnnotationWriter(FragmentResolver(), "auto", True, True, 1000, 0)
+    writer = BamAnnotationWriter(FragmentResolver(), "auto", True, True, 1000)
     n = 3
     arrays = [
         np.zeros(n, np.int64),

@@ -342,8 +342,8 @@ DepositOutcome Accumulator::deposit_survivor(const OfferedFragment& fragment, co
                       static_cast<std::size_t>(length)] += 1;
     }
     if (pool == static_cast<std::int64_t>(FragmentPool::kDnaIntergenic))
-        intergenic_.push_back({static_cast<std::int32_t>(contained_region), static_cast<std::uint32_t>(col),
-                               static_cast<std::uint32_t>(length)});
+        intergenic_.push_back({static_cast<std::int32_t>(contained_region), static_cast<std::int32_t>(col),
+                               static_cast<std::int32_t>(length)});
     return DepositOutcome::kDeposited;
 }
 
@@ -451,14 +451,13 @@ void Accumulator::record_gap_resolution(const OfferedFragment& fragment,
     }
 }
 
-std::vector<std::int64_t> Accumulator::intergenic_lengths() const {
-    const std::size_t row = static_cast<std::size_t>(max_length_) + 1;
-    std::vector<std::int64_t> lengths(2 * row, 0);
-    for (const Intergenic& f : intergenic_) {
-        const auto& held = regions_[static_cast<std::size_t>(f.region)].contained_count;
-        lengths[(held[f.column] <= held[1 - f.column] ? 0 : row) + f.length] += 1;
-    }
-    return lengths;
+std::vector<std::int32_t> Accumulator::intergenic_fragments() const {
+    std::vector<std::array<std::int32_t, 3>> rows(intergenic_);
+    std::sort(rows.begin(), rows.end());
+    std::vector<std::int32_t> flat;
+    flat.reserve(3 * rows.size());
+    for (const auto& row : rows) flat.insert(flat.end(), row.begin(), row.end());
+    return flat;
 }
 
 std::int64_t Accumulator::fragment_pool(bool spliced, std::int64_t contained_region,

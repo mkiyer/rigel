@@ -121,6 +121,10 @@ public:
     /// matches either; (0, 0) for one the index does not hold.
     std::pair<int32_t, int32_t> microhomology(int32_t ref_id, int32_t start, int32_t end, int32_t strand) const;
 
+    /// How many bases of an aligned block [start, end) are the annotated ``intron``'s own: those inside it that the exon
+    /// across the junction does not share, or all of them for a block that spans the intron or lies inside it.
+    int32_t intronic_bases(const IntronBlock& intron, int32_t start, int32_t end) const;
+
     // ── the pair rule: two mates are one molecule, or why not ─────────────────────────────────────────────────
 
     /// Whether the forward mate ``f`` and the reverse mate ``r`` on ``ref_id`` can be one molecule: `HIT_USABLE`,
@@ -132,12 +136,13 @@ public:
     /// may run past it). Its length, [lo, hi) less every observed skip of either mate, must lie in
     /// [1, max_fragment_length]. Failing that, one annotated transcript that overlaps both mates and holds every
     /// observed junction (`pair_holders`) may support a shorter path: its other introns in the stretches neither mate
-    /// aligned are cut by the K rule, and it supports none when it contradicts the blocks. One transcript supplies both
-    /// the observed junctions and the implied introns, so introns from two transcripts never combine into one path.
+    /// aligned are cut, and it supports none when it contradicts the blocks (`transcript_contradicts_blocks`). One
+    /// transcript supplies both the observed junctions and the implied introns, so introns from two transcripts never
+    /// combine into one path.
     ///
-    /// With ``without`` (junctions, sorted and unique), the rule is applied as it stood before any junction's
-    /// microhomology counted, and a transcript that holds every one of those junctions supports no path: whether the
-    /// mates can be one molecule that splices them not.
+    /// With ``without`` (junctions, sorted and unique), every base inside an intron counts as its own, shared by the
+    /// exon across or not, and a transcript that holds every one of those junctions supports no path: whether the mates
+    /// can be one molecule that splices them not.
     int32_t validate_pair(int32_t ref_id, const PairMate& f, const PairMate& r,
                           const std::vector<IntronBlock>& junctions, ResolverScratch& scratch,
                           const std::vector<IntronBlock>* without = nullptr) const;
@@ -159,10 +164,10 @@ public:
     /// alignment: the merge falls back to a union when the per-block sets share no transcript), each one's length and
     /// exonic bases, its splice type and strands, and every explanation of its unsequenced gaps. ``exons`` is
     /// non-empty; ``introns`` are its observed junctions as `sort_unique_junctions` leaves them, every one held by one
-    /// annotated transcript (the scan's annotated-path rule). Sets every field of ``out`` but the hit's own
-    /// (num_hits, nm, clip).
-    void resolve(const std::vector<ExonBlock>& exons, const std::vector<IntronBlock>& introns, ResolvedFragment& out,
-                 ResolverScratch& scratch) const;
+    /// annotated transcript (the scan's annotated-path rule); ``nm`` its reads' mismatches. Sets every field of ``out``
+    /// but the hit's own (num_hits, nm, clip).
+    void resolve(const std::vector<ExonBlock>& exons, const std::vector<IntronBlock>& introns, int32_t nm,
+                 ResolvedFragment& out, ResolverScratch& scratch) const;
 
 private:
     /// Transcript t's introns: `n` (start, end) pairs, the gaps between its consecutive exons, and those exons. None
@@ -186,39 +191,40 @@ private:
 
     /// How an aligned block enters one of a transcript's introns (`intron_entry`): ``depth``, the bases it reaches in
     /// from one of the transcript's exons, 0 when it reaches in from neither (it spans the intron, or lies inside it);
-    /// ``across``, the length of the transcript's exon across the junction; and that side's microhomology (held
-    /// inside the intron), the junction's run of shared bases as the index stores it, and its agreement. The
-    /// transcript's molecule is spliced there, so for it the entered bases are the exon's across, as far as that exon
-    /// reaches: past it the molecule has ended, or spliced again, and those bases are not compared with anything.
+    /// ``across``, the length of the transcript's exon across the junction; and that side's run of shared bases, as the
+    /// index stores it, and its agreement. The transcript's molecule is spliced there, so for it the entered bases are
+    /// the exon's across, as far as that exon reaches: past it the molecule has ended, or spliced again, and those
+    /// bases are not compared with anything.
     struct IntronEntry {
         int32_t depth = 0;
         int32_t across = 0;
-        int32_t microhomology = 0;
         int32_t run = 0;
         uint32_t agreement = 0;
 
         /// The entered bases that are the exon across's: as many as it has.
         int32_t exonic() const { return depth < across ? depth : across; }
-        /// Every entered base is, base for base, the exon's across: the block proves nothing about the splice.
-        bool within_microhomology() const { return depth > 0 && depth <= microhomology && depth <= across; }
         /// The exonic entered bases the exon across does not share, each a mismatch of the read against the
         /// transcript: read off the agreement for the bases it holds, and past them each base the run does not reach.
         int32_t mismatches() const;
     };
-    /// How block [bs, be) enters intron ``i`` of transcript ``t`` (`IntronEntry`); ``in`` is `introns_of(t)`.
+    /// How block [bs, be) enters ``intron`` (`IntronEntry`), the exon across taken to reach as far as the block does.
+    IntronEntry intron_entry(const IntronBlock& intron, int32_t bs, int32_t be) const;
+    /// How it enters intron ``i`` of transcript ``t``; ``in`` is `introns_of(t)`.
     IntronEntry intron_entry(int32_t t, int32_t ref_id, const TranscriptIntrons& in, int32_t i, int32_t bs,
                              int32_t be) const;
-    /// Does transcript ``t`` contradict the alignment? True when one of its introns overlaps the interior of an aligned
-    /// block by more than K bases, unless the block enters it within its microhomology: the read has bases there, so
-    /// the molecule cannot have spliced them out. Without ``microhomology``, by K bases alone.
+    /// How many bases of block [bs, be) are the own ones of intron ``i`` of ``t``: those inside it that the exon across
+    /// does not share, or does not reach; without ``microhomology``, all inside it.
+    int32_t intronic_bases(int32_t t, int32_t ref_id, const TranscriptIntrons& in, int32_t i, int32_t bs, int32_t be,
+                           bool microhomology) const;
+    /// Does transcript ``t`` contradict the alignment? True when a block holds more of one of its introns' own bases
+    /// (`intronic_bases`) than the reads have mismatches, ``nm``: the molecule cannot have spliced them out.
     bool transcript_contradicts_blocks(int32_t t, int32_t ref_id,
-                                       const std::vector<std::pair<int32_t, int32_t>>& blocks, int32_t K,
+                                       const std::vector<std::pair<int32_t, int32_t>>& blocks, int64_t nm,
                                        bool microhomology = true) const;
-    /// Append every intron of ``t`` lying inside ``gap``, in genomic order, with ``strand``: an intron may reach past
-    /// either end of the gap by K bases, or by its microhomology on that side, as far as the exon across reaches, when
-    /// the aligned block there (one of ``blocks``) reaches from the exon. Without ``microhomology``, by K bases only.
+    /// Append every intron of ``t`` that overlaps ``gap``, in genomic order, with ``strand``, but one of whose own bases
+    /// the ``blocks`` hold more than ``nm``.
     void collect_transcript_introns_in_gap(int32_t t, const GapBlock& gap,
-                                           const std::vector<std::pair<int32_t, int32_t>>& blocks, int32_t K,
+                                           const std::vector<std::pair<int32_t, int32_t>>& blocks, int64_t nm,
                                            int32_t strand, std::vector<IntronBlock>& out,
                                            bool microhomology = true) const;
     /// Whether transcript ``t``'s span overlaps both [f_lo, f_hi) and [r_lo, r_hi).
@@ -244,7 +250,7 @@ private:
                            ResolverScratch& scratch) const;
     bool candidates_on_both_strands(const std::vector<int32_t>& candidates) const;
     void enumerate_gap_hypotheses(const std::vector<ExonBlock>& exons, std::pair<int32_t, int32_t> extent,
-                                  const std::vector<IntronBlock>& observed_introns, bool certified_rna,
+                                  const std::vector<IntronBlock>& observed_introns, int32_t nm, bool certified_rna,
                                   ResolvedFragment& out, ResolverScratch& scratch) const;
     void unsequenced_gaps(const std::vector<ExonBlock>& exons, const std::vector<IntronBlock>& observed_introns,
                           ResolverScratch& scratch) const;

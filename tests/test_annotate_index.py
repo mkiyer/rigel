@@ -239,7 +239,7 @@ class TestAnnotationWriterWithFragIdIndex:
         index, in_bam, out_bam, frag_ids, best_tid, best_gid, tx_flags, posterior, locus_id
     ):
         n = len(frag_ids)
-        writer = BamAnnotationWriter(index.resolver, "XS", True, True, 1000, 0)
+        writer = BamAnnotationWriter(index.resolver, "XS", True, True, 1000)
         return writer.write(
             str(in_bam),
             str(out_bam),
@@ -318,7 +318,7 @@ class TestAnnotationWriterWithFragIdIndex:
         src = tmp_path / "pairs.bam"
         three_pairs(src, offset=0)
         mixed = tmp_path / "mixed.bam"
-        # Keep a serial ID on every record, including a duplicate after
+        # Keep a serial ID on every record, including an unmapped one after
         # each eligible record and a read name with no eligible record.
         serial = 0
         with (
@@ -326,13 +326,13 @@ class TestAnnotationWriterWithFragIdIndex:
             pysam.AlignmentFile(str(mixed), "wb", template=inp) as out,
         ):
             for rec in inp.fetch(until_eof=True):
-                for duplicate in (False, True):
-                    rec.is_duplicate = duplicate
+                for unmapped in (False, True):
+                    rec.is_unmapped = unmapped
                     rec.set_tag("XI", serial)
                     out.write(rec)
                     serial += 1
                 if rec.query_name == "pair1" and rec.is_read2:
-                    rec.query_name = "only_duplicates"
+                    rec.query_name = "none_mapped"
                     rec.set_tag("XI", serial)
                     out.write(rec)
                     serial += 1
@@ -345,7 +345,7 @@ class TestAnnotationWriterWithFragIdIndex:
             rows = list(bam.fetch(until_eof=True))
         assert [r.get_tag("XI") for r in rows] == list(range(serial))
         for r in rows:
-            assert r.has_tag("ZT") == (not r.is_duplicate)
+            assert r.has_tag("ZT") == (not r.is_unmapped)
 
     def test_dense_out_of_order_and_duplicate_last_wins(self, tmp_path):
         index = two_gene_index(tmp_path)
@@ -523,7 +523,7 @@ def _write_with_file_limit(root):
     index = two_gene_index(root)
     source, dest = root / "pairs.bam", root / "annotated.bam"
     three_pairs(source, offset=0)
-    writer = BamAnnotationWriter(index.resolver, "XS", True, True, 1000, 0)
+    writer = BamAnnotationWriter(index.resolver, "XS", True, True, 1000)
     empty = [np.empty(0, dtype=t) for t in ("i8", "i4", "i4", "u1", "f4", "i1", "i4", "i4", "i4")]
 
     def write(path):

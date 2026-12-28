@@ -306,9 +306,12 @@ def destination_path(path: str | os.PathLike) -> Path:
 
 def paths_collide(a: str | os.PathLike, b: str | os.PathLike) -> bool:
     """Whether *a* and *b* denote the same entry or existing file (directly, via symlinked parents, leaf symlinks, or
-    hard links)."""
+    hard links). Two names in one directory that differ in capital letters alone do: on some disks they are one file."""
     pa, pb = Path(a), Path(b)
-    if destination_path(pa) == destination_path(pb) or pa.resolve() == pb.resolve():
+    da, db = destination_path(pa), destination_path(pb)
+    if da.parent == db.parent and da.name.casefold() == db.name.casefold():
+        return True
+    if pa.resolve() == pb.resolve():
         return True
     try:
         return pa.exists() and pb.exists() and pa.samefile(pb)
@@ -328,7 +331,7 @@ def check_foreign_product(output_dir: Path, destination: Path) -> None:
     if parent == output_dir.resolve():
         return
     marker = parent / SUMMARY
-    if target in managed_paths(parent):
+    if any(paths_collide(target, path) for path in managed_paths(parent)):
         if not ((parent / LOCK).exists() or regular_file(marker)):
             return
     else:
@@ -351,9 +354,10 @@ def check_reserved_directory(output_dir: Path, directory: Path) -> None:
     root = output_dir.resolve()
     normalized = directory.resolve()
     if normalized.is_relative_to(root) and normalized != root:
-        component = normalized.relative_to(root).parts[0]
-        if component in (LOCK, PENDING) or root / component in managed_paths(root):
-            raise OutputConflictError(f"{root / component} is reserved for a run file")
+        component = root / normalized.relative_to(root).parts[0]
+        run_files = (root / LOCK, root / PENDING, *managed_paths(root))
+        if any(paths_collide(component, path) for path in run_files):
+            raise OutputConflictError(f"{component} is reserved for a run file")
 
 
 def saved_modes(summary: dict) -> dict[str, int]:

@@ -2,10 +2,8 @@
 
 A spliced fragment's genomic splice motif gives its true strand independently of library prep (the aligner reports it
 in ``XS`` / ``ts``), so comparing motif strand with alignment orientation over annotated spliced fragments measures the
-library's strand specificity, once splice artifacts (misaligned gDNA, which reads ½ in a stranded library) and
-reversed junctions are separated out (:func:`rigel.junction_fit.fit_junction_strand`). The scanner flips R2, so the
-alignment strand is read 1's genomic orientation and the estimand is ``p_r1_sense = P(align_strand == reference
-strand)``.
+library's strand specificity (:func:`rigel.junction_fit.fit_junction_strand`). The scanner flips R2, so the alignment
+strand is read 1's genomic orientation and the estimand is ``p_r1_sense = P(align_strand == reference strand)``.
 
 The primary record is per junction (:class:`SJStrandTable`), which keeps how the sense split varies across junctions.
 The spliced model's 2×2 (:class:`StrandModel`) is that table's marginal and is built from it, never accumulated
@@ -211,7 +209,7 @@ class StrandModel:
 
     @property
     def p_r1_sense(self) -> float:
-        """P(read 1 aligns in gene-sense direction), from the genuine junctions.
+        """P(read 1 aligns in gene-sense direction), from the junctions.
 
         High (≈ 0.95) for R1-sense libraries (e.g. KAPA Stranded).
         Low  (≈ 0.05) for R1-antisense libraries (e.g. Illumina TruSeq dUTP).
@@ -219,8 +217,8 @@ class StrandModel:
         Returns 0.5 (uninformative) when no observations are available.
 
         It is the mean of the posterior over an unstranded library and a stranded one
-        (:func:`rigel.junction_fit.strand_rate`), as calibration reads it (``strand_balance``). The fraction as it stands
-        would be 0 or 1 where a handful of spliced fragments agree, and RNA on the other strand impossible.
+        (:func:`rigel.junction_fit.fit_junction_strand`), as calibration reads it (``strand_balance``). The fraction as it
+        stands would be 0 or 1 where a handful of spliced fragments agree, and RNA on the other strand impossible.
         """
         return self.junction_fit.kappa
 
@@ -231,9 +229,9 @@ class StrandModel:
 
     @property
     def strand_scatter(self) -> float:
-        """The standard deviation of one genuine junction's own sense fraction about the library's
-        (:func:`rigel.junction_fit.fit_junction_strand`); 0 where no junction table shows one."""
-        return self.junction_fit.scatter or 0.0
+        """The standard deviation of one junction's own sense fraction about the library's
+        (:func:`rigel.junction_fit.fit_junction_strand`); 0 where there is no junction table."""
+        return self.junction_fit.scatter
 
     @property
     def p_r1_antisense(self) -> float:
@@ -272,9 +270,9 @@ class StrandModel:
         """Upper credible limit on the pooled 2×2's minor-orientation rate ``n_minor / n``.
 
         The ``CONSTANTS.qc.strand_ci_confidence`` quantile of the Beta(n_minor + 1, n − n_minor + 1) posterior, clamped
-        to [0, 0.5]; 0.5 when there are no observations. ``n_minor`` comes from the pooled table, artifacts included, while
-        ``strand_specificity`` comes from the genuine junctions, so this bounds ``1 − strand_specificity`` only where
-        that fit falls back to the pooled counts. QC only: the strand log line in :func:`rigel.pipeline.run_pipeline`.
+        to [0, 0.5]; 0.5 when there are no observations. ``n_minor`` is a count over all junctions, while
+        ``strand_specificity`` weighs each junction's reads by what they are worth, so this is no bound of
+        ``1 − strand_specificity``. QC only: the strand log line in :func:`rigel.pipeline.run_pipeline`.
         """
         from scipy.special import betaincinv
 

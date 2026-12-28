@@ -13,9 +13,17 @@ namespace nb = nanobind;
 
 namespace rigel {
 
+bool PairLedger::leaves_out(uint16_t flags, bool skip_duplicates, size_t n_eligible) {
+    if (!leaves_pair_out(flags, skip_duplicates)) return false;
+    filtered += static_cast<int64_t>(n_eligible);
+    if (skip_duplicates && (flags & BAM_FDUP)) n_excluded_duplicates++;
+    return true;
+}
+
 void PairLedger::merge_from(const PairLedger& o) {
     n_read_pairs += o.n_read_pairs;
     n_excluded += o.n_excluded;
+    n_excluded_duplicates += o.n_excluded_duplicates;
     for (int32_t w = 0; w < N_WITHHELD; w++) withheld[w] += o.withheld[w];
     for (int32_t v = 0; v < N_HIT_VERDICTS; v++) unpaired_reason[v] += o.unpaired_reason[v];
     n_excluded_by_option += o.n_excluded_by_option;
@@ -31,6 +39,7 @@ void PairLedger::merge_from(const PairLedger& o) {
 void PairLedger::export_to(nb::dict& out) const {
     out["n_read_pairs"] = n_read_pairs;
     out["n_excluded"] = n_excluded;
+    out["n_excluded_duplicates"] = n_excluded_duplicates;
     for (int32_t w = WITHHELD_NONE + 1; w < N_WITHHELD; w++)
         out[("n_withheld_" + std::string(withheld_label(w))).c_str()] = withheld[w];
     for (int32_t v : {HIT_MISSING_MATE, HIT_REFERENCE, HIT_STRAND, HIT_OUTWARD, HIT_LENGTH, HIT_OVERSIZED})
@@ -416,8 +425,8 @@ int32_t pair_verdict(const Hit& hit, const std::vector<IntronBlock>& junctions, 
     if (location != HIT_USABLE) return location;
     f = m1->is_reverse() ? m2 : m1;
     r = m1->is_reverse() ? m1 : m2;
-    const PairMate pf{&f->exons, f->clip_lead, f->clip_trail};
-    const PairMate pr{&r->exons, r->clip_lead, r->clip_trail};
+    const PairMate pf{&f->exons, f->clip_lead, f->clip_trail, f->nm};
+    const PairMate pr{&r->exons, r->clip_lead, r->clip_trail, r->nm};
     return resolver.validate_pair(f->ref_id, pf, pr, junctions, scratch, without);
 }
 
@@ -542,17 +551,17 @@ void read_unspliced_if_unevidenced(Hit& hit, const FragmentResolver& resolver, i
     }
 }
 
-/// Whether a mate lies in what its partner skips: more of its aligned bases are inside the partner's junctions than
-/// outside them. One molecule cannot hold a base and skip it, but an aligner leaves an overhang where it does not splice
-/// the last bases of a read, so a mate with fewer bases inside is kept and the scorer prices them.
-bool lies_in_skip(const ParsedAlignment& mate, const ParsedAlignment& partner) {
-    int64_t balance = 0;  // the bases inside, less those outside
-    for (const auto& [start, end] : mate.exons) {
-        balance -= end - start;
+/// Whether a mate holds a base that its partner skips, which one molecule cannot. An aligner runs a read a few bases
+/// into the intron where too few are left to splice, so a base inside the partner's junctions may be the exon's: when
+/// the exon across shares it, or as one of the mate's mismatches (NM, which counts deleted bases too). Any other is the
+/// intron's own.
+bool holds_what_partner_skips(const ParsedAlignment& mate, const ParsedAlignment& partner,
+                              const FragmentResolver& resolver) {
+    int64_t own = 0;
+    for (const auto& [start, end] : mate.exons)
         for (const SJCigarEntry& sj : partner.sjs)
-            balance += 2 * static_cast<int64_t>(std::max(0, std::min(end, sj.end) - std::max(start, sj.start)));
-    }
-    return balance > 0;
+            own += resolver.intronic_bases({partner.ref_id, sj.start, sj.end, sj.strand}, start, end);
+    return own > mate.nm;
 }
 
 // ================================================================
@@ -591,32 +600,17 @@ bool stops_short_of(const ParsedAlignment& a, const ParsedAlignment& b, std::vec
     return false;
 }
 
-/// Whether every transcript that pairs ``twin`` also pairs ``g``: holds its junctions, as their motifs match them, and
-/// overlaps both its mates (`FragmentResolver::pair_holders`).
-bool pairs_within(const Hit& twin, const Hit& g, const FragmentResolver& resolver, ResolverScratch& scratch,
-                  JudgeScratch& js) {
-    const auto pairing = [&](const Hit& h, std::vector<int32_t>& out) {
-        observed_junctions(h, js.junctions);
-        resolver.pair_holders(js.junctions, h.r1->exons.front().first, h.r1->exons.back().second,
-                              h.r2->exons.front().first, h.r2->exons.back().second, scratch, out);
-    };
-    pairing(g, js.holders);
-    pairing(twin, js.twin_holders);
-    return std::includes(js.holders.begin(), js.holders.end(), js.twin_holders.begin(), js.twin_holders.end());
-}
-
 /// Whether ``g``, a spliced hit not read unspliced, keeps out ``twin``: the same read pair with a mate, or both,
 /// stopped short of junctions ``g`` crosses (`stops_short_of`). The twin claims such a junction when its other mate
-/// crosses it. It is kept out when it claims every one and every transcript that pairs it pairs ``g`` too (a motif
-/// strand ``g``'s records name and the twin's do not would otherwise lose a transcript on the other strand), or else
-/// when no transcript pairs it but those that pair ``g``'s splice, holding every junction of ``g`` on the strand its
-/// records name, by the pair rule as it reads without any microhomology (`pair_verdict` without them): the twin is
-/// then ``g``'s splice, paired only by ``g``'s transcripts or only through a microhomology, and no transcript loses
-/// the read. Setting aside every transcript that holds the junctions the twin does not claim would drop, too, a
-/// transcript on the strand ``g``'s records exclude, which pairs the twin through the junction it claims. A twin that
-/// is one molecule as written, or that another transcript pairs, is a reading of its own: both hits stay as the
-/// aligner wrote them, for the EM to weigh by their sequence and their transcripts. Two mates that meet across an
-/// intron within its microhomology are such a molecule: base for base the spliced reads, yet the whole intron's.
+/// crosses it. It is kept out when it claims every one, since it then observes ``g``'s junctions, or else when no
+/// transcript pairs it but those that pair ``g``'s splice, holding every junction of ``g`` on the strand its records
+/// name, by the pair rule as it reads without any microhomology (`pair_verdict` without them): the twin is then
+/// ``g``'s splice, paired only by ``g``'s transcripts or only through a microhomology, and no transcript loses the
+/// read. Setting aside every transcript that holds the junctions the twin does not claim would drop, too, a transcript
+/// on the strand ``g``'s records exclude, which pairs the twin through the junction it claims. A twin that is one
+/// molecule as written, or that another transcript pairs, is a reading of its own: both hits stay as the aligner wrote
+/// them, for the EM to weigh by their sequence and their transcripts. Two mates that meet across an intron within its
+/// microhomology are such a molecule: base for base the spliced reads, yet the whole intron's.
 bool keeps_twin_out(const Hit& g, const Hit& twin, const FragmentResolver& resolver, ResolverScratch& scratch,
                     JudgeScratch& js) {
     std::vector<IntronBlock>& stopped = js.stopped;
@@ -630,7 +624,7 @@ bool keeps_twin_out(const Hit& g, const Hit& twin, const FragmentResolver& resol
             for (const SJCigarEntry& sj : m->sjs) claimed |= sj.start == j.start && sj.end == j.end;
         claims_every_one &= claimed;
     }
-    if (claims_every_one) return pairs_within(twin, g, resolver, scratch, js);
+    if (claims_every_one) return true;
     observed_junctions(g, js.splice);
     observed_junctions(twin, js.junctions);
     const ParsedAlignment* f = nullptr;
@@ -675,8 +669,8 @@ int64_t pair_clip(const Hit& h) {
 /// order, each dropped when a hit already kept reads like it or keeps it out: proven hits first, more junctions
 /// crossed first among them; then the aligner's own readings before those read unspliced; then fewer mismatches,
 /// fewer clipped bases, a primary alignment; then the alignments themselves, so the BAM's order chooses nothing. Two
-/// proven splices of different junctions are two placements, and both stay. A template with no spliced hit has
-/// nothing to collapse.
+/// proven splices of different junctions are two placements, and both stay, as do two hits written without a splice: a
+/// template of a repeat, with a splice among its many placements, compares each of them with that splice alone.
 void keep_readings_once(TemplateHits& th, JudgeScratch& js, const FragmentResolver& resolver,
                         ResolverScratch& scratch) {
     const size_t n = th.hits.size();
@@ -714,8 +708,6 @@ void keep_readings_once(TemplateHits& th, JudgeScratch& js, const FragmentResolv
         return false;
     });
     const auto alike = [&](size_t g, size_t h) {
-        if (!rd[g].spliced && !rd[h].spliced) return false;
-        if (rd[g].proven && rd[h].proven) return false;
         for (int m = 0; m < 2; ++m) {
             const ParsedAlignment* a = m ? th.hits[g].r2 : th.hits[g].r1;
             const ParsedAlignment* b = m ? th.hits[h].r2 : th.hits[h].r1;
@@ -729,20 +721,22 @@ void keep_readings_once(TemplateHits& th, JudgeScratch& js, const FragmentResolv
         }
         return true;
     };
+    const auto kept_out = [&](size_t h, const std::vector<size_t>& by) {
+        return std::any_of(by.begin(), by.end(), [&](size_t g) {
+            return (!rd[g].proven && !rd[h].proven && alike(g, h)) ||
+                   (rd[g].proven && !th.hits[h].unspliced &&
+                    keeps_twin_out(th.hits[g], th.hits[h], resolver, scratch, js));
+        });
+    };
     std::vector<char>& drop = js.dropped;
     drop.assign(n, 0);
-    std::vector<size_t>& kept = js.kept;
-    kept.clear();
+    std::vector<size_t>& contiguous = js.kept[0];
+    std::vector<size_t>& spliced = js.kept[1];
+    contiguous.clear();
+    spliced.clear();
     for (const size_t h : order) {
-        bool out = false;
-        for (size_t i = 0; i < kept.size() && !out; ++i) {
-            const size_t g = kept[i];
-            out = (!rd[g].proven && !rd[h].proven && alike(g, h)) ||
-                  (rd[g].proven && !th.hits[h].unspliced &&
-                   keeps_twin_out(th.hits[g], th.hits[h], resolver, scratch, js));
-        }
-        if (out) drop[h] = 1;
-        else kept.push_back(h);
+        if (kept_out(h, spliced) || (rd[h].spliced && kept_out(h, contiguous))) drop[h] = 1;
+        else (rd[h].spliced ? spliced : contiguous).push_back(h);
     }
     size_t n_kept = 0;
     for (size_t h = 0; h < n; ++h)
@@ -840,8 +834,8 @@ bool fits_fragment_buffer(const Hit& hit) {
 
 /// `HIT_USABLE` when a hit's mates can be one molecule and one annotated transcript explains its splicing, else why
 /// not. A hit that proves no splice is read unspliced first, even where no transcript spans both mates: a contiguous
-/// molecule needs none, at the end of a gene, and skips no base. In a hit that stays spliced neither mate may lie in
-/// what the other skips. Last, a hit must fit the fragment buffer.
+/// molecule needs none, at the end of a gene, and skips no base. In a hit that stays spliced neither mate may hold what
+/// the other skips. Last, a hit must fit the fragment buffer.
 int32_t judge_hit(Hit& hit, const FragmentResolver& resolver, ResolverScratch& scratch,
                   std::vector<IntronBlock>& junctions) {
     int32_t verdict = hit_verdict(hit, resolver, scratch, junctions);
@@ -853,7 +847,9 @@ int32_t judge_hit(Hit& hit, const FragmentResolver& resolver, ResolverScratch& s
         }
     }
     if (verdict != HIT_USABLE) return verdict;
-    if (!hit.unspliced && (lies_in_skip(*hit.r1, *hit.r2) || lies_in_skip(*hit.r2, *hit.r1))) return HIT_CONTRADICTORY;
+    if (!hit.unspliced && (holds_what_partner_skips(*hit.r1, *hit.r2, resolver) ||
+                           holds_what_partner_skips(*hit.r2, *hit.r1, resolver)))
+        return HIT_CONTRADICTORY;
     return fits_fragment_buffer(hit) ? HIT_USABLE : HIT_OVERSIZED;
 }
 
@@ -909,7 +905,7 @@ void resolve_hit(const Hit& hit, const FragmentResolver& resolver, ResolverScrat
     frag = build_fragment(hit);
     frag.nm = static_cast<int32_t>(pair_nm(hit));
     frag.clip = static_cast<int32_t>(pair_clip(hit));
-    resolver.resolve(frag.exons, frag.introns, resolved, scratch);
+    resolver.resolve(frag.exons, frag.introns, frag.nm, resolved, scratch);
 }
 
 }  // namespace rigel

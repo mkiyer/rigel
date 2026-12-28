@@ -405,7 +405,7 @@ std::pair<bool, int> message_layer(const Sweep& W, const Block& b, Arena& A, Int
     CubeOut cube = A.cube.out(n, K);
     const auto delivered = solve_block(W.lam, K, n, sides, own, solve, b.obs.fp, b.obs.fn,
                                        W.want_capture ? nullptr : as_bool(A.requested), A.rows.data(), cube, *A.S,
-                                       A.bound, A.row);
+                                       A.bound, A.row, b.obs.is_exon, W.splice_weight);
     for (int i = 0; i < b.n_owned; ++i) {
         const bool read = A.requested[i] || W.informs_every_slot();
         A.held[i] = read && (sides[0].has(0, i) || sides[1].has(0, i));

@@ -1,23 +1,26 @@
 """gDNA / RNA fragment-length laws: the pools, the one rule that reads a law from its own pool's counts, and each law's
 sampling variance.
 
-RNA's pool is the fragments spliced across an annotated junction, gDNA's those that lie wholly between genes, on the
-strand of each region that holds fewer of them. The pool tests hold that each law reads its own pool and no other. A law
+RNA's pool is the fragments spliced across an annotated junction, gDNA's those that lie wholly between genes, each read by
+the chance that its strand is the one of its region that holds fewer. The pool tests hold that each law reads its own pool and no other. A law
 is its own counts', read at the chance its pool holds a length: a small pool is not pulled toward the majority's law, a
 length the pool could reach and did not is evidence, an unreachable one is not, and an empty pool is the global anchor
 exactly. gDNA lies between genes on both strands, captured or not, and the RNA of a gene on one: gDNA's law must not depend
-on how unevenly gDNA lies there, on a gene that the annotation lacks, nor on what the introns hold. The accessor
+on how unevenly gDNA lies there, on a gene that the annotation lacks, nor on what the introns hold. Nor may one region
+set it, however many fragments it holds, nor one fragment more or less where its strands hold nearly as many. The accessor
 tests cover the raw empirical views the QC report reads. Each law carries its per-length posterior variance, which the
 EM's two length tables read to distinguish a difference from noise.
 """
 
 from __future__ import annotations
 
+import itertools
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from _length_models import one_a_region
 from rigel.calibration.fl import (
     fl_models_from_histograms,
     gdna_fl_mass,
@@ -51,13 +54,13 @@ def _pools(n_bins: int = 5) -> np.ndarray:
 
 
 def _payload(pools: np.ndarray, deposited=None, between_genes=None) -> SimpleNamespace:
-    """A payload's length banks. ``between_genes``: the intergenic pool's two rows, the strand that holds fewer first;
-    by default both strands hold as many, so that all of it is in the first."""
+    """A payload's length banks. ``between_genes``: the intergenic pool's fragments, by default each in a region of its
+    own, where it is read by half."""
     if between_genes is None:
-        between_genes = np.stack([pools[POOL_DNA_INTERGENIC], 0 * pools[POOL_DNA_INTERGENIC]])
+        between_genes = one_a_region(pools[POOL_DNA_INTERGENIC])
     return SimpleNamespace(
         pool_lengths=pools,
-        intergenic_lengths=between_genes,
+        intergenic_fragments=between_genes,
         deposited_lengths=pools.sum(0) if deposited is None else deposited,
         max_length=pools.shape[1] - 1,
     )
@@ -81,23 +84,47 @@ def test_the_pool_indices_are_the_specifications_fragment_pool():
 def test_each_law_reads_its_own_pool_and_no_other():
     """gDNA cannot be spliced, so a fragment on an annotated sj certifies RNA, and only that pool does. The accumulator
     admits a splice whether sequenced or implied by the one hypothesis that survived arbitration: pool membership is by
-    determinacy, not provenance. gDNA's pool is the fragments between genes on the strand that holds fewer: the other
-    strand holds the RNA of genes that the annotation lacks. The introns and the fragments across a boundary hold RNA in
-    amounts no length law may be corrected for. None of these enters."""
+    determinacy, not provenance. gDNA's pool is the fragments between genes, one by itself read by half. The introns and
+    the fragments across a boundary hold RNA in amounts no length law may be corrected for. None of these enters."""
     payload = _payload(_pools())
-    np.testing.assert_allclose(gdna_fl_mass(payload), [0.0, 0.0, 1.0, 0.0, 0.0])
+    np.testing.assert_allclose(gdna_fl_mass(payload), [0.0, 0.0, 0.5, 0.0, 0.0])
     np.testing.assert_allclose(rna_fl_mass(payload), [0.0, 0.0, 0.0, 0.0, 11.0])
     for pool in range(N_FRAGMENT_POOLS):
         one = np.zeros((N_FRAGMENT_POOLS, 5), dtype=np.int64)
         one[pool, 1] = 5
         p = _payload(one)
         reached = [float(gdna_fl_mass(p).sum()), float(rna_fl_mass(p).sum())]
-        want = {POOL_DNA_INTERGENIC: [5.0, 0.0], POOL_RNA_SPLICED: [0.0, 5.0]}
+        want = {POOL_DNA_INTERGENIC: [2.5, 0.0], POOL_RNA_SPLICED: [0.0, 5.0]}
         assert reached == want.get(pool, [0.0, 0.0]), f"pool {pool} reaches {reached}"
-    fewer_and_more = np.array([[0, 2, 0, 0, 0], [0, 0, 0, 9, 0]])
+
+
+def test_a_fragment_is_read_by_the_chance_that_its_strand_holds_fewer():
+    """Region 0 holds three fragments on one strand and one on the other, region 7 one by itself. Of ``n`` fair strands at
+    least as many fall on a fragment's as lie there with a chance of 5/16 for each of the three, 15/16 for the one, and one
+    half for the one by itself. Over every way that four fair strands can fall, half of the fragments are read."""
+    rows = [(0, 0, 1), (0, 0, 1), (0, 0, 2), (0, 1, 3), (7, 1, 4)]
+    payload = _payload(_pools(), between_genes=np.array(rows, dtype=np.int32))
     np.testing.assert_allclose(
-        gdna_fl_mass(_payload(_pools(), between_genes=fewer_and_more)), [0.0, 2.0, 0.0, 0.0, 0.0]
+        gdna_fl_mass(payload), [0.0, 10 / 16, 5 / 16, 15 / 16, 1 / 2], rtol=1e-12
     )
+    read = 0.0
+    for strands in itertools.product((0, 1), repeat=4):
+        four = np.array([(0, strand, 1) for strand in strands], dtype=np.int32)
+        read += gdna_fl_mass(_payload(_pools(), between_genes=four)).sum() / 2**4
+    assert read == pytest.approx(2.0, rel=1e-12)
+
+
+def test_near_a_tie_one_fragment_more_moves_the_reading_by_little():
+    """A region holds 500 fragments of one length on one strand and 498, 499 or 500 of another on the other. Read on the
+    strand that holds fewer, the first 500 would be left out, read by half and read whole."""
+
+    def mass(other: int) -> np.ndarray:
+        rows = [(3, 0, 1)] * 500 + [(3, 1, 2)] * other
+        return gdna_fl_mass(_payload(_pools(), between_genes=np.array(rows, dtype=np.int32)))
+
+    for other in (498, 499):
+        assert np.abs(mass(other + 1) - mass(other)).max() < 10.0
+    np.testing.assert_allclose(mass(500)[1:3], 250.0, rtol=0.03)
 
 
 def test_no_other_pool_stands_in_for_an_empty_one():
@@ -268,8 +295,10 @@ def test_a_pool_without_a_fragment_carries_no_variance():
 
 def test_de_tilting_adds_no_evidence_to_a_law():
     """The builder reads each pool's RAW counts at its opportunity: de-tilting rescales a length and adds no evidence, so
-    a law and its variance are the own-count law of the raw counts, never of the de-tilted ones."""
+    a law and its variance are the own-count law of the raw counts, never of the de-tilted ones. gDNA's then lies between
+    the all-fragment law and that one, as far as it is supported."""
     from rigel.calibration.fl import build_fl_models, own_count_law
+    from rigel.calibration.shared_length_law import geometric_path
 
     rng = np.random.default_rng(8)
     pools = np.zeros((N_FRAGMENT_POOLS, 101))
@@ -279,20 +308,22 @@ def test_de_tilting_adds_no_evidence_to_a_law():
     payload = _payload(pools)
     rises, falls = np.linspace(0.0, 1.0, 101), np.clip(np.linspace(1.0, -0.05, 101), 0.0, None)
     m = build_fl_models(payload, sj_opportunity=rises, gdna_opportunity=falls)
-    for pmf, var, pool, chance in (
-        (m.rna_pmf, m.rna_pmf_var, POOL_RNA_SPLICED, rises),
-        (m.gdna_pmf, m.gdna_pmf_var, POOL_DNA_INTERGENIC, falls),
+    half = 0.5 * pools[POOL_DNA_INTERGENIC]  # each by itself in its region
+    assert 0.5 < m.gdna_support < 1.0
+    for pmf, var, raw, chance, support in (
+        (m.rna_pmf, m.rna_pmf_var, pools[POOL_RNA_SPLICED], rises, 1.0),
+        (m.gdna_pmf, m.gdna_pmf_var, half, falls, m.gdna_support),
     ):
-        law, want, _ = own_count_law(pools[pool], chance, m.global_pmf)
-        np.testing.assert_array_equal(pmf, law)
+        law, want, _ = own_count_law(raw, chance, m.global_pmf)
+        np.testing.assert_array_equal(pmf, geometric_path(m.global_pmf, law, support))
         np.testing.assert_array_equal(var, want)
     # the report shows them de-tilted, at the same total
-    for shown, pool, chance in (
-        (m.rna_counts, POOL_RNA_SPLICED, rises),
-        (m.gdna_counts, POOL_DNA_INTERGENIC, falls),
+    for shown, raw, chance in (
+        (m.rna_counts, pools[POOL_RNA_SPLICED], rises),
+        (m.gdna_counts, half, falls),
     ):
-        want = np.divide(pools[pool], chance, out=np.zeros(101), where=chance > 0.0)
-        np.testing.assert_allclose(shown, want * pools[pool].sum() / want.sum())
+        want = np.divide(raw, chance, out=np.zeros(101), where=chance > 0.0)
+        np.testing.assert_allclose(shown, want * raw.sum() / want.sum())
 
 
 def _rna_law_models(payload, pi):
@@ -589,13 +620,94 @@ def test_the_rna_of_a_gene_that_the_annotation_lacks_does_not_reach_gdnas_law():
             lay(region, (Strand.POS, Strand.NEG)[region % 2], rna, 80)
     t = acc.tally
     pool = t.pool_lengths[POOL_DNA_INTERGENIC]
-    np.testing.assert_array_equal(t.intergenic_lengths.sum(axis=0), pool)
     assert pool[:180].sum() > 0.7 * pool.sum()  # RNA's lengths
-    payload = _payload(t.pool_lengths, t.deposited_lengths, t.intergenic_lengths)
+    payload = _payload(t.pool_lengths, t.deposited_lengths, t.intergenic_fragments)
     m = build_fl_models(payload, sj_opportunity=np.ones(501), gdna_opportunity=np.ones(501))
     assert m.n_gdna > 600
     assert float(_L @ m.gdna_pmf) == pytest.approx(260.0, abs=4.0)
     assert m.gdna_pmf[:180].sum() < 0.02
+
+
+def test_gdnas_law_does_not_depend_on_how_many_fragments_a_region_holds():
+    """Half of the gDNA fragments are 150 bases long and half 350. Most regions between genes are 400 bases long, where
+    few of the long ones fit, and hold a fragment or none; a few are long and hold most of what there is. Read on the
+    strand that holds fewer, the first would be left out, for a fragment by itself is on the strand that holds more. The
+    law would then be read where the long ones fit, and corrected as if it had been read everywhere."""
+    from native._accumulator_reference import Accumulator, Partition, Strand
+
+    from rigel.calibration.fl import build_fl_models
+    from rigel.calibration.gdna_opportunity import contained_opportunity
+
+    rng = np.random.default_rng(3)
+    size = np.r_[np.full(3000, 400), np.full(12, 20_000)]
+    edges = np.r_[0, np.cumsum(np.stack([size, np.full(size.size, 100)], axis=1).ravel())]
+    acc = Accumulator(Partition.from_region_bounds([edges], region_types=[[0, 2] * size.size]), 500)
+    for start, length in zip(edges[:-1:2].tolist(), size.tolist(), strict=True):
+        for w in (150, 350):
+            for at in rng.integers(0, length - w + 1, rng.poisson(1.6e-3 * (length - w + 1))):
+                strand = (Strand.POS, Strand.NEG)[rng.integers(2)]
+                acc.deposit(0, start + int(at), start + int(at) + w, align_strand=strand)
+    t = acc.tally
+    payload = _payload(t.pool_lengths, t.deposited_lengths, t.intergenic_fragments)
+    room = contained_opportunity(size, 500)
+    m = build_fl_models(payload, sj_opportunity=np.ones(501), gdna_opportunity=room / room[1])
+    assert m.gdna_pmf[350] == pytest.approx(0.5, abs=0.05)
+
+
+def _between(lengths, regions):
+    """The laws of a library of 1,000,000 fragments, gDNA and RNA alike N(200, 30), of which those between genes have
+    ``lengths`` and lie in ``regions``, on both strands of each alike, or on one of a region of a negative number."""
+    from rigel.calibration.fl import build_fl_models
+
+    lengths, regions, strand = np.asarray(lengths), np.asarray(regions), np.zeros(len(lengths))
+    strand[np.argsort(regions, kind="stable")] = np.arange(lengths.size) % 2
+    pools = np.zeros((N_FRAGMENT_POOLS, 501))
+    pools[POOL_DNA_INTERGENIC] = np.bincount(lengths, minlength=501)
+    pools[POOL_RNA_SPLICED] = np.round(1e5 * _gauss(200.0, 30.0))
+    on = np.where(regions < 0, 100 - regions, regions)
+    rows = np.stack([on, np.where(regions < 0, 0, strand), lengths], axis=1).astype(np.int32)
+    payload = _payload(pools, pools.sum(0) + np.round(9e5 * _gauss(200.0, 30.0)), rows)
+    return build_fl_models(payload, sj_opportunity=np.ones(501), gdna_opportunity=np.ones(501))
+
+
+def test_no_region_sets_gdnas_law_by_itself():
+    """Fragments of 270 bases, where the library's are of 200. All in one region, one or 40 of them, they leave the law the
+    library's, bit for bit, and so does one more in another. As a second region holds more of them the law follows, for
+    what counts is what it shows without the first."""
+    for n in (1, 2, 40):
+        one = _between([270] * n, [5] * n)
+        assert one.gdna_support == 0.0
+        np.testing.assert_array_equal(one.gdna_pmf, one.global_pmf)
+    laws = [_between([270] * 40, np.arange(40) < n) for n in (0, 1, 2, 4, 10, 20)]
+    support = [m.gdna_support for m in laws]
+    assert support[:2] == [0.0, 0.0] and np.all(np.diff(support[1:]) > 0.0) and support[-1] > 0.9
+    apart = [_h2(m.gdna_pmf, m.global_pmf) for m in laws]
+    assert apart[:2] == [0.0, 0.0] and np.all(np.diff(apart[1:]) > 0.0)
+
+
+def test_single_fragments_support_a_law_the_more_of_them_there_are():
+    """A region each, all of 270 bases, and each read by half. Without any one of ``n`` the others come to ``(n − 1)/2``, and
+    one of so many is what chance could have made."""
+    for n in (2, 3, 4, 6, 41):
+        m = _between([270] * n, np.arange(n))
+        assert m.gdna_support == pytest.approx(max(1.0 - 2.0 / (n - 1), 0.0), abs=1e-12)
+
+
+def test_regions_that_are_not_read_support_no_law():
+    """One region holds 400 fragments of 270 bases on both strands. In 40 others lie as many or more on one strand each, as a
+    gene's that the annotation lacks: of RNA's lengths or of 270 bases too, they are read by next to nothing and show
+    nothing. Nor do 40 regions that hold RNA's lengths on both strands, which contradict the one."""
+    common = np.repeat(np.arange(501), np.round(4000 * _gauss(200.0, 30.0)).astype(np.int64))
+    spread, deep = np.arange(common.size) % 40, np.arange(80_000) % 40
+    for lengths, regions in (
+        (common, spread),
+        (common, -1 - spread),
+        (np.full(common.size, 270), -1 - spread),
+        (np.full(deep.size, 270), -1 - deep),
+    ):
+        m = _between(np.r_[np.full(400, 270), lengths], np.r_[np.full(400, 50), regions])
+        assert m.gdna_support == 0.0
+        np.testing.assert_array_equal(m.gdna_pmf, m.global_pmf)
 
 
 def test_rna_between_genes_draws_the_laws_together_and_never_apart():
@@ -608,7 +720,8 @@ def test_rna_between_genes_draws_the_laws_together_and_never_apart():
     payload, gdna, spliced = _captured_library()
     true = hellinger_sq(gdna, spliced)
     for share in (0.0, 0.2, 0.5, 0.9):
-        payload.intergenic_lengths[0] = np.round(450_000 * ((1.0 - share) * gdna + share * spliced))
+        lengths = np.round(450_000 * ((1.0 - share) * gdna + share * spliced))
+        payload.intergenic_fragments = one_a_region(lengths)
         m = build_fl_models(payload, sj_opportunity=flat, gdna_opportunity=flat)
         apart = hellinger_sq(m.gdna_pmf, m.rna_pmf)
         assert apart < 1.02 * true and (was is None or apart < was), share

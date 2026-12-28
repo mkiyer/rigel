@@ -290,17 +290,22 @@ def test_a_copy_with_no_unique_traffic_reads_the_bulk_beside_one_that_has_some(
         np.testing.assert_allclose(scores.score[r0:r1], a / a.sum(), rtol=1e-12, atol=0.0)
 
 
-def test_two_copies_one_mismatch_apart_are_drawn_at_the_mismatch_price(one_mismatch_apart):
-    """The draw reads a multimapper's sequence at the EM's own prices: at the library's mismatch rate 0.01 a copy
-    with one more mismatch is weighed by ``ε / (3(1 − ε))`` against the one it matches, everything else tied.
+@pytest.mark.parametrize(
+    "library, eps",
+    [("one_mismatch_apart", 41 / 4002), ("one_mismatch_in_a_clean_library", 1 / 4002)],
+)
+def test_two_copies_one_mismatch_apart_are_drawn_at_the_mismatch_price(library, eps, request):
+    """The draw reads a multimapper's sequence at the EM's own prices: at the library's mismatch rate ε, whether its
+    4,000 unique bases hold 40 mismatches or none, a copy with one more mismatch is weighed by ``ε / (3(1 − ε))``
+    against the one it matches, everything else tied.
 
     Perturbation: a draw that reads no sequence splits these records evenly.
     """
     from rigel.scoring import sequence_log_penalties
 
-    payload, scores, multi, runs, _rt, _sj = _scored(one_mismatch_apart)
-    mismatch, _clip = sequence_log_penalties(0.01)
-    assert payload.mismatch_rate == pytest.approx(0.01, rel=1e-12)
+    payload, scores, multi, runs, _rt, _sj = _scored(request.getfixturevalue(library))
+    mismatch, _clip = sequence_log_penalties(eps)
+    assert payload.mismatch_rate == pytest.approx(eps, rel=1e-12)
     assert multi.size == N_MULTI
     for i in multi:
         r0, r1 = int(runs[i]), int(runs[i + 1])
@@ -310,19 +315,6 @@ def test_two_copies_one_mismatch_apart_are_drawn_at_the_mismatch_price(one_misma
             np.array([1.0, np.exp(mismatch)]) / (1.0 + np.exp(mismatch)),
             rtol=1e-12,
         )
-
-
-def test_in_a_library_with_no_mismatch_a_mismatched_copy_is_never_drawn(
-    one_mismatch_in_a_clean_library,
-):
-    """At a mismatch rate of zero a mismatch is impossible, so the mismatched copy takes no part, as in the EM."""
-    payload, scores, multi, runs, region_types, sj = _scored(one_mismatch_in_a_clean_library)
-    assert payload.mismatch_rate == 0.0
-    for i in multi:
-        r0, r1 = int(runs[i]), int(runs[i + 1])
-        np.testing.assert_array_equal(scores.score[r0:r1], [1.0, 0.0])
-    choices = choose_hypotheses(scores, payload, seed=5)
-    assert np.all(choices[multi] == 0)
 
 
 def test_one_density_over_observable_bases_scores_the_placements_evenly(
@@ -366,8 +358,8 @@ def test_a_frame_of_another_partition_is_refused(three_to_one):
     ("tag", "splice_strand", "probabilities"),
     [
         ("XS", 0.5, [0.74246, 0.12334, 0.13421]),
-        # the rate that 30 agreeing fragments show, the posterior's mean
-        ("auto", 31 / 32, [0.84815, 0.07272, 0.07913]),
+        # the rate that 30 agreeing fragments of one junction show: they may be copies of one molecule
+        ("auto", 0.7438606604810039, [0.81092, 0.09055, 0.09853]),
     ],
 )
 def test_a_singleton_placement_beside_a_multipath_placement_keeps_its_mass(

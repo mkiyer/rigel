@@ -256,14 +256,15 @@ def check_scan_accounting(stats: PipelineStats) -> None:
         raise RuntimeError(f"The scan's counts do not reconcile: {'; '.join(broken)}.")
     logger.log(
         logging.INFO if placed else logging.WARNING,
-        "[SCAN] %s read pairs: %s placed (%s unique, %s multimapping), %s withheld, %s excluded (every record "
-        "unmapped, QC-failed or a duplicate)%s",
+        "[SCAN] %s read pairs: %s placed (%s unique, %s multimapping), %s withheld, %s excluded (%s as duplicates, the "
+        "others unmapped or QC-failed)%s",
         f"{stats.n_read_pairs:,}",
         f"{placed:,}",
         f"{stats.n_placed_unique:,}",
         f"{stats.n_placed_multimapping:,}",
         f"{withheld:,}",
         f"{stats.n_excluded:,}",
+        f"{stats.n_excluded_duplicates:,}",
         f", {stats.n_excluded_by_option:,} excluded by --no-include-multimap"
         if stats.n_excluded_by_option
         else "",
@@ -485,13 +486,8 @@ def _scan(
 
 def resolver_policy(scan: "BamScanConfig") -> dict:
     """The settings a pass resolves under, the scan's own, given to each native pass rather than set on the index's
-    shared resolver: the pair rule's fragment-length limit (no pair whose molecule is longer is one) and the
-    intron-overhang tolerance K (which pairs are one molecule, the candidates' lengths, calibration's tally and which
-    unspliced fragments become SPLICED_IMPLICIT)."""
-    return {
-        "max_fragment_length": int(scan.max_frag_length),
-        "intron_overhang_tolerance": int(scan.intron_overhang_tolerance),
-    }
+    shared resolver: the pair rule's fragment-length limit (no pair whose molecule is longer is one)."""
+    return {"max_fragment_length": int(scan.max_frag_length)}
 
 
 def _scan_graph(index: TranscriptIndex, graph: ScanGraph | None) -> ScanGraph:
@@ -564,15 +560,10 @@ def library_fl_models(payload, index: TranscriptIndex, regions: "RegionArrays") 
     )
 
 
-def length_tables(
-    fl_models: "FLModels", calibration: "CalibrationResult", region_arrays: "RegionArrays"
-) -> "LengthTables":
-    """The EM's two length tables, exactly as production decides them: the two measured laws and their sampling
-    variances, against RNA's captured fraction. ``calibration`` holds the efficiencies RNA is captured with
-    (`calibration.capture_eff_length.captured_as_rna`)
-    (`calibration.shared_length_law`, `calibration.capture_eff_length.rna_captured_fraction`). The scorer and RNA's
+def length_tables(fl_models: "FLModels") -> "LengthTables":
+    """The EM's two length tables, exactly as production decides them: the two measured laws, their sampling variances and
+    how well gDNA's stands without any one region between genes (`calibration.shared_length_law`). The scorer and RNA's
     normaliser read the result, and so must any instrument that stands in for either."""
-    from .calibration.capture_eff_length import rna_captured_fraction
     from .calibration.shared_length_law import shared_length_law
 
     return shared_length_law(
@@ -580,8 +571,7 @@ def length_tables(
         fl_models.gdna_pmf,
         fl_models.rna_pmf_var,
         fl_models.gdna_pmf_var,
-        rna_captured_fraction(calibration, region_arrays),
-        measured=fl_models.n_rna > 0.0 and fl_models.n_gdna > 0.0,
+        support=fl_models.gdna_support if fl_models.n_rna > 0.0 else 0.0,
     )
 
 
@@ -1256,7 +1246,7 @@ def run_pipeline(
         calibration = captured_as_gdna(calibration, response)
         rna_calibration = captured_as_rna(calibration, response)
         # The EM's two length tables: one shared law unless the data show a difference capture cannot make
-        tables = length_tables(fl_models, rna_calibration, region_arrays)
+        tables = length_tables(fl_models)
         _log_length_tables(tables)
         # The cap on a junction's capture price (the saturated level, raised as far as RNA's spliced fragments
         # support) and the transcripts' lengths priced under it
@@ -1401,12 +1391,11 @@ def _log_length_tables(tables: "LengthTables") -> None:
     decision = tables.decision
     bins = np.arange(tables.rna.size, dtype=np.float64)
     logger.info(
-        "[FL] length tables: rna_captured=%.4f captured=%.4f contrast=%.4f bound=%.4f noise=%.3g weight=%.3f "
+        "[FL] length tables: captured=%.4f contrast=%.4f explained=%.4f noise=%.3g weight=%.3f "
         "rna_mean=%.1f gdna_table_mean=%.1f",
-        decision.rna_captured_fraction,
         decision.captured,
         decision.contrast,
-        decision.bound,
+        decision.explained,
         decision.noise,
         decision.weight,
         float(np.dot(bins, tables.rna)),
@@ -1419,11 +1408,11 @@ def _log_capture_response(calibration: "CalibrationResult", response: "CaptureRe
     if calibration.gdna_capture_weight == 0.0:
         return
     logger.info(
-        "capture: the chance that the library was captured is %.4g, by the boundaries of its exons (raised at a chance of "
+        "capture: the chance that the library was captured is %.4g, by its exons (raised at a chance of "
         "%.4g) and the RNA at %d pairs of neighbouring junctions with exactly the same transcripts (%.1f nats, evidence "
         "for capture counting %.3g; unevenness %.3f, drift %.3f a kilobase). gDNA's saturated enrichment is %.4g×",
         response.chance,
-        calibration.boundaries_raised,
+        calibration.exons_raised,
         response.pairs,
         response.evidence,
         calibration.readings_trusted,
@@ -1432,7 +1421,7 @@ def _log_capture_response(calibration: "CalibrationResult", response: "CaptureRe
         calibration.gdna_capture_saturation**response.chance,
     )
     logger.info(
-        "capture: RNA was captured as gDNA was at %.4g of the sets of transcripts, following %.3f ± %.3f of the differences "
+        "capture: RNA was captured as gDNA was at %.4g of the genes, following %.3f ± %.3f of the differences "
         "among captured places, and otherwise has %.3f of every log efficiency",
         response.alike,
         response.followed,

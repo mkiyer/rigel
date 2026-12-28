@@ -48,9 +48,11 @@ struct RecordError : std::invalid_argument {
     using std::invalid_argument::invalid_argument;
 };
 
-/// Whether both passes drop a record: unmapped, QC-failed, or a duplicate when duplicates are skipped.
-inline bool is_filtered(uint16_t flag, bool skip_duplicates) {
-    return (flag & (BAM_FQCFAIL | BAM_FUNMAP)) || ((flag & BAM_FDUP) && skip_duplicates);
+/// Whether these flags, a record's or all those of a read pair's records together, leave its whole read pair out of
+/// both passes: QC-failed, or a duplicate when duplicates are skipped. A read pair is a copy at every place it aligns
+/// to, but the tools that mark copies flag its primary records alone.
+inline bool leaves_pair_out(uint16_t flags, bool skip_duplicates) {
+    return (flags & BAM_FQCFAIL) || ((flags & BAM_FDUP) && skip_duplicates);
 }
 
 /// Refuse any eligible record whose FLAG does not identify it as one mate of a paired-end read.

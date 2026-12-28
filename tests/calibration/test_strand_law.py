@@ -2,10 +2,10 @@
 and the introns' departure read, and the binomial that it is at a spread of 0.
 
 The split of a place lies ``spread`` from the one its composition leads to expect, whatever it holds. A slot whose RNA is of
-one strand holds each composition against the observed split at what its fragments are worth there, which reads it as the
-beta-binomial of that mean and spread does, to within half of what either leaves unknown. A slot open to both strands takes its two counts at what they are
-worth at the split they show. So what the strands say of one slot is bounded, and they inform by how far the expected split
-moves from ½, never by how even one object's split is."""
+one strand holds each composition against the observed split at what its fragments are worth there, which reads it nearly as
+the beta-binomial of that mean and spread does. A slot open to both strands takes its two counts at what they are worth at
+the split they show. So what the strands say of one slot is bounded, and they inform by how far the expected split moves
+from ½, never by how even one object's split is."""
 
 from __future__ import annotations
 
@@ -114,29 +114,42 @@ def test_each_composition_is_held_against_the_split_at_what_the_fragments_are_wo
         np.testing.assert_allclose(got[near], want[near], atol=1e-7)
 
 
-@LAWS
-def test_it_reads_a_slot_as_the_beta_binomial_of_that_mean_and_spread_does(kappa, spread):
-    """The gDNA share of a slot under the two, at the solve's own reference and no other evidence. The means lie within half
-    of a standard deviation, and most far closer, and the standard deviations within a fifth."""
-    prior = 0.5 * (log_expit(LAM) + log_expit(-LAM))
-
-    def read(log_likelihood):
+def _shares(plus, n, kappa, spread):
+    """The gDNA share of a slot, mean and standard deviation, by the solve's term and by the beta-binomial of the same mean
+    and spread, both at the solve's own reference and with no other evidence."""
+    p, prior = _expected(True, kappa), 0.5 * (log_expit(LAM) + log_expit(-LAM))
+    size = p * (1.0 - p) / spread**2 - 1.0
+    law = betabinom.logpmf(plus, n, p * size, (1.0 - p) * size)
+    for log_likelihood in (_term(plus, n - plus, True, kappa, spread), law):
         weight = np.exp(log_likelihood - log_likelihood.max() + prior)
         weight /= weight.sum()
         mean = weight @ expit(LAM)
-        return mean, np.sqrt(weight @ (expit(LAM) - mean) ** 2)
+        yield mean, np.sqrt(weight @ (expit(LAM) - mean) ** 2)
 
-    p = _expected(True, kappa)
-    size = p * (1.0 - p) / spread**2 - 1.0
+
+@LAWS
+def test_it_reads_a_slot_nearly_as_the_beta_binomial_of_that_mean_and_spread_does(kappa, spread):
+    """At RNA's own split, at gDNA's and between, the means lie within half of a standard deviation, most far closer, and the
+    standard deviations within a fifth."""
     for n in (1, 12, 300, 50_000):
         for q in (kappa, 0.7 * kappa + 0.15, 0.5):
-            plus = round(n * q)
-            law = betabinom.logpmf(plus, n, p * size, (1.0 - p) * size)
-            (mean, width), (want, known) = (
-                read(_term(plus, n - plus, True, kappa, spread)),
-                read(law),
-            )
+            (mean, width), (want, known) = _shares(round(n * q), n, kappa, spread)
             assert abs(mean - want) < 0.5 * known and width == pytest.approx(known, rel=0.2)
+
+
+def test_the_two_differ_most_where_the_rate_is_far_smaller_than_the_spread():
+    """There the beta-binomial's tail beside 0 is long, and a split a few spreads from the RNA's rate leaves it more gDNA: of
+    50,000 fragments, 222 of them on the other strand, it reads 478 ± 248 as gDNA and the solve's term 302 ± 266. No split
+    between RNA's and gDNA's lies much further off than that one, in standard deviations."""
+    kappa, spread, n = 7e-4, 3.7e-3, 50_000
+    (mean, width), (want, known) = _shares(222, n, kappa, spread)
+    assert n * mean == pytest.approx(302, abs=1) and n * width == pytest.approx(266, abs=1)
+    assert n * want == pytest.approx(478, abs=1) and n * known == pytest.approx(248, abs=1)
+    off = []
+    for plus in np.unique(np.geomspace(n * kappa, 0.5 * n, 60).astype(int)):
+        (mean, _), (want, known) = _shares(plus, n, kappa, spread)
+        off.append((mean - want) / known)
+    assert -0.75 < min(off) < -0.7 and max(off) < 0.1
 
 
 @LAWS

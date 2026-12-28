@@ -521,11 +521,9 @@ class Tally:
     #: per-strand mass lets artifact filtering run in a single pass. The columns are `sj_count`'s columns.
     sj_mass: np.ndarray
     pool_lengths: np.ndarray  # int64[5, max_fragment_length + 1]: binned at L, once per fragment
-    #: int64[2, max_fragment_length + 1]: the DNA_INTERGENIC pool by the strands of each region. Row 0 holds the
-    #: fragments on a strand that holds no more of the region's contained fragments than the other, row 1 the rest. gDNA
-    #: lies on both strands alike and a gene's RNA on one, so row 0 holds the least RNA; and the strand of a fragment
-    #: says nothing about its length.
-    intergenic_lengths: np.ndarray
+    #: int32[n, 3]: the DNA_INTERGENIC pool, a fragment a row, sorted: its region, its strand column and its L. gDNA lies
+    #: on both strands of a region alike and a gene's RNA on one, so what a length there is worth is read region by region.
+    intergenic_fragments: np.ndarray
     #: uint32[max_fragment_length + 1]: every deposited fragment, binned at its own L, with no purity condition. The
     #: five pools above are conditioned on structure, so they cannot serve as the unconditional anchor an
     #: empirical-Bayes shrinkage needs; this row is that anchor, measured over the same population by the same rule.
@@ -565,7 +563,7 @@ class Tally:
             # Two columns, unlike every other mass here; see the field.
             sj_mass=np.zeros((n_sj, N_STRAND_COLUMNS), np.float64),
             pool_lengths=np.zeros((len(FragmentPool), max_length + 1), np.int64),
-            intergenic_lengths=np.zeros((N_STRAND_COLUMNS, max_length + 1), np.int64),
+            intergenic_fragments=np.zeros((0, 3), np.int32),
             deposited_lengths=np.zeros(max_length + 1, np.uint32),
             qc={outcome.value: 0 for outcome in DepositOutcome},
             deferred=[],
@@ -637,7 +635,7 @@ class Accumulator:
     into that extent, because the unsequenced gap between them is part of the molecule and counts toward ``L``.
     """
 
-    __slots__ = ("partition", "max_fragment_length", "tally", "_between_genes")
+    __slots__ = ("partition", "max_fragment_length", "tally")
 
     def __init__(self, partition: Partition, max_fragment_length: int = 1000) -> None:
         self.partition = partition
@@ -645,8 +643,6 @@ class Accumulator:
         self.tally = Tally.zeros(
             partition.n_regions, partition.n_boundaries, partition.n_sj, self.max_fragment_length
         )
-        #: Of each intergenic region that holds a fragment, the lengths on its two strands, ``int64[2, L + 1]``.
-        self._between_genes: dict[int, np.ndarray] = {}
 
     @property
     def n_boundaries(self) -> int:
@@ -1033,23 +1029,10 @@ class Accumulator:
         if pool is not None:
             t.pool_lengths[pool, length] += 1
         if pool == FragmentPool.DNA_INTERGENIC:
-            # One more fragment can change which of the region's strands holds fewer, so its part is taken out and put
-            # back as it is now.
-            held = self._between_genes.setdefault(
-                contained_region, np.zeros_like(t.intergenic_lengths)
-            )
-            t.intergenic_lengths -= self._fewer_first(held)
-            held[column, length] += 1
-            t.intergenic_lengths += self._fewer_first(held)
+            row = np.array([[contained_region, column, length]], np.int32)
+            rows = np.concatenate([t.intergenic_fragments, row])
+            t.intergenic_fragments = rows[np.lexsort(rows.T[::-1])]
         return DepositOutcome.DEPOSITED
-
-    @staticmethod
-    def _fewer_first(held: np.ndarray) -> np.ndarray:
-        """The lengths on the strands of a region that hold no more than the other (one of them, or both where they
-        hold as many), then those on the strand that holds more."""
-        n = held.sum(axis=1)
-        fewer = n <= n[::-1]
-        return np.stack([held[fewer].sum(axis=0), held[~fewer].sum(axis=0)])
 
     # -- the drain --------------------------------------------------------------------------------
 

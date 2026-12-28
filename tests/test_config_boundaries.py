@@ -46,7 +46,6 @@ def test_reject_impossible_scan_buffer(size):
         ("scan_bgzf_threads", 31),
         ("scan_fragments_per_chunk", 31),
         ("scan_read_name_batch_size", 31),
-        ("intron_overhang_tolerance", 31),
         ("calib_refit_iters", 31),
         ("sweep_block_slots", 31),
     ],

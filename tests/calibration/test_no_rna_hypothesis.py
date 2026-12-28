@@ -54,7 +54,7 @@ N_GRID, WINDOW = 101, 10.0
 
 def _curve(log_rho, log_p):
     """A density prior of one law, the exons' and everything else's."""
-    return DensityLandscape(log_rho=log_rho, logP=log_p, n_train=1, logP_free=log_p)
+    return DensityLandscape(log_rho=log_rho, logP=log_p, weight=1.0, logP_free=log_p)
 
 
 def _exons(plus, minus):

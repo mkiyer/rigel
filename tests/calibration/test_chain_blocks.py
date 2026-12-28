@@ -62,7 +62,7 @@ def _genes(policy):
     )  # fmt: skip
     rate = np.linspace(-9.0, 0.0, 50)
     low, high = (-0.5 * (rate - at) ** 2 for at in (-6.0, -2.0))
-    prior = DensityLandscape(log_rho=rate, logP=low, n_train=1, logP_free=low, exons=high)
+    prior = DensityLandscape(log_rho=rate, logP=low, weight=1.0, logP_free=low, exons=high)
 
     def solved(block_slots=None, requested=None):
         return solve_chain(

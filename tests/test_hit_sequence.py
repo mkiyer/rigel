@@ -42,6 +42,7 @@ from test_multimapper_places import (
 from rigel.buffer import FRAG_AMBIG_SAME_STRAND, FRAG_MULTIMAPPER, FRAG_UNAMBIG
 from rigel.config import FragmentScoringConfig
 from rigel.scoring import sequence_log_penalties
+from rigel.stats import library_mismatch_rate
 from rigel.splice import SpliceType
 
 BASES = "ACGT"
@@ -76,12 +77,20 @@ def test_the_prices_are_the_emission_ratios(eps):
         assert clip == pytest.approx(math.log(clipped[r, b] / aligned[r, r]), rel=1e-12)
 
 
-def test_no_mismatch_makes_one_impossible_and_no_unique_unspliced_hit_prices_nothing():
-    assert sequence_log_penalties(0.0) == (-math.inf, -math.log(4.0))
+def test_no_unique_unspliced_hit_prices_nothing():
+    assert library_mismatch_rate(0, 0) is None
     assert sequence_log_penalties(None) == (0.0, 0.0)
 
 
-@pytest.mark.parametrize("eps", [-1e-9, math.nan])
+@pytest.mark.parametrize("bases", [100, 30_000, 10**9])
+def test_no_library_shows_that_a_mismatch_is_impossible(bases):
+    """Bases that all match put the rate at about one in as many, not at 0, so the first mismatch a library shows moves
+    the price of one by a factor of two in the odds, and never from an impossible one to a possible one."""
+    none, one = (sequence_log_penalties(library_mismatch_rate(n, bases))[0] for n in (0, 1))
+    assert math.isfinite(none) and one - none == pytest.approx(math.log(2.0), abs=2.0 / bases)
+
+
+@pytest.mark.parametrize("eps", [-1e-9, 0.0, math.nan])
 def test_a_rate_no_count_gives_is_refused(eps):
     with pytest.raises(ValueError, match="no count gives"):
         sequence_log_penalties(eps)
@@ -135,9 +144,7 @@ def test_the_mismatch_rate_reads_the_unique_unspliced_hits_alone(index, tmp_path
         stats.n_unique_unspliced_mismatches == 2 * 2 + 2 * 1
     )  # each record of a place carries the place's NM
     assert stats.n_unique_unspliced_bases == (45 + 2 + 48) + (50 + 50) + 2 * 100
-    assert (
-        stats.mismatch_rate == stats.n_unique_unspliced_mismatches / stats.n_unique_unspliced_bases
-    )
+    assert stats.mismatch_rate == (6 + 1) / (395 + 2)
 
 
 def test_a_library_with_no_unique_unspliced_hit_has_no_rate(index, tmp_path):
@@ -273,38 +280,23 @@ def test_with_no_rate_the_overhang_gate_drops_a_candidate_with_a_junction_mismat
     assert list(_rna(em)) == [1] and stats.n_gated_out == 0
 
 
-def test_in_a_library_with_no_mismatch_a_multimappers_candidate_with_a_junction_mismatch_drops():
-    """At ε = 0, on a multimapper's hit as on a unique fragment: the candidate with a junction mismatch is dropped, and
-    the other hit's candidate holds the fragment."""
-    hits = [Hit((0,), start=1000, junction_mismatches=(1,)), Hit((1,), start=9000)]
-    em, stats, _ = _priced([hits], [FRAG_MULTIMAPPER], 0.0)
-    assert list(_rna(em)) == [1] and stats.n_gated_out == 0
-
-
-def test_in_a_library_with_no_mismatch_a_junction_mismatch_drops_the_candidate():
-    """At ε = 0 a mismatch is impossible: the candidate with one is no candidate, as a candidate with overhang is under
-    the overhang gate, and its partner with none stays, its term finite (0 mismatches at −inf is no NaN)."""
-    em, stats, _ = _priced(
-        [[Hit((0, 1), junction_mismatches=(1, 0))]], [FRAG_AMBIG_SAME_STRAND], 0.0
-    )
-    assert list(_rna(em)) == [1] and math.isfinite(_rna(em)[1])
-    assert stats.n_gated_out == 0
-
-
 @pytest.mark.parametrize("splice_type", [SpliceType.UNSPLICED, SpliceType.SPLICED_ANNOT])
-def test_a_fragment_whose_every_candidate_is_impossible_is_gated(splice_type):
-    """At ε = 0, one candidate and a junction mismatch on it: no pool holds the fragment, on the EM's path (unspliced)
-    and on the deterministic one (one spliced annotated candidate), exactly as the overhang gate drops one."""
+def test_a_fragment_whose_every_candidate_is_gated_is_in_no_pool(splice_type):
+    """Under the overhang gate and with no rate, one candidate and a junction mismatch on it: no pool holds the
+    fragment, on the EM's path (unspliced) and on the deterministic one (one spliced annotated candidate)."""
     em, stats, _ = _priced(
-        [[Hit((0,), splice_type=splice_type, junction_mismatches=(1,))]], [FRAG_UNAMBIG], 0.0
+        [[Hit((0,), splice_type=splice_type, junction_mismatches=(1,))]],
+        [FRAG_UNAMBIG],
+        None,
+        overhang_log_penalty=-math.inf,
     )
     assert em.n_units == 0 and stats.n_gated_out == 1
     assert stats.deterministic_unambig_units == 0
 
 
 def test_a_deterministic_fragment_with_a_priced_junction_mismatch_is_still_counted():
-    """One spliced annotated candidate: its price is common to the fragment's one reading, so at ε > 0 it is counted
-    to its transcript as any deterministic fragment is."""
+    """One spliced annotated candidate: its price is common to the fragment's one reading, so it is counted to its
+    transcript as any deterministic fragment is."""
     hit = Hit((0,), splice_type=SpliceType.SPLICED_ANNOT, junction_mismatches=(2,))
     em, stats, _ = _priced([[hit]], [FRAG_UNAMBIG], 0.002)
     assert stats.deterministic_unambig_units == 1 and stats.n_gated_out == 0
@@ -336,7 +328,7 @@ def test_the_pipeline_prices_a_hit_at_the_librarys_own_rate(index, tmp_path, mon
         index,
         PipelineConfig(scan=BamScanConfig(total_threads=1)),
     )
-    eps = sum(2 * (i % 3) for i in range(40)) / (40 * 200)
+    eps = library_mismatch_rate(sum(2 * (i % 3) for i in range(40)), 40 * 200)
     assert result.stats.mismatch_rate == pytest.approx(eps, rel=1e-12)
     mismatch, clip = sequence_log_penalties(eps)
     assert seen["mismatch_log_penalty"] == pytest.approx(mismatch, rel=1e-12)
@@ -373,7 +365,7 @@ def test_a_library_whose_nm_outruns_its_bases_runs_with_its_sequence_unpriced(
             index,
             PipelineConfig(scan=BamScanConfig(total_threads=1)),
         )
-    assert result.stats.mismatch_rate == pytest.approx(0.8, rel=1e-12)
+    assert result.stats.mismatch_rate == library_mismatch_rate(40 * 2 * 80, 40 * 200) > 0.75
     assert (seen["mismatch_log_penalty"], seen["clip_log_penalty"]) == (0.0, 0.0)
     assert any("prices no sequence" in r.getMessage() for r in caplog.records)
 

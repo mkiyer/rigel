@@ -8,7 +8,7 @@ places ``c`` can be at and ``Z_c`` the EM's capture-contracted length of ``c``. 
 
 * Every component's term is the sum over its places, never the mean: a place is the hits whose extents overlap on one
   reference, alternatives read at the most likely of them, and distinct places add, for a transcript and for gDNA
-  alike. A term at ``−∞`` adds nothing, so the hits' order cannot matter, in a library with no mismatch too.
+  alike. A term at ``−∞`` adds nothing, so the hits' order cannot matter.
 * ``w(x) = Σ_o m_o(x) · c_o``, the deposit rule's mass of the placement at each object it deposits on times the
   object's capture efficiency, is the weight whose sum over a component's placements, on the law the efficiencies are
   read on, is that component's normaliser. Every candidate at a place carries it; on a unique fragment it is common
@@ -477,10 +477,10 @@ def test_two_identical_places_give_gdna_twice_one_places_term():
 
 
 @pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
-def test_in_a_library_with_no_mismatch_the_gdna_term_is_the_same_in_every_hit_order(order):
-    """In a library with no mismatch a mismatched place's term is ``−∞`` and adds nothing to the sum, so the
-    fragment's gDNA term is its one perfect place's, whichever order the hits arrive in: two ``−∞`` terms ahead of a
-    finite one must not make the running log-sum-exp NaN."""
+def test_places_at_no_chance_leave_the_gdna_term_the_same_in_every_hit_order(order):
+    """At a price of ``−∞`` a mismatched place's term adds nothing to the sum, so the fragment's gDNA term is its one
+    perfect place's, whichever order the hits arrive in: two ``−∞`` terms ahead of a finite one must not make the
+    running log-sum-exp NaN."""
     hits = [Hit((0,), nm=2), Hit((1,), nm=3), Hit((2,), nm=0)]
     gate = -math.inf
     em = _route([[hits[i] for i in order]], mismatch_log_penalty=gate)
@@ -543,7 +543,7 @@ def test_the_intergenic_term_is_kept_wherever_its_place_survives():
 #: A genic place that fails a gate beside an intergenic one that does not, with the gate's penalty.
 GATED_GENIC_PLACE = {
     "zero capture weight": ([Hit((0,), log_weight=-math.inf), Hit(())], None),
-    "a mismatch in a library with none": ([Hit((0,), nm=1), Hit((), nm=0)], -math.inf),
+    "a mismatch at no chance": ([Hit((0,), nm=1), Hit((), nm=0)], -math.inf),
 }
 
 
@@ -694,9 +694,9 @@ def test_a_transcripts_overlapping_hits_are_one_place_read_at_the_more_likely():
     assert _rna(em) == pytest.approx(_rna(alone), abs=1e-5)
 
 
-def test_in_a_library_with_no_mismatch_a_transcript_keeps_its_surviving_alternative():
-    """A library with no mismatch takes the hit with one, and the transcript is still read at its other alternative;
-    a least-overhang rule would keep the excluded one and lose the transcript."""
+def test_a_transcript_keeps_its_surviving_alternative():
+    """A price of -inf takes the hit with a mismatch, and the transcript is still read at its other alternative; a
+    least-overhang rule would keep the excluded one and lose the transcript."""
     em = _route(
         [[Hit((0,), start=1000, nm=1), Hit((0,), start=1020, exon_bp=99)]],
         mismatch_log_penalty=-math.inf,
@@ -1541,11 +1541,11 @@ def test_each_unit_is_placed_at_its_winners_hit(most):
 def test_the_annotated_bam_marks_a_multimapper_called_intergenic_at_its_intergenic_place(
     toy_index, tmp_path, genic_first
 ):
-    """Through the whole pipeline: in a library whose unique unspliced hits show no mismatch, a multimapper whose genic
-    place has one and whose intergenic one has none is counted intergenic, never gated, and written ``ZF 0x25`` on
-    every record, with ``ZH 1`` on those of its intergenic place."""
+    """Through the whole pipeline under the overhang gate: a multimapper whose genic place runs 50 bases past every
+    transcript's start is counted intergenic, never gated, and written ``ZF 0x25`` on every record, with ``ZH 1`` on
+    those of its intergenic place."""
     from rigel.annotate import AF_GDNA_INTERGENIC
-    from rigel.config import PipelineConfig
+    from rigel.config import FragmentScoringConfig, PipelineConfig
     from rigel.pipeline import run_pipeline
 
     records = [
@@ -1553,25 +1553,26 @@ def test_the_annotated_bam_marks_a_multimapper_called_intergenic_at_its_intergen
         for i in range(60)
         for r in _template(f"u{i:03d}", (1010 + 3 * i, "100M", 1110 + 3 * i, "100M"))
     ]
-    places, nm = (GENIC, INTERGENIC), (1, 0)
-    if not genic_first:
-        places, nm = places[::-1], nm[::-1]
-    records += _template("zz_case5", *places, nm=nm)
+    places = ((950, "100M", 1100, "100M"), INTERGENIC)
+    records += _template("zz_case5", *(places if genic_first else places[::-1]))
     annotated = tmp_path / "annotated.bam"
     result = run_pipeline(
         _write_bam(tmp_path, toy_index, records),
         toy_index,
-        PipelineConfig(scan=BamScanConfig(total_threads=1), annotated_bam_path=annotated),
+        PipelineConfig(
+            scan=BamScanConfig(total_threads=1),
+            scoring=FragmentScoringConfig(overhang_alpha=0.0),
+            annotated_bam_path=annotated,
+        ),
     )
-    assert result.stats.mismatch_rate == 0.0
     assert result.stats.n_intergenic == 1 and result.stats.n_gated_out == 0
     with pysam.AlignmentFile(str(annotated), "rb", check_sq=False) as f:
         out = [r for r in f.fetch(until_eof=True) if r.query_name == "zz_case5"]
     assert len(out) == 4
     assert {r.get_tag("ZF") for r in out} == {AF_GDNA_INTERGENIC}
     assert {(r.reference_start, r.get_tag("ZH")) for r in out} == {
-        (1050, 0),
-        (1150, 0),
+        (950, 0),
+        (1100, 0),
         (8050, 1),
         (8150, 1),
     }

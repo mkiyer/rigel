@@ -54,12 +54,13 @@ def test_report_does_not_replace_another_run_config(tmp_path, run):
     assert (b / "config.yaml").read_bytes() == before
 
 
-def test_annotation_does_not_replace_another_run_summary(tmp_path, run):
+@pytest.mark.parametrize("name", ["summary.json", "Summary.JSON"])
+def test_annotation_does_not_replace_another_run_summary(tmp_path, run, name):
     a, b = tmp_path / "A", tmp_path / "B"
     assert run(b) == 0
     before = (b / "summary.json").read_bytes()
-    with pytest.raises(SystemExit):
-        run(a, "--annotated-bam", b / "summary.json")
+    with pytest.raises(SystemExit, match="a product of another run"):
+        run(a, "--annotated-bam", b / name)
     assert (b / "summary.json").read_bytes() == before
     assert not a.exists()
 

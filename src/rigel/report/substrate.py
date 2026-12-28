@@ -31,7 +31,7 @@ SUMMARY_KEYS: dict[str, tuple[str, ...]] = {
         "duplicate_reads",
         "qc_fail_reads",
     ),
-    "read_pairs": ("total", "excluded", "excluded_by_option"),
+    "read_pairs": ("total", "excluded", "excluded_duplicates", "excluded_by_option"),
     "read_pairs.withheld": ("unpaired", "unannotated_splice", "off_index", "chimeric"),
     "read_pairs.placed": ("unique", "multimapping"),
     "fragment_stats": ("total", "genic", "intergenic"),

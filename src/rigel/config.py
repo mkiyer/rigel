@@ -237,26 +237,6 @@ class BamScanConfig:
     spill_dir: Path | str | None = None
     """Scan buffer spill directory (default ``None`` = system temp dir)."""
 
-    intron_overhang_tolerance: int = 3
-    """Intron-overhang tolerance ``K`` (bp): how many bases an aligned block's end may lie
-    inside an annotated intron, as when an aligner runs a read a base or two across a splice
-    site. It acts at the edge of a gap the reads did not sequence (an implicit splice) and at
-    a fragment's outer end.
-
-    The pair rule applies it along a supporting transcript, when two mates are longer than
-    ``max_frag_length`` along the genome: the transcript's intron in an unaligned stretch
-    between them is cut whole when it lies within the stretch widened by ``K``, and the
-    transcript supports no path when one of its introns holds more than ``K`` aligned bases. The
-    resolver applies the same two tests when it enumerates a fragment's gap hypotheses:
-    a candidate's intron in an unsequenced gap is cut whole within the gap widened by ``K``,
-    and a candidate one of whose introns holds more than ``K`` aligned bases joins no
-    hypothesis. Both tests also allow a block's run into the intron from an exon within the
-    junction's microhomology, as far as the exon across reaches, at any length: those bases
-    are the exon's as well as the intron's. So ``K`` decides which pairs are one molecule,
-    the candidates' lengths and calibration's tally, and the scan-cache key includes it. It
-    never matches a junction: junctions are matched exactly.
-    """
-
     def __post_init__(self) -> None:
         _check_field_types(self)
         if self.spill_dir is not None and not isinstance(self.spill_dir, (str, os.PathLike)):
@@ -272,9 +252,6 @@ class BamScanConfig:
             raise ValueError(
                 f"BamScanConfig.buffer_size_bytes must be >= 0; got {self.buffer_size_bytes}."
             )
-        _check_integer(
-            "BamScanConfig.intron_overhang_tolerance", self.intron_overhang_tolerance, 0, _INT_MAX
-        )
         # the router's progress log divides by it
         _check_integer("BamScanConfig.log_every", self.log_every, 1)
         # it gates every fragment's length and sizes the pool histograms: at 0 every fragment would drop as too long
@@ -408,10 +385,11 @@ class CalibrationConfig:
     #:
     #: Three other readings use the same prior for an object where the background may not hold: whether an intron holds a
     #: probe, which no annotation shows (``capture_efficiency``; estimating a share for it moves none of 68 simulated
-    #: panels), whether an object beside or between the genes is at the background and whether the boundaries of the exons
-    #: are raised (``calibrate._lock_by_count``, ``calibrate._boundaries_raised``). A raised value demands less evidence of
-    #: the first and more of the last. As a rule that lowers the chance that the library was captured. Where the evidence
-    #: is balanced it can move the chance either way.
+    #: panels), whether an object beside or between the genes is at the background and whether the exons are raised
+    #: (``calibrate._lock_by_count``, ``calibrate._exons_raised``). A raised value demands less evidence of the first and
+    #: more of the last. For the exons it is the mean of the share that is raised in a library that nobody captured, so it
+    #: sets how many raised exons are capture: at 0.01 the two are as likely as each other at 4.6 % of the exons. A library
+    #: near that share is read as captured at half the value and as uncaptured at twice the value.
     intron_departure_prior: float = 0.01
 
     def __post_init__(self) -> None:
@@ -628,88 +606,20 @@ class PipelineConfig:
 
 @dataclass(frozen=True)
 class JunctionFitConstants:
-    """How the genuine-junction strand fit finds its maximum (:func:`rigel.junction_fit.fit_junction_strand`).
-
-    The fit is an exact maximum-likelihood problem: the genuine junctions' wrong-strand rate κ, and three class
-    shares (genuine, splice artifact, reversed), over the per-junction strand table. Nothing here is a model
-    choice: every field sets how the maximum is found, and at these values the fit reaches the maximum an
-    independent search finds.
+    """How the junctions' strand fit takes its means (:func:`rigel.junction_fit.fit_junction_strand`). Neither number is a
+    model choice. With 128 and 60 the scatter of none of 117 libraries' tables moves by more than a twentieth, and what their
+    strands are worth by no more than a thousandth.
     """
 
-    # --- The search over κ: a scan locates the maximum, Brent's method refines it ---
+    #: The numbers of reads that a junction may be worth, evenly spaced in the log from one read to all of the library's.
+    #: At ten million reads each is 1.5 times the last.
+    worths: int = 40
 
-    #: κ is searched on ``(floor, ½ − floor)``. Within the floor of 0 or of ½, κ × (the RNA reads) moves by less
-    #: than one read for any library under 10¹² spliced reads, so the result cannot change.
-    kappa_floor: float = 1e-12
-
-    #: The scan's points, uniform in ``u = log(κ/(½ − κ))`` across that range, so the scan is as fine near ½ as
-    #: near 0: at 129 points u steps by 0.42 (κ/(½ − κ) by ×1.5). A weakly stranded library's maximum rises out
-    #: of a flat all-artifact plateau just below ½, and a coarser scan can step over it. Each point costs one share
-    #: solve.
-    kappa_scan_points: int = 129
-
-    #: Brent's method stops once u is known to this absolute tolerance.
-    kappa_tolerance: float = 1e-12
-
-    #: One rate for every junction and the correlation of a junction's reads are found in turn until the rate moves by no
-    #: more than this, or for ``newton_steps`` turns: a thousandth of what a million reads leave unknown of a rate.
-    rate_tolerance: float = 1e-7
-
-    # --- The class shares at one κ: a concave maximisation on the 3-simplex ---
-
-    #: A share at 0 is optimal when its KKT multiplier is at most the junction count. This is the relative
-    #: rounding allowed in that comparison, for float64 sums over many junction groups.
-    kkt_slack: float = 1e-12
-
-    #: On an edge of the simplex (one share at 0), the maximum is root-found on ``t ∈ [margin, 1 − margin]``,
-    #: where the slope is finite, to this tolerance.
-    edge_margin: float = 1e-15
-
-    #: An interior maximum is found by a log-barrier ascent. The barrier's weight starts at this share of the
-    #: junction count, ...
-    barrier_start: float = 1e-2
-
-    #: ... is multiplied by this between stages, ...
-    barrier_shrink: float = 0.1
-
-    #: ... and ends at this absolute weight, where the barrier's own optimality gap (3 × the weight, for three
-    #: shares) is below the log-likelihood's rounding.
-    barrier_floor: float = 1e-11
-
-    #: Newton's method within a stage takes at most this many steps (a termination bound) ...
-    newton_steps: int = 100
-
-    #: ... and stops when a step's predicted gain falls below this share of the objective.
-    newton_tolerance: float = 1e-13
-
-    #: A Newton step goes at most this fraction of the way to the simplex's boundary, so every share stays
-    #: positive for the barrier (the fraction-to-boundary rule).
-    boundary_fraction: float = 0.99
-
-    #: A step that lowers the barrier objective is shortened by this factor ...
-    line_search_shrink: float = 0.5
-
-    #: ... until it is shorter than this, which ends the stage.
-    line_search_floor: float = 1e-16
+    #: The turns in which the rate and the share of the odd junctions are climbed at each worth. Twelve suffice for them all.
+    turns: int = 20
 
     def __post_init__(self) -> None:
-        _check_ranges(
-            self,
-            kappa_floor=0.0 < self.kappa_floor < 0.25,
-            kappa_scan_points=self.kappa_scan_points >= 3,
-            kappa_tolerance=self.kappa_tolerance > 0.0,
-            rate_tolerance=self.rate_tolerance > 0.0,
-            kkt_slack=0.0 <= self.kkt_slack < 1.0,
-            edge_margin=0.0 < self.edge_margin < 0.5,
-            barrier_floor=self.barrier_floor > 0.0,
-            barrier_start=self.barrier_start >= self.barrier_floor,
-            barrier_shrink=0.0 < self.barrier_shrink < 1.0,
-            newton_steps=self.newton_steps >= 1,
-            newton_tolerance=self.newton_tolerance > 0.0,
-            boundary_fraction=0.0 < self.boundary_fraction < 1.0,
-            line_search_shrink=0.0 < self.line_search_shrink < 1.0,
-            line_search_floor=0.0 < self.line_search_floor < 1.0,
-        )
+        _check_ranges(self, worths=self.worths >= 1, turns=self.turns >= 1)
 
 
 @dataclass(frozen=True)
@@ -789,12 +699,8 @@ class LandscapeConstants:
 
 @dataclass(frozen=True)
 class CalibrationConstants:
-    """The calibration stage's remaining fixed numbers (:mod:`rigel.calibration`): one population rule, the floors
-    below which a quantity is read as zero, and what a search or an integral is resolved to."""
-
-    #: Fewest training regions the gDNA-density landscape is fitted from; below it the population is not a
-    #: population, and the refit is skipped (``calibrate._fit_gdna_hyperprior``).
-    min_training_regions: int = 5
+    """The calibration stage's remaining fixed numbers (:mod:`rigel.calibration`): the floors below which a quantity is read
+    as zero, and what a search or an integral is resolved to."""
 
     #: A slot whose effective length exceeds this has opportunity: it can be expressed, anchor the landscape,
     #: and belong to the landscape's grid domain (``calibrate._fit_gdna_hyperprior``).
@@ -825,9 +731,9 @@ class CalibrationConstants:
     #: Gauss-Legendre nodes for the integral of a likelihood over a parameter (``numeric.integrate_likelihood``), laid over
     #: the part of its range that holds it, which half as many find (``numeric.likelihood_range``). A discretization, not a
     #: model choice: on 480 drawn libraries of 3 to 600 pairs of junctions (``capture_eff_length._weighing``) the evidence
-    #: lies within 0.07 nats of a dense sum in 95 of 100. It does within 0.12 in all whose evidence is below 14 nats. Above
-    #: that the hypothesis that explains the pairs worse is cut off where the other is, and the evidence can come out too
-    #: high, 34 nats for 22 at most, which moves no chance.
+    #: lies within 0.03 nats of that at six times as many nodes in 95 of 100. It does within 0.13 in all whose evidence is
+    #: below 14 nats. Above that the hypothesis that explains the pairs worse is cut off where the other is, and the
+    #: evidence is off by 0.9 nats at most, which moves no chance.
     integral_nodes: int = 16
 
     #: Where that part ends: this many nats below the largest value, where one part in a million is left.
@@ -882,7 +788,6 @@ class CalibrationConstants:
     def __post_init__(self) -> None:
         _check_ranges(
             self,
-            min_training_regions=self.min_training_regions >= 1,
             opportunity_floor=self.opportunity_floor >= 0.0,
             mass_floor=self.mass_floor >= 0.0,
             fraction_tolerance=0.0 <= self.fraction_tolerance < 1.0,

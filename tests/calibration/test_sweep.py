@@ -366,7 +366,7 @@ def test_deep_exon_uses_the_delivered_message_between_nodes(dna_rate):
     args = _mature_exon_chain(spliced=True, rho_g=dna_rate * scale, rho_m=scale, kappa=kappa)
     axis = np.linspace(-20.0, 20.0, 81)
     log_p = -3 * (axis - np.log(0.9 * scale)) ** 2
-    prior = DensityLandscape(log_rho=axis, logP=log_p, n_train=1, logP_free=log_p)
+    prior = DensityLandscape(log_rho=axis, logP=log_p, weight=1.0, logP_free=log_p)
     capture = SweepDiagnostics()
     obs = args[2]
     grid = np.linspace(-10.0, 10.0, 101)

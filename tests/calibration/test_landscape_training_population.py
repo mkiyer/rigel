@@ -22,10 +22,8 @@ import numpy as np
 import pytest
 
 import rigel.calibration.sweep as SW
-from _constants import replaced
-from rigel.config import CONSTANTS
 from rigel.calibration.diagnostics import SweepDiagnostics
-from rigel.calibration.landscape import _reliability
+from rigel.calibration.landscape import _reliability, fit_landscape
 from rigel.calibration.messages.silent import SilentPolicy
 from rigel.calibration.region_chain import REGION
 from rigel.calibration.region_geometry import g1_locked
@@ -139,33 +137,18 @@ def _synthetic_population():
 
 
 def _training_counts(monkeypatch, belief, parts, known=None):
+    """What the two fits are handed, that of the regions off the exons and then that of the exons, one after the other."""
     chain, _, statics, mass, eff = parts
-    seen = {}
+    fit, seen = fit_landscape, {k: [] for k in ("count", "var", "anchor", "weight")}
 
-    def spy(
-        count,
-        mass_,
-        eff_,
-        var,
-        *,
-        anchor,
-        weight,
-        domain=None,
-        prev=None,
-        every=False,
-        n_threads=1,
-    ):
-        seen["count"] = np.asarray(count, np.float64)
-        seen["weight"] = np.asarray(weight, np.float64)
-        seen["var"] = np.asarray(var, np.float64)
-        seen["anchor"] = np.asarray(anchor, bool)
-        seen["domain_mass"] = None if domain is None else np.asarray(domain[0], np.float64)
-        return None
+    def spy(count, mass_, eff_, var, **given):
+        for name, x in dict(given, count=count, var=var).items():
+            if name in seen:
+                seen[name].append(np.asarray(x, bool if name == "anchor" else np.float64))
+        seen["domain_mass"] = np.asarray(given["domain"][0], np.float64)
+        return fit(count, mass_, eff_, var, **given)
 
     monkeypatch.setattr(CAL, "fit_landscape", spy)
-    monkeypatch.setattr(
-        CAL, "CONSTANTS", replaced(CONSTANTS, "calibration.min_training_regions", 1)
-    )
     CAL._fit_gdna_hyperprior(
         chain,
         belief,
@@ -174,7 +157,7 @@ def _training_counts(monkeypatch, belief, parts, known=None):
         eff,
         known=np.asarray(belief.has_composition if known is None else known, np.float64),
     )
-    return seen
+    return {k: np.concatenate(x) if isinstance(x, list) else x for k, x in seen.items()}
 
 
 def test_a_flat_likelihood_slot_is_not_in_the_training_population(monkeypatch):
@@ -209,7 +192,7 @@ def test_a_slot_counts_as_far_as_its_gdna_is_known(monkeypatch):
     known = np.array([0.0, 0.0, 0.2, 0.0, 1.0, 0.0, 1.0])
     seen = _training_counts(monkeypatch, belief, parts, known)
     assert seen["count"].shape == (4,)
-    assert seen["weight"].tolist() == [1.0, 0.2, 1.0, 1.0] and seen["anchor"].tolist()[0]
+    assert seen["weight"].tolist() == [1.0, 1.0, 1.0, 0.2] and seen["anchor"].tolist()[0]
     known[2] = 0.0
     seen = _training_counts(monkeypatch, belief, parts, known)
     assert seen["weight"].tolist() == [1.0, 1.0, 1.0]
@@ -278,8 +261,8 @@ def test_an_exon_of_gdna_trains_though_weak_strands_leave_a_chance_that_it_holds
     belief.f_g[2] = read.gdna_frac[0]
     belief.var_gdna[2], belief.error_gdna[2] = read.gdna_frac_var[0], read.gdna_frac_error[0]
     trained = _training_counts(monkeypatch, belief, parts)
-    assert trained["count"].tolist() == [0.0, 100.0 * read.gdna_frac[0], 80.0, 54.0]
-    assert trained["var"][1] == read.gdna_frac_var[0]
+    assert trained["count"].tolist() == [0.0, 80.0, 54.0, 100.0 * read.gdna_frac[0]]
+    assert trained["var"][3] == read.gdna_frac_var[0]
 
 
 @pytest.mark.parametrize("kappa,n", [(0.505, 3_000), (0.52, 300), (0.55, 100), (0.6, 30)])
@@ -300,30 +283,6 @@ def test_strands_with_little_information_hardly_train_the_landscape_whichever_wa
     count, never = read.gdna_frac * n, np.zeros(2, bool)
     assert _reliability(count, read.gdna_frac_var, never)[0] < 0.125
     assert _reliability(count, np.square(read.gdna_frac_error), never)[0] > 0.15
-
-
-def test_the_substrate_guard_measures_the_domain_not_the_cut(monkeypatch):
-    """With the cut leaving only the anchor, the prior still fits as long as the domain has enough substrate; otherwise
-    a gDNA-free toy would lose its refit and invent gDNA in its place."""
-    parts = _synthetic_population()
-    _, belief, *_ = parts
-    # the domain (4) passes, the cut population (1) would not
-    monkeypatch.setattr(
-        CAL, "CONSTANTS", replaced(CONSTANTS, "calibration.min_training_regions", 4)
-    )
-    none = SimpleNamespace(
-        f_g=belief.f_g,
-        var_gdna=belief.var_gdna,
-        error_gdna=belief.error_gdna,
-        has_composition=np.zeros(7, bool),
-    )
-    chain, _, statics, mass, eff = parts
-    calls = []
-    monkeypatch.setattr(CAL, "fit_landscape", lambda *a, **k: calls.append(1))
-    CAL._fit_gdna_hyperprior(
-        chain, none, statics, mass, eff, known=none.has_composition.astype(np.float64)
-    )
-    assert calls, "the refit was refused although the domain has enough substrate"
 
 
 def test_the_anchor_trains_whatever_the_value_of_the_predicate(monkeypatch):
@@ -354,7 +313,7 @@ def _prev_at_floor(grid_log10):
 
     p = np.exp(-0.5 * ((grid_log10 - grid_log10[0]) / 0.1) ** 2) + 1e-12
     lp = np.log(p / p.sum())
-    return DensityLandscape(log_rho=grid_log10 * np.log(10.0), logP=lp, n_train=1, logP_free=lp)
+    return DensityLandscape(log_rho=grid_log10 * np.log(10.0), logP=lp, weight=1.0, logP_free=lp)
 
 
 def test_the_estep_moves_a_location_free_kernel_and_a_counted_one_only_where_every_one_is_placed():
@@ -446,51 +405,6 @@ def test_the_refit_loop_hands_each_fit_the_previous_landscape(sweep_inputs, monk
         assert not np.array_equal(before.exons, before.logP)
 
 
-def test_a_failed_later_refit_keeps_the_landscape_the_final_solve_ran_under(
-    sweep_inputs, monkeypatch
-):
-    """When a later refit fits no landscape, the final belief was still solved under the previous one, so the result
-    carries that landscape: the capture reader runs and the result publishes its bulk. Overwriting it with the
-    failed fit's ``None`` would skip the reader and publish every efficiency 1 and no bulk for a belief solved under a
-    landscape, silently losing the capture correction.
-    """
-    from rigel.calibration.diagnostics import CalibrationDiagnostics
-    from rigel.config import CalibrationConfig
-
-    fits, reads = [], []
-    orig_fit, orig_read = CAL._fit_gdna_hyperprior, CAL.fit_capture_reading
-
-    def first_fit_then_none(*a, **k):
-        out = orig_fit(*a, **k) if not fits else None
-        fits.append(out)
-        return out
-
-    def read_spy(*a, **k):
-        reading = orig_read(*a, **k)
-        reads.append(reading)
-        return reading
-
-    monkeypatch.setattr(CAL, "_fit_gdna_hyperprior", first_fit_then_none)
-    monkeypatch.setattr(CAL, "fit_capture_reading", read_spy)
-    diagnostics = CalibrationDiagnostics()
-    res = CAL.calibrate(
-        payload=sweep_inputs["payload"],
-        config=CalibrationConfig(calib_refit_iters=3),
-        diagnostics=diagnostics,
-        **sweep_inputs["calibrate_kw"],
-    )
-    assert len(fits) == 2 and fits[0] is not None and fits[1] is None, (
-        "the second refit failed and the loop stopped"
-    )
-    assert diagnostics.landscape is fits[0], (
-        "the final solve kept the previous refit's landscape instead of overwriting with None"
-    )
-    assert len(reads) == 1 and diagnostics.capture_reading is reads[0], (
-        "the capture reader ran because the final solve's landscape survived"
-    )
-    assert res.gdna_bulk_density is not None
-
-
 def test_the_capture_reader_weighs_a_count_by_the_error_and_not_the_variance(
     sweep_inputs, monkeypatch
 ):
@@ -508,6 +422,7 @@ def test_the_capture_reader_weighs_a_count_by_the_error_and_not_the_variance(
         return orig_read(*a, **k)
 
     monkeypatch.setattr(CAL, "fit_capture_reading", read_spy)
+    monkeypatch.setattr(CAL, "_exons_raised", lambda *_: 1.0)
     diagnostics = CalibrationDiagnostics()
     CAL.calibrate(
         payload=sweep_inputs["payload"],
@@ -559,6 +474,7 @@ def test_the_result_publishes_the_capture_reading_decoupled_from_intergenic_bulk
         return out
 
     monkeypatch.setattr(CAL, "fit_capture_reading", read_spy)
+    monkeypatch.setattr(CAL, "_exons_raised", lambda *_: 1.0)
     diagnostics = CalibrationDiagnostics()
     res = CAL.calibrate(
         payload=sweep_inputs["payload"],
@@ -634,7 +550,7 @@ def test_calibrate_decouples_intergenic_absence_from_capture_and_logs_the_flat_r
         return out
 
     monkeypatch.setattr(CAL, "fit_capture_reading", spy_read)
-    monkeypatch.setattr(CAL, "_boundaries_raised", lambda *_: 1.0)
+    monkeypatch.setattr(CAL, "_exons_raised", lambda *_: 1.0)
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="rigel.calibration.calibrate"):
         res_no_ig = CAL.calibrate(

@@ -55,7 +55,7 @@ def _response(chance: float) -> dict:
     """The summary's block on whether the library was captured and how its RNA was."""
     return dict(
         chance=chance,
-        boundaries_raised=1.0,
+        exons_raised=1.0,
         readings_trusted=1.0,
         junction_evidence=0.0,
         alike=1.0,
@@ -100,6 +100,7 @@ def _write_substrate(d: Path) -> Path:
         "read_pairs": {
             "total": 750,
             "excluded": 30,
+            "excluded_duplicates": 20,
             "withheld": {"unpaired": 5, "unannotated_splice": 10, "off_index": 0, "chimeric": 5},
             "excluded_by_option": 0,
             "placed": {"unique": 620, "multimapping": 80},

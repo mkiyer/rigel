@@ -11,7 +11,7 @@ the ``N E N E … N`` chain (:mod:`.sweep`)::
       -> strand balance                           κ, and how far one place's strands may lie from it
       -> the locks' departure by the strands      what each locked object's two strands can share: its gDNA
       -> the intergenic background's gDNA law     every intron's count is read against it (the intron abundance model)
-      -> the chance that the boundaries of its exons are raised, as capture raises them
+      -> the chance that the exons are raised, as capture raises them
       -> the locks' departure by their counts     as far as neither the strands nor capture answer for the excess
       -> the introns' departure prior ε           the library's own, read from its single-strand introns' strands
       -> pass 0: solve_chain with no fitted prior, one forward and one backward pass
@@ -34,7 +34,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 import numpy as np
-from scipy.special import expit
+from scipy.special import expit, logsumexp, xlogy
 
 from .capture_efficiency import CaptureReading, fit_capture_reading
 from .diagnostics import CalibrationDiagnostics, SweepDiagnostics, check_diagnostic_size
@@ -44,7 +44,7 @@ from .gdna_density import (
     above_background,
     background_chance,
     background_law,
-    excess_share_gain,
+    log_negbinom,
 )
 from .intron_departure import DepartureFit, fit_departure_prior
 from .landscape import DensityLandscape, fit_landscape
@@ -57,6 +57,7 @@ from .lock_departure import (
 )
 from .messages.silent import SilentPolicy
 from .messages.transfer import TransferPolicy
+from .numeric import integrate_likelihood, likelihood_range
 from .region_chain import (
     BOUNDARY,
     REGION,
@@ -110,158 +111,111 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _exons_against(
-    beyond: RegionType, chain: RegionChain, statics: RegionStatics, eff: np.ndarray
-) -> np.ndarray:
-    """The slots of the boundaries, with room for a fragment, between an exon and a region of the type ``beyond``."""
+def _gene_edges(chain: RegionChain, statics: RegionStatics, eff: np.ndarray) -> np.ndarray:
+    """The slots of the boundaries, with room for a fragment, between an exon and an intergenic region."""
     region_type = np.asarray(statics.region_type)
     flanks = np.stack([np.asarray(chain.left, np.int64), np.asarray(chain.right, np.int64)])
     at = np.flatnonzero((np.asarray(chain.kind) == BOUNDARY) & (flanks >= 0).all(axis=0))
     at = at[eff[at] > CONSTANTS.calibration.opportunity_floor]
     kinds = np.sort(region_type[flanks[:, at]], axis=0)
-    pair = np.sort([int(RegionType.EXON), int(beyond)])
+    pair = np.sort([int(RegionType.EXON), int(RegionType.INTERGENIC)])
     return at[(kinds == pair[:, None]).all(axis=0)]
 
 
-def _raised_by_strands(
-    statics: RegionStatics,
-    geometry: RegionGeometry,
-    background: BackgroundLaw,
-    lock: LockFit,
-    strand: StrandBalance,
-) -> np.ndarray:
-    """``bool[n_slots]``: whether a slot holds more gDNA than the background, as its strands show it. gDNA lies on both, and
-    RNA of one strand reaches the other by the strand error alone. So on that other column half of the background is
-    expected and the wrong part of the RNA, ``(1 − κ*)/κ*`` of what lies on the RNA's own, uncertain by as much as one
-    place's rate may differ (:attr:`.StrandBalance.spread`).
-
-    Where the annotation holds no RNA it may be of either strand, and the fuller column is taken for its own. Such a slot
-    is locked to gDNA as far as its strands leave it so (:func:`_lock`), and for that part all of its fragments count."""
-    plus, minus = np.asarray(geometry.unspliced_count, np.float64).T
-    pos, neg = (np.asarray(x, dtype=bool) for x in (statics.free_pos, statics.free_neg))
-    kappa = strand.channel_kappa
-    right = max(kappa, 1.0 - kappa)
-    own = np.where(pos ^ neg, np.where(pos == (kappa > 0.5), plus, minus), np.maximum(plus, minus))
-    _, eff = region_gdna_geometry(geometry)
-    rna = own / right
-    beyond_rna = above_background(
-        plus + minus - own, 0.5 * eff, background, (1.0 - right) * rna, strand.spread * rna
-    )
-    locked = above_background((plus + minus) * lock.kept, eff, background) & ~(pos | neg)
-    return beyond_rna | locked
-
-
-def _boundaries_raised(
+def _exons_raised(
     chain: RegionChain,
-    statics: RegionStatics,
     geometry: RegionGeometry,
+    region_type: np.ndarray,
     background: BackgroundLaw,
-    unspliced: np.ndarray,
-    lock: LockFit,
-    strand: StrandBalance,
+    certified: np.ndarray,
+    expected: np.ndarray,
 ) -> float:
-    """The chance that the boundaries of a library's exons are raised: that they hold more gDNA than the background more
-    often than intergenic regions do.
+    """The chance that the library's exons hold captured gDNA.
 
-    Two kinds of boundary are tested, each for itself, and capture raises both. The one kind is the genes' outer edges,
-    where an exon meets intergenic space. The other is an exon's boundaries with introns. RNA crosses either kind too, the
-    first where transcripts run past their annotated ends, as all do where the annotation holds coding sequences alone, and
-    the second where RNA keeps its introns, as much of total RNA does.
+    A probe pulls down whole fragments. So the gDNA that a probe on an exon catches reaches out of the exon on both of its
+    sides, by as much as a fragment is long, and a fragment that lies wholly in the intron beside it cannot have touched
+    the probe. An exon between two introns is raised if more fragments cross both of its ends than the introns beyond them
+    and the background foretell. Whatever else may raise an exon fails there. RNA that keeps its introns, and gDNA that the
+    sample holds in more copies, fill the introns as they cross the ends, so an exon counts as far as both of its introns
+    hold the background alone. That matters most where the RNA was amplified before it was cut: one molecule then leaves
+    many fragments. A transcript that starts, ends or splices where the annotation has none raises one end. Nothing is asked of a gene's outer exons, for transcripts start and end there
+    at many places and panels avoid them, nor of exons on whose ends the transcripts do not agree.
 
-    gDNA lies on both strands and RNA on one. So as far as a fragment's strand keeps its information, a boundary is read
-    on the column that RNA reaches by the strand error alone (:func:`_raised_by_strands`). For the rest it is read by
-    its whole count, and RNA has to be kept out otherwise: only the two kinds together show capture, for in a library
-    that was not captured RNA raises one or the other; and the boundaries with introns are read at the exons
-    ``unspliced`` marks alone, which hold a fragment and have a junction, and at which no spliced fragment shows RNA,
-    since beside splices some of the RNA is always unspliced. An intron too short to hold a fragment is none for this
-    purpose: some annotations write a frameshift so.
+    The exons that are read hold a fragment, splices are ``expected`` of it, and none certifies RNA there (``certified``),
+    for beside splices some reads run on into the intron. An exon without an intron on either side could not show its RNA.
+    It counts as one that is not raised, so a few genes with introns do not stand for a genome without.
 
-    The chance is the product of the two kinds', and of how far the genes with an intron stand for all: each for one gene
-    without, so for all of them where they are at least as many. A bacterium has some twenty genes in pieces, and one of
-    them, expressed, would otherwise decide for thousands. Where no gene has an intron nothing can show capture, and the
-    chance is 0. Where nothing lies between the genes to compare with, either kind is as likely raised as not.
+    No exon is decided on. Each weighs by how much likelier its two ends are if it is raised than if it is not. If it is,
+    their densities are exponential about the library's captured level. If not, each holds what is foretold or less, or it
+    departs for a reason of its own, at the departure prior that the background was fitted with (the run's
+    ``calibration.intron_departure_prior``). So a library with a fragment or two on each of many exons is recognised by
+    all of them together. Where it was captured, any share of its exons may be raised, one as likely as another. Where it
+    was not, some are for reasons of their own, and how many is not known either: that prior is the mean of their share.
+    The chance is that of the first against the second, as likely as each other beforehand, over every share and level.
+    Before any exon is read as many count as not raised as one is expected to depart among. So a library that shows nothing
+    is taken for uncaptured, and a few exons alone do not show capture. Where none can be read it is 0."""
+    count, gdna = region_gdna_geometry(geometry)
+    rna = np.asarray(geometry.eff_rna, np.float64)
+    room = np.minimum(gdna, rna) > CONSTANTS.calibration.opportunity_floor
+    left, right = np.asarray(chain.left), np.asarray(chain.right)
+    exon = (np.asarray(chain.kind) == REGION) & (region_type == RegionType.EXON) & (count > 0.0)
+    exon = np.flatnonzero(exon & ~np.asarray(certified) & (left >= 0) & (right >= 0))
+    end = np.stack([left[exon], right[exon]])
+    beyond = np.stack([left[end[0]], right[end[1]]])
+    single = np.count_nonzero((region_type[beyond] == RegionType.INTERGENIC).all(axis=0))
+    read = (region_type[beyond] == RegionType.INTRON) & room[beyond] & room[end]
+    read = read.all(axis=0) & (expected[exon] > 0.0)
+    if not read.any():
+        return 0.0
+    end, beyond = end[:, read], beyond[:, read]
 
-    Some raised boundaries are certain on a whole genome, so the test is of how often they are raised, never of how many
-    are. A boundary can leave the background for the reasons an intergenic region does, whose own share the library
-    measures, or for one of its own, at the departure prior the background was fitted with: the run's
-    ``calibration.intron_departure_prior``, so a run that raises it needs more raised boundaries to read capture. A
-    kind's log odds are how much better its raised share fits on its own than as the sum of those two
-    (:func:`.gdna_density.excess_share_gain`), less Schwarz's price of its one extra parameter, ``1/2 · log n`` nats over
-    the objects compared."""
-    count, eff = region_gdna_geometry(geometry)
-    region_type = np.asarray(statics.region_type)
-    room = eff > CONSTANTS.calibration.opportunity_floor
-    region = np.asarray(chain.kind) == REGION
-    intergenic = region & (region_type == RegionType.INTERGENIC)
-    intron = region & (region_type == RegionType.INTRON) & room
-    gaps = np.flatnonzero(intergenic & room)
-    edges = _exons_against(RegionType.INTERGENIC, chain, statics, eff)
-    inside = _exons_against(RegionType.INTRON, chain, statics, eff)
-    left, right = np.asarray(chain.left)[inside], np.asarray(chain.right)[inside]
-    without_splice = inside[(unspliced[left] & intron[right]) | (unspliced[right] & intron[left])]
-    inside = inside[intron[left] | intron[right]]
-    # a gene is a stretch of the chain between intergenic regions
-    gene = np.cumsum(intergenic | (np.asarray(chain.left) < 0))
-    genes = np.unique(gene[region & (region_type == RegionType.EXON)])
-    split = int(np.isin(genes, gene[intron]).sum())
-    stand = min(1.0, split / (genes.size - split)) if split < genes.size else float(split > 0)
+    # what an end holds if the exon is not raised, by the lengths of whichever origin's fragments lie beyond it
+    ratio = np.maximum(gdna[end] / gdna[beyond], rna[end] / rna[beyond])
+    held = count[beyond] + CONSTANTS.calibration.background_rate_shape
+    n, rate = count[end], np.exp(background.log_rate)
+    own, departs = rate * gdna[end], background.departure
+    foretold = np.maximum(own, held * ratio)
+    size = foretold**2 / (own**2 / background.size + held * ratio**2)
+    # no wider than what a raised end holds, whose size is 1, where it holds less than foretold: that is no evidence
+    size = np.where(n < foretold, np.maximum(size, 1.0), size)
+    ordinary = np.log1p(-departs) + log_negbinom(n, np.minimum(n, foretold), size)
+    alone = np.logaddexp(ordinary, np.log(departs) - np.log1p(n)).sum(axis=0)
 
-    if not background.informative or not np.isfinite(background.log_rate):
-        # nothing lies between genes to compare the boundaries with, so either kind is as likely raised as not
-        return 0.5 * 0.5 * stand
+    # a probe on the exon leaves both introns as they are, and a molecule that fills one crosses the ends with many
+    # fragments at once: an exon counts as far as its introns hold the background and no more
+    beside = background_chance(count[beyond], gdna[beyond], background).prod(axis=0)
 
-    def chance(by: str, raised: np.ndarray, *kinds) -> float:
-        """The chance that both kinds are raised, as every object in ``raised`` is."""
-        both = 1.0
-        for name, at, others in kinds:
-            high, elsewhere = int(raised[at].sum()), int(raised[others].sum())
-            gain = excess_share_gain(high, at.size, elsewhere, others.size, background.departure)
-            price = 0.5 * np.log(max(at.size + gaps.size, 1))
-            both *= float(expit(gain - price))
-            logger.info(
-                "calibration: by %s %d of %d %s and %d of %d intergenic regions hold more gDNA than the background "
-                "explains; the excess is worth %.1f nats against a price of %.1f",
-                by,
-                high,
-                at.size,
-                name,
-                elsewhere,
-                others.size,
-                gain,
-                price,
-            )
-        return both
+    # exons that count as not raised: those without an intron, and beforehand as many as one departs among
+    unraised = single + 1.0 / departs
 
-    kept = strand.information
-    raised = (1.0 - kept) * chance(
-        "their counts",
-        above_background(count, eff, background),
-        ("gene edges", edges, gaps),
-        # their exons hold a fragment, and so do the regions they are compared with: where a library has next to no gDNA
-        # a single fragment of RNA raises an object
-        (
-            "boundaries with an intron at exons that show no splice",
-            without_splice,
-            gaps[count[gaps] > 0.0],
-        ),
-    )
-    if kept > 0.0:
-        one_strand = np.asarray(statics.free_pos) != np.asarray(statics.free_neg)
-        raised += kept * chance(
-            "their strands",
-            _raised_by_strands(statics, geometry, background, lock, strand),
-            ("gene edges", edges, gaps),
-            # where RNA of both strands may lie the strands are uninformative
-            ("boundaries with an intron", inside[one_strand[inside]], gaps),
+    captured, uncaptured, shares = [], [], []
+    # the captured level, by octaves from the background's to the densest end's
+    lowest = max(rate, CONSTANTS.calibration.background_rate_shape / gdna[end].sum())
+    octaves = np.arange(np.log2(max((n / gdna[end]).max() / lowest, 1.0)) + 1.0)
+    for level in lowest * 2.0**octaves:
+        mean = level * gdna[end]
+        raised = (xlogy(n, mean) - (n + 1.0) * np.log1p(mean)).sum(axis=0)
+        gain = beside * np.expm1(np.minimum(raised - alone, np.log(np.finfo(np.float64).max)))
+
+        def log_likelihood(share, gain=gain):
+            return np.log1p(share[:, None] * gain).sum(axis=1) + unraised * np.log1p(-share)
+
+        total, at, part = integrate_likelihood(log_likelihood, *likelihood_range(log_likelihood))
+        captured.append(total)
+        uncaptured.append(
+            total + np.log(part @ ((1.0 / departs - 1.0) * (1.0 - at) ** (1.0 / departs - 2.0)))
         )
-    raised *= stand
+        shares.append(part @ at)
+    chance = float(expit(logsumexp(captured) - logsumexp(uncaptured)))
     logger.info(
-        "calibration: %d of %d genes have an intron. The chance that the boundaries of the exons are raised is %.4g",
-        split,
-        genes.size,
-        raised,
+        "calibration: %d exons between two introns and %d exons without an intron hold a fragment and show no splice. "
+        "About %.3g of them hold more at both ends than lies beyond. The chance that this is captured gDNA is %.4g",
+        n.shape[1],
+        single,
+        shares[int(np.argmax(captured))],
+        chance,
     )
-    return raised
+    return chance
 
 
 def _fit_gdna_hyperprior(
@@ -278,12 +232,12 @@ def _fit_gdna_hyperprior(
 ):
     """Select the training substrate from the chain and fit the :class:`DensityLandscape` on the deconvolved gDNA.
 
-    The landscape is ψ's gDNA arm in the next refit's solve; no message reads it. Returns ``None`` if there is too little
-    substrate to fit. The estimator in :mod:`.landscape` is component-agnostic, so the
-    selection is this function's whole job, decided on three separate axes:
+    The landscape is ψ's gDNA arm in the next refit's solve; no message reads it. Returns ``None`` only where no slot has
+    room for a fragment. The estimator in :mod:`.landscape` is component-agnostic, so the selection is this function's
+    whole job, decided on three separate axes:
 
-    * identifiability: a live intronic or intergenic region with no unspliced mass is included as a zero-count
-      anchor. "No gDNA here" is the strongest depletion evidence there is, and it grounds the depleted mode.
+    * identifiability: a region that sequenced no unspliced mass holds no gDNA, whatever its composition, and trains as a
+      zero-count anchor. "No gDNA here" is the strongest depletion evidence there is, and it grounds the depleted mode.
     * location: a slot whose posterior's middle half is wider than ``CONSTANTS.landscape.located_var`` in ``log f_g``
       (one fragment's ``Var(log c) = 1/c``) has no location and is excluded. How much one that has a location counts is
       a continuous weight, by the width of its central 95 % (``landscape._reliability``). The two differ where a slot
@@ -293,48 +247,36 @@ def _fit_gdna_hyperprior(
 
     The exons have a law of their own, since probes are laid on exons: how much gDNA one holds in a captured library is
     another matter than how much an intron does. It starts from the law of everything else and leaves it only where the
-    exons' own gDNA cannot lie there (:func:`.landscape._render`). So does an exon that sequenced no fragment: it holds
-    no gDNA, whatever its composition. A law fitted to the empty exons alone would let no exon hold gDNA, so without one
-    whose gDNA is known there is none.
+    exons' own gDNA cannot lie there (:func:`.landscape._render`).
 
     ``known`` is how far each slot's gDNA is known otherwise than by the law, in ``[0, 1]`` (:meth:`_SweepInputs.known`):
     a slot trains if it is above 0, and counts as far as it goes.
 
     ``captured`` is how far the exons may hold gDNA that capture put there (:attr:`_SweepInputs.capture_weight`). For the
     rest they are read by the law of what holds gDNA alone or shows how much it holds: the regions off the exons and the
-    genes' outer edges, which in a compact genome are most of it. The exons' law is the mixture of the two at that
-    weight."""
-    isr = np.asarray(chain.kind) == REGION
-    slot_type = statics.region_type
+    genes' outer edges, which in a compact genome are most of it. Each exon with room for a fragment counts for that law as
+    far as nobody captured the library, whatever is known of it, and for the exons' own only as far as its gDNA is known
+    too. So a few exons that show little do not make a law for all."""
+    region = np.asarray(chain.kind) == REGION
+    exon = region & (statics.region_type == RegionType.EXON)
     constants = CONSTANTS.calibration
     has_room = eff_global > constants.opportunity_floor
     empty = mass_global <= constants.mass_floor
-    exon = isr & (slot_type == RegionType.EXON)
-    sel = isr & has_room & ~empty
-    # the zero-count structural anchor: an intergenic or intronic region that sequenced no unspliced mass
-    anchor = isr & has_room & empty & ~exon
+    located = np.asarray(belief.error_gdna, np.float64) ** 2 <= CONSTANTS.landscape.located_var
     # The grid must span every slot the prior is read at, regions and boundaries alike (`fit_landscape`'s
     # ``domain``), so the training cut changes which kernels are summed and never the axis. Otherwise a gDNA-free
     # library whose exons are all uninformative would train on its anchors alone and collapse the grid to the floor.
     in_domain = np.flatnonzero(has_room)
-    # The guard counts the population the annotation admits, not the one left after the composition cut: guarding
-    # the cut population would refuse the refit on a gDNA-free library whose only survivors are a few anchors,
-    # leaving its ambiguous regions at their prior-free share. `fit_landscape` still refuses fewer than two.
-    if int((sel | anchor).sum()) < constants.min_training_regions:
+    if not in_domain.size:
         return None
+    domain = (mass_global.take(in_domain), eff_global.take(in_domain))
     # A slot whose only evidence is a bound, or which has none, does not train the prior
     # (`RegionBelief.has_composition`, which the sweep publishes): its value is where the prior put it, so training on
     # it would re-seed the landscape's tail at the density its own total implies. The anchor trains regardless: it is a
     # structural statement, not a solve.
-    sel &= known > 0.0
-    located = (
-        np.asarray(belief.error_gdna, dtype=np.float64) ** 2 <= CONSTANTS.landscape.located_var
-    )
-    sel &= located
-    sel |= anchor
-    domain = (mass_global.take(in_domain), eff_global.take(in_domain))
+    trains = has_room & (empty | ((known > 0.0) & located))
 
-    def fit(chosen, anchors, before, **how):
+    def fit(chosen, before, every=False):
         at = np.flatnonzero(chosen)
         mass = mass_global.take(at)
         return fit_landscape(
@@ -342,34 +284,30 @@ def _fit_gdna_hyperprior(
             mass,
             eff_global.take(at),
             np.asarray(belief.var_gdna, dtype=np.float64).take(at),
-            anchor=anchors.take(at),
+            anchor=empty.take(at),
             weight=np.where(empty, 1.0, known).take(at),
             prev=before,
             domain=domain,
+            every=every,
             n_threads=n_threads,
-            **how,
         )
 
     # the previous refit's landscape: the E-step on the location-free kernels (`landscape._render`)
-    rest, beside = fit(sel & ~exon, anchor, prev), None
+    off = region & ~exon
+    law = beside = fit(trains & off, prev)
     if captured < 1.0:
-        edge = np.zeros(sel.size, bool)
-        edge[_exons_against(RegionType.INTERGENIC, chain, statics, eff_global)] = True
-        beside = fit((sel & ~exon) | (edge & (empty | located)), anchor | (edge & empty), prev)
-    beside = rest if beside is None else beside
-    rest = beside if rest is None else rest
-    if rest is None:
-        return fit(sel, anchor, prev)
+        off[_gene_edges(chain, statics, eff_global)] = True
+        beside = fit(trains & off, prev)
     exons = beside.logP
-    if captured > 0.0 and (sel & exon).any():
-        empty_exon = exon & has_room & empty
-        start = rest if prev is None or prev.exons is None else replace(prev, logP=prev.exons)
-        own = fit((sel & exon) | empty_exon, empty_exon, start, every=True)
-        if own is not None:
-            # every law is fitted on the grid of one domain
-            with np.errstate(divide="ignore"):
-                exons = np.logaddexp(np.log(captured) + own.logP, np.log1p(-captured) + exons)
-    return replace(rest, exons=exons)
+    if captured > 0.0:
+        start = law if prev is None else replace(prev, logP=prev.exons)
+        own = fit(trains & exon, start, every=True)
+        theirs, common = captured * own.weight, (1.0 - captured) * np.count_nonzero(exon & has_room)
+        # every law is fitted on the grid of one domain
+        with np.errstate(divide="ignore"):
+            exons = np.logaddexp(np.log(theirs) + own.logP, np.log(common) + exons)
+            exons -= np.log(theirs + common)
+    return replace(law, exons=exons)
 
 
 def lattice_points(window: float, step: float) -> int:
@@ -415,19 +353,18 @@ class _SweepInputs:
     rna_certified: np.ndarray
     exonic: np.ndarray
 
-    #: The chance that the boundaries of the exons are raised, so that capture may have put gDNA there
-    #: (:func:`_boundaries_raised`).
-    boundaries_raised: float = 1.0
+    #: The chance that the exons are raised, so that capture may have put gDNA there (:func:`_exons_raised`).
+    exons_raised: float = 1.0
 
     @property
     def capture_weight(self) -> float:
         """How far gDNA that capture put on the exons is allowed for in the solve. The strands measure an exon's gDNA as far
         as they keep their information (:attr:`.StrandBalance.information`). For the rest it is allowed for at the chance
-        that the boundaries of the exons are raised. It weighs the exons' own gDNA law, the no-RNA hypothesis at an exon
+        that the exons are raised. It weighs the exons' own gDNA law, the no-RNA hypothesis at an exon
         from which no splice is expected, how far a missing splice counts against RNA, and how far RNA that follows gDNA's
         readings of its own capture shows that they are one (``capture_eff_length.fit_capture_response``)."""
         kept = self.strand.information
-        return kept + (1.0 - kept) * self.boundaries_raised
+        return kept + (1.0 - kept) * self.exons_raised
 
     @property
     def one_strand(self) -> np.ndarray:
@@ -509,10 +446,10 @@ def _sweep_inputs(
         blocks,
     )
     rna_certified = certified(chain, statics, geometry, region_arrays.signature, blocks)
-    unspliced = (np.asarray(statics.region_type) == RegionType.EXON) & ~rna_certified
-    unspliced &= splices[:, 1] > 0.0
     unique = at_one_place(geometry, chain, substrate)
-    raised = _boundaries_raised(chain, statics, unique, background, unspliced, lock, strand)
+    raised = _exons_raised(
+        chain, unique, np.asarray(statics.region_type), background, rna_certified, splices[:, 1]
+    )
     logger.info(
         "calibration: a fragment's strand keeps %.4g of its information: RNA lies on the sense strand at %.4f, and one "
         "place's rate %.4f from it",
@@ -545,7 +482,7 @@ def _sweep_inputs(
         splices=splices,
         rna_certified=rna_certified,
         exonic=(blocks[0] >= 0) | (blocks[1] >= 0),
-        boundaries_raised=raised,
+        exons_raised=raised,
     )
 
 
@@ -568,11 +505,11 @@ def _lock_by_count(
     lock: LockFit,
     background: BackgroundLaw,
     strand: StrandBalance,
-    boundaries_raised: float,
+    exons_raised: float,
 ) -> LockFit:
     """``lock``, the locks' departure by the strands, with what the counts show beside it, on the slot axis: what the
     strands leave of a locked slot's count as gDNA is gDNA as far as the background explains it, or at the chance that an
-    excess is (`lock_departure.excess_is_gdna`, `lock_departure.fit_lock_by_count`), which is ``boundaries_raised`` where the
+    excess is (`lock_departure.excess_is_gdna`, `lock_departure.fit_lock_by_count`), which is ``exons_raised`` where the
     strands are uninformative. The strands' reading alone where the library has no background to read."""
     locked = _locked_slots(statics)
     locked &= np.asarray(geometry.eff_gdna, np.float64) > CONSTANTS.calibration.opportunity_floor
@@ -587,7 +524,7 @@ def _lock_by_count(
         strand.spread,
         np.exp(background.log_rate) * room,
         1.0 - background_chance(count, room, background),
-        boundaries_raised,
+        exons_raised,
         strand.information,
     )
     fit = fit_lock_by_count(lock.share[locked] * count, room, background, chance)
@@ -912,7 +849,7 @@ def _solve(s: _SweepInputs, diagnostics: SweepDiagnostics | None):
     trains = s.trains
     for it in range(int(s.config.calib_refit_iters)):
         belief = _sweep(s, belief, landscape, None, shared, requested=trains)
-        fitted = _fit_gdna_hyperprior(
+        landscape = _fit_gdna_hyperprior(
             s.chain,
             belief,
             s.statics,
@@ -923,15 +860,13 @@ def _solve(s: _SweepInputs, diagnostics: SweepDiagnostics | None):
             prev=landscape,
             n_threads=int(s.config.n_threads),
         )
-        if fitted is None:
-            # the belief stands as solved under the previous landscape, so the final solve takes that landscape too
+        if landscape is None:
             break
-        landscape = fitted
         logger.debug(
-            "calibration: PHASE 2 gDNA-landscape refit %d/%d (%d training regions)",
+            "calibration: PHASE 2 gDNA-landscape refit %d/%d (%.1f regions off the exons train it)",
             it + 1,
             s.config.calib_refit_iters,
-            landscape.n_train,
+            landscape.weight,
         )
     return _solve_with_no_rna(s, belief, landscape, diagnostics, shared), landscape
 
@@ -996,7 +931,7 @@ def _result(
             n_regions=n_regions,
             n_boundaries=n_boundaries,
             n_sj=int(substrate.n_sj),
-            boundaries_raised=s.boundaries_raised,
+            exons_raised=s.exons_raised,
             readings_trusted=s.capture_weight,
             strand_information=s.strand.information,
         ),
@@ -1086,8 +1021,8 @@ def _capture_fields(
     """Publish the decoupled physical intergenic bulk density and the capture reading in uncaptured-baseline units.
 
     Where no solve landscape was fitted (e.g. ``calib_refit_iters == 0``), neither is read: ``gdna_bulk_density`` is
-    None and every efficiency and the saturation are exactly 1. Where no boundary of an exon could show capture
-    (:func:`_boundaries_raised`) the reading alone is left out. The two are computed independently, so a reference
+    None and every efficiency and the saturation are exactly 1. Where no exon could show capture (:func:`_exons_raised`)
+    the reading alone is left out. The two are computed independently, so a reference
     without intergenic sequence can publish a reading with ``gdna_bulk_density=None``. ``cut_shares`` is each boundary's
     conserved gDNA share (:func:`~.effective_length.observable_cut_shares`).
     """
@@ -1096,7 +1031,7 @@ def _capture_fields(
     bulk = None
     if landscape is not None:
         bulk, _reason = _intergenic_bulk_density(s.region_arrays, regions, region_eff)
-    if landscape is None or s.boundaries_raised == 0.0:
+    if landscape is None or s.exons_raised == 0.0:
         return dict(
             gdna_bulk_density=bulk,
             gdna_capture_weight=0.0,

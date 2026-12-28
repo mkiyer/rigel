@@ -16,7 +16,7 @@ import pytest
 from rigel.calibration.calibrate import _policy
 from rigel.calibration.strand_balance import StrandBalance, fit_strand_balance
 from rigel.config import CalibrationConfig
-from rigel.junction_fit import one_rate, strand_rate
+from rigel.junction_fit import one_rate
 from rigel.pipeline import warn_if_calibration_strand_unidentifiable
 from rigel.strand_model import StrandModel, StrandModels
 
@@ -87,10 +87,7 @@ def test_the_pipeline_warns_exactly_when_the_strands_say_nothing(caplog):
 def test_the_rate_is_known_as_well_as_its_fragments_show_it():
     """With 600 fragments the stated error is how far the estimates of 20,000 such libraries lie from the truth."""
     kappa, n = 0.1, 600
-    read = [
-        strand_rate((k + 1.0) / (n + 2.0), n, np.inf)[0]
-        for k in np.random.default_rng(1).binomial(n, kappa, 20_000)
-    ]
+    read = [one_rate(k, n).kappa for k in np.random.default_rng(1).binomial(n, kappa, 20_000)]
     assert _law(60, 540).rate_error == pytest.approx(np.std(read), rel=0.05)
 
 

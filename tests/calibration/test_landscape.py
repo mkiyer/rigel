@@ -371,6 +371,19 @@ def test_declines_gracefully_on_degenerate_input():
     )
 
 
+def test_one_region_makes_a_law_and_none_an_even_one():
+    """However few regions there are, they make a law. One region's is its own kernel beside the one object of ignorance
+    among the three that it is read at. Where none trains, any density is as likely as another."""
+    domain = (np.array([0.0, 40.0, 900.0]), np.array([1000.0, 1000.0, 300.0]))
+    given = lambda *x: [np.array(v, float) for v in x]  # noqa: E731
+    one = fit_landscape(*given([40], [40], [1000], [0.01]), anchor=np.zeros(1, bool), domain=domain)
+    assert one.log_rho[np.argmax(one.logP)] == pytest.approx(np.log(0.04), abs=0.05)
+    far = np.exp(one.log_rho) > 0.4
+    assert np.exp(one.logP)[far].sum() == pytest.approx(0.25 * far.mean(), rel=1e-6)
+    none = fit_landscape(*given([], [], [], []), anchor=np.zeros(0, bool), domain=domain)
+    np.testing.assert_allclose(none.logP, -np.log(none.logP.size))
+
+
 def test_the_native_sums_refuse_what_they_would_read_past():
     args = _a_group_each([0.0, 2.0], [50.0, 80.0], np.linspace(-3.0, 0.0, 5))
     assert kernel_sums(**args).shape == (2, 5)
@@ -472,7 +485,7 @@ def test_regions_that_share_a_length_share_a_kernel_and_the_others_have_their_ow
     count, grid = np.zeros(eff.size), np.linspace(-5.0, -1.0, 80)
     weight, width = rng.uniform(0.1, 1.0, eff.size), np.full(eff.size, 0.2)
     log_p = -((grid + 4.0) ** 2)
-    last = DensityLandscape(log_rho=grid * np.log(10.0), logP=log_p, n_train=1, logP_free=log_p)
+    last = DensityLandscape(log_rho=grid * np.log(10.0), logP=log_p, weight=1.0, logP_free=log_p)
     for before in (None, last):
         together = LS._render(count, eff, grid, before, weight, width)
         alone = sum(
@@ -500,8 +513,8 @@ def test_where_an_exon_meets_what_is_none_either_law_may_be_the_fragments_own():
     read as the rest, and so is every edge."""
     grid = np.linspace(-9.0, 0.0, 5)
     rest, exons = np.log([0.5, 0.3, 0.1, 0.06, 0.04]), np.log([0.1, 0.1, 0.1, 0.1, 0.6])
-    one = DensityLandscape(log_rho=grid, logP=rest, n_train=1, logP_free=rest)
-    two = DensityLandscape(log_rho=grid, logP=rest, n_train=1, logP_free=rest, exons=exons)
+    one = DensityLandscape(log_rho=grid, logP=rest, weight=1.0, logP_free=rest)
+    two = DensityLandscape(log_rho=grid, logP=rest, weight=1.0, logP_free=rest, exons=exons)
     off, inside, across = two.curves()
     np.testing.assert_array_equal(off, rest)
     np.testing.assert_array_equal(inside, exons)

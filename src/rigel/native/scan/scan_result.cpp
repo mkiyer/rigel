@@ -142,14 +142,18 @@ nb::object summed(const AccumulatorSet& set, size_t n, Bins bins, Size size, con
     return vec_to_ndarray(std::move(total));
 }
 
-/// The two rows of every reference's `intergenic_lengths`, summed.
-nb::object intergenic_lengths(const AccumulatorSet& set, size_t pool_row) {
-    std::vector<int64_t> total(2 * pool_row, 0);
+/// Every reference's `intergenic_fragments`, one after the other, the regions on their flat axis.
+nb::object intergenic_fragments(const AccumulatorSet& set) {
+    std::vector<int32_t> out;
+    int32_t first_region = 0;
     for (size_t f = 0; f < set.n_refs(); ++f) {
-        const std::vector<int64_t> rows = set.at(static_cast<int32_t>(f)).intergenic_lengths();
-        for (size_t i = 0; i < total.size(); ++i) total[i] += rows.at(i);
+        const Accumulator& a = set.at(static_cast<int32_t>(f));
+        std::vector<int32_t> rows = a.intergenic_fragments();
+        for (size_t i = 0; i < rows.size(); i += 3) rows[i] += first_region;
+        out.insert(out.end(), rows.begin(), rows.end());
+        first_region += static_cast<int32_t>(a.n_regions());
     }
-    return vec_to_ndarray(std::move(total));
+    return vec_to_ndarray(std::move(out));
 }
 
 /// Every bank of the tally under the specification's `Tally` field names, each a fresh owning array, emitted flat (the
@@ -198,7 +202,7 @@ void put_banks(nb::dict& cal, const AccumulatorSet& set, size_t pool_row) {
     cal["pool_lengths"] = summed<int64_t>(
         set, kNFragmentPools * pool_row, [](const A& a) { return a.pool_lengths_data(); },
         [](const A& a) { return a.pool_lengths_size(); }, "pool");
-    cal["intergenic_lengths"] = intergenic_lengths(set, pool_row);
+    cal["intergenic_fragments"] = intergenic_fragments(set);
     cal["deposited_lengths"] = summed<uint32_t>(
         set, pool_row, [](const A& a) { return a.deposited_lengths_data(); },
         [](const A& a) { return a.deposited_lengths_size(); }, "deposited-length");

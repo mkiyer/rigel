@@ -17,12 +17,14 @@ import numpy as np
 import pytest
 import pandas as pd
 
+from _length_models import one_a_region
 from rigel import cli, outputs, quant_writer
 from rigel.calibration.capture_eff_length import CaptureResponse
 from rigel.calibration.strand_balance import fit_strand_balance
 from rigel.config import BamScanConfig, EMConfig, PipelineConfig
 from rigel.pipeline import run_pipeline
 from rigel.sim import GDNAConfig, ReadSimConfig, Scenario
+from rigel.stats import library_mismatch_rate
 
 SEED = 42
 
@@ -51,10 +53,6 @@ def _fl_models(max_size: int = 1000):
     pools[POOL_DNA_INTERGENIC_EXON, 130] = 4.0
     pools[POOL_RNA_SPLICED, 200] = 5.0
 
-    # the strand that holds fewer has the two of 100 bases, the other the one of 300
-    between_genes = np.zeros((2, max_size + 1), dtype=np.float64)
-    between_genes[0, 100], between_genes[1, 300] = 2.0, 1.0
-
     unconditional = np.zeros(max_size + 1, dtype=np.float64)
     unconditional[[100, 150, 200, 300]] = [2.0, 1.0, 3.0, 1.0]
 
@@ -62,7 +60,7 @@ def _fl_models(max_size: int = 1000):
     return build_fl_models(
         SimpleNamespace(
             pool_lengths=pools,
-            intergenic_lengths=between_genes,
+            intergenic_fragments=one_a_region(pools[POOL_DNA_INTERGENIC]),
             deposited_lengths=unconditional,
             max_length=max_size,
         ),
@@ -121,14 +119,14 @@ def test_the_reported_categories_are_the_anchor_the_two_models_and_five_pools():
 def test_each_modelled_histogram_is_its_own_pools():
     """The models and the pools must reconcile, or the report shows two truths.
 
-    ``rna`` is ``pool_rna_spliced``; ``gdna`` is the part of ``pool_gdna_intergenic`` on the strand of each region that
-    holds fewer, and no fragment of the introns or of a boundary.
+    ``rna`` is ``pool_rna_spliced``; ``gdna`` is ``pool_gdna_intergenic`` as far as each fragment is read, here by half,
+    and no fragment of the introns or of a boundary. Half a fragment is reported as such and never as none.
     """
     summary, _ = quant_writer.fragment_length_report(_fl_models())
     n = {k: v["n_observations"] for k, v in summary.items()}
     assert n["rna"] == n["pool_rna_spliced"]
-    assert n["gdna"] == 2 and n["pool_gdna_intergenic"] == 3
-    assert summary["gdna"]["mean"] == 100.0
+    assert n["gdna"] == 1.5 and n["pool_gdna_intergenic"] == 3
+    assert summary["gdna"]["mean"] == summary["pool_gdna_intergenic"]["mean"]
     assert min(n[f"pool_gdna_{k}"] for k in ("intronic", "intron_exon", "intergenic_exon")) > 0, (
         "another pool is empty in this fixture, so its exclusion is untested"
     )
@@ -275,13 +273,15 @@ def test_the_schema_version_is_one_constant_the_writer_and_the_report_share(quan
             load_substrate(out)
 
 
-def test_the_mismatch_rate_is_the_scans_counts_and_their_ratio(quant_run):
+def test_the_mismatch_rate_is_the_scans_counts_and_the_rate_they_give(quant_run):
     """The library's mismatch rate, read on its unique unspliced hits."""
     pr, _result, _args, _out, summary = quant_run
     rate = summary["fragment_stats"]["mismatch_rate"]
     assert rate["mismatches"] == pr.stats.n_unique_unspliced_mismatches
     assert rate["bases"] == pr.stats.n_unique_unspliced_bases > 0
-    assert rate["rate"] == round(rate["mismatches"] / rate["bases"], quant_writer.SUMMARY_DECIMALS)
+    assert rate["rate"] == round(
+        library_mismatch_rate(rate["mismatches"], rate["bases"]), quant_writer.SUMMARY_DECIMALS
+    )
 
 
 def test_every_read_pair_has_one_outcome_and_every_record_one_status(quant_run):
@@ -412,7 +412,7 @@ def test_the_calibration_block_is_the_library_scalars_the_manual_lists(quant_run
     def as_held(cal, junction_cap: float, response) -> dict:
         sense = round(cal.rna_sense_frac, quant_writer.SUMMARY_DECIMALS)
         shown = ("chance", "alike", "followed", "error", "part", "unevenness", "drift")
-        others = dict(boundaries_raised=cal.boundaries_raised, junction_evidence=response.evidence)
+        others = dict(exons_raised=cal.exons_raised, junction_evidence=response.evidence)
         others["readings_trusted"] = cal.readings_trusted
         return {
             **{name: getattr(cal, name) for name in unrounded},
@@ -437,7 +437,7 @@ def test_the_calibration_block_is_the_library_scalars_the_manual_lists(quant_run
         gdna_bulk_density=3e-6,
         gdna_capture_weight=0.25,
         gdna_capture_saturation=40.0,
-        boundaries_raised=0.625,
+        exons_raised=0.625,
         readings_trusted=0.75,
     )
     response = CaptureResponse(
@@ -478,9 +478,7 @@ def test_the_length_tables_block_is_the_pipelines_decision_the_manual_lists(quan
         tables["weight"] == round(d.weight, quant_writer.SUMMARY_DECIMALS)
         and 0.0 <= tables["weight"] <= 1.0
     )
-    assert tables["rna_captured_fraction"] == round(
-        d.rna_captured_fraction, quant_writer.SUMMARY_DECIMALS
-    )
+    assert tables["explained"] == round(d.explained, quant_writer.SUMMARY_DECIMALS)
     assert tables["gdna_table_mean"] == round(
         float(pr.length_tables.gdna @ np.arange(pr.length_tables.gdna.size)), 2
     )
@@ -519,9 +517,8 @@ def test_every_intergenic_fragment_is_gdna():
 
 
 def test_the_strand_block_carries_the_junction_diagnostics_and_one_overdispersion(tmp_path):
-    """The strand model's junction fit is surfaced: κ pooled over every junction and over the genuine ones, each
-    class's share of the junctions and of their fragments, and whether the strand channel is live. The two
-    overdispersions, both 0 by policy, are one field that states the channel is binomial."""
+    """The junction fit is surfaced: κ pooled over every read and as every reader takes it, whether the strands inform, and how
+    far one place's split may lie from the law's, with the junctions' own part of it."""
     out = tmp_path / "out"
     out.mkdir()
     sc, result = _build_scenario(tmp_path / "work")
@@ -535,15 +532,12 @@ def test_the_strand_block_carries_the_junction_diagnostics_and_one_overdispersio
     summary = json.loads((out / "summary.json").read_text())
     strand = summary["strand_model"]
     assert set(strand["kappa"]) == {"pooled", "genuine"}
-    assert set(strand["junction_classes"]) == {"by_junction", "by_fragment"}
-    for shares in strand["junction_classes"].values():
-        assert set(shares) == {"genuine", "artifact", "reversed"}
-        assert sum(shares.values()) == pytest.approx(1.0, abs=1e-6)
     assert strand["strand_live"] is True  # the scenario is stranded at 0.9
     # how far one place's strands may lie off, for what a few hundred spliced reads leave open of κ
-    spread = fit_strand_balance(pr.strand_models).spread
-    assert strand["strand_overdispersion"] == {"value": spread, "model": "beta-binomial"}
-    assert 0.0 < spread < 0.05
+    balance = fit_strand_balance(pr.strand_models)
+    assert strand["strand_overdispersion"] == {"value": balance.spread, "model": "beta-binomial"}
+    assert strand["strand_scatter"] == balance.scatter
+    assert 0.0 < balance.scatter < balance.spread < 0.05
     # calibration's density at full precision: rounded to 8 places, a human-genome density below ~15 fragments reads 0
     assert (
         summary["calibration"]["gdna_density_global"]
@@ -555,15 +549,11 @@ def test_the_strand_block_carries_the_junction_diagnostics_and_one_overdispersio
     )
 
 
-def test_a_dead_strand_channel_publishes_the_kappa_calibration_reads_and_no_classes():
-    """Where the strand channel is dead the three classes are not identified — at κ = ½ an artifact junction looks like
-    any other — so their fit's κ and class shares are noise. The block must state what calibration and the EM read: the
-    rate over both answers, which these reads leave nearer ½ than their own fraction, and no classes."""
+def test_a_dead_strand_channel_publishes_the_kappa_that_calibration_reads():
+    """The rate over every explanation of the junctions, which these reads leave nearer ½ than their own fraction."""
     from rigel.strand_model import SJStrandTable, StrandModel, StrandModels
 
-    rng = np.random.default_rng(
-        5
-    )  # a dead channel whose fit reads 98 % artifact and genuine κ 0.82 from noise
+    rng = np.random.default_rng(5)
     depth = rng.integers(2, 12, size=60)
     sense = rng.binomial(depth, 0.5)
     table = SJStrandTable(
@@ -581,7 +571,6 @@ def test_a_dead_strand_channel_publishes_the_kappa_calibration_reads_and_no_clas
     pooled = (float(table.n_sense.sum()) + 1.0) / (float(table.depth.sum()) + 2.0)
     assert block["kappa"]["pooled"] == pytest.approx(pooled, abs=1e-6) != 0.5
     assert abs(block["kappa"]["genuine"] - 0.5) < 0.5 * abs(pooled - 0.5)
-    assert block["junction_classes"] == {"by_junction": None, "by_fragment": None}
 
 
 def test_the_locus_statistics_are_one_row_per_solved_locus_in_locus_order(tmp_path):

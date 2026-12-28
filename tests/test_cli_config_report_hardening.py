@@ -54,7 +54,6 @@ from rigel.report.substrate import load_substrate
         lambda: BamScanConfig(fragments_per_chunk="100"),
         lambda: BamScanConfig(read_name_batch_size="64"),
         lambda: BamScanConfig(buffer_size_bytes="1024"),
-        lambda: BamScanConfig(intron_overhang_tolerance="3"),
         lambda: BamScanConfig(spill_dir=123),
         lambda: BamScanConfig(sj_strand_tag=["XS", 1]),
         lambda: CalibrationConfig(n_threads="2"),

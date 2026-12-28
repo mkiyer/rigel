@@ -191,9 +191,10 @@ void bind_accumulator_banks(nb::class_<Accumulator>& c) {
             const size_t row = static_cast<size_t>(a.max_length()) + 1;
             return table_view(h, a.pool_lengths_data(), kNFragmentPools, row, static_cast<int64_t>(row));
         })
-        .def_prop_ro("intergenic_lengths", [acc](nb::handle h) {
-            const Accumulator& a = acc(h);
-            return vec_to_ndarray(a.intergenic_lengths(), {size_t{2}, static_cast<size_t>(a.max_length()) + 1});
+        .def_prop_ro("intergenic_fragments", [acc](nb::handle h) {
+            std::vector<int32_t> rows = acc(h).intergenic_fragments();
+            const size_t n = rows.size() / 3;
+            return vec_to_ndarray(std::move(rows), {n, size_t{3}});
         })
         .def_prop_ro("deposited_lengths", [acc](nb::handle h) {
             const Accumulator& a = acc(h);
@@ -412,9 +413,9 @@ void bind_deferred_bank(nb::module_& m) {
 void bind_scanner(nb::module_& m) {
     nb::exception<RecordError>(m, "RecordError", PyExc_ValueError);
     nb::class_<BamScanner>(m, "BamScanner")
-        .def(nb::init<const FragmentResolver&, const std::string&, bool, bool, int32_t, int32_t>(), nb::arg("ctx"),
+        .def(nb::init<const FragmentResolver&, const std::string&, bool, bool, int32_t>(), nb::arg("ctx"),
              nb::arg("sj_tag_spec"), nb::arg("skip_duplicates"), nb::arg("include_multimap"),
-             nb::arg("max_fragment_length"), nb::arg("intron_overhang_tolerance"),
+             nb::arg("max_fragment_length"),
              "Create a BAM scanner.\n\n"
              "Parameters\n"
              "----------\n"
@@ -428,8 +429,8 @@ void bind_scanner(nb::module_& m) {
              "    Skip duplicate-flagged reads.\n"
              "include_multimap : bool\n"
              "    Include multimapping reads.\n"
-             "max_fragment_length, intron_overhang_tolerance : int\n"
-             "    This scan's own pair-rule length limit (>= 1) and intron-overhang tolerance (>= 0).\n",
+             "max_fragment_length : int\n"
+             "    This scan's own pair-rule length limit (>= 1).\n",
              nb::keep_alive<1, 2>())  // the scanner keeps its resolver alive
         .def("scan", &BamScanner::scan, nb::arg("bam_path"), nb::arg("chunk_callback"), nb::arg("chunk_size"),
              nb::arg("n_workers"), nb::arg("n_decomp_threads"), nb::arg("qname_batch_size"),
@@ -494,9 +495,9 @@ void bind_scanner(nb::module_& m) {
 void bind_annotation_writer(nb::module_& m) {
     using Writer = BamAnnotationWriter;
     nb::class_<Writer>(m, "BamAnnotationWriter")
-        .def(nb::init<const FragmentResolver&, const std::string&, bool, bool, int32_t, int32_t>(), nb::arg("ctx"),
+        .def(nb::init<const FragmentResolver&, const std::string&, bool, bool, int32_t>(), nb::arg("ctx"),
              nb::arg("sj_tag_spec"), nb::arg("skip_duplicates"), nb::arg("include_multimap"),
-             nb::arg("max_fragment_length"), nb::arg("intron_overhang_tolerance"),
+             nb::arg("max_fragment_length"),
              "Create a BAM annotation writer.\n\n"
              "Parameters\n"
              "----------\n"
@@ -508,8 +509,8 @@ void bind_annotation_writer(nb::module_& m) {
              "    Skip duplicate-flagged reads (must match pass 1).\n"
              "include_multimap : bool\n"
              "    Include multimapping reads (must match pass 1).\n"
-             "max_fragment_length, intron_overhang_tolerance : int\n"
-             "    Pass 1's pair-rule length limit and intron-overhang tolerance.\n",
+             "max_fragment_length : int\n"
+             "    Pass 1's pair-rule length limit.\n",
              nb::keep_alive<1, 2>())
         .def("write",
              [](const Writer& w, const std::string& bam_path, const std::string& output_path,

@@ -40,7 +40,7 @@ def test_worker_exception_propagates_to_python(tmp_path, n_workers):
         from rigel.index import TranscriptIndex
 
         index = TranscriptIndex.load({str(index.index_dir)!r})
-        scanner = BamScanner(index.resolver, "auto", True, True, 1000, 0)
+        scanner = BamScanner(index.resolver, "auto", True, True, 1000)
         scanner.set_regions(
             np.array([0, 100000], dtype=np.int64),
             np.array([0, 2], dtype=np.int64),

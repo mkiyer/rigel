@@ -376,18 +376,13 @@ def test_the_scanner_refuses_a_count_below_one(built, bad):
         )
 
 
-@pytest.mark.parametrize(
-    "policy, message",
-    [((0, 0), "max_fragment_length"), ((1000, -1), "intron_overhang_tolerance")],
-    ids=["a-length-limit-below-one", "a-negative-overhang-tolerance"],
-)
-def test_each_pass_refuses_settings_it_cannot_resolve_under(built, policy, message):
-    """A pass's own settings: a limit of 0 would refuse every pair, and a negative tolerance is not read as 0."""
+def test_each_pass_refuses_a_length_limit_below_one(built):
+    """A pass's own setting: a limit of 0 would refuse every pair."""
     from rigel.native import BamAnnotationWriter, BamScanner
 
     for native_pass in (BamScanner, BamAnnotationWriter):
-        with pytest.raises(ValueError, match=message):
-            native_pass(built.index.resolver, "ts", True, True, *policy)
+        with pytest.raises(ValueError, match="max_fragment_length"):
+            native_pass(built.index.resolver, "ts", True, True, 0)
 
 
 @pytest.mark.parametrize("workers, batch", [(2, 1), (3, 7), (4, 23), (5, 500)])
@@ -425,7 +420,7 @@ def test_parallel_calibration_follows_single_worker_addition_order(built, worker
             "sj_inv_length_sum",
             "sj_mass",
             "pool_lengths",
-            "intergenic_lengths",
+            "intergenic_fragments",
             "deposited_lengths",
         ):
             np.testing.assert_array_equal(serial[key], parallel[key], err_msg=key, strict=True)

@@ -744,7 +744,7 @@ class Held {
         const LaneView& ln = lanes[l];
         LevelsView& L = R.lanes[l];
         const int s = static_cast<int>(from[i]);
-        if (l == 0 && ((ln.empty[s] && !L.present[s] && own.level(0, s) == nullptr) || has(0, i))) return;
+        if (l == 0 && ((ln.empty[s] && !L.present[s] && own.level(0, s) == nullptr) || open_to_level(i) == 0.0)) return;
         if (lane_emit(ln, l, own, L, K, s, i, S) && !ln.empty[i]) lane_receive(ln, L, K, lam, i, S);
     }
 
@@ -775,6 +775,9 @@ class Held {
     // Whether the composition that node i holds rests on some node's count, and not on strands alone.
     bool counted(int i) { return has(0, i) && R.counted != nullptr && R.counted[i]; }
     const double* level(int l, int i) { return has(1 + l, i) ? R.lanes[l].row(i) : nullptr; }
+    // How far node i takes the level of its neighbour beside the composition that it sent: in full where it sent none, and
+    // where that rests on strands alone, as far as they keep no information.
+    double open_to_level(int i) { return !has(0, i) ? 1.0 : counted(i) ? 0.0 : 1.0 - kept; }
     bool has_neighbour(int i) const { return R.has_neighbour[i]; }
 
     // A whole pass: every part of each destination in `seq`, in that order, from what the table holds of its sender. The
@@ -817,9 +820,11 @@ struct BlockSolve {
     const double* lam; int K;  // a level's coordinate is the solve grid
     Held* sides; OwnRows& own; const SolveLane* lanes;
     Scratch& S; double* bound; double* row;  // (K,) each
+    const bool* exon; double captured;  // the exons, and how far they can hold gDNA beyond the background at all
 
     // The held compositions at node i add, and a held gDNA level on either side, read through the node's own total,
-    // joins as one more term; written into r, unnormalised. Whether anything fused.
+    // joins as one more term; written into r, unnormalised. Whether anything fused. At an exon the compositions count as
+    // far as capture can have put gDNA there: what else it holds beyond the background is RNA, whatever lies beside it.
     bool fuse(int i, double* r) const {
         bool fused = false;
         for (int side = 0; side < 2; ++side) {
@@ -828,6 +833,10 @@ struct BlockSolve {
             if (!fused) std::copy(c, c + K, r); else for (int j = 0; j < K; ++j) r[j] += c[j];
             fused = true;
         }
+        if (fused && exon != nullptr && exon[i] && captured < 1.0) {
+            norm_inplace(r, K);
+            for (int j = 0; j < K; ++j) r[j] = std::log1p(captured * std::expm1(r[j]));
+        }
         const SolveLane& G = lanes[0];
         if (!G.built || G.empty[i]) return fused;
         Intersection inter{bound, K};
@@ -835,6 +844,8 @@ struct BlockSolve {
             const double* level = sides[side].level(0, i);
             if (level == nullptr) continue;
             row_of_level(level, lam, K, G.total[i], G.a[i], G.rho_ref, false, S, row);
+            if (const double open = sides[side].open_to_level(i); open < 1.0)
+                for (int j = 0; j < K; ++j) row[j] *= open;
             inter.add(row);
         }
         if (!inter.any()) return fused;
@@ -850,9 +861,13 @@ struct BlockSolve {
         const SolveLane& L = lanes[1 + s];
         Intersection inter{bound, K};
         for (int side = 0; side < 2; ++side) {
-            if (!sides[side].has_neighbour(i) || sides[side].has(0, i)) continue;
-            if (const double* level = sides[side].level(1 + s, i)) inter.add(level);
-            if (const double* flux = own.flux(s, i, side)) inter.add(flux);
+            const double open = sides[side].has_neighbour(i) ? sides[side].open_to_level(i) : 0.0;
+            if (open == 0.0) continue;
+            for (const double* level : {sides[side].level(1 + s, i), own.flux(s, i, side)}) {
+                if (level == nullptr) continue;
+                for (int j = 0; j < K; ++j) row[j] = open * level[j];
+                inter.add(row);
+            }
         }
         if (!inter.any()) return false;
         inter.finish();
@@ -899,10 +914,10 @@ struct BlockSolve {
 inline std::pair<bool, int> solve_block(const double* lam, int K, int n, Held sides[2], OwnRows& own, const SolveLane lanes[3],
                                         const bool* free_pos, const bool* free_neg, const bool* requested,
                                         double* out_rows, CubeOut& cube, Scratch& S, std::vector<double>& bound,
-                                        std::vector<double>& row) {
+                                        std::vector<double>& row, const bool* exon = nullptr, double captured = 1.0) {
     const bool* free_of[2] = {free_pos, free_neg};
     bound.resize(K); row.resize(K);
-    const BlockSolve solve{lam, K, sides, own, lanes, S, bound.data(), row.data()};
+    const BlockSolve solve{lam, K, sides, own, lanes, S, bound.data(), row.data(), exon, captured};
     bool live = false;
     int d = 0;
     for (int i = 0; i < n; ++i) {

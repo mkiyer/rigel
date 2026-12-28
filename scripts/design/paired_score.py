@@ -158,8 +158,8 @@ ARMS = ("base", "no_capture")
 #: fractional, so the class sums close on the pools. Applied before the arm's own ``--set``.
 PROTOCOL = ("scan.total_threads=1", "em.assignment_mode=fractional")
 
-#: The SAM flag bits the scan's record filter reads (``bam_record.h``, ``is_filtered``): QC-failed, unmapped, and a
-#: duplicate when duplicates are skipped.
+#: The SAM flag bits that keep the scan from using a record: unmapped, and, on any record of its read pair, QC-failed, or
+#: a duplicate when duplicates are skipped (``bam_record.h``, ``leaves_pair_out``).
 _FLAG_UNMAPPED, _FLAG_QCFAIL, _FLAG_DUPLICATE = 0x4, 0x200, 0x400
 
 #: The read pair's ZF when no eligible record carries one.
@@ -380,26 +380,35 @@ def origin_code(name: str) -> int:
     return _KIND_OF_ORIGIN[parse_origin(name).kind]
 
 
-def filtered(flag: int, skip_duplicates: bool) -> bool:
-    """The scan's record filter (``is_filtered``): a filtered record gives its read pair no fragment id."""
-    return bool(flag & (_FLAG_QCFAIL | _FLAG_UNMAPPED)) or bool((flag & _FLAG_DUPLICATE) and skip_duplicates)
+def leaves_pair_out(flags: int, skip_duplicates: bool) -> bool:
+    """The scan's rule of the same name: whether these flags of a read pair's records leave the whole pair out."""
+    return bool(flags & _FLAG_QCFAIL) or bool((flags & _FLAG_DUPLICATE) and skip_duplicates)
 
 
 def read_pairs(records, skip_duplicates: bool, kind_of=origin_code) -> ReadPairs:
     """The read pairs of ``records``, ``(name, flag, ZF or None)`` in file order, by the scan's rule: a read pair is a
-    run of records sharing a name, and one with an eligible record gets the next fragment id."""
+    run of records sharing a name, and one that its flags do not leave out, with a mapped record, gets the next fragment
+    id."""
     keys, kinds, eligible, zfs = array("Q"), array("b"), array("b"), array("h")
     bad_zf = foreign_zf = 0
-    name, elig, zf = None, False, _NO_ZF
+    name, elig, flags, zf = None, False, 0, _NO_ZF
+
+    def close():
+        nonlocal foreign_zf
+        left_out = leaves_pair_out(flags, skip_duplicates)
+        foreign_zf += left_out and zf != _NO_ZF
+        keys.append(name_key(name))
+        kinds.append(kind_of(name))
+        eligible.append(elig and not left_out)
+        zfs.append(zf)
+
     for qname, flag, tag in records:
         if qname != name:
             if name is not None:
-                keys.append(name_key(name))
-                kinds.append(kind_of(name))
-                eligible.append(elig)
-                zfs.append(zf)
-            name, elig, zf = qname, False, _NO_ZF
-        if filtered(flag, skip_duplicates):
+                close()
+            name, elig, flags, zf = qname, False, 0, _NO_ZF
+        flags |= flag
+        if flag & _FLAG_UNMAPPED:
             foreign_zf += tag is not None
             continue
         elig = True
@@ -407,10 +416,7 @@ def read_pairs(records, skip_duplicates: bool, kind_of=origin_code) -> ReadPairs
             bad_zf += zf not in (_NO_ZF, tag)
             zf = int(tag) if zf == _NO_ZF else zf
     if name is not None:
-        keys.append(name_key(name))
-        kinds.append(kind_of(name))
-        eligible.append(elig)
-        zfs.append(zf)
+        close()
     return ReadPairs(
         key=np.frombuffer(keys, np.uint64).copy(),
         kind=np.frombuffer(kinds, np.int8).copy(),

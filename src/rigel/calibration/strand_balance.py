@@ -3,7 +3,7 @@
 A fragment of RNA lies on its own strand's column at the library's sense rate κ, ``rna_sense_frac``, and a fragment of gDNA
 on either column alike. κ is not known exactly. It is read from the annotated spliced fragments, and a few of them leave
 even open whether the library keeps strands at all; so κ is the mean of its posterior over both answers and
-``rate_error`` its standard deviation (:func:`rigel.junction_fit.strand_rate`). And RNA does not lie at one rate
+``rate_error`` its standard deviation (:func:`rigel.junction_fit.fit_junction_strand`). And RNA does not lie at one rate
 everywhere: its rate differs from place to place, by the ``scatter`` that the library's own junctions show. What one
 place's split may differ by, for either reason, is the :attr:`~StrandBalance.spread`.
 

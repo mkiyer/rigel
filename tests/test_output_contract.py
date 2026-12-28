@@ -60,6 +60,35 @@ def test_an_annotated_bam_naming_a_file_the_run_reads_or_writes_is_refused(run, 
     assert (out / "summary.json").read_bytes() == before
 
 
+@pytest.mark.parametrize(
+    "name", ["QUANT.FEATHER", "Summary.json", "loci.TSV", "Report.html", ".Rigel.Lock"]
+)
+def test_an_annotated_bam_named_like_a_product_in_other_letters_is_refused(run, name):
+    """Some disks do not distinguish capital letters, and there the BAM would replace the table written a moment before.
+    Neither file exists yet, so only the names show it. The run is refused on every disk, before it writes anything."""
+    quant, out, _index, _ = run
+    with pytest.raises(SystemExit, match="a file this run reads or writes|reserved run lock"):
+        quant(0, "--annotated-bam", str(out / name))
+    assert not out.exists()
+
+
+def test_an_annotated_bam_the_disk_takes_for_a_table_leaves_the_table(run, tmp_path):
+    """Whatever makes a disk take the BAM's path for a table's, it shows once the table exists. Here a hard link stands
+    for it, made as the tables are written: the second pass is refused, and the table stays."""
+    quant, out, _index, _ = run
+    tagged, publish = tmp_path / "tagged.bam", cli.write_quant_outputs
+
+    def write(*args, **kwargs):
+        summary = publish(*args, **kwargs)
+        tagged.hardlink_to(out / "quant.feather")
+        return summary
+
+    with patch.object(cli, "write_quant_outputs", side_effect=write):
+        with pytest.raises(SystemExit, match="a file this run reads or writes"):
+            quant(0, "--annotated-bam", str(tagged))
+    assert len(_counts(out / "quant.feather")) > 0
+
+
 def test_an_annotated_bam_through_a_link_to_a_product_is_refused(run, tmp_path):
     quant, out, _index, _ = run
     quant(0)

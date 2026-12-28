@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from _length_models import one_a_region
 from rigel.calibration.gdna_opportunity import contained_opportunity, intergenic_probability
 from rigel.calibration.region_arrays import RegionArrays
 from rigel.calibration.signature import BIT_EXON_POS, BIT_INTRON_POS
@@ -142,9 +143,9 @@ def test_a_genome_without_a_stretch_between_genes_has_no_chance():
 
 
 def test_the_divisor_moves_a_laws_shape_and_no_evidence():
-    """All 100 fragments between genes stand behind the law at any divisor, the divisor moves its shape, and RNA's law is
-    untouched by it. The RNA pool spans several lengths on purpose: a law of one length is invariant under any divisor
-    and could not show gDNA's leaking into it."""
+    """The 100 fragments between genes, each read by half, stand behind the law at any divisor, the divisor moves its shape,
+    and RNA's law is untouched by it. The RNA pool spans several lengths on purpose: a law of one length is invariant
+    under any divisor and could not show gDNA's leaking into it."""
     from types import SimpleNamespace
 
     from rigel.calibration.fl import build_fl_models
@@ -154,7 +155,7 @@ def test_the_divisor_moves_a_laws_shape_and_no_evidence():
     pools[4, [8, 12, 17]] = 30.0, 25.0, 15.0
     payload = SimpleNamespace(
         pool_lengths=pools,
-        intergenic_lengths=pools[[0, 1]],  # all on a strand that holds no more than the other
+        intergenic_fragments=one_a_region(pools[0]),
         deposited_lengths=pools.sum(0),
         max_length=20,
     )
@@ -163,7 +164,7 @@ def test_the_divisor_moves_a_laws_shape_and_no_evidence():
         build_fl_models(payload, sj_opportunity=crossing, gdna_opportunity=chance)
         for chance in (np.ones(21), np.linspace(1.0, 0.1, 21))
     )
-    assert flat.n_gdna == tilted.n_gdna == 100.0
+    assert flat.n_gdna == tilted.n_gdna == 50.0
     assert tilted.gdna_pmf[14] > flat.gdna_pmf[14]
     np.testing.assert_array_equal(flat.rna_pmf, tilted.rna_pmf)
 

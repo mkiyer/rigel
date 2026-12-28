@@ -196,6 +196,7 @@ def _tag_strings(values) -> list[str]:
 SAME_AS_THE_SCAN = (
     "n_read_pairs",
     "n_excluded",
+    "n_excluded_duplicates",
     "n_withheld_unpaired",
     "n_withheld_unannotated_splice",
     "n_withheld_off_index",

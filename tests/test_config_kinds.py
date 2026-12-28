@@ -22,7 +22,6 @@ def _from_yaml(tmp_path, body: str):
     [
         ('keep_duplicates: "false"\n', TypeError),
         ("calib_refit_iters: 1.5\n", TypeError),
-        ("intron_overhang_tolerance: 2.5\n", TypeError),
         ('scan_buffer_size: "2"\n', TypeError),
         # 0 means no spilling: a size that rounds to it would switch spilling off unrequested
         ("scan_buffer_size: 1.0e-12\n", ValueError),
@@ -31,7 +30,6 @@ def _from_yaml(tmp_path, body: str):
     ids=[
         "a-quoted-false",
         "a-fractional-refit-count",
-        "a-fractional-tolerance",
         "a-string-size",
         "a-size-that-rounds-to-no-spilling",
         "a-negative-size",

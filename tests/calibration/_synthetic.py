@@ -83,7 +83,7 @@ def make_synthetic_payload() -> tuple[AccumulatorPayload, RegionArrays]:
         # the same.
         sj_mass=np.asarray(sj, np.float64) / 10.0,
         pool_lengths=np.zeros((N_FRAGMENT_POOLS, 201), dtype=np.int64),
-        intergenic_lengths=np.zeros((2, 201), dtype=np.int64),
+        intergenic_fragments=np.zeros((0, 3), dtype=np.int32),
         deposited_lengths=np.zeros(201, dtype=np.uint32),
         # Nothing was deferred here, a real state: this fixture has no annotated intron in any mate gap. The empty
         # spellings live on the classes so a hand-built payload cannot get the `[0]`-not-`[]` offset wrong.
@@ -157,14 +157,15 @@ def contained_support(lengths, pmf) -> np.ndarray:
     return (pmf[None, 1:] * np.maximum(L - w[None, :] + 1.0, 0.0)).sum(1)
 
 
-def make_strand_models(p_r1_sense: float, n_observations: int, n_sj: int = 1):
+def make_strand_models(p_r1_sense: float, n_observations: int, n_sj: int = 20):
     """A real :class:`StrandModels` with a chosen κ and observation count. The calibrator reads κ from the per-sj strand
-    table as its marginal, so a unit fixture supplies a real table. Observations are spread evenly over ``n_sj``
-    motif-POS sj, split sense/antisense to give exactly ``p_r1_sense``.
+    table, so a unit fixture supplies a real table. Observations are spread evenly over ``n_sj`` motif-POS sj, split
+    sense/antisense to give exactly ``p_r1_sense``. Reads that all lie at one junction may be copies, and show no protocol.
     """
     from rigel.strand_model import SJStrandTable, StrandModel, StrandModels
     from rigel.types import Strand
 
+    n_sj = min(n_sj, max(n_observations, 1))
     per = n_observations // n_sj
     rem = n_observations - per * n_sj
     depth = np.full(n_sj, per, dtype=np.int64)

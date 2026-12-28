@@ -599,7 +599,7 @@ def test_the_deposit_is_independent_of_the_order_fragments_arrive_in():
         "boundary_unspliced_count",
         "boundary_unspliced_inv_length_sum",
         "pool_lengths",
-        "intergenic_lengths",
+        "intergenic_fragments",
     ):
         got, want = getattr(a, field), getattr(b, field)
         # Exact for the integer banks; the float64 fractions are re-associated by the shuffle, so their tolerance is the
@@ -829,7 +829,7 @@ def test_two_surviving_hypotheses_deposit_on_nothing_and_are_buffered_whole():
         "boundary_spliced_count",
         "sj_count",
         "pool_lengths",
-        "intergenic_lengths",
+        "intergenic_fragments",
     ):
         assert int(getattr(t, name).sum()) == 0, f"{name} must be untouched"
 

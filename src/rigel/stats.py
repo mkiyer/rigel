@@ -4,10 +4,11 @@ from dataclasses import dataclass, asdict
 
 
 def library_mismatch_rate(mismatches: int, bases: int) -> float | None:
-    """The library's mismatch rate: NM per aligned read base over its unique unspliced hits' records that carry NM,
-    the maximum-likelihood rate of each base's binomial; ``None`` with no such base. The EM's prices
+    """The library's mismatch rate: NM per aligned read base over its unique unspliced hits' records that carry NM, with
+    one base that mismatches and one that matches counted besides (Laplace's rule, as for the strand rate), so that
+    no library's bases make a mismatch impossible; ``None`` with no such base. The EM's prices
     (:class:`PipelineStats`) and the second pass's draw (the payload) both read it."""
-    return mismatches / bases if bases else None
+    return (mismatches + 1) / (bases + 2) if bases else None
 
 
 @dataclass
@@ -23,13 +24,14 @@ class PipelineStats:
     supplementary: int = 0
     duplicate: int = 0
     proper_pair: int = 0  # primary records flagged as a proper pair
-    filtered: int = 0  # records the scan drops: unmapped, QC-failed, or a skipped duplicate
+    filtered: int = 0  # records the scan drops: unmapped, or of a pair with a QC-failed record or a skipped duplicate
 
     # --- One outcome per read pair (a run of records sharing a name), one status per eligible record ---
     #   n_read_pairs = n_excluded + the n_withheld_* + n_excluded_by_option + n_placed_unique + n_placed_multimapping
     #   total = filtered + n_records_used + n_records_unused + n_records_unplaced
     n_read_pairs: int = 0
     n_excluded: int = 0  # every record filtered
+    n_excluded_duplicates: int = 0  # of them left out as copies: a record flagged as a duplicate
     n_excluded_by_option: int = 0  # dropped by --no-include-multimap
     n_placed_unique: int = 0  # one usable hit
     n_placed_multimapping: int = 0  # more than one usable hit

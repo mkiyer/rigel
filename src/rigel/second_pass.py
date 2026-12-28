@@ -789,10 +789,7 @@ class _HeldScorer:
         multi = np.repeat(per_record > 1, per_record)
         has_multi = bool(multi.any())
         nm, clip = d.nm.astype(np.float64), d.clip.astype(np.float64)
-        with np.errstate(invalid="ignore"):  # a price of -inf at no edit is never read
-            sequence = np.where(d.nm != 0, nm * self.mismatch_price, 0.0) + np.where(
-                d.clip != 0, clip * self.clip_price, 0.0
-            )
+        sequence = nm * self.mismatch_price + clip * self.clip_price
         density, shared_junctions = self._gap_evidence(
             d,
             implies,

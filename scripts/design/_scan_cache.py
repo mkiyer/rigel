@@ -911,7 +911,7 @@ def _payload_from_parts(arrays: dict, scalars: dict) -> AccumulatorPayload:
             f"expected ({N_FRAGMENT_POOLS}, {max_length + 1})"
         )
     cal["pool_lengths"] = pool_lengths
-    cal["intergenic_lengths"] = _require_array(arrays, "intergenic_lengths")
+    cal["intergenic_fragments"] = _require_array(arrays, "intergenic_fragments")
     cal["deposited_lengths"] = _require_array(arrays, "deposited_lengths")
 
     cal["deferred"] = {

@@ -199,6 +199,12 @@ def _plant_capture(monkeypatch):
     monkeypatch.setattr(calibrate, "_capture_fields", planted)
 
 
+def _state_the_exons_as_raised(monkeypatch):
+    """No exon of the toy lies between two introns, so nothing there could show capture."""
+    calibrate = importlib.import_module("rigel.calibration.calibrate")
+    monkeypatch.setattr(calibrate, "_exons_raised", lambda *_: 1.0)
+
+
 def test_a_no_capture_record_reads_no_capture_and_closes_on_quant_accuracys_no_capture_pools(
     toy, tmp_path, monkeypatch
 ):
@@ -206,6 +212,7 @@ def test_a_no_capture_record_reads_no_capture_and_closes_on_quant_accuracys_no_c
     read as 1, through ``quant_accuracy.install_no_capture`` and refused by its ``check_no_capture``. Under a planted
     capture reading the shipped record reads the plant and the ``no_capture`` record does not: its pools are
     ``quant_accuracy.py --arm no_capture``'s on the same run, bit for bit, and the pair names the arm as what varies."""
+    _state_the_exons_as_raised(monkeypatch)
     qa = PS.sibling("quant_accuracy.py")
     cfg = PS.protocol_config([])
     restore, _ = qa.install_no_capture()
@@ -236,6 +243,7 @@ def test_a_no_capture_record_reads_no_capture_and_closes_on_quant_accuracys_no_c
 def test_a_no_capture_record_whose_run_read_capture_is_refused(toy, tmp_path, monkeypatch):
     """Break the arm: its wrapper installed, but the reading it replaces handed back untouched. The record must refuse
     the run rather than record the shipped reading as ``no_capture``."""
+    _state_the_exons_as_raised(monkeypatch)
     qa = PS.sibling("quant_accuracy.py")
     _plant_capture(monkeypatch)
     real = qa.install_no_capture
@@ -471,6 +479,21 @@ def test_paired_scratch_never_borrows_a_pid_named_bam(toy, tmp_path):
     _record(toy, tmp_path)
     assert list(work.iterdir()) == [other_job]
     assert other_job.read_bytes() == b"another node"
+
+
+@pytest.mark.parametrize("flagged", [0, 1, 2])
+def test_one_flagged_record_takes_the_fragment_id_from_its_whole_read_pair(flagged):
+    """As the scan leaves a copy out at every place it aligns to, whichever of its records carries the flag."""
+    copy = [
+        ("copy", flag | (0x400 if i == flagged else 0), None)
+        for i, flag in enumerate((0x41, 0x81, 0x141))
+    ]
+    records = copy + [("read", 0x41, 1), ("read", 0x81, 1)]
+    pairs = PS.read_pairs(records, skip_duplicates=True, kind_of=lambda name: 0)
+    assert pairs.eligible.tolist() == [False, True] and pairs.zf_on_filtered == 0
+    assert PS.read_pairs(records, False, lambda name: 0).eligible.tolist() == [True, True]
+    tagged = [(name, flag, 1) for name, flag, _ in records]
+    assert PS.read_pairs(tagged, True, lambda name: 0).zf_on_filtered == 1
 
 
 def test_group_audit_tracks_fragment_ids_across_loci(toy, tmp_path):

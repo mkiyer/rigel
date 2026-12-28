@@ -1,7 +1,7 @@
 """Every read pair has exactly one outcome and every record exactly one status, both counted by the scan.
 
 A read pair (a template) is a run of records sharing a read name, filtered records included. Its outcome, decided in
-this order: excluded (every record unmapped, QC-failed or a skipped duplicate); withheld, by reason (`off_index` >
+this order: excluded (every record unmapped, or one of them QC-failed or a skipped duplicate); withheld, by reason (`off_index` >
 `chimeric` > `unannotated_splice` > `unpaired`, and `unpaired` by the furthest check any hit reached, `missing_mate` <
 `reference` < `strand` < `outward` < `length` < `oversized`); excluded by the multimap option; or placed, unique or multimapping by
 its usable hits. A record is filtered, used (its alignment is a location of a usable hit), unused (in a placed
@@ -113,8 +113,8 @@ def _counters_bam_records():
     # n: excluded, both mates unmapped, one also QC-failed: 2 filtered
     rec.append(_unmapped("n_unmapped", read1=True, pos=5500, extra=MATE_UNMAPPED | QC_FAIL))
     rec.append(_unmapped("n_unmapped", read1=False, pos=5500, extra=MATE_UNMAPPED))
-    # o: withheld unpaired, missing mate: both primaries are skipped duplicates, so its only eligible record is a
-    # supplementary one, which is no location: 2 filtered, 1 unplaced
+    # o: excluded, a copy: both primaries are skipped duplicates, which leaves out its supplementary record too: 3
+    # filtered
     rec.append(_record("o_nohit", R1_FWD | DUPLICATE, 5600, "50M", 5800))
     rec.append(_record("o_nohit", R2_REV | DUPLICATE, 5800, "50M", 5600))
     rec.append(
@@ -128,7 +128,7 @@ def _counters_bam_records():
 #: The counters of the counters BAM, derived by hand from the comments above.
 EXPECTED = {
     "total": 40,
-    "filtered": 5,
+    "filtered": 6,
     "qc_fail": 1,
     "unmapped": 3,
     "duplicate": 2,
@@ -136,14 +136,15 @@ EXPECTED = {
     "supplementary": 2,
     "proper_pair": 28,
     "n_read_pairs": 16,
-    "n_excluded": 1,
+    "n_excluded": 2,
+    "n_excluded_duplicates": 1,
     "n_excluded_by_option": 0,
     "n_placed_unique": 4,
     "n_placed_multimapping": 2,
     "n_fragments": 6,
     "n_intergenic": 5,
-    "n_withheld_unpaired": 6,
-    "n_withheld_unpaired_missing_mate": 2,
+    "n_withheld_unpaired": 5,
+    "n_withheld_unpaired_missing_mate": 1,
     "n_withheld_unpaired_reference": 1,
     "n_withheld_unpaired_strand": 1,
     "n_withheld_unpaired_outward": 1,
@@ -153,7 +154,7 @@ EXPECTED = {
     "n_withheld_chimeric": 1,
     "n_records_used": 16,
     "n_records_unused": 3,
-    "n_records_unplaced": 16,
+    "n_records_unplaced": 15,
     "n_hits_rejected_missing_mate": 1,
     "n_hits_rejected_reference": 1,
     "n_hits_rejected_strand": 1,
@@ -177,7 +178,7 @@ EXPECTED_WITHOUT_MULTIMAP = {
     "n_fragments": 4,
     "n_intergenic": 3,
     "n_records_used": 8,
-    "n_records_unplaced": 24,
+    "n_records_unplaced": 23,
 }
 
 
@@ -225,6 +226,71 @@ def test_the_counters_do_not_depend_on_the_order_of_a_names_records(index, tmp_p
         _bam_as_given(tmp_path, records), index, BamScanConfig(total_threads=1)
     )
     assert _counters(stats, EXPECTED) == EXPECTED
+
+
+def test_mismatches_beyond_32_bits_do_not_contradict_a_transcript(index, tmp_path):
+    """Two mates over tK's intron, one molecule of 100 bases along tK and of 1,000 along the genome, each with an NM
+    whose sum with the other's passes 32 bits: the pair is refused for that, not for its length."""
+    records = _pair("wide", 1150, "50M", 2100, "50M")
+    for r in records:
+        r.set_tag("NM", 2_000_000_000)
+    stats, _strand, _buffer, _payload = scan_and_buffer(
+        _bam_as_given(tmp_path, records),
+        index,
+        BamScanConfig(total_threads=1, max_frag_length=500),
+    )
+    assert (stats.n_hits_rejected_oversized, stats.n_hits_rejected_length) == (1, 0)
+
+
+#: Which records of a read pair a tool has flagged: its primary ones, as `samtools markdup` does; every one; one mate's
+#: primary alone; or none.
+FLAGGED = {
+    "primaries": lambda r: not r.is_secondary,
+    "all": lambda r: True,
+    "one mate": lambda r: r.is_read1 and not r.is_secondary,
+    "none": lambda r: False,
+}
+
+
+def _at_two_places(name, flag=0, flagged="none"):
+    """A read pair with two placements, ``flag`` set on the records ``flagged`` names, and no NM on any."""
+    records = _pair(name, 1050, "50M", 1100, "50M", nh=2)
+    records += _pair(name, 6000, "50M", 6200, "50M", nh=2, secondary=True)
+    for r in records:
+        r.set_tag("NM", None)
+        r.flag |= flag if FLAGGED[flagged](r) else 0
+    return records
+
+
+@pytest.mark.parametrize("last_first", [False, True], ids=["primary_first", "primary_last"])
+@pytest.mark.parametrize("flagged", list(FLAGGED))
+@pytest.mark.parametrize("flag", [DUPLICATE, QC_FAIL], ids=["duplicate", "qc_fail"])
+def test_a_flagged_read_pair_is_left_out_at_every_place(index, tmp_path, flag, flagged, last_first):
+    """A read pair that is a copy, or that failed quality control, is so at both places it aligns to, whichever of its
+    records carry the flag and in whatever order they come. Dropping those records alone would count it at the other
+    place. Left out, it lends the counters of the tags nothing, and its NH of 2 is no sign of a truncated output."""
+    records = _at_two_places("multi", flag, flagged)
+    stats, _strand, _buffer, _payload = scan_and_buffer(
+        _bam_as_given(tmp_path, records[::-1] if last_first else records),
+        index,
+        BamScanConfig(total_threads=1),
+    )
+    out = flagged != "none"
+    assert (stats.n_excluded, stats.n_placed_multimapping) == ((1, 0) if out else (0, 1))
+    assert stats.n_excluded_duplicates == int(out and flag == DUPLICATE)
+    assert (stats.filtered, stats.n_records_used) == ((4, 0) if out else (0, 4))
+    assert stats.n_nm_tag_missing == (0 if out else 4)
+    assert stats.n_nh_above_reported == 0
+
+
+def test_copies_are_counted_when_they_are_kept(index, tmp_path):
+    stats, _strand, _buffer, _payload = scan_and_buffer(
+        _bam_as_given(tmp_path, _at_two_places("multi", DUPLICATE, "primaries")),
+        index,
+        BamScanConfig(total_threads=1, skip_duplicates=False),
+    )
+    assert (stats.n_excluded, stats.n_excluded_duplicates, stats.n_placed_multimapping) == (0, 0, 1)
+    assert stats.duplicate == 2
 
 
 def test_a_filtered_record_of_another_name_ends_a_read_pair(index, tmp_path):
@@ -444,6 +510,18 @@ def _annotated(tmp_path, index, records, write=None, scoring=None, **scan):
             }
             for r in f.fetch(until_eof=True)
         }
+
+
+@pytest.mark.parametrize("last_first", [False, True], ids=["primary_first", "primary_last"])
+def test_the_annotated_bam_leaves_a_copy_as_it_came(index, tmp_path, last_first):
+    """The second pass leaves out the read pairs that the scan does: a copy's records are written with no tag, and the
+    read pairs after it keep their own."""
+    copy = _at_two_places("a_copy", DUPLICATE, "primaries")
+    records = (copy[::-1] if last_first else copy) + _pair("b_unique", 1050, "50M", 1100, "50M")
+    tags = _annotated(tmp_path, index, records, write=_bam_as_given)
+    assert len(tags) == 6
+    for (name, *_), found in tags.items():
+        assert set(found) == (set() if name == "a_copy" else {"ZF", "ZC", "ZH", "ZS"})
 
 
 @pytest.mark.parametrize("include_multimap", [False, True])
