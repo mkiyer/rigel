@@ -227,8 +227,8 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-On Armis2, GCC and Clang each passed the full checkout suite with `-W error` and no skips: 7,555 tests per compiler on
-2026-12-27 (Clang 23 from a conda-forge environment on scratch). Native Apple Silicon validation is still to run. At the
+On Armis2, GCC and Clang each passed the full checkout suite with `-W error` and no skips: 7,420 tests per compiler on
+2026-12-28 (Clang 23 from a conda-forge environment on scratch). Native Apple Silicon validation is still to run. At the
 0.8.3 release Ubuntu CI observed 5,332 passed, 0 failed, 0 skipped (2026-12-15). **On Apple Silicon the last recorded
 release run was 5,186 passed, 0 failed, 74 skipped, 5,260 collected** (full suite, 2026-12-15). Of those skips 72 were the
 E-step's lane kernel, which now runs on arm64 too. A Mac skips the ten checks that read Linux's processes and CPU affinity

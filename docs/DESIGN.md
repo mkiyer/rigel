@@ -238,12 +238,13 @@ A paired-end BAM, name-sorted or collated, from STAR at the recommended settings
 > the scan reads, validates, withholds and counts. A spliced hit the genome shows proves no splice is read
 > unspliced, and each reading of a template is kept once (§3.2); between readings that differ, the EM chooses.
 
-Rigel reads no read sequence. Where the bases a block reads beyond a junction are also the intron's own (the
-junction's microhomology, which the index holds), the block proves no splice, and the hit is read as the contiguous
-molecule it equally is, those bases moved into the intron (issue #117); every other junction the aligner reported
-stands. Both readings of a genomic fragment the aligner splices past the microhomology reach calibration and the EM,
-which weigh them on the whole likelihood; one whose contiguous reading the aligner does not report is read as spliced
-RNA (issue #140). A read pair's multiplicity is its usable hits; NH only flags a truncated output.
+Rigel reads no read sequence. Where the bases a block reads beyond a junction are also the intron's own (the junction's
+microhomology, which the index holds), the block proves no splice, and the hit is read as the contiguous molecule it
+equally is, those bases moved into the intron (issue #117); every other junction the aligner reported stands, if its
+hit passes the checks of §3.2. Both readings of a genomic fragment the aligner splices past the microhomology reach
+calibration and the EM, which weigh them on the whole likelihood; one whose contiguous reading the aligner does not
+report is read as spliced RNA (issue #140). A read pair's multiplicity is its usable hits; NH only flags a truncated
+output.
 
 ### 3.2 A template's hits
 
@@ -255,16 +256,23 @@ The scan pairs mates itself, for any aligner, by geometry alone; STAR's HI is no
   strands is a candidate hit, and a mate with no location leaves one-mate hits. A candidate that the locations alone
   reject (off the index, chimeric, facing outward, too far apart for any path) is counted by its reason without being
   formed, so a repetitive template takes memory for its locations and its usable hits, never for the product.
-- A duplicated alignment contributes all of its splice-strand observations. Contradictory
-  observations reject the hit. In `auto` mode an untagged pair can train the strand model
-  when every compatible annotated path agrees. Explicit tag selection disables this fallback.
+- A read pair with one usable hit that crosses a junction trains the strand model, where its transcripts agree on the
+  strand. That is settled here: a gate of the EM (`--overhang-alpha 0`) can still leave the pair out of the counts. A
+  duplicated alignment contributes all of its splice-strand observations. Contradictory observations reject the hit. In
+  `auto` mode an untagged pair can train the strand model when every compatible annotated path agrees. Explicit tag
+  selection disables this fallback.
 - **The pair rule** (`FragmentResolver::validate_pair`). The 5′ ends, soft clips walked back, face each other. The
   molecule spans both mates (a read trimmed at its 5′ end starts inside its molecule), and its length less every skip
   either mate observed lies in 1..`max_frag_length`. Failing that, one annotated transcript overlapping both mates and
   holding every observed junction may support a shorter path by cutting its introns in the gap (an implicit splice), if
-  none holds more than K aligned bases (`intron_overhang_tolerance`) beyond a block's run into it from an exon within
-  its microhomology, as far as the exon across reaches; an intron at the gap's edge is cut when it reaches past the gap
-  by at most K, or by at most that run from the exon.
+  the mates hold no base of an intron of its own (next bullet). A soft clip's bases were read, so none lies in a gap.
+- **Whose base is it** (`FragmentResolver::intronic_bases`). An aligner splices only where enough of a read is left past
+  the junction, by default three bases at an annotated junction in STAR and minimap2. Otherwise it runs the read on into
+  the intron, or clips it. So a base that a read holds inside an intron may be the exon's across it: when that exon
+  shares the base (the index holds which do), or as one of the read's mismatches (`NM`). A base that is neither is the
+  intron's own, and a read that holds one was not spliced there. The rule reads the genome and `NM`, so it has no length
+  to match to an aligner's setting. In four real RNA libraries 0.9 to 1.7 % of the spliced pairs have a mate that runs
+  into the intron its partner skips, and 96 to 99 % of those runs are shared to the last base.
 - **The annotated-path rule** (`FragmentResolver::pair_holders`). To count a hit as spliced, one annotated transcript
   must hold every observed junction and overlap both mates. The EM prices any overhang. If every junction is known
   but no such transcript spans the pair, try the contiguous reading below before withholding an unannotated splice.
@@ -275,25 +283,24 @@ The scan pairs mates itself, for any aligner, by geometry alone; STAR's HI is no
   of each junction's intron unread. Two
   mates meeting across an intron within its microhomology would read the whole intron, and stay spliced. One evidenced
   junction, or a pair only a splice holds together, keeps the hit as written.
-- **A mate in its partner's junction** (`lies_in_skip`). One molecule cannot both hold a base and skip it. A hit that
-  stays spliced is rejected as contradictory when more of a mate's aligned bases are inside the junctions its partner
-  skips than outside them. Everything else about such a pair can be in order, its length less the junction and the
-  transcript that holds it, and it would count as certain RNA and train the strand model. Fewer bases are an overhang,
-  which an aligner leaves where it does not splice the last bases of a read, and which the EM prices. The two kinds lie
-  far apart. Among read pairs with one placement, the largest share of a mate inside is 35 % in 50 million simulated
-  pairs aligned with STAR, 21 % in a million aligned without an annotation, and 42 % in 1.9 million of K562. Every
-  placement the rule rejects there belongs to a pair with others, and most lie wholly inside. A limit of K bases or the
-  microhomology, the larger, would withhold 577 pairs of the 50 million and 615 of the one million, nearly all true.
+- **A mate in its partner's junction** (`holds_what_partner_skips`). One molecule cannot both hold a base and skip it. A
+  hit that stays spliced is rejected as contradictory when a mate holds more of the own bases of the introns that its
+  partner skips than it has mismatches. Everything else about such a pair can be in order, its length less the junction
+  and the transcript that holds it, and it would count as certain RNA and train the strand model: ten of them take the
+  strand rate of a library of few junctions. One read counts alike however the aligner writes it, on into the intron,
+  across it, or with the intron deleted (`NM` counts deleted bases). In the four real libraries 0.003 to 0.009 % of the
+  spliced pairs are rejected. A pair whose mates lie on two exons with no junction in either read is not concerned: no
+  mate skips anything, and the pair rule makes it one molecule.
 - **Each reading once** (`keep_readings_once`). Hits that read alike (each mate's unspliced readings share one, at least
   one hit written spliced, neither proven) are one hit: the aligner's own reading over one Rigel read unspliced, then
   fewer mismatches, fewer clipped bases, a primary. For a hit rescued from the missing spanning transcript case, an
-  existing full contiguous alignment covers a mate with a 5′ soft clip if restoring the clip gives the exact full interval
-  and both paths are match-only after removing skips. Each mate must agree. A hit that already had a supporting transcript
-  keeps the original duplicate rule. A proven splice keeps out its twin, the same reads with a mate stopped short of
-  junctions it crosses: when the twin's other mate crosses every one of them and every transcript pairing the twin pairs
-  the splice too; otherwise when the twin is no molecule as written and the pair rule, read without any microhomology,
-  pairs it only through transcripts that pair the splice: those holding every junction the splice crosses, on the strand
-  its records name. A twin that is one molecule as written (two mates meeting across a tandem intron included), or that
+  existing full contiguous alignment covers a mate with a 5′ soft clip if restoring the clip gives the exact full
+  interval and both paths are match-only after removing skips. Each mate must agree. A hit that already had a supporting
+  transcript keeps the original duplicate rule. A proven splice keeps out its twin, the same reads with a mate stopped
+  short of junctions it crosses: when the twin's other mate crosses every one of them, since it then observes the same
+  junctions; otherwise when the twin is no molecule as written and the pair rule, read without any microhomology, pairs
+  it only through transcripts that pair the splice: those holding every junction the splice crosses, on the strand its
+  records name. A twin that is one molecule as written (two mates meeting across a tandem intron included), or that
   another transcript pairs, is a reading of its own and stays for the EM to weigh; so do two proven splices of different
   junctions. The exactness claimed is the pair rule's own: no transcript that rule pairs, other than the splice's own,
   loses the read (`tests/test_junction_microhomology.py`).
@@ -312,12 +319,13 @@ Drop each failing hit with its reason. Withhold a template with no usable hit.
 
 ### 3.3 One outcome per read pair, one status per record
 
-A read pair (records sharing a name, filtered ones included) has one outcome: **excluded** (every record unmapped,
-QC-failed or a skipped duplicate); **withheld**, by reason `off_index` > `chimeric` > `unannotated_splice` > `unpaired`
-(an unpaired pair also by the furthest pair check reached); **excluded by the multimap option**; or **placed**. Each
-record is filtered, used, unused or unplaced. Outcomes sum to the read pairs and statuses to the records by
-construction, and the scan stops on a difference (`tests/test_accounting.py`). The annotation pass re-judges every pair
-with the scan's code and stops unless its counts and a digest of its pairs equal the scan's.
+A read pair (records sharing a name, filtered ones included) has one outcome: **excluded** (every record unmapped, or
+one of them QC-failed or a skipped duplicate: a pair is a copy at every place it aligns to, and the tools that mark
+copies flag its primary records alone); **withheld**, by reason `off_index` > `chimeric` > `unannotated_splice` >
+`unpaired` (an unpaired pair also by the furthest pair check reached); **excluded by the multimap option**; or
+**placed**. Each record is filtered, used, unused or unplaced. Outcomes sum to the read pairs and statuses to the
+records by construction, and the scan stops on a difference (`tests/test_accounting.py`). The annotation pass re-judges
+every pair with the scan's code and stops unless its counts and a digest of its pairs equal the scan's.
 
 ### 3.4 The accumulator
 
@@ -354,26 +362,24 @@ object it crosses, sj included. No spliced fragment is ever contained, and no le
 
 ### 3.5 Fragment length — one definition
 
-`L` is the genomic span less every observed junction and every intron the hypothesis cuts in an unsequenced gap within
-K of its ends (or within a block's microhomology run from the exon, §3.2). One function measures it everywhere
-(`path_length.h`'s `path_length`): the deposit, the second pass (`Accumulator.length_under`) and every EM candidate on
-its own path. A covered intron is not cut, so one molecule has one length on a candidate however its mates lie, and a
-contradicted candidate's covered bases are priced: as the exon across's where a block runs into the intron from an
-exon, as far as that exon reaches (§9.1), else as overhang. A block run deeper than K and the microhomology leaves its
-intron in the candidate's length even where its bases are priced as the exon across's.
-Every length histogram comes from the payload, so a mixed-frame length is unrepresentable.
+`L` is the genomic span less every observed junction and every intron the hypothesis cuts in an unsequenced gap, one of
+whose own bases no block holds (§3.2). One function measures it everywhere (`path_length.h`'s `path_length`): the
+deposit, the second pass (`Accumulator.length_under`) and every EM candidate on its own path. A covered intron is not
+cut, so one molecule has one length on a candidate however its mates lie, and a contradicted candidate's covered bases
+are priced: as the exon across's where a block runs into the intron from an exon, as far as that exon reaches (§9.1),
+else as overhang. Every length histogram comes from the payload, so a mixed-frame length is unrepresentable.
 
 ### 3.6 Arbitration and the side buffer
 
 A fragment is offered once, after its last hit (`AccumulatorSet::offer`), with every hypothesis about its unsequenced
 gaps — the empty one is the unspliced, genomic explanation — and every resolved hit as a placement, intergenic ones
 included, since gDNA sits anywhere. The strand check and the length clip exclude a placement alone. One surviving
-(placement, hypothesis) deposits; two or more hold the fragment WHOLE in the side buffer
-(`deferred_undetermined_gap`, `deferred_multiple_placements`), and `deposited + deferred_* + dropped_* == offered`
-counts fragments. A held record keeps each placement's extent, strands, introns, NM, clipped bases and hypotheses, in
-one bank in its canonical order on content. The workers' banks are moved, never copied, and an index over them holds
-that order. The scan also reads the library's mismatch rate ε — NM over the read bases its unique unspliced hits align,
-of the records that carry NM — onto the payload, so a cached scan drains at its own rate.
+(placement, hypothesis) deposits; two or more hold the fragment WHOLE in the side buffer (`deferred_undetermined_gap`,
+`deferred_multiple_placements`), and `deposited + deferred_* + dropped_* == offered` counts fragments. A held record
+keeps each placement's extent, strands, introns, NM, clipped bases and hypotheses, in one bank in its canonical order on
+content. The workers' banks are moved, never copied, and an index over them holds that order. The scan also reads the
+library's mismatch rate ε — NM over the read bases its unique unspliced hits align, of the records that carry NM
+(`EQUATIONS.md` §16.3) — onto the payload, so a cached scan drains at its own rate.
 
 ---
 
@@ -441,7 +447,7 @@ drawn choices (the oracle in `scripts/design/_oracle.py`).
 ```
 substrate → chain, geometry, statics → strand model (κ, its error, the scatter from place to place)
   → the locks' departure by their strands → the intergenic background's law
-  → the chance that the exons' boundaries are raised → the locks by their counts → the introns' departure prior
+  → the chance that the exons are raised → the locks by their counts → the introns' departure prior
   → pass 0: solve_chain with no fitted prior
   → refits (calib_refit_iters): fit the gDNA landscape on the belief, solve_chain again for what the next fit reads
   → the no-RNA hypothesis: a sweep at even odds, each class's share of objects that hold RNA, the final sweep
@@ -480,20 +486,19 @@ is a sweep over the chain, not a per-object fit.
 - **The boundary axis splits on whether mature RNA can cross**, not on whether a junction attaches: an `exon|intron`
   boundary is near-pure gDNA under sparse nascent RNA, an `exon|exon` boundary is crossed freely
   (`TRAPS: mature-rna-never-crosses-a-boundary`).
-- **Pass 0 bootstraps the prior**: it must solve enough slots, not all, to train the landscape (§7.1). **An imputation is
-  weak by definition**: every step charges an honest width, and a regression on stranded data is a precision defect until
-  proven otherwise (`TRAPS: an-imputation-must-cost-something-every-hop`). Strand specificity is a spectrum, and every
-  reader follows it without a step (2026-12-26; EQUATIONS §5.2b, §6c, §7.5). The solve's own strand term holds how much a
-  slot's strands are worth. Where one number must stand for the library, it is the part of its information that a
-  fragment's strand keeps, `i`, at a place whose own rate lies one standard deviation nearer to one half. It weighs, with
-  the chance `c` that the boundaries of its exons are raised, as captured gDNA raises them (§7.1), for the rest, how far
-  the exons have a density law of their own, the no-RNA hypothesis at an exon from which no splice is expected, the splice
-  evidence and what RNA that follows gDNA's capture readings is worth as evidence for capture (§7.2), and by itself how
-  far an exon known by its strands alone trains the landscape and how a message is priced. Until then all of these
-  switched at one limit, 85.4 % of the fragments on their strand, and the solve read weak strands or did not at two
-  others. *One choice is left at that limit*: whether the library's junctions are told apart in three classes or read at
-  one rate (§5.3). It moves what the strands keep by 0.006 at most in ten public libraries whose junctions agree, and by
-  0.07 in one of which 3 to 4 % of the reads lie at junctions without a strand.
+- **Pass 0 bootstraps the prior**: it must solve enough slots, not all, to train the landscape (§7.1). **An imputation
+  is weak by definition**: every step charges an honest width, and a regression on stranded data is a precision defect
+  until proven otherwise (`TRAPS: an-imputation-must-cost-something-every-hop`). Strand specificity is a spectrum, and
+  every reader follows it, but for one limit (2026-12-28; EQUATIONS §5.2b, §5.4, §6c, §7.5). The solve's own strand term
+  holds how much a slot's strands are worth. Where one number must stand for the library, it is the part of its
+  information that a fragment's strand keeps, `i`, at a place whose own rate lies one standard deviation nearer to one
+  half. It weighs, with the chance `c` that its exons are raised, as captured gDNA raises them (§7.1), for the rest, how
+  far the exons have a density law of their own, the no-RNA hypothesis at an exon from which no splice is expected, the
+  splice evidence and what RNA that follows gDNA's capture readings is worth as evidence for capture (§7.2), and by
+  itself how far an exon known by its strands alone trains the landscape and how a message is priced. Until then all of
+  these switched at one limit, 85.4 % of the fragments on their strand, and the solve read weak strands or did not at
+  two others. *The limit left is at one half*: where a rate of 50 % lies within one standard deviation of the library's
+  own, calibration does not read the strands (`MANUAL.md`, *Known limitations*).
 
 ### 5.3 The geometry and the strand model
 
@@ -505,18 +510,18 @@ pre-solve instrument only. The annotation sorts the slots: G1 admits no RNA and 
 its own strands leave it; G2 admits one strand and is resolved by it; G3 admits both (AMBIG). Nothing more is known of a
 slot before a sweep solves it.
 
-- **κ, the RNA sense fraction, is the genuine junctions' rate.** A stranded library's annotated junction is genuine RNA
-  (at the library's minority-strand rate), a splice artifact (misaligned gDNA, ½) or reversed; when junctions exceed
-  depth 1 the three-class likelihood over the per-junction strand table is maximised jointly and oriented by fitted
-  junction support (`m₂ > m₀`) (`junction_fit.fit_junction_strand`, `strand_balance`). In a weakly stranded library, and
-  where every junction holds one read, the classes are not distinguished, and one rate holds for all junctions, from
-  which each differs by its own scatter (EQUATIONS §5.4). So a slight strand bias of all junctions is not read as a
-  strong one of a few junctions among artifacts, and no deep junction sets the rate.
-- **Whether a library keeps strands at all is part of what is unknown of κ** (2026-12-26, EQUATIONS §5.2b). κ is the mean
-  of the rate's posterior over both answers, ½ and the rate that the reads show, and has its standard deviation. No read
-  leaves it at ½, a few that agree take it a little way, and many determine it. Every consumer reads this one number:
-  calibration, the drain and the EM's scorer. Until then the strands were off, or on at full strength, by whether the
-  reads' Bayes factor passed 1. The fit's classes stay available for diagnostics. The gDNA strand probability is always ½.
+- **κ, the RNA sense fraction, and how far one place's own lies from it are read off the annotated junctions**
+  (`junction_fit.fit_junction_strand`, `strand_balance`; EQUATIONS §5.4). The reads of one junction are alike, and a few
+  junctions are like none of the others: an aligner spliced gDNA there, or the annotation has the wrong strand. How many
+  reads a junction is worth and whether the library keeps strands at all are not chosen. The rate, its error and the
+  scatter are means over every such explanation, each by how likely it makes the reads. So no deep junction sets the
+  rate, no single read changes how a library is read, and a library whose reads are copies of few molecules is not taken
+  for one that keeps its strands.
+- **Whether a library keeps strands at all is part of what is unknown of κ** (2026-12-26, EQUATIONS §5.2b). κ is the
+  mean of the rate's posterior over both answers, ½ and the rate that the reads show, and has its standard deviation. No
+  read leaves it at ½, a few that agree take it a little way, and many determine it. Every consumer reads this one
+  number: calibration, the drain and the EM's scorer. Until then the strands were off, or on at full strength, by
+  whether the reads' Bayes factor passed 1. The gDNA strand probability is always ½.
 - **The strands of one place's fragments are alike, and the solve reads them so** (2026-12-26, EQUATIONS §6b–§6c). *This
   replaces the ruling that the solve reads every place at the library's one rate, and is for the owner to confirm.*
   RNA's strand rate differs from place to place, and the library's own junctions show how much. With what is unknown of
@@ -563,21 +568,21 @@ slot before a sweep solves it.
   beyond the other is not gDNA: a read placed at the wrong copy of a duplicated sequence, hanging over an annotated end
   (issue #18), or a transcript the annotation ends too soon (issue #12). The fit is the introns' departure prior's two
   groups with the lock as the null, and ε̂ the library's own rate of departed locks, with no prior and no setting. **A
-  locked object is gDNA until its own strands show otherwise** (the owner, 2026-11-21): the lock keeps the posterior over
-  its prior, so a single fragment or a balanced few are all gDNA at any ε̂, and the library's rate tempers a lock its
-  strands move and never moves one by itself. The object's gDNA share sets the count that is assigned to gDNA, that trains
-  the landscape (a one-sided lock is wider than the location floor and trains nothing), and that the background's law
-  reads. **The sweep reads only the part that is still a lock** (the owner, 2026-11-21): a lock gives the exon beside it
-  the least gDNA it holds, read from a structurally pure count (issue #41), and what a departed lock's strands share is an
-  estimate, as a single-strand slot's gDNA is, and is sent to no neighbour. Against handing the sweep the share, it is
-  even at 5 % gDNA and above and better with none. The kernel is unchanged. By the strands alone a library whose every
-  lock is balanced keeps every lock bit for bit, as every stranded row on the simulator's own alignments does. Its counts,
-  read next, lower the locks above the background a little. **The lock reads its count beside its strands** (2026-12-26,
-  EQUATIONS §7.3). It is gDNA up to what the library's own background explains. What lies above that is gDNA at the chance
-  that it is, which each lock's own strands show as far as they can, from how often it is in this library. Without strands
-  that is the chance that the exons' boundaries are raised (§7.1), and RNA past the end of a yeast or bacterial gene
-  forces no gDNA onto its exon. The strands override the annotation in one other place, and there change no assignment:
-  how the capture reader reads an exon (§7.2, statement 6).
+  locked object is gDNA until its own strands show otherwise** (the owner, 2026-11-21): the lock keeps the posterior
+  over its prior, so a single fragment or a balanced few are all gDNA at any ε̂, and the library's rate tempers a lock
+  its strands move and never moves one by itself. The object's gDNA share sets the count that is assigned to gDNA, that
+  trains the landscape (a one-sided lock is wider than the location floor and trains nothing), and that the background's
+  law reads. **The sweep reads only the part that is still a lock** (the owner, 2026-11-21): a lock gives the exon
+  beside it the least gDNA it holds, read from a structurally pure count (issue #41), and what a departed lock's strands
+  share is an estimate, as a single-strand slot's gDNA is, and is sent to no neighbour. Against handing the sweep the
+  share, it is even at 5 % gDNA and above and better with none. The kernel is unchanged. By the strands alone a library
+  whose every lock is balanced keeps every lock bit for bit, as every stranded row on the simulator's own alignments
+  does. Its counts, read next, lower the locks above the background a little. **The lock reads its count beside its
+  strands** (2026-12-26, EQUATIONS §7.3). It is gDNA up to what the library's own background explains. What lies above
+  that is gDNA at the chance that it is, which each lock's own strands show as far as they can, from how often it is in
+  this library. Without strands that is the chance that the exons are raised (§7.1), and RNA past the end of a yeast or
+  bacterial gene forces no gDNA onto its exon. The strands override the annotation in one other place, and there change
+  no assignment: how the capture reader reads an exon (§7.2, statement 6).
 
 ### 5.4 ψ, the per-slot solve
 
@@ -647,30 +652,30 @@ Spliced fragments enter through the exon's row alone.
 - **The tilt atom**: an AMBIG slot's tilt is {pure +, pure −, mixed} at equal reference weight, two columns at τ = ±1
   beside the continuum (`slot_cube`). A held RNA level on a strand counts against the other strand's atom as far as its
   own profile goes, and rules nothing out (EQUATIONS §9f, issue #42).
-- **The no-RNA hypothesis** (`rna_presence`, EQUATIONS §9g). The reference is a prior on how much of an object is RNA, and
-  a prior with a density cannot represent "none": at any depth an object that holds gDNA alone was assigned less gDNA than
-  it holds, and the EM received the shortfall as RNA. So ψ first evaluates whether the object holds RNA at all. An object
-  of an annotation class holds RNA with probability ε, estimated per library and class by marginal likelihood with one
-  pseudo-slot on each side; otherwise every unspliced fragment it holds is gDNA, one more cell of the lattice at `f_g = 1`
-  (the atom). **A spliced molecule certifies RNA**: the boundary it crossed and both regions that boundary joins, the
-  region a junction's body lies in, and on the molecule's own strand the whole exonic block of a certified exon. One
-  strand's molecule does not certify an exon that only the other strand has. A certified object has no atom and does not
-  train ε. This is "gDNA until proven otherwise" with a spliced molecule as the proof and the library's own odds of
-  "otherwise" everywhere else; RNA that only a class proves in aggregate stays gDNA (the owner, 2026-11-29). The
-  hypothesis predicts an even strand split at every κ, so an unstranded library reads it through the density terms alone.
-  There nothing could certify the RNA of an exon from which no splice is expected, and it is offered the hypothesis as far
-  as strands would show the RNA, and for the rest at the chance that the exons' boundaries are raised (§7.1). The sweep
-  under the last fitted landscape measures each eligible slot's log Bayes factor at even odds. All eligible slots train
-  the class share, including those with decisive strand evidence. One further sweep applies the fitted odds. Both sweeps
-  use the same messages and landscape. The point mass participates only in the final slot solve. The median reaches
-  exactly 100% gDNA when the point has more than half the posterior mass. Under capture, weak nascent signal at
-  intron–exon boundaries can consequently be assigned to gDNA. *That a certified exon certifies its block is an
-  inference*: between a fifth and three fifths of the slots that only the block certifies hold no unspliced RNA.
-  Certifying only where a molecule lay was measured and refused. On the ladder's STAR alignments it takes 26,436 fragments
-  of gDNA error off the stranded captured libraries and 22,528 off the unstranded uncaptured ones. It adds 19,167 to the
-  latter on the simulator's alignments, and gene error on them rises by 5,486 and 5,057. Giving those exons an estimated
-  share of their own does the same. Unstranded captured libraries would gain most: gDNA error 1,004,498 → 504,883, gene
-  error 756,866 → 678,483.
+- **The no-RNA hypothesis** (`rna_presence`, EQUATIONS §9g). The reference is a prior on how much of an object is RNA,
+  and a prior with a density cannot represent "none": at any depth an object that holds gDNA alone was assigned less
+  gDNA than it holds, and the EM received the shortfall as RNA. So ψ first evaluates whether the object holds RNA at
+  all. An object of an annotation class holds RNA with probability ε, estimated per library and class by marginal
+  likelihood with one pseudo-slot on each side; otherwise every unspliced fragment it holds is gDNA, one more cell of
+  the lattice at `f_g = 1` (the atom). **A spliced molecule certifies RNA**: the boundary it crossed and both regions
+  that boundary joins, the region a junction's body lies in, and on the molecule's own strand the whole exonic block of
+  a certified exon. One strand's molecule does not certify an exon that only the other strand has. A certified object
+  has no atom and does not train ε. This is "gDNA until proven otherwise" with a spliced molecule as the proof and the
+  library's own odds of "otherwise" everywhere else; RNA that only a class proves in aggregate stays gDNA (the owner,
+  2026-11-29). The hypothesis predicts an even strand split at every κ, so an unstranded library reads it through the
+  density terms alone. There nothing could certify the RNA of an exon from which no splice is expected, and it is
+  offered the hypothesis as far as strands would show the RNA, and for the rest at the chance that the exons are raised
+  (§7.1). The sweep under the last fitted landscape measures each eligible slot's log Bayes factor at even odds. All
+  eligible slots train the class share, including those with decisive strand evidence. One further sweep applies the
+  fitted odds. Both sweeps use the same messages and landscape. The point mass participates only in the final slot
+  solve. The median reaches exactly 100% gDNA when the point has more than half the posterior mass. Under capture, weak
+  nascent signal at intron–exon boundaries can consequently be assigned to gDNA. *That a certified exon certifies its
+  block is an inference*: between a fifth and three fifths of the slots that only the block certifies hold no unspliced
+  RNA. Certifying only where a molecule lay was measured and refused. On the ladder's STAR alignments it takes 26,436
+  fragments of gDNA error off the stranded captured libraries and 22,528 off the unstranded uncaptured ones. It adds
+  19,167 to the latter on the simulator's alignments, and gene error on them rises by 5,486 and 5,057. Giving those
+  exons an estimated share of their own does the same. Unstranded captured libraries would gain most: gDNA error
+  1,004,498 → 504,883, gene error 756,866 → 678,483.
 - **The read-out** (`compose`): `f_g` the median of the mixture, with its continuous part interpolated on λ (`TRAPS:
   interpolate-on-the-axis-where-the-lattice-is-uniform`), and the RNA split `(1 − f_g)·w_+`, `(1 − f_g)·(1 − w_+)`, so the
   composition closes identically. The median, because it is closer to truth at both vertices, where most error lives. The
@@ -842,7 +847,8 @@ errors everywhere (issue #23). Unstranded rows must win against `silent` and str
 ### 7.1 The landscape prior
 
 The landscape (`landscape.fit_landscape`) is `P(log ρ_g)` over the slots, fitted on the previous solve's deconvolved
-gDNA and read by ψ's gDNA arm on every refit; nothing else carries between refits. The estimator is
+gDNA and read by ψ's gDNA arm on every refit; nothing else carries between refits. It is fitted however few regions a
+reference has, and where none trains it any density is as likely as another, as in the first solve. The estimator is
 component-agnostic; who trains it is the caller's (`calibrate._fit_gdna_hyperprior`;
 `tests/calibration/test_landscape_training_population.py`):
 
@@ -862,7 +868,8 @@ component-agnostic; who trains it is the caller's (`calibrate._fit_gdna_hyperpri
   RNA in it, its missing splices' or that of a neighbour whose composition it receives; and by strands, its own or a
   neighbour's, as far as they keep their information (§5.2). Without strands the gDNA of an exon whose RNA is certified
   is only what the law itself left there, so the exon would confirm the law and does not train it. An exon without a
-  fragment holds no gDNA and trains with them. ψ reads an exon by the exons' law, everything else by the other, and a
+  fragment holds no gDNA and trains with them. The exons that train it are weighed against all exons (below), so a few
+  that show little do not make a law for all. ψ reads an exon by the exons' law, everything else by the other, and a
   boundary where the two meet by both at even odds, for a fragment that crosses there lies in both
   (`DensityLandscape.curves`).
 - **How far the exons have that law** (2026-12-26; `EQUATIONS.md` §7.4, §7.5, §9i). Where strands show little few exons'
@@ -870,48 +877,46 @@ component-agnostic; who trains it is the caller's (`calibrate._fit_gdna_hyperpri
   them, on STAR's alignments of the 5 % ladder library, made a mode of the law, and it gave exons with much RNA to gDNA.
   Whether exons hold gDNA at a level of their own is whether the library was captured. So the exons are read by the
   mixture of two laws, their own, and that of what holds gDNA in any library, the regions off the exons and the genes'
-  edges. It stands at what the strands keep, and for the rest at that chance, `c` (`_SweepInputs.capture_weight`). It
-  moves by degrees and has no number of its own. *Its price* is some false gDNA in a library that nobody captured and
-  that keeps its strands in part, up to 0.7 % of the RNA of a small one. At `c` alone that is gone, and more of the gDNA
-  of real captured libraries is read as RNA (EQUATIONS §9i).
-- **One chance carries capture through a library without strands** (2026-12-26). `c` is read where gDNA that probes pull
-  down crosses the exons' boundaries (`calibrate._boundaries_raised`). It weighs the exons' own law, what a locked
-  object above the background counts for (§5.3), the no-RNA hypothesis at an exon from which no splice is expected
-  (`EQUATIONS.md` §9g) and the splice evidence, each beside what the strands keep. So a library without strands goes
-  from one reading to the other by degrees. Two kinds of boundary must show it, because RNA raises each kind in some
-  libraries that nobody captured: the genes' edges, where RNA runs past the annotated ends, and the boundaries with
-  introns, where RNA keeps them. The genes with an intron stand for all only as far as each stands for one gene without.
-  - *The rule was settled on real reads.* The form before it read capture at the genes' edges alone, trained the exons'
-    law on them where no exon was informative, and withheld the no-RNA hypothesis only there. On simulated genomes,
-    whose RNA ends where the annotation ends, it did best of all. But the public annotations of yeast and of bacteria
-    hold coding sequences alone, and every expressed gene has RNA past them. Of three public *E. coli* libraries it
-    called nearly all of the RNA of two gDNA (`TRAPS: a-genome-we-drew-ends-where-its-annotation-ends`). In the two of
-    them that are stranded, which Rigel cannot see without a splice, 1,462 of the 1,677 genes with 50
-    fragments of RNA or more, by their strands, had less than a tenth of it in 0.8.3 and 109 have now. Two
-    stranded yeast libraries with 0 to 50 % of genomic reads added were read once more without their strands. Their genes
-    are 6,026,677 fragments off the stranded reading in 0.8.3 and 1,342,892 now.
+  edges. The first counts at what the strands keep and for the rest at that chance, `c` (`_SweepInputs.capture_weight`),
+  times the exons whose gDNA is known, and the second at what is left, times all exons. It moves by degrees and has no
+  number of its own. *Its price* is some false gDNA in a library that nobody captured and that keeps its strands in
+  part, up to 0.3 % of the RNA of a small one. At `c` alone that is gone, and more of the gDNA of real captured
+  libraries is read as RNA (EQUATIONS §9i).
+- **One chance carries capture through a library without strands** (2026-12-28). `c` is the chance that the library's
+  exons are raised (`calibrate._exons_raised`). It follows from what a probe does. A probe on an exon pulls whole
+  fragments, so what it catches reaches out of the exon on both sides, and a fragment wholly in the intron beside it
+  cannot have touched it. What else crosses the end of an exon, RNA that keeps its introns above all, also lies in the
+  intron, so an exon counts only as far as both of its introns hold the background alone. Nothing is asked of a gene's
+  outer exons, which panels avoid (the owner, 2026-12-28), and no strand is needed. No exon is decided on: each weighs
+  by how much likelier its ends are with capture than without, and `c` is the chance that all of them give together. `c`
+  weighs the exons' own law, what a locked object above the background counts for (§5.3), the no-RNA hypothesis at an
+  exon from which no splice is expected (`EQUATIONS.md` §9g) and the splice evidence, each beside what the strands keep.
+  So a library without strands goes from one reading to the other by degrees.
+  - *The rule was settled on real reads.* Four forms before it read the boundaries of the exons. The first held the
+    genes' edges against the space between genes. On simulated genomes, whose RNA ends where the annotation ends, it did
+    best of all. But the public annotations of yeast and of bacteria hold coding sequences alone, and every expressed
+    gene has RNA past them. Of three public *E. coli* libraries it called nearly all of the RNA of two gDNA (`TRAPS:
+    a-genome-we-drew-ends-where-its-annotation-ends`). The second asked the boundaries with introns to be raised as
+    well, and so missed every panel that leaves the genes' outer ends alone. The third asked each exon by itself, and
+    missed every library that holds a fragment or two on each, as an exome of archived tissue does. The fourth added up
+    all exons and let those speak whose introns are filled. It took the amplified RNA of single cells for capture
+    (`TRAPS: fragments-of-one-molecule-are-one-witness`).
   - *A few genes must not stand for a genome.* An early form made one exon with an intron switch every other gene's
-    reading. The next tested the second kind of boundary on however few there were, and an independent reader showed
+    reading. The next tested the boundaries with introns on however few there were, and an independent reader showed
     that an intron written into one or two expressed genes of the public *E. coli* annotation still turned RNA to gDNA
-    wholesale, and that public fly and *Arabidopsis* libraries read `c` as 0 or 1 by their depth. Now like is compared
-    with like, and what a few genes show counts for as many others as they are (EQUATIONS §7.4). Over 287
-    simulated genomes of genes without introns the same reads were quantified once more with an intron annotated in one
-    to five genes that hold no RNA: gene error went from 176,950 fragments to 1,271,526 under the early form, and
-    goes from 200,417 to 195,349 now. Where the genes given an intron are expressed and do not splice it, it is
-    1,521,218 (over 312 genomes), at least 1,245,708 of it in those genes themselves: there the missing splices
-    are evidence against their RNA.
+    wholesale. RNA that is not spliced fills such an intron as it crosses the exon's end, so the exon is not raised. And
+    the price of asking is that of all exons of the genome, however few have a junction (EQUATIONS §7.4). Where the
+    genes given an intron are expressed and do not splice it, their missing splices are still evidence against their own
+    RNA.
   - *Refused on measurement.* To train on the genes' edges in every library: probes raise an edge less than the exon
     beside it, and in the ladder's captured libraries without strands gene error goes from 694,149 to 832,610 fragments,
     on STAR's alignments from 821,636 to 976,668. To read the exons of an uncaptured library by the intergenic
-    background's law, with one chance in a hundred of any density, as introns are read: too generous for exons, which hold
-    most of the RNA. On STAR's alignments of the uncaptured ladder libraries without strands gene error goes from 98,035
-    to 128,620 fragments, and in K562 without added DNA the gDNA from 27,018 to 75,044. To weigh the reader's own evidence
-    of capture by `c` too, in the form it had before 2026-12-26 (statement 7 of §7.2 now weighs only what RNA shows for
-    capture, by `i + (1 − i)·c`): on small captured libraries without strands half of the RNA was then lost in 15 of 445
-    instead of 6, and on real uncaptured ones it moved less than one fragment in a hundred. To count every gene without a
-    boundary of the second kind as one that is not raised, in place of both remedies: one rule and not two, and as good on
-    every library that nobody captured, but it sees less capture where each gene has one probe. Over three such libraries
-    without strands, of 90 to 99 % gDNA, gene error is 4,579,651 fragments and not 2,876,951.
+    background's law, with one chance in a hundred of any density, as introns are read: too generous for exons, which
+    hold most of the RNA. On STAR's alignments of the uncaptured ladder libraries without strands gene error goes from
+    98,035 to 128,620 fragments, and in K562 without added DNA the gDNA from 27,018 to 75,044. To weigh the reader's own
+    evidence of capture by `c` too, in the form it had before 2026-12-26 (statement 7 of §7.2 now weighs only what RNA
+    shows for capture, by `i + (1 − i)·c`): on small captured libraries without strands half of the RNA was then lost in
+    15 of 445 instead of 6, and on real uncaptured ones it moved less than one fragment in a hundred.
 - **What the law never rules out.** One object of complete ignorance is added to each law, among all objects of the
   library that have room for a fragment and not among the few that train it (`EQUATIONS.md` §9i). Counted among those
   that train it, a handful of exons could make any density a likely one, and genes with much RNA went to gDNA whole.
@@ -1031,56 +1036,61 @@ calibration's final sweep, on its counts and never back into them. It is seven s
    intron away from the exons is not corrected: one that holds such RNA is read by its assigned count, up to 58 times too
    high in one simulated library, which moves the lengths of the nascent spans over it and moved no count.
 7. **Two kinds of evidence show whether the library was captured and how its RNA was, and nothing is decided**
-   (2026-12-27; `EQUATIONS.md` §7.4, §11). The one is that of the boundaries of the exons, the other that of the
-   library's own spliced RNA. The two are added up, and the sum is a chance. No limit is set on the chance, and no gene
-   decides for a library. But the first kind of evidence has a limit, found on 2026-12-28: a kind of boundary counts for
-   capture only where its raised share exceeds that of the intergenic regions by more than the departure prior, 0.01,
-   and against it otherwise (`EQUATIONS.md` §7.4). Only the search for the slope along the transcripts can still move
-   the evidence by a step, by 1.1 nats at most in 43 series of drawn libraries.
-   - *The boundaries of the exons.* Captured gDNA crosses them, and mature RNA does not. RNA that the annotation lacks
-     does: it raises the genes' outer edges where transcripts run past their annotated ends, and the boundaries with
-     introns where RNA keeps its introns. As far as a library keeps its strands a boundary is read on the column that RNA
-     reaches by the strand error alone, and RNA of one strand raises neither kind. For the rest it is read by its count.
-     In real libraries that were never captured either kind is raised then, the first in compact genomes and the second in
-     one library of total RNA (SEQC2's without DNA), and never both. So only the two kinds together are evidence for
-     capture, and one that is not raised is evidence against it. And since RNA can always be the cause, on either strand,
-     a raised kind is worth two to one and both four to one, never more. That RNA raises a kind as often as not is a
-     choice that no library can show, and so are the odds within a set of transcripts of another kind (`EQUATIONS.md`
-     §11). `ROADMAP.md`, *Chosen numbers that are left*, holds what they move. Where no gene has an intron nothing can
-     show capture, and none is read.
-   - *RNA is compared with RNA only where exactly the same transcripts lie* (the owner, 2026-12-26). Elsewhere two amounts
-     differ by the transcripts, whatever capture did. Two junctions that the same annotated transcripts use are such
-     places: their spliced counts are RNA, the isoforms' amounts cancel, and what is left is counting, the unevenness of
-     the library, which is integrated out, the drift of coverage along the transcripts, which is measured and allowed for,
-     and capture. The nearer two places lie the more alike they are, so only neighbours are compared, each junction once.
+   (2026-12-27; `EQUATIONS.md` §7.4, §11). The one is that of the exons, the other that of the library's own spliced
+   RNA. The two are added up, and the sum is a chance. No limit is set on the chance, and no gene decides for a library.
+   Only the slope along the transcripts can still move the evidence by a step, by 0.5 nats in one of 48 series of drawn
+   libraries, whose libraries have three genes, and by 0.4 in the others.
+   - *The exons.* Where probes caught gDNA more fragments cross both ends of an exon than lie in the introns beside it
+     (§7.1). But the exons can be raised in a captured library whose gDNA readings are worth nothing, because it holds
+     next to no gDNA. So raised exons are evidence for the readings at four to one and no more. That number stands on
+     two even odds that no library can show (`EQUATIONS.md` §11), and so do the odds within a gene of another kind.
+     `ROADMAP.md`, *Chosen numbers that are left*, holds what they move. Where no exon lies between two introns nothing
+     can show capture, and none is read.
+   - *RNA that follows no reading refutes them at two to one and no more.* A panel of a whole exome covers its genes
+     evenly, and in archived tissue most exons hold a fragment of gDNA or none. The readings then differ within a gene
+     by chance, and RNA follows no chance. At any odds that refused the capture of every such library.
+   - *RNA is compared with RNA only where exactly the same transcripts lie* (the owner, 2026-12-26). Elsewhere two
+     amounts differ by the transcripts, whatever capture did. Two junctions that the same annotated transcripts use are
+     such places: their spliced counts are RNA, the isoforms' amounts cancel, and what is left is counting, the
+     unevenness of the library, which is integrated out, the drift of coverage along the transcripts, which is measured
+     and allowed for, and capture. The nearer two places lie the more alike they are, so only neighbours are compared. A
+     junction with a neighbour on either side counts by half with each, whatever that holds, so that every junction
+     counts for one and neither end of the genome decides which are compared.
+   - *What the transcripts' amounts can explain is no evidence* (2026-12-28). A transcript that ends within a fragment
+     of a junction shows it less often than the others do, and there the amounts do not cancel. In a fifth of the pairs
+     of a real library the expected ratio is known only within a range. RNA left alone and RNA that was captured are
+     then compared at the amounts that tell them apart least. So a silent isoform is no evidence, for capture or against
+     it, and a pair counts only as far as gDNA's readings differ by more than the transcripts do.
    - *What the RNA can show.* It was left alone; or it was captured as gDNA was, but for differences among captured places
      that are the readings' errors; or it was captured in part, as where RNA that met no probe was mixed in. Readings that
      RNA refutes are no capture.
-   - *No gene decides for a library.* A reading can be wrong, as where a captured exon holds no gDNA by chance, and a gene
-     can hold RNA that the annotation does not describe. So the pairs of one set of transcripts are weighed together, a
-     share of the sets may be misread, and another share may differ for reasons of their own, as often against the
-     readings as with them. Both shares are the library's. It follows that one set by itself is evidence at a few to one,
-     for capture at six to one at most, whatever it holds. Before this one misread gene with a million fragments could
-     refute the other 2,500 pairs of junctions of an exome panel, and one deep gene could decide for a panel of ten.
+   - *No gene decides for a library.* A reading can be wrong, as where a captured exon holds no gDNA by chance, and a
+     gene can hold RNA that the annotation does not describe. So the pairs of one gene are weighed together, a share of
+     the genes may be misread, and another share may differ for reasons of their own, as often against the readings as
+     with them. Both shares are the library's. It follows that one gene by itself is evidence at a few to one, for
+     capture at six to one at most, whatever it holds and however many sets of transcripts it has. That is no statement
+     on where the probes lie: a gene of which one part was captured follows its readings too. Before this one misread
+     gene with a million fragments could refute the other 2,500 pairs of junctions of an exome panel, and one deep gene
+     could decide for a panel of ten.
    - *One chance for gDNA and RNA.* They were in one tube. gDNA's efficiencies are its readings raised to the chance that
      the library was captured, and RNA's start from there.
-   - *What RNA takes.* At the part of the sets whose RNA follows the readings RNA shares gDNA's contrast between captured
-     places and uncaptured ones, and of the differences among captured places it takes the part that it follows. That
-     holds as far as it explains the RNA better than having been left alone. For the rest RNA takes one share of the
-     logarithm of every efficiency. So what RNA takes rises with the part of it that was captured. It moves by degrees
-     with the draw of the reads: eight draws of one real mixture with 48 % captured RNA take 0.54 to 0.67 of the
-     logarithm. And it depends on their number, for readings of few fragments are more often wrong: 0.90 in a captured
-     library of VCaP, 0.41 in a tenth of it.
+   - *What RNA takes.* At the part of the genes whose RNA follows the readings RNA shares gDNA's contrast between
+     captured places and uncaptured ones, and of the differences among captured places it takes the part that it
+     follows. That holds as far as it explains the RNA better than having been left alone. For the rest RNA takes one
+     share of the logarithm of every efficiency. So what RNA takes rises with the part of it that was captured. It moves
+     by degrees with the draw of the reads: eight draws of one real mixture with 48 % captured RNA take 0.54 to 0.67 of
+     the logarithm. And it depends on their number, for readings of few fragments are more often wrong: 0.90 in a
+     captured library of VCaP, 0.41 in a tenth of it.
    - *How far RNA's evidence for capture counts.* A reading rests on the gDNA that the solve assigned. Strands measure
      that gDNA under RNA. Without them it is what the solve left over from the RNA, and RNA follows a reading that was
-     made from it whether or not the library was captured. So RNA's evidence for capture counts for the part of a reading
-     that is a measurement, `w = i + (1 − i)·c`: `i` the part of its information that a fragment's strand keeps (§5.2),
-     `c` the chance that both kinds of boundary are raised (§7.1), which needs no strand. RNA's evidence against capture
+     made from it whether or not the library was captured. So RNA's evidence for capture counts for the part of a
+     reading that is a measurement, `w = i + (1 − i)·c`: `i` the part of its information that a fragment's strand keeps
+     (§5.2), `c` the chance that the exons are raised (§7.1), which needs no strand. RNA's evidence against capture
      counts in full. The readings are taken in full: the chance is the only power on them. On real captured RNA with its
      strands removed `c` is 0.97 or more from 5 % of captured DNA on.
-   - *Where each goes.* The transcripts' lengths, RNA's captured fraction, the junction cap and a multimapper's places
-     read RNA's. The locus gDNA length and its prior read gDNA's own. An unspliced fragment lies at one place for both,
-     and there gDNA's term carries the ratio of the two.
+   - *Where each goes.* The transcripts' lengths, the junction cap and a multimapper's places read RNA's. The locus gDNA
+     length and its prior read gDNA's own. An unspliced fragment lies at one place for both, and there gDNA's term
+     carries the ratio of the two.
    - *What it shows on real reads.* In two graded series of real reads, captured RNA in uncaptured RNA of the same pool,
      the chance is under 0.001 in both without captured RNA, and above one half in both from 40 % on. RNA then gets 0.5 to
      0.8 of the logarithm of gDNA's level, the more the larger the captured part, and 0.94 and 0.96 where all of it was
@@ -1106,7 +1116,12 @@ calibration's final sweep, on its counts and never back into them. It is seven s
      | those with an unevenness of their own, but not as often against the readings as with them | drawn uncaptured genomes of 20,000 pairs, a tenth of whose genes the annotation describes badly, got up to 42 nats |
      | the same for RNA that was left alone only | nothing bounds what coincidences can show against capture |
      | the density of RNA's share, which vanishes at 0, for RNA that was left alone as well | at a share of 0 the two expect the same, and it cancelled there. A simulated library of 20 million pairs without gDNA was read as captured at a chance of 0.75. The more genes the annotation describes badly, the less the others could refute |
-     | every neighbour a pair, so that a junction is in two | beside the RNA of 17 real uncaptured libraries invented readings looked likelier captured than not in 47 of 102 tries |
+     | every neighbour a pair at full weight, so that a junction counts for two | beside the RNA of 19 real uncaptured libraries invented readings got up to 5.8 nats for capture, and some in 8 of 425 tries. At half weight, as above, none gets any |
+     | the pairs of one set of transcripts weighed together, and not those of one gene | one gene with ten sets showed capture at 12 nats, a chance of 0.9998 |
+     | the sum of the transcripts' shares for their ratio, where the ratios differ | twenty genes whose silent isoform ends 20 bases behind the last junction showed capture at 24.8 nats, and 14,954 of 56,040 fragments went to the silent isoforms, where 1,812 do |
+     | the best amounts of the transcripts for either hypothesis | five draws of the same library got 1.2 to 5.5 nats for capture: where the one expressed isoform lies at an end of the range, the hypothesis that moves the range over it fits it for nothing |
+     | only pairs whose ratios are the same in all of the transcripts, to one part in a hundred | a fifth of the pairs goes, and with it the evidence: a real mixture with 30 % captured RNA in half DNA has a chance of 0.03, where it is 0.93 |
+     | a slope of coverage that is fitted by likelihood under either hypothesis | the evidence of 880 libraries is the same to 0.44 nats in 95 of 100 and no chance moves by more than 0.08, but it takes three more rules so that no gene sets the slope, and up to four times the time |
 
    - *Refused on measurement: what RNA takes.*
 
@@ -1114,7 +1129,7 @@ calibration's final sweep, on its counts and never back into them. It is seven s
      |---|---|
      | a level of its own, read off the sets that follow | two sequencing runs of one captured RNA library without DNA, at the size of a genome, differ by 4,040,178 transcript fragments, where they do by 957,605 now and by 586,970 without any correction |
      | capture as gDNA's alone, no second form | genes of 34 real mixtures were off by 1,200,888 fragments, where they are by 973,087 |
-     | the same, but only the part of the sets that follow of the level's logarithm | transcript error over 50 libraries of captured probe designs was 75,156,531 fragments, where it is 68,988,280 |
+     | the same, but only the part of the genes that follow of the level's logarithm | transcript error over 50 libraries of captured probe designs was 75,156,531 fragments, where it is 68,988,280 |
      | one share of every logarithm alone, no first form | transcript error on the benchmark's stranded captured libraries was 4,268,152 fragments and gene error 1,068,497, where they are 4,143,482 and 947,247 |
      | the two forms weighed against each other | a few nats for the share lower the captured level, and transcript error rises by 16 million fragments over 307 panels |
      | the gene's own level, and only differences within the gene by the share | where the readings are false so are the levels: over 60 uncaptured libraries with next to no gDNA gene error rose from 879,664 fragments to 3,358,748 |
@@ -1137,9 +1152,9 @@ calibration's final sweep, on its counts and never back into them. It is seven s
      | regions and boundaries compared too | their unspliced fragments may be gDNA, and how many are is the question |
 
    - *What it cannot do.* RNA without two neighbouring junctions of the same transcripts is uninformative. A panel of a
-     few genes has few sets of transcripts, and each by itself counts at a few to one. Of 119 drawn panels that cover 5 to
-     50 genes evenly 55 are read as captured and 64 as uncaptured, among them all 16 of five genes. Gene error over all of
-     them is 3,952,351 fragments and transcript error 19,054,567, for 5,187,267 and 34,875,895 in 0.8.3. Letting the genes
+     few genes has few of them, and each by itself counts at a few to one. Of 119 drawn panels that cover 5 to 50 genes
+     evenly 46 are read as captured and 73 as uncaptured, among them all 16 of five genes. Gene error over all of them
+     is 4,256,199 fragments and transcript error 19,018,699, for 5,187,267 and 34,875,895 in 0.8.3. Letting the genes
      answer for themselves would need the capture status of a gene, which no gene has: probes have it.
    - `gdna_capture_saturation` is the median efficiency of the RNA that capture is estimated to have added, by gDNA's
      efficiencies, the gene with the most fragments weighing as the next. `summary.json` holds the chance, each kind of
@@ -1163,10 +1178,11 @@ one below 0.15.
   targets. Since 2026-12-22 the gDNA within a fragment of an object counts beside its own, and a gene is no longer a unit
   of capture.
 - **A detector for the library is acceptable where capture has to be learned from the data alone** (the owner,
-  2026-12-26), as long as capture stays on a continuum, with a smooth transition that the evidence drives, judged on real
-  data and on panels of very different design. A fixed share of the RNA as its limit was refused by the owner the same
-  day: "The arbitrary 33% cutoff … violates the principles upon which Rigel was developed." Statement 7 has none.
-  A mode that is given the probe panel is being developed apart from this one.
+  2026-12-26), as long as capture stays on a continuum, with a smooth transition that the evidence drives, judged on
+  real data and on panels of very different design. A fixed share of the RNA as its limit was refused by the owner the
+  same day: "The arbitrary 33% cutoff … violates the principles upon which Rigel was developed." Statement 7 has no such
+  share. It has another limit, in the evidence of the boundaries. A mode that is given the probe panel is being
+  developed apart from this one.
 - **The ship bar** (the owner, 2026-12-10): no catastrophic failure on any kind of library. With no gDNA, or very
   little, transcripts under capture may be wrong and genes must hold. The reader does not have to be perfect; it has
   to be simple and robust.
@@ -1270,8 +1286,7 @@ strata:
   (statement 7). Where that chance is 0 the saturated level and every efficiency are exactly 1. RNA's efficiencies follow
   from these and from `capture_response`, and are not published.
 - Unsupported regions (`~gdna_capture_resolved_region`) and unsupported boundaries (opportunity at or below
-  `opportunity_floor`, or an unknown count) publish exactly 1; `gdna_capture_resolved_region` marks supported regions so
-  `rna_captured_fraction` evaluates strictly over resolved exons.
+  `opportunity_floor`, or an unknown count) publish exactly 1; `gdna_capture_resolved_region` marks supported regions.
 - `em_effective_length`, `gdna_em_effective_length`, the saturated level and `junction_capture_cap` share that one unit.
 - Physical intergenic density `gdna_bulk_density = (K_ig + ½) / E_ig` is decoupled from capture inference and
   retained strictly as the intergenic background rate for multimappers (`None` on intergenic-free references).
@@ -1298,10 +1313,10 @@ strata:
 
 `CalibrationResult` publishes per region and boundary the deconvolved gDNA and RNA masses (certified spliced crossings
 join RNA whole), the composition, the gDNA lengths, gDNA's conserved share at every boundary
-(`gdna_boundary_conserved_len`, unbounded where unmasked, since gDNA's template does not end), the capture efficiencies in
-canonical uncaptured-baseline units (`baseline = 1`), resolved-region mask (`gdna_capture_resolved_region`), saturated
-level (`gdna_capture_saturation >= 1`), the chance that the library was captured, to which the readings are raised
-(`gdna_capture_weight`), the chance that the exons' boundaries are raised (`boundaries_raised`), how far the readings are
+(`gdna_boundary_conserved_len`, unbounded where unmasked, since gDNA's template does not end), the capture efficiencies
+in canonical uncaptured-baseline units (`baseline = 1`), resolved-region mask (`gdna_capture_resolved_region`),
+saturated level (`gdna_capture_saturation >= 1`), the chance that the library was captured, to which the readings are
+raised (`gdna_capture_weight`), the chance that the exons are raised (`exons_raised`), how far the readings are
 measurements (`readings_trusted`), the decoupled intergenic bulk density (`gdna_bulk_density`), κ and the QC density
 `gdna_density_global`. A zero-gDNA library, an intergenic-free captured library, and a pure-RNA object are all valid
 outputs.
@@ -1333,11 +1348,14 @@ An exonic contained fragment or a multi-boundary crossing is a mixture and has n
   random-walk deviation at its evidence maximum. The anchor (`global_pmf`, every deposited fragment) is only what an empty
   pool returns, and it is read as no measurement.
 - **RNA's law** (`rna_pmf`) is that of the spliced fragments, **gDNA's** (`gdna_pmf`) that of the fragments that lie
-  wholly between genes, on the strand of each region that holds fewer of them. Some fragments there are RNA that the
-  annotation lacks. How densely a place is covered does not show which: it may be such a gene, or gDNA that a probe
-  captured, and a correction that took the one for the other bent the law without a bound (`TRAPS:
+  wholly between genes, each by the chance that its strand is the one of its region that holds fewer. Some fragments
+  there are RNA that the annotation lacks. How densely a place is covered does not show which: it may be such a gene, or
+  gDNA that a probe captured, and a correction that took the one for the other bent the law without a bound (`TRAPS:
   a-correction-needs-a-bound`). The strands show it. gDNA lies on both alike, captured or not, and the RNA of a gene on
-  one. So one strand is read, and nothing is subtracted (`EQUATIONS.md`, opportunity corrections for length pools).
+  one. So the strand that holds fewer is read, and nothing is subtracted (`EQUATIONS.md`, opportunity corrections for
+  length pools). There is no step in it: where the strands hold nearly as many, both are read by half.
+- **No region between genes decides by itself.** gDNA's law keeps what the other regions still show when any one is left
+  out (`gdna_support`), and is the all-fragment law where that is nothing.
 - Without strands the RNA stays in. The lengths then ask for more gDNA than there is, the more the larger RNA's part
   between genes. Two ways to take it out were tried on public libraries and refused. Counting each region as far as
   calibration reads it as gDNA gained nothing (the distance of total gDNA from its count under the true law, over 16
@@ -1357,14 +1375,23 @@ to RNA's census as chemistry.
 > difference capture cannot have made** (`shared_length_law`, decided after calibration in `pipeline.length_tables`;
 > `EQUATIONS.md`, the EM's two length tables).
 
-1. **The capture mixture** `G_c = (1 − c)·g + c·g·l/μ_g`, `c` the captured fraction that best explains RNA's census in
-   `[0, κ_c]`, `κ_c` RNA's captured fraction under calibration's efficiencies
-   (`capture_eff_length.rna_captured_fraction`); capture only lengthens, so `c = 0` where RNA's census is not longer.
+1. **The capture mixture** `G_c = (1 − c)·g + c·g·l/μ_g`, `c` in `[0, 1]` the captured fraction that best explains RNA's
+   census. Capture only lengthens, so `c = 0` where RNA's census is not longer.
 2. **How far gDNA's table moves**, `w = (H² − N − B²)₊ / H²`: `H²` the squared Hellinger distance between the measured
-   laws, `N` what sampling noise alone adds to it, `B` the most capture at `κ_c` can make over every response that rewards
-   length at most proportionally. So `w` is the part of the distance that neither can make. gDNA's table is the geometric
-   path from `rna_pmf` (`w = 0`) to `G_c` (`w = 1`). A law that no fragment of its own measured gives one law
-   (`measured`).
+   laws, `B²` what capture at `c` makes of it, and `N` what chance does: the sampling noise, and what any one region
+   between genes may have made by itself (§8.2). So `w` is the part of the distance that neither can make. gDNA's table
+   is the geometric path from `rna_pmf` (`w = 0`) to `G_c` (`w = 1`). A law that no fragment of its own measured gives
+   one law.
+
+*Capture is allowed for whether the library shows it or not.* The captured fraction used to be bounded by RNA's own
+under calibration's efficiencies. Where a capture is missed, that bound is 0, and the lengths that capture gave RNA's
+census then pass for chemistry. A simulated library of 98 % gDNA with one probe a gene had the weight 0.6 for lengths
+that were drawn from one law. Without the bound it is 0, and the tables owe nothing to the capture decision. The price
+is paid where no probe touched a library and its RNA is longer than its gDNA. Over 12 such libraries, RNA of 150 bases
+beside gDNA of 100 to 135, the 8.4 million gDNA fragments are misjudged by 77,542 where it was 37,056, gene error goes
+from 45,384 to 45,993 and transcript error from 289,454 to 292,796. Where gDNA is the longer, capture explains nothing,
+and nothing is subtracted for it any more: over 12 captured libraries with gDNA of 165 to 200 bases gene error goes from
+228,536 to 225,743 and transcript error from 623,626 to 618,592.
 
 The premise has a price where a probe needs a stretch of overlap before it holds a fragment. Captured gDNA is then
 longer than any proportional response makes it: on simulated panels whose probes need 100 bases, 11 % of the gDNA is 220
@@ -1540,10 +1567,10 @@ likeliest of its intergenic places.
 > sequence is common to every candidate** (`scoring.sequence_log_penalties`, `scoring.cpp`'s `score_mm_alignment`;
 > `EQUATIONS.md`, a hit's sequence).
 
-No unique unspliced base read with NM means no price (a junction mismatch then costs the overhang price); `ε = 0` makes
-a mismatch impossible; `ε ≥ ¾` prices nothing. The draw reads the same prices (§4). The clip price can only favour the
-contiguous reading, the one gDNA can explain: a short-anchor contiguous alternative clips what it cannot place, and a
-free clip would read it as a false tie (issue #140).
+No unique unspliced base read with NM means no price (a junction mismatch then costs the overhang price); `ε ≥ ¾` prices
+nothing. ε is never 0: a library that shows no mismatch makes one unlikely, not impossible. The draw reads the same
+prices (§4). The clip price can only favour the contiguous reading, the one gDNA can explain: a short-anchor contiguous
+alternative clips what it cannot place, and a free clip would read it as a false tie (issue #140).
 
 ### 9.6 The solver and whole counts
 

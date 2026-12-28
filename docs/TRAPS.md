@@ -224,14 +224,15 @@ intergenic or intronic gDNA is composition-pure and, beside a probe, length-cens
 **opposite-tilts-must-not-pool.** Never apply one divisor to summed pools of opposite opportunity tilt; sum the counts
 and the matching per-pool opportunities, which is the inverse-variance average of the per-pool estimates.
 
-**a-correction-needs-a-bound.** Before taking a contaminant out of a measurement, work out how wrong the corrected value can
-be where the premise fails, and let it fail towards no correction. gDNA's length law was read between genes and freed of
-the RNA there, whose share was whatever lay beyond an even background. Real gDNA lies unevenly, above all where probes
-capture it between genes, so gDNA was taken for RNA, and the correction divided by the small difference of two such
-shares. The law lost its short side, and the EM called up to a tenth of a real library's gDNA RNA. No panel showed it:
-simulated gDNA is even, and on most panels as long as RNA. Look for a part of the data that is free of the contaminant
-before subtracting it from the whole: gDNA lies on both strands and a gene's RNA on one, so the strand that holds fewer
-fragments needs no correction.
+**a-correction-needs-a-bound.** Before taking a contaminant out of a measurement, work out how wrong the corrected value
+can be where the premise fails, and let it fail towards no correction. gDNA's length law was read between genes and
+freed of the RNA there, whose share was whatever lay beyond an even background. Real gDNA lies unevenly, above all where
+probes capture it between genes, so gDNA was taken for RNA, and the correction divided by the small difference of two
+such shares. The law lost its short side, and the EM called up to a tenth of a real library's gDNA RNA. No panel showed
+it: simulated gDNA is even, and on most panels as long as RNA. Look for a part of the data that is free of the
+contaminant before subtracting it from the whole: gDNA lies on both strands and a gene's RNA on one, so the strand that
+holds fewer fragments needs no correction for RNA. Decide which strand that is without the fragment that is read, or a
+region with one fragment is never read, and small regions count for too little.
 
 **one-reference-for-all.** Score two versions against one reference, not each against its own reading of the same RNA without the gDNA. A version
 that counts more RNA as gDNA in both libraries looks perfect in the difference. The first repair of the length law did: its
@@ -416,11 +417,14 @@ describes badly. A simpler form took all genes, agreed with the old one on 662 s
 obsolete. Among drawn uncaptured libraries with such genes 66 of 252 then looked captured. A reader found it, not the suite
 (2026-12-27).
 
-**each-kind-of-evidence-alone-misleads.** Look for the real library in which a kind of evidence is wrong before counting it. Raised
-boundaries of the exons were to show capture. The genes' outer edges are raised by hundreds of nats in every public yeast
-and *E. coli* library, none of them captured, and the boundaries with introns in one library of human total RNA. No real library raised
-both without capture, so only the two together count. And even those two are worth four to one and no more: taken at their
-own odds they overruled RNA in 35 simulated libraries that held much RNA beside the genes (2026-12-27).
+**ask-what-only-the-cause-can-do.** Look for a place where the cause and nothing else can act before weighing several
+signs that each have other causes. Raised boundaries of the exons were to show capture. RNA past the annotated ends
+raises the genes' outer edges in every public yeast and *E. coli* library, and RNA that keeps its introns the others in
+human total RNA. So both kinds were asked for at once, each against the space between the genes. That rule passed every
+test on panels that we had drawn with probes on all exons. Real panels leave the outer ends alone, so the weaker sign
+decided and captured libraries were missed. A probe pulls whole fragments, so what it catches crosses both ends of its
+exon, and beyond them lies nothing that touched it. One comparison, at each exon with its own surroundings, did what two
+kinds and a control had not (the owner's remark, 2026-12-28).
 
 **never-confirm-a-reading-by-its-own-data.** Do not confirm a reading by the data it was taken from. Without
 strands gDNA's capture readings are estimates made from the unspliced RNA of the exons, and the spliced RNA of the same
@@ -570,6 +574,17 @@ genome drawn from one RNA stops at the annotated ends. A rule that took what lie
 simulated bacterial genomes. Real annotations of yeast and of bacteria hold coding sequences alone, and every expressed
 gene has RNA past them: the rule called nearly all of the RNA of two public *E. coli* libraries gDNA. Before a rule
 takes for gDNA what an annotation does not hold, run it on real reads of the kind of genome it is for.
+
+**fragments-of-one-molecule-are-one-witness.** Do not add up evidence over fragments that one molecule left. Where cDNA
+is amplified before it is cut, one unspliced molecule leaves dozens of fragments that cross both ends of an exon
+together. A rule that added them up over all exons was right on 120 public libraries of bulk RNA and called 13 of 14
+amplified ones captured, at the cost of a third of a single cell's RNA. Try every library-level rule on amplified RNA,
+and look for what one molecule must do besides: here it fills the introns too.
+
+**deciding-each-loses-weak-evidence.** Where many objects each show a little, add up what they show and decide none. A
+captured library of an archived tumour holds a fragment or two of gDNA on an exon. Asked one by one, 91 of 9,079 exons
+stood out, as many as in an uncaptured library, and a capture of 3,000-fold was missed. Deep simulated panels never
+showed it.
 
 **an-even-panel-favours-sharing.** The ladder's probes tile every exon, so any rule that takes one exon as evidence for
 another looks good on it, sharing across a gene included. Judge a capture rule on designs that break the assumption as

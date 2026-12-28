@@ -522,7 +522,15 @@ separate validation.
    an abundant RNA has no gene model (`DESIGN.md` §5.3).
 5. **Probes that hold a fragment only by a long overlap (issue #27).** The EM's table of gDNA lengths allows for capture
    in proportion to length and no more (`DESIGN.md` §8.3). Where probes need 100 bases of overlap, at 95 % gDNA 1.0 and
-   1.2 % of it was called RNA, and at 5 and 50 % gDNA 7,188 to 43,462 fragments too many were called nascent RNA.
+   1.2 % of it was called RNA, and at 5 and 50 % gDNA 7,188 to 43,462 fragments too many were called nascent RNA. The
+   same law sets the efficiencies of short exons too low in real libraries (2026-12-28). In a captured lung cancer
+   library (FFPE, Twist's core exome), over the genes with spliced RNA, exon regions of up to 300 bases hold 2,263
+   fragments of gDNA by their strands and 2,586 by calibration. The EM spreads the locus's gDNA by the reader's
+   efficiencies, which leaves 625 there, and gives 1,061. In longer regions the three agree (3,996, 3,861 and 3,875).
+   The reader lets capture grow in proportion to the target bases that a fragment holds. In that library no fragment of
+   120 to 160 bases was seen that holds fewer than 40. *Refused*: placing the locus's gDNA by calibration's own density.
+   It overshoots in five of seven libraries, and weighed against the reading it costs 30,613 fragments of gene error on
+   the benchmark's captured libraries with strands.
 6. **One error of the strand rate, shared by every place.** The solve reads each place's strands at what its own rate
    may be off by, the scatter that the junctions show and what is unknown of the library's rate (`EQUATIONS.md` §6c).
    *That replaces the ruling that every place is read at the one rate, and the owner is to confirm it* (`DESIGN.md`
@@ -546,13 +554,14 @@ separate validation.
 ### Chosen numbers that are left
 
 Four independent readers went through the final code (2026-12-28) for every number, limit and rule that is fixed by
-hand, and compared each with 0.8.3. No setting of 0.8.3 has another value. What can be varied was varied, one number at
-a time, on real reads of one to six million pairs. Seven libraries are of a supported kind: uncaptured SEQC2 RNA with 18
-% of K562's DNA, the same with 20 % and with 100 % captured reads, a mixture of half DNA with 40 % captured, K562 RNA
-with a quarter of DNA, with strands and without, and yeast RNA with 22 % genomic reads. The eighth is not: captured
-SEQC2 RNA with half captured DNA, its strands removed. What moves is the summed change of gene counts, the most of the
-seven and that of the eighth. The copies of the ribosomal repeat count as one gene, because they change places at
-anything. Sequencing one of the seven again would move 33,000 to 93,000 fragments.
+hand, and compared each with 0.8.3. No setting of 0.8.3 has another value; one, how far a read may run into an intron,
+is gone since, because the bases themselves decide. What can be varied was varied, one number at a time, on real reads
+of one to six million pairs. Seven libraries are of a supported kind: uncaptured SEQC2 RNA with 18 % of K562's DNA, the
+same with 20 % and with 100 % captured reads, a mixture of half DNA with 40 % captured, K562 RNA with a quarter of DNA,
+with strands and without, and yeast RNA with 22 % genomic reads. The eighth is not: captured SEQC2 RNA with half
+captured DNA, its strands removed. What moves is the summed change of gene counts, the most of the seven and that of the
+eighth. The copies of the ribosomal repeat count as one gene, because they change places at anything. Sequencing one of
+the seven again would move 33,000 to 93,000 fragments.
 
 | What is chosen | In 0.8.3 | Varied | Genes moved, supported | Captured, no strands |
 |---|---|---|---:|---:|
@@ -560,14 +569,14 @@ anything. Sequencing one of the seven again would move 33,000 to 93,000 fragment
 | One object in a hundred leaves the background for a reason of its own (`intron_departure_prior`) | same value, more uses | half, twice | 18,585 | 53,881 |
 | An object's gDNA share is the median of a mixture that may hold no RNA | same | the mean | 11,975 | 284,567 |
 | A fragment is 1,000 bases long at most | same, and a longer gDNA fragment is now impossible | 800, 2,000 | 11,595 | 24,179 |
-| RNA raises either kind of exon boundary in an uncaptured library as often as not, so both weigh four to one at most | new | ¼, ¾ | 6,575 | 0 |
+| Where the readings are no capture the library was captured as often as not, and then its exons are raised as often as not, so raised exons weigh four to one at most | new | ¼, ¾ | 6,575 * | 0 * |
+| RNA that does not follow the readings refutes them as often as not, so it weighs two to one at most | new | see below | | |
 | Three refits of the gDNA density law, settled or not | same | two, six | 6,246 | 162,262 |
 | The middle half of a posterior locates an object | new | 40 %, 80 % | 4,525 | 85,938 |
 | An object counts for less in the density law beyond a spread of 0.15 decades, a tuned constant | same value, held against another width | half, twice | 4,091 | 17,838 |
 | A base outside a transcript costs a factor of ten | same | 3, 33 | 3,980 | 2,582 |
-| A read may run three bases into an intron and count as spliced | same | one, six | 3,875 | 10,434 |
 | Two neighbours hold one composition with chance ½ | new | ¼, ¾ | 3,707 | 9,358 |
-| In a set of transcripts of another kind RNA has an unevenness of its own as often as not | new | ¼, ¾ | 2,643 | 3,934 |
+| In a gene of another kind RNA has an unevenness of its own as often as not | new | ¼, ¾ | 2,643 | 3,934 |
 | Candidates below a ten-thousandth of the best are dropped | same | a thousandth, a hundred-thousandth | 2,268 | 497 |
 | The two ways of capture are as likely as each other | new | 1 to 3, 3 to 1 | 1,330 | 0 |
 | The central 95 % of a posterior weighs it | new | 80 %, 98 % | 897 | 39,218 |
@@ -580,23 +589,29 @@ anything. Sequencing one of the seven again would move 33,000 to 93,000 fragment
 
 | Limit of a whole library or read pair | In 0.8.3 | What it does | Measured |
 |---|---|---|---|
-| The boundaries of the exons count for capture only where they are raised more often than the intergenic regions by more than 0.01, `intron_departure_prior` | the number, not this use | Below it they count against capture, by some 8 to 11 nats | They show nothing for capture in two graded series of real reads up to 30 % captured. With the limit at 0 gene error falls by 7,474 and 1,019 fragments in the two mixtures whose evidence is balanced, and moves by 196 at most in 15 other real libraries. Small panels: `MANUAL.md` |
-| The strands are not read where a rate of 50 % lies within one standard deviation of the library's own | a switch at even odds of a test | Several readings change at once | 86,074 of 3.6 million gene fragments between a strand rate of 50.0 and one of 50.3 % in a captured library, where 0.8.3 moves 11,247, and 767 of 1.6 million in uncaptured K562 with the strands read or not at 51.5 %. From 50.3 to 51.5 % another 99,557 move in the captured one |
-| Below 85.4 % of strands the junctions are read at one rate and not in three classes | none | The rate moves by 0.002 | 10,616 of 3.6 million gene fragments in a captured library, six tenths of them in one gene, and 314 of 1.6 million in uncaptured K562. Below a hundred spliced reads one read can decide it |
-| A placement is dropped where more than half of a mate lies in its partner's junction | none | It is no molecule | The largest share seen in real reads is 42 % |
+| Calibration does not read the strands where a rate of 50 % lies within one standard deviation of the library's own | a switch at even odds of a test | Several readings change at once | Between a strand rate of 50.0 and one of 50.3 % in a captured library 58,857 of 3.6 million gene fragments moved, with the copies of the ribosomal repeat as one gene, and 27,016 do now. Most of it was no evidence: a rate a billionth beside one half did the same, because a statement on composition that says nothing kept the level of a neighbour's gDNA back (`EQUATIONS.md` §7.5). Such a statement now closes that way only as far as the strands say something |
 | An exon trains the exons' density law in full once more than one expected splice is missing | none | Else as far as its strands show its gDNA | Not varied on the final code |
-| No gene has an intron | none | No capture is read; below half of the genes the boundaries count for less | Captured yeast is worse than in 0.8.3 (`MANUAL.md`) |
+| No exon lies between two introns | none | No capture is read; genes of one exon count as not raised | Captured yeast is worse than in 0.8.3 (`MANUAL.md`) |
+
+\* Measured on the rule of 2026-12-27, whose two kinds of exon boundary had the same bound.
+
+The limit of one percentage point at which the boundaries of the exons turned from evidence against capture into
+evidence for it is gone since 2026-12-28. All exons are read together, as a chance (`EQUATIONS.md` §7.4). That the
+refusal of RNA is bounded at two to one is worth most in archived tissue: at any odds a captured FFPE lung library lost
+35 % of the DNA on its exons to RNA, and 13 % so. It costs little in captured RNA without gDNA, whose readings are worth
+nothing: on STAR's alignments of the benchmark's library with strands transcript error goes 821,878 → 821,989, and
+without 907,546 → 921,312.
 
 The numbers of the capture decision were also varied on the pairs of junctions of 488 saved libraries, 127 of them real.
 Counted is in how many the chance of capture crosses one half:
 
 | What is chosen | Varied | Libraries |
 |---|---|---:|
-| RNA raises either kind of exon boundary in an uncaptured library as often as not | ¼, ¾ | 16, 18 |
-| In a set of transcripts of another kind RNA has an unevenness of its own as often as not, and otherwise differs as the readings do | ¼, ¾ | 13, 8 |
+| Raised exons weigh four to one at most (measured on the rule of 2026-12-27) | ¼, ¾ | 16, 18 |
+| In a gene of another kind RNA has an unevenness of its own as often as not, and otherwise differs as the readings do | ¼, ¾ | 13, 8 |
 | Captured places differ by their readings' errors alone as often as not | ¼, ¾ | 2, 1 |
 | The two ways of capture are as likely as each other | ¼, ¾ | 3, 1 |
-| The larger the share of misread sets the less likely, in a straight line | even, cubic | the chance moves by 0.16 at most in the real ones |
+| The larger the share of misread genes the less likely, in a straight line | even, cubic | the chance moves by 0.16 at most in the real ones |
 
 And four places where RNA is still held against what need not be the same RNA:
 - a splice that the aligner gave to gDNA certifies RNA in its whole exonic block. In 5.7 million pairs of captured DNA
@@ -610,24 +625,75 @@ Single objects switch at even odds in more places, each for itself. A boundary o
 object's enrichment is 1 until it is likelier captured than not, and there an exon passes from its strands' reading to
 its count's. An object is all gDNA once *no RNA* holds half of its posterior, as in 0.8.3. The hypothesis *no RNA* is
 offered in full unless no splice at all is expected, one annotated transcript of one exon turns the evidence of missing
-splices off, gDNA's lengths are never read in a region that holds one fragment, and where fewer than two genes show
-capture its level is the fit's. No count switches at a chance of ½ that the library was captured: that chance enters as
-a power. Two messages do switch there, the one on captured libraries without strands and the one on regions without a
-gene.
+splices off, and where fewer than two genes show capture its level is the fit's. No count switches at a chance of ½ that
+the library was captured: that chance enters as a power. Two warnings do switch there, the one on captured libraries
+without strands and the one on regions without a gene.
 
-Rules without a number to vary are left too: a library is as likely captured as not beforehand; where no junction shows
-anything RNA gets gDNA's efficiency to the power 0.63, which follows from the even odds above; the strands count one
-standard deviation nearer to ½ than they are read; an exon's boundary is read half by the exons' density law and half by
-the other; a level sent by a neighbour is cut at four standard deviations; the densities of what is unknown in the
-capture decision are straight lines. In the capture reading one share stands for a whole library of how much RNA
-follows, which small panels need by the gene. None of the new numbers stands in `config.CONSTANTS`, where the project's
-own rule puts every fixed number, and `tests/test_constants.py` does not see them.
+Rules without a number to vary are left too: a library is as likely captured as not beforehand; a splice junction is as
+likely worth one number of reads beforehand as another, from one to all of the library's, which leaves its scatter small
+until the reads show one; where no junction shows anything RNA gets gDNA's efficiency to a power that follows from the even
+odds above, 0.48 at the captured level, 0.71 at a tenth of its logarithm and 0.36 at twice that; the strands count one standard deviation nearer to ½ than they are read; an exon's boundary is
+read half by the exons' density law and half by the other; a level sent by a neighbour is cut at four standard
+deviations; the densities of what is unknown in the capture decision are straight lines. In the capture reading one
+share stands for a whole library of how much RNA follows, which small panels need by the gene. None of the new numbers
+in these tables stands in `config.CONSTANTS`, where the project's own rule puts every fixed number, and
+`tests/test_constants.py` does not see them.
 
 The first to take up are the two limits at the top of this list, how strongly boundaries that are not raised count
 against capture, and a warning for unstranded libraries of small panels. Then the strength of the EM's prior, which
 should come from how well calibration knows the locus, and the refits, which should run until they settle.
 
+### Found by the second external review
+
+The review of 2026-12-28 has eleven findings, three of which it calls release blockers. We have its summary so far. The
+three were reproduced and are repaired:
+
+| Finding | Cause | Repair | What it does |
+|---|---|---|---|
+| The direction of the genome changes counts | Junctions are compared two and two from the genome's low end | Every two neighbours are compared, and a junction with one on either side counts by half with each | The evidence of the two directions lies 0.2 to 2.6 nats apart in four real libraries, where it was 0.6 to 16. In a real mixture whose evidence is balanced the genes change by 8,494 fragments with this repair alone and by 2,816 with all three, where it was 43,053. Over 52 small captured libraries they change by 172 of 8.0 million, where it was 9,074 (0.8.3: 115). What is left lies between near-identical isoforms, as much as another draw of the held fragments moves. It comes from where the EM stops, and is gone with a much later stop |
+| Mates that contradict each other show the strand rate | Up to half of a mate may lie in the junction that its partner skips | A mate may hold no base there but the next exon's: one that the exon shares, or a mismatch of the read | The drawn library keeps its strand rate and every fragment of the other gene |
+| gDNA's lengths lean towards long fragments | A fragment helps to decide on which strand its region is read | It is judged by the region's other fragments alone, by the chance that its strand is the one that holds fewer | 0.50 is read as 0.50 in every genome drawn |
+
+On the main benchmark, summed within each stratum (8 to 10 libraries), the three together take gene error of captured
+libraries with strands from 947,247 to 934,455 and transcript error from 4,143,482 to 4,118,492, nearly all of it in one
+library (STAR's alignments, 5 % gDNA: 80,350 → 67,487). Elsewhere gene error changes by 1,435 at most, and transcript
+error by 1,333 without capture. Without strands under capture it rises by 23,401 of 4.0 million. Of 432 small simulated
+libraries one is much worse, 5,428 → 27,100 gene fragments off: 98 % gDNA, few probes, and evidence for capture that is
+balanced (0.30 → 0.19). Without that one the small captured libraries with strands are as before.
+
+### Found by the third external review
+
+The review of 2026-12-28 read the version with the three repairs above and the one without. It has twelve findings, and
+calls the first three release blockers. All of them were reproduced, but for the fifth, which needs a disk that does not
+tell capital letters apart. *Before* is the version with the three repairs. The reviewer's own scripts were run again.
+
+| Finding | Cause | Repair | Before → now |
+|---|---|---|---|
+| 1. One pair between two genes sets gDNA's lengths for the library | A fragment of a rare length made the whole law | The law is believed as far as the other regions still show it when any one is left out | 9,073 false fragments of nascent RNA → 108, and 93 without the pair |
+| 2. One spliced pair switches the strand model | A choice between two readings by four conditions | The mean over every explanation; nothing is chosen | 15,358 gene fragments of a fly library → 3 |
+| 3. An isoform that is not there gets fragments | Two junctions were compared whose transcripts do not hold the same share of each | They are compared within the range of the transcripts' own ratios | 14,858 to 15,699 fragments → 0 to 412 |
+| 4. Contradicting mates train the strand rate | Training came before the pair was refused | The bases in the intron decide first | Ten gDNA pairs took all 300 fragments of another gene → none |
+| 5. An annotated BAM can replace a table | Names were compared with their capital letters | Compared without, and again once the tables exist | Not run on such a disk |
+| 6. A pair on the last empty exon moves other genes | The exons' density law rested on a tenth of one exon | It is weighed against all exons | 5,823 to 7,638 fragments → 0.006 |
+| 7. The fifth region switches the density law on | A minimum of five regions | The minimum is gone | One pair moved 1,204 fragments of another gene → none |
+| 8. Fragments that fit several places supplied evidence by strand | One share was applied to both strands | The exons' ends are read by their count, of fragments that fit one place | 738 fragments of gDNA → 0 |
+| 9. The first read at a junction changes its neighbour's weight | Empty pairs were dropped before neighbours were counted | Neighbours are counted from the annotation | 1,108 gene fragments → 44 by this repair alone. In the present version it is 940: in that genome of eleven genes the last exon that can show capture goes with them |
+| 10. One gene can show that a library was captured | Every set of transcripts was a witness | A whole gene is one | A chance of 0.9998 at ten sets → 0.02 |
+| 11. One spliced placement makes a repeat template slow | Every pair of placements was compared with every other | Compared within their own kind | 262 ms at 110 placements → 6 |
+| 12. "Within half a standard deviation" is not true of every split | The sentence was too general | It says where it holds (`EQUATIONS.md` §6c), and the case is a test | The program is as it was |
+
+What the review proposed to take out went with these: the minimum of five regions, the choice between two strand models and
+the length law of a single region. An independent reader then tried to break the new rule on capture, and found that it took
+amplified RNA for captured. That is repaired too (`TRAPS: fragments-of-one-molecule-are-one-witness`).
+
 ### Remaining validation and open questions
+
+- **The manual's large tables on the present version** (2026-12-28). They were measured before the repairs that followed the
+  third external review. The main benchmark was run again: gene error, transcript error, before → now, over 10, 10, 8 and 8
+  libraries: with strands and no capture 137,525 → 135,953 and 1,056,239 → 1,055,629; with strands and capture 947,247 →
+  938,469 and 4,143,482 → 4,170,929; without either 152,973 → 150,899 and 887,045 → 889,629; captured without strands
+  1,508,137 → 1,528,997 and 3,955,539 → 3,995,735. Small panels lost: over 119 simulated ones of 5 to 50 genes gene error is
+  4,777,379 where it was 3,952,351, and 5,187,267 in 0.8.3. The two bars below were read before the repairs as well.
 
 - **Bar 5 (`SUCCESS.md`), read against 0.7.1**, built from its tag and run on the same reads: over the 24 in-scope rows at
   5 % gDNA and more, on the ladder with both inputs and on both length panels, 0.9.0's error is no larger on 24 by
