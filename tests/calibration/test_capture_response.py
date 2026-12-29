@@ -542,6 +542,26 @@ def test_the_neighbours_are_those_that_exactly_the_same_transcripts_use(shuffled
     np.testing.assert_allclose(np.exp(price[[one, other]]), lib.price(field)[[one, other]])
 
 
+@pytest.mark.parametrize("unknown", [[], [(3100, 3700)], [(3600, 3990)]])
+def test_the_distance_between_two_junctions_is_the_known_sequence_between_them(
+    tmp_path_factory, unknown
+):
+    """The exon between two junctions has 1,000 bases, of which a run may be unknown, near the one junction or the other.
+    The first junction lies nearer to the start of the transcript all the same."""
+    gtf = "".join(
+        f'chr1\tt\texon\t{a + 1}\t{a + 1000}\t.\t+\t.\tgene_id "g"; transcript_id "t";\n'
+        for a in (1000, 3000, 5000)
+    )
+    index = build_test_index(tmp_path_factory, gtf, 9000, unknown={"chr1": unknown})
+    regions, geo = RegionArrays.from_index(index), build_sj_geometry_arrays(index)
+    axis = tuple(np.asarray(x, np.int64) for x in (geo.src_region, geo.dst_region, geo.strand))
+    ones = np.ones(regions.n_regions)
+    result = capture_result(regions, ones, 1.0)
+    pairs, _ = CEL._neighbouring_junctions(result, index, regions, PMF, axis, 1)
+    known = 1000 - sum(b - a for a, b in unknown)
+    assert pairs["distance"].tolist() == pytest.approx([known / 1000.0])
+
+
 @pytest.mark.parametrize("planted", ["left alone", "in part", "as gDNA", "a fragment or two"])
 def test_the_response_is_what_the_pairs_make_of_the_three_hypotheses(shuffled, planted):
     """On the random annotation, at a random field and at counts from a fragment or two to thousands. The pairs are the
@@ -762,6 +782,23 @@ def test_the_shares_of_the_length_law_are_taken_off(tmp_path_factory):
     fit = fit_capture_response(result, index, regions, PMF)
     assert fit.evidence == pytest.approx(0.0, abs=1e-3)
     assert (fit.followed, fit.error) == pytest.approx(FOLLOWED, abs=1e-3)
+
+
+def test_junctions_without_room_for_a_fragment_show_nothing(tmp_path_factory):
+    """A gene whose three exons hold 36 bases together, fewer than any fragment has. Fragments that reach past its
+    annotated ends are spliced at its junctions all the same. The gene has no share there and so no price, and the
+    library is read as it is without it."""
+    exons, tiny = (
+        [(1000, 1400), (2000, 2400), (3000, 3400)],
+        [(5000 + k, 5012 + k) for k in (0, 500, 1000)],
+    )
+    genes, fits = [[(f"g{g}", exons)] for g in range(20)], []
+    for name, more in (("room", []), ("no_room", [[("tiny", tiny)]])):
+        lib = _drawn_annotation(tmp_path_factory, genes + more, 7000, name)
+        level = np.where(np.arange(lib.junctions.n_sj) % 2 == 0, 30.0, 3.0)
+        fits.append(lib.fit(level, np.full(lib.junctions.n_sj, 50.0)))
+    assert fits[0].pairs == fits[1].pairs == 20
+    assert fits[1].evidence == pytest.approx(fits[0].evidence) and np.isfinite(fits[1].chance)
 
 
 # --- a planted library is found, within what the fit says it knows of it --------------------------------------------

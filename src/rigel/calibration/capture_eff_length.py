@@ -634,7 +634,10 @@ def fit_capture_response(
     # junction are not independent
     pairs_of = np.bincount(np.r_[pairs["first"], pairs["second"]], minlength=mass.size)
     pairs["weight"] = 0.5 / pairs_of[pairs["first"]] + 0.5 / pairs_of[pairs["second"]]
-    pairs = pairs[mass[pairs["first"]] + mass[pairs["second"]] > 0.0]
+    # a junction at which none of its transcripts has room for a fragment has no price, and tells nothing of its
+    # neighbour
+    room = np.isfinite(price[pairs["first"]] + price[pairs["second"]])
+    pairs = pairs[room & (mass[pairs["first"]] + mass[pairs["second"]] > 0.0)]
     a, b = (pairs[x].to_numpy() for x in ("first", "second"))
     level = float(np.log(calibration.gdna_capture_saturation))
     apart = price[a] - price[b]
@@ -951,8 +954,9 @@ def _neighbouring_junctions(
     price by gDNA's readings, the mean over the transcripts' conserved shares of it on RNA's length law. A pair's
     ``first`` and ``second`` are rows of the sj axis, the second the next one along the genome, ``low`` and ``high`` the
     least and the largest log ratio of their shares in one of the transcripts, ``distance`` how many kilobases of the
-    transcripts lie between them, the mean over them, and ``gene`` the gene that they are of. Genes that share a junction
-    are one. The same transcripts are told by a number: each draws 64 bits, and a junction has the sum of its own."""
+    transcripts' known sequence lie between them, the mean over them, and ``gene`` the gene that they are of. Genes that
+    share a junction are one. The same transcripts are told by a number: each draws 64 bits, and a junction has the sum
+    of its own."""
     src, dst, strand_of = junctions
     n_sj, n_regions = src.size, int(region_arrays.n_regions)
     spans = _spans(index, region_arrays)
@@ -992,8 +996,8 @@ def _neighbouring_junctions(
         t = objects.t[at]
         row = _sj_rows(keys, (objects.piece[at], objects.piece[at + 1], strand[t]), n_regions)
         known = row >= 0
-        cut = cut[known]
-        rows.append((row[known], t[known], objects.cut_share[cut], price[cut], pieces.through[cut]))
+        cut, place = cut[known], np.cumsum(pieces.length)[at[known]]
+        rows.append((row[known], t[known], objects.cut_share[cut], price[cut], place))
     row, t, share, price, place = (np.concatenate(x) for x in zip(*rows, strict=True))
     name = np.zeros(n_sj, dtype=np.uint64)
     np.add.at(

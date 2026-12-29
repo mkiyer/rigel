@@ -571,7 +571,7 @@ def length_tables(fl_models: "FLModels") -> "LengthTables":
         fl_models.gdna_pmf,
         fl_models.rna_pmf_var,
         fl_models.gdna_pmf_var,
-        support=fl_models.gdna_support if fl_models.n_rna > 0.0 else 0.0,
+        support=fl_models.gdna_support * fl_models.rna_support,
     )
 
 

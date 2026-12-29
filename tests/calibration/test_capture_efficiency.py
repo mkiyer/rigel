@@ -686,14 +686,16 @@ def _claimed_and_held(lib: Library, count: np.ndarray, reading: CaptureReading, 
 def test_a_library_with_no_capture_reads_1_but_for_chance(rate):
     """Uncaptured libraries at every depth, of 800 exons and of twenty. Some exons hold a little more than the
     intergenic regions by chance. The readings take that much for capture and no more, within four standard errors of
-    the count on all of the exons. Off the exons and their edges every object reads 1."""
+    the count on all of the exons. Off the exons and their edges every object reads 1. Where no fragment lies between the
+    genes half of one stands for the rate, which then is not known."""
     few = library([([(True, 400), (False, 900), (True, 400)], [])] * 10)
     for lib, seeds in ((_bare(), range(2)), (few, range(6))):
         for seed in seeds:
             count = lib.draw(rate, seed)
             reading = lib.read(count)
             claimed, held = _claimed_and_held(lib, count, reading, rate)
-            assert claimed <= held + 1e-9 and claimed < 4.0
+            known = count[np.flatnonzero(lib.signature == 0)].any()
+            assert not known or (claimed <= held + 1e-9 and claimed < 4.0)
             np.testing.assert_array_equal(reading.efficiency_region[~lib.exon], 1.0)
 
 
@@ -722,13 +724,28 @@ def test_gdna_uneven_from_place_to_place_is_not_capture():
 
 
 def test_no_gdna_reads_no_capture():
-    """Without one gDNA fragment capture is not measurable, whatever the RNA: the reading is flat and gives the
-    reason."""
+    """Without one gDNA fragment nothing shows capture, whatever the RNA: the reading is flat and gives the reason."""
     lib = partly_probed(4)
     count = np.zeros(2 * lib.n_regions - 1)
     reading = lib.read(count)
     _assert_flat(reading)
-    assert reading.places is None and "no gDNA" in reading.reason
+    assert reading.places is None and "no target holds more gDNA" in reading.reason
+
+
+def test_the_first_fragment_that_no_probe_reaches_decides_nothing():
+    """No fragment of a captured library lies between two genes, and then one does. That none does shows how little gDNA is
+    there, half a fragment in all, and not that capture cannot be read. With one the background is twice as dense, and
+    every enrichment half as large."""
+    lib = partly_probed(4)
+    count, between = lib.draw(0.002, 5), np.flatnonzero(lib.signature == 0)
+    count[between] = 0.0
+    none = lib.read(count)
+    count[between[3]] = 1.0
+    one = lib.read(count)
+    assert none.weight == one.weight == 1.0 and none.saturation > 20.0
+    high = efficiency(none) > 20.0
+    shift = np.log2(efficiency(one) / efficiency(none))[high]
+    assert high.sum() > 100 and np.quantile(np.abs(shift + 1.0), 0.9) < 0.3
 
 
 def test_where_the_unspliced_rna_lies_moves_no_reading(partial):
@@ -2232,7 +2249,7 @@ def test_calibrate_states_how_far_the_readings_are_trusted_and_takes_them_in_ful
     million fragments show. For the rest a reading is trusted at the chance that the exons are raised.
     The result states that trust and that chance as they are, for what the RNA shows is weighed by them later. The readings
     are taken in full however far they are trusted: a library with half of its strands' information or less was captured
-    as strongly as another. Where nothing could show capture none is read."""
+    as strongly as another, and the RNA may show capture where the exons show none."""
     module = importlib.import_module("rigel.calibration.calibrate")
     monkeypatch.setattr(module, "_exons_raised", lambda *_: chance)
     args = _captured_payload(kappa, capture_on=True, n_spliced=1_000_000)
@@ -2240,10 +2257,10 @@ def test_calibrate_states_how_far_the_readings_are_trusted_and_takes_them_in_ful
     kept = 4.0 * (kappa - 0.5) ** 2
     assert result.readings_trusted == pytest.approx(kept + (1.0 - kept) * chance, abs=2e-3)
     assert result.exons_raised == chance
-    assert result.gdna_capture_weight == float(chance > 0.0)
+    assert result.gdna_capture_weight == 1.0
     exon = args["region_arrays"].signature == BIT_EXON_POS
     raised = np.median(result.gdna_capture_efficiency_region[exon])
-    assert raised == 1.0 if chance == 0.0 else kappa == 0.5 or raised > 20.0
+    assert kappa == 0.5 or raised > 20.0
 
 
 def test_the_trust_in_the_readings_has_no_step():

@@ -29,9 +29,10 @@ apart less well than they could.
 switch took its place before: gDNA's own law, whole, as soon as the distance exceeded the noise by anything. Two equal
 laws exceed it in every other library, by chance, and a noisy law then scored every unspliced fragment at full strength.
 ``N`` has two parts. The sampling noise is each law's own estimator's variance (its own-count posterior at its fitted
-smoothing), read at the null's common law. The second is what one region between genes may have made by itself,
-``(1 − support) D²``, ``support`` how well gDNA's law stands without any one of them (``FLModels.gdna_support``). Where one
-region has all the evidence there is one law. So there is where no fragment measured one of the laws: it is the anchor
+smoothing), read at the null's common law. The second is what one region between genes, or one spliced fragment, may have
+made by itself, ``(1 − support) D²``, ``support`` the product of how well gDNA's law stands without any one region and RNA's
+without any one spliced fragment (``FLModels.gdna_support``, ``FLModels.rna_support``). Where one of them has all the
+evidence there is one law. So there is where no fragment measured one of the laws: it is the anchor
 then, a fallback rather than a measurement, and nothing supports it.
 
 Gate: ``tests/calibration/test_shared_length_law.py``.
@@ -185,8 +186,8 @@ def shared_length_law(
     ``rna_pmf`` is the RNA table untouched. gDNA's lies on the geometric path from ``rna_pmf`` itself (``w = 0``) to the
     capture mixture ``G_c`` (``w = 1``), as far as neither chance nor capture can make the laws' distance
     (:func:`trust`). Both laws are normalised already (``FLModels``) and are read as given. ``support`` is how well their
-    difference stands without any one region between genes, and 0 (one of the laws has no fragment of its own, or one
-    region has all the evidence) is one law, ``rna_pmf`` for both.
+    difference stands without any one region between genes and any one spliced fragment, and 0 (one of the laws has no
+    fragment of its own, or one region or fragment has all the evidence) is one law, ``rna_pmf`` for both.
     """
     r = np.asarray(rna_pmf, dtype=np.float64)
     g = np.asarray(gdna_pmf, dtype=np.float64)

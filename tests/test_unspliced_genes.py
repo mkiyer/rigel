@@ -109,9 +109,10 @@ def test_unspliced_rna_across_an_exon_of_the_other_strand_stays_rna(tmp_path):
 def test_a_genome_with_no_intron_or_one_keeps_its_rna(tmp_path):
     """Two hundred genes of one exon a few dozen bases apart, as in a bacterium. Four of them hold most of the RNA. There is
     no junction, so nothing but its density shows a gene's RNA. That no splice certifies it is no evidence against it, and
-    the gDNA that the solve leaves on the exons is none for capture. Nothing could show capture there, so the chance that
-    exons are raised is 0, and so is that of capture. The same reads give nearly the same counts where the annotation has an
-    intron in one gene without RNA: no exon lies between two introns there either."""
+    the gDNA that the solve leaves on the exons is none for capture. No exon could show capture there, so the chance that
+    exons are raised is that of a library that shows nothing, and the RNA does not show it either. The same reads give nearly
+    the same counts where the annotation has an intron in one gene without RNA: no exon lies between two introns there
+    either."""
     rng = np.random.default_rng(5)
     ends, at = [], 2000
     for _ in range(200):
@@ -135,8 +136,7 @@ def test_a_genome_with_no_intron_or_one_keeps_its_rna(tmp_path):
         gdna_config=GDNAConfig(**_LENGTHS),
     )
     result, counts, gdna = _quantified(library)
-    assert result.calibration.exons_raised == result.capture_response.chance == 0.0
-    assert result.calibration.gdna_capture_weight == 0.0
+    assert 0.0 < result.calibration.exons_raised < 0.02 and result.capture_response.chance < 0.02
     assert result.calibration.gdna_bulk_density > 0.0
     assert np.isfinite(gdna) and counts.sum() == pytest.approx(20_000, rel=0.1)
 
@@ -157,7 +157,7 @@ def test_a_genome_with_no_intron_or_one_keeps_its_rna(tmp_path):
     )
     one = replace(library, index=TranscriptIndex.load(tmp_path / "one"))
     result, again, _ = _quantified(one)
-    assert result.calibration.exons_raised == result.calibration.gdna_capture_weight == 0.0
+    assert 0.0 < result.calibration.exons_raised < 0.02 and result.capture_response.chance < 0.02
     assert (again - counts).abs().sum() < 0.05 * 20_000
 
 

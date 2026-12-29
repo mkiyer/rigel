@@ -295,8 +295,8 @@ def test_a_pool_without_a_fragment_carries_no_variance():
 
 def test_de_tilting_adds_no_evidence_to_a_law():
     """The builder reads each pool's RAW counts at its opportunity: de-tilting rescales a length and adds no evidence, so
-    a law and its variance are the own-count law of the raw counts, never of the de-tilted ones. gDNA's then lies between
-    the all-fragment law and that one, as far as it is supported."""
+    a law and its variance are the own-count law of the raw counts, never of the de-tilted ones. Each then lies between the
+    all-fragment law and that one, as far as it is supported."""
     from rigel.calibration.fl import build_fl_models, own_count_law
     from rigel.calibration.shared_length_law import geometric_path
 
@@ -309,9 +309,9 @@ def test_de_tilting_adds_no_evidence_to_a_law():
     rises, falls = np.linspace(0.0, 1.0, 101), np.clip(np.linspace(1.0, -0.05, 101), 0.0, None)
     m = build_fl_models(payload, sj_opportunity=rises, gdna_opportunity=falls)
     half = 0.5 * pools[POOL_DNA_INTERGENIC]  # each by itself in its region
-    assert 0.5 < m.gdna_support < 1.0
+    assert 0.5 < m.gdna_support < m.rna_support < 1.0
     for pmf, var, raw, chance, support in (
-        (m.rna_pmf, m.rna_pmf_var, pools[POOL_RNA_SPLICED], rises, 1.0),
+        (m.rna_pmf, m.rna_pmf_var, pools[POOL_RNA_SPLICED], rises, m.rna_support),
         (m.gdna_pmf, m.gdna_pmf_var, half, falls, m.gdna_support),
     ):
         law, want, _ = own_count_law(raw, chance, m.global_pmf)
@@ -708,6 +708,31 @@ def test_regions_that_are_not_read_support_no_law():
         m = _between(np.r_[np.full(400, 270), lengths], np.r_[np.full(400, 50), regions])
         assert m.gdna_support == 0.0
         np.testing.assert_array_equal(m.gdna_pmf, m.global_pmf)
+
+
+def test_no_spliced_fragment_sets_rnas_law_by_itself():
+    """Fragments of 270 bases are spliced, where the library's are of 200. One leaves RNA's law the library's, and so do
+    two, for without either the other is alone. As more show it the law follows. A law of RNA's own that is the library's
+    is not missed."""
+    from rigel.calibration.fl import build_fl_models
+
+    def spliced(lengths):
+        pools = np.zeros((N_FRAGMENT_POOLS, 501))
+        pools[POOL_RNA_SPLICED] = np.bincount(lengths, minlength=501)
+        payload = _payload(pools, pools.sum(0) + np.round(1e6 * _gauss(200.0, 30.0)))
+        return build_fl_models(payload, sj_opportunity=np.ones(501), gdna_opportunity=np.ones(501))
+
+    laws = [spliced([270] * n) for n in (0, 1, 2, 3, 5, 10, 40)]
+    support = [m.rna_support for m in laws]
+    np.testing.assert_allclose(support[:3], 0.0, atol=1e-12)
+    assert np.all(np.diff(support[2:]) > 0.0) and support[-1] > 0.9
+    for m in laws[:3]:
+        np.testing.assert_allclose(m.rna_pmf, m.global_pmf, rtol=1e-12)
+    apart = [_h2(m.rna_pmf, m.global_pmf) for m in laws]
+    assert np.all(np.diff(apart[2:]) > 0.0)
+    common = np.repeat(np.arange(501), np.round(4000 * _gauss(200.0, 30.0)).astype(np.int64))
+    m = spliced(common)
+    assert _h2(m.rna_pmf, m.global_pmf) < 1e-3
 
 
 def test_rna_between_genes_draws_the_laws_together_and_never_apart():

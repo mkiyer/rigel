@@ -512,7 +512,8 @@ def preflight_run(output_dir: str | os.PathLike) -> None:
 def begin_run(output_dir) -> dict[Path, int]:
     """Retire the previous run before anything of this one is written: snapshot existing regular-file permissions
     first so restrictive modes survive replacement, then unlink the completion marker first and every product and
-    derivative it may have left so nothing of another run survives beside this one's."""
+    derivative it may have left so nothing of another run survives beside this one's, but for an annotated BAM, whose
+    name the user chose."""
     out = Path(output_dir)
     paths, prior_modes, digest = _inspect_run_dir(out)
     writer = getattr(_writers, "writer", None)

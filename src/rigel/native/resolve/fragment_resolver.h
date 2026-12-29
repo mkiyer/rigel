@@ -179,6 +179,9 @@ private:
         const int32_t* exon_starts;  // exon i's start, for i <= n
         const int32_t* exon_ends;    // exon i's end
 
+        /// Whether gap i between two exons is an intron. One holds its two splice sites, of two bases each. An
+        /// annotation writes a frameshift as a shorter gap, and the RNA holds its bases.
+        bool is_intron(int32_t i) const { return ends[i] - starts[i] >= 4; }
         /// The length of the exon before intron i, and of the one after it.
         int32_t exon_before(int32_t i) const { return starts[i] - exon_starts[i]; }
         int32_t exon_after(int32_t i) const { return exon_ends[i + 1] - ends[i]; }

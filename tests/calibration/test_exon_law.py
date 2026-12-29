@@ -329,23 +329,6 @@ def test_an_exon_without_a_junction_is_offered_the_no_rna_hypothesis_as_far_as_c
         assert np.all(chance == own) and kept < own < kept + 0.05 and open_to.all()
 
 
-def test_only_an_exon_whose_junction_shows_no_splice_is_read_for_capture(monkeypatch):
-    """Exons are read for capture where a splice could show RNA and none does: those of the unexpressed genes, not those of
-    the spliced ones, nor those without a junction."""
-    read, raised = [], CAL._exons_raised
-    monkeypatch.setattr(
-        CAL,
-        "_exons_raised",
-        lambda *given: read.append((given[5] > 0.0) & ~given[4]) or raised(*given),
-    )
-    parts, _ = _library(DEAD, FOLD, edges=30.0)
-    _solve(monkeypatch, parts, DEAD)
-    held = np.asarray(parts.geometry.unspliced_count, float).sum(axis=1) > 0.0
-    expected = np.zeros(held.size, bool)
-    expected[_exons(parts)[KIND == UNEXPRESSED].ravel()] = True
-    np.testing.assert_array_equal(read[0], expected & held)
-
-
 def test_a_boundary_between_two_exons_is_offered_the_hypothesis_as_they_are(monkeypatch):
     """Two transcripts of one exon each, on opposite strands, overlap. Nothing could certify RNA on the three regions they
     make, nor at the two boundaries between these. The hypothesis is offered to all five at the chance of capture."""

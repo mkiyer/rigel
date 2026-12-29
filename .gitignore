@@ -221,3 +221,6 @@ scratchpad/_*.err
 docs/dev/**
 !docs/dev/**/
 !docs/dev/**/*.md
+
+# worktrees of coding agents
+.claude/worktrees/

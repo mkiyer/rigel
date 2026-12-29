@@ -357,7 +357,7 @@ def test_a_frame_of_another_partition_is_refused(three_to_one):
 @pytest.mark.parametrize(
     ("tag", "splice_strand", "probabilities"),
     [
-        ("XS", 0.5, [0.74246, 0.12334, 0.13421]),
+        ("XS", 0.5, [0.74245, 0.12334, 0.13421]),
         # the rate that 30 agreeing fragments of one junction show: they may be copies of one molecule
         ("auto", 0.7438606604810039, [0.81092, 0.09055, 0.09853]),
     ],

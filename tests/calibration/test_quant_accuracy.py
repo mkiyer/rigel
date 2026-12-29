@@ -1370,7 +1370,9 @@ def test_paired_ruler_reaches_both_lengths_and_retains_the_prior(
     index = sample.index
     ra = RegionArrays.from_index(index)
     # Use constant but distinct multipliers, so the result per locus is independent
-    # of how its boundaries were shared. This toy's fitted capture enrichment is next to none.
+    # of how its boundaries were shared. This toy's fitted capture enrichment is next to none, and where no gDNA shows the
+    # background's rate it is a third of a percent.
+    near = _TOY_CAPTURE if fixture == "toy" else 5e-3
     dna = GdnaFactors(np.full(ra.n_regions, 3.0), np.full(ra.n_boundaries, 3.0), 0, 0)
     monkeypatch.setattr(qa, "gdna_capture_truth", lambda *args: dna)
     monkeypatch.setattr(qa, "capture_truth_factor", lambda *args: np.full(len(index.t_df), 5.0))
@@ -1395,11 +1397,9 @@ def test_paired_ruler_reaches_both_lengths_and_retains_the_prior(
     base_tx, base_loc, _ = run("base")
     tx, loc, fired = run("oracle_paired_ruler")
     assert len(loc) == len(base_loc) > 0
+    np.testing.assert_allclose(tx.em_effective_length, base_tx.em_effective_length * 5, rtol=near)
     np.testing.assert_allclose(
-        tx.em_effective_length, base_tx.em_effective_length * 5, rtol=_TOY_CAPTURE
-    )
-    np.testing.assert_allclose(
-        loc.gdna_em_effective_length, base_loc.gdna_em_effective_length * 3, rtol=_TOY_CAPTURE
+        loc.gdna_em_effective_length, base_loc.gdna_em_effective_length * 3, rtol=near
     )
     np.testing.assert_array_equal(loc.count_gdna_prior, base_loc.count_gdna_prior)
     noop_tx, noop_loc, noop = run("oracle_paired_ruler_noop")

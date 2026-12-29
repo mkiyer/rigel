@@ -296,32 +296,22 @@ def background_law(counts, exposure, departure: float, n_threads: int = 1) -> Ba
     )
 
 
-def background_chance(
-    counts, exposure, law: BackgroundLaw, others=0.0, others_spread=0.0
-) -> np.ndarray:
+def background_chance(counts, exposure, law: BackgroundLaw) -> np.ndarray:
     """``float64[n]``: the chance that each object is at the background, and so 1 up to the law's mean.
 
     The two readings are those the solve gives an intron: a draw from ``NegBinom(rate·E, size)`` with probability
-    ``1 − departure``, or any count up to the one seen, ``departure / (n + 1)``. Where ``others`` that are no gDNA are
-    expected among an object's fragments, their mean, and the standard deviation of that mean, ``others_spread``, are
-    added to the law's."""
+    ``1 − departure``, or any count up to the one seen, ``departure / (n + 1)``."""
     n = np.asarray(counts, dtype=np.float64)
-    gdna = np.exp(law.log_rate) * np.asarray(exposure, dtype=np.float64)
-    mean = gdna + others
-    size = law.size
-    if np.any(others) or np.any(others_spread):
-        # that of the two variances together, beyond what counting adds
-        beyond = gdna**2 / law.size + np.square(others_spread)
-        size = np.divide(mean**2, beyond, out=np.full(n.shape, np.inf), where=beyond > 0.0)
-    at_background = np.log1p(-law.departure) + log_negbinom(n, mean, size)
+    mean = np.exp(law.log_rate) * np.asarray(exposure, dtype=np.float64)
+    at_background = np.log1p(-law.departure) + log_negbinom(n, mean, law.size)
     departed = np.log(law.departure) - np.log(n + 1.0)
     return np.where(n > mean, expit(at_background - departed), 1.0)
 
 
-def above_background(counts, exposure, law: BackgroundLaw, *others) -> np.ndarray:
+def above_background(counts, exposure, law: BackgroundLaw) -> np.ndarray:
     """``bool[n]``: whether each object holds more than the law's mean and is likelier a departure than a draw from it
     (:func:`background_chance`). No threshold beyond even odds."""
-    return background_chance(counts, exposure, law, *others) < 0.5
+    return background_chance(counts, exposure, law) < 0.5
 
 
 def reference_rates(counts, exposure, ref_id, n_refs: int, size: float) -> np.ndarray:

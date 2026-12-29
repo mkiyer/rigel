@@ -217,7 +217,8 @@ def solve_chain(
     ``splices`` is the splice evidence (:func:`~.splice_evidence.splice_evidence`), or ``None``: per slot, the fragments
     that support RNA and the spliced ones that its unspliced ones predict. Its row joins ψ beside the delivered ones, and
     no message reads it. It bounds the slot's RNA and is no composition of its own (``has_composition``).
-    ``splice_weight``, in ``[0, 1]``, is how far a missing splice counts against RNA.
+    ``splice_weight``, in ``[0, 1]``, is how far a missing splice counts against RNA, and how far the compositions that
+    neighbours send an exon count there.
 
     ``strand`` is the library's strand law (:class:`~.strand_balance.StrandBalance`): κ, and how far one place's rate may
     lie from it.

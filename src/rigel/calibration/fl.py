@@ -64,7 +64,8 @@ class FLModels:
     ``rna_pmf_var`` and ``gdna_pmf_var`` are each law's per-length posterior variance at its fitted smoothing, which
     :mod:`rigel.calibration.shared_length_law` reads to distinguish a difference from noise. Where no fragment measures a
     law (``n_rna`` or ``n_gdna`` 0) it is ``global_pmf`` and the variance zero, which is no precision.
-    ``gdna_support``, in ``[0, 1)``, is how well a law of gDNA's own stands without any one region (:func:`_support`).
+    ``gdna_support`` and ``rna_support``, in ``[0, 1)``, are how well a law of gDNA's own stands without any one region
+    (:func:`_support`), and one of RNA's own without any one spliced fragment (:func:`_rna_support`).
     """
 
     global_pmf: np.ndarray  # unconditional anchor (no prior)
@@ -84,6 +85,7 @@ class FLModels:
     rna_pmf_var: np.ndarray
     gdna_pmf_var: np.ndarray
     gdna_support: float
+    rna_support: float
 
     def _empirical(self, counts: np.ndarray) -> "FragmentLengthModel":
         """Wrap a raw count vector as an unfinalized ``FragmentLengthModel``, so its summary statistics read the
@@ -145,17 +147,39 @@ def _support(payload: "AccumulatorPayload", laws: FLModels, chance: np.ndarray) 
     if laws.n_gdna <= 0.0:
         return 0.0
     region, _, length = payload.intergenic_fragments.T
-    g, r = laws.gdna_pmf, laws.rna_pmf
-    held, log_ratio = (g > 0.0) & (r > 0.0), np.zeros(g.size)
-    log_ratio[held] = np.log(g[held] / r[held])
-    chance = _fitted(chance, g.size)
-    z = (log_ratio - np.log((chance @ g) / (chance @ r)))[length]
+    z = _shown(laws.gdna_pmf, laws.rna_pmf, chance)[length]
     shown = _read_share(payload) * z
-    others, scatter = (_without_each(np.bincount(region, x)) for x in (shown, shown * z))
+    return _stands(*(_without_each(np.bincount(region, x)) for x in (shown, shown * z)))
+
+
+def _shown(law: np.ndarray, other: np.ndarray, chance: np.ndarray) -> np.ndarray:
+    """What a fragment of each length adds to the log likelihood ratio of ``law`` to ``other`` over a pool that holds a
+    length at ``chance``."""
+    held, log_ratio = (law > 0.0) & (other > 0.0), np.zeros(law.size)
+    log_ratio[held] = np.log(law[held] / other[held])
+    chance = _fitted(chance, law.size)
+    return log_ratio - np.log((chance @ law) / (chance @ other))
+
+
+def _stands(others: np.ndarray, scatter: np.ndarray) -> float:
+    """``1 − 1/k`` at the least ``k`` that what is left shows without any one part (:func:`_support`)."""
     k = np.maximum(others, 0.0) * np.divide(
         others, scatter, out=np.zeros(others.size), where=scatter > 0.0
     )
     return 1.0 - 1.0 / max(float(k.min()), 1.0)
+
+
+def _rna_support(payload: "AccumulatorPayload", laws: FLModels, chance: np.ndarray) -> float:
+    """How well a length law of RNA's own stands against that of all fragments without any one spliced fragment, as
+    gDNA's does without any one region (:func:`_support`)."""
+    counts = _aligned(rna_fl_mass(payload), laws.max_size)
+    at = np.flatnonzero(counts > 0.0)
+    if laws.n_rna <= 0.0 or at.size == 0:
+        return 0.0
+    n, z = counts[at], _shown(laws.rna_pmf, laws.global_pmf, chance)[at]
+    # those of one length are alike: one of them is left out and its fellows stay
+    others, scatter = _without_each(n * z) + (n - 1.0) * z, _without_each(n * z * z)
+    return _stands(others, scatter + (n - 1.0) * z * z)
 
 
 def _without_each(x: np.ndarray) -> np.ndarray:
@@ -436,8 +460,8 @@ def build_fl_models(
       ones do so less often.
 
     :func:`fl_models_from_histograms` is the kernel over three free histograms, for tests. A histogram does not tell one
-    region from another, so its support is read here: gDNA's law lies on the geometric path from the all-fragment law to
-    the one that its pool shows, at :func:`_support`.
+    region from another, so the support of either law is read here. A law lies on the geometric path from the all-fragment
+    law to the one that its pool shows, RNA's at :func:`_rna_support` and gDNA's at :func:`_support`.
     """
     laws = fl_models_from_histograms(
         global_counts=payload.deposited_lengths,
@@ -448,12 +472,12 @@ def build_fl_models(
         max_size=int(payload.max_length),
         pool_counts=payload.pool_lengths,
     )
+    support = _rna_support(payload, laws, sj_opportunity)
+    rna = geometric_path(laws.global_pmf, laws.rna_pmf, support)
+    laws = replace(laws, rna_pmf=rna, rna_support=support)
     support = _support(payload, laws, gdna_opportunity)
-    return replace(
-        laws,
-        gdna_pmf=geometric_path(laws.global_pmf, laws.gdna_pmf, support),
-        gdna_support=support,
-    )
+    gdna = geometric_path(laws.global_pmf, laws.gdna_pmf, support)
+    return replace(laws, gdna_pmf=gdna, gdna_support=support)
 
 
 def fl_models_from_histograms(
@@ -502,4 +526,5 @@ def fl_models_from_histograms(
         rna_pmf_var=rna_var,
         gdna_pmf_var=gdna_var,
         gdna_support=float(n_gdna > 0.0),
+        rna_support=float(n_rna > 0.0),
     )

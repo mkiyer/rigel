@@ -230,7 +230,7 @@ struct Sweep {  // the whole chain and the call's settings, read-only
     const P::Arm* arms = nullptr; const uint8_t* arm_of = nullptr;
     // (n, 2): the fragments that support RNA at a slot, and the spliced ones its unspliced ones predict; or nullptr
     const double* splices = nullptr;
-    double splice_weight = 1.0;  // how far a missing splice counts against RNA
+    double splice_weight = 1.0;  // how far a missing splice counts against RNA, and a neighbour's composition at an exon
     const bool* requested = nullptr;  // the slots whose solution the caller reads, or nullptr: every one
     // The no-RNA atom per slot, its log prior odds (-inf: the slot has none), or nullptr: no slot has one. Only the
     // solve reads it; the messages are the same with and without.
@@ -851,7 +851,7 @@ NB_MODULE(_solve_impl, m) {
           "and `split_kept` the part of its information that a fragment's strand keeps. `gdna` is None or (the density grid, one curve a class of slots, "
           "each slot's class). `splices` is None or, for each slot, the fragments that support RNA there and the spliced "
           "ones its unspliced ones predict if all of them are RNA, and `splice_weight`, in [0, 1], how far a missing one "
-          "counts against RNA. `requested` is None or, for each slot, whether its "
+          "counts against RNA, and a neighbour's composition at an exon. `requested` is None or, for each slot, whether its "
           "solution is read: any other keeps the incoming belief. `atom` is None or each slot's no-RNA atom, the log "
           "prior odds of gDNA whole against the lattice's reference mass (-inf: none); `out_atom` is None or the array "
           "each solved slot's log posterior odds of its atom are written to. `tilt_cache` is None or the calibration's "

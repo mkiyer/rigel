@@ -319,7 +319,7 @@ def test_a_deep_place_leaves_the_other_excesses_of_a_weakly_stranded_library_as_
         if deep:
             parts.geometry.unspliced_count[s.beyond[~MARKED][3]] = 100_000.0
         _, inputs = _solve(monkeypatch, parts, weak)
-        assert inputs.exons_raised == 0.0 < weak.information < 0.05
+        assert 0.0 < inputs.exons_raised < 0.02 and 0.0 < weak.information < 0.05
         room = np.asarray(parts.geometry.eff_gdna)[beyond]
         background = np.exp(inputs.background.log_rate) * room
         excess[deep] = (inputs.lock.share[beyond] * s.count[beyond] - background).sum()

@@ -1193,3 +1193,17 @@ def test_no_intron_lies_among_a_mates_clipped_bases(tmp_path):
         assert accepted.n_fragments == 1 and sum(_rejected(accepted).values()) == 0
         rejected = _scan(tmp_path, idx, records, max_frag_length=length - 1)
         assert rejected.n_fragments == 0 and _rejected(rejected)["length"] == 1
+
+
+@pytest.mark.parametrize("gap", [1, 2, 3])
+def test_a_gap_too_short_for_two_splice_sites_is_no_intron(tmp_path, gap):
+    """An annotation writes a frameshift as an exon with a hole of one to three bases, which the RNA holds. R1 reads
+    straight through the hole and R2 lies past an intron neither mate read: one spliced molecule, 200 bases."""
+    exons = [(1000, 1100), (1100 + gap, 1200), (2100, 2400)]
+    index = _index(tmp_path, [("gF", "tF", exons)])
+    stats = _scan(tmp_path, index, _pair("frame", 1050, "100M", 2050 + 100, "100M"))
+    assert sum(_rejected(stats).values()) == 0
+    assert stats.n_fragments == stats.n_census_spliced_implicit == 1
+    # the same hole between the mates is no splice
+    stats = _scan(tmp_path, index, _pair("hole", 1000, "80M", 1120 + gap, "80M"))
+    assert stats.n_fragments == 1 and stats.n_census_spliced_implicit == 0

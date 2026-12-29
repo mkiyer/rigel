@@ -558,8 +558,8 @@ def fit_capture_reading(
     apart |= off & (np.bincount(of[apart], minlength=n_refs) == 0)[of]
     if not background.informative:
         background = background_law(k[apart], S[apart], background.departure, n_threads)
-    if not background.informative or not background.pooled_rate > 0.0:
-        return flat("no gDNA where no probe reaches")
+    if not background.informative:
+        return flat("no sequence where no probe reaches")
     rate, spread = math.exp(background.log_rate), 1.0 / background.size
     mean = reference_rates(k[apart], S[apart], of[apart], n_refs, background.size)[of] * S
     unread = np.unique(of[(k > 0.0) & (mean == 0.0)])

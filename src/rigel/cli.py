@@ -1494,9 +1494,9 @@ def _add_quant_advanced_options(grp, qd: dict) -> None:
         "background against an intron's own strand evidence. An unstranded library takes this value as it is, and the "
         "results are flat across a wide range around the default. A stranded library measures its introns' own value "
         "from their strands and takes this one only as the centre of its prior, so its introns hardly depend on it. The "
-        "capture reader takes it for the chance that an intron or an intergenic region is captured. In every library the "
-        "exons are evidence for capture only as far as more of them are raised at both ends than this allows, so it "
-        "moves the chance of capture. Without usable strands a raised value can suppress the "
+        "capture reader takes it for the chance that an intron or an intergenic region is captured. Without strands the "
+        "exons are evidence for capture only as far as more of them are raised at both ends than this allows, and with "
+        "them a few are enough, so it moves the chance of capture. Without usable strands a raised value can suppress the "
         "unstranded-capture warning and lets exons hold less gDNA. Advanced calibration knob.",
     )
     grp.add_argument(

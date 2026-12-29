@@ -296,7 +296,7 @@ bool FragmentResolver::transcript_contradicts_blocks(int32_t t, int32_t ref_id,
         // The first intron that could end inside this block, then on while one still starts before its end.
         int32_t i = static_cast<int32_t>(std::upper_bound(in.ends, in.ends + in.n, start) - in.ends);
         for (; i < in.n && in.starts[i] < end; ++i)
-            if (intronic_bases(t, ref_id, in, i, start, end, microhomology) > nm) return true;
+            if (in.is_intron(i) && intronic_bases(t, ref_id, in, i, start, end, microhomology) > nm) return true;
     }
     return false;
 }
@@ -313,7 +313,7 @@ void FragmentResolver::collect_transcript_introns_in_gap(int32_t t, const GapBlo
     for (; i < in.n && in.starts[i] < gap.end; ++i) {
         int32_t own = 0;
         for (const auto& [bs, be] : blocks) own += intronic_bases(t, gap.ref_id, in, i, bs, be, microhomology);
-        if (own <= nm && in.ends[i] > in.starts[i]) out.push_back({gap.ref_id, in.starts[i], in.ends[i], strand});
+        if (own <= nm && in.is_intron(i)) out.push_back({gap.ref_id, in.starts[i], in.ends[i], strand});
     }
 }
 

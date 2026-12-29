@@ -388,8 +388,8 @@ class CalibrationConfig:
     #: panels), whether an object beside or between the genes is at the background and whether the exons are raised
     #: (``calibrate._lock_by_count``, ``calibrate._exons_raised``). A raised value demands less evidence of the first and
     #: more of the last. For the exons it is the mean of the share that is raised in a library that nobody captured, so it
-    #: sets how many raised exons are capture: at 0.01 the two are as likely as each other at 4.6 % of the exons. A library
-    #: near that share is read as captured at half the value and as uncaptured at twice the value.
+    #: sets how many raised exons are capture without strands: at 0.01 the two are as likely as each other at 5 % of 1,000
+    #: exons. A library near that share is read as captured at half the value and as uncaptured at twice the value.
     intron_departure_prior: float = 0.01
 
     def __post_init__(self) -> None:
