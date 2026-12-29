@@ -1097,8 +1097,8 @@ calibration's final sweep, on its counts and never back into them. It is seven s
      made from it whether or not the library was captured. So RNA's evidence for capture counts for the part of a
      reading that is a measurement, `w = i + (1 − i)·c`: `i` the part of its information that a fragment's strand keeps
      (§5.2), `c` the chance that the exons are raised (§7.1), which needs no strand. RNA's evidence against capture
-     counts in full. The readings are taken in full: the chance is the only power on them. On real captured RNA with its
-     strands removed `c` is 0.99 or more from 5 % of captured DNA on.
+     counts in full, up to its bound of two to one. The readings are taken in full: the chance is the only power on
+     them. On real captured RNA with its strands removed `c` is 0.99 or more from 5 % of captured DNA on.
    - *Where each goes.* The transcripts' lengths, the junction cap and a multimapper's places read RNA's. The locus gDNA
      length and its prior read gDNA's own. An unspliced fragment lies at one place for both, and there gDNA's term
      carries the ratio of the two.
@@ -1130,9 +1130,9 @@ calibration's final sweep, on its counts and never back into them. It is seven s
      | the density of RNA's share, which vanishes at 0, for RNA that was left alone as well | at a share of 0 the two expect the same, and it cancelled there. A simulated library of 20 million pairs without gDNA was read as captured at a chance of 0.75. The more genes the annotation describes badly, the less the others could refute |
      | every neighbour a pair at full weight, so that a junction counts for two | beside the RNA of 19 real uncaptured libraries invented readings got up to 5.8 nats for capture, and some in 8 of 425 tries. At half weight, as above, none gets any |
      | the pairs of one set of transcripts weighed together, and not those of one gene | one gene with ten sets showed capture at 12 nats, a chance of 0.9998 |
-     | the sum of the transcripts' shares for their ratio, where the ratios differ | twenty genes whose silent isoform ends 20 bases behind the last junction showed capture at 24.8 nats, and 14,954 of 56,040 fragments went to the silent isoforms, where 1,812 do |
+     | the sum of the transcripts' shares for their ratio, where the ratios differ | twenty genes whose second isoform holds no RNA and ends 20 bases behind the last junction showed capture at 24.8 nats, and 14,954 of 56,040 fragments went to the isoforms without RNA, where 0 to 439 do over the draws |
      | the best amounts of the transcripts for either hypothesis | five draws of the same library got 1.2 to 5.5 nats for capture: where the one expressed isoform lies at an end of the range, the hypothesis that moves the range over it fits it for nothing |
-     | only pairs whose ratios are the same in all of the transcripts, to one part in a hundred | a fifth of the pairs goes, and with it the evidence: a real mixture with 30 % captured RNA in half DNA has a chance of 0.03, where it is 0.93 |
+     | only pairs whose ratios are the same in all of the transcripts, to one part in a hundred | a fifth of the pairs goes, and with it the evidence: a real mixture with 30 % captured RNA in half DNA has a chance of 0.03, where it is 1.00 |
      | a slope of coverage that is fitted by likelihood under either hypothesis | the evidence of 880 libraries is the same to 0.44 nats in 95 of 100 and no chance moves by more than 0.08, but it takes three more rules so that no gene sets the slope, and up to four times the time |
 
    - *Refused on measurement: what RNA takes.*
@@ -1165,8 +1165,8 @@ calibration's final sweep, on its counts and never back into them. It is seven s
 
    - *What it cannot do.* RNA without two neighbouring junctions of the same transcripts is uninformative. A panel of a
      few genes has few of them, and each by itself counts at a few to one. Of 119 drawn panels that cover 5 to 50 genes
-     evenly 46 are read as captured and 73 as uncaptured, among them all 16 of five genes. Gene error over all of them
-     is 4,256,199 fragments and transcript error 19,018,699, for 5,187,267 and 34,875,895 in 0.8.3. Letting the genes
+     evenly 70 are read as captured and 49 as uncaptured, among them all 16 of five genes. Gene error over all of them
+     is 4,183,113 fragments and transcript error 18,857,599, for 5,187,267 and 34,875,895 in 0.8.3. Letting the genes
      answer for themselves would need the capture status of a gene, which no gene has: probes have it.
    - `gdna_capture_saturation` is the median efficiency of the RNA that capture is estimated to have added, by gDNA's
      efficiencies, the gene with the most fragments weighing as the next. `summary.json` holds the chance, each kind of
@@ -1178,9 +1178,9 @@ density of its gDNA (§7.1) distinguish the two, both in part, so the split can 
 warns where the library is likelier captured than not, by the one chance that scales every enrichment, for the part of
 its information that a strand loses. Where the exons show nothing it is next to 0 in a library without strands, whatever
 the reader reads. What they show without strands is a share, never a count: a count fires on any whole genome, because
-some boundaries are always raised (`TRAPS: a-count-is-not-a-rate`). The boundaries' own chance carries capture through
-the solve of such a library (§7.1). The warning changes no number (accepted by the owner, 2026-12-26). Until 2026-12-27
-it rested on the boundaries alone, and a run could warn of capture beside a chance of 0.01: 24 of the 28 uncaptured
+some boundaries are always raised (`TRAPS: a-count-is-not-a-rate`). The exons' own chance carries capture through the
+solve of such a library (§7.1). The warning changes no number (accepted by the owner, 2026-12-26). Until 2026-12-27 it
+rested on the boundaries alone, and a run could warn of capture beside a chance of 0.01: 24 of the 28 uncaptured
 simulated libraries that were warned about had one below 0.15.
 
 **The rulings the reader is held to.**
@@ -1193,8 +1193,8 @@ simulated libraries that were warned about had one below 0.15.
   2026-12-26), as long as capture stays on a continuum, with a smooth transition that the evidence drives, judged on
   real data and on panels of very different design. A fixed share of the RNA as its limit was refused by the owner the
   same day: "The arbitrary 33% cutoff … violates the principles upon which Rigel was developed." Statement 7 has no such
-  share. It has another limit, in the evidence of the boundaries. A mode that is given the probe panel is being
-  developed apart from this one.
+  share. It has another limit, in the evidence of the exons, which counts for four to one at most. A mode that is given
+  the probe panel is being developed apart from this one.
 - **The ship bar** (the owner, 2026-12-10): no catastrophic failure on any kind of library. With no gDNA, or very
   little, transcripts under capture may be wrong and genes must hold. The reader does not have to be perfect; it has
   to be simple and robust.
@@ -1393,9 +1393,9 @@ to RNA's census as chemistry.
    census. Capture only lengthens, so `c = 0` where RNA's census is not longer.
 2. **How far gDNA's table moves**, `w = (H² − N − B²)₊ / H²`: `H²` the squared Hellinger distance between the measured
    laws, `B²` what capture at `c` makes of it, and `N` what chance does: the sampling noise, and what any one region
-   between genes may have made by itself (§8.2). So `w` is the part of the distance that neither can make. gDNA's table
-   is the geometric path from `rna_pmf` (`w = 0`) to `G_c` (`w = 1`). A law that no fragment of its own measured gives
-   one law.
+   between genes, or any one spliced fragment, may have made by itself (§8.2). So `w` is the part of the distance that
+   neither can make. gDNA's table is the geometric path from `rna_pmf` (`w = 0`) to `G_c` (`w = 1`). A law that no
+   fragment of its own measured gives one law.
 
 *Capture is allowed for whether the library shows it or not.* The captured fraction used to be bounded by RNA's own
 under calibration's efficiencies. Where a capture is missed, that bound is 0, and the lengths that capture gave RNA's

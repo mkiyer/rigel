@@ -173,7 +173,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The strand rate is the mean over every explanation of the spliced reads at the junctions: how many reads one junction
   is worth, how many junctions are like none of the others, and whether the library keeps strands at all. 0.8.3 chose
   between a mixture of three kinds of junctions and one rate, so one spliced pair could change how a library is read. In
-  a fly library without strands, its reads drawn again, dropping one of 2,382 spliced pairs moves the genes by 3 of
+  a fly library without strands, its reads drawn again, dropping one of 2,382 spliced pairs moves the genes by 1 of
   51,000 fragments. `summary.json` no longer reports `junction_classes`.
 - The law of how much gDNA exons hold is estimated from every exon whose own gDNA is known to within a factor of about
   three, each weighted by how well it is known. 0.8.3 measured both by a variance that a small chance of no gDNA made
@@ -225,7 +225,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A small reference has a gDNA density law too.** It was fitted from five regions on. On a smaller reference, as a
   plasmid or a virus may be, RNA whose strand nothing shows was lost: of a gene with 3,000 fragments, no gDNA beside it,
   none was counted, and 1,337 once a second gene held one fragment. On three such references it counts 2,430 to 2,997
-  now.
+  now. The price is paid by a small reference with much gDNA where no read aligns between the genes: 2,273 to 3,551 of
+  2,900 to 3,800 gDNA fragments are called RNA there, and 1,410 to 1,952 were with the limit.
 - **A PCR copy is left out at every place it aligns to.** `samtools markdup` flags the primary alignment of each mate
   alone, and Rigel left out flagged records one by one. So a copy that fits several places was counted at the others. In
   a captured, archived biopsy (12 million pairs, 93 % of the aligned ones copies) 2.9 million fragments were counted

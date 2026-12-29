@@ -1070,10 +1070,10 @@ these counts by the chance that its strand is the one of its region that holds f
 and `n_observations` is what they come to. That leaves out most of the RNA of genes that the annotation lacks, for the
 RNA of a gene lies on one strand and gDNA on both. In a library without strands it stays in, and gDNA's model then leans
 towards RNA's. No region decides by itself: gDNA's model is that of the whole library unless the others still show a
-difference when any one is left out. The EM scores both origins with two tables built from them: RNA's law for both, as
-far as chance and hybrid capture can explain the difference between the two laws. By the part of it that neither
-explains, gDNA's table moves towards gDNA's own law, brought into RNA's captured frame. The **`length_tables`** block
-shows how far:
+difference when any one is left out. So a library with a single region between genes, however deep, is read with one
+length law for both. The EM scores both origins with two tables built from them: RNA's law for both, as far as chance
+and hybrid capture can explain the difference between the two laws. By the part of it that neither explains, gDNA's
+table moves towards gDNA's own law, brought into RNA's captured frame. The **`length_tables`** block shows how far:
 
 ```jsonc
 {
@@ -1082,7 +1082,7 @@ shows how far:
     "captured":             <float>,  // the captured share that would explain RNA's lengths best, 0 to 1; 0 where RNA is no longer than gDNA
     "contrast":             <float>,  // how far RNA's and gDNA's lengths differ beyond chance; 0 = alike
     "explained":            <float>,  // how far so much capture makes them differ; weight = max(contrast^2 - explained^2, 0) / (contrast^2 + noise)
-    "noise":                <float>,  // the squared distance that chance may have made: sampling noise, and any one region between genes
+    "noise":                <float>,  // the squared distance that chance may have made: sampling noise, and any one region between genes or spliced fragment
     "rna_table_mean":       <float>,  // the RNA table's mean, bp
     "gdna_table_mean":      <float>,  // the gDNA table's mean, bp
     "gdna_uncaptured_mean": <float>   // gDNA's off-target law's mean, bp
@@ -1240,7 +1240,7 @@ needs, and never the result.
 
 The numerical methods' settings, the QC thresholds and the resource budgets are in `rigel.config.CONSTANTS`, by
 component, each documented with why it has its value. Other fixed numbers stand in the code that reads them: the prior
-odds of the capture decision, the limits on strandedness, one of the scan, and those of the calibration's solve.
+odds of the capture decision, the limit on strandedness, one of the scan, and those of the calibration's solve.
 `docs/ROADMAP.md`, *Chosen numbers that are left*, lists what was chosen by hand and what it moves. What is no setting
 of a command cannot be configured.
 
@@ -1743,15 +1743,16 @@ gDNA rate per locus, so inside that locus calibration's local gDNA estimates ent
 locus is also the one that most often reaches the iteration cap in these runs. The accuracy cost of
 pooling regions with different local gDNA rates remains uncertain.
 
-**In a library with few junctions a few pairs on the wrong strand can spoil the strand rate.** In a drawn library of
-three junctions 5 such pairs beside 200 good ones take it from 0.995 to 0.54. The counts follow later: a gene of one
-exon keeps 299 of its 300 fragments up to 100 such pairs, and 131 at 400.
+**In a library with few junctions a few pairs on the wrong strand can spoil the strand rate.** Of 200 good pairs at
+three junctions the rate is read as 0.97, and with 5 pairs on the wrong strand at a fourth as 0.76. That lies within one
+standard deviation of one half, so the strands are not read. At two junctions a single wrong pair does that. At ten
+junctions 5 wrong pairs take it from 0.99 to 0.98.
 
-**The end from which the genome is read still moves a little.** The same genome written from its other end changes the
-counts of all genes by 193 to 3,697 fragments in four real libraries of 0.7 to 3.6 million, and by 192 to 2,489 if the
-copies of the ribosomal repeat count as one gene. Near-identical isoforms exchange more, 3,260 to 19,360, because the EM
-stops before it has settled between them. In three small simulated libraries another draw of the held fragments moved
-them as much.
+**The end from which the genome is read still moves a little.** The same genome written from its other end changed the
+counts of all genes by 193 to 3,697 fragments in four real libraries of 0.7 to 3.6 million (measured before the last
+repairs of 0.9.0), and by 192 to 2,489 if the copies of the ribosomal repeat count as one gene. Near-identical isoforms
+exchange more, 3,260 to 19,360, because the EM stopped before it had settled between them. In three small simulated
+libraries another draw of the held fragments moved them as much.
 
 **Strand errors that differ from place to place cost some accuracy.** In a stranded library a small share of the RNA is
 read on the wrong strand, and gDNA is distinguished from RNA by what exceeds that share. In real libraries the share is
@@ -1800,9 +1801,11 @@ to gDNA (0.8.3: 26,594). Gene error goes 31,074 → 5,169 over the 36 that keep 
 3,299 → 3,629, over the 24 that keep 90 or 99 %. From 5 to 95 % gDNA it falls in the former (123,259 → 44,095 over 108)
 and hardly changes in the latter (27,571 → 27,998 over 72). Where 75 or 90 % of the strands are kept and gDNA is 0.1 %
 or less it goes 7,928 → 7,322 over
-48. Few spliced fragments no longer mislead the strands. Of 630 simulated libraries of 3,000 to 100,000 fragments that
-keep 50 to 97 % of their strands none loses more than 13 % of its RNA to gDNA (4 % at 100,000 fragments), where 163 lost
-more than half in 0.8.3.
+48. Few spliced fragments mislead the strands less than they did. Of 630 simulated libraries of 3,000 to 100,000
+fragments that keep 50 to 97 % of their strands none loses more than 13 % of its RNA to gDNA (4 % at 100,000 fragments),
+where 163 lost more than half in 0.8.3. But where a whole library holds only 5 to 14 spliced pairs, each of them can
+still change the counts by a fifth of the library, and in one drawn captured library by two fifths. They are all that
+shows whether the strands were kept.
 
 **Single cells and a few nanograms of RNA.** Rigel reads one library a run and no cell barcodes, UMIs or read groups.
 Split a pooled BAM by cell first, and let a tool that reads the UMIs mark the copies. A protocol whose first read is a
@@ -2280,7 +2283,8 @@ Beside it each scan worker holds up to three chunks of `--scan-fragments-per-chu
 finished in the scanner's queue), and the spill writer up to two until they are written; the index, the fragments the
 second pass holds, calibration and the EM take their own memory. Measured on an ENCODE K562 total RNA library at 8
 threads, a whole `rigel quant` run at 2 million read pairs takes 2 minutes and peaks at 5.8 GiB. At 81 million it takes
-18.7 minutes and peaks at 19.6 GiB on an index without the ribosomal genes, and at about 24 GiB with them.
+18.7 minutes and peaks at 19.6 GiB on an index without the ribosomal genes, and at about 24 GiB with them. In a library
+without strands the fit of the strand rate takes 43 seconds at 200,000 junctions, on one thread.
 
 **Can I run Rigel on a cluster?**
 Yes. Each `rigel quant` is independent. Parallelise at the sample level via

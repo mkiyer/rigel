@@ -870,9 +870,10 @@ between introns cannot show capture by them without strands: of one raised exon 
 twelve 0.98. Without the `1/ε` a single one gave 0.98, and in a genome of eleven genes the last exon to show a splice
 moved 3,672 fragments of a gene it has nothing to do with. Where no exon can be read `c` is what the integrals give
 without a factor, 0.01 at most, and the RNA (§11) may still show capture. Until 2026-12-28 it was 0 there and the RNA
-was not asked. In a genome of 20 genes, all with RNA, a single fragment on the exon of one more gene then moved 235,850
-of 364,432 fragments. The integrals are Gauss's over the part of the range that holds `L`. Against a dense sum the log
-odds of `c` were right to 0.003 in twelve random cases (`test_the_chance_is_as_the_definition_has_it`).
+was not asked. In a genome of 20 genes, all with RNA, a single fragment on the exon of one more gene then changed the
+counts by 235,850 in sum, in a library of 182,216 read pairs. The integrals are Gauss's over the part of the range that
+holds `L`. Against a dense sum the log odds of `c` were right to 0.003 in twelve random cases
+(`test_the_chance_is_as_the_definition_has_it`).
 
 *What real libraries show* (2026-12-28; public libraries, those of tissue at 2 to 12 million read pairs):
 
@@ -925,7 +926,7 @@ odds of `c` were right to 0.003 in twelve random cases (`test_the_chance_is_as_t
   751,085 and 1,110,676 fragments at 5, 50 and 90 % gDNA, and has 74,734, 55,677 and 37,938 now.
 - *An exon whose introns are not empty at its full weight* (for some hours of 2026-12-28). Of 14 public libraries of
   amplified RNA, nine of them single cells, 13 had `c` above one half, and up to a third of a cell's annotated RNA went
-  to gDNA (535,505 → 344,996 fragments). They have 0.01 to 0.11 now, and between 366 and 1,679 fragments move from what
+  to gDNA (535,505 → 344,996 fragments). They have 0.01 to 0.16 now, and between 366 and 1,679 fragments move from what
   they are without this section. The price is paid by panels with one probe a gene at 90 % gDNA and more, whose `c`
   falls from 0.6 to 0.98 to 0.1 to 0.4.
 - *The less raised end alone.* No single end could then be evidence for an exon, whatever raised it. But of the five
@@ -1482,7 +1483,7 @@ that is gDNA by its lock (§7.3), so RNA past the annotated ends does not enter 
 *What it costs.* The solve before the first fit has no law. Under much RNA it assigns some fragments to gDNA that the
 strands cannot rule out, and those counts train `P_x` to expect more gDNA on exons than they hold. Each refit returns
 part of them to RNA. So in a stranded library with little gDNA or none some thousand fragments too many are assigned to
-gDNA (1,283 to 4,552 of 10 million in the ladder's four stranded libraries without gDNA), without an effect on the
+gDNA (1,470 to 6,412 of 10 million in the ladder's four stranded libraries without gDNA), without an effect on the
 genes.
 
 The law counts as far as the strands keep their information. An uncaptured library of 40 exons holds 4,000 fragments of
@@ -1505,10 +1506,11 @@ may hold its RNA, or those that a neighbour's composition rests on. Where no fra
 of no gDNA at any composition, and counts in full. The first kind bounds the exon's RNA and does not measure it.
 
 *Refused: no training by strands.* In captured libraries they are what shows the gDNA of an expressed exon. Over the
-ladder's ten with strands gene error is 953,475 fragments and not 936,901. *Refused: no law of the exons' own.* Read by
-the law of everything else, those ten libraries have a gene error of 1,818,685 fragments, and the eight captured ones
-without strands 14,261,296 and not 1,532,114. One law fitted to the exons and everything else together gives 946,763 and
-1,625,070, at 166,525 and 235,084 fragments more of transcript error.
+ladder's ten with strands gene error was 953,475 fragments, for 934,576 with it (this and the next two on an earlier
+build of 2026-12-28; the final version has 939,911). *Refused: no law of the exons' own.* Read by the law of everything
+else, those ten libraries had a gene error of 1,818,685 fragments, and the eight captured ones without strands
+14,261,296, for 1,509,405. One law fitted to the exons and everything else together gives 946,763 and 1,625,070, at
+166,525 and 235,084 fragments more of transcript error.
 
 *Where each is read.* An exon reads `P_x`, any slot off the exons `P`, and a boundary where the two meet `(P + P_x)/2`:
 a fragment that crosses there lies in both, and either law may be its own.
@@ -1764,8 +1766,8 @@ junctions are in by the annotation, whatever they hold (`test_a_junction_without
 Compared two and two instead, a set of an odd number would leave out its last junction, which is another one if the
 genome is read from its other end (`test_the_end_from_which_the_genome_is_read_does_not_matter`). Regions and boundaries
 can hold the same transcripts too. Their unspliced fragments may be gDNA, and how many are is the question itself.
-Spliced fragments at annotated junctions are RNA, but for the few of gDNA that an aligner splices, which the mapper's
-settings and §16.4 and §16.5 keep out.
+Spliced fragments at annotated junctions are RNA, but for the few of gDNA that an aligner splices, most of which the
+mapper's settings and §16.4 and §16.5 keep out.
 
 *Three hypotheses.* With `p` the junction's price by gDNA's readings (`cut_efficiencies` at the cap `S`) and
 `t = log p / log S`, its part of the captured level's logarithm,
@@ -2063,7 +2065,7 @@ with no probe near. Over the reference's intergenic regions `ρ_r` is §7's one-
 that law's `ψ` on every reference. A reference with no intergenic sequence is read on its other objects none of whose
 fragments can hold a target base. One with neither, a spike-in that is exon from end to end, carries no information on
 its uncaptured gDNA: its objects read 1 and take no part in the fit. And a library whose intergenic regions hold no
-fragment at all shows no uncaptured gDNA, so it has no unit to read capture in, and none is read.
+fragment at all is read as if they held half a fragment together, so the first one that lies there changes little.
 
 *What it leaves.* A rate's error is common to every object of its reference, and the reading counts it as each object's
 own. So a sequence whose rate is read from a handful of fragments can be read high as a whole. In simulated uncaptured

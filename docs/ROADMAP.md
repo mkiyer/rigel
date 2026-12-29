@@ -466,7 +466,9 @@ and is removed: on the VCaP library without strands it was worse. The deferred r
 **An external review** (2026-12-26) of the candidate found 17 faults, three of them release blockers: RNA of transcripts
 that keep their introns was counted as gDNA, a narrow peak of the posterior could fall between two points of the
 integration, and mates that contradict each other were accepted. Each is repaired or stated as a limit in the manual.
-`CHANGELOG.md` lists the repairs that change a result. Those for arm64 still wait for a run on a Mac.
+`CHANGELOG.md` lists the repairs that change a result. On Apple Silicon the version of that morning (`b9f728b6`) passed
+7,333 of 7,344 tests in the third reviewer's hands. Ten were skipped and one failed, as said below. What came after has
+not run there.
 
 VBEM remains the default. Check the per-transcript error, group totals, gene error and RNA and DNA pools separately, and
 include both assignment modes in the stability checks. See `TESTING.md` §0. The Newton MAP modes, the sparse support
@@ -553,15 +555,17 @@ separate validation.
 
 ### Chosen numbers that are left
 
-Four independent readers went through the final code (2026-12-28) for every number, limit and rule that is fixed by
-hand, and compared each with 0.8.3. No setting of 0.8.3 has another value; one, how far a read may run into an intron,
-is gone since, because the bases themselves decide. What can be varied was varied, one number at a time, on real reads
-of one to six million pairs. Seven libraries are of a supported kind: uncaptured SEQC2 RNA with 18 % of K562's DNA, the
-same with 20 % and with 100 % captured reads, a mixture of half DNA with 40 % captured, K562 RNA with a quarter of DNA,
-with strands and without, and yeast RNA with 22 % genomic reads. The eighth is not: captured SEQC2 RNA with half
-captured DNA, its strands removed. What moves is the summed change of gene counts, the most of the seven and that of the
-eighth. The copies of the ribosomal repeat count as one gene, because they change places at anything. Sequencing one of
-the seven again would move 33,000 to 93,000 fragments.
+Four independent readers went through the code of the morning of 2026-12-28 (`b9f728b6`) for every number, limit and
+rule that is fixed by hand, and compared each with 0.8.3. What is measured below was measured on that version, before
+the repairs of the third review and of the evening, and not again. No setting of 0.8.3 has another value but the stops
+of two fits (`capture_fit_tolerance` and `background_fit_tolerance`, `1e-9` each). Two are gone since: how far a read
+may run into an intron, because the bases themselves decide, and the minimum of five regions. What can be varied was
+varied, one number at a time, on real reads of one to six million pairs. Seven libraries are of a supported kind:
+uncaptured SEQC2 RNA with 18 % of K562's DNA, the same with 20 % and with 100 % captured reads, a mixture of half DNA
+with 40 % captured, K562 RNA with a quarter of DNA, with strands and without, and yeast RNA with 22 % genomic reads. The
+eighth is not: captured SEQC2 RNA with half captured DNA, its strands removed. What moves is the summed change of gene
+counts, the most of the seven and that of the eighth. The copies of the ribosomal repeat count as one gene, because they
+change places at anything. Sequencing one of the seven again would move 33,000 to 93,000 fragments.
 
 | What is chosen | In 0.8.3 | Varied | Genes moved, supported | Captured, no strands |
 |---|---|---|---:|---:|
@@ -599,11 +603,12 @@ The limit of one percentage point at which the boundaries of the exons turned fr
 evidence for it is gone since 2026-12-28. All exons are read together, as a chance (`EQUATIONS.md` §7.4). That the
 refusal of RNA is bounded at two to one is worth most in archived tissue: at any odds a captured FFPE lung library lost
 35 % of the DNA on its exons to RNA, and 13 % so. It costs little in captured RNA without gDNA, whose readings are worth
-nothing: on STAR's alignments of the benchmark's library with strands transcript error goes 821,878 → 821,989, and
-without 907,546 → 921,312.
+nothing: on STAR's alignments of the benchmark's library with strands transcript error went 821,878 → 821,989 when the
+bound came, and without 907,546 → 921,312. It is 822,035 and 923,724 now.
 
 The numbers of the capture decision were also varied on the pairs of junctions of 488 saved libraries, 127 of them real.
-Counted is in how many the chance of capture crosses one half:
+There, and in the row on genes above, the unit was a set of transcripts, and it is a whole gene now. Counted is in how
+many the chance of capture crosses one half:
 
 | What is chosen | Varied | Libraries |
 |---|---|---:|
@@ -639,27 +644,29 @@ share stands for a whole library of how much RNA follows, which small panels nee
 in these tables stands in `config.CONSTANTS`, where the project's own rule puts every fixed number, and
 `tests/test_constants.py` does not see them.
 
-The first to take up are the two limits at the top of this list, how strongly exons that are not raised count against
+The first to take up are the limit at the head of the second table, how strongly exons that are not raised count against
 capture, and a warning for unstranded libraries of small panels. Then the strength of the EM's prior, which should come
 from how well calibration knows the locus, and the refits, which should run until they settle.
 
 ### Found by the second external review
 
-The review of 2026-12-28 has eleven findings, three of which it calls release blockers. We have its summary so far. The
-three were reproduced and are repaired:
+The review of 2026-12-28 has eleven findings, three of which it calls release blockers. The other eight are findings 3,
+5, 6, 8, 10, 11 and 12 of the third review (below) and a test that failed on Apple Silicon by the last bit. It holds its
+second input fixed now, as the reviewer advised. The three were reproduced and are repaired:
 
 | Finding | Cause | Repair | What it does |
 |---|---|---|---|
-| The direction of the genome changes counts | Junctions are compared two and two from the genome's low end | Every two neighbours are compared, and a junction with one on either side counts by half with each | The evidence of the two directions lies 0.2 to 2.6 nats apart in four real libraries, where it was 0.6 to 16. In a real mixture whose evidence is balanced the genes change by 8,494 fragments with this repair alone and by 2,816 with all three, where it was 43,053. Over 52 small captured libraries they change by 172 of 8.0 million, where it was 9,074 (0.8.3: 115). What is left lies between near-identical isoforms, as much as another draw of the held fragments moves. It comes from where the EM stops, and is gone with a much later stop |
+| The direction of the genome changes counts | Junctions are compared two and two from the genome's low end | Every two neighbours are compared, and a junction with one on either side counts by half with each | The evidence of the two directions lies 0.2 to 2.6 nats apart in four real libraries, where it was 0.6 to 16. In a real mixture whose evidence is balanced the genes change by 8,494 fragments with this repair alone and by 2,816 with all three, where it was 43,053. Over 52 small captured libraries they change by 172 of 8.0 million, where it was 9,074 (0.8.3: 115). What is left lies between near-identical isoforms, as much as another draw of the held fragments moves. In the libraries that were tried it comes from where the EM stops, and is gone with a much later stop. (The project's own measurements, with these three repairs) |
 | Mates that contradict each other show the strand rate | Up to half of a mate may lie in the junction that its partner skips | A mate may hold no base there but the next exon's: one that the exon shares, or a mismatch of the read | The drawn library keeps its strand rate and every fragment of the other gene |
 | gDNA's lengths lean towards long fragments | A fragment helps to decide on which strand its region is read | It is judged by the region's other fragments alone, by the chance that its strand is the one that holds fewer | 0.50 is read as 0.50 in every genome drawn |
 
-On the main benchmark, summed within each stratum (8 to 10 libraries), the three together take gene error of captured
+On the main benchmark, summed within each stratum (8 to 10 libraries), the three together took gene error of captured
 libraries with strands from 947,247 to 934,455 and transcript error from 4,143,482 to 4,118,492, nearly all of it in one
-library (STAR's alignments, 5 % gDNA: 80,350 → 67,487). Elsewhere gene error changes by 1,435 at most, and transcript
-error by 1,333 without capture. Without strands under capture it rises by 23,401 of 4.0 million. Of 432 small simulated
-libraries one is much worse, 5,428 → 27,100 gene fragments off: 98 % gDNA, few probes, and evidence for capture that is
-balanced (0.30 → 0.19). Without that one the small captured libraries with strands are as before.
+library (STAR's alignments, 5 % gDNA: 80,350 → 67,487). With all that came after it is 939,911 and 4,166,215. Elsewhere
+gene error changed by 1,435 at most, and transcript error by 1,333 without capture. Without strands under capture it
+rose by 23,401 of 4.0 million. Of 432 small simulated libraries one is much worse, 5,428 → 27,100 gene fragments off:
+98 % gDNA, few probes, and evidence for capture that is balanced (0.30 → 0.19). Without that one the small captured
+libraries with strands are as before.
 
 ### Found by the third external review
 
@@ -669,22 +676,26 @@ tell capital letters apart. *Before* is the version with the three repairs. The 
 
 | Finding | Cause | Repair | Before → now |
 |---|---|---|---|
-| 1. One pair between two genes sets gDNA's lengths for the library | A fragment of a rare length made the whole law | The law is believed as far as the other regions still show it when any one is left out | 9,073 false fragments of nascent RNA → 108, and 93 without the pair |
-| 2. One spliced pair switches the strand model | A choice between two readings by four conditions | The mean over every explanation; nothing is chosen | 15,358 gene fragments of a fly library → 3 |
-| 3. An isoform that is not there gets fragments | Two junctions were compared whose transcripts do not hold the same share of each | They are compared within the range of the transcripts' own ratios | 14,858 to 15,699 fragments → 0 to 412 |
+| 1. One pair between two genes sets gDNA's lengths for the library | A fragment of a rare length made the whole law | The law is believed as far as the other regions still show it when any one is left out | 9,073 false fragments of nascent RNA → 109, and 94 without the pair |
+| 2. One spliced pair switches the strand model | A choice between two readings by four conditions | The mean over every explanation; nothing is chosen | 15,358 gene fragments of a fly library → 1 |
+| 3. An isoform that is not there gets fragments | Two junctions were compared whose transcripts do not hold the same share of each | They are compared within the range of the transcripts' own ratios | 14,858 to 15,699 fragments → 0 to 439 |
 | 4. Contradicting mates train the strand rate | Training came before the pair was refused | The bases in the intron decide first | Ten gDNA pairs took all 300 fragments of another gene → none |
 | 5. An annotated BAM can replace a table | Names were compared with their capital letters | Compared without, and again once the tables exist | Not run on such a disk |
-| 6. A pair on the last empty exon moves other genes | The exons' density law rested on a tenth of one exon | It is weighed against all exons | 5,823 to 7,638 fragments → 0.006 |
+| 6. A pair on the last empty exon moves other genes | The exons' density law rested on a tenth of one exon | It is weighed against all exons | 5,823 to 7,638 fragments → 0.1 at most |
 | 7. The fifth region switches the density law on | A minimum of five regions | The minimum is gone | One pair moved 1,204 fragments of another gene → none |
-| 8. Fragments that fit several places supplied evidence by strand | One share was applied to both strands | The exons' ends are read by their count, of fragments that fit one place | 738 fragments of gDNA → 0 |
-| 9. The first read at a junction changes its neighbour's weight | Empty pairs were dropped before neighbours were counted | Neighbours are counted from the annotation | 1,108 gene fragments → 44 by this repair alone. In the present version it is 940: in that genome of eleven genes the last exon that can show capture goes with them |
+| 8. Fragments that fit several places supplied evidence by strand | One share was applied to both strands | The exons' ends are read by their strands where every fragment of an end fits one place, and else by the count of those that do | 738 fragments of gDNA → 0 |
+| 9. The first read at a junction changes its neighbour's weight | Empty pairs were dropped before neighbours were counted | Neighbours are counted from the annotation | Ten spliced pairs, one at each of ten genes, moved 1,108 transcript fragments → 23 |
 | 10. One gene can show that a library was captured | Every set of transcripts was a witness | A whole gene is one | A chance of 0.9998 at ten sets → 0.02 |
-| 11. One spliced placement makes a repeat template slow | Every pair of placements was compared with every other | Compared within their own kind | 262 ms at 110 placements → 6 |
+| 11. One spliced placement makes a repeat template slow | Every pair of placements was compared with every other | A placement without a splice is compared with the spliced ones alone | 262 ms at 110 placements → 6 |
 | 12. "Within half a standard deviation" is not true of every split | The sentence was too general | It says where it holds (`EQUATIONS.md` §6c), and the case is a test | The program is as it was |
 
-What the review proposed to take out went with these: the minimum of five regions, the choice between two strand models and
-the length law of a single region. An independent reader then tried to break the new rule on capture, and found that it took
-amplified RNA for captured. That is repaired too (`TRAPS: fragments-of-one-molecule-are-one-witness`).
+Of what the review proposed to take out the minimum of five regions and the length law of a single region went with
+these. The choice between two strand models went too, for a mean over both, as it had proposed to try. That the strands
+alone may train the exons' density law stayed (`EQUATIONS.md` §9i, *Refused*). The minimum had a use: where no read
+aligns between the genes of a small reference and much gDNA is there, 2,273 to 3,551 of 2,900 to 3,800 gDNA fragments
+are called RNA now, and 1,410 to 1,952 were with it. An independent reader then tried to break the new rule on capture,
+and found that it took amplified RNA for captured. That is repaired too (`TRAPS:
+fragments-of-one-molecule-are-one-witness`).
 
 ### Found when every set was compared again
 
@@ -703,9 +714,10 @@ with strands:
 
 A second fault showed in the review's own control for the direction of the genome (`mirror.py`), whose genes all hold
 RNA. No exon could be read there, the chance of capture was exactly 0, and the RNA that shows it was not asked. A single
-fragment on the exon of a gene without RNA switched the correction on and moved 235,850 of 364,432 fragments. The chance
-is now that of a library whose exons show nothing, and the same fragment moves none. In 60 public libraries of bacteria,
-yeasts, fly, worm, mouse and *Arabidopsis* annotated RNA changes by 0.21 % at most.
+fragment on the exon of a gene without RNA switched the correction on and changed the counts by 235,850 in sum, in a
+library of 182,216 read pairs. The chance is now that of a library whose exons show nothing, and the same fragment moves
+none. In 60 public libraries of bacteria, yeasts, fly, worm, mouse and *Arabidopsis* annotated RNA changes by 0.21 % at
+most.
 
 What is left of the loss at 50 genes is the RNA's: it shows less of its capture since a gene counts as one piece of
 evidence, and is corrected less. Captured DNA with next to no RNA is found in part where each gene has a single probe.
@@ -730,7 +742,7 @@ What was repaired, by what one read pair moved:
   holds those bases, and every read runs through them. The rule that one base of an intron contradicts a transcript then
   ruled OAZ1, PTEN, POLR2A and some fifteen other genes out for a pair that needs one of their real introns. Of 4,000
   simulated pairs of a made-up gene with such a gap about 600 were withheld, and 6.5 to 7.5 % of those of OAZ1, OAZ2 and
-  OAZ3 under RefSeq's annotation.
+  OAZ3 under RefSeq's annotation (3 % at most under GENCODE's). In 4 million real pairs of K562 none was.
 - *A junction at which no transcript has room for a fragment* ended the run without output. It tells nothing now.
 - *The distance between two neighbouring junctions* was wrong, even in its sign, where unknown sequence lies between.
 - *Genes that fill their contigs* counted as one gene for the strands' evidence.
