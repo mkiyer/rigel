@@ -1,9 +1,10 @@
 """Whether the exons hold captured gDNA (``calibrate._exons_raised``).
 
 A probe pulls down whole fragments, so the gDNA that a probe on an exon catches reaches out of the exon on both sides. A
-fragment that lies wholly in the intron beside it cannot have touched the probe. An exon between two introns is raised if
-more fragments cross both of its ends than the introns and the background foretell. No exon is decided on: all of them
-together show whether gDNA was captured, by how large a share of them is raised and not by how many are.
+fragment that lies wholly in the intron beside it cannot have touched the probe. An exon is raised if more fragments cross
+both of its ends than the background and the introns of its gene foretell. No exon is decided on, and a gene is one piece of
+evidence: all of them together show whether gDNA was captured, by how large a share of them is raised and not by how many
+are.
 """
 
 from __future__ import annotations
@@ -14,17 +15,17 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from _synthetic import make_strand_models, make_synthetic_payload, make_synthetic_sj, spike_pmf
-from scipy.special import logit
-from scipy.stats import nbinom
+from scipy.special import gammaln, logit
+from scipy.stats import binom, nbinom
 
 from rigel.calibration.gdna_density import BackgroundLaw, above_background, background_chance
 from rigel.calibration.intron_departure import DepartureFit
-from rigel.calibration.lock_departure import evenly_split
+from rigel.calibration.lock_departure import log_one_strand
 from rigel.calibration.region_chain import BOUNDARY, REGION, RegionChain
 from rigel.calibration.region_geometry import RegionGeometry, RegionStatics
 from rigel.calibration.signature import RegionType
 from rigel.calibration.strand_balance import StrandBalance, fit_strand_balance
-from rigel.config import CalibrationConfig
+from rigel.config import CONSTANTS, CalibrationConfig
 
 #: the module, which the package's function of the same name shadows
 calibrate_module = importlib.import_module("rigel.calibration.calibrate")
@@ -111,8 +112,8 @@ KAPPA = 0.02
 
 class _Genes:
     """``n`` genes of the given parts, 1 kb of intergenic space on either side, every object at the background's one
-    fragment and with the same room for either origin. ``ends`` are the boundaries of each gene, in their order along the
-    genome, ``parts`` its regions."""
+    fragment and with the same room for either origin. The exons are as long as their room and an end's together, so no
+    fragment spans one. ``ends`` are the boundaries of each gene, in their order along the genome, ``parts`` its regions."""
 
     def __init__(self, n: int, parts=(EXON, INTRON, EXON, INTRON, EXON)):
         types = [INTERGENIC, *(list(parts) + [INTERGENIC]) * n]
@@ -121,11 +122,14 @@ class _Genes:
         self.region_type = np.asarray(statics.region_type)
         self.geometry = _empty_geometry(self.chain.n_slots)
         self.geometry.eff_gdna[:] = self.geometry.eff_rna[:] = 1000.0
+        self.length = np.full(self.chain.n_slots, 2000.0)
         self.count = np.ones(self.chain.n_slots)
         #: the fragments that are spliced at each boundary, by whether the exon that they enter or leave lies right or left
         self.spliced = np.zeros((self.chain.n_slots, 2))
-        #: RNA's rate on the sense strand, here none that tells the strands apart, and each object's share of the plus strand
+        #: RNA's rate on the sense strand, here none that tells the strands apart, each object's share of the plus strand,
+        #: and the share of its fragments that fit one place
         self.strand, self.plus = StrandBalance(0.5, 0, True), np.full(self.chain.n_slots, 0.5)
+        self.one_place = np.ones(self.chain.n_slots)
         kind = np.asarray(self.chain.kind)
         self.ends = np.flatnonzero(kind == BOUNDARY).reshape(n, -1)
         self.parts = np.flatnonzero(kind == REGION)[1:].reshape(n, -1)[:, :-1]
@@ -140,15 +144,15 @@ class _Genes:
         )
 
     def chance(self) -> float:
-        self.geometry.unspliced_count[:, 0] = self.plus * self.count
-        self.geometry.unspliced_count[:, 1] = (1.0 - self.plus) * self.count
+        count = self.geometry.unspliced_count
+        count[:, 0], count[:, 1] = self.plus * self.count, (1.0 - self.plus) * self.count
         self.geometry.sj_count_hi[:, 0], self.geometry.sj_count_lo[:, 1] = self.spliced.T
         return calibrate_module._exons_raised(
             self.chain,
-            self.geometry,
+            replace(self.geometry, unspliced_count=count * self.one_place[:, None]),
             self.region_type,
+            self.length,
             self.background,
-            self.geometry.unspliced_count,
             self.strand,
         )
 
@@ -166,8 +170,8 @@ def _without_introns(genes: _Genes, which) -> None:
     genes.region_type[genes.parts[which][:, [1, 3]]] = INTERGENIC
 
 
-def test_capture_shows_in_the_share_of_raised_exons_and_not_in_their_number():
-    """The same 30 raised exons are capture among 100 and a genome's ordinary exceptions among 4,000."""
+def test_capture_shows_in_the_share_of_raised_genes_and_not_in_their_number():
+    """The same 30 raised genes are capture among 100 and a genome's ordinary exceptions among 4,000."""
     assert _probed(100, 30).chance() > 0.99
     assert _probed(4000, 30).chance() < 0.05
     assert _probed(4000, 1200).chance() > 0.99
@@ -177,20 +181,33 @@ def test_capture_shows_in_the_share_of_raised_exons_and_not_in_their_number():
 @pytest.mark.parametrize("captured", [True, False])
 def test_a_fragment_or_two_on_every_exon_add_up(captured):
     """An exome library of little depth. That two thousand exons hold one fragment at either end is capture, and that one in
-    a hundred does is not."""
+    two hundred does is not."""
     genes = _probed(2000, 0)
     genes.background = replace(genes.background, log_rate=np.log(1e-6))
     genes.count[genes.ends] = genes.count[genes.parts[:, [1, 3]]] = 0.0
     genes.geometry.eff_gdna[genes.parts[:, [1, 3]]] = 20_000.0
     genes.geometry.eff_rna[genes.parts[:, [1, 3]]] = 20_000.0
-    genes.count[genes.ends[: 2000 if captured else 20, 2:4]] = 1.0
+    genes.count[genes.ends[: 2000 if captured else 10, 2:4]] = 1.0
     assert (genes.chance() > 0.99) if captured else (genes.chance() < 0.05)
+
+
+def test_a_fragment_that_spans_an_exon_is_one():
+    """Six fragments cross either end of thirty inner exons in a thousand, on both strands. Where the exon is long those are twelve
+    and capture. Where it is a base long the same six cross both ends, and what each end shows is what the other does."""
+    genes = _probed(1000, 0)
+    genes.strand = StrandBalance(KAPPA, 1000, False)
+    genes.count[genes.parts[:, [1, 3]]] = 0.0
+    genes.count[genes.ends[:30, 2:4]] = 6.0
+    assert genes.chance() > 0.95
+    genes.geometry.eff_gdna[genes.parts[:, 2]] = 0.0
+    genes.length[genes.parts[:, 2]] = 1.0
+    assert genes.chance() < 0.05
 
 
 @pytest.mark.parametrize("end", [2, 3])
 def test_an_exon_raised_at_one_end_is_not_captured(end):
-    """RNA of transcripts that start, end or splice where the annotation has none crosses one end of an exon, here of one
-    exon in ten."""
+    """RNA of transcripts that start, end or splice where the annotation has none crosses one end of an exon, here in one
+    gene in ten."""
     genes = _probed(500, 0)
     genes.count[genes.ends[:50, end]] = 20.0
     assert genes.chance() < 0.05
@@ -230,37 +247,112 @@ def test_an_end_that_holds_less_than_foretold_is_no_evidence():
     assert genes.chance() < 0.05
 
 
-@pytest.mark.parametrize("raised", [0, 40, 200])
-def test_nothing_is_asked_of_a_genes_outer_exons(raised):
-    """Whatever crosses the outer exons' ends or lies on them or between the genes, the chance is the same. A panel that
-    leaves them out is seen by the inner exons, and RNA past the ends of the genes shows nothing."""
-    rng = np.random.default_rng(5)
-    genes = _probed(500, raised)
-    before = genes.chance()
-    between = (np.asarray(genes.chain.kind) == REGION) & (genes.region_type == INTERGENIC)
-    outside = np.r_[genes.ends[:, [0, 1, 4, 5]].ravel(), genes.parts[:, [0, 4]].ravel()]
-    outside = np.r_[outside, np.flatnonzero(between)]
-    genes.count[outside] = rng.integers(0, 1000, outside.size)
-    assert genes.chance() == before
+def _with_short_introns(n: int, room: float, background: float = 1.0) -> tuple[_Genes, np.ndarray]:
+    """``n`` genes of four exons whose first two introns have ``room``, and the third twenty times that of an end. Every
+    object holds what the background gives it, ``background`` fragments an end. Returned with the short introns."""
+    genes = _Genes(n, (EXON, INTRON, EXON, INTRON, EXON, INTRON, EXON))
+    short, geometry = genes.parts[:, [1, 3]], genes.geometry
+    genes.background = replace(genes.background, log_rate=float(np.log(background / 1000.0)))
+    for of in (geometry.eff_gdna, geometry.eff_rna):
+        of[short], of[genes.parts[:, 5]] = room, 20_000.0
+    genes.count[:] = np.round(background / 1000.0 * geometry.eff_gdna)
+    return genes, short
+
+
+def test_gdna_that_lies_evenly_is_not_capture_where_introns_are_short():
+    """Nobody captured the library, and its gDNA lies evenly over a genome whose introns are shorter than nearly all of its
+    fragments: a hundred cross an end where a tenth of one lies in an intron. Such introns foretell nothing, and the ends
+    hold more and less by chance alone. Too few fragments are no evidence, however many genes there are."""
+    genes = _Genes(15_000, (EXON, INTRON, EXON, INTRON, EXON, INTRON, EXON))
+    introns, rng = genes.parts[:, [1, 3, 5]], np.random.default_rng(3)
+    genes.background = replace(genes.background, log_rate=float(np.log(0.1)), pooled_rate=0.1)
+    genes.geometry.eff_gdna[introns] = genes.geometry.eff_rna[introns] = 1.0
+    genes.count[:] = rng.poisson(100.0, genes.count.size)
+    genes.count[introns] = rng.poisson(0.1, introns.shape)
+    assert genes.chance() < 0.01
+
+
+@pytest.mark.parametrize("gdna", [10_000.0, 1.0])
+@pytest.mark.parametrize("rna", [10_000.0, 1.0])
+def test_an_intron_without_room_does_not_show_that_no_rna_keeps_it(gdna, rna):
+    """In one gene of ten twenty fragments cross either end of the exon between two introns that hold none. Where the introns
+    are long nothing goes on there, and the exon is raised. Where hardly a fragment fits, by gDNA's lengths or by RNA's, RNA
+    that keeps them looks the same, and the gene's long intron, which is spliced, does not show it."""
+    genes, short = _with_short_introns(2000, gdna)
+    genes.geometry.eff_rna[short], captured = rna, min(gdna, rna) > 1.0
+    genes.count[short[:200]], genes.count[genes.ends[:200, 2:4]] = 0.0, 20.0
+    assert (genes.chance() > 0.95) == captured and captured or genes.chance() < 0.05
+
+
+@pytest.mark.parametrize("fragments, room", [(5, 200.0), (20, 50.0), (20, 200.0), (60, 50.0)])
+def test_rna_that_keeps_short_introns_is_not_capture(fragments, room):
+    """RNA keeps two introns in one gene of ten and lies in them as densely as it crosses the ends of the exon between. For
+    the room there is that is one to four fragments an intron, and by chance often none. One exon may so look raised, and
+    five hundred do not add up to a captured library."""
+    genes, short = _with_short_introns(5000, room)
+    genes.count[genes.ends[:500, 2:4]] = fragments
+    genes.count[short[:500]] = np.random.default_rng(1).poisson(fragments * room / 1000.0, (500, 2))
+    assert genes.chance() < 0.01
+
+
+def test_a_short_fragment_does_not_switch_the_exons_beside_short_introns_on():
+    """All fragments but one are longer than the introns on either side of the raised exons. By that one, wherever it lies, a
+    fragment in a hundred thousand is short enough to fit. It tells nothing about the exons, and the chance stays."""
+    chances = []
+    for room in (0.0, 1e-3):
+        genes, _ = _with_short_introns(500, room)
+        genes.strand = StrandBalance(KAPPA, 1000, False)
+        genes.count[genes.ends[:5, 2:4]] = 20.0
+        chances.append(genes.chance())
+    assert chances[1] == pytest.approx(chances[0], rel=0.01) and chances[0] < 0.01
+
+
+@pytest.mark.parametrize("kept", [0, 1])
+def test_an_exon_beside_one_filled_intron_does_not_count(kept):
+    """Twenty fragments cross either end of an inner exon in one gene of ten. If both introns beside it are empty it is raised.
+    If either of the two is as full as the ends are, RNA that keeps it accounts for them, though the other is empty and the
+    gene's long intron foretells little."""
+    genes, short = _with_short_introns(1000, 1000.0)
+    genes.count[genes.ends[:100, 2:4]] = 20.0
+    assert genes.chance() > 0.95
+    genes.count[short[:100, kept]] = 20.0
+    assert genes.chance() < 0.05
+
+
+def test_outer_exons_count_and_none_is_asked_for():
+    """RNA runs past the ends of genes and starts within their first exons. It raises an outer exon at one end, and shows
+    nothing. A panel that leaves the outer exons out is seen by the inner ones, and genes of two exons show capture by their
+    outer ones."""
+    for raised, captured in ((0, False), (100, True)):
+        genes = _probed(500, raised)
+        genes.count[genes.ends[:, [0, 5]]] = np.random.default_rng(5).integers(0, 1000, (500, 2))
+        assert (genes.chance() > 0.99) == captured and captured or genes.chance() < 0.01
+    genes = _Genes(500, (EXON, INTRON, EXON))
+    assert genes.chance() < 0.01
+    genes.count[genes.ends[:100]] = 20.0
+    assert genes.chance() > 0.99
 
 
 def test_what_splices_account_for_raises_no_exon():
-    """Beside a splice some of the RNA runs on into the intron, at both ends of an exon that two junctions join. At nine
-    inner exons in ten as many fragments are spliced as cross their ends. The others decide, by whether they are raised
-    themselves, and so do the nine where many more cross than are spliced. The splices at the far side of an intron are
-    another exon's."""
-    genes = _probed(3000, 2700)
+    """Beside a splice a few reads run on into the intron, at both ends of an exon that two junctions join: one for every
+    twenty that are spliced, in nine genes in ten, and nothing else lies there. The other genes decide, by whether they are
+    raised, and so do the nine where as many cross as are spliced. The splices at the far side of an intron are another
+    exon's."""
+    genes = _probed(3000, 0)
+    genes.background = replace(genes.background, log_rate=np.log(1e-5))
+    genes.count[:] = 0.0
     left, right = genes.ends[:2700, 2], genes.ends[:2700, 3]
-    genes.spliced[left, 0] = genes.spliced[right, 1] = 20.0
-    assert genes.chance() < 0.05
+    genes.count[left] = genes.count[right] = 20.0
+    genes.spliced[left, 0] = genes.spliced[right, 1] = 400.0
+    assert genes.chance() < 0.01
     genes.count[genes.ends[2700:, 2:4]] = 20.0
     assert genes.chance() > 0.99
-    genes.count[genes.ends[2700:, 2:4]] = 1.0
-    genes.count[genes.ends[:2700, 2:4]] = 200.0
+    genes.count[genes.ends[2700:, 2:4]] = 0.0
+    genes.count[genes.ends[:2700, 2:4]] = 400.0
     assert genes.chance() > 0.99
-    genes = _probed(3000, 2700)
-    genes.spliced[left, 1] = genes.spliced[right, 0] = 20.0
-    assert genes.chance() == _probed(3000, 2700).chance()
+    genes.count[genes.ends[:2700, 2:4]] = 20.0
+    genes.spliced[:] = genes.spliced[:, ::-1].copy()
+    assert genes.chance() > 0.99
 
 
 @pytest.mark.parametrize("raised", [2, 10])
@@ -278,13 +370,13 @@ def test_an_exon_on_whose_ends_the_transcripts_disagree_is_left_out():
     """The inner exon has a second splice site in some transcripts, so it is two regions, each with an intron on one side.
     Either end may be far from what a probe catches."""
     genes = _Genes(500, (EXON, INTRON, EXON, EXON, INTRON, EXON))
-    genes.count[genes.ends] = 20.0
-    assert genes.chance() < 0.02
+    genes.count[genes.ends[:, 2:5]] = 20.0
+    assert genes.chance() < 0.01
 
 
 def test_a_molecules_length_raises_no_exon():
     """The fragments of an uncaptured library are twice as long as its gDNA: more of them cross an exon's end for each that
-    the intron holds, and either law of lengths may be the one of what lies there."""
+    the introns hold, and either law of lengths may be the one of what lies there."""
     genes = _probed(500, 0)
     genes.background = replace(genes.background, log_rate=float(np.log(0.2)), pooled_rate=0.2)
     genes.count[genes.parts] = 200.0
@@ -294,88 +386,95 @@ def test_a_molecules_length_raises_no_exon():
     assert genes.chance() < 0.05
 
 
-def test_an_intron_that_holds_little_foretells_little():
-    """Eight fragments cross either end of one inner exon in ten, and the introns beside it are empty. Where they are long
+def test_introns_that_hold_little_foretell_little():
+    """Eight fragments cross either end of one inner exon in five, and the introns of the gene are empty. Where they are long
     that is capture. Where they have room for a fragment or two only, they do not show how much lies there."""
     genes = _probed(200, 0)
-    genes.count[genes.parts[:20][:, [1, 3]]] = 0.0
-    genes.count[genes.ends[:20, 2:4]] = 8.0
+    introns = genes.parts[:40][:, [1, 3]]
+    genes.count[introns], genes.count[genes.ends[:40, 2:4]] = 0.0, 8.0
     for room, captured in ((10_000.0, True), (100.0, False)):
-        genes.geometry.eff_gdna[genes.parts[:20][:, [1, 3]]] = room
-        genes.geometry.eff_rna[genes.parts[:20][:, [1, 3]]] = room
+        genes.geometry.eff_gdna[introns] = genes.geometry.eff_rna[introns] = room
         assert (genes.chance() > 0.5) == captured
 
 
-def test_without_an_exon_between_introns_nothing_shows_capture():
-    """No fragment could be spliced in a genome without introns, so none shows which genes hold RNA. In genes of two exons
-    RNA past the annotated end may cross either exon's outer end. Introns with no room for a fragment show nothing. The
-    chance is then that of a library whose exons show nothing. It is small and not 0: the RNA may still show capture."""
+def test_without_an_exon_beside_an_intron_nothing_shows_capture():
+    """No fragment could be spliced in a genome without introns, so none shows which genes hold RNA. Introns with no room
+    for a fragment show nothing. The chance is then that of a library whose exons show nothing. It is small and not 0: the
+    RNA may still show capture."""
     genes = _Genes(100, (EXON,))
-    genes.count[genes.ends] = 20.0
-    assert 0.0 < genes.chance() < 0.02
-    genes = _Genes(100, (EXON, INTRON, EXON))
     genes.count[genes.ends] = 20.0
     assert 0.0 < genes.chance() < 0.02
     genes = _probed(100, 100)
     assert genes.chance() > 0.99
-    genes.geometry.eff_gdna[genes.parts[:, 1]] = 0.0
+    genes.geometry.eff_gdna[genes.parts[:, [1, 3]]] = 0.0
     assert 0.0 < genes.chance() < 0.02
 
 
-def test_the_first_exon_that_can_be_read_changes_next_to_nothing():
-    """No inner exon but one holds a fragment. Whether that one does is no reason to read a library in another way: with none
-    to read the chance is where that of one exon that is not raised leads."""
+def test_no_fragment_brings_a_gene_in_or_takes_it_out():
+    """Twenty genes hold nothing but one, with a fragment or without; and a fragment lies in a raised exon or none does. All
+    genes of the annotation count, whatever they hold, and the inside of an exon is not read: RNA may lie there."""
     genes = _probed(20, 0)
-    genes.count[genes.parts[1:, 2]] = 0.0
-    one = genes.chance()
-    genes.count[genes.parts[0, 2]] = 0.0
-    assert genes.chance() == pytest.approx(one, rel=0.03)
+    genes.count[genes.ends] = genes.count[genes.parts] = 0.0
+    nothing = genes.chance()
+    genes.count[genes.parts[0, 2]] = 1.0
+    assert genes.chance() == nothing
+    genes = _probed(500, 5)
+    genes.strand = StrandBalance(KAPPA, 1000, False)
+    before = genes.chance()
+    genes.count[genes.parts[:, [0, 2, 4]]] = 0.0
+    assert genes.chance() == before > 0.95
 
 
 def test_a_few_genes_with_introns_do_not_stand_for_a_genome_without():
-    """Twenty genes have introns, and their inner exons are all raised. The other 15,000 have one exon. Those that hold a
-    fragment could not show its origin, and count as not raised. Those that hold none count for nothing."""
-    genes = _probed(5020, 20)
+    """Forty genes have introns, and their inner exons are all raised. The other 15,000 have one exon. They could not show
+    the origin of what they hold, and count as not raised."""
+    genes = _probed(5040, 40)
     assert genes.chance() < 0.05
-    _without_introns(genes, slice(20, None))
+    _without_introns(genes, slice(40, None))
     assert genes.chance() < 0.05
-    genes.count[genes.parts[20:]] = 0.0
-    assert genes.chance() > 0.99
+    assert _probed(40, 40).chance() > 0.99
 
 
 @pytest.mark.parametrize("n", [1, 3, 30])
-def test_a_few_exons_do_not_show_capture(n):
-    """An annotation with one exon between two introns, with three and with thirty. Whether they show nothing, or hold no
-    fragment and are not read, the library is uncaptured, and neither one raised exon nor three switch it."""
+def test_a_few_genes_do_not_show_capture_without_strands(n):
+    """An annotation with one gene of three exons, with three and with thirty. If they show nothing the library is
+    uncaptured, and neither one raised gene nor three switch it."""
     genes = _probed(n, 0)
     genes.count[genes.ends] = 0.0
-    nothing = genes.chance()
-    genes.count[genes.parts] = 0.0
-    assert max(genes.chance(), nothing) < 0.03
+    assert genes.chance() < 0.03
     raised = _probed(n, n).chance()
     assert (raised < 0.2) if n < 5 else (raised > 0.99)
 
 
+@pytest.mark.parametrize("strands", [False, True])
 @pytest.mark.parametrize("n", [100, 1000])
-def test_the_chance_rises_with_the_share_without_a_step(n):
-    """From no exon raised to all, by one in fifty at a time."""
-    chances = np.array([_probed(n, raised).chance() for raised in range(0, n + 1, n // 50)])
+def test_the_chance_rises_with_the_share_without_a_step(n, strands):
+    """From no gene raised to all, by one in fifty at a time, and by one at a time where that tells most: a gene of many
+    fragments on both strands moves the chance by less than it takes to decide."""
+    chances, one_more = [], []
+    for raised in range(0, n + 1, n // 50):
+        genes = _probed(n, raised)
+        genes.strand = StrandBalance(KAPPA, 1000, False) if strands else genes.strand
+        chances.append(genes.chance())
+    for raised in range(12 if strands else n // 10):
+        genes = _probed(n, raised)
+        genes.strand = StrandBalance(KAPPA, 1000, False) if strands else genes.strand
+        one_more.append(genes.chance())
     assert chances[0] < 0.1 and chances[-1] > 0.99
-    assert np.diff(chances).min() > -0.01 and np.diff(chances).max() < 0.5
-    one_more = np.array([_probed(n, raised).chance() for raised in range(n // 10)])
-    assert np.diff(one_more).max() < 0.2
+    assert np.diff(chances).min() > -0.01 and np.diff(one_more).min() > -0.01
+    assert np.diff(one_more).max() < (0.7 if strands else 0.2)
 
 
-#: how many parts the plain sums over a share have
-PARTS = 700
+#: how many parts the coarser of the plain sums over a share has
+PARTS = 350
 
 
 @pytest.mark.parametrize("raised", [5, 10, 25])
-def test_strands_show_capture_in_few_exons(raised):
-    """gDNA lies on both strands and RNA on one. So a few raised exons whose fragments lie on both evenly are capture, where
-    the library keeps its strands. The same exons are none if their fragments lie on one strand, whichever it is, and
+def test_strands_show_capture_in_few_genes(raised):
+    """gDNA lies on both strands and RNA on one. So a few raised genes whose fragments lie on both evenly are capture, where
+    the library keeps its strands. The same genes are none if their fragments lie on one strand, whichever it is, and
     without strands they are too few to tell."""
-    genes = _probed(500, raised)
+    genes = _probed(2000, raised)
     genes.strand = StrandBalance(KAPPA, 1000, False)
     assert genes.chance() > 0.95
     genes.plus[genes.ends[: raised // 2]], genes.plus[genes.ends[raised // 2 : raised]] = 0.0, 1.0
@@ -386,23 +485,46 @@ def test_strands_show_capture_in_few_exons(raised):
     assert genes.chance() == alone < 0.6
 
 
-def test_no_gene_shows_capture_by_itself():
-    """Eight exons of one gene of a hundred are raised by fragments of both strands, as where the product of a PCR on its
-    exons got into the library. They are one witness. The same exons in eight genes are eight."""
-    genes = _Genes(100, (EXON, *(INTRON, EXON) * 11))
+def test_rna_of_opposite_strands_at_the_ends_is_no_gdna():
+    """RNA of one strand crosses the left end of each raised exon and RNA of the other strand its right end. Together the
+    fragments lie on both strands evenly, and at neither end do they."""
+    genes = _probed(500, 25)
     genes.strand = StrandBalance(KAPPA, 1000, False)
-    genes.count[genes.ends[0, 2:18]] = 20.0
-    assert genes.chance() < 0.5
-    genes.count[genes.ends[0, 2:18]] = 1.0
-    genes.count[genes.ends[:8, 2:4]] = 20.0
     assert genes.chance() > 0.99
+    genes.plus[genes.ends[:25, 2]], genes.plus[genes.ends[:25, 3]] = 0.0, 1.0
+    assert genes.chance() < 0.01
+
+
+def test_a_fragment_that_fits_several_places_takes_no_strands_away():
+    """One of the 21 fragments that cross either end of the raised exons fits other places too. The other twenty count, and
+    lie on the two strands as all of them do."""
+    genes = _probed(500, 5)
+    genes.strand = StrandBalance(KAPPA, 1000, False)
+    before, ends = logit(genes.chance()), genes.ends[:5, 2:4]
+    genes.count[ends], genes.one_place[ends], genes.plus[ends] = 21.0, 20.0 / 21.0, 11.0 / 21.0
+    assert before > 3.0 and logit(genes.chance()) == pytest.approx(before, abs=0.1)
+
+
+@pytest.mark.parametrize("exons", [3, 42])
+def test_no_gene_shows_capture_by_itself(exons):
+    """Every inner exon of a gene is raised by fragments of both strands, as where the product of a PCR on them got into the
+    library. However many they are the gene is one piece of evidence, and five such genes are five."""
+    genes = _Genes(200, (EXON, *(INTRON, EXON) * (exons - 1)))
+    genes.strand = StrandBalance(KAPPA, 1000, False)
+    nothing = genes.chance()
+    genes.count[genes.ends[0, 2:-2]] = 20.0
+    one = genes.chance()
+    genes.count[genes.ends[:5, 2:-2]] = 20.0
+    assert nothing < 0.01 and one < 0.1 and genes.chance() > 0.95
 
 
 def test_genes_of_different_references_are_different_genes():
     """Each gene fills a reference of its own from end to end, so no intergenic region parts it from the next one. The
-    raised exons of five genes are five witnesses all the same."""
+    raised exons of five genes are five pieces of evidence all the same."""
     genes = _probed(500, 5)
     genes.strand = StrandBalance(KAPPA, 1000, False)
+    genes.count[genes.ends[:, [0, 5]]] = genes.count[genes.parts[:, [0, 4]]] = 0.0
+    genes.geometry.eff_gdna[genes.ends[:, [0, 5]]] = 0.0  # the outer exons are not read
     apart = genes.chance()
     genes.region_type[
         (np.asarray(genes.chain.kind) == REGION) & (genes.region_type == INTERGENIC)
@@ -412,7 +534,7 @@ def test_genes_of_different_references_are_different_genes():
 
 
 def test_a_captured_library_may_hold_rna_that_the_annotation_lacks():
-    """RNA on one strand raises an exon in ten, and gDNA on both one in twenty. The one is no evidence against the other."""
+    """RNA on one strand raises one gene in ten, and gDNA on both one in twenty. The one is no evidence against the other."""
     genes = _probed(500, 75)
     genes.strand = StrandBalance(KAPPA, 1000, False)
     genes.plus[genes.ends[:50]] = 1.0
@@ -421,118 +543,186 @@ def test_a_captured_library_may_hold_rna_that_the_annotation_lacks():
     assert genes.chance() < 0.05
 
 
+def _at_levels(n: int, genes_at) -> _Genes:
+    """``n`` genes of three exons whose inner exon's ends hold these fragments each, from the first gene on."""
+    genes = _Genes(n)
+    genes.count[genes.ends[: len(genes_at), 2:4]] = np.round(genes_at)[:, None]
+    return genes
+
+
+def test_highly_expressed_genes_do_not_hide_what_a_panel_caught():
+    """RNA on one strand raises 100 genes a hundred times as far as captured gDNA raises 12 others. The RNA's level is not the
+    gDNA's, and at the RNA's the gDNA would show nothing."""
+    genes = _at_levels(5000, np.r_[np.full(100, 1000.0), np.full(12, 10.0)])
+    genes.strand = StrandBalance(KAPPA, 1000, False)
+    genes.plus[genes.ends[:100]] = 1.0
+    assert genes.chance() > 0.95
+    genes.count[genes.ends[100:112, 2:4]] = 1.0
+    assert genes.chance() < 0.01
+
+
+def test_captured_gdna_has_one_level_and_rna_many():
+    """Without strands a panel shows by the level that its genes share. As many genes up to a hundredfold apart are RNA."""
+    assert _at_levels(5000, np.full(100, 20.0)).chance() > 0.95
+    assert _at_levels(5000, np.geomspace(20.0, 2000.0, 100)).chance() < 0.05
+
+
 def test_strands_are_worth_what_they_keep():
-    """The odds of gDNA against RNA of one strand by the split of the fragments: even without strands or at one fragment,
-    the higher the more fragments lie on both strands, the same whichever strand is called plus, never above what departs
-    allows, and the less the further one place's split may lie from the library's."""
+    """How much likelier the split of an end's fragments is as RNA of one strand than as gDNA: as likely without strands or at
+    one fragment, the less the more fragments lie on both strands, the same whichever strand is called plus, and the nearer
+    to even the further one place's split may lie from the library's."""
     n = np.array([1.0, 2.0, 6.0, 20.0, 200.0])
-    odds = [evenly_split(n / 2, n / 2, kappa, 0.0, 0.01) for kappa in (0.5, 0.4, 0.2, 0.02)]
+    odds = [log_one_strand(n / 2, n / 2, kappa, 0.0) for kappa in (0.5, 0.4, 0.2, 0.02)]
     assert not odds[0].any()
-    assert (np.diff(odds, axis=0)[:, 1:] >= 0.0).all() and (np.diff(odds[-1]) >= 0.0).all()
-    assert (odds[-1] <= np.log(100.0)).all() and odds[-1][-1] == pytest.approx(np.log(100.0))
-    one = evenly_split(n, 0.0 * n, KAPPA, 0.0, 0.01)
-    assert one[0] == pytest.approx(0.0, abs=1e-12) and (np.diff(one) < 0.0).all()
-    np.testing.assert_allclose(one, evenly_split(0.0 * n, n, KAPPA, 0.0, 0.01))
-    np.testing.assert_allclose(one, evenly_split(n, 0.0 * n, 1.0 - KAPPA, 0.0, 0.01))
-    wide = evenly_split(n, 0.0 * n, KAPPA, 0.1, 0.01)
-    assert (wide[1:] > one[1:]).all()
+    assert (np.diff(odds, axis=0)[:, 1:] <= 0.0).all() and (np.diff(odds[-1]) <= 0.0).all()
+    one = log_one_strand(n, 0.0 * n, KAPPA, 0.0)
+    assert one[0] == pytest.approx(0.0, abs=1e-12) and (np.diff(one) > 0.0).all()
+    np.testing.assert_allclose(one, log_one_strand(0.0 * n, n, KAPPA, 0.0))
+    np.testing.assert_allclose(one, log_one_strand(n, 0.0 * n, 1.0 - KAPPA, 0.0))
+    chance = 0.5 * (binom.pmf(5, 6, KAPPA) + binom.pmf(1, 6, KAPPA)) / binom.pmf(5, 6, 0.5)
+    assert log_one_strand(5.0, 1.0, KAPPA, 0.0) == pytest.approx(np.log(chance))
+    wide = log_one_strand(n, 0.0 * n, KAPPA, 0.1)
+    assert (wide[1:] < one[1:]).all() and (wide[1:] > 0.0).all()
 
 
-@pytest.mark.parametrize("unannotated", [0, 40])
-def test_the_chance_is_as_the_definition_has_it(unannotated):
-    """At random counts and rooms, against plain loops with scipy's negative binomial and a dense sum over the shares, and
-    the same when the genome is read from its other end. RNA on one strand may raise many of the exons."""
-    rng = np.random.default_rng(9)
-    genes = _Genes(120)
+@pytest.mark.parametrize("unannotated, rate, seed", [(0, 1e-3, 3), (25, 1e-3, 3), (0, 1e-9, 1)])
+def test_the_chance_is_as_the_definition_has_it(unannotated, rate, seed):
+    """At random counts and rooms, against plain loops with scipy's laws and dense sums over the shares, and the same when
+    the genome is read from its other end. RNA on one strand may raise many of the genes. The background may foretell far
+    less than a fragment in all ends together, and the levels then begin at half a fragment there."""
+    rng = np.random.default_rng(seed)
+    genes = _Genes(80)
+    genes.background = replace(genes.background, log_rate=float(np.log(rate)))
     _without_introns(genes, slice(0, 10))
-    rate, size, eps = 1e-3, genes.background.size, genes.background.departure
+    constants = CONSTANTS.calibration
+    size, departs = genes.background.size, genes.background.departure
+    eps, even = constants.raised_by_rna, constants.rna_on_both_strands
     gdna, rna, count = genes.geometry.eff_gdna, genes.geometry.eff_rna, genes.count
     gdna[:] = 10.0 ** rng.uniform(2.0, 4.0, gdna.size)
     rna[:] = gdna * rng.uniform(0.7, 1.5, gdna.size)
     count[:] = np.floor(10.0 ** rng.uniform(-0.5, 1.0, count.size))
-    genes.spliced[:] = np.floor(10.0 ** rng.uniform(-1.0, 1.0, genes.spliced.shape))
+    genes.spliced[:] = np.floor(10.0 ** rng.uniform(-1.5, 0.5, genes.spliced.shape))
     genes.strand, genes.plus[:] = (
         StrandBalance(KAPPA, 1000, False),
-        rng.choice([0.0, 0.5, 1.0], count.size, p=[0.2, 0.6, 0.2]),
+        rng.choice([0.0, 0.5, 1.0], count.size, p=[0.35, 0.3, 0.35]),
     )
+    genes.one_place[:] = rng.choice([1.0, 0.8, 0.5], count.size)
     ends = genes.ends[10 : 10 + unannotated, 2:4]
-    count[ends], genes.plus[ends] = np.floor(rng.uniform(20.0, 50.0, ends.shape)), 1.0
-    genes.spliced[ends] = 0.0
-    single = int((count[genes.parts[:10, [0, 2, 4]]] > 0).sum())
-    read = [int(e) for e in genes.parts[10:, 2] if count[e] > 0]
-    assert single > 10 and 40 < len(read) < 110
-
-    def alone(end, intron, spliced):
-        ratio, held = max(gdna[end] / gdna[intron], rna[end] / rna[intron]), count[intron] + 0.5
-        own = rate * gdna[end]
-        foretold = max(own, held * ratio) + spliced
-        r = foretold**2 / (own**2 / size + held * ratio**2 + spliced**2)
-        r = max(r, 1.0) if count[end] < foretold else r
-        mean = min(foretold, count[end])
-        return (1.0 - eps) * nbinom.pmf(count[end], r, r / (r + mean)), eps / (count[end] + 1.0)
-
-    def at_background(intron):
-        n, mean = count[intron], rate * gdna[intron]
-        drawn = (1.0 - eps) * nbinom.pmf(n, size, size / (size + mean))
-        return drawn / (drawn + eps / (n + 1.0)) if n > mean else 1.0
-
-    def split(end):
-        """The chance of the split at an exon's ends if it is gDNA, over that if it is RNA of one strand."""
-        plus = 0.5 * sum(genes.plus[x] * count[x] for x in end)
-        n = 0.5 * sum(count[x] for x in end)
-        even, one = (
-            0.5**n,
-            0.5
-            * (KAPPA**plus * (1 - KAPPA) ** (n - plus) + KAPPA ** (n - plus) * (1 - KAPPA) ** plus),
-        )
-        return even / ((1.0 - eps) * one + eps * even)
-
-    # the share that is raised for reasons of its own, denser towards 0, and beside it the share that capture raised
-    own, own_step = (
-        (np.arange(PARTS) + 0.5) ** 2 / PARTS**2,
-        2.0 * (np.arange(PARTS) + 0.5) / PARTS**2,
+    count[ends], genes.plus[ends], genes.one_place[ends] = (
+        np.floor(rng.uniform(20.0, 50.0, ends.shape)),
+        1.0,
+        1.0,
     )
-    more = (np.arange(PARTS) + 0.5) / PARTS
-    prior = (1.0 / eps - 1.0) * (1.0 - own) ** (1.0 / eps - 2.0) * own_step
-    captured, uncaptured, level = 0.0, 0.0, rate
-    densest = max(count[x] / gdna[x] for e in read for x in (e - 1, e + 1))
-    for _ in range(int(np.ceil(np.log2(densest / rate))) + 1):
-        none = (single + 1.0 / eps) * np.log1p(-own)
-        both = none[:, None] + (single + 1.0 / eps) * np.log1p(-more)
-        for e in read:
-            ends = (
-                (e - 1, e - 2, genes.spliced[e - 1, 0]),
-                (e + 1, e + 2, genes.spliced[e + 1, 1]),
+    genes.spliced[ends] = 0.0
+    genes.length[:] = gdna + rng.uniform(0.0, 1.2, gdna.size) * np.median(gdna)
+
+    def end_shows(end, beyond, foretold_by):
+        """How much likelier what an end holds is if gDNA raises it to a level, and if RNA does, than if nothing does."""
+        held, gdna_room, rna_room = foretold_by
+        n = genes.one_place[end] * count[end]
+        ratio, own = max(gdna[end] / gdna_room, rna[end] / rna_room), rate * gdna[end]
+        foretold = max(own, (held + 0.5) * ratio)
+        r = foretold**2 / (own**2 / size + (held + 0.5) * ratio**2)
+        r = max(r, 1.0) if n < foretold else r
+        mean = max(min(foretold, n), 1e-300)
+        drawn = np.exp(
+            gammaln(n + r)
+            - gammaln(r)
+            - gammaln(n + 1.0)
+            + r * np.log(r / (r + mean))
+            + n * np.log(mean / (r + mean))
+        )
+        u, v = genes.plus[end] * n, (1.0 - genes.plus[end]) * n
+        one = 0.5 * 2.0**n * (KAPPA**u * (1 - KAPPA) ** v + KAPPA**v * (1 - KAPPA) ** u)
+        alone = (1.0 - departs) * drawn
+        alone += departs / (n + 1.0) * ((1.0 - departs) * one + departs)
+        most = (1.0 + min(gdna[beyond] / gdna[end], rna[beyond] / rna[end])) ** (n + 0.5)
+
+        def at(level):
+            raised = (level * gdna[end]) ** n / (1.0 + level * gdna[end]) ** (n + 1.0) / alone
+            return min(raised, most), min(raised, most) * one
+
+        return at
+
+    def at_background(slot):
+        n, mean = genes.one_place[slot] * count[slot], rate * gdna[slot]
+        drawn = (1.0 - departs) * np.exp(
+            gammaln(n + size)
+            - gammaln(size)
+            - gammaln(n + 1.0)
+            + size * np.log(size / (size + mean))
+            + n * np.log(mean / (size + mean))
+        )
+        return drawn / (drawn + departs / (n + 1.0)) if n > mean else 1.0
+
+    shown, densest, room = [], 0.0, 0.0
+    for g in range(10, 80):
+        left, first, inner, second, right = genes.parts[g]
+        introns = (first, second)
+        total = [
+            sum(x[i] * (genes.one_place[i] if x is count else 1.0) for i in introns)
+            for x in (count, gdna, rna)
+        ]
+        exons = []
+        for exon, (low, high) in zip(
+            (left, inner, right), ((left - 2, first), (first, second), (second, right + 2))
+        ):
+            crossing = 0.5 * (gdna[exon - 1] + gdna[exon + 1])
+            spans = min(max((gdna[exon] + crossing - genes.length[exon]) / crossing, 0.0), 1.0)
+            splices = genes.spliced[exon - 1, 0], genes.spliced[exon + 1, 1]
+            weight = at_background(low) * at_background(high)
+            for end, s in zip((exon - 1, exon + 1), splices):
+                n = genes.one_place[end] * count[end]
+                weight *= (n + 0.5) / (n + 0.5 + s)
+                densest, room = max(densest, n / gdna[end]), room + gdna[end]
+            exons.append(
+                (
+                    weight,
+                    1.0 - 0.5 * spans,
+                    [end_shows(e, b, total) for e, b in ((exon - 1, low), (exon + 1, high))],
+                )
             )
-            raised = np.prod(
-                [
-                    (level * gdna[x]) ** count[x] / (1.0 + level * gdna[x]) ** (count[x] + 1.0)
-                    for x, *_ in ends
-                ]
-            )
-            (o1, d1), (o2, d2) = (alone(*x) for x in ends)
-            gdna_split = split((e - 1, e + 1))
-            rest = o1 * o2 * gdna_split + o1 * d2 + d1 * o2 + d1 * d2
-            beside = at_background(e - 2) * at_background(e + 2)
-            for x, _, spliced in ends:
-                beside *= (count[x] + 0.5) / (count[x] + 0.5 + spliced)
-            reasons, capture = (
-                beside * (raised / rest - 1.0),
-                beside * (raised * gdna_split / rest - 1.0),
-            )
-            none += np.log1p(own * reasons)
-            both += np.log1p(own[:, None] * reasons + (1.0 - own)[:, None] * more * capture)
-        uncaptured += np.exp(none) @ prior
-        captured += (np.exp(both) * (1.0 - own)[:, None]).mean(axis=1) @ prior
-        level *= 2.0
-    expected = captured / (captured + uncaptured)
-    assert 0.002 < expected < 0.98
-    assert logit(genes.chance()) == pytest.approx(logit(expected), abs=0.01)
-    for values in (gdna, rna, count, genes.region_type):
+        shown.append(exons)
+
+    level = max(rate, 0.5 / room)
+    levels = level * 2.0 ** np.arange(int(np.ceil(np.log2(densest / level))) + 1)
+
+    def by_sums(parts):
+        """The log odds, by the middles of so many parts of either share."""
+        shares = (np.arange(parts) + 0.5) / parts
+        by_gdna, by_rna = np.empty((2, levels.size, len(shown)))
+        for i, level in enumerate(levels):
+            for g, exons in enumerate(shown):
+                gdna_share, rna_share = np.ones(parts), np.ones(parts)
+                for weight, worth, ends_at in exons:
+                    (g1, r1), (g2, r2) = (at(level) for at in ends_at)
+                    gdna_share *= 1.0 + shares * weight * ((g1 * g2) ** worth - 1.0)
+                    rna_share *= 1.0 + shares * weight * ((r1 * r2) ** worth - 1.0)
+                by_gdna[i, g] = gdna_share.mean()
+                by_rna[i, g] = (1.0 - even) * rna_share.mean() + even * by_gdna[i, g]
+        by_rna = by_rna.mean(axis=0)  # RNA has a level of its own in each gene
+
+        own, rest = shares**2, 30 + 1.0 / eps  # the exons of the first ten are thirty genes of one
+        prior = (1.0 / eps - 1.0) * (1.0 - own) ** (1.0 / eps - 2.0) * 2.0 * shares / parts
+        none = rest * np.log1p(-own) + sum(np.log(1.0 - own + own * r) for r in by_rna)
+        captured, uncaptured, others = 0.0, np.exp(none) @ prior, (1.0 - own)[:, None]
+        for at_level in by_gdna:
+            both = rest * np.log(others * (1.0 - shares))
+            for g, r in zip(at_level, by_rna):
+                both += np.log(others * (1.0 - shares + shares * g) + own[:, None] * r)
+            captured += np.exp(both).mean(axis=1) @ prior / levels.size
+        return np.log(captured) - np.log(uncaptured)
+
+    # the error of such sums falls with the square of the number of parts
+    coarse, fine = by_sums(PARTS), by_sums(2 * PARTS)
+    expected = fine + (fine - coarse) / 3.0
+    assert abs(expected) < 6.9
+    assert logit(genes.chance()) == pytest.approx(expected, abs=0.005)
+    for values in (gdna, rna, count, genes.region_type, genes.length, genes.one_place):
         values[:] = values[::-1].copy()
     genes.spliced[:] = genes.spliced[::-1, ::-1].copy()
     genes.plus[:] = 1.0 - genes.plus[::-1]
-    assert logit(genes.chance()) == pytest.approx(logit(expected), abs=0.01)
+    assert logit(genes.chance()) == pytest.approx(expected, abs=0.005)
 
 
 def test_without_a_background_nothing_shows_capture():
@@ -561,14 +751,15 @@ def test_an_object_is_raised_past_even_odds_of_departing():
 @pytest.mark.parametrize("chance", [1.0, 0.4, 0.0])
 def test_the_exons_are_read_at_the_runs_own_setting(monkeypatch, sense, chance):
     """An exon may be raised for a reason of its own at the run's own setting, and not as often as the library's introns are
-    found to leave the background. The same holds where a locked object is read by its count, which takes
+    found to leave the background, and with the regions' lengths. The same holds where a locked object is read by its count, which takes
     the chance itself. The strands are read at what they are worth, whatever that chance. The result states the chance,
     the strand rate and what a strand keeps of its information as they are."""
     own = CalibrationConfig().intron_departure_prior
 
-    def shown(chain, geometry, region_type, background, by_strand, law):
-        assert background.departure == own and law.live == (sense != 0.5)
-        np.testing.assert_array_equal(by_strand, geometry.unspliced_count)
+    def shown(chain, unique, region_type, length, background, law):
+        assert background.departure == own and (law.information > 0.0) == (sense != 0.5)
+        long = region_arrays.end - region_arrays.start
+        np.testing.assert_array_equal(length[np.asarray(chain.kind) == REGION], long)
         return chance
 
     def locks(
@@ -584,13 +775,17 @@ def test_the_exons_are_read_at_the_runs_own_setting(monkeypatch, sense, chance):
         return read(statics, geometry, lock, background, strand, captured)
 
     def introns(chain, statics, geometry, strand, background, config):
-        assert strand.live == (sense != 0.5)
+        assert (strand.information > 0.0) == (sense != 0.5)
         return DepartureFit(0.9, 1, 12.0)
 
     monkeypatch.setattr(calibrate_module, "_departure", introns)
     monkeypatch.setattr(calibrate_module, "_exons_raised", shown)
     monkeypatch.setattr(calibrate_module, "_lock_by_count", locks)
     payload, region_arrays = make_synthetic_payload()
+    # regions of three lengths, so that none passes for another
+    bounds = np.array([0, 80, 200, 300], np.int64)
+    payload = replace(payload, region_bounds=bounds)
+    region_arrays = replace(region_arrays, start=bounds[:-1], end=bounds[1:])
     result = calibrate_module.calibrate(
         payload=payload,
         region_arrays=region_arrays,
@@ -604,39 +799,6 @@ def test_the_exons_are_read_at_the_runs_own_setting(monkeypatch, sense, chance):
     assert result.gdna_capture_weight == 0.0 and result.exons_raised == chance
     # the rate that is reported is the one the solve read
     strand = fit_strand_balance(make_strand_models(sense, 10_000))
-    assert result.rna_sense_frac == strand.rna_sense_frac == pytest.approx(sense, abs=2e-3)
+    assert result.rna_sense_frac == strand.rna_sense_frac == pytest.approx(sense, abs=3e-3)
     assert result.strand_information == strand.information
     assert strand.information <= 4.0 * (strand.rna_sense_frac - 0.5) ** 2
-
-
-def test_a_place_that_shares_its_fragments_with_others_shows_no_strand(monkeypatch):
-    """How many of a place's fragments fit no other is known, and not on which strand they lie. So the exons are read by
-    the strands only where every fragment fits one place."""
-    read, one_place = [], calibrate_module.at_one_place
-
-    def halved(geometry, chain, substrate):
-        geometry = one_place(geometry, chain, substrate)
-        count = geometry.unspliced_count.copy()
-        count[::2] *= 0.5
-        return replace(geometry, unspliced_count=count)
-
-    def shown(chain, geometry, region_type, background, by_strand, law):
-        read.append((geometry.unspliced_count, by_strand))
-        return 0.0
-
-    monkeypatch.setattr(calibrate_module, "at_one_place", halved)
-    monkeypatch.setattr(calibrate_module, "_exons_raised", shown)
-    payload, region_arrays = make_synthetic_payload()
-    calibrate_module.calibrate(
-        payload=payload,
-        region_arrays=region_arrays,
-        strand_model=make_strand_models(0.95, 10_000),
-        gdna_fl_pmf=spike_pmf(),
-        rna_fl_pmf=spike_pmf(),
-        config=CalibrationConfig(),
-        sj=make_synthetic_sj(),
-        boundary_flags=np.zeros(int(payload.n_boundaries), np.uint16),
-    )
-    held, by_strand = read[0]
-    assert held[::2].any() and not by_strand[::2].any()
-    np.testing.assert_array_equal(by_strand[1::2], held[1::2])

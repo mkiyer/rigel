@@ -62,7 +62,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.special import betaln, expit, logit, xlog1py, xlogy
+from scipy.special import betaln, expit, logit
 
 from ..config import CONSTANTS
 from .gdna_density import BackgroundLaw, background_chance
@@ -76,6 +76,7 @@ __all__ = [
     "excess_is_gdna",
     "fit_lock_by_count",
     "fit_lock_departure",
+    "log_one_strand",
 ]
 
 
@@ -159,29 +160,22 @@ def _log_even(plus: np.ndarray, count: np.ndarray) -> np.ndarray:
     return -np.log(count + 1.0) - betaln(plus + 1.0, count - plus + 1.0) - count * np.log(2.0)
 
 
-def evenly_split(plus, minus, kappa: float, spread: float, departs: float) -> np.ndarray:
-    """How much likelier the split of an object's fragments between the strands is if they are gDNA, which lies on both
-    evenly, than if they are RNA that the annotation does not hold, in nats. Such RNA lies on one strand, and on both
-    evenly as often as anything ``departs``, so the odds are ``1/departs`` to one at most. They are even where the strands
-    are uninformative, and the counts are taken at what they are worth (:func:`counts_at_worth`)."""
-    u = np.asarray(plus, np.float64)
-    count = u + np.asarray(minus, np.float64)
+def log_one_strand(plus, minus, kappa: float, spread: float) -> np.ndarray:
+    """How much likelier the split of an object's fragments between the strands is if they are RNA of one strand, whichever,
+    than if they are gDNA, which lies on both evenly, in nats. 0 where the strands are uninformative. The counts are taken
+    at what they are worth (:func:`counts_at_worth`)."""
+    u, v = np.asarray(plus, np.float64), np.asarray(minus, np.float64)
     if kappa == 0.5:
-        return np.zeros(count.shape)
-    worth = counts_at_worth(u, count, kappa, spread)
-    u, count = u * worth, count * worth
-    even = _log_even(u, count)
-    ways = -np.log(count + 1.0) - betaln(u + 1.0, count - u + 1.0)
-    one = [xlogy(u, q) + xlog1py(count - u, -q) for q in (kappa, 1.0 - kappa)]
-    rna = ways + np.logaddexp(*one) - np.log(2.0)
-    return even - np.logaddexp(np.log1p(-departs) + rna, np.log(departs) + even)
+        return np.zeros(u.shape)
+    worth = counts_at_worth(u, u + v, kappa, spread)
+    one, other = (u * np.log(2.0 * q) + v * np.log(2.0 * (1.0 - q)) for q in (kappa, 1.0 - kappa))
+    return np.logaddexp(worth * one, worth * other) - np.log(2.0)
 
 
 def fit_lock_departure(plus, minus, kappa: float, spread: float = 0.0) -> LockFit:
     """The locks' departure for a library's locked objects: their unspliced counts on the two genome-strand columns, the
-    library's RNA sense fraction κ, ½ where its strands are uninformative, and how far one place's split may lie from the one
-    expected. Returns :class:`LockFit`, every array aligned with the inputs; an object holding no fragment keeps the
-    lock."""
+    library's RNA sense fraction κ, and how far one place's split may lie from the one expected. Returns :class:`LockFit`,
+    every array aligned with the inputs; an object holding no fragment keeps the lock."""
     u = np.asarray(plus, np.float64).ravel()
     v = np.asarray(minus, np.float64).ravel()
     if u.shape != v.shape:

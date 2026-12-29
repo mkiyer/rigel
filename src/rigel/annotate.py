@@ -1,8 +1,9 @@
-"""rigel.annotate — the annotated BAM: every input record stamped with its fragment's assignment.
+"""rigel.annotate — the annotated BAM: the input's records, stamped with their fragments' assignments.
 
 The pipeline fills an :class:`AnnotationTable`, parallel arrays keyed by ``frag_id`` holding each fragment's
 assignment. :func:`write_annotated_bam` then re-reads the input BAM in the same name-sorted order and stamps every
-record, in C++ (``BamAnnotationWriter``), with these tags:
+record that the scan read, in C++ (``BamAnnotationWriter``), with the tags below. A record that it left out, unmapped or
+of a pair that its flags exclude, is written without them, and none keeps an earlier run's:
 
 ====  ====  ==============================================================================================
 Tag   Type  Meaning
@@ -233,7 +234,7 @@ def write_annotated_bam(
     scan,
     locus_id_per_transcript: np.ndarray,
 ) -> dict:
-    """The annotated-BAM pass: stamp every record with assignment tags.
+    """The annotated-BAM pass: write every record, those that the scan read with assignment tags.
 
     Re-reads the input BAM in the scan's name-sorted order, looks up each read-name group's annotation by
     ``frag_id`` and writes the tags, in C++ (``BamAnnotationWriter``).

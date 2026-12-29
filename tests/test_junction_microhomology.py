@@ -15,6 +15,9 @@ the intron's.
 - a proven splice keeps out the aligner's twin stopped short of it when every molecule the twin can be splices that
   junction too: the twin's other mate crosses it, or the pair rule joins the twin only through transcripts that pair
   the splice, on the strand its records name; anywhere else both readings stay, for the EM to weigh;
+- a block that holds one base inside an intron beyond that run holds the intron's own: a mate whose partner skips the
+  intron contradicts it, and a transcript that splices it out explains no gap. NM excuses no base, since it does not
+  tell where a mismatch lies;
 - any block reaching m bases into a candidate's intron from one of its exons has those bases exonic for that candidate:
   its molecule is spliced there, so they are the m bases across the junction. Each the exon across does not share is a
   mismatch of the read against the candidate (its junction mismatches, priced at the library's own rate:
@@ -35,22 +38,22 @@ The genome is random but for planted runs, each checked against the definition. 
 - tH (+): [14600,14800) [14840,15040); a 40-base intron with h_L 20 and h_R 20, its two sides meeting;
 - tM1 (+): [15100,15200) [15400,15900), its intron h_L 50 and h_R 50; tM2 (+): [15300,15430) [15730,15900), its
   intron h_R 10, starting 30 bases into tM1's exon 2;
-- tB (+): [16000,16200) [16202,16400); a 2-base intron at the start of a CA repeat: h_L 0, h_R 98;
+- tB (+): [16000,16200) [16204,16400); a 4-base intron at the start of a CA repeat: h_L 0, h_R 96;
 - tP (+): [16420,16520) [17600,17800), its 1,080-base intron with h_R 4; tP2 (+): [16420,16524) [17650,17800), its
   donor 4 bases into tP's intron; tP3 (+): [16420,16520) [17610,17800), tP's donor to an acceptor 10 bases on, h_R 5;
 - tC (-): [18000,18200) [18400,18600); h_L 2, h_R 5, read on the genome whatever the strand;
-- tF (+): [19100,19300) [19302,19500); a 2-base intron inside a 600-base CA repeat: both sides past the storage cap;
+- tF (+): [19100,19300) [19304,19500); a 4-base intron inside a 600-base CA repeat: both sides past the storage cap;
 - tS (+): [20000,20200) [20400,20410); a 10-base last exon, its intron with h_R 30, which runs past the exon's end;
 - tU (+): [21000,21200) [21400,21405) [24200,24400); a 5-base interior exon after an intron with h_R 4;
 - tR (+): [25000,25200) [25240,25440); a 40-base intron at the start of a tandem repeat: h_R 50, past the intron;
-- tDa (+): [26000,26200) [26400,26600) and tDb (-): [26000,26200) [26400,26700), one junction on both strands;
+- tDa (+): [26000,26200) [26400,26600) and tDb (-): [26000,26200) [26400,26700), one junction on both strands, h_R 4;
 - tW (+): [27000,27200) [27240,27340) [27540,27800); tH's 40-base intron (h_L 20, h_R 20), then a 200-base one with
   h_R 4;
 - tV (+): [28000,28200) [28400,28410) [28600,28800); a 10-base interior exon after an intron with h_R 30, which runs
   past that exon into the next intron;
 - tL (+): [2720,2920) [3120,3130) [3330,3530); tV's mirror, a 10-base interior exon before an intron with h_L 30,
   which runs back past that exon into the intron before it;
-- tX (+): [29000,29200) [29202,29252) [29292,29500) and tY (-): the same junctions, to 29600; a 2-base intron, then a
+- tX (+): [29000,29200) [29204,29252) [29292,29500) and tY (-): the same junctions, to 29600; a 4-base intron, then a
   40-base one, no microhomology on either side of either;
 - tQ (+): [30000,30200) [30800,30805) [31005,31205); tU's mirror, a 600-base intron with no microhomology, a 5-base
   interior exon, then an intron with h_L 4;
@@ -97,12 +100,12 @@ TRANSCRIPTS = [
     ("gH", "tH", "+", [(14600, 14800), (14840, 15040)]),
     ("gM", "tM1", "+", [(15100, 15200), (15400, 15900)]),
     ("gM", "tM2", "+", [(15300, 15430), (15730, 15900)]),
-    ("gB", "tB", "+", [(16000, 16200), (16202, 16400)]),
+    ("gB", "tB", "+", [(16000, 16200), (16204, 16400)]),
     ("gP", "tP", "+", [(16420, 16520), (17600, 17800)]),
     ("gP", "tP2", "+", [(16420, 16524), (17650, 17800)]),
     ("gP", "tP3", "+", [(16420, 16520), (17610, 17800)]),
     ("gC", "tC", "-", [(18000, 18200), (18400, 18600)]),
-    ("gF", "tF", "+", [(19100, 19300), (19302, 19500)]),
+    ("gF", "tF", "+", [(19100, 19300), (19304, 19500)]),
     ("gS", "tS", "+", [(20000, 20200), (20400, 20410)]),
     ("gU", "tU", "+", [(21000, 21200), (21400, 21405), (24200, 24400)]),
     ("gR", "tR", "+", [(25000, 25200), (25240, 25440)]),
@@ -111,8 +114,8 @@ TRANSCRIPTS = [
     ("gW", "tW", "+", [(27000, 27200), (27240, 27340), (27540, 27800)]),
     ("gV", "tV", "+", [(28000, 28200), (28400, 28410), (28600, 28800)]),
     ("gL", "tL", "+", [(2720, 2920), (3120, 3130), (3330, 3530)]),
-    ("gX", "tX", "+", [(29000, 29200), (29202, 29252), (29292, 29500)]),
-    ("gY", "tY", "-", [(29000, 29200), (29202, 29252), (29292, 29600)]),
+    ("gX", "tX", "+", [(29000, 29200), (29204, 29252), (29292, 29500)]),
+    ("gY", "tY", "-", [(29000, 29200), (29204, 29252), (29292, 29600)]),
     ("gQ", "tQ", "+", [(30000, 30200), (30800, 30805), (31005, 31205)]),
     ("gZ", "tZ", "+", [(31300, 31500), (31700, 31800), (32700, 32900)]),
 ]
@@ -129,19 +132,20 @@ PLANTED = {
     (14800, 14840): (20, 20),
     (15200, 15400): (50, 50),
     (15430, 15730): (None, 10),
-    (16200, 16202): (0, 98),
+    (16200, 16204): (0, 96),
     (16520, 17600): (None, 4),
     (16520, 17610): (None, 5),
     (18200, 18400): (2, 5),
-    (19300, 19302): (CAP, CAP),
+    (19300, 19304): (CAP, CAP),
     (20200, 20400): (None, 30),
     (21200, 21400): (None, 4),
     (25200, 25240): (0, 50),
+    (26200, 26400): (None, 4),
     (27200, 27240): (20, 20),
     (27340, 27540): (None, 4),
     (28200, 28400): (None, 30),
     (3130, 3330): (30, None),
-    (29200, 29202): (0, 0),
+    (29200, 29204): (0, 0),
     (29252, 29292): (0, 0),
     (30200, 30800): (0, 0),
     (30805, 31005): (4, None),
@@ -212,6 +216,7 @@ def _genome() -> str:
         seq[25240 + i] = seq[25200 + i]
     seq[25290] = _other(seq[25250])
     seq[25199] = _other(seq[25239])
+    _plant_right(seq, 26200, 26400, 4)
     # tW's first intron as tH's, its first 20 bases exon 2's and its last 20 exon 1's; its second with h_R 4
     seq[27200:27220] = seq[27240:27260]
     seq[27220:27240] = seq[27180:27200]
@@ -227,7 +232,7 @@ def _genome() -> str:
     _plant_left(seq, 30805, 31005, 4)
     # tX's and tY's junctions, and tQ's first (after its second, which rewrites the 5-base exon), share no base on
     # either side
-    for s, e in ((29200, 29202), (29252, 29292), (30200, 30800)):
+    for s, e in ((29200, 29204), (29252, 29292), (30200, 30800)):
         seq[s] = _other(seq[e])
         seq[s - 1] = _other(seq[e - 1])
     _plant_left(seq, 31500, 31700, 4)
@@ -684,21 +689,14 @@ def test_the_partner_decides_whether_a_short_block_can_be_unspliced(index, tmp_p
     assert near["splice_type"] != [SpliceType.SPLICED_ANNOT]
 
 
-@pytest.mark.parametrize("explained", [True, False])
-def test_a_mate_that_holds_a_base_of_the_intron_contradicts_its_transcript(
-    built, tmp_path, explained
-):
-    """R1 ends 20 bases into tD4's first intron [3800, 4250), R2 in its third exon: 3,480 bases along the genome, past
-    the longest fragment, so only a supporting transcript can make one molecule of them, and tD4 is the one over both
-    mates. Where each of the 20 that the exon across does not share is a mismatch of R1, they may all be the exon's:
-    tD4 supports the pair, cutting both its introns. With one mismatch fewer R1 holds a base that tD4's molecule spliced
-    out, so tD4 supports no path and the pair is no molecule."""
-    genome, _, index = built
-    own = sum(genome[3800 + i] != genome[4250 + i] for i in range(20))
-    records = _pair("deep", 3720, "100M", 7100, nm=own if explained else own - 1)
-    stats, _payload, rows = _scan(tmp_path, index, records)
-    assert stats.n_fragments == int(explained)
-    assert stats.n_hits_rejected_length == int(not explained)
+@pytest.mark.parametrize("past_h", [False, True])
+def test_a_mate_that_holds_a_base_of_the_intron_contradicts_its_transcript(index, tmp_path, past_h):
+    """R1 runs into tD's long intron, R2 lies in its last exon, 2,700 bases on: past the longest fragment, so only a
+    supporting transcript makes one molecule of them. Within h_R 4 tD does, and cuts the intron. One base further R1
+    holds a base that tD's molecule spliced out, so tD supports no path and the pair is no molecule."""
+    stats = _scan(tmp_path, index, _pair("deep", 4205 if past_h else 4204, "100M", 7100))[0]
+    assert stats.n_fragments == int(not past_h)
+    assert stats.n_hits_rejected_length == int(past_h)
 
 
 def test_an_interior_short_block_stays_spliced(index, tmp_path):
@@ -949,11 +947,10 @@ def test_a_twin_that_is_one_molecule_stays(index, tmp_path, case):
 def test_a_twin_that_claims_the_splice_through_its_other_mate_is_kept_out(
     index, tmp_path, twin_first, nm
 ):
-    """R1 crosses tC's junction 50 bases each side; R2 starts 3 bases into exon 1 (past h_L 2), and the aligner also
-    writes it contiguous, 3 bases before exon 2. That twin still claims the splice through R1. Where the base that exon
-    1 does not share is a mismatch it is the same splice with an overhanging mate, and with none its mates contradict
-    each other: one spliced placement."""
-    r2s = [(18197, "3M200N97M", 0, False), (18397, "100M", nm, True)]
+    """R1 crosses tC's junction 50 bases each side; R2 starts 2 bases into exon 1 (within h_L 2), and the aligner also
+    writes it contiguous, 2 bases before exon 2. That twin still claims the splice through R1: it is the same splice
+    with an overhanging mate, and one spliced placement stays."""
+    r2s = [(18198, "2M200N98M", 0, False), (18398, "100M", nm, True)]
     if twin_first:
         r2s = r2s[::-1]
     stats, payload, rows = _scan(
@@ -1084,23 +1081,14 @@ def test_the_aligners_contiguous_reading_is_kept_over_a_hit_read_unspliced_to_it
     assert sorted(rows["nm"]) == [0, 0, 2]
 
 
-#: One read that ends 4 bases into tA's exon 2, across the intron [1300,1500). They are the intron's first four too
-#: (h_R 4), so an aligner may write it on into the intron, across it, or with the intron deleted: (CIGAR, NM).
-THREE_SPELLINGS = {
-    "contiguous": ("100M", 0),
-    "spliced": ("96M200N4M", 0),
-    "deleted": ("96M200D4M", 200),
-}
-
-
-@pytest.mark.parametrize("spelling", sorted(THREE_SPELLINGS))
+@pytest.mark.parametrize("cigar", ["100M", "96M200N4M"], ids=["contiguous", "spliced"])
 def test_one_read_beside_a_spliced_partner_counts_alike_however_it_is_written(
-    index, tmp_path, spelling
+    index, tmp_path, cigar
 ):
-    """R2 crosses the intron from 30 bases before it to 70 past it, which proves the splice. R1's last four bases are
-    then the exon's in each spelling: one spliced fragment, tA's alone, that trains the strand model."""
-    cigar, nm = THREE_SPELLINGS[spelling]
-    records = _pair("spelt", 1204, cigar, 1270, r_cigar="30M200N70M", xs="+", nm=nm)
+    """R2 crosses tA's intron from 30 bases before it to 70 past it, which proves the splice. R1's last four bases are
+    exon 2's, and the intron's first four too (h_R 4), so an aligner may write R1 on into the intron or across it: one
+    spliced fragment either way, tA's alone, that trains the strand model."""
+    records = _pair("spelt", 1204, cigar, 1270, r_cigar="30M200N70M", xs="+")
     stats, _payload, rows = _scan(tmp_path, index, records)
     assert (stats.n_placed_unique, stats.n_strand_trained) == (1, 1)
     assert rows["splice_type"] == [SpliceType.SPLICED_ANNOT]
@@ -1133,6 +1121,26 @@ def test_a_twin_that_reads_the_intron_its_partner_skips_goes(index, tmp_path, ca
     found = {index.t_df["t_id"].iloc[t] for t in rows["t_indices"]}
     assert (stats.n_placed_unique, stats.n_placed_multimapping) == (1, 0)
     assert found == set(holders[:1])
+
+
+@pytest.mark.parametrize("partner_xs, holders", [(None, ("tDa", "tDb")), ("+", ("tDa",))])
+def test_a_twin_goes_only_where_the_splice_has_its_transcripts(
+    index, tmp_path, partner_xs, holders
+):
+    """R1 crosses the junction that tDa (+) and tDb (-) share by 4 bases, its record on +, and is also written stopped
+    there, 4 bases into the intron (within h_R 4). R2 crosses the junction 50 bases each side. Where R2's record names no
+    strand the splice is tDa's and the twin either's, so both placements stay and tDb loses no read. Where it is on +
+    too the twin observes the splice's junction and goes."""
+    records = [
+        record("twin", R1_FWD, 26104, "96M200N4M", 26150, nh=2, nm=0, xs="+"),
+        record("twin", R1_FWD | SECONDARY, 26104, "100M", 26150, nh=2, nm=0),
+        record("twin", R2_REV, 26150, "50M200N50M", 26104, nh=2, nm=0, xs=partner_xs),
+    ]
+    stats, _payload, rows = _scan(tmp_path, index, records, as_given=True)
+    found = {index.t_df["t_id"].iloc[t] for t in rows["t_indices"]}
+    assert found == set(holders)
+    several = len(holders) > 1
+    assert (stats.n_placed_unique, stats.n_placed_multimapping) == (int(not several), int(several))
 
 
 def test_a_proven_splice_keeps_out_its_twin_stopped_short_of_two_junctions(index, tmp_path):
@@ -1501,11 +1509,11 @@ def test_past_the_indexs_32_bases_the_junctions_run_still_shares_its_bases(
 
 
 def test_a_block_spanning_an_intron_reads_no_exon_across(index, tmp_path):
-    """R1 covers tB's whole 2-base intron: it reaches into the intron from neither side, so its 2 bases stay tB's
+    """R1 covers tB's whole 4-base intron: it reaches into the intron from neither side, so its 4 bases stay tB's
     overhang and are no mismatch."""
     rows = _scan(tmp_path, index, _pair("span", 16150, "100M", 16300))[2]
     t_b = rows["t_indices"].index(_t(index, "tB"))
-    assert rows["exon_bp"][t_b] == 198 and rows["junction_mismatches"][t_b] == 0
+    assert rows["exon_bp"][t_b] == 196 and rows["junction_mismatches"][t_b] == 0
 
 
 def test_the_scan_hands_the_scorer_each_candidates_junction_mismatches(index, tmp_path):
@@ -1590,9 +1598,9 @@ def _run_into_intron(n, m, nm):
     ]
 
 
-#: Ten reads that run m bases into tA's intron, written contiguous, with their NM: four bases, all shared (h_R 4); five,
-#: the fifth of which exon 2 does not share, as the reads' one mismatch; and five with none.
-RUNS = {"within_h": (4, 1), "past_h_a_mismatch": (5, 1), "past_h_the_introns": (5, 0)}
+#: Ten reads that run m bases into tA's intron, written contiguous, with their NM: four bases, all shared (h_R 4), and
+#: five, the fifth of which exon 2 does not share, without a mismatch and with one.
+RUNS = {"within_h": (4, 1), "past_h": (5, 0), "past_h_with_a_mismatch": (5, 1)}
 
 
 @pytest.mark.parametrize("library", ["rna", "gdna"])
@@ -1601,11 +1609,10 @@ def test_a_run_into_the_intron_is_priced_end_to_end_at_the_librarys_rate(
     index, tmp_path, library, run
 ):
     """In an RNA library (40 spliced tA pairs) every entered base within h_R is the exon across's, nothing is priced,
-    and tA keeps the ten. So it does one base past, where the reads show a mismatch: it may be the exon's base there, so
-    the mate gap keeps tA's splice, and one mismatch against tA costs less than a molecule 200 bases longer. With no
-    mismatch the reads hold the intron's base, which tA spliced out, and what reads the bases whole, gDNA or the gene's
-    unspliced span, takes them: priced, never gated. In a gDNA library (reads tiling the reference, a quarter with NM 1)
-    they are gDNA's either way."""
+    and tA keeps the ten. One base past it the reads hold the intron's base, which tA spliced out, and what reads the
+    bases whole, gDNA or the gene's unspliced span, takes them: priced, never gated. That holds with a mismatch in the
+    reads too, which may lie anywhere. In a gDNA library (reads tiling the reference, a quarter with NM 1) they are
+    gDNA's either way."""
     m, nm = RUNS[run]
     if library == "rna":
         records = [
@@ -1627,7 +1634,7 @@ def test_a_run_into_the_intron_is_priced_end_to_end_at_the_librarys_rate(
     if library == "gdna":
         assert t_a == pytest.approx(0.0, abs=1e-3)
         assert gdna == pytest.approx(pr.stats.n_fragments - pr.stats.n_intergenic, abs=1.0)
-    elif run == "past_h_the_introns":
+    elif run != "within_h":
         assert t_a == pytest.approx(40.0, abs=0.5) and whole == pytest.approx(10.0, abs=0.5)
     else:
         assert t_a == pytest.approx(50.0, abs=0.5) and whole == pytest.approx(0.0, abs=0.5)

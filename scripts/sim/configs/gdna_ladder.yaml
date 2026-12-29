@@ -33,7 +33,7 @@
 #     f_gdna  0 %        5 %      50 %    98 %
 #     n_rna   10.0 M    9.50 M    5.0 M   0.20 M
 #
-# The index is built `--no-mappability`, so its unobservable genome is the FASTA's N runs.
+# The index is built `--no-mappability`, so its unobservable genome is the FASTA's gaps, its runs of 100 N or more.
 #
 # Build the inputs first (shared reference and probes):
 #   python scripts/sim/build_suite_reference.py --fasta genome_controls.fasta.bgz \

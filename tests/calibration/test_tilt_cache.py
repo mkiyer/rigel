@@ -1,11 +1,11 @@
 """The calibration's tilt cache (``native/tilt_cache.h``): a λ row's tilt integral kept by one sweep and read back by a
 later one is the integral it replaces, to the bit.
 
-A row's integral reads the slot's counts, κ, the lattice and the slot's delivered RNA level row, and none of what the
-refits change (the gDNA arm, the composition and intron rows, the no-RNA atom) or of the incoming belief. The cache keeps
-each slot's inputs and reads a row back only where they are the kept ones bit for bit. One gate moves a single slot's
-inputs one at a time. The others run one captured sweep through the shipped policy with and without a cache, and the last
-runs the whole calibration both ways.
+A row's integral reads the slot's counts, the strand law, the lattice and the slot's delivered RNA level row, and none of
+what the refits change (the gDNA arm, the composition and intron rows, the no-RNA atom) or of the incoming belief. The
+cache keeps each slot's inputs and reads a row back only where they are the kept ones bit for bit. One gate moves a
+single slot's inputs one at a time. The others run one captured sweep through the shipped policy with and without a
+cache, and the last runs the whole calibration both ways.
 
 The substrate is `_prior_toy.build_antisense_toy`, whose slots admit both strands and receive delivered rows: only there
 does the final solve integrate a tilt row.
@@ -92,7 +92,7 @@ def test_a_moved_belief_reads_its_rows_back(antisense):
 
 #: One slot of both strands with a level delivered on each, as the single-slot solve takes it.
 _SLOT = dict(
-    plus=400.0, minus=150.0, kappa=0.95, pos=0.5, neg=-0.5, total=550.0, opportunity=300.0, rho_ref=0.5
+    plus=400.0, minus=150.0, kappa=0.95, spread=0.02, pos=0.5, neg=-0.5, total=550.0, opportunity=300.0, rho_ref=0.5
 )  # fmt: skip
 
 
@@ -102,7 +102,8 @@ def _one_slot(tilt_cache=None, **moved):
     u = np.linspace(-6.0, 6.0, 121)
     pos, neg = (-30.0 * np.minimum(u - s[strand], 0.0) ** 2 for strand in ("pos", "neg"))
     rows = cube_rows_of({0: (pos, neg, s["total"], s["opportunity"], s["rho_ref"])}, u)
-    kw = dict(kappa=s["kappa"], n_grid=u.size, L=6.0, cube_rows=rows, tilt_cache=tilt_cache)
+    law = {name: s[name] for name in ("kappa", "spread")}
+    kw = dict(**law, n_grid=u.size, L=6.0, cube_rows=rows, tilt_cache=tilt_cache)
     return np.array(psi_solve([s["plus"]], [s["minus"]], [True], [True], **kw))
 
 
@@ -118,17 +119,22 @@ def test_a_slot_whose_input_moves_integrates_again(name):
     assert not np.array_equal(plain, kept), "the moved input moved nothing"
 
 
-def test_another_lattice_empties_the_cache(antisense):
-    """A sweep on another lattice keeps nothing of the last one's: it reads nothing back, and the sweep after it, back on
-    the first lattice, integrates every row again."""
-    n_grid = int(antisense["kw"]["n_grid"])
+@pytest.mark.parametrize("what", ["lattice", "strand law"])
+def test_another_lattice_or_strand_law_empties_the_cache(antisense, what):
+    """A sweep on another lattice, or where a place's split scatters more, keeps nothing of the last one's: it reads nothing
+    back, and the sweep after it, back on the first, integrates every row again."""
+    n_grid, law = int(antisense["kw"]["n_grid"]), antisense["kw"]["strand"]
+    other = {
+        "lattice": {"n_grid": n_grid + 7},
+        "strand law": {"strand": replace(law, scatter=1.1 * law.scatter)},
+    }[what]
     cache = TiltCache()
     _run(antisense, tilt_cache=cache)
     kept = cache.rows_computed
-    plain_other = _run(antisense, n_grid=n_grid + 7)
-    got = _run(antisense, tilt_cache=cache, n_grid=n_grid + 7)
+    plain_other = _run(antisense, **other)
+    got = _run(antisense, tilt_cache=cache, **other)
     assert cache.rows_reused == 0 and cache.rows_computed > 0
-    _same(got, plain_other, "on the other lattice")
+    _same(got, plain_other, f"with the other {what}")
     _run(antisense, tilt_cache=cache)
     assert (cache.rows_reused, cache.rows_computed) == (0, kept)
 

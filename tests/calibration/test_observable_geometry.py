@@ -32,7 +32,6 @@ from rigel.calibration.region_arrays import (
     RegionArrays,
     boundary_reaches,
     boundary_region_indices,
-    observable_length,
     observable_pieces,
     observable_stretches,
 )
@@ -106,18 +105,8 @@ def test_the_pieces_are_the_regions_cut_at_the_mask():
             r += 1
     assert piece_region.tolist() == expected_region
     assert piece_len.tolist() == expected_len
-    # the region [175, 240) is masked whole and has no piece; the observable bases are the rest
+    # the region [175, 240) is masked whole and has no piece
     assert 4 not in piece_region.tolist()
-    lengths = np.concatenate([np.diff(bounds) for bounds in REFS.values()])
-    np.testing.assert_array_equal(
-        observable_length(ra),
-        [
-            sum(1 for p in range(s, e) if not _masked(ref)[p])
-            for ref, bounds in REFS.items()
-            for s, e in zip(bounds[:-1], bounds[1:])
-        ],
-    )
-    assert observable_length(ra).sum() < lengths.sum()
 
 
 def test_the_reaches_are_the_bases_to_the_nearest_masked_base():
@@ -206,10 +195,11 @@ def test_with_nothing_masked_every_function_is_its_plain_forms_number_to_the_bit
 
 
 def test_the_frame_carries_the_index_mask(tmp_path_factory):
-    """An index of a genome with unknown runs hands its mask to the frame, in the frame's reference ids."""
+    """An index of a genome with a gap hands its mask to the frame, in the frame's reference ids. A few unknown bases are
+    no gap."""
     base = tmp_path_factory.mktemp("masked_frame")
     seq = ("ACGT" * 600)[:2000]
-    seq = seq[:50] + "N" * 30 + seq[80:1990] + "N" * 10
+    seq = seq[:50] + "N" * 30 + seq[80:1400] + "N" * 200 + seq[1600:1900] + "N" * 100
     fasta = base / "genome.fa"
     fasta.write_text(">chrB\n" + "ACGT" * 25 + "\n>chr1\n" + seq + "\n")
     pysam.faidx(str(fasta))
@@ -219,4 +209,4 @@ def test_the_frame_carries_the_index_mask(tmp_path_factory):
     index = TranscriptIndex.load(base / "idx")
     ra = RegionArrays.from_index(index)
     chr1 = index.ref_name_to_id["chr1"]
-    assert ra.unobservable.tolist() == [[chr1, 50, 80], [chr1, 1990, 2000]]
+    assert ra.unobservable.tolist() == [[chr1, 1400, 1600], [chr1, 1900, 2000]]

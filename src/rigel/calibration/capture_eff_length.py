@@ -768,9 +768,9 @@ def _weighing(
     that may be next to nothing. With one density for both, RNA that ignores the readings altogether would tell the two
     apart no better in a library of many pairs than in one of few.
 
-    A pair's split is beta-binomial. The correlation ``ρ`` of its fragments is the unevenness: ``√ρ`` is the standard
-    deviation of a deep pair's split, as a part of the largest that it could be. It is unknown and integrated out under
-    every hypothesis, uniform on ``[0, 1]``. So few pairs, whose unevenness could be anything, are never taken for
+    A pair's split is beta-binomial, its fragments correlated by ``ρ``. The unevenness is ``√ρ``, the standard deviation of
+    a deep pair's split as a part of the largest that it could be. It is unknown and integrated out under every
+    hypothesis, uniform on ``[0, 1]``. So few pairs, whose unevenness could be anything, are never taken for
     certain, and pairs of which two hypotheses expect the same are evidence for neither. One ``ρ`` for all pairs makes
     those whose junctions differ most the more uneven ones, in logs. In real captured libraries they are, since readings
     have errors. Where it is a factor, alike at every pair, ``β`` is understated: by 0.04 or 0.05 of 1 where the logs of

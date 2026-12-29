@@ -81,12 +81,12 @@ def _laws(a: np.ndarray, n: np.ndarray, kappa: float, n_threads: int) -> np.ndar
 
 def strand_columns(plus, minus, free_pos, free_neg, kappa: float) -> tuple[np.ndarray, ...]:
     """``(total, other, error)``: each object's unspliced fragments, those of them on the column that the RNA of its own
-    strand reaches only by the strand channel's ``error``, and that error. No column is the other one where the
-    annotation admits RNA on both strands or on none, or where the channel is dead: ``other`` is then the lesser column,
-    and ``error`` is -1. The arguments are those of :func:`other_strand_evidence`."""
+    strand reaches only by the strand channel's ``error``, and that error, ½ where the library keeps no strands. No column
+    is the other one where the annotation admits RNA on both strands or on none: ``other`` is then the lesser column, and
+    ``error`` is -1. The arguments are those of :func:`other_strand_evidence`."""
     pos, neg = np.asarray(free_pos, bool), np.asarray(free_neg, bool)
     u, v = np.asarray(plus, np.float64), np.asarray(minus, np.float64)
-    one = (pos != neg) & (kappa != 0.5)
+    one = pos != neg
     other = np.where(one, np.where(pos == (kappa > 0.5), v, u), np.minimum(u, v))
     return u + v, other, np.where(one, min(kappa, 1.0 - kappa), -1.0)
 
@@ -96,7 +96,7 @@ def other_strand_evidence(
 ) -> np.ndarray:
     """Each object's ``d``: ``plus`` and ``minus`` are its unspliced fragments on the genome's two columns, whole counts,
     ``free_pos`` and ``free_neg`` the strands its annotation admits RNA on, and ``kappa`` the library's RNA sense
-    fraction, ½ where the strand channel is dead. ``n_threads`` sets no bit."""
+    fraction. ``n_threads`` sets no bit."""
     pos, neg = np.asarray(free_pos, bool), np.asarray(free_neg, bool)
     u, v = np.asarray(plus, np.float64), np.asarray(minus, np.float64)
     evidence = np.zeros(pos.size)

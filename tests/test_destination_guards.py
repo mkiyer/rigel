@@ -1,9 +1,12 @@
 """Destination guards for config replay, foreign run outputs, spill paths, and builder aliases."""
 
+import os
+from pathlib import Path
+
 import pytest
 from _two_genes import three_pairs, two_gene_index
 
-from rigel import cli
+from rigel import cli, outputs
 from rigel.report.build import build_report
 from rigel.report.substrate import SubstrateError
 
@@ -110,3 +113,48 @@ def test_no_reserved_directory_side_effects_on_spill(tmp_path, run):
         == 0
     )
     assert not reserved.exists()
+
+
+def test_a_folder_named_in_other_letters_is_the_same_folder(tmp_path, run, monkeypatch):
+    """Some disks, a Mac's among them, take two names for one that differ in capital letters alone. There a report must go
+    neither to a file that a run writes, nor into a folder by such a file's name, and no table into the index. The run's own
+    folder stays its own: a report may go there, and an export keeps the permissions of the one before."""
+    a = tmp_path / "run"
+    assert run(a) == 0
+    names = {"RuN": "run", "INDEX": "index"}
+    for look_up in (os.stat, os.lstat):
+
+        def folded(path, *args, look_up=look_up, **kwargs):
+            try:
+                return look_up(path, *args, **kwargs)
+            except FileNotFoundError:
+                parts = Path(path).parts
+                return look_up(Path(*(names.get(p, p) for p in parts)), *args, **kwargs)
+
+        monkeypatch.setattr(os, look_up.__name__, folded)
+    before = sorted(tmp_path.rglob("*"))
+    for name in ("RuN/QUANT.TSV/test.html", "RuN/Quant.tsv", "RuN/.Rigel.lock"):
+        with pytest.raises(SubstrateError, match="reserved|product"):
+            build_report(a, tmp_path / name)
+    with pytest.raises(outputs.OutputConflictError, match="lies in the input"):
+        outputs.check_inputs(tmp_path / "INDEX" / "quant.tsv", [tmp_path / "index"])
+    outputs.check_foreign_product(a, tmp_path / "RuN" / "report.html")
+    monkeypatch.setattr(outputs, "saved_modes", lambda summary: {"quant.tsv": 0o600})
+    modes = {}
+    monkeypatch.setattr(
+        outputs, "publish", lambda path, write, prior_mode: modes.update({path.name: prior_mode})
+    )
+    args = ["export", str(a), "-o", str(tmp_path / "RuN")]
+    assert cli.export_command(cli.build_parser().parse_args(args)) == 0
+    assert modes["quant.tsv"] == 0o600
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+def test_an_output_is_found_in_an_input_folder_from_deep_within_it(tmp_path, run, monkeypatch):
+    """A relative path does not show the folders above the one it is given in."""
+    deep = tmp_path / "index" / "my" / "runs"
+    deep.mkdir(parents=True)
+    monkeypatch.chdir(deep)
+    with pytest.raises(SystemExit, match="lies in the input"):
+        run("one")
+    assert not any(deep.iterdir())

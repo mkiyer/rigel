@@ -29,11 +29,24 @@ from rigel.strand_model import StrandModel, StrandModels
 
 SEED = 11
 
-#: Two genes, one per strand. With a single-strand locus ``p_r1_sense`` is still defined, but a convention error that
-#: swapped the comparison's operands would be invisible, since both operands would move together.
-GENES = (
-    ("g1", "+", [{"t_id": "t1", "exons": [(1000, 1400), (2000, 2400)], "abundance": 100}]),
-    ("g2", "-", [{"t_id": "t2", "exons": [(5000, 5400), (6000, 6400)], "abundance": 100}]),
+#: Ten genes, five on each strand. With a single-strand locus ``p_r1_sense`` is still defined, but a convention error that
+#: swapped the comparison's operands would be invisible, since both operands would move together. Each has nine junctions,
+#: for the reads of a few may be copies of one molecule, and show no protocol.
+GENES = tuple(
+    (
+        f"g{gene}",
+        "+-"[gene % 2],
+        [
+            {
+                "t_id": f"t{gene}",
+                "exons": [
+                    (4_000 * gene + 300 * i, 4_000 * gene + 300 * i + 100) for i in range(1, 11)
+                ],
+                "abundance": 100,
+            }
+        ],
+    )
+    for gene in range(10)
 )
 
 #: Sampling tolerance on 4,000 fragments: the binomial standard error at p ≈ 0.5 is ~0.008, so 0.03 is just under 4
@@ -43,7 +56,7 @@ TOLERANCE = 0.03
 
 def _strand_model(strand_specificity: float, *, r1_sense: bool = False):
     # the scenario owns its working directory, so `cleanup()` below removes it
-    scenario = Scenario("sense", genome_length=9000, seed=SEED)
+    scenario = Scenario("sense", genome_length=42_000, seed=SEED)
     for gene, strand, transcripts in GENES:
         scenario.add_gene(gene, strand, transcripts)
     result = scenario.build_oracle(
@@ -141,9 +154,9 @@ def test_the_two_protocols_are_exact_mirrors_at_an_imperfect_fidelity():
     """At ``strand_specificity = 1.0`` the two protocols read 0.0 and 1.0, as any pair of hard-wired opposites would. At
     an imperfect fidelity the mirror is a much narrower target::
 
-        p_r1_sense       0.1989   <->   0.8011      sums to exactly 1
-        strand_specificity 0.8011  ==   0.8011      the fidelity is direction-agnostic
-        n_observations     1317    ==   1317        same fragments, one RNG stream
+        p_r1_sense       0.1963   <->   0.8037      sums to exactly 1
+        strand_specificity 0.8037  ==   0.8037      the fidelity is direction-agnostic
+        n_observations     4000    ==   4000        same fragments, one RNG stream
 
     An R1-sense library flips exactly the fragments the R1-antisense protocol would have kept, so the two are
     per-fragment mirrors drawn from one stream.
@@ -173,7 +186,7 @@ def _deconvolve(*, r1_sense: bool):
     comparison agree trivially. The true fraction is counted off the oracle BAM's read names and asserted.
     """
     # the scenario owns its working directory, so `cleanup()` below removes it
-    scenario = Scenario("proto", genome_length=9000, seed=SEED)
+    scenario = Scenario("proto", genome_length=42_000, seed=SEED)
     for gene, strand, transcripts in GENES:
         scenario.add_gene(gene, strand, transcripts)
     result = scenario.build_oracle(
@@ -226,8 +239,7 @@ def test_the_deconvolution_recovers_the_same_biology_under_either_protocol():
         return g / (g + r)
 
     # The protocol is read, and it mirrors.
-    # two junctions hold every spliced read, and reads of one junction may be copies: the rate stays nearer to one half
-    assert anti.rna_sense_frac < 0.1 < 0.9 < sense.rna_sense_frac, (
+    assert anti.rna_sense_frac < 0.02 < 0.98 < sense.rna_sense_frac, (
         f"rna_sense_frac must follow the protocol: antisense {anti.rna_sense_frac:.4f}, "
         f"sense {sense.rna_sense_frac:.4f}"
     )
@@ -249,7 +261,7 @@ def test_the_deconvolution_recovers_the_same_biology_under_either_protocol():
 def _r1_orientation(*, r1_sense: bool, strand_specificity: float = 0.8):
     """``{qname: R1 is_reverse}`` for one protocol, on a fixed RNG stream."""
     # the scenario owns its working directory, so `cleanup()` below removes it
-    scenario = Scenario("mirror", genome_length=9000, seed=SEED)
+    scenario = Scenario("mirror", genome_length=42_000, seed=SEED)
     for gene, strand, transcripts in GENES:
         scenario.add_gene(gene, strand, transcripts)
     result = scenario.build_oracle(

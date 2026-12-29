@@ -670,19 +670,71 @@ def _between(lengths, regions):
     return build_fl_models(payload, sj_opportunity=np.ones(501), gdna_opportunity=np.ones(501))
 
 
+def _in_regions(*held):
+    """The laws where the regions between genes hold ``held`` fragments of 270 bases each, and nothing else lies there."""
+    return _between([270] * sum(held), np.repeat(np.arange(len(held)), held))
+
+
 def test_no_region_sets_gdnas_law_by_itself():
-    """Fragments of 270 bases, where the library's are of 200. All in one region, one or 40 of them, they leave the law the
-    library's, bit for bit, and so does one more in another. As a second region holds more of them the law follows, for
-    what counts is what it shows without the first."""
-    for n in (1, 2, 40):
-        one = _between([270] * n, [5] * n)
-        assert one.gdna_support == 0.0
-        np.testing.assert_array_equal(one.gdna_pmf, one.global_pmf)
-    laws = [_between([270] * 40, np.arange(40) < n) for n in (0, 1, 2, 4, 10, 20)]
+    """Fragments of 270 bases, where the library's are of 200. In one region they leave the law the library's, bit for bit,
+    and in two, however many each holds: without the one the other is alone. As more regions show it the law follows."""
+    for held in ((1,), (40,), (1, 1), (24, 5), (24, 6), (40, 40), (400, 400)):
+        laws = _in_regions(*held)
+        assert laws.gdna_support == 0.0, held
+        np.testing.assert_array_equal(laws.gdna_pmf, laws.global_pmf)
+    laws = [_in_regions(*[40] * n) for n in (2, 3, 4, 6, 41)]
     support = [m.gdna_support for m in laws]
-    assert support[:2] == [0.0, 0.0] and np.all(np.diff(support[1:]) > 0.0) and support[-1] > 0.9
+    assert np.all(np.diff(support) > 0.0) and support[-1] > 0.95
     apart = [_h2(m.gdna_pmf, m.global_pmf) for m in laws]
-    assert apart[:2] == [0.0, 0.0] and np.all(np.diff(apart[1:]) > 0.0)
+    assert np.all(np.diff(apart) > 0.0)
+
+
+def test_a_region_is_one_observation_however_many_fragments_it_holds():
+    """The support of ``n`` regions is below that of ``n − 1`` observations, and a hundred times the fragments add next to
+    nothing."""
+    for n in (3, 5, 9):
+        few, many = (_in_regions(*[each] * n).gdna_support for each in (10, 1000))
+        most = 1.0 - 1.0 / (n - 1)
+        assert most - 0.05 < few < many < most
+
+
+def test_a_region_that_outweighs_the_others_takes_nothing_away():
+    """The region that shows most is left out, so it is the same whether it holds as much as the others or 200 times that.
+    So are two of them, with as many others beside them as show the difference more clearly by themselves."""
+    assert _in_regions(5000, 24, 24, 24).gdna_support == pytest.approx(
+        _in_regions(24, 24, 24, 24).gdna_support, abs=1e-3
+    )
+    assert _in_regions(5000, 5000, *[24] * 9).gdna_support == pytest.approx(
+        _in_regions(24, *[24] * 9).gdna_support, abs=1e-3
+    )
+
+
+def test_a_region_that_contradicts_the_others_counts_against_them():
+    """Nine regions hold 24 fragments of 270 bases each, and a tenth, the fullest, RNA's lengths. What is left out is one of
+    the nine, which show most, and neither the fullest nor the one that shows most against the law. So the nine support
+    it less than without the tenth."""
+    common = np.repeat(np.arange(501), np.round(1000 * _gauss(200.0, 30.0)).astype(np.int64))
+    laws = _between(
+        np.r_[np.full(216, 270), common],
+        np.r_[np.repeat(np.arange(9), 24), np.full(common.size, 9)],
+    )
+    assert 0.0 < laws.gdna_support < _in_regions(*[24] * 9).gdna_support - 0.05
+
+
+def test_one_fragment_more_in_a_region_moves_the_support_by_little():
+    """A region counts by what it holds beside the others. The second fragment of a third region counts most, by a ninth
+    where the two others hold 24 each: it lies on the other strand, and the first is then read further too."""
+    for held, most in (
+        ((24, 24, 0), 0.06),
+        ((24, 24, 1), 0.12),
+        ((24, 24, 5), 0.06),
+        ((24, 24, 24, 0), 0.06),
+        ((24, 24, 24, 1), 0.06),
+        ((24, 24, 24, 24, 0), 0.06),
+    ):
+        more = (*held[:-1], held[-1] + 1)
+        moved = _in_regions(*more).gdna_support - _in_regions(*held).gdna_support
+        assert 0.0 < moved < most, held
 
 
 def test_single_fragments_support_a_law_the_more_of_them_there_are():
@@ -712,8 +764,10 @@ def test_regions_that_are_not_read_support_no_law():
 
 def test_no_spliced_fragment_sets_rnas_law_by_itself():
     """Fragments of 270 bases are spliced, where the library's are of 200. One leaves RNA's law the library's, and so do
-    two, for without either the other is alone. As more show it the law follows. A law of RNA's own that is the library's
-    is not missed."""
+    two, for without either the other is alone. As more show it the law follows. The one that shows most is left out, be it
+    long or short: one of two of 270 bases or of 130, beside one of 200, and what is left is worth less than two alike.
+    Beside two of 200 bases it is the one of 270, and the two are worth a half. A law of RNA's own that is the library's is
+    not missed."""
     from rigel.calibration.fl import build_fl_models
 
     def spliced(lengths):
@@ -730,6 +784,9 @@ def test_no_spliced_fragment_sets_rnas_law_by_itself():
         np.testing.assert_allclose(m.rna_pmf, m.global_pmf, rtol=1e-12)
     apart = [_h2(m.rna_pmf, m.global_pmf) for m in laws]
     assert np.all(np.diff(apart[2:]) > 0.0)
+    for lengths in ([200, 270, 270], [130, 130, 200]):
+        assert 0.0 < spliced(lengths).rna_support < 0.45, lengths
+    assert spliced([200, 200, 270]).rna_support == pytest.approx(0.5)
     common = np.repeat(np.arange(501), np.round(4000 * _gauss(200.0, 30.0)).astype(np.int64))
     m = spliced(common)
     assert _h2(m.rna_pmf, m.global_pmf) < 1e-3
@@ -758,7 +815,7 @@ def test_rna_between_genes_draws_the_laws_together_and_never_apart():
 
 def test_the_length_law_reads_the_index_mask(tmp_path, monkeypatch):
     """`pipeline.library_fl_models` hands `build_fl_models` the chance that a gDNA fragment lies between genes over the
-    index's observable genome: an index whose genome holds an N run counts no start on it."""
+    index's observable genome: an index whose genome holds a gap counts no start on it."""
     import rigel.calibration.fl as fl
     from _index_builder import MINI_GTF, write_fasta
 

@@ -797,14 +797,14 @@ def test_each_efficiency_is_carried_by_the_anchors_share_over_the_tables(multiex
 
 # --- the observable genome: a template's length is over the starts the mask leaves -----------------------------
 
-# a spliced transcript with N inside its first exon and over its last exon's last 10 bases, its gene's nascent span N
+# a spliced transcript with N inside its first exon and over its last exon's last 100 bases, its gene's nascent span N
 # inside the intron too, and a single-exon transcript N end to end
 _MASKED_GTF = (
     'chr1\ttest\texon\t1001\t1500\t.\t+\t.\tgene_id "gm"; transcript_id "tm";\n'
     'chr1\ttest\texon\t3001\t3600\t.\t+\t.\tgene_id "gm"; transcript_id "tm";\n'
     'chr1\ttest\texon\t4001\t4300\t.\t+\t.\tgene_id "gz"; transcript_id "tz";\n'
 )
-_MASKED_RUNS = {"chr1": [(1200, 1230), (2000, 2100), (3590, 3600), (4000, 4300)]}
+_MASKED_RUNS = {"chr1": [(1200, 1300), (2000, 2100), (3500, 3600), (4000, 4300)]}
 
 
 @pytest.fixture(scope="module")
@@ -1817,7 +1817,7 @@ def cap_masked_index(tmp_path_factory):
         _CAP_GTF,
         genome_size=11000,
         name="junctioncap_masked",
-        unknown={"chr1": [(9200, 9230)]},
+        unknown={"chr1": [(9200, 9300)]},
     )
 
 

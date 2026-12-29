@@ -382,7 +382,7 @@ def test_resolver_refuses_negative_and_out_of_range_transcript_indices():
     # Unset metadata (n_transcripts == 0) must still refuse OOB write in ResolverScratch at resolve time
     frag = SimpleNamespace(exons=[("chr1", 10, 50, 1)], introns=[])
     with pytest.raises(IndexError, match="out of range"):
-        resolve_fragment(r2, frag, 1000, 0)
+        resolve_fragment(r2, frag, 1000)
 
 
 # ---------------------------------------------------------------------------

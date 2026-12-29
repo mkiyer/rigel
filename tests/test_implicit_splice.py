@@ -77,8 +77,8 @@ def _exon(start: int, end: int) -> GenomicInterval:
     return GenomicInterval("chr1", start, end, Strand.POS)
 
 
-def _resolve(index, exons, introns=(), nm=0):
-    return resolve_fragment(make_fragment(exons=exons, introns=introns), index, nm=nm)
+def _resolve(index, exons, introns=()):
+    return resolve_fragment(make_fragment(exons=exons, introns=introns), index)
 
 
 # ---------------------------------------------------------------------------
@@ -87,7 +87,7 @@ def _resolve(index, exons, introns=(), nm=0):
 
 
 class TestImplicitSpliceDiscriminant:
-    """15-case acceptance matrix for the per-intron implicit-splice predicate."""
+    """The acceptance matrix for the per-intron implicit-splice predicate."""
 
     # (a) intron strictly inside PE gap → SPLICED_IMPLICIT
     def test_a_intron_strictly_in_gap(self, implicit_index):
@@ -105,17 +105,10 @@ class TestImplicitSpliceDiscriminant:
         assert result is not None
         assert result.splice_type == int(SpliceType.UNSPLICED)
 
-    # (c) a block runs 2 bp into the intron beside the gap, both mismatches of the read → SPLICED_IMPLICIT
-    def test_c_an_overhang_of_mismatches(self, implicit_index):
-        # t_short intron is (200,299), and neither of its first two bases is exon 2's. gap (202,299).
-        # blocks (149,202),(299,350).
-        result = _resolve(implicit_index, exons=(_exon(149, 202), _exon(299, 350)), nm=2)
-        assert result is not None
-        assert result.splice_type == int(SpliceType.SPLICED_IMPLICIT)
-
-    # (d) the same with one mismatch: the read holds a base of the intron → UNSPLICED
+    # (d) a block runs 2 bp into the intron beside the gap, by bases that exon 2 does not share → UNSPLICED
     def test_d_a_base_of_the_intron(self, implicit_index):
-        result = _resolve(implicit_index, exons=(_exon(149, 202), _exon(299, 350)), nm=1)
+        # t_short intron is (200,299). gap (202,299). blocks (149,202),(299,350).
+        result = _resolve(implicit_index, exons=(_exon(149, 202), _exon(299, 350)))
         assert result is not None
         assert result.splice_type == int(SpliceType.UNSPLICED)
 

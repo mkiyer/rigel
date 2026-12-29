@@ -33,12 +33,11 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 import numpy as np
-from scipy.optimize import minimize, minimize_scalar
-from scipy.special import betaln, digamma, expit, gammaln, log_expit
+from scipy.optimize import brentq, minimize
+from scipy.special import betaln, digamma, expit, gammaln, log_expit, softmax
 
 from ..config import CONSTANTS
 from ..native import BackgroundPool
-from .numeric import bisect_to_adjacent
 
 __all__ = [
     "BackgroundLaw",
@@ -133,16 +132,15 @@ def log_factorial(k: np.ndarray) -> np.ndarray:
 def one_sided_rate(counts, exposure, size: float = np.inf, weight=None) -> float:
     """The gDNA density from the low side of the per-object density distribution.
 
-    Solves ``F(rho) = sum (rho*E_i - n_i)+ - sum D(rho*E_i) = 0`` by bisection, ``D`` the lower mean deviation of a
-    pool whose objects scatter with negative binomial ``size`` (:func:`nb_lower_mean`; ``inf``, Poisson, by default)
-    and each object counted ``weight`` times (once by default). ``F(0) = 0`` exactly, and just above zero ``F`` is
-    negative: ``D(lam) -> lam`` as ``lam -> 0``, so ``F(0+) ~ -rho * sum_{n_i>0} E_i``. ``F`` then rises without bound:
-    the first sum comes to grow as ``rho * sum E_i``, and the second as ``sqrt(rho)`` or, at a finite size, as a part of
-    ``rho * sum E_i``, at most ``1/e`` of it at size 1. So there is exactly one root above zero.
+    Solves ``F(rho) = sum (rho*E_i - n_i)+ - sum D(rho*E_i) = 0``, ``D`` the lower mean deviation of a pool whose objects
+    scatter with negative binomial ``size`` (:func:`nb_lower_mean`; ``inf``, Poisson, by default) and each object counted
+    ``weight`` times (once by default). Just above zero ``F`` is negative, for ``D(lam) -> lam`` as ``lam -> 0``. Over
+    ``rho`` the first sum rises and the second falls: ``D(lam)/lam`` is ``1 + floor(lam)/size`` times ``P(X = floor(lam))``,
+    which decreases between whole ``lam`` and is continuous at each. So there is one root above zero at most, and Brent's
+    method finds it.
 
     Transcription only adds, so the gDNA is no more than the fragments seen, and the root is sought below the pooled
-    rate. Where chance puts it above, the pooled rate is returned. The bisection closes the bracket to adjacent floats
-    (:func:`~.numeric.bisect_to_adjacent`), so no iteration budget is needed.
+    rate. Where chance puts it above, the pooled rate is returned.
     """
     n = np.asarray(counts, dtype=np.float64).ravel()
     e = np.asarray(exposure, dtype=np.float64).ravel()
@@ -157,14 +155,15 @@ def one_sided_rate(counts, exposure, size: float = np.inf, weight=None) -> float
     # what a rate expects turns on the opportunity alone, and most objects share theirs with others of their length
     room, of = np.unique(e, return_inverse=True)
 
-    def f(rho: float) -> float:
+    def excess(rho: float) -> float:
         lam = rho * room
-        return float(w @ (np.clip(lam[of] - n, 0.0, None) - nb_lower_mean(lam, size)[of]))
+        return float(w @ (np.clip(lam[of] - n, 0.0, None) - nb_lower_mean(lam, size)[of])) / rho
 
-    rate = pooled  # 0 without a fragment: a library that holds no gDNA must not be handed a rate
-    if f(pooled) > 0.0:
-        rate = 0.5 * sum(bisect_to_adjacent(lambda rho: not f(rho) > 0.0, 0.0, pooled))
-    return rate
+    # 0 without a fragment: a library that holds no gDNA must not be handed a rate
+    least = np.finfo(np.float64).tiny
+    if not (pooled > least and excess(pooled) > 0.0 > excess(least)):
+        return pooled
+    return brentq(excess, least, pooled, xtol=least, disp=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,22 +201,20 @@ def background_law(counts, exposure, departure: float, n_threads: int = 1) -> Ba
 
     An object holds gDNA alone, and its count is a draw from ``NegBinom(rate·E, 1/phi)``, or RNA too, and then any count
     up to the pool's largest is possible, every order of magnitude alike. The rate, the spread ``phi`` and the share of
-    objects with RNA are fitted together, as the three that make the counts likeliest, the rate and the share each with
-    half an observation more than the pool holds (Jeffreys' priors). Two limits come from what gDNA is. Transcription
-    only adds, so the likeliest rate is sought up to the pooled one. And gDNA lies everywhere, so ``phi`` is at most 1: a
+    objects with RNA are fitted together, the rate and the share each with half an observation more than the pool holds
+    (Jeffreys' priors), every order of magnitude of ``phi`` alike. Two limits come from what gDNA is. Transcription only
+    adds, so the likeliest rate is sought up to the pooled one. And gDNA lies everywhere, so ``phi`` is at most 1: a
     wider gamma law of the level is likeliest to be at none.
 
-    The likelihood has more than one peak. An object with many fragments can be the scatter of a wide law or the RNA of
-    a narrow one, and seen from far above its rate a pool with little gDNA is RNA throughout. So ``phi`` is walked an
-    octave at a time, from 1 to where the rate's own uncertainty exceeds it. At each the other two are climbed to their
-    best twice, from where the last octave's ended and from the octave of the rate, down to half a fragment in all, that
-    is likeliest at even odds of RNA, and the better is kept. Then ``phi`` is searched about its best octave.
+    The counts may follow more than one law. An object with many fragments can be the scatter of a wide law or the RNA of
+    a narrow one, and seen from far above its rate a pool with little gDNA is RNA throughout. Where the objects are few
+    such laws can be as likely as each other, and one fragment would tip a choice between them. So none is chosen, and the
+    pool's law is the mean of the likely ones (:func:`_mean_law`), wider than any where they lie apart.
 
-    RNA too sparse to be distinguished from scatter still raises the fitted rate. The rate is therefore read once more,
-    from the shortfalls alone, which RNA raises less (:func:`one_sided_rate`), each object counted by its chance of
-    holding gDNA alone. This reading may lie above the pooled rate. An aligner loses fragments in repeated sequence, and
-    an object that lost them counts for little, as one that RNA reached does. So the rate is that of the objects that
-    keep theirs.
+    RNA too sparse to be distinguished from scatter still raises the likeliest rate. A law's rate is therefore read once
+    more, from the shortfalls, which RNA raises less (:func:`one_sided_rate`), each object counted by its chance of holding
+    gDNA alone. This reading may lie above the pooled rate. An aligner loses fragments in repeated sequence, and an object
+    that lost them counts for little, as one that RNA reached does. So the rate is that of the objects that keep theirs.
 
     ``n_threads`` is the thread budget (0: every core); the law is bit-identical at every count.
     """
@@ -233,67 +230,108 @@ def background_law(counts, exposure, departure: float, n_threads: int = 1) -> Ba
     if not total_e > c.opportunity_floor:
         return BackgroundLaw(-np.inf, np.inf, int(n.size), total_e, departure, pooled, 0.0)
     half = float(c.background_rate_shape)
-    rate, phi, alone = 0.0, 0.0, np.ones(n.size)
+    rate, phi, alone = half / total_e, 0.0, np.ones(n.size)  # an empty pool's: half a fragment
     if total_n > c.mass_floor:
-        every_count = (
-            digamma(np.ceil(n.max()) + 2.0) + np.euler_gamma
-        )  # 1/(k + 1) summed up to the largest
-        any_count = -np.log(n + 1.0) - np.log(every_count)
-        pool = BackgroundPool(n, e, any_count, c.rate_log_floor, n_threads)
-        held, of = np.unique(n, return_inverse=True)
-
-        # kept for the spread at hand: a climb evaluates one spread, and many objects hold one count
-        @lru_cache(maxsize=1)
-        def coefficient(spread):
-            return _log_coefficient(held, 1.0 / spread)[of]
-
-        def cost(at, spread):
-            """Minus the log posterior at (log rate, log odds of RNA), and its slopes."""
-            share, log_rna, log_alone = expit(at[1]), log_expit(at[1]), log_expit(-at[1])
-            value, by_rate, by_odds = pool.loglik(
-                coefficient(spread), np.exp(at[0]), spread, share, log_alone, log_rna
-            )
-            value += half * (at[0] + log_rna + log_alone)
-            by_rate += half
-            by_odds += half * (1.0 - 2.0 * share)
-            return -value, -np.array([by_rate, by_odds])
-
-        def climb(start, spread):
-            return minimize(
-                cost,
-                start,
-                args=(spread,),
-                jac=True,
-                method="L-BFGS-B",
-                bounds=((None, np.log(pooled)), (None, None)),
-                options=dict(ftol=c.background_fit_tolerance, gtol=0.0),
-            )
-
-        octaves = -np.arange(np.log2(max(total_n, 1.0)) + 1.0)
-        rates = np.log(pooled) - np.log(2.0) * np.arange(np.log2(max(total_n / half, 1.0)) + 1.0)
-        fits, last = [], (rates[0], 0.0)
-        for spread in 2.0**octaves:
-            likeliest = rates[np.argmin([cost((rate, 0.0), spread)[0] for rate in rates])]
-            ends = [climb(start, spread) for start in (last, (likeliest, 0.0))]
-            fits.append(min(ends, key=lambda fit: fit.fun))
-            last = fits[-1].x
-        best = int(np.argmin([fit.fun for fit in fits]))
-        found = minimize_scalar(
-            lambda octave: climb(fits[best].x, 2.0**octave).fun,
-            bounds=(octaves[min(best + 1, octaves.size - 1)], octaves[max(best - 1, 0)]),
-            method="bounded",
-            options=dict(xatol=c.background_fit_tolerance),
-        )
-        phi = 2.0 ** (found.x if found.fun < fits[best].fun else octaves[best])
-        cost(climb(fits[best].x, phi).x, phi)
-        # each object's chance of holding gDNA alone, at the law last evaluated
-        alone = pool.alone()
-        rate = one_sided_rate(n, e, 1.0 / phi, alone)
-    rate = max(rate, half / total_e)  # an empty pool's rate is half a fragment's
+        rate, phi, alone = _mean_law(n, e, n_threads)
     size = 1.0 / (phi + 1.0 / (float(alone @ n) + half))
     return BackgroundLaw(
         float(np.log(rate)), size, int(n.size), total_e, departure, pooled, float(alone.sum())
     )
+
+
+def _mean_law(n: np.ndarray, e: np.ndarray, n_threads: int) -> tuple[float, float, np.ndarray]:
+    """``(rate, phi, alone)`` of the likely laws of a pool (:func:`background_law`) together, ``alone`` each object's chance
+    of holding gDNA alone.
+
+    ``phi`` is walked an octave at a time, from 1 to where the rate's own uncertainty exceeds it. At each the rate and the
+    odds of RNA are climbed to their best from where the climbs of the last octave ended, and from every octave of the
+    rate, down to half a fragment in all, that is likelier than its neighbours at even odds. Every peak that a climb
+    reaches is a law. As long as one outweighs all the others, the steps beside its ``phi`` are halved: a pool of many
+    objects knows its spread to much less than an octave.
+
+    A law counts by its height, as far as it leaves any object at the background: one that finds RNA in all of them has not
+    seen the level. Its rate is at least half a fragment in the objects that it leaves there. The pool's rate is the mean
+    on the square root, the scale on which a count shows every level equally well and Jeffreys' prior is even. On the
+    logarithm a law by which there is next to no gDNA would decide, and on the rate itself one that is as good as
+    impossible and has a rate a million times the others'. ``phi`` is the laws' own and the scatter of the logarithms of
+    their rates about the mean."""
+    c = CONSTANTS.calibration
+    half, total = float(c.background_rate_shape), float(n.sum())
+    pooled = np.log(total / e.sum())
+    every_count = digamma(np.ceil(n.max()) + 2.0) + np.euler_gamma  # 1/(k + 1) up to the largest
+    any_count = -np.log(n + 1.0) - np.log(every_count)
+    pool = BackgroundPool(n, e, any_count, c.rate_log_floor, n_threads)
+    held, of = np.unique(n, return_inverse=True)
+
+    # kept for the spread at hand: a climb evaluates one spread, and many objects hold one count
+    @lru_cache(maxsize=1)
+    def coefficient(octave):
+        return _log_coefficient(held, 2.0**-octave)[of]
+
+    def cost(at, octave):
+        """Minus the log posterior at (log rate, log odds of RNA), and its slopes."""
+        share, log_rna, log_alone = expit(at[1]), log_expit(at[1]), log_expit(-at[1])
+        value, by_rate, by_odds = pool.loglik(
+            coefficient(octave), np.exp(at[0]), 2.0**octave, share, log_alone, log_rna
+        )
+        value += half * (at[0] + log_rna + log_alone)
+        by_rate += half
+        by_odds += half * (1.0 - 2.0 * share)
+        return -value, -np.array([by_rate, by_odds])
+
+    peaks = {}  # by the octave of phi: the ends of the climbs there, those at one peak once
+
+    def climb(octave, starts):
+        ends = peaks[octave] = []
+        for start in starts:
+            end = minimize(
+                cost,
+                start,
+                args=(octave,),
+                jac=True,
+                method="L-BFGS-B",
+                bounds=((None, pooled), (None, None)),
+                options=dict(ftol=c.background_fit_tolerance, gtol=0.0),
+            )
+            if not any(
+                np.allclose(end.x, other.x, rtol=0.0, atol=c.background_peak_tolerance)
+                for other in ends
+            ):
+                ends.append(end)
+
+    rates = pooled - np.log(2.0) * np.arange(np.log2(max(total / half, 1.0)) + 1.0)
+    starts = [(pooled, 0.0)]
+    for octave in -np.arange(np.log2(max(total, 2.0)) + 1.0):
+        even = np.pad([cost((r, 0.0), octave)[0] for r in rates], 1, constant_values=np.inf)
+        likely = even[1:-1] <= np.minimum(even[:-2], even[2:])
+        climb(octave, [*starts, *((r, 0.0) for r in rates[likely])])
+        starts = [end.x for end in peaks[octave]]
+    while True:
+        octaves = np.sort(list(peaks))
+        step = np.log(np.gradient(octaves))
+        laws = [(k, end) for k, octave in enumerate(octaves) for end in peaks[octave]]
+        heights = softmax([step[k] - end.fun for k, end in laws])
+        heaviest = int(np.argmax(heights))
+        if heights[heaviest] <= 1.0 - heights[heaviest]:
+            break
+        at = laws[heaviest][0]
+        for beside in (at - 1, at + 1):
+            if 0 <= beside < octaves.size:
+                ends = peaks[octaves[at]] + peaks[octaves[beside]]
+                climb(0.5 * (octaves[at] + octaves[beside]), [end.x for end in ends])
+
+    found = []
+    for height, (k, end) in zip(heights, laws):
+        cost(end.x, octaves[k])  # the pool's chances are those of the law last evaluated
+        alone, size = pool.alone(), 2.0 ** -octaves[k]
+        weight = height * (1.0 - np.prod(1.0 - alone))
+        if weight > np.finfo(np.float64).eps:
+            rate = max(one_sided_rate(n, e, size, alone), half / (alone @ e))
+            found.append((weight, rate, 1.0 / size, alone))
+    weight, rate, phi, alone = (np.array(each) for each in zip(*found))
+    weight /= weight.sum()
+    mean = (weight @ np.sqrt(rate)) ** 2
+    return mean, weight @ (phi + np.log(rate / mean) ** 2), weight @ alone
 
 
 def background_chance(counts, exposure, law: BackgroundLaw) -> np.ndarray:

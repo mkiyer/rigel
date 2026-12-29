@@ -37,11 +37,6 @@ namespace {
 // The CIGAR
 // ================================================================
 
-/// Whether a CIGAR operation other than N advances the reference position.
-bool cigar_advances_ref(int op) {
-    return op == BAM_CMATCH || op == BAM_CDEL || op == BAM_CEQUAL || op == BAM_CDIFF;
-}
-
 /// The soft clips at the CIGAR's two ends, each read past a hard clip outside it: SAM puts a hard clip outermost, so
 /// `90M5S5H` clips five bases at its end as `90M5S` does.
 void read_soft_clips(const bam1_t* b, int32_t& lead, int32_t& trail) {
@@ -65,42 +60,9 @@ constexpr int64_t LAST_POSITION = std::numeric_limits<int32_t>::max();
                       ", outside the 0 to " + std::to_string(LAST_POSITION) + " a BAM holds");
 }
 
-/// The CIGAR's aligned blocks and junctions. A deletion lies inside a block, since it occupies reference positions;
-/// an insertion occupies none.
-void parse_cigar(const bam1_t* b, std::vector<std::pair<int32_t, int32_t>>& exons, std::vector<SJCigarEntry>& sjs) {
-    exons.clear();
-    sjs.clear();
-    const uint32_t n_cigar = b->core.n_cigar;
-    if (n_cigar == 0 || b->core.pos < 0) return;
-
-    const auto advance_pos = [b](int64_t cur, uint32_t len) -> int64_t {
-        const int64_t next = cur + static_cast<int64_t>(len);
-        if (next > LAST_POSITION) refuse_position(b, next);
-        return next;
-    };
-
-    const uint32_t* cigar = bam_get_cigar(b);
-    int64_t pos = b->core.pos;  // 0-based genomic position
-    int64_t start = pos;        // current block start
-    for (uint32_t i = 0; i < n_cigar; i++) {
-        const int op = bam_cigar_op(cigar[i]);
-        const uint32_t len = bam_cigar_oplen(cigar[i]);
-        if (op == BAM_CREF_SKIP) {
-            if (len == 0) continue;
-            if (pos > start) exons.push_back({static_cast<int32_t>(start), static_cast<int32_t>(pos)});
-            const int64_t next = advance_pos(pos, len);
-            sjs.push_back({static_cast<int32_t>(pos), static_cast<int32_t>(next), STRAND_NONE});
-            start = next;
-            pos = next;
-        } else if (cigar_advances_ref(op)) {
-            pos = advance_pos(pos, len);
-        }
-    }
-    if (pos > start) exons.push_back({static_cast<int32_t>(start), static_cast<int32_t>(pos)});
-}
-
 /// A record's CIGAR as its alignment's identity: M, = and X read as one operation, adjacent runs of it merged (`50=50X`
-/// and `100M` are one alignment); every other operation, soft and hard clips included, as written.
+/// and `100M` are one alignment), and a skip too short for an intron as the deletion it is; every other operation, soft
+/// and hard clips included, as written.
 void canonical_cigar(const bam1_t* b, std::vector<uint32_t>& out) {
     out.clear();
     constexpr uint32_t kMaxCigarOpLen = (uint32_t{1} << (32 - BAM_CIGAR_SHIFT)) - 1;
@@ -109,6 +71,7 @@ void canonical_cigar(const bam1_t* b, std::vector<uint32_t>& out) {
         int op = bam_cigar_op(cigar[i]);
         const uint32_t len = bam_cigar_oplen(cigar[i]);
         if (op == BAM_CEQUAL || op == BAM_CDIFF) op = BAM_CMATCH;
+        if (op == BAM_CREF_SKIP && len < uint32_t{MIN_INTRON}) op = BAM_CDEL;
         if (op == BAM_CMATCH && !out.empty() && bam_cigar_op(out.back()) == BAM_CMATCH) {
             const uint64_t merged = static_cast<uint64_t>(bam_cigar_oplen(out.back())) + len;
             if (merged <= kMaxCigarOpLen) {
@@ -118,6 +81,32 @@ void canonical_cigar(const bam1_t* b, std::vector<uint32_t>& out) {
         }
         out.push_back(bam_cigar_gen(len, op));
     }
+}
+
+/// The aligned blocks and junctions of a parsed record's CIGAR (`canonical_cigar`), from its start on. A deletion lies
+/// inside a block, since it occupies reference positions; an insertion occupies none.
+void parse_cigar(const bam1_t* b, ParsedAlignment& rec) {
+    rec.exons.clear();
+    rec.sjs.clear();
+    if (b->core.pos < 0) return;
+    int64_t pos = b->core.pos;  // 0-based genomic position
+    int64_t start = pos;        // current block start
+    const auto close_block = [&](int64_t end) {
+        if (end > start) rec.exons.push_back({static_cast<int32_t>(start), static_cast<int32_t>(end)});
+    };
+    for (const uint32_t c : rec.cigar) {
+        const int op = bam_cigar_op(c);
+        if (op != BAM_CMATCH && op != BAM_CDEL && op != BAM_CREF_SKIP) continue;
+        const int64_t next = pos + static_cast<int64_t>(bam_cigar_oplen(c));
+        if (next > LAST_POSITION) refuse_position(b, next);
+        if (op == BAM_CREF_SKIP) {
+            close_block(pos);
+            rec.sjs.push_back({static_cast<int32_t>(pos), static_cast<int32_t>(next), STRAND_NONE});
+            start = next;
+        }
+        pos = next;
+    }
+    close_block(pos);
 }
 
 // ================================================================
@@ -242,7 +231,7 @@ void RecordParser::parse(const bam1_t* b, RecordCounts* counts, ParsedAlignment&
     rec.nm = rec.has_nm ? nm : 0;
     rec.nh = read_int_tag(b, "NH", 1, counts ? &counts->nh_tag : nullptr, rec.nh_state);
 
-    parse_cigar(b, rec.exons, rec.sjs);
+    parse_cigar(b, rec);
     read_soft_clips(b, rec.clip_lead, rec.clip_trail);
     if (!rec.sjs.empty()) {
         const int32_t sj_strand = read_sj_strand(b, sj_tag_mode_, counts ? &counts->sj_tags : nullptr);

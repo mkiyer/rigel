@@ -240,9 +240,9 @@ def solve_chain(
     does not solve is left as it was.
 
     ``tilt_cache`` is the calibration's :class:`~rigel.native.TiltCache`, or ``None``. A λ row's tilt integral reads the
-    slot's counts, κ, the lattice and its delivered RNA level row, and none of what the refits change, so a slot whose
-    inputs a previous sweep on this lattice kept bit for bit reads its rows back instead of integrating them again. The
-    result is the same bits with or without it.
+    slot's counts, the strand law, the lattice and its delivered RNA level row, and none of what the refits change, so a
+    slot whose inputs a previous sweep on this lattice kept bit for bit reads its rows back instead of integrating them
+    again. The result is the same bits with or without it.
 
     ``prepared`` is :func:`prepare_chain` of the same chain, strand model, policy and block size, which a caller of
     several sweeps works out once, or ``None``. ``overwrite_belief`` writes the result over ``belief``, for a caller with
@@ -250,7 +250,7 @@ def solve_chain(
     """
     if diagnostics is not None:
         check_diagnostic_size(chain.n_slots, n_grid)
-    kappa = strand.channel_kappa
+    kappa = strand.rna_sense_frac
     if prepared is None:
         prepared = prepare_chain(
             chain,

@@ -4,6 +4,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include "constants.h"
 #include "ndarray_util.h"
 #include "resolve/fragment_resolver.h"
 #include "testing/bind_testing.h"
@@ -80,5 +81,6 @@ NB_MODULE(_resolve_impl, m) {
              nb::arg("ends").noconvert(),
              "Build the per-transcript exon CSR: each candidate's introns, for its path and its length.");
 
+    m.attr("MIN_INTRON") = rigel::MIN_INTRON;
     rigel::bind_testing(m.def_submodule("testing", "The resolver's test seams; production never imports them."));
 }

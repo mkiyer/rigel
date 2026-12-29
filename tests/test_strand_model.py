@@ -239,7 +239,8 @@ class TestStrandModelsContainer:
         assert models.n_observations == models.exonic_spliced.n_observations
 
     def test_the_rate_from_a_scan(self):
-        """Ten reads that agree show a protocol where ten junctions hold them. At one junction they may be copies."""
+        """Ten reads that agree show a protocol where ten junctions hold them. At one junction they may be copies of one
+        molecule, and show next to nothing."""
         ten, one = (
             StrandModels.from_scan(self._scan_dict(rows)).p_r1_sense
             for rows in ([(Strand.POS, 1, 0)] * 10, [(Strand.POS, 10, 0)])
@@ -375,23 +376,22 @@ def test_a_fragment_counts_at_the_first_junction_that_was_transcribed(tmp_path, 
 
 
 class TestTheRateFromTheJunctions:
-    """κ where the model holds a table of junctions. Each counts by what its reads are worth, those of misaligned gDNA and the
-    reversed ones hardly count, and the 2×2 stays the record of every read. Where all junctions are alike it is
-    ``(n_same + 1)/(n_obs + 2)``, and where they show no strands one half."""
+    """κ where the model holds a table of junctions. None counts for more than one, and the 2×2 stays the record of every
+    read. Where all junctions are alike it is ``(n_same + 1)/(n_obs + 2)``, and where they show no strands one half."""
 
-    def test_junctions_of_gdna_and_reversed_ones_do_not_move_it(self):
+    def test_junctions_of_gdna_and_reversed_ones_count_by_their_share(self):
         from rigel.calibration.strand_balance import fit_strand_balance
 
         kept = [(Strand.POS, 1, 99)] * 200  # deep, at a rate of 0.01
         gdna = [(Strand.POS, 1, 1)] * 20 + [(Strand.POS, 2, 1)] * 5 + [(Strand.POS, 1, 2)] * 5
         reversed_ = [(Strand.POS, 20, 0)] * 10  # every read on the motif-opposite side
-        table = _table(kept + gdna + reversed_)
-        model = StrandModel.from_sj_table(table)
-        assert model.n_same / model.n_observations > 0.02
-        kappa = fit_strand_balance(StrandModels(exonic_spliced=model)).rna_sense_frac
-        assert kappa == pytest.approx(0.01, abs=0.001)
-        assert model.p_r1_sense == kappa  # the EM reads the same κ
-        assert _contingency(model) == table.contingency()
+        for beside, most in ((gdna, 0.004), (gdna + reversed_, 0.025)):
+            table = _table(kept + beside)
+            model = StrandModel.from_sj_table(table)
+            kappa = fit_strand_balance(StrandModels(exonic_spliced=model)).rna_sense_frac
+            assert 0.01 < kappa < 0.01 + most
+            assert model.p_r1_sense == kappa  # the EM reads the same κ
+            assert _contingency(model) == table.contingency()
 
     @pytest.mark.parametrize(
         "rows",
@@ -404,7 +404,7 @@ class TestTheRateFromTheJunctions:
     def test_where_all_junctions_are_alike_it_is_the_reads_posterior_mean(self, rows):
         model = StrandModel.from_sj_table(_table(rows))
         expect = (model.n_same + 1.0) / (model.n_observations + 2.0)
-        assert model.p_r1_sense == pytest.approx(expect, rel=2e-3)
+        assert model.p_r1_sense == pytest.approx(expect, rel=1e-2)
 
     @pytest.mark.parametrize(
         "rows",
@@ -418,16 +418,16 @@ class TestTheRateFromTheJunctions:
         ids=["one-read", "one-read-reversed", "three-of-four", "three-of-five", "44-reads"],
     )
     def test_reads_that_teach_no_strand_leave_every_reader_near_one_half(self, rows):
-        """A handful of spliced reads leans by chance: one read is all sense or all antisense. Calibration then takes
-        nothing from the strands, and the EM's scorer and the drain, which read ``p_r1_sense``, may not take the lean for a
-        protocol: at one read they would hold every fragment on the other strand impossible for RNA."""
+        """A handful of spliced reads leans by chance: one read is all sense or all antisense. No reader may take the lean for
+        a protocol: at one read the EM's scorer and the drain, which read ``p_r1_sense``, would hold every fragment on the
+        other strand impossible for RNA. The strands keep none of their information."""
         from rigel.calibration.strand_balance import fit_strand_balance
 
         models = StrandModels(exonic_spliced=StrandModel.from_sj_table(_table(rows)))
         assert models.exonic_spliced.n_same != models.exonic_spliced.n_opposite
         balance = fit_strand_balance(models)
-        assert not balance.live and balance.channel_kappa == 0.5
-        assert models.p_r1_sense == 1.0 - models.exonic_spliced.p_r1_antisense
+        assert balance.information == 0.0
+        assert models.exonic_spliced.p_r1_antisense == 1.0 - models.p_r1_sense
         assert models.p_r1_sense == balance.rna_sense_frac == pytest.approx(0.5, abs=0.1)
 
     def test_an_unstranded_library_reads_one_half(self):

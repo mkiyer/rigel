@@ -284,19 +284,21 @@ def _apply_scan_stats(stats: PipelineStats, stats_dict: dict) -> None:
 
 
 def warn_if_calibration_strand_unidentifiable(strand_models: StrandModels) -> None:
-    """Warn when the strands are uninformative to calibration (`strand_balance.StrandBalance.live`). No warning is given without
-    a spliced observation, which is warned about where it is counted."""
+    """Warn when the strands tell calibration next to nothing: ½ lies within what one place's rate may differ from the
+    library's by (`strand_balance.StrandBalance.information`). It is a message alone, and no result hangs on it. No
+    warning is given without a spliced observation, which is warned about where it is counted."""
     from .calibration.strand_balance import fit_strand_balance
 
     balance = fit_strand_balance(strand_models)
-    if balance.fallback_used or balance.live:
+    if balance.fallback_used or balance.information > 0.0:
         return
     logger.warning(
         "[CAL] Calibration reads the library as unstranded (n_spliced_obs=%d, "
-        "rna_sense_frac=%.6f), so its strand channel is off. If this library was expected to be "
-        "stranded, inspect its splice evidence.",
+        "rna_sense_frac=%.6f, one place's rate %.4f from it): its strands tell next to nothing. If this library was "
+        "expected to be stranded, inspect its splice evidence.",
         balance.n_observations,
         balance.rna_sense_frac,
+        balance.spread,
     )
 
 
@@ -562,8 +564,9 @@ def library_fl_models(payload, index: TranscriptIndex, regions: "RegionArrays") 
 
 def length_tables(fl_models: "FLModels") -> "LengthTables":
     """The EM's two length tables, exactly as production decides them: the two measured laws, their sampling variances and
-    how well gDNA's stands without any one region between genes (`calibration.shared_length_law`). The scorer and RNA's
-    normaliser read the result, and so must any instrument that stands in for either."""
+    how well gDNA's stands without any one region between genes and RNA's without any one spliced fragment
+    (`calibration.shared_length_law`). The scorer and RNA's normaliser read the result, and so must any instrument that
+    stands in for either."""
     from .calibration.shared_length_law import shared_length_law
 
     return shared_length_law(
@@ -1128,18 +1131,11 @@ def quant_from_buffer(
 
 def warn_of_missing_rrna(index: TranscriptIndex) -> None:
     """Warn where the index was built over copies of the ribosomal repeat that have no gene
-    (:attr:`~rigel.config.IndexConfig.allow_missing_rrna`) or only some of the genes that matter to a total RNA library,
-    or before an index recorded whether there are any."""
+    (:attr:`~rigel.config.IndexConfig.allow_missing_rrna`) or only some of the genes that matter to a total RNA
+    library."""
     from .rrna import counted, shortfall
 
-    record = (index.manifest or {}).get("ribosomal")
-    if record is None:
-        logger.warning(
-            "The index does not state whether its annotation holds the genes of the ribosomal RNA repeat, because an "
-            "earlier version built it. Most annotations lack them, and ribosomal RNA is then counted as gDNA. Rebuild the "
-            "index with this version's 'rigel index', which checks."
-        )
-        return
+    record = index.manifest["ribosomal"]
     if missing := record["unmodelled"]:
         logger.warning(
             "The index lacks genes for the RNA of %s of the ribosomal repeat in its genome (%s). If this library holds "

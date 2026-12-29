@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..gtf import GTFRecord
+from ..native import MIN_INTRON
 from ..transcript import Transcript
 from ..types import Interval, Strand
 
@@ -54,11 +55,11 @@ def write_splice_motif(
 ) -> None:
     """Write one intron's canonical splice-site dinucleotides into *genome*, as read on the plus strand: ``GT`` at
     the intron's 5' end and ``AG`` at its 3' end on ``+``, their reverse complements ``CT`` / ``AC`` on ``-``. Raises
-    on an intron shorter than 4 bp, or a strand that is neither."""
-    if intron_end - intron_start < 4:
+    on a gap shorter than an intron, or a strand that is neither."""
+    if intron_end - intron_start < MIN_INTRON:
         raise ValueError(
             f"Intron ({intron_start},{intron_end}) too short for splice motifs "
-            f"(length {intron_end - intron_start} < 4)"
+            f"(length {intron_end - intron_start} < {MIN_INTRON})"
         )
     if strand == Strand.POS:
         low_motif, high_motif = "GT", "AG"

@@ -245,15 +245,16 @@ def test_a_pair_too_long_along_every_path_is_withheld(index, tmp_path):
     assert stats.n_withheld_unpaired == 1
 
 
-@pytest.mark.parametrize("nm, kept", [(1, True), (0, False)])
-def test_a_mate_may_run_into_an_intron_by_bases_of_its_exon(index, tmp_path, nm, kept):
-    """F [1103,1203) runs 3 bases into tK's intron [1200,2100), R at [2150,2250): 1,147 along the genome. The exon
-    across shares all but one of the three. As a mismatch of F that one is the exon's too, so tK's intron is cut whole,
-    giving L 247. Without one F holds a base of the intron, which contradicts tK: it then offers no path."""
+@pytest.mark.parametrize("edited", [None, 0, 1])
+def test_a_transcript_whose_intron_a_mate_reads_offers_no_path(index, tmp_path, edited):
+    """F [1103,1203) runs 3 bases into tK's intron [1200,2100), one of which the exon across does not share; R at
+    [2150,2250): 1,147 along the genome, 247 with the intron cut. F holds a base of the intron, so tK offers no path,
+    and a mismatch of either mate, written in NM without its place, excuses none."""
     records = _pair("run", 1103, "100M", 2150, "100M")
-    records[0].set_tag("NM", nm)
+    if edited is not None:
+        records[edited].set_tag("NM", 1)
     stats = _scan(tmp_path, index, records)
-    assert stats.n_fragments == int(kept) and _rejected(stats)["length"] == int(not kept)
+    assert stats.n_fragments == 0 and _rejected(stats)["length"] == 1
 
 
 # ── a run into an intron at a gap's edge and at the fragment's outer end ────────────────────────────────────────────
@@ -264,19 +265,9 @@ OUTER = [
     ("gO", "O", [(1000, 1100), (1200, 1300), (2400, 2500)]),
     ("gP", "P", [(5000, 5100), (5200, 5300), (5500, 5600)]),
 ]
-#: The bases F runs into an intron, and its mismatches: none; three, the one that the exon across does not share being
-#: F's mismatch; and the same with no mismatch, so that F holds a base of the intron.
-OVERRUNS = [
-    pytest.param(0, 0, True, id="none"),
-    pytest.param(3, 1, True, id="the exon's"),
-    pytest.param(3, 0, False, id="the intron's"),
-]
-
-
-def _overrun(qname, f_pos, f_cigar, nm, r_pos, xs=None):
-    records = _pair(qname, f_pos, f_cigar, r_pos, "50M", xs=xs)
-    records[0].set_tag("NM", nm)
-    return records
+#: The bases F runs into an intron, none or three. The exon across does not share the first of the three, so F then
+#: holds a base of the intron.
+OVERRUNS = [pytest.param(0, True, id="none"), pytest.param(3, False, id="the intron's")]
 
 
 @pytest.fixture(scope="module")
@@ -284,53 +275,53 @@ def index_outer(tmp_path_factory):
     return _index(tmp_path_factory.mktemp("pairs_outer"), OUTER)
 
 
-@pytest.mark.parametrize("d, nm, kept", OVERRUNS)
-def test_a_supporting_transcript_reads_its_exons_bases_at_the_fragments_outer_end(
-    index_outer, tmp_path, d, nm, kept
+@pytest.mark.parametrize("d, kept", OVERRUNS)
+def test_a_base_of_an_intron_at_the_fragments_outer_end_leaves_its_transcript_no_path(
+    index_outer, tmp_path, d, kept
 ):
     """F `50M` starts d bases inside O's first intron [1100,1200), at the fragment's outer end; R lies at [2420,2470) in
     O's third exon. The pair is 1,270 + d bases along the genome, so it needs O, whose second intron lies between the
-    mates (L 170 + d). Bases of O's exon at the outer end leave O a path; with one of the intron the pair is too long."""
-    stats = _scan(tmp_path, index_outer, _overrun("outer", 1200 - d, "50M", nm, 2420))
+    mates (L 170). With a base of O's first intron at the outer end O offers no path, and the pair is too long."""
+    stats = _scan(tmp_path, index_outer, _pair("outer", 1200 - d, "50M", 2420, "50M"))
     assert stats.n_fragments == int(kept)
     assert _rejected(stats)["length"] == int(not kept)
 
 
-@pytest.mark.parametrize("d, nm, kept", OVERRUNS)
+@pytest.mark.parametrize("d, kept", OVERRUNS)
 def test_a_supporting_transcript_cuts_the_gap_intron_beside_an_observed_splice(
-    index_outer, tmp_path, d, nm, kept
+    index_outer, tmp_path, d, kept
 ):
     """F `40M100N(100+d)M` at 1060 splices O's first intron and runs d bases into its second, [1300,2400), which spans
-    the gap to R at [2420,2470): 1,310 bases along the genome less the observed junction. O's second intron is cut whole
-    where they are the exon's (L 210); with a base of the intron O offers no path, and the pair is too long."""
-    records = _overrun("beside", 1060, f"40M100N{100 + d}M", nm, 2420, xs="+")
+    the gap to R at [2420,2470): 1,310 bases along the genome less the observed junction. O's second intron is cut
+    whole (L 210); with a base of it in F O offers no path, and the pair is too long."""
+    records = _pair("beside", 1060, f"40M100N{100 + d}M", 2420, "50M", xs="+")
     stats = _scan(tmp_path, index_outer, records)
     assert stats.n_fragments == int(kept)
     assert _rejected(stats)["length"] == int(not kept)
 
 
-@pytest.mark.parametrize("d, nm, implicit", OVERRUNS)
-def test_its_exons_bases_at_the_outer_end_leave_the_transcript_its_gap_intron(
-    index_outer, tmp_path, d, nm, implicit
+@pytest.mark.parametrize("d, implicit", OVERRUNS)
+def test_a_base_of_an_intron_at_the_outer_end_leaves_its_transcript_no_gap_intron(
+    index_outer, tmp_path, d, implicit
 ):
     """F `50M` starts d bases inside P's first intron [5100,5200), at the fragment's outer end; R lies at [5520,5570):
     one molecule along the genome. The gap between them holds P's second intron [5300,5500), which the resolver finds
-    while P stands: with bases of its exon at the outer end the fragment is an implicit splice; with one of the intron
-    they contradict P, which then explains nothing, and the fragment is unspliced."""
-    stats = _scan(tmp_path, index_outer, _overrun("outer_gap", 5200 - d, "50M", nm, 5520))
+    while P stands, and the fragment is an implicit splice; a base of the first intron contradicts P, which then
+    explains nothing, and the fragment is unspliced."""
+    stats = _scan(tmp_path, index_outer, _pair("outer_gap", 5200 - d, "50M", 5520, "50M"))
     assert stats.n_fragments == 1
     assert (stats.n_census_spliced_implicit, stats.n_census_unspliced) == (
         (1, 0) if implicit else (0, 1)
     )
 
 
-@pytest.mark.parametrize("d, nm, cut", OVERRUNS)
-def test_the_gap_intron_is_cut_beside_an_observed_splice(index_outer, tmp_path, d, nm, cut):
+@pytest.mark.parametrize("d, cut", OVERRUNS)
+def test_the_gap_intron_is_cut_beside_an_observed_splice(index_outer, tmp_path, d, cut):
     """F `40M100N(100+d)M` at 5060 splices P's first intron and runs d bases into its second, [5300,5500), which spans
-    the gap to R at [5520,5570): 410 bases along the genome less the observed junction. Where they are the exon's, P's
-    second intron is cut whole and P's length is 210, the d bases with it; where one is the intron's it is not, and P
-    keeps the 410 of the molecule with that intron retained."""
-    records = _overrun("beside_gap", 5060, f"40M100N{100 + d}M", nm, 5520, xs="+")
+    the gap to R at [5520,5570): 410 bases along the genome less the observed junction. P's second intron is cut whole
+    and P's length is 210; where F holds a base of it it is not, and P keeps the 410 of the molecule with that intron
+    retained."""
+    records = _pair("beside_gap", 5060, f"40M100N{100 + d}M", 5520, "50M", xs="+")
     _stats, _strand, buffer, _payload = scan_and_buffer(
         _bam(tmp_path, records), index_outer, BamScanConfig(total_threads=1)
     )
@@ -343,11 +334,10 @@ def test_the_gap_intron_is_cut_beside_an_observed_splice(index_outer, tmp_path, 
     assert lengths[t_p] == (210 if cut else 410)
 
 
-@pytest.mark.parametrize("nm", [0, 10])
-def test_no_mismatch_matches_a_junction(index, tmp_path, nm):
+def test_a_junction_one_base_off_is_novel(index, tmp_path):
     """F `50M901N50M` at 1150 observes [1200,2101), one base from tK's intron [1200,2100): no transcript holds it, so
-    the hit is a novel junction. Mismatches explain aligned bases inside an intron, never a junction that differs."""
-    records = _overrun("off_by_one", 1150, "50M901N50M", nm, 2200, xs="+")
+    the hit is a novel junction."""
+    records = _pair("off_by_one", 1150, "50M901N50M", 2200, "50M", xs="+")
     stats = _scan(tmp_path, index, records)
     assert stats.n_fragments == 0 and _rejected(stats)["novel_junction"] == 1
 
@@ -361,6 +351,15 @@ def test_one_transcript_supports_the_whole_path(index, index_t3, tmp_path):
     assert without.n_fragments == 0 and _rejected(without)["length"] == 1
     with_t3 = _scan(tmp_path, index_t3, records)
     assert with_t3.n_fragments == 1 and sum(_rejected(with_t3).values()) == 0
+
+
+def test_every_intron_between_the_mates_is_cut(index_t3, tmp_path):
+    """F at [10050,10110) and R at [11600,11700) lie in T3's first and last exon, 1,650 bases along the genome. T3's two
+    introns between them, 100 and 1,000 bases, leave 550: one molecule at max_frag_length 550, and too long at 549."""
+    records = _pair("two_introns", 10050, "60M", 11600, "100M")
+    for longest, kept in ((550, 1), (549, 0)):
+        stats = _scan(tmp_path, index_t3, records, max_frag_length=longest)
+        assert stats.n_fragments == kept and _rejected(stats)["length"] == 1 - kept
 
 
 def test_a_transcript_between_the_mates_supports_no_path(index, tmp_path):
@@ -1014,44 +1013,41 @@ def test_a_mate_inside_the_junction_its_partner_skips_contradicts_it(index, tmp_
     assert stats.n_strand_trained == 0
 
 
-@pytest.mark.parametrize("d, own", [(1, 1), (3, 1), (40, 9)])
-@pytest.mark.parametrize("explained", [True, False])
+@pytest.mark.parametrize("d", [1, 3, 40])
+@pytest.mark.parametrize("nm", [None, 0, 40])
 @pytest.mark.parametrize("side", ["donor", "acceptor"])
-def test_a_mates_bases_in_its_partners_junction_are_the_exons_or_contradict_it(
-    index, tmp_path, side, explained, d, own
-):
+def test_a_mate_that_holds_a_base_its_partner_skips_contradicts_it(index, tmp_path, side, nm, d):
     """One mate crosses tK's intron [1200,2100), 50 bases each side; the other is contiguous, 100 bases, and runs ``d``
-    of them into it past either splice site, ``own`` of which the exon across does not share (the first, and each past
-    the 32 the index holds). An aligner leaves such a run where too few bases are left to splice, and the read's bases
-    are then the exon's, so ``own`` of them are mismatches (NM). With one fewer the read holds a base of the intron that
-    its partner skips: the pair is no molecule, however short the run, is withheld and trains no strand."""
+    of them into it past either splice site. The exon across does not share the first of them, so the read holds a base
+    of the intron that its partner skips: the pair is no molecule, however short the run and whatever the read's
+    mismatches, whose places NM does not tell. It is withheld and trains no strand."""
     if side == "donor":
         records = _pair("run", 1100 + d, "100M", 1150, "50M900N50M", xs="+")
     else:
         records = _pair("run", 1150, "50M900N50M", 2100 - d, "100M", xs="+")
-    records[side == "acceptor"].set_tag("NM", own if explained else own - 1)
+    records[side == "acceptor"].set_tag("NM", nm)
     stats = _scan(tmp_path, index, records)
-    assert stats.n_fragments == stats.n_strand_trained == int(explained)
-    assert _rejected(stats)["contradictory"] == int(not explained)
+    assert stats.n_fragments == stats.n_strand_trained == 0
+    assert _rejected(stats)["contradictory"] == 1
 
 
-def test_a_mates_unread_mismatches_explain_no_base_in_its_partners_junction(index, tmp_path):
-    """A record without NM has unknown mismatches, so its run into the intron is read as the intron's."""
-    records = _pair("untagged", 1103, "100M", 1150, "50M900N50M", xs="+")
-    records[0].set_tag("NM", None)
-    stats = _scan(tmp_path, index, records)
-    assert stats.n_fragments == 0 and _rejected(stats)["contradictory"] == 1
-
-
-@pytest.mark.parametrize("nm, kept", [(1, False), (2, True)])
-def test_a_mates_bases_count_over_every_junction_its_partner_skips(index_t3, tmp_path, nm, kept):
-    """F skips [10110,10210) and [10300,11300), both T3's; R reads through the exon between them, 1 base into the one
-    and 2 into the other. One in each is the intron's own, two in all."""
-    records = _pair("through", 10100, "10M100N90M1000N10M", 10209, "93M", xs="+")
-    records[1].set_tag("NM", nm)
+@pytest.mark.parametrize(
+    "r_pos, r_cigar",
+    [
+        pytest.param(10210, "92M", id="its-second-junction"),
+        pytest.param(10090, "20M100N92M", id="from-the-second-block"),
+        pytest.param(10207, "93M1000N20M", id="from-the-first-of-two-blocks"),
+    ],
+)
+def test_every_block_of_a_mate_is_held_against_every_junction_its_partner_skips(
+    index_t3, tmp_path, r_pos, r_cigar
+):
+    """F skips both of T3's introns, [10110,10210) and [10300,11300). R holds bases of one of them: of the second, past
+    an exon it reads whole; of the second, from its second block, the first intron skipped; of the first, before a block
+    that lies past both. The other pairs of a block and a junction show nothing."""
+    records = _pair("one", 10100, "10M100N90M1000N10M", r_pos, r_cigar, xs="+")
     stats = _scan(tmp_path, index_t3, records)
-    assert stats.n_fragments == int(kept)
-    assert _rejected(stats)["contradictory"] == int(not kept)
+    assert stats.n_fragments == 0 and _rejected(stats)["contradictory"] == 1
 
 
 def test_mates_on_two_exons_with_no_junction_read_are_spliced(index, tmp_path):
@@ -1195,15 +1191,93 @@ def test_no_intron_lies_among_a_mates_clipped_bases(tmp_path):
         assert rejected.n_fragments == 0 and _rejected(rejected)["length"] == 1
 
 
-@pytest.mark.parametrize("gap", [1, 2, 3])
-def test_a_gap_too_short_for_two_splice_sites_is_no_intron(tmp_path, gap):
+#: A hole in tF's first exon, by its length in the annotation and whether it is an intron: the shortest has two splice
+#: sites of two bases each.
+HOLES = [(1, False), (2, False), (3, False), (4, True)]
+
+
+@pytest.mark.parametrize("hole, intron", HOLES)
+def test_a_hole_too_short_for_two_splice_sites_is_no_intron(tmp_path, hole, intron):
     """An annotation writes a frameshift as an exon with a hole of one to three bases, which the RNA holds. R1 reads
-    straight through the hole and R2 lies past an intron neither mate read: one spliced molecule, 200 bases."""
-    exons = [(1000, 1100), (1100 + gap, 1200), (2100, 2400)]
+    straight through the hole and R2 lies past an intron neither mate read: one spliced molecule, 200 bases, whole in
+    tF's exons. A hole of four bases is an intron, which R1 contradicts. Between the mates the hole is no splice."""
+    exons = [(1000, 1100), (1100 + hole, 1200), (2100, 2400)]
     index = _index(tmp_path, [("gF", "tF", exons)])
-    stats = _scan(tmp_path, index, _pair("frame", 1050, "100M", 2050 + 100, "100M"))
-    assert sum(_rejected(stats).values()) == 0
-    assert stats.n_fragments == stats.n_census_spliced_implicit == 1
-    # the same hole between the mates is no splice
-    stats = _scan(tmp_path, index, _pair("hole", 1000, "80M", 1120 + gap, "80M"))
-    assert stats.n_fragments == 1 and stats.n_census_spliced_implicit == 0
+    frame = _pair("frame", 1050, "100M", 2150, "100M")
+    stats, exon_bp = _scan_buffered(tmp_path, index, frame, "exon_bp")
+    assert stats.n_fragments == stats.n_census_spliced_implicit == int(not intron)
+    assert _rejected(stats)["length"] == int(intron)
+    assert set(exon_bp) == (set() if intron else {200})
+    stats = _scan(tmp_path, index, _pair("hole", 1000, "80M", 1120 + hole, "60M"))
+    assert stats.n_fragments == 1 and stats.n_census_spliced_implicit == int(intron)
+
+
+@pytest.mark.parametrize("hole", [0, 1, 2, 3])
+def test_a_frameshift_moves_no_fragment_to_another_isoform(tmp_path, hole):
+    """Twenty pairs read F's first two exons and five its last two. H has the first exon too, and no junction that the
+    five read. Without a hole F takes all 25, and a hole of up to three bases in F's first exon, which the twenty read
+    through, changes nothing. Priced as overhang those bases gave H 19 of them."""
+    rows = [
+        ("gG", "F", [(1000, 1100), (1100 + hole, 1200), (2100, 2300), (2700, 2800)]),
+        ("gG", "H", [(1000, 1200), (2100, 2320), (2800, 2970)]),
+    ]
+    records = []
+    for i in range(20):
+        records += _pair(f"shared{i}", 1040 + i, "100M", 1150, "50M900N50M")
+    for i in range(5):
+        records += _pair(f"own{i}", 2100 + i, "100M", 2250, "50M400N50M")
+    config = PipelineConfig(
+        em=EMConfig(assignment_mode="fractional"), scan=BamScanConfig(total_threads=1)
+    )
+    index = _index(tmp_path, rows)
+    counts = run_pipeline(_bam(tmp_path, records), index, config=config).estimator.t_counts.sum(1)
+    found = dict(zip(index.t_df["t_id"], counts))
+    assert found["F"] == pytest.approx(25.0, abs=1e-6) and found["H"] == pytest.approx(0, abs=1e-6)
+
+
+@pytest.mark.parametrize("op", ["N", "D"])
+@pytest.mark.parametrize("skip, intron", HOLES)
+def test_a_skip_too_short_for_two_splice_sites_is_a_deletion(tmp_path, skip, intron, op):
+    """R1 skips bases of tF's first exon, where the annotation has a hole of the same length. As `N` a skip of four is
+    tF's intron, spliced; a shorter one is a deletion, as when the aligner writes `D`: an unspliced read that trains no
+    strand, deposits on no junction and covers the exon whole."""
+    index = _index(tmp_path, [("gF", "tF", [(1000, 1100), (1100 + skip, 1400)])])
+    records = _pair("skip", 1060, f"40M{skip}{op}60M", 1200, "100M", xs="+")
+    stats, payload = _scan_full(tmp_path, index, records)
+    spliced = intron and op == "N"
+    assert stats.n_fragments == 1 and stats.n_sj_observed == int(spliced)
+    assert stats.n_strand_trained == stats.n_with_annotated_sj == int(spliced)
+    assert int(payload.sj_count.sum()) == int(spliced)
+
+
+# ── a mismatch's place: NM counts the mismatches and does not say where they are ────────────────────────────────
+
+
+def _edited(records, mate, cigar):
+    """The pair with one mismatch in ``mate``, at the end ``cigar`` writes it."""
+    records[mate].cigarstring = cigar
+    records[mate].set_tag("NM", 1)
+    return records
+
+
+@pytest.mark.parametrize("cigar", ["99=1X", "100M"])
+def test_a_mismatch_elsewhere_lets_no_intron_base_teach_the_strands(index, tmp_path, cigar):
+    """Six DNA pairs that a splice fits by chance: F crosses tK's intron [1200,2100), and R begins one base inside it,
+    the intron's own. R's one mismatch lies at its other end, 99 bases away. The base still contradicts the splice."""
+    records = []
+    for i in range(6):
+        pair = _pair(f"dna{i}", 1140 + i, f"{60 - i}M900N{40 + i}M", 2099, "100M", xs="+")
+        records += _edited(pair, 1, cigar)
+    stats = _scan(tmp_path, index, records)
+    assert _rejected(stats)["contradictory"] == 6
+    assert stats.n_fragments == stats.n_strand_trained == 0
+
+
+@pytest.mark.parametrize("cigar", ["99=1X", "100M"])
+def test_a_mismatch_of_one_mate_excuses_no_base_of_the_other(index, tmp_path, cigar):
+    """F ends one base inside tK's intron, the intron's own, and R lies past it with a mismatch at its far end. F
+    contradicts tK, whose splice alone makes the pair one molecule: too long, and no implicit splice."""
+    records = _edited(_pair("other", 1101, "100M", 2150, "100M"), 1, cigar)
+    stats = _scan(tmp_path, index, records)
+    assert _rejected(stats)["length"] == 1
+    assert stats.n_fragments == stats.n_census_spliced_implicit == 0

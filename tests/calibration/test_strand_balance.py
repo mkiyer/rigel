@@ -1,8 +1,8 @@
 """The library's strand law: its rate, how far that is known, and how far one place's may lie from it.
 
 The rate is the mean of a posterior over a library that keeps no strand and one that does, so a balanced deep library reads
-at one half, a few fragments that agree say little, and no number jumps where one more fragment is read. The pipeline's
-unstranded warning is the law's own statement that the strands say nothing, not a second test.
+at one half, a few fragments that agree show little, and no number jumps where one more fragment is read. Every reader takes
+the law as it is, also where ½ lies within what one place may differ by, and nothing is switched off there.
 """
 
 from __future__ import annotations
@@ -48,21 +48,20 @@ def test_a_fluctuation_of_a_deep_unstranded_library_is_no_protocol():
     n = 3_090_137
     one_off = _law(int(0.5 * n + 0.5 * np.sqrt(n)), n - int(0.5 * n + 0.5 * np.sqrt(n)))
     assert abs(one_off.rna_sense_frac - 0.5) < 0.01 * 0.5 / np.sqrt(n)
-    assert one_off.information == 0.0 and one_off.channel_kappa == 0.5
+    assert one_off.information == 0.0
     assert _law(3_060_000, 30_000).information > 0.9
 
     def off(z: float, n: int) -> StrandBalance:
         k = int(0.5 * n + 0.5 * z * np.sqrt(n))
         return _law(k, n - k)
 
-    assert off(3.0, 100).live and not off(3.0, 1_000_000).live
-    assert off(4.0, 1_000_000).live and not off(4.0, 100_000_000).live
+    assert off(3.0, 100).information > 0.0 == off(3.0, 1_000_000).information
+    assert off(4.0, 1_000_000).information > 0.0 == off(4.0, 100_000_000).information
 
 
 def test_without_a_spliced_fragment_the_strands_say_nothing():
     law = _law(0)
-    assert law.fallback_used and law.rna_sense_frac == law.channel_kappa == 0.5
-    assert law.information == 0.0 and not law.live
+    assert law.fallback_used and law.rna_sense_frac == 0.5 and law.information == 0.0
     # the two answers are as likely as each other: ½, and a rate of any size
     assert law.rate_error == pytest.approx(np.sqrt(0.5 / 12.0))
 
@@ -77,7 +76,7 @@ def test_the_pipeline_warns_exactly_when_the_strands_say_nothing(caplog):
         with caplog.at_level(logging.WARNING, logger="rigel.pipeline"):
             warn_if_calibration_strand_unidentifiable(models)
         warned = "reads the library as unstranded" in caplog.text
-        assert warned == (n_same + n_opposite > 0 and not fit_strand_balance(models).live)
+        assert warned == (n_same + n_opposite > 0 == fit_strand_balance(models).information)
         return warned
 
     assert warns(50_000, 50_000) and warns(50_474, 49_526)
@@ -113,17 +112,15 @@ def test_a_place_may_lie_as_far_off_as_its_scatter_and_the_rates_error_allow(kap
     assert StrandBalance(kappa, 100, False, 0.1 * widest).spread == pytest.approx(0.1 * widest)
 
 
-def test_strands_that_lie_no_further_from_one_half_than_a_place_may_say_nothing():
-    """What a fragment's strand keeps of its information is read at a place one spread nearer to ½, either protocol. A
-    public fly library keeps 61 % of its strands with a scatter of 0.12, and its strands say nothing. The messages read
-    them as the solve does."""
+def test_what_a_strand_keeps_of_its_information_is_read_one_spread_nearer_to_one_half():
+    """On either side alike. A public fly library keeps 61 % of its strands with a scatter of 0.12, and its strands tell
+    next to nothing. The messages take the rate as the solve does, there as elsewhere."""
     fly = StrandBalance(0.61, 156_106, False, 0.12, 0.001)
-    assert not fly.live and fly.channel_kappa == 0.5
     kept = StrandBalance(0.9, 10**6, False, 0.1)
-    assert kept.information == pytest.approx(4.0 * 0.3**2) and kept.channel_kappa == 0.9
+    assert fly.information == 0.0 and kept.information == pytest.approx(4.0 * 0.3**2)
     assert StrandBalance(0.1, 10**6, False, 0.1).information == pytest.approx(0.36)
     for law in (fly, kept):
-        assert _policy(CalibrationConfig(), law).kappa == law.channel_kappa
+        assert _policy(CalibrationConfig(), law).kappa == law.rna_sense_frac
 
 
 def test_no_step_leads_from_a_strandless_library_to_a_stranded_one():

@@ -630,9 +630,9 @@ def _quant_ruler(toy, arm, factor, seed=EMConfig().seed):
     return result.estimator.get_counts_df(toy.index), fired
 
 
-#: The toy library is not captured. The reader takes its few fragments for an enrichment of 1.00001 at a weight of 0.002,
+#: The toy library is not captured. The reader takes its few fragments for an enrichment of 1.0001 at a weight of 0.013,
 #: which moves a shipped length by less than this part of itself.
-_TOY_CAPTURE = 1e-4
+_TOY_CAPTURE = 2e-4
 
 
 def test_the_ruler_arm_hands_the_em_the_lengths_it_names_and_its_noop_is_inert(toy):

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from rigel.gtf import GTFRecord
+from rigel.native import MIN_INTRON
 from rigel.transcript import Transcript
 
 
@@ -148,17 +149,19 @@ def test_overlapping_or_duplicated_exons_follow_the_parse_mode(tmp_path: Path, s
     assert tx[0].length == 202
 
 
-def test_abutting_exons_are_one_exon(tmp_path: Path):
-    """Exons with no base between them (RefSeq writes them at genome indels) are one block of the transcript. Kept apart,
-    they would make a 0-bp intron: the transcript would turn multi-exon and its synthetic span take half its reads."""
-    path = _write(tmp_path, [_exon(100, 300), _exon(301, 500)])
+@pytest.mark.parametrize("hole", range(MIN_INTRON + 1))
+def test_exons_with_no_intron_between_them_are_one_exon(tmp_path: Path, hole):
+    """Exons with fewer than four bases between them, too few for two splice sites, are one exon of the transcript, the
+    bases with it. Annotations write a frameshift so (OAZ1), or an indel of the genome. Kept apart they would make an
+    intron: the transcript would turn multi-exon and its synthetic span take half its reads."""
+    path = _write(tmp_path, [_exon(100, 300), _exon(301 + hole, 500)])
     for mode in ("strict", "warn-skip"):
         (t,) = Transcript.read_gtf(path, parse_mode=mode)
-        assert (
-            [(e.start, e.end) for e in t.exons] == [(99, 500)]
-            and t.length == 401
-            and t.is_single_exon
-        )
+        exons = [(e.start, e.end) for e in t.exons]
+        if hole < MIN_INTRON:
+            assert exons == [(99, 500)] and t.length == 401 and t.is_single_exon
+        else:
+            assert exons == [(99, 300), (300 + hole, 500)] and t.length == 401 - hole
 
 
 def test_a_transcript_id_shared_by_two_genes_follows_the_parse_mode(tmp_path: Path):

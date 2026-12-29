@@ -39,6 +39,11 @@ static constexpr int32_t STRAND_POS       = 1;
 static constexpr int32_t STRAND_NEG       = 2;
 static constexpr int32_t STRAND_AMBIGUOUS = 3;  // POS | NEG
 
+// The shortest intron: its two splice sites, of two bases each. Annotations write a frameshift, or a base that the genome
+// has and the RNA lacks, as a shorter gap between two exons, and these are joined as the annotation is read. In an
+// alignment a shorter skip is a deletion.
+static constexpr int32_t MIN_INTRON = 4;
+
 // FragmentClass: the fragment classification codes, defined here alone. `_scoring_impl` routes on them and exports
 // them, and rigel.buffer reads them from it.
 static constexpr int32_t FRAG_UNAMBIG           = 0;

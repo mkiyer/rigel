@@ -12,7 +12,7 @@ optional TSV mirrors, to an output directory:
                                  microhomology and agreement on either side (`junction_microhomology`)
     unobservable.feather       — the unobservable mask: with the alignable store, its zero-
                                  mappability runs at its longest read length; without, the
-                                 FASTA's N runs (`rigel.observable`)
+                                 FASTA's gaps, its long runs of N (`rigel.observable`)
     transcript_aliases.feather — dropped → kept transcript IDs of the duplicates
                                  ``--collapse-duplicate-transcripts`` folded
     manifest.json              — the format version, the build sources and flags
@@ -95,7 +95,7 @@ MANIFEST_JSON = "manifest.json"
 
 #: On-disk index format version, bumped whenever the schema or the meaning of any persisted column changes;
 #: :meth:`TranscriptIndex.load` refuses any other.
-INDEX_FORMAT_VERSION = 14
+INDEX_FORMAT_VERSION = 15
 
 
 def _rigel_version() -> str:
@@ -1175,9 +1175,13 @@ def _read_genome(fasta_file: str | Path, alignable_zarr_path: str | Path | None)
     from .observable import mask_from_fasta, mask_from_store
 
     if alignable_zarr_path is None:
-        logger.info("[START] Recording the reference's unknown runs (no alignable store)")
+        logger.info("[START] Recording the reference's gaps (no alignable store)")
         mask = mask_from_fasta(fasta_file, ref_lengths)
-        record = {"rule": "the reference's unknown bases (N or n)", "read_length": None}
+        length = CONSTANTS.fragment_length.min_gap_bases
+        record = {
+            "rule": f"the reference's gaps: {length} or more N or n in a row",
+            "read_length": None,
+        }
     else:
         logger.info(f"[START] Recording the unobservable mask from {alignable_zarr_path}")
         mask, record = mask_from_store(alignable_zarr_path, ref_lengths, fasta_file)
@@ -1190,11 +1194,11 @@ def _read_genome(fasta_file: str | Path, alignable_zarr_path: str | Path | None)
 
 def _ribosomal_copies(fasta_file) -> tuple[list[str], dict[Copy, list]]:
     """The genome's references, and the copies of the ribosomal RNA repeat they hold (:func:`~.rrna.scan_genome`)."""
-    logger.info("[START] Looking for copies of the ribosomal RNA repeat in the genome")
-    with open_genome(fasta_file):
-        # a reference too long for a coordinate is refused before any is read
+    with open_genome(fasta_file) as genome:
+        # a reference too long for a coordinate is refused before the genome is searched
         refs = list(load_reference_lengths(fasta_file))
-    found = scan_genome(fasta_file, load_units())
+        logger.info("[START] Looking for copies of the ribosomal RNA repeat in the genome")
+        found = scan_genome(genome, load_units())
     logger.info("[DONE] %s", counted(len(found), "copy", "copies"))
     return refs, found
 
@@ -1203,8 +1207,9 @@ def _without_ribosomal_genes(found: dict[Copy, list], exons: Exons, gtf_file) ->
     """The manifest's record of the genome's ribosomal RNA, and the message for the RNAs of it that have no gene.
 
     The genes that count as missing are those `rigel rrna` would add. The record holds the number of copies of the repeat,
-    the places where an RNA has none, and at how many of the other copies the whole unit, spacers included, has none, or
-    the opposite strand. The last two matter to total RNA libraries alone, so they give a warning and no refusal."""
+    the places where an RNA has none, at how many copies 18S and 28S have one together and none each, and at how many of
+    the copies with all RNAs the whole unit, spacers included, has none, or the opposite strand. The last three give a
+    warning and no refusal: by the first RNA is still counted as RNA, and the others matter to total RNA libraries alone."""
     genes = missing_genes(found, exons)
     missing = lacking_rnas(genes)
     lacking = {gene.copy for gene in genes if gene.rna in RNAS}
@@ -1212,6 +1217,7 @@ def _without_ribosomal_genes(found: dict[Copy, list], exons: Exons, gtf_file) ->
     record = {
         "copies": len(found),
         "unmodelled": missing,
+        "without_own_genes": sum(map(exons.share, found)),
         "without_whole_unit": others.count(PRECURSOR),
         "without_other_strand": others.count(None),
     }
@@ -1677,7 +1683,7 @@ class TranscriptIndex:
             ``True``, the places are recorded in the manifest and every run against the index warns of them.
         alignable_zarr_path : path, optional
             Path to an alignable Zarr store built for the same genome and aligner, whose zero set is the
-            unobservable mask (`rigel.observable`).  When ``None``, the mask is the FASTA's unknown runs.
+            unobservable mask (`rigel.observable`).  When ``None``, the mask is the FASTA's gaps.
         resolved_config_path : path, optional
             Protect this file during publication and cleanup. The caller has already resolved its
             settings into the arguments above. The builder does not read options from this path.

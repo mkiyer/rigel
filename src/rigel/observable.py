@@ -10,11 +10,12 @@ records the complement as a mask of merged half-open runs on each reference, wri
   (``AlignableStore.unmappable_regions`` at threshold 0). A pair placed on flanking sequence can span a short
   run of unknown bases, so the store can leave those bases observable. The longest bin serves every read
   length: a longer read maps more, so what it cannot place is unobservable to shorter reads too, up to a sliver. A
-  reference the store lacks takes its N runs, with a warning; one it holds at another length is another assembly, and
+  reference the store lacks takes its gaps, with a warning; one it holds at another length is another assembly, and
   is refused.
 * Without a store (synthetic genomes, and panels whose simulator places every fragment by truth), the mask is the
-  reference's unknown runs, ``N`` or ``n``: the one unobservability known without an aligner, and the rule the
-  simulator draws by (``rigel.sim.capture.sampler``).
+  reference's gaps, its long runs of ``N`` or ``n`` (:func:`gaps`): the one unobservability known without an aligner.
+  Fewer unknown bases mask nothing, since aligners place the pairs over them. The simulator draws no fragment over any
+  unknown base (``rigel.sim.capture.sampler``).
 
 Gate: ``tests/test_index_observable.py``.
 """
@@ -34,6 +35,7 @@ from .config import CONSTANTS
 __all__ = [
     "UNOBSERVABLE_COLUMNS",
     "check_mask",
+    "gaps",
     "mask_from_fasta",
     "mask_from_store",
     "open_alignable_store",
@@ -98,17 +100,24 @@ def _frame(runs_by_ref: Mapping[str, np.ndarray]) -> pd.DataFrame:
     )
 
 
-def _fasta_runs(fasta_file: str | Path, refs) -> dict[str, np.ndarray]:
-    """Each named reference's unknown runs, from the FASTA's own sequence."""
+def gaps(seq: str | bytes | np.ndarray) -> np.ndarray:
+    """``int64[n, 2]`` — the gaps of a sequence, ascending: its runs of ``CONSTANTS.fragment_length.min_gap_bases``
+    unknown bases or more."""
+    runs = unknown_runs(seq)
+    return runs[runs[:, 1] - runs[:, 0] >= CONSTANTS.fragment_length.min_gap_bases]
+
+
+def _fasta_gaps(fasta_file: str | Path, refs) -> dict[str, np.ndarray]:
+    """Each named reference's gaps, from the FASTA's own sequence."""
     import pysam
 
     with pysam.FastaFile(str(fasta_file)) as fa:
-        return {ref: unknown_runs(fa.fetch(ref)) for ref in refs}
+        return {ref: gaps(fa.fetch(ref)) for ref in refs}
 
 
 def mask_from_fasta(fasta_file: str | Path, ref_lengths: Mapping[str, int]) -> pd.DataFrame:
-    """The mask with no store: every reference's unknown runs."""
-    return _frame(_fasta_runs(fasta_file, list(ref_lengths)))
+    """The mask with no store: every reference's gaps."""
+    return _frame(_fasta_gaps(fasta_file, list(ref_lengths)))
 
 
 def open_alignable_store(path: str | Path):
@@ -197,7 +206,7 @@ def mask_from_store(
     window: int = CONSTANTS.resources.alignable_window_bp,
 ) -> tuple[pd.DataFrame, dict]:
     """The mask from an alignable store: its zero set at its longest read-length bin on every reference it holds at
-    the FASTA's length, and the FASTA's unknown runs on any it does not hold. Returns ``(mask, record)``, the record
+    the FASTA's length, and the FASTA's gaps on any it does not hold. Returns ``(mask, record)``, the record
     being what the manifest keeps of the store's measure.
 
     Refused, before anything is written: a store that is not complete (a chunk never computed reads as unmappable
@@ -233,17 +242,18 @@ def mask_from_store(
         if absent:
             logger.warning(
                 "%s of the FASTA's %s references are not in the alignable store (%s): their unobservable runs are "
-                "their N runs.",
+                "their gaps, %d N or more in a row.",
                 f"{len(absent):,}",
                 f"{len(ref_lengths):,}",
                 CONSTANTS.qc.examples(absent),
+                CONSTANTS.fragment_length.min_gap_bases,
             )
         if not store.read_length_bins:
             raise ValueError(
                 f"alignable store {store_path} has no read_length_bins; rebuild the alignable store."
             )
         read_length = int(max(store.read_length_bins))
-        from_fasta = _fasta_runs(fasta_file, absent) if absent else {}
+        from_fasta = _fasta_gaps(fasta_file, absent) if absent else {}
         runs = {
             ref: (
                 _store_runs(store, ref, int(n), read_length, window)

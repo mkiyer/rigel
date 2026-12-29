@@ -180,7 +180,7 @@ void psi_solve(Vec u_pos, Vec u_neg, BoolVec allow_pos, BoolVec allow_neg, doubl
     if (static_cast<int64_t>(out.shape(0)) != in.slots() || out.shape(1) != 5)
         throw std::invalid_argument("psi_solve: out is not (m, 5)");
     auto* cache = tilt_cache.is_none() ? nullptr : nb::cast<tilt_cache::TiltCache*>(tilt_cache);
-    if (cache != nullptr) cache->begin(lam.data(), in.K(), kappa, in.slots(), 1);
+    if (cache != nullptr) cache->begin(lam.data(), in.K(), in.grid.law, in.slots(), 1);
     P::Scratch scratch;
     for (int i = 0; i < in.slots(); ++i) {
         const P::SlotInputs s = in.slot(i);

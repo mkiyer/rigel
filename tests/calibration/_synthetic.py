@@ -157,10 +157,10 @@ def contained_support(lengths, pmf) -> np.ndarray:
     return (pmf[None, 1:] * np.maximum(L - w[None, :] + 1.0, 0.0)).sum(1)
 
 
-def make_strand_models(p_r1_sense: float, n_observations: int, n_sj: int = 20):
+def make_strand_models(p_r1_sense: float, n_observations: int, n_sj: int = 1_000):
     """A real :class:`StrandModels` with a chosen κ and observation count. The calibrator reads κ from the per-sj strand
     table, so a unit fixture supplies a real table. Observations are spread evenly over ``n_sj`` motif-POS sj, split
-    sense/antisense to give exactly ``p_r1_sense``. Reads that all lie at one junction may be copies, and show no protocol.
+    sense/antisense to give ``p_r1_sense``. Reads that all lie at a few junctions may be copies, and show no protocol.
     """
     from rigel.strand_model import SJStrandTable, StrandModel, StrandModels
     from rigel.types import Strand
@@ -171,11 +171,8 @@ def make_strand_models(p_r1_sense: float, n_observations: int, n_sj: int = 20):
     depth = np.full(n_sj, per, dtype=np.int64)
     if n_sj:
         depth[0] += rem
-    n_sense = np.rint(depth * float(p_r1_sense)).astype(np.int64)
-    # Repair rounding so the marginal is exactly the requested rate where it can be.
-    want = int(round(n_observations * float(p_r1_sense)))
-    if n_sj and n_sense.sum() != want:
-        n_sense[0] = np.clip(n_sense[0] + (want - n_sense.sum()), 0, depth[0])
+    # rounded along the sum, so that the marginal is the requested rate
+    n_sense = np.diff(np.rint(np.cumsum(np.r_[0, depth]) * float(p_r1_sense))).astype(np.int64)
     table = SJStrandTable(
         ref_id=np.zeros(n_sj, dtype=np.int32),
         start=np.arange(n_sj, dtype=np.int64) * 1000,

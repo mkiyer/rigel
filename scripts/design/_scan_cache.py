@@ -17,7 +17,7 @@ The key has six parts:
 * the transcript-model digest (:func:`transcript_model_digest`): every transcript's reference, strand and exons, which
   resolution reads to decide which transcripts hold a fragment, and which two annotations can differ in with the
   graph and the reaches byte-identical; and the index's format version, which names what else the index holds for
-  resolution (format 14: each junction's microhomology and agreement);
+  resolution (each junction's microhomology and agreement, and which gaps between exons are introns);
 * the two native binaries that judge fragments, the indexed FASTA digest and the transcript-to-gene
   assignments used to find nascent parents;
 * the scan settings that can change a tally.

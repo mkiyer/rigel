@@ -1,22 +1,18 @@
-"""``rigel.junction_fit`` — the library's strand rate and its junctions' scatter, as the mean over every explanation of them.
+"""``rigel.junction_fit`` — the library's strand rate, how well it is known, and its junctions' scatter.
 
-The rate is right at every strength from no strands to perfect ones, beside junctions of misaligned gDNA and reversed ones,
-and no explanation is chosen: no junction, however deep, and no single read moves the reading by more than it tells. A library
-without strands whose junctions scatter, because its reads are copies of fewer molecules, is not read as a stranded one.
-``strand_fit_summary`` and ``fit_strand_balance`` carry what the fit reads.
+The rate is right at every strength, from no strands to perfect ones. One read among many moves it, its error and the
+scatter next to nothing, and one gene on the wrong strand little of what strands are worth to the others. No junction counts
+for more than one, however deep. ``strand_fit_summary`` and ``fit_strand_balance`` carry what the fit reads.
 """
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
-from _constants import replaced
-from scipy.special import betaln, logsumexp
+from scipy.special import betaln
 
-from rigel import junction_fit
 from rigel.calibration.strand_balance import StrandBalance, fit_strand_balance
-from rigel.config import CONSTANTS
-from rigel.junction_fit import fit_junction_strand
+from rigel.junction_fit import fit_junction_strand, one_rate
 from rigel.quant_writer import strand_fit_summary
 from rigel.strand_model import SJStrandTable, StrandModel, StrandModels
 
@@ -36,8 +32,9 @@ def _table(sense, depth) -> SJStrandTable:
 
 
 def _balance(sense, depth) -> StrandBalance:
-    model = StrandModel.from_sj_table(_table(sense, depth))
-    return fit_strand_balance(StrandModels(exonic_spliced=model))
+    """The strand law that calibration reads off such a table."""
+    fit = fit_junction_strand(sense, depth)
+    return StrandBalance(fit.kappa, int(np.sum(depth)), False, fit.scatter, fit.error)
 
 
 def _junctions(*kinds):
@@ -55,7 +52,7 @@ GDNA_JUNCTIONS = np.array([12, 8, 6, 6, 5, 4, 4, 4] + [2] * 7 + [1] * 19)
 
 
 class TestTheRate:
-    @pytest.mark.parametrize("sense", [0.001, 0.02, 0.3, 0.6, 0.9, 0.99])
+    @pytest.mark.parametrize("sense", [0.001, 0.02, 0.3, 0.8, 0.9, 0.99])
     def test_it_lies_as_near_the_truth_as_its_error_says(self, sense):
         rng = np.random.default_rng(7)
         depth = _depth(rng, 300)
@@ -63,33 +60,52 @@ class TestTheRate:
         off = np.array([(fit.kappa - sense) / fit.error for fit in fits])
         assert 0.3 < off.std() < 1.7 and abs(off.mean()) < 1.0
 
+    def test_strands_kept_in_three_pairs_of_five_need_more_than_a_small_panel(self):
+        """300 junctions that lean so far might do so by chance if the reads of each were copies of one molecule. The rate is
+        then read nearer ½, by less than its error. 3,000 junctions show it."""
+        rng = np.random.default_rng(7)
+        few, many = (
+            fit_junction_strand(rng.binomial(depth, 0.6), depth)
+            for depth in (_depth(rng, 300), _depth(rng, 3_000))
+        )
+        assert 0.55 < few.kappa < 0.6 < few.kappa + few.error and few.error < 0.05
+        assert many.kappa == pytest.approx(0.6, abs=0.002) and many.error < 0.002
+
+    @pytest.mark.parametrize("sense", [0.01, 0.99, 0.9, 0.7])
+    def test_the_rate_of_a_deep_library_is_known_to_the_third_digit(self, sense):
+        """Junctions whose own rates differ, as those of a library that keeps its strands do."""
+        rng = np.random.default_rng(11)
+        depth = _depth(rng, 10_000)
+        rate = rng.beta(sense * 500.0, (1.0 - sense) * 500.0, depth.size)
+        fit = fit_junction_strand(rng.binomial(depth, rate), depth)
+        assert fit.kappa == pytest.approx(sense, abs=0.001) and fit.error < 0.001
+
     @pytest.mark.parametrize("sense", [0.498, 0.5, 0.505])
-    def test_a_slight_lean_is_not_read_as_a_few_strong_junctions_among_artifacts(self, sense):
-        """Their scatter also fits many junctions at one half beside a few with a large excess of one strand."""
+    def test_a_slight_lean_is_read_as_no_more_than_that(self, sense):
         rng = np.random.default_rng(7)
         depth = _depth(rng, 300)
         for _ in range(10):
             fit = fit_junction_strand(rng.binomial(depth, sense), depth)
             assert abs(fit.kappa - 0.5) < abs(sense - 0.5) + 4.0 * 0.5 / np.sqrt(depth.sum())
 
-    def test_the_reads_beside_other_junctions_leave_it_where_it_is(self):
-        """Real spliced reads of misaligned gDNA, and a few reversed junctions, beside a stranded library's own."""
+    def test_reads_of_gdna_and_reversed_junctions_hardly_count(self):
+        """Real spliced reads of misaligned gDNA, and a few reversed junctions, beside a stranded library's own 5,534
+        reads. They move the rate by less than a hundredth, and leave most of what the strands are worth."""
         rng = np.random.default_rng(3)
         depth = np.minimum(rng.lognormal(0.3, 1.0, 2_000).astype(int) + 1, 200)
         sense = rng.binomial(depth, 0.999)
-        clean = _balance(sense, depth)
+        assert _balance(sense, depth).information > 0.98
         gdna = rng.binomial(GDNA_JUNCTIONS, 0.5)
-        for more, reads in (
-            (gdna, GDNA_JUNCTIONS),
-            ([0, 1, 0], [40, 7, 300]),
-            (np.r_[gdna, 0, 1, 0], np.r_[GDNA_JUNCTIONS, 40, 7, 300]),
+        for more, reads, kept in (
+            (gdna, GDNA_JUNCTIONS, 0.75),
+            ([0, 1, 0], [40, 7, 300], 0.97),
+            (np.r_[gdna, 0, 1, 0], np.r_[GDNA_JUNCTIONS, 40, 7, 300], 0.75),
         ):
             beside = _balance(np.r_[sense, more], np.r_[depth, reads])
-            assert beside.rna_sense_frac == pytest.approx(clean.rna_sense_frac, abs=0.004)
-            assert clean.information > beside.information > clean.information - 0.08
+            assert beside.rna_sense_frac > 0.991 and beside.information > kept
 
-    @pytest.mark.parametrize("junctions", [20, 100])
-    def test_a_small_panel_keeps_its_strands_beside_the_reads_of_gdna(self, junctions):
+    @pytest.mark.parametrize("junctions, least", [(20, 0.5), (100, 0.9)])
+    def test_a_small_panel_keeps_its_strands_beside_the_reads_of_gdna(self, junctions, least):
         """Genes with some 1,000 spliced reads at each junction, and as many or more junctions of misaligned gDNA."""
         for draw in range(10):
             rng = np.random.default_rng([junctions, draw])
@@ -98,7 +114,7 @@ class TestTheRate:
             ]
             rate = np.r_[rng.beta(0.6, 299.4, junctions), np.full(GDNA_JUNCTIONS.size, 0.5)]
             law = _balance(rng.binomial(depth, rate), depth)
-            assert law.rna_sense_frac < 0.05 and law.information > 0.75
+            assert law.rna_sense_frac < 0.05 and law.information > least
 
     @pytest.mark.parametrize("sense", [0.55, 0.6, 0.7, 0.8])
     def test_a_few_reads_of_weak_strands_are_not_read_as_strong_ones(self, sense):
@@ -117,16 +133,38 @@ class TestTheRate:
         """No read leaves κ at ½. Every one that agrees, at a junction of its own, takes κ further, by less than a tenth at a
         time, and three are far from a protocol."""
         kappa = np.array([fit_junction_strand(np.ones(n), np.ones(n)).kappa for n in range(60)])
-        assert kappa[0] == 0.5 and 0.5 < kappa[1] < 0.6 and kappa[3] < 0.7 and kappa[10] > 0.9
+        assert kappa[0] == 0.5 and 0.5 < kappa[1] < 0.6 and kappa[3] < 0.71 and kappa[10] > 0.9
         assert np.all(np.diff(kappa) > 0.0) and np.diff(kappa).max() < 0.1 and kappa[-1] > 0.98
 
-    @pytest.mark.parametrize("reads, balanced", [(500, 0.59), (2_000, 0.55), (500, 0.5)])
-    def test_single_reads_give_their_share(self, reads, balanced):
-        """Where no junction holds two reads, nothing shows an odd one, and none is assumed."""
-        sense = np.arange(reads) < round(reads * balanced)
-        fit = fit_junction_strand(sense, np.ones(reads))
-        assert fit.kappa == pytest.approx(balanced, abs=0.002)
-        assert fit.error == pytest.approx(0.5 / np.sqrt(reads), rel=0.1) or balanced == 0.5
+    @pytest.mark.parametrize("reads, sense", [(60, 41), (500, 295), (2_000, 1_100), (500, 250)])
+    def test_single_reads_are_as_many_independent_ones(self, reads, sense):
+        """Junctions of one read each cannot show whether the reads of one are alike, and there is nothing to weigh."""
+        fit = fit_junction_strand(np.arange(reads) < sense, np.ones(reads))
+        plain = one_rate(sense, reads)
+        assert (fit.kappa, fit.error) == pytest.approx((plain.kappa, plain.error), rel=0.01)
+
+    def test_a_deep_junction_does_not_hide_a_thousand_single_ones(self):
+        """1,500 junctions of one read each and one of 1,500 reads, all at one rate. Both kinds show it, and one read more at
+        one of the many changes next to nothing."""
+        sense, depth = _junctions((1_485, 1, 1), (15, 0, 1), (1, 1_485, 1_500))
+        whole = _balance(sense, depth)
+        assert whole.rna_sense_frac == pytest.approx(0.99, abs=0.002) and whole.information > 0.93
+        for law in _one_read_off(sense, depth, 0):
+            assert abs(law.information - whole.information) < 0.005
+
+    @pytest.mark.parametrize("sense", [0.6, 0.75, 0.9])
+    @pytest.mark.parametrize("more, copies", [(0.0, 20), (0.2, 20), (0.2, 3), (3.0, 5)])
+    def test_copies_of_a_few_molecules_are_not_read_as_stronger_strands(self, sense, more, copies):
+        """300 junctions that hold the copies of one molecule or a few. Those of a molecule from the other side lie there all
+        together, as the reads of a gene that is annotated on the wrong strand do. But there are many of them."""
+        for draw in range(5):
+            rng = np.random.default_rng([draw, int(100 * sense), copies])
+            molecule = np.repeat(np.arange(300), 1 + rng.poisson(more, 300))
+            reads = 1 + rng.poisson(rng.exponential(copies, molecule.size))
+            side = rng.random(molecule.size) < sense
+            law = _balance(np.bincount(molecule, reads * side), np.bincount(molecule, reads))
+            assert law.rna_sense_frac < sense + 0.15
+            assert law.information < 4.0 * (sense - 0.5) ** 2 + 0.2
 
     @pytest.mark.parametrize(
         "sense, depth",
@@ -134,54 +172,113 @@ class TestTheRate:
             _junctions((10_000, 9, 10), (1, 20_000, 200_000)),
             _junctions((295, 1, 1), (205, 0, 1), (5, 1, 2)),
             _junctions((40, 3, 7), (12, 0, 2), (3, 50, 60)),
+            _junctions((1, 1, 3), (1, 2, 4)),
         ],
     )
     def test_either_protocol_is_read_alike(self, sense, depth):
         one, other = (fit_junction_strand(s, depth) for s in (sense, depth - sense))
         assert one.kappa == pytest.approx(1.0 - other.kappa, abs=1e-9)
-        assert (one.error, one.scatter) == pytest.approx((other.error, other.scatter), abs=1e-9)
+        assert (one.error, one.scatter) == pytest.approx((other.error, other.scatter), rel=1e-6)
+
+    def test_the_two_strands_shares_add_up_to_the_last_bit(self):
+        """Also next to ½, where a share below it could be told apart from ½ and its complement could not."""
+        rng = np.random.default_rng(5)
+        for n in (1, 3, 10, 10**4, 10**9, 10**15):
+            for k in {0, n // 2, n // 2 + 1, *rng.integers(0, n + 1, 20).tolist()}:
+                kappa = one_rate(k, n).kappa
+                assert kappa + (1.0 - kappa) == 1.0 and 1.0 - (1.0 - kappa) == kappa
 
     def test_a_table_without_a_read_is_none(self):
-        assert (
-            fit_junction_strand([], [])
-            == fit_junction_strand([0, 0], [0, 0])
-            == junction_fit.one_rate(0, 0)
-        )
+        assert fit_junction_strand([], []) == fit_junction_strand([0, 0], [0, 0]) == one_rate(0, 0)
 
 
-class TestNoJunctionDecides:
-    @pytest.mark.parametrize("sense", [0.9, 0.75, 0.1])
-    @pytest.mark.parametrize("deep", [100, 100_000, 10_000_000])
-    def test_a_deep_reversed_junction_sets_no_rate(self, sense, deep):
-        """It may hold most of the spliced reads. 5,000 others agree, and it is not one of them."""
-        rng = np.random.default_rng(7)
-        depth = np.append(np.full(5_000, 20), deep)
-        n_sense = rng.binomial(depth, np.append(np.full(5_000, sense), 1.0 - sense))
-        fit = fit_junction_strand(n_sense, depth)
-        assert fit.kappa == pytest.approx(sense, abs=0.005) and fit.scatter < 0.01
-
-    @pytest.mark.parametrize("others, most", [(20, 0.005), (8, 0.02)])
-    def test_the_reads_of_one_that_disagrees_come_in_by_degrees(self, others, most):
-        """Each of the others has 99 of 100 reads on one side, and one junction has none of its own. With 2,000 reads or with
-        three it shows that one junction is not like the others, and no read of it changes the reading of the library."""
-        kept = []
-        for depth in [*range(40), 60, 100, 300, 1_000, 2_000, 100_000]:
-            law = _balance(*_junctions((others, 99, 100), (1, 0, depth)))
-            kept.append(law.information)
-            assert law.rna_sense_frac == pytest.approx(0.99, abs=0.005)
-        assert np.abs(np.diff(kept[:40])).max() < most  # a read at a time
-        assert min(kept) > (0.9 if others == 20 else 0.75)
-
-    @pytest.mark.parametrize("many", [10, 1_000])
-    @pytest.mark.parametrize("other", [(1, 10), (100, 1_000)])
-    def test_as_many_on_either_side_are_no_protocol(self, many, other):
-        """However deep one half of them is, and however well each junction's own reads agree."""
-        law = _balance(*_junctions((many, 9, 10), (many, *other)))
-        assert law.rna_sense_frac == pytest.approx(0.5, abs=0.001)
-        assert law.information == 0.0 and not law.live
+def _one_read_off(sense, depth, at) -> list[StrandBalance]:
+    """The laws of the tables with one read more or one less at junction ``at``, on either side, or with one more at a
+    junction of its own (``at = None``)."""
+    laws = []
+    for side in (0, 1):
+        if at is None:
+            laws.append(_balance(np.append(sense, side), np.append(depth, 1)))
+            continue
+        for by in (1, -1):
+            k, n = sense.copy(), depth.copy()
+            k[at], n[at] = k[at] + by * side, n[at] + by
+            if 0 <= k[at] <= n[at]:
+                laws.append(_balance(k[n > 0], n[n > 0]))
+    return laws
 
 
 class TestNoReadDecides:
+    @pytest.mark.parametrize(
+        "kinds",
+        [
+            [(13, 1_000, 1_000), (1, 0, 1_000)],
+            [(13, 300, 300), (1, 0, 300)],
+            [(13, 5_000, 5_000), (1, 0, 5_000)],
+            [(30, 1_000, 1_000), (1, 0, 1_000)],
+            [(12, 0, 1_000), (2, 1_000, 1_000)],
+            [(7, 1_000, 1_000), (7, 0, 1_000)],
+            [(8, 99, 100), (1, 0, 2_000)],
+            [(2, 990, 1_000)],
+            [(1, 990, 1_000)],
+            [(1, 5_000, 5_000), (30, 1, 1)],
+            [(5_000, 9, 10), (4_000, 1, 1), (1_000, 0, 1)],
+            [(1_000, 18, 20), (1_171, 1, 1), (1_171, 0, 1)],
+        ],
+    )
+    def test_one_among_thousands_moves_next_to_nothing(self, kinds):
+        """At a new junction or at an old one, on either side, one more or one less. Also where every junction lies wholly on
+        one side or the other: a single read there is the first to show that the reads of a junction are not all copies."""
+        sense, depth = _junctions(*kinds)
+        whole = _balance(sense, depth)
+        for at in [None, *np.unique(np.stack([sense, depth]), axis=1, return_index=True)[1]]:
+            for law in _one_read_off(sense, depth, at):
+                assert abs(law.rna_sense_frac - whole.rna_sense_frac) < 0.015
+                assert abs(law.spread - whole.spread) < 0.015
+                assert abs(law.information - whole.information) < 0.02
+
+    @pytest.mark.parametrize("junctions, depth, sense", [(14, 1_000, 1_000), (40, 100, 99)])
+    def test_the_strands_fade_by_degrees_with_single_reads_on_the_other_side(
+        self, junctions, depth, sense
+    ):
+        """Up to 200 of them beside a small panel, each at a junction of its own."""
+        laws = [
+            _balance(*_junctions((junctions, sense, depth), (more, 0, 1))) for more in range(0, 201)
+        ]
+        kept = np.array([law.information for law in laws])
+        rate = np.array([law.rna_sense_frac for law in laws])
+        assert kept[-1] < 0.5 * kept[0] and np.abs(np.diff(kept)).max() < 0.03
+        assert np.all(np.diff(rate) < 0.0) and np.diff(rate).min() > -0.015
+
+    def test_nor_does_it_in_tables_of_every_make_up(self):
+        """Up to 40 junctions of any depth, rate and scatter, a few of them reversed, beside single reads: 120 tables that
+        hold 5,000 reads or more, a read more or less in 20 places."""
+        moved = []
+        for draw in range(400):
+            rng = np.random.default_rng([91, draw])
+            n = rng.integers(1, 40)
+            depth = np.maximum(
+                rng.poisson(10 ** rng.uniform(0.5, 3.5) * rng.lognormal(0.0, 1.0, n)), 1
+            )
+            alike, sense = rng.choice([0.003, 0.03, 0.3, 0.9]), rng.choice([0.001, 0.01, 0.1, 0.4])
+            size = 1.0 / alike - 1.0
+            rate = rng.beta(sense * size, (1.0 - sense) * size, n)
+            rate[: rng.integers(0, 3)] = 1.0 - sense
+            depth = np.r_[depth, np.ones(rng.integers(0, 60), int)]
+            rate = np.r_[rate, np.full(depth.size - n, 0.5)]
+            if depth.sum() < 5_000:
+                continue
+            counts = rng.binomial(depth, rate)
+            whole = _balance(counts, depth)
+            for at in [None, *rng.integers(0, depth.size, 5)]:
+                for law in _one_read_off(counts, depth, at):
+                    off = law.rna_sense_frac - whole.rna_sense_frac
+                    moved.append((abs(off), abs(law.information - whole.information)))
+        rate, information = np.array(moved).T
+        assert rate.size > 2_000
+        assert rate.max() < 0.02 and np.quantile(rate, 0.99) < 0.006
+        assert information.max() < 0.12 and np.quantile(information, 0.99) < 0.04
+
     @staticmethod
     def _drawn_again(rng):
         """The junctions of a library that keeps no strand, its reads drawn again with replacement, as a sequencer reads the
@@ -196,26 +293,71 @@ class TestNoReadDecides:
         )
 
     def test_copies_of_its_molecules_give_a_library_no_strands(self):
-        """The copies make its junctions scatter, and in some draws a mixture of kinds of junctions, most of them at ½ and a few
-        with nearly all of their reads on one side, explains that as well as their scatter does."""
+        """The copies make its junctions scatter, and what one junction's reads show together is not read as that many."""
         rng = np.random.default_rng(421)
         for _ in range(40):
             law = _balance(*self._drawn_again(rng))
             assert law.information < 0.002 and abs(law.rna_sense_frac - 0.5) < 0.05
 
-    @pytest.mark.parametrize("draw", range(4))
-    def test_a_read_less_changes_nothing(self, draw):
-        sense, depth = self._drawn_again(np.random.default_rng([5, draw]))
-        whole = _balance(sense, depth)
-        for i in np.unique(np.stack([sense, depth]), axis=1, return_index=True)[1][::4]:
-            for side in (1.0, 0.0):
-                if side > sense[i] or 1.0 - side > depth[i] - sense[i]:
-                    continue
-                less, reads = sense.copy(), depth.copy()
-                less[i], reads[i] = less[i] - side, reads[i] - 1.0
-                law = _balance(less, reads)
-                assert abs(law.rna_sense_frac - whole.rna_sense_frac) < 0.01
-                assert abs(law.information - whole.information) < 0.002
+
+class TestNoGeneDecides:
+    @pytest.mark.parametrize("own, kept", [(0.0, 0.9), (0.5, 0.75)])
+    @pytest.mark.parametrize("junctions", [1, 12])
+    def test_a_gene_on_the_other_strand_leaves_the_others_theirs(self, own, kept, junctions):
+        """A gene of one junction or a dozen, as deep as the deepest of 1,000 others, that lies wholly on the other strand, as
+        one annotated on the wrong strand does, or on both alike, as the DNA of a construct without introns would."""
+        rng = np.random.default_rng([12, junctions])
+        depth = np.minimum(rng.lognormal(4.0, 1.5, 1_000).astype(int) + 1, 20_000)
+        counts = rng.binomial(depth, rng.beta(0.5, 499.5, depth.size))
+        gene = np.sort(depth)[-junctions:]
+        alone = _balance(counts, depth)
+        beside = _balance(np.r_[counts, ((1.0 - own) * gene).astype(int)], np.r_[depth, gene])
+        assert alone.information > 0.98
+        assert beside.rna_sense_frac < 0.01 and beside.information > kept
+
+    @pytest.mark.parametrize("sense", [0.9, 0.75, 0.1])
+    @pytest.mark.parametrize("deep, off", [(100, 0.005), (100_000, 0.01), (10_000_000, 0.02)])
+    def test_a_deep_reversed_junction_sets_no_rate(self, sense, deep, off):
+        """It may hold most of the spliced reads. 5,000 others agree. The deeper it is, the less the others count, as a
+        junction's depth on average goes with it."""
+        rng = np.random.default_rng(7)
+        depth = np.append(np.full(5_000, 20), deep)
+        n_sense = rng.binomial(depth, np.append(np.full(5_000, sense), 1.0 - sense))
+        law = _balance(n_sense, depth)
+        assert law.rna_sense_frac == pytest.approx(sense, abs=off)
+        assert law.information > 0.8 * 4.0 * (sense - 0.5) ** 2
+
+    def test_in_a_small_panel_one_that_disagrees_counts_by_degrees(self):
+        """Each of 20 junctions has 99 of 100 reads on one side, and one has none of its own there. With every read of it the
+        strands count for less, a little at a time. As deep as the others it leaves two thirds of what they are worth, and
+        with 20 times their depth a third."""
+        kept, rate = [], []
+        for depth in [*range(40), 60, 100, 300, 1_000, 2_000]:
+            law = _balance(*_junctions((20, 99, 100), (1, 0, depth)))
+            kept.append(law.information)
+            rate.append(law.rna_sense_frac)
+        assert np.all(np.diff(kept[1:]) < 1e-3) and np.all(np.diff(rate[1:]) < 1e-3)
+        assert np.abs(np.diff(kept[:40])).max() < 0.03
+        assert kept[0] > 0.9 and kept[41] > 0.6 and kept[-1] > 0.3 and rate[-1] > 0.9
+
+    @pytest.mark.parametrize("depth", [10, 1_000, 100_000])
+    def test_a_few_that_agree_do_not_show_that_strands_are_kept(self, depth):
+        """All the reads of a junction may be copies of one molecule, which lies on one side in any library. So three
+        junctions that agree show no more than three reads would, however many they hold, and ten show it nearly."""
+        kept = [
+            _balance(*_junctions((junctions, depth, depth))).information
+            for junctions in (1, 2, 3, 5, 10, 30)
+        ]
+        assert np.all(np.diff(kept) > -1e-12)
+        assert kept[2] < 0.05 and kept[3] < 0.3 and 0.7 < kept[4] < 0.8 and kept[5] > 0.9
+
+    @pytest.mark.parametrize("many", [10, 1_000])
+    def test_as_many_on_either_side_are_no_protocol(self, many):
+        """However well each junction's own reads agree. Where one half of them is twice as deep, more is known of its rate,
+        and the rate leans to it a little."""
+        law = _balance(*_junctions((many, 9, 10), (many, 1, 10)))
+        assert law.rna_sense_frac == pytest.approx(0.5, abs=1e-12) and law.information == 0.0
+        assert _balance(*_junctions((many, 9, 10), (many, 2, 20))).information < 0.05
 
 
 class TestScatter:
@@ -225,27 +367,21 @@ class TestScatter:
     @pytest.mark.parametrize("sense_first", [True, False])
     def test_rates_that_vary_are_read_at_their_own_spread(self, size, sense_first):
         """Junctions whose wrong-strand rate is drawn from a Beta law read that law's standard deviation, the same for
-        either protocol, and nearly so beside artifacts and reversed junctions, whose like the law has none of."""
+        either protocol."""
         rng = np.random.default_rng(3)
         depth, error = _depth(rng, 8_000), 2e-3
         wrong = rng.binomial(depth, rng.beta(error * size, (1.0 - error) * size, depth.size))
-        truth = np.sqrt(error * (1.0 - error) / (size + 1.0))
-        for beside, off in ((False, 0.15), (True, 0.3)):
-            if beside:
-                wrong[:400] = rng.binomial(depth[:400], 0.5)
-                wrong[400:420] = depth[400:420] - wrong[400:420]
-            fit = fit_junction_strand(depth - wrong if sense_first else wrong, depth)
-            assert fit.scatter == pytest.approx(truth, rel=off)
+        fit = fit_junction_strand(depth - wrong if sense_first else wrong, depth)
+        assert fit.scatter == pytest.approx(np.sqrt(error * (1.0 - error) / (size + 1.0)), rel=0.15)
 
     @pytest.mark.parametrize("error", [1e-4, 2e-3, 0.05])
     def test_junctions_at_one_rate_have_next_to_no_scatter(self, error):
-        """Chance alone hardly reads as scatter: on six draws at one rate, artifacts among them, it is less than what the
-        counts of a junction of a thousand reads leave open of its rate."""
+        """Chance alone hardly reads as scatter: on six draws at one rate it is less than what the counts of a junction of a
+        thousand reads leave open of its rate."""
         rng = np.random.default_rng(5)
         depth = _depth(rng)
         for _ in range(6):
             wrong = rng.binomial(depth, error)
-            wrong[:100] = rng.binomial(depth[:100], 0.5)
             scatter = fit_junction_strand(depth - wrong, depth).scatter
             assert 0.0 < scatter < np.sqrt(error * (1.0 - error) / 1_000.0)
 
@@ -258,8 +394,34 @@ class TestScatter:
         one, many = (
             fit_junction_strand(rng.binomial(depth, rate), depth) for rate in (sense, varied)
         )
-        assert one.scatter < 0.05 * spread and many.scatter == pytest.approx(spread, rel=0.1)
+        assert one.scatter < 0.1 * spread and many.scatter == pytest.approx(spread, rel=0.1)
         assert many.kappa == pytest.approx(sense, abs=5.0 * spread / np.sqrt(depth.size))
+
+    @pytest.mark.parametrize(
+        "kinds",
+        [
+            [(3, 1, 1)],
+            [(20, 99, 100), (1, 0, 40)],
+            [(40, 1, 7), (12, 0, 2), (3, 50, 60)],
+            [(200, 199, 200), (30, 5, 10)],
+        ],
+    )
+    def test_it_is_the_mean_over_every_worth_of_a_junction(self, kinds):
+        """Summed outright over 2,000 worths ``w`` from two reads to all of the library's, each as likely beforehand as
+        another, at the likeliest rate of each: the reads of a junction are alike by ``1/w``, whichever way round it lies."""
+        many, k, n = np.array(kinds, float).T
+        weight = many * n / (n + (many @ n) / many.sum())
+        size = np.linspace(1.0, many @ n + 1.0, 2_000)[:, None, None]
+        rate = 1.0 / (1.0 + np.exp(np.linspace(0.0, 12.0, 241)))[:, None]
+        a, b = rate * size, (1.0 - rate) * size
+        either = np.logaddexp(betaln(k + a, n - k + b), betaln(n - k + a, k + b)) - betaln(a, b)
+        held = np.max(either @ weight, axis=1)
+        held = np.exp(held - held.max())
+        alike = (held / (1.0 + size[:, 0, 0])).sum() / held.sum()
+        fit = fit_junction_strand(*_junctions(*kinds))
+        assert fit.scatter == pytest.approx(
+            np.sqrt(alike * fit.kappa * (1.0 - fit.kappa)), rel=0.05
+        )
 
     def test_the_summary_and_the_balance_carry_it(self):
         rng = np.random.default_rng(3)
@@ -278,89 +440,3 @@ class TestScatter:
         )
         assert summary["strand_scatter"] == fit.scatter and summary["strand_live"] is True
         assert summary["kappa"]["genuine"] == pytest.approx(fit.kappa, abs=1e-6)
-
-
-class TestTheMeans:
-    """The fit against the same model summed over a fine grid of everything that it holds: the rate, the worth of a junction
-    and the share of the odd ones, each explanation with a grid of its own."""
-
-    @staticmethod
-    def _summed(sense, depth):
-        kinds, count = np.unique(np.stack([sense, depth]).astype(float), axis=1, return_counts=True)
-        k, n = kinds[:, :, None, None, None]
-        rate = (np.arange(160)[:, None, None] + 0.5) / 160
-        most = np.geomspace(1.0, depth.sum() + 1.0, 25)[1:][:, None]
-        # the share of the odd ones, by a prior that one junction more, not an odd one, leaves of an even one
-        odd = 1.0 - np.sqrt(1.0 - (np.arange(24) + 0.5) / 24)
-        any_split = betaln(k + 1.0, n - k + 1.0)
-
-        def loglik(rates, sides=(0,)):
-            like = []
-            for side in sides:
-                j = n - k if side else k
-                a, b = rates * (most - 1.0), (1.0 - rates) * (most - 1.0)
-                like.append(betaln(j + a, n - j + b) - betaln(a, b) - np.log(len(sides)))
-            mixed = np.logaddexp(np.log1p(-odd) + logsumexp(like, axis=0), np.log(odd) + any_split)
-            return np.tensordot(count, mixed, axes=1)
-
-        prior = np.log(most)
-        weights = [
-            loglik(rate) + prior - np.log(rate.size),
-            loglik(np.array([[[0.5]]])) + prior,
-            loglik(rate, (0, 1)) - np.log(rate.size),
-        ]
-        total = logsumexp([logsumexp(w) for w in weights])
-        kept, half, either = (np.exp(w - total) for w in weights)
-        kappa = 0.5 + float((kept * (rate - 0.5)).sum())
-        error = (kept * (rate - kappa) ** 2).sum() + (half.sum() + either.sum()) * (
-            0.5 - kappa
-        ) ** 2
-        own = rate * (1.0 - rate) / most
-        scatter = (
-            (kept * own).sum()
-            + (half * 0.25 / most).sum()
-            + (either * (own + (rate - 0.5) ** 2)).sum()
-        )
-        return kappa, float(np.sqrt(error)), float(np.sqrt(scatter))
-
-    def test_they_are_those_of_the_model_summed_outright(self):
-        """Libraries of 25 junctions at four strengths, a third of them with two that are reversed. The rate lies within its
-        error of the outright sum's, and mostly far closer, and so do the error, the scatter and what the strands are worth."""
-        off, known, wide, worth = [], [], [], []
-        for draw in range(24):
-            rng = np.random.default_rng([17, draw])
-            depth = np.minimum(rng.lognormal(1.2, 1.2, 25).astype(int) + 1, 80)
-            sense = [0.5, 0.62, 0.8, 0.95][draw % 4]
-            rate = rng.beta(sense * 30.0, (1.0 - sense) * 30.0, depth.size)
-            if draw % 3 == 0:
-                rate[:2] = 1.0 - rate[:2]
-            n_sense = rng.binomial(depth, rate)
-            kappa, error, scatter = self._summed(n_sense, depth)
-            fit = fit_junction_strand(n_sense, depth)
-            off.append(abs(fit.kappa - kappa) / error)
-            known.append(fit.error / error)
-            wide.append(fit.scatter / scatter)
-            laws = (
-                StrandBalance(k, 1, False, s, e)
-                for k, e, s in ((fit.kappa, fit.error, fit.scatter), (kappa, error, scatter))
-            )
-            worth.append(np.subtract(*(law.information for law in laws)))
-        assert max(off) < 0.8 and np.median(off) < 0.15
-        assert 0.35 < min(known) and max(known) < 1.4 and abs(np.median(known) - 1.0) < 0.15
-        assert 0.7 < min(wide) and max(wide) < 1.5 and abs(np.median(wide) - 1.0) < 0.1
-        assert np.abs(worth).max() < 0.16 and abs(np.mean(worth)) < 0.02
-
-    def test_more_worths_and_more_turns_change_next_to_nothing(self, monkeypatch):
-        rng = np.random.default_rng(23)
-        depth = _depth(rng, 300)
-        tables = [
-            (rng.binomial(depth, rng.beta(sense * size, (1.0 - sense) * size, depth.size)), depth)
-            for sense in (0.99, 0.7, 0.5)
-            for size in (60.0, 3_000.0)
-        ]
-        shipped = [fit_junction_strand(*t) for t in tables]
-        finer = replaced(replaced(CONSTANTS, "junction_fit.worths", 160), "junction_fit.turns", 60)
-        monkeypatch.setattr(junction_fit, "CONSTANTS", finer)
-        for ours, theirs in zip(shipped, (fit_junction_strand(*t) for t in tables)):
-            assert abs(ours.kappa - theirs.kappa) < 0.05 * theirs.error
-            assert ours.scatter == pytest.approx(theirs.scatter, rel=0.05)

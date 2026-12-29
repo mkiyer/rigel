@@ -14,6 +14,12 @@ import pysam
 import pytest
 
 
+def _one_sided(model) -> bool:
+    """Whether the spliced fragments lie on one side, as those of a library that keeps 95 % of its strands do where every
+    tag is read right. Two junctions hold them all, too few to show the protocol itself."""
+    return max(model.n_same, model.n_opposite) > 0.9 * model.n_observations
+
+
 # =====================================================================
 # Test: XS tag type variants via full pipeline
 # =====================================================================
@@ -100,8 +106,7 @@ class TestXSTagTypeVariants:
 
         sm = pr.strand_models.exonic_spliced
         assert sm.n_observations > 0, "Type 'A' XS tag should produce exonic_spliced observations"
-        # With SS=0.95, strand_specificity should be high
-        assert sm.strand_specificity > 0.8
+        assert _one_sided(sm)
 
     def test_xs_type_z_produces_strand_observations(self, tmp_path):
         """XS as type 'Z' → exonic_spliced strand observations populated
@@ -118,7 +123,7 @@ class TestXSTagTypeVariants:
 
         sm = pr.strand_models.exonic_spliced
         assert sm.n_observations > 0, "Type 'Z' XS tag should be handled by Z-type fallback"
-        assert sm.strand_specificity > 0.8
+        assert _one_sided(sm)
 
     def test_type_a_and_z_produce_same_strand_model(self, tmp_path):
         """Type 'A' and 'Z' should yield identical strand observations."""
@@ -237,7 +242,7 @@ class TestTsTagFlipping:
 
         sm = pr.strand_models.exonic_spliced
         assert sm.n_observations > 0
-        assert sm.strand_specificity > 0.8
+        assert _one_sided(sm)
 
     def test_ts_type_z_with_flipping(self, tmp_path):
         """ts as type 'Z' with reverse-read flipping → correct SS."""
@@ -253,7 +258,7 @@ class TestTsTagFlipping:
 
         sm = pr.strand_models.exonic_spliced
         assert sm.n_observations > 0, "ts type 'Z' should be handled by Z-type fallback"
-        assert sm.strand_specificity > 0.8
+        assert _one_sided(sm)
 
 
 # =====================================================================
@@ -665,7 +670,7 @@ class TestSJTagPriority:
 
         sm = pr.strand_models.exonic_spliced
         assert sm.n_observations > 0
-        assert sm.strand_specificity > 0.8
+        assert _one_sided(sm)
 
     def test_fallback_to_second_tag(self, tmp_path):
         """With sj_strand_tag='XS,ts' and XS removed, scanner
@@ -732,7 +737,7 @@ class TestSJTagPriority:
 
         sm = pr.strand_models.exonic_spliced
         assert sm.n_observations > 0, "Fallback to ts should produce exonic_spliced observations"
-        assert sm.strand_specificity > 0.8
+        assert _one_sided(sm)
 
 
 # =====================================================================
@@ -810,7 +815,7 @@ class TestTagReadPerRecord:
         n = _retag(result.bam_path, work / "agree.bam", xs="+", ts="+")
         counts, invalid, sm = self._scan(work / "agree.bam", result.index, "auto")
         assert counts == (n, 0, 0) and invalid == 0
-        assert sm.n_observations > 0 and sm.strand_specificity > 0.8
+        assert sm.n_observations > 0 and _one_sided(sm)
 
     def test_disagreeing_tags_are_ambiguous_counted_and_train_no_strand(self, plus_strand_library):
         work, result = plus_strand_library
@@ -825,13 +830,13 @@ class TestTagReadPerRecord:
         n = _retag(result.bam_path, work / "conflict_ordered.bam", xs="+", ts="-")
         counts, _, sm = self._scan(work / "conflict_ordered.bam", result.index, "XS,ts")
         assert counts == (n, 0, 0)
-        assert sm.strand_specificity > 0.8
+        assert _one_sided(sm)
 
     def test_an_unreadable_xs_does_not_mask_a_readable_ts(self, plus_strand_library):
         work, result = plus_strand_library
         n = _retag(result.bam_path, work / "invalid_xs.bam", xs=".", ts="+")
         counts, invalid, sm = self._scan(work / "invalid_xs.bam", result.index, "auto")
         assert counts == (n, 0, 0) and invalid == n
-        assert sm.n_observations > 0 and sm.strand_specificity > 0.8
+        assert sm.n_observations > 0 and _one_sided(sm)
         counts, invalid, _ = self._scan(work / "invalid_xs.bam", result.index, "XS")
         assert counts == (0, n, 0) and invalid == n

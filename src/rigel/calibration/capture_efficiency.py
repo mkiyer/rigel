@@ -50,11 +50,13 @@ estimated from the library, and nothing else is assumed about them.
    it. Beyond that, and across a splice, how often linked objects are captured alike is estimated for either kind of
    link: almost always where the probes tile a transcript, almost never across the splices of a gene with one probe.
 
-   The level at which a captured exon is read rests on its strands too, not on the count that the solve assigned. They
-   are weighed against the level expected from what surrounds the exon, and what surrounds it is first read by its own
-   strands, all of it weighed by how well they determine the gDNA there. So highly expressed exons, whose RNA masks
-   their gDNA, carry little information on one another, and weakly expressed places carry much: an exon in an amplified
-   segment is expected to hold much gDNA, and one whose own strands alone show an excess is not.
+   The level at which a captured exon is read rests on its strands too, as far as they distinguish gDNA from RNA. What
+   they leave rests on the count that the solve assigned, as far as that shows capture by itself: where only its
+   neighbours show the exon to be captured, its count does not tell how highly. Each reading is a power by its part.
+   The strands are weighed against the level expected from what surrounds the exon, and what surrounds it is first read
+   by its own strands, all of it weighed by how well they determine the gDNA there. So highly expressed exons, whose RNA
+   masks their gDNA, carry little information on one another, and weakly expressed places carry much: an exon in an
+   amplified segment is expected to hold much gDNA, and one whose own strands alone show an excess is not.
 6. **The readings are not judged here.** They describe gDNA, each efficiency and the saturated level as read. Whether
    they are capture at all, and how far RNA follows them, the exons and the library's own RNA show
    (``capture_eff_length.fit_capture_response``). Every enrichment is then raised to the chance that they are, for it is
@@ -242,8 +244,9 @@ def _fit_places(
     little. The size of the excess follows from the counts alone. So the fit evaluates levels a factor of two apart,
     from the most any object holds down to where all places but one would be captured, each at the odds of a captured
     place that give it nearly all of the excess where it is high, and climbs from every peak among them. The highest end
-    stands. It can still miss a higher one: on 4 of 423 saved libraries it ends more than one unit of log likelihood
-    short, 2.5 at the worst. At the start a bait is one base, where any base of the target catches a fragment whole.
+    stands. It can still miss a higher one: on 4 of 423 saved simulated libraries it ends more than one unit of log
+    likelihood short, 2.5 at the worst, and thousands of units on some samples of a real reference RNA with little gDNA.
+    At the start a bait is one base, where any base of the target catches a fragment whole.
     Where exons are longer than a fragment a longer bait at a higher level describes the same efficiencies; where they
     are shorter it does not, and the climbs find it.
 
@@ -620,8 +623,8 @@ def fit_capture_reading(
     # whether an object is captured is decided on the count assigned to it in full, and on the exons by their neighbours
     # too. A fragment that crosses several boundaries is counted once, as in the fit
     by_count = evidence.assigned_chance(fit.x)
-    alone = _median_efficiency(by_count, shape, scale, threads)[at]
-    level = _saturated_level(alone, (rna + certain)[at] * seen[at], gene)
+    efficiency = _median_efficiency(by_count, shape, scale, threads)
+    level = _saturated_level(efficiency[at], (rna + certain)[at] * seen[at], gene)
     skipped = np.asarray(start)[junctions[1]] - np.asarray(end)[junctions[0]]
     links = exon, lo, hi, (source, target), spliced, skipped, places.touching()
     # what lies around an object is then read by its strands as well, as far as they go, each count weighed by the error
@@ -637,23 +640,15 @@ def fit_capture_reading(
     own_way, own_shape, own_rate = evidence.posterior_by_strands(*given)
     del evidence, places  # they hold more room than all that follows needs
     chance = _joint_chance(w * log_odds, captured.share, *links, threads)
-    way = known / np.maximum(found, _TINY)
-
-    def read_by_strands(which: np.ndarray) -> np.ndarray:
-        """Every object's efficiency where those of ``which`` are read by their strands and the rest by their counts."""
-        ways, *gamma = (
-            np.where(which, own, x)
-            for own, x in zip((own_way, own_shape, own_rate), (way, shape, scale))
-        )
-        return _median_efficiency(np.where(exonic, ways * chance, by_count), *gamma, threads)
-
-    # an object that only its neighbours show to be captured is read by its strands, and so is one whose strands
-    # distinguish gDNA from RNA, as far as they do
-    only_beside = np.zeros(k.size, bool)
-    only_beside[at] = alone == 1.0
-    efficiency = read_by_strands(only_beside)
-    if kept > 0.0:
-        efficiency = read_by_strands(only_beside | by_strands) ** kept * efficiency ** (1.0 - kept)
+    # an exon's object is read by its strands as far as they distinguish gDNA from RNA. The rest is read by its count as
+    # far as that shows capture by itself, and by its strands as far as only its neighbours do
+    on_count = (by_count.sum(axis=0) * np.where(by_strands, 1.0 - kept, 1.0))[at]
+    own = (x[:, at] for x in (own_way * chance, own_shape, own_rate))
+    assigned = (x[:, at] for x in (known / np.maximum(found, _TINY) * chance, shape, scale))
+    efficiency[at] = (
+        _median_efficiency(*own, threads) ** (1.0 - on_count)
+        * _median_efficiency(*assigned, threads) ** on_count
+    )
     if not (efficiency > 1.0).any():
         return flat("no object is likelier captured than not", rate, spread, captured)
     level = level if level is not None and level > 1.0 else 1.0 + captured.level

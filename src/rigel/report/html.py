@@ -218,6 +218,15 @@ SECTIONS = """
 """
 
 
+#: How every report begins. One is recognized by it (:func:`~.build.build_report`).
+HEAD = (
+    "<!doctype html>\n"
+    '<html lang="en"><head>\n'
+    '<meta charset="utf-8">\n'
+    '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+)
+
+
 def render_html(model: dict, charts: dict, title: str) -> str:
     """Render the full self-contained HTML document string."""
     css = read_asset("report.css")
@@ -236,10 +245,7 @@ def render_html(model: dict, charts: dict, title: str) -> str:
     vega_tag = f"<script>{bundle}</script>" if bundle else ""
 
     return (
-        "<!doctype html>\n"
-        '<html lang="en"><head>\n'
-        '<meta charset="utf-8">\n'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        f"{HEAD}"
         f"<title>{escape(title)}</title>\n"
         f"<style>{css}</style>\n"
         "</head><body>\n"

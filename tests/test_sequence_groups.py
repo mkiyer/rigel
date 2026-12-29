@@ -248,7 +248,7 @@ def test_fail_before_scan_or_publication(reference, inputs, tmp_path, error, mon
         extra.extend(["--sequence-reference", path])
     before = path.read_bytes() if path.exists() else None
     monkeypatch.setattr("rigel.pipeline.run_pipeline", lambda *a, **kw: pytest.fail("scanned"))
-    with pytest.raises(SystemExit, match="--sequence-reference|reads or writes"):
+    with pytest.raises(SystemExit, match="--sequence-reference|would replace the input"):
         _quant(*inputs, "-o", out, *extra)
     assert not (out / "summary.json").exists()
     if before is not None:

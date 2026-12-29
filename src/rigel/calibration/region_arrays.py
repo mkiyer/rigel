@@ -28,7 +28,6 @@ __all__ = [
     "RegionArrays",
     "boundary_reaches",
     "boundary_region_indices",
-    "observable_length",
     "observable_pieces",
     "observable_stretches",
     "overlapping_region_runs",
@@ -331,14 +330,6 @@ def observable_pieces(region_arrays: RegionArrays) -> tuple[np.ndarray, np.ndarr
     exactly one of its pieces. Cut once, when the frame is built.
     """
     return region_arrays.piece_region, region_arrays.piece_len
-
-
-def observable_length(region_arrays: RegionArrays) -> np.ndarray:
-    """``float64[R]`` — each region's observable bases: its length less its masked bases."""
-    piece_region, piece_len = observable_pieces(region_arrays)
-    return np.bincount(
-        piece_region, weights=piece_len.astype(np.float64), minlength=region_arrays.n_regions
-    )
 
 
 def boundary_reaches(region_arrays: RegionArrays, lo: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

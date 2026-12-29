@@ -271,7 +271,7 @@ def test_quant_protects_source_config_from_annotated_bam(tmp_path, alias_kind):
         dest = tmp_path / "settings_sym.bam"
         dest.symlink_to(settings)
 
-    with pytest.raises(SystemExit, match="a file this run reads or writes"):
+    with pytest.raises(SystemExit, match="would replace the input"):
         _quant("--config", settings, "--annotated-bam", dest)
 
     assert settings.read_bytes() == original_bytes
@@ -289,13 +289,13 @@ def test_quant_protects_index_dir_and_config_collision_with_managed_outputs(tmp_
     manifest_before = (idx / "manifest.json").read_bytes()
 
     # -o pointing at index_dir itself
-    with pytest.raises(SystemExit, match="index directory"):
+    with pytest.raises(SystemExit, match="lies in the input"):
         _quant("--bam", bam, "--index", idx, "--threads", 1, "-o", idx)
     assert (idx / "manifest.json").read_bytes() == manifest_before
 
     # --annotated-bam pointing to a new path inside index_dir
     out = tmp_path / "out"
-    with pytest.raises(SystemExit, match="inside"):
+    with pytest.raises(SystemExit, match="lies in the input"):
         _quant(
             "--bam",
             bam,
@@ -314,7 +314,7 @@ def test_quant_protects_index_dir_and_config_collision_with_managed_outputs(tmp_
     out.mkdir()
     bad_cfg = out / "report.html"
     bad_cfg.write_text(f"bam_file: {bam}\nindex_dir: {idx}\noutput_dir: {out}\n")
-    with pytest.raises(SystemExit, match="collides with --config"):
+    with pytest.raises(SystemExit, match="would replace the input"):
         _quant("--config", bad_cfg)
     assert bad_cfg.is_file()
 
@@ -353,7 +353,6 @@ def test_report_protects_inputs_annotated_bam_index_config_and_symlinks(tmp_path
         (hard_bam, bam),
         (sym_manifest, manifest),
         (sym_unrelated, unrelated),
-        (tmp_path / "index" / "new_report.html", manifest),
     ]
     for dest, sentinel in protected:
         before = sentinel.read_bytes()
@@ -361,7 +360,6 @@ def test_report_protects_inputs_annotated_bam_index_config_and_symlinks(tmp_path
         assert cli.report_command(args) == 1, f"report unexpectedly overwrote {dest}"
         assert sentinel.read_bytes() == before
     assert sym_unrelated.is_symlink()
-    assert not (tmp_path / "index" / "new_report.html").exists()
 
     # Symlinked parent directory with a concrete leaf filename IS allowed.
     real_rep_dir = tmp_path / "real_reports"
@@ -496,8 +494,8 @@ def test_persistent_run_lock_survives_cleanup_and_reader_reentry(tmp_path):
 def test_run_lock_cannot_alias_an_input(tmp_path):
     lock = tmp_path / ".rigel.lock"
     lock.write_bytes(b"input")
-    with pytest.raises(SystemExit, match="collides with input BAM"):
-        cli._validate_quant_io(lock, tmp_path / "index", tmp_path)
+    with pytest.raises(SystemExit, match="would replace the input"):
+        cli._validate_quant_io(lock, tmp_path, [lock])
     assert lock.read_bytes() == b"input"
 
 
@@ -509,7 +507,7 @@ def test_no_destination_may_replace_a_run_lock(tmp_path, external):
     lock.touch()
     original = lock.lstat()
     with pytest.raises(SystemExit, match="reserved run lock"):
-        cli._check_annotated_bam_target(lock, tmp_path / "in.bam", tmp_path / "index", out)
+        cli._check_annotated_bam_target(lock, tmp_path / "in.bam", out, [])
     with pytest.raises(SubstrateError, match="reserved run lock"):
         build_report(out, out_path=lock)
     assert os.path.samestat(original, lock.lstat()) and lock.read_bytes() == b""

@@ -6,6 +6,7 @@ A transcript belongs to one gene (``g_id`` / ``g_index``) and holds its exons in
 import logging
 from dataclasses import dataclass, field
 from .config import CONSTANTS, GtfParseMode
+from .native import MIN_INTRON
 from .types import Interval, Strand
 from .gtf import GTFRecord, GTFWarnings
 
@@ -20,9 +21,10 @@ def _malformed_exon(warnings: GTFWarnings | None, message: str) -> None:
 
 
 def _disjoint_exons(t: "Transcript", warnings: GTFWarnings | None) -> list[Interval]:
-    """A transcript's exons in order, disjoint. Exons with no base between them (RefSeq writes them at genome indels)
-    are one block and merge; an exon that overlaps or repeats the one before it is malformed, so strict refuses it and
-    warn-and-skip drops it."""
+    """A transcript's exons in order, disjoint, with an intron between any two. Exons with none (annotations write a
+    frameshift, or an indel of the genome, as a gap of fewer than ``MIN_INTRON`` bases) are one exon, the gap's bases
+    with it; an exon that overlaps or repeats the one before it is malformed, so strict refuses it and warn-and-skip
+    drops it."""
     exons: list[Interval] = []
     for e in sorted(t.exons):
         if exons and e.start < exons[-1].end:
@@ -32,7 +34,7 @@ def _disjoint_exons(t: "Transcript", warnings: GTFWarnings | None) -> list[Inter
                 f"{exons[-1].start + 1}-{exons[-1].end}",
             )
             continue
-        if exons and e.start == exons[-1].end:
+        if exons and e.start - exons[-1].end < MIN_INTRON:
             exons[-1] = Interval(exons[-1].start, e.end)
             continue
         exons.append(e)

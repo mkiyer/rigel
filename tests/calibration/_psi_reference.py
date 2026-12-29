@@ -232,13 +232,15 @@ def psi_solve(
     cube_rows=None,
     n_tilt: int | None = None,
     tilt_cache=None,
+    spread: float = 0.0,
 ) -> Solved:
     """Each slot solved on its own, on ψ's reference and whatever is handed to it.
 
     ``gdna_prior`` is the landscape's curve ``(log_rho, logP)`` and ``gdna_support`` the per-slot ``(mass, eff)`` it is
     read on (`_arm`). ``row_logprior`` is the policy's delivered composition rows, ``(m, K)`` on the λ grid;
     ``cube_rows`` is the RNA level lanes' delivery (`CubeRows`). ``n_tilt`` defaults to ``TILT_NODES``. ``tilt_cache`` is
-    the ``TiltCache`` to read tilt integrals from and keep them in.
+    the ``TiltCache`` to read tilt integrals from and keep them in, and ``spread`` the standard deviation of a place's
+    split.
     """
     u_pos = np.ascontiguousarray(u_pos, np.float64)
     m = u_pos.shape[0]
@@ -257,6 +259,7 @@ def psi_solve(
         n_tilt=int(TILT_NODES if n_tilt is None else n_tilt),
         out=out,
         tilt_cache=tilt_cache,
+        spread=float(spread),
     )
     return Solved(*out.T)
 

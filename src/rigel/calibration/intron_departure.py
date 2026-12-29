@@ -21,6 +21,12 @@ Both terms are conditioned on ``C``, so the estimate reads the strand alone: an 
 puts it above the background, is no evidence here, and at κ = ½ every ``p(f) = ½``, ``a_i = b_i``, and the likelihood
 is flat.
 
+κ is read at the splice junctions, and the RNA of the introns need not lie at quite the same rate. In a library without
+strands the junctions may lean to one side by two or three in a hundred and the introns not at all. Each intron then
+shows a little too much gDNA, and thousands of them would add that up to a certainty. So the evidence of all of them
+counts by the part of its information that a fragment's strand keeps in the library: next to nothing there, and nearly
+in full where strands are kept.
+
 ``a_i`` is the background's reading of the intron as the abundance row makes it, so ε̂ is the weight of the row's flat
 part that the strands support: how often the background misreads an intron, for any reason.
 
@@ -86,11 +92,12 @@ def fit_departure_prior(
     lam,
     n_threads: int = 1,
     spread: float = 0.0,
+    information: float = 1.0,
 ):
     """ε̂ for a library's single-strand introns: their sense and antisense unspliced counts (antisense relative to each
     intron's annotated strand) and gDNA opportunity, the background law, the library's RNA sense fraction κ, the
-    prior's mode, the run setting, and the solve's λ lattice; ``spread`` is how far one place's rate may lie from κ.
-    Returns :class:`DepartureFit`."""
+    prior's mode, the run setting, and the solve's λ lattice; ``spread`` is how far one place's rate may lie from κ, and
+    ``information`` what the introns' evidence counts by. Returns :class:`DepartureFit`."""
     m0 = float(prior_mode)
     n0 = 1.0 / m0
     s = np.asarray(sense, np.float64).ravel()
@@ -120,12 +127,12 @@ def fit_departure_prior(
     score = mixture_score(d)
 
     def slope(eps):
-        return float(score(eps).sum()) + 1.0 / eps - (n0 - 1.0) / (1.0 - eps)
+        return information * float(score(eps).sum()) + 1.0 / eps - (n0 - 1.0) / (1.0 - eps)
 
     lo, hi = bisect_to_adjacent(lambda eps: slope(eps) > 0.0, 0.0, 1.0)
     # the mode stays inside (0, 1): the sweep needs a departure below 1, and a midpoint of adjacent floats can round to it
     eps = float(np.clip(0.5 * (lo + hi), np.nextafter(0.0, 1.0), np.nextafter(1.0, 0.0)))
     # The mode gains at least the likelihood the prior gives up by leaving m0, so the data's gain is not negative; a
     # rounding below 0 is 0.
-    evidence = float((_log_mix(d, eps) - _log_mix(d, m0)).sum())
+    evidence = information * float((_log_mix(d, eps) - _log_mix(d, m0)).sum())
     return DepartureFit(eps, n, max(evidence, 0.0))

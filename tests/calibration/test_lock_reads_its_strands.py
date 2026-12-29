@@ -242,10 +242,10 @@ def test_a_library_with_no_overhang_is_the_lock(monkeypatch, seed):
     ids=["unstranded", "too few reads", "too wide a scatter"],
 )
 def test_without_strands_a_lock_is_read_by_its_count(monkeypatch, strand):
-    """The overhang library where the strands say nothing: an unstranded one, one whose κ of 0.6 from four spliced reads is
-    known no better than it lies from ½, and one that keeps seven strands of ten at places that differ by two. An object
-    that holds no more than the background's mean is all gDNA, on whichever strand its fragments lie. The marked
-    boundaries and the regions beyond them hold more than the background explains, and count for its part alone."""
+    """The overhang library where the strands show next to nothing: an unstranded one, one whose κ of 0.6 from four spliced
+    reads is known no better than it lies from ½, and one that keeps seven strands of ten at places that differ by two. An
+    object that holds no more than the background's mean is all gDNA. The marked boundaries and the regions beyond them
+    hold more than the background explains, and count for its part alone."""
     parts = _library(11, overhang=True, strand=strand)
     belief, inputs = _solve(monkeypatch, parts, strand)
     s = _slots(parts)
@@ -260,12 +260,13 @@ def test_without_strands_a_lock_is_read_by_its_count(monkeypatch, strand):
     assert told[marked].sum() < 0.05 * s.count[marked].sum()
     assert (share[marked] * s.count[marked]).sum() < 1.5 * s.count[held].sum() / 19
     assert (share[held] @ s.count[held]) > 0.98 * s.count[held].sum()
-    # with every fragment on one strand the strands still move nothing
+    # with every fragment on one strand, as no gDNA lies, such strands still move little, and without any nothing
     one_sided = np.stack([s.count, np.zeros(s.count.size)], axis=1)
     lock = CAL._lock(
         parts.statics, replace(parts.geometry, unspliced_count=one_sided), inputs.strand
     )
-    assert np.all(lock.share == 1.0)
+    share = lock.share[s.locked & (s.count > 0)]
+    assert share.mean() > 0.9 and (strand is not DEAD or np.all(share == 1.0))
 
 
 def test_a_departed_lock_floors_nothing_and_still_counts_as_gdna_what_its_strands_share(

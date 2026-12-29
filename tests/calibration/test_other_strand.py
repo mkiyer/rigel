@@ -162,8 +162,9 @@ def test_a_set_with_little_evidence_stands_at_even_odds():
 
 
 def test_the_columns_are_those_of_an_objects_own_strand():
-    """An object of one strand has its RNA on one column but for the channel's error. Where both strands' RNA may lie, or
-    none, and in a library without strands, neither column is the other one: the lesser is handed over, with no error."""
+    """An object of one strand has its RNA on one column but for the channel's error, which is ½ in a library without
+    strands. Where both strands' RNA may lie, or none, neither column is the other one: the lesser is handed over, with no
+    error."""
     plus, minus = np.array([9.0, 9.0, 9.0, 2.0]), np.array([1.0, 1.0, 4.0, 6.0])
     pos, neg = np.array([True, False, True, False]), np.array([False, True, True, False])
     for kappa, other in ((0.99, [1.0, 9.0, 4.0, 2.0]), (0.01, [9.0, 1.0, 4.0, 2.0])):
@@ -171,6 +172,5 @@ def test_the_columns_are_those_of_an_objects_own_strand():
         np.testing.assert_array_equal(got[0], [10.0, 10.0, 13.0, 8.0])
         np.testing.assert_array_equal(got[1], other)
         np.testing.assert_allclose(got[2], [0.01, 0.01, -1.0, -1.0], rtol=1e-12)
-    _, other, error = strand_columns(plus, minus, pos, neg, 0.5)
-    np.testing.assert_array_equal(other, [1.0, 1.0, 4.0, 2.0])
-    np.testing.assert_array_equal(error, -1.0)
+    _, _, error = strand_columns(plus, minus, pos, neg, 0.5)
+    np.testing.assert_array_equal(error, [0.5, 0.5, -1.0, -1.0])

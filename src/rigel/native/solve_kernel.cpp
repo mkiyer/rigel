@@ -219,7 +219,7 @@ const char* const ASSERTION_NAMES[N_ASSERT] = {"lam_rows_finite", "cube_rows_fin
 struct Sweep {  // the whole chain and the call's settings, read-only
     ChainArrays obs;
     const int64_t *left, *right;  // global links
-    double kappa;  // ψ's strand model: ½ exactly where the library's strands are uninformative
+    double kappa;  // ψ's strand model
     const double* lam; int K;
     // the policy, the library's gDNA and RNA lane coordinates, and how far the strand split counts as evidence
     int policy; double rho_gdna, rho_rna, split_kept;
@@ -346,9 +346,8 @@ P::SlotInputs slot_inputs(const Sweep& W, const Block& b, const Arena& A, Intron
 }
 
 // Marks the requested slots, those the caller reads of the ones that admit a strand and hold a read, and those whose
-// strands are evidence of their composition: a slot that admits one of them, wherever the library's strand channel is
-// live and the slot holds a read. Where both strands admit RNA they place the tilt alone. Returns whether the block has
-// anything to solve.
+// strands are evidence of their composition: a slot that admits one of them and holds a read, unless κ is ½ exactly.
+// Where both strands admit RNA they place the tilt alone. Returns whether the block has anything to solve.
 bool mark_requested(const Sweep& W, const Block& b, Arena& A) {
     bool any = W.requested == nullptr;
     for (int i = 0; i < b.n; ++i) {
@@ -380,10 +379,11 @@ std::pair<bool, int> message_layer(const Sweep& W, const Block& b, Arena& A, Int
     Chain c = chain_of(b.obs, A.sums, n, A.left.data(), A.right.data(), as_bool(A.has_own), W.lam, K, W.kappa);
     c.abundance = &introns;
     c.spread = W.grid->law.spread;
+    c.kept = W.split_kept;
     OwnRows own = A.builders.build(c, W.rho_gdna, W.rho_rna, *A.own);
     // The level lanes as the pass reads them: the gDNA lane where the library has a gDNA coordinate, and each strand's
-    // RNA lane on the column its reads land on, with the other column as evidence where the protocol permits. And as the
-    // solve does, on the slot's whole count.
+    // RNA lane on the column its reads land on, with the other column beside it. And as the solve does, on the slot's
+    // whole count.
     LaneView lanes[3];
     SolveLane solve[3];
     for (int l = W.rho_gdna > 0.0 ? 0 : 1; l < 3; ++l) {
@@ -391,7 +391,7 @@ std::pair<bool, int> message_layer(const Sweep& W, const Block& b, Arena& A, Int
         const double* a = l == 0 ? b.obs.a_g : b.obs.a_r;
         const int read = l == 0 ? 0 : read_column(l - 1, W.kappa);
         lanes[l] = LaneView{true, as_bool(L.face), as_bool(L.empty), l == 0 ? A.sums.n_u.data() : A.sums.cnt_col[read].data(),
-                            a, l > 0 && W.split_kept > 0.0 ? A.sums.cnt_col[1 - read].data() : nullptr, W.split_kept};
+                            a, l > 0 ? A.sums.cnt_col[1 - read].data() : nullptr, W.split_kept};
         solve[l] = SolveLane{true, as_bool(L.empty), A.sums.n_u.data(), a, l == 0 ? W.rho_gdna : W.rho_rna};
     }
     const int64_t* from[2] = {A.left.data(), A.right.data()};
@@ -807,7 +807,7 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
     for (int t = 0; t < T; ++t) arenas[t].tid = t;
     // The cache outlives one call. Hold its lease through the GIL-free work.
     const auto lease = W.tilt ? W.tilt->acquire() : std::unique_lock<std::mutex>{};
-    if (W.tilt != nullptr) W.tilt->begin(lam.data(), K, kappa, n, T);
+    if (W.tilt != nullptr) W.tilt->begin(lam.data(), K, grid.law, n, T);
     // the longest blocks first, so that none is left running alone at the end
     std::vector<int64_t> order(static_cast<size_t>(B));
     std::iota(order.begin(), order.end(), int64_t{0});
@@ -846,8 +846,8 @@ NB_MODULE(_solve_impl, m) {
           "Solve every locus block of the chain — the introns' abundance rows, the own evidence, the message layer, the "
           "solve, the write-back, the assertions' counts — on a pool of threads, one block at a time; the belief and "
           "`has_composition` written in place on the owned slots, and `counted`, whether a slot's composition rests on a "
-          "count and not on strands alone; the counts and the capture returned. `kappa` is 1/2 where the library's strands "
-          "are uninformative, `spread` the standard deviation of one place's split about the one its composition leads to expect, "
+          "count and not on strands alone; the counts and the capture returned. `kappa` is the library's RNA sense "
+          "fraction, `spread` the standard deviation of one place's split about the one its composition leads to expect, "
           "and `split_kept` the part of its information that a fragment's strand keeps. `gdna` is None or (the density grid, one curve a class of slots, "
           "each slot's class). `splices` is None or, for each slot, the fragments that support RNA there and the spliced "
           "ones its unspliced ones predict if all of them are RNA, and `splice_weight`, in [0, 1], how far a missing one "
@@ -860,7 +860,8 @@ NB_MODULE(_solve_impl, m) {
     nb::class_<tilt_cache::TiltCache>(m, "TiltCache",
                                       "One calibration's tilt integrals, kept across its sweeps on one lattice: each "
                                       "slot's inputs and the λ rows it has integrated. Emptied by a sweep on another "
-                                      "lattice or κ; its memory returns to the system when it is dropped.")
+                                      "lattice, or under another strand law; its memory returns to the system when it "
+                                      "is dropped.")
         .def(nb::init<>())
         .def("clear", &tilt_cache::TiltCache::clear, "Empty the cache and return its memory.")
         .def_prop_ro("rows_reused", &tilt_cache::TiltCache::rows_reused, "The last sweep's rows read back.")

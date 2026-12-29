@@ -1,10 +1,10 @@
 """The index records the unobservable genome (`rigel.observable`): the runs of the reference no read pair is observed
 at, written as ``unobservable.feather`` and checked at load.
 
-Without an alignable store the mask is the FASTA's unknown runs (``N`` or ``n``); with one it is the store's zero set
-at its longest read-length bin — every base no covering pair was placed back at — so a short N gap the store's pairs
-span stays observable and the read length the store measured best is the one the mask reads. Every gate below holds the
-index against an enumeration of the same rule, one base at a time.
+Without an alignable store the mask is the FASTA's gaps, its runs of 100 or more unknown bases (``N`` or ``n``); with one
+it is the store's zero set at its longest read-length bin — every base no covering pair was placed back at — so a short
+N gap the store's pairs span stays observable and the read length the store measured best is the one the mask reads.
+Every gate below holds the index against an enumeration of the same rule, one base at a time.
 
 The store is `_index_builder.StandInStore`, the package's public surface over zero runs given per bin, so these gates
 hold the index's windowing, stitching and reference policy, not the store's measure.
@@ -20,11 +20,14 @@ import types
 import numpy as np
 import pandas as pd
 import pytest
-from _index_builder import MINI_GTF, StandInStore, stand_in_store
+from _bam_builder import R1_FWD, R2_REV, record, write_bam
+from _index_builder import MINI_GTF, StandInStore, build_index, stand_in_store
 
 import rigel.observable as OBS
+from rigel.config import CONSTANTS, BamScanConfig, EMConfig, PipelineConfig
 from rigel.index import MANIFEST_JSON, UNOBSERVABLE_FEATHER, IndexLoadError, TranscriptIndex
 from rigel.observable import unknown_bases
+from rigel.pipeline import run_pipeline
 
 
 def _runs_of(flags) -> list[tuple[int, int]]:
@@ -52,13 +55,13 @@ def _sequence(length: int, edits: dict[int, str]) -> str:
 
 #: A genome that exercises the unknown-base rule: a run at a reference's start, a single N, a lower-case run, a mixed
 #: case run, an IUPAC code that is not unknown, a run ending at the reference's end, a reference with none, and one
-#: that is unknown end to end.
+#: that begins with a gap and holds a run too short to be one.
 GENOME = {
     "chr1": _sequence(
         2000, {0: "NNN", 100: "N", 500: "nnnn", 700: "NnN", 800: "R", 1990: "N" * 10}
     ),
     "chr2": _sequence(1000, {}),
-    "chr3": "N" * 300,
+    "chr3": _sequence(500, {0: "N" * 300, 400: "NNN"}),
 }
 
 
@@ -104,30 +107,86 @@ def test_a_base_is_unknown_iff_it_is_an_upper_or_lower_n():
 # ── without a store ───────────────────────────────────────────────────────────────────────────────
 
 
-def test_without_a_store_the_index_records_the_fastas_unknown_runs(tmp_path):
-    fasta, gtf = _write_genome(tmp_path)
+_GAP = CONSTANTS.fragment_length.min_gap_bases
+
+
+def test_without_a_store_the_index_records_the_fastas_gaps(tmp_path):
+    """A run of unknown bases as long as a gap is masked, in either case of the letter and at an end of a reference too.
+    One a base shorter is not."""
+    edits = {0: "N" * _GAP, 300: "N", 500: "n" * (_GAP - 1), 700: "Nn" * _GAP, 1900: "n" * _GAP}
+    genome = {**GENOME, "chr1": _sequence(2000, edits)}
+    fasta, gtf = _write_genome(tmp_path, genome)
     out = tmp_path / "idx"
     TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
-    expected = _expected({ref: _runs_of(c in "Nn" for c in seq) for ref, seq in GENOME.items()})
+    runs = {ref: _runs_of(c in "Nn" for c in seq) for ref, seq in genome.items()}
+    assert [len(r) for r in runs.values()] == [5, 0, 2]
+    expected = _expected({ref: [(s, e) for s, e in r if e - s >= _GAP] for ref, r in runs.items()})
     assert expected == [
-        ("chr1", 0, 3),
-        ("chr1", 100, 101),
-        ("chr1", 500, 504),
-        ("chr1", 700, 703),
-        ("chr1", 1990, 2000),
+        ("chr1", 0, 100),
+        ("chr1", 700, 900),
+        ("chr1", 1900, 2000),
         ("chr3", 0, 300),
     ]
-    first = TranscriptIndex.load(out)
-    assert _rows(first) == expected
+    assert _rows(TranscriptIndex.load(out)) == expected
     # and again through a second load: the file is the record, not the build's memory
     assert _rows(TranscriptIndex.load(out)) == expected
 
     observable = _manifest(out)["observable"]
     masked = sum(e - s for _r, s, e in expected)
-    genome = sum(len(seq) for seq in GENOME.values())
+    bases = {ref: len(seq) for ref, seq in genome.items()}
     assert observable["read_length"] is None
     assert observable["unobservable_bases"] == masked
-    assert observable["observable_bases"] == genome - masked
+    assert observable["observable_bases"] == sum(bases.values()) - masked
+
+
+#: ``gF`` is spliced and 300 bases long, so its fragments of 281 to 290 have few places to start; ``gY`` has 700 bases.
+_SHORT_AND_LONG = "".join(
+    f'chr1\tt\texon\t{a + 1}\t{b}\t.\t+\t.\tgene_id "{g}"; transcript_id "{g}";\n'
+    for g, a, b in (("gF", 1000, 1200), ("gF", 1600, 1700), ("gY", 5000, 5700))
+)
+
+
+def _quantified(base, unknown):
+    """The transcripts' table of ten pairs of ``gF`` and a hundred of ``gY``, on a genome that holds N over *unknown*'s
+    runs. The reads of ``gF`` lie on [1000, 1109) and from 1190 on: what is between them is never read."""
+    index = build_index(base, _SHORT_AND_LONG, {"chr1": 20_000}, {"chr1": unknown})
+    reads = []
+    for name, pos, step, n, mate, cigar in (
+        ("f", 1000, 0, 10, 1190, "10M400N90M"),
+        ("y", 5000, 1, 100, 5190, "100M"),
+    ):
+        for i in range(n):
+            reads += [
+                record(f"{name}{i}", R1_FWD, pos + i, "100M", mate + step * i, nm=0),
+                record(f"{name}{i}", R2_REV, mate + step * i, cigar, pos + i, nm=0),
+            ]
+    config = PipelineConfig(
+        em=EMConfig(assignment_mode="fractional"), scan=BamScanConfig(total_threads=1)
+    )
+    run = run_pipeline(write_bam(base / "p.bam", reads, {"chr1": 20_000}), index, config=config)
+    return run.estimator.get_counts_df(index).set_index("transcript_id")
+
+
+@pytest.mark.parametrize(
+    "unknown",
+    [
+        [(1180, 1181)],  # between the mates of gF
+        [(1115, 1185)],  # nearly all that is between them
+        [(1050, 1051)],  # inside their first reads, which an aligner places all the same
+        [(5350, 5351)],  # inside gY
+        [(1300, 1399), (3000, 3099)],  # in the intron and between the genes, a base short of a gap
+    ],
+)
+def test_a_few_unknown_bases_move_no_length_count_or_tpm(tmp_path, unknown):
+    """The mask takes starts from a transcript's length, and the scan drops no fragment for an unknown base. So where
+    fragments lie over such bases, a length that leaves those starts out speaks of other fragments than the count: gF
+    would keep its ten fragments on a length that allows none of them, and gY would lose nine tenths of its TPM to it."""
+    (tmp_path / "known").mkdir()
+    (tmp_path / "unknown").mkdir()
+    want = _quantified(tmp_path / "known", [])
+    assert want.loc["gF", "count"] == pytest.approx(10.0)
+    assert want.loc["gF", "effective_length"] > 10.0
+    pd.testing.assert_frame_equal(_quantified(tmp_path / "unknown", unknown), want)
 
 
 # ── with a store ──────────────────────────────────────────────────────────────────────────────────
@@ -238,7 +297,7 @@ def test_with_a_store_the_mask_is_its_zero_set_at_its_longest_bin(tmp_path, stor
         {
             "chr1": _merged(STORE_ZERO["chr1"][100]),
             "chr2": STORE_ZERO["chr2"][100],
-            # not in the store: its N runs
+            # not in the store: its gaps, and no run too short to be one
             "chr3": [(0, 300)],
         }
     )
@@ -333,8 +392,8 @@ def test_the_load_refuses_a_mask_that_is_not_merged_runs_inside_the_references(
     fasta, gtf = _write_genome(tmp_path)
     out = tmp_path / "idx"
     TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
-    path = out / UNOBSERVABLE_FEATHER
-    corrupt(pd.read_feather(path)).reset_index(drop=True).to_feather(path)
+    every = OBS._frame({ref: OBS.unknown_runs(seq) for ref, seq in GENOME.items()})
+    corrupt(every).reset_index(drop=True).to_feather(out / UNOBSERVABLE_FEATHER)
     with pytest.raises(IndexLoadError, match=message):
         TranscriptIndex.load(out)
 
@@ -393,7 +452,7 @@ def test_a_run_reports_the_mask_without_a_store(tmp_path):
 
 def test_a_run_reports_the_mask_and_its_store(tmp_path, store_build):
     """With a store, the block names the store the mask was read from: its aligner, the bins and the bin read, the
-    fragment model it tiled, and the references it lacks, masked at their unknown bases."""
+    fragment model it tiled, and the references it lacks, masked at their gaps."""
     from rigel import quant_writer
 
     index = store_build(_store(), tmp_path / "idx")

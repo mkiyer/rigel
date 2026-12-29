@@ -1,11 +1,11 @@
 // tilt_cache.h — one calibration's tilt integrals, kept across its sweeps.
 //
-// A λ row's tilt integral at a slot (`psi_kernel::gk7_integrate`) reads the slot's counts, κ, the lattice and the
-// slot's delivered RNA level row, and nothing else: the fitted gDNA arm, the delivered composition
+// A λ row's tilt integral at a slot (`psi_kernel::gk7_integrate`) reads the slot's counts, the strand law, the lattice and
+// the slot's delivered RNA level row, and nothing else: the fitted gDNA arm, the delivered composition
 // row, an intron's abundance row and the no-RNA atom are added to the row after it. Calibration's refits on one
 // lattice deliver each slot the same row, so they integrate the same rows again. The cache keeps each slot's inputs
 // and the rows it has integrated; a later sweep reads a row back only where the slot's inputs equal the kept ones bit
-// for bit, and integrates and keeps it otherwise. A sweep on another lattice, or another κ, empties it.
+// for bit, and integrates and keeps it otherwise. A sweep on another lattice, or under another strand law, empties it.
 //
 // Its storage is mapped in chunks per worker thread and unmapped whole when the cache is emptied or dropped, so the
 // memory returns to the system (a worker's heap keeps what it frees).
@@ -17,7 +17,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 #include <mutex>
 #include <new>
 #include <stdexcept>
@@ -119,16 +118,16 @@ class TiltCache {
         return lock;
     }
 
-    // Ready the cache for a sweep of n slots on `lam` (K points) and κ on T workers: a different lattice, κ or slot
-    // count empties it first.
-    void begin(const double* lam, int K, double kappa, int64_t n, int T) {
-        const bool same_grid = K == K_ && std::memcmp(&kappa, &kappa_, sizeof kappa) == 0 &&
+    // Ready the cache for a sweep of n slots on `lam` (K points) and the strand law on T workers: a different lattice, law
+    // or slot count empties it first.
+    void begin(const double* lam, int K, const P::StrandLaw& law, int64_t n, int T) {
+        const bool same_grid = K == K_ && law.kappa == law_.kappa && law.spread == law_.spread &&
                                static_cast<int64_t>(by_slot_.size()) == n && same_bits(lam, lam_.data(), K);
         if (!same_grid) {
             reset();
             lam_.assign(lam, lam + K);
             K_ = K;
-            kappa_ = kappa;
+            law_ = law;
             by_slot_.assign(static_cast<size_t>(n), nullptr);
         }
         lam_ptr_ = lam;
@@ -214,7 +213,6 @@ class TiltCache {
         lam_.clear();
         lam_ptr_ = nullptr;
         K_ = 0;
-        kappa_ = std::numeric_limits<double>::quiet_NaN();
     }
 
     static int64_t sum(const std::vector<int64_t>& v) {
@@ -225,7 +223,7 @@ class TiltCache {
     std::vector<double> lam_;
     const double* lam_ptr_ = nullptr;
     int K_ = 0;
-    double kappa_ = std::numeric_limits<double>::quiet_NaN();
+    P::StrandLaw law_;
     std::vector<Entry*> by_slot_;
     std::vector<ChunkArena> arenas_;
     std::vector<int64_t> reused_, computed_;  // per worker, this sweep's rows read back and integrated

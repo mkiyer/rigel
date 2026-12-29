@@ -91,18 +91,15 @@ def make_fragment(exons=(), introns=()):
 # ---------------------------------------------------------------------------
 
 
-def resolve_fragment(frag, index, *, nm: int = 0):
+def resolve_fragment(frag, index):
     """Resolve a fragment to its compatible transcript set with the C++ resolver.
 
     Calls ``rigel._resolve_impl.testing.resolve_fragment`` on ``index.resolver``, which resolves it as the scan
-    resolves a hit with ``nm`` mismatches, and returns what it returns, a ``ResolvedFragment`` or ``None``; a fragment
-    with no exon blocks is ``None`` without the call.
+    resolves a hit, and returns what it returns, a ``ResolvedFragment`` or ``None``; a fragment with no exon blocks is
+    ``None`` without the call.
     """
     if not frag.exons:
         return None
     return resolve_testing.resolve_fragment(
-        index.resolver,
-        frag,
-        max_fragment_length=BamScanConfig().max_frag_length,
-        nm=nm,
+        index.resolver, frag, max_fragment_length=BamScanConfig().max_frag_length
     )

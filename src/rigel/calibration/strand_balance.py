@@ -9,7 +9,8 @@ place's split may differ by, for either reason, is the :attr:`~StrandBalance.spr
 
 The locks, the introns' departure, the messages, the solve and the capture reader take κ and that spread. So the evidence of
 an object's strands for gDNA grows with its count only as far as the spread allows, and it fades as κ nears ½ or the spread
-grows, with no step. Where one number must stand for how much the strands are worth, it is their :attr:`~StrandBalance.information`.
+grows, with no step. Where one number must stand for how much the strands are worth, it is their
+:attr:`~StrandBalance.information`.
 """
 
 from __future__ import annotations
@@ -47,18 +48,8 @@ class StrandBalance:
     def information(self) -> float:
         """The part of its information that a fragment's strand keeps (:func:`~rigel.strand_model.strand_information`), at
         a place whose own rate lies one :attr:`spread` nearer to ½ than the library's. 0 where ½ itself lies no further
-        away than that."""
+        away than that: the strands of such a library tell next to nothing."""
         return strand_information(0.5 + max(abs(self.rna_sense_frac - 0.5) - self.spread, 0.0))
-
-    @property
-    def live(self) -> bool:
-        """Whether the strands are informative: a place's rate lies further from ½ than it may differ by."""
-        return self.information > 0.0
-
-    @property
-    def channel_kappa(self) -> float:
-        """κ as the solve reads the strands, and ½ where they are uninformative."""
-        return self.rna_sense_frac if self.live else 0.5
 
 
 def fit_strand_balance(strand_model: StrandModels) -> StrandBalance:

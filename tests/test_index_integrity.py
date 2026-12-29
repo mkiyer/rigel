@@ -617,7 +617,7 @@ def test_build_refuses_a_gtf_without_transcripts_before_writing(tmp_path: Path):
     assert not idx_dir.exists()
 
 
-def test_a_reference_longer_than_an_int32_coordinate_is_refused_by_name(tmp_path):
+def test_a_reference_longer_than_an_int32_coordinate_is_refused_by_name(tmp_path, monkeypatch):
     """A coordinate is an int32 from the index to the scan, as it is in BAM, so a reference longer than 2^31 - 1 bp
     cannot be addressed. pysam reports a length as a C int, clipped at that largest value, so the build reads the
     FASTA's own index: the reference is refused by name at its true length, never recorded 2,147,483,647 bp long."""
@@ -628,6 +628,7 @@ def test_a_reference_longer_than_an_int32_coordinate_is_refused_by_name(tmp_path
     (tmp_path / "genome.fa.fai").write_text(
         f"chr1\t1000\t6\t1000\t1001\nchrHuge\t{too_long}\t1016\t4\t5\n"
     )
+    monkeypatch.setattr("rigel.rrna._check_index", lambda *genome: None)
     gtf = tmp_path / "annotation.gtf"
     gtf.write_text('chr1\ttest\texon\t100\t300\t.\t+\t.\tgene_id "g1"; transcript_id "t1";\n')
     idx_dir = tmp_path / "idx"
@@ -1110,6 +1111,24 @@ def test_duplicate_exon_structure_raises(tmp_path: Path):
     )
     with pytest.raises(ValueError, match=r"identical exon coordinates"):
         read_transcripts(gtf)
+
+
+def test_transcripts_that_differ_by_a_frameshift_alone_are_duplicates(tmp_path: Path):
+    """T1 writes a frameshift as a one-base hole in its first exon, T2 none. The hole is no intron, so the two are one
+    structure: the guard refuses them, and the collapse keeps one, whole."""
+    gtf = tmp_path / "frame.gtf"
+    lines = [
+        _gtf_line("exon", 100, 150, "+", "G1", "T1"),
+        _gtf_line("exon", 152, 200, "+", "G1", "T1"),
+    ]
+    lines += [_gtf_line("exon", 100, 200, "+", "G1", "T2")]
+    lines += [_gtf_line("exon", 400, 500, "+", "G1", t) for t in ("T1", "T2")]
+    _write_gtf(gtf, lines)
+    with pytest.raises(ValueError, match=r"identical exon coordinates"):
+        read_transcripts(gtf)
+    (kept,) = read_transcripts(gtf, collapse_duplicate_transcripts=True)
+    assert kept.t_id == "T1" and kept.length == 202
+    assert [(e.start, e.end) for e in kept.exons] == [(99, 200), (399, 500)]
 
 
 def test_same_intron_chain_different_utrs_allowed(tmp_path: Path):

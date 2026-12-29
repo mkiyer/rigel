@@ -533,11 +533,11 @@ def test_the_strand_block_carries_the_junction_diagnostics_and_one_overdispersio
     strand = summary["strand_model"]
     assert set(strand["kappa"]) == {"pooled", "genuine"}
     assert strand["strand_live"] is True  # the scenario is stranded at 0.9
-    # how far one place's strands may lie off, for what a few hundred spliced reads leave open of κ
+    # how far one place's strands may lie off, for what three junctions leave open of κ, however deep they are
     balance = fit_strand_balance(pr.strand_models)
     assert strand["strand_overdispersion"] == {"value": balance.spread, "model": "beta-binomial"}
     assert strand["strand_scatter"] == balance.scatter
-    assert 0.0 < balance.scatter < balance.spread < 0.05
+    assert 0.0 < balance.scatter < balance.spread < 0.25
     # calibration's density at full precision: rounded to 8 places, a human-genome density below ~15 fragments reads 0
     assert (
         summary["calibration"]["gdna_density_global"]
@@ -550,7 +550,7 @@ def test_the_strand_block_carries_the_junction_diagnostics_and_one_overdispersio
 
 
 def test_a_dead_strand_channel_publishes_the_kappa_that_calibration_reads():
-    """The rate over every explanation of the junctions, which these reads leave nearer ½ than their own fraction."""
+    """The rate read off the junctions, which these reads leave nearer ½ than their own fraction."""
     from rigel.strand_model import SJStrandTable, StrandModel, StrandModels
 
     rng = np.random.default_rng(5)

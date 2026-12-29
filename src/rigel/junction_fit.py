@@ -1,18 +1,12 @@
 """rigel.junction_fit — the library's strand rate κ, and how far one place's lies from it, read off its splice junctions.
 
-An annotated junction is RNA, and in a library that keeps its strands RNA lies on one side at one rate, κ. Two things keep
-the junctions from showing it plainly:
+An annotated junction is RNA, and in a library that keeps its strands RNA lies on one side at one rate, κ. The reads of one
+junction are not independent observations of it, for the junction's own rate lies a little off the library's. So κ is a
+weighted mean over the junctions, none of which counts for more than one, however deep.
 
-- The reads of one junction are alike. Its own rate lies a little off the library's, and some of its reads are copies of one
-  molecule. So however many it holds, for the library they are worth no more than so many independent ones.
-- A few junctions are like none of the others: an aligner spliced reads of gDNA there, or the annotation has the wrong
-  strand. Their rate may be anything.
-
-How many reads a junction can be worth is not known beforehand, and nor is whether the library keeps strands at all. So the
-fit takes every worth, and with each the three ways in which the junctions may lie: on one side, at one half, or each on
-either side as chance has it. Each of these counts by how likely the reads are under it, and κ, its error and the scatter are
-the means over all (:func:`fit_junction_strand`). None is chosen, so there is no limit at which a library is read in another
-way, and no junction decides for it.
+The junctions of a whole gene may lie the other way round, where the annotation has the wrong strand. That tells nothing of
+the other genes. As far as the junctions keep to one side, those on the other are taken for turned round. And how far one
+place's rate lies from κ is read off every junction whichever way round it lies.
 
 Read by :attr:`rigel.strand_model.StrandModel.junction_fit` and by ``summary.json``'s strand block. Gate:
 ``tests/test_junction_fit.py`` and ``tests/test_strand_model.py``.
@@ -21,9 +15,7 @@ Read by :attr:`rigel.strand_model.StrandModel.junction_fit` and by ``summary.jso
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.special import betaln, expit, softmax
-
-from .config import CONSTANTS
+from scipy.special import betaln, expit
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,86 +28,93 @@ class JunctionStrandFit:
     scatter: float = 0.0
 
 
+def _chance_kept(n_sense: float, n_total: float) -> float:
+    """The chance that a library keeps its strands, ``n_sense`` of whose ``n_total`` independent fragments are sense. As likely
+    beforehand it keeps none, and the sense fraction is ½; or it keeps them, and the fraction may be anything from 0 to 1. For
+    a large ``n_total`` the log odds are about ``½·[z² − ln(2N/π)]``, ``z`` how far the split lies from ½ in standard errors.
+    So a sampling fluctuation of an unstranded library is not read as a protocol."""
+    odds = n_total * np.log(2.0) + betaln(n_sense + 1.0, n_total - n_sense + 1.0)
+    return float(expit(odds))
+
+
+def _over_both(rate: float, variance: float, kept: float, alike=0.0) -> JunctionStrandFit:
+    """The fit over both answers: the ``rate`` with its ``variance`` where strands are ``kept``, and ½ where they are not. The
+    reads of one junction are ``alike``, the intra-class correlation."""
+    off = abs(rate - 0.5)
+    # taken from the larger side, so that κ and 1 − κ add up to 1 to the last bit and either protocol is read alike
+    kappa = float(0.5 + kept * off)
+    error = np.sqrt(kept * (variance + (1.0 - kept) * off * off))
+    scatter = np.sqrt(alike * kappa * (1.0 - kappa))
+    return JunctionStrandFit(1.0 - kappa if rate < 0.5 else kappa, float(error), float(scatter))
+
+
 def one_rate(n_sense: float, n_total: float) -> JunctionStrandFit:
-    """The fit of ``n_sense`` sense fragments of ``n_total`` independent ones, whatever their junctions: the mean and the
-    standard deviation of the sense fraction's posterior over two answers, as likely as each other beforehand. The library
-    keeps no strand, and the fraction is ½; or it keeps them, and the fraction may be anything from 0 to 1. For a large
-    ``n_total`` the log odds of the second are about ``½·[z² − ln(2N/π)]``, ``z`` how far the split lies from ½ in standard
-    errors. So a sampling fluctuation of an unstranded library is not read as a protocol."""
+    """The fit of ``n_sense`` sense fragments of ``n_total`` independent ones, whatever their junctions."""
     rate = (n_sense + 1.0) / (n_total + 2.0)
-    kept = float(expit(n_total * np.log(2.0) + betaln(n_sense + 1.0, n_total - n_sense + 1.0)))
-    off, known = rate - 0.5, rate * (1.0 - rate) / (n_total + 3.0)
-    error = np.sqrt(kept * (known + (1.0 - kept) * off * off))
-    return JunctionStrandFit(0.5 + kept * off, float(error))
+    variance = rate * (1.0 - rate) / (n_total + 3.0)
+    return _over_both(rate, variance, _chance_kept(n_sense, n_total))
 
 
 def fit_junction_strand(n_sense, n_total) -> JunctionStrandFit:
     """κ, its error and the junctions' scatter, from each junction's sense reads and reads.
 
-    Suppose that a junction is worth ``w`` reads at most. Its own rate is then Beta about the library's with the intra-class
-    correlation ``1/w``: its reads are beta-binomial, and ``n`` of them tell as much of the library's rate as
-    ``n / (1 + (n − 1)/w)`` independent ones. Every ``w`` from one read to all of the library's is as likely beforehand as
-    another, and at each the junctions may lie in three ways. The library keeps its strands, and they lie on one side, at a
-    rate that the reads set. As likely beforehand it keeps none, and they lie at ½. Or it keeps none and each junction lies on
-    either side by chance, however well its own reads agree. A junction is then one read to the library, so this is as likely
-    beforehand as a worth of one.
+    **The mean.** A junction counts by ``v = n/(n + d)``, ``d`` a junction's depth on average, and one read more lies on
+    either side, each at a junction of its own. The mean's variance is how far the junctions lie apart, and no less than that
+    of so many independent reads. Whether strands are kept (:func:`_chance_kept`) is asked of the junctions as if each were one
+    read, ``(Σ v)²/Σ v²`` of them. For all the reads of one may be a single observation, which lies on one side in any
+    library, and a few junctions could not show it.
 
-    In each of the three a share of the junctions is odd, and the reads of an odd one lie in any split alike. The rate and that
-    share are climbed together. The rate is the mean over the reads, by what they are worth and by each junction's chance of
-    not being odd. The share takes a Newton step a turn on its likelihood, with one junction more that is not odd. So where the
-    reads leave it open, as a table of single reads does, it is the least that they allow. The rate of a library that keeps its
-    strands is climbed from the mean over the junctions and from the mean over the reads: many shallow odd junctions mislead
-    the first, a deep one the second.
+    **How alike the reads of a junction are.** Its sense reads are beta-binomial about one rate and alike by ``1/w``, as if it
+    held ``w`` independent ones at most. It lies as it does or the other way round, one as likely as the other, so that the
+    junctions of a gene on the wrong strand do not look like scatter. Every ``w`` from two reads, the fewest that can differ,
+    to all of the library's is as likely beforehand as another, and counts by the likelihood of the splits, each to the power
+    ``v``. The rate at each ``w`` is the mean over the reads, by what they are worth there, each junction laid the way round
+    that the first mean favours.
 
-    Every climb then counts by its likelihood, and one with a rate of its own by how closely the reads fix that besides."""
+    **κ.** The junctions on the other side are turned round, and κ is that second rate; or they are the library's own, and it
+    is the first mean. The two are weighed by ``4·(mean − ½)²``, what the sides keep of their information."""
+    from .calibration.numeric import integrate_likelihood, likelihood_range
+
     sense, depth = np.asarray(n_sense, np.float64), np.asarray(n_total, np.float64)
     if not np.any(depth > 0.0):
         return one_rate(0.0, 0.0)
     table = np.stack([sense, depth])[:, depth > 0.0]
     (k, n), count = np.unique(table, axis=1, return_counts=True)
-    junctions, reads, constants = count.sum(), count @ n, CONSTANTS.junction_fit
-    starts = [
-        count @ ((k + 1.0) / (n + 2.0)) / junctions,
-        (count @ k + 1.0) / (reads + 2.0),
-        0.5,
-        count @ ((np.maximum(k, n - k) + 1.0) / (n + 2.0)) / junctions,
-    ]
-    rate, keeps, own, other = np.repeat(
-        [starts, [1, 1, 0, 0], [1, 1, 0, 1], [0, 0, 0, 0.5]], constants.worths, axis=1
-    )
-    most = np.tile(np.geomspace(1.0, reads + 1.0, constants.worths + 1)[1:], len(starts))
-    worth = count * n / (1.0 + (n - 1.0) / most[:, None])
-    odd = np.full(rate.shape, 0.5 / (junctions + 1.0))
-    any_split = betaln(k + 1.0, n - k + 1.0)
+    junctions, reads, share = count.sum(), count @ n, k / n
 
-    def likelier():
-        """How much likelier each junction's reads are at the row's rate than at an odd junction, on this side and the other."""
-        a, b = (rate * (most - 1.0))[:, None], ((1.0 - rate) * (most - 1.0))[:, None]
-        none = betaln(a, b) + any_split
-        here, there = betaln(k + a, n - k + b) - none, betaln(n - k + a, k + b) - none
-        return (1.0 - other)[:, None] * np.exp(here), other[:, None] * np.exp(there)
+    weight, single = n / (n + reads / junctions), junctions / (junctions + reads)
+    total, side = count @ weight, (count * weight) @ share
+    whole = total + 2.0 * single
+    mean = (side + single) / whole
+    apart = count @ (weight * (share - mean)) ** 2 + single**2 * (mean**2 + (1.0 - mean) ** 2)
+    apart = max(apart / whole**2, mean * (1.0 - mean) / (reads + 3.0))
+    alone = total**2 / (count @ weight**2)
+    kept = _chance_kept(side / total * alone, alone)
 
-    for _ in range(constants.turns):
-        here, there = likelier()
-        like = odd[:, None] + (1.0 - odd[:, None]) * (here + there)
-        seen = worth * (1.0 - odd[:, None]) / like
-        told = (seen * (here + there)).sum(axis=1)
-        sense = (seen * here) @ (k / n) + (seen * there) @ (1.0 - k / n)
-        rate = np.where(own, (sense + 1.0) / (told + 2.0), 0.5)
-        slope = (1.0 - here - there) / like
-        up, bend = slope @ count - 1.0 / (1.0 - odd), slope**2 @ count + 1.0 / (1.0 - odd) ** 2
-        odd = np.clip(odd + up / bend, 0.5 * odd, 0.5 * (1.0 + odd))
+    span = np.log(reads + 1.0)
 
-    here, there = likelier()
-    variance = rate * (1.0 - rate) / (told + 3.0)
-    weight = (
-        np.log(odd[:, None] + (1.0 - odd[:, None]) * (here + there)) @ count
-        + np.where(other, 0.0, np.log(most))
-        + np.where(own, 0.5 * np.log(2.0 * np.pi * variance), 0.0)
-        - np.where(keeps, np.log(2.0), 0.0)
-    )
-    chance, side = softmax(weight), np.where(keeps, rate, 0.5)
-    kappa = chance @ side
-    error = chance @ (keeps * variance + (side - kappa) ** 2)
-    scatter = chance @ (rate * (1.0 - rate) / most + (rate - side) ** 2)
-    return JunctionStrandFit(float(kappa), float(np.sqrt(error)), float(np.sqrt(scatter)))
+    def laid(rate, size):
+        """The log likelihood of each junction's split, as it lies and the other way round."""
+        a, b = rate * size, (1.0 - rate) * size
+        return betaln(k + a, n - k + b) - betaln(a, b), betaln(n - k + a, k + b) - betaln(a, b)
+
+    def law(at):
+        """At ``w = 1 + (reads + 1)^at``, for all of ``at`` at once: the log likelihood, the rate, its variance and ``1/w``."""
+        size = np.exp(at * span)[:, None]
+        here, there = laid(mean, size)
+        right, told = expit(here - there), count * n / (1.0 + (n - 1.0) / (size + 1.0))
+        known, laid_so = told.sum(axis=1), right * share + (1.0 - right) * (1.0 - share)
+        rate = ((told * laid_so).sum(axis=1) + 2.0 * mean) / (known + 2.0)
+        logs = np.logaddexp(*laid(rate[:, None], size)) @ (count * weight) + at * span
+        return logs, rate, rate * (1.0 - rate) / (known + 3.0), 1.0 / (1.0 + size[:, 0])
+
+    def log_likelihood(at):
+        return law(at)[0]
+
+    _, at, held = integrate_likelihood(log_likelihood, *likelihood_range(log_likelihood))
+    _, rate, variance, alike = law(at)
+    turned = 4.0 * (mean - 0.5) ** 2
+    both = turned * (held @ rate) + (1.0 - turned) * mean
+    variance = turned * (held @ (variance + (rate - both) ** 2))
+    variance += (1.0 - turned) * (apart + (mean - both) ** 2)
+    return _over_both(both, variance, kept, held @ alike)

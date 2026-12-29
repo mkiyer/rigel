@@ -239,14 +239,15 @@ FragmentResolver::TranscriptIntrons FragmentResolver::introns_of(int32_t t) cons
 
 // A block entering the intron from exon 1 reads the intron's start (the right side) as the next exon's start, one
 // entering from exon 2 its end (the left) as the previous exon's end; a block spanning the intron, or inside it,
-// enters it from no exon of t. Entering, it reaches at most the intron's length in.
-FragmentResolver::IntronEntry FragmentResolver::intron_entry(const IntronBlock& intron, int32_t bs, int32_t be) const {
+// enters it from neither. Entering, it reaches at most the intron's length in.
+FragmentResolver::IntronEntry FragmentResolver::intron_entry(const IntronBlock& intron, int32_t bs, int32_t be,
+                                                             int32_t exon_1, int32_t exon_2) const {
     const int32_t s = intron.start, e = intron.end;
     const bool from_exon_1 = bs < s && be > s && be <= e;
     const bool from_exon_2 = bs >= s && bs < e && be > e;
     if (!from_exon_1 && !from_exon_2) return {};
     IntronEntry x;
-    x.depth = x.across = from_exon_1 ? be - s : e - bs;
+    x.exonic = from_exon_1 ? std::min(be - s, exon_2) : std::min(e - bs, exon_1);
     if (const SJEntry* j = junction(intron.ref_id, s, e, intron.strand)) {
         x.run = from_exon_1 ? j->run_right : j->run_left;
         x.agreement = from_exon_1 ? j->agreement_right : j->agreement_left;
@@ -254,24 +255,10 @@ FragmentResolver::IntronEntry FragmentResolver::intron_entry(const IntronBlock& 
     return x;
 }
 
-FragmentResolver::IntronEntry FragmentResolver::intron_entry(int32_t t, int32_t ref_id, const TranscriptIntrons& in,
-                                                             int32_t i, int32_t bs, int32_t be) const {
-    IntronEntry x = intron_entry({ref_id, in.starts[i], in.ends[i], transcript_strand(t)}, bs, be);
-    x.across = bs < in.starts[i] ? in.exon_after(i) : in.exon_before(i);
-    return x;
-}
-
-int32_t FragmentResolver::intronic_bases(const IntronBlock& intron, int32_t start, int32_t end) const {
-    const IntronEntry x = intron_entry(intron, start, end);
-    return std::max(0, std::min(end, intron.end) - std::max(start, intron.start)) - x.exonic() + x.mismatches();
-}
-
-int32_t FragmentResolver::intronic_bases(int32_t t, int32_t ref_id, const TranscriptIntrons& in, int32_t i,
-                                         int32_t bs, int32_t be, bool microhomology) const {
-    const int32_t inside = std::max(0, std::min(be, in.ends[i]) - std::max(bs, in.starts[i]));
-    if (inside == 0 || !microhomology) return inside;
-    const IntronEntry x = intron_entry(t, ref_id, in, i, bs, be);
-    return inside - x.exonic() + x.mismatches();
+bool FragmentResolver::reads_intron(const IntronBlock& intron, int32_t start, int32_t end, int32_t exon_1,
+                                    int32_t exon_2) const {
+    const IntronEntry x = intron_entry(intron, start, end, exon_1, exon_2);
+    return std::min(end, intron.end) - std::max(start, intron.start) > std::min(x.exonic, x.run);
 }
 
 // The agreement's bits are the genome's own comparisons and its first ones are the run, so within it no bit is clear;
@@ -279,42 +266,40 @@ int32_t FragmentResolver::intronic_bases(int32_t t, int32_t ref_id, const Transc
 // transcript's next base lies beyond another splice, or nowhere.
 int32_t FragmentResolver::IntronEntry::mismatches() const {
     constexpr int32_t held = std::numeric_limits<uint32_t>::digits;
-    const int32_t n = exonic();
     int32_t wrong = 0;
-    for (int32_t i = 0; i < std::min(n, held); ++i) wrong += !((agreement >> i) & 1u);
-    return wrong + std::max(0, n - std::max(held, run));
-}
-
-// The candidate set needs this test because `merge_sets` falls back to a union, which can hold a contradicted
-// transcript; the pair rule and the gap enumeration use it too. Abutting is fine (an intron may start where
-// a block ends).
-bool FragmentResolver::transcript_contradicts_blocks(int32_t t, int32_t ref_id,
-                                                     const std::vector<std::pair<int32_t, int32_t>>& blocks,
-                                                     int64_t nm, bool microhomology) const {
-    const TranscriptIntrons in = introns_of(t);
-    for (const auto& [start, end] : blocks) {
-        // The first intron that could end inside this block, then on while one still starts before its end.
-        int32_t i = static_cast<int32_t>(std::upper_bound(in.ends, in.ends + in.n, start) - in.ends);
-        for (; i < in.n && in.starts[i] < end; ++i)
-            if (in.is_intron(i) && intronic_bases(t, ref_id, in, i, start, end, microhomology) > nm) return true;
-    }
-    return false;
+    for (int32_t i = 0; i < std::min(exonic, held); ++i) wrong += !((agreement >> i) & 1u);
+    return wrong + std::max(0, exonic - std::max(held, run));
 }
 
 // A mate gap can span two annotated introns, and two transcripts differing only in the second must stay apart, so
-// every intron in the gap is kept, in order. The blocks beside the gap may run into one, by bases that are its exons'.
-void FragmentResolver::collect_transcript_introns_in_gap(int32_t t, const GapBlock& gap,
-                                                         const std::vector<std::pair<int32_t, int32_t>>& blocks,
-                                                         int64_t nm, int32_t strand, std::vector<IntronBlock>& out,
-                                                         bool microhomology) const {
-    const TranscriptIntrons in = introns_of(t);
-    if (in.n == 0 || gap.end <= gap.start) return;
-    int32_t i = static_cast<int32_t>(std::upper_bound(in.ends, in.ends + in.n, gap.start) - in.ends);
-    for (; i < in.n && in.starts[i] < gap.end; ++i) {
-        int32_t own = 0;
-        for (const auto& [bs, be] : blocks) own += intronic_bases(t, gap.ref_id, in, i, bs, be, microhomology);
-        if (own <= nm && in.is_intron(i)) out.push_back({gap.ref_id, in.starts[i], in.ends[i], strand});
+// every intron in a gap is kept, in order. Abutting is fine: an intron may start where a block ends.
+bool FragmentResolver::explains_blocks(int32_t t, int32_t ref_id,
+                                       const std::vector<std::pair<int32_t, int32_t>>& blocks,
+                                       const std::vector<GapBlock>& gaps, std::vector<IntronBlock>& path,
+                                       bool microhomology) const {
+    path.clear();
+    int32_t start = std::numeric_limits<int32_t>::max(), end = 0;
+    for (const auto& [bs, be] : blocks) {
+        start = std::min(start, bs);
+        end = std::max(end, be);
     }
+    const TranscriptIntrons in = introns_of(t);
+    bool explains = true;
+    // The first intron that ends past the blocks' start, then on while one still starts before their end
+    int32_t i = static_cast<int32_t>(std::upper_bound(in.ends, in.ends + in.n, start) - in.ends);
+    for (; i < in.n && in.starts[i] < end; ++i) {
+        const IntronBlock intron{ref_id, in.starts[i], in.ends[i], transcript_strand(t)};
+        const int32_t exon_1 = microhomology ? in.exon_before(i) : 0, exon_2 = microhomology ? in.exon_after(i) : 0;
+        const bool read = std::any_of(blocks.begin(), blocks.end(), [&](const auto& b) {
+            return reads_intron(intron, b.first, b.second, exon_1, exon_2);
+        });
+        const bool skipped = std::any_of(gaps.begin(), gaps.end(), [&](const GapBlock& g) {
+            return intron.start < g.end && intron.end > g.start;
+        });
+        explains &= !read;
+        if (skipped && !read) path.push_back(intron);
+    }
+    return explains;
 }
 
 // Overlap, not containment: a mate that runs past an annotated end still overlaps, and the EM prices its extra bases as
@@ -497,49 +482,16 @@ void uncovered_stretches(int32_t ref_id, const std::vector<std::pair<int32_t, in
     }
 }
 
-/// The length of [lo, hi) less the union of ``skips`` and ``cut`` clipped to [lo, hi), matching `path_length`.
-int64_t length_less_introns(int64_t lo, int64_t hi, const std::vector<std::pair<int32_t, int32_t>>& skips,
-                            const std::vector<IntronBlock>& cut,
-                            std::vector<std::pair<int64_t, int64_t>>& intervals) {
-    intervals.clear();
-    intervals.reserve(skips.size() + cut.size());
-    for (const auto& [s, e] : skips) intervals.emplace_back(s, e);
-    for (const auto& x : cut) intervals.emplace_back(x.start, x.end);
-    std::sort(intervals.begin(), intervals.end());
-    int64_t removed = 0;
-    int64_t run_s = 0, run_e = 0;
-    bool open = false;
-    for (const auto& [raw_s, raw_e] : intervals) {
-        const int64_t s = std::max<int64_t>(raw_s, lo);
-        const int64_t e = std::min<int64_t>(raw_e, hi);
-        if (e <= s) continue;
-        if (open && s <= run_e) {
-            run_e = std::max(run_e, e);
-        } else {
-            if (open) removed += run_e - run_s;
-            run_s = s;
-            run_e = e;
-            open = true;
-        }
-    }
-    if (open) removed += run_e - run_s;
-    return hi - lo - removed;
-}
-
 }  // namespace
 
-MoleculeAsWritten molecule_as_written(int64_t a, int64_t f_end, int64_t r_start, int64_t b,
-                                      const std::vector<std::pair<int32_t, int32_t>>& skips) {
-    if (a >= b) return {};
-    const int64_t lo = std::min(a, r_start);
-    const int64_t hi = std::max(b, f_end);
-    return {lo, hi, length_less_skips(lo, hi, skips)};
+int64_t length_as_written(int64_t a, int64_t f_end, int64_t r_start, int64_t b,
+                          const std::vector<std::pair<int32_t, int32_t>>& skips) {
+    return a >= b ? -1 : length_less_skips(std::min(a, r_start), std::max(b, f_end), skips);
 }
 
 int32_t FragmentResolver::validate_pair(int32_t ref_id, const PairMate& f, const PairMate& r,
                                         const std::vector<IntronBlock>& junctions, ResolverScratch& scratch,
                                         const std::vector<IntronBlock>* without) const {
-    const int64_t nm = static_cast<int64_t>(f.nm) + r.nm;
     const int64_t max_len = scratch.policy.max_fragment_length;
     const auto in_range = [max_len](int64_t length) { return length >= 1 && length <= max_len; };
 
@@ -552,11 +504,9 @@ int32_t FragmentResolver::validate_pair(int32_t ref_id, const PairMate& f, const
     skips.erase(std::unique(skips.begin(), skips.end()), skips.end());
     const int64_t a = static_cast<int64_t>(f.blocks->front().first) - f.clip_lead;
     const int64_t b = static_cast<int64_t>(r.blocks->back().second) + r.clip_trail;
-    const MoleculeAsWritten molecule =
-        molecule_as_written(a, f.blocks->back().second, r.blocks->front().first, b, skips);
-    if (molecule.length < 0) return HIT_OUTWARD;
-    if (in_range(molecule.length)) return HIT_USABLE;
-    const int64_t lo = molecule.lo, hi = molecule.hi;
+    const int64_t as_written = length_as_written(a, f.blocks->back().second, r.blocks->front().first, b, skips);
+    if (as_written < 0) return HIT_OUTWARD;
+    if (in_range(as_written)) return HIT_USABLE;
 
     // The supporting transcripts: those over the forward mate that also overlap the reverse one, holding every observed
     // junction when there is one; with `without`, none that holds every one of those junctions.
@@ -585,14 +535,15 @@ int32_t FragmentResolver::validate_pair(int32_t ref_id, const PairMate& f, const
     auto& stretches = scratch.pair_stretches;  // what neither mate aligned or skipped; a clip's bases were read
     uncovered_stretches(ref_id, covered, stretches);
 
+    auto& cut = scratch.pair_cut;
     for (int32_t t : cands) {
-        if (!in_exon_index(t) || transcript_contradicts_blocks(t, ref_id, aligned, nm, microhomology)) continue;
-        if (std::binary_search(aside.begin(), aside.end(), t)) continue;
-        auto& cut = scratch.pair_cut;
-        cut.clear();
-        for (const GapBlock& g : stretches)
-            collect_transcript_introns_in_gap(t, g, aligned, nm, STRAND_NONE, cut, microhomology);
-        if (in_range(length_less_introns(lo, hi, skips, cut, scratch.path_introns))) return HIT_USABLE;
+        if (!in_exon_index(t) || std::binary_search(aside.begin(), aside.end(), t)) continue;
+        if (!explains_blocks(t, ref_id, aligned, stretches, cut, microhomology)) continue;
+        // The lengths add up: a cut intron lies apart from the skips, and between two blocks, since a block that it
+        // covers would read it
+        int64_t length = as_written;
+        for (const IntronBlock& x : cut) length -= static_cast<int64_t>(x.end) - x.start;
+        if (in_range(length)) return HIT_USABLE;
     }
     return HIT_LENGTH;
 }
@@ -602,7 +553,7 @@ int32_t FragmentResolver::validate_pair(int32_t ref_id, const PairMate& f, const
 // ================================================================
 
 void FragmentResolver::resolve(const std::vector<ExonBlock>& exons, const std::vector<IntronBlock>& introns,
-                               int32_t nm, ResolvedFragment& out, ResolverScratch& scratch) const {
+                               ResolvedFragment& out, ResolverScratch& scratch) const {
     if (exons.empty()) throw std::invalid_argument("resolve: a fragment needs at least one aligned block");
     scratch.reset_per_fragment();
     // the molecule's extent, the mate gap included: where it starts, and the genome it spans
@@ -619,7 +570,7 @@ void FragmentResolver::resolve(const std::vector<ExonBlock>& exons, const std::v
 
     // Every fragment, whatever its splice type: a spliced fragment can also carry an intron in its mate gap. This only
     // enumerates; whether the fragment deposits or waits for the second pass is decided where the outcome is reported.
-    enumerate_gap_hypotheses(exons, extent, introns, nm, out.splice_type == SPLICE_SPLICED_ANNOT, out, scratch);
+    enumerate_gap_hypotheses(exons, extent, introns, out.splice_type == SPLICE_SPLICED_ANNOT, out, scratch);
     // SPLICE_SPLICED_IMPLICIT promotes unspliced fragments only. `splice_type` is the scanner's census of what it saw
     // and feeds scoring, the buffer, strand training and `rigel report`, so relabelling an observed SPLICED_ANNOT
     // fragment would move mass between reported categories. Deferral is a separate axis.
@@ -765,8 +716,9 @@ void FragmentResolver::candidate_exon_bp(const std::vector<ExonBlock>& exons, Re
         for (const ExonBlock& b : exons) {
             int32_t i = static_cast<int32_t>(std::upper_bound(in.ends, in.ends + in.n, b.start) - in.ends);
             for (; i < in.n && in.starts[i] < b.end; ++i) {
-                const IntronEntry x = intron_entry(t, b.ref_id, in, i, b.start, b.end);
-                sum.first += x.exonic();
+                const IntronBlock intron{b.ref_id, in.starts[i], in.ends[i], transcript_strand(t)};
+                const IntronEntry x = intron_entry(intron, b.start, b.end, in.exon_before(i), in.exon_after(i));
+                sum.first += x.exonic;
                 sum.second += x.mismatches();
             }
         }
@@ -895,12 +847,13 @@ void FragmentResolver::unsequenced_gaps(const std::vector<ExonBlock>& exons,
 ///
 /// Each candidate's length comes from the same path: ``out.frag_lengths[i]`` is `path_length` of the fragment's extent
 /// less the observed junctions and candidate i's gap introns (-1 when the path has no base), the length the
-/// accumulator deposits. A candidate the reads contradict (`transcript_contradicts_blocks`) joins no hypothesis but
-/// keeps a length: its molecule with the covered intron retained, which the EM scores beside the covered bases' price
-/// (their junction mismatches where a block runs into the intron from an exon, else their overhang).
+/// accumulator deposits. A candidate the reads contradict (`explains_blocks`) joins no hypothesis but keeps a length:
+/// its molecule with the covered intron retained, which the EM scores beside the covered bases' price (their junction
+/// mismatches where a block runs into the intron from an exon, else their overhang). The candidates come from the
+/// blocks' overlap (`merge_sets`), which can hold such a transcript.
 void FragmentResolver::enumerate_gap_hypotheses(const std::vector<ExonBlock>& exons,
                                                 const std::pair<int32_t, int32_t> extent,
-                                                const std::vector<IntronBlock>& observed_introns, int32_t nm,
+                                                const std::vector<IntronBlock>& observed_introns,
                                                 bool certified_rna, ResolvedFragment& out,
                                                 ResolverScratch& scratch) const {
     out.gap_introns.clear();
@@ -926,7 +879,7 @@ void FragmentResolver::enumerate_gap_hypotheses(const std::vector<ExonBlock>& ex
         return;
     }
 
-    auto& blocks = scratch.held_blocks;  // as `transcript_contradicts_blocks` reads them
+    auto& blocks = scratch.held_blocks;  // as `explains_blocks` reads them
     blocks.clear();
     for (const auto& e : exons) blocks.push_back({e.start, e.end});
 
@@ -934,16 +887,14 @@ void FragmentResolver::enumerate_gap_hypotheses(const std::vector<ExonBlock>& ex
     out.frag_lengths.assign(candidates.size(), -1);
     for (size_t i = 0; i < candidates.size(); ++i) {
         const int32_t t = candidates[i];
-        const int32_t strand = transcript_strand(t);
-        path.clear();
-        for (const GapBlock& gap : gaps) collect_transcript_introns_in_gap(t, gap, blocks, nm, strand, path);
+        const bool explains = explains_blocks(t, exons.front().ref_id, blocks, gaps, path);
         out.frag_lengths[i] = length_of(path);
-        if (transcript_contradicts_blocks(t, exons.front().ref_id, blocks, nm)) continue;
+        if (!explains) continue;
         if (path.empty()) {
             any_candidate_implies_nothing = true;
             continue;
         }
-        add_hypothesis(out, path, strand);
+        add_hypothesis(out, path, transcript_strand(t));
     }
 
     // The unspliced hypothesis: present when some compatible transcript implies nothing in the gaps (a retained-intron

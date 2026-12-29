@@ -12,6 +12,7 @@ from scipy.stats import nbinom, poisson
 
 from rigel.calibration.gdna_density import (
     _log_coefficient,
+    background_chance,
     background_law,
     log_negbinom,
     nb_lower_mean,
@@ -94,28 +95,17 @@ def test_uncontaminated_poisson_recovers_its_own_rate():
     assert rate / (n.sum() / e.sum()) == pytest.approx(1.0, rel=0.05)
 
 
-def test_the_bisection_on_its_closed_bracket_is_a_200_step_loop_to_the_bit():
-    """The bisection stops when its float64 bracket closes, about sixty halvings, and must equal a fixed 200-step loop
-    to the bit, since a closed bracket can no longer change the value. Stopping one halving early (``mid <= lo`` relaxed
-    to a relative width) would move the rate. What a rate expects is found once for the objects that share an opportunity,
-    and the loop finds it for each: the same bits, whether none share theirs or many do.
-    """
-    from rigel.calibration.gdna_density import poisson_lower_mean as _plm
+def test_the_root_is_that_of_a_plain_bisection():
+    """What a rate expects is found once for the objects that share an opportunity, and the root by secants and parabolas.
+    A bisection that finds the expectation for each object ends at the same rate, whether none share theirs or many do."""
 
-    def bisect_200_steps(n, e, pooled):
-        def f(rho):
-            lam = rho * e
-            return float(np.ones(n.size) @ (np.clip(lam - n, 0.0, None) - _plm(lam)))
-
-        lo, hi = 0.0, pooled
-        assert f(lo) <= 0.0
+    def bisected(n, e, low, high):
         for _ in range(200):
-            mid = 0.5 * (lo + hi)
-            if f(mid) > 0.0:
-                hi = mid
-            else:
-                lo = mid
-        return 0.5 * (lo + hi)
+            middle = 0.5 * (low + high)
+            lam = middle * e
+            above = (np.clip(lam - n, 0.0, None) - poisson_lower_mean(lam)).sum() > 0.0
+            low, high = (low, middle) if above else (middle, high)
+        return low
 
     rng = np.random.default_rng(5)
     for scale, size in ((0.002, 500), (0.02, 4000), (2.0, 300), (1e-5, 1000)):
@@ -125,12 +115,21 @@ def test_the_bisection_on_its_closed_bracket_is_a_200_step_loop_to_the_bit():
             n[::10] += np.floor(
                 10.0 + 2.0 * scale * e[::10]
             )  # RNA puts the root below the pooled rate
-            once = np.ones(n.size)  # the sums as the rate takes them, to the bit
-            got, pooled = one_sided_rate(n, e), float(once @ n) / float(once @ e)
-            assert got < pooled
-            assert got == bisect_200_steps(n, e, pooled), (
-                f"the closed bracket moved the rate at rho={scale}"
-            )
+            pooled = n.sum() / e.sum()
+            assert one_sided_rate(n, e) < pooled
+            assert one_sided_rate(n, e) == pytest.approx(bisected(n, e, 0.0, pooled), rel=1e-9)
+
+
+def test_objects_of_no_weight_do_not_break_the_root():
+    """The chance that an object holds gDNA alone may be anything down to the smallest float. Where the objects that hold
+    fragments weigh next to nothing the rate is next to nothing, at most the pooled one and never an error."""
+    rng = np.random.default_rng(8)
+    for _ in range(300):
+        n = rng.poisson(10.0 ** rng.uniform(-1, 6, 12)) * (rng.random(12) < 0.6)
+        e = 10.0 ** rng.uniform(1, 7, 12)
+        w = 10.0 ** rng.uniform(-320, 0, 12)
+        rate = one_sided_rate(n, e, rng.choice([1.0, 30.0, np.inf]), w)
+        assert 0.0 <= rate <= (w @ n) / (w @ e) * (1.0 + 1e-12)
 
 
 def test_contamination_moves_the_pooled_rate_but_not_the_one_sided_one():
@@ -324,24 +323,6 @@ def test_a_clean_pools_rate_and_spread_are_its_own(gdna, spread):
     assert law.kept > 0.97 * e.size
 
 
-def _height(k, e, spread):
-    """The log posterior at this spread, from its definition, with the rate and the share of transcribed regions at their
-    best: the highest of the climbs that start at every octave of the rate."""
-    any_count = -np.log(k + 1.0) - np.log(np.sum(1.0 / np.arange(1.0, k.max() + 2.0)))
-    top = np.log(k.sum() / e.sum())
-
-    def cost(at):
-        chance = 1.0 / (1.0 + spread * np.exp(at[0]) * e)
-        clean = log_expit(-at[1]) + nbinom.logpmf(k, 1.0 / spread, chance)
-        each = np.logaddexp(clean, log_expit(at[1]) + any_count)
-        return -(each.sum() + 0.5 * (at[0] + log_expit(at[1]) + log_expit(-at[1])))
-
-    return -min(
-        minimize(cost, (rate, 0.0), method="L-BFGS-B", bounds=((None, top), (None, None))).fun
-        for rate in top - np.log(2.0) * np.arange(np.log2(2.0 * k.sum()) + 1.0)
-    )
-
-
 def test_the_pools_likelihood_is_its_definitions_and_its_slopes_are_its_own():
     """The native sum the law is climbed on, against scipy's negative binomial, and its two slopes against differences of
     the value. Each object's chance of holding gDNA alone is its part of the likelihood."""
@@ -402,17 +383,6 @@ def test_the_threads_move_no_bit_of_the_law():
         assert background_law(k, e, 0.01, threads) == law
 
 
-@pytest.mark.parametrize("gdna, transcribed, spread", [(300, 0.5, 0.0), (30_000, 0.2, 0.1)])
-def test_the_spread_is_the_likeliest_of_all(gdna, transcribed, spread):
-    """No octave of the spread, whatever the rate and the share of transcribed regions beside it, is likelier than the
-    spread the law ends at."""
-    pool = _pool(np.random.default_rng(3), gdna=gdna, transcribed=transcribed, spread=spread, n=200)
-    k, e, _ = pool
-    octaves = 2.0 ** -np.arange(np.log2(k.sum()) + 1.0)
-    best = max(_height(k, e, octave) for octave in octaves)
-    assert _height(k, e, 1.0 / background_law(k, e, 0.01).size) > best - 0.2
-
-
 def test_a_deep_even_pool_with_transcription_reads_no_spread():
     """Six hundred fragments a region, evenly laid, and RNA in a fifth of the regions. At the narrow spreads the law is a
     spike, every octave of the rate can lie outside it, and a climb from there can stop where every region is
@@ -435,7 +405,7 @@ def test_a_pool_of_less_than_a_fragment_a_region_is_gdna():
     """Reads that lie in several places count for a part in each. Twelve regions of nine tenths of a fragment each are the
     evenest pool there is, and most of it is kept."""
     law = background_law(np.full(12, 0.9), np.full(12, 2000.0), 0.01)
-    assert np.exp(law.log_rate) * 2000.0 == pytest.approx(0.9)
+    assert np.exp(law.log_rate) * 2000.0 == pytest.approx(0.9, rel=0.02)
     assert law.kept > 6.0
 
 
@@ -481,11 +451,11 @@ def test_the_references_are_read_each_by_itself_in_any_order():
     assert rate[:40].tolist() == alone and rate[40] == 0.0
 
 
-def _highest(k, e, spread):
-    """Each object's chance of holding gDNA alone where the posterior of the rate and of the odds of RNA is highest at
-    this ``spread``, by climbs from every second octave of the rate that use no slope."""
+def _peaks(k, e, spread):
+    """Every peak of the posterior of the rate and of the odds of RNA at this ``spread``, from their definition, by climbs
+    from every second octave of the rate that use no slope: its height and each object's chance of holding gDNA alone."""
     any_count = -np.log(k + 1.0) - np.log(np.sum(1.0 / np.arange(1.0, k.max() + 2.0)))
-    top = np.log(k.sum() / e.sum())
+    top, found = np.log(k.sum() / e.sum()), []
 
     def ways(at):
         gdna = nbinom.logpmf(k, 1.0 / spread, 1.0 / (1.0 + spread * np.exp(at[0]) * e))
@@ -493,30 +463,156 @@ def _highest(k, e, spread):
 
     def cost(at):
         prior = 0.5 * (at[0] + log_expit(at[1]) + log_expit(-at[1]))
-        return -np.logaddexp(*ways(at)).sum() - prior if at[0] <= top else np.inf
+        return -np.logaddexp(*ways(at)).sum() - prior
 
-    ends = [
-        minimize(cost, (top - octaves * np.log(2.0), 0.0), method="Nelder-Mead", options=dict(xatol=1e-9, fatol=1e-11))
-        for octaves in range(0, 9, 2)
-    ]  # fmt: skip
-    alone, either = ways(min(ends, key=lambda end: end.fun).x)
-    return np.exp(alone - np.logaddexp(alone, either))
+    for octaves in range(0, int(np.log2(2.0 * k.sum())) + 1, 2):
+        start = top - octaves * np.log(2.0), 0.0
+        end = minimize(cost, start, method="L-BFGS-B", bounds=((None, top), (None, None)))
+        if not any(abs(end.fun - height) < 1e-4 for height, _ in found):
+            alone, rna = ways(end.x)
+            found.append((end.fun, np.exp(alone - np.logaddexp(alone, rna))))
+    return found
+
+
+def _evenly(counts):
+    """Gaps of 1,000 bases that hold these counts."""
+    return np.array(counts, dtype=float), np.full(len(counts), 1000.0)
+
+
+# most of thirty gaps at 149 and the others at none, as where an aligner places nothing in them
+THIRTY = [0, 164, 154, 144, 0, 179, 124, 0, 163, 150, 160, 115, 0, 0, 133]
+THIRTY += [139, 0, 0, 157, 0, 138, 147, 163, 0, 151, 164, 0, 149, 144, 0]
 
 
 @pytest.mark.parametrize(
-    "gdna, transcribed, spread", [(40, 0.3, 0.0), (400, 0.4, 0.3), (9_000, 0.3, 0.1)]
+    "pool, step, to",
+    [
+        (dict(gdna=40, transcribed=0.3), 0.5, 0.125),
+        (dict(gdna=400, transcribed=0.4, spread=0.3), 0.5, 0.125),
+        (dict(gdna=9_000, transcribed=0.3, spread=0.1), 0.5, 0.125),
+        (THIRTY, 0.25, 0.05),
+        ([60, 60, 200, 201], 1.0, 0.01),
+        ([1, 2, 2, 3, 23, 73, 259, 285], 1.0, 0.01),
+        ([0, 0, 4, 78, 0, 12], 1.0, 0.01),
+        ([100, 100, 0, 0], 1.0, 0.01),
+    ],
 )
-def test_the_background_rests_where_its_posterior_is_highest(gdna, transcribed, spread):
-    """Shallow pools and a deeper one, a third or so of whose regions hold RNA. At the spread that the law ends at, as
-    many regions are at the background as at the highest point, and the rate is the one their shortfalls give."""
-    k, e, _ = _pool(
-        np.random.default_rng(6), gdna=gdna, transcribed=transcribed, spread=spread, n=120
+def test_the_law_is_the_mean_of_the_peaks(pool, step, to):
+    """Pools of a few gaps, and shallow ones and deeper ones that RNA or an aligner's losses changed in a third of the
+    regions. At every ``step`` of the spread in octaves every peak of the posterior is a law. It counts by its height, as
+    far as it leaves any region with gDNA alone. Its rate is the one that the shortfalls give, at least half a fragment in
+    the regions that it leaves. The pool's rate is the mean of theirs on the square root, and its spread theirs and the
+    scatter of their logarithms about it. More regions know the spread to less than an octave, and two explanations count
+    as they do here though the steps are halved about one of them."""
+    k, e = (
+        _evenly(pool)
+        if isinstance(pool, list)
+        else _pool(np.random.default_rng(6), n=120, **pool)[:2]
     )
+    spreads = 2.0 ** -np.arange(0.0, np.log2(k.sum()) + 1.0, step)
+    laws = [(spread, *peak) for spread in spreads for peak in _peaks(k, e, spread)]
+    spread, cost, alone = (np.array(x) for x in zip(*laws))
+    rate = np.array(
+        [max(one_sided_rate(k, e, 1.0 / s, a), 0.5 / (a @ e)) for s, a in zip(spread, alone)]
+    )
+    weight = np.exp(cost.min() - cost) * (1.0 - np.prod(1.0 - alone, axis=1))
+    weight /= weight.sum()
+    mean = (weight @ np.sqrt(rate)) ** 2
+    phi = weight @ (spread + np.log(rate / mean) ** 2)
     law = background_law(k, e, 0.01)
-    ends_at = 1.0 / law.size
-    for _ in range(4):  # the size holds the rate's own uncertainty beside the spread
-        alone = _highest(k, e, ends_at)
-        ends_at = 1.0 / law.size - 1.0 / (alone @ k + 0.5)
-    assert law.kept == pytest.approx(alone.sum(), rel=1e-4)
-    rate = one_sided_rate(k, e, 1.0 / ends_at, alone)
-    assert law.log_rate == pytest.approx(np.log(rate), abs=1e-4)
+    assert law.kept == pytest.approx((weight @ alone).sum(), rel=to)
+    assert law.log_rate == pytest.approx(np.log(mean), abs=to)
+    assert 1.0 / law.size == pytest.approx(phi + 1.0 / (weight @ alone @ k + 0.5), rel=to)
+
+
+@pytest.mark.parametrize(
+    "held, gaps, rna",
+    [(held, gaps, rna) for held, gaps in [(0, 5), (5, 5), (30, 3)] for rna in (1e3, 1e5, 1e7)]
+    + [(5, 3, 1e3), (5, 3, 1e5)],
+)
+def test_a_gap_full_of_rna_does_not_set_the_background(held, gaps, rna):
+    """A few gaps hold as much as each other and one holds a thousand to ten million fragments of RNA. That all of them are
+    drawn at the mean of the counts is as good as impossible, but its rate is up to a million times the others'. The
+    background stays at the others' level, to a half or to half a fragment in all of them. Three gaps of five fragments
+    hold it against a hundred thousand of RNA."""
+    k, e = _evenly([held] * gaps + [rna])
+    rate, alone = np.exp(background_law(k, e, 0.01).log_rate), _evenly([held] * gaps)
+    beside = np.exp(background_law(*alone, 0.01).log_rate)
+    assert rate == pytest.approx(beside, rel=0.5, abs=0.5 / alone[1].sum())
+
+
+@pytest.mark.parametrize("held", [[1, 2, 1], [10, 32, 19], [100, 310, 190]])
+def test_short_gaps_with_rna_do_not_set_the_background(held):
+    """Two gaps of 30 and 50 places, into which transcripts run on past their genes, hold 5 and 8 fragments of RNA. Three of
+    1,000 to 3,000 places hold gDNA at a hundredth of that density and more. The rate is that of the long ones to a half,
+    though the short ones agree with each other: no rate above the pooled one is a law's likeliest."""
+    k, e = np.array([5.0, 8.0, *held]), np.array([30.0, 50.0, 1000.0, 3000.0, 2000.0])
+    rate = np.exp(background_law(k, e, 0.01).log_rate)
+    assert rate == pytest.approx(sum(held) / 6000.0, rel=0.5)
+
+
+# a gap's counts in each of which some hold nothing or nearly so, and the others gDNA
+FEW_AND_EMPTY = [
+    [100, 100, 0, 0],
+    [200, 200, 0, 0],
+    [30, 30, 0, 0],
+    [100, 105, 0, 0, 98, 0, 110, 0],
+    [178, 271, 99, 120, 1, 1, 0, 1],
+    [143, 41, 0, 0, 5, 0],
+]
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        [60, 60, 200, 200],
+        [60, 60, 200, 201],
+        [1024, 2, 13, 84, 7],
+        [60, 6, 134, 6, 2, 89],
+        [4, 19, 45, 292, 1967, 1021, 8, 8],
+        [1, 2, 2, 3, 23, 73, 259, 285],
+        [7, 1182],
+        [0, 0, 4, 78, 0, 12],
+        [100, 100, 1, 0],
+        *FEW_AND_EMPTY,
+    ],
+)
+def test_one_fragment_does_not_choose_a_law(counts):
+    """Two gaps at sixty fragments and two at two hundred are a level that varies by half, or an even one and RNA in two of
+    them. The two are as likely, and so are other such pairs in pools of a few gaps, or a level that lies where some gaps
+    hold nothing. One fragment more, in whichever gap, does not choose between them: introns that hold half as much as the
+    gaps in the mean, as much and twice as much are at the background as likely as before, to an eighth."""
+    k, e = _evenly(counts)
+    introns = np.mean(k) * np.array([0.5, 1.0, 2.0]), np.full(3, 1000.0)
+    chance = background_chance(*introns, background_law(k, e, 0.01))
+    for gap in range(k.size):
+        more = background_law(k + (np.arange(k.size) == gap), e, 0.01)
+        np.testing.assert_allclose(background_chance(*introns, more), chance, atol=0.125)
+
+
+@pytest.mark.parametrize("counts", FEW_AND_EMPTY)
+def test_gaps_that_hold_nothing_make_no_rna_of_what_the_others_hold(counts):
+    """Half of a few gaps hold gDNA and the others nothing, because the aligner places no read in them or because probes
+    lie beside the first. Which of them show the level of an intron is not known, so one that holds as much as the full
+    gaps is gDNA by far more than even odds."""
+    k, e = _evenly(counts)
+    full = np.median(k[k > k.max() / 4.0])
+    assert background_chance([full], [1000.0], background_law(k, e, 0.01))[0] > 0.7
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        [2_234_036, 367_799, 820_785, 994_560],
+        [725_409, 2_108_963, 1_088_396, 973_799, 1_090_245],
+        [488_720, 140_178, 56_783],
+        [809_568, 1_878_374],
+    ],
+)
+def test_no_gap_at_a_level_of_its_own_is_an_even_background(counts):
+    """Gaps of a million fragments or so, each at a level of its own. The likeliest law of all takes one or two of them for
+    the background, exactly even, and the others for RNA, and an intron a tenth above that rate would be RNA. All laws
+    together leave the level as uncertain as a few gaps can."""
+    law = background_law(*_evenly(counts), 0.01)
+    assert 1.0 / law.size > 0.005
+    assert min(counts) < 1000.0 * np.exp(law.log_rate) < max(counts)

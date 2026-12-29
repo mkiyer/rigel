@@ -90,8 +90,8 @@ def _mapping_tile(summary: SummaryReader) -> dict:
 
 
 def _strandedness_tile(summary: SummaryReader) -> dict:
-    """The strand model's own verdict, the one calibration's strand channel reads, and whether the strands carry enough
-    information (:func:`~rigel.strand_model.weakly_stranded`)."""
+    """The strand model's own verdict, whether its strands are informative, and whether they carry enough information
+    (:func:`~rigel.strand_model.weakly_stranded`)."""
     strand = summary["strand_model"]
     if strand["strand_live"]:
         label = "Reverse (R1−)" if not strand["read1_sense"] else "Forward (R1+)"
@@ -232,8 +232,8 @@ def _fragments(summary: SummaryReader) -> dict:
 
 
 def _protocol(strand: dict) -> str:
-    """The library protocol's name, the strand model's one verdict: from which read the RNA strand follows when the
-    strand channel is live, and unstranded when it is not, whatever orientation a dead channel's fit gives."""
+    """The library protocol's name, the strand model's one verdict: from which read the RNA strand follows where the
+    strands are informative, and unstranded where they are not, whatever orientation the fit gives."""
     if not strand["strand_live"]:
         return "unstranded"
     return "R1-sense" if strand["read1_sense"] else "R1-antisense"

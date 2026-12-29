@@ -25,9 +25,9 @@ length faster than proportionally lies outside that premise, and so does a libra
 longer than its gDNA: up to the size-biased law that difference is put down to capture, and the lengths tell the origins
 apart less well than they could.
 
-``w`` is the weight of a signal under noise, ``S / (S + N)``, the rule by which RNA's own law is smoothed (``fl``). A
-switch took its place before: gDNA's own law, whole, as soon as the distance exceeded the noise by anything. Two equal
-laws exceed it in every other library, by chance, and a noisy law then scored every unspliced fragment at full strength.
+``w`` is the weight of a signal under noise, ``S / (S + N)``, the rule by which RNA's own law is smoothed (``fl``). It is
+no switch, by which gDNA's own law would hold whole as soon as the distance exceeds the noise by anything. Two equal laws
+exceed it in every other library, by chance, and a noisy law would then score every unspliced fragment at full strength.
 ``N`` has two parts. The sampling noise is each law's own estimator's variance (its own-count posterior at its fitted
 smoothing), read at the null's common law. The second is what one region between genes, or one spliced fragment, may have
 made by itself, ``(1 − support) D²``, ``support`` the product of how well gDNA's law stands without any one region and RNA's

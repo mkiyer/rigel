@@ -47,7 +47,8 @@ const char* frag_class_label(int code) {
 
 // Rigel owns the twelve Z tags in stamp_record. A tag may occur more
 // than once and an aligner's value may have the wrong type (e.g. ZS:i).
-// Walk the old fields once before adding any new ones.
+// A BAM that an earlier run annotated holds that run's. So each record
+// loses them as it is read, also one that is then left out.
 void clear_annotation(bam1_t* record) {
     constexpr std::string_view suffixes = "TGRIJFWCHNSL";
     uint8_t* field = bam_aux_first(record);
@@ -337,6 +338,7 @@ nb::dict AnnotationPass::run() {
     int read_ret = 0;
     while ((read_ret = sam_read1(in_.get(), hdr_.get(), b.get())) >= 0) {
         ++n_records_read_;
+        clear_annotation(b.get());
         const bool pair_open = runs.open();
         if (runs.opens(b.get())) {
             if (pair_open) close_pair();
@@ -380,7 +382,7 @@ nb::dict AnnotationPass::run() {
 }
 
 /// Close the read pair just read: one with an eligible record is written as a template, given the next frag_id as the
-/// scan gives it; one without, or one its flags leave out, is excluded and written as it came.
+/// scan gives it; one without, or one its flags leave out, is excluded and written without tags.
 void AnnotationPass::close_pair() {
     if (ledger_.leaves_out(std::exchange(pair_flags_, 0), skip_duplicates_, records_.size()))
         records_.clear();
@@ -521,7 +523,6 @@ FragmentTags AnnotationPass::tags_of(int64_t frag_id) const {
 void AnnotationPass::stamp_record(size_t index, const FragmentTags& tags, int32_t placed_here,
                                   const char* splice_label) {
     bam1_t* r = eligible_[index];
-    clear_annotation(r);
     set_tag_str(r, "ZT", tags.transcript);
     set_tag_str(r, "ZG", tags.gene);
     set_tag_str(r, "ZR", tags.gene_name);

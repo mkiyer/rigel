@@ -115,6 +115,7 @@ struct Chain {
     const double* flux;                                 // the sj count over both strands
     const bool* terminal;  // the caller's terminals (`ChainView.terminal`): the regions that admit no RNA strand
     double kappa, spread = 0.0;  // the strand law's (`StrandLaw`)
+    double kept = 1.0;           // the part of its information that a fragment's strand keeps
     AbundanceRows* abundance = nullptr;  // or nullptr: no slot has one
 
     // the two structural classes of a non-exon region: an intron admits a strand; an intergenic region admits none
@@ -174,7 +175,7 @@ struct FacesOut {  // the composition rules as typed tables over (destination, s
 
     void shared_density(int64_t s, int64_t i) {
         // The same density mixture has different count odds on different component opportunities, so the
-        // source profile is pulled back at lambda_src(lambda_dst) (`forward_shift`).
+        // source profile is pulled back at lambda_src(lambda_dst) (`FacesView::shift`).
         if (!(c->a_g[s] > 0.0 && c->a_r[s] > 0.0 && c->a_g[i] > 0.0 && c->a_r[i] > 0.0)) return;
         set(s, i, FORWARD, 0.0, 0.0, c->a_g[s], c->a_g[i], c->a_r[s], c->a_r[i], 0.0);
     }
@@ -417,7 +418,8 @@ class OwnRows {
         const Junction j = junction(strand, x, side);
         if (!(rho_rna > 0.0) || !(strand == 0 ? c->fp : c->fn)[x] || !(j.count > 0.0 && j.rate > 0.0)) return;
         const double seen = c->cnt[2 * x + read_column(strand, c->kappa)];
-        const double v = step_price(j.count, j.count / j.rate, seen, kappa_read() * c->a_r[x]);
+        const double v = c->kept * step_price(j.count, j.count / j.rate, seen, kappa_read() * c->a_r[x]) +
+                         (1.0 - c->kept) * step_price(j.count, j.count / j.rate, c->n_u[x], c->a_r[x]);
         // an exon with reads but no RNA opportunity prices the step infinitely wide: no claim, the
         // limit of a vanishing opportunity
         if (!std::isfinite(v)) return;
@@ -537,7 +539,7 @@ struct LaneView {  // a level lane as the pass reads it
     bool built = false;
     const bool* face = nullptr; const bool* empty = nullptr;
     const double* count = nullptr; const double* a = nullptr;
-    const double* other = nullptr;  // the other column, or nullptr: the strands are uninformative
+    const double* other = nullptr;  // an RNA lane's other column
     double kept = 1.0;              // the part of its information that a fragment's strand keeps
 };
 
@@ -556,8 +558,8 @@ inline void levels_write(LevelsView& L, int i, const double* profile, double cou
     L.rna_count_var[i] = evidence ? rna_var : nan;
 }
 
-// Row x of a lane's received table, read at node `at`'s own count and opportunity; with the other strand column, where
-// the protocol permits, the evidence of the split (the columns' difference, and their sum as its variance).
+// Row x of a lane's received table, read at node `at`'s own count and opportunity; on an RNA lane with the evidence of
+// the split (the columns' difference, and their sum as its variance).
 inline void levels_write_at(const LaneView& ln, LevelsView& L, int x, const double* profile, int at) {
     const double count = ln.count[at];
     if (ln.other == nullptr) {
@@ -588,11 +590,10 @@ inline bool strand_bf_favors(double c_hi, double c_lo) {
     return log_gamma(c_hi + 1.0) + log_gamma(c_lo + 1.0) - log_gamma(tot + 2.0) + tot * LOG2 > 0.0;
 }
 
-// Whether node s's own level may cross as a lower limit. On a stranded RNA lane a level can rest on the strand split
-// alone, and a chance excess of counts lowers the row at small levels as a real one does: at a recipient open to both
-// strands it would count against every split with little of this strand's RNA, pure gDNA first. So the level crosses only
-// where a junction's flux, the strand split (`strand_bf_favors`) or the intron's own abundance (`intron_bf_favors`) is
-// evidence for RNA.
+// Whether node s's own level may cross as a lower limit. On an RNA lane a level can rest on the strand split alone, and a
+// chance excess of counts lowers the row at small levels as a real one does: at a recipient open to both strands it would
+// count against every split with little of this strand's RNA, pure gDNA first. So the level crosses only where a junction's
+// flux, the strand split (`strand_bf_favors`) or the intron's own abundance (`intron_bf_favors`) is evidence for RNA.
 inline bool own_level_crosses(const LaneView& ln, int l, OwnRows& own, int K, const Scratch& S, int s) {
     if (ln.other == nullptr) return true;
     return own.flux(l - 1, s, 0) != nullptr || own.flux(l - 1, s, 1) != nullptr ||
@@ -738,8 +739,9 @@ class Held {
         if (R.counted != nullptr) R.counted[i] = own.counted(s) || (held != nullptr && R.counted[s]);
     }
 
-    // Lane l's level. A composition holds all that the gDNA level would give, so that level crosses only where the face's
-    // rule had none to give; the rule is evaluated only where the sender has a level to send.
+    // Lane l's level. A composition that rests on a count holds all that the gDNA level would give, so that level crosses
+    // only where the face's rule had none to give, or one that rests on strands alone; the rule is evaluated only where
+    // the sender has a level to send.
     void make_level(int l, int i) {
         const LaneView& ln = lanes[l];
         LevelsView& L = R.lanes[l];
@@ -798,9 +800,10 @@ class Held {
 // At every node the two held compositions add (independent evidence on one slot). A held gDNA level on either
 // side is read as the node's composition row through its own total (two bounds on one density intersect) and joins
 // them, and the fused row is re-normalised.
-// Ceilings at single-strand nodes: an RNA level of the node's live strand, read only from a face that sent no
-// composition, is intersected with the node's own junction flux at that face; it means "at most this much gDNA" and
-// joins the row. A face that sent a composition has used the flux already, to scale what it sent.
+// Ceilings at single-strand nodes: an RNA level of the node's live strand, as far as the face is open to it beside the
+// composition that it sent, if any (`Held::open_to_level`), is intersected with the node's own junction flux at that
+// face; it means "at most this much gDNA" and joins the row. A composition has used the flux already, to scale what was
+// sent, as far as it counts.
 // The cube at AMBIG nodes: per strand, the held levels intersected with the node's own level's lower side, delivered
 // with the node's total, RNA opportunity and the lanes' reference density; ψ evaluates them at its own θ nodes
 // (`psi_kernel.h`).
@@ -854,9 +857,9 @@ struct BlockSolve {
         return true;
     }
 
-    // The ceiling a single-strand node's live strand s puts on its row: the RNA levels of the faces that sent no
-    // composition, intersected with the node's own junction flux at them, read as "at most this much gDNA". Whether it
-    // joined the row.
+    // The ceiling a single-strand node's live strand s puts on its row: the RNA levels, each as far as its face is open to
+    // it, intersected with the node's own junction flux there, read as "at most this much gDNA". Whether it joined the
+    // row.
     bool ceiling(int i, int s, double* r) const {
         const SolveLane& L = lanes[1 + s];
         Intersection inter{bound, K};

@@ -156,15 +156,17 @@ def quant_command(args: argparse.Namespace) -> int:
     # run cannot read
     except (ValueError, TypeError, OSError) as exc:
         sys.exit(f"Error: {exc}")
-    config_path = Path(args.config) if args.config else None
-    inputs = _validate_quant_io(
+    written = {"output_dir", "annotated_bam", "tmpdir"}
+    own_config = outputs.destination_path(output_dir / outputs.CONFIG)
+    if args.config and outputs.destination_path(args.config) == own_config:
+        # a rerun from the configuration that the run before it saved here, which this one replaces
+        written.add("config_file")
+    inputs = outputs.recorded_files(_command_record(args, output_dir), written)
+    _validate_quant_io(
         bam_path,
-        index_dir,
         output_dir,
-        config_path=config_path,
+        inputs,
         annotated=pipeline_config.annotated_bam_path,
-        rna_only_input=args.rna_only_input,
-        sequence_reference=reference,
         spill_dir=pipeline_config.scan.spill_dir,
     )
 
@@ -237,7 +239,7 @@ def quant_command(args: argparse.Namespace) -> int:
                 )
                 # Now that the tables exist, a path the disk takes for one of them shows
                 _check_annotated_bam_target(
-                    pipeline_config.annotated_bam_path, bam_path, index_dir, output_dir
+                    pipeline_config.annotated_bam_path, bam_path, output_dir, inputs
                 )
 
             run_pipeline(
@@ -303,31 +305,16 @@ def _quant_paths(args: argparse.Namespace) -> tuple[Path, Path, Path]:
     return bam_path, index_dir, Path(args.output_dir)
 
 
-def _index_entries(index_dir: Path) -> list[Path]:
-    """Every existing entry beneath *index_dir*, sorted for deterministic error messages."""
-    try:
-        return sorted(Path(index_dir).rglob("*"))
-    except OSError:
-        return []
-
-
 def _validate_quant_io(
     bam_path: Path,
-    index_dir: Path,
     output_dir: Path,
+    inputs: list[Path],
     *,
-    config_path: Path | None = None,
-    rna_only_input: Path | None = None,
-    sequence_reference: Path | None = None,
     annotated=None,
     spill_dir: Path | None = None,
-) -> list[Path]:
-    """Validate all destinations and return the inputs to protect from interrupted-write cleanup."""
+) -> None:
+    """Refuse, before the run, every destination that it could not write to or that would replace one of its *inputs*."""
     _check_destination(output_dir)
-    if output_dir.resolve().is_relative_to(index_dir.resolve()):
-        sys.exit(
-            f"Error: Output directory {output_dir} cannot be inside index directory {index_dir}"
-        )
     if spill_dir is not None:
         _check_destination(spill_dir, "--tmpdir")
         try:
@@ -341,73 +328,21 @@ def _validate_quant_io(
         except outputs.OutputConflictError as exc:
             sys.exit(f"Error: --tmpdir {spill_dir}: {exc}")
 
-    extra_inputs = {
-        flag: path
-        for flag, path in (
-            ("--rna-only-manifest", rna_only_input),
-            ("--sequence-reference", sequence_reference),
-        )
-        if path is not None
-    }
-    index_entries = _index_entries(index_dir)
-    for managed in [
-        output_dir / outputs.LOCK,
-        output_dir / outputs.PENDING,
-        *outputs.managed_paths(output_dir),
-    ]:
-        if outputs.paths_collide(managed, bam_path):
-            sys.exit(
-                f"Error: Output product {managed} collides with input BAM {bam_path}: "
-                "choose another output directory"
-            )
-        for flag, path in extra_inputs.items():
-            if outputs.paths_collide(managed, path):
-                sys.exit(f"Error: Output product {managed} collides with {flag} {path}")
-        # Preserve replay from the run's own out/config.yaml; protect --config from colliding with any other output.
-        if (
-            config_path is not None
-            and not (
-                managed.name == outputs.CONFIG
-                and outputs.destination_path(config_path) == outputs.destination_path(managed)
-            )
-            and outputs.paths_collide(managed, config_path)
-        ):
-            sys.exit(
-                f"Error: Output product {managed} collides with --config {config_path}: "
-                "choose another output directory"
-            )
-        for entry in index_entries:
-            if outputs.paths_collide(managed, entry):
-                sys.exit(
-                    f"Error: Output product {managed} collides with index file {entry}: "
-                    "choose another output directory"
-                )
-
-    if config_path is not None:
-        extra_inputs["--config"] = config_path
-    _check_annotated_bam_target(
-        annotated,
-        bam_path,
-        index_dir,
-        output_dir,
-        index_entries=index_entries,
-        extra_inputs=tuple(extra_inputs.values()),
-    )
-    return [bam_path, *index_entries, *extra_inputs.values()]
+    own = (output_dir / outputs.LOCK, output_dir / outputs.PENDING)
+    try:
+        for path in (*own, *outputs.managed_paths(output_dir)):
+            outputs.check_inputs(path, inputs)
+    except outputs.OutputConflictError as exc:
+        sys.exit(f"Error: {exc}")
+    _check_annotated_bam_target(annotated, bam_path, output_dir, inputs)
 
 
 def _check_annotated_bam_target(
-    annotated,
-    bam_path: Path,
-    index_dir: Path,
-    output_dir: Path,
-    *,
-    extra_inputs: tuple[Path, ...] = (),
-    index_entries: list[Path] | None = None,
+    annotated, bam_path: Path, output_dir: Path, inputs: list[Path]
 ) -> None:
     """Refuse, before the run, an annotated BAM the second pass could not write, a final-component symlink, or one
-    that names a file this run reads or writes: the input BAM, the source ``--config``, a file of the index, or a
-    product of the output directory (:mod:`rigel.outputs`), by path or through a link."""
+    that names a file this run reads or writes: one of its *inputs* or a product of the output directory
+    (:mod:`rigel.outputs`), by path or through a link."""
     from .pipeline import BamInputError, check_annotated_bam_path
 
     if annotated is None:
@@ -424,12 +359,12 @@ def _check_annotated_bam_target(
         sys.exit(f"Error: --annotated-bam {annotated} names a reserved mode journal")
     try:
         outputs.check_foreign_product(output_dir, target)
+        outputs.check_inputs(target, inputs)
     except outputs.OutputConflictError as exc:
         sys.exit(f"Error: --annotated-bam {annotated}: {exc}")
     target_dest = outputs.destination_path(target)
     target_resolved = target.resolve()
     out_resolved = output_dir.resolve()
-    idx_resolved = index_dir.resolve()
     if (
         raw_target.endswith(os.sep)
         or (os.altsep and raw_target.endswith(os.altsep))
@@ -440,20 +375,7 @@ def _check_annotated_bam_target(
         or out_resolved.is_relative_to(target_resolved)
     ):
         sys.exit(f"Error: --annotated-bam {annotated} is a directory: name a file path")
-    if target_dest.is_relative_to(idx_resolved) or target_resolved.is_relative_to(idx_resolved):
-        sys.exit(
-            f"Error: --annotated-bam {annotated} is inside {index_dir}, a file this run reads or writes: "
-            "name another path"
-        )
-    entries = _index_entries(index_dir) if index_entries is None else index_entries
-    protected = [
-        output_dir / outputs.LOCK,
-        output_dir / outputs.PENDING,
-        *outputs.managed_paths(output_dir),
-        *entries,
-        *extra_inputs,
-    ]
-    for path in protected:
+    for path in outputs.managed_paths(output_dir):
         if outputs.paths_collide(target, path):
             sys.exit(
                 f"Error: --annotated-bam {annotated} is {path}, a file this run reads or writes: name another path"
@@ -523,11 +445,6 @@ def write_quant_outputs(
     as this run's arguments resolved them."""
     from . import quant_writer
 
-    command = {
-        "subcommand": "quant",
-        "arguments": _command_arguments(args, output_dir),
-        "config_file": str(Path(args.config).resolve()) if args.config else None,
-    }
     published_config = output_dir / outputs.CONFIG
     return quant_writer.write_quant_outputs(
         result,
@@ -535,7 +452,7 @@ def write_quant_outputs(
         output_dir,
         tsv=args.tsv,
         sequence_groups=sequence_groups,
-        command=command,
+        command=_command_record(args, output_dir),
         write_config=lambda path: write_config_yaml(path, args, published_path=published_config),
         _locked=_locked,
     )
@@ -558,17 +475,23 @@ def _resolved_options(args: argparse.Namespace) -> dict:
     return quant
 
 
-def _command_arguments(args: argparse.Namespace, output_dir: Path) -> dict:
-    """The command's arguments: the paths normalized, then every tunable option as the run resolved it."""
-    arguments: dict = {
-        "bam_file": str(Path(args.bam_file).resolve()),
-        "index_dir": str(Path(args.index_dir).resolve()),
-        "output_dir": str(output_dir.resolve()),
+def _resolved_paths(args: argparse.Namespace) -> dict[str, str]:
+    """The paths a run was given, but for its options', absolute."""
+    given = {key: getattr(args, key, None) for key in _CONFIG_FILE_KEYS if key != "tsv"}
+    return {key: str(Path(path).resolve()) for key, path in given.items() if path is not None}
+
+
+def _command_record(args: argparse.Namespace, output_dir: Path) -> dict:
+    """The command as ``summary.json`` holds it: its arguments, with every path absolute and every tunable option as the
+    run resolved it, and the files from which options were read. No output may replace a file that it names
+    (:func:`rigel.outputs.recorded_files`)."""
+    paths = {**_resolved_paths(args), "output_dir": str(output_dir.resolve())}
+    read = {"config_file": args.config, "rna_only_manifest_file": args.rna_only_input}
+    return {
+        "subcommand": "quant",
+        "arguments": {**paths, **_resolved_options(args)},
+        **{key: str(Path(path).resolve()) if path else None for key, path in read.items()},
     }
-    if getattr(args, "sequence_reference", None) is not None:
-        arguments["sequence_reference"] = str(Path(args.sequence_reference).resolve())
-    arguments.update(_resolved_options(args))
-    return arguments
 
 
 def write_config_yaml(
@@ -591,11 +514,7 @@ def write_config_yaml(
 
     from . import __version__
 
-    data: dict = {
-        key: str(Path(getattr(args, key)).resolve())
-        for key in ("bam_file", "index_dir", "output_dir", "sequence_reference")
-        if getattr(args, key, None) is not None
-    }
+    data: dict = _resolved_paths(args)
     quant = _resolved_options(args)
     tags = _cli_to_config(quant["sj_strand_tag"], "sj_tag")
     quant["sj_strand_tag"] = list(tags) if isinstance(tags, tuple) else tags.split(",")
@@ -681,7 +600,14 @@ def sim_command(args: argparse.Namespace) -> int:
 
     try:
         cfg = _read_sim_scenario(args.config)
-        output_dir = Path(args.output_dir)
+        output_dir, scenario = Path(args.output_dir), Path(args.config).resolve()
+        # what is written into that folder has one of these endings
+        endings = (".fa", ".fai", ".gtf", ".bed", ".gz", ".bam")
+        if outputs.same_folder(scenario.parent, output_dir) and scenario.suffix.lower() in endings:
+            raise ValueError(
+                f"the scenario {scenario} lies in the output directory, where a file of its name may be written: name it "
+                ".yaml, or keep it elsewhere"
+            )
         output_dir.mkdir(parents=True, exist_ok=True)
 
         seed = cfg.get("seed", args.seed)
@@ -739,7 +665,7 @@ def export_command(args: argparse.Namespace) -> int:
         return 1
     try:
         outputs.check_reserved_directory(output_dir, dest_dir)
-        same_dir = dest_dir.resolve() == output_dir.resolve()
+        same_dir = outputs.same_folder(dest_dir, output_dir)
         with outputs.shared_lock(output_dir):
             if not outputs.is_complete(output_dir):
                 logging.error(
@@ -750,6 +676,7 @@ def export_command(args: argparse.Namespace) -> int:
             if not isinstance(summary, dict):
                 raise ValueError(f"Invalid run summary in {output_dir}")
             modes = outputs.saved_modes(summary)
+            inputs = outputs.recorded_files(summary.get("command"))
             ext = ".tsv" if fmt == "tsv" else ".parquet"
             feather_files = []
             for name in outputs.TABLES:
@@ -759,6 +686,7 @@ def export_command(args: argparse.Namespace) -> int:
                 if not outputs.regular_file(table):
                     raise ValueError(f"Missing or non-regular quantification table {table}")
                 target = dest_dir / f"{table.stem}{ext}"
+                outputs.check_inputs(target, inputs)
                 if not same_dir:
                     outputs.check_foreign_product(output_dir, target)
                 feather_files.append((table, target))
@@ -1224,8 +1152,8 @@ def _add_index_parser(subparsers) -> None:
         action="store_true",
         default=None,
         help=(
-            "Explicitly opt out of the alignable store: the unobservable genome is the "
-            "FASTA's N runs alone. Use this for synthetic "
+            "Explicitly opt out of the alignable store: the unobservable genome is then the "
+            "FASTA's gaps, its runs of 100 N or more. Use this for synthetic "
             "genomes or any setting where running "
             "'alignable' is unnecessary. Mutually exclusive with --alignable-zarr."
         ),
@@ -1471,9 +1399,10 @@ def _add_quant_advanced_options(grp, qd: dict) -> None:
         "--calib-refit-iters",
         type=int,
         help=f"Calibration prior-bootstrap iterations (default {qd['calib_refit_iters']}). Each one re-fits the population gDNA "
-        "landscape on the current solve, resets the belief, and re-solves; later iterations change the "
-        "result little, and each costs one extra full sweep. 0 = the prior-free pass-0 alone, which fits no gDNA "
-        "landscape and so applies no capture correction. Advanced calibration knob.",
+        "landscape on the current solve, resets the belief, and re-solves. Their number is how far the landscape is "
+        "smoothed: the genes hardly change with it, but the gDNA of a library that holds little does. Each costs one "
+        "extra full sweep. 0 = the prior-free pass-0 alone, which fits no gDNA landscape and so applies no capture "
+        "correction. Advanced calibration knob.",
     )
     grp.add_argument(
         "--sweep-block-slots",
@@ -1494,10 +1423,9 @@ def _add_quant_advanced_options(grp, qd: dict) -> None:
         "background against an intron's own strand evidence. An unstranded library takes this value as it is, and the "
         "results are flat across a wide range around the default. A stranded library measures its introns' own value "
         "from their strands and takes this one only as the centre of its prior, so its introns hardly depend on it. The "
-        "capture reader takes it for the chance that an intron or an intergenic region is captured. Without strands the "
-        "exons are evidence for capture only as far as more of them are raised at both ends than this allows, and with "
-        "them a few are enough, so it moves the chance of capture. Without usable strands a raised value can suppress the "
-        "unstranded-capture warning and lets exons hold less gDNA. Advanced calibration knob.",
+        "capture reader takes it for the chance that an intron or an intergenic region is captured, and that one end of "
+        "an exon is raised for a reason of its own, so it moves the chance of capture. Without usable strands a raised "
+        "value can suppress the unstranded-capture warning and lets exons hold less gDNA. Advanced calibration knob.",
     )
     grp.add_argument(
         "--overhang-alpha",

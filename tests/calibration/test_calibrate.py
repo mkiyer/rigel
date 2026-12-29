@@ -176,35 +176,48 @@ def _strand_models_from(n_sense, n_antisense):
 
 
 def test_an_empty_spliced_census_calibrates_as_unstranded():
-    """No spliced read gives κ = ½ and a dead strand channel, never an exception: calibration must work with no RNA."""
+    """No spliced read gives κ = ½ and no strand to read, never an exception: calibration must work with no RNA."""
     from rigel.calibration.strand_balance import fit_strand_balance
 
     models = _strand_models_from([], [])
     assert _run(strand=models).rna_sense_frac == 0.5
-    assert not fit_strand_balance(models).live
+    assert fit_strand_balance(models).information == 0.0
 
 
-@pytest.mark.parametrize("sense", [0.4, 0.6])
+def _gdna_under(monkeypatch, sense, spread, config=None) -> np.ndarray:
+    """Every object's gDNA under a strand law held by hand."""
+    from rigel.junction_fit import JunctionStrandFit
+    from rigel.strand_model import StrandModel
+
+    held = JunctionStrandFit(sense, 0.0, spread)
+    monkeypatch.setattr(StrandModel, "junction_fit", property(lambda self: held))
+    result = _run(config, strand=make_strand_models(0.5, 40))
+    return np.concatenate([result.count_gdna_region, result.count_gdna_boundary])
+
+
 @pytest.mark.parametrize("refits", [0, 2])
-def test_an_uninformative_strand_channel_uses_half_throughout_calibration(sense, refits):
-    """Sampling noise around one half gives no composition any information: κ is known no better than it lies from ½."""
-    from rigel.calibration.diagnostics import CalibrationDiagnostics
-    from rigel.calibration.strand_balance import fit_strand_balance
-
-    model = make_strand_models(sense, 40)
-    balance = fit_strand_balance(model)
-    assert model.sj_table.contingency()[0] != 20
-    assert balance.rna_sense_frac != 0.5 and not balance.live and balance.channel_kappa == 0.5
+@pytest.mark.parametrize("spread", [0.002, 0.1])
+def test_it_does_not_matter_on_which_side_of_one_half_a_strandless_librarys_rate_lies(
+    monkeypatch, spread, refits
+):
+    """One read decides that. An exon here holds 10 fragments on one strand and 2 on the other, and the next 1 and 20."""
     config = CalibrationConfig(calib_refit_iters=refits)
-    diagnostics = CalibrationDiagnostics()
-    observed = _run(config, strand=model, diagnostics=diagnostics)
-    assert diagnostics.rna_sense_frac == balance.channel_kappa
-    neutral = _run(config, strand=make_strand_models(0.5, 40))
-    for axis in ("region", "boundary"):
-        for family in ("gdna", "rna_pos", "rna_neg"):
-            field = f"{family}_frac_{axis}"
-            np.testing.assert_array_equal(getattr(observed, field), getattr(neutral, field))
-    assert observed.rna_sense_frac == neutral.rna_sense_frac == 0.5
+    half, above, below = (
+        _gdna_under(monkeypatch, sense, spread, config) for sense in (0.5, 0.5 + 1e-6, 0.5 - 1e-6)
+    )
+    assert np.abs(above - half).sum() < 0.02 and np.abs(below - half).sum() < 0.02
+
+
+@pytest.mark.parametrize("protocol", [1, -1])
+def test_strands_come_in_by_degrees(monkeypatch, protocol):
+    """No rate, and no distance of it from ½, switches the reading of the strands on. A place's rate may lie 0.1 off the
+    library's here, and what the strands are worth counts from the first step on: also where ½ is no further away than
+    that, and nothing jumps where it is."""
+    walk = [
+        _gdna_under(monkeypatch, 0.5 + protocol * off, 0.1) for off in np.linspace(0.0, 0.3, 61)
+    ]
+    steps = np.abs(np.diff(walk, axis=0)).sum(axis=1)
+    assert steps.max() < 0.5 < 5.0 < np.abs(walk[-1] - walk[0]).sum()
 
 
 def test_kappa_matches_strand_balance():

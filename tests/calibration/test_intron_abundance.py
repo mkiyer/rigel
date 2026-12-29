@@ -135,7 +135,7 @@ def test_one_region_that_departs_does_not_set_the_background():
     n = np.append(n, rng.poisson(rate * big) + 8000.0)
     e = np.append(e, big)
     law = background_law(n, e, EPS)
-    assert law.log_rate == pytest.approx(clean.log_rate, abs=0.005)
+    assert law.log_rate == pytest.approx(clean.log_rate, abs=0.01)  # 220 counts of 12 show 0.02
     # the least spread that 220 counts of 12 resolve: sqrt(2 / 220) / 12
     assert 1.0 / law.size == pytest.approx(1.0 / clean.size, abs=0.008)
     assert law.pooled_rate > 1.5 * rate  # what the region would have set, reported beside it

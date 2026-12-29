@@ -21,8 +21,8 @@ import re
 import secrets
 import stat
 import threading
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable, Collection, Iterable, Iterator
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 
 from ._locking import LOCK as LOCK, LockError, directory_lock
@@ -304,12 +304,27 @@ def destination_path(path: str | os.PathLike) -> Path:
     return p.parent.resolve() / p.name
 
 
+def same_folder(a: Path, b: Path) -> bool:
+    """Whether two paths are one folder. Where both exist the disk decides: on some, names that differ in capital
+    letters alone are one."""
+    try:
+        return a.samefile(b)
+    except OSError:
+        return a.resolve() == b.resolve()
+
+
+def entry_in(folder: Path, path: Path) -> Path | None:
+    """The entry of *folder* that *path* is or lies in; ``None`` where it lies elsewhere."""
+    path = destination_path(path)
+    return next((p for p in (path, *path.parents) if same_folder(p.parent, folder)), None)
+
+
 def paths_collide(a: str | os.PathLike, b: str | os.PathLike) -> bool:
     """Whether *a* and *b* denote the same entry or existing file (directly, via symlinked parents, leaf symlinks, or
     hard links). Two names in one directory that differ in capital letters alone do: on some disks they are one file."""
     pa, pb = Path(a), Path(b)
     da, db = destination_path(pa), destination_path(pb)
-    if da.parent == db.parent and da.name.casefold() == db.name.casefold():
+    if da.name.casefold() == db.name.casefold() and same_folder(da.parent, db.parent):
         return True
     if pa.resolve() == pb.resolve():
         return True
@@ -328,7 +343,7 @@ def check_foreign_product(output_dir: Path, destination: Path) -> None:
     """Keep explicit destinations out of another run's managed file set."""
     target = destination_path(destination)
     parent = target.parent
-    if parent == output_dir.resolve():
+    if same_folder(parent, output_dir):
         return
     marker = parent / SUMMARY
     if any(paths_collide(target, path) for path in managed_paths(parent)):
@@ -351,13 +366,45 @@ def check_foreign_product(output_dir: Path, destination: Path) -> None:
 
 def check_reserved_directory(output_dir: Path, directory: Path) -> None:
     """A file name reserved by quant must never be created as a directory."""
-    root = output_dir.resolve()
-    normalized = directory.resolve()
-    if normalized.is_relative_to(root) and normalized != root:
-        component = root / normalized.relative_to(root).parts[0]
-        run_files = (root / LOCK, root / PENDING, *managed_paths(root))
-        if any(paths_collide(component, path) for path in run_files):
-            raise OutputConflictError(f"{component} is reserved for a run file")
+    entry = entry_in(output_dir, directory.resolve())
+    if entry is not None:
+        run_files = (output_dir / LOCK, output_dir / PENDING, *managed_paths(output_dir))
+        if any(paths_collide(entry, path) for path in run_files):
+            raise OutputConflictError(f"{entry} is reserved for a run file")
+
+
+def _paths(record: object, written: Collection[str] = ()) -> Iterator[Path]:
+    """Every absolute path in a JSON *record*, but those under the keys *written*."""
+    if isinstance(record, (dict, list)):
+        for key, value in record.items() if isinstance(record, dict) else enumerate(record):
+            if key not in written:
+                yield from _paths(value, written)
+    elif isinstance(record, str) and os.path.isabs(record):
+        yield Path(record)
+
+
+def recorded_files(
+    command: object, written: Collection[str] = ("output_dir", "tmpdir")
+) -> list[Path]:
+    """What no output may replace, by the *command* in a run's record: every path there but those under the keys *written*,
+    by default the folders the run wrote in, and the files that its index was built from. So an option that names another
+    input protects it as soon as the record holds it."""
+    paths = list(_paths(command, written))
+    for path in tuple(paths):
+        with suppress(OSError, ValueError):
+            manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
+            paths += (source for source in _paths(manifest) if source.is_file())
+    return paths
+
+
+def check_inputs(output: Path, inputs: Iterable[Path]) -> None:
+    """Refuse an *output* that would replace one of a command's *inputs*, or lie in a folder among them."""
+    for path in inputs:
+        inside = entry_in(path, output) is not None
+        if inside or paths_collide(output, path):
+            raise OutputConflictError(
+                f"{output} {'lies in' if inside else 'would replace'} the input {path}: name another path"
+            )
 
 
 def saved_modes(summary: dict) -> dict[str, int]:

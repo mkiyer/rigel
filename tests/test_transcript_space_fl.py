@@ -369,22 +369,20 @@ class TestIntronicOverhang:
         fl = _get_fl(result, basic_index, "t_basic")
         assert fl == 405
 
-    @pytest.mark.parametrize("nm, length", [(4, 3294), (5, 295)])
-    def test_an_intron_the_mates_run_into(self, basic_index, nm, length):
+    def test_an_intron_the_mates_run_into(self, basic_index):
         """The mates run 3 and 2 bases into t_basic's intron (2000, 4999), and the exons across share none of the five.
 
-        With five mismatches they may all be the exons' bases, read past the donor and the acceptor: the intron lies in
-        the gap and is cut whole, the overrun with it, (5149 - 1855) - 2999 = 295. With four the reads show a base of
-        the intron, so on t_basic the intron is the molecule's own sequence and the length is the span; the EM prices
-        the covered bases. Cutting it would give a plausible length for a molecule t_basic cannot have made.
+        The reads show bases of the intron, so on t_basic the intron is the molecule's own sequence and the length is
+        the span, 5149 - 1855; the EM prices the covered bases. Cutting it would give a plausible length, 295, for a
+        molecule t_basic cannot have made.
         """
         frag = make_fragment(
             exons=(_exon("chr1", 1855, 2003), _exon("chr1", 4997, 5149)),
             introns=(),
         )
-        result = resolve_fragment(frag, basic_index, nm=nm)
+        result = resolve_fragment(frag, basic_index)
         assert result is not None
-        assert _get_fl(result, basic_index, "t_basic") == length
+        assert _get_fl(result, basic_index, "t_basic") == 3294
 
     def test_gstart_in_intron(self, basic_index):
         """Fragment gstart is in the intron between exons.
@@ -852,7 +850,7 @@ _ENUMERATED = ("short_intron_index", "three_exon_index", "isoform_index", "two_l
 _N_FRAGMENTS = 2000
 #: The longest mate drawn: longer than every intron of ``short_intron_index``, so mates run through introns.
 _MAX_MATE = 250
-#: How far from an exon boundary a mate's end is drawn: past the mismatches given, so they explain an overrun or not.
+#: How far from an exon boundary a mate's end is drawn: past the bases that an exon shares beside its junction.
 _REACH = 5
 #: The bases a spliced mate aligns on each side of its junction.
 _ANCHORS = (1, 2, 3, 4, 5, 20, 75)
@@ -929,14 +927,13 @@ def _fragments(index, seed):
             yield _merge([_mate(rng, points), _mate(rng, points)]), ()
 
 
-def _resolve_blocks(index, blocks, observed, nm):
-    """The fragment with these blocks and observed junctions, resolved with ``nm`` mismatches; ``None`` when there is no
-    result."""
+def _resolve_blocks(index, blocks, observed):
+    """The fragment with these blocks and observed junctions, resolved; ``None`` when there is no result."""
     frag = make_fragment(
         exons=tuple(_exon("chr1", s, e) for s, e in blocks),
         introns=tuple(GenomicInterval("chr1", a, b, Strand.POS) for a, b in observed),
     )
-    return resolve_fragment(frag, index, nm=nm)
+    return resolve_fragment(frag, index)
 
 
 def _gaps(blocks, observed):
@@ -944,38 +941,32 @@ def _gaps(blocks, observed):
     return [(x[1], y[0]) for x, y in zip(blocks, blocks[1:]) if (x[1], y[0]) not in observed]
 
 
-def _own_bases(genome, exons, i, blocks):
-    """The bases of the candidate's intron ``i`` that the blocks hold as the intron's own, one by one: each inside it,
-    but where a block enters it from one of its exons, those that the exon across shares. Of the shared ones the index
-    holds the first 32 from the junction, and the unbroken run."""
+def _reads_intron(genome, exons, i, blocks):
+    """Whether a block holds a base of the candidate's intron ``i`` as the intron's own, base by base: any inside it,
+    but where a block enters it from one of its exons, one that the exon across shares."""
     (_, a), (b, _) = exons[i], exons[i + 1]
-    own = 0
     for s, e in blocks:
-        inside = list(range(max(s, a), min(e, b)))
+        inside = range(max(s, a), min(e, b))
         if s < a < e <= b:
             across, shift = exons[i + 1], b - a
         elif a <= s < b < e:
-            across, shift, inside = exons[i], a - b, inside[::-1]
+            across, shift = exons[i], a - b
         else:
-            own += len(inside)
-            continue
-        run = True
-        for k, p in enumerate(inside):
-            same = genome[p] == genome[p + shift]
-            run &= same
-            own += not (across[0] <= p + shift < across[1] and same and (run or k < 32))
-    return own
+            across, shift = (0, 0), 0
+        if any(
+            not across[0] <= p + shift < across[1] or genome[p] != genome[p + shift] for p in inside
+        ):
+            return True
+    return False
 
 
-def _implied(genome, exons, gaps, blocks, nm):
-    """The candidate's introns that overlap an unsequenced gap and of whose own bases the blocks hold no more than the
-    reads' ``nm`` mismatches: what its path cuts beyond the observed junctions."""
+def _implied(genome, exons, gaps, blocks):
+    """The candidate's introns that overlap an unsequenced gap and that no block reads: what its path cuts beyond the
+    observed junctions."""
     return [
         (a, b)
         for i, (a, b) in enumerate(_introns(exons))
-        if b > a
-        and any(a < g1 and b > g0 for g0, g1 in gaps)
-        and _own_bases(genome, exons, i, blocks) <= nm
+        if any(a < g1 and b > g0 for g0, g1 in gaps) and not _reads_intron(genome, exons, i, blocks)
     ]
 
 
@@ -1003,21 +994,20 @@ class TestLengthRuleByEnumeration:
     intron between the fragment's two ends fails here wherever a mate holds an intron's bases.
     """
 
-    @pytest.mark.parametrize("nm", [0, 3])
-    def test_every_candidate_length_is_its_path_length(self, nm, request):
+    def test_every_candidate_length_is_its_path_length(self, request):
         n_checked = n_spliced = n_covered = n_overrun = 0
         wrong = []
         for name in _ENUMERATED:
             index = request.getfixturevalue(name)
             exons, genome = _all_exons(index), _genome(index)
             for blocks, observed in _fragments(index, seed=0):
-                result = _resolve_blocks(index, blocks, observed, nm)
+                result = _resolve_blocks(index, blocks, observed)
                 if result is None:
                     continue
                 gaps = _gaps(blocks, observed)
                 for t in result.t_inds:
                     ex = exons[int(t)]
-                    implied = _implied(genome, ex, gaps, blocks, nm)
+                    implied = _implied(genome, ex, gaps, blocks)
                     want = _path_length(blocks, observed, implied)
                     got = result.frag_lengths.get(
                         int(t), 0
@@ -1025,7 +1015,7 @@ class TestLengthRuleByEnumeration:
                     n_checked += 1
                     n_spliced += bool(observed)
                     n_covered += any(
-                        _own_bases(genome, ex, i, blocks) > nm
+                        _reads_intron(genome, ex, i, blocks)
                         for i, x in enumerate(_introns(ex))
                         if x not in observed
                     )
@@ -1036,17 +1026,15 @@ class TestLengthRuleByEnumeration:
         # reads hold bases of, and introns cut although a mate runs into them.
         assert n_spliced > 100, n_spliced
         assert n_covered > 100, n_covered
-        assert n_overrun > (100 if nm else 20), n_overrun
+        assert n_overrun > 20, n_overrun
         assert not wrong, (
             f"{len(wrong)} of {n_checked} lengths wrong (index, blocks, observed, t, got, want): {wrong[:4]}"
         )
 
     def test_every_candidate_length_is_the_deposits_length(self, request):
         """The resolver's length on a candidate is ``Accumulator.length_under`` for the path the candidate
-        implies: one formula for L in C++, which the EM and calibration share. The obvious second formula, the
-        span less the summed introns, disagrees wherever a cut intron runs past the fragment's end."""
-        nm = 3
-        n_checked = n_clipped = 0
+        implies: one formula for L in C++, which the EM and calibration share."""
+        n_checked = 0
         wrong = []
         for name in _ENUMERATED:
             index = request.getfixturevalue(name)
@@ -1058,13 +1046,13 @@ class TestLengthRuleByEnumeration:
                 ref=0,
             )
             for blocks, observed in _fragments(index, seed=1):
-                result = _resolve_blocks(index, blocks, observed, nm)
+                result = _resolve_blocks(index, blocks, observed)
                 if result is None:
                     continue
                 start, end = blocks[0][0], blocks[-1][1]
                 gaps = _gaps(blocks, observed)
                 for t in result.t_inds:
-                    implied = _implied(genome, exons[int(t)], gaps, blocks, nm)
+                    implied = _implied(genome, exons[int(t)], gaps, blocks)
                     want = accumulator.length_under(
                         start=start,
                         end=end,
@@ -1073,10 +1061,8 @@ class TestLengthRuleByEnumeration:
                     )
                     got = result.frag_lengths.get(int(t), 0)
                     n_checked += 1
-                    n_clipped += any(a < start or b > end for a, b in implied)
                     if got != want:
                         wrong.append((name, blocks, observed, int(t), got, want))
-        assert n_clipped > 10, n_clipped  # the cases a second formula gets wrong are reached
         assert not wrong, (
             f"{len(wrong)} of {n_checked} lengths wrong (index, blocks, observed, t, got, want): {wrong[:4]}"
         )

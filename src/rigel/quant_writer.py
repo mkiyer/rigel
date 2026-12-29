@@ -323,7 +323,7 @@ def observable_genome_summary(index) -> dict:
     """The observable genome the run read (`rigel.observable`): the index's record of what its unobservable mask is —
     ``rule``, and the store's ``read_length`` bin it reads (``None`` without a store) — the observable and unobservable
     bases over the genome and ``by_reference``, and the ``store`` the mask was read from (``None`` without one, when the
-    mask is the reference's unknown bases)."""
+    mask is the reference's gaps)."""
     from .index import load_manifest
 
     manifest = getattr(index, "manifest", None)
@@ -510,12 +510,15 @@ def _significant(x: float, digits: int) -> float:
 def strand_fit_summary(strand_models) -> dict:
     """``summary.json``'s view of the junction fit behind κ.
 
-    κ, the spliced reads' sense fraction, pooled over every read, and as every reader takes it (``genuine``): each junction
-    counts by what its reads are worth, the few that are like none of the others are left out, and κ is as near ½ as the
-    reads leave open that the library keeps no strands. Whether the strands are informative (``strand_live``,
-    :attr:`.StrandBalance.live`). The solve's strand term is beta-binomial, and its overdispersion is how far one place's
-    split may differ from the law's, as a standard deviation: what is unknown of κ and the scatter of a junction's own
-    sense fraction about it together, of which ``strand_scatter`` is the second."""
+    κ, the spliced reads' sense fraction, is given pooled over every read and as every reader takes it (``genuine``): the
+    weighted mean of the junctions, in which one of average depth counts for a half and none for more than one, those on
+    the other side counted as turned round as far as the junctions keep to one, and as near ½ as they leave open that the
+    library keeps no strands. ``strand_live`` is whether the strands keep any information
+    (:attr:`.StrandBalance.information`): ½ lies further from κ than one place's rate may. It decides nothing. The
+    ``strand_overdispersion`` is how far one place's split may differ from the one that its composition leads to expect, as
+    a standard deviation: what is unknown of κ and the scatter of a junction's own sense fraction about it together, of
+    which ``strand_scatter`` is the second. The solve reads a slot's split at what its fragments are then worth, which is
+    next to a beta-binomial of that spread."""
     from .calibration.strand_balance import fit_strand_balance
 
     table = strand_models.sj_table
@@ -526,7 +529,7 @@ def strand_fit_summary(strand_models) -> dict:
             "pooled": round((n_sense + 1.0) / (depth + 2.0), SUMMARY_DECIMALS),
             "genuine": round(balance.rna_sense_frac, SUMMARY_DECIMALS),
         },
-        "strand_live": balance.live,
+        "strand_live": balance.information > 0.0,
         "strand_overdispersion": {"value": balance.spread, "model": "beta-binomial"},
         "strand_scatter": balance.scatter,
     }

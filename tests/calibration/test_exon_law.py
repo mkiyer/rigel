@@ -66,7 +66,7 @@ def _library(strand, fold, seed=5, edges=1.0, introns=None, past=0.0):
         return np.array([sense, n - sense] if on_plus else [n - sense, sense])
 
     captured = (np.arange(N_GENES) // 3) % 2 == 0
-    kind = np.where((KIND == UNSPLICED) & (not strand.live), UNEXPRESSED, KIND)
+    kind = np.where((KIND == UNSPLICED) & (strand.information == 0.0), UNEXPRESSED, KIND)
     for g in range(N_GENES):
         on_plus, times = g % 2 == 0, fold if captured[g] else 1.0
         exon, intron = (BIT_EXON_POS, BIT_INTRON_POS) if on_plus else (BIT_EXON_NEG, BIT_INTRON_NEG)
@@ -411,7 +411,7 @@ def test_strands_that_say_nothing_change_nothing(monkeypatch, fold):
     parts, _ = _library(DEAD, fold, edges=30.0 if fold > 1.0 else 1.0)
     count = np.asarray(parts.geometry.unspliced_count, float).sum(axis=1)
     beside = StrandBalance(0.5 + 1e-9, 10_000, False)
-    assert beside.live and not DEAD.live
+    assert beside.information > 0.0 == DEAD.information
     gdna = [np.asarray(_solve(monkeypatch, parts, s)[0].f_g) * count for s in (DEAD, beside)]
     # 462 of 158,041 fragments and 6,411 of 343,521 when it did
     assert np.abs(gdna[0] - gdna[1]).sum() < 1e-4 * count.sum()

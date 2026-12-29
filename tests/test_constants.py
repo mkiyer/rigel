@@ -17,10 +17,6 @@ from rigel.config import CONSTANTS, Constants
 
 #: One out-of-range value per field, per section.
 BROKEN = {
-    "junction_fit": {
-        "worths": 0,
-        "turns": 0,
-    },
     "landscape": {
         "grid_points": 1,
         "width_bins": 0,
@@ -40,9 +36,12 @@ BROKEN = {
         "rate_log_floor": 0.0,
         "junction_cap_grid_points": 1,
         "integral_nodes": 2,
+        "raised_by_rna": 0.0,
+        "rna_on_both_strands": 1.0,
         "integral_depth": 0.0,
         "background_rate_shape": 0.0,
         "background_fit_tolerance": 1.0,
+        "background_peak_tolerance": 0.0,
         "beta_quadrature_nodes": 0,
         "beta_quadrature_tail_cutoff": 0.0,
         "beta_cutoff_newton_steps": 0,
@@ -59,6 +58,7 @@ BROKEN = {
         "law_newton_tolerance": 0.0,
         "law_variance_block": 0,
         "min_effective_length": 0.0,
+        "min_gap_bases": 0,
     },
     "scoring": {"pruning_floor": 0.0},
     "qc": {
@@ -118,7 +118,7 @@ def test_replaced_changes_one_value_on_a_copy():
     assert changed.landscape.grid_points == shipped + 1
     assert CONSTANTS.landscape.grid_points == shipped
     assert changed.landscape.knn_scale == CONSTANTS.landscape.knn_scale
-    assert changed.junction_fit is CONSTANTS.junction_fit
+    assert changed.calibration is CONSTANTS.calibration
 
 
 def test_the_shipped_constants_cannot_be_reassigned():

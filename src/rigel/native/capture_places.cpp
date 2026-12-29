@@ -189,8 +189,8 @@ private:
             if (v->shape(0) != at_.n_objects())
                 throw std::invalid_argument("strands: every array must have one entry an object");
         for (size_t i = 0; i < total.shape(0); ++i) {
-            if (!(total(i) >= other(i) && other(i) >= 0.0 && std::isfinite(total(i)) && kappa(i) < 0.5))
-                throw std::invalid_argument("strands: needs 0 <= other <= total and a strand error under one half");
+            if (!(total(i) >= other(i) && other(i) >= 0.0 && std::isfinite(total(i)) && kappa(i) <= 0.5))
+                throw std::invalid_argument("strands: needs 0 <= other <= total and a strand error of one half at most");
             if (std::floor(total(i)) != total(i) || std::floor(other(i)) != other(i))
                 throw std::invalid_argument("strands: a number of fragments is whole");
             if (!(sigma == 0.0 || (sigma > 0.0 && (kappa(i) < 0.0 || sigma * sigma < kappa(i) * (1.0 - kappa(i))))))

@@ -76,11 +76,12 @@ struct TemplateJudgment {
 };
 
 /// A usable pair's readings as `keep_readings_once` compares them: each mate's ways to be read unspliced, R1's then
-/// R2's; whether the hit is written spliced, and proven (written spliced and not read unspliced); and its rank.
+/// R2's; how many junctions it is written across, both mates' counted; whether it is proven (written across one and not
+/// read unspliced); and its rank.
 struct HitReadings {
     std::array<std::array<std::pair<int32_t, int32_t>, 2>, 2> ways{};
     std::array<int32_t, 2> n_ways{};
-    bool spliced = false;
+    int64_t crossings = 0;
     bool proven = false;
     std::tuple<int32_t, int32_t, int64_t, int64_t, int64_t, int32_t> rank{};
 };

@@ -147,9 +147,9 @@ class Library:
         **changes,
     ) -> CE.CaptureReading:
         """The reading of these counts, each known to a log ``error``, with ``rna`` whole on the regions and spliced
-        between them alike. ``strands`` is the reader's own argument and by default that of a library that keeps none;
-        ``changes`` replace the reader's arguments. From region ``second`` on the library lies on a second reference,
-        and no fragment crosses onto it."""
+        between them alike. ``strands`` is the reader's own argument and by default that of a library that keeps none, so
+        that a strand keeps no information. ``changes`` replace the reader's arguments. From region ``second`` on the
+        library lies on a second reference, and no fragment crosses onto it."""
         S, weight = self.opportunity()
         n = self.n_regions
         rna = self.rna() if rna is None else rna
@@ -184,6 +184,8 @@ class Library:
             background=self.background(count),
             n_threads=n_threads,
         )
+        if strands is None:
+            args["strands_kept"] = 0.0
         if second is not None:
             args["ref_id"] = (np.arange(n) >= second).astype(np.int32)
             first = np.where(args["ref_id"], self.start[second], 0)

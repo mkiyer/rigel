@@ -363,9 +363,10 @@ class CalibrationConfig:
     #: Calibration refit iterations, the prior bootstrap: each re-fits the population gDNA landscape
     #: (:class:`~rigel.calibration.landscape.DensityLandscape`) on the current solve, resets the belief and re-solves,
     #: so only the landscape carries between iterations. ``0`` runs the prior-free pass alone; each iteration costs one
-    #: landscape fit and one sweep. Why 3: over 40 simulated libraries and two of K562 the third refit takes 349,378
-    #: fragments off a calibration error of 5,546,976, and more give nothing back: it is 7,981 higher after four refits and
-    #: 147,544 after ten.
+    #: landscape fit and one sweep. Each also takes the landscape one step of EM further, which sharpens it, so the number
+    #: is how far it is smoothed and not how near the counts are to rest: with the steps held at three, more refits move
+    #: next to nothing. Why 3: in ten simulated captured libraries with strands the genes are 939,937 fragments off after
+    #: three, 953,687 after two, 950,755 after four and 983,607 after thirty. Without capture the number hardly matters.
     calib_refit_iters: int = 3
 
     #: The thread budget of ψ, of the gDNA landscape and its background, and of the capture reader (``0``, the default, is
@@ -385,11 +386,9 @@ class CalibrationConfig:
     #:
     #: Three other readings use the same prior for an object where the background may not hold: whether an intron holds a
     #: probe, which no annotation shows (``capture_efficiency``; estimating a share for it moves none of 68 simulated
-    #: panels), whether an object beside or between the genes is at the background and whether the exons are raised
-    #: (``calibrate._lock_by_count``, ``calibrate._exons_raised``). A raised value demands less evidence of the first and
-    #: more of the last. For the exons it is the mean of the share that is raised in a library that nobody captured, so it
-    #: sets how many raised exons are capture without strands: at 0.01 the two are as likely as each other at 5 % of 1,000
-    #: exons. A library near that share is read as captured at half the value and as uncaptured at twice the value.
+    #: panels), whether an object beside or between the genes is at the background and whether one end of an exon is raised
+    #: for a reason of its own (``calibrate._lock_by_count``, ``calibrate._exons_raised``). A raised value demands less
+    #: evidence of the first and more of the last.
     intron_departure_prior: float = 0.01
 
     def __post_init__(self) -> None:
@@ -605,24 +604,6 @@ class PipelineConfig:
 
 
 @dataclass(frozen=True)
-class JunctionFitConstants:
-    """How the junctions' strand fit takes its means (:func:`rigel.junction_fit.fit_junction_strand`). Neither number is a
-    model choice. With 128 and 60 the scatter of none of 117 libraries' tables moves by more than a twentieth, and what their
-    strands are worth by no more than a thousandth.
-    """
-
-    #: The numbers of reads that a junction may be worth, evenly spaced in the log from one read to all of the library's.
-    #: At ten million reads each is 1.5 times the last.
-    worths: int = 40
-
-    #: The turns in which the rate and the share of the odd junctions are climbed at each worth. Twelve suffice for them all.
-    turns: int = 20
-
-    def __post_init__(self) -> None:
-        _check_ranges(self, worths=self.worths >= 1, turns=self.turns >= 1)
-
-
-@dataclass(frozen=True)
 class LandscapeConstants:
     """The population gDNA-density landscape (:mod:`rigel.calibration.landscape`): its grid and kernel grouping, and
     the modelling constants its fit was selected with. The fit of the capture reader's places
@@ -736,6 +717,17 @@ class CalibrationConstants:
     #: evidence is off by 0.9 nats at most, which moves no chance.
     integral_nodes: int = 16
 
+    #: The mean share of a library's genes whose exons RNA raises at both ends, as captured gDNA would
+    #: (``calibrate._exons_raised``). In 109 libraries that nobody captured it is 0.0002, from none in most public ones to
+    #: 0.001 in the deepest and 0.002 in simulated ones whose annotation lacks some of the RNA.
+    raised_by_rna: float = 0.001
+
+    #: In how many of those genes the RNA may lie on both strands as evenly as gDNA does. The strands of one gene are
+    #: evidence for gDNA at one over this at most. A bound and no measurement, for the same libraries need no such gene:
+    #: the smaller it is the fewer genes decide. Two that are raised on both strands, of 500, are read as capture at a
+    #: chance of 0.23, and at 0.63 if this is 0.05.
+    rna_on_both_strands: float = 0.125
+
     #: Where that part ends: this many nats below the largest value, where one part in a million is left.
     integral_depth: float = 14.0
 
@@ -746,9 +738,12 @@ class CalibrationConstants:
     background_rate_shape: float = 0.5
 
     #: A climb of the background's law (``gdna_density.background_law``) stops at a step that gains less than this share
-    #: of the log likelihood, and the search over its spread at a bracket of this many octaves. A discretization, not a
-    #: model choice.
+    #: of the log likelihood. A discretization, not a model choice.
     background_fit_tolerance: float = 1e-9
+
+    #: Two such climbs ended at one peak, and are one law, where their log rates and their log odds of RNA agree to this.
+    #: Most climbs stop nearer to their peak. A discretization, not a model choice.
+    background_peak_tolerance: float = 0.01
 
     #: The mode-anchored Gauss–Legendre nodes a Beta interval integral takes across its active support
     #: (``numeric.beta_interval_moments``). A discretization, not a model choice: at 64, on up to a million reads, the
@@ -796,8 +791,11 @@ class CalibrationConstants:
             junction_cap_grid_points=self.junction_cap_grid_points >= 2,
             integral_nodes=self.integral_nodes >= 4 and self.integral_nodes % 2 == 0,
             integral_depth=self.integral_depth > 0.0,
+            raised_by_rna=0.0 < self.raised_by_rna < 0.5,
+            rna_on_both_strands=0.0 < self.rna_on_both_strands < 1.0,
             background_rate_shape=self.background_rate_shape > 0.0,
             background_fit_tolerance=0.0 < self.background_fit_tolerance < 1.0,
+            background_peak_tolerance=self.background_peak_tolerance > 0.0,
             beta_quadrature_nodes=self.beta_quadrature_nodes >= 1,
             beta_quadrature_tail_cutoff=self.beta_quadrature_tail_cutoff < 0.0,
             beta_cutoff_newton_steps=self.beta_cutoff_newton_steps >= 1,
@@ -840,6 +838,12 @@ class FragmentLengthConstants:
     #: convention of salmon and kallisto; a Poisson rate's denominator, where a span of 0 must add 0, takes no floor.
     min_effective_length: float = 1.0
 
+    #: A run of this many unknown bases (N) or more is a gap of the assembly, and no fragment over it has a start
+    #: (``observable.gaps``). Assemblies write 100 N where the length of a gap is not known, so a run that long does not
+    #: tell how much is missing. Fewer are letters missing from sequence of known length, and aligners place the pairs
+    #: over them.
+    min_gap_bases: int = 100
+
     def __post_init__(self) -> None:
         _check_ranges(
             self,
@@ -850,6 +854,7 @@ class FragmentLengthConstants:
             law_newton_tolerance=0.0 < self.law_newton_tolerance < 1.0,
             law_variance_block=self.law_variance_block >= 1,
             min_effective_length=self.min_effective_length > 0.0,
+            min_gap_bases=self.min_gap_bases >= 1,
         )
 
 
@@ -1103,7 +1108,6 @@ class ResourceConstants:
 class Constants:
     """Every fixed number Rigel's code reads, by component. The one instance is :data:`CONSTANTS`."""
 
-    junction_fit: JunctionFitConstants = field(default_factory=JunctionFitConstants)
     landscape: LandscapeConstants = field(default_factory=LandscapeConstants)
     calibration: CalibrationConstants = field(default_factory=CalibrationConstants)
     fragment_length: FragmentLengthConstants = field(default_factory=FragmentLengthConstants)

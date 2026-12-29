@@ -152,7 +152,7 @@ def test_declaration_is_protected_input(reference, tmp_path, target):
     link = out / target
     link.hardlink_to(manifest)
     body = manifest.read_bytes()
-    with pytest.raises(SystemExit, match="collides|reads or writes"):
+    with pytest.raises(SystemExit, match="would replace the input"):
         _quant(
             *inputs,
             "--rna-only-manifest",
@@ -180,7 +180,9 @@ def test_declared_control_replay_and_contamination(reference, tmp_path, mode, as
     )
     saved = json.loads((out / "summary.json").read_text())
     assert saved["configuration"]["rna_only_manifest"] == before
-    assert saved["command"]["arguments"]["rna_only_manifest"] == before
+    command = saved["command"]
+    assert command["arguments"]["rna_only_manifest"] == before
+    assert command["rna_only_manifest_file"] == str(manifest.resolve())
     assert yaml.safe_load((out / "config.yaml").read_text())["quant"]["rna_only_manifest"] == before
     assert (
         saved["calibration"] == json.loads((baseline / "summary.json").read_text())["calibration"]
@@ -203,6 +205,10 @@ def test_declared_control_replay_and_contamination(reference, tmp_path, mode, as
     assert flags == [AF_ANNOTATED] * 220
     manifest.write_text("{}")
     assert _quant("--config", out / "config.yaml") == 0
+    # the rerun read the declaration from config.yaml, and has the same settings
+    rerun = json.loads((out / "summary.json").read_text())["command"]
+    assert rerun["rna_only_manifest_file"] is None
+    assert rerun["arguments"] == command["arguments"]
     pd.testing.assert_frame_equal(
         genes, pd.read_feather(out / "gene_quant.feather").set_index("gene_id"), check_exact=True
     )

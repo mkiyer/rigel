@@ -36,10 +36,10 @@ CAL = sys.modules["rigel.calibration.calibrate"]
 
 def own_evidence(sweep_inputs, capture) -> np.ndarray:
     """Which slots have evidence of their own on their composition, from the observations alone: the strands of a slot
-    that holds a read and admits one of them, on a live channel, and an intron read against an informative
-    background."""
+    that holds a read and admits one of them, unless κ is ½, and an intron read against an informative background."""
     fp, fn = np.asarray(capture.free_pos, bool), np.asarray(capture.free_neg, bool)
-    out = sweep_inputs["kw"]["strand"].live & (fp != fn) & (capture.count.sum(axis=1) > 0.0)
+    stranded = sweep_inputs["kw"]["strand"].rna_sense_frac != 0.5
+    out = stranded & (fp != fn) & (capture.count.sum(axis=1) > 0.0)
     background = sweep_inputs["kw"].get("background")
     if background is not None and background.informative:
         ctx = _ctx_of(sweep_inputs)

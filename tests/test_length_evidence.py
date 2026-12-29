@@ -1,8 +1,9 @@
-"""One read pair between genes decides nothing for a library.
+"""One or two stretches between genes decide nothing for a library, however many read pairs they hold.
 
-A drawn library whose genes stand 120 bases apart, so that no fragment lies wholly between two of them but in the first
-gap, of 300 bases. gDNA and RNA are 140 bases long and nothing is unspliced RNA. A pair of 270 bases in that gap is then
-all that is seen between genes. Read as gDNA's length, it would make every other unspliced fragment RNA.
+A drawn library whose genes stand 120 bases apart, so that no fragment lies wholly between two of them but before the first
+gene and behind the last one, where 300 bases are free. gDNA and RNA are 140 bases long and nothing is unspliced RNA.
+Pairs of 270 bases in those two gaps are then all that is seen between genes. Read as gDNA's length, they would make every
+other unspliced fragment RNA.
 """
 
 import numpy as np
@@ -26,7 +27,7 @@ def genome(tmp_path_factory):
         (f"g{i:02}", f"t{i:02}", [(s, s + EXON), (s + EXON + INTRON, s + 1150)])
         for i, s in enumerate(starts.tolist())
     ]
-    bases = np.random.default_rng(73).choice(np.array(list("ACGT"), dtype="S1"), starts[-1] + 1150)
+    bases = np.random.default_rng(73).choice(np.array(list("ACGT"), dtype="S1"), starts[-1] + 1450)
     for _, _, ((_, donor), (acceptor, _)) in genes:
         bases[donor : donor + 2], bases[acceptor - 2 : acceptor] = [b"G", b"T"], [b"A", b"G"]
     sequence = bases.tobytes().decode()
@@ -53,7 +54,7 @@ def _pools(genome, between_genes):
 
     pairs = [
         laid(int(s), int(s) + 140, rng.random() < 0.5)
-        for s in rng.integers(161, len(sequence) - 140, 2300)
+        for s in rng.integers(161, starts[-1] + 1010, 2300)
     ]
     for gene in rng.integers(N_GENES, size=480):
         at, start = int(rng.integers(2 * EXON + 1 - 140)), int(starts[gene])
@@ -83,3 +84,14 @@ def test_one_pair_between_genes_moves_no_other(genome):
         changed = _pools(genome, more)
         assert changed[0] == pytest.approx(gdna, abs=30.0), more
         assert changed[1] == pytest.approx(nascent, abs=30.0), more
+
+
+def test_two_stretches_between_genes_move_no_other(genome):
+    """24 pairs lie in one gap and five or six in the other, on both strands."""
+    end = int(genome[2][-1]) + 1150
+    gdna, nascent = _pools(genome, [])
+    pairs = [(j, j % 2 == 0) for j in range(24)] + [(end + j, j % 2 == 0) for j in range(6)]
+    for between in (pairs[:-1], pairs):
+        changed = _pools(genome, between)
+        assert changed[0] == pytest.approx(gdna, abs=60.0), len(between)
+        assert changed[1] == pytest.approx(nascent, abs=60.0), len(between)

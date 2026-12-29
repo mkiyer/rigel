@@ -42,7 +42,7 @@ def coarse_type_array(signature: np.ndarray) -> np.ndarray:
     """Map a signature array to its uint8 :class:`RegionType` (exon > intron).
 
     Returns ``0`` (INTERGENIC) / ``1`` (INTRON) / ``2`` (EXON) per region: the region-type axis of the gDNA
-    fragment-length pools, the same convention as the C++ accumulator's ``fl_pool_idx``.
+    fragment-length pools, the same convention as the C++ accumulator's ``region_types``.
     """
     sig = np.asarray(signature)
     has_exon = (sig & (BIT_EXON_POS | BIT_EXON_NEG)) != 0

@@ -48,6 +48,9 @@ from ._bam_impl import draw_categorical
 # -- Fragment resolution ----------------------------------------------------
 from ._resolve_impl import FragmentResolver
 
+# the shortest gap that is an intron, which the annotation's reader joins exons by
+from ._resolve_impl import MIN_INTRON
+
 # -- Scoring ----------------------------------------------------------------
 from ._scoring_impl import NativeFragmentScorer
 from ._scoring_impl import StreamingScorer
@@ -126,6 +129,7 @@ __all__ = [
     "draw_categorical",
     # Resolution
     "FragmentResolver",
+    "MIN_INTRON",
     # Scoring
     "NativeFragmentScorer",
     "StreamingScorer",

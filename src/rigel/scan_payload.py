@@ -558,9 +558,9 @@ class AccumulatorPayload:
     pool_lengths: np.ndarray  # int64[5, max_length + 1]
 
     #: int32[n, 3] — the DNA_INTERGENIC pool as pass one saw it, a fragment a row, sorted: its region, its strand column
-    #: and its L. gDNA lies on both strands of a region alike and a gene's RNA on one, and a region is one witness however
-    #: many fragments it holds, so what a length is worth is read region by region. The drain adds nothing to it: a held
-    #: fragment lies at one of several places by a draw, and its strand there carries no information on what lies there.
+    #: and its L. gDNA lies on both strands of a region alike and a gene's RNA on one, and a region is one observation,
+    #: however many fragments it holds, so what a length is worth is read region by region. The drain adds nothing to it: a
+    #: held fragment lies at one of several places by a draw, and its strand there carries no information on what lies there.
     intergenic_fragments: np.ndarray
 
     #: uint32[max_length + 1] — every deposited fragment, binned at its own L, with no purity condition. The five

@@ -200,7 +200,7 @@ def _plant_capture(monkeypatch):
 
 
 def _state_the_exons_as_raised(monkeypatch):
-    """No exon of the toy lies between two introns, so nothing there could show capture."""
+    """The toy holds too few genes to show capture."""
     calibrate = importlib.import_module("rigel.calibration.calibrate")
     monkeypatch.setattr(calibrate, "_exons_raised", lambda *_: 1.0)
 

@@ -96,7 +96,7 @@ def test_resolver_pre_build_query_blocks_does_not_crash():
     resolver.set_ref_names(["chr1"])
     resolver.set_metadata(0)
     frag = SimpleNamespace(exons=[("chr1", 100, 150, 1)], introns=[])
-    res = resolve_fragment(resolver, frag, 1000, 0)
+    res = resolve_fragment(resolver, frag, 1000)
     assert res is not None
     assert res.t_inds == frozenset()
     assert res.read_length == 50
@@ -211,9 +211,9 @@ def test_resolver_builders_refuse_malformed_csr_and_rebuild_cleanly():
     r.build_overlap_index(["chr1"], [0], [100], [0], [0], [0, 1])
     r.build_overlap_index(["chr1"], [200], [300], [0], [1], [0, 1])
     frag_old = SimpleNamespace(exons=[("chr1", 10, 50, 1)], introns=[])
-    assert resolve_fragment(r, frag_old, 1000, 0).t_inds == frozenset()
+    assert resolve_fragment(r, frag_old, 1000).t_inds == frozenset()
     frag_new = SimpleNamespace(exons=[("chr1", 210, 250, 1)], introns=[])
-    assert resolve_fragment(r, frag_new, 1000, 0).t_inds == frozenset({1})
+    assert resolve_fragment(r, frag_new, 1000).t_inds == frozenset({1})
 
     r.build_sj_map(["chr1"], [50], [150], [1], [0], [0, 1], [0], [0], [0], [0])
     r.build_sj_map(["chr1"], [250], [350], [1], [1], [0, 1], [0], [0], [0], [0])
@@ -222,7 +222,7 @@ def test_resolver_builders_refuse_malformed_csr_and_rebuild_cleanly():
         introns=[("chr1", 50, 150, 1)],
     )
     with pytest.raises(ValueError, match="annotated transcript"):
-        resolve_fragment(r, frag_old_sj, 1000, 0)
+        resolve_fragment(r, frag_old_sj, 1000)
 
 
 def test_add_nascent_spans_guards_missing_exon_index():
@@ -238,7 +238,7 @@ def test_add_nascent_spans_guards_missing_exon_index():
     r.set_nascent_parent_index([2, -1, -1])
 
     frag = SimpleNamespace(exons=[("chr1", 10, 50, 1)], introns=[])
-    res = resolve_fragment(r, frag, 1000, 0)
+    res = resolve_fragment(r, frag, 1000)
     assert res.t_inds == frozenset({0})
 
 

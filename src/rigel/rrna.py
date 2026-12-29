@@ -26,11 +26,12 @@ import gzip
 import logging
 import os
 import re
+import tempfile
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from importlib import resources
-from itertools import groupby
+from itertools import groupby, pairwise
 from pathlib import Path
 
 import numpy as np
@@ -176,6 +177,23 @@ def find_copies(ref: str, sequence: bytes, longest: Unit) -> list[Copy]:
     return sorted(Copy(tuple(held)) for held in copies)
 
 
+def _check_index(fasta_file: str | Path, indexes: list[Path]) -> None:
+    """Refuse a genome's index that is not the one samtools makes of the file now. By one made before the file was changed,
+    a place is looked up where another lies, though every name and length may be right."""
+    import pysam
+
+    with tempfile.TemporaryDirectory() as folder:
+        fresh = [Path(folder, name) for name in ("fai", "gzi")]
+        pysam.faidx(str(fasta_file), "--fai-idx", str(fresh[0]), "--gzi-idx", str(fresh[1]))
+        for index, now in zip(indexes, fresh):
+            if index.read_bytes() != now.read_bytes():
+                raise ValueError(
+                    f"The index {index} is not the one that samtools makes of this genome: it was made before the genome "
+                    "was changed, or by another program. What is looked up by it may lie elsewhere. Make it anew with "
+                    f"'samtools faidx {fasta_file}'."
+                )
+
+
 def open_genome(fasta_file: str | Path):
     """The genome, open for looking up its sequences, or a refusal that states why it cannot be."""
     import pysam
@@ -198,21 +216,23 @@ def open_genome(fasta_file: str | Path):
             "a copy of the genome in a folder you can write to."
         )
     try:
+        if not lost:
+            logger.info("[START] Checking the index of %s", fasta_file)
+            _check_index(fasta_file, indexes)
         return pysam.FastaFile(str(fasta_file))
-    except OSError as exc:
+    except (OSError, pysam.SamtoolsError) as exc:
         raise ValueError(f"{fasta_file} cannot be read as a FASTA file: {exc}") from exc
 
 
-def scan_genome(fasta_file: str | Path, units: list[Unit]) -> dict[Copy, list[_Piece]]:
-    """Every copy in a genome, in its order, with the pieces of it that line up with a unit."""
+def scan_genome(genome, units: list[Unit]) -> dict[Copy, list[_Piece]]:
+    """Every copy in a genome (:func:`open_genome`), in its order, with the pieces of it that line up with a unit."""
     longest = max(units, key=lambda unit: len(unit.sequence))
     found = {}
-    with open_genome(fasta_file) as fasta:
-        for ref in fasta.references:
-            sequence = fasta.fetch(ref).upper().encode()
-            copies = find_copies(ref, sequence, longest)
-            lined = dict(_lined_up(sequence, copies, units))
-            found.update((copy, lined[copy]) for copy in copies)
+    for ref in genome.references:
+        sequence = genome.fetch(ref).upper().encode()
+        copies = find_copies(ref, sequence, longest)
+        lined = dict(_lined_up(sequence, copies, units))
+        found.update((copy, lined[copy]) for copy in copies)
     return found
 
 
@@ -227,7 +247,7 @@ class Exons:
         for ref, strand, start, end in exons:
             by_place.setdefault((ref, strand), []).append((start, end))
         self.refs = {ref for ref, _ in by_place}
-        self._merged, self._single = {}, {}
+        self._merged, self._single, self._spans = {}, {}, {}
         for place, spans in by_place.items():
             spans.sort()
             starts, ends = [], []
@@ -239,7 +259,7 @@ class Exons:
                     ends.append(end)
             self._merged[place] = np.array(starts), np.array(ends)
             # how far the exons reach that start at or before each
-            starts, ends = np.array(spans).T
+            self._spans[place] = starts, ends = np.array(spans).T
             self._single[place] = starts, np.maximum.accumulate(ends)
 
     def hold(self, ref: str, strand: Strand, start: int, end: int, *, one: bool = False) -> bool:
@@ -250,6 +270,18 @@ class Exons:
         starts, ends = place
         i = int(np.searchsorted(starts, start, side="right")) - 1
         return i >= 0 and end <= int(ends[i])
+
+    def share(self, copy: Copy) -> bool:
+        """Whether 18S or 28S of a copy that holds both lies only in exons that hold a stretch of the other too, as the
+        precursor's does, so that it has no gene of its own."""
+        between = [pair for pair in pairwise(copy.sites) if pair[0].rna != pair[1].rna]
+        if not between or (copy.ref, copy.strand) not in self._spans:
+            return False
+        ((left, right),) = between
+        starts, ends = self._spans[copy.ref, copy.strand]
+        own = (left.start < starts) | (ends < right.end)
+        over = [(starts <= site.start) & (site.end <= ends) for site in copy.sites]
+        return any(there.any() and not (there & own).any() for there in over)
 
 
 #: The names this module gives its genes, whatever an annotation writes around them, and the number of the copy in them.
@@ -742,9 +774,20 @@ def lacking_rnas(genes: Iterable[Gene]) -> list[str]:
     return places
 
 
+def shared_gene(n: int) -> str:
+    """The warning where at ``n`` copies 18S and 28S share a gene (:meth:`Exons.share`)."""
+    return (
+        f"At {counted(n, 'copy', 'copies')} of the ribosomal RNA repeat the annotation has a gene that runs from 18S to 28S, as "
+        "the precursor's does, but not one for each of them. Their fragments are counted for that gene and, in a library "
+        "without strands, for the one on the opposite strand. For counts of 18S, 5.8S and 28S take that gene out of the "
+        "annotation, and 'rigel rrna' adds them all."
+    )
+
+
 def shortfall(record: dict) -> str:
     """The warning, at an index's build and in every run on it, where the copies have the genes of the RNAs but not the
-    rest that `rigel rrna` adds, from its manifest's record; empty where they have it all."""
+    rest that `rigel rrna` adds, or one gene for several RNAs, from its manifest's record; empty where they have it all."""
+    shared = shared_gene(n) if (n := record.get("without_own_genes")) else ""
     places = {
         "without_whole_unit": "over the whole unit, for the precursor with its spacers",
         "without_other_strand": "on the opposite strand, for the antisense probes that a depletion kit leaves behind",
@@ -755,21 +798,17 @@ def shortfall(record: dict) -> str:
         if record.get(key)
     ]
     if not lacks:
-        return ""
+        return shared
     return (
         f"Of the genome's {counted(record['copies'], 'copy', 'copies')} of the ribosomal RNA repeat, "
         f"{', and '.join(lacks)}. A library of total RNA can hold many such fragments. Without these genes they are counted "
-        "as gDNA, and they can take RNA of 18S and 28S with them. 'rigel rrna' adds the genes to the annotation."
-    )
+        "as gDNA, and they can take RNA of 18S and 28S with them. 'rigel rrna' adds the genes to the annotation. "
+        + shared
+    ).strip()
 
 
-def _check_output(output: Path, inputs: dict[str, str | Path | None]) -> None:
-    """Refuse an output that cannot be written, or that is one of the inputs, before the genome is read."""
-    for what, path in inputs.items():
-        if path is not None and output.exists() and output.samefile(path):
-            raise ValueError(
-                f"The output {output} is the {what} itself. Give the new annotation a name of its own."
-            )
+def _check_output(output: Path) -> None:
+    """Refuse an output that cannot be written, before the genome is read."""
     if output.is_dir():
         raise ValueError(f"The output {output} is a folder. Name the file to write in it.")
     if output.is_symlink() or (output.exists() and not output.is_file()):
@@ -790,15 +829,17 @@ def annotate(
 ) -> list[Gene]:
     """Write ``gtf_file`` with the ribosomal genes it lacks added at its end, ready for ``rigel index``, and return them.
     An annotation that lacks none is written as it is."""
-    from .outputs import publish
+    from .outputs import check_inputs, publish
 
-    _check_output(Path(output), {"annotation": gtf_file, "genome": fasta_file, "units": units})
+    # the genome's indexes too, which are written beside it where there are none
+    given = (gtf_file, fasta_file, f"{fasta_file}.fai", f"{fasta_file}.gzi", units)
+    check_inputs(Path(output), [Path(path) for path in given if path is not None])
+    _check_output(Path(output))
     known = load_units(units)
-    with open_genome(fasta_file) as fasta:
-        check_annotation(gtf_file, fasta.references)
-
-    logger.info("[START] Looking for copies of the ribosomal RNA repeat in %s", fasta_file)
-    found = scan_genome(fasta_file, known)
+    with open_genome(fasta_file) as genome:
+        check_annotation(gtf_file, genome.references)
+        logger.info("[START] Looking for copies of the ribosomal RNA repeat in %s", fasta_file)
+        found = scan_genome(genome, known)
     logger.info("[START] Looking for their genes in %s", gtf_file)
     exons, names = read_annotation(gtf_file, {copy.ref for copy in found})
     genes = missing_genes(found, exons, sense_only=sense_only)
@@ -862,6 +903,9 @@ def _warn(copies: list[Copy], exons: Exons, gtf_file, *, short: bool, units) -> 
             counted(len(turned), "copy", "copies"),
             CONSTANTS.qc.examples(turned, sep="; "),
         )
+    if shared := [str(copy) for copy in copies if exons.share(copy)]:
+        places = CONSTANTS.qc.examples(shared, sep="; ")
+        logger.warning("%s It is at %s.", shared_gene(len(shared)), places)
     if not any({"18S", "28S"} <= {site.rna for site in copy.sites} for copy in copies):
         logger.warning(
             "%s. Ribosomal RNA that is not in the genome has no place of its own to align to. To count it, add the "

@@ -342,6 +342,7 @@ def test_the_genes_make_the_index_build_and_say_where_each_copy_lies(genome, fil
     assert index.manifest["ribosomal"] == {
         "copies": 4,
         "unmodelled": [],
+        "without_own_genes": 0,
         "without_whole_unit": 0,
         "without_other_strand": 0,
     }
@@ -600,7 +601,7 @@ def test_a_genome_of_pieces_is_distinguished_from_a_far_species(human, far, tmp_
     # the species' own unit settles it, also one that does not give the positions of its RNAs: that is another matter
     unnamed = tmp_path / "unnamed.fa"
     unnamed.write_text(f">own\n{far[0].decode()}\n")
-    for units, warned in ((_own(tmp_path / "own.fa", far), 0), (unnamed, 1)):
+    for units, warned in ((unnamed, 1), (_own(tmp_path / "own.fa", far), 0)):
         caplog.clear()
         with caplog.at_level(logging.WARNING):
             genes = annotate(fasta, gtf, tmp_path / "out.gtf", units=units)
@@ -712,6 +713,9 @@ def test_what_cannot_be_written_or_read_is_refused_before_the_genome_is_searched
 ):
     gtf = two[1]
     genome = _write(tmp_path / "g.fa", {"chr1": b"ACGT" * 20})
+    # its index is written when it is first read
+    new = tmp_path / "new.fa"
+    new.write_bytes(genome.read_bytes())
     link = tmp_path / "link.gtf"
     link.symlink_to(tmp_path / "elsewhere.gtf")
     packed = tmp_path / "genome.fa.gz"
@@ -721,11 +725,14 @@ def test_what_cannot_be_written_or_read_is_refused_before_the_genome_is_searched
         (genome, tmp_path / "none" / "out.gtf", "folder does not exist"),
         (genome, tmp_path, "is a folder"),
         (genome, link, "is a link"),
-        (genome, gtf, "is the annotation itself"),
-        (genome, genome, "is the genome itself"),
+        (genome, gtf, "would replace the input"),
+        (genome, genome, "would replace the input"),
+        (genome, tmp_path / "g.fa.fai", "would replace the input"),
+        (new, tmp_path / "new.fa.fai", "would replace the input"),
+        (packed, tmp_path / "genome.fa.gz.gzi", "would replace the input"),
         (packed, good, "plain gzip"),
     ):
-        with caplog.at_level(logging.INFO), pytest.raises(ValueError, match=words):
+        with caplog.at_level(logging.INFO), pytest.raises((ValueError, OSError), match=words):
             annotate(fa, gtf, output)
     assert "Looking for" not in caplog.text and not good.exists()
     with pytest.raises(ValueError, match="plain gzip") as refusal:
@@ -770,6 +777,75 @@ def test_a_genome_without_an_index_in_a_folder_that_cannot_be_written(two, tmp_p
     monkeypatch.setattr(pysam, "FastaFile", lambda path: pytest.fail("it was asked"))
     with pytest.raises(ValueError, match="has no index, g.fa.gz.gzi, and none can be written"):
         annotate(packed, gtf, tmp_path / "sub.gtf")
+
+
+@pytest.mark.parametrize("packed", [False, True], ids=["plain", "bgzip"])
+def test_an_index_made_before_the_genome_was_changed_is_refused(human, tmp_path, packed):
+    """By it a sequence is looked up where another lies, and the ribosomal genes would be put there, though every name and
+    length may be right. A new one settles it."""
+    rng = np.random.default_rng(5)
+    unit, other = human.sequence.decode(), _spacer(rng, len(human.sequence)).decode()
+    plain, gtf, out = tmp_path / "g.fa", _annotation(tmp_path / "a.gtf"), tmp_path / "out.gtf"
+    genome = tmp_path / "g.fa.gz" if packed else plain
+
+    def write(*records, width=60):
+        lines = (
+            line
+            for name, sequence in records
+            for line in (f">{name}", *itertools.batched(sequence, width))
+        )
+        plain.write_text("".join(f"{''.join(line)}\n" for line in lines))
+        if packed:
+            pysam.tabix_compress(str(plain), str(genome), force=True)
+
+    first, second = ("chr1", other), ("unit", unit)
+    write(first, second)
+    pysam.faidx(str(genome))
+    for changed, width in (
+        ((second, first), 60),
+        ((first, second, ("more", unit[:3000])), 60),
+        ((("chr1 with a description", other), second), 60),
+        ((first, second), 61),
+        ((first, ("unit", unit[:-300])), 60),
+    ):
+        write(*changed, width=width)
+        for run in (
+            lambda: annotate(genome, gtf, out),
+            lambda: _build(genome, gtf, tmp_path / "index", allow_missing_rrna=True),
+        ):
+            with pytest.raises(ValueError, match="Make it anew with 'samtools faidx"):
+                run()
+    write(second, first)
+    pysam.faidx(str(genome))
+    assert {gene.ref for gene in annotate(genome, gtf, out)} == {"unit"}
+    _build(genome, out, tmp_path / "index")
+    if packed:
+        # other bases in the same lines, which take another number of bytes: the first index fits still, and the second,
+        # of where the packed blocks begin, does not
+        write(("chr1", other * 20), second)
+        pysam.faidx(str(genome))
+        write(("chr1", "A" * len(other * 20)), second)
+        with pytest.raises(ValueError, match="Make it anew with 'samtools faidx"):
+            annotate(genome, gtf, out)
+    else:
+        # nor does samtools make a new one where the lines of a sequence differ in length
+        genome.write_text(">chr1\nACG\nACGT\nACG\n")
+        with pytest.raises(ValueError, match="cannot be read as a FASTA"):
+            annotate(genome, gtf, out)
+
+
+def test_a_genome_is_read_in_every_form_that_samtools_indexes(two, tmp_path):
+    """People add sequences by hand: with a blank after the ``>`` or at a line's end, without a base, under a name that is
+    there already, or with the line ends of Windows."""
+    fasta, gtf, full, _ = two
+    odd, out = tmp_path / "odd.fa", tmp_path / "with.gtf"
+    added = "> spike by hand\nACGTACGT \n>none\n>spike\nAC\n>last\nACGT"
+    odd.write_text((fasta.read_text() + added).replace("\n", "\r\n"), newline="")
+    pysam.faidx(str(odd))
+    annotate(odd, gtf, out)
+    assert out.read_text() == full.read_text()
+    lengths = TranscriptIndex.load(_build(odd, out, tmp_path / "index")).ref_lengths
+    assert list(lengths) == ["chr1", "spike", "last"] and lengths["spike"] == 8
 
 
 # ---- the species' own unit ----
@@ -969,8 +1045,48 @@ def test_a_gene_from_18s_to_28s_leaves_the_outer_spacers_without_one(two, human,
     with caplog.at_level(logging.WARNING):
         _build(fasta, given, tmp_path / "index")
     (message,) = _warnings(caplog)
-    assert "2 have no gene over the whole unit" in message and "opposite" not in message
+    assert "2 have no gene over the whole unit" in message
+    assert "no gene on the opposite strand" not in message
+    assert "At 2 copies of the ribosomal RNA repeat the annotation has a gene that runs" in message
     assert [g.rna for g in annotate(fasta, given, tmp_path / "with.gtf")] == ["45S", "45S"]
+
+
+def test_a_gene_that_several_rnas_share_is_told_of_and_left(two, human, tmp_path, caplog):
+    """A gene over a whole copy passes for that of each RNA in it, whatever its name. Nothing is missing then and nothing is
+    added, but the RNAs are counted for that gene: the command, the index's build and every run on it tell the user. So they
+    do where 18S alone has a gene of its own, and where the gene that 18S has ends within 28S."""
+    fasta, _, full, (start, _) = two
+    given, index = tmp_path / "given.gtf", tmp_path / "index"
+
+    def without(*names):
+        return _part(full, given, lambda n: n not in [f"{rna}-rRNA-1" for rna in names]).read_text()
+
+    exon = f"chr1\tuser\texon\t{start + human.parts['18S'][0] + 1}\t{start + human.parts['28S'][1] - 1000}"
+    precursor = without("18S", "5.8S", "28S")
+    for text in (
+        without("5.8S", "28S"),
+        without("18S") + f'{exon}\t.\t+\t.\tgene_id "u"; transcript_id "u";\n',
+        precursor,
+        precursor.replace("45S-rRNA-1", "OTHER"),
+    ):
+        _annotation(given, text)
+        for run in (
+            lambda: annotate(fasta, given, tmp_path / "same.gtf"),
+            lambda: _build(fasta, given, index),
+            lambda: warn_of_missing_rrna(TranscriptIndex.load(index)),
+        ):
+            caplog.clear()
+            with caplog.at_level(logging.WARNING):
+                run()
+            (message,) = _warnings(caplog)
+            assert "At 1 copy of the ribosomal RNA repeat the annotation has a gene that" in message
+        assert (tmp_path / "same.gtf").read_text() == text
+    # without that gene, the command gives each RNA its own
+    rest = _annotation(
+        tmp_path / "rest.gtf", "".join(x for x in text.splitlines(True) if "OTHER" not in x)
+    )
+    genes = annotate(fasta, rest, tmp_path / "with.gtf")
+    assert [g.rna for g in genes] == ["45S", "18S", "5.8S", "28S"]
 
 
 def test_what_the_command_writes_with_another_species_unit_is_an_index(far, tmp_path, caplog):
@@ -992,7 +1108,9 @@ def test_what_the_command_writes_with_another_species_unit_is_an_index(far, tmp_
         caplog.clear()
         with caplog.at_level(logging.WARNING):
             _build(fasta, out, tmp_path / "index")
-        assert _warnings(caplog) == [], name
+        # a unit without the places of its RNAs gives them one gene together, which the index tells of
+        told = ["a gene that runs from 18S to 28S" in w for w in _warnings(caplog)]
+        assert told == ([True] if name == "unnamed" else []), name
 
 
 def test_one_copy_let_pass_does_not_hide_what_the_others_lack(two, tmp_path, caplog):
@@ -1054,6 +1172,6 @@ def test_the_command_reads_and_writes_gzip_and_never_the_annotation_itself(genom
     text = gzip.decompress(out.read_bytes()).decode()
     assert text.startswith(ANNOTATION) and '18S-rRNA-1"' in text
     itself = subprocess.run([*run, str(packed), "-o", str(packed)], capture_output=True, text=True)
-    assert itself.returncode != 0 and "the annotation itself" in itself.stderr
+    assert itself.returncode != 0 and "would replace the input" in itself.stderr
     assert "Traceback" not in itself.stderr
     assert gzip.decompress(packed.read_bytes()).decode() == ANNOTATION

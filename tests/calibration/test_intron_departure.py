@@ -242,18 +242,35 @@ def test_rna_on_either_strand_is_not_read_as_a_departure():
     assert fit.departure < M0 / 2.0, fit  # moved by the data: the prior alone stays at M0
 
 
-def test_a_dead_strand_channel_keeps_the_run_setting():
-    """The departing library, but its spliced reads show no protocol: κ 0.6 from four observations is known no better than
-    it lies from ½, so the solve reads no strand, and neither does the estimate. An unstranded library keeps the run
-    setting too, and so does one whose places scatter as far as κ lies from ½."""
+def test_the_run_setting_gives_way_as_far_as_the_strands_show_a_departure():
+    """The departing library. Without strands it keeps the run's setting, on either side of ½, and where a few spliced
+    fragments lean, κ 0.6 known no better than it lies from ½. Where κ is 0.8 and places scatter by a third of what it lies
+    from ½ each intron shows little, but there are many: the estimate moves towards what strands that are kept show, and in
+    a library that does not depart it stays."""
     parts = _genes(np.random.default_rng(3), background=DEEP, fold=10.0)
-    for strand in (
-        StrandBalance(0.6, 4, False, rate_error=0.18),
-        StrandBalance(0.5, 10_000, False),
-        StrandBalance(0.6, 10_000, False, scatter=0.1),
-    ):
-        fit, _ = _departure(parts, strand)
-        assert fit.departure == M0 and fit.evidence == 0.0, (strand, fit)
+
+    def read(*law, of=parts, **spread):
+        return _departure(of, StrandBalance(*law, 10_000, False, **spread))[0]
+
+    assert read(0.5).departure == M0 and read(0.5).evidence == 0.0
+    for beside in (0.5 + 1e-6, 0.5 - 1e-6):
+        assert read(beside, scatter=0.01).departure == pytest.approx(M0, rel=1e-3)
+    assert read(0.6, rate_error=0.18).departure == pytest.approx(M0, rel=1e-3)
+    weak, kept = read(0.8, scatter=0.1).departure, read(0.99, scatter=0.001).departure
+    assert 5.0 * M0 < weak < 0.8 * kept
+    still = _genes(np.random.default_rng(3), background=DEEP)
+    assert read(0.8, scatter=0.1, of=still).departure < M0
+
+
+def test_introns_that_do_not_share_the_lean_of_the_junctions_show_no_departure():
+    """No intron departs, and RNA lies on either strand alike. The junctions of the library lean, 0.53 known to 0.003 with a
+    scatter of 0.01, as in archived kidney. Each deep intron then holds a little too much on the other strand, which a
+    thousand of them must not add up to gDNA. The same introns in a library that keeps its strands do show it."""
+    parts = _genes(np.random.default_rng(5), background=DEEP, rna=100.0, kappa=0.5)
+    lean = StrandBalance(0.53, 10_000, False, scatter=0.01, rate_error=0.003)
+    fit, law = _departure(parts, lean)
+    assert fit.departure == pytest.approx(M0, rel=0.2), fit
+    assert _departure(parts)[0].departure > 0.9
 
 
 def test_the_introns_read_the_librarys_departure_and_the_pool_the_setting(monkeypatch):

@@ -23,14 +23,12 @@ struct GapBlock {
 };
 
 /// One mate of a candidate pair, as `FragmentResolver::validate_pair` reads it: its aligned blocks, split at each
-/// CIGAR N and ascending, so the holes between consecutive blocks are its observed skips; the soft clips at the
-/// alignment's two ends (the read's 5' clip is the leading one on a forward mate, the trailing one on a reverse mate);
-/// and its mismatches (NM).
+/// CIGAR N and ascending, so the holes between consecutive blocks are its observed skips; and the soft clips at the
+/// alignment's two ends (the read's 5' clip is the leading one on a forward mate, the trailing one on a reverse mate).
 struct PairMate {
     const std::vector<std::pair<int32_t, int32_t>>* blocks;
     int32_t clip_lead;
     int32_t clip_trail;
-    int32_t nm;
 };
 
 /// The cgranges query buffer and its capacity, owned. `cr_overlap` grows it with `realloc` through the addresses of

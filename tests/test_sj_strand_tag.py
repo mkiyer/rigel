@@ -178,7 +178,7 @@ def test_auto_reads_the_tag_on_every_record_not_from_the_first_spliced_reads(lat
     assert sm.n_observations > 0, (
         "the tagged spliced records after the first 1,200 trained no strand observation"
     )
-    assert sm.strand_specificity > 0.8
+    assert sm.strand_specificity > 0.75  # three junctions show no more of the protocol
 
 
 def _scan(bam, index, tag):

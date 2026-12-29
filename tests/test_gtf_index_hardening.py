@@ -722,7 +722,7 @@ def test_warning_volume_bounded_per_problem_without_losing_exons(tmp_path, caplo
     n = limit + 11
     lines = []
     for i in range(n):
-        exon = f"chr1\tref\texon\t{i * 3 + 1}\t{i * 3 + 2}\t.\t+\t.\t"
+        exon = f"chr1\tref\texon\t{i * 6 + 1}\t{i * 6 + 2}\t.\t+\t.\t"
         lines.extend(
             ["bad\n", exon + 'gene_id "g";\n', exon + 'gene_id "g"; transcript_id "t"; partial;\n']
         )

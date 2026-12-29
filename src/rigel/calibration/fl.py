@@ -13,8 +13,9 @@ fragment between genes is read by the chance that its strand is the one that hol
 show it (:func:`_read_share`). That says nothing of its own length, so what is read is a fair sample of gDNA's lengths,
 and nothing is subtracted.
 
-No region decides by itself. gDNA's law leaves the library's only as far as the other regions still show it when any one
-is left out (:func:`_support`), so where one region has all the evidence it is the library's.
+No region decides by itself. A region is one observation, however many fragments it holds, and gDNA's law leaves the
+library's only as far as the others still show it without the one that shows most (:func:`_support`). With one region or
+two it is the library's.
 
 RNA stays in it where genes of both strands lie in one region, and in a library without strands, whose RNA lies on both.
 It draws gDNA's law towards that RNA's lengths, and the lengths then ask for more gDNA than there is, by up to one over the
@@ -135,21 +136,23 @@ def gdna_fl_mass(payload: "AccumulatorPayload") -> np.ndarray:
 
 
 def _support(payload: "AccumulatorPayload", laws: FLModels, chance: np.ndarray) -> float:
-    """How well a length law of gDNA's own stands without any one of the regions between genes.
+    """How well a length law of gDNA's own stands without the region between genes that shows most of it.
 
     ``z`` is what a fragment that is read whole adds to the log likelihood ratio of gDNA's law to RNA's over the pool, at
-    the ``chance`` that the pool holds a length, and ``w`` how far it is read. Fragments of one region may be alike for a
-    reason of its own: a gene that the annotation lacks, copies of one molecule, the lengths that fit in it. So each region
-    is left out in turn. What the others still show is worth ``k = (Σ w z)² / Σ w z²`` fragments, as many as would show it
-    as clearly if all were alike: ``Σ w z²`` is the scatter of ``Σ w z`` where what is read is a count, as the law takes it.
-    The support is ``1 − 1/k`` at the least ``k``: 0 where one region has all the evidence but for one fragment, where the
-    others contradict it, and where no fragment measures gDNA's law, and near 1 where many regions show it."""
+    the ``chance`` that the pool holds a length, and ``w`` the chance that it is read. Fragments of one region may be alike
+    for a reason of its own: a gene that the annotation lacks, or the lengths that fit in it. So a region is one
+    observation, ``Σ w z``, however many fragments it holds. Its scatter where there is nothing to show is the mean of its
+    square, ``(Σ w z)² + Σ w (1 − w) z²``: that of the fragment, where there is but one. Of the others the ones that show
+    most are left out too where the rest shows it more clearly without them, so that one that outweighs the rest does not
+    take away what they show."""
     if laws.n_gdna <= 0.0:
         return 0.0
     region, _, length = payload.intergenic_fragments.T
-    z = _shown(laws.gdna_pmf, laws.rna_pmf, chance)[length]
-    shown = _read_share(payload) * z
-    return _stands(*(_without_each(np.bincount(region, x)) for x in (shown, shown * z)))
+    w, z = _read_share(payload), _shown(laws.gdna_pmf, laws.rna_pmf, chance)[length]
+    shown = np.bincount(region, w * z)
+    scatter = shown**2 + np.bincount(region, w * (1.0 - w) * z**2)
+    others = np.argsort(shown, kind="stable")[:-1]
+    return _stands(np.cumsum(shown[others]), np.cumsum(scatter[others]))
 
 
 def _shown(law: np.ndarray, other: np.ndarray, chance: np.ndarray) -> np.ndarray:
@@ -161,32 +164,25 @@ def _shown(law: np.ndarray, other: np.ndarray, chance: np.ndarray) -> np.ndarray
     return log_ratio - np.log((chance @ law) / (chance @ other))
 
 
-def _stands(others: np.ndarray, scatter: np.ndarray) -> float:
-    """``1 − 1/k`` at the least ``k`` that what is left shows without any one part (:func:`_support`)."""
-    k = np.maximum(others, 0.0) * np.divide(
-        others, scatter, out=np.zeros(others.size), where=scatter > 0.0
-    )
-    return 1.0 - 1.0 / max(float(k.min()), 1.0)
+def _stands(shown: np.ndarray | float, scatter: np.ndarray | float) -> float:
+    """How well a law stands on observations that together show ``shown`` of it with the variance ``scatter``: the part of
+    ``shown²`` that the scatter does not make, ``1 − 1/n`` for ``n`` that are all alike, and 0 where they contradict the
+    law. Of several sets of them the one that shows it most clearly counts."""
+    square = np.maximum(shown, 0.0) ** 2
+    noise = np.divide(scatter, square, out=np.ones(np.shape(square)), where=square > 0.0)
+    return float(np.max(1.0 - noise, initial=0.0))
 
 
 def _rna_support(payload: "AccumulatorPayload", laws: FLModels, chance: np.ndarray) -> float:
-    """How well a length law of RNA's own stands against that of all fragments without any one spliced fragment, as
-    gDNA's does without any one region (:func:`_support`)."""
+    """How well a length law of RNA's own stands against that of all fragments without the spliced fragment that shows
+    most of it, as gDNA's does without the region that does (:func:`_support`)."""
     counts = _aligned(rna_fl_mass(payload), laws.max_size)
     at = np.flatnonzero(counts > 0.0)
     if laws.n_rna <= 0.0 or at.size == 0:
         return 0.0
     n, z = counts[at], _shown(laws.rna_pmf, laws.global_pmf, chance)[at]
-    # those of one length are alike: one of them is left out and its fellows stay
-    others, scatter = _without_each(n * z) + (n - 1.0) * z, _without_each(n * z * z)
-    return _stands(others, scatter + (n - 1.0) * z * z)
-
-
-def _without_each(x: np.ndarray) -> np.ndarray:
-    """For each entry the sum of the others, added up from both ends: taken off the whole, what one entry leaves would be
-    lost in the rounding of a sum that it makes up."""
-    before, after = np.cumsum(x[:-1]), np.cumsum(x[:0:-1])[::-1]
-    return np.concatenate([[0.0], before]) + np.concatenate([after, [0.0]])
+    n[np.argmax(z)] -= 1.0
+    return _stands((n * z).sum(), (n * z * z).sum())
 
 
 def rna_fl_mass(payload: "AccumulatorPayload") -> np.ndarray:

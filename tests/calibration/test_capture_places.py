@@ -800,7 +800,7 @@ def test_an_object_of_more_fragments_than_are_looked_up_is_summed_alike(kappa, s
         dict(total=np.array([1.0, np.inf, 1.0])),
         dict(total=np.array([1.0, 1.5, 1.0])),
         dict(total=np.full(3, 2.0), other=np.array([0.0, 0.5, 0.0])),
-        dict(kappa=np.array([0.0, 0.5, 0.0])),
+        dict(kappa=np.array([0.0, np.nextafter(0.5, 1.0), 0.0])),
         dict(kappa=np.array([0.0, np.nan, 0.0])),
         dict(sigma=-0.01),
         dict(sigma=np.nan),
@@ -823,6 +823,7 @@ def test_strands_that_are_none_are_refused(change):
         for good in (
             {},
             dict(kappa=np.array([0.01, 0.01, -1.0]), sigma=0.0994),
+            dict(kappa=np.array([0.5, 0.5, -1.0]), sigma=0.01),
             dict(share=0.99),
         ):
             out = method(_THETAS[0], **args | good)
