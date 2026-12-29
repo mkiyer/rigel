@@ -78,18 +78,19 @@ got worse are in `docs/ROADMAP.md`, 0.9.0 development. These changes move number
 - **the EM converges** at most loci 0.8.3 stopped at its budget (`docs/DESIGN.md` §9.6): better isoforms on the
   benchmark's uncaptured libraries aligned with STAR, worse on 50-gene panels and on the test chromosome. The counts are
   the EM's own fixed point, no longer read once more from its shares;
-- **the capture reader is new** (`docs/DESIGN.md` §7.2, `docs/EQUATIONS.md` §11b). Capture belongs to probes, so an object
-  is read from the gDNA within a fragment's length of it and is never read by its gene (the owner, 2026-12-22). The
-  background is the solve's own intergenic law, and everything else it needs is estimated from the library. Much RNA masks
-  an exon's gDNA, so whether the exon is captured is inferred jointly with its edges and, across each splice, the edge at
-  the other end: an exon and its edge are one as far as a fragment reaches, and beyond that the agreement is estimated.
-  The strands distinguish RNA of a strand without a gene from capture. Two kinds of evidence show whether the library was
-  captured at all, and they are added up to a chance, with no cutoff (the owner, 2026-12-26, who refused the third of the
-  RNA that decided before): the boundaries of the exons, both kinds together, and the library's own RNA, compared only
-  where exactly the same transcripts lie, at neighbouring junctions that the same annotated transcripts use. No gene
-  decides for a library: one set of transcripts by itself counts at a few to one. As far as strands are kept the
-  boundaries are read on the strand that RNA reaches by error alone. Without them a reading is partly made from RNA, and
-  RNA that follows it counts for less. The reader replaces 0.8.3's two regimes and library test;
+- **the capture reader is new** (`docs/DESIGN.md` §7.2, `docs/EQUATIONS.md` §11b). Capture belongs to probes, so an
+  object is read from the gDNA within a fragment's length of it and is never read by its gene (the owner, 2026-12-22).
+  The background is the solve's own intergenic law, and everything else it needs is estimated from the library. Much RNA
+  masks an exon's gDNA, so whether the exon is captured is inferred jointly with its edges and, across each splice, the
+  edge at the other end: an exon and its edge are one as far as a fragment reaches, and beyond that the agreement is
+  estimated. The strands distinguish RNA of a strand without a gene from capture. Two kinds of evidence show whether the
+  library was captured at all, and they are added up to a chance, with no cutoff (the owner, 2026-12-26, who refused the
+  third of the RNA that decided before): the exons between two introns, all together, by the fragments that cross both
+  of their ends, and the library's own RNA, compared only where exactly the same transcripts lie, at neighbouring
+  junctions that the same annotated transcripts use. No gene decides for a library: one gene by itself counts at a few
+  to one. As far as strands are kept they tell gDNA, which lies on both, from RNA that the annotation lacks, which lies
+  on one. Without them a reading is partly made from RNA, and RNA that follows it counts for less. The reader replaces
+  0.8.3's two regimes and library test;
 - **the share of the intergenic regions that RNA reached is estimated** (`docs/EQUATIONS.md` §7.1), where 0.8.3 assumed
   one region in a hundred. A library with little gDNA and much unannotated transcription no longer takes that
   transcription for gDNA;
@@ -99,11 +100,11 @@ got worse are in `docs/ROADMAP.md`, 0.9.0 development. These changes move number
   §6b);
 - **an intron's gDNA is read from its total count** by the intergenic law (`docs/EQUATIONS.md` §7.1);
 - **the exons have a gDNA density law of their own** (`docs/DESIGN.md` §7.1);
-- **the strands are read for what they are worth in every library**, by one law without a switch (`docs/EQUATIONS.md` §6,
-  §7.5): the junctions measure how alike the strands of one place's fragments are. What the strands do not show of a
-  capture the boundaries of the exons do, both with intergenic space and with introns (§7.4). That one chance weighs the
-  exons' law, what an object beside the genes counts for above the background, and the no-RNA hypothesis where no splice
-  could refute it. All were settled on public reads of eight organisms (2026-12-26);
+- **the strands are read for what they are worth in every library**, by one law without a switch (`docs/EQUATIONS.md`
+  §6, §7.5): the junctions measure how alike the strands of one place's fragments are. What the strands do not show of a
+  capture the ends of the exons between two introns do (§7.4). That one chance weighs the exons' law, what an object
+  beside the genes counts for above the background, and the no-RNA hypothesis where no splice could refute it. All were
+  settled on public reads of eight organisms (2026-12-26);
 - **missing splices are evidence against RNA on exons**, never on introns (`docs/EQUATIONS.md` §9h);
 - **the split's integral follows the fitted gDNA law at its own knots** (`docs/EQUATIONS.md` §9g), so no peak falls
   between two nodes;
@@ -127,7 +128,8 @@ order of work are in `docs/ROADMAP.md`, at its top and under Next.
 The full 0.8.0 development and validation history lives in `docs/ROADMAP.md` (and release notes in `CHANGELOG.md`).
 - **Every error is read per object** (the owner, 2026-11-21): Σ|estimate − truth| over objects, never a library net
   (`docs/SUCCESS.md`). Bar 5 holds on every in-scope row (0.9.0 against 0.7.1 on 24 rows, 2026-12-27); bar 1 holds on
-  every row except stranded capture ON at 5 % gDNA (`8.57 %` in 0.9.0, `9.70 %` in 0.8.3; issue #91), which ships stated.
+  every row except stranded capture ON at 5 % gDNA (`8.64 %` in 0.9.0, `9.70 %` in 0.8.3; issue #91), which ships
+  stated.
 - **No session has a pass bar:** each improves the current state, and what is left ships stated in `docs/MANUAL.md`.
   One `src/` writer at a time, in the main checkout.
 - The **capture reader** is developed together with the owner. Its working memory is `docs/dev/CAPTURE_IDEAS.md`.
@@ -227,14 +229,14 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-On Armis2, GCC and Clang each passed the full checkout suite with `-W error` and no skips: 7,420 tests per compiler on
+On Armis2, GCC and Clang each passed the full checkout suite with `-W error` and no skips: 7,440 tests per compiler on
 2026-12-28 (Clang 23 from a conda-forge environment on scratch). Native Apple Silicon validation is still to run. At the
 0.8.3 release Ubuntu CI observed 5,332 passed, 0 failed, 0 skipped (2026-12-15). **On Apple Silicon the last recorded
-release run was 5,186 passed, 0 failed, 74 skipped, 5,260 collected** (full suite, 2026-12-15). Of those skips 72 were the
-E-step's lane kernel, which now runs on arm64 too. A Mac skips the ten checks that read Linux's processes and CPU affinity
-and, where CMake and Ninja are not on the PATH, two of `tests/test_build_packaging.py`. Recheck the current suite on Apple
-Silicon before release. The package omits `.git`, `.github` and `CLAUDE.md`. Ten checks that read them skip in a source
-distribution. Treat unexpected skips, failures and new warnings as regressions.
+release run was 5,186 passed, 0 failed, 74 skipped, 5,260 collected** (full suite, 2026-12-15). Of those skips 72 were
+the E-step's lane kernel, which now runs on arm64 too. A Mac skips the ten checks that read Linux's processes and CPU
+affinity and, where CMake and Ninja are not on the PATH, two of `tests/test_build_packaging.py`. Recheck the current
+suite on Apple Silicon before release. The package omits `.git`, `.github` and `CLAUDE.md`. Ten checks that read them
+skip in a source distribution. Treat unexpected skips, failures and new warnings as regressions.
 - Re-derive the count; never edit it by hand. Only adding or removing a test moves it.
 - A golden update (`--update-golden`) is where a regression gets laundered into "intended". Read the diff and check the
   truth-scored instruments first.

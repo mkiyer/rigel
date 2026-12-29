@@ -315,92 +315,92 @@ rung (reads aligned by STAR, as a user's are):
 
 | Library | gDNA | Gene | Transcript |
 |---|---:|---:|---:|
-| unstranded, uncaptured, no gDNA | 5,093 → 133 | 30,586 → 35,646 | 190,276 → 159,582 |
-| unstranded, uncaptured, 5 % | −11,351 → −6,758 | 32,296 → 34,310 | 187,022 → 174,499 |
-| unstranded, uncaptured, 50 % | −69,106 → −55,979 | 22,989 → 20,805 | 126,612 → 116,398 |
-| unstranded, uncaptured, 98 % | −145,567 → −148,243 | 10,857 → 9,881 | 29,149 → 28,243 |
-| stranded, uncaptured, no gDNA | 3,689 → 6,818 | 25,761 → 26,854 | 186,055 → 159,085 |
-| stranded, uncaptured, 5 % | −10,786 → −8,855 | 22,248 → 22,365 | 174,970 → 139,337 |
-| stranded, uncaptured, 50 % | −79,974 → −76,390 | 18,305 → 19,010 | 116,347 → 108,516 |
-| stranded, uncaptured, 98 % | −144,545 → −144,737 | 7,217 → 7,172 | 25,043 → 25,218 |
-| stranded, captured, no gDNA | 1,184 → 5,127 | 225,488 → 226,073 | 822,594 → 822,646 |
-| stranded, captured, 5 % | 8,249 → 12,590 | 106,297 → 80,350 | 615,686 → 450,765 |
-| stranded, captured, 50 % | −6,087 → 7,018 | 80,119 → 64,371 | 280,211 → 225,653 |
-| stranded, captured, 98 % | −40,839 → −29,748 | 31,505 → 32,254 | 48,294 → 47,089 |
-| *deferred:* unstranded, captured, no gDNA | 1,421 → 866 | 320,341 → 319,387 | 909,782 → 906,503 |
-| *deferred:* unstranded, captured, 5 % | −154,605 → 40,750 | 213,786 → 151,677 | 1,110,431 → 516,764 |
-| *deferred:* unstranded, captured, 50 % | −639,567 → −221,521 | 307,935 → 233,079 | 593,398 → 491,521 |
-| *deferred:* unstranded, captured, 98 % | −1,307,758 → −274,117 | 208,004 → 100,389 | 239,162 → 126,740 |
+| unstranded, uncaptured, no gDNA | 5,093 → 325 | 30,586 → 32,719 | 190,276 → 162,644 |
+| unstranded, uncaptured, 5 % | −11,351 → −7,868 | 32,296 → 33,973 | 187,022 → 174,349 |
+| unstranded, uncaptured, 50 % | −69,106 → −58,463 | 22,989 → 20,702 | 126,612 → 116,687 |
+| unstranded, uncaptured, 98 % | −145,567 → −152,205 | 10,857 → 9,782 | 29,149 → 28,526 |
+| stranded, uncaptured, no gDNA | 3,689 → 6,412 | 25,761 → 27,470 | 186,055 → 159,709 |
+| stranded, uncaptured, 5 % | −10,786 → −8,928 | 22,248 → 21,734 | 174,970 → 139,008 |
+| stranded, uncaptured, 50 % | −79,974 → −76,365 | 18,305 → 18,626 | 116,347 → 105,029 |
+| stranded, uncaptured, 98 % | −144,545 → −145,264 | 7,217 → 7,152 | 25,043 → 25,200 |
+| stranded, captured, no gDNA | 1,184 → 3,827 | 225,488 → 226,159 | 822,594 → 822,035 |
+| stranded, captured, 5 % | 8,249 → 13,546 | 106,297 → 66,169 | 615,686 → 443,418 |
+| stranded, captured, 50 % | −6,087 → 8,474 | 80,119 → 64,372 | 280,211 → 226,082 |
+| stranded, captured, 98 % | −40,839 → −29,346 | 31,505 → 32,021 | 48,294 → 46,816 |
+| *deferred:* unstranded, captured, no gDNA | 1,421 → 43,694 | 320,341 → 326,591 | 909,782 → 923,724 |
+| *deferred:* unstranded, captured, 5 % | −154,605 → 37,687 | 213,786 → 154,865 | 1,110,431 → 529,046 |
+| *deferred:* unstranded, captured, 50 % | −639,567 → −214,098 | 307,935 → 234,571 | 593,398 → 491,685 |
+| *deferred:* unstranded, captured, 98 % | −1,307,758 → −277,202 | 208,004 → 102,455 | 239,162 → 129,046 |
 
 Over other sets of simulated libraries, each summed within one stratum:
 
 | stratum | libraries | how many | gene error, 0.8.3 → 0.9.0 | transcript error, 0.8.3 → 0.9.0 |
 |---|---|---:|---:|---:|
-| With strands, not captured | small, 0.2 to 10 million fragments | 38 | 588,403 → 327,583 | 5,181,189 → 2,169,185 |
-|  | ten million fragments, 50 to 100 % gDNA | 8 | 65,461 → 67,765 | 351,739 → 341,892 |
-|  | strands kept in 90 % of the fragments | 4 | 76,523 → 78,402 | 508,469 → 437,289 |
-|  | 0.3 to 20 million fragments, no gDNA or 0.1 % at most | 38 | 864,718 → 472,962 | 7,894,893 → 3,689,402 |
-|  | yeast, 0 to 95 % gDNA | 5 | 82,150 → 68,447 | 82,150 → 68,447 |
-| Without strands, not captured | small, 0.2 to 10 million fragments | 14 | 100,457 → 96,977 | 853,808 → 816,613 |
-|  | ten million fragments, 50 to 100 % gDNA | 7 | 102,757 → 88,323 | 409,512 → 387,135 |
-|  | strands kept in 55 to 75 % of the fragments | 12 | 251,585 → 248,938 | 1,565,344 → 1,334,275 |
-|  | 0.3 to 20 million fragments, no gDNA or 0.1 % at most | 26 | 577,450 → 413,506 | 2,453,005 → 2,282,976 |
-|  | small, made without strands | 20 | 624,250 → 170,815 | 2,156,083 → 1,206,715 |
-|  | yeast, 0 to 95 % gDNA | 5 | 247,947 → 141,876 | 247,947 → 141,876 |
-| With strands, captured | 13 probe designs, 0 to 50 % gDNA, 40 of ten million fragments and ten of 1.17 million | 50 | 7,387,312 → 6,491,194 | 73,712,136 → 68,988,280 |
-|  | small, 0.2 to 10 million fragments, panels of five genes to all | 646 | 37,420,079 → 27,165,259 | 337,149,450 → 223,216,110 |
-|  | ten million fragments, 50 to 100 % gDNA | 25 | 740,317 → 945,145 | 2,118,113 → 2,284,633 |
-|  | strands kept in 90 % of the fragments | 4 | 573,991 → 512,578 | 2,657,844 → 2,076,835 |
-|  | yeast, 0 to 95 % gDNA | 5 | 93,224 → 131,645 | 93,224 → 131,645 |
-| Without strands, captured (unsupported) | small, 0.2 to 10 million fragments, panels of five genes to all | 55 | 5,864,310 → 4,420,791 | 25,910,449 → 23,042,473 |
-|  | ten million fragments, 50 to 100 % gDNA | 19 | 9,718,321 → 6,411,623 | 12,149,347 → 8,297,297 |
-|  | strands kept in 55 to 75 % of the fragments | 12 | 2,517,889 → 1,994,178 | 10,820,586 → 6,851,449 |
-|  | small, made without strands | 60 | 7,695,516 → 5,972,531 | 33,152,583 → 26,958,180 |
-|  | yeast, 0 to 95 % gDNA | 5 | 1,045,515 → 2,516,300 | 1,045,515 → 2,516,300 |
+| With strands, not captured | small, 0.2 to 10 million fragments | 38 | 588,403 → 320,841 | 5,181,189 → 2,160,895 |
+|  | ten million fragments, 50 to 100 % gDNA | 8 | 65,461 → 67,375 | 351,739 → 338,367 |
+|  | strands kept in 90 % of the fragments | 4 | 76,523 → 78,434 | 508,469 → 434,924 |
+|  | 0.3 to 20 million fragments, no gDNA or 0.1 % at most | 38 | 864,718 → 471,885 | 7,894,893 → 3,704,242 |
+|  | yeast, 0 to 95 % gDNA | 5 | 82,150 → 69,511 | 82,150 → 69,511 |
+| Without strands, not captured | small, 0.2 to 10 million fragments | 14 | 100,457 → 97,396 | 853,808 → 819,549 |
+|  | ten million fragments, 50 to 100 % gDNA | 7 | 102,757 → 87,802 | 409,512 → 387,422 |
+|  | strands kept in 55 to 75 % of the fragments | 12 | 251,585 → 248,059 | 1,565,344 → 1,325,749 |
+|  | 0.3 to 20 million fragments, no gDNA or 0.1 % at most | 26 | 577,450 → 407,623 | 2,453,005 → 2,324,839 |
+|  | small, made without strands | 20 | 624,250 → 165,745 | 2,156,083 → 1,195,244 |
+|  | yeast, 0 to 95 % gDNA | 5 | 247,947 → 142,457 | 247,947 → 142,457 |
+| With strands, captured | 13 probe designs, 0 to 50 % gDNA, 40 of ten million fragments and ten of 1.17 million | 50 | 7,387,312 → 6,504,253 | 73,712,136 → 70,820,412 |
+|  | small, 0.2 to 10 million fragments, panels of five genes to all | 646 | 37,420,079 → 30,951,278 | 337,149,450 → 240,981,648 |
+|  | ten million fragments, 50 to 100 % gDNA | 25 | 740,317 → 1,947,842 | 2,118,113 → 3,288,290 |
+|  | strands kept in 90 % of the fragments | 4 | 573,991 → 514,675 | 2,657,844 → 2,096,746 |
+|  | yeast, 0 to 95 % gDNA | 5 | 93,224 → 166,857 | 93,224 → 166,857 |
+| Without strands, captured (unsupported) | small, 0.2 to 10 million fragments, panels of five genes to all | 55 | 5,864,310 → 4,540,717 | 25,910,449 → 20,611,426 |
+|  | ten million fragments, 50 to 100 % gDNA | 19 | 9,718,321 → 6,601,906 | 12,149,347 → 8,538,110 |
+|  | strands kept in 55 to 75 % of the fragments | 12 | 2,517,889 → 2,009,943 | 10,820,586 → 6,832,517 |
+|  | small, made without strands | 60 | 7,695,516 → 6,399,399 | 33,152,583 → 29,131,245 |
+|  | yeast, 0 to 95 % gDNA | 5 | 1,045,515 → 2,523,770 | 1,045,515 → 2,523,770 |
 
 What got worse, shipped stated:
-- **gene error on uncaptured libraries of 0 and 5 % gDNA aligned with STAR**, 62,882 → 69,956 over the two without strands
-  and 48,009 → 49,219 over the two with. The converged EM accounts for most of it;
-- **isoforms of uncaptured libraries without strands on the simulator's own alignments**, 401,733 → 408,323 over the four
-  levels of gDNA, worse at 0, 5 and 50 %;
+- **gene error on uncaptured libraries of 0 and 5 % gDNA aligned with STAR**, 62,882 → 66,692 over the two without
+  strands and 48,009 → 49,204 over the two with. The converged EM accounts for most of it;
+- **isoforms of uncaptured libraries without strands on the simulator's own alignments**, 401,733 → 409,467 over the
+  four levels of gDNA, worse at 0, 5 and 50 %;
 - **genes on an amplified segment under capture**: over the eight SEQC2 mixtures of 90 to 99 % DNA with strands the gene
-  error on such a segment of chromosome 17 goes 17,148 → 23,119, and off it 183,711 → 165,547 (`MANUAL.md`,
+  error on such a segment of chromosome 17 goes 17,148 → 22,992, and off it 183,711 → 164,465 (`MANUAL.md`,
   Known limitations);
-- **isoforms and genes on some probe designs.** Transcript error rises on 15 of the 50 captured libraries summed above,
-  most of all with one probe a gene at 1 % gDNA (2,569,252 → 2,905,002), one probe a gene of very different strength at
-  50 % gDNA (988,647 → 1,180,669), one probe a gene at 50 % gDNA (711,202 → 887,189), probes across junctions at 5 % gDNA
-  (267,224 → 417,886). Gene error rises on 17, most of all with uneven gDNA, its level drawn anew for every 1,500 bases,
-  at 25 % gDNA (29,966 → 93,488), one probe a gene at 1 % gDNA (420,358 → 439,131), uneven gDNA, its level drawn anew for
-  every 1,500 bases, at 5 % gDNA (11,537 → 28,180);
-- **genes of simulated captured libraries with strands and 98 and 99 % gDNA** (24,005 → 25,444, 17,066 → 18,732 fragments
-  a library);
+- **isoforms and genes on some probe designs.** Transcript error rises on 17 of the 50 captured libraries summed above,
+  most of all with one probe a gene at 1 % gDNA (2,569,252 → 3,103,506), one probe a gene at 50 % gDNA (711,202 →
+  889,299), one probe a gene of very different strength at 50 % gDNA (988,647 → 1,164,474), a panel of ten genes at 5 %
+  gDNA (1,653,917 → 1,814,675). Gene error rises on 11, most of all with one probe a gene at 1 % gDNA (420,358 →
+  453,804), a panel of ten genes at 5 % gDNA (19,215 → 37,711), uneven gDNA, its level drawn anew for every 1,500 bases,
+  at 5 % gDNA (11,537 → 19,373);
+- **genes of simulated captured libraries with strands and 98 and 99 % gDNA** (24,005 → 24,609, 17,066 → 18,903
+  fragments a library);
 - **isoforms in simulated libraries of only 50 genes** and 200,000 fragments. In stranded captured ones the error goes
-  21,887 → 24,259 a library, while gene error falls, 2,446 → 2,148. The converged EM does it
-  (`DESIGN.md` §9.6): with no gDNA, where neither version reads capture, it goes 23,279 → 30,671;
-- **small captured panels.** The test chromosome's own probe 112 of its 273 genes. With uneven gDNA, whose level is drawn
-  anew for every 1,500 bases (`TESTING.md` §0a), and 25 % gDNA, gene error goes 29,966 → 93,488 while transcript error
-  goes 360,522 → 224,017: the boundaries show the capture, the RNA contradicts it, and next to nothing of it is applied (a
-  chance of 0.0073). With probes across junctions at 50 % gDNA gene error goes 8,349 → 15,121: the boundaries are hardly
-  raised (0.05) and the RNA is evidence at 1.8 nats, so the chance is 0.51 and a level of 25 is applied where 513 was
-  read;
+  21,887 → 24,219 a library, while gene error falls, 2,446 → 2,343. The converged EM does it (`DESIGN.md` §9.6): with no
+  gDNA, where neither version reads capture, it goes 23,279 → 30,445;
+- **small captured panels** in part. The test chromosome's own probe 112 of its 273 genes. With probes across junctions
+  at 50 % gDNA gene error goes 8,349 → 12,150. With uneven gDNA, whose level is drawn anew for every 1,500 bases
+  (`TESTING.md` §0a), and 25 % gDNA, it falls (29,966 → 19,476);
 - **captured DNA with a handful of RNA fragments.** A few spliced reads that agree no longer count as proof of perfect
   strands (`DESIGN.md` §5.3). One simulated library of ten million DNA fragments and ten of RNA, with one probe a gene,
-  gives genes 696 → 250,857 fragments. With no RNA at all less is called RNA than before: 13,633,775 → 2,075,921 of 102
-  million DNA fragments over 17 libraries made with strands, 9,728,032 → 1,791,828 of 63 million over 12 made without;
-- **captured yeast**, 93,224 → 131,645 fragments of gene error over five libraries with strands and 1,045,515 → 2,516,300
-  over five without (unsupported): few of its genes have an intron, so their boundaries cannot show the capture;
-- **gDNA misplaced among loci in real uncaptured RNA with strands**: 442,542 → 442,441 fragments over 8 K562 mixtures, but
-  87,615 → 123,866 in SEQC2 RNA with 18 % of K562's gDNA and 29,926 → 38,846 with half. Short unspliced RNA, most of it in
-  introns, is counted as gDNA there. 0.8.3 read gDNA's lengths too long, so that hardly any short fragment could be gDNA.
-  Without strands it is 368,568 → 391,728 over 8. The genes gain in both (141,663 → 63,961 and 128,027 → 55,750);
+  gives genes 696 → 1,259,021 fragments. With no RNA at all less is called RNA than in 0.8.3: 13,633,775 → 4,057,161 of
+  102 million DNA fragments over 17 libraries made with strands, 9,728,032 → 2,982,775 of 63 million over 12 made
+  without;
+- **captured yeast**, 93,224 → 166,857 fragments of gene error over five libraries with strands and 1,045,515 →
+  2,523,770 over five without (unsupported): few of its genes have an intron, so their boundaries cannot show the
+  capture;
+- **gDNA misplaced among loci in real uncaptured RNA with strands**: 442,542 → 454,965 fragments over 8 K562 mixtures,
+  but 87,615 → 125,722 in SEQC2 RNA with 18 % of K562's gDNA and 29,926 → 39,590 with half. Short unspliced RNA, most of
+  it in introns, is counted as gDNA there. 0.8.3 read gDNA's lengths too long, so that hardly any short fragment could
+  be gDNA. Without strands it is 368,568 → 379,242 over 8. The genes gain in both (141,663 → 69,824 and 128,027 →
+  60,909);
 - **isoforms on the test chromosome** (`TESTING.md` §0a), which is made of difficult gene structures: over its five
-  stranded libraries without capture 261,752 → 359,556 fragments and over the five captured ones 347,986 → 423,042,
+  stranded libraries without capture 261,752 → 382,294 fragments and over the five captured ones 347,986 → 403,020,
   which the converged EM accounts for: 0.8.3 left to converge makes 403,048 and 469,472;
-- **genes of the test chromosome under capture**, 31,038 → 40,785 over the same five libraries (without capture 36,908 →
-  37,426). The converged EM does not account for that (31,207): the chance of capture is 0.72 to 0.80 from 5 % gDNA on;
+- **genes of the test chromosome under capture**, 31,038 → 43,580 over the same five libraries (without capture 36,908 →
+  37,276). The converged EM does not account for that (31,207): the chance of capture is 0.77 to 0.81 from 5 % gDNA on;
 - **repeatability between near-identical isoforms**, for the same reason;
 - **captured libraries read against an annotation without an intron**, where no splice junction shows their strand
-  specificity: 572,357 → 2,666,457 fragments of gene error over five yeast libraries with strands, 577,271 → 2,665,909
+  specificity: 572,357 → 2,665,665 fragments of gene error over five yeast libraries with strands, 577,271 → 2,665,365
   over five without.
 
 **Libraries of 90 to 100 % gDNA** (the owner, 2026-12-25) are tested as sets of their own: 51 simulated ones, captured and
@@ -408,30 +408,30 @@ not, stranded and not (the table shows 48; three controls at 99 % enter only the
 captured DNA and RNA. For comparison there are eight simulated ones and three mixtures at 50 %. The tables are in
 `MANUAL.md`.
 
-**Two kinds of evidence show whether a library was captured** (2026-12-27): the boundaries of its exons, both kinds
-together, and its own RNA. Probes raise gDNA and RNA alike, so readings that RNA does not follow are no capture. RNA is
-compared with RNA only at neighbouring junctions with exactly the same transcripts, and no gene decides for a library. The
-two are added up to a chance, and no share of the RNA is a limit any more (`DESIGN.md` §7.2, statement 7). Real reads
-decided the form: SEQC2's captured RNA and DNA, diluted step by step into uncaptured reads of the same RNA and K562's DNA.
-The gDNA misplaced among loci, in fragments:
+**Two kinds of evidence show whether a library was captured** (2026-12-27): its exons between two introns, by both of
+their ends, and its own RNA. Probes raise gDNA and RNA alike, so readings that RNA does not follow are no capture. RNA
+is compared with RNA only at neighbouring junctions with exactly the same transcripts, and no gene decides for a
+library. The two are added up to a chance, and no share of the RNA is a limit any more (`DESIGN.md` §7.2, statement 7).
+Real reads decided the form: SEQC2's captured RNA and DNA, diluted step by step into uncaptured reads of the same RNA
+and K562's DNA. The gDNA misplaced among loci, in fragments:
 
 | captured | 18 % DNA: chance of capture | uncorrected | 0.8.3 | 0.9.0 | 50 % DNA: chance of capture | uncorrected | 0.8.3 | 0.9.0 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 0 % | 0.00 | 90,954 | 87,615 | 123,866 | 0.00 | 28,909 | 29,926 | 38,846 |
-| 1 % | 0.00 | 89,307 | 86,154 | 121,311 | 0.00 | 30,800 | 32,070 | 38,497 |
-| 2 % | 0.00 | 88,334 | 85,282 | 119,882 | 0.00 | 34,154 | 35,471 | 39,136 |
-| 5 % | 0.00 | 90,958 | 88,610 | 117,511 | 0.00 | 45,245 | 46,375 | 43,839 |
-| 10 % | 0.00 | 100,251 | 98,146 | 119,985 | 0.00 | 63,469 | 63,920 | 56,288 |
-| 15 % | 0.00 | 110,056 | 107,755 | 123,403 | 0.00 | 81,468 | 80,825 | 70,216 |
-| 20 % | 0.08 | 123,861 | 120,255 | 132,032 | 0.00 | 98,697 | 96,381 | 83,678 |
-| 30 % | 1.00 | 152,505 | 144,084 | 141,588 | 0.22 | 130,253 | 121,443 | 101,778 |
-| 40 % | 1.00 | 177,282 | 160,335 | 156,533 | 1.00 | 157,552 | 136,987 | 100,499 |
-| 60 % | 1.00 | 215,436 | 170,818 | 159,650 | 1.00 | 197,774 | 148,311 | 98,422 |
-| 80 % | 1.00 | 231,178 | 158,443 | 115,497 | 1.00 | 213,391 | 127,585 | 61,177 |
-| 100 % | 1.00 | 251,516 | 120,977 | 61,559 | 1.00 | 206,879 | 72,866 | 33,184 |
+| 0 % | 0.00 | 90,954 | 87,615 | 125,722 | 0.00 | 28,909 | 29,926 | 39,590 |
+| 1 % | 0.00 | 89,307 | 86,154 | 123,460 | 0.00 | 30,800 | 32,070 | 39,133 |
+| 2 % | 0.00 | 88,334 | 85,282 | 121,869 | 0.00 | 34,154 | 35,471 | 39,740 |
+| 5 % | 0.00 | 90,958 | 88,610 | 120,008 | 0.00 | 45,245 | 46,375 | 44,326 |
+| 10 % | 0.00 | 100,251 | 98,146 | 122,271 | 0.00 | 63,469 | 63,920 | 56,307 |
+| 15 % | 0.92 | 110,056 | 107,755 | 120,786 | 0.78 | 81,468 | 80,825 | 63,091 |
+| 20 % | 1.00 | 123,861 | 120,255 | 125,431 | 0.99 | 98,697 | 96,381 | 72,847 |
+| 30 % | 1.00 | 152,505 | 144,084 | 139,026 | 1.00 | 130,253 | 121,443 | 88,997 |
+| 40 % | 1.00 | 177,282 | 160,335 | 151,550 | 1.00 | 157,552 | 136,987 | 101,462 |
+| 60 % | 1.00 | 215,436 | 170,818 | 156,114 | 1.00 | 197,774 | 148,311 | 101,691 |
+| 80 % | 1.00 | 231,178 | 158,443 | 116,784 | 1.00 | 213,391 | 127,585 | 68,853 |
+| 100 % | 1.00 | 251,516 | 120,977 | 61,913 | 1.00 | 206,879 | 72,866 | 31,543 |
 
 **Where nothing was captured, capture is hardly ever read.** Of 225 simulated ones the chance of capture lies under 1 in
-100 in 167 and above one half in 5, and the enrichment applied exceeds 2 in 11, where it did in 21 in 0.8.3.
+100 in 187 and above one half in 2, and the enrichment applied exceeds 2 in 10, where it did in 16 in 0.8.3.
 
 **Compact genomes** (2026-12-26) were first judged on simulated genomes, and the rule that did best there called nearly
 all of the RNA of two public *E. coli* libraries gDNA (`DESIGN.md` §7.1). They are now judged on eight public libraries,
@@ -440,24 +440,24 @@ each, 0.8.3 → 0.9.0:
 
 | library | its strands | RNA, no DNA added | gDNA found of 105,263 pairs added | of 500,000 | of 2,000,000 |
 |---|---|---:|---:|---:|---:|
-| yeast SRR453566 | none | 751,846 → 1,173,409 | 685,774 → 153,787 | 965,818 → 520,673 | 1,955,991 → 1,880,551 |
-| yeast SRR453569 | none | 671,206 → 1,009,607 | 113,079 → 149,598 | 389,046 → 502,058 | 1,625,241 → 1,856,712 |
-| yeast SRR18362107 | none | 519,745 → 845,362 | 170,760 → 96,335 | 558,027 → 442,666 | 1,586,676 → 1,770,406 |
-| yeast SRR28411571 | kept | 1,032,759 → 1,689,233 | −111,885 → 95,407 | 102,767 → 481,511 | 1,980,310 → 1,890,119 |
-| yeast SRR10440983 | kept | 179,221 → 1,220,868 | 90,709 → 103,516 | −192,766 → 491,040 | 1,615,282 → 1,881,858 |
-| *E. coli* DRR100428 | none | 364,059 → 1,232,338 | 17,922 → 127,720 | 339,840 → 546,583 | 1,689,413 → 2,020,091 |
-| *E. coli* SRR13520040 | kept, not seen | 121,220 → 713,681 | 58,240 → 101,367 | 420,132 → 477,850 | 1,764,159 → 1,895,745 |
-| *E. coli* SRR5912835 | kept, not seen | 184,511 → 1,023,493 | −114,562 → 100,620 | 152,508 → 485,066 | 1,447,437 → 1,910,858 |
+| yeast SRR453566 | none | 751,846 → 1,159,580 | 685,774 → 140,773 | 965,818 → 506,485 | 1,955,991 → 1,867,423 |
+| yeast SRR453569 | none | 671,206 → 999,011 | 113,079 → 138,842 | 389,046 → 492,034 | 1,625,241 → 1,847,076 |
+| yeast SRR18362107 | none | 519,745 → 845,676 | 170,760 → 101,593 | 558,027 → 473,150 | 1,586,676 → 1,833,201 |
+| yeast SRR28411571 | kept | 1,032,759 → 1,689,628 | −111,885 → 97,552 | 102,767 → 484,035 | 1,980,310 → 1,892,306 |
+| yeast SRR10440983 | kept | 179,221 → 1,220,725 | 90,709 → 104,044 | −192,766 → 492,389 | 1,615,282 → 1,884,041 |
+| *E. coli* DRR100428 | none | 364,059 → 1,232,916 | 17,922 → 127,305 | 339,840 → 545,816 | 1,689,413 → 2,019,529 |
+| *E. coli* SRR13520040 | kept, not seen | 121,220 → 715,140 | 58,240 → 101,596 | 420,132 → 478,130 | 1,764,159 → 1,896,626 |
+| *E. coli* SRR5912835 | kept, not seen | 184,511 → 1,022,482 | −114,562 → 99,746 | 152,508 → 484,071 | 1,447,437 → 1,910,297 |
 
 **A real captured library**: VCaP's RNA, captured too by all that its genes show, with exome-captured DNA of the same
 line, and a tenth of it, each with its strands and with them removed. The DNA is known by the read names.
 
 | read pairs | strands | of them DNA | counted as gDNA, 0.8.3 → 0.9.0 | as nascent RNA | `gdna_capture_weight` |
 |---|---|---:|---:|---:|---:|
-| 1,946,742 | with | 478,591 | 366,477 → 460,372 | 226,184 → 133,017 | 0.75 → 1.00 |
-|  | without | 478,591 | 136,303 → 269,350 | 354,908 → 265,670 | 0.00 → 1.00 |
-| 19,463,249 | with | 4,797,100 | 4,566,847 → 4,972,371 | 1,432,397 → 1,034,984 | 0.96 → 1.00 |
-|  | without | 4,797,100 | 1,837,918 → 3,616,465 | 3,105,819 → 2,135,614 | 0.05 → 1.00 |
+| 1,946,762 | with | 478,591 | 366,477 → 465,132 | 226,184 → 126,861 | 0.75 → 1.00 |
+|  | without | 478,591 | 136,303 → 264,159 | 354,908 → 272,272 | 0.00 → 1.00 |
+| 19,463,501 | with | 4,797,100 | 4,566,847 → 4,909,131 | 1,432,397 → 1,096,472 | 0.96 → 1.00 |
+|  | without | 4,797,100 | 1,837,918 → 3,543,396 | 3,105,819 → 2,200,734 | 0.05 → 1.00 |
 
 **An unstranded captured library is not repaired** (issue #4). A development build learned a captured gDNA level from
 exons that spliced nothing. It recovered most of the missing gDNA on the simulated panels, needed 12 hand-set numbers,
@@ -589,9 +589,9 @@ the seven again would move 33,000 to 93,000 fragments.
 
 | Limit of a whole library or read pair | In 0.8.3 | What it does | Measured |
 |---|---|---|---|
-| Calibration does not read the strands where a rate of 50 % lies within one standard deviation of the library's own | a switch at even odds of a test | Several readings change at once | Between a strand rate of 50.0 and one of 50.3 % in a captured library 58,857 of 3.6 million gene fragments moved, with the copies of the ribosomal repeat as one gene, and 27,016 do now. Most of it was no evidence: a rate a billionth beside one half did the same, because a statement on composition that says nothing kept the level of a neighbour's gDNA back (`EQUATIONS.md` §7.5). Such a statement now closes that way only as far as the strands say something |
+| Calibration does not read the strands where a rate of 50 % lies within one standard deviation of the library's own | a switch at even odds of a test | Several readings change at once | Between a strand rate of 50.0 and one of 50.3 % in a captured library 58,857 of 3.6 million gene fragments moved, with the copies of the ribosomal repeat as one gene, and 26,296 do now. Most of it was no evidence: a rate a billionth beside one half did the same, because a statement on composition that says nothing kept the level of a neighbour's gDNA back (`EQUATIONS.md` §7.5). Such a statement now closes that way only as far as the strands say something |
 | An exon trains the exons' density law in full once more than one expected splice is missing | none | Else as far as its strands show its gDNA | Not varied on the final code |
-| No exon lies between two introns | none | No capture is read; genes of one exon count as not raised | Captured yeast is worse than in 0.8.3 (`MANUAL.md`) |
+| No exon lies between two introns | none | The exons show nothing, and capture is read only as far as the RNA shows it; genes of one exon count as not raised | Captured yeast is worse than in 0.8.3 (`MANUAL.md`) |
 
 \* Measured on the rule of 2026-12-27, whose two kinds of exon boundary had the same bound.
 
@@ -621,7 +621,7 @@ And four places where RNA is still held against what need not be the same RNA:
 - where nothing shows which of two paths a fragment with an unsequenced middle took, its length alone decides, and gDNA
   can be drawn as spliced.
 
-Single objects switch at even odds in more places, each for itself. A boundary or a region is raised or it is not. An
+Single objects switch at even odds in more places, each for itself. A region without a gene is listed or it is not. An
 object's enrichment is 1 until it is likelier captured than not, and there an exon passes from its strands' reading to
 its count's. An object is all gDNA once *no RNA* holds half of its posterior, as in 0.8.3. The hypothesis *no RNA* is
 offered in full unless no splice at all is expected, one annotated transcript of one exon turns the evidence of missing
@@ -639,9 +639,9 @@ share stands for a whole library of how much RNA follows, which small panels nee
 in these tables stands in `config.CONSTANTS`, where the project's own rule puts every fixed number, and
 `tests/test_constants.py` does not see them.
 
-The first to take up are the two limits at the top of this list, how strongly boundaries that are not raised count
-against capture, and a warning for unstranded libraries of small panels. Then the strength of the EM's prior, which
-should come from how well calibration knows the locus, and the refits, which should run until they settle.
+The first to take up are the two limits at the top of this list, how strongly exons that are not raised count against
+capture, and a warning for unstranded libraries of small panels. Then the strength of the EM's prior, which should come
+from how well calibration knows the locus, and the refits, which should run until they settle.
 
 ### Found by the second external review
 
@@ -686,21 +686,85 @@ What the review proposed to take out went with these: the minimum of five region
 the length law of a single region. An independent reader then tried to break the new rule on capture, and found that it took
 amplified RNA for captured. That is repaired too (`TRAPS: fragments-of-one-molecule-are-one-witness`).
 
+### Found when every set was compared again
+
+The version with those twelve repairs went to the review branch (`448cd1b9`) after the main benchmark and the real
+libraries had been compared, and not every simulated set. Two sets had lost what the version before had gained. The
+exons showed capture only by the share of them that is raised, and in a small panel that share is small. The strands now
+tell the two things that raise an exon apart (`EQUATIONS.md` §7.4). Gene error, summed over simulated captured libraries
+with strands:
+
+| Panel | Libraries | 0.8.3 | Before the twelve repairs | With them | Now |
+|---|---:|---:|---:|---:|---:|
+| 1 to 20 genes | 88 | 2,008,339 | 1,848,974 | 1,986,130 | 1,812,084 |
+| 50 genes | 349 | 24,062,595 | 16,558,177 | 23,777,267 | 20,436,285 |
+| 200 genes and more | 144 | 9,780,089 | 7,277,106 | 7,484,444 | 7,401,967 |
+| All genes | 65 | 1,569,055 | 1,481,001 | 1,453,500 | 1,300,942 |
+
+A second fault showed in the review's own control for the direction of the genome (`mirror.py`), whose genes all hold
+RNA. No exon could be read there, the chance of capture was exactly 0, and the RNA that shows it was not asked. A single
+fragment on the exon of a gene without RNA switched the correction on and moved 235,850 of 364,432 fragments. The chance
+is now that of a library whose exons show nothing, and the same fragment moves none. In 60 public libraries of bacteria,
+yeasts, fly, worm, mouse and *Arabidopsis* annotated RNA changes by 0.21 % at most.
+
+What is left of the loss at 50 genes is the RNA's: it shows less of its capture since a gene counts as one piece of
+evidence, and is corrected less. Captured DNA with next to no RNA is found in part where each gene has a single probe.
+Of ten million DNA fragments beside ten of RNA 1.6 million are called RNA, where it was 0.4 million before the twelve
+repairs, 4.2 million with them and 3,427 in 0.8.3, which took the few spliced reads for proof of perfect strands.
+Fifteen archived tumours, the main benchmark, single cells and uncaptured libraries stay as they were.
+
+### Found by six readers before the release
+
+On the evening of 2026-12-28 six independent readers tried to break the candidate, and others tried to refute what they
+found. One drew 270 small libraries of 27 kinds and added or took away single read pairs, 98,000 times. One left single
+pairs out of 27 public libraries. Two read the code, one the documents, and one built, installed and used the package.
+What was repaired, by what one read pair moved:
+
+| What decided | Before | Now |
+|---|---:|---:|
+| One spliced pair took an exon out of the evidence for capture (`EQUATIONS.md` §7.4), of 6,300 pairs | 1,825 | 7 |
+| The second spliced pair gave RNA a length law of its own (§4.6), of 5,500 | 1,601 | 19 |
+| No fragment where no probe reaches, or one: capture was not read, or in full, of 5,500 | 1,113 | 24 |
+
+- *A gap of one to three bases between two annotated exons is no intron.* Annotations write a frameshift so. The RNA
+  holds those bases, and every read runs through them. The rule that one base of an intron contradicts a transcript then
+  ruled OAZ1, PTEN, POLR2A and some fifteen other genes out for a pair that needs one of their real introns. Of 4,000
+  simulated pairs of a made-up gene with such a gap about 600 were withheld, and 6.5 to 7.5 % of those of OAZ1, OAZ2 and
+  OAZ3 under RefSeq's annotation.
+- *A junction at which no transcript has room for a fragment* ended the run without output. It tells nothing now.
+- *The distance between two neighbouring junctions* was wrong, even in its sign, where unknown sequence lies between.
+- *Genes that fill their contigs* counted as one gene for the strands' evidence.
+
+*Refused, with the reason.*
+- The EM's budget at ten times its size. It lets the few loci at the limit converge, such as two copies of the 5.8S
+  ribosomal RNA in fission yeast, between which every read pair moves some 1,500 fragments. But the benchmark's gene
+  error without capture rises, with strands from 137,140 to 159,002 fragments and without from 149,535 to 170,651,
+  transcript error hardly changes, and five of its libraries aligned with STAR took 2.4 to 5.8 times as long.
+- A bound on what one place shows in the capture fit. An archived tumour without strands is then read in one way
+  whichever pair is left out. But a tumour with strands had its enrichment read at 2.1 where it was 8.3.
+- The library's strand rate read as fitted where it lies within one standard deviation of a half. It takes a third to
+  two thirds of the step there away, and the solve fails where the rate is a half but for rounding.
+
+*Left.*
+- Of a library with 5 to 14 spliced pairs in all, each of them can still move a fifth and more: they show whether the
+  library keeps its strands.
+- In a captured library with next to no gDNA the chance of capture can lie anywhere, and few fragments decide where. In
+  SEQC2's captured RNA without added gDNA, 5.7 million pairs, one more fragment inside an exon moved the gDNA pool from
+  45,157 to 52,967. Reading every exon that a fragment touches is no way out (`EQUATIONS.md` §7.4, *Refused*).
+- Copies of a gene that are identical in every read can change places with a single pair anywhere (`MANUAL.md`,
+  *Near-identical transcripts*).
+- A captured library without strands can be read in two ways that fit almost equally well (`MANUAL.md`, *An unstranded
+  captured library is unsupported*).
+- The junctions' strand fit takes 43 seconds at 200,000 junctions without strands, on one thread.
+
 ### Remaining validation and open questions
 
-- **The manual's large tables on the present version** (2026-12-28). They were measured before the repairs that followed the
-  third external review. The main benchmark was run again: gene error, transcript error, before → now, over 10, 10, 8 and 8
-  libraries: with strands and no capture 137,525 → 135,953 and 1,056,239 → 1,055,629; with strands and capture 947,247 →
-  938,469 and 4,143,482 → 4,170,929; without either 152,973 → 150,899 and 887,045 → 889,629; captured without strands
-  1,508,137 → 1,528,997 and 3,955,539 → 3,995,735. Small panels lost: over 119 simulated ones of 5 to 50 genes gene error is
-  4,777,379 where it was 3,952,351, and 5,187,267 in 0.8.3. The two bars below were read before the repairs as well.
-
-- **Bar 5 (`SUCCESS.md`), read against 0.7.1**, built from its tag and run on the same reads: over the 24 in-scope rows at
-  5 % gDNA and more, on the ladder with both inputs and on both length panels, 0.9.0's error is no larger on 24 by
-  transcripts and on 24 by genes. The closest are, 0.7.1 → 0.9.0, transcripts 223,646 → 147,596 (the ladder at 5 % gDNA,
-  not captured, without strands) and genes 21,841 → 15,692 (the ladder at 5 % gDNA, not captured, without strands).
-- **Calibration 5 % gDNA target under capture (issue #91):** stranded capture-ON Bar 1 remains above 5 %: 8.57 %
-  (`(78,550 − 35,709) / 500,004`), from 9.70 % in 0.8.3.
+- **Bar 5 (`SUCCESS.md`), read against 0.7.1**, built from its tag and run on the same reads: over the 24 in-scope rows
+  at 5 % gDNA and more, on the ladder with both inputs and on both length panels, 0.9.0's error is no larger on 24 by
+  transcripts and on 24 by genes. The closest are, 0.7.1 → 0.9.0, transcripts 223,646 → 148,109 (the ladder at 5 % gDNA,
+  not captured, without strands) and genes 21,841 → 15,701 (the ladder at 5 % gDNA, not captured, without strands).
+- **Calibration 5 % gDNA target under capture (issue #91):** stranded capture-ON Bar 1 remains above 5 %: 8.64 %
+  (`(78,908 − 35,709) / 500,004`), from 9.70 % in 0.8.3.
 - **Unstranded capture (issue #4):** unsupported stratum; emits a runtime warning when capture is detected.
 - **Capture-reader cleanups (issue #133):** items 1–2 went in 0.8.3, and the code the other items name is gone with the
   law it belonged to. The strand-only first-solve audit stays open.

@@ -41,6 +41,8 @@ start and end at about the same places (within `--end-tolerance`) share one span
 - gDNA/RNA calibration that solves each genomic region's unspliced mass into sense RNA, antisense RNA and gDNA, with a
   gDNA-density prior fitted from the library itself
 - Calibrated per-locus gDNA priors feeding the EM
+- Hybrid capture learned from the library's own reads, without a probe file. A captured library without strands is not
+  supported, and a panel of few genes can be missed (*Known limitations* in the manual)
 - MAP-EM and variational Bayes EM (VBEM, default) with safeguarded SQUAREM acceleration
 - Optional report for identical spliced sequences
 - Post-EM assignment: `sample` (default: whole counts, each fragment to one transcript or gDNA) or `fractional`
@@ -52,9 +54,9 @@ start and end at about the same places (within `--end-tolerance`) share one span
 
 ## Installation
 
-Package managers install released versions. The [development manual](docs/MANUAL.md#upgrade-and-migration)
-describes changes under evaluation. Check `rigel --version`
-and `rigel quant --help` in the environment you use.
+Package managers install released versions. What changed since 0.8.3, and what to do about it, is in the manual under
+[Upgrade and migration](https://github.com/mkiyer/rigel/blob/main/docs/MANUAL.md#upgrade-and-migration). Check
+`rigel --version` and `rigel quant --help` in the environment you use.
 
 ### Bioconda
 
