@@ -73,6 +73,20 @@ variance in a damping term is a structural gate, and a finite one can turn a bar
 instruments, not only the suite (`preflight.py --full`): an instrument lives only under the configuration it runs in.
 Re-derive a rebuilt quantity by the producer's own expression; one ULP breaks an identity.
 
+**a-repaired-example-is-not-a-repair.** Try a repair on designs drawn at random, and on series in which one read pair
+comes after another, and not on the example alone that showed the fault. One rule for the evidence of exons passed both
+examples of its reviewer, while in a simulated design drawn at random the pairs of one gene still moved 20,955 fragments
+at other genes.
+
+**a-truth-set-without-the-case.** Before a change is judged on a truth set, count the libraries in it that hold the case
+the change is for, and add some where there are none. A new law for the space between the genes had passed the truth
+sets, none of which held a genome with few regions there, and on drawn ones of that kind the first read pair in an empty
+region moved 74 of 753 libraries further than drawing them again.
+
+**a-refusal-needs-a-way-out.** Try a check on many valid forms of its input, and follow its own advice wherever it
+refuses. A check of a genome's index refused 1,608 good ones among 6,000 random edits, and what its message advised
+helped with none of them.
+
 **the-deliverable-is-not-reproducible-by-default.** Hold two runs that must agree bit for bit
 to it at several thread counts. Until 0.9.0 the scan's workers summed float64 banks in finishing order, so above one scan
 thread the tally's last bits moved and reached the EM; now they sum exactly. The EM's seed is fixed (`EMConfig.seed = 0`).
@@ -179,8 +193,12 @@ panels thinned that far, with 30 % of the reads turned to the wrong strand, it c
 
 **a-second-repair-hides-the-harm-of-the-first.** Run each step alone over the whole design set, against the build it was
 made from, before the next is stacked on it. A term dropped from the capture fit on the evidence of a few libraries cost
-188,638 fragments of gene error over 58. The symptom was then repaired elsewhere, by publishing an average in place of a
-median, and once the term was back that repair cost 181,001 by itself.
+188,638 fragments of gene error over 58 simulated ones. The symptom was then repaired elsewhere, by publishing an
+average in place of a median, and once the term was back that repair cost 181,001 by itself.
+
+**a-diagnostic-needs-a-truth-too.** Hold a number that is reported as a warning against the truth before a user reads
+it. How far the last refit moved the gDNA was reported as a sign of how far off it may be, and it had the wrong sign in
+11 of 36 simulated libraries and less than half of the size in 11 more.
 
 **panel-before-src.** Run the panel arm before writing a mechanism into `src/`, and name the substrate of every claim:
 a toy can invert a ranking, since its objects lack their own evidence and a message is nearly free there.
@@ -195,13 +213,30 @@ its degenerate value, which is what a structurally blind suite scores.
 **a-broad-population-carries-no-prior.** Before fitting a population prior, measure the pooled width against the
 per-object uncertainty; if it is wider, there is no prior to be had.
 
-**a-better-score-from-a-worse-reading.** Hold a changed reading against its own truth before crediting it with the score.
-Fitting the exons' density law a refit later took a quarter off the isoform error at 0.1 % gDNA, because it read a capture
-of 750 at 124 where the other read 290. It cost every small panel.
+**a-better-score-from-a-worse-reading.** Hold a changed reading against its own truth before crediting it with the
+score. Fitting the exons' density law a refit later lowered the isoform error of a simulated library with 0.1 % gDNA,
+because it read a capture of 750 at 124 where the other read 290. It cost every small panel.
 
 **one-draw-cannot-rank-estimators.** Rank estimators on replicate libraries (new abundance draws), choosing on some and
 reading on the others. On one draw two estimators trade places: at unstranded capture OFF 5 % gDNA, VBEM minus MAP ran
 from +7,616 to −6,318 fragments over four draws (issue #86).
+
+**a-redraw-holds-copies.** Judge how steady a result is on halves of a library, or with one read pair in ten left out,
+and not only on the library drawn again from itself. In such a redraw 37 of 100 pairs are copies, and with them the
+chance of capture crossed one half in nearly every redraw of five captured libraries that hold little gDNA.
+
+**compare-moves-with-moves.** Hold how far a change moves the counts against how far another draw moves them, and never
+against how far the errors of the draws differ. Draws that all miss the same thing have errors alike: a simulated
+library that a few pairs moved by 131,288 fragments seemed to move thirty times as far as a redraw did, which moves it
+by 138,426.
+
+**steady-is-not-right.** Judge whatever makes a result steadier against the truth as well, for a rule that reads nothing
+is the steadiest of all. Copies of one spliced molecule could be kept from RNA's length law by leaving out the length
+that shows most, and that took the law away from a real library with 595,022 spliced fragments.
+
+**price-it-on-archived-tissue.** Price a rule about reads on archived tissue, gene by gene, before it is called cheap.
+One that costs 0.03 to 0.10 % of the spliced pairs in five human libraries costs 0.2 to 1.4 % in seven of archived
+tissue, and in one of these over 5 % at 157 of 3,266 genes (all real).
 
 **a-count-across-one-fragment-is-not-the-mass.** Read false and missed transcript counts beside the error by truth
 bin. They count transcripts crossing one fragment, so an estimator that moves thousands of fragments between
@@ -377,6 +412,21 @@ capture was estimated to have added more than a third of the exons' fragments. O
 estimated at 0.328 to 0.352: a hard limit corrected three of the draws in full and five not at all (the owner,
 2026-12-26).
 
+**even-odds-are-a-limit-too.** Where the likelier of two explanations is taken, one half is a limit like any other, so
+let each count for its chance. In a simulated panel a background lower by two parts in 100,000 took the chance of one
+exon's edge from 0.5002 to 0.5021, its reading from 60 to 27 and the library's evidence for capture from 7.5 to 3.3
+nats.
+
+**bound-evidence-do-not-weigh-it.** Where evidence may be worth less than it looks, set a limit to it and do not
+multiply it, for a factor also takes away what counts against the hypothesis. Exons beside introns with little room were
+first counted by a factor. What such exons showed against capture then counted for less too, and an uncaptured library
+in which RNA raised 60 of 20,000 genes got a chance of capture of 1.00 for 0.0001 (made counts). A limit to what they
+can show for capture leaves the rest as it is.
+
+**a-step-moved-is-not-a-step-removed.** When a step has been repaired, look for it one case further on. gDNA's lengths
+no longer rested on one region between the genes, and then six read pairs in the second one set them for the whole
+library, and where that was repaired a smaller step was left at the third.
+
 **compare-rna-on-the-same-transcripts.** Read a difference between two places' RNA as capture, gDNA or decay only where
 exactly the same transcripts lie, and near each other. Elsewhere the isoforms' amounts explain it (the owner,
 2026-12-26). In a public *Arabidopsis* library RNA that begins inside a gene's last exon left no splice, was compared with
@@ -390,10 +440,19 @@ RNA that was left alone must be allowed to differ too, as often one way as the o
 is one gene's as well. The prior of a slope was as wide as the longest distance between two junctions of the annotation, and
 one fragment there was worth 169 nats (2026-12-27).
 
+**one-pair-never-decides.** Add and leave out single read pairs in small and in sparse libraries, and ask how far the
+counts move at genes that hold none of them. In a simulated library one pair inside an exon whose ends were full made
+that exon evidence, which took the chance of capture from 0.07 to 0.76 and moved 10,836 fragments at genes that it did
+not touch.
+
 **a-prior-that-finds-counts-in-the-comparison.** What restrains a nuisance number while it is fitted belongs into every
 likelihood that is then compared. A slope was found with one pair counted besides and compared without it, and a library of
 3' tags got 23 nats for capture. For the same reason sum two hypotheses over the same nodes: apart, a narrow peak that one
 sum missed was worth 13 nats.
+
+**average-on-the-scale-of-the-evidence.** Choose the scale on which likely laws are averaged by trying the regions that
+hold nothing and the one that holds far too much. On the logarithm of a rate the laws with next to no gDNA decided, on
+the rate itself one region with 100,000 fragments of RNA did, and on its square root neither.
 
 **what-keeps-two-hypotheses-apart-belongs-to-one.** A density that vanishes where two hypotheses expect the same must not
 stand on both, for there it cancels. RNA's share of an enrichment had such a density, `2β`, so that RNA captured at next to
@@ -441,6 +500,10 @@ part of the pairs did (2026-12-27).
 alone. Three of ten libraries had crashed under one form, and its error over "the stratum" was two thirds of the
 other's. That was reported as a gain before the ratio looked too good (2026-12-27).
 
+**a-scorer-stops-at-what-it-cannot-class.** Let a scorer stop at a library whose kind it does not know. One left ten
+simulated uncaptured libraries out because it could not class them, and eight of them were the ones that had been taken
+for captured. So "none of the uncaptured" was written down, and was not true.
+
 **follow-the-fragments-with-several-places.** Run every change to what gDNA is expected where on uncaptured RNA that is
 rich in fragments with several places. A few places read at 10,000 times the background moved nothing in captured
 libraries. In uncaptured K562 RNA they drew such fragments from all over the genome, and 722,946 fragments sat at the
@@ -454,7 +517,8 @@ otherwise.
 **false-capture-appears-without-gdna.** Run every change to a capture rule on uncaptured libraries without gDNA: at
 several depths, with RNA of the other strand, with strands kept in part, on an aligner's reads. Where there is next to
 no background, a few misassigned fragments stand a million-fold above it and look like capture. A rule that had passed
-every other set made 1.8 million fragments more gene error there, over 64 libraries, than the release before it.
+every other set made 1.7 million fragments more gene error than the release before it over 38 simulated ones with
+strands.
 
 **uninformative-is-not-evidence-against.** Where most objects are uninformative, sort them into groups that are alike,
 and take the uninformative objects of a group to be like its informative ones. Much RNA masks an exon's gDNA. Counted as
@@ -511,6 +575,10 @@ stretch passed the index without its gene.
 
 **a-hash-that-misses-its-artifact.** Make a cache key cover what it caches: compute hashes on demand, check nothing
 excluded from a key reaches the blob, and make an overridable input's derived value a `@property`, not a field.
+
+**a-list-by-hand-forgets-the-next-input.** Take what an output must not replace from the run's own record, and never
+from a list that somebody wrote. Two such lists let the output destroy the input in 15 of 37 pairs of the two, a genome
+among them.
 
 **integer-channels-reproduce.** Keep counts integral. Apply floating-point deposits in input order across workers, or
 sum them exactly. A tiny rounding change can switch which isoform survives inference. Sort deferred records by content
@@ -582,7 +650,7 @@ amplified ones captured, at the cost of a third of a single cell's RNA. Try ever
 and look for what one molecule must do besides: here it fills the introns too.
 
 **deciding-each-loses-weak-evidence.** Where many objects each show a little, add up what they show and decide none. A
-captured library of an archived tumour holds a fragment or two of gDNA on an exon. Asked one by one, 91 of 9,079 exons
+captured library of archived lung tissue holds a fragment or two of gDNA on an exon. Asked one by one, 91 of 9,079 exons
 stood out, as many as in an uncaptured library, and a capture of 3,000-fold was missed. Deep simulated panels never
 showed it.
 
@@ -634,6 +702,11 @@ that showed it.
 **no-magic-numbers.** Stop and discuss before adding any constant, heuristic or tunable; derive every divisor from the
 deposit rule and unit-test it against brute-force enumeration.
 
+**one-number-one-role.** Give every quantity a number of its own, and do not borrow one that is at hand. The greatest
+length of a fragment stood in for how many unknown bases make a gap in an assembly, ten times too many. In a simulated
+library without strands, on human chromosomes whose repeats are masked, gDNA then came out 164,870 fragments too low,
+and with the assemblies' own mark it is 22,069 too high.
+
 **real-data-is-a-test-input.** Use real data as a test input, never a design input: any library is one point
 of the spectrum, so sweep the plausible space, report the worst case, and never assume RNA is longer than gDNA. But
 settle nothing on simulations alone (the owner, 2026-12-26). Hold a rule against real libraries of several kinds before
@@ -649,3 +722,11 @@ the exons' law.
 
 **running-an-arm-is-a-fresh-process.** Never edit `src/` while an arm runs; shard a sweep by condition, never by arm,
 since the instruments write their caches; pass shell lists as zsh arrays; and wait on a log marker, not a `pgrep`.
+
+**a-change-here-turns-a-switch-there.** Run every test set after every change, wherever it was made, and again on all
+changes put together, for one can bring a library to a switch that lies in another place. A corrected mask of unknown
+bases lowered a background by two parts in 100,000, a reading that nobody had touched turned over, and the gene error of
+a simulated panel went from 8,400 to 15,763 fragments.
+
+**an-empty-name-deletes-everything.** Let a script refuse an empty argument before it removes anything. A build script
+that was called without a name removed the folder of all sources, because the path that it clears ends in the name.

@@ -27,7 +27,6 @@ what a release contains (the changelog and git). Cutting a release is two comman
 ./scripts/publishing/post_release.sh X.Y.Z
 ```
 
-
 ---
 
 ## How it works
@@ -61,7 +60,7 @@ It needs a clean working tree. The only untracked files it allows are developmen
    30 min) until the sdist is live.
 2. Extracts the sdist `sha256` from the PyPI API.
 3. Patches `conda/meta.yaml` (portable Linux / macOS sed).
-4. Commits `Release vX.Y.Z: update conda sha256` and pushes to `main`.
+4. Shows the change and asks, then commits `Release vX.Y.Z: update conda sha256` and pushes to `main`.
 5. Optionally runs `conda_publish.sh` to build and upload to your personal
    anaconda.org channel (pass `--conda-publish` to skip the prompt, or
    `--skip-conda-publish` to suppress it entirely).
@@ -99,9 +98,9 @@ Stage 1 fills in the version, the date and the comparison link.
 ./scripts/publishing/release.sh X.Y.Z
 ```
 
-The script prints the diff and asks for confirmation. If you answer "N",
-your working tree keeps the staged edits and you can revert with
-`git checkout -- pyproject.toml conda/meta.yaml CHANGELOG.md`.
+The script prints the diff and asks for confirmation. If you answer "N", the edits stay in your
+working tree, not staged, and `git checkout -- pyproject.toml conda/meta.yaml CHANGELOG.md` takes
+them back.
 
 ### 3. Watch the PyPI build
 
@@ -123,8 +122,8 @@ rigel --version
 ./scripts/publishing/post_release.sh X.Y.Z
 ```
 
-It blocks until PyPI has the sdist, then patches, commits and pushes the conda recipe and (on
-prompt) uploads to your personal channel. The bioconda auto-bump bot (within ~24h) opens a PR
+It blocks until PyPI has the sdist and patches the conda recipe. On prompt it commits and pushes
+that, and uploads to your personal channel. The bioconda auto-bump bot (within ~24h) opens a PR
 against `bioconda-recipes`; if it does not fire, `post_release.sh` prints the git commands for a
 manual PR.
 

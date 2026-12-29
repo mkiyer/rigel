@@ -42,7 +42,9 @@ start and end at about the same places (within `--end-tolerance`) share one span
   gDNA-density prior fitted from the library itself
 - Calibrated per-locus gDNA priors feeding the EM
 - Hybrid capture learned from the library's own reads, without a probe file. A captured library without strands is not
-  supported, and a panel of few genes can be missed (*Known limitations* in the manual)
+  supported, and a panel of few genes can be missed. The manual's
+  [Known limitations](https://github.com/mkiyer/rigel/blob/main/docs/MANUAL.md#known-limitations) say what to expect of
+  archived tissue, small panels and other libraries
 - MAP-EM and variational Bayes EM (VBEM, default) with safeguarded SQUAREM acceleration
 - Optional report for identical spliced sequences
 - Post-EM assignment: `sample` (default: whole counts, each fragment to one transcript or gDNA) or `fractional`
@@ -54,7 +56,8 @@ start and end at about the same places (within `--end-tolerance`) share one span
 
 ## Installation
 
-Package managers install released versions. What changed since 0.8.3, and what to do about it, is in the manual under
+Package managers install released versions. After an upgrade from 0.8.3 every index has to be built anew. What else
+changed is in the manual under
 [Upgrade and migration](https://github.com/mkiyer/rigel/blob/main/docs/MANUAL.md#upgrade-and-migration). Check
 `rigel --version` and `rigel quant --help` in the environment you use.
 
@@ -124,14 +127,14 @@ rigel index \
     -o index/
 ```
 
-Ribosomal RNA is most of the RNA in a cell. Without its genes Rigel would count it as genomic DNA, so `rigel index` stops
-where the genome holds a copy of the repeat and the annotation lacks a gene there. An annotation that has them already
-needs no `rigel rrna`.
+Ribosomal RNA is most of the RNA in a cell. Without its genes Rigel would count it as gDNA and as nascent RNA, so
+`rigel index` stops where the genome holds a copy of the repeat and the annotation lacks a gene there. An annotation
+that has them already needs no `rigel rrna`.
 
 `rigel index` requires either `--alignable-zarr PATH` (the store the companion `alignable` tool
 builds for the same genome and aligner, whose unobservable regions Rigel reads; recommended for real
-genomes) or `--no-mappability` to opt out explicitly, when the reference's N runs are its unobservable
-regions.
+genomes) or `--no-mappability` to opt out explicitly, when the reference's gaps (100 N or more) are its
+unobservable regions.
 
 ### 2. Quantify a BAM
 
@@ -231,10 +234,10 @@ its rulings are in [docs/DESIGN.md](https://github.com/mkiyer/rigel/blob/main/do
 
 | Document | Description |
 |----------|-------------|
-| [docs/MANUAL.md](https://github.com/mkiyer/rigel/blob/main/docs/MANUAL.md) | The user manual: CLI reference, defaults, configuration rules, output schema |
+| [docs/MANUAL.md](https://github.com/mkiyer/rigel/blob/main/docs/MANUAL.md) | The user manual: input, commands and options, outputs, what Rigel gets wrong |
 | [docs/DESIGN.md](https://github.com/mkiyer/rigel/blob/main/docs/DESIGN.md) | What is built, and the rulings behind it |
 | [docs/EQUATIONS.md](https://github.com/mkiyer/rigel/blob/main/docs/EQUATIONS.md) | The derivations the implementation depends on |
-| [docs/SUCCESS.md](https://github.com/mkiyer/rigel/blob/main/docs/SUCCESS.md) | How performance is measured: the accumulator, then calibration against an oracle |
+| [docs/SUCCESS.md](https://github.com/mkiyer/rigel/blob/main/docs/SUCCESS.md) | How performance is judged, and the instruments that measure it |
 | [docs/TESTING.md](https://github.com/mkiyer/rigel/blob/main/docs/TESTING.md) | The benchmark panels, how to build them, and what the test suite can judge |
 | [docs/ROADMAP.md](https://github.com/mkiyer/rigel/blob/main/docs/ROADMAP.md) | The current state and ranked view of what is next |
 | [Issues](https://github.com/mkiyer/rigel/issues) | Open problems, and what was refused (closed as not planned) |

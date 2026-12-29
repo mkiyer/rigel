@@ -1,7 +1,7 @@
 # SUCCESS — how performance is judged
 
 How Rigel's performance is measured: how every number is read, the two primary numbers and the instruments behind them,
-the release bars 0.8.x is held to, and the instruments in the order you run them. Not here: the scope and its rulings
+the release bars, and the instruments in the order you run them. Not here: the scope and its rulings
 (`DESIGN.md` §0b), the panels and gates (`TESTING.md`), where the tool stands now (`ROADMAP.md`; run the instrument for a
 current number), and lessons (`TRAPS.md`).
 
@@ -25,6 +25,13 @@ current number), and lessons (`TRAPS.md`).
   error. The order is the priority: the preferred solution lowers the absolute error of the pools first, then of the
   genes, then of the transcripts. A percent against the last version shows neither how large an error is nor whether the
   tool improved (owner, 2026-12-10). The per-object rule above still defines what a gene's or a transcript's error is.
+- **Near-identical genes count as one** (owner, 2026-12-29). Nearly every read fits each gene of such a group, so how
+  its fragments are shared among them is no error of the tool. Where most of an error, or of what a change moves, lies
+  inside such groups, say so and give the number with each group as one gene. `compare_counts.py --transcriptome` does
+  that for identical sequences.
+- **Steady as well as right.** One read pair, one gene, one region between the genes or one junction may not move a
+  library further than sequencing it again would, in the sum of a pool or at genes that hold none of it. Read that
+  beside the error and never in its place (`TRAPS: one-pair-never-decides`, `TRAPS: steady-is-not-right`).
 - **Against truth.** Every scorer reads the simulator's per-fragment truth — the oracle BAM's read names, the oracle
   caches split from them, the truth tables beside each condition — never the previous run.
 - **In a pinned, fractional pair.** An end-to-end arm runs with `--set scan.total_threads=1` (`OMP_NUM_THREADS=1` does
@@ -126,7 +133,7 @@ uneven-gDNA control (`test_reference_cnv.yaml`) at 5 % and 25 % gDNA: verify tha
 `no_capture`, and on capture-ON record gene/pool gains and transcript-level cost against `no_capture` separately for
 each rung.
 
-## Release accuracy bars (0.8.x)
+## Release accuracy bars
 
 Each bar names its quantity, its strata and its truth. The thresholds are the owner's rulings.
 
@@ -140,12 +147,12 @@ Each bar names its quantity, its strata and its truth. The thresholds are the ow
    every contaminated row and still report gDNA in a library that holds none.
 3. **The capture-contracted length is right because the composition is**, never patched: at `g00`, where no gDNA
    measures capture, it reads 1 to within what a chance of capture near 0 leaves (`em_effective_length` equals
-   `effective_length` on the simulator's alignments; on STAR's the two differ by a factor of 1.018 at most in 0.9.0),
-   and elsewhere it tracks the simulator's yield (`ruler_vs_truth.py --scale`). "Tracks the yield" is held to the within-gene spread of log(L / Y),
-   which must not grow; the gap between the class means has no threshold of its own and is judged by bar 5. A separate
-   correction of the length is a defect, not a fix: that is a factor applied to the built length, such as a class
-   correction or a clamp. The library's capture weight and the junction cap act on the capture reading before
-   the length is built, and stand.
+   `effective_length` to within a factor of 1.012 on the simulator's alignments and of 1.005 on STAR's, in the strata in
+   scope), and elsewhere it tracks the simulator's yield (`ruler_vs_truth.py --scale`). "Tracks the yield" is held to
+   the within-gene spread of log(L / Y), which must not grow; the gap between the class means has no threshold of its
+   own and is judged by bar 5. A separate correction of the length is a defect, not a fix: that is a factor applied to
+   the built length, such as a class correction or a clamp. The library's capture weight and the junction cap act on the
+   capture reading before the length is built, and stand.
 4. **The three in-scope strata improve, or at worst hold, on the transcript table**, in a pinned A/B pair decomposed
    by the arms, with the deferred stratum and the rest of the screen (the fl-gap panels, the low-gDNA panel, the
    probe designs) reported beside them.

@@ -1,9 +1,9 @@
 # TESTING — the panels, the gates, and what the suite can judge
 
 The manual for Rigel's test substrates: the panels (§0), the test chromosome (§0a), the length-truth and STAR panels
-(§0c, §0d), the simulator (§1), the build commands (§2), the test suite (§5), and profiling and identity checks
-(§6). Not here: the scope and its rulings (`DESIGN.md` §0b), how performance is judged and the
-instruments' run order (`SUCCESS.md`), the standing pass count (`CLAUDE.md`), lessons (`TRAPS.md`).
+(§0c, §0d), real libraries of which a part is known (§0e), the simulator (§1), the build commands (§2), the test suite
+(§5), and profiling and identity checks (§6). Not here: the scope and its rulings (`DESIGN.md` §0b), how performance is
+judged and the instruments' run order (`SUCCESS.md`), the standing pass count (`CLAUDE.md`), lessons (`TRAPS.md`).
 
 Two rules govern the file: when a simulated axis is the axis being judged, gate the simulator on it
 (`TRAPS: prove-the-substrate`); and prove a suite resolves the axis being changed before quoting a number from it
@@ -168,10 +168,10 @@ support even when the six output tables agree. Timings, worker counts and the pa
 schedule can differ. Inspect `settings_changed` when varying the thread budget with
 `--allow-setting-changes`.
 
-In the 0.9 development line the scanner accumulates the binary64 weights in units of 2⁻⁸⁴ and rounds once per object. This
-covers every deposit because a length fits an int32 and at most two objects share a slice. The solver orders units by
-their numerical inputs. With a fixed seed, identical units may exchange sampled winners while preserving counts. Keep the
-inputs, reference, binary and architecture fixed.
+The scanner adds up the binary64 weights in units of 2⁻⁸⁴ and rounds once per object. This covers every deposit because
+a length fits an int32 and at most two objects share a slice. The solver orders units by their numerical inputs. With a
+fixed seed, identical units may exchange sampled winners while preserving counts. Keep the inputs, reference, binary and
+architecture fixed.
 
 ### Candidate validation
 
@@ -255,7 +255,7 @@ built from, and a benchmark on stale caches still scores the old annotation.
 
 **How to read the benchmark — two halves, two bars.** `silent` is the measured floor. On strand-specific data the solve
 of an exon from its own strands is excellent where these are informative, and a message can mostly only disturb it;
-message passing exists for unstranded data, where the strand channel is dead and the local solution is a default.
+message passing exists for unstranded data, where the strands show nothing and the local solution is a default.
 
 | rows | the bar |
 |---|---|
@@ -299,9 +299,11 @@ union 8 × 125 bp, the sparse panel centres one probe per exon, the junction pan
 junction. The FASTA is generated from a fixed seed with a GT..AG motif at every declared intron, so the aligner, the
 simulator and the annotation agree; the builder reports every problem at once, and `--self-test` perturbs each check.
 
-⚠ κ is fitted from spliced reads, so a transcriptome of only single-exon transcripts calibrates as unstranded,
-silently (`tests/calibration/test_calibrate.py::test_an_empty_spliced_census_calibrates_as_unstranded`): a stranded
-number needs a multi-exon transcript with real depth. `rigel index` makes the synthetic nascent spans itself.
+⚠ κ is fitted from spliced reads, so a transcriptome of only single-exon transcripts calibrates as unstranded, with a
+warning in the log (`tests/calibration/test_calibrate.py::test_an_empty_spliced_census_calibrates_as_unstranded`). A
+stranded number needs many junctions, each with some ten pairs. With three, five, ten and twenty that agree a fragment's
+strand keeps 0.02, 0.21, 0.77 and 0.98 of its information at ten pairs each, hardly more at any depth, and 0.00, 0.01,
+0.29 and 0.55 at one (`EQUATIONS.md` §5.4). `rigel index` makes the synthetic nascent spans itself.
 
 ## 0c. The length's truth instrument and the gDNA-depth ladder
 
@@ -386,9 +388,27 @@ simulator's own alignments do not show; the simulator's alignments stay the regr
 should not touch them leaves identical. The rung holds one realisation per condition.
 
 Read gene error here with and without the 137 annotated genes on chr21's short arm. Of the read pairs STAR places there
-64 % fit more than one place, against 6 % elsewhere, so which copy a pair came from is a guess. On the stranded captured
-library these genes held 29,946 of the 83,256 fragments of gene error at 5 % gDNA, and 16,249 of 67,750 at 50 %, on the
-build of 2026-12-24. On the simulator's own alignments they held 417 and 715.
+64 % fit more than one place, against 6 % elsewhere, so which copy a pair came from is a guess. On the captured
+libraries with strands these genes hold 18,166 of the 75,160 fragments of gene error at 5 % gDNA, and 15,612 of 64,743
+at 50 % (the totals are those of `ROADMAP.md`), and on the simulator's own alignments 534 and 713.
+
+## 0e. Real libraries of which a part is known
+
+A simulator transcribes what the annotation holds and spreads its errors evenly, so a change to calibration is also run
+on real reads, of kinds that its rule was not made on (`TRAPS: a-genome-we-drew-ends-where-its-annotation-ends`,
+`TRAPS: price-it-on-archived-tissue`). A library itself has no truth. These have a part that is known:
+
+| public libraries | what is known |
+|---|---|
+| yeast SRR453566, SRR453569 and SRR18362107, without strands, SRR28411571 and SRR10440983 with them; *E. coli* DRR100428 without, SRR13520040 and SRR5912835 with strands, which Rigel cannot see where no gene has an intron. The first two million read pairs of each | the gDNA: 105,263, 500,000 or 2,000,000 genomic pairs of the same organism are added to them |
+| fly SRR2891763 and SRR891621, worm SRR2015492 and SRR3289724, mouse SRR3129827 and SRR868734, yeast SRR18362107: 50.0 to 57.4 % of their strands are kept | that strands so weak show next to nothing. What a change moves there from RNA to gDNA is most likely false |
+| the captured DNA and RNA of one pool of ten cell lines (the SEQC2 onco-panel study, *Scientific Data* 2024, 11:892) | the source of each pair, by its name, in a mixture made pair by pair; and the part of the RNA that was captured, where the pool's uncaptured RNA is added |
+| K562 total RNA (SRR3192412, 81 million pairs, and two million of them) | that it was not captured and that its own gDNA is far below 1 % |
+| RNA of the line VCaP with its exome-captured DNA | the DNA, by the pairs' names |
+| archived tissue that keeps its strands, captured or not | twice what lies against the only gene of a place, less the strand errors, is gDNA |
+
+Count near-identical genes as one beside every number of genes (`SUCCESS.md`). Hold what a change moves against what
+another draw of the same library moves (`TRAPS: compare-moves-with-moves`).
 
 ## 1. The simulated backbone
 
@@ -535,9 +555,10 @@ share and each boundary's and junction's conserved share to 1e-12 (`test_effecti
 object, never on the total (`TRAPS: conservation-misses-mis-attribution`), on pieces shorter than a fragment.
 
 **The EM's two length tables** are gated on the design's argument (`DESIGN.md` §8.3) in
-`tests/calibration/test_shared_length_law.py` — equal chemistry under capture is one table, a real gap in either
-direction is never partly shrunk, the bound is the worst case over admissible capture responses, the weight is
-continuous — with a deliberate break behind each gate; `tests/calibration/test_fl.py` holds each pmf's variance.
+`tests/calibration/test_shared_length_law.py`: equal chemistry under capture is one table, and under a capture that
+saturates next to one; of a real gap the tables keep the part that neither capture nor chance can make; and they move
+without a step, no further than the measured laws are supported. `tests/calibration/test_fl.py` holds each law's
+variance and its support: no region between the genes and no spliced fragment sets a law by itself.
 
 ## 6. Profiling, timing and numeric identity
 
@@ -555,11 +576,12 @@ holds the payload, the calibration result and the tables' lengths and priors to 
 outputs (its counts, and the gene's abundance-weighted length); those are judged against truth on the ladder (`panel.py
 score` on both trees, `RIGEL_ARMS` apart, per stratum), since the EM's split of near-tied isoforms moves with any
 last-bit change. The default `--reference` does not exist and prints ⛔ rather than failing, so pass it and read the log.
-The current references, frozen with the full digest (all four output tables, every payload and calibration value) on the
-tree the 0.8.0 plan starts from (2026-11-17); the same directory holds `identity_head_{g00off,g50u_on,g50s_on}.json` for
-the zero control and the two capture-ON strata:
+The references of 2026-11-17 (`$RIGEL_RUNS/arms/2026-11-17_identity`) are of a tree before 0.8.0 and fit no later one.
+So freeze new ones first, with the full digest (all four output tables, every payload and calibration value): these
+commands with `--freeze` in the place of `--check`, and `identity_head_{g00off,g50u_on,g50s_on}.json` for the zero
+control and the two capture-ON strata beside them:
 
-    P=$RIGEL_RUNS/arms/2026-11-17_identity S=$RIGEL_RUNS/suite
+    P=<the folder of the new references> S=$RIGEL_RUNS/suite
     python scripts/design/rename_identity.py --check --suite $S/ladder --index $S/rigel_index \
       --condition gdna_g05_ss_0.99_nascent_mid_capture_off --reference $P/identity_head_g05off.json
     python scripts/design/rename_identity.py --check --index $RIGEL_RUNS/refs/rigel_index \
