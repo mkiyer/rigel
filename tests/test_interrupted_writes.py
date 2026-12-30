@@ -222,7 +222,8 @@ def test_failed_write_preserves_prior_bytes_and_releases_links(tmp_path):
 
 
 def test_retry_after_kill_during_real_quant_annotation(tmp_path):
-    """The CLI keeps its writer context through the optional, potentially very large, BAM pass."""
+    """The CLI keeps its writer context through the optional, potentially very large, BAM pass, and carries
+    forward ownership of the genuine prior annotated BAM so a retry after SIGKILL still succeeds."""
     import json
 
     from _two_genes import three_pairs, two_gene_index
@@ -234,7 +235,6 @@ def test_retry_after_kill_during_real_quant_annotation(tmp_path):
     three_pairs(bam, 0)
     out = tmp_path / "run"
     tagged = tmp_path / "retained.bam"
-    tagged.write_bytes(b"prior")
     args = [
         "quant",
         "--bam",
@@ -248,6 +248,9 @@ def test_retry_after_kill_during_real_quant_annotation(tmp_path):
         "--annotated-bam",
         str(tagged),
     ]
+    assert cli.quant_command(cli.build_parser().parse_args(args)) == 0
+    prior = tagged.read_bytes()
+    prior_record = json.loads((out / outputs.SUMMARY).read_text())[outputs.ANNOTATED_BAM_RECORD]
     program = """
 import os, signal, sys
 from pathlib import Path
@@ -264,16 +267,283 @@ cli.quant_command(cli.build_parser().parse_args(sys.argv[1:]))
         [sys.executable, "-c", program, *args], capture_output=True, text=True, timeout=90
     )
     assert proc.returncode == -signal.SIGKILL, proc.stderr
-    assert tagged.read_bytes() == b"prior"
+    assert tagged.read_bytes() == prior
     (temp,) = tmp_path.glob(".retained.bam.*.tmp")
     (marker,) = tmp_path.glob(".rigel-stage-*")
     assert temp.samefile(marker)
-    assert not json.loads((out / outputs.SUMMARY).read_text())["annotated_bam_published"]
+    interrupted = json.loads((out / outputs.SUMMARY).read_text())
+    assert not interrupted["annotated_bam_published"]
+    assert interrupted[outputs.ANNOTATED_BAM_RECORD] == prior_record
     assert cli.quant_command(cli.build_parser().parse_args(args)) == 0
-    assert json.loads((out / outputs.SUMMARY).read_text())["annotated_bam_published"]
-    assert tagged.read_bytes() != b"prior"
+    finished = json.loads((out / outputs.SUMMARY).read_text())
+    assert finished["annotated_bam_published"]
+    assert finished[outputs.ANNOTATED_BAM_RECORD] != prior_record
+    assert outputs.ANNOTATED_BAM_PENDING not in finished
+    assert tagged.read_bytes() != prior
     assert not temp.exists() and not marker.exists()
     assert not list(out.glob(".rigel-stage-*"))
+
+
+@pytest.mark.parametrize("crash_point", ["during_tables", "after_replace"])
+def test_retry_preserves_annotated_bam_ownership_across_crash_windows(tmp_path, crash_point):
+    """Ownership survives SIGKILL both after summary retirement (via the mode journal) and immediately after
+    replacing the annotated BAM before final summary publication (via ``annotated_bam_pending``)."""
+    import json
+
+    from _two_genes import three_pairs, two_gene_index
+
+    from rigel import cli
+
+    two_gene_index(tmp_path)
+    bam = tmp_path / "A.bam"
+    three_pairs(bam, 0)
+    out = tmp_path / "run"
+    tagged = tmp_path / "retained.bam"
+    args = [
+        "quant",
+        "--bam",
+        str(bam),
+        "--index",
+        str(tmp_path / "index"),
+        "--threads",
+        "1",
+        "-o",
+        str(out),
+        "--annotated-bam",
+        str(tagged),
+    ]
+    assert cli.quant_command(cli.build_parser().parse_args(args)) == 0
+    prior = tagged.read_bytes()
+
+    if crash_point == "during_tables":
+        program = """
+import os, signal, sys
+from rigel import cli, quant_writer
+
+def stop(*args, **kwargs):
+    os.kill(os.getpid(), signal.SIGKILL)
+
+quant_writer._write_tables = stop
+cli.quant_command(cli.build_parser().parse_args(sys.argv[1:]))
+"""
+    else:
+        program = """
+import os, signal, sys
+from rigel import cli, quant_writer
+
+real_publish = quant_writer.publish_summary
+calls = 0
+
+def stop(summary_path, summary, *args, **kwargs):
+    global calls
+    calls += 1
+    if summary.get("annotated_bam_published") is True:
+        os.kill(os.getpid(), signal.SIGKILL)
+    return real_publish(summary_path, summary, *args, **kwargs)
+
+quant_writer.publish_summary = stop
+cli.quant_command(cli.build_parser().parse_args(sys.argv[1:]))
+"""
+
+    proc = subprocess.run(
+        [sys.executable, "-c", program, *args], capture_output=True, text=True, timeout=90
+    )
+    assert proc.returncode == -signal.SIGKILL, proc.stderr
+    if crash_point == "during_tables":
+        assert not (out / outputs.SUMMARY).exists()
+        assert (out / outputs.PENDING).is_file()
+        assert tagged.read_bytes() == prior
+    else:
+        mid = json.loads((out / outputs.SUMMARY).read_text())
+        assert not mid["annotated_bam_published"]
+        assert outputs.ANNOTATED_BAM_PENDING in mid
+        assert tagged.read_bytes() != prior
+
+    assert cli.quant_command(cli.build_parser().parse_args(args)) == 0
+    done = json.loads((out / outputs.SUMMARY).read_text())
+    assert done["annotated_bam_published"]
+    assert outputs.ANNOTATED_BAM_PENDING not in done
+    assert not (out / outputs.PENDING).exists()
+
+
+@pytest.mark.parametrize("crash_point", ["during_tables", "during_pass_2"])
+def test_retry_after_move_and_kill_preserves_rebased_annotated_bam_ownership(tmp_path, crash_point):
+    """Moving a run tree alongside its annotated BAM normalizes the carried-forward ownership path so a
+    subsequent SIGKILL during table publication or pass 2 never strands the next retry."""
+    import json
+    import shutil
+
+    from _two_genes import three_pairs, two_gene_index
+
+    from rigel import cli
+
+    before = tmp_path / "before"
+    before.mkdir()
+    two_gene_index(before)
+    bam = before / "A.bam"
+    three_pairs(bam, 0)
+    tagged_before = before / "retained.bam"
+
+    def make_args(root: Path) -> list[str]:
+        return [
+            "quant",
+            "--bam",
+            str(root / "A.bam"),
+            "--index",
+            str(root / "index"),
+            "--threads",
+            "1",
+            "-o",
+            str(root / "run"),
+            "--annotated-bam",
+            str(root / "retained.bam"),
+        ]
+
+    assert cli.quant_command(cli.build_parser().parse_args(make_args(before))) == 0
+    prior = tagged_before.read_bytes()
+
+    after = tmp_path / "after"
+    shutil.move(str(before), str(after))
+    args = make_args(after)
+    out_after = after / "run"
+    tagged_after = after / "retained.bam"
+
+    if crash_point == "during_tables":
+        program = """
+import os, signal, sys
+from rigel import cli, quant_writer
+
+def stop(*args, **kwargs):
+    os.kill(os.getpid(), signal.SIGKILL)
+
+quant_writer._write_tables = stop
+cli.quant_command(cli.build_parser().parse_args(sys.argv[1:]))
+"""
+    else:
+        program = """
+import os, signal, sys
+from pathlib import Path
+from rigel import annotate, cli
+
+def stop(writer, bam, output, *args, **kwargs):
+    Path(output).write_bytes(b'unfinished')
+    os.kill(os.getpid(), signal.SIGKILL)
+
+annotate._annotate = stop
+cli.quant_command(cli.build_parser().parse_args(sys.argv[1:]))
+"""
+
+    proc = subprocess.run(
+        [sys.executable, "-c", program, *args], capture_output=True, text=True, timeout=90
+    )
+    assert proc.returncode == -signal.SIGKILL, proc.stderr
+    assert tagged_after.read_bytes() == prior
+
+    assert cli.quant_command(cli.build_parser().parse_args(args)) == 0
+    done = json.loads((out_after / outputs.SUMMARY).read_text())
+    assert done["annotated_bam_published"]
+    assert done[outputs.ANNOTATED_BAM_RECORD]["path"] == str(outputs.destination_path(tagged_after))
+    assert tagged_after.read_bytes() != prior
+    assert not (out_after / outputs.PENDING).exists()
+
+
+def test_two_writers_choosing_same_external_annotated_bam(tmp_path):
+    """Two independent run directories choosing the same external ``--annotated-bam`` must never silently
+    overwrite each other: an existing empty placeholder fails the contender before index load, and an absent
+    target fails the slower writer atomically at publication."""
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import patch
+
+    from _two_genes import three_pairs, two_gene_index
+
+    from rigel import annotate, cli
+    from rigel.index import TranscriptIndex
+
+    two_gene_index(tmp_path)
+    bam_a, bam_b = tmp_path / "A.bam", tmp_path / "B.bam"
+    three_pairs(bam_a, 0)
+    three_pairs(bam_b, 1000)
+
+    def quant_args(bam, out, ann):
+        return [
+            "quant",
+            "--bam",
+            str(bam),
+            "--index",
+            str(tmp_path / "index"),
+            "--threads",
+            "1",
+            "-o",
+            str(out),
+            "--annotated-bam",
+            str(ann),
+        ]
+
+    # Case 1: absent target — run A publishes while run B is running pass 2; run B refuses at publication.
+    shared_absent = tmp_path / "shared_absent.bam"
+    out_a, out_b = tmp_path / "run_a", tmp_path / "run_b"
+    real_write = annotate.write_annotated_bam
+    ran_a = False
+
+    def race_before_b_publishes(*args, **kwargs):
+        nonlocal ran_a
+        if not ran_a:
+            ran_a = True
+            with patch.object(annotate, "write_annotated_bam", real_write):
+                assert (
+                    cli.quant_command(
+                        cli.build_parser().parse_args(quant_args(bam_a, out_a, shared_absent))
+                    )
+                    == 0
+                )
+        return real_write(*args, **kwargs)
+
+    with patch.object(annotate, "write_annotated_bam", side_effect=race_before_b_publishes):
+        with pytest.raises(SystemExit, match="appeared|refusing to overwrite"):
+            cli.quant_command(
+                cli.build_parser().parse_args(quant_args(bam_b, out_b, shared_absent))
+            )
+    assert ran_a
+    a_bytes = shared_absent.read_bytes()
+    assert json.loads((out_a / outputs.SUMMARY).read_text())["annotated_bam_published"] is True
+    assert json.loads((out_b / outputs.SUMMARY).read_text())["annotated_bam_published"] is False
+    assert shared_absent.read_bytes() == a_bytes
+
+    # Case 2: empty placeholder — run C holds the placeholder lock so run D fails before loading the index.
+    shared_empty = tmp_path / "shared_empty.bam"
+    shared_empty.touch()
+    out_c, out_d = tmp_path / "run_c", tmp_path / "run_d"
+
+    def contend_during_c(*args, **kwargs):
+        with patch.object(
+            TranscriptIndex, "load", side_effect=AssertionError("contender loaded index")
+        ):
+            with pytest.raises(SystemExit, match="locked"):
+                pool.submit(
+                    cli.quant_command,
+                    cli.build_parser().parse_args(quant_args(bam_b, out_d, shared_empty)),
+                ).result(timeout=5)
+        return real_write(*args, **kwargs)
+
+    with (
+        ThreadPoolExecutor(max_workers=1) as pool,
+        patch.object(annotate, "write_annotated_bam", side_effect=contend_during_c),
+    ):
+        assert (
+            cli.quant_command(cli.build_parser().parse_args(quant_args(bam_a, out_c, shared_empty)))
+            == 0
+        )
+    assert not out_d.exists()
+    c_bytes = shared_empty.read_bytes()
+    # After run C releases the lock, run D still refuses because run C owns shared_empty.bam.
+    with patch.object(
+        TranscriptIndex, "load", side_effect=AssertionError("contender loaded index")
+    ):
+        with pytest.raises(SystemExit, match="cannot be verified"):
+            cli.quant_command(cli.build_parser().parse_args(quant_args(bam_b, out_d, shared_empty)))
+    assert not out_d.exists()
+    assert shared_empty.read_bytes() == c_bytes
 
 
 def test_one_inaccessible_pair_does_not_block_recovery_of_the_rest(tmp_path, monkeypatch):

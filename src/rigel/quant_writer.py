@@ -72,6 +72,7 @@ def write_quant_outputs(
     write_config: Callable[[Path], None],
     sequence_groups: SequenceGroups | None = None,
     _locked: bool = False,
+    prior_annotated_bam_record: dict[str, object] | None = None,
 ) -> dict:
     """Write everything ``rigel quant`` produces (:mod:`rigel.outputs`): the four quantification tables,
     ``locus_stats.feather`` when the run collected it, ``fragment_lengths.feather``, the calibration track,
@@ -82,7 +83,7 @@ def write_quant_outputs(
     estimator = result.estimator
     lock = contextlib.nullcontext() if _locked else outputs.exclusive_lock(output_dir)
     with lock:
-        prior_modes = outputs.begin_run(output_dir)
+        prior_modes = outputs.begin_run(output_dir, annotated_bam_record=prior_annotated_bam_record)
         for key, val in sorted(result.stats.to_dict().items()):
             if isinstance(val, (int, float)):
                 logging.info(f"  {key}: {val:,}")
@@ -104,7 +105,12 @@ def write_quant_outputs(
 
         _write_calibration_track(result.calibration_track, output_dir, prior_modes=prior_modes)
         config_path = output_dir / outputs.CONFIG
-        digest = outputs.publish_config(config_path, write_config, prior_modes)
+        digest = outputs.publish_config(
+            config_path,
+            write_config,
+            prior_modes,
+            annotated_bam_record=prior_annotated_bam_record,
+        )
 
         summary = _summary(result, index, command, tables, fl_summary)
         _log_unannotated(
@@ -124,6 +130,8 @@ def write_quant_outputs(
             summary["retired_modes"] = retired
         if command.get("arguments", {}).get("annotated_bam"):
             summary["annotated_bam_published"] = False
+            if prior_annotated_bam_record is not None:
+                summary[outputs.ANNOTATED_BAM_RECORD] = prior_annotated_bam_record
         summary_path = output_dir / outputs.SUMMARY
         publish_summary(summary_path, summary, prior_mode=_prior_mode(prior_modes, summary_path))
         journal = output_dir / outputs.PENDING

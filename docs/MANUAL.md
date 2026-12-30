@@ -498,7 +498,7 @@ rigel export results/sample/ --format parquet -o exported/sample/
 |-----------------|---------|-------------|
 | `output_dir` (positional) | required | A completed `rigel quant` output directory (may be read-only when `-o` is given) |
 | `-f`, `--format {tsv,parquet}` | `tsv` | Output format |
-| `-o`, `--output` | `<output_dir>` | Destination directory for exported tables (required when `output_dir` is read-only). A file there with the name of an exported table, such as `quant.tsv`, is replaced |
+| `-o`, `--output` | `<output_dir>` | Destination directory for exported tables (required when `output_dir` is read-only). In-place reruns replace the run's own exported tables; in another directory, existing non-empty files (and symlinks or recorded inputs, including relocated ones) are refused before any table is written, while empty placeholders are filled |
 
 ### rigel report
 
@@ -616,8 +616,11 @@ ask for it again. It takes every file with the name of a product or an export fo
 `report.html` or `quant.tsv` of your own there. Only where the hidden file `.rigel.lock` is missing, which every run
 leaves, also one that failed, does it not start beside such a file. `--annotated-bam` may not name any file the run
 reads or writes (the input BAM, an index file, a genome or its `.fai`, or one of these products), directly or through a
-link, nor a product in the directory of another run. Any other file there is replaced, the alignments of another sample
-too.
+link, nor a product in the directory of another run. An existing non-empty file at `--annotated-bam` is replaced only
+when this same run directory holds the ownership record matching its path, terminal Rigel `@PG` token, size and SHA-256
+digest; any other non-empty file (including another sample's annotated BAM, an edited BAM retaining Rigel's header, or a
+pre-0.9.0 annotated BAM) is refused before creating run products. Remove the old file or choose another path, and give
+each sample its own output directory. Empty regular placeholders are accepted.
 
 `rigel quant` writes:
 

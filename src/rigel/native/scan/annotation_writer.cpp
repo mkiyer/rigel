@@ -236,7 +236,8 @@ public:
                    const BamAnnotationWriter::Annotations& annotations, const std::vector<std::string>& t_ids,
                    const std::vector<std::string>& g_ids, const std::vector<std::string>& g_names,
                    const FragmentResolver& resolver, ResolverPolicy policy, SJTagMode sj_tag_mode,
-                   bool skip_duplicates, bool include_multimap, bool parallel_compression);
+                   bool skip_duplicates, bool include_multimap, bool parallel_compression,
+                   const std::string& program_version, const std::string& program_description);
 
     nb::dict run();
 
@@ -299,6 +300,21 @@ BamHeader read_header(htsFile* fp, const std::string& path) {
     return hdr;
 }
 
+BamHeader add_rigel_pg(BamHeader hdr, const std::string& version, const std::string& description) {
+    int rc = 0;
+    if (!version.empty() && !description.empty()) {
+        rc = sam_hdr_add_pg(hdr.get(), "rigel", "VN", version.c_str(), "DS", description.c_str(), nullptr);
+    } else if (!version.empty()) {
+        rc = sam_hdr_add_pg(hdr.get(), "rigel", "VN", version.c_str(), nullptr);
+    } else if (!description.empty()) {
+        rc = sam_hdr_add_pg(hdr.get(), "rigel", "DS", description.c_str(), nullptr);
+    } else {
+        rc = sam_hdr_add_pg(hdr.get(), "rigel", nullptr);
+    }
+    if (rc < 0) throw std::runtime_error("Failed to add @PG header line");
+    return hdr;
+}
+
 HtsFile open_output(const std::string& path, const bam_hdr_t* hdr, bool parallel_compression) {
     HtsFile out(hts_open(path.c_str(), "wb"));
     if (!out) throw std::runtime_error("Failed to open output: " + path);
@@ -315,7 +331,8 @@ AnnotationPass::AnnotationPass(const std::string& bam_path, const std::string& o
                                const std::vector<std::string>& t_ids, const std::vector<std::string>& g_ids,
                                const std::vector<std::string>& g_names, const FragmentResolver& resolver,
                                ResolverPolicy policy, SJTagMode sj_tag_mode, bool skip_duplicates,
-                               bool include_multimap, bool parallel_compression)
+                               bool include_multimap, bool parallel_compression, const std::string& program_version,
+                               const std::string& program_description)
     : bam_path_(bam_path),
       output_path_(output_path),
       ann_(annotations),
@@ -326,7 +343,7 @@ AnnotationPass::AnnotationPass(const std::string& bam_path, const std::string& o
       skip_duplicates_(skip_duplicates),
       include_multimap_(include_multimap),
       in_(open_input(bam_path)),
-      hdr_(read_header(in_.get(), bam_path)),
+      hdr_(add_rigel_pg(read_header(in_.get(), bam_path), program_version, program_description)),
       out_(open_output(output_path, hdr_.get(), parallel_compression)),
       parser_(hdr_.get(), resolver, sj_tag_mode),
       scratch_(resolver.n_transcripts(), policy),
@@ -547,9 +564,12 @@ void AnnotationPass::emit(bam1_t* record) {
 nb::dict BamAnnotationWriter::write(const std::string& bam_path, const std::string& output_path,
                                     const Annotations& annotations, const std::vector<std::string>& t_ids,
                                     const std::vector<std::string>& g_ids,
-                                    const std::vector<std::string>& g_names, bool parallel_compression) const {
+                                    const std::vector<std::string>& g_names, bool parallel_compression,
+                                    const std::string& program_version,
+                                    const std::string& program_description) const {
     AnnotationPass pass(bam_path, output_path, annotations, t_ids, g_ids, g_names, *resolver_, policy_,
-                        sj_tag_mode_, skip_duplicates_, include_multimap_, parallel_compression);
+                        sj_tag_mode_, skip_duplicates_, include_multimap_, parallel_compression, program_version,
+                        program_description);
     return pass.run();
 }
 

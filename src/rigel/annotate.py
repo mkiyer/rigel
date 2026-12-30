@@ -31,11 +31,14 @@ ZL    i     locus ID (``-1`` if none)
 
 import errno
 import logging
+import secrets
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
+from . import outputs
 from .config import CONSTANTS
 from .outputs import publish
 
@@ -233,6 +236,8 @@ def write_annotated_bam(
     stats,
     scan,
     locus_id_per_transcript: np.ndarray,
+    program_token: str | None = None,
+    before_replace: Callable[[Path, str], bool | None] | None = None,
 ) -> dict:
     """The annotated-BAM pass: write every record, those that the scan read with assignment tags.
 
@@ -288,6 +293,7 @@ def write_annotated_bam(
     # Written to a temporary sibling and moved into place only once it agrees with the scan, so a pass that fails
     # leaves a good annotated BAM already at the path as it was.
     written: dict = {}
+    token = program_token or secrets.token_hex(16)
 
     def _write(path) -> None:
         # The writer takes strings; an unnamed gene (NaN in the index) is written `.`
@@ -296,13 +302,22 @@ def write_annotated_bam(
         )
         written.update(
             _annotate(
-                writer, bam_path, str(path), annotations, n, index, parallel_compression=parallel
+                writer,
+                bam_path,
+                str(path),
+                annotations,
+                n,
+                index,
+                parallel_compression=parallel,
+                program_description=f"{outputs.ANNOTATED_BAM_PG_PREFIX}{token}",
             )
         )
         _check_against_the_scan(written, stats, str(path))
 
-    publish(Path(output_path), _write)
+    hook = (lambda tmp: before_replace(tmp, token)) if before_replace is not None else None
+    publish(Path(output_path), _write, before_replace=hook)
     summary = written
+    summary["annotation_token"] = token
     logger.info(
         f"[ANNOTATE] Wrote {summary['n_records_written']:,} records to {output_path}: "
         f"{summary['n_read_pairs']:,} read pairs, as the scan judged them"
@@ -319,8 +334,11 @@ def _annotate(
     index,
     *,
     parallel_compression: bool,
+    program_description: str = "",
 ) -> dict:
     """One pass of the native writer over the BAM, its summary returned."""
+    from . import __version__
+
     return writer.write(
         bam_path,
         output_path,
@@ -337,6 +355,8 @@ def _annotate(
         _tag_strings(index.g_df["g_id"].values),
         _tag_strings(index.g_df["g_name"].values),
         parallel_compression=parallel_compression,
+        program_version=__version__,
+        program_description=program_description,
     )
 
 

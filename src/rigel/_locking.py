@@ -167,3 +167,87 @@ def directory_lock(directory: Path, *, exclusive: bool, kind: str, marker: str |
                     if lease.users == 0:
                         del _held[lease.key]
                         os.close(lease.fd)
+
+
+def _acquire_empty_file(path: Path, kind: str) -> _Lease | None:
+    """Called under _guard. Lock an existing writable empty regular file without creating or following links."""
+    busy = f"{kind} {path} is already locked by an active rigel operation"
+    try:
+        st = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_size != 0:
+        return None
+    key = (st.st_dev, st.st_ino)
+    if key in _held:
+        raise LockError(busy)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno in (
+            errno.ENOENT,
+            errno.ENOTDIR,
+            errno.ELOOP,
+            errno.EACCES,
+            errno.EROFS,
+            errno.EPERM,
+        ):
+            return None
+        raise
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or fst.st_size != 0:
+            os.close(fd)
+            return None
+        fkey = (fst.st_dev, fst.st_ino)
+        if fkey in _held:
+            raise LockError(busy)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES):
+                raise LockError(busy) from exc
+            if exc.errno in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOLCK):
+                raise LockError(
+                    f"Filesystem locking unavailable for {path} ({exc}). "
+                    "Use a filesystem with cross-host file locking enabled."
+                ) from exc
+            raise
+        try:
+            cur = path.lstat()
+        except FileNotFoundError:
+            os.close(fd)
+            return None
+        if not os.path.samestat(fst, cur) or cur.st_size != 0:
+            os.close(fd)
+            return None
+        lease = _Lease(fkey, fd, exclusive=True)
+        _held[fkey] = lease
+        return lease
+    except BaseException:
+        with suppress(OSError):
+            os.close(fd)
+        raise
+
+
+@contextmanager
+def empty_file_lock(path: Path, *, kind: str):
+    """Hold an exclusive nonblocking lock on an existing empty regular file (e.g. a workflow placeholder) so
+    concurrent runs targeting the same external destination fail before expensive work."""
+    try:
+        with _guard:
+            lease = _acquire_empty_file(path, kind)
+    except LockError:
+        raise
+    except OSError as exc:
+        raise LockError(f"Cannot acquire {kind} lock on {path}: {exc}") from exc
+    try:
+        yield
+    finally:
+        if lease is not None:
+            with _guard:
+                if _held.get(lease.key) is lease:
+                    lease.users -= 1
+                    if lease.users == 0:
+                        del _held[lease.key]
+                        os.close(lease.fd)

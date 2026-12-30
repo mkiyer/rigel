@@ -180,6 +180,8 @@ def quant_command(args: argparse.Namespace) -> int:
     # fail immediately instead of after scan/calibration/EM.
     try:
         with contextlib.ExitStack() as lock_stack:
+            ann_path = pipeline_config.annotated_bam_path
+            prior_ann: outputs.AnnotatedBamOwnership | None = None
             locked = False
             if output_dir.exists():
                 lock_path = output_dir / outputs.LOCK
@@ -190,6 +192,14 @@ def quant_command(args: argparse.Namespace) -> int:
                 lock_stack.enter_context(writer())
                 locked = True
                 outputs.preflight_run(output_dir)
+                if ann_path is not None:
+                    prior_ann = outputs.verify_annotated_bam_destination(ann_path, output_dir)
+            if ann_path is not None and (prior_ann is None or prior_ann.state == "empty"):
+                # Lock an existing empty placeholder before loading the index so two concurrent runs
+                # targeting the same external destination fail before expensive work.
+                lock_stack.enter_context(outputs.annotated_bam_placeholder_lock(ann_path))
+                if locked:
+                    prior_ann = outputs.verify_annotated_bam_destination(ann_path, output_dir)
 
             logging.info(f"[START] Loading index from {index_dir}")
             try:
@@ -226,34 +236,67 @@ def quant_command(args: argparse.Namespace) -> int:
                     )
                 lock_stack.enter_context(writer())
                 outputs.preflight_run(output_dir)
+                if ann_path is not None:
+                    prior_ann = outputs.verify_annotated_bam_destination(ann_path, output_dir)
 
             # The tables are written before the optional annotated-BAM pass, so a failure there loses nothing.
             # The exclusive output-directory lock remains held across cleanup, table publication, and any
             # optional annotation pass so conflicting jobs fail and readers never mix generations.
             summary = None
+            new_ann_record: dict[str, object] | None = None
 
             def _publish_outputs(result) -> None:
-                nonlocal summary
+                nonlocal summary, prior_ann
+                if ann_path is not None:
+                    prior_ann = outputs.verify_annotated_bam_destination(ann_path, output_dir)
                 summary = write_quant_outputs(
-                    result, index, output_dir, args, sequence_groups=groups, _locked=True
+                    result,
+                    index,
+                    output_dir,
+                    args,
+                    sequence_groups=groups,
+                    _locked=True,
+                    prior_annotated_bam_record=prior_ann.record if prior_ann is not None else None,
                 )
                 # Now that the tables exist, a path the disk takes for one of them shows
                 _check_annotated_bam_target(
-                    pipeline_config.annotated_bam_path, bam_path, output_dir, inputs
+                    ann_path, bam_path, output_dir, inputs, verify_ownership=False
                 )
+
+            def _before_annotated_bam_replace(tmp_path: Path, token: str) -> bool:
+                nonlocal new_ann_record
+                assert ann_path is not None and prior_ann is not None and summary is not None
+                create_only = outputs.recheck_annotated_bam_destination(
+                    ann_path, output_dir, prior_ann
+                )
+                st = tmp_path.lstat()
+                new_ann_record = outputs.make_annotated_bam_record(
+                    ann_path, token, size=st.st_size, sha256=outputs.file_sha256(tmp_path)
+                )
+                from .quant_writer import publish_summary
+
+                summary[outputs.ANNOTATED_BAM_PENDING] = new_ann_record
+                publish_summary(output_dir / outputs.SUMMARY, summary)
+                return create_only
 
             run_pipeline(
                 bam_path,
                 index,
                 config=pipeline_config,
                 before_annotated_bam=_publish_outputs,
+                before_annotated_bam_replace=(
+                    _before_annotated_bam_replace if ann_path is not None else None
+                ),
             )
-            if pipeline_config.annotated_bam_path is not None and summary is not None:
+            if ann_path is not None and summary is not None:
                 from .quant_writer import publish_summary
 
                 # The previous BAM survives a failed second pass. Only attest to this generation
                 # after the verified BAM has moved into place, while we still hold the writer lock.
                 summary["annotated_bam_published"] = True
+                if new_ann_record is not None:
+                    summary[outputs.ANNOTATED_BAM_RECORD] = new_ann_record
+                summary.pop(outputs.ANNOTATED_BAM_PENDING, None)
                 publish_summary(output_dir / outputs.SUMMARY, summary)
     except (
         BamInputError,
@@ -338,7 +381,12 @@ def _validate_quant_io(
 
 
 def _check_annotated_bam_target(
-    annotated, bam_path: Path, output_dir: Path, inputs: list[Path]
+    annotated,
+    bam_path: Path,
+    output_dir: Path,
+    inputs: list[Path],
+    *,
+    verify_ownership: bool = True,
 ) -> None:
     """Refuse, before the run, an annotated BAM the second pass could not write, a final-component symlink, or one
     that names a file this run reads or writes: one of its *inputs* or a product of the output directory
@@ -386,6 +434,11 @@ def _check_annotated_bam_target(
         )
     if target.exists() and not target.is_file():
         sys.exit(f"Error: --annotated-bam {annotated} must be a regular file")
+    if verify_ownership:
+        try:
+            outputs.verify_annotated_bam_destination(target, output_dir)
+        except outputs.OutputConflictError as exc:
+            sys.exit(f"Error: --annotated-bam {annotated}: {exc}")
     target_dir = target_dest.parent
     if target_dir == out_resolved and not target_dir.exists():
         ancestor = target_dir.parent
@@ -440,6 +493,7 @@ def write_quant_outputs(
     *,
     sequence_groups: SequenceGroups | None = None,
     _locked: bool = False,
+    prior_annotated_bam_record: dict[str, object] | None = None,
 ) -> dict:
     """``rigel quant``'s outputs (:func:`rigel.quant_writer.write_quant_outputs`), with the command and ``config.yaml``
     as this run's arguments resolved them."""
@@ -455,6 +509,7 @@ def write_quant_outputs(
         command=_command_record(args, output_dir),
         write_config=lambda path: write_config_yaml(path, args, published_path=published_config),
         _locked=_locked,
+        prior_annotated_bam_record=prior_annotated_bam_record,
     )
 
 
@@ -600,24 +655,51 @@ def sim_command(args: argparse.Namespace) -> int:
 
     try:
         cfg = _read_sim_scenario(args.config)
-        output_dir, scenario = Path(args.output_dir), Path(args.config).resolve()
-        # what is written into that folder has one of these endings
+        output_dir = Path(args.output_dir)
+        raw_scenario = Path(args.config)
+        scenario = raw_scenario.resolve()
+        name = cfg.get("name", "scenario")
+        ref_name = cfg.get("ref_name", CONSTANTS.simulator.ref_name)
+        # what is written into that folder has one of these endings, names a generated artifact, or lives under index/
         endings = (".fa", ".fai", ".gtf", ".bed", ".gz", ".bam")
-        if outputs.same_folder(scenario.parent, output_dir) and scenario.suffix.lower() in endings:
-            raise ValueError(
-                f"the scenario {scenario} lies in the output directory, where a file of its name may be written: name it "
-                ".yaml, or keep it elsewhere"
-            )
+        index_dir = output_dir / "index"
+        planned_outputs = (
+            output_dir / f"{ref_name}.fa",
+            output_dir / f"{ref_name}.fa.fai",
+            output_dir / "annotations.gtf",
+            output_dir / f"{name}_R1.fq.gz",
+            output_dir / f"{name}_R2.fq.gz",
+            output_dir / f"{name}_annotation.bed",
+            output_dir / f"{name}.bam",
+        )
+        for path in (raw_scenario, scenario):
+            entry = outputs.entry_in(output_dir, path)
+            if (
+                outputs.entry_in(index_dir, path) is not None
+                or outputs.paths_collide(path, index_dir)
+                or (entry is not None and outputs.paths_collide(entry, index_dir))
+            ):
+                raise ValueError(
+                    f"the scenario {path} lies at or inside {index_dir}, where the simulator builds its index: "
+                    "keep it outside that folder"
+                )
+            if (
+                outputs.same_folder(path.parent, output_dir) and path.suffix.lower() in endings
+            ) or any(outputs.paths_collide(path, out_file) for out_file in planned_outputs):
+                raise ValueError(
+                    f"the scenario {path} collides with an output in {output_dir}: "
+                    "name it .yaml, or keep it elsewhere"
+                )
         output_dir.mkdir(parents=True, exist_ok=True)
 
         seed = cfg.get("seed", args.seed)
         sim_config = ReadSimConfig(**{k: cfg[k] for k in _SIM_READ_KEYS if k in cfg}, seed=seed)
         sc = Scenario(
-            name=cfg.get("name", "scenario"),
+            name=name,
             genome_length=cfg.get("genome_length", args.genome_length),
             seed=seed,
             work_dir=output_dir,
-            ref_name=cfg.get("ref_name", CONSTANTS.simulator.ref_name),
+            ref_name=ref_name,
         )
         for gene in cfg["genes"]:
             # a gene's optional keys are passed only when given, so the simulator's own defaults stand
@@ -676,7 +758,7 @@ def export_command(args: argparse.Namespace) -> int:
             if not isinstance(summary, dict):
                 raise ValueError(f"Invalid run summary in {output_dir}")
             modes = outputs.saved_modes(summary)
-            inputs = outputs.recorded_files(summary.get("command"))
+            inputs = outputs.recorded_files(summary.get("command"), current_output_dir=output_dir)
             ext = ".tsv" if fmt == "tsv" else ".parquet"
             feather_files = []
             for name in outputs.TABLES:
@@ -689,6 +771,7 @@ def export_command(args: argparse.Namespace) -> int:
                 outputs.check_inputs(target, inputs)
                 if not same_dir:
                     outputs.check_foreign_product(output_dir, target)
+                outputs.check_export_target(target, allow_overwrite=same_dir)
                 feather_files.append((table, target))
             if not same_dir:
                 dest_dir.mkdir(parents=True, exist_ok=True)

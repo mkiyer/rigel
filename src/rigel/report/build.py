@@ -104,7 +104,10 @@ def build_report(
     try:
         with outputs.shared_lock(output_dir):
             sub = load_substrate(output_dir)
-            outputs.check_inputs(out_path, outputs.recorded_files(sub.summary["command"]))
+            outputs.check_inputs(
+                out_path,
+                outputs.recorded_files(sub.summary["command"], current_output_dir=output_dir),
+            )
             _validate_report_destination(out_path, raw_out, output_dir)
 
             model = build_view_model(sub)

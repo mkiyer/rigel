@@ -1154,6 +1154,7 @@ def run_pipeline(
     config: PipelineConfig | None = None,
     *,
     before_annotated_bam: "Callable[[PipelineResult], None] | None" = None,
+    before_annotated_bam_replace: "Callable[[Path, str], bool | None] | None" = None,
 ) -> PipelineResult:
     """Run the complete quantification pipeline with locus-level EM.
 
@@ -1309,6 +1310,7 @@ def run_pipeline(
             stats=stats,
             scan=scan,
             locus_id_per_transcript=estimator.locus_id_per_transcript,
+            before_replace=before_annotated_bam_replace,
         )
     return result
 

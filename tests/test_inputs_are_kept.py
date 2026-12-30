@@ -4,6 +4,7 @@ input fails here until it is listed, and then until it is protected."""
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import shutil
@@ -11,12 +12,15 @@ from hashlib import sha256
 from importlib import resources
 from itertools import product
 from pathlib import Path
+from unittest.mock import patch
 
+import pysam
 import pytest
 from _bam_builder import R1_FWD, R2_REV, record, write_bam
 from _index_builder import write_fasta
 
-from rigel import cli
+import rigel
+from rigel import annotate, cli, outputs
 from rigel.index import TranscriptIndex
 
 OPTIONS = {
@@ -291,3 +295,357 @@ def test_a_scenario_may_lie_with_what_is_made_of_it(run, tmp_path):
         path.write_text(SCENARIO)
         assert run("sim", config=path, output_dir=tmp_path)[0]
         assert path.read_text() == SCENARIO
+
+
+@pytest.mark.parametrize(
+    "relpath",
+    [
+        "index/manifest.json",
+        "index/transcripts.feather",
+        "index/.rigel.lock",
+        "index/scenario.yaml",
+        "index",
+    ],
+)
+def test_sim_refuses_a_scenario_in_or_at_its_index_folder(run, tmp_path, relpath):
+    """``rigel sim`` builds a TranscriptIndex under ``<output_dir>/index``; a scenario file at or inside that
+    subtree must be refused before anything is written."""
+    out = tmp_path / "sim_out"
+    scenario = out / relpath
+    scenario.parent.mkdir(parents=True, exist_ok=True)
+    scenario.write_text(SCENARIO)
+    before = _bytes(out)
+    code, report = run("sim", config=scenario, output_dir=out)
+    assert code
+    assert scenario.name in report
+    assert _bytes(out) == before
+
+
+@pytest.mark.parametrize("via", ["symlink_child", "target_child", "target_nested"])
+def test_sim_refuses_a_scenario_through_symlinked_index_folder(run, tmp_path, via):
+    """When ``<output_dir>/index`` is a symlink to another directory, a scenario inside that target (named either
+    through the symlink or directly through its target) must still be refused before anything is written."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / ".rigel.lock").touch()
+    out = tmp_path / "sim_out"
+    out.mkdir()
+    (out / "index").symlink_to(elsewhere)
+    if via == "symlink_child":
+        (elsewhere / "manifest.json").write_text(SCENARIO)
+        scenario = out / "index" / "manifest.json"
+    elif via == "target_child":
+        scenario = elsewhere / "manifest.json"
+        scenario.write_text(SCENARIO)
+    else:
+        scenario = elsewhere / "sub" / "scenario.yaml"
+        scenario.parent.mkdir()
+        scenario.write_text(SCENARIO)
+    before = _bytes(elsewhere)
+    code, report = run("sim", config=scenario, output_dir=out)
+    assert code
+    assert scenario.name in report
+    assert _bytes(elsewhere) == before
+
+
+def test_sim_refuses_a_scenario_hardlinked_to_planned_output(run, tmp_path):
+    """A scenario file named ``.yaml`` that is a hard link to a generated artifact is refused before building."""
+    out = tmp_path / "sim_out"
+    out.mkdir()
+    gtf = out / "annotations.gtf"
+    gtf.write_text(SCENARIO)
+    scenario = tmp_path / "scenario.yaml"
+    os.link(gtf, scenario)
+    before = _bytes(out)
+    code, report = run("sim", config=scenario, output_dir=out)
+    assert code
+    assert scenario.name in report
+    assert _bytes(out) == before
+
+
+def _write_bam_with_pg(path: Path, src_bam: Path, pg: list[dict]) -> Path:
+    with pysam.AlignmentFile(str(src_bam), "rb") as fin:
+        header = fin.header.to_dict()
+        if pg:
+            header["PG"] = pg
+        else:
+            header.pop("PG", None)
+        with pysam.AlignmentFile(str(path), "wb", header=header) as fout:
+            for rec in fin.fetch(until_eof=True):
+                fout.write(rec)
+    return path
+
+
+@pytest.mark.parametrize(
+    "kind, filename, payload",
+    [
+        ("other_bam", "other.bam", None),
+        ("aligner_bam", "aligner.bam", None),
+        ("rigel_sim_bam", "simulated.bam", None),
+        ("bai", "sample.bam.bai", b"BAI\x01" + b"\x00" * 32),
+        ("csi", "sample.bam.csi", gzip.compress(b"CSI\x01" + b"\x00" * 32)),
+        ("tbi", "genes.gtf.gz.tbi", gzip.compress(b"TBI\x01" + b"\x00" * 32)),
+        ("gzi", "genome.fa.gzi", b"\x01\x00\x00\x00\x00\x00\x00\x00" + b"\x00" * 16),
+        (
+            "gtf_gz",
+            "genes.gtf.gz",
+            gzip.compress(b'chr1\tt\texon\t1\t100\t.\t+\t.\tgene_id "g1";\n'),
+        ),
+        ("text", "notes.txt", b"keep this plain text file\n"),
+        ("truncated_bam", "truncated.bam", gzip.compress(b"BAM\x01" + b"\xff" * 8)),
+        ("sam_text", "pretend.sam", b"@HD\tVN:1.6\n@PG\tID:rigel\tPN:rigel\tVN:0.9.0\n"),
+    ],
+    ids=[
+        "other_bam",
+        "aligner_bam",
+        "rigel_sim_bam",
+        "bai",
+        "csi",
+        "tbi",
+        "gzi",
+        "gtf_gz",
+        "text",
+        "truncated_bam",
+        "sam_text",
+    ],
+)
+def test_an_annotated_bam_replaces_nothing_unowned(given, run, tmp_path, kind, filename, payload):
+    """``--annotated-bam`` refuses to overwrite any existing non-empty file not owned by this run, before
+    creating the output directory or scanning the BAM, and names both the conflicting path and a safe alternative."""
+    target = tmp_path / filename
+    if kind == "other_bam":
+        _write_bam_with_pg(target, given["quant"]["bam_file"], [])
+    elif kind == "aligner_bam":
+        _write_bam_with_pg(
+            target,
+            given["quant"]["bam_file"],
+            [{"ID": "minimap2", "PN": "minimap2", "VN": "2.28"}],
+        )
+    elif kind == "rigel_sim_bam":
+        _write_bam_with_pg(
+            target,
+            given["quant"]["bam_file"],
+            [{"ID": "rigel_sim", "PN": "rigel_sim", "VN": rigel.__version__}],
+        )
+    else:
+        target.write_bytes(payload)
+    before = target.read_bytes()
+    out = tmp_path / "run"
+    code, report = run("quant", **given["quant"], output_dir=out, annotated_bam=target)
+    assert code
+    assert target.name in report
+    assert "older Rigel" in report
+    assert target.read_bytes() == before
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["other_run", "inherited_header_copy", "downstream_pg_copy", "in_place_edit", "mid_run_tamper"],
+)
+def test_an_annotated_bam_requires_same_run_unmodified_ownership(given, run, tmp_path, case):
+    """A Rigel ``@PG`` header alone does not grant overwrite permission: another run's external BAM, an edited
+    derivative retaining the ``@PG`` header (with or without a downstream ``@PG``), an in-place edit of this run's
+    own BAM, and an external replacement mid-run are all refused."""
+    out_a = tmp_path / "run_a"
+    ann_a = tmp_path / "ann_a.bam"
+    assert run("quant", **given["quant"], output_dir=out_a, annotated_bam=ann_a)[0] == 0
+
+    def _edit_bam(src: Path, dst: Path, *, append_pg: bool = False) -> None:
+        with pysam.AlignmentFile(str(src), "rb") as fin:
+            header = fin.header.to_dict()
+            if append_pg:
+                rigel_id = header["PG"][-1]["ID"]
+                header["PG"].append({"ID": "samtools", "PN": "samtools", "PP": rigel_id})
+            with pysam.AlignmentFile(str(dst), "wb", header=header) as fout:
+                for rec in fin.fetch(until_eof=True):
+                    rec.is_duplicate = True
+                    fout.write(rec)
+
+    if case == "other_run":
+        target, dest_run = ann_a, tmp_path / "run_b"
+    elif case == "inherited_header_copy":
+        target, dest_run = tmp_path / "marked.bam", tmp_path / "run_b"
+        _edit_bam(ann_a, target, append_pg=False)
+    elif case == "downstream_pg_copy":
+        target, dest_run = tmp_path / "marked_pg.bam", tmp_path / "run_b"
+        _edit_bam(ann_a, target, append_pg=True)
+    elif case == "in_place_edit":
+        edited = tmp_path / "tmp_edited.bam"
+        _edit_bam(ann_a, edited, append_pg=False)
+        edited.replace(ann_a)
+        target, dest_run = ann_a, out_a
+    else:
+        # Mid-run external edit after preflight/tables, right before publication.
+        target, dest_run = ann_a, out_a
+        tampered = tmp_path / "tampered.bam"
+        _edit_bam(ann_a, tampered, append_pg=False)
+        tampered_bytes = tampered.read_bytes()
+        real_write = annotate.write_annotated_bam
+
+        def tamper_before_publish(*args, **kwargs):
+            tampered.replace(ann_a)
+            return real_write(*args, **kwargs)
+
+        with patch.object(annotate, "write_annotated_bam", side_effect=tamper_before_publish):
+            code, report = run("quant", **given["quant"], output_dir=dest_run, annotated_bam=target)
+        assert code
+        assert target.name in report
+        assert target.read_bytes() == tampered_bytes
+        assert not json.loads((dest_run / outputs.SUMMARY).read_text())["annotated_bam_published"]
+        return
+
+    before = target.read_bytes()
+    prior_summary = (
+        (dest_run / outputs.SUMMARY).read_bytes() if (dest_run / outputs.SUMMARY).exists() else None
+    )
+    code, report = run("quant", **given["quant"], output_dir=dest_run, annotated_bam=target)
+    assert code
+    assert target.name in report
+    assert target.read_bytes() == before
+    if prior_summary is None:
+        assert not dest_run.exists()
+    else:
+        assert (dest_run / outputs.SUMMARY).read_bytes() == prior_summary
+
+
+def test_an_annotated_bam_stamps_pg_token_and_allows_own_and_moved_reruns(given, run, tmp_path):
+    """An empty placeholder or an unmodified BAM owned by this run may be replaced, each write stamps a unique
+    ``@PG`` ``DS:rigel-annotation:<token>``, re-annotating a Rigel BAM chains a second distinct ``@PG``, and
+    moving a run tree alongside its annotated BAM still allows its own rerun."""
+    tree = tmp_path / "before"
+    tree.mkdir()
+    ann = tree / "annotated.bam"
+    ann.touch()
+    out = tree / "run"
+    assert run("quant", **given["quant"], output_dir=out, annotated_bam=ann)[0] == 0
+    summary = json.loads((out / outputs.SUMMARY).read_text())
+    rec = summary[outputs.ANNOTATED_BAM_RECORD]
+    assert summary["annotated_bam_published"] is True
+    assert outputs.ANNOTATED_BAM_PENDING not in summary
+    with pysam.AlignmentFile(str(ann), "rb") as bam:
+        pg = bam.header.get("PG", [])
+    assert any(
+        entry.get("ID") == "rigel"
+        and entry.get("PN") == "rigel"
+        and entry.get("VN") == rigel.__version__
+        and entry.get("DS") == f"{outputs.ANNOTATED_BAM_PG_PREFIX}{rec['token']}"
+        for entry in pg
+    )
+    # Rerunning in place over the run's own annotated BAM succeeds and rotates the token.
+    assert run("quant", **given["quant"], output_dir=out, annotated_bam=ann)[0] == 0
+    rec2 = json.loads((out / outputs.SUMMARY).read_text())[outputs.ANNOTATED_BAM_RECORD]
+    assert rec2["token"] != rec["token"]
+
+    # Moving the run tree together with its annotated BAM still verifies ownership for rerun.
+    moved = tmp_path / "after"
+    shutil.move(str(tree), str(moved))
+    moved_out, moved_ann = moved / "run", moved / "annotated.bam"
+    assert run("quant", **given["quant"], output_dir=moved_out, annotated_bam=moved_ann)[0] == 0
+
+    # Re-annotating a BAM that already carries @PG ID:rigel chains a second distinct @PG ID with PN:rigel.
+    reann = tmp_path / "reannotated.bam"
+    assert (
+        run(
+            "quant",
+            **(given["quant"] | {"bam_file": moved_ann}),
+            output_dir=tmp_path / "run2",
+            annotated_bam=reann,
+        )[0]
+        == 0
+    )
+    with pysam.AlignmentFile(str(reann), "rb") as bam:
+        rigel_pgs = [entry for entry in bam.header.get("PG", []) if entry.get("PN") == "rigel"]
+    assert len(rigel_pgs) == 2
+    assert len({entry["ID"] for entry in rigel_pgs}) == 2
+    assert (
+        run(
+            "quant",
+            **(given["quant"] | {"bam_file": moved_ann}),
+            output_dir=tmp_path / "run2",
+            annotated_bam=reann,
+        )[0]
+        == 0
+    )
+
+
+@pytest.mark.parametrize("fmt, ext", [("tsv", ".tsv"), ("parquet", ".parquet")])
+@pytest.mark.parametrize("table", ["quant", "gene_quant", "calibration_track", "loci"])
+def test_export_to_another_folder_refuses_nonempty_target(given, run, tmp_path, fmt, ext, table):
+    """``rigel export RUN -o OTHER_DIR`` refuses to overwrite any existing non-empty file in ``OTHER_DIR`` before
+    writing any table."""
+    other = tmp_path / "other"
+    other.mkdir()
+    existing = other / f"{table}{ext}"
+    existing.write_bytes(b"preexisting user data\n")
+    code, report = run("export", "-f", fmt, output_dir=given["export"]["output_dir"], output=other)
+    assert code
+    assert existing.name in report
+    assert existing.read_bytes() == b"preexisting user data\n"
+    assert list(other.iterdir()) == [existing]
+
+
+def test_export_to_another_folder_allows_empty_and_refuses_symlink_and_inplace_reruns(
+    given, run, tmp_path
+):
+    """Empty placeholders in ``OTHER_DIR`` are allowed; symlinks are refused atomically before writing any table;
+    in-place ``rigel export RUN`` still reruns cleanly."""
+    run_copy = tmp_path / "run_copy"
+    shutil.copytree(given["export"]["output_dir"], run_copy)
+    # In-place rerun works twice in a row.
+    assert run("export", output_dir=run_copy)[0] == 0
+    assert run("export", output_dir=run_copy)[0] == 0
+
+    # Empty placeholder in OTHER_DIR is allowed.
+    empty_dir = tmp_path / "empty_placeholders"
+    empty_dir.mkdir()
+    (empty_dir / "quant.tsv").touch()
+    assert run("export", output_dir=run_copy, output=empty_dir)[0] == 0
+    assert (empty_dir / "quant.tsv").stat().st_size > 0
+
+    # Symlink at a later table in OTHER_DIR is refused before writing any earlier table.
+    sym_dir = tmp_path / "sym_dest"
+    sym_dir.mkdir()
+    victim = tmp_path / "victim.tsv"
+    victim.write_text("keep")
+    (sym_dir / "loci.tsv").symlink_to(victim)
+    code, report = run("export", output_dir=run_copy, output=sym_dir)
+    assert code
+    assert "loci.tsv" in report
+    assert victim.read_text() == "keep"
+    assert list(sym_dir.iterdir()) == [sym_dir / "loci.tsv"]
+
+
+def test_export_and_report_keep_inputs_after_the_run_tree_moves(given, run, tmp_path):
+    """Moving or renaming a parent folder holding both a run and its inputs must not let ``rigel export`` or
+    ``rigel report`` overwrite those inputs — even an empty 0-byte input file."""
+    before_tree = tmp_path / "before"
+    before_tree.mkdir()
+    empty_cfg = before_tree / "quant.tsv"
+    empty_cfg.touch()
+    controls = before_tree / "loci.tsv"
+    shutil.copy(given["quant"]["rna_only_manifest"], controls)
+    controls_bytes = controls.read_bytes()
+
+    values = given["quant"] | {"config": empty_cfg, "rna_only_manifest": controls}
+    assert run("quant", **values, output_dir=before_tree / "run")[0] == 0
+
+    moved_tree = tmp_path / "after"
+    shutil.move(str(before_tree), str(moved_tree))
+    moved_run = moved_tree / "run"
+    moved_empty_cfg = moved_tree / "quant.tsv"
+    moved_controls = moved_tree / "loci.tsv"
+
+    # Export into the moved parent folder must refuse without modifying either moved input or writing other tables.
+    code, report = run("export", output_dir=moved_run, output=moved_tree)
+    assert code
+    assert moved_empty_cfg.name in report
+    assert moved_empty_cfg.read_bytes() == b""
+    assert moved_controls.read_bytes() == controls_bytes
+    assert sorted(p.name for p in moved_tree.iterdir()) == ["loci.tsv", "quant.tsv", "run"]
+
+    # Report targeting the moved 0-byte input must also refuse (rebased input protection beats the empty-file rule).
+    code, report = run("report", output_dir=moved_run, output=moved_empty_cfg)
+    assert code
+    assert moved_empty_cfg.name in report
+    assert moved_empty_cfg.read_bytes() == b""
