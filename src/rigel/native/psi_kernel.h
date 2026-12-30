@@ -1035,6 +1035,8 @@ inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, int 
         splits_used = splits;
         z_tot = mp_tot = mn_tot = 0.0;
         double ez_tot = 0.0, ep_tot = 0.0, en_tot = 0.0;
+        double ez_split = 0.0, ep_split = 0.0, en_split = 0.0;
+        double ez_unsplit = 0.0, ep_unsplit = 0.0, en_unsplit = 0.0;
         bool gap = false;
         W.scale.resize(W.panels.size());
         for (size_t i = 0; i < W.panels.size(); ++i) W.scale[i] = W.panels[i].peak - J_ref;
@@ -1043,7 +1045,8 @@ inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, int 
             const GKPanel& p = W.panels[i];
             gap |= p.peak_gap;
             if (p.peak < J_ref - T_NATS) continue;
-            const bool left_half = W.segs[p.seg].left_half;
+            const KnotSeg& seg = W.segs[p.seg];
+            const bool left_half = seg.left_half;
             const double sc = W.scale[i];
             const double z_i = p.kz * sc;
             const double s_i = p.ks * sc;
@@ -1054,9 +1057,20 @@ inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, int 
             const double ez_i = p.ez * sc;
             const double es_i = p.es * sc;
             const double eo_i = 2.0 * ez_i + es_i;
+            const double ep_i = left_half ? es_i : eo_i;
+            const double en_i = left_half ? eo_i : es_i;
             ez_tot += ez_i;
-            ep_tot += left_half ? es_i : eo_i;
-            en_tot += left_half ? eo_i : es_i;
+            ep_tot += ep_i;
+            en_tot += en_i;
+            if (seg.b - seg.a > MIN_PANEL_ULP * eps) {
+                ez_split += ez_i;
+                ep_split += ep_i;
+                en_split += en_i;
+            } else {
+                ez_unsplit += ez_i;
+                ep_unsplit += ep_i;
+                en_unsplit += en_i;
+            }
         }
 
         const double z_scale = std::max(z_tot, std::numeric_limits<double>::min());
@@ -1110,10 +1124,19 @@ inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, int 
                 converged = resolution < GK_RTOL;
                 break;
             }
+            const double eff_tol = std::max(GK_RTOL, resolution);
+            const double z_tol = resolution >= GK_RTOL ? resolution * z_scale : GK_RTOL * z_tot;
+            const double mp_tol = eff_tol * mp_scale;
+            const double mn_tol = eff_tol * mn_scale;
             // Further refinement below the log-value resolution cannot
             // establish the requested tolerance. Return the best estimate.
-            if (resolution >= GK_RTOL && ez_tot <= resolution * z_scale &&
-                ep_tot <= resolution * mp_scale && en_tot <= resolution * mn_scale) break;
+            if (resolution >= GK_RTOL && ez_tot <= z_tol && ep_tot <= mp_tol && en_tot <= mn_tol) break;
+            // If unsplittable width-floor panels already exceed the active tolerance, convergence is
+            // unreachable; stop once all remaining splittable panels meet that tolerance rather than
+            // bisecting already-converged tail panels down to MIN_PANEL_ULP.
+            const bool unsplit_blocked =
+                z_tot > 0.0 && (ez_unsplit > z_tol || ep_unsplit > mp_tol || en_unsplit > mn_tol);
+            if (unsplit_blocked && ez_split <= z_tol && ep_split <= mp_tol && en_split <= mn_tol) break;
         }
         // If either the split cap or the machine-epsilon panel width floor (worst == W.panels.size()) stops
         // refinement before reaching GK_RTOL, the row returns its best accumulated G3-K7 (peak, mass, m_pos, m_neg)

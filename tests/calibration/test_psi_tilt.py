@@ -1360,7 +1360,7 @@ def test_empty_posterior_reads_upper_lattice_endpoint():
     assert float(out.gdna_frac[0]) == pytest.approx(expected_fg, rel=0.0, abs=1e-15)
 
 
-def _tilt_integrals(grid, rows):
+def _tilt_integrals(grid, rows, max_splits: int = 256):
     return psi_tilt_stats(
         u_pos=np.array([200.0]),
         u_neg=np.array([200.0]),
@@ -1370,7 +1370,7 @@ def _tilt_integrals(grid, rows):
         lam=grid,
         **kernel_args(rows),
         n_tilt=TILT_NODES,
-        max_splits=256,
+        max_splits=max_splits,
         details=True,
     )
 
@@ -1445,6 +1445,61 @@ def test_tilt_precision_floor_terminates_without_claiming_convergence(slope):
     assert splits < 256
     for _, _, _, _, peak, mass, *_ in results:
         assert math.isfinite(peak) and mass > 0.0
+
+
+@pytest.mark.parametrize("slope", [1.25e14, 2.25e14])
+@pytest.mark.parametrize("positive", [True, False])
+def test_transition_band_slopes_avoid_tail_chopping_at_width_floor(slope, positive):
+    """Slopes just above the width-floor convergence boundary must stop once splittable panels
+    meet GK_RTOL instead of bisecting converged tail panels up to GK_MAX_SPLITS."""
+    grid = np.array([-4.0, -0.5, 0.0, 0.5, 4.0])
+    profile = -slope * np.abs(grid)
+    profiles = (profile, None) if positive else (None, profile)
+    rows = cube_rows_of({0: (*profiles, 400.0, 100.0, 1.0)}, grid)
+    stats_128 = _tilt_integrals(grid, rows, max_splits=128)
+    stats_256 = _tilt_integrals(grid, rows, max_splits=256)
+    assert stats_128 == stats_256
+    unresolved, splits, results = stats_128
+    assert splits < 128
+    expected_unconv = 4 if slope == 1.25e14 else 5
+    assert unresolved == expected_unconv
+    assert not results[2 if slope == 1.25e14 else 3][2]
+    assert not results[-1][2]
+    for k, (_, index, _, row_splits, peak, mass, pos, neg) in enumerate(results[:-1]):
+        assert k == index and row_splits < 128 and mass > 0.0
+        tau = 0.5 * math.expm1(grid[k])
+        jacobian = math.sqrt((1.0 + tau) / (1.0 - tau))
+        expected = -400.0 * math.log(2.0) + math.log(2.0 * jacobian / (math.pi * slope))
+        assert peak + math.log(mass) == pytest.approx(expected, abs=1e-7)
+        assert (pos if positive else neg) / mass == pytest.approx(1.0 + tau, abs=1e-10)
+        assert (pos + neg) / mass == pytest.approx(2.0, abs=1e-13)
+
+
+@pytest.mark.parametrize(("slope_lo", "slope_hi"), [(1e15, 1e12), (1e12, 1e15)])
+@pytest.mark.parametrize("positive", [True, False])
+def test_asymmetric_steep_cliff_avoids_tail_chopping(slope_lo, slope_hi, positive):
+    """An asymmetric peak with one width-floor cliff (1e15) and one smooth side (1e12) must not
+    burn splits up to max_splits on the smooth side while keeping accurate mass and moments."""
+    grid = np.array([-4.0, -0.5, 0.0, 0.5, 4.0])
+    profile = np.where(grid < 0.0, slope_lo * grid, -slope_hi * grid)
+    profiles = (profile, None) if positive else (None, profile)
+    rows = cube_rows_of({0: (*profiles, 400.0, 100.0, 1.0)}, grid)
+    stats_128 = _tilt_integrals(grid, rows, max_splits=128)
+    stats_256 = _tilt_integrals(grid, rows, max_splits=256)
+    assert stats_128 == stats_256
+    unresolved, splits, results = stats_128
+    assert splits < 128
+    assert unresolved == len(grid)
+    for k, (_, index, converged, row_splits, peak, mass, pos, neg) in enumerate(results[:-1]):
+        assert k == index and not converged and row_splits < 128 and mass > 0.0
+        tau = 0.5 * math.expm1(grid[k])
+        jacobian = math.sqrt((1.0 + tau) / (1.0 - tau))
+        expected = -400.0 * math.log(2.0) + math.log(
+            (1.0 / slope_lo + 1.0 / slope_hi) * jacobian / math.pi
+        )
+        assert peak + math.log(mass) == pytest.approx(expected, abs=1e-6)
+        assert (pos if positive else neg) / mass == pytest.approx(1.0 + tau, abs=1e-10)
+        assert (pos + neg) / mass == pytest.approx(2.0, abs=1e-13)
 
 
 def test_gk7_convergence_tracking_records_split_cap():
