@@ -654,10 +654,11 @@ class LandscapeConstants:
     # --- The fit of the capture reader's places (``capture_efficiency``) ---
 
     #: The fit stops when one step raises its log-likelihood, a mean over the gDNA fragments' objects, by less than this
-    #: fraction of its size (of 1 when the size is below 1). A numerical stop, and a finer one buys little: of 312
-    #: simulated libraries, 16 hold an object that reads more than 1 % off a fit at 1e-10. At 1e-8 there are 36, for a
-    #: twentieth less time, and at 1e-7 81.
-    capture_fit_tolerance: float = 1e-9
+    #: fraction of its size (``capture_efficiency._climb`` rescales losses below 1 so L-BFGS-B's 1.0 floor does not
+    #: loosen the relative tolerance on sparse libraries). Tightened from 1e-9 to 1e-12 because at 1e-9 shallow ridges
+    #: with projected gradient around 1e-5 can terminate early — below the ``sqrt(ftol)`` threshold where fresh L-BFGS-B
+    #: restarts die on step 1 — causing 1-ULP platform differences to bifurcate between a mid-ridge iterate and the MLE.
+    capture_fit_tolerance: float = 1e-12
 
     #: Steps the fit may take before it stops short of ``capture_fit_tolerance``. A budget, never the stop: over 614
     #: simulated libraries no fit took more than 92 steps, and reaching the budget is logged as a warning.

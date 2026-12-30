@@ -1954,6 +1954,120 @@ def test_a_likelihood_that_is_no_number_ends_the_fit(partial, monkeypatch):
     assert all(math.isnan(fit.fun) for fit in climbs)
 
 
+def test_a_low_loss_fit_is_invariant_to_ulp_perturbations(tmp_path, monkeypatch):
+    """On a sparse low-loss library (``f ≈ 0.034 << 1``, matching the ``many_loci_10genes`` scenario),
+    ``±1e-15`` perturbations of the input counts must converge to the same MLE rather than bifurcating
+    between a mid-ridge iterate and the peak."""
+    from rigel.config import BamScanConfig, EMConfig, PipelineConfig
+    from rigel.pipeline import run_pipeline
+    from rigel.sim import ReadSimConfig, Scenario
+
+    sc = Scenario("cap_perturb", genome_length=60000, seed=42, work_dir=tmp_path / "cap_perturb")
+    for i in range(10):
+        base = 1000 + i * 5000
+        strand = "+" if i % 2 == 0 else "-"
+        if i % 3 == 0:
+            exons = [(base, base + 600)]
+        elif i % 3 == 1:
+            exons = [(base, base + 300), (base + 700, base + 1000)]
+        else:
+            exons = [(base, base + 200), (base + 500, base + 700), (base + 1100, base + 1300)]
+        sc.add_gene(
+            f"g{i + 1}", strand, [{"t_id": f"t{i + 1}", "exons": exons, "abundance": 15 + i * 8}]
+        )
+    sim_cfg = ReadSimConfig(
+        frag_mean=200,
+        frag_std=30,
+        frag_min=80,
+        frag_max=450,
+        read_length=100,
+        strand_specificity=1.0,
+        seed=42,
+    )
+    res = sc.build_oracle(n_fragments=1000, sim_config=sim_cfg)
+    pe_args, fp_args = [], []
+    orig_pe, orig_fp = CE.PlaceEvidence, CE._fit_places
+    monkeypatch.setattr(CE, "PlaceEvidence", lambda *a: pe_args.append(a) or orig_pe(*a))
+    monkeypatch.setattr(CE, "_fit_places", lambda *a: fp_args.append(a) or orig_fp(*a))
+    try:
+        run_pipeline(
+            res.bam_path,
+            res.index,
+            config=PipelineConfig(
+                em=EMConfig(seed=42, assignment_mode="fractional", n_threads=1),
+                scan=BamScanConfig(sj_strand_tag="auto"),
+            ),
+        )
+    finally:
+        sc.cleanup()
+
+    places, _, k, mean, w, in_full = fp_args[-1]
+    _, _, _, error, _, spread, departure = pe_args[0]
+    fits = []
+    for eps in (-1e-15, -5e-16, 0.0, 5e-16, 1e-15):
+        kp = k * (1.0 + eps)
+        ev = orig_pe(places, kp, mean, error, w, spread, departure)
+        fits.append(orig_fp(places, ev, kp, mean, w, in_full))
+
+    xs = np.array([f.x for f in fits])
+    fs = np.array([f.fun for f in fits])
+    assert 0.0 < fs.max() < 0.1
+    assert np.ptp(xs, axis=0).max() < 1e-6
+    assert np.ptp(fs) < 1e-12
+
+
+def test_climb_rescales_sparse_low_loss_objectives_and_returns_unscaled_fun():
+    """When ``0 < f0 < 1``, ``_climb`` rescales ``(val, grad)`` by ``1/f0`` inside L-BFGS-B so
+    L-BFGS-B's ``max(|f|, 1.0)`` floor does not stall sparse whole-genome fits (``f ~ 1e-5``),
+    while always returning the exact unscaled ``fit.fun`` and preserving ``NaN``/non-positive handling."""
+    # 1. Synthetic ill-conditioned 6-D objective with f ~ 1e-5 (unscaled ftol=1e-12 stalls on x[-1] with error 0.35)
+    x_star = np.array([1.2, 0.35, 0.6, 0.25, -0.8, 0.4])
+    curv = np.array([1.0, 1e-3, 1e-2, 5e-3, 2e-2, 1e-3])
+    base_f = 1e-5
+
+    def tiny_loss(theta: np.ndarray) -> tuple[float, np.ndarray]:
+        d = theta - x_star
+        return base_f * (1.0 + float(np.sum(curv * d * d))), base_f * (2.0 * curv * d)
+
+    x0 = np.array([0.0, 0.9, 0.1, 0.8, -0.1, 0.05])
+    bounds = [(-5.0, 5.0), (1e-8, 1.0), (0.0, 1.0), (1e-4, 1.0 - 1e-4), (-5.0, -1e-4), (0.01, 1.0)]
+    fit = CE._climb(tiny_loss, x0, bounds)
+    expected_val, expected_grad = tiny_loss(fit.x)
+    assert fit.fun == expected_val
+    np.testing.assert_array_equal(fit.jac, expected_grad)
+    assert np.max(np.abs(fit.x - x_star)) < 1e-4
+    assert fit.fun - base_f < 1e-15
+
+    # 2. Sparse real PlaceEvidence where n >> excess so f ~ 3e-5: rescaling beats unscaled convergence clearly
+    pieces = [(True, 250), (False, 700), (True, 250)]
+    sparse_lib = library([(pieces, [])] * 600)
+    S, w = sparse_lib.opportunity()
+    places = _places(sparse_lib)
+    mean = 1e-9 * S
+    k = np.zeros_like(S)
+    k[np.flatnonzero(sparse_lib.exon)[:2]] = [0.002, 0.004]
+    ev = PlaceEvidence(places, k, mean, np.zeros_like(S), w, 0.5, 0.01)
+    sparse_fit = CE._fit_places(places, ev, k, mean, w, 1.0)
+    on = (places.target_share(1.0)[0] > 0.0) & (mean > 0.0)
+    n = max(float(w[on].sum()), 1.0)
+    exact_fun = -ev.loglik(sparse_fit.x, 1.0)[0] / n
+    assert 1e-6 < sparse_fit.fun < 1e-4
+    assert sparse_fit.fun == exact_fun
+    assert sparse_fit.x[-1] * LENGTHS.max() > 100.0
+
+    # 3. Non-finite (NaN / +inf) and non-positive starting losses keep scale = 1.0 and terminate cleanly
+    nan_fit = CE._climb(lambda t: (math.nan, np.zeros_like(t)), x0, bounds)
+    assert math.isnan(nan_fit.fun)
+    inf_fit = CE._climb(lambda t: (math.inf, np.zeros_like(t)), x0, bounds)
+    assert math.isinf(inf_fit.fun)
+    zero_fit = CE._climb(lambda t: (0.0, np.zeros_like(t)), x0, bounds)
+    assert zero_fit.fun == 0.0 and zero_fit.nit == 0
+    neg_fit = CE._climb(
+        lambda t: (-2.0 + float(np.sum((t - x_star) ** 2)), 2.0 * (t - x_star)), x0, bounds
+    )
+    assert neg_fit.fun == pytest.approx(-2.0, abs=1e-12)
+
+
 def test_a_level_that_piles_up_at_zero_reads_one_and_ends(monkeypatch):
     """Where the uncaptured level itself varies widely, a captured level's Gamma can have a shape of a thousandth and its
     median lies near 1e-320, where no two numbers are a billionth apart. No object holds less than its uncaptured gDNA, so

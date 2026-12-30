@@ -127,6 +127,9 @@ _EPS = float(np.finfo(np.float64).eps)
 #: A log beyond this is lost in a double beside 1.
 _RESOLVED = -math.log(_EPS)
 
+#: Floor below which a tiny positive loss is not rescaled inside ``_climb`` (its reciprocal and its square stay finite).
+_SCALE_FLOOR = math.sqrt(_TINY)
+
 
 @dataclass(frozen=True, slots=True)
 class CapturedPlaces:
@@ -202,8 +205,24 @@ def _climb(loss, x: np.ndarray, bounds: list[tuple[float, float]]) -> OptimizeRe
     c = CONSTANTS.landscape
     best, steps, free = math.inf, 0, False
     while steps < c.capture_fit_max_steps:
+        # L-BFGS-B stops when df <= ftol * max(|f_k|, |f_{k+1}|, 1.0). On sparse libraries where the mean negative
+        # log-likelihood f0 sits below 1, that 1.0 floor turns ftol into an absolute tolerance and stalls climbs early.
+        # Rescaling by 1/f0 on the first evaluation inside minimize keeps the objective near 1 without evaluating loss
+        # before minimize starts (preserving NaN-on-entry semantics) while fit.fun always returns the unscaled loss.
+        scale = 1.0
+        scaled = False
+
+        def objective(theta: np.ndarray) -> tuple[float, np.ndarray]:
+            nonlocal scale, scaled
+            val, grad = loss(theta)
+            if not scaled:
+                scaled = True
+                if math.isfinite(val) and _SCALE_FLOOR < val < 1.0:
+                    scale = 1.0 / val
+            return (val, grad) if scale == 1.0 else (val * scale, np.asarray(grad) * scale)
+
         fit = minimize(
-            loss,
+            objective,
             x,
             jac=True,
             method="L-BFGS-B",
@@ -214,9 +233,9 @@ def _climb(loss, x: np.ndarray, bounds: list[tuple[float, float]]) -> OptimizeRe
         )
         steps += fit.nit
         # the value at the point itself: where its search along a line fails, the routine returns that of another point
-        fit.fun = loss(fit.x)[0]
-        # written so that a likelihood that is no number ends the climbs too
-        if free and not best - fit.fun > c.capture_fit_tolerance * max(fit.fun, 1.0):
+        fit.fun, fit.jac = loss(fit.x)
+        # written so that a likelihood that is no number ends the climbs too; scaled consistently with L-BFGS-B above
+        if free and not best - fit.fun > c.capture_fit_tolerance * max(abs(fit.fun), 1.0 / scale):
             break
         x, best, free = fit.x, fit.fun, not free
     else:
