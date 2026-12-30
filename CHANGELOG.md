@@ -18,7 +18,7 @@ each gene by itself, and with near-identical genes as one.
 |---|---:|---:|
 | 46 captured libraries (real): 39 public ones, 27 of them of archived tissue and one at two depths, and six mixtures of two of them with genomic DNA: capture recognised in | 9 | 42 |
 | of 1,983,242 fragments of gDNA on their exons, as their strands show it, counted as RNA | 452,490 | 120,357 |
-| of the genomic DNA in the six mixtures, known read by read, counted as RNA | 927,479 of 4.66 million pairs | 394,664 of 4.89 million pairs |
+| of the genomic DNA in the six mixtures, known read by read, counted as RNA | 927,479 of 4.66 million pairs (0.8.3 gave 231,043 more multimapping pairs to gDNA without marking `ZH=1`) | 394,664 of 4.89 million pairs |
 | of the 7.18 million other pairs of the six, counted as gDNA, their own gDNA included | 505,838 | 802,163 |
 | two mixtures of captured RNA with as much captured DNA, with strands (real, SEQC2): genes off by, in fragments, on average, against 0.8.3's reading of the RNA alone | 334,555 | 188,238 |
 | with near-identical genes as one | 201,749 | 181,850 |
@@ -33,6 +33,11 @@ each gene by itself, and with near-identical genes as one.
 | with near-identical genes as one | 69,596 | 62,030 |
 | their transcripts off by | 533,059 | 483,239 |
 
+*Note:* The broad simulated comparison tables here and in `docs/ROADMAP.md` / `docs/MANUAL.md` were measured on
+`a7eb0bd6` (where the worst zero-gDNA stranded control was `6,362`, moving to `6,336` on `ac504f86` after the
+Chebyshev strand integral; issue #160) and will be refreshed from the final single-commit broad comparison before
+tagging `0.9.0`.
+
 ### To upgrade
 
 - **Index format 15.** Build every index anew with `rigel index`, in a fresh directory. An index of another format is
@@ -44,10 +49,16 @@ each gene by itself, and with near-identical genes as one.
   the line `intron_overhang_tolerance`.
 - **`summary.json` has schema 13.** New are `calibration.capture_response`, `unstranded_capture_warning`, `unannotated`,
   `iteration_limit_loci`, `read_pairs.excluded_duplicates`, `strand_model.strand_scatter`, `length_tables.explained`,
-  the count `oversized` in `fragment_stats.hits_rejected` and `read_pairs.unpaired_by_reason`, and the option
-  `rna_only_manifest`. `calibration.gdna_capture_weight` is now how far gDNA's correction for capture is applied. In a
-  library that was not captured it is close to 0 and seldom exactly 0. Gone are `strand_model.junction_classes`,
-  `length_tables.bound`, `length_tables.rna_captured_fraction` and the option `intron_overhang_tolerance`.
+  the count `oversized` in `fragment_stats.hits_rejected` and `read_pairs.unpaired_by_reason`, optional
+  `annotated_bam_record` ownership metadata, and the option `rna_only_manifest`. `calibration.gdna_capture_weight` is
+  now how far gDNA's correction for capture is applied. In a library that was not captured it is close to 0 and seldom
+  exactly 0. Gone are `strand_model.junction_classes`, `length_tables.bound`, `length_tables.rna_captured_fraction` and
+  the option `intron_overhang_tolerance`.
+- **Stricter external overwrite guards (#186).** `rigel export RUN -o OTHER_DIR` now refuses existing non-empty TSV or
+  Parquet targets in `OTHER_DIR` before writing any table (in-place reruns and empty placeholders still work).
+  `--annotated-bam` refuses any existing non-empty file not verified as an unmodified annotated BAM written by the same
+  run directory (including legacy pre-0.9.0 annotated BAMs, another sample's annotated BAM, or a downstream-edited BAM
+  retaining Rigel's `@PG` header).
 - **Outputs of 0.8.3 stay with 0.8.3.** A run into a directory that it wrote is refused until its `config.yaml` is moved
   aside, and `rigel report` reads only the runs of its own version. Do not compare samples that different versions
   counted: estimates move, those of near-identical isoforms most.
@@ -69,6 +80,11 @@ each gene by itself, and with near-identical genes as one.
 - Experimental: `rigel quant --rna-only-manifest FILE` declares external RNA controls that hold no DNA, and the EM
   assigns no gDNA to them.
 - `locus_stats.feather` has the columns `squarem_rejected_count` and `squarem_incoming_residual`.
+- **`rigel report` capture-detection and short-RNA TPM clarity (#157, #183, #182):** the Capture headline tile now shows
+  capture detection (`Detected` / `Not detected` at Bayes even odds `0.5`) with `exons_raised` (chance exons are raised)
+  beside the applied gDNA correction power (`chance`) in the tile note and Section 06 KPIs; Section 05 (`Quantification`) surfaces the share of annotated TPM and
+  fragments held by short transcripts (`effective_length <= 10` bp); and `em_effective_length` is documented as an
+  internal EM diagnostic (pointing abundance comparisons to `count` or straight `tpm`).
 - For work on Rigel itself: `compare_counts.py`, `compare_repeats.py`, `paired_bounds.py` and `source_mass.py` under
   `scripts/design/`, `scripts/sim/shuffle_pairs.py`, and tools under `scripts/profiling/` that record the CPUs, the time
   and the memory of a command (`scripts/README.md`).
@@ -164,8 +180,9 @@ More numbers are in `docs/MANUAL.md`.
   mixtures of K562's RNA with its gDNA they are a little further off or a little nearer, by which version reads the RNA
   alone.
 - What one read pair can move between the genes of K562's RNA (real, *Near-identical genes* above).
-- Libraries with strands and no gDNA (simulated, 10 million fragments): 1,379 to 6,362 fragments of RNA are counted as
-  gDNA, where it was 181 to 3,689. In captured libraries with strands more nascent RNA is counted as gDNA. At 5 and 50 %
+- Libraries with strands and no gDNA (simulated, 10 million fragments; issue #160): 1,379 to 6,362 fragments of RNA are
+  counted as gDNA on `a7eb0bd6` (6,336 on `ac504f86` after the Chebyshev strand integral), where it was 181 to 3,689. In
+  captured libraries with strands more nascent RNA is counted as gDNA. At 5 and 50 %
   gDNA and with probes on every exon the gDNA is up to 32,798 fragments too large, where it was up to 23,901. Over the
   452 small libraries of 0.1 to 5 % gDNA in which it was recorded for both versions, most with a panel of 50 genes or
   fewer, it is off by 4.14 million fragments, where it was 1.54 million.
@@ -216,10 +233,24 @@ More numbers are in `docs/MANUAL.md`.
   it.
 - **In deep libraries the answer for a gene could fall between two steps of the calculation** (#129). The 20 genes of a
   simulated library without strands were off by 51,899 fragments, and by 1,247 with this repair. In the same way the
-  integral over a place's two strands is held where it is steep (#134, #138), and coverage scoring of a long fragment
-  integrates only the starts that it can have (#80).
+  integral over a place's two strands is held where it is steep (#134, #138: `gk7_integrate` exits early rather than
+  chopping tails once unsplittable width-floor panels already exceed tolerance), the capture place-law optimizer
+  `_climb` uses tightened tolerance `1e-12` with lazy rescaling on sparse low-loss libraries, and coverage scoring of a
+  long fragment integrates only the starts that it can have (#80).
 
 *Files*
+
+- **Same-run ownership for `--annotated-bam`, strict external `export` preflight, moved-tree input protection, and `sim`
+  index guards (#186).** `BamAnnotationWriter` stamps a unique `@PG` description token (`DS:rigel-annotation:<token>`)
+  and `summary.json` records additive `annotated_bam_record` (`{path, token, size, sha256}`). Replacing an existing
+  non-empty `--annotated-bam` requires same-run, same-destination ownership (path direct or rebased, size, terminal
+  Rigel `@PG` token, and SHA-256), checked before directory creation, under the exclusive run lock prior to summary
+  retirement, and rechecked at publication; prior ownership is preserved across interrupted table writes and pass-2
+  annotation retries, and concurrent independent runs choosing the same external target are guarded by nonblocking
+  `flock` on empty placeholders and atomic `os.link` on absent targets. `rigel export -o OTHER_DIR` preflights every
+  target table before writing and refuses symlinks and existing non-empty TSV/Parquet files; `export` and `report`
+  rebase recorded input paths (including 0-byte inputs) when a run tree moves; and `rigel sim` refuses a scenario
+  colliding with planned artifacts or `<output_dir>/index` before creating anything.
 
 - **A report replaces only a report or an empty file, and `rigel quant`, `rigel export` and `rigel report` no input that
   the run's record names, nor the `.fai` or `.gzi` of such a genome.** A report could be written over the genome or the

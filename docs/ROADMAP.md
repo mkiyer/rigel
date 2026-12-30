@@ -16,12 +16,13 @@ Of the release bars (`SUCCESS.md`), on simulated libraries of 10 million fragmen
 | bar | 0.9.0 |
 |---|---|
 | 1. Calibration is right at 5 % gDNA and above | On every row in scope but one. With strands, captured, 5 % gDNA, on the simulator's alignments, its error beyond what chance explains is 8.64 % of the gDNA, `(78,903 − 35,709) / 500,004`, for a target of 5 % (9.70 % in 0.8.3; issue #91) |
-| 2. The controls without gDNA read none | Not met. In the six in scope 115 to 6,362 fragments are counted as gDNA. The four with strands are further off than in 0.8.3, 181 to 3,689 → 1,379 to 6,362. `EQUATIONS.md` §9i has the cause, and a cure that was refused. No open issue holds this, since issue #131 is closed |
+| 2. The controls without gDNA read none | Not met (accepted exception for 0.9.0 annotated counts; issue #160). In the six in scope 115 to 6,362 fragments are counted as gDNA on `a7eb0bd6` (worst case 6,336 on `ac504f86` after the Chebyshev strand integral; to be refreshed on the final single-commit broad comparison). The four with strands are further off than in 0.8.3, 181 to 3,689 → 1,379 to 6,362. `EQUATIONS.md` §9i has the cause, and a cure that was refused |
 | 3. The lengths corrected for capture are right | In the controls in scope they differ from the uncorrected ones by a factor of 1.012 at most on the simulator's alignments and of 1.005 on STAR's |
-| 4. No stratum in scope gets worse by transcripts | On STAR's alignments none does (below). On the simulator's one does, the uncaptured libraries without strands, 401,733 → 408,742 over four |
+| 4. No stratum in scope gets worse by transcripts | On STAR's alignments none does (below). On the simulator's one does, the uncaptured libraries without strands, 401,733 → 408,742 over four (accepted narrow exception for 0.9.0) |
 | 5. At 5 % gDNA and above no worse than 0.7.1 | On 24 of 24 rows by transcripts and on 24 by genes. The closest, 0.7.1 → 0.9.0, are transcripts 223,646 → 147,677 and genes 21,841 → 15,681, both not captured, without strands, 5 % gDNA |
 
-**The sixteen libraries of the ladder as STAR aligned them**, the same reads through both versions,
+**The sixteen libraries of the ladder as STAR aligned them** (measured on `a7eb0bd6`; `6,362` → `6,336` on `ac504f86`,
+to be refreshed on the final single-commit broad comparison), the same reads through both versions,
 `--assignment-mode fractional`, 0.8.3 → 0.9.0, in fragments. The error of the gDNA pool has its sign. Those of the genes
 and the transcripts are sums of absolute errors. *As one* counts near-identical genes as one gene (`SUCCESS.md`). Up to
 half of the gene error of the uncaptured libraries lies between such genes.
@@ -51,12 +52,17 @@ One line each, in order.
 
 **Before the release**
 
-1. GitHub's test run of the final commit on Linux and a Mac (`a7eb0bd6` passed on 2026-12-29), and the steep profiles of
-   issue #138. With it the broad comparison once more, for the tables below and in `MANUAL.md` are of `a7eb0bd6`. The
-   junctions' integral has changed since, which moved no gene sum by more than 109 fragments in the libraries that were
-   run again, near-identical genes as one.
-2. The owner's word on how each place's strands are read, by what its own rate may be off (`DESIGN.md` §5.3).
-3. The owner's word on bars 2 and 4, from which some libraries are further off than in 0.8.3 (*The state*, above).
+1. Final single-commit validation on GitHub CI (Linux + macOS arm64), wheel/sdist rehearsal (`publish: no`), and one
+   final broad comparison + mandatory Bar 5 verification. Issue #138 is settled (`a1559e03`: early exit in
+   `gk7_integrate` when unsplittable width-floor panels exceed tolerance), and `_climb` is tightened (`4803f732`:
+   `1e-12` tolerance + lazy rescaling on sparse low-loss libraries).
+2. Owner rulings confirmed for 0.9.0: per-place strand scatter (`DESIGN.md` §5.3) confirmed; Bar 1 (`issue #91`),
+   Bar 2 (`issue #160`), and Bar 4 (simulator-only unstranded/uncaptured) exceptions accepted; supervised panel mode
+   (`issue #191`) deferred post-0.9.0.
+3. File-safety guards (`issue #186`: same-run `--annotated-bam` ownership, strict external export preflight, moved-tree
+   input protection, `rigel sim` generated-index guards) and report/TPM clarity (`issue #157`, `issue #183` part 1,
+   `issue #182` option 3) landed on the release candidate; unified count/length consistency (`issue #177`, `issue #189`)
+   queued first for 0.9.1.
 
 **The results**
 
@@ -90,9 +96,9 @@ One line each, in order.
     gDNA then depends on the annotation, more than in 0.8.3: 35,678 of 4.0 million fragments with GENCODE 50 and 81,148
     with GENCODE 44 (26,291 and 34,704; real, `MANUAL.md`).
 18. Copies of a probe's sequence outside the genes: with them more gDNA passes for RNA, there and elsewhere (issue #3).
-19. Whether a library was captured, reported apart from how far it is corrected: a chance of 0.67 looks like doubt. With
-    strands the exons could show it for certain, but a full correction moves DNA from annotated to nascent RNA
-    (`DESIGN.md` §7.2).
+19. Whether a library was captured, reported apart from how far it is corrected (`issue #183`, `issue #190`): `rigel
+    report` now separates capture detection (`Detected` / `Not detected` at Bayes even odds `0.5`, with `exons_raised`)
+    from applied gDNA correction power (`chance`), while calibrating full vs damped correction remains post-0.9.0 (`DESIGN.md` §7.2).
 
 **Libraries without strands**
 
@@ -137,8 +143,8 @@ One line each, in order.
 43. The genome opened once when an index is built, by a `.fai` of its own, so that none beside it is needed or refused.
 44. Real libraries that HISAT2 or minimap2 aligned, and a genome with gaps in its exons: no test set holds one.
 45. An alignable store for the ladder's genome, so that its STAR rows run as a user's do.
-46. The messages' lattice where a posterior is narrow (issue #129).
-47. The integral over the two strands against a direct one (issue #134), and the solve by strands alone (issue #133).
+46. Keep regression gates green on narrow-posterior lattices, two-strand adaptive quadrature, and strand-only solves
+    (settled in 0.9.0).
 
 ## Chosen numbers that are left
 

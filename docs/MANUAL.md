@@ -521,9 +521,12 @@ rigel report results/sample/ -o qc.html --title "Sample 42"
 | `--title` | `Rigel QC · <sample>` | Document title |
 
 The report covers alignment fates, fragment composition, the strand model, per-category fragment-length distributions,
-the split of the fragments into annotated transcripts, nascent RNA, gDNA (EM) and intergenic gDNA, calibration's capture
-result (how far gDNA's correction is applied, the enrichment of gDNA and of RNA, and the gDNA bulk density), a
-genome-wide gDNA-density track, and a searchable gene-expression table, in one offline file.
+the split of the fragments into annotated transcripts, nascent RNA, gDNA (EM) and intergenic gDNA (including the share
+of annotated TPM and fragments held by short transcripts with `effective_length <= 10` bp), calibration's capture result
+(capture detection `Detected` / `Not detected` at Bayes even odds `0.5` with `exons_raised` — chance exons are raised —
+beside how far gDNA's correction is applied, the
+enrichment of gDNA and of RNA, and the gDNA bulk density), a genome-wide gDNA-density track, and a searchable
+gene-expression table, in one offline file.
 
 Without the `[report]` extra (see Installation) the report still builds, with every chart
 omitted.
@@ -1442,9 +1445,18 @@ at which a fragment of the library fits into the transcript. RNAs that are short
 mitochondrial tRNAs are, have next to none (`1` at the least). A few fragments there weigh as much as thousands on an
 mRNA, and every other TPM falls by what they take. In 86 public human libraries (real) the transcripts with an effective
 length of 10 or less hold 0.2 to 54 % of all TPM, 8.5 % at the median and more than a fifth in 26 of them, on 0.4 % of
-the RNA's fragments at most. In one library of archived tissue 48 fragments hold 37 %. 0.8.3 is no different. So the TPM
-of two samples can differ at every gene for this alone. Compare samples by `count`, each scaled by the median ratio of
-its genes, as DESeq2 does.
+the RNA's fragments at most. In one library of archived tissue 48 fragments hold 37 %. 0.8.3 is no different. Section 05 of `rigel report` reports
+this short-RNA share of annotated TPM directly. So the TPM of two samples can differ at every gene for this alone.
+Compare samples by `count`, each scaled by the median ratio of its genes, as DESeq2 does.
+
+**Zero-start transcripts and exons spanning an assembly gap (`>= 100 N`) keep a `1`-bp floor**
+([issue #177](https://github.com/mkiyer/rigel/issues/177), [issue #189](https://github.com/mkiyer/rigel/issues/189)).
+Both `effective_length` and `em_effective_length` currently apply a `1`-bp floor, even when a transcript has zero
+unmasked observable starts (a transcript shorter than the minimum observed fragment length receiving overhanging
+placements, or an exon containing a `>= 100 N` assembly gap bridged by a pair's unsequenced middle). In a genome where
+an exon holds a `>= 100 N` gap, counting pairs across that gap while flooring its length at `1` bp inflates that
+transcript's TPM and lowers the TPM of other transcripts (no exon of GENCODE 50 holds a `>= 100 N` gap). Unifying
+scored placements with unfloored start sets is scheduled for `0.9.1`.
 
 **Near-identical genes and transcripts cannot be told apart** ([issue #34](https://github.com/mkiyer/rigel/issues/34)).
 Nearly every read fits each of them, as with *SMN1* and *SMN2* or *C4A* and *C4B*, so only their sum is reliable. The
@@ -1505,8 +1517,9 @@ proof that a library holds any. Of the 81 million read pairs of K562 total RNA, 
 million RNA pairs count as gDNA (253,427) and 109,929 of 0.9 million gDNA pairs as RNA (115,281). Nearly all of the RNA
 counted as gDNA is unspliced, and two thirds of it lie in introns or between the genes, so the genes hardly change:
 against this version's own reading of the RNA alone, near-identical ones as one, they are off by 11,317 fragments (all
-real). Of eight simulated libraries of 10 million fragments without gDNA six have 115 to 6,362 counted as gDNA, and the
-two captured ones without strands 33,803 and 29,294 (101 to 5,093 in all eight).
+real). Of eight simulated libraries of 10 million fragments without gDNA six have 115 to 6,362 counted as gDNA on `a7eb0bd6`
+(6,336 on `ac504f86`; [issue #160](https://github.com/mkiyer/rigel/issues/160)), and the two captured ones without
+strands 33,803 and 29,294 (101 to 5,093 in all eight).
 
 ### Captured libraries
 
@@ -1597,7 +1610,9 @@ captured as the gDNA was?* It lies open in 6 of 27 captured libraries of archive
 tumours, one gene moves 7,461 and 9,406 fragments between annotated and nascent RNA. And a little gDNA can open it. An
 archived lymphoma answers no by itself and with 20 or 30 % of captured DNA added. With 10 % three draws of the same DNA
 give a `chance` from 0.81 to 1.00, and its genes are 55,640 to 93,391 of 1.47 million fragments off its own reading
-without added DNA, for 35,701 with 5 % and 46,891 with 20 % (0.8.3: 35,529 with 10 %). The answer stands in
+without added DNA, for 35,701 with 5 % and 46,891 with 20 % (0.8.3: 35,529 with 10 %). An archived breast biopsy
+(`SRR26217842`) leaves it open by itself and with 5 or 10 % of captured DNA added, answers yes with 20 %, and no with
+30 %. The answer stands in
 `junction_evidence`, and near 0 it is open. So do not compare captured libraries of archived tissue whose answers
 differ. *Were a few places captured strongly, or nearly all?* In one captured reference RNA with about 1 % gDNA (real)
 one sample of 1.6 million fragments gets 25,565 of gDNA and five others 12,402 to 13,325. The strands show 11,000 to
@@ -1754,7 +1769,8 @@ first. A protocol whose first read is a barcode leaves single reads of RNA, and 
 - *The background*, against which the ends of exons are read as well as an unstranded library's introns. If only one
   region between the genes has room for a fragment, its first gDNA fragment can decide about capture: in a simulated
   library of 300 genes it takes the chance from 0.79 to 0.00 and the annotated RNA from 2,129 to 3,924 of 12,124 pairs,
-  where 3,609 are true. Where few regions disagree, by chance, because some are transcribed or because an aligner places
+  where 3,609 are true; even with more intergenic pairs in the same 300-gene sparse-intergenic design, leaving out a
+  single telling pair can still move about 1.3 % of annotated fragments (~2.8× steadier than 0.8.3). Where few regions disagree, by chance, because some are transcribed or because an aligner places
   no read in some, it is uncertain, and some gDNA in the introns is counted as nascent RNA, or the reverse. In a
   simulated library of 72 genes with 9,156 fragments of gDNA, 52 of these are counted as nascent RNA where the four
   regions between the genes hold 60, 60, 200 and 200 fragments, and 957 where they hold 60, 60, 60 and 200. Where five

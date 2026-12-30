@@ -576,8 +576,8 @@ slot before a sweep solves it.
   rate's posterior over both answers, ½ and the rate that the junctions show, and has its standard deviation. No spliced
   read leaves it at ½, a few junctions that agree take it a little way, and many determine it. Every consumer reads this
   one number: calibration, the drain and the EM's scorer. The gDNA strand probability is always ½.
-- **The strands of one place's fragments are alike, and the solve reads them so** (EQUATIONS §6b–§6c). *This takes the
-  place of the ruling that the solve reads every place at the library's one rate, and is for the owner to confirm.*
+- **The strands of one place's fragments are alike, and the solve reads them so** (EQUATIONS §6b–§6c). *Confirmed for
+  0.9.0; replaces the earlier ruling that the solve reads every place at the library's one rate.*
   RNA's strand rate differs from place to place, and the library's own junctions show how much. With what is unknown of
   κ beside it, that is how far one place's split may lie from the one its composition leads to expect, and the strand
   term of a slot is read at what its fragments are then worth. The evidence of a deep slot is bounded by it. gDNA's
@@ -1613,8 +1613,11 @@ With no landscape every length is its uncontracted span, bit-identically.
   fit reads every junction on its own footprint. **Capture efficiency stays outside the EM**.
 - **The yield's two consumers**: the contracted length is a YIELD and enters only the E-step, where only ratios within
   a locus decide, and the locus prior's gDNA length. TPM uses the plain fl-marginal length, since Rigel never knows
-  which transcripts a panel probes. The yield has no floor — a component with no start position cannot emit — and its
-  uncertainty is not propagated through the EM.
+  which transcripts a panel probes. While the EM itself rejects a zero-length component, `observable_fl_eff_lengths`
+  currently applies the `1.0`-bp floor (`CONSTANTS.fragment_length.min_effective_length`) before passing lengths to
+  `transcript_capture_eff_lengths`; unifying scored placements with unfloored start sets (zero-start short transcripts
+  and `>= 100 N` exon gaps) is scheduled for `0.9.1` (issue #177, issue #189). The yield's uncertainty is not
+  propagated through the EM.
 
 ### 9.3 The locus prior
 
@@ -1835,10 +1838,31 @@ spans), `loci.feather`, `fragment_lengths.feather`, `calibration_track.feather`,
   names every file that the command was given, and the manifest of its index the files that the index was built from.
   `quant`, `export` and `report` refuse an output that would replace one of these, or would lie in a folder that is one
   of them, and `rrna` does so with what it is given. So an option that names another input protects it as soon as the
-  record holds it, and a genome's `.fai` and `.gzi` with it. The files may have moved since, so a report also replaces
-  only a report, known by its first lines and the tag of its data, or an empty file (`report/build.py`). Paths are
-  compared by what lies there as well as by name, because on some disks two names that differ in capital letters alone
-  are one file.
+  record holds it, and a genome's `.fai` and `.gzi` with it. When a run tree moves or is renamed, `export` and `report`
+  rebase recorded input paths (and index manifest sources) relative to the current `output_dir`, protecting relocated
+  inputs including 0-byte files. `rigel export -o OTHER_DIR` preflights all target tables before creating the directory
+  or writing any file, refusing symlinks, non-regular entries, and any existing non-empty TSV or Parquet file outside
+  the run's own directory (in-place reruns and empty placeholders remain allowed). `rigel sim` refuses a scenario file
+  colliding with planned output artifacts (including through hard links or symlinks) or lying at or inside
+  `<output_dir>/index` before creating anything. A report also replaces only a report, known by its first lines and the
+  tag of its data, or an empty file (`report/build.py`). Paths are compared by what lies there as well as by name,
+  because on some disks two names that differ in capital letters alone are one file.
+- **Same-run `--annotated-bam` ownership** (`annotation_writer.cpp`, `outputs.py`, `annotate.py`, `cli.py`,
+  `_locking.py`, issue #186). `BamAnnotationWriter` stamps a standard SAM `@PG` entry (`ID:rigel`, `PN:rigel`,
+  `VN:<version>`, `DS:rigel-annotation:<32hex>`) with a fresh 128-bit random token on every annotation pass, and
+  `summary.json` records additive schema-13 `annotated_bam_record` (`{path, token, size, sha256}`). Replacing an
+  existing non-empty `--annotated-bam` requires verified same-run, same-destination ownership (direct or rebased path
+  match, exact byte size, terminal Rigel `@PG` matching `token` with no downstream `PP` chain, and SHA-256 match),
+  checked before creating `output_dir`, re-verified under the exclusive run lock prior to retiring the old summary, and
+  rechecked immediately before publication. Another run's external BAM, a downstream-edited BAM retaining Rigel's `@PG`,
+  an in-place modified BAM, or a legacy pre-0.9.0 BAM are all refused cleanly without creating run products. Ownership
+  survives SIGKILL at any point: the verified record (with normalized post-move path) is persisted in
+  `.rigel-pending-modes.json` during summary retirement, carried forward in pre-pass-2 `summary.json`
+  (`annotated_bam_published: false`), and paired with pre-exposure `annotated_bam_pending` right before publication.
+  Two independent run directories choosing the same external `--annotated-bam` are guarded without polluting external
+  directories with `.rigel.lock`: existing 0-byte placeholders take a nonblocking exclusive `flock`
+  (`_locking.empty_file_lock`) before index load, and absent targets publish via kernel-atomic `os.link`
+  (`FileExistsError` → refusal, with `st_nlink == 3` crash recovery in `_Writer`).
 - **Output integrity** (`outputs.py`, `cli.py`, `report/build.py`). For a new output path, `quant_command` waits until
   the index has loaded to create and lock it. A directory that has appeared in the meantime is used if it is empty and
   refused if not. For an existing directory, it runs read-only `preflight_run` (leaving refused legacy `0.8.2` or

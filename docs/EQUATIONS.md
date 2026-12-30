@@ -1730,7 +1730,7 @@ captured libraries from 939,911 to 968,662 fragments with strands and from 1,508
 *What it costs.* The solve before the first fit has no law. Under much RNA it assigns some fragments to gDNA that the
 strands cannot rule out, and those counts train `P_x` to expect more gDNA on exons than they hold. Each refit returns
 part of them to RNA. So in a stranded library with little gDNA or none some thousand fragments too many are assigned to
-gDNA (1,379 to 6,362 of 10 million in the ladder's four stranded libraries without gDNA). The genes hardly change: with
+gDNA (1,379 to 6,362 of 10 million on `a7eb0bd6`, 6,336 on `ac504f86`, in the ladder's four stranded libraries without gDNA; issue #160). The genes hardly change: with
 near-identical ones as one they are at most 859 fragments further off there than in 0.8.3.
 
 The law counts as far as the strands keep their information. An uncaptured simulated library of 40 exons holds 4,000

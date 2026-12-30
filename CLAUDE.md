@@ -56,7 +56,7 @@ number moves except which fragments the sampled repair moves.
   Gaussian strand term, removing the 50-gene panel's 298,453-fragment annotated-to-nascent shift;
 - **the short-anchor microhomology rule** (`2528b459`, 2026-12-12; issue #117; `docs/DESIGN.md` §3.1–§3.2,
   `docs/EQUATIONS.md` §16.5): reads microhomology-only splices as unspliced and prices intron runs at the library's `NM`
-  mismatch rate. **Index format is 14** (rebuild every index in a fresh versioned directory). Its twin rule keeps the
+  mismatch rate (index format 14). Its twin rule keeps the
   other strand's transcript (`f1ac2853`, 2026-12-15). Retrocopies and template switching moved to issue #140;
 - **output integrity, NFS locking, early preflight, read-only readers, BAM digest, and EM diagnostics** (`summary.json`
   schema `12`; `docs/DESIGN.md` §9.6, §10): persistent regular-file `.rigel.lock` cross-host NFS locking acquired with
@@ -70,11 +70,12 @@ number moves except which fragments the sampled repair moves.
 - the crash fix of issue #111 and cleanup of issues #116, #80, #81.
 
 Bar 1's stranded capture-ON 5 % row ships stated at **`9.70 %`** (`(84,231 − 35,709) / 500,004`, issue #91). Bar 5 holds
-on **24 / 24** genome-wide core rows against `v0.7.1` on both genes and transcripts. See `docs/ROADMAP.md`
-and `docs/MANUAL.md` for the original comparisons.
+on **24 / 24** genome-wide core rows against `v0.7.1` on both genes and transcripts. The original comparisons are in
+the documents of the tag `v0.8.3`.
 
-**0.9.0 is in development** (0.8.4 was never released; its fixes are here). The measured comparison with 0.8.3 and what
-got worse are in `docs/ROADMAP.md`, 0.9.0 development. These changes move numbers:
+**0.9.0 is in release-candidate review** (0.8.4 was never released; its fixes are here). **Its index format is 15**
+(rebuild every index in a fresh versioned directory) and **`summary.json` schema is 13**. The measured comparison with
+0.8.3 and what got worse are in `docs/MANUAL.md`, *Accuracy against 0.8.3*. These changes move numbers:
 - **the EM converges** at most loci 0.8.3 stopped at its budget (`docs/DESIGN.md` §9.6): better isoforms on the
   benchmark's uncaptured libraries aligned with STAR, worse on 50-gene panels and on the test chromosome. The counts are
   the EM's own fixed point, no longer read once more from its shares;
@@ -85,15 +86,16 @@ got worse are in `docs/ROADMAP.md`, 0.9.0 development. These changes move number
   edge at the other end: an exon and its edge are one as far as a fragment reaches, and beyond that the agreement is
   estimated. The strands distinguish RNA of a strand without a gene from capture. Two kinds of evidence show whether the
   library was captured at all, and they are added up to a chance, with no cutoff (the owner, 2026-12-26, who refused the
-  third of the RNA that decided before): the exons between two introns, all together, by the fragments that cross both
-  of their ends, and the library's own RNA, compared only where exactly the same transcripts lie, at neighbouring
-  junctions that the same annotated transcripts use. No gene decides for a library: one gene by itself counts at a few
-  to one. As far as strands are kept they tell gDNA, which lies on both, from RNA that the annotation lacks, which lies
-  on one. Without them a reading is partly made from RNA, and RNA that follows it counts for less. The reader replaces
-  0.8.3's two regimes and library test;
-- **the share of the intergenic regions that RNA reached is estimated** (`docs/EQUATIONS.md` §7.1), where 0.8.3 assumed
-  one region in a hundred. A library with little gDNA and much unannotated transcription no longer takes that
-  transcription for gDNA;
+  third of the RNA that decided before): the exons beside an intron, by the fragments that cross their ends, as far as
+  the intron is empty and long enough to show it, with a gene as one piece of evidence however many exons it has, and
+  the library's own RNA, compared only where exactly the same transcripts lie, at neighbouring junctions that the same
+  annotated transcripts use. No gene decides for a library: one gene by itself counts at a few to one. As far as strands
+  are kept they tell gDNA, which lies on both, from RNA that the annotation lacks, which lies on one. Without them a
+  reading is partly made from RNA, and RNA that follows it counts for less. The reader replaces 0.8.3's two regimes and
+  library test;
+- **the gDNA background is the mean over the likely laws of what lies between the genes** (`docs/EQUATIONS.md` §7.1),
+  each with its own share of regions that RNA reached, where 0.8.3 assumed one region in a hundred. A library with
+  little gDNA and much unannotated transcription no longer takes that transcription for gDNA;
 - **a composition message is read under a law of how often a neighbour differs**, not a width fitted to the pair
   (`docs/EQUATIONS.md` §3.5h);
 - **an RNA level crosses as a lower bound alone**, as a gDNA level does, since capture only raises one (`docs/DESIGN.md`
@@ -101,17 +103,28 @@ got worse are in `docs/ROADMAP.md`, 0.9.0 development. These changes move number
 - **an intron's gDNA is read from its total count** by the intergenic law (`docs/EQUATIONS.md` §7.1);
 - **the exons have a gDNA density law of their own** (`docs/DESIGN.md` §7.1);
 - **the strands are read for what they are worth in every library**, by one law without a switch (`docs/EQUATIONS.md`
-  §6, §7.5): the junctions measure how alike the strands of one place's fragments are. What the strands do not show of a
-  capture the ends of the exons between two introns do (§7.4). That one chance weighs the exons' law, what an object
-  beside the genes counts for above the background, and the no-RNA hypothesis where no splice could refute it. All were
-  settled on public reads of eight organisms (2026-12-26);
+  §6, §7.5; confirmed for 0.9.0 in `docs/DESIGN.md` §5.3): the junctions measure how alike the strands of one place's
+  fragments are, and how many of them agree, not how deep they are, shows whether the library keeps its strands (§5.4).
+  What the strands do not show of a capture the ends of the exons beside an intron do (§7.4). That one chance weighs
+  the exons' law, what an object beside the genes counts for above the background, and the no-RNA hypothesis where no
+  splice could refute it. All were settled on public reads of eight organisms (2026-12-26);
 - **missing splices are evidence against RNA on exons**, never on introns (`docs/EQUATIONS.md` §9h);
 - **the split's integral follows the fitted gDNA law at its own knots** (`docs/EQUATIONS.md` §9g), so no peak falls
-  between two nodes;
-- **two mates that contradict each other are no molecule**: a mate that lies in its partner's skipped junction is
-  refused (`docs/DESIGN.md` §3);
+  between two nodes, and `gk7_integrate` exits early when unsplittable width-floor panels already exceed tolerance
+  (`a1559e03`, settling issue #138); the capture place-law optimizer `_climb` uses tolerance `1e-12` with lazy
+  rescaling on sparse low-loss libraries (`4803f732`);
+- **the bases decide what counts as spliced** (`docs/DESIGN.md` §3): one base that is the intron's and not the next
+  exon's rules a splice out, whatever mismatches the read has, and two mates of which one holds such a base in the
+  other's junction are no molecule. A gap of under four bases between two exons is no intron;
 - **ribosomal RNA genes are part of the reference.** `rigel rrna` adds them for any animal, plant or fungus, and `rigel
-  index` refuses an annotation without them (the owner, 2026-12-25).
+  index` refuses an annotation without them (the owner, 2026-12-25);
+- **file-safety and report clarity** (zero count changes): same-run `--annotated-bam` ownership (`@PG` token +
+  `annotated_bam_record` `{path, token, size, sha256}`), strict preflight refusal on external `rigel export`,
+  moved-tree rebased input protection, and `rigel sim` generated-index guards (issue #186); `rigel report` shows
+  capture detection (`Detected` / `Not detected` at Bayes even odds `0.5`) + `exons_raised` (chance exons are raised)
+  beside applied `chance` (issue #183), surfaces the
+  short-RNA share of annotated TPM on `effective_length <= 10` bp (issue #182), and documents `em_effective_length` as
+  an internal EM diagnostic (issue #157).
 
 A library is warned about where it is likelier captured than not, by that one chance, for the part of its information that
 its strands do not show (`docs/EQUATIONS.md` §7.4). The warning changes no number, and an unstranded captured library
@@ -125,9 +138,10 @@ order of work are in `docs/ROADMAP.md`, at its top and under Next.
 
 ### 0.8.0 history & working pointers
 
-The full 0.8.0 development and validation history lives in `docs/ROADMAP.md` (and release notes in `CHANGELOG.md`).
+The full 0.8.0 development and validation history is in git (`docs/ROADMAP.md` at the tag `v0.8.3`), and the release
+notes are in `CHANGELOG.md`.
 - **Every error is read per object** (the owner, 2026-11-21): Σ|estimate − truth| over objects, never a library net
-  (`docs/SUCCESS.md`). Bar 5 holds on every in-scope row (0.9.0 against 0.7.1 on 24 rows, 2026-12-27); bar 1 holds on
+  (`docs/SUCCESS.md`). Bar 5 holds on every in-scope row (0.9.0 against 0.7.1 on 24 of 24 rows); bar 1 holds on
   every row except stranded capture ON at 5 % gDNA (`8.64 %` in 0.9.0, `9.70 %` in 0.8.3; issue #91), which ships
   stated.
 - **No session has a pass bar:** each improves the current state, and what is left ships stated in `docs/MANUAL.md`.
@@ -229,13 +243,12 @@ ruff check src/ tests/ scripts/ && ruff format src/ tests/   # never format scri
 python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
-On Armis2, GCC and Clang each passed the full checkout suite with `-W error` and no skips: 7,440 tests per compiler on
-2026-12-28 (Clang 23 from a conda-forge environment on scratch). Native Apple Silicon validation is still to run. At the
-0.8.3 release Ubuntu CI observed 5,332 passed, 0 failed, 0 skipped (2026-12-15). **On Apple Silicon the last recorded
-release run was 5,186 passed, 0 failed, 74 skipped, 5,260 collected** (full suite, 2026-12-15). Of those skips 72 were
-the E-step's lane kernel, which now runs on arm64 too. A Mac skips the ten checks that read Linux's processes and CPU
-affinity and, where CMake and Ninja are not on the PATH, two of `tests/test_build_packaging.py`. Recheck the current
-suite on Apple Silicon before release. The package omits `.git`, `.github` and `CLAUDE.md`. Ten checks that read them
+On Linux x86-64, GCC passed the full checkout suite with `-W error` and no skips: 7,692 tests at `4803f732`, rising
+to 7,736 collected with the issue #186 file-safety and report/TPM tests. On
+Apple Silicon arm64 at `4803f732`, the suite passed with **7,610 passed, 0 failed, 10 skipped, 7,620 collected** (issue
+#138 settled by `a1559e03`). A Mac collects 72 fewer, since the EM's lane kernel has one width on arm64 and two on x86.
+It skips the ten checks that read Linux's processes and CPU affinity and, where CMake and Ninja are not on the PATH,
+two of `tests/test_build_packaging.py`. The package omits `.git`, `.github` and `CLAUDE.md`. Ten checks that read them
 skip in a source distribution. Treat unexpected skips, failures and new warnings as regressions.
 - Re-derive the count; never edit it by hand. Only adding or removing a test moves it.
 - A golden update (`--update-golden`) is where a regression gets laundered into "intended". Read the diff and check the
