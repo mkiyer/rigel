@@ -51,13 +51,17 @@ One line each, in order.
 
 **Before the release**
 
-1. The suite on Apple Silicon, where the merged version has not run, and with it the steep profiles of issue #138.
+1. GitHub's test run of the final commit on Linux and a Mac (`a7eb0bd6` passed on 2026-12-29), and the steep profiles of
+   issue #138. With it the broad comparison once more, for the tables below and in `MANUAL.md` are of `a7eb0bd6`. The
+   junctions' integral has changed since, which moved no gene sum by more than 109 fragments in the libraries that were
+   run again, near-identical genes as one.
 2. The owner's word on how each place's strands are read, by what its own rate may be off (`DESIGN.md` §5.3).
 3. The owner's word on bars 2 and 4, from which some libraries are further off than in 0.8.3 (*The state*, above).
 
 **The results**
 
-4. Groups of near-identical genes in the tables, each with its sum (the owner, 2026-12-29; issue #34, issue #87).
+4. Groups of near-identical genes in the tables, each with its sum (the owner, 2026-12-29; issue #34, issue #87). And
+   why a counter that ignores gDNA is nearer to qPCR in uncaptured libraries (`MANUAL.md`, *Every library*).
 
 **What gDNA and capture are measured against**
 
@@ -72,13 +76,23 @@ One line each, in order.
 10. The fit of the captured places: two answers far apart, and a search that can miss the better (`EQUATIONS.md` §11b).
 11. The ends of captured exons: calibration's error at 5 % gDNA (issue #91), and RNA there that is counted as gDNA.
 12. Panels of few genes, and panels whose probes reach no end of an exon: capture missed or read in part (issue #118).
+    What lies inside an exon on both strands evenly shows such a panel too. With the right chance for the library
+    nothing else is needed: four such simulated libraries, off by 53,653 to 57,574 of 200,000 fragments, are then off by
+    2,309 to 2,610. And why a recognised panel leaves two to three times as much of its gDNA among the RNA as an exome
+    does at the same genes (real).
 13. An exon under much RNA, read by each neighbour's likelihood at every level and not by one number (issue #83).
 14. An amplified segment, which needs a background of its own not to be read as captured (issue #132).
 15. Probes that need a long overlap: short exons are read too low, and their gDNA passes for RNA (issue #27).
 16. The cap on what a junction adds, which is fitted apart from the exons beside it (issue #119).
-17. Captured RNA with 1 % gDNA or less: no exon shows the capture, and the readings rest on RNA (issue #1, issue #89).
+17. Whether RNA was captured as gDNA was, in archived tissue with some 10 % gDNA, where nearly all places are read as
+    captured alike and little is left that RNA could follow (`MANUAL.md`, *Three questions*). Captured RNA with 1 % gDNA
+    or less: no exon shows the capture, and the readings rest on RNA (issue #1, issue #89). How much of it is counted as
+    gDNA then depends on the annotation, more than in 0.8.3: 35,678 of 4.0 million fragments with GENCODE 50 and 81,148
+    with GENCODE 44 (26,291 and 34,704; real, `MANUAL.md`).
 18. Copies of a probe's sequence outside the genes: with them more gDNA passes for RNA, there and elsewhere (issue #3).
-19. Whether a library was captured, reported apart from how far it is corrected: a chance of 0.67 looks like doubt.
+19. Whether a library was captured, reported apart from how far it is corrected: a chance of 0.67 looks like doubt. With
+    strands the exons could show it for certain, but a full correction moves DNA from annotated to nascent RNA
+    (`DESIGN.md` §7.2).
 
 **Libraries without strands**
 
@@ -93,9 +107,12 @@ One line each, in order.
 25. RNA that is lost to gDNA where strands are kept and gDNA is scarce (`EQUATIONS.md` §9i), above all on small panels.
 26. A small library with weak strands can have two answers that confirm themselves: the solve trains the law it reads.
 27. The strand rate: its error, which all places share (`DESIGN.md` §5.3), and that short fragments err more often.
+    Counts averaged over what is not known of the rate cure the five worst small libraries with weak strands (simulated:
+    one pair moves 18 to 1,426 fragments, for 11,328 to 22,790), at the price of a calibration for each rate.
 28. One prior for no RNA and for RNA of one strand, on exons that genes of both strands reach (issue #42).
 29. Fragment lengths counted by junction, so that the fragments of one spliced molecule count once.
-30. RNA on the strand opposite a gene, all of which is counted as gDNA (issue #12).
+30. RNA on the strand opposite a gene, all of which is counted as gDNA (issue #12). And genes that the annotation has on
+    the wrong strand, which `rigel index` could tell by introns that read `CT..AC` in the genome.
 
 **Spliced fragments**
 
@@ -181,10 +198,10 @@ other. These stand in the code as ½, about which `tests/test_constants.py` does
 **What counts for one, and what is left out.**
 
 - The EM's prior counts for one fragment for each that may be gDNA (`pipeline.em_pseudocounts`; 21,000; 16,000).
-- A gene is one piece of evidence on capture. A junction is one at most on the strands, and one of average depth a half.
-  A region between genes is one on gDNA's lengths. The region that shows most is left out, and the next ones too where
-  the rest then shows it more clearly. So is the one spliced fragment that shows most of RNA's (`calibrate`,
-  `junction_fit`, `fl`).
+- A gene, with those that no gap parts from it, is one piece of evidence on capture. A junction is one at most on the
+  strands, and one of average depth a half. A region between genes is one on gDNA's lengths. The region that shows most
+  is left out, and the next ones too where the rest then shows it more clearly. So is the one spliced fragment that
+  shows most of RNA's (`calibrate`, `junction_fit`, `fl`).
 - One case for and one against stand beside the shares that the capture reader fits (`capture_efficiency._agreement`,
   `other_strand`), and one object of which nothing is known beside each law of gDNA's density (`landscape`).
 - The gene with the most RNA counts as the next one does where the level of capture is read (`_saturated_level`).

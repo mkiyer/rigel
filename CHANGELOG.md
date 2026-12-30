@@ -45,9 +45,9 @@ each gene by itself, and with near-identical genes as one.
 - **`summary.json` has schema 13.** New are `calibration.capture_response`, `unstranded_capture_warning`, `unannotated`,
   `iteration_limit_loci`, `read_pairs.excluded_duplicates`, `strand_model.strand_scatter`, `length_tables.explained`,
   the count `oversized` in `fragment_stats.hits_rejected` and `read_pairs.unpaired_by_reason`, and the option
-  `rna_only_manifest`. `calibration.gdna_capture_weight` is now the chance that the library was captured. In one that
-  was not it is close to 0 and seldom exactly 0. Gone are `strand_model.junction_classes`, `length_tables.bound`,
-  `length_tables.rna_captured_fraction` and the option `intron_overhang_tolerance`.
+  `rna_only_manifest`. `calibration.gdna_capture_weight` is now how far gDNA's correction for capture is applied. In a
+  library that was not captured it is close to 0 and seldom exactly 0. Gone are `strand_model.junction_classes`,
+  `length_tables.bound`, `length_tables.rna_captured_fraction` and the option `intron_overhang_tolerance`.
 - **Outputs of 0.8.3 stay with 0.8.3.** A run into a directory that it wrote is refused until its `config.yaml` is moved
   aside, and `rigel report` reads only the runs of its own version. Do not compare samples that different versions
   counted: estimates move, those of near-identical isoforms most.
@@ -58,8 +58,8 @@ each gene by itself, and with near-identical genes as one.
   the genes of the 45S repeat, whose RNA is most of a cell's. It was counted as gDNA and as nascent RNA of other genes,
   the largest error in a library of total RNA. The command finds the copies in the genome of an animal, a plant or a
   fungus and writes the annotation with the genes that it lacks. Where one exon runs from 18S to 28S, as the precursor's
-  does, neither has a count of its own, and Rigel warns. It does not notice one gene that has the three RNAs as its
-  exons. The command replaces `scripts/build_rrna_gtf.py`.
+  does, neither has a count of its own, and Rigel warns. It does not notice where 5.8S alone has none, nor one gene that
+  has the three RNAs as its exons. The command replaces `scripts/build_rrna_gtf.py`.
 - **A run names the regions that look like a missing gene** (#12): those without an annotated gene that hold the most
   fragments beyond the gDNA background, in the log, in `summary.json` (`unannotated`) and in `calibration_track.feather`
   (`unannotated_excess`). It warns where together they hold more than any annotated gene, but not in a library without
@@ -80,15 +80,15 @@ each gene by itself, and with near-identical genes as one.
   lies there and within a fragment's reach. Much RNA masks an exon's gDNA, so whether the exon is captured is inferred
   together with its ends and, across every splice that RNA is seen to cross, with the end at the other side. The level
   of capture and how it varies are estimated from the library. This takes the place of the two regimes of 0.8.3.
-- **Whether a library was captured is a chance and no decision** (#1, #46, #121), and every enrichment is raised to it.
-  Its exons show capture where more fragments cross both ends of an exon than the gDNA background, the introns of its
-  gene and its own splices explain, while the introns are as empty as elsewhere and long enough to show it. A gene is
-  one piece of evidence, however many exons it has, and what all genes show is added up. So an exome of archived tissue
-  with a fragment or two on each exon is recognised, and where strands are kept a few genes can be enough. And the gDNA
-  found no longer hangs on a few reads: in 27 captured libraries of archived tissue (real) leaving out a random tenth of
-  the read pairs moves it by 23,341 fragments at most, where it was up to 337,928. The library's own RNA shows capture
-  where it follows the readings from one splice junction to the next. How far the lengths of the transcripts are
-  corrected follows from the same comparison. `capture_response` in `summary.json` holds each part.
+- **How far capture is corrected for goes by degrees and is no decision** (#1, #46, #121). The exons of a library show
+  capture where more fragments cross both ends of an exon than the gDNA background, the introns of its gene and its own
+  splices explain, while the introns are as empty as elsewhere and long enough to show it. A gene is one piece of
+  evidence, however many exons it has, and what all genes show is added up. So an exome of archived tissue with a
+  fragment or two on each exon is recognised, and where strands are kept a few genes can be enough. And the gDNA found
+  no longer hangs on a few reads: in 27 captured libraries of archived tissue (real) leaving out a random tenth of the
+  read pairs moves it by 23,341 fragments at most, where it was up to 337,928. The library's own RNA shows capture where
+  it follows the readings from one splice junction to the next. How far the lengths of the transcripts are corrected
+  follows from the same comparison. `capture_response` in `summary.json` holds each part.
 - **The many copies of the mitochondrial genome, or of a virus, are no longer taken for capture.** Each reference
   sequence is read against the space between its own genes. RNA on the strand opposite a gene is seldom taken for
   capture any more either. It is counted as gDNA, as before. And one amplified gene no longer masks the capture of a
@@ -156,24 +156,33 @@ each gene by itself, and with near-identical genes as one.
 
 More numbers are in `docs/MANUAL.md`.
 
+- Captured archived tissue with much gDNA (real): more RNA is counted as gDNA, 53,641 of 283,763 unspliced RNA pairs of
+  a breast biopsy with 60 % gDNA, where it was 15,945. Both errors together are 85,751 pairs, where they were 260,336.
+  And with 10 % gDNA added the genes of a lymphoma are off by 55,640 to 93,391 of 1.47 million fragments, where it was
+  35,529. In the other eight of nine mixtures of archived tissue they are nearer to the truth than before.
 - Uncaptured RNA (real): more of its short unspliced fragments are counted as gDNA. The genes hardly change: in seven
   mixtures of K562's RNA with its gDNA they are a little further off or a little nearer, by which version reads the RNA
   alone.
 - What one read pair can move between the genes of K562's RNA (real, *Near-identical genes* above).
 - Libraries with strands and no gDNA (simulated, 10 million fragments): 1,379 to 6,362 fragments of RNA are counted as
   gDNA, where it was 181 to 3,689. In captured libraries with strands more nascent RNA is counted as gDNA. At 5 and 50 %
-  gDNA and with probes on every exon the gDNA is up to 32,798 fragments too large, where it was up to 23,901. Over some
-  460 small libraries of 0.1 to 5 % gDNA, most with a panel of 50 genes or fewer, it is off by 4.19 million fragments,
-  where it was 1.56 million.
+  gDNA and with probes on every exon the gDNA is up to 32,798 fragments too large, where it was up to 23,901. Over the
+  452 small libraries of 0.1 to 5 % gDNA in which it was recorded for both versions, most with a panel of 50 genes or
+  fewer, it is off by 4.14 million fragments, where it was 1.54 million.
 - Genes of uncaptured libraries with strands, by a little (simulated, the table above), and isoforms of those without
   strands on the simulator's own alignments.
 - Captured libraries (simulated): some panels of few genes, because their capture is missed or read in part; panels
   whose probes reach no end of an exon, because it is missed; isoforms where each gene has one probe or the probes lie
-  across the splice junctions; and genes where strands are kept and 98 or 99 % is gDNA.
+  across the splice junctions; and genes where strands are kept and 98 or 99 % is gDNA. Panels of 20 genes cut from real
+  tissue are further off too, with 50 and 150 genes they are nearer to the truth.
 - The project's test chromosome (simulated): isoforms, and genes where it was captured, but for shallow libraries with
   strands. And isoforms that differ by little more than their ends (simulated).
 - Some libraries of captured DNA with a handful of RNA fragments (simulated): 0.8.3 trusted the strands that a few
   spliced reads seemed to show, which happened to help. Over all such libraries less DNA is counted as RNA than before.
+  Of captured gDNA alone on a small genome part is counted as nascent RNA, where 0.8.3 counted none.
+- Captured RNA with next to no gDNA, with strands (real): what is counted as gDNA depends more on the annotation, 35,678
+  of 4.0 million fragments with GENCODE 50 and 81,148 with GENCODE 44, where it was 26,291 and 34,704, and on single
+  read pairs. In three libraries of archived tissue the genes depend less on it than before.
 - Genes on an amplified segment of a captured library with strands that is 95 % gDNA or more (real).
 - Captured libraries without strands and with 5 or 10 % gDNA (real, unsupported): Rigel finds more of the gDNA, but
   counts more RNA as gDNA too, and in all more fragments wrongly.
@@ -212,9 +221,13 @@ More numbers are in `docs/MANUAL.md`.
 
 *Files*
 
-- **A report replaces only a report or an empty file, and `rigel quant` and `rigel export` no file that the run's record
-  names.** A report could be written over the genome or the annotation that its index was built from. Names in a run's
-  directory are compared without regard to capital letters, which some disks do not distinguish.
+- **A report replaces only a report or an empty file, and `rigel quant`, `rigel export` and `rigel report` no input that
+  the run's record names, nor the `.fai` or `.gzi` of such a genome.** A report could be written over the genome or the
+  annotation that its index was built from. Names in a run's directory are compared without regard to capital letters,
+  which some disks do not distinguish.
+- **`rigel quant` does not start where a file has the name of one of its products and the lock file is missing that
+  every run leaves.** It removed somebody's own `report.html` or `quant.tsv` without a word, as it still does in the
+  folder of a run. `rigel report` and `rigel export` no longer make that file.
 - **`rigel index` refuses a genome whose `.fai` or `.gzi` does not fit it**, as after a change of the file. Sequence was
   then looked up at wrong places without a warning.
 - **`ZH` in the annotated BAM marks one placement of a read pair**, the likeliest, on one record of each mate. It stood

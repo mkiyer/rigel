@@ -519,8 +519,15 @@ T·r + (1 − T)·m` and its variance by the law of total variance, over the two
 
     κ = ½ + P·(κ̂ − ½),        e² = P·[Var(κ̂) + (1 − P)·(κ̂ − ½)²]
 
-These are sums over the junctions and one integral, by Gauss's nodes over the part of the range that holds `L`. Against
-dense sums κ and its error were right to 0.00001 and `i` to 0.0001 in 300 simulated tables of 1 to 600 junctions.
+These are sums over the junctions and one integral. `L` can have two peaks, one where the reads of a junction are nearly
+independent and one where they are nearly alike: shallow junctions that lie on both sides beside deep ones that lie on
+one show both. Either can be narrower than a thousandth of the range, and next to nothing lies between them. So neither
+is looked for. However sharp `L` is, `log L` is smooth in `log w`. So a polynomial through 64 of Chebyshev's nodes holds
+it, and `L` is summed at 16,384 places of that (`numeric.integrate_smooth`).
+Against brute force κ and `i` are right to 0.000003 in 3,587 simulated tables that were made to be hard, of up to
+900,000 junctions, 800 of them with two peaks that hold about as much as each other, and to 0.00000001 in 292 real ones.
+In 200 more, of up to 2.8 million junctions, whose peaks hold the same to a single junction, κ is off by 0.0006 and `i`
+by 0.002 at most, where one read more moves κ by 0.005.
 Nothing is chosen, climbed or switched. Where every junction holds one read they are §5.2b, but for `N + 2` in the place
 of `N + 3` in the variance of `m`.
 
@@ -528,7 +535,7 @@ of `N + 3` in the variance of `m`.
 most, wherever it falls. Of 120 such tables, 8 to 100 junctions of 20 to 5,000 reads at rates of 0.9 to 1, none moves by
 more than 0.03. In 541 simulated tables of 5,000 reads and more, up to 40 junctions of any depth, rate and scatter, some
 reversed, beside shallow ones on either side by chance, one read more or less moves κ by 0.02 at most and `i` by 0.06 in
-99 of 100 tables, and by 0.06 and 0.36 in the worst. There next to no deep junction holds a read of its other side, and
+99 of 100 tables, and by 0.06 and 0.44 in the worst. There next to no deep junction holds a read of its other side, and
 the first one shows that the reads of a junction are not one observation. *Refused*: a mean over three explanations of
 the junctions, each climbed at 40 worths. In these tables one read moves κ by up to 0.37 so, and `i` by up to 0.92.
 
@@ -539,6 +546,25 @@ libraries that hold DNA, two of yeast and one of SEQC2's captured RNA, and in a 
 genes in turn, highly expressed ones among them. The other genes moved by 195 to 10,587 fragments, about half at most of
 the 5,977 to 44,798 that counting alone moves in another draw of the same library
 (`test_a_gene_on_the_wrong_strand_leaves_the_counts_of_the_others`).
+
+*A gene counts by its junctions*, and nothing bounds it. Where all others agree and it lies the other way round, `i` is
+0.99, 0.96, 0.69, 0.30 and 0.08 if it holds 1, 2.7, 10, 20 and 30 % of `Σ_j v_j`. At one half nothing is left, and
+beyond it the library's side is turned (`test_a_gene_counts_by_its_junctions`). One of 100 junctions of 100 reads beside
+200 genes of a single junction with three holds 83 %, and genes without a splice lose all of their RNA to gDNA there
+(simulated). No real library came near that. In 185 readings of 139 real libraries and mixtures that keep their strands,
+of 9,494 spliced reads and more, the heaviest gene holds 0.24 % in the middle one and 2.7 % at most. Turned, it takes
+0.003 of `i` in the middle and 0.07 at most, and 0.06 and 0.64 in 131 of them that are thinned to 1,000 spliced reads.
+In the reads of one chromosome or arm it holds up to 8.8 % and takes up to 0.33 (14 readings). But none of them is
+turned. The genes whose spliced reads lie on the wrong side hold 0.06 % together at most, and of 54,356 human genes with
+introns 74 have more of them whose ends fit the other strand, and none more than nine.
+
+*Refused*: junctions that count for less beside others of their gene, as far as other genes have any. That bounds a gene
+at about one, leaves `i = 0.96` in the example above, and costs next to nothing where no gene is turned. But no model
+gives its five steps, it joins the genes that share a junction over the whole annotation in every run, and no real
+library shows the fault that it cures. Among few genes it changes nothing: of five with eight junctions each one that is
+turned leaves 0.27 either way. *Refused*: a gene for one at most, `v/(1 + V)` beside `V` of its own others. That is one
+line. But a gene by itself of 100 junctions of ten reads then keeps 0.68 instead of 1.00 as soon as one read of another
+lies on the other side.
 
 *Few junctions.* However deep, three that agree give `κ = 0.83` and what a fragment's strand keeps (§7.5) `i = 0.04`,
 five 0.92 and 0.23, ten 0.99 and 0.79, twenty `i = 0.99`. Were it asked of their reads, three with 100 each would give
@@ -644,8 +670,8 @@ what the locks' counts show (§7.3), and the ends of the exons that may be raise
 *What the forms are worth.* 12 simulated libraries with next to no gDNA, 4 million fragments each, whose transcripts
 keep their strands at rates that differ by a standard deviation of 0.7 in the logit; and 8 mixtures of real captured RNA
 with 30 to 100 % of real captured DNA, their genes read against the same RNA alone without a capture correction. Two
-mixtures of 15 and 20 % are left out. There the chance that the library was captured, by its RNA, differs from form to
-form, 0.05 to 0.99, and the genes with it:
+mixtures of 15 and 20 % are left out. There the chance of capture, by the library's RNA, differs from form to form, 0.05
+to 0.99, and the genes with it:
 
 | the strand term | false gDNA | gene error | real: misplaced gDNA | real: genes |
 |---|---:|---:|---:|---:|
@@ -713,8 +739,8 @@ itself a law that is as good as impossible decides: three regions with 5 fragmen
 143, and 7.1 on the square root. On the logarithm a law decides by which there is next to no gDNA, wherever some regions
 hold nothing: regions with 100, 100, 0 and 0 fragments read 5.8, and 27 on the square root.
 
-To find the peaks `φ` is walked an octave at a time, from 1 to the rate's own uncertainty `1/Σn`. At each octave `(ρ, η)`
-is climbed from where the climbs of the last octave ended, and from every octave of `ρ` that is likelier than its
+To find the peaks `φ` is walked an octave at a time, from 1 to the rate's own uncertainty `1/Σn`. At each octave `(ρ,
+η)` is climbed from where the climbs of the last octave ended, and from every octave of `ρ` that is likelier than its
 neighbours at even odds of RNA. Every peak that is reached is a law, `p_l` its height times the step of `log φ`. As long
 as one outweighs all the others the steps beside it are halved, for a pool of many regions knows its spread to much less
 than an octave: read in whole octaves, the rate of 8 in 32 public libraries is off by more than three times what drawing
@@ -1004,8 +1030,10 @@ the plus strand and `κ` be the library's rate:
 At `κ = ½` `r` is 1 and nothing changes. Each end is read by itself, so RNA of opposite strands at the two is no gDNA.
 Where RNA raises both ends `B` has the factor `r`, which makes `R(λ)` into `R′(λ)`.
 
-*A gene is one piece of evidence*, however many exons it has, and so are genes that overlap: RNA that the annotation
-lacks may raise all of them at once. What raises a gene raises any share `a` of its exons, one as likely as another, and
+*What lies between two intergenic regions is one piece of evidence*, called a gene here: a gene with all its exons, or
+several that overlap or touch, for RNA that the annotation lacks may raise all of them at once. In GENCODE 50 the 58,805
+genes with an exon that can be read are 23,604 such pieces, and one base in the annotation that closes the gap between
+two genes makes one piece of two. What raises a gene raises any share `a` of its exons, one as likely as another, and
 what it holds is then so many times likelier than if nothing raised it, for gDNA and for RNA that the annotation lacks:
 
     G(λ) = ∫₀¹ Π_i [ 1 + a·w_i·(R_i(λ) − 1) ] da,       H(λ) = (1 − η)·∫₀¹ Π_i [ 1 + a·w_i·(R′_i(λ) − 1) ] da + η·G(λ)
@@ -1031,9 +1059,10 @@ Beta(1, 1/τ − 1)` one of the laws that have it. Then
     c = K/(K + U),      K = (1/L)·Σ_λ ∫∫ L(t, p, λ)·π(t) dp dt,      U = ∫ L(t, 0, ·)·π(t) dt
 
 `c` weighs the evidence on a scale from 0 to 1. It is not a frequency: `A(n)` is no law, and that every second library
-is captured is an assumption. The integrals are Gauss's over the part of the range that holds `L`. Against dense sums
-carried to their limit the log odds of `c` were right to 0.0002 in 15 random cases, from -7 to 3
-(`test_the_chance_is_as_the_definition_has_it`).
+is captured is an assumption. The integrals are Gauss's over the part of the range that holds `L`. There is one such
+part: `log(L·π)` is concave over `(t, (1 − t)·p)`, and so is the log of its integral over the second (Prékopa's
+theorem). Against dense sums carried to their limit the log odds of `c` were right to 0.0002 in 15 random cases, from -7
+to 3 (`test_the_chance_is_as_the_definition_has_it`).
 
 *The two numbers.* In 109 libraries that nobody captured and that keep their strands RNA raises 2 genes in 10,000: none
 in most of the 52 public ones, 11 in the deepest, some 20 in the 57 simulated ones, whose annotation lacks some of the
@@ -1147,9 +1176,9 @@ The deepest library, 81 million pairs of K562's RNA, has 0.0001.
 the exons is allowed for where the strands do not show it. It enters what a locked object above the background counts
 for (§7.3) and, beside what the strands show, all that `w` of §7.5 weighs. What it contributes to the question whether
 gDNA's readings are capture is another matter, because the exons of a captured library that holds next to no gDNA may be
-raised too (§11). The library is warned about where `(1 − i)·P > ½`, `i` of §7.5 and `P` the chance that it was captured
-(§11): a warning may have a limit. Without strands RNA's evidence for capture counts for the part `c` alone, so where
-the exons show nothing `P` is next to 0, and what the capture reader reads is no ground for a warning by itself
+raised too (§11). The library is warned about where `(1 − i)·P > ½`, `i` of §7.5 and `P` the chance that the readings
+are capture (§11): a warning may have a limit. Without strands RNA's evidence for capture counts for the part `c` alone,
+so where the exons show nothing `P` is next to 0, and what the capture reader reads is no ground for a warning by itself
 (`test_a_captured_library_that_loses_its_strands_is_told`). The warning changes no number.
 
 *Refused: how often an exon and its end are captured alike.* RNA ends where its exon does and gDNA runs across, so the
@@ -2031,7 +2060,7 @@ junction. The one shows the junction before it and the last at 199 to 109.5 of i
 `log R` lies between 0.60 and 2.30. The fragments of the expressed one alone, 1.8 to 1, show no capture. With the sum of
 the two transcripts' shares for `R`, 398 to 129.5, half of them seem to have come to the last junction by capture.
 
-*The pairs of one gene belong together, and no gene decides for the library.* In a panel that covers every gene evenly
+*The pairs of one gene belong together, and what one gene can show is bounded.* In a panel that covers every gene evenly
 the only contrasts are errors, as where one captured exon holds no gDNA fragment by chance, and a single gene with a
 million fragments refutes its error with certainty. And in every library some genes hold RNA that the annotation does
 not describe. So a gene `G` is one of three kinds. With `R_G(β, ρ)`, `A_G(ρ)` the likelihood of its pairs under the
@@ -2135,12 +2164,18 @@ that part is first taken from the binomial's estimate, and laid on the likelihoo
 (`integrate_near`). Both hypotheses are summed over the same nodes, so what a node misses it misses for both. Against
 six times as many nodes the evidence of 480 simulated libraries is right to 0.13 nats wherever it is below 14. A
 hypothesis more than 14 nats below the other is cut off where the other is, so evidence beyond that is less exact, by
-0.9 nats at most, where no chance depends on it any more. The two bounds hold at every node. The two densities of the
-second form can at most double what shows for capture, so that one gene by itself is evidence for it at six to one at
-most. What shows against it they can raise beyond the bound where RNA follows a very small share of the readings, and
-there is next to nothing to apply there.
+0.9 nats at most in these and by 5 where it is 96, and no chance depends on it any more. Nothing says that the
+likelihood has one peak over `√ρ` or `β`: genes of two kinds may want two shares. In ten real libraries it has one, and
+in fourteen simulated ones up to three. Against the whole range of both, divided until nothing changed any more, their
+evidence is right to 0.015 nats where it is below 40. What can be missed is a peak far narrower than the distance
+between two nodes, and that takes pairs of thousands of fragments without any unevenness. Of 200 made genes with one
+pair of 10,000 fragments each, split by counting alone, four tenths follow the readings in full and the others by three
+tenths. There the share is read as 0.56, though 0.30 explains the pairs far better. The two bounds hold at every node.
+The two densities of the second form can at most double what shows for capture, so that one gene by itself is evidence
+for it at six to one at most. What shows against it they can raise beyond the bound where RNA follows a very small share
+of the readings, and there is next to nothing to apply there.
 
-*The chance that the library was captured.* The other evidence is that of the exons. `c` of §7.4 is `K/(K + U)`, with
+*The chance that the readings are capture.* The other evidence is that of the exons. `c` of §7.4 is `K/(K + U)`, with
 `K` and `U` how well captured gDNA and other reasons explain them. The two are added up as if they were independent, and
 are not quite: the spliced fragments that are compared here also tell §7.4 how much RNA to expect at an exon's ends.
 Where the readings are capture `K` holds. Where they are not, there are two cases. Nobody captured the library, and `U`
@@ -2405,9 +2440,15 @@ below the best of twelve other searches, 2.5 at the worst, and three of the four
 chromosome. On real reads it can be far more: in four of six samples of one captured reference RNA with about 1 % gDNA
 the fit ends 1,000 to 5,500 units short. It has a few places in a thousand captured 100,000-fold there, where nearly all
 captured some 4,500-fold explains the counts better. In 44 other real captured libraries a climb from that end finds
-nothing better by more than one unit. An earlier form of the search missed more, and the higher ends gave no better
-reading: on thirteen captured libraries compared with their truth, the captured exons lay 0.23 doublings from it either
-way.
+nothing better by more than one unit, nor do 171 climbs from other starts in two captured libraries of archived tissue
+with 0 to 30 % of captured DNA added. In the reference RNA the better explanation gives the worse count: the samples
+that stand on it get 24,632 to 25,568 fragments of gDNA, where their strands show 11,000 to 18,000 and the other
+explanation gives 12,402 to 13,325. The two lie close because captured places differ more than the law of their levels
+allows, whose spread stands at its limit, a relative variance of 1, in all 29 of these fits that were looked at. In
+three samples the hundred stretches of the genome with the most gDNA support a few places by 18,582 to 22,334 units, and
+the next 2,900 support nearly all by 22,386 to 24,198. A longer search would not settle that. An earlier form of the
+search missed more, and the higher ends gave no better reading: on thirteen captured libraries compared with their
+truth, the captured exons lay 0.23 doublings from it either way.
 
 *How it climbs.* `b` is climbed as a share of the longest fragment. In its log the slope all but vanishes at one base, and
 the fit would stay there in a library of short exons, where a fragment inside an exon holds more of it than one across its
@@ -2552,12 +2593,12 @@ in 0.30, where whole exons are drawn at random in 0.12, at 5 % gDNA.
 not with the bases: over a region of 4 bases, between two cuts without evidence of their own, it fell from 0.94 to 0.82.
 Against that rule the reach brings the readings' error over the 250 libraries, each object weighed by its RNA, from
 0.539 to 0.494 doublings, lower in 99 of them and higher in 22. Panels that probe every other exon are the exception,
-0.446 to 0.498 over six libraries. The counts it moves little. Over 646 other captured libraries with strands it takes
-2,116,003 ± 1,344,411 fragments off the transcript error of 247,249,502, lower in 157 of them and higher in 79, and
-233,045 ± 281,389 off the gene error of 27,900,677. With 41 more, drawn again from designs picked because an earlier
-version had lost on them, neither moves beyond noise. What it gives for certain is a result that does not depend on how
-the annotation cuts an exon. A little doubt about the short exons changes nothing, so none is chosen: held to at most
-0.9999 the chance gives the same error, and held to 0.99 one of 0.495.
+0.446 to 0.498 over six libraries. The counts it moves little. Over 646 readings of 640 other captured libraries with
+strands it takes 2,116,003 ± 1,344,411 fragments off the transcript error of 247,249,502, lower in 157 of them and
+higher in 79, and 233,045 ± 281,389 off the gene error of 27,900,677. With 41 more, drawn again from designs picked
+because an earlier version had lost on them, neither moves beyond noise. What it gives for certain is a result that does
+not depend on how the annotation cuts an exon. A little doubt about the short exons changes nothing, so none is chosen:
+held to at most 0.9999 the chance gives the same error, and held to 0.99 one of 0.495.
 
 A link that would close a loop is left out, so that no evidence comes back to the object it came from. The edges come
 first and then the splices, the more RNA crosses one the earlier, and of those with as much the one that skips the fewer
