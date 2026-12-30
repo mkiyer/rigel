@@ -929,6 +929,10 @@ class QcConstants:
     #: label states it.
     region_gdna_fraction: float = 0.5
 
+    #: Section 05 surfaces the share of annotated TPM held by expressed transcripts at or below this effective
+    #: length (bp).
+    short_transcript_eff_len_bp: float = 10.0
+
     #: The gene table embeds at most this many expressed genes, the highest TPM first; every gene stays in
     #: ``gene_quant``. The cap keeps the page a sane size.
     gene_table_rows: int = 20_000
@@ -974,6 +978,7 @@ class QcConstants:
             gdna_fraction_warning=self.gdna_fraction_good <= self.gdna_fraction_warning <= 1.0,
             genic_fraction_good=0.0 < self.genic_fraction_good <= 1.0,
             region_gdna_fraction=0.0 <= self.region_gdna_fraction < 1.0,
+            short_transcript_eff_len_bp=self.short_transcript_eff_len_bp > 0.0,
             gene_table_rows=self.gene_table_rows >= 1,
             tpm_decimals=self.tpm_decimals >= 0,
             count_decimals=self.count_decimals >= 0,

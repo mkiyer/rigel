@@ -46,7 +46,13 @@ SUMMARY_KEYS: dict[str, tuple[str, ...]] = {
         "fraction_rna_sense",
         "n_regions",
     ),
-    "calibration.capture_response": ("chance", "alike", "part"),
+    "calibration.capture_response": (
+        "chance",
+        "alike",
+        "part",
+        "exons_raised",
+        "junction_evidence",
+    ),
     "fragment_length.*": (
         "n_observations",
         "mean",
@@ -71,6 +77,14 @@ SUMMARY_KEYS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+#: Schema-13 keys that ``rigel quant`` writes, allowed to be absent in minimal unit-test fixtures (read as ``None``).
+OPTIONAL_SUMMARY_KEYS: dict[str, tuple[str, ...]] = {
+    "calibration.capture_response": ("exons_raised", "junction_evidence"),
+}
+
+#: Columns read from ``quant.feather`` (when present) to report the short-RNA share of annotated TPM.
+QUANT_REPORT_COLUMNS = ("effective_length", "tpm", "count")
+
 #: The tables ``rigel quant`` writes that the report draws.
 REPORT_TABLES = tuple(
     f"{name}.feather"
@@ -88,12 +102,13 @@ class SummaryReader:
 
     def __getitem__(self, name: str) -> dict:
         keys = SUMMARY_KEYS[name]
+        optional = OPTIONAL_SUMMARY_KEYS.get(name, ())
         if name.endswith(".*"):
             return {
-                cat: _listed(held, keys, f"{name[:-2]}.{cat}")
+                cat: _listed(held, keys, f"{name[:-2]}.{cat}", optional=optional)
                 for cat, held in self._section(name[:-2]).items()
             }
-        return _listed(self._section(name), keys, name)
+        return _listed(self._section(name), keys, name, optional=optional)
 
     def _section(self, name: str) -> dict:
         node = self._summary
@@ -104,12 +119,14 @@ class SummaryReader:
         return node
 
 
-def _listed(held: dict, keys: tuple[str, ...], where: str) -> dict:
-    """The listed keys of one section, each the summary's value."""
-    missing = [key for key in keys if key not in held]
+def _listed(
+    held: dict, keys: tuple[str, ...], where: str, *, optional: tuple[str, ...] = ()
+) -> dict:
+    """The listed keys of one section, each the summary's value (or ``None`` for an optional key absent in a fixture)."""
+    missing = [key for key in keys if key not in held and key not in optional]
     if missing:
         raise SubstrateError(f"summary.json's `{where or 'top level'}` lacks {missing}")
-    return {key: held[key] for key in keys}
+    return {key: held.get(key) for key in keys}
 
 
 class SubstrateError(Exception):
@@ -146,6 +163,20 @@ class ReportSubstrate:
     @cached_property
     def calibration_track(self) -> pd.DataFrame:
         return self._feather("calibration_track.feather")
+
+    @cached_property
+    def quant(self) -> pd.DataFrame | None:
+        if "quant.feather" in self._tables:
+            return self._tables["quant.feather"]
+        path = self.output_dir / "quant.feather"
+        if not (path.exists() or path.is_symlink()):
+            return None
+        if not outputs.regular_file(path):
+            raise SubstrateError(f"{path.name} in {self.output_dir} is not a regular file")
+        try:
+            return pd.read_feather(path, columns=list(QUANT_REPORT_COLUMNS))
+        except Exception as exc:  # pragma: no cover - a corrupt file is unusual
+            raise SubstrateError(f"Could not read {path.name}: {exc}") from exc
 
     @property
     def sample_name(self) -> str:
@@ -211,6 +242,16 @@ def load_substrate(output_dir: str | Path) -> ReportSubstrate:
                     tables[name] = pd.read_feather(path)
                 except Exception as exc:  # pragma: no cover - a corrupt file is unusual
                     raise SubstrateError(f"Could not read {path.name}: {exc}") from exc
+            quant_path = output_dir / "quant.feather"
+            if quant_path.exists() or quant_path.is_symlink():
+                if not outputs.regular_file(quant_path):
+                    raise SubstrateError(f"{quant_path.name} in {output_dir} is not a regular file")
+                try:
+                    tables["quant.feather"] = pd.read_feather(
+                        quant_path, columns=list(QUANT_REPORT_COLUMNS)
+                    )
+                except Exception as exc:  # pragma: no cover - a corrupt file is unusual
+                    raise SubstrateError(f"Could not read {quant_path.name}: {exc}") from exc
     except (outputs.OutputLockError, OSError) as exc:
         raise SubstrateError(f"Could not lock {output_dir}: {exc}") from exc
     return ReportSubstrate(output_dir=output_dir, summary=summary, _tables=tables)

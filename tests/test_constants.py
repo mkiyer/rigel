@@ -74,6 +74,7 @@ BROKEN = {
         "gdna_fraction_warning": CONSTANTS.qc.gdna_fraction_good / 2.0,
         "genic_fraction_good": 0.0,
         "region_gdna_fraction": 1.0,
+        "short_transcript_eff_len_bp": 0.0,
         "gene_table_rows": 0,
         "tpm_decimals": -1,
         "count_decimals": -1,

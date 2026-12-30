@@ -38,17 +38,31 @@ def _pct(numer: float, denom: float) -> float:
 def _capture(summary: SummaryReader) -> dict:
     """Calibration's capture result: the physical intergenic bulk density (fragments per bp, or ``None`` when
     unavailable), the power that gDNA's readings are raised to (``weight``, 0 to 1), the saturated levels of gDNA and of RNA
-    over the uncaptured background (``1.0``), as applied, and the chance that the readings are capture (``chance``)."""
+    over the uncaptured background (``1.0``), as applied, the chance that the readings are capture (``chance``),
+    whether exon ends were raised (``exons_raised``), spliced junction evidence (``junction_evidence``), and the
+    headline capture detection label (``Detected`` or ``Not detected``, at the model's Bayes even-odds line 0.5)."""
     cal, response = summary["calibration"], summary["calibration.capture_response"]
     shared = response["alike"] + (1.0 - response["alike"]) * response["part"]
     saturation = float(cal["gdna_capture_saturation"])
     weight = float(cal["gdna_capture_weight"])
+    chance = float(response["chance"])
+    raw_raised = response.get("exons_raised")
+    exons_raised = None if raw_raised is None else float(raw_raised)
+    raw_je = response.get("junction_evidence")
+    junction_evidence = None if raw_je is None else float(raw_je)
+    detected = weight > 0.0 and (
+        (exons_raised is not None and exons_raised >= 0.5) or chance >= 0.5
+    )
+    detection = "Detected" if detected else "Not detected"
     return {
         "bulk_density": cal["gdna_bulk_density"],
         "weight": weight,
         "saturation": saturation,
         "rna_saturation": saturation**shared,
-        "chance": float(response["chance"]),
+        "chance": chance,
+        "exons_raised": exons_raised,
+        "junction_evidence": junction_evidence,
+        "detection": detection,
     }
 
 
@@ -143,9 +157,13 @@ def _capture_tile(capture: dict) -> dict:
     """Capture is descriptive: a captured library is neither good nor bad, so the tile is neutral ("info")."""
     if capture["weight"] <= 0.0:
         note = ["no capture read, lengths not corrected; with little gDNA it may not show"]
-        return _tile("Capture", "target", "None", "text", "info", note)
-    note = [
-        "of gDNA's correction for capture applied; enrichment ",
+        return _tile("Capture", "target", "Not detected", "text", "info", note)
+    note: list = []
+    if capture["exons_raised"] is not None:
+        note += ["chance exons are raised ", {"v": capture["exons_raised"], "fmt": "pct"}, " · "]
+    note += [
+        {"v": capture["chance"], "fmt": "pct"},
+        " gDNA correction applied; enrichment ",
         {"v": capture["saturation"], "fmt": "times"},
         ", of RNA ",
         {"v": capture["rna_saturation"], "fmt": "times"},
@@ -154,7 +172,7 @@ def _capture_tile(capture: dict) -> dict:
         note += [" · bulk ", {"v": capture["bulk_density"], "fmt": "g4"}, " fragments/bp"]
     else:
         note += [" (no intergenic bulk)"]
-    return _tile("Capture", "target", capture["chance"], "pct", "info", note)
+    return _tile("Capture", "target", capture["detection"], "text", "info", note)
 
 
 def _alignment(summary: SummaryReader) -> dict:
@@ -285,7 +303,31 @@ def _fragment_length(summary: SummaryReader) -> dict:
     return {"table": table}
 
 
-def _quant(summary: SummaryReader) -> dict:
+def _short_rna_tpm(quant_df: pd.DataFrame | None) -> dict | None:
+    """Share of annotated TPM and fragments held by short transcripts (``effective_length <= cutoff``)."""
+    if quant_df is None or quant_df.empty:
+        return None
+    if not {"effective_length", "tpm", "count"} <= set(quant_df.columns):
+        return None
+    cutoff = float(CONSTANTS.qc.short_transcript_eff_len_bp)
+    eff = quant_df["effective_length"].to_numpy(dtype="float64")
+    tpm = quant_df["tpm"].to_numpy(dtype="float64")
+    cnt = quant_df["count"].to_numpy(dtype="float64")
+    short_mask = (eff <= cutoff) & (cnt > 0.0)
+    total_tpm = float(tpm.sum())
+    total_count = float(cnt.sum())
+    short_tpm = float(tpm[short_mask].sum())
+    short_count = float(cnt[short_mask].sum())
+    return {
+        "cutoff_bp": cutoff,
+        "n_transcripts": int(short_mask.sum()),
+        "tpm_share": _pct(short_tpm, total_tpm),
+        "count_share": _pct(short_count, total_count),
+        "count": short_count,
+    }
+
+
+def _quant(summary: SummaryReader, quant_df: pd.DataFrame | None = None) -> dict:
     q = summary["quantification"]
     annotated = q["count_annotated"]
     nascent = q["count_nascent"]
@@ -334,7 +376,22 @@ def _quant(summary: SummaryReader) -> dict:
         {"l": "Annotated transcripts", "v": annotated, "fmt": "count"},
         {"l": "Nascent RNA", "v": nascent, "fmt": "count"},
     ]
-    return {"pools": pools, "table": table, "rna_share": rna_share, "kpis": kpis}
+    short_rna = _short_rna_tpm(quant_df)
+    if short_rna is not None:
+        kpis.append(
+            {
+                "l": f"Short-RNA TPM (≤{short_rna['cutoff_bp']:g} bp)",
+                "v": short_rna["tpm_share"],
+                "fmt": "pct",
+            }
+        )
+    return {
+        "pools": pools,
+        "table": table,
+        "rna_share": rna_share,
+        "kpis": kpis,
+        "short_rna": short_rna,
+    }
 
 
 def _text_cell(v) -> str:
@@ -378,9 +435,17 @@ def _calibration(summary: SummaryReader, track) -> dict:
     enrichment_kpis: list[dict] = [
         {"l": "ρg bulk", "v": capture["bulk_density"], "fmt": "g4"}
         if capture["bulk_density"] is not None
-        else {"l": "ρg bulk", "v": "None", "fmt": "text"}
+        else {"l": "ρg bulk", "v": "None", "fmt": "text"},
+        {"l": "Capture", "v": capture["detection"], "fmt": "text"},
     ]
     if capture["weight"] > 0.0:
+        if capture["exons_raised"] is not None:
+            enrichment_kpis.append(
+                {"l": "Chance exons are raised", "v": capture["exons_raised"], "fmt": "pct"}
+            )
+        enrichment_kpis.append(
+            {"l": "gDNA correction applied", "v": capture["chance"], "fmt": "pct"}
+        )
         enrichment_kpis.append({"l": "Saturation × base", "v": capture["saturation"], "fmt": "g4"})
 
     # gDNA-density panel KPIs: calibration's library scalars, then the track's.
@@ -484,7 +549,7 @@ def build_view_model(sub: ReportSubstrate) -> dict:
         "fragments": _fragments(s),
         "strand": _strand(s),
         "fl": _fragment_length(s),
-        "quant": _quant(s),
+        "quant": _quant(s, sub.quant),
         "calibration": _calibration(s, sub.calibration_track),
         "genes": _genes(sub),
         "config": _config(s),

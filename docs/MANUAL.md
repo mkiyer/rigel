@@ -664,7 +664,7 @@ synthetic nascent spans are rows of `nascent_quant`.
 | `start`, `end` | Genomic coordinates (0-based, half-open) |
 | `length` | Spliced exonic length (bp) |
 | `effective_length` | Length after fragment-length correction; the length `tpm` is normalised by, never contracted by capture |
-| `em_effective_length` | The length the EM divides by: `effective_length`, with each position weighted by how strongly capture enriched it, on the scale of the library's uncaptured gDNA (`1`). Without capture the two are nearly equal. A captured transcript's is larger, by a factor of up to about RNA's enrichment (`gdna_capture_saturation` where RNA was captured as gDNA was, less where it was captured in part) if all of it is captured. The enrichment is read from the gDNA on the transcript's exons and at their ends, and at a splice junction from the gDNA beside it, up to `junction_capture_cap`. `count / em_effective_length` is the capture-corrected abundance, and a zero-count transcript's abundance is below about `3 / em_effective_length` |
+| `em_effective_length` | Internal EM diagnostic: `effective_length`, with each position weighted by how strongly capture enriched it, on the scale of the library's uncaptured gDNA (`1`). Without capture (or at 0 % gDNA, where capture is not seen in gDNA) the two are nearly equal; when gDNA reveals capture, a captured transcript's value grows with the inferred enrichment and `capture_response.chance` (up to `gdna_capture_saturation` where RNA follows gDNA, capped at `junction_capture_cap` on splice junctions). Because its scale depends on the library's gDNA share and `chance`, do **not** divide `count` by `em_effective_length` to compare samples — use `count` (with library-size scaling such as DESeq2/edgeR) for cross-sample differential expression, or straight `tpm` (normalised by `effective_length`) for within-sample abundance |
 | `locus_id` | Locus ID; `-1` if not placed in an EM locus |
 | `nascent_id` | The transcript's synthetic nascent span, a row of `nascent_quant`; `"."` when it has none: a single-exon transcript, or a transcript whose span an annotated single-exon transcript covers, which reports that RNA as annotated on its own row |
 | `is_basic` | True if the transcript has the GENCODE `basic` tag |
@@ -720,7 +720,7 @@ models it, and its RNA is annotated, a row of `quant.feather`.
 |--------|-------------|
 | `nascent_id` | Span ID: `RIGEL_NASCENT_`, then the span's reference, strand (1 for `+`, 2 for `-`), start and end |
 | `effective_length` | Effective length after fragment-length correction (the length TPM divides by) |
-| `em_effective_length` | The effective length the EM reads (capture-aware) |
+| `em_effective_length` | Internal EM diagnostic: capture-weighted effective length read by the EM (scale depends on gDNA share and `capture_response.chance`; do not use for cross-sample abundance — use `count` or `tpm_total_rna`) |
 | `locus_id` | Locus containing this span |
 | `count` | The span's own fragment count: its nascent RNA |
 | `n_annotated` | Number of annotated transcripts the span models |

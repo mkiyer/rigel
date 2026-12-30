@@ -413,6 +413,21 @@
     });
   }
 
+  /* ---------- short-RNA TPM note (Section 05) ---------- */
+  function quantNote() {
+    const n = $("quant-note"); if (!n) return;
+    const s = M.quant && M.quant.short_rna;
+    if (!s) { n.style.display = "none"; return; }
+    n.style.display = "";
+    n.innerHTML = `<b>Short transcripts (effective length ≤ <span class="num">${esc(fmtValue(s.cutoff_bp, "g4"))}</span> bp):</b> ` +
+      `<span class="num">${esc(fmtValue(s.n_transcripts, "int"))}</span> expressed transcript(s) hold ` +
+      `<span class="num">${esc(fmtValue(s.tpm_share, "pct"))}</span> of annotated TPM from ` +
+      `<span class="num">${esc(fmtValue(s.count_share, "pct"))}</span> of annotated fragments ` +
+      `(<span class="num">${esc(fmtValue(s.count, "int"))}</span> fragments). ` +
+      `Because TPM sums to 1,000,000 across annotated transcripts, a few fragments on short RNAs can compress all other transcripts' TPMs; ` +
+      `use <span class="num">count</span> with library-size scaling (e.g. DESeq2 / edgeR) for cross-sample comparisons.`;
+  }
+
   /* ---------- capture note: calibration's own result ---------- */
   function captureNote() {
     const n = $("capture-note"); if (!n) return;
@@ -420,17 +435,25 @@
     const bulkPhrase = c.bulk_density == null
       ? "no intergenic bulk density was available"
       : `intergenic bulk density <span class="num">${esc(fmtValue(c.bulk_density, "g4"))}</span> gDNA fragments/bp`;
+    const raisedPhrase = c.exons_raised == null
+      ? ""
+      : `chance exons are raised <span class="num">${esc(fmtValue(c.exons_raised, "pct"))}</span>; `;
+    const heading = c.detection === "Detected" ? "Capture detected" : "No capture detected";
     if (c.weight <= 0) {
       n.innerHTML = `<b>No capture was read</b> (${bulkPhrase}), so every capture efficiency ` +
-        `is 1 and every <span class="num">em_effective_length</span> equals <span class="num">effective_length</span>. ` +
-        `In a captured library with little gDNA the capture may not show.`;
+        `is 1 and every <span class="num">em_effective_length</span> (internal EM diagnostic) equals ` +
+        `<span class="num">effective_length</span>. Reported <span class="num">tpm</span> always uses ` +
+        `straight <span class="num">effective_length</span>. In a captured library with little gDNA the capture may not show.`;
     } else {
-      n.innerHTML = `<b><span class="num">${esc(fmtValue(c.chance, "pct"))}</span> of gDNA's correction for capture is ` +
-        `applied</b>: each of its efficiencies is raised to that power, and RNA gets a part of the result. The enrichment ` +
-        `applied saturates at <span class="num">${esc(fmtValue(c.saturation, "g4"))}×</span> the uncaptured baseline for gDNA ` +
-        `(${bulkPhrase}) and at <span class="num">${esc(fmtValue(c.rna_saturation, "g4"))}×</span> for RNA, which scales every ` +
-        `<span class="num">em_effective_length</span>. A low number is no proof against capture: with little gDNA the ` +
-        `capture may not show.`;
+      n.innerHTML = `<b>${esc(heading)}</b> (${raisedPhrase}` +
+        `<span class="num">${esc(fmtValue(c.chance, "pct"))}</span> of gDNA's correction for capture applied): ` +
+        `each gDNA efficiency is raised to that power, and RNA gets a part of the result. The applied enrichment ` +
+        `saturates at <span class="num">${esc(fmtValue(c.saturation, "g4"))}×</span> the uncaptured baseline for gDNA ` +
+        `(${bulkPhrase}) and at <span class="num">${esc(fmtValue(c.rna_saturation, "g4"))}×</span> for RNA, scaling ` +
+        `<span class="num">em_effective_length</span> (an internal EM diagnostic only; reported <span class="num">tpm</span> ` +
+        `uses straight <span class="num">effective_length</span>, and cross-sample comparisons should use ` +
+        `<span class="num">count</span> or straight <span class="num">tpm</span>). A low value is no proof against capture: ` +
+        `with little gDNA the capture may not show.`;
     }
   }
 
@@ -484,6 +507,7 @@
     flTable();
     stackBar($("pool-bar"), M.quant.pools); legend($("pool-legend"), M.quant.pools, true); poolTable();
     kpis($("pool-kpis"), M.quant.kpis); donut($("pool-donut"), M.quant.pools, M.quant.rna_share);
+    quantNote();
     if (M.calibration) {
       kpis($("enrich-kpis"), M.calibration.enrichment_kpis);
       kpis($("density-kpis"), M.calibration.density_kpis);

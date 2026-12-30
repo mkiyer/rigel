@@ -164,6 +164,7 @@ SECTIONS = """
           </div>
           <div style="display:flex;align-items:center;justify-content:center"><div id="pool-donut"></div></div>
         </div>
+        <div class="note" id="quant-note" style="margin-top:16px"></div>
       </div>
     </section>
 
