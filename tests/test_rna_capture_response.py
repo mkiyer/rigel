@@ -226,7 +226,7 @@ def test_rna_shows_whether_a_library_was_captured(libraries, handed):
 def test_gdna_and_rna_are_each_priced_at_their_own_capture(
     libraries, handed, chance, alike, followed
 ):
-    """gDNA's priors read calibration's readings to the chance that the library was captured. The length laws, the
+    """gDNA's priors read calibration's readings to the chance that they are capture. The length laws, the
     transcripts' lengths and a multimapper's places read RNA's efficiencies, made of those: captured as gDNA was, in part
     or a mean of the two. The scorer is handed what capture gives gDNA over RNA at every row's place, which is nothing
     where RNA was captured as gDNA was and follows it in full."""
@@ -330,7 +330,7 @@ def test_the_log_the_summary_and_the_report_state_the_response(libraries, tmp_pa
     assert (fit.chance > 0.99) == (name == "both captured") and level > 1.0
     (whether, how) = [m for m in caplog.messages if m.startswith("capture: ")]
     for stated in (
-        f"the library was captured is {fit.chance:.4g}, by its exons",
+        f"gDNA's enrichment is applied at the power {fit.chance:.4g}, by the library's exons",
         f"(raised at a chance of {raised:.4g})",
         f"at {fit.pairs} pairs of neighbouring junctions",
         f"({fit.evidence:.1f} nats, evidence for capture counting {result.calibration.readings_trusted:.3g}; "

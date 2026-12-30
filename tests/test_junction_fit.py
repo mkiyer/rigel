@@ -1,7 +1,7 @@
 """``rigel.junction_fit`` — the library's strand rate, how well it is known, and its junctions' scatter.
 
 The rate is right at every strength, from no strands to perfect ones. One read among many moves it, its error and the
-scatter next to nothing, and one gene on the wrong strand little of what strands are worth to the others. No junction counts
+scatter next to nothing, and a gene on the wrong strand takes what its junctions weigh from the others. No junction counts
 for more than one, however deep. ``strand_fit_summary`` and ``fit_strand_balance`` carry what the fit reads.
 """
 
@@ -224,11 +224,13 @@ class TestNoReadDecides:
             [(1, 5_000, 5_000), (30, 1, 1)],
             [(5_000, 9, 10), (4_000, 1, 1), (1_000, 0, 1)],
             [(1_000, 18, 20), (1_171, 1, 1), (1_171, 0, 1)],
+            [(336, 1, 2), (300, 0, 100)],
         ],
     )
     def test_one_among_thousands_moves_next_to_nothing(self, kinds):
         """At a new junction or at an old one, on either side, one more or one less. Also where every junction lies wholly on
-        one side or the other: a single read there is the first to show that the reads of a junction are not all copies."""
+        one side or the other: a single read there is the first to show that the reads of a junction are not all copies. And
+        where shallow junctions and deep ones show two different things of that."""
         sense, depth = _junctions(*kinds)
         whole = _balance(sense, depth)
         for at in [None, *np.unique(np.stack([sense, depth]), axis=1, return_index=True)[1]]:
@@ -300,7 +302,7 @@ class TestNoReadDecides:
             assert law.information < 0.002 and abs(law.rna_sense_frac - 0.5) < 0.05
 
 
-class TestNoGeneDecides:
+class TestAGeneOnTheWrongStrand:
     @pytest.mark.parametrize("own, kept", [(0.0, 0.9), (0.5, 0.75)])
     @pytest.mark.parametrize("junctions", [1, 12])
     def test_a_gene_on_the_other_strand_leaves_the_others_theirs(self, own, kept, junctions):
@@ -314,6 +316,32 @@ class TestNoGeneDecides:
         beside = _balance(np.r_[counts, ((1.0 - own) * gene).astype(int)], np.r_[depth, gene])
         assert alone.information > 0.98
         assert beside.rna_sense_frac < 0.01 and beside.information > kept
+
+    @pytest.mark.parametrize("depth", [30, 1_000])
+    def test_a_gene_counts_by_its_junctions(self, depth):
+        """Beside 5,000 junctions of 30 reads that agree it takes the more the more of all that they count for it holds. With
+        half of it nothing is left, and with more it turns the side."""
+
+        def beside(junctions):
+            weight = np.repeat([30.0, depth], [5_000, junctions])
+            weight /= weight + weight.mean()
+            law = _balance(*_junctions((5_000, 30, 30), (junctions, 0, depth)))
+            return weight[5_000:].sum() / weight.sum(), law
+
+        many = np.unique(np.geomspace(1, 12_000 if depth == 30 else 1_600, 40).astype(int))
+        part, laws = zip(*(beside(junctions) for junctions in many))
+        part, kept = np.array(part), np.array([law.information for law in laws])
+        for held, left in (
+            (0.01, 0.99),
+            (0.027, 0.956),
+            (0.1, 0.69),
+            (0.2, 0.30),
+            (0.3, 0.08),
+            (0.5, 0.0),
+        ):
+            assert np.interp(held, part, kept) == pytest.approx(left, abs=0.02)
+        assert part[-1] > 0.7 and laws[-1].rna_sense_frac < 0.3
+        assert np.all(np.diff(kept[part < 0.5]) < 0.0)
 
     @pytest.mark.parametrize("sense", [0.9, 0.75, 0.1])
     @pytest.mark.parametrize("deep, off", [(100, 0.005), (100_000, 0.01), (10_000_000, 0.02)])
@@ -422,6 +450,29 @@ class TestScatter:
         assert fit.scatter == pytest.approx(
             np.sqrt(alike * fit.kappa * (1.0 - fit.kappa)), rel=0.05
         )
+
+    @pytest.mark.parametrize(
+        "kinds, kappa, scatter",
+        [
+            ([(336, 1, 2), (300, 0, 100)], 0.191935094, 0.277522059),
+            ([(3_933, 1, 2), (1_061, 0, 6_518)], 0.351340419, 0.337527824),
+            ([(62, 3, 6), (7_166, 0, 499)], 0.000971905, 0.011049495),
+            ([(4_192, 1, 7), (17_472, 0, 25), (8_045, 52, 296)], 0.133654523, 0.000289327),
+        ],
+    )
+    def test_two_answers_count_for_what_each_holds(self, kinds, kappa, scatter):
+        """Shallow junctions lie on both sides and deep ones on one. So the reads of a junction may be nearly independent or
+        nearly alike, and the likelihood has a peak for either: one at an end of its range, or one of a hundredth of it, and
+        next to nothing between them. The numbers are sums over a million worths, and those of a range that was divided
+        until they changed no more."""
+        fit = fit_junction_strand(*_junctions(*kinds))
+        assert (fit.kappa, fit.scatter) == pytest.approx((kappa, scatter), abs=1e-6)
+
+    def test_the_nodes_hold_the_likelihood_of_many_junctions(self):
+        """With 236,000 of them it is steep, and here its two peaks hold the same to a single junction. Too few nodes would
+        misjudge by nats which holds more."""
+        fit = fit_junction_strand(*_junctions((195_339, 8, 20), (40_794, 198, 1_975)))
+        assert fit.kappa == pytest.approx(0.188026, abs=2e-3)
 
     def test_the_summary_and_the_balance_carry_it(self):
         rng = np.random.default_rng(3)

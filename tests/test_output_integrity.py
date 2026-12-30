@@ -477,8 +477,11 @@ def test_exclusive_lock_spans_external_annotated_bam_pass(tmp_path):
 
 def test_persistent_run_lock_survives_cleanup_and_reader_reentry(tmp_path):
     lock = tmp_path / ".rigel.lock"
-    # A reader can bootstrap an old complete output directory.
     (tmp_path / outputs.SUMMARY).write_text("{}")
+    # A reader makes no lock file: without one no run starts beside a summary.
+    with outputs.shared_lock(tmp_path):
+        assert not lock.exists()
+    lock.touch()
     with outputs.shared_lock(tmp_path), outputs.shared_lock(tmp_path):
         original = lock.lstat()
         assert stat.S_ISREG(original.st_mode) and original.st_size == 0

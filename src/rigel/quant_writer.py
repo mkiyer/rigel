@@ -542,14 +542,14 @@ def _calibration_summary(cal, junction_cap: float, response) -> dict:
         # full precision: a density is a few fragments per Mb, which a fixed count of decimals rounds to 0
         "gdna_density_global": float(cal.gdna_density_global),
         # physical intergenic gDNA bulk density (None when no intergenic opportunity or <0.5 intergenic gDNA
-        # fragments) and gDNA's capture field: the chance that the library was captured (the weight; 0 = flat 1 everywhere)
+        # fragments) and gDNA's capture field: the chance that the readings are capture (the weight; 0 = flat 1 everywhere)
         # and its level over the uncaptured background (the enrichment read, raised to the weight)
         "gdna_bulk_density": (
             None if cal.gdna_bulk_density is None else float(cal.gdna_bulk_density)
         ),
         "gdna_capture_weight": float(cal.gdna_capture_weight),
         "gdna_capture_saturation": float(cal.gdna_capture_saturation),
-        # the chance that the library was captured, to which gDNA's readings are raised, what shows it (the boundaries of
+        # the chance that gDNA's readings are capture, to which they are raised, what shows it (the boundaries of
         # the exons by the chance that they are raised, the RNA at the junctions in nats), and how the RNA was captured
         "capture_response": {
             "chance": round(float(response.chance), SUMMARY_DECIMALS),

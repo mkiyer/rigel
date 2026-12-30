@@ -218,13 +218,14 @@ SECTIONS = """
 """
 
 
-#: How every report begins. One is recognized by it (:func:`~.build.build_report`).
+#: How every report begins, and the tag that holds its data. One is recognized by the two (:func:`~.build.build_report`).
 HEAD = (
     "<!doctype html>\n"
     '<html lang="en"><head>\n'
     '<meta charset="utf-8">\n'
     '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
 )
+DATA_TAG = '<script id="rigel-data" type="application/json">'
 
 
 def render_html(model: dict, charts: dict, title: str) -> str:
@@ -250,7 +251,7 @@ def render_html(model: dict, charts: dict, title: str) -> str:
         f"<style>{css}</style>\n"
         "</head><body>\n"
         f"{sections}\n"
-        f'<script id="rigel-data" type="application/json">{payload}</script>\n'
+        f"{DATA_TAG}{payload}</script>\n"
         "<script>window.__RIGEL__ = JSON.parse(document.getElementById('rigel-data').textContent);</script>\n"
         f"{vega_tag}\n"
         f"<script>{js}</script>\n"

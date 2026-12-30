@@ -37,16 +37,18 @@ def _pct(numer: float, denom: float) -> float:
 
 def _capture(summary: SummaryReader) -> dict:
     """Calibration's capture result: the physical intergenic bulk density (fragments per bp, or ``None`` when
-    unavailable), the power that gDNA's readings are raised to (``weight``, 0 to 1), gDNA's saturated level over the
-    uncaptured background (``1.0``), and the chance that the library was captured (``chance``)."""
-    cal = summary["calibration"]
+    unavailable), the power that gDNA's readings are raised to (``weight``, 0 to 1), the saturated levels of gDNA and of RNA
+    over the uncaptured background (``1.0``), as applied, and the chance that the readings are capture (``chance``)."""
+    cal, response = summary["calibration"], summary["calibration.capture_response"]
+    shared = response["alike"] + (1.0 - response["alike"]) * response["part"]
     saturation = float(cal["gdna_capture_saturation"])
     weight = float(cal["gdna_capture_weight"])
     return {
         "bulk_density": cal["gdna_bulk_density"],
         "weight": weight,
         "saturation": saturation,
-        "chance": float(summary["calibration.capture_response"]["chance"]),
+        "rna_saturation": saturation**shared,
+        "chance": float(response["chance"]),
     }
 
 
@@ -140,11 +142,13 @@ def _usable_tile(summary: SummaryReader) -> dict:
 def _capture_tile(capture: dict) -> dict:
     """Capture is descriptive: a captured library is neither good nor bad, so the tile is neutral ("info")."""
     if capture["weight"] <= 0.0:
-        note = ["no capture reading: lengths not corrected for capture"]
+        note = ["no capture read, lengths not corrected; with little gDNA it may not show"]
         return _tile("Capture", "target", "None", "text", "info", note)
     note = [
-        "chance that the library was captured; enrichment applied ",
+        "of gDNA's correction for capture applied; enrichment ",
         {"v": capture["saturation"], "fmt": "times"},
+        ", of RNA ",
+        {"v": capture["rna_saturation"], "fmt": "times"},
     ]
     if capture["bulk_density"] is not None:
         note += [" · bulk ", {"v": capture["bulk_density"], "fmt": "g4"}, " fragments/bp"]

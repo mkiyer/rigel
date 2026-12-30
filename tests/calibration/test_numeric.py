@@ -8,7 +8,7 @@ import pytest
 from scipy.integrate import quad
 from scipy.special import betainc, betaincc, betaln
 
-from rigel.calibration.numeric import beta_interval_moments, integrate_near
+from rigel.calibration.numeric import beta_interval_moments, integrate_near, integrate_smooth
 
 
 def beta_span(a, b, x1, x2):
@@ -239,3 +239,36 @@ def test_the_integral_near_a_window_is_the_whole_one_wherever_the_window_lies(wi
     area = quad(lambda x: np.exp(log_likelihood(x)), 0.0, 1.0, points=[0.5], epsabs=1e-13)[0]
     assert whole == pytest.approx(np.log(area), abs=1e-3)
     assert held @ at == pytest.approx(0.5, abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    "log_likelihood, peaks",
+    [
+        (lambda at: -3e6 * ((at - 0.004) * (at - 0.6)) ** 2 + at, [0.004, 0.6]),
+        (lambda at: -3e6 * ((at - 0.31) * (at - 0.35)) ** 2, [0.31, 0.35]),
+        (lambda at: 1e4 * (2.0 * at - 1.0) ** 2 + at, [0.0, 1.0]),
+        (lambda at: -1e5 * at, [0.0]),
+        (lambda at: -5e5 * (at - 0.77) ** 2, [0.77]),
+        (lambda at: at, [0.5]),
+    ],
+)
+def test_the_integral_of_a_smooth_likelihood_misses_no_peak(log_likelihood, peaks):
+    """Two peaks inside of the range, one of which few nodes would meet, two that lie close together, one at either end, one
+    at an end, one inside, each narrower than a hundredth of the range, and none at all: the mean and the mean square are
+    those of an integral that is told where the peaks are."""
+    held, (at, square) = integrate_smooth(lambda at: (log_likelihood(at), at, at**2))
+    top = max(log_likelihood(peak) for peak in peaks)
+    cuts = np.clip(np.add.outer(peaks, np.geomspace(1e-6, 1.0, 25)), 0.0, 1.0)
+    cuts = np.unique(
+        [0.0, 1.0, *cuts.ravel(), *np.clip(2.0 * np.array(peaks)[:, None] - cuts, 0.0, 1.0).ravel()]
+    )
+
+    def whole(power):
+        return sum(
+            quad(lambda x: x**power * np.exp(log_likelihood(x) - top), low, high, epsabs=1e-14)[0]
+            for low, high in zip(cuts, cuts[1:])
+        )
+
+    assert held.sum() == pytest.approx(1.0, abs=1e-12)
+    assert held @ at == pytest.approx(whole(1) / whole(0), abs=1e-6)
+    assert held @ square == pytest.approx(whole(2) / whole(0), abs=1e-6)

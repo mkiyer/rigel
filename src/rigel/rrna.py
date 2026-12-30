@@ -831,9 +831,7 @@ def annotate(
     An annotation that lacks none is written as it is."""
     from .outputs import check_inputs, publish
 
-    # the genome's indexes too, which are written beside it where there are none
-    given = (gtf_file, fasta_file, f"{fasta_file}.fai", f"{fasta_file}.gzi", units)
-    check_inputs(Path(output), [Path(path) for path in given if path is not None])
+    check_inputs(Path(output), [Path(path) for path in (gtf_file, fasta_file, units) if path])
     _check_output(Path(output))
     known = load_units(units)
     with open_genome(fasta_file) as genome:

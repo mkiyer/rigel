@@ -8,7 +8,8 @@ import functools
 from collections.abc import Callable
 
 import numpy as np
-from scipy.special import betaln, logsumexp
+from scipy.fft import dct, idct
+from scipy.special import betaln, logsumexp, softmax
 
 from ..config import CONSTANTS
 
@@ -18,6 +19,7 @@ __all__ = [
     "bisect_to_adjacent",
     "integrate_likelihood",
     "integrate_near",
+    "integrate_smooth",
     "likelihood_range",
     "unit_leggauss",
 ]
@@ -39,9 +41,11 @@ def bisect_to_adjacent(
 
 
 def likelihood_range(log_likelihood: Callable[[np.ndarray], np.ndarray]) -> tuple[float, float]:
-    """The part of a parameter's range from 0 to 1 that holds its likelihood, which has one peak. The peak can be very
-    narrow. So nodes are laid over the range, and an end moves in as long as two of them or more beyond it lie
-    ``CONSTANTS.calibration.integral_depth`` nats below the largest value. ``log_likelihood`` takes all nodes at once."""
+    """The part of a parameter's range from 0 to 1 that holds its likelihood. That has one peak, as a mixture's share has,
+    which can be very narrow, or several broad ones. A narrow one far from the highest could be missed, which
+    :func:`integrate_smooth` cannot do. Nodes are laid over the range, and an end moves in as long as two of them or more
+    beyond it lie ``CONSTANTS.calibration.integral_depth`` nats below the largest value. ``log_likelihood`` takes all
+    nodes at once."""
     low, high = 0.0, 1.0
     nodes = unit_leggauss(CONSTANTS.calibration.integral_nodes // 2, 1)[0]
     while True:
@@ -81,6 +85,20 @@ def integrate_near(
     if cut > least or 2 * np.count_nonzero(held > least * held.max()) < held.size:
         return integrate_likelihood(log_likelihood, *likelihood_range(log_likelihood))
     return whole, at, held
+
+
+def integrate_smooth(
+    law: Callable[[np.ndarray], tuple[np.ndarray, ...]],
+) -> tuple[np.ndarray, list[np.ndarray]]:
+    """``(held, rows)``: the parts, which sum to 1, that many places hold of the integral over a parameter from 0 to 1 of a
+    likelihood whose log is smooth, and what else ``law`` gives there. ``law`` takes all nodes at once, and the first of its
+    rows is the log likelihood. The likelihood may have several peaks, however sharp and wherever they lie, for none is
+    looked for. The smooth rows are taken at a few of Chebyshev's nodes, and the polynomial through them is read at as many
+    as the sharpest peak needs. It is a sum of cosines, and zeros added to its terms give it at more nodes."""
+    few, many = CONSTANTS.calibration.smooth_nodes, CONSTANTS.calibration.smooth_places
+    turn, turns = (np.pi * (np.arange(n) + 0.5) / n for n in (few, many))
+    logs, *rows = idct(dct(law(0.5 - 0.5 * np.cos(turn))), n=many) * (many / few)
+    return softmax(logs + np.log(np.sin(turns))), rows
 
 
 @functools.lru_cache(maxsize=16)

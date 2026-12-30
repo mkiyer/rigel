@@ -62,7 +62,7 @@ def weight(raised: float) -> float:
 
 
 def chance_of(raised: float, evidence: float) -> float:
-    """The chance that the library was captured. RNA that does not follow the readings refutes them at two to one at
+    """The chance that the readings are capture. RNA that does not follow the readings refutes them at two to one at
     most."""
     odds = weight(raised) * 0.5 * (1.0 + np.exp(evidence))
     return odds / (1.0 + odds)
@@ -1161,7 +1161,7 @@ def test_readings_that_are_all_alike_are_uninformative(paired, apart):
 
 @pytest.mark.parametrize("part", [None, 0.0, 0.25])
 def test_the_exons_evidence_and_the_pairs_are_added_up(paired, part):
-    """The odds that the library was captured are those of the pairs times what its exons weigh. Raised for certain they are
+    """The odds that the readings are capture are those of the pairs times what its exons weigh. Raised for certain they are
     evidence for capture at four to one and no more, however many they are, for a captured library without gDNA may raise
     them too. Exons that are not raised are evidence against it, and where they cannot be, as where no gene has an intron,
     the library was not captured, and every number stays finite. How its RNA was the pairs alone show."""

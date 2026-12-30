@@ -717,6 +717,9 @@ class CalibrationConstants:
     #: evidence is off by 0.9 nats at most, which moves no chance.
     integral_nodes: int = 16
 
+    #: Where that part ends: this many nats below the largest value, where one part in a million is left.
+    integral_depth: float = 14.0
+
     #: The mean share of a library's genes whose exons RNA raises at both ends, as captured gDNA would
     #: (``calibrate._exons_raised``). In 109 libraries that nobody captured it is 0.0002, from none in most public ones to
     #: 0.001 in the deepest and 0.002 in simulated ones whose annotation lacks some of the RNA.
@@ -728,8 +731,16 @@ class CalibrationConstants:
     #: chance of 0.23, and at 0.63 if this is 0.05.
     rna_on_both_strands: float = 0.125
 
-    #: Where that part ends: this many nats below the largest value, where one part in a million is left.
-    integral_depth: float = 14.0
+    #: Chebyshev's nodes for a log likelihood that is smooth over all of its range (``numeric.integrate_smooth``). A
+    #: discretization, not a model choice: what the polynomial misses of the junctions' strands (``junction_fit``) falls 1.2
+    #: times or more with each node at 67 million reads. In 800 simulated tables of 400,000 junctions it misses 0.9 nats near
+    #: the top at most, and κ is right to 0.0000001. Where two peaks hold the same to a single junction of 236,000, κ is off
+    #: by 0.0006.
+    smooth_nodes: int = 64
+
+    #: Places at which the likelihood itself is then summed. The sharpest peak, of 400,000 junctions and 67 million reads,
+    #: has a standard deviation of 2.7 of them, and one would do.
+    smooth_places: int = 16_384
 
     #: Jeffreys' prior on a Poisson rate, ``ρ^(−½)``, or on a share, is worth this many observations. The background's
     #: law reads its rate with half a fragment more than the pool holds, and the share of regions RNA reached with half
@@ -791,6 +802,8 @@ class CalibrationConstants:
             junction_cap_grid_points=self.junction_cap_grid_points >= 2,
             integral_nodes=self.integral_nodes >= 4 and self.integral_nodes % 2 == 0,
             integral_depth=self.integral_depth > 0.0,
+            smooth_nodes=self.smooth_nodes >= 2,
+            smooth_places=self.smooth_places >= self.smooth_nodes,
             raised_by_rna=0.0 < self.raised_by_rna < 0.5,
             rna_on_both_strands=0.0 < self.rna_on_both_strands < 1.0,
             background_rate_shape=self.background_rate_shape > 0.0,

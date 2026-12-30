@@ -46,7 +46,7 @@ SUMMARY_KEYS: dict[str, tuple[str, ...]] = {
         "fraction_rna_sense",
         "n_regions",
     ),
-    "calibration.capture_response": ("chance",),
+    "calibration.capture_response": ("chance", "alike", "part"),
     "fragment_length.*": (
         "n_observations",
         "mean",
@@ -191,7 +191,7 @@ def load_substrate(output_dir: str | Path) -> ReportSubstrate:
             if version != outputs.SUMMARY_SCHEMA_VERSION:
                 raise SubstrateError(
                     f"{summary_path} is summary schema {version}, and this rigel reads schema "
-                    f"{outputs.SUMMARY_SCHEMA_VERSION}: run this version's `rigel quant` to report on it."
+                    f"{outputs.SUMMARY_SCHEMA_VERSION}: run this version's `rigel quant` into a fresh directory to report on it."
                 )
             # every listed key read once here, so a missing one refuses the report before it is built
             reader = SummaryReader(summary)

@@ -422,13 +422,15 @@
       : `intergenic bulk density <span class="num">${esc(fmtValue(c.bulk_density, "g4"))}</span> gDNA fragments/bp`;
     if (c.weight <= 0) {
       n.innerHTML = `<b>No capture was read</b> (${bulkPhrase}), so every capture efficiency ` +
-        `is 1 and every <span class="num">em_effective_length</span> equals <span class="num">effective_length</span>.`;
+        `is 1 and every <span class="num">em_effective_length</span> equals <span class="num">effective_length</span>. ` +
+        `In a captured library with little gDNA the capture may not show.`;
     } else {
-      n.innerHTML = `<b>The chance that the library was captured is ` +
-        `<span class="num">${esc(fmtValue(c.chance, "pct"))}</span></b>, and every capture efficiency is raised to it. ` +
-        `The enrichment applied saturates at <span class="num">${esc(fmtValue(c.saturation, "g4"))}×</span> the ` +
-        `uncaptured baseline (${bulkPhrase}). Every <span class="num">em_effective_length</span> the EM reads is ` +
-        `scaled by the efficiencies of its regions.`;
+      n.innerHTML = `<b><span class="num">${esc(fmtValue(c.chance, "pct"))}</span> of gDNA's correction for capture is ` +
+        `applied</b>: each of its efficiencies is raised to that power, and RNA gets a part of the result. The enrichment ` +
+        `applied saturates at <span class="num">${esc(fmtValue(c.saturation, "g4"))}×</span> the uncaptured baseline for gDNA ` +
+        `(${bulkPhrase}) and at <span class="num">${esc(fmtValue(c.rna_saturation, "g4"))}×</span> for RNA, which scales every ` +
+        `<span class="num">em_effective_length</span>. A low number is no proof against capture: with little gDNA the ` +
+        `capture may not show.`;
     }
   }
 

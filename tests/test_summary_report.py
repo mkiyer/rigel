@@ -401,7 +401,7 @@ def test_genes_are_reported_missing_unless_a_library_without_strands_is_likelier
 
 def test_the_calibration_block_is_the_library_scalars_the_manual_lists(quant_run):
     """Calibration's capture result is the bulk density it reads capture against (null when no landscape was fitted),
-    how far gDNA's readings are applied, their saturated level over the bulk, the chance that the library was captured,
+    how far gDNA's readings are applied, their saturated level over the bulk, the chance that the readings are capture,
     with what shows it, how its RNA was, and the junction cap fitted above that level; the user manual's listing of the
     block is the same set. Each is written as the run holds it: the toy is not captured, so its capture result is
     replaced by values that differ from each other and from none."""

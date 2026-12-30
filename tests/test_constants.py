@@ -39,6 +39,8 @@ BROKEN = {
         "raised_by_rna": 0.0,
         "rna_on_both_strands": 1.0,
         "integral_depth": 0.0,
+        "smooth_nodes": 1,
+        "smooth_places": 1,
         "background_rate_shape": 0.0,
         "background_fit_tolerance": 1.0,
         "background_peak_tolerance": 0.0,

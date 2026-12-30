@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 
 from .. import outputs
-from .html import HEAD, render_html, vega_bundle
+from .html import DATA_TAG, HEAD, render_html, vega_bundle
 from .model import build_view_model
 from .specs import build_charts
 from .substrate import SubstrateError, load_substrate
@@ -63,7 +63,8 @@ def _validate_report_destination(
         )
     if out_path.is_file():
         with out_path.open("rb") as there:
-            if there.read(len(HEAD)) not in (HEAD.encode(), b""):
+            head = there.read(len(HEAD))
+            if head and (head != HEAD.encode() or DATA_TAG.encode() not in there.read()):
                 raise SubstrateError(
                     f"Report destination {out_path} is there already and is no report; choose another path."
                 )
@@ -103,6 +104,7 @@ def build_report(
     try:
         with outputs.shared_lock(output_dir):
             sub = load_substrate(output_dir)
+            outputs.check_inputs(out_path, outputs.recorded_files(sub.summary["command"]))
             _validate_report_destination(out_path, raw_out, output_dir)
 
             model = build_view_model(sub)

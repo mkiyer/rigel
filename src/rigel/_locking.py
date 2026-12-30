@@ -91,12 +91,11 @@ def _acquire(path: Path, kind: str, exclusive: bool, marker: str | None) -> _Lea
     try:
         st = path.lstat()
     except FileNotFoundError:
-        if (
-            not exclusive
-            and marker is not None
-            and (not (path.parent / marker).is_file() or (path.parent / marker).is_symlink())
-        ):
-            raise LockError(f"No {marker} in {path.parent}: it holds no complete run") from None
+        if not exclusive and marker is not None:
+            if not (path.parent / marker).is_file() or (path.parent / marker).is_symlink():
+                raise LockError(f"No {marker} in {path.parent}: it holds no complete run") from None
+            # no run starts beside files of a run's names without this one, and a reader must not make them pass for a run's
+            return None
         flags |= os.O_CREAT
     else:
         held = _held.get(_identity(st, path, kind))

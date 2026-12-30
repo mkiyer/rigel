@@ -2,8 +2,8 @@
 
 Layer 2 (opportunity). Under hybrid capture only the probe-enriched part of a transcript's footprint is sampled, and
 contracting gDNA alone would concentrate it against RNA, so every transcript's EM length is contracted by the capture
-efficiencies of the objects the deposit rule uses. gDNA's are calibration's readings, raised to the chance that the
-library was captured. RNA's are gDNA's, as far as the library's own spliced fragments follow them where neighbouring
+efficiencies of the objects the deposit rule uses. gDNA's are calibration's readings, raised to the chance that
+they are capture. RNA's are gDNA's, as far as the library's own spliced fragments follow them where neighbouring
 junctions belong to exactly the same transcripts (:func:`fit_capture_response`, :func:`captured_as_gdna`,
 :func:`captured_as_rna`).
 
@@ -529,7 +529,7 @@ class CaptureResponse:
     """What the library's own spliced RNA shows of capture, at neighbouring junctions with the same transcripts
     (:func:`fit_capture_response`)."""
 
-    #: The chance that the library was captured. Every efficiency, gDNA's and RNA's, is raised to this power.
+    #: The chance that the readings are capture. Every efficiency, gDNA's and RNA's, is raised to this power.
     chance: float
     #: The part of the genes whose RNA was captured as gDNA was. For the rest it was in part.
     alike: float = 1.0
@@ -561,7 +561,7 @@ def fit_capture_response(
     *,
     junctions: SpliceJunctionGeometry | None = None,
 ) -> CaptureResponse:
-    """Whether the library was captured, and how its RNA was if it was.
+    """The chance that calibration's readings are capture, and how RNA was captured if they are.
 
     A probe raises RNA and gDNA alike, so readings that RNA does not follow are no capture: they are RNA mistaken for
     gDNA, or gDNA that is uneven for another reason.
@@ -593,7 +593,7 @@ def fit_capture_response(
 
     The two latter are held against the first (:func:`_weighing`), as likely as each other.
 
-    The pairs of one gene are weighed together, and no gene decides for the library. In a share of the genes the
+    The pairs of one gene are weighed together, and what one gene can show is bounded. In a share of the genes the
     difference that was read is an error, as where a captured exon holds no gDNA fragment by chance, and there RNA is
     alike on both sides. In another share, under every hypothesis, the RNA is of another kind, as where the annotation
     does not describe it: its unevenness is its own, or it differs by as much as the readings do, but as often against
@@ -1032,7 +1032,7 @@ def captured_as_gdna(
     calibration: "CalibrationResult", response: CaptureResponse
 ) -> "CalibrationResult":
     """``calibration`` with gDNA's capture efficiencies: its readings, and their saturated level, raised to the chance
-    that the library was captured."""
+    that they are capture."""
     power = response.chance
     if power == 1.0 or calibration.gdna_capture_weight == 0.0:
         return calibration

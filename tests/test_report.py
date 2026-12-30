@@ -51,17 +51,17 @@ _SCHEMA = 13
 _POOLS = ("Annotated transcripts", "Nascent RNA", "gDNA (EM)", "Intergenic gDNA")
 
 
-def _response(chance: float) -> dict:
-    """The summary's block on whether the library was captured and how its RNA was."""
+def _response(chance: float, alike: float = 1.0, part: float = 1.0) -> dict:
+    """The summary's block on how far the readings count as capture and how RNA was captured."""
     return dict(
         chance=chance,
         exons_raised=1.0,
         readings_trusted=1.0,
         junction_evidence=0.0,
-        alike=1.0,
+        alike=alike,
         followed=1.0,
         error=0.0,
-        part=1.0,
+        part=part,
         unevenness=0.0,
         drift=0.0,
         junction_pairs=0,
@@ -467,7 +467,7 @@ def test_the_configuration_panel_escapes_every_group_key_and_value():
 
 def test_the_capture_result_is_calibrations_bulk_and_enrichment(tmp_path):
     """The capture tile, KPIs and note read whether calibration read capture, its saturation (in canonical uncaptured-baseline
-    units, where baseline is 1.0), the chance that the library was captured and the decoupled intergenic bulk density:
+    units, where baseline is 1.0), how far the corrections are applied and the decoupled intergenic bulk density:
     active capture renders enrichment even when ``bulk_density`` is ``None`` (intergenic-free genome), and weight 0 that
     no capture was read."""
 
@@ -487,6 +487,7 @@ def test_the_capture_result_is_calibrations_bulk_and_enrichment(tmp_path):
         "bulk_density": 1.2e-4,
         "weight": 1.0,
         "saturation": 852.0,
+        "rna_saturation": 852.0,
         "chance": 0.99,
     }
     tile = next(v for v in enriched["verdicts"] if v["k"] == "Capture")
@@ -524,6 +525,7 @@ def test_the_capture_result_is_calibrations_bulk_and_enrichment(tmp_path):
         "bulk_density": None,
         "weight": 0.0,
         "saturation": 1.0,
+        "rna_saturation": 1.0,
         "chance": 0.0,
     }
     tile = next(v for v in none["verdicts"] if v["k"] == "Capture")
@@ -549,39 +551,47 @@ def _capture_note(capture: dict) -> str:
 
 
 @pytest.mark.parametrize(
-    "chance, level, stated",
-    [(0.9987, 900.0, "[0.9987|pct]"), (2e-5, 1.0001, "[2e-05|pct]")],
-    ids=["captured", "uncaptured"],
+    "chance, level, shares, rna, stated",
+    [
+        (0.9987, 900.0, (0.25, 1 / 3), 30.0, "[0.9987|pct]"),
+        (2 / 3, 900.0, (0.0, 0.0), 1.0, "[0.6667|pct]"),
+        (2e-5, 1.0001, (1.0, 1.0), 1.0001, "[2e-05|pct]"),
+    ],
+    ids=["captured", "RNA follows nothing", "uncaptured"],
 )
-def test_the_capture_tile_and_note_state_the_chance_and_what_was_applied(
-    tmp_path, chance, level, stated
+def test_the_capture_tile_and_note_state_what_was_applied(
+    tmp_path, chance, level, shares, rna, stated
 ):
-    """The chance that the library was captured is the tile's number, and the note begins with it, for a library that was
-    and for one that was not. Beside it stands the saturated enrichment, as it is applied at that chance. How far the
-    readings were trusted is in the summary, and the report leaves it out."""
+    """How far gDNA's correction is applied is the tile's number, and the note begins with it, for a library that was
+    captured and for one that was not. Beside it stand the saturated enrichments of gDNA and of RNA, as they are applied:
+    the RNA of archived tissue often has none. How far the readings were trusted is in the summary, and the report leaves
+    it out. A library's capture may not show, and the note tells it."""
     d = _with_calibration(
         _write_substrate(tmp_path / "run"),
         gdna_bulk_density=1.2e-4,
         gdna_capture_weight=0.4 * chance,
         gdna_capture_saturation=level,
-        capture_response=_response(chance),
+        capture_response=_response(chance, *shares),
     )
     view = build_view_model(load_substrate(d))
     tile = next(v for v in view["verdicts"] if v["k"] == "Capture")
     assert (tile["v"], tile["fmt"], tile["s"]) == (chance, "pct", "info")
     text = "".join(f"[{p['v']:.4g}|{p['fmt']}]" if isinstance(p, dict) else p for p in tile["n"])
     assert text == (
-        f"chance that the library was captured; enrichment applied [{level:.4g}|times] · bulk [0.00012|g4] fragments/bp"
+        f"of gDNA's correction for capture applied; enrichment [{level:.4g}|times], of RNA [{rna:.4g}|times]"
+        " · bulk [0.00012|g4] fragments/bp"
     )
     note = _capture_note(view["calibration"]["capture"])
-    assert note.startswith(f"The chance that the library was captured is {stated}, ")
+    assert note.startswith(f"{stated} of gDNA's correction for capture is applied: ")
+    assert "with little gDNA the capture may not show" in note
     assert f"saturates at [{level:.4g}|g4]×" in note
-    assert "Every em_effective_length the EM reads is scaled by the efficiencies" in note
+    assert f"at [{rna:.4g}|g4]× for RNA, which scales every em_effective_length" in note
 
 
 def test_the_capture_note_states_that_no_capture_was_read():
     note = _capture_note(dict(weight=0.0))
     assert note.startswith("No capture was read")
+    assert "with little gDNA the capture may not show" in note
     assert "every em_effective_length equals effective_length" in note
 
 

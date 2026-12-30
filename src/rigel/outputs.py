@@ -399,9 +399,11 @@ def recorded_files(
 
 def check_inputs(output: Path, inputs: Iterable[Path]) -> None:
     """Refuse an *output* that would replace one of a command's *inputs*, or lie in a folder among them."""
+    # the index of a genome, written or yet to be, has its name and one of these endings
+    genome = output.with_suffix("") if output.suffix.casefold() in (".fai", ".gzi") else output
     for path in inputs:
         inside = entry_in(path, output) is not None
-        if inside or paths_collide(output, path):
+        if inside or any(paths_collide(name, path) for name in {output, genome}):
             raise OutputConflictError(
                 f"{output} {'lies in' if inside else 'would replace'} the input {path}: name another path"
             )
@@ -552,8 +554,15 @@ def _inspect_run_dir(output_dir: Path) -> tuple[list[Path], dict[Path, int], str
 
 
 def preflight_run(output_dir: str | os.PathLike) -> None:
-    """Verify *output_dir* can be safely retired by a new run before loading the index or scanning reads."""
-    _inspect_run_dir(Path(output_dir))
+    """Verify *output_dir* can be safely retired by a new run before loading the index or scanning reads. Without the
+    lock file that every run leaves, what has the name of a product may be somebody's own."""
+    out = Path(output_dir)
+    paths, *_ = _inspect_run_dir(out)
+    if not os.path.lexists(out / LOCK) and (own := [path.name for path in paths if path.exists()]):
+        raise OutputConflictError(
+            f"{out} holds {', '.join(own)}, but not the lock file of an earlier run ({LOCK}). A run would remove what has "
+            "the name of its products: move it, or name another directory."
+        )
 
 
 def begin_run(output_dir) -> dict[Path, int]:

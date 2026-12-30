@@ -223,20 +223,33 @@ def test_nothing_made_from_a_run_replaces_what_the_run_read(given, run, tmp_path
         assert path.read_bytes() == before
 
 
+@pytest.mark.parametrize("ending", [".fai", ".gzi", ".FAI"])
+def test_a_run_keeps_the_index_of_a_genome(given, run, tmp_path, ending):
+    """Its own index was built from the genome. The index of a link to it lies beside the link. One may yet be missing, and
+    on some disks a name in capital letters is the same file."""
+    link = tmp_path / "link.fa"
+    link.symlink_to(given["index"]["fasta"])
+    values = given["quant"] | {"sequence_reference": None, "output_dir": tmp_path / "run"}
+    for genome in (given["index"]["fasta"], link):
+        path = Path(f"{genome}{ending}")
+        before = path.read_bytes() if path.exists() else None
+        code, report = run("quant", **values, annotated_bam=path)
+        assert code and path.name in report
+        assert (path.read_bytes() if path.exists() else None) == before
+
+
+#: How Rigel's reports have begun since 0.7.1, and the tag that their data has stood in
+BEGINNING = (
+    '<!doctype html>\n<html lang="en"><head>\n<meta charset="utf-8">\n<meta name="viewport" '
+    'content="width=device-width, initial-scale=1">\n<title>Another</title>\n'
+)
+DATA = '<script id="rigel-data" type="application/json">{}</script>\n'
+
+
 @pytest.mark.parametrize(
     "held, kept",
-    [
-        ("", False),
-        # as Rigel's reports have begun since 0.7.1
-        (
-            '<!doctype html>\n<html lang="en"><head>\n<meta charset="utf-8">\n<meta name="viewport" '
-            'content="width=device-width, initial-scale=1">\n<title>Another</title>\n',
-            False,
-        ),
-        ('<!DOCTYPE html>\n<html lang="en"><head>\n<meta charset="utf-8">\n', True),
-        ("{}", True),
-    ],
-    ids=["empty", "report", "page", "text"],
+    [("", False), (BEGINNING + DATA, False), (BEGINNING, True), (DATA, True), ("{}", True)],
+    ids=["empty", "report", "page that begins alike", "text that quotes one", "text"],
 )
 def test_a_report_replaces_nothing_but_a_report(given, run, tmp_path, held, kept):
     """What the run's record names does not matter: the files may have moved since, or an earlier run alone read them."""
@@ -245,6 +258,20 @@ def test_a_report_replaces_nothing_but_a_report(given, run, tmp_path, held, kept
     code, report = run("report", **given["report"], output=path)
     assert (bool(code), path.read_text() == held) == (kept, kept)
     assert not kept or path.name in report
+
+
+def test_a_report_keeps_an_empty_input_and_stays_out_of_the_index(given, run, tmp_path):
+    """A configuration that sets nothing is an input too. A folder in the index could take the name of one of its files."""
+    settings, results = tmp_path / "settings.yaml", tmp_path / "run"
+    settings.touch()
+    index = given["quant"]["index_dir"]
+    before = _bytes(index)
+    assert run("quant", **given["quant"] | {"config": settings}, output_dir=results)[0] == 0
+    for path in (settings, index / "transcripts.tsv" / "report.html"):
+        code, report = run("report", output_dir=results, output=path)
+        assert code and path.name in report
+    assert settings.read_bytes() == b""
+    assert _bytes(index) == before and not (index / "transcripts.tsv").exists()
 
 
 @pytest.mark.skipif(

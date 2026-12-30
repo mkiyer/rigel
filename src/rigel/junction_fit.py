@@ -5,8 +5,9 @@ junction are not independent observations of it, for the junction's own rate lie
 weighted mean over the junctions, none of which counts for more than one, however deep.
 
 The junctions of a whole gene may lie the other way round, where the annotation has the wrong strand. That tells nothing of
-the other genes. As far as the junctions keep to one side, those on the other are taken for turned round. And how far one
-place's rate lies from κ is read off every junction whichever way round it lies.
+the other genes. As far as the junctions keep to one side, those on the other are taken for turned round. A gene counts there
+by its junctions, so one that held half of them would take the side away. And how far one place's rate lies from κ is read off
+every junction whichever way round it lies.
 
 Read by :attr:`rigel.strand_model.StrandModel.junction_fit` and by ``summary.json``'s strand block. Gate:
 ``tests/test_junction_fit.py`` and ``tests/test_strand_model.py``.
@@ -73,7 +74,7 @@ def fit_junction_strand(n_sense, n_total) -> JunctionStrandFit:
 
     **κ.** The junctions on the other side are turned round, and κ is that second rate; or they are the library's own, and it
     is the first mean. The two are weighed by ``4·(mean − ½)²``, what the sides keep of their information."""
-    from .calibration.numeric import integrate_likelihood, likelihood_range
+    from .calibration.numeric import integrate_smooth
 
     sense, depth = np.asarray(n_sense, np.float64), np.asarray(n_total, np.float64)
     if not np.any(depth > 0.0):
@@ -108,11 +109,8 @@ def fit_junction_strand(n_sense, n_total) -> JunctionStrandFit:
         logs = np.logaddexp(*laid(rate[:, None], size)) @ (count * weight) + at * span
         return logs, rate, rate * (1.0 - rate) / (known + 3.0), 1.0 / (1.0 + size[:, 0])
 
-    def log_likelihood(at):
-        return law(at)[0]
-
-    _, at, held = integrate_likelihood(log_likelihood, *likelihood_range(log_likelihood))
-    _, rate, variance, alike = law(at)
+    # the reads of a junction may as well be nearly alike as nearly independent, so there may be a peak for either
+    held, (rate, variance, alike) = integrate_smooth(law)
     turned = 4.0 * (mean - 0.5) ** 2
     both = turned * (held @ rate) + (1.0 - turned) * mean
     variance = turned * (held @ (variance + (rate - both) ** 2))

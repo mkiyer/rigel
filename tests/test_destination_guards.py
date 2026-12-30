@@ -68,6 +68,26 @@ def test_annotation_does_not_replace_another_run_summary(tmp_path, run, name):
     assert not a.exists()
 
 
+@pytest.mark.parametrize("name", ["report.html", "quant.tsv", "summary.json"])
+def test_a_run_removes_nothing_where_none_has_been(tmp_path, run, name):
+    """Its products have common names."""
+    out = tmp_path / "project"
+    out.mkdir()
+    own = out / name
+    own.write_text("mine")
+    with pytest.raises(SystemExit, match=f"holds {name}, but"):
+        run(out)
+    # to look for a report or tables there makes it no run's folder
+    for command in ("report", "export"):
+        args = cli.build_parser().parse_args([command, str(out)])
+        assert args.func(args) == 1
+    with pytest.raises(SystemExit, match=f"holds {name}, but"):
+        run(out)
+    assert own.read_text() == "mine" and list(out.iterdir()) == [own]
+    own.unlink()
+    assert run(out) == run(out) == 0
+
+
 def test_no_reserved_directory_side_effects(tmp_path, run):
     a = tmp_path / "A"
     assert run(a) == 0

@@ -85,7 +85,7 @@ class PipelineResult:
     # The level a junction's capture price is capped at: calibration's saturated level, raised as
     # far as RNA's own spliced fragments support (`calibration.capture_eff_length.fit_junction_cap`).
     junction_cap: float
-    # Whether the library was captured and how its RNA was, by the RNA that follows gDNA's readings or does not
+    # The chance that gDNA's readings are capture, and how RNA was captured, by the RNA that follows them or does not
     # (`calibration.capture_eff_length.fit_capture_response`). `calibration` holds gDNA's to that chance.
     capture_response: CaptureResponse
     # Per-region genome-wide gDNA track (ref/start/end + gDNA mass/density/frac),
@@ -1400,11 +1400,11 @@ def _log_length_tables(tables: "LengthTables") -> None:
 
 
 def _log_capture_response(calibration: "CalibrationResult", response: "CaptureResponse") -> None:
-    """Log the chance that the library was captured, what shows it, and how its RNA was."""
+    """Log how far gDNA's correction for capture is applied, what shows the capture, and how RNA was captured."""
     if calibration.gdna_capture_weight == 0.0:
         return
     logger.info(
-        "capture: the chance that the library was captured is %.4g, by its exons (raised at a chance of "
+        "capture: gDNA's enrichment is applied at the power %.4g, by the library's exons (raised at a chance of "
         "%.4g) and the RNA at %d pairs of neighbouring junctions with exactly the same transcripts (%.1f nats, evidence "
         "for capture counting %.3g; unevenness %.3f, drift %.3f a kilobase). gDNA's saturated enrichment is %.4g×",
         response.chance,
@@ -1417,8 +1417,8 @@ def _log_capture_response(calibration: "CalibrationResult", response: "CaptureRe
         calibration.gdna_capture_saturation**response.chance,
     )
     logger.info(
-        "capture: RNA was captured as gDNA was at %.4g of the genes, following %.3f ± %.3f of the differences "
-        "among captured places, and otherwise has %.3f of every log efficiency",
+        "capture: if there was any, RNA was captured as gDNA was at %.4g of the genes, following %.3f ± %.3f of the "
+        "differences among captured places, and otherwise has %.3f of every log efficiency",
         response.alike,
         response.followed,
         response.error,

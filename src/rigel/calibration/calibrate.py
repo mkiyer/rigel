@@ -152,12 +152,12 @@ def _exons_raised(
     opposite strands at the two does not pass for gDNA. Of the unspliced fragments only those that fit one place count
     (``unique``); a spliced one counts whole at its junctions.
 
-    A gene is one piece of evidence, however many exons it has. It weighs by how much likelier its counts are if a share
-    of its exons is raised, any as likely as another, than if none is, so nothing is asked of an exon that a panel
-    leaves out, as most do the outer ones. What raises a gene is gDNA, or RNA that the annotation lacks. That may lie on
-    both strands evenly, in as many genes as ``CONSTANTS.calibration.rna_on_both_strands`` allows, so the strands of one
-    gene count for one over that at most. And captured gDNA stands at one level, RNA at one of its own in each gene, any
-    as likely as another.
+    A gene is one piece of evidence, however many exons it has, and genes with no intergenic region between them are one
+    together. It weighs by how much likelier its counts are if a share of its exons is raised, any as likely as another,
+    than if none is, so nothing is asked of an exon that a panel leaves out, as most do the outer ones. What raises a
+    gene is gDNA, or RNA that the annotation lacks. That may lie on both strands evenly, in as many genes as
+    ``CONSTANTS.calibration.rna_on_both_strands`` allows, so the strands of one gene count for one over that at most. And
+    captured gDNA stands at one level, RNA at one of its own in each gene, any as likely as another.
 
     All genes of the annotation count, and all their exons beside an intron, whatever they hold and however short the
     intron is. So no fragment brings one in. The genes without such an exon count as not raised, and a few genes with

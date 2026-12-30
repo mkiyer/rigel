@@ -181,7 +181,7 @@ class CalibrationResult:
     gdna_bulk_density: float | None
     #: The power, in ``[0, 1]``, that saturation and every efficiency are raised to: 1 as gDNA was read
     #: (`capture_efficiency.fit_capture_reading`), and 0 where no capture is, and they are exactly 1. The pipeline raises
-    #: them to the chance that the library was captured, once its own RNA has shown that
+    #: them to the chance that they are capture, once the library's own RNA has shown that
     #: (`capture_eff_length.fit_capture_response`, `captured_as_gdna`).
     gdna_capture_weight: float
     #: The capture reader's saturated level in canonical uncaptured-baseline units (uncaptured background = ``1.0``):
