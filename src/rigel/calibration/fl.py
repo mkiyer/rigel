@@ -161,7 +161,11 @@ def _shown(law: np.ndarray, other: np.ndarray, chance: np.ndarray) -> np.ndarray
     held, log_ratio = (law > 0.0) & (other > 0.0), np.zeros(law.size)
     log_ratio[held] = np.log(law[held] / other[held])
     chance = _fitted(chance, law.size)
-    return log_ratio - np.log((chance @ law) / (chance @ other))
+    p_law = float(chance @ law)
+    p_other = float(chance @ other)
+    if not (p_law > 0.0 and p_other > 0.0):
+        return np.zeros(law.size)
+    return log_ratio - np.log(p_law / p_other)
 
 
 def _stands(shown: np.ndarray | float, scatter: np.ndarray | float) -> float:
@@ -169,7 +173,8 @@ def _stands(shown: np.ndarray | float, scatter: np.ndarray | float) -> float:
     ``shown²`` that the scatter does not make, ``1 − 1/n`` for ``n`` that are all alike, and 0 where they contradict the
     law. Of several sets of them the one that shows it most clearly counts."""
     square = np.maximum(shown, 0.0) ** 2
-    noise = np.divide(scatter, square, out=np.ones(np.shape(square)), where=square > 0.0)
+    valid = (square > 0.0) & np.isfinite(square) & np.isfinite(scatter)
+    noise = np.divide(scatter, square, out=np.ones(np.shape(square)), where=valid)
     return float(np.max(1.0 - noise, initial=0.0))
 
 

@@ -1173,11 +1173,37 @@ class _BuildSnapshot:
                 raise ValueError(f"{key} input changed during index construction")
 
 
-def _inspect_build(output_dir: Path, inputs: dict[str, Path]) -> _BuildSnapshot:
+def _is_rigel_index_manifest(path: Path) -> bool:
+    """Whether *path* holds a readable JSON object carrying Rigel index provenance keys."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    fv = data.get("format_version")
+    return (
+        isinstance(fv, int)
+        and not isinstance(fv, bool)
+        and isinstance(data.get("rigel_version"), str)
+        and isinstance(data.get("sources"), dict)
+    )
+
+
+def _inspect_build(
+    output_dir: Path, inputs: dict[str, Path], *, verify_foreign: bool = True
+) -> _BuildSnapshot:
     """Validate every destination and capture the versions of inputs and any earlier index."""
+    from .outputs import OutputConflictError, SUMMARY
+
     if output_dir.exists() and not os.access(output_dir, os.R_OK | os.W_OK | os.X_OK):
         raise PermissionError(
             f"Index directory {output_dir} must be readable, writable and searchable"
+        )
+    if os.path.lexists(output_dir / SUMMARY):
+        raise OutputConflictError(
+            f"Refusing to build an index in {output_dir}: it holds a rigel quant run ({SUMMARY}). "
+            "Choose a separate directory."
         )
     sources = {key: path.stat() for key, path in inputs.items()}
     dir_entries: dict[str, tuple[tuple[str, os.stat_result], ...]] = {}
@@ -1202,6 +1228,10 @@ def _inspect_build(output_dir: Path, inputs: dict[str, Path]) -> _BuildSnapshot:
             if os.path.samestat(entry, info):
                 raise ValueError(f"Index entry {path} collides with {key} input {inputs[key]}")
         if name == MANIFEST_JSON:
+            if verify_foreign and entry.st_size > 0 and not _is_rigel_index_manifest(path):
+                raise OutputConflictError(
+                    f"Refusing to overwrite {path}: it is not a rigel index manifest."
+                )
             manifest = entry
         elif name != LOCK:
             mode = stat.S_IMODE(entry.st_mode)
@@ -1898,7 +1928,7 @@ class TranscriptIndex:
                 )
 
             # Recheck after the long read, under the lock, before retiring the previous index.
-            current = _inspect_build(output_dir, inputs)
+            current = _inspect_build(output_dir, inputs, verify_foreign=False)
             current.verify(initial, output_dir, records)
             writer.recover(output_dir)
             retire_marker(output_dir / MANIFEST_JSON)

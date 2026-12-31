@@ -808,7 +808,10 @@ def shortfall(record: dict) -> str:
 
 
 def _check_output(output: Path) -> None:
-    """Refuse an output that cannot be written, before the genome is read."""
+    """Refuse an output that cannot be written, or would overwrite an existing non-empty file or a Rigel
+    run/index product, before the genome is read."""
+    from . import outputs
+
     if output.is_dir():
         raise ValueError(f"The output {output} is a folder. Name the file to write in it.")
     if output.is_symlink() or (output.exists() and not output.is_file()):
@@ -817,6 +820,21 @@ def _check_output(output: Path) -> None:
         raise ValueError(f"The output's folder does not exist: {output.parent}")
     if not os.access(output.parent, os.W_OK | os.X_OK):
         raise ValueError(f"The output's folder cannot be written to: {output.parent}")
+    outputs.check_export_target(output, allow_overwrite=False)
+    outputs.check_foreign_product(output.parent / ".rrna-not-a-run", output)
+    parent = output.parent
+    if output.name in (
+        outputs.LOCK,
+        outputs.PENDING,
+        outputs.ANNOTATED_BAMS,
+        outputs.SUMMARY,
+        "manifest.json",
+    ) and any(
+        (parent / marker).exists() for marker in (outputs.LOCK, outputs.SUMMARY, "manifest.json")
+    ):
+        raise outputs.OutputConflictError(
+            f"{output} is a Rigel run or index product. Choose a different path."
+        )
 
 
 def annotate(

@@ -551,21 +551,23 @@ def test_the_last_line_tells_added_from_nothing_missing_and_from_no_repeat(two, 
     fasta, gtf, full, _ = two
     plain = _write(tmp_path / "plain.fa", {"chr1": _spacer(np.random.default_rng(1), 5000)})
     part = _part(full, tmp_path / "part.gtf", lambda n: "rRNA-2" not in n)
-    for given, words in (
-        ((fasta, gtf), "Added 10 genes at 2 of 2 copies"),
-        ((fasta, part), "Added 5 genes at 1 of 2 copies"),
-        ((fasta, full), "already has every gene of 2 copies"),
-        ((plain, gtf), "No copy of the ribosomal RNA repeat was found"),
+    for i, (given, words) in enumerate(
+        (
+            ((fasta, gtf), "Added 10 genes at 2 of 2 copies"),
+            ((fasta, part), "Added 5 genes at 1 of 2 copies"),
+            ((fasta, full), "already has every gene of 2 copies"),
+            ((plain, gtf), "No copy of the ribosomal RNA repeat was found"),
+        )
     ):
         caplog.clear()
         with caplog.at_level(logging.INFO):
-            annotate(*given, tmp_path / "out.gtf")
+            annotate(*given, tmp_path / f"out_{i}.gtf")
         assert words in _done(caplog)
     # the opposite strand's genes were not asked for, and are not there
     sense = _part(full, tmp_path / "sense.gtf", lambda n: "antisense" not in n)
     caplog.clear()
     with caplog.at_level(logging.INFO):
-        assert annotate(fasta, sense, tmp_path / "out.gtf", sense_only=True) == []
+        assert annotate(fasta, sense, tmp_path / "out_sense.gtf", sense_only=True) == []
     assert "already has every sense gene of 2 copies" in _done(caplog)
 
 
@@ -591,7 +593,7 @@ def test_a_genome_of_pieces_is_distinguished_from_a_far_species(human, far, tmp_
         fasta = _write(tmp_path / f"{name}.fa", {"chr1": a + held + b})
         caplog.clear()
         with caplog.at_level(logging.WARNING):
-            annotate(fasta, gtf, tmp_path / "out.gtf")
+            annotate(fasta, gtf, tmp_path / f"out_{name}.gtf")
         (message[name],) = _warnings(caplog)
     assert "only in pieces" in message["pieces"] and "before aligning" in message["pieces"]
     # the units it names are those the package carries
@@ -601,17 +603,17 @@ def test_a_genome_of_pieces_is_distinguished_from_a_far_species(human, far, tmp_
     # the species' own unit settles it, also one that does not give the positions of its RNAs: that is another matter
     unnamed = tmp_path / "unnamed.fa"
     unnamed.write_text(f">own\n{far[0].decode()}\n")
-    for units, warned in ((unnamed, 1), (_own(tmp_path / "own.fa", far), 0)):
+    for idx_u, (units, warned) in enumerate(((unnamed, 1), (_own(tmp_path / "own.fa", far), 0))):
         caplog.clear()
         with caplog.at_level(logging.WARNING):
-            genes = annotate(fasta, gtf, tmp_path / "out.gtf", units=units)
+            genes = annotate(fasta, gtf, tmp_path / f"out_unit_{idx_u}.gtf", units=units)
         assert _of(genes, "45S") == [("chr1", 3000, 3000 + len(far[0]))]
         assert len(_warnings(caplog)) == warned
         assert all("the position of its 18S or its 5.8S or its 28S" in w for w in _warnings(caplog))
     # and an annotation that has the genes needs no unit
     caplog.clear()
     with caplog.at_level(logging.WARNING):
-        assert annotate(fasta, tmp_path / "out.gtf", tmp_path / "again.gtf") == []
+        assert annotate(fasta, tmp_path / "out_unit_1.gtf", tmp_path / "again.gtf") == []
     assert _warnings(caplog) == []
 
 
@@ -673,7 +675,7 @@ def test_a_gene_on_the_wrong_strand_is_named_and_the_right_one_added(two, tmp_pa
     caplog.clear()
     part = _part(full, tmp_path / "part.gtf", lambda n: n.startswith("18S") or "antisense" in n)
     with caplog.at_level(logging.WARNING):
-        annotate(fasta, part, tmp_path / "with.gtf")
+        annotate(fasta, part, tmp_path / "with_part.gtf")
     assert _warnings(caplog) == []
 
 
@@ -826,12 +828,12 @@ def test_an_index_made_before_the_genome_was_changed_is_refused(human, tmp_path,
         pysam.faidx(str(genome))
         write(("chr1", "A" * len(other * 20)), second)
         with pytest.raises(ValueError, match="Make it anew with 'samtools faidx"):
-            annotate(genome, gtf, out)
+            annotate(genome, gtf, tmp_path / "out2.gtf")
     else:
         # nor does samtools make a new one where the lines of a sequence differ in length
         genome.write_text(">chr1\nACG\nACGT\nACG\n")
         with pytest.raises(ValueError, match="cannot be read as a FASTA"):
-            annotate(genome, gtf, out)
+            annotate(genome, gtf, tmp_path / "out2.gtf")
 
 
 def test_a_genome_is_read_in_every_form_that_samtools_indexes(two, tmp_path):
@@ -922,10 +924,12 @@ def test_a_user_who_gave_the_unit_is_not_told_to_give_it(far, tmp_path, caplog):
     held = unit[: parts["28S"][1] - 300]
     fasta = _write(tmp_path / "g.fa", {"chr1": _spacer(rng, 3000) + held})
     gtf, own = _annotation(tmp_path / "a.gtf"), _own(tmp_path / "own.fa", far)
-    for units, words in ((None, "give this species' own unit"), (own, "is cut short")):
+    for i, (units, words) in enumerate(
+        ((None, "give this species' own unit"), (own, "is cut short"))
+    ):
         caplog.clear()
         with caplog.at_level(logging.WARNING):
-            annotate(fasta, gtf, tmp_path / "out.gtf", units=units)
+            annotate(fasta, gtf, tmp_path / f"out_{i}.gtf", units=units)
         (message,) = _warnings(caplog)
         assert words in message
 
@@ -1063,15 +1067,18 @@ def test_a_gene_that_several_rnas_share_is_told_of_and_left(two, human, tmp_path
 
     exon = f"chr1\tuser\texon\t{start + human.parts['18S'][0] + 1}\t{start + human.parts['28S'][1] - 1000}"
     precursor = without("18S", "5.8S", "28S")
-    for text in (
-        without("5.8S", "28S"),
-        without("18S") + f'{exon}\t.\t+\t.\tgene_id "u"; transcript_id "u";\n',
-        precursor,
-        precursor.replace("45S-rRNA-1", "OTHER"),
+    for i, text in enumerate(
+        (
+            without("5.8S", "28S"),
+            without("18S") + f'{exon}\t.\t+\t.\tgene_id "u"; transcript_id "u";\n',
+            precursor,
+            precursor.replace("45S-rRNA-1", "OTHER"),
+        )
     ):
         _annotation(given, text)
+        same = tmp_path / f"same_{i}.gtf"
         for run in (
-            lambda: annotate(fasta, given, tmp_path / "same.gtf"),
+            lambda same=same: annotate(fasta, given, same),
             lambda: _build(fasta, given, index),
             lambda: warn_of_missing_rrna(TranscriptIndex.load(index)),
         ):
@@ -1080,7 +1087,7 @@ def test_a_gene_that_several_rnas_share_is_told_of_and_left(two, human, tmp_path
                 run()
             (message,) = _warnings(caplog)
             assert "At 1 copy of the ribosomal RNA repeat the annotation has a gene that" in message
-        assert (tmp_path / "same.gtf").read_text() == text
+        assert same.read_text() == text
     # without that gene, the command gives each RNA its own
     rest = _annotation(
         tmp_path / "rest.gtf", "".join(x for x in text.splitlines(True) if "OTHER" not in x)
@@ -1095,7 +1102,7 @@ def test_what_the_command_writes_with_another_species_unit_is_an_index(far, tmp_
     rng = np.random.default_rng(9)
     unit, parts = far
     fasta = _write(tmp_path / "g.fa", {"chr1": _spacer(rng, 3000) + unit + _spacer(rng, 3000)})
-    gtf, out = _annotation(tmp_path / "a.gtf"), tmp_path / "with.gtf"
+    gtf = _annotation(tmp_path / "a.gtf")
     records = {
         "whole": _own(tmp_path / "whole.fa", far).read_text(),
         "unnamed": f">own\n{unit.decode()}\n",
@@ -1104,6 +1111,7 @@ def test_what_the_command_writes_with_another_species_unit_is_an_index(far, tmp_
     }
     for name, text in records.items():
         own = _annotation(tmp_path / f"{name}.fa", text)
+        out = tmp_path / f"with_{name}.gtf"
         assert annotate(fasta, gtf, out, units=own)
         caplog.clear()
         with caplog.at_level(logging.WARNING):
