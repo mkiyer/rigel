@@ -79,11 +79,16 @@ tagging `0.9.0`.
 - Experimental: `rigel quant --rna-only-manifest FILE` declares external RNA controls that hold no DNA, and the EM
   assigns no gDNA to them.
 - `locus_stats.feather` has the columns `squarem_rejected_count` and `squarem_incoming_residual`.
-- **`rigel report` capture-detection and short-RNA TPM clarity (#157, #183, #182):** the Capture headline tile now shows
-  capture detection (`Detected` / `Not detected` at Bayes even odds `0.5`) with `exons_raised` (chance exons are raised)
-  beside the applied gDNA correction power (`chance`) in the tile note and Section 06 KPIs; Section 05
-  (`Quantification`) surfaces the share of annotated TPM and fragments held by short transcripts (`effective_length <=
-  10` bp); the gene table shows the effective length that each TPM is divided by; the charts draw under a strict
+- **`rigel index` warns on genes whose introns favour opposite-strand splice motifs** (#174). During the existing
+  single FASTA pass over unique splice junctions, `rigel index` checks canonical dinucleotides (`GT..AG`/`GC..AG` on `+`
+  vs `CT..AC`/`CT..GC` on `-`) per gene, warns when opposite-strand motifs strictly outnumber annotated-strand motifs,
+  and lists flagged genes under `wrong_strand_genes` in `manifest.json` without altering or dropping any transcript
+  (index format stays 15).
+- **`rigel report` capture-label and effective-length TPM clarity (#157, #183, #182):** the Capture headline tile now
+  uses three honest labels (`Seen on the exons`, `Seen in the RNA alone`, or `Not seen`, each at Bayes even odds `0.5`)
+  with `exons_raised` (chance exons are raised) beside the applied gDNA correction power (`chance`) in the tile note and
+  Section 06 KPIs; Section 05 (`Quantification`) surfaces `TPM on transcripts with an effective length ≤ 10` (and its
+  fragment share); the gene table shows the effective length that each TPM is divided by; the charts draw under a strict
   Content-Security-Policy; and `em_effective_length` is documented as an internal EM diagnostic (pointing abundance
   comparisons to `count` or straight `tpm`).
 - For work on Rigel itself: `compare_counts.py`, `compare_repeats.py`, `paired_bounds.py` and `source_mass.py` under
@@ -173,10 +178,16 @@ tagging `0.9.0`.
 
 More numbers are in `docs/MANUAL.md`.
 
-- Captured archived tissue with much gDNA (real): more RNA is counted as gDNA, 53,641 of 283,763 unspliced RNA pairs of
-  a breast biopsy with 60 % gDNA, where it was 15,945. Both errors together are 85,751 pairs, where they were 260,336.
-  And with 10 % gDNA added the genes of a lymphoma are off by 55,640 to 93,391 of 1.47 million fragments, where it was
-  35,529. In the other eight of nine mixtures of archived tissue they are nearer to the truth than before.
+- Captured archived tissue with much gDNA (real, three RNA libraries at four DNA levels): more RNA is counted as gDNA.
+  By fractional-mode likeliest-label scoring, 53,641 of 283,763 unspliced RNA pairs of a breast biopsy with 60 % gDNA
+  are counted as gDNA (15,945 in 0.8.3), while both errors together fall from 260,336 to 85,751 pairs. Scored in the
+  default sampled mode (`--assignment-mode sample`, where per-read labels add up to reported counts; `--seed 42`), both
+  versions show larger per-read exchange on ambiguous fragments: at 60 % gDNA, 0.9.0 counts 45,983 DNA pairs as RNA
+  (4.3 %) and 69,355 RNA pairs as gDNA (24.4 %; 115,338 combined, genes off by 37,002 fragments) against 0.8.3's 263,372
+  (24.7 %) and 17,932 (6.3 %; 281,304 combined, genes off by 143,943 fragments), and at 30 % gDNA, 41,048 (13.5 %) and
+  37,015 (13.0 %; 78,063 combined, genes off by 27,810 fragments) against 0.8.3's 90,247 (29.7 %) and 21,370 (7.5 %;
+  111,617 combined, genes off by 51,807 fragments). With 10 % gDNA added the genes of a lymphoma are off by 55,640 to 93,391 of 1.47 million fragments,
+  where it was 35,529. In the other eight of nine mixtures of archived tissue they are nearer to the truth than before.
 - Uncaptured RNA (real): more of its short unspliced fragments are counted as gDNA. The genes hardly change: in seven
   mixtures of K562's RNA with its gDNA they are a little further off or a little nearer, by which version reads the RNA
   alone.
@@ -241,19 +252,30 @@ More numbers are in `docs/MANUAL.md`.
 
 *Files*
 
-- **Same-run ownership for `--annotated-bam`, strict external `export` preflight, moved-tree input protection, and `sim`
-  index guards (#186).** A run directory keeps a record of the annotated BAMs that its runs wrote, by path, size and
-  SHA-256 digest, in the hidden file `.rigel-annotated-bams.json`. An existing non-empty `--annotated-bam` is replaced
-  only if it is on record there (directly, or rebased where the run tree moved) and unchanged, checked before directory
-  creation, under the exclusive run lock prior to summary retirement, and once more at publication. The record outlives
-  the summary, so a rerun goes through after a run without the BAM, after a workflow removed the declared outputs, and
-  after a kill at any point. Concurrent independent runs choosing the same external target are guarded by nonblocking
-  `flock` on empty placeholders and atomic `os.link` on absent targets. The annotated BAM has an `@PG` line for Rigel,
-  unless HTSlib cannot parse the header of the input, which is then written as it was read. `rigel export -o OTHER_DIR`
-  preflights every target table before writing and refuses symlinks and existing non-empty TSV/Parquet files, also one
-  that appears during the export; `export` and `report` rebase recorded input paths (including 0-byte inputs) when a run
-  tree moves; and `rigel sim` refuses a scenario colliding with planned artifacts or `<output_dir>/index` before
-  creating anything.
+- **Same-run ownership for `--annotated-bam`, lasting `config_sha256`, strict external `export`/`sim`/`rrna`/`index`
+  file guards (#186, #148).** A run directory keeps a lasting ownership record in `.rigel-annotated-bams.json`, bound to
+  the inode of `.rigel.lock` and holding both the annotated BAMs that its runs wrote (`path`, `output_dir`, `size > 0`,
+  `sha256`) and the `config_sha256` of its last generated `config.yaml`. Binding to `.rigel.lock`'s inode preserves
+  ownership across `mv` renames while refusing `cp -r` copies from replacing the original run's external BAM or copied
+  config. Keeping `config_sha256` in the lasting record allows workflows (such as Snakemake) that remove `summary.json`
+  without removing `config.yaml` to rerun cleanly while still refusing modified configs. Within one `rigel quant`
+  process, reusing the verified stat key hashes an unmodified owned BAM once rather than three times; corrupt or
+  symlinked ownership journals fail eagerly at preflight before index load. The record outlives the summary, so a rerun
+  goes through after a run without the BAM, after a workflow removed the declared outputs, and after a kill at any
+  point. Concurrent independent runs choosing the same external target are guarded by nonblocking `flock` on empty
+  placeholders and atomic `os.link` on absent targets. The annotated BAM has an `@PG` line for Rigel, unless HTSlib
+  cannot parse the header of the input, which is then written as it was read. `rigel export -o OTHER_DIR` preflights
+  every target table before writing and refuses symlinks and existing non-empty TSV/Parquet files, also one that appears
+  during the export; `export` and `report` rebase recorded input paths (including 0-byte inputs) when a run tree moves;
+  `rigel sim` rejects path separators or dot-segments in `name`/`ref_name` and refuses overwriting existing non-empty
+  artifacts, symlinks, or `<output_dir>/index` files before creating anything; `rigel rrna -o` refuses overwriting
+  existing non-empty files or foreign Rigel run/index products; and `rigel index -o` refuses building into an existing
+  `rigel quant` directory (`summary.json`) or over an unrelated non-Rigel `manifest.json`.
+- **Native C++ and Python P1 edge-case, numerical, and ABI guards (#80, #148).** `Accumulator::sj_edge_id` rejects
+  `STRAND_AMBIGUOUS` to match `resolve_annotated_sj`; `capture_places`, `psi_kernel`, `solve_kernel`, `transfer_kernel`,
+  `scoring`, `em_prior`, `em_solver`, and `calibration.fl` guard extreme overflows, `0/0` NaNs, disjoint support,
+  negative counts, invalid grid/depth parameters, `-inf` mismatch/strand gates on deterministic spliced units, and
+  0-locus/0-transcript empty array returns without altering finite normal runs.
 
 - **A report replaces only a report or an empty file, and `rigel quant`, `rigel export` and `rigel report` no input that
   the run's record names, nor the `.fai` or `.gzi` of such a genome.** A report could be written over the genome or the

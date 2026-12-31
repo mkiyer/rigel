@@ -1844,21 +1844,32 @@ spans), `loci.feather`, `fragment_lengths.feather`, `calibration_track.feather`,
   or writing any file, refusing symlinks, non-regular entries, and any existing non-empty TSV or Parquet file outside
   the run's own directory (in-place reruns and empty placeholders remain allowed). It looks at each once more as the
   table is moved into place, and an absent one is published by `os.link`, so a file that appears meanwhile is kept, and
-  of two runs exporting into one folder the one that writes the first table writes them all. `rigel sim` refuses a scenario file
-  colliding with planned output artifacts (including through hard links or symlinks) or lying at or inside
-  `<output_dir>/index` before creating anything. A report also replaces only a report, known by its first lines and the
-  tag of its data, or an empty file (`report/build.py`). Paths are compared by what lies there as well as by name,
-  because on some disks two names that differ in capital letters alone are one file.
-- **Same-run `--annotated-bam` ownership** (`outputs.py`, `annotate.py`, `cli.py`, `_locking.py`, issue #186). The
-  hidden file `.rigel-annotated-bams.json` in the run directory records each annotated BAM that its runs wrote: `path`,
-  the run's `output_dir` as it was named then, `size` and `sha256`. An existing non-empty `--annotated-bam` is replaced
-  only if a record names its path (directly, or rebased where the run tree moved) and matches its size and digest. That
-  is checked before creating `output_dir`, again under the exclusive run lock before the old summary is retired, and
-  immediately before publication. Another run's external BAM, an edited BAM, or a legacy pre-0.9.0 BAM is refused without
-  creating run products. The record is a file of its own because the summary does not last: every rerun retires it, a run
-  without `--annotated-bam` would drop it, and a workflow deletes the outputs that it declares, `summary.json` first
-  among them. Ownership survives SIGKILL at any point: the new BAM goes on record just before it is exposed, beside the
-  one it replaces, so whichever of the two a killed run leaves is known. The header proves nothing, since an edited BAM
+  of two runs exporting into one folder the one that writes the first table writes them all. `rigel sim` rejects path
+  separators or dot-segments in `name` and `ref_name`, refuses a scenario file colliding with planned output artifacts
+  (including through hard links or symlinks) or lying at or inside `<output_dir>/index`, and holds every planned
+  simulation and `<output_dir>/index` output to `outputs.check_export_target` before creating anything. `rigel rrna -o`
+  similarly refuses existing non-empty files and foreign Rigel run/index products, and `rigel index -o` refuses building
+  into an existing `rigel quant` directory (`summary.json`) or over an unrelated non-Rigel `manifest.json`. A report
+  also replaces only a report, known by its first lines and the tag of its data, or an empty file (`report/build.py`).
+  Paths are compared by what lies there as well as by name, because on some disks two names that differ in capital
+  letters alone are one file.
+- **Same-run `--annotated-bam` ownership and lasting `config_sha256`** (`outputs.py`, `annotate.py`, `cli.py`,
+  `_locking.py`, issue #186). The hidden file `.rigel-annotated-bams.json` in the run directory holds the directory's
+  lasting ownership record: the inode of its `.rigel.lock` (`lock_ino`), each annotated BAM that its runs wrote
+  (`path`, the run's `output_dir` as it was named then, `size > 0` and `sha256`), and the `config_sha256` of the
+  `config.yaml` it last wrote. Binding to `.rigel.lock`'s inode preserves ownership across `mv` renames while refusing
+  `cp -r` copies (which obtain a new lock inode) from overwriting the original run's external BAM or copied
+  `config.yaml`. Keeping `config_sha256` beside the BAM list lets workflows that delete `summary.json` without deleting
+  `config.yaml` rerun cleanly while still refusing modified configs. An existing non-empty `--annotated-bam` is replaced
+  only if a record names its path (directly, or rebased where the run tree moved) and matches its size and digest,
+  checked before creating `output_dir`, again under the exclusive run lock before the old summary is retired, and
+  immediately before publication; within one process, an unchanged 5-tuple stat key (`dev`, `ino`, `size`, `mtime_ns`,
+  `ctime_ns`) reuses the earlier verification so the old BAM is SHA-256 hashed once instead of three times. Corrupt or
+  symlinked ownership journals fail eagerly at preflight before index load. Another run's external BAM, an edited BAM,
+  or a legacy pre-0.9.0 BAM is refused without creating run products. The record is a file of its own because the summary
+  does not last: every rerun retires it, a run without `--annotated-bam` would drop it, and a workflow deletes the
+  outputs that it declares, `summary.json` first among them. Ownership survives SIGKILL at any point: the new BAM goes
+  on record just before it is exposed, beside the one it replaces, so whichever of the two a killed run leaves is known. The header proves nothing, since an edited BAM
   keeps it. `BamAnnotationWriter` adds the standard SAM `@PG` line (`ID:rigel`, `PN:rigel`, `VN:<version>`) as
   provenance alone, with nothing that differs from run to run, and leaves a header that HTSlib cannot parse as it was
   read, with a warning. Two independent run directories choosing the same external `--annotated-bam` are guarded without

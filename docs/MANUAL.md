@@ -64,6 +64,11 @@ rigel -v quant ...       # -v / --verbose: DEBUG-level logging for any subcomman
 
 ### Reference
 
+- **Supported organisms (0.9.0):** Rigel supports **spliced eukaryotes** with mostly non-transcribed intergenic DNA
+  (vertebrates, insects, nematodes, plants, and intron-bearing fungi). **Bacteria and other prokaryotes are unsupported
+  in 0.9.0** ([issue #172](https://github.com/mkiyer/rigel/issues/172)): intronless operon genomes lack splice junctions
+  (preventing strand and RNA fragment-length learning), silent intergenic spaces, and exon–intron boundaries (see
+  [Small genomes and references](#small-genomes-and-references))
 - Genome FASTA. Rigel writes its `.fai` index beside it if there is none, so that folder must then be writable, and
   refuses an index that does not fit the file (`samtools faidx` makes it anew). Repeats may be in lower case. Do not
   align to a genome that has them written as `N` (Ensembl's `dna_rm`), for reads from a repeat are lost there
@@ -256,7 +261,7 @@ alone has no gene of its own, nor of a precursor in several exons, such as RDN37
 |------|---------|-------------|
 | `--fasta` | required | Genome FASTA, plain or packed with `bgzip`. NCBI and Ensembl ship genomes packed with plain `gzip`: unpack those first |
 | `--gtf` | required | Annotation GTF of the same genome, plain or gzipped, with the genome's own sequence names |
-| `-o`, `--output` | required | The annotation to write (gzipped if it ends in `.gz`) |
+| `-o`, `--output` | required | The annotation to write (gzipped if it ends in `.gz`); refuses overwriting an existing non-empty file or a Rigel run/index product |
 | `--units FASTA` | human and mouse | The ribosomal unit of another species (below) |
 | `--sense-only` | off | Leave out the gene on the strand opposite each copy |
 
@@ -335,7 +340,13 @@ Use a fresh versioned directory for each shared reference, outside the alignable
 `.fai`, the GTF or the store during the build. Before it writes, Rigel compares every file of theirs with what it read,
 and stops if one changed or if another build finished in the same directory meanwhile. The names of the index files, TSV
 mirrors included, are Rigel's own in that directory: a rebuild replaces them, and one with `--no-tsv` removes old
-mirrors. It refuses to replace a build input, a link or anything else that is no ordinary file.
+mirrors. It refuses to build into an existing `rigel quant` directory (`summary.json`), to replace an unrelated
+non-Rigel `manifest.json`, or to replace a build input, a link or anything else that is no ordinary file.
+
+During the FASTA pass over unique splice junctions, `rigel index` also checks whether any gene has strictly more unique
+introns carrying canonical opposite-strand splice motifs (`CT..AC` / `CT..GC` on `+`, `GT..AG` / `GC..AG` on `-`) than
+annotated-strand motifs. Flagged genes are warned of and recorded under `wrong_strand_genes` in `manifest.json` without
+altering or dropping any transcript.
 
 `manifest.json` is written last, so a directory without it holds no complete index and has to be rebuilt.
 
@@ -522,9 +533,9 @@ rigel report results/sample/ -o qc.html --title "Sample 42"
 
 The report covers alignment fates, fragment composition, the strand model, per-category fragment-length distributions,
 the split of the fragments into annotated transcripts, nascent RNA, gDNA (EM) and intergenic gDNA (including the share
-of annotated TPM and fragments held by short transcripts with `effective_length <= 10` bp), calibration's capture result
-(capture detection `Detected` / `Not detected` at Bayes even odds `0.5` with `exons_raised` — chance exons are raised —
-beside how far gDNA's correction is applied, the
+of annotated TPM and fragments held by transcripts with an effective length ≤ 10 bp), calibration's capture result
+(three honest capture labels — `Seen on the exons`, `Seen in the RNA alone`, or `Not seen`, each at Bayes even odds
+`0.5` — with `exons_raised` — chance exons are raised — beside how far gDNA's correction is applied, the
 enrichment of gDNA and of RNA, and the gDNA bulk density), a genome-wide gDNA-density track, and a searchable
 gene-expression table, in one offline file.
 
@@ -1457,8 +1468,11 @@ Both `effective_length` and `em_effective_length` currently apply a `1`-bp floor
 unmasked observable starts (a transcript shorter than the minimum observed fragment length receiving overhanging
 placements, or an exon containing a `>= 100 N` assembly gap bridged by a pair's unsequenced middle). In a genome where
 an exon holds a `>= 100 N` gap, counting pairs across that gap while flooring its length at `1` bp inflates that
-transcript's TPM and lowers the TPM of other transcripts (no exon of GENCODE 50 holds a `>= 100 N` gap). Unifying
-scored placements with unfloored start sets is scheduled for `0.9.1`.
+transcript's TPM and lowers the TPM of other transcripts. No exon of GENCODE 50 holds a `>= 100 N` gap; on a human
+index built with an `alignable` mask, 50 of 646,681 transcripts carry a masked exon base and hold at most 0.003 % of
+TPM across seven real runs. By contrast, transcripts sitting at the `1`-bp length floor hold 2.9 to 12.4 % of TPM (on
+at most 190 fragments) across real libraries. Unifying scored placements with unfloored start sets is scheduled for
+`0.9.1`.
 
 **Near-identical genes and transcripts cannot be told apart** ([issue #34](https://github.com/mkiyer/rigel/issues/34)).
 Nearly every read fits each of them, as with *SMN1* and *SMN2* or *C4A* and *C4B*, so only their sum is reliable. The
@@ -1531,14 +1545,22 @@ is recognised in 42 (9). Six of them are mixtures of two others with genomic DNA
 million pairs 394,664 are counted as RNA (927,479 of 4.66 million; 0.8.3 gave 0.23 million more to gDNA without marking
 them), and of the 7.18 million other pairs 802,163 as gDNA (505,838), the libraries' own gDNA included.
 
-**The price is RNA that is counted as gDNA.** Where genes lie on one strand only the strands tell how much it is. With
-60 % gDNA added 53,641 of 283,763 unspliced RNA pairs of a breast biopsy are counted as gDNA (15,945), with 30 % 24,771
-(15,097), and with 30 % 69,345 of 946,597 of a lymphoma (35,223). Two thirds of them or more lie over the ends of exons
-or in introns. Yet both errors together are smaller than before: 85,751, 59,097 and 149,189 pairs (260,336, 101,149 and
-239,188). In a library that was not captured 0.2 % of the unspliced RNA is counted as gDNA (0.3 %). The last fragments
-of weakly expressed genes go first. With 60 % captured gDNA added to two reference RNAs 36 and 28 more of 611 genes that
-qPCR finds are left without a fragment (17 more and 19 fewer), while 160 genes that it does not find in one of them
-gained 3 fragments (555).
+**The price is RNA that is counted as gDNA.** Where genes lie on one strand only the strands tell how much it is (across
+three archived RNA libraries titrated at four DNA levels). Scored by fractional-mode likeliest labels, with 60 % gDNA
+added 53,641 of 283,763 unspliced RNA pairs of a breast biopsy are counted as gDNA (15,945), with 30 % 24,771 (15,097),
+and with 30 % 69,345 of 946,597 of a lymphoma (35,223). Two thirds of them or more lie over the ends of exons or in
+introns. Yet both errors together are smaller than before: 85,751, 59,097 and 149,189 pairs (260,336, 101,149 and
+239,188). Scored in the default sampled mode (`--assignment-mode sample`, where read labels add up to the reported
+counts; `--seed 42`), both errors are larger on ambiguous pairs for both versions, while 0.9.0 retains a large margin
+over 0.8.3: on the breast biopsy with 60 % gDNA, 0.9.0 counts 45,983 DNA pairs as RNA (4.3 %) and 69,355 RNA pairs as
+gDNA (24.4 %; 115,338 combined, genes off by 37,002 fragments) against 0.8.3's 263,372 (24.7 %) and 17,932 (6.3 %;
+281,304 combined, genes off by 143,943 fragments); at 30 % gDNA, 0.9.0 counts 41,048 (13.5 %) and 37,015 (13.0 %; 78,063
+combined, genes off by 27,810 fragments) against 0.8.3's 90,247 (29.7 %) and 21,370 (7.5 %; 111,617 combined, genes off
+by 51,807 fragments). In a library
+that was not captured 0.2 % of the unspliced RNA is counted as gDNA (0.3 %). The last fragments of weakly expressed
+genes go first. With 60 % captured gDNA added to two reference RNAs 36 and 28 more of 611 genes that qPCR finds are left
+without a fragment (17 more and 19 fewer), while 160 genes that it does not find in one of them gained 3 fragments
+(555).
 
 In the other libraries the truth is not known. But gDNA lies on both strands alike, so it is twice what lies against the
 only gene of a place, less the strand errors. That is 2 to 3 % too much here, because the strand errors are those of the
@@ -1806,23 +1828,26 @@ the fly's fourth chromosome the genes' loci are assigned 1,459 fragments of gDNA
 1,176 with four and 808 with thirty. The annotated genes hardly change, and more refits are not nearer to the truth.
 Compare the gDNA of such libraries with each other rather than with another tool's.
 
-**Yeast, bacteria and other compact genomes.** Rigel was made for genomes whose genes are spliced. Two things that it
-relies on are scarce here:
+**Yeast, bacteria and other compact genomes** ([issue #172](https://github.com/mkiyer/rigel/issues/172)). Rigel 0.9.0
+supports **spliced eukaryotes** with mostly non-transcribed intergenic DNA (vertebrates, insects, nematodes, plants, and
+intron-bearing fungi); **bacteria and other prokaryotes are unsupported in 0.9.0**. Intronless operon genomes lack
+splice junctions (preventing strand and RNA fragment-length learning), silent intergenic spaces, and exon–intron
+boundaries. Two things that Rigel relies on are scarce or absent in compact genomes:
 - *Spliced fragments.* They show whether a library keeps its strands, and only they are certain to be RNA. Yeast has
-  enough. A bacterium has none, so its library is read as unstranded even where it is not, and a gene expressed at no
-  more than the gDNA's level cannot be quantified.
+  enough. A bacterium has none, so its library is read as unstranded even where it is not, RNA fragment lengths cannot
+  be learned from spliced molecules, and a gene expressed at no more than the gDNA's level cannot be quantified.
 - *The ends of the transcripts.* The public annotations hold coding sequences alone. Every transcript runs past them,
   and a fragment that crosses an annotated end by more than a few bases is counted as gDNA. An annotation with the
   untranslated ends keeps these fragments.
 
 To eight public uncaptured libraries (real, 2 million read pairs, five of yeast and three of *E. coli*) genomic read
 pairs of the same organism were added. With 105,263 of them the count of gDNA rises by 97,490 to 140,796 (−114,562 to
-685,774), and with 2,000,000 by 1,835,429 to 2,018,238 (1,447,437 to 1,980,310). For yeast use a stranded protocol. For
-bacteria Rigel is a poor choice: in two *E. coli* libraries that keep their strands, which Rigel cannot see, 103 of
-1,677 genes with 50 fragments of RNA or more are given less than a tenth of them (1,462). Do not use Rigel for a
-captured library of a genome without introns, nor for one without strands where few genes have introns, as in yeast. No
-capture is recognised there, and about four fifths of the captured gDNA are counted as RNA (simulated, 0.5 to 95 %
-gDNA).
+685,774), and with 2,000,000 by 1,835,429 to 2,018,238 (1,447,437 to 1,980,310). For yeast use a stranded protocol.
+Bacteria and other prokaryotes are unsupported: in two *E. coli* libraries that keep their strands, which Rigel cannot
+see, 103 of 1,677 genes with 50 fragments of RNA or more are given less than a tenth of them (1,462). Do not use Rigel
+for a captured library of a genome without introns, nor for one without strands where few genes have introns, as in
+yeast. No capture is recognised there, and about four fifths of the captured gDNA are counted as RNA (simulated, 0.5 to
+95 % gDNA).
 
 ### Accuracy against 0.8.3
 

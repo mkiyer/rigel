@@ -118,13 +118,17 @@ the documents of the tag `v0.8.3`.
   other's junction are no molecule. A gap of under four bases between two exons is no intron;
 - **ribosomal RNA genes are part of the reference.** `rigel rrna` adds them for any animal, plant or fungus, and `rigel
   index` refuses an annotation without them (the owner, 2026-12-25);
-- **file-safety and report clarity** (zero count changes): same-run `--annotated-bam` ownership (path, size and
-  SHA-256 in the run directory's `.rigel-annotated-bams.json`), strict preflight refusal on external `rigel export`,
-  moved-tree rebased input protection, and `rigel sim` generated-index guards (issue #186); `rigel report` shows
-  capture detection (`Detected` / `Not detected` at Bayes even odds `0.5`) + `exons_raised` (chance exons are raised)
-  beside applied `chance` (issue #183), surfaces the
-  short-RNA share of annotated TPM on `effective_length <= 10` bp (issue #182), and documents `em_effective_length` as
-  an internal EM diagnostic (issue #157).
+- **file-safety, index diagnostics, and report clarity** (zero count changes; index format stays 15, schema stays 13):
+  same-run `--annotated-bam` ownership bound to `.rigel.lock`'s inode with lasting `config_sha256` in
+  `.rigel-annotated-bams.json` (single-pass BAM SHA-256 per rerun, refusing `cp -r` copies while preserving `mv`
+  renames and Snakemake `summary.json`-only deletions), strict preflight refusal on external `rigel export`, moved-tree
+  rebased input protection, `rigel sim` path-separator and existing-output guards, `rigel rrna -o` and `rigel index -o`
+  foreign-target guards (issue #186, issue #148); `rigel index` warns and records `wrong_strand_genes` in
+  `manifest.json` when canonical opposite-strand splice motifs outnumber annotated-strand motifs (issue #174); native
+  C++ and Python P1 edge-case/NaN guards (issue #80, issue #148); `rigel report` shows three honest capture labels
+  (`Seen on the exons`, `Seen in the RNA alone`, `Not seen`) + `exons_raised` beside applied `chance` (issue #183),
+  surfaces `TPM on transcripts with an effective length ≤ 10` (issue #182), and documents `em_effective_length` as an
+  internal EM diagnostic (issue #157).
 
 A library is warned about where it is likelier captured than not, by that one chance, for the part of its information that
 its strands do not show (`docs/EQUATIONS.md` §7.4). The warning changes no number, and an unstranded captured library
@@ -244,7 +248,8 @@ python scripts/design/preflight.py --full       # every instrument's --self-test
 ```
 
 On Linux x86-64, GCC passed the full checkout suite with `-W error` and no skips: 7,692 tests at `4803f732`, rising
-to 7,752 collected with the issue #186 file-safety and report/TPM tests. On
+to 7,813 collected with the issue #186 file-safety, review open items, report/TPM, issue #174 wrong-strand warning,
+and Python/C++ P1 hardening tests. On
 Apple Silicon arm64 at `4803f732`, the suite passed with **7,610 passed, 0 failed, 10 skipped, 7,620 collected** (issue
 #138 settled by `a1559e03`). A Mac collects 72 fewer, since the EM's lane kernel has one width on arm64 and two on x86.
 It skips the ten checks that read Linux's processes and CPU affinity and, where CMake and Ninja are not on the PATH,

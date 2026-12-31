@@ -56,13 +56,18 @@ One line each, in order.
    final broad comparison + mandatory Bar 5 verification. Issue #138 is settled (`a1559e03`: early exit in
    `gk7_integrate` when unsplittable width-floor panels exceed tolerance), and `_climb` is tightened (`4803f732`:
    `1e-12` tolerance + lazy rescaling on sparse low-loss libraries).
-2. Owner rulings confirmed for 0.9.0: per-place strand scatter (`DESIGN.md` §5.3) confirmed; Bar 1 (`issue #91`),
-   Bar 2 (`issue #160`), and Bar 4 (simulator-only unstranded/uncaptured) exceptions accepted; supervised panel mode
-   (`issue #191`) deferred post-0.9.0.
-3. File-safety guards (`issue #186`: same-run `--annotated-bam` ownership, strict external export preflight, moved-tree
-   input protection, `rigel sim` generated-index guards) and report/TPM clarity (`issue #157`, `issue #183` part 1,
-   `issue #182` option 3) landed on the release candidate; unified count/length consistency (`issue #177`, `issue #189`)
-   queued first for 0.9.1.
+2. Owner rulings on the final single-commit numbers: per-place strand scatter (`DESIGN.md` §5.3) confirmed; mandatory
+   Release Bar 5 (`0.7.1`) freshly verified **24 / 24 PASS** on transcripts and **24 / 24 PASS** on genes; Bar 1
+   (`issue #91`), Bar 2 (`issue #160`), and Bar 4 (simulator-only unstranded/uncaptured) exceptions subject to final
+   owner sign-off; organism scope ruled spliced eukaryotes only (bacteria/prokaryotes unsupported in 0.9.0;
+   `issue #172`); supervised panel mode (`issue #191`) deferred post-0.9.0.
+3. File-safety guards (`issue #186`: same-run `--annotated-bam` ownership bound to `.rigel.lock` inode with lasting
+   `config_sha256` and single-pass hashing, strict external export/sim/rrna/index guards, moved-tree input protection),
+   report/TPM clarity (`issue #157`, `issue #183` three honest capture labels, `issue #182` effective-length TPM KPI),
+   opposite-strand splice-motif warnings in `rigel index` (`issue #174`), and Python/C++ P1 hardening (`issue #80`,
+   `issue #148`) landed on the 0.9.0 release candidate with counts frozen at `4803f732` (Index Format 15, Schema 13);
+   unified count/length consistency (`issue #177`, `issue #189`) and `tpm_fitting` (`issue #182`) queued first for
+   0.9.1.
 
 **The results**
 
@@ -97,8 +102,9 @@ One line each, in order.
     with GENCODE 44 (26,291 and 34,704; real, `MANUAL.md`).
 18. Copies of a probe's sequence outside the genes: with them more gDNA passes for RNA, there and elsewhere (issue #3).
 19. Whether a library was captured, reported apart from how far it is corrected (`issue #183`, `issue #190`): `rigel
-    report` now separates capture detection (`Detected` / `Not detected` at Bayes even odds `0.5`, with `exons_raised`)
-    from applied gDNA correction power (`chance`), while calibrating full vs damped correction remains post-0.9.0 (`DESIGN.md` §7.2).
+    report` now separates three honest capture labels (`Seen on the exons`, `Seen in the RNA alone`, `Not seen`, with
+    `exons_raised`) from applied gDNA correction power (`chance`), while calibrating full vs damped correction remains
+    post-0.9.0 (`DESIGN.md` §7.2).
 
 **Libraries without strands**
 
@@ -117,8 +123,9 @@ One line each, in order.
     one pair moves 18 to 1,426 fragments, for 11,328 to 22,790), at the price of a calibration for each rate.
 28. One prior for no RNA and for RNA of one strand, on exons that genes of both strands reach (issue #42).
 29. Fragment lengths counted by junction, so that the fragments of one spliced molecule count once.
-30. RNA on the strand opposite a gene, all of which is counted as gDNA (issue #12). And genes that the annotation has on
-    the wrong strand, which `rigel index` could tell by introns that read `CT..AC` in the genome.
+30. RNA on the strand opposite a gene, all of which is counted as gDNA (issue #12). Genes that the annotation has on
+    the wrong strand are now warned of by `rigel index` when canonical opposite-strand introns (`CT..AC` / `CT..GC` vs
+    `GT..AG` / `GC..AG`) outnumber annotated-strand introns (`wrong_strand_genes` in `manifest.json`; issue #174).
 
 **Spliced fragments**
 
