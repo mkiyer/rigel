@@ -1192,6 +1192,8 @@ class Accumulator:
         One to three iterations at human scale: most region bounds are not a donor at all, and the mean
         fan-out over those that are is near one.
         """
+        if sj_strand == Strand.AMBIGUOUS:
+            return -1
         p = self.partition
         donor = _exact_region_bound(p.region_bounds, p.ref_region_bound_offsets, ref, intron_start)
         if donor < 0:

@@ -328,7 +328,7 @@ struct StrandLaw {
         if (!scatters()) return;
         const bool on_plus = plus == (kappa > 0.5);
         double& other = on_plus ? u_neg : u_pos;
-        const double size = 1.0 / alike(kappa) - 1.0;
+        const double size = std::max(0.0, 1.0 / alike(kappa) - 1.0);
         other = std::min(other, (on_plus ? u_pos : u_neg) + std::abs(2.0 * kappa - 1.0) * size);
     }
     // Where both strands' RNA may lie there, the tilt between them is integrated under the binomial, on the counts at what

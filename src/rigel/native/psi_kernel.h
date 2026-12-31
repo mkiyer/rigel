@@ -268,6 +268,7 @@ class IntronLaw {
   private:
     double mixed(double kept) const {
         const double hi = std::max(kept, departed);
+        if (hi == NEG_INF) return NEG_INF;
         return hi + std::log(1.0 + std::exp(-std::abs(kept - departed)));
     }
 };
@@ -327,10 +328,12 @@ struct Grid {
             throw std::invalid_argument("psi: the tilt needs at least two nodes");
         if (n_tilt > std::numeric_limits<int>::max() - 2)
             throw std::invalid_argument("psi: the tilt columns exceed int capacity");
-        if (!std::isfinite(kappa))
-            throw std::invalid_argument("psi: kappa must be finite");
+        if (!(kappa >= 0.0 && kappa <= 1.0))
+            throw std::invalid_argument("psi: kappa must lie in [0, 1]");
         if (!(law.spread >= 0.0 && std::isfinite(law.spread)))
             throw std::invalid_argument("psi: the spread of a slot's split must be finite and not negative");
+        if (law.spread * law.spread > kappa * (1.0 - kappa) + 1e-15)
+            throw std::invalid_argument("psi: the spread of a slot's split exceeds sqrt(kappa * (1 - kappa))");
         for (int k = 0; k < K_; ++k) {
             if (!std::isfinite(lam_[k]))
                 throw std::invalid_argument("psi: the log-odds lattice must be finite");
@@ -913,8 +916,15 @@ inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, int 
                     const int anchor = sl > 0.5 * STEEP_SLOPE ? js + 1 : js;
                     as = sp[anchor] + sl * (c_k - row.u[anchor]);
                     ss = 2.0 * sl;
-                    psb = adv_s ? sp[js + 1] : (as + ss * std::log(xb));
-                    if (!std::isfinite(psa)) psa = (xa > 0.0) ? (as + ss * std::log(xa)) : sp[js];
+                    const bool steep_s = (anchor != js) || !std::isfinite(as);
+                    psb = adv_s ? sp[js + 1]
+                                : (steep_s ? (sp[anchor] + sl * ((2.0 * std::log(xb) + c_k) - row.u[anchor]))
+                                           : (as + ss * std::log(xb)));
+                    if (!std::isfinite(psa))
+                        psa = (xa > 0.0)
+                                  ? (steep_s ? (sp[anchor] + sl * ((2.0 * std::log(xa) + c_k) - row.u[anchor]))
+                                             : (as + ss * std::log(xa)))
+                                  : sp[js];
                 }
             }
             double ab = 0.0, sb = 0.0, pbb = 0.0;
@@ -933,8 +943,13 @@ inline GKResult gk7_integrate(const Grid& g, const SlotInputs& s, double n, int 
                     const int anchor = sl > STEEP_SLOPE ? jb + 1 : jb;
                     ab = bp[anchor] + sl * (c_k - row.u[anchor]);
                     sb = sl;
-                    pbb = adv_b ? bp[jb] : (ab + sb * std::log(2.0 - xb * xb));
-                    if (!std::isfinite(pba)) pba = ab + sb * std::log(2.0 - xa * xa);
+                    const bool steep_b = (anchor != jb) || !std::isfinite(ab);
+                    pbb = adv_b ? bp[jb]
+                                : (steep_b ? (bp[anchor] + sl * ((std::log(2.0 - xb * xb) + c_k) - row.u[anchor]))
+                                           : (ab + sb * std::log(2.0 - xb * xb)));
+                    if (!std::isfinite(pba))
+                        pba = steep_b ? (bp[anchor] + sl * ((std::log(2.0 - xa * xa) + c_k) - row.u[anchor]))
+                                      : (ab + sb * std::log(2.0 - xa * xa));
                 }
             }
 
@@ -1479,7 +1494,8 @@ inline void compose(double f_g, double w_pos, bool ap, bool an, double& f_pos, d
 
 // Which kept tilt table is that of a slot of these counts; KEPT_TABLES, a deeper slot's own, for none.
 inline int table_of(double u_pos, double u_neg) {
-    const bool kept = u_pos + u_neg <= KEPT_FRAGMENTS && u_pos == std::floor(u_pos) && u_neg == std::floor(u_neg);
+    const bool kept = u_pos >= 0.0 && u_neg >= 0.0 && u_pos + u_neg <= KEPT_FRAGMENTS &&
+                      u_pos == std::floor(u_pos) && u_neg == std::floor(u_neg);
     const int of = kept ? static_cast<int>(u_pos + u_neg) : 0;
     return kept ? of * (of + 1) / 2 + static_cast<int>(u_pos) : KEPT_TABLES;
 }
@@ -1931,7 +1947,12 @@ inline void halve_cells(const SlotInputs& s, double share, Scratch& S) {
         const double rise = left.rest - here.rest, fall = here.rest - right.rest;
         if (rise > 0.0 && fall > 0.0) {
             // where in the cell the two lines meet, how far above the cell's own line, and the log density there
-            const double t = fall / (rise + fall), over = here.width * rise * t;
+            const double sum = rise + fall;
+            const bool finite_sum = std::isfinite(sum);
+            const double t = finite_sum ? (fall / sum)
+                                        : (std::isinf(fall) ? (std::isinf(rise) ? 0.5 : 1.0) : 0.0);
+            const double over = finite_sum ? (here.width * rise * t)
+                                           : (here.width / (1.0 / rise + 1.0 / fall));
             const double crest = a.log_mass + (b.log_mass - a.log_mass) * t + over - S.peak;
             if (crest > -DEAD_ROW_NATS) height = std::max(height, over < 1.0 ? top * lift(over) : std::exp(crest));
         }

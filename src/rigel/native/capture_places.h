@@ -138,7 +138,8 @@ struct Lengths {
 
     // E[min(w, b)]/b over the fragments contained in l target bases, and its slope in b from above
     void contained_share(int64_t l, double b, double& share, double& slope) const {
-        const int64_t top = std::min(l, W), at = std::min(top, static_cast<int64_t>(std::floor(b)));
+        const int64_t top = std::min(l, W);
+        const int64_t at = (b >= static_cast<double>(top)) ? top : static_cast<int64_t>(std::floor(b));
         const double lf = static_cast<double>(l) + 1.0;
         const double room = lf * F[top] - wF[top];
         if (!(room > 0.0)) { share = slope = 0.0; return; }
@@ -212,7 +213,9 @@ inline double one_side(const Lengths& f, const Side& side, double b, double& ful
     for (const auto& [p, q] : side.at) {
         held += have * (f.tail_sum[p + 1] - f.tail_sum[at + 1]);
         // H grows by one a base from p to q, as far as the bait holds
-        const int64_t past = p + std::min(q - p, static_cast<int64_t>(std::floor(b - have)));
+        const double rem = b - have;
+        const int64_t step = (rem >= static_cast<double>(q - p)) ? (q - p) : static_cast<int64_t>(std::floor(rem));
+        const int64_t past = p + step;
         held += (have - static_cast<double>(p) - 1.0) * (f.tail_sum[past + 1] - f.tail_sum[p + 1]) +
                 (f.tail_first[past + 1] - f.tail_first[p + 1]);
         have += static_cast<double>(past - p), at = past;
@@ -229,6 +232,7 @@ inline double one_side(const Lengths& f, const Side& side, double b, double& ful
 // below differs, and b = 1, the smallest bait, has only the one above). A crossing fragment holds a >= 1 bases left
 // of the cut and r >= 1 right of it, with probability f(a+r)/crossings.
 inline void crossing_share(const Lengths& f, const Side& left, const Side& right, double b, double& share, double& slope) {
+    if (!(f.crossings > 0.0)) { share = slope = 0.0; return; }
     double held = 0.0, full = 0.0;  // Σ f·min(bases, b), Σ f·1[bases > b]
     if (left.at.empty() || right.at.empty()) {
         held = one_side(f, left.at.empty() ? right : left, b, full);
@@ -237,15 +241,16 @@ inline void crossing_share(const Lengths& f, const Side& left, const Side& right
         auto filled = [&](const Side& s) {
             double have = 0.0;
             for (const auto& [p, q] : s.at) {
-                if (have + static_cast<double>(q - p) > b) return p + static_cast<int64_t>(b - have);
+                if (have + static_cast<double>(q - p) > b) return p + static_cast<int64_t>(std::max(0.0, b - have));
                 have += static_cast<double>(q - p);
             }
             return f.W;
         };
         const bool by_left = filled(left) <= filled(right);
         const Side &near = by_left ? left : right, &far = by_left ? right : left;
-        const int64_t whole = static_cast<int64_t>(b);       // the bases a bait holds whole
-        const double part = b - static_cast<double>(whole);  // and what it holds of one more
+        const bool covers_all = b >= static_cast<double>(f.W);
+        const int64_t whole = covers_all ? f.W : static_cast<int64_t>(std::floor(b));
+        const double part = covers_all ? 0.0 : (b - static_cast<double>(whole));
         const double *tail = f.tail.data() + 1, *tail_sum = f.tail_sum.data();
         // the fragments that hold a bases of the near side, `bases` of them target
         const auto holding = [&](int64_t a, int64_t bases) {
@@ -551,11 +556,14 @@ inline double nb_slope_variance(double k, double m, double v) {
 
 // The log mass of a count whose mean itself varies by `extra` about `mean`: a negative binomial, the Poisson at 0.
 inline double log_count(double k, double mean, double extra) {
+    if (!(mean > 0.0)) return k == 0.0 ? 0.0 : NEG_INF;
     if (k == 0.0) return extra > 0.0 ? -std::log1p(extra / mean) * mean * mean / extra : -mean;
     return transfer_rows::log_negbinom(k, mean, extra > 0.0 ? mean * mean / extra : INFINITY);
 }
 inline Slope log_count(double k, const Slope& mean, const Slope& extra) {
-    const double m = mean.v, v = extra.v / (m * m), by_v = nb_slope_variance(k, m, v);
+    const double m = mean.v;
+    if (!(m > 0.0)) return Slope(k == 0.0 ? 0.0 : NEG_INF);
+    const double v = extra.v / (m * m), by_v = nb_slope_variance(k, m, v);
     return chain(log_count(k, m, extra.v), mean, (k - m) / (m * (1.0 + v * m)) - 2.0 * v * by_v / m, extra, by_v / (m * m));
 }
 
@@ -784,10 +792,23 @@ inline void posterior(const Layout& L, const Observed& o, const Array& bare, con
             e.update(o.k[i], known, bare[2 * i + 1]);
             const double all = log_mix(e.bare, e.with, e.alone);
             chance[i] = std::exp(e.with - all), chance[n + i] = std::exp(e.alone - all);
-            if (shape == nullptr) continue;
-            const double by_with = e.mean_with / e.extra_with, by_alone = e.mean_alone / e.extra_alone;
-            shape[i] = e.mean_with * by_with + known * o.k[i], shape[n + i] = e.mean_alone * by_alone + known * o.k[i];
-            rate[i] = (by_with + 1.0) * known * o.mean[i], rate[n + i] = (by_alone + 1.0) * known * o.mean[i];
+            if (shape == nullptr || !(known > 0.0)) continue;
+            if (e.extra_with > 0.0) {
+                const double by_with = e.mean_with / e.extra_with;
+                shape[i] = e.mean_with * by_with + known * o.k[i];
+                rate[i] = (by_with + 1.0) * known * o.mean[i];
+            } else {
+                shape[i] = e.mean_with / (known * o.mean[i]);
+                rate[i] = 1.0;
+            }
+            if (e.extra_alone > 0.0) {
+                const double by_alone = e.mean_alone / e.extra_alone;
+                shape[n + i] = e.mean_alone * by_alone + known * o.k[i];
+                rate[n + i] = (by_alone + 1.0) * known * o.mean[i];
+            } else {
+                shape[n + i] = e.mean_alone / (known * o.mean[i]);
+                rate[n + i] = 1.0;
+            }
         }
     });
 }
@@ -954,9 +975,24 @@ public:
             G += next, before = next;
         }
         StrandEvidencePair evidence;
+        const double max_spread = std::log(std::numeric_limits<double>::max()) - 1.0;
         for (size_t l = 0; l < 2; ++l) {
-            const double all = chance[l].value(), mean = gdna[l].value() - all, spread = square[l].value() - all - 2.0 * mean;
-            evidence[l] = {all, std::exp(mean), std::sqrt(std::max(std::expm1(spread), 0.0))};
+            const double all = chance[l].value();
+            if (!(gdna[l].sum > 0.0) || !std::isfinite(all)) {
+                evidence[l] = {all, 0.0, 0.0};
+                continue;
+            }
+            const double mean = gdna[l].value() - all;
+            const double expected = std::exp(mean);
+            if (!(expected > 0.0) || !std::isfinite(expected)) {
+                evidence[l] = {all, 0.0, 0.0};
+                continue;
+            }
+            const double spread = square[l].value() - all - 2.0 * mean;
+            const double error = (std::isfinite(spread) && spread > 0.0)
+                                     ? std::sqrt(std::expm1(std::min(spread, max_spread)))
+                                     : 0.0;
+            evidence[l] = {all, expected, error};
         }
         return evidence;
     }
@@ -1018,8 +1054,13 @@ inline void posterior_by_strands(const Layout& L, const Observed& o, const Array
             chance[i] = 1.0 / (1.0 + std::exp(-odds)), chance[n + i] = 1.0 / (1.0 + std::exp(odds));
             for (int64_t way = 0; way < 2; ++way) {
                 const auto [mean, extra] = laws[static_cast<size_t>(way)];
-                shape[way * n + i] = mean * (mean / extra) + evidence[static_cast<size_t>(way)].gdna;
-                rate[way * n + i] = (mean / extra + 1.0) * o.mean[i];
+                if (extra > 0.0) {
+                    shape[way * n + i] = mean * (mean / extra) + evidence[static_cast<size_t>(way)].gdna;
+                    rate[way * n + i] = (mean / extra + 1.0) * o.mean[i];
+                } else {
+                    shape[way * n + i] = mean / o.mean[i];
+                    rate[way * n + i] = 1.0;
+                }
             }
         }
     });

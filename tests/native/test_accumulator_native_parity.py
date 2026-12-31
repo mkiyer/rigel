@@ -681,6 +681,9 @@ def test_the_batched_sj_lookup_is_the_scalar_rule_written_out():
     bounds = np.asarray(REGION_BOUNDS, dtype=np.int64)
 
     def oracle(start: int, end: int, motif: int) -> int:
+        if motif == int(Strand.AMBIGUOUS):
+            return -1
+
         def bound(position: int) -> int:
             k = int(np.searchsorted(bounds, position))
             return k if k < bounds.size and int(bounds[k]) == position else -1
@@ -699,7 +702,12 @@ def test_the_batched_sj_lookup_is_the_scalar_rule_written_out():
 
     cases = []
     for a, b in ((201, 900), (100, 200), (400, 900), (900, 201), (0, 1000), (150, 900), (100, 201)):
-        for motif in (int(Strand.POS), int(Strand.NEG), int(Strand.NONE)):
+        for motif in (
+            int(Strand.POS),
+            int(Strand.NEG),
+            int(Strand.NONE),
+            int(Strand.AMBIGUOUS),
+        ):
             cases.append((a, b, motif))
     starts = np.array([c[0] for c in cases], dtype=np.int64)
     ends = np.array([c[1] for c in cases], dtype=np.int64)

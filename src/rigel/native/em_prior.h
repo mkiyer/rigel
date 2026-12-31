@@ -81,12 +81,12 @@ inline void apply_grouped_prior_update(
     const bool weighted = rna_weight > EM_LOG_EPSILON;
 
     // The gDNA pseudocount needs a gDNA component to land on.
-    const double gdna_prior = has_gdna ? aggregate_prior.gdna_prior_fragments : 0.0;
+    const double gdna_prior = has_gdna ? nonnegative_finite(aggregate_prior.gdna_prior_fragments) : 0.0;
     // The RNA pseudocount lands on the RNA components, so it is not gated on a gDNA component (an all-spliced locus
     // has none). It is dropped only when nothing can receive it, tested on the denominator the chosen branch divides
     // by (the weight total, else the count, else the live carried state): any other total could keep a live prior at a
     // locus with zero count but carried alpha (VBEM), multiply it by zero and move the gDNA:RNA split.
-    double rna_prior = aggregate_prior.rna_prior_fragments;
+    double rna_prior = nonnegative_finite(aggregate_prior.rna_prior_fragments);
     const double prior_recipients = weighted ? rna_weight : ((rna_count > EM_LOG_EPSILON) ? rna_count : rna_carried);
     if (prior_recipients <= EM_LOG_EPSILON) rna_prior = 0.0;
 
@@ -99,8 +99,23 @@ inline void apply_grouped_prior_update(
     // Weighted allocation: out[i] = raw[i] + rna_prior · w_i / Σw, so the pool sums to rna_count + rna_prior. A zero
     // weight total is not `weighted` and takes the evidence rule below, which keeps the prior and the split. As there,
     // `w_i · scale` is kept wherever `scale = rna_prior / Σw` is finite, and `rna_prior · (w_i / Σw)` taken where a
-    // tiny weight total overflows it (`0 · inf` would make a zero-weight component NaN).
+    // tiny weight total overflows it (`0 · inf` would make a zero-weight component NaN). When Σw itself overflows
+    // double, weights are rescaled by their finite maximum so the ratio stays exact.
     if (weighted) {
+        if (!std::isfinite(rna_weight)) {
+            double max_w = 0.0;
+            for (int i = 0; i < n_components; ++i)
+                if (i != gdna_index) max_w = std::max(max_w, nonnegative_finite(rna_prior_weight[i]));
+            double scaled_sum = 0.0;
+            for (int i = 0; i < n_components; ++i)
+                if (i != gdna_index) scaled_sum += nonnegative_finite(rna_prior_weight[i]) / max_w;
+            for (int i = 0; i < n_components; ++i) {
+                if (i == gdna_index) continue;
+                const double w = nonnegative_finite(rna_prior_weight[i]);
+                out_counts[i] = nonnegative_finite(raw_counts[i]) + rna_prior * ((w / max_w) / scaled_sum);
+            }
+            return;
+        }
         const double scale = rna_prior / rna_weight;
         const bool finite_scale = std::isfinite(scale);
         for (int i = 0; i < n_components; ++i) {
@@ -122,6 +137,26 @@ inline void apply_grouped_prior_update(
     const double* share = by_evidence ? raw_counts : carried_state;
     const double share_floor = by_evidence ? 0.0 : floor;
     const double denom = by_evidence ? rna_count : rna_carried;
+    if (by_evidence && (rna_prior == 0.0 || !std::isfinite(denom))) {
+        for (int i = 0; i < n_components; ++i) {
+            if (i == gdna_index) continue;
+            out_counts[i] = nonnegative_finite(raw_counts[i]);
+        }
+        return;
+    }
+    if (!std::isfinite(denom)) {
+        double max_s = 0.0;
+        for (int i = 0; i < n_components; ++i)
+            if (i != gdna_index) max_s = std::max(max_s, above_floor(share[i], share_floor));
+        double scaled_sum = 0.0;
+        for (int i = 0; i < n_components; ++i)
+            if (i != gdna_index) scaled_sum += above_floor(share[i], share_floor) / max_s;
+        for (int i = 0; i < n_components; ++i) {
+            if (i == gdna_index) continue;
+            out_counts[i] = rna_prior * ((above_floor(share[i], share_floor) / max_s) / scaled_sum);
+        }
+        return;
+    }
     const double scale = rna_total / denom;
     if (std::isfinite(scale)) {
         for (int i = 0; i < n_components; ++i) {

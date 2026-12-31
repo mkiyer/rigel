@@ -243,8 +243,8 @@ public:
         oh_log_pen_(std::isinf(oh_log_pen) && oh_log_pen < 0.0 ? 0.0 : oh_log_pen),
         mismatch_log_pen_(mismatch_log_pen),
         clip_log_pen_(clip_log_pen),
-        jm_gate_(mismatch_log_pen == 0.0 && oh_gate_),
-        jm_log_pen_(mismatch_log_pen == 0.0 ? oh_log_pen_ : mismatch_log_pen),
+        jm_gate_((mismatch_log_pen == 0.0 && oh_gate_) || (std::isinf(mismatch_log_pen) && mismatch_log_pen < 0.0)),
+        jm_log_pen_(jm_gate_ ? 0.0 : (mismatch_log_pen == 0.0 ? oh_log_pen_ : mismatch_log_pen)),
         rna_fl_(fl_log_prob_obj),
         gdna_fl_(gdna_fl_log_prob_obj),
         t_strand_(copy_of(t_strand_arr)),
@@ -725,7 +725,11 @@ private:
     void count_deterministic(const ChunkPtrs& cp, int i, FillState& st) const {
         const int64_t start = cp.t_off[i];
         const int32_t t_idx = cp.t_ind[start];
-        if (gated(cp, i, start)) {
+        const int exon_str = cp.e_str[i];
+        const double log_strand = (exon_str == STRAND_POS || exon_str == STRAND_NEG)
+                                      ? (exon_str == t_strand_[t_idx] ? log_p_sense_ : log_p_antisense_)
+                                      : LOG_HALF;
+        if (cp.e_bp[start] <= 0 || gated(cp, i, start) || !std::isfinite(log_strand)) {
             gate(st, cp.f_id[i], cp.fc[i]);
             return;
         }
@@ -790,7 +794,9 @@ private:
             }
             flush_mm_group(st);
             if (cp.t_off[i + 1] - cp.t_off[i] <= 0) continue;
-            if (cp.fc[i] == FRAG_UNAMBIG && cp.s_type[i] == SPLICE_SPLICED_ANNOT) count_deterministic(cp, i, st);
+            if (cp.fc[i] == FRAG_UNAMBIG && cp.s_type[i] == SPLICE_SPLICED_ANNOT &&
+                cp.t_off[i + 1] - cp.t_off[i] == 1)
+                count_deterministic(cp, i, st);
             else score_em_unit(cp, i, st);
         }
     }

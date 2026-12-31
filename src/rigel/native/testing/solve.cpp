@@ -125,6 +125,10 @@ bool check_psi_inputs(const Vec& u_pos, const Vec& u_neg, const BoolVec& allow_p
         throw std::invalid_argument("psi: the tilt needs at least two nodes");
     if (!std::isfinite(kappa))
         throw std::invalid_argument("psi: kappa must be finite");
+    const double *up = aligned_data(u_pos), *un = aligned_data(u_neg);
+    for (int64_t i = 0; i < m; ++i)
+        if (!(std::isfinite(up[i]) && up[i] >= 0.0 && std::isfinite(un[i]) && un[i] >= 0.0))
+            throw std::invalid_argument("psi: counts must be finite and non-negative");
     check_grid(lam, "psi");
     return true;
 }

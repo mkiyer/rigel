@@ -485,10 +485,10 @@ std::vector<int64_t> first_units(const std::vector<PartitionView>& views, int64_
     return first;
 }
 
-// The per-unit annotation arrays, or None when not requested or empty.
+// The per-unit annotation arrays, or None when not requested.
 template <typename T>
-nb::object annotation(std::vector<T>& v) {
-    if (v.empty()) return nb::none();
+nb::object annotation(std::vector<T>& v, bool emit) {
+    if (!emit) return nb::none();
     return vec_to_ndarray(std::move(v));
 }
 
@@ -571,7 +571,8 @@ nb::tuple batch_locus_em_partitioned(
     int64_t total_units = 0;
     std::vector<int64_t> unit_offsets = first_units(views, total_units);
     const bool annotate = emit_assignments && total_units > 0;
-    const bool classes = emit_class_mass && t_is_synthetic_arr.size() != 0 && total_units > 0;
+    const bool has_synth = t_is_synthetic_arr.shape(0) == n_transcripts_sz;
+    const bool classes = emit_class_mass && has_synth && total_units > 0;
     if ((annotate || classes) &&
         static_cast<uint64_t>(total_units) > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
         throw std::overflow_error("batch_locus_em_partitioned: total unit count exceeds size_t");
@@ -662,13 +663,14 @@ nb::tuple batch_locus_em_partitioned(
     for (const LocusProfile& p : batch.profiles)
         if (p.locus_idx >= 0) stats.append(p.to_dict());
     nb::object class_masses = nb::none();
-    if (classes) {
+    if (emit_class_mass && has_synth) {
         class_masses = vec_to_ndarray(std::move(class_mass),
-                                      {total_units_sz, static_cast<size_t>(N_EM_CLASSES)});
+                                      {classes ? total_units_sz : size_t{0}, static_cast<size_t>(N_EM_CLASSES)});
     }
     return nb::make_tuple(total_gdna.value, vec_to_ndarray(std::move(batch.locus_rna)),
-                          vec_to_ndarray(std::move(batch.locus_gdna)), stats, annotation(winner_tid),
-                          annotation(winner_post), annotation(n_candidates), total_ig.value, class_masses);
+                          vec_to_ndarray(std::move(batch.locus_gdna)), stats, annotation(winner_tid, emit_assignments),
+                          annotation(winner_post, emit_assignments), annotation(n_candidates, emit_assignments),
+                          total_ig.value, class_masses);
 }
 
 }  // namespace

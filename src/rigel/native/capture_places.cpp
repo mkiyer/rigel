@@ -280,9 +280,14 @@ nb::object split_log_likelihood(Vec first, Vec second, Vec low, Vec high, Vec ra
         if (v->shape(0) != n) throw std::invalid_argument("split_log_likelihood: every array must have one entry a pair");
     if (of.shape(0) != n) throw std::invalid_argument("split_log_likelihood: every pair belongs to a set");
     if (!(size > 0.0 && std::isfinite(size))) throw std::invalid_argument("split_log_likelihood: size must be positive");
-    for (size_t i = 0; i < n; ++i)
+    for (size_t i = 0; i < n; ++i) {
         if (of(i) < 0 || static_cast<size_t>(of(i)) >= n_sets)
             throw std::invalid_argument("split_log_likelihood: a pair's set lies past the last");
+        if (!(first(i) >= 0.0 && std::isfinite(first(i)) && second(i) >= 0.0 && std::isfinite(second(i))))
+            throw std::invalid_argument("split_log_likelihood: counts must be finite and non-negative");
+        if (std::isnan(low(i)) || std::isnan(high(i)) || low(i) > high(i))
+            throw std::invalid_argument("split_log_likelihood: low must not exceed high");
+    }
     places::Array sum(new double[n_sets]());
     {
         nb::gil_scoped_release release;
@@ -299,11 +304,18 @@ nb::object split_log_likelihood(Vec first, Vec second, Vec low, Vec high, Vec ra
                 parts.add(size / (1.0 + odds), second(i));
                 return parts.log() - whole.log();
             };
-            const double beyond = std::max(std::abs(ratio(i)) - (high(i) - low(i)), 0.0);
-            const double near = ratio(i) > 0.0 ? high(i) : low(i);
+            const double beyond = (low(i) == high(i))
+                                      ? std::abs(ratio(i))
+                                      : std::max(std::abs(ratio(i)) - (high(i) - low(i)), 0.0);
             const double seen = std::clamp(std::log(first(i) / second(i)), low(i), high(i));
-            double value = split(near + std::copysign(beyond, ratio(i)));
-            if (seen != near) value += split(seen) - split(near);
+            double value;
+            if (beyond == 0.0 && (low(i) == high(i) || !std::isfinite(low(i)) || !std::isfinite(high(i)))) {
+                value = split(seen);
+            } else {
+                const double near = ratio(i) > 0.0 ? high(i) : low(i);
+                value = split(near + std::copysign(beyond, ratio(i)));
+                if (seen != near) value += split(seen) - split(near);
+            }
             sum[of(i)] += weight(i) * value;
         }
     }
@@ -319,7 +331,11 @@ struct ThreeKinds {
     ThreeKinds(const Vec& log_read, const Vec& log_alike, const Vec& log_other) {
         for (size_t i = 0; i < log_read.shape(0); ++i) {
             const double top = std::max({log_read(i), log_alike(i), log_other(i)});
-            add(std::exp(log_read(i) - top), std::exp(log_alike(i) - top), std::exp(log_other(i) - top));
+            if (std::isfinite(top)) {
+                add(std::exp(log_read(i) - top), std::exp(log_alike(i) - top), std::exp(log_other(i) - top));
+            } else {
+                add(1.0, 1.0, 1.0);
+            }
             most += top;
         }
         while (read.size() % rigel::LANES != 0) add(1.0, 1.0, 1.0);  // a set that shows nothing
@@ -368,6 +384,11 @@ nb::tuple mixed_log_likelihood(Vec read, Vec alike, Vec other, Vec node, Vec wei
     if (alike.shape(0) != read.shape(0) || other.shape(0) != read.shape(0))
         throw std::invalid_argument("mixed_log_likelihood: each set has three likelihoods");
     if (k < 4 || weight.shape(0) != k) throw std::invalid_argument("mixed_log_likelihood: four nodes or more, each with a weight");
+    if (!(std::isfinite(depth) && depth > 0.0))
+        throw std::invalid_argument("mixed_log_likelihood: depth must be finite and positive");
+    for (size_t j = 0; j < k; ++j)
+        if (!(node(j) >= 0.0 && node(j) <= 1.0 && std::isfinite(weight(j)) && weight(j) >= 0.0))
+            throw std::invalid_argument("mixed_log_likelihood: nodes must lie in [0, 1] with finite non-negative weights");
     double whole = 0.0, right = 0.0;
     {
         nb::gil_scoped_release release;
@@ -378,18 +399,25 @@ nb::tuple mixed_log_likelihood(Vec read, Vec alike, Vec other, Vec node, Vec wei
         for (;;) {
             for (size_t j = 0; j < k; ++j) logs[j] = sets.log_likelihood(wrong(j), share) + std::log(2.0 * (1.0 - wrong(j)));
             const double top = *std::max_element(logs.begin(), logs.end());
+            if (!std::isfinite(top)) {
+                whole = top;
+                right = 0.5;
+                break;
+            }
             size_t first = 0, last = k - 1;
-            while (logs[first] < top - depth) ++first;
-            while (logs[last] < top - depth) --last;
-            if (first <= 1 && last + 2 >= k) {
+            while (first < k && logs[first] < top - depth) ++first;
+            while (last > first && logs[last] < top - depth) --last;
+            const double from = first > 1 ? wrong(first - 1) : low;
+            const double to = last + 2 < k ? wrong(last + 1) : high;
+            if ((first <= 1 && last + 2 >= k) || !(from > low || to < high)) {
                 for (size_t j = 0; j < k; ++j) {
                     const double held = weight(j) * std::exp(logs[j] - top);
                     whole += held, right += held * (1.0 - wrong(j));
                 }
-                right /= whole, whole = top + std::log(whole * (high - low));
+                right = whole > 0.0 ? right / whole : 0.5;
+                whole = top + std::log(whole * (high - low));
                 break;
             }
-            const double from = first > 1 ? wrong(first - 1) : low, to = last + 2 < k ? wrong(last + 1) : high;
             low = from, high = to;
         }
     }

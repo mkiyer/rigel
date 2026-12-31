@@ -473,7 +473,7 @@ class OwnRows {
         std::fill_n(made, c->n, uint8_t{0});
         for (const double q : {c->kappa, 1.0 - c->kappa}) {
             for (const double f : S->share) {
-                const double p = 0.5 * f + (1.0 - f) * q;
+                const double p = transfer_rows::strand_prob(0.5 * f + (1.0 - f) * q);
                 log_p.push_back(std::log(p));
                 log_q.push_back(std::log1p(-p));
                 alike.push_back(StrandLaw{c->kappa, c->spread}.alike(p));

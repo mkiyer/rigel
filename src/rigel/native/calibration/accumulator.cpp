@@ -146,7 +146,7 @@ std::int64_t Accumulator::exact_region_bound(std::int64_t position) const noexce
 
 std::int64_t Accumulator::sj_edge_id(std::int64_t intron_start, std::int64_t intron_end,
                                      std::int32_t sj_strand) const noexcept {
-    if (sj_offsets_.empty()) return -1;
+    if (sj_offsets_.empty() || sj_strand == STRAND_AMBIGUOUS) return -1;
     // Both ends of every annotated intron are region_bounds, so an intron whose ends are not is unannotated
     // without consulting the table.
     const std::int64_t donor = exact_region_bound(intron_start);
@@ -155,8 +155,8 @@ std::int64_t Accumulator::sj_edge_id(std::int64_t intron_start, std::int64_t int
     if (acceptor < 0) return -1;
 
     // The strand filter applies only to a definite strand. NONE means the aligner wrote no motif tag (STAR writes
-    // XS, minimap2 ts, some neither), so demanding one would drop every annotated sj of such a BAM. AMBIGUOUS comes
-    // only from `sj_edge_ids` and is treated as NONE: the first annotated sj with these ends is taken.
+    // XS, minimap2 ts, some neither), so demanding one would drop every annotated sj of such a BAM. AMBIGUOUS
+    // (contradictory motif or opposing-strand implied gap) is rejected above to match resolve_annotated_sj.
     const bool definite = (sj_strand == STRAND_POS || sj_strand == STRAND_NEG);
     const std::int32_t lo = sj_offsets_[static_cast<std::size_t>(donor)];
     const std::int32_t hi = sj_offsets_[static_cast<std::size_t>(donor) + 1];

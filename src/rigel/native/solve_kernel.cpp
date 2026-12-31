@@ -177,6 +177,7 @@ void departure_evidence(Vec sense, Vec antisense, Vec exposure, double log_rate,
                         Vec out, int n_threads, double spread) {
     const OutputBuffers buffers{out};
     buffers.check({sense, antisense, exposure, lam});
+    check_grid(lam, "departure_evidence");
     check_solver_spacing(lam, "departure_evidence");
     const int64_t n = static_cast<int64_t>(sense.shape(0));
     if (static_cast<int64_t>(antisense.shape(0)) != n || static_cast<int64_t>(exposure.shape(0)) != n ||
@@ -204,9 +205,11 @@ void departure_evidence(Vec sense, Vec antisense, Vec exposure, double log_rate,
                 P::lay_mesh(g, s, S, nullptr);
                 return P::read_mesh(P::NEG_INF, false, S).log_mass;
             };
-            return integral(stranded) - integral(unstranded);
+            const double num = integral(stranded), den = integral(unstranded);
+            return (std::isfinite(num) && std::isfinite(den)) ? (num - den) : P::NEG_INF;
         };
-        out.data()[i] = strands(1.0) - strands(0.0);
+        const double s1 = strands(1.0), s0 = strands(0.0);
+        out.data()[i] = (std::isfinite(s1) && std::isfinite(s0)) ? (s1 - s0) : 0.0;
     });
 }
 
@@ -674,6 +677,12 @@ nb::dict solve_blocks(BoolVec is_boundary, BoolVec is_exon, BoolVec free_pos, Bo
     check_len(out_has_composition.shape(0), "out_has_composition");
     check_len(out_counted.shape(0), "out_counted");
     check_n2(cnt, "cnt");
+    {
+        const double* cp = aligned_data(cnt);
+        for (size_t i = 0; i < cnt.size(); ++i)
+            if (!(std::isfinite(cp[i]) && cp[i] >= 0.0))
+                throw std::invalid_argument("solve_blocks: cnt must be finite and non-negative");
+    }
     check_n2(spliced, "spliced");
     check_n2(sj_count, "sj_count");
     check_n2(sj_count_lo, "sj_count_lo");
