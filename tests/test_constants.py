@@ -78,6 +78,7 @@ BROKEN = {
         "gene_table_rows": 0,
         "tpm_decimals": -1,
         "count_decimals": -1,
+        "length_decimals": -1,
         "fraction_decimals": -1,
         "overflow_percent_decimals": -1,
         "fl_overlay_bin_bp": 0,

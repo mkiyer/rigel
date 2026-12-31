@@ -49,11 +49,10 @@ tagging `0.9.0`.
   the line `intron_overhang_tolerance`.
 - **`summary.json` has schema 13.** New are `calibration.capture_response`, `unstranded_capture_warning`, `unannotated`,
   `iteration_limit_loci`, `read_pairs.excluded_duplicates`, `strand_model.strand_scatter`, `length_tables.explained`,
-  the count `oversized` in `fragment_stats.hits_rejected` and `read_pairs.unpaired_by_reason`, optional
-  `annotated_bam_record` ownership metadata, and the option `rna_only_manifest`. `calibration.gdna_capture_weight` is
-  now how far gDNA's correction for capture is applied. In a library that was not captured it is close to 0 and seldom
-  exactly 0. Gone are `strand_model.junction_classes`, `length_tables.bound`, `length_tables.rna_captured_fraction` and
-  the option `intron_overhang_tolerance`.
+  the count `oversized` in `fragment_stats.hits_rejected` and `read_pairs.unpaired_by_reason`, and the option
+  `rna_only_manifest`. `calibration.gdna_capture_weight` is now how far gDNA's correction for capture is applied. In a
+  library that was not captured it is close to 0 and seldom exactly 0. Gone are `strand_model.junction_classes`,
+  `length_tables.bound`, `length_tables.rna_captured_fraction` and the option `intron_overhang_tolerance`.
 - **Stricter external overwrite guards (#186).** `rigel export RUN -o OTHER_DIR` now refuses existing non-empty TSV or
   Parquet targets in `OTHER_DIR` before writing any table (in-place reruns and empty placeholders still work).
   `--annotated-bam` refuses any existing non-empty file not verified as an unmodified annotated BAM written by the same
@@ -82,9 +81,11 @@ tagging `0.9.0`.
 - `locus_stats.feather` has the columns `squarem_rejected_count` and `squarem_incoming_residual`.
 - **`rigel report` capture-detection and short-RNA TPM clarity (#157, #183, #182):** the Capture headline tile now shows
   capture detection (`Detected` / `Not detected` at Bayes even odds `0.5`) with `exons_raised` (chance exons are raised)
-  beside the applied gDNA correction power (`chance`) in the tile note and Section 06 KPIs; Section 05 (`Quantification`) surfaces the share of annotated TPM and
-  fragments held by short transcripts (`effective_length <= 10` bp); and `em_effective_length` is documented as an
-  internal EM diagnostic (pointing abundance comparisons to `count` or straight `tpm`).
+  beside the applied gDNA correction power (`chance`) in the tile note and Section 06 KPIs; Section 05
+  (`Quantification`) surfaces the share of annotated TPM and fragments held by short transcripts (`effective_length <=
+  10` bp); the gene table shows the effective length that each TPM is divided by; the charts draw under a strict
+  Content-Security-Policy; and `em_effective_length` is documented as an internal EM diagnostic (pointing abundance
+  comparisons to `count` or straight `tpm`).
 - For work on Rigel itself: `compare_counts.py`, `compare_repeats.py`, `paired_bounds.py` and `source_mass.py` under
   `scripts/design/`, `scripts/sim/shuffle_pairs.py`, and tools under `scripts/profiling/` that record the CPUs, the time
   and the memory of a command (`scripts/README.md`).
@@ -241,16 +242,18 @@ More numbers are in `docs/MANUAL.md`.
 *Files*
 
 - **Same-run ownership for `--annotated-bam`, strict external `export` preflight, moved-tree input protection, and `sim`
-  index guards (#186).** `BamAnnotationWriter` stamps a unique `@PG` description token (`DS:rigel-annotation:<token>`)
-  and `summary.json` records additive `annotated_bam_record` (`{path, token, size, sha256}`). Replacing an existing
-  non-empty `--annotated-bam` requires same-run, same-destination ownership (path direct or rebased, size, terminal
-  Rigel `@PG` token, and SHA-256), checked before directory creation, under the exclusive run lock prior to summary
-  retirement, and rechecked at publication; prior ownership is preserved across interrupted table writes and pass-2
-  annotation retries, and concurrent independent runs choosing the same external target are guarded by nonblocking
-  `flock` on empty placeholders and atomic `os.link` on absent targets. `rigel export -o OTHER_DIR` preflights every
-  target table before writing and refuses symlinks and existing non-empty TSV/Parquet files; `export` and `report`
-  rebase recorded input paths (including 0-byte inputs) when a run tree moves; and `rigel sim` refuses a scenario
-  colliding with planned artifacts or `<output_dir>/index` before creating anything.
+  index guards (#186).** A run directory keeps a record of the annotated BAMs that its runs wrote, by path, size and
+  SHA-256 digest, in the hidden file `.rigel-annotated-bams.json`. An existing non-empty `--annotated-bam` is replaced
+  only if it is on record there (directly, or rebased where the run tree moved) and unchanged, checked before directory
+  creation, under the exclusive run lock prior to summary retirement, and once more at publication. The record outlives
+  the summary, so a rerun goes through after a run without the BAM, after a workflow removed the declared outputs, and
+  after a kill at any point. Concurrent independent runs choosing the same external target are guarded by nonblocking
+  `flock` on empty placeholders and atomic `os.link` on absent targets. The annotated BAM has an `@PG` line for Rigel,
+  unless HTSlib cannot parse the header of the input, which is then written as it was read. `rigel export -o OTHER_DIR`
+  preflights every target table before writing and refuses symlinks and existing non-empty TSV/Parquet files, also one
+  that appears during the export; `export` and `report` rebase recorded input paths (including 0-byte inputs) when a run
+  tree moves; and `rigel sim` refuses a scenario colliding with planned artifacts or `<output_dir>/index` before
+  creating anything.
 
 - **A report replaces only a report or an empty file, and `rigel quant`, `rigel export` and `rigel report` no input that
   the run's record names, nor the `.fai` or `.gzi` of such a genome.** A report could be written over the genome or the

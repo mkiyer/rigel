@@ -27,6 +27,7 @@ GENE_COLUMNS = (
     "strand",
     "tpm",
     "count",
+    "effective_length",
     "n_transcripts",
 )
 
@@ -417,6 +418,7 @@ def _genes(sub: ReportSubstrate) -> dict:
     cast = {
         "tpm": lambda v: round(float(v), qc.tpm_decimals),
         "count": lambda v: round(float(v), qc.count_decimals),
+        "effective_length": lambda v: round(float(v), qc.length_decimals),
         "n_transcripts": int,
     }
     cols = [[cast.get(name, _text_cell)(v) for v in df[name].to_numpy()] for name in GENE_COLUMNS]

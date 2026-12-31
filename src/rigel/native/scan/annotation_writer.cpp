@@ -237,7 +237,7 @@ public:
                    const std::vector<std::string>& g_ids, const std::vector<std::string>& g_names,
                    const FragmentResolver& resolver, ResolverPolicy policy, SJTagMode sj_tag_mode,
                    bool skip_duplicates, bool include_multimap, bool parallel_compression,
-                   const std::string& program_version, const std::string& program_description);
+                   const std::string& program_version);
 
     nb::dict run();
 
@@ -261,6 +261,7 @@ private:
     const bool include_multimap_;
 
     HtsFile in_;
+    bool program_recorded_ = false;
     BamHeader hdr_;
     HtsFile out_;
     RecordParser parser_;
@@ -300,19 +301,15 @@ BamHeader read_header(htsFile* fp, const std::string& path) {
     return hdr;
 }
 
-BamHeader add_rigel_pg(BamHeader hdr, const std::string& version, const std::string& description) {
-    int rc = 0;
-    if (!version.empty() && !description.empty()) {
-        rc = sam_hdr_add_pg(hdr.get(), "rigel", "VN", version.c_str(), "DS", description.c_str(), nullptr);
-    } else if (!version.empty()) {
-        rc = sam_hdr_add_pg(hdr.get(), "rigel", "VN", version.c_str(), nullptr);
-    } else if (!description.empty()) {
-        rc = sam_hdr_add_pg(hdr.get(), "rigel", "DS", description.c_str(), nullptr);
-    } else {
-        rc = sam_hdr_add_pg(hdr.get(), "rigel", nullptr);
-    }
-    if (rc < 0) throw std::runtime_error("Failed to add @PG header line");
-    return hdr;
+/// The header with a line for this program after each chain of programs in it. HTSlib parses the text to add one, and
+/// refuses a malformed line, which the scan passes over: such a header stays as it was read.
+BamHeader with_program(BamHeader hdr, const std::string& version, bool& recorded) {
+    BamHeader stamped(sam_hdr_dup(hdr.get()));
+    if (!stamped) throw std::runtime_error("Failed to copy the BAM header");
+    // the list of tags ends at the first null, so without a version the line holds none
+    const char* tag = version.empty() ? nullptr : "VN";
+    recorded = sam_hdr_add_pg(stamped.get(), "rigel", tag, version.c_str(), nullptr) == 0;
+    return recorded ? std::move(stamped) : std::move(hdr);
 }
 
 HtsFile open_output(const std::string& path, const bam_hdr_t* hdr, bool parallel_compression) {
@@ -331,8 +328,7 @@ AnnotationPass::AnnotationPass(const std::string& bam_path, const std::string& o
                                const std::vector<std::string>& t_ids, const std::vector<std::string>& g_ids,
                                const std::vector<std::string>& g_names, const FragmentResolver& resolver,
                                ResolverPolicy policy, SJTagMode sj_tag_mode, bool skip_duplicates,
-                               bool include_multimap, bool parallel_compression, const std::string& program_version,
-                               const std::string& program_description)
+                               bool include_multimap, bool parallel_compression, const std::string& program_version)
     : bam_path_(bam_path),
       output_path_(output_path),
       ann_(annotations),
@@ -343,7 +339,7 @@ AnnotationPass::AnnotationPass(const std::string& bam_path, const std::string& o
       skip_duplicates_(skip_duplicates),
       include_multimap_(include_multimap),
       in_(open_input(bam_path)),
-      hdr_(add_rigel_pg(read_header(in_.get(), bam_path), program_version, program_description)),
+      hdr_(with_program(read_header(in_.get(), bam_path), program_version, program_recorded_)),
       out_(open_output(output_path, hdr_.get(), parallel_compression)),
       parser_(hdr_.get(), resolver, sj_tag_mode),
       scratch_(resolver.n_transcripts(), policy),
@@ -395,6 +391,7 @@ nb::dict AnnotationPass::run() {
     summary["n_unique_unspliced_mismatches"] = n_unique_unspliced_mismatches_;
     summary["n_unique_unspliced_bases"] = n_unique_unspliced_bases_;
     summary["n_records_written"] = n_records_written_;
+    summary["program_recorded"] = program_recorded_;
     return summary;
 }
 
@@ -565,11 +562,9 @@ nb::dict BamAnnotationWriter::write(const std::string& bam_path, const std::stri
                                     const Annotations& annotations, const std::vector<std::string>& t_ids,
                                     const std::vector<std::string>& g_ids,
                                     const std::vector<std::string>& g_names, bool parallel_compression,
-                                    const std::string& program_version,
-                                    const std::string& program_description) const {
+                                    const std::string& program_version) const {
     AnnotationPass pass(bam_path, output_path, annotations, t_ids, g_ids, g_names, *resolver_, policy_,
-                        sj_tag_mode_, skip_duplicates_, include_multimap_, parallel_compression, program_version,
-                        program_description);
+                        sj_tag_mode_, skip_duplicates_, include_multimap_, parallel_compression, program_version);
     return pass.run();
 }
 

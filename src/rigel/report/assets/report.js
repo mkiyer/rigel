@@ -284,7 +284,7 @@
   }
 
   function geneTable() {
-    const g = M.genes || { rows: [] };  // rows: [gene_name, gene_id, gene_type, ref, strand, tpm, count, n_transcripts]
+    const g = M.genes || { rows: [] };  // rows: [gene_name, gene_id, gene_type, ref, strand, tpm, count, effective_length, n_transcripts]
     dataTable({
       table: "gene-table", search: "gsearch", count: "gcount", pager: "gene-pager",
       noun: "expressed genes", rows: g.rows || [], sort: 4, dir: -1,
@@ -296,7 +296,8 @@
         { idx: 3, label: "locus", render: (v, r) => `<span class="num" style="font-size:11.5px">${esc(r[3])} ${esc(r[4])}</span>` },
         { idx: 5, label: "TPM", num: true, render: (v) => Number(v).toLocaleString("en-US") },
         { idx: 6, label: "count", num: true, render: (v) => grp(v) },
-        { idx: 7, label: "n_tx", num: true, render: (v) => String(v) },
+        { idx: 7, label: "eff. length", num: true, render: (v) => Number(v).toLocaleString("en-US") },
+        { idx: 8, label: "n_tx", num: true, render: (v) => String(v) },
       ],
     });
   }
@@ -371,11 +372,9 @@
   }
   function embedAll() {
     const hasVega = typeof window.vegaEmbed === "function";
-    const opts = { config: themeConfig(), renderer: "svg", actions: { export: true, source: true, compiled: false, editor: false } };
-    // Use Vega's CSP-safe expression interpreter (no eval / new Function) when
-    // available, so charts render under strict Content-Security-Policy sandboxes
-    // (shared Artifacts, VS Code webviews, notebooks) as well as a local file.
-    if (window.vega && window.vega.expressionInterpreter) opts.expr = window.vega.expressionInterpreter;
+    // ast: Vega's expressions run in the interpreter that vega-embed holds, with no eval or new Function, so the charts
+    // draw under a strict Content-Security-Policy (shared Artifacts, VS Code webviews, notebooks) as in a local file.
+    const opts = { config: themeConfig(), renderer: "svg", actions: { export: true, source: true, compiled: false, editor: false }, ast: true };
     // Every .vega-chart container is named vega-<key>; embed CHARTS[key] or show why not.
     document.querySelectorAll(".vega-chart").forEach((node) => {
       const key = node.id.replace(/^vega-/, "");

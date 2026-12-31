@@ -250,7 +250,8 @@ def test_retry_after_kill_during_real_quant_annotation(tmp_path):
     ]
     assert cli.quant_command(cli.build_parser().parse_args(args)) == 0
     prior = tagged.read_bytes()
-    prior_record = json.loads((out / outputs.SUMMARY).read_text())[outputs.ANNOTATED_BAM_RECORD]
+    # the retry annotates other reads, so what it writes differs
+    three_pairs(bam, 1000)
     program = """
 import os, signal, sys
 from pathlib import Path
@@ -273,21 +274,18 @@ cli.quant_command(cli.build_parser().parse_args(sys.argv[1:]))
     assert temp.samefile(marker)
     interrupted = json.loads((out / outputs.SUMMARY).read_text())
     assert not interrupted["annotated_bam_published"]
-    assert interrupted[outputs.ANNOTATED_BAM_RECORD] == prior_record
     assert cli.quant_command(cli.build_parser().parse_args(args)) == 0
     finished = json.loads((out / outputs.SUMMARY).read_text())
     assert finished["annotated_bam_published"]
-    assert finished[outputs.ANNOTATED_BAM_RECORD] != prior_record
-    assert outputs.ANNOTATED_BAM_PENDING not in finished
     assert tagged.read_bytes() != prior
     assert not temp.exists() and not marker.exists()
     assert not list(out.glob(".rigel-stage-*"))
 
 
-@pytest.mark.parametrize("crash_point", ["during_tables", "after_replace"])
+@pytest.mark.parametrize("crash_point", ["during_tables", "after_record", "after_replace"])
 def test_retry_preserves_annotated_bam_ownership_across_crash_windows(tmp_path, crash_point):
-    """Ownership survives SIGKILL both after summary retirement (via the mode journal) and immediately after
-    replacing the annotated BAM before final summary publication (via ``annotated_bam_pending``)."""
+    """Ownership survives SIGKILL after summary retirement, between the new BAM's record and its publication, and
+    immediately after the BAM is replaced, before the summary says so."""
     import json
 
     from _two_genes import three_pairs, two_gene_index
@@ -314,6 +312,8 @@ def test_retry_preserves_annotated_bam_ownership_across_crash_windows(tmp_path, 
     ]
     assert cli.quant_command(cli.build_parser().parse_args(args)) == 0
     prior = tagged.read_bytes()
+    # the retry annotates other reads, so what it writes differs
+    three_pairs(bam, 1000)
 
     if crash_point == "during_tables":
         program = """
@@ -324,6 +324,20 @@ def stop(*args, **kwargs):
     os.kill(os.getpid(), signal.SIGKILL)
 
 quant_writer._write_tables = stop
+cli.quant_command(cli.build_parser().parse_args(sys.argv[1:]))
+"""
+    elif crash_point == "after_record":
+        program = """
+import os, signal, sys
+from rigel import cli, outputs
+
+real_record = outputs.record_annotated_bam
+
+def stop(*args, **kwargs):
+    real_record(*args, **kwargs)
+    os.kill(os.getpid(), signal.SIGKILL)
+
+outputs.record_annotated_bam = stop
 cli.quant_command(cli.build_parser().parse_args(sys.argv[1:]))
 """
     else:
@@ -356,20 +370,19 @@ cli.quant_command(cli.build_parser().parse_args(sys.argv[1:]))
     else:
         mid = json.loads((out / outputs.SUMMARY).read_text())
         assert not mid["annotated_bam_published"]
-        assert outputs.ANNOTATED_BAM_PENDING in mid
-        assert tagged.read_bytes() != prior
+        assert (tagged.read_bytes() == prior) is (crash_point == "after_record")
 
     assert cli.quant_command(cli.build_parser().parse_args(args)) == 0
     done = json.loads((out / outputs.SUMMARY).read_text())
     assert done["annotated_bam_published"]
-    assert outputs.ANNOTATED_BAM_PENDING not in done
+    assert tagged.read_bytes() != prior
     assert not (out / outputs.PENDING).exists()
 
 
 @pytest.mark.parametrize("crash_point", ["during_tables", "during_pass_2"])
 def test_retry_after_move_and_kill_preserves_rebased_annotated_bam_ownership(tmp_path, crash_point):
-    """Moving a run tree alongside its annotated BAM normalizes the carried-forward ownership path so a
-    subsequent SIGKILL during table publication or pass 2 never strands the next retry."""
+    """The record names where the run directory was, so after a move of both, a SIGKILL during table publication or
+    pass 2 does not strand the next retry."""
     import json
     import shutil
 
@@ -407,6 +420,8 @@ def test_retry_after_move_and_kill_preserves_rebased_annotated_bam_ownership(tmp
     args = make_args(after)
     out_after = after / "run"
     tagged_after = after / "retained.bam"
+    # the retry annotates other reads, so what it writes differs
+    three_pairs(after / "A.bam", 1000)
 
     if crash_point == "during_tables":
         program = """
@@ -442,7 +457,6 @@ cli.quant_command(cli.build_parser().parse_args(sys.argv[1:]))
     assert cli.quant_command(cli.build_parser().parse_args(args)) == 0
     done = json.loads((out_after / outputs.SUMMARY).read_text())
     assert done["annotated_bam_published"]
-    assert done[outputs.ANNOTATED_BAM_RECORD]["path"] == str(outputs.destination_path(tagged_after))
     assert tagged_after.read_bytes() != prior
     assert not (out_after / outputs.PENDING).exists()
 

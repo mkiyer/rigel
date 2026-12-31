@@ -41,6 +41,12 @@ def _validate_report_destination(
         out_path, output_dir / outputs.PENDING
     ):
         raise SubstrateError(f"Report destination {out_path} names a reserved mode journal")
+    if out_path.name.casefold() == outputs.ANNOTATED_BAMS or outputs.paths_collide(
+        out_path, output_dir / outputs.ANNOTATED_BAMS
+    ):
+        raise SubstrateError(
+            f"Report destination {out_path} names the record of a run's annotated BAMs"
+        )
     if out_path.name.casefold() == outputs.LOCK or outputs.paths_collide(
         out_path, output_dir / outputs.LOCK
     ):

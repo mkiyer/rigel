@@ -204,6 +204,7 @@ def _write_substrate(d: Path) -> Path:
             "count": [4200.37, 3800.0, 120.0, 300.0, 900.0],
             "count_spliced": [4100.0, 3700.0, 110.0, 280.0, 40.0],
             "tpm": [42000.456, 38000.0, 1200.0, 2900.0, 9000.0],
+            "effective_length": [1100.25, 1650.0, 2300.0, 2100.0, 8500.0],
             "n_transcripts": [3, 4, 6, 2, 1],
         }
     ).to_feather(d / "gene_quant.feather")
@@ -1300,3 +1301,34 @@ def test_build_report_custom_output_path(tmp_path):
     assert (
         "<title>A &amp; B &lt;/title&gt;&lt;script&gt;x&lt;/script&gt;</title>" in dest.read_text()
     )
+
+
+def test_the_charts_draw_where_a_page_may_not_evaluate_strings():
+    """A strict Content-Security-Policy, as a notebook's or an editor's preview sets one, refuses ``Function()``. The
+    embedder compiles each chart's expressions with it unless ``ast`` is given; only then does it take its interpreter,
+    and another one named in ``expr`` counts for nothing without it."""
+    options = re.search(r"const opts = \{(.*)\};", _js_function("embedAll")).group(1)
+    assert "ast: true" in options
+    assert "expr" not in options
+
+
+def test_the_gene_table_shows_the_length_its_tpm_is_divided_by(tmp_path):
+    """A TPM of 40,000 from 61 fragments is read right only beside an effective length of 1. The rows go to the page by
+    position, and the table opens on the highest TPM."""
+    d = _write_substrate(tmp_path / "run")
+    rows = build_view_model(load_substrate(d))["genes"]["rows"]
+    lengths = pd.read_feather(d / "gene_quant.feather").set_index("gene_name")["effective_length"]
+    at = GENE_COLUMNS.index("effective_length")
+    assert {r[0]: r[at] for r in rows} == {
+        g: round(x, CONSTANTS.qc.length_decimals) for g, x in lengths.items()
+    }
+    js = _js_function("geneTable")
+    shown = [(int(i), label) for i, label in re.findall(r'idx: (\d+), label: "([^"]+)"', js)]
+    names = {
+        "TPM": "tpm",
+        "count": "count",
+        "eff. length": "effective_length",
+        "n_tx": "n_transcripts",
+    }
+    assert {label: GENE_COLUMNS[i] for i, label in shown if label in names} == names
+    assert shown[int(re.search(r"sort: (\d+)", js).group(1))][1] == "TPM"

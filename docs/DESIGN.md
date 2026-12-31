@@ -1842,25 +1842,27 @@ spans), `loci.feather`, `fragment_lengths.feather`, `calibration_track.feather`,
   rebase recorded input paths (and index manifest sources) relative to the current `output_dir`, protecting relocated
   inputs including 0-byte files. `rigel export -o OTHER_DIR` preflights all target tables before creating the directory
   or writing any file, refusing symlinks, non-regular entries, and any existing non-empty TSV or Parquet file outside
-  the run's own directory (in-place reruns and empty placeholders remain allowed). `rigel sim` refuses a scenario file
+  the run's own directory (in-place reruns and empty placeholders remain allowed). It looks at each once more as the
+  table is moved into place, and an absent one is published by `os.link`, so a file that appears meanwhile is kept, and
+  of two runs exporting into one folder the one that writes the first table writes them all. `rigel sim` refuses a scenario file
   colliding with planned output artifacts (including through hard links or symlinks) or lying at or inside
   `<output_dir>/index` before creating anything. A report also replaces only a report, known by its first lines and the
   tag of its data, or an empty file (`report/build.py`). Paths are compared by what lies there as well as by name,
   because on some disks two names that differ in capital letters alone are one file.
-- **Same-run `--annotated-bam` ownership** (`annotation_writer.cpp`, `outputs.py`, `annotate.py`, `cli.py`,
-  `_locking.py`, issue #186). `BamAnnotationWriter` stamps a standard SAM `@PG` entry (`ID:rigel`, `PN:rigel`,
-  `VN:<version>`, `DS:rigel-annotation:<32hex>`) with a fresh 128-bit random token on every annotation pass, and
-  `summary.json` records additive schema-13 `annotated_bam_record` (`{path, token, size, sha256}`). Replacing an
-  existing non-empty `--annotated-bam` requires verified same-run, same-destination ownership (direct or rebased path
-  match, exact byte size, terminal Rigel `@PG` matching `token` with no downstream `PP` chain, and SHA-256 match),
-  checked before creating `output_dir`, re-verified under the exclusive run lock prior to retiring the old summary, and
-  rechecked immediately before publication. Another run's external BAM, a downstream-edited BAM retaining Rigel's `@PG`,
-  an in-place modified BAM, or a legacy pre-0.9.0 BAM are all refused cleanly without creating run products. Ownership
-  survives SIGKILL at any point: the verified record (with normalized post-move path) is persisted in
-  `.rigel-pending-modes.json` during summary retirement, carried forward in pre-pass-2 `summary.json`
-  (`annotated_bam_published: false`), and paired with pre-exposure `annotated_bam_pending` right before publication.
-  Two independent run directories choosing the same external `--annotated-bam` are guarded without polluting external
-  directories with `.rigel.lock`: existing 0-byte placeholders take a nonblocking exclusive `flock`
+- **Same-run `--annotated-bam` ownership** (`outputs.py`, `annotate.py`, `cli.py`, `_locking.py`, issue #186). The
+  hidden file `.rigel-annotated-bams.json` in the run directory records each annotated BAM that its runs wrote: `path`,
+  the run's `output_dir` as it was named then, `size` and `sha256`. An existing non-empty `--annotated-bam` is replaced
+  only if a record names its path (directly, or rebased where the run tree moved) and matches its size and digest. That
+  is checked before creating `output_dir`, again under the exclusive run lock before the old summary is retired, and
+  immediately before publication. Another run's external BAM, an edited BAM, or a legacy pre-0.9.0 BAM is refused without
+  creating run products. The record is a file of its own because the summary does not last: every rerun retires it, a run
+  without `--annotated-bam` would drop it, and a workflow deletes the outputs that it declares, `summary.json` first
+  among them. Ownership survives SIGKILL at any point: the new BAM goes on record just before it is exposed, beside the
+  one it replaces, so whichever of the two a killed run leaves is known. The header proves nothing, since an edited BAM
+  keeps it. `BamAnnotationWriter` adds the standard SAM `@PG` line (`ID:rigel`, `PN:rigel`, `VN:<version>`) as
+  provenance alone, with nothing that differs from run to run, and leaves a header that HTSlib cannot parse as it was
+  read, with a warning. Two independent run directories choosing the same external `--annotated-bam` are guarded without
+  polluting external directories with `.rigel.lock`: existing 0-byte placeholders take a nonblocking exclusive `flock`
   (`_locking.empty_file_lock`) before index load, and absent targets publish via kernel-atomic `os.link`
   (`FileExistsError` → refusal, with `st_nlink == 3` crash recovery in `_Writer`).
 - **Output integrity** (`outputs.py`, `cli.py`, `report/build.py`). For a new output path, `quant_command` waits until

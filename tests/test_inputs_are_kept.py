@@ -509,33 +509,37 @@ def test_an_annotated_bam_requires_same_run_unmodified_ownership(given, run, tmp
         assert (dest_run / outputs.SUMMARY).read_bytes() == prior_summary
 
 
-def test_an_annotated_bam_stamps_pg_token_and_allows_own_and_moved_reruns(given, run, tmp_path):
-    """An empty placeholder or an unmodified BAM owned by this run may be replaced, each write stamps a unique
-    ``@PG`` ``DS:rigel-annotation:<token>``, re-annotating a Rigel BAM chains a second distinct ``@PG``, and
-    moving a run tree alongside its annotated BAM still allows its own rerun."""
+def test_an_annotated_bam_names_its_program_and_allows_own_and_moved_reruns(given, run, tmp_path):
+    """An empty placeholder or an unmodified BAM owned by this run may be replaced, each write names Rigel in an
+    ``@PG`` line, re-annotating a Rigel BAM chains a second distinct ``@PG``, and moving a run tree alongside its
+    annotated BAM still allows its own rerun."""
     tree = tmp_path / "before"
     tree.mkdir()
     ann = tree / "annotated.bam"
     ann.touch()
     out = tree / "run"
     assert run("quant", **given["quant"], output_dir=out, annotated_bam=ann)[0] == 0
-    summary = json.loads((out / outputs.SUMMARY).read_text())
-    rec = summary[outputs.ANNOTATED_BAM_RECORD]
-    assert summary["annotated_bam_published"] is True
-    assert outputs.ANNOTATED_BAM_PENDING not in summary
+    assert json.loads((out / outputs.SUMMARY).read_text())["annotated_bam_published"] is True
+    assert json.loads((out / outputs.ANNOTATED_BAMS).read_text()) == {
+        "annotated_bams": [
+            {
+                "path": str(ann),
+                "output_dir": str(out),
+                "size": ann.stat().st_size,
+                "sha256": sha256(ann.read_bytes()).hexdigest(),
+            }
+        ]
+    }
     with pysam.AlignmentFile(str(ann), "rb") as bam:
         pg = bam.header.get("PG", [])
     assert any(
         entry.get("ID") == "rigel"
         and entry.get("PN") == "rigel"
         and entry.get("VN") == rigel.__version__
-        and entry.get("DS") == f"{outputs.ANNOTATED_BAM_PG_PREFIX}{rec['token']}"
         for entry in pg
     )
-    # Rerunning in place over the run's own annotated BAM succeeds and rotates the token.
+    # Rerunning in place over the run's own annotated BAM succeeds.
     assert run("quant", **given["quant"], output_dir=out, annotated_bam=ann)[0] == 0
-    rec2 = json.loads((out / outputs.SUMMARY).read_text())[outputs.ANNOTATED_BAM_RECORD]
-    assert rec2["token"] != rec["token"]
 
     # Moving the run tree together with its annotated BAM still verifies ownership for rerun.
     moved = tmp_path / "after"
@@ -649,3 +653,44 @@ def test_export_and_report_keep_inputs_after_the_run_tree_moves(given, run, tmp_
     assert code
     assert moved_empty_cfg.name in report
     assert moved_empty_cfg.read_bytes() == b""
+
+
+@pytest.mark.parametrize("empty", [False, True], ids=["absent", "empty"])
+def test_export_to_another_folder_keeps_a_file_that_appears_meanwhile(
+    given, run, tmp_path, monkeypatch, empty
+):
+    """The tables are looked at before the first is written, and a large run's take minutes. What came to lie at one of
+    them since is somebody's, as is the placeholder that somebody has filled."""
+    other = tmp_path / "other"
+    other.mkdir()
+    target = other / "gene_quant.tsv"
+    if empty:
+        target.touch()
+    publish = outputs.publish
+
+    def appears(path, write, **options):
+        if Path(path) == target:
+            target.write_text("mine\n")
+        return publish(path, write, **options)
+
+    monkeypatch.setattr(outputs, "publish", appears)
+    code, report = run("export", output_dir=given["export"]["output_dir"], output=other)
+    assert code
+    assert target.name in report
+    assert target.read_text() == "mine\n"
+
+
+def test_two_exports_into_one_folder_leave_one_runs_tables(given, run, tmp_path, monkeypatch):
+    """Both find the folder empty. The one that writes the first table writes them all, and the other fails."""
+    second = tmp_path / "second"
+    shutil.copytree(given["export"]["output_dir"], second)
+    other, publish, codes = tmp_path / "other", outputs.publish, []
+
+    def interleave(path, write, **options):
+        monkeypatch.setattr(outputs, "publish", publish)
+        codes.append(run("export", output_dir=second, output=other)[0])
+        return publish(path, write, **options)
+
+    monkeypatch.setattr(outputs, "publish", interleave)
+    codes.append(run("export", output_dir=given["export"]["output_dir"], output=other)[0])
+    assert codes == [0, 1]

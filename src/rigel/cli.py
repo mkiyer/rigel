@@ -243,7 +243,6 @@ def quant_command(args: argparse.Namespace) -> int:
             # The exclusive output-directory lock remains held across cleanup, table publication, and any
             # optional annotation pass so conflicting jobs fail and readers never mix generations.
             summary = None
-            new_ann_record: dict[str, object] | None = None
 
             def _publish_outputs(result) -> None:
                 nonlocal summary, prior_ann
@@ -256,27 +255,18 @@ def quant_command(args: argparse.Namespace) -> int:
                     args,
                     sequence_groups=groups,
                     _locked=True,
-                    prior_annotated_bam_record=prior_ann.record if prior_ann is not None else None,
                 )
                 # Now that the tables exist, a path the disk takes for one of them shows
                 _check_annotated_bam_target(
                     ann_path, bam_path, output_dir, inputs, verify_ownership=False
                 )
 
-            def _before_annotated_bam_replace(tmp_path: Path, token: str) -> bool:
-                nonlocal new_ann_record
-                assert ann_path is not None and prior_ann is not None and summary is not None
+            def _before_annotated_bam_replace(staged: Path) -> bool:
+                assert ann_path is not None and prior_ann is not None
                 create_only = outputs.recheck_annotated_bam_destination(
                     ann_path, output_dir, prior_ann
                 )
-                st = tmp_path.lstat()
-                new_ann_record = outputs.make_annotated_bam_record(
-                    ann_path, token, size=st.st_size, sha256=outputs.file_sha256(tmp_path)
-                )
-                from .quant_writer import publish_summary
-
-                summary[outputs.ANNOTATED_BAM_PENDING] = new_ann_record
-                publish_summary(output_dir / outputs.SUMMARY, summary)
+                outputs.record_annotated_bam(ann_path, output_dir, staged, prior_ann)
                 return create_only
 
             run_pipeline(
@@ -294,9 +284,6 @@ def quant_command(args: argparse.Namespace) -> int:
                 # The previous BAM survives a failed second pass. Only attest to this generation
                 # after the verified BAM has moved into place, while we still hold the writer lock.
                 summary["annotated_bam_published"] = True
-                if new_ann_record is not None:
-                    summary[outputs.ANNOTATED_BAM_RECORD] = new_ann_record
-                summary.pop(outputs.ANNOTATED_BAM_PENDING, None)
                 publish_summary(output_dir / outputs.SUMMARY, summary)
     except (
         BamInputError,
@@ -371,7 +358,11 @@ def _validate_quant_io(
         except outputs.OutputConflictError as exc:
             sys.exit(f"Error: --tmpdir {spill_dir}: {exc}")
 
-    own = (output_dir / outputs.LOCK, output_dir / outputs.PENDING)
+    own = (
+        output_dir / outputs.LOCK,
+        output_dir / outputs.PENDING,
+        output_dir / outputs.ANNOTATED_BAMS,
+    )
     try:
         for path in (*own, *outputs.managed_paths(output_dir)):
             outputs.check_inputs(path, inputs)
@@ -405,6 +396,8 @@ def _check_annotated_bam_target(
         sys.exit(f"Error: --annotated-bam {annotated} names a reserved run lock")
     if target.name.casefold() == outputs.PENDING:
         sys.exit(f"Error: --annotated-bam {annotated} names a reserved mode journal")
+    if target.name.casefold() == outputs.ANNOTATED_BAMS:
+        sys.exit(f"Error: --annotated-bam {annotated} names the record of a run's annotated BAMs")
     try:
         outputs.check_foreign_product(output_dir, target)
         outputs.check_inputs(target, inputs)
@@ -493,7 +486,6 @@ def write_quant_outputs(
     *,
     sequence_groups: SequenceGroups | None = None,
     _locked: bool = False,
-    prior_annotated_bam_record: dict[str, object] | None = None,
 ) -> dict:
     """``rigel quant``'s outputs (:func:`rigel.quant_writer.write_quant_outputs`), with the command and ``config.yaml``
     as this run's arguments resolved them."""
@@ -509,7 +501,6 @@ def write_quant_outputs(
         command=_command_record(args, output_dir),
         write_config=lambda path: write_config_yaml(path, args, published_path=published_config),
         _locked=_locked,
-        prior_annotated_bam_record=prior_annotated_bam_record,
     )
 
 
@@ -777,12 +768,18 @@ def export_command(args: argparse.Namespace) -> int:
                 dest_dir.mkdir(parents=True, exist_ok=True)
             for fpath, out in feather_files:
                 df = pd.read_feather(str(fpath))
-                prior_mode = modes.get(out.name) if same_dir else None
+                options = (
+                    {"prior_mode": modes.get(out.name)}
+                    if same_dir
+                    else {
+                        "before_replace": lambda _: outputs.check_export_target(
+                            out, allow_overwrite=False
+                        )
+                    }
+                )
                 if fmt == "tsv":
                     outputs.publish(
-                        out,
-                        lambda p: df.to_csv(str(p), sep="\t", index=False),
-                        prior_mode=prior_mode,
+                        out, lambda p: df.to_csv(str(p), sep="\t", index=False), **options
                     )
                 else:
                     outputs.publish(
@@ -790,7 +787,7 @@ def export_command(args: argparse.Namespace) -> int:
                         lambda p: df.to_parquet(
                             str(p), compression=outputs.TABLE_COMPRESSION, index=False
                         ),
-                        prior_mode=prior_mode,
+                        **options,
                     )
                 logging.info(f"  {fpath.name} -> {out}")
     except (OSError, ValueError) as exc:

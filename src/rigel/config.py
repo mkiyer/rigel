@@ -943,6 +943,9 @@ class QcConstants:
     #: Decimals a count is rounded to: a gene's, and a reference's gDNA count.
     count_decimals: int = 1
 
+    #: Decimals a gene's effective length, in bases, is rounded to.
+    length_decimals: int = 1
+
     #: Decimals a reference's gDNA fraction is rounded to.
     fraction_decimals: int = 4
 
@@ -982,6 +985,7 @@ class QcConstants:
             gene_table_rows=self.gene_table_rows >= 1,
             tpm_decimals=self.tpm_decimals >= 0,
             count_decimals=self.count_decimals >= 0,
+            length_decimals=self.length_decimals >= 0,
             fraction_decimals=self.fraction_decimals >= 0,
             overflow_percent_decimals=self.overflow_percent_decimals >= 0,
             fl_overlay_bin_bp=self.fl_overlay_bin_bp >= 1,
