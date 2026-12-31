@@ -41,7 +41,8 @@ def _capture(summary: SummaryReader) -> dict:
     unavailable), the power that gDNA's readings are raised to (``weight``, 0 to 1), the saturated levels of gDNA and of RNA
     over the uncaptured background (``1.0``), as applied, the chance that the readings are capture (``chance``),
     whether exon ends were raised (``exons_raised``), spliced junction evidence (``junction_evidence``), and the
-    headline capture detection label (``Detected`` or ``Not detected``, at the model's Bayes even-odds line 0.5)."""
+    headline capture label (``Seen on the exons``, ``Seen in the RNA alone``, or ``Not seen``, each at the model's
+    Bayes even-odds line 0.5)."""
     cal, response = summary["calibration"], summary["calibration.capture_response"]
     shared = response["alike"] + (1.0 - response["alike"]) * response["part"]
     saturation = float(cal["gdna_capture_saturation"])
@@ -51,10 +52,14 @@ def _capture(summary: SummaryReader) -> dict:
     exons_raised = None if raw_raised is None else float(raw_raised)
     raw_je = response.get("junction_evidence")
     junction_evidence = None if raw_je is None else float(raw_je)
-    detected = weight > 0.0 and (
-        (exons_raised is not None and exons_raised >= 0.5) or chance >= 0.5
-    )
-    detection = "Detected" if detected else "Not detected"
+    if weight <= 0.0:
+        detection = "Not seen"
+    elif exons_raised is not None and exons_raised >= 0.5:
+        detection = "Seen on the exons"
+    elif chance >= 0.5:
+        detection = "Seen in the RNA alone"
+    else:
+        detection = "Not seen"
     return {
         "bulk_density": cal["gdna_bulk_density"],
         "weight": weight,
@@ -158,7 +163,7 @@ def _capture_tile(capture: dict) -> dict:
     """Capture is descriptive: a captured library is neither good nor bad, so the tile is neutral ("info")."""
     if capture["weight"] <= 0.0:
         note = ["no capture read, lengths not corrected; with little gDNA it may not show"]
-        return _tile("Capture", "target", "Not detected", "text", "info", note)
+        return _tile("Capture", "target", "Not seen", "text", "info", note)
     note: list = []
     if capture["exons_raised"] is not None:
         note += ["chance exons are raised ", {"v": capture["exons_raised"], "fmt": "pct"}, " · "]
@@ -381,7 +386,7 @@ def _quant(summary: SummaryReader, quant_df: pd.DataFrame | None = None) -> dict
     if short_rna is not None:
         kpis.append(
             {
-                "l": f"Short-RNA TPM (≤{short_rna['cutoff_bp']:g} bp)",
+                "l": f"TPM on transcripts with an effective length ≤ {short_rna['cutoff_bp']:g}",
                 "v": short_rna["tpm_share"],
                 "fmt": "pct",
             }

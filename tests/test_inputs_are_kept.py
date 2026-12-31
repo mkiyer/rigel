@@ -521,6 +521,7 @@ def test_an_annotated_bam_names_its_program_and_allows_own_and_moved_reruns(give
     assert run("quant", **given["quant"], output_dir=out, annotated_bam=ann)[0] == 0
     assert json.loads((out / outputs.SUMMARY).read_text())["annotated_bam_published"] is True
     assert json.loads((out / outputs.ANNOTATED_BAMS).read_text()) == {
+        "lock_ino": (out / outputs.LOCK).lstat().st_ino,
         "annotated_bams": [
             {
                 "path": str(ann),
@@ -528,7 +529,8 @@ def test_an_annotated_bam_names_its_program_and_allows_own_and_moved_reruns(give
                 "size": ann.stat().st_size,
                 "sha256": sha256(ann.read_bytes()).hexdigest(),
             }
-        ]
+        ],
+        "config_sha256": sha256((out / outputs.CONFIG).read_bytes()).hexdigest(),
     }
     with pysam.AlignmentFile(str(ann), "rb") as bam:
         pg = bam.header.get("PG", [])

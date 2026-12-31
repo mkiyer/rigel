@@ -13,6 +13,7 @@ Usage
 """
 
 import logging
+import os
 import shutil
 import subprocess
 import tempfile
@@ -35,7 +36,24 @@ from .wgs_engine import WholeGenomeSimulator
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["Scenario", "ScenarioResult"]
+__all__ = ["Scenario", "ScenarioResult", "validate_sim_name"]
+
+
+def validate_sim_name(label: str, value: object) -> str:
+    """Validate a scenario or reference name used to construct output paths under the working directory."""
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"invalid {label} {value!r}: must be a non-empty string")
+    seps = {"/", "\\", os.sep}
+    if os.altsep:
+        seps.add(os.altsep)
+    if (
+        value in (".", "..")
+        or "\0" in value
+        or any(sep in value for sep in seps)
+        or Path(value).name != value
+    ):
+        raise ValueError(f"invalid {label} {value!r}: must be a plain name without path separators")
+    return value
 
 
 def _to_sim_params(sim_config: ReadSimConfig) -> SimulationParams:
@@ -129,17 +147,17 @@ class Scenario:
         work_dir: Path | None = None,
         ref_name: str | None = None,
     ):
-        self.name = name
+        self.name = validate_sim_name("name", name)
         self.seed = seed
         self._owns_workdir = work_dir is None
+        self.ref_name = self.name if ref_name is None else validate_sim_name("ref_name", ref_name)
 
         if work_dir is None:
-            self.work_dir = Path(tempfile.mkdtemp(prefix=f"rigel_sim_{name}_"))
+            self.work_dir = Path(tempfile.mkdtemp(prefix=f"rigel_sim_{self.name}_"))
         else:
             self.work_dir = Path(work_dir)
             self.work_dir.mkdir(parents=True, exist_ok=True)
 
-        self.ref_name = ref_name or name
         self.genome = MutableGenome(genome_length, seed=seed, name=self.ref_name)
         self.annotation = GeneBuilder(self.genome, ref_name=self.ref_name)
 

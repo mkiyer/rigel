@@ -162,7 +162,7 @@ def quant_command(args: argparse.Namespace) -> int:
         # a rerun from the configuration that the run before it saved here, which this one replaces
         written.add("config_file")
     inputs = outputs.recorded_files(_command_record(args, output_dir), written)
-    _validate_quant_io(
+    prior_ann = _validate_quant_io(
         bam_path,
         output_dir,
         inputs,
@@ -181,7 +181,6 @@ def quant_command(args: argparse.Namespace) -> int:
     try:
         with contextlib.ExitStack() as lock_stack:
             ann_path = pipeline_config.annotated_bam_path
-            prior_ann: outputs.AnnotatedBamOwnership | None = None
             locked = False
             if output_dir.exists():
                 lock_path = output_dir / outputs.LOCK
@@ -193,13 +192,17 @@ def quant_command(args: argparse.Namespace) -> int:
                 locked = True
                 outputs.preflight_run(output_dir)
                 if ann_path is not None:
-                    prior_ann = outputs.verify_annotated_bam_destination(ann_path, output_dir)
+                    prior_ann = outputs.verify_annotated_bam_destination(
+                        ann_path, output_dir, prior=prior_ann
+                    )
             if ann_path is not None and (prior_ann is None or prior_ann.state == "empty"):
                 # Lock an existing empty placeholder before loading the index so two concurrent runs
                 # targeting the same external destination fail before expensive work.
                 lock_stack.enter_context(outputs.annotated_bam_placeholder_lock(ann_path))
                 if locked:
-                    prior_ann = outputs.verify_annotated_bam_destination(ann_path, output_dir)
+                    prior_ann = outputs.verify_annotated_bam_destination(
+                        ann_path, output_dir, prior=prior_ann
+                    )
 
             logging.info(f"[START] Loading index from {index_dir}")
             try:
@@ -237,7 +240,9 @@ def quant_command(args: argparse.Namespace) -> int:
                 lock_stack.enter_context(writer())
                 outputs.preflight_run(output_dir)
                 if ann_path is not None:
-                    prior_ann = outputs.verify_annotated_bam_destination(ann_path, output_dir)
+                    prior_ann = outputs.verify_annotated_bam_destination(
+                        ann_path, output_dir, prior=prior_ann
+                    )
 
             # The tables are written before the optional annotated-BAM pass, so a failure there loses nothing.
             # The exclusive output-directory lock remains held across cleanup, table publication, and any
@@ -247,7 +252,9 @@ def quant_command(args: argparse.Namespace) -> int:
             def _publish_outputs(result) -> None:
                 nonlocal summary, prior_ann
                 if ann_path is not None:
-                    prior_ann = outputs.verify_annotated_bam_destination(ann_path, output_dir)
+                    prior_ann = outputs.verify_annotated_bam_destination(
+                        ann_path, output_dir, prior=prior_ann
+                    )
                 summary = write_quant_outputs(
                     result,
                     index,
@@ -342,7 +349,7 @@ def _validate_quant_io(
     *,
     annotated=None,
     spill_dir: Path | None = None,
-) -> None:
+) -> outputs.AnnotatedBamOwnership | None:
     """Refuse, before the run, every destination that it could not write to or that would replace one of its *inputs*."""
     _check_destination(output_dir)
     if spill_dir is not None:
@@ -368,7 +375,7 @@ def _validate_quant_io(
             outputs.check_inputs(path, inputs)
     except outputs.OutputConflictError as exc:
         sys.exit(f"Error: {exc}")
-    _check_annotated_bam_target(annotated, bam_path, output_dir, inputs)
+    return _check_annotated_bam_target(annotated, bam_path, output_dir, inputs)
 
 
 def _check_annotated_bam_target(
@@ -378,14 +385,14 @@ def _check_annotated_bam_target(
     inputs: list[Path],
     *,
     verify_ownership: bool = True,
-) -> None:
+) -> outputs.AnnotatedBamOwnership | None:
     """Refuse, before the run, an annotated BAM the second pass could not write, a final-component symlink, or one
     that names a file this run reads or writes: one of its *inputs* or a product of the output directory
     (:mod:`rigel.outputs`), by path or through a link."""
     from .pipeline import BamInputError, check_annotated_bam_path
 
     if annotated is None:
-        return
+        return None
     try:
         check_annotated_bam_path(bam_path, annotated)
     except BamInputError as exc:
@@ -427,9 +434,10 @@ def _check_annotated_bam_target(
         )
     if target.exists() and not target.is_file():
         sys.exit(f"Error: --annotated-bam {annotated} must be a regular file")
+    ownership: outputs.AnnotatedBamOwnership | None = None
     if verify_ownership:
         try:
-            outputs.verify_annotated_bam_destination(target, output_dir)
+            ownership = outputs.verify_annotated_bam_destination(target, output_dir)
         except outputs.OutputConflictError as exc:
             sys.exit(f"Error: --annotated-bam {annotated}: {exc}")
     target_dir = target_dest.parent
@@ -441,11 +449,12 @@ def _check_annotated_bam_target(
             sys.exit(
                 f"Error: --annotated-bam {annotated}: {target_dir} is not a directory this run can write to"
             )
-        return
+        return ownership
     if not target_dir.is_dir() or not os.access(target_dir, os.W_OK):
         sys.exit(
             f"Error: --annotated-bam {annotated}: {target_dir} is not a directory this run can write to"
         )
+    return ownership
 
 
 def build_pipeline_config(args: argparse.Namespace) -> PipelineConfig:
@@ -642,15 +651,17 @@ def _read_sim_scenario(path) -> dict:
 def sim_command(args: argparse.Namespace) -> int:
     """Run the ``rigel sim`` subcommand; a scenario's YAML value wins over the command-line flag of its name."""
     from .config import CONSTANTS
+    from .index import _INDEX_PRODUCTS
     from .sim import ReadSimConfig, Scenario
+    from .sim.scenario import validate_sim_name
 
     try:
         cfg = _read_sim_scenario(args.config)
         output_dir = Path(args.output_dir)
         raw_scenario = Path(args.config)
         scenario = raw_scenario.resolve()
-        name = cfg.get("name", "scenario")
-        ref_name = cfg.get("ref_name", CONSTANTS.simulator.ref_name)
+        name = validate_sim_name("name", cfg.get("name", "scenario"))
+        ref_name = validate_sim_name("ref_name", cfg.get("ref_name", CONSTANTS.simulator.ref_name))
         # what is written into that folder has one of these endings, names a generated artifact, or lives under index/
         endings = (".fa", ".fai", ".gtf", ".bed", ".gz", ".bam")
         index_dir = output_dir / "index"
@@ -681,6 +692,20 @@ def sim_command(args: argparse.Namespace) -> int:
                     f"the scenario {path} collides with an output in {output_dir}: "
                     "name it .yaml, or keep it elsewhere"
                 )
+        _check_destination(output_dir)
+        if index_dir.is_symlink():
+            raise outputs.OutputConflictError(
+                f"Refusing to write simulated index through symbolic link: {index_dir}"
+            )
+        if index_dir.exists() and not index_dir.is_dir():
+            raise outputs.OutputConflictError(
+                f"Refusing to replace non-directory index path: {index_dir}"
+            )
+        planned_index_outputs = tuple(
+            index_dir / product for product in (outputs.LOCK, *_INDEX_PRODUCTS)
+        )
+        for target in (*planned_outputs, *planned_index_outputs):
+            outputs.check_export_target(target, allow_overwrite=False)
         output_dir.mkdir(parents=True, exist_ok=True)
 
         seed = cfg.get("seed", args.seed)

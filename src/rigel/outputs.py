@@ -42,8 +42,9 @@ REPORT = "report.html"
 CONFIG_HEADER = "# Rigel run configuration\n"
 
 PENDING = ".rigel-pending-modes.json"
-#: What the runs of a directory wrote at the paths of ``--annotated-bam``. No run removes it: the summary goes with every
-#: rerun, and a workflow removes the outputs that it declares.
+#: The lasting ownership record of a run directory: its ``.rigel.lock`` inode, what its runs wrote at the paths of
+#: ``--annotated-bam``, and the SHA-256 of the ``config.yaml`` it last wrote. No run removes it: the summary goes with
+#: every rerun, and a workflow removes the outputs that it declares.
 ANNOTATED_BAMS = ".rigel-annotated-bams.json"
 
 #: The quantification tables every run writes, in the order written.
@@ -477,7 +478,7 @@ class AnnotatedBamOwnership:
 
     state: str  # "absent" | "empty" | "owned"
     record: dict[str, object] | None = None
-    stat_key: tuple[int, int, int, int] | None = None
+    stat_key: tuple[int, int, int, int, int] | None = None
 
 
 def file_sha256(path: Path) -> str:
@@ -486,31 +487,89 @@ def file_sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _annotated_bams(output_dir: Path) -> list[dict[str, object]]:
-    """The annotated BAMs that runs of *output_dir* wrote: each one's ``path``, the ``output_dir`` of its run as it was
-    named then, its ``size`` and its ``sha256``."""
+def _lock_ino(output_dir: Path) -> int | None:
+    """The inode of *output_dir*'s writer lock, or ``None`` if absent or non-regular."""
+    try:
+        st = (output_dir / LOCK).lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return st.st_ino if stat.S_ISREG(st.st_mode) else None
+
+
+def _read_ownership(output_dir: Path) -> tuple[list[dict[str, object]], str | None]:
+    """Read *output_dir*'s lasting ownership record: the annotated BAMs its runs wrote and the SHA-256 of the
+    ``config.yaml`` it last wrote. Records bound to another ``.rigel.lock`` inode (e.g. from ``cp -r``) do not belong
+    to *output_dir* and return empty."""
     journal = output_dir / ANNOTATED_BAMS
     try:
         if not stat.S_ISREG(journal.lstat().st_mode):
             raise ValueError("not a regular file")
-        records = json.loads(journal.read_text(encoding="utf-8"))["annotated_bams"]
+        payload = json.loads(journal.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("not a mapping")
+        if payload.keys() - {"lock_ino", "annotated_bams", "config_sha256"}:
+            raise ValueError("unexpected keys")
+        lock_ino = payload["lock_ino"]
+        if type(lock_ino) is not int or lock_ino < 0:
+            raise ValueError("invalid lock_ino")
+        records = payload["annotated_bams"]
+        if not isinstance(records, list):
+            raise ValueError("not a record of annotated BAMs")
         for record in records:
+            if not isinstance(record, dict):
+                raise ValueError("not a record of annotated BAMs")
             size, digest = record["size"], record["sha256"]
             if (
                 record.keys() != {"path", "output_dir", "size", "sha256"}
-                or not all(os.path.isabs(record[key]) for key in ("path", "output_dir"))
+                or not all(
+                    isinstance(record[key], str) and os.path.isabs(record[key])
+                    for key in ("path", "output_dir")
+                )
                 or type(size) is not int
+                or size <= 0
+                or not isinstance(digest, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", digest)
             ):
                 raise ValueError("not a record of annotated BAMs")
+        cfg_sha = payload.get("config_sha256")
+        if "config_sha256" in payload and (
+            not isinstance(cfg_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", cfg_sha)
+        ):
+            raise ValueError("invalid config_sha256")
     except (FileNotFoundError, NotADirectoryError):
-        return []
+        return [], None
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise OutputConflictError(
             f"Cannot read {journal} ({exc}), so no annotated BAM can be told for one of this run directory's. Remove it, "
             "and the annotated BAM that is to be replaced."
         ) from exc
-    return records
+    current_ino = _lock_ino(output_dir)
+    if current_ino is None or current_ino != lock_ino:
+        return [], None
+    return records, cfg_sha
+
+
+def _write_ownership(
+    output_dir: Path,
+    records: list[dict[str, object]],
+    config_sha256: str | None,
+) -> None:
+    """Persist *output_dir*'s lasting ownership record, stamped with the current ``.rigel.lock`` inode."""
+    lock_ino = _lock_ino(output_dir)
+    if lock_ino is None:
+        raise OutputConflictError(f"Cannot record ownership in {output_dir}: missing {LOCK}")
+    payload: dict[str, object] = {"lock_ino": lock_ino, "annotated_bams": records}
+    if config_sha256 is not None:
+        payload["config_sha256"] = config_sha256
+    text = json.dumps(payload, indent=2)
+    publish(output_dir / ANNOTATED_BAMS, lambda tmp: tmp.write_text(text, encoding="utf-8"))
+
+
+def _record_config_digest(output_dir: Path, digest: str) -> None:
+    """Record *digest* in *output_dir*'s lasting ownership record while keeping its verified annotated-BAM list."""
+    out = output_dir.resolve()
+    records, _ = _read_ownership(out)
+    _write_ownership(out, records, digest)
 
 
 def _is_recorded_at(record: dict[str, object], target: Path, output_dir: Path) -> bool:
@@ -537,20 +596,26 @@ def record_annotated_bam(
         "size": staged.lstat().st_size,
         "sha256": file_sha256(staged),
     }
+    records, cfg_sha = _read_ownership(out)
     kept = [
         record
-        for record in _annotated_bams(out)
+        for record in records
         if record != new and (record == prior.record or not _is_recorded_at(record, target, out))
     ]
-    text = json.dumps({"annotated_bams": [*kept, new]}, indent=2)
-    publish(out / ANNOTATED_BAMS, lambda tmp: tmp.write_text(text, encoding="utf-8"))
+    _write_ownership(out, [*kept, new], cfg_sha)
 
 
 def verify_annotated_bam_destination(
-    path: str | os.PathLike, output_dir: str | os.PathLike
+    path: str | os.PathLike,
+    output_dir: str | os.PathLike,
+    *,
+    prior: AnnotatedBamOwnership | None = None,
 ) -> AnnotatedBamOwnership:
-    """Verify that *path* is absent, empty, or an unmodified annotated BAM written to *path* by a run in *output_dir*."""
+    """Verify that *path* is absent, empty, or an unmodified annotated BAM written to *path* by a run in *output_dir*.
+    When *prior* verified *path* as owned earlier in the same process and its stat key is unchanged, reuse that
+    verification without re-hashing *path*."""
     target, out = Path(path), Path(output_dir).resolve()
+    records, _ = _read_ownership(out)
     try:
         st = target.lstat()
     except (FileNotFoundError, NotADirectoryError):
@@ -559,11 +624,19 @@ def verify_annotated_bam_destination(
         raise OutputConflictError(f"{target} is a symbolic link: name a concrete file path.")
     if not stat.S_ISREG(st.st_mode):
         raise OutputConflictError(f"{target} must be a regular file.")
-    stat_key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    stat_key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
     if st.st_size == 0:
         return AnnotatedBamOwnership(state="empty", stat_key=stat_key)
+    if (
+        prior is not None
+        and prior.state == "owned"
+        and prior.stat_key == stat_key
+        and prior.record is not None
+        and prior.record in records
+    ):
+        return prior
     hint = f"if an older Rigel or another run wrote it, remove {target} or pass another --annotated-bam path"
-    matching = [record for record in _annotated_bams(out) if _is_recorded_at(record, target, out)]
+    matching = [record for record in records if _is_recorded_at(record, target, out)]
     if not matching:
         raise OutputConflictError(
             f"{target} already exists and cannot be verified as an annotated BAM owned by {out} ({hint})."
@@ -610,7 +683,7 @@ def recheck_annotated_bam_destination(
                 f"{target} became non-empty while this run was executing; refusing to overwrite it."
             )
         return False
-    now_key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    now_key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
     if now_key != prior.stat_key:
         verify_annotated_bam_destination(target, output_dir)
     return False
@@ -732,6 +805,7 @@ def publish_config(path: Path, write: Callable[[Path], None], modes: dict[Path, 
         write(tmp)
         digest = config_digest(tmp)
         _write_pending(path.parent, modes, digest)
+        _record_config_digest(path.parent, digest)
 
     digest = ""
     publish(path, stage, prior_mode=modes.get(destination_path(path)))
@@ -764,13 +838,14 @@ def _inspect_run_dir(output_dir: Path) -> tuple[list[Path], dict[Path, int], str
     if not isinstance(previous, dict):
         previous = {}
     pending, expected = _read_pending(output_dir)
+    _, saved_config_sha256 = _read_ownership(output_dir)
     digest = None
     config = output_dir / CONFIG
     if destination_path(config) in prior_modes:
         # A generated header alone cannot distinguish an original file from a user edit.
         version = previous.get("schema_version")
         if destination_path(marker) not in prior_modes:
-            digest = expected
+            digest = expected or saved_config_sha256
         elif type(version) is int and version == SUMMARY_SCHEMA_VERSION:
             digest = previous.get("config_sha256")
         try:

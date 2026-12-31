@@ -660,8 +660,8 @@ class LandscapeConstants:
     #: restarts die on step 1 — causing 1-ULP platform differences to bifurcate between a mid-ridge iterate and the MLE.
     capture_fit_tolerance: float = 1e-12
 
-    #: Steps the fit may take before it stops short of ``capture_fit_tolerance``. A budget, never the stop: over 614
-    #: simulated libraries no fit took more than 92 steps, and reaching the budget is logged as a warning.
+    #: Steps the fit may take before it stops short of ``capture_fit_tolerance``. A safety budget, never the
+    #: intended stop; reaching the budget is logged as a warning.
     capture_fit_max_steps: int = 1024
 
     def __post_init__(self) -> None:

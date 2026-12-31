@@ -418,12 +418,12 @@
     const s = M.quant && M.quant.short_rna;
     if (!s) { n.style.display = "none"; return; }
     n.style.display = "";
-    n.innerHTML = `<b>Short transcripts (effective length ≤ <span class="num">${esc(fmtValue(s.cutoff_bp, "g4"))}</span> bp):</b> ` +
+    n.innerHTML = `<b>Transcripts with an effective length ≤ <span class="num">${esc(fmtValue(s.cutoff_bp, "g4"))}</span> bp:</b> ` +
       `<span class="num">${esc(fmtValue(s.n_transcripts, "int"))}</span> expressed transcript(s) hold ` +
       `<span class="num">${esc(fmtValue(s.tpm_share, "pct"))}</span> of annotated TPM from ` +
       `<span class="num">${esc(fmtValue(s.count_share, "pct"))}</span> of annotated fragments ` +
       `(<span class="num">${esc(fmtValue(s.count, "int"))}</span> fragments). ` +
-      `Because TPM sums to 1,000,000 across annotated transcripts, a few fragments on short RNAs can compress all other transcripts' TPMs; ` +
+      `Because TPM sums to 1,000,000 across annotated transcripts, a few fragments on these transcripts can compress all other transcripts' TPMs; ` +
       `use <span class="num">count</span> with library-size scaling (e.g. DESeq2 / edgeR) for cross-sample comparisons.`;
   }
 
@@ -437,7 +437,11 @@
     const raisedPhrase = c.exons_raised == null
       ? ""
       : `chance exons are raised <span class="num">${esc(fmtValue(c.exons_raised, "pct"))}</span>; `;
-    const heading = c.detection === "Detected" ? "Capture detected" : "No capture detected";
+    const heading = c.detection === "Seen on the exons"
+      ? "Capture seen on the exons"
+      : c.detection === "Seen in the RNA alone"
+        ? "Capture seen in the RNA alone"
+        : "Capture not seen";
     if (c.weight <= 0) {
       n.innerHTML = `<b>No capture was read</b> (${bulkPhrase}), so every capture efficiency ` +
         `is 1 and every <span class="num">em_effective_length</span> (internal EM diagnostic) equals ` +

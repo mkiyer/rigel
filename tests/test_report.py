@@ -499,17 +499,17 @@ def test_the_capture_result_is_calibrations_bulk_and_enrichment(tmp_path):
         "chance": 0.99,
         "exons_raised": 1.0,
         "junction_evidence": 12.5,
-        "detection": "Detected",
+        "detection": "Seen on the exons",
     }
     tile = next(v for v in enriched["verdicts"] if v["k"] == "Capture")
-    assert (tile["v"], tile["fmt"], tile["s"]) == ("Detected", "text", "info")
+    assert (tile["v"], tile["fmt"], tile["s"]) == ("Seen on the exons", "text", "info")
     assert {"v": 1.0, "fmt": "pct"} in tile["n"]
     assert {"v": 0.99, "fmt": "pct"} in tile["n"]
     assert {"v": 852.0, "fmt": "times"} in tile["n"]
     assert {"v": 1.2e-4, "fmt": "g4"} in tile["n"]
     assert [k["v"] for k in enriched["calibration"]["enrichment_kpis"]] == [
         1.2e-4,
-        "Detected",
+        "Seen on the exons",
         1.0,
         0.99,
         pytest.approx(852.0),
@@ -523,13 +523,13 @@ def test_the_capture_result_is_calibrations_bulk_and_enrichment(tmp_path):
         capture_response=_response(0.99, exons_raised=1.0),
     )
     tile = next(v for v in no_ig["verdicts"] if v["k"] == "Capture")
-    assert (tile["v"], tile["fmt"], tile["s"]) == ("Detected", "text", "info")
+    assert (tile["v"], tile["fmt"], tile["s"]) == ("Seen on the exons", "text", "info")
     assert {"v": 0.99, "fmt": "pct"} in tile["n"]
     assert {"v": 852.0, "fmt": "times"} in tile["n"]
     assert "no intergenic bulk" in tile["n"][-1]
     assert [k["v"] for k in no_ig["calibration"]["enrichment_kpis"]] == [
         "None",
-        "Detected",
+        "Seen on the exons",
         1.0,
         0.99,
         pytest.approx(852.0),
@@ -550,11 +550,11 @@ def test_the_capture_result_is_calibrations_bulk_and_enrichment(tmp_path):
         "chance": 0.0,
         "exons_raised": 0.0,
         "junction_evidence": 0.0,
-        "detection": "Not detected",
+        "detection": "Not seen",
     }
     tile = next(v for v in none["verdicts"] if v["k"] == "Capture")
-    assert (tile["v"], tile["fmt"]) == ("Not detected", "text")
-    assert [k["v"] for k in none["calibration"]["enrichment_kpis"]] == ["None", "Not detected"]
+    assert (tile["v"], tile["fmt"]) == ("Not seen", "text")
+    assert [k["v"] for k in none["calibration"]["enrichment_kpis"]] == ["None", "Not seen"]
 
 
 def _capture_note(capture: dict) -> str:
@@ -572,9 +572,10 @@ def _capture_note(capture: dict) -> str:
         if capture.get("exons_raised") is None
         else f"chance exons are raised [{capture['exons_raised']:.4g}|pct]; "
     )
-    heading = (
-        "Capture detected" if capture.get("detection") == "Detected" else "No capture detected"
-    )
+    heading = {
+        "Seen on the exons": "Capture seen on the exons",
+        "Seen in the RNA alone": "Capture seen in the RNA alone",
+    }.get(capture.get("detection"), "Capture not seen")
     text = text.replace("${raisedPhrase}", raised_phrase)
     text = text.replace("${esc(heading)}", heading)
     text = re.sub(
@@ -588,28 +589,56 @@ def _capture_note(capture: dict) -> str:
 @pytest.mark.parametrize(
     "chance, raised, level, shares, rna, detection, heading, stated",
     [
-        (0.9987, 1.0, 900.0, (0.25, 1 / 3), 30.0, "Detected", "Capture detected", "[0.9987|pct]"),
-        (2 / 3, 1.0, 900.0, (0.0, 0.0), 1.0, "Detected", "Capture detected", "[0.6667|pct]"),
+        (
+            0.9987,
+            1.0,
+            900.0,
+            (0.25, 1 / 3),
+            30.0,
+            "Seen on the exons",
+            "Capture seen on the exons",
+            "[0.9987|pct]",
+        ),
+        (
+            2 / 3,
+            1.0,
+            900.0,
+            (0.0, 0.0),
+            1.0,
+            "Seen on the exons",
+            "Capture seen on the exons",
+            "[0.6667|pct]",
+        ),
+        (
+            0.8,
+            0.1,
+            120.0,
+            (0.5, 0.0),
+            120.0**0.5,
+            "Seen in the RNA alone",
+            "Capture seen in the RNA alone",
+            "[0.8|pct]",
+        ),
         (
             2e-5,
             0.0,
             1.0001,
             (1.0, 1.0),
             1.0001,
-            "Not detected",
-            "No capture detected",
+            "Not seen",
+            "Capture not seen",
             "[2e-05|pct]",
         ),
     ],
-    ids=["captured", "RNA follows nothing", "uncaptured"],
+    ids=["captured", "RNA follows nothing", "RNA alone", "uncaptured"],
 )
 def test_the_capture_tile_and_note_state_what_was_applied(
     tmp_path, chance, raised, level, shares, rna, detection, heading, stated
 ):
-    """Capture detection (``Detected`` or ``Not detected`` at Bayes even odds 0.5) is the tile's headline, while
-    ``exons_raised`` (chance exons are raised) and applied gDNA correction power ``chance`` stand side by side in the
-    note and Section 06 KPIs. The note also states explicitly that ``em_effective_length`` is an internal EM diagnostic
-    while ``tpm`` uses straight ``effective_length``."""
+    """Capture detection (``Seen on the exons``, ``Seen in the RNA alone``, or ``Not seen`` at Bayes even odds 0.5) is
+    the tile's headline, while ``exons_raised`` (chance exons are raised) and applied gDNA correction power ``chance``
+    stand side by side in the note and Section 06 KPIs. The note also states explicitly that ``em_effective_length`` is
+    an internal EM diagnostic while ``tpm`` uses straight ``effective_length``."""
     d = _with_calibration(
         _write_substrate(tmp_path / "run"),
         gdna_bulk_density=1.2e-4,
@@ -639,7 +668,7 @@ def test_the_capture_tile_and_note_state_what_was_applied(
 
 
 def test_the_capture_note_states_that_no_capture_was_read():
-    note = _capture_note(dict(weight=0.0, detection="Not detected"))
+    note = _capture_note(dict(weight=0.0, detection="Not seen"))
     assert note.startswith("No capture was read")
     assert "with little gDNA the capture may not show" in note
     assert "internal EM diagnostic" in note
@@ -658,9 +687,9 @@ def test_capture_response_optional_keys_work_on_minimal_fixtures(tmp_path):
     vm = build_view_model(load_substrate(d))
     cap = vm["calibration"]["capture"]
     assert cap["exons_raised"] is None and cap["junction_evidence"] is None
-    assert cap["detection"] == "Detected"
+    assert cap["detection"] == "Seen in the RNA alone"
     tile = next(v for v in vm["verdicts"] if v["k"] == "Capture")
-    assert (tile["v"], tile["fmt"]) == ("Detected", "text")
+    assert (tile["v"], tile["fmt"]) == ("Seen in the RNA alone", "text")
     assert {"v": 0.67, "fmt": "pct"} in tile["n"]
 
 
@@ -694,8 +723,8 @@ def test_short_rna_tpm_share_is_surfaced_in_quant_section(tmp_path, monkeypatch)
         "count": pytest.approx(100.0),
     }
     kpis = {k["l"]: k for k in vm["quant"]["kpis"]}
-    assert kpis["Short-RNA TPM (≤10 bp)"] == {
-        "l": "Short-RNA TPM (≤10 bp)",
+    assert kpis["TPM on transcripts with an effective length ≤ 10"] == {
+        "l": "TPM on transcripts with an effective length ≤ 10",
         "v": pytest.approx(0.5),
         "fmt": "pct",
     }
@@ -704,7 +733,9 @@ def test_short_rna_tpm_share_is_surfaced_in_quant_section(tmp_path, monkeypatch)
     vm_tight = _view(d, monkeypatch, short_transcript_eff_len_bp=5.0)
     assert vm_tight["quant"]["short_rna"]["n_transcripts"] == 1
     assert vm_tight["quant"]["short_rna"]["tpm_share"] == pytest.approx(0.4)
-    assert "Short-RNA TPM (≤5 bp)" in {k["l"] for k in vm_tight["quant"]["kpis"]}
+    assert "TPM on transcripts with an effective length ≤ 5" in {
+        k["l"] for k in vm_tight["quant"]["kpis"]
+    }
 
     # Front-end note reads only keys the model writes and points cross-sample comparisons to count / DESeq2.
     js = _js_function("quantNote")

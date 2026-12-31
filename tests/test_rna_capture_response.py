@@ -359,7 +359,7 @@ def test_the_log_the_summary_and_the_report_state_the_response(libraries, tmp_pa
         "junction_pairs": 2 * N_GENES,
     }
     tile = next(tile for tile in build_view_model(substrate)["verdicts"] if tile["k"] == "Capture")
-    assert (tile["v"], tile["fmt"]) == ("Detected", "text")
+    assert (tile["v"], tile["fmt"]) == ("Seen on the exons", "text")
     assert {"v": pytest.approx(raised, abs=1e-5), "fmt": "pct"} in tile["n"]
     assert {"v": pytest.approx(fit.chance, abs=1e-5), "fmt": "pct"} in tile["n"]
     assert {"v": pytest.approx(level), "fmt": "times"} in tile["n"]
