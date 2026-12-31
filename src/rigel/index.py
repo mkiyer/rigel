@@ -697,6 +697,65 @@ def build_splice_sj(transcripts: list[Transcript]) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["ref", "start", "end", "strand", "t_index"])
 
 
+_POS_CANONICAL_MOTIFS = frozenset({("GT", "AG"), ("GC", "AG")})
+_NEG_CANONICAL_MOTIFS = frozenset({("CT", "AC"), ("CT", "GC")})
+
+
+def _junction_sequence_features(
+    fasta_file: str | Path, sj_df: pd.DataFrame
+) -> tuple[pd.DataFrame, dict[tuple[str, int, int], tuple[str, str]]]:
+    """Read per-junction microhomology, agreement bitmasks, and 2-bp splice-site dinucleotides in one FASTA pass."""
+    cap = int(np.iinfo(np.uint8).max)
+    held = np.iinfo(np.uint32).bits
+
+    def shared(a: str, b: str) -> list[bool]:
+        return [x == y and x in "ACGT" for x, y in zip(a.upper(), b.upper())]
+
+    def run(flags: list[bool]) -> int:
+        return next((i for i, f in enumerate(flags) if not f), len(flags))
+
+    def bits(flags: list[bool]) -> int:
+        return sum(1 << i for i, f in enumerate(flags[:held]) if f)
+
+    keys = sj_df[["ref", "start", "end"]].drop_duplicates()
+    found: dict[tuple[str, int, int], tuple[int, int, int, int]] = {}
+    motifs: dict[tuple[str, int, int], tuple[str, str]] = {}
+    if len(keys) > 0:
+        with pysam.FastaFile(str(fasta_file)) as fh:
+            for ref, s, e in zip(keys["ref"], keys["start"], keys["end"], strict=True):
+                s_i, e_i = int(s), int(e)
+                n = fh.get_reference_length(ref)
+                around_s = fh.fetch(ref, max(s_i - cap, 0), min(s_i + cap, n))
+                around_e = fh.fetch(ref, max(e_i - cap, 0), min(e_i + cap, n))
+                ds, de = s_i - max(s_i - cap, 0), e_i - max(e_i - cap, 0)
+                left = shared(around_s[:ds][::-1], around_e[:de][::-1])
+                right = shared(around_s[ds:], around_e[de:])
+                found[(ref, s, e)] = (run(left), run(right), bits(left), bits(right))
+                if 0 <= s_i and e_i <= n and e_i - s_i >= 4:
+                    donor = around_s[ds : ds + 2].upper()
+                    acceptor = around_e[de - 2 : de].upper()
+                    motifs[(ref, s_i, e_i)] = (
+                        (donor, acceptor) if len(donor) == 2 and len(acceptor) == 2 else ("", "")
+                    )
+                else:
+                    motifs[(ref, s_i, e_i)] = ("", "")
+    rows = [found[k] for k in zip(sj_df["ref"], sj_df["start"], sj_df["end"], strict=True)]
+    columns = {
+        "microhomology_left": np.uint8,
+        "microhomology_right": np.uint8,
+        "agreement_left": np.uint32,
+        "agreement_right": np.uint32,
+    }
+    micro_df = pd.DataFrame(
+        {
+            name: np.array([r[j] for r in rows], dtype=dtype)
+            for j, (name, dtype) in enumerate(columns.items())
+        },
+        index=sj_df.index,
+    )
+    return micro_df, motifs
+
+
 def junction_microhomology(fasta_file: str | Path, sj_df: pd.DataFrame) -> pd.DataFrame:
     """Each junction's microhomology and agreement, read from the genome, row by row with ``sj_df``.
 
@@ -712,43 +771,72 @@ def junction_microhomology(fasta_file: str | Path, sj_df: pd.DataFrame) -> pd.Da
       reads a block's bases entering the intron as the exon's across, so each not shared is a mismatch of the read
       against it.
     """
-    cap = int(np.iinfo(np.uint8).max)
-    held = np.iinfo(np.uint32).bits
+    micro_df, _ = _junction_sequence_features(fasta_file, sj_df)
+    return micro_df
 
-    def shared(a: str, b: str) -> list[bool]:
-        return [x == y and x in "ACGT" for x, y in zip(a.upper(), b.upper())]
 
-    def run(flags: list[bool]) -> int:
-        return next((i for i, f in enumerate(flags) if not f), len(flags))
+def _wrong_strand_genes(
+    t_df: pd.DataFrame,
+    g_df: pd.DataFrame,
+    sj_df: pd.DataFrame,
+    motifs: dict[tuple[str, int, int], tuple[str, str]],
+) -> dict:
+    """Identify annotated genes whose unique introns carry more canonical opposite-strand splice motifs than
+    annotated-strand motifs (GT..AG / GC..AG on ``+`` vs CT..AC / CT..GC on ``-``). Warning/provenance only:
+    nothing is altered or dropped."""
+    if sj_df.empty:
+        return {"count": 0, "genes": []}
 
-    def bits(flags: list[bool]) -> int:
-        return sum(1 << i for i, f in enumerate(flags[:held]) if f)
-
-    keys = sj_df[["ref", "start", "end"]].drop_duplicates()
-    found = {}
-    with pysam.FastaFile(str(fasta_file)) as fh:
-        for ref, s, e in zip(keys["ref"], keys["start"], keys["end"], strict=True):
-            n = fh.get_reference_length(ref)
-            around_s = fh.fetch(ref, max(s - cap, 0), min(s + cap, n))
-            around_e = fh.fetch(ref, max(e - cap, 0), min(e + cap, n))
-            ds, de = s - max(s - cap, 0), e - max(e - cap, 0)
-            left = shared(around_s[:ds][::-1], around_e[:de][::-1])
-            right = shared(around_s[ds:], around_e[de:])
-            found[(ref, s, e)] = (run(left), run(right), bits(left), bits(right))
-    rows = [found[k] for k in zip(sj_df["ref"], sj_df["start"], sj_df["end"], strict=True)]
-    columns = {
-        "microhomology_left": np.uint8,
-        "microhomology_right": np.uint8,
-        "agreement_left": np.uint32,
-        "agreement_right": np.uint32,
+    t_to_g = t_df["g_index"].to_numpy(dtype=np.int64)
+    g_info = {
+        int(row.g_index): (str(row.g_id), str(row.g_name), str(row.ref), int(row.strand))
+        for row in g_df.itertuples(index=False)
+        if not bool(row.is_synthetic)
     }
-    return pd.DataFrame(
-        {
-            name: np.array([r[j] for r in rows], dtype=dtype)
-            for j, (name, dtype) in enumerate(columns.items())
-        },
-        index=sj_df.index,
-    )
+
+    seen: set[tuple[int, str, int, int]] = set()
+    counts: dict[int, list[int]] = {}
+    for ref, s, e, t_idx in zip(
+        sj_df["ref"], sj_df["start"], sj_df["end"], sj_df["t_index"], strict=True
+    ):
+        g_idx = int(t_to_g[int(t_idx)])
+        info = g_info.get(g_idx)
+        if info is None:
+            continue
+        strand = info[3]
+        if strand not in (int(Strand.POS), int(Strand.NEG)):
+            continue
+        key = (g_idx, str(ref), int(s), int(e))
+        if key in seen:
+            continue
+        seen.add(key)
+        motif = motifs.get((key[1], key[2], key[3]), ("", ""))
+        is_pos = motif in _POS_CANONICAL_MOTIFS
+        is_neg = motif in _NEG_CANONICAL_MOTIFS
+        if not (is_pos or is_neg):
+            continue
+        pair = counts.setdefault(g_idx, [0, 0])
+        if strand == int(Strand.POS):
+            pair[0 if is_pos else 1] += 1
+        else:
+            pair[0 if is_neg else 1] += 1
+
+    flagged = []
+    for g_idx, (n_ann, n_opp) in counts.items():
+        if n_opp > n_ann:
+            g_id, g_name, ref, strand = g_info[g_idx]
+            flagged.append(
+                {
+                    "gene_id": g_id,
+                    "gene_name": g_name,
+                    "ref": ref,
+                    "strand": Strand(strand).to_str(),
+                    "introns_annotated_strand": n_ann,
+                    "introns_opposite_strand": n_opp,
+                }
+            )
+    flagged.sort(key=lambda g: (-g["introns_opposite_strand"], g["ref"], g["gene_id"]))
+    return {"count": len(flagged), "genes": flagged}
 
 
 def write_bed12(
@@ -1282,11 +1370,12 @@ def _build_manifest(
     build_flags: dict,
     genome: _GenomeInputs,
     ribosomal: dict,
+    wrong_strand_genes: dict | None = None,
 ) -> dict:
     """Build ``manifest.json``'s payload: everything needed to rebuild this index — each source's path, size and
     digest (``null`` for an alignable store not supplied), every flag with its default written out, so a rebuild need
-    not know this version's defaults, what the mask is and how much of the reference it holds, and where the genome holds
-    ribosomal RNA (:func:`_ribosomal_record`)."""
+    not know this version's defaults, what the mask is and how much of the reference it holds, where the genome holds
+    ribosomal RNA (:func:`_ribosomal_record`), and any annotated genes whose splice motifs favour the opposite strand."""
     return {
         "format_version": INDEX_FORMAT_VERSION,
         "rigel_version": _rigel_version(),
@@ -1300,6 +1389,7 @@ def _build_manifest(
             "observable_bases": genome.genome_bases - genome.masked_bases,
         },
         "ribosomal": ribosomal,
+        "wrong_strand_genes": wrong_strand_genes or {"count": 0, "genes": []},
     }
 
 
@@ -1747,7 +1837,7 @@ class TranscriptIndex:
             # or unlinking an existing manifest.json.
             _add_nascent_spans(transcripts, end_tolerance)
             t_df = transcripts_to_dataframe(transcripts)
-            TranscriptIndex._build_gene_table(t_df)
+            g_df = TranscriptIndex._build_gene_table(t_df)
             aliases_df = pd.DataFrame(
                 [(alias, t.t_id) for t in transcripts for alias in t.aliases],
                 columns=["dropped_t_id", "kept_t_id"],
@@ -1755,7 +1845,26 @@ class TranscriptIndex:
             )
             logger.info("[START] Building splice junctions")
             sj_df = build_splice_sj([t for t in transcripts if not t.is_synthetic])
-            sj_df = sj_df.join(junction_microhomology(fasta_file, sj_df))
+            micro_df, sj_motifs = _junction_sequence_features(fasta_file, sj_df)
+            sj_df = sj_df.join(micro_df)
+            wrong_strand_genes = _wrong_strand_genes(t_df, g_df, sj_df, sj_motifs)
+            if wrong_strand_genes["count"]:
+                listed = CONSTANTS.qc.examples(
+                    (
+                        f"{g['gene_id']} ({g['gene_name']}, {g['ref']} {g['strand']}: "
+                        f"{g['introns_opposite_strand']} opposite vs {g['introns_annotated_strand']} annotated)"
+                        for g in wrong_strand_genes["genes"]
+                    ),
+                    sep="; ",
+                )
+                logger.warning(
+                    "%s gene(s) have more introns with canonical splice motifs on the opposite strand "
+                    "than on their annotated strand (%s). The annotation may have these genes on the "
+                    "wrong strand; no gene was altered (full list in %s).",
+                    f"{wrong_strand_genes['count']:,}",
+                    listed,
+                    MANIFEST_JSON,
+                )
             logger.info(f"[DONE] Found {len(sj_df)} splice junctions")
 
             logger.info("[START] Building genomic intervals + the splice graph")
@@ -1779,6 +1888,7 @@ class TranscriptIndex:
                 },
                 genome,
                 ribosomal,
+                wrong_strand_genes=wrong_strand_genes,
             )
 
             if writer is None:
