@@ -27,6 +27,10 @@ Indexes of 0.9.0 (format 15) stay valid, and `summary.json` keeps schema 13.
 - **Tested commands for HISAT2 and minimap2** in `docs/MANUAL.md` (*Supported aligners*), with what each does on real
   libraries of archived tissue beside STAR (issue #185). minimap2 needs the annotation in `-j`, not in `--junc-bed`, and
   `--sj-strand-tag auto`.
+- **Physical modes of capture in the simulator** (`CaptureConfig`), each off by default and then without any effect on a
+  draw: a pull with a threshold and a saturation or by the probed share of a fragment (`pull_mode`), probes that reach out
+  of the exons (`probe_overhang_bp`), that lie inside long exons or on a part of them (`probe_layout`), and that bind
+  more or less strongly each (`strength_distribution`). `design_exon_probes` and `write_bed12_probes` lay such panels.
 - **`unobservable`**, a reason for which a read pair is withheld (`read_pairs.withheld` and `fragment_stats.hits_rejected`
   in `summary.json`, `ZC` in the annotated BAM): every molecule that it can be covers a base of the unobservable genome,
   a gap of 100 N or more or what an `alignable` store masks.

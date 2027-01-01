@@ -1,8 +1,10 @@
-"""Interval helpers shared by the capture sampler and the probe designer: merging intervals, and projecting genomic
-blocks onto a transcript's spliced coordinates."""
+"""Interval helpers shared by the capture sampler and the probe designers: merging intervals, the annotated exons as
+disjoint intervals, extending a probe over the sequence beside them, and projecting genomic blocks onto a transcript's
+spliced coordinates."""
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Iterable, Sequence
 
 from ..transcript import Transcript
@@ -22,6 +24,37 @@ def merge_intervals(intervals: Iterable[tuple[int, int]]) -> list[tuple[int, int
         else:
             merged.append((start, end))
     return merged
+
+
+def merged_exons(transcripts: Iterable[Transcript]) -> dict[str, list[tuple[int, int]]]:
+    """Per reference, the annotated exons as disjoint ``(start, end)`` intervals in order; the synthetic nascent spans
+    hold none."""
+    by_ref: dict[str, list[tuple[int, int]]] = {}
+    for t in transcripts:
+        if not t.is_synthetic and t.ref is not None:
+            by_ref.setdefault(str(t.ref), []).extend((int(e.start), int(e.end)) for e in t.exons)
+    return {ref: merge_intervals(exons) for ref, exons in by_ref.items()}
+
+
+def extend_between(
+    start: int,
+    end: int,
+    reach: int,
+    taken: Sequence[tuple[int, int]],
+    ref_len: int | None = None,
+) -> tuple[int, int]:
+    """``[start, end)`` extended on either side by ``reach`` bases at most, over sequence that no interval in ``taken``
+    holds: a side that lies inside one or touches it stays, and one that comes to one stops there. ``taken`` is disjoint
+    and in order, as :func:`merge_intervals` gives it. ``ref_len`` is the reference's length, where it is known."""
+    before = bisect_left(taken, (start,))  # the first interval that does not start before `start`
+    floor = min(taken[before - 1][1], start) if before else 0
+    after = bisect_left(taken, (end + 1,))  # the first interval that starts beyond `end`
+    if after and taken[after - 1][1] > end:
+        ceiling = end
+    else:
+        ceiling = taken[after][0] if after < len(taken) else ref_len
+    far = end + reach
+    return max(start - reach, floor), far if ceiling is None else min(far, ceiling)
 
 
 def clip_blocks_to_transcript(

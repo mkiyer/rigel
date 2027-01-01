@@ -6,15 +6,22 @@ gives the capture-aware effective length (:meth:`~CaptureSampler.partition_array
 (:meth:`~CaptureSampler.sample_starts`) and weighs one fragment (:meth:`~CaptureSampler.fragment_weight`). Without a
 probe file the sampler is disabled: uniform starts and plain effective lengths.
 
-A fragment weighs ``off_target_weight + binding_per_base * max(strength * overlap)``, the maximum over the contiguous
-probe parts in its own template, ``overlap`` the fragment's overlap with a part and ``strength`` the part's probe's.
-A probe binds at a strength its own sequence gives, :func:`gc_strength` of its GC content, 1 for the best-binding
-probe; it is read once from the reference when the panel loads. A molecule hybridises through one contiguous stretch,
-so a probe split across a splice junction is whole in a transcript holding the junction and two parts elsewhere
-(gDNA, a nascent span, an isoform without the junction), where a fragment binds the better part, never their sum;
-the split probe is one probe, its sequence its blocks joined, and its parts share its strength. Each probe maps by
-genomic overlap, not containment, onto gDNA and onto every transcript whose exons it touches, on either strand,
-since the library is DNA at capture.
+Under the default ``pull_mode="max_overlap"``, a fragment weighs
+``off_target_weight + binding_per_base * max(strength * overlap)``, the maximum over the contiguous probe parts in
+its own template, ``overlap`` the fragment's overlap with a part and ``strength`` the part's probe's. Under
+``pull_mode="linear_thresh"``, overlap is evaluated across the fragment's probed bases ``u`` (without stacking
+overlapping probes) through the threshold-and-saturation response ``clip((u - u0) / (b - u0), 0, 1)`` scaled by
+``(b - u0)`` and the mean local probe strength across covered bases. Under ``pull_mode="mean_probe_bases"``, the pull
+is the mean local probe strength across all bases of the fragment.
+
+A probe binds at a strength its own sequence gives, :func:`gc_strength` of its GC content, optionally multiplied by a
+seeded per-probe Gamma or LogNormal factor when ``strength_distribution`` is configured. A molecule hybridises
+through one contiguous stretch under ``max_overlap``, so a probe split across a splice junction is whole in a
+transcript holding the junction and two parts elsewhere (gDNA, a nascent span, an isoform without the junction); the
+split probe is one probe, its sequence its blocks joined, and its parts share its strength. Each probe maps by genomic
+overlap, not containment, onto gDNA and onto every transcript whose exons it touches, on either strand, since the
+library is DNA at capture. An overhang (``probe_overhang_bp``) covers sequence that no annotated exon holds, so it reaches
+gDNA and nascent spans alone.
 
 Bases the reference does not know (``N``) are masked per template: a fragment overlapping one is never drawn and adds
 no opportunity. The effective length and the start distribution read one vectorised computation over merged probe
@@ -27,6 +34,7 @@ from __future__ import annotations
 import gzip
 import logging
 import math
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -39,7 +47,12 @@ from ...transcript import Transcript
 from ...types import Strand
 from ..bam import transcript_to_genomic_blocks
 from ..genome import reference_bases
-from ..intervals import clip_blocks_to_transcript, merge_intervals
+from ..intervals import (
+    clip_blocks_to_transcript,
+    extend_between,
+    merge_intervals,
+    merged_exons,
+)
 from .config import CaptureConfig
 
 logger = logging.getLogger(__name__)
@@ -78,7 +91,8 @@ def _merged(lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
 @dataclass(frozen=True, slots=True)
 class ProbeInterval:
     """One contiguous part of a probe on one coordinate axis — the unit a fragment binds through — with its probe's
-    binding strength (:func:`gc_strength`), which every part of the probe shares."""
+    binding strength (:func:`gc_strength`, optionally scaled by a per-probe stochastic factor), which every part of
+    the probe shares."""
 
     start: int
     end: int
@@ -96,6 +110,8 @@ class CaptureSampler:
         *,
         enabled: bool,
     ):
+        if enabled:
+            _validate_config(config)
         self.config = config
         self.transcripts = list(transcripts)
         self.ref_lengths = dict(ref_lengths)
@@ -392,8 +408,7 @@ class CaptureSampler:
 
     def _flat_probes(self, space: str) -> tuple[np.ndarray, ...] | None:
         """A space's probe parts as ``(keys, start, end, strength)`` in ``(key, start)`` order, which lets
-        `_run_landscape` find merged runs with one prefix maximum. A fragment binds the part with the largest
-        strength times overlap, so a part carries its probe's strength and no other identity. Built once per space.
+        `_run_landscape` find merged runs with one prefix maximum. Built once per space.
         """
         cached = self._flat_probe_cache.get(space)
         if cached is not None:
@@ -548,7 +563,7 @@ class CaptureSampler:
         its nonzero positions, so the effective length and the start distribution cannot disagree.
 
         Returns ``(buffer, run_offset, run_start, run_first, positions)``, or ``None`` if nothing is live. The buffer
-        holds ``w(s)``, the largest strength times overlap with one contiguous probe part, over the concatenated runs:
+        holds ``w(s)``, the per-start capture score under ``self.config.pull_mode``, over the concatenated runs:
         run ``r`` covers template positions ``[run_start[r], run_start[r] + run_len[r])``.
         """
         key_eff = np.where(positions >= 0, eff[positions], 0)
@@ -585,7 +600,6 @@ class CaptureSampler:
         run_end = np.maximum.reduceat(hi, run_first)
         run_offset = np.concatenate(([0], np.cumsum(run_end - run_start)))
         buffer = np.zeros(int(run_offset[-1]), dtype=np.float64)
-        base = run_offset[run_id] - run_start[run_id]
 
         # Slots: a part's rank within its run. Two parts sharing a slot are always in different runs, whose buffer
         # ranges are disjoint, so each slot's scatter is duplicate-free. Grouping indices by slot visits every part
@@ -593,6 +607,24 @@ class CaptureSampler:
         n_parts = len(lo)
         slot = np.arange(n_parts, dtype=np.int64) - run_first[run_id]
         n_slots = int(slot.max()) + 1
+
+        if self.config.pull_mode != "max_overlap":
+            self._basewise_run_landscape(
+                buffer,
+                starts,
+                ends,
+                strengths,
+                run_id,
+                run_start,
+                run_end,
+                run_offset,
+                slot,
+                n_slots,
+                width,
+            )
+            return buffer, run_offset, run_start, run_first, positions
+
+        base = run_offset[run_id] - run_start[run_id]
 
         def scatter(selection):
             """Buffer indices and capture weights for one slot's parts."""
@@ -627,6 +659,119 @@ class CaptureSampler:
                 buffer[index] = np.maximum(buffer[index], weights)
 
         return buffer, run_offset, run_start, run_first, positions
+
+    def _basewise_run_landscape(
+        self,
+        buffer: np.ndarray,
+        starts: np.ndarray,
+        ends: np.ndarray,
+        strengths: np.ndarray,
+        run_id: np.ndarray,
+        run_start: np.ndarray,
+        run_end: np.ndarray,
+        run_offset: np.ndarray,
+        slot: np.ndarray,
+        n_slots: int,
+        width: int,
+    ) -> None:
+        """Populate ``buffer`` for basewise pull modes (``linear_thresh`` and ``mean_probe_bases``).
+
+        Because probes in distinct merged runs are separated by at least ``width`` template bases, any fragment
+        starting inside run ``r`` covers only template bases in ``[run_start[r], run_end[r] + width - 1)`` and can
+        intersect only probes belonging to run ``r``. Basewise heights take ``max`` across covering probes so
+        overlapping probes never stack.
+        """
+        run_len = run_end - run_start
+        base_len = run_len + (width - 1)
+        base_offset = np.concatenate(([0], np.cumsum(base_len)))
+        h_buf = np.zeros(int(base_offset[-1]), dtype=np.float64)
+
+        p_lo = np.maximum(starts, run_start[run_id])
+        p_hi = np.minimum(ends, run_start[run_id] + base_len[run_id])
+        p_counts = np.maximum(p_hi - p_lo, 0)
+        h_base = base_offset[run_id] - run_start[run_id]
+
+        def scatter_bases(selection):
+            s_lo = p_lo[selection]
+            s_counts = p_counts[selection]
+            nonzero = s_counts > 0
+            if not nonzero.any():
+                return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
+            s_lo = s_lo[nonzero]
+            s_counts = s_counts[nonzero]
+            sel_nz = selection[nonzero]
+            total = int(s_counts.sum())
+            segment = np.repeat(np.arange(len(s_counts), dtype=np.int64), s_counts)
+            within = np.arange(total, dtype=np.int64) - np.repeat(
+                np.cumsum(s_counts) - s_counts, s_counts
+            )
+            idx = h_base[sel_nz][segment] + s_lo[segment] + within
+            vals = strengths[sel_nz][segment]
+            return idx, vals
+
+        n_parts = len(starts)
+        if n_slots == 1:
+            idx, vals = scatter_bases(np.arange(n_parts, dtype=np.int64))
+            if idx.size:
+                h_buf[idx] = vals
+        else:
+            order = np.argsort(slot, kind="stable")
+            slot_counts = np.bincount(slot, minlength=n_slots)
+            slot_offsets = np.empty(n_slots + 1, dtype=np.int64)
+            slot_offsets[0] = 0
+            np.cumsum(slot_counts, out=slot_offsets[1:])
+            for rank in range(n_slots):
+                sel = order[slot_offsets[rank] : slot_offsets[rank + 1]]
+                idx, vals = scatter_bases(sel)
+                if idx.size:
+                    h_buf[idx] = np.maximum(h_buf[idx], vals)
+
+        pull_mode = self.config.pull_mode
+        min_ov = int(self.config.min_overlap)
+        u0 = float(self.config.overlap_threshold_bp)
+        span = (
+            float(self.config.overlap_saturation_bp) - u0
+            if self.config.overlap_saturation_bp is not None
+            else 0.0
+        )
+
+        # Prefix sums in bounded chunks of runs keep floating-point cancellation negligible even across whole genomes.
+        n_runs = len(run_len)
+        chunk_runs = 64
+        for ra in range(0, n_runs, chunk_runs):
+            rb = min(ra + chunk_runs, n_runs)
+            b_start = int(base_offset[ra])
+            b_end = int(base_offset[rb])
+            h_slice = h_buf[b_start:b_end]
+            cov_slice = (h_slice > 0.0).astype(np.int64)
+            h_csum = np.empty(len(h_slice) + 1, dtype=np.float64)
+            h_csum[0] = 0.0
+            np.cumsum(h_slice, out=h_csum[1:])
+            cov_csum = np.empty(len(cov_slice) + 1, dtype=np.int64)
+            cov_csum[0] = 0
+            np.cumsum(cov_slice, out=cov_csum[1:])
+
+            c_run_len = run_len[ra:rb]
+            n_starts = int(c_run_len.sum())
+            within = np.arange(n_starts, dtype=np.int64) - np.repeat(
+                np.cumsum(c_run_len) - c_run_len, c_run_len
+            )
+            rel_base = np.repeat(base_offset[ra:rb] - b_start, c_run_len) + within
+            u = cov_csum[rel_base + width] - cov_csum[rel_base]
+            height_sum = np.where(
+                u > 0, np.maximum(0.0, h_csum[rel_base + width] - h_csum[rel_base]), 0.0
+            )
+            if pull_mode == "linear_thresh":
+                g_mean = np.where(u > 0, height_sum / np.maximum(u, 1), 0.0)
+                eff_u = np.clip(u.astype(np.float64) - u0, 0.0, span)
+                if min_ov > 1:
+                    eff_u = np.where(u >= min_ov, eff_u, 0.0)
+                scores = g_mean * eff_u
+            else:
+                scores = height_sum / float(width)
+                if min_ov > 1:
+                    scores = np.where(u >= min_ov, scores, 0.0)
+            buffer[int(run_offset[ra]) : int(run_offset[rb])] = scores
 
     def sample_starts(
         self,
@@ -796,11 +941,48 @@ class CaptureSampler:
         if not self.enabled or self.config.binding_per_base <= 0:
             return self.config.off_target_weight
         frag_end = frag_start + frag_len
-        score = 0.0
+        if self.config.pull_mode == "max_overlap":
+            score = 0.0
+            for interval in self.probe_intervals(space, key):
+                overlap = min(frag_end, interval.end) - max(frag_start, interval.start)
+                if overlap >= self.config.min_overlap:
+                    score = max(score, interval.strength * overlap)
+            return self.config.off_target_weight + self.config.binding_per_base * score
+
+        # Basewise height sweep over probe endpoints clipped to [frag_start, frag_end).
+        overlapping: list[tuple[int, int, float]] = []
+        pts: set[int] = set()
         for interval in self.probe_intervals(space, key):
-            overlap = min(frag_end, interval.end) - max(frag_start, interval.start)
-            if overlap >= self.config.min_overlap:
-                score = max(score, interval.strength * overlap)
+            lo = max(frag_start, interval.start)
+            hi = min(frag_end, interval.end)
+            if hi > lo and interval.strength > 0.0:
+                overlapping.append((lo, hi, interval.strength))
+                pts.add(lo)
+                pts.add(hi)
+        if not overlapping:
+            return self.config.off_target_weight
+        ordered_pts = sorted(pts)
+        u = 0
+        height_sum = 0.0
+        for a, b in zip(ordered_pts[:-1], ordered_pts[1:]):
+            s_max = 0.0
+            for lo, hi, s in overlapping:
+                if lo <= a and hi >= b and s > s_max:
+                    s_max = s
+            if s_max > 0.0:
+                span = b - a
+                u += span
+                height_sum += s_max * span
+
+        if u < self.config.min_overlap or u <= 0:
+            return self.config.off_target_weight
+        if self.config.pull_mode == "linear_thresh":
+            u0 = float(self.config.overlap_threshold_bp)
+            sat_span = float(self.config.overlap_saturation_bp) - u0
+            eff_u = min(max(float(u) - u0, 0.0), sat_span)
+            score = (height_sum / u) * eff_u
+        else:
+            score = height_sum / float(frag_len)
         return self.config.off_target_weight + self.config.binding_per_base * score
 
     # -- Probe loading -----------------------------------------------------
@@ -811,16 +993,38 @@ class CaptureSampler:
             raise ValueError(f"capture probe file is empty: {path}")
         probe_format = _detect_probe_format(lines, self.config.probe_format)
         if probe_format == "transcript":
-            self._load_transcript_probes(lines, path, fasta)
+            raw_probes = self._parse_transcript_probes(lines, path)
+            kind = "transcript-coordinate"
         elif probe_format == "bed12":
-            self._load_bed12_probes(lines, path, fasta)
+            raw_probes = self._parse_bed12_probes(lines, path, fasta)
+            kind = "BED12"
         else:
             raise ValueError(f"unsupported capture probe format: {probe_format!r}")
 
-    def _load_transcript_probes(self, lines: list[str], path: Path, fasta) -> None:
+        n_raw = len(raw_probes)
+        probes = raw_probes
+        if self.config.probe_layout != "as_is":
+            probes = self._reshape_probes(probes)
+        reached = [blocks for _, blocks, _ in probes]
+        if self.config.probe_overhang_bp > 0:
+            reached = self._with_overhang(probes, fasta)
+
+        strength_rng = (
+            np.random.default_rng(int(self.config.strength_seed))
+            if self.config.strength_distribution != "none"
+            else None
+        )
+        for (ref, blocks, where), reach in zip(probes, reached):
+            strength = self._probe_strength(ref, blocks, fasta, where, strength_rng=strength_rng)
+            self._add_genomic_probe(ref, reach, strength)
+        logger.info("Loaded %d %s capture probes from %s", n_raw, kind, path)
+
+    def _parse_transcript_probes(
+        self, lines: list[str], path: Path
+    ) -> list[tuple[str, list[tuple[int, int]], str]]:
         header = _transcript_header(_split_fields(lines[0]))
         start_idx = 1 if header is not None else 0
-        n_loaded = 0
+        parsed: list[tuple[str, list[tuple[int, int]], str]] = []
         for row_number, line in enumerate(lines[start_idx:], start=start_idx + 1):
             fields = _split_fields(line)
             if header is None:
@@ -836,19 +1040,29 @@ class CaptureSampler:
                 transcript_id = fields[header["transcript_id"]]
                 start_text = fields[header["start"]]
                 end_text = fields[header["end"]]
-            self._add_transcript_probe(
-                transcript_id,
-                int(start_text),
-                int(end_text),
-                path,
-                row_number,
-                fasta,
-            )
-            n_loaded += 1
-        logger.info("Loaded %d transcript-coordinate capture probes from %s", n_loaded, path)
+            t_idx = self._tx_id_to_index.get(transcript_id)
+            if t_idx is None:
+                raise ValueError(
+                    f"{path}:{row_number}: a probe on {transcript_id}, which is neither a transcript of the index nor "
+                    "a duplicate it folded into one: the panel was designed on another annotation"
+                )
+            start, end = int(start_text), int(end_text)
+            tx_len = int(self._tx_lengths[t_idx])
+            if start < 0 or end <= start or end > tx_len:
+                raise ValueError(
+                    f"{path}:{row_number}: invalid probe interval for {transcript_id}: "
+                    f"[{start}, {end}) outside transcript length {tx_len}"
+                )
+            transcript = self.transcripts[t_idx]
+            ref = str(transcript.ref)
+            blocks = transcript_to_genomic_blocks(start, end, transcript)
+            parsed.append((ref, blocks, f"{path}:{row_number}"))
+        return parsed
 
-    def _load_bed12_probes(self, lines: list[str], path: Path, fasta) -> None:
-        n_loaded = 0
+    def _parse_bed12_probes(
+        self, lines: list[str], path: Path, fasta
+    ) -> list[tuple[str, list[tuple[int, int]], str]]:
+        parsed: list[tuple[str, list[tuple[int, int]], str]] = []
         for row_number, line in enumerate(lines, start=1):
             fields = _split_fields(line)
             if len(fields) < 12:
@@ -886,49 +1100,96 @@ class CaptureSampler:
                             f"{path}:{row_number}: BED12 probe block [{lo}, {hi}) outside "
                             f"{ref} length {ref_len}"
                         )
-            self._add_genomic_probe(
-                ref, blocks, self._probe_strength(ref, blocks, fasta, f"{path}:{row_number}")
-            )
-            n_loaded += 1
-        logger.info("Loaded %d BED12 capture probes from %s", n_loaded, path)
+            parsed.append((ref, blocks, f"{path}:{row_number}"))
+        return parsed
 
-    def _add_transcript_probe(
-        self,
-        transcript_id: str,
-        start: int,
-        end: int,
-        path: Path,
-        row_number: int,
-        fasta,
-    ) -> None:
-        t_idx = self._tx_id_to_index.get(transcript_id)
-        if t_idx is None:
-            raise ValueError(
-                f"{path}:{row_number}: a probe on {transcript_id}, which is neither a transcript of the index nor a "
-                "duplicate it folded into one: the panel was designed on another annotation"
-            )
-        tx_len = int(self._tx_lengths[t_idx])
-        if start < 0 or end <= start or end > tx_len:
-            raise ValueError(
-                f"{path}:{row_number}: invalid probe interval for {transcript_id}: "
-                f"[{start}, {end}) outside transcript length {tx_len}"
-            )
+    def _reshape_probes(
+        self, raw_probes: list[tuple[str, list[tuple[int, int]], str]]
+    ) -> list[tuple[str, list[tuple[int, int]], str]]:
+        """The loaded probes under ``probe_layout`` ``"central"`` or ``"partial"``.
 
-        transcript = self.transcripts[t_idx]
-        ref = str(transcript.ref)
-        blocks = transcript_to_genomic_blocks(start, end, transcript)
-        self._add_genomic_probe(
-            ref, blocks, self._probe_strength(ref, blocks, fasta, f"{path}:{row_number}")
-        )
+        An annotated exon (merged over the transcripts) of at least ``partial_min_exon_bp`` that a probe touches gets one
+        new probe, where the first that touches it stood, and nothing else binds there. A probe that touches shorter exons
+        alone stays as it was loaded, its tiles apart and its blocks together, so one that spans a junction is still one
+        probe. One that touches exons of both kinds keeps, as one probe, what lies on the shorter. A probe on no annotated
+        exon is cropped on its own blocks.
+        """
+        config = self.config
+        rng = np.random.default_rng(int(config.layout_seed))
+        exons_by_ref = merged_exons(self.transcripts)
+
+        def is_cropped(interval: tuple[int, int]) -> bool:
+            return interval[1] - interval[0] >= config.partial_min_exon_bp
+
+        def crop(interval: tuple[int, int]) -> tuple[int, int]:
+            lo, length = interval[0], interval[1] - interval[0]
+            if config.probe_layout == "central":
+                width = _central_probe_width(length, config)
+                lo += (length - width) // 2
+            else:
+                width = max(1, int(round(length * float(config.probe_coverage_fraction))))
+                lo += int(rng.integers(length - width + 1))
+            return lo, lo + width
+
+        reshaped: list[tuple[str, list[tuple[int, int]], str]] = []
+        done: set[tuple[str, tuple[int, int]]] = set()
+        for ref, blocks, where in raw_probes:
+            exons = exons_by_ref.get(ref, [])
+            touched = [_overlapping(exons, lo, hi) for lo, hi in blocks]
+            if not any(touched):
+                own = [crop(b) if is_cropped(b) else b for b in merge_intervals(blocks)]
+                reshaped.append((ref, own, where))
+                continue
+            kept: list[tuple[int, int]] = []
+            for (lo, hi), on in zip(blocks, touched):
+                shorter = [exon for exon in on if not is_cropped(exon)]
+                if len(shorter) == len(on):
+                    kept.append((lo, hi))
+                else:
+                    kept.extend((max(lo, e_lo), min(hi, e_hi)) for e_lo, e_hi in shorter)
+                for exon in on:
+                    if is_cropped(exon) and (ref, exon) not in done:
+                        done.add((ref, exon))
+                        reshaped.append((ref, [crop(exon)], where))
+            if kept:
+                reshaped.append((ref, kept, where))
+        return reshaped
+
+    def _with_overhang(
+        self, probes: Sequence[tuple[str, list[tuple[int, int]], str]], fasta
+    ) -> list[list[tuple[int, int]]]:
+        """Each probe's blocks with its two outer ends extended by ``probe_overhang_bp`` at most, over sequence that
+        neither an annotated exon nor a probe holds."""
+        taken = merged_exons(self.transcripts)
+        for ref, blocks, _ in probes:
+            taken.setdefault(ref, []).extend(blocks)
+        taken = {ref: merge_intervals(held) for ref, held in taken.items()}
+        reached = []
+        for ref, blocks, _ in probes:
+            blocks = merge_intervals(blocks)
+            if fasta is not None and ref in fasta.references:
+                ref_len = int(fasta.get_reference_length(ref))
+            else:
+                ref_len = self.ref_lengths.get(ref)
+            lo, hi = extend_between(
+                blocks[0][0], blocks[-1][1], int(self.config.probe_overhang_bp), taken[ref], ref_len
+            )
+            blocks[0] = (lo, blocks[0][1])
+            blocks[-1] = (blocks[-1][0], hi)
+            reached.append(blocks)
+        return reached
 
     def _probe_strength(
-        self, ref: str, blocks: Sequence[tuple[int, int]], fasta, where: str
+        self,
+        ref: str,
+        blocks: Sequence[tuple[int, int]],
+        fasta,
+        where: str,
+        *,
+        strength_rng: np.random.Generator | None = None,
     ) -> float:
-        """One probe's binding strength, :func:`gc_strength` of the GC fraction of its sequence, its genomic blocks
-        joined, over the bases the reference knows (``N`` is unknown, as for the mask). Without a reference there is
-        no GC effect (``from_config`` refuses otherwise), and every probe binds at 1. A probe that lies wholly on
-        unknown bases is refused: no fragment over it can ever be drawn, so the panel was designed on another
-        reference."""
+        """One probe's binding strength: :func:`gc_strength` of the GC fraction of its joined sequence over known
+        bases, optionally multiplied by a stochastic per-probe factor from ``strength_rng``."""
         if fasta is None:
             strength = 1.0
         else:
@@ -942,6 +1203,19 @@ class CaptureSampler:
                     "can be drawn: the panel was designed on another reference"
                 )
             strength = gc_strength((raw.count(b"G") + raw.count(b"C")) / known, self.config)
+        if strength_rng is not None:
+            v = float(self.config.strength_variance)
+            if self.config.strength_distribution == "gamma":
+                mult = float(strength_rng.gamma(1.0 / v, v))
+            else:
+                sigma = math.sqrt(math.log1p(v))
+                mult = float(strength_rng.lognormal(-0.5 * sigma * sigma, sigma))
+            if not (math.isfinite(mult) and mult >= 0.0):
+                raise ValueError(
+                    f"{where}: stochastic probe strength drew non-finite multiplier {mult!r} at "
+                    f"strength_variance={v!r}"
+                )
+            strength *= mult
         self._probe_strengths.append(strength)
         return strength
 
@@ -1018,8 +1292,8 @@ class CaptureSampler:
         seq_len: int,
         frag_len: int,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Start positions and their best single-part weights (strength times overlap), ascending by position, read
-        out of `_run_landscape`. Not cached: `sample_starts` requests each ``(key, fragment length)`` pair once.
+        """Start positions and their capture scores, ascending by position, read out of `_run_landscape`.
+        Not cached: `sample_starts` requests each ``(key, fragment length)`` pair once.
         """
         width = int(frag_len)
         eff_len = int(seq_len) - width + 1
@@ -1063,6 +1337,28 @@ class CaptureSampler:
         return position[nonzero], buffer[nonzero]
 
 
+def _overlapping(exons: Sequence[tuple[int, int]], start: int, end: int) -> list[tuple[int, int]]:
+    """The intervals of ``exons``, disjoint and in order, that overlap ``[start, end)``."""
+    first = bisect_left(exons, (start,))
+    if first and exons[first - 1][1] > start:
+        first -= 1
+    return list(exons[first : bisect_left(exons, (end,))])
+
+
+def _central_probe_width(exon_len: int, config: CaptureConfig) -> int:
+    """Centered probe width (bp) for an exon of length ``exon_len`` under ``probe_layout='central'``."""
+    width = exon_len
+    if config.central_probe_bp is not None:
+        width = min(width, int(config.central_probe_bp))
+    if config.probe_coverage_fraction is not None:
+        width = min(width, max(1, int(round(exon_len * float(config.probe_coverage_fraction)))))
+    return max(1, width)
+
+
+def _is_plain_int(value: object) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, np.integer))
+
+
 def _validate_config(config: CaptureConfig) -> None:
     if config.off_target_weight < 0:
         raise ValueError("capture.off_target_weight must be >= 0")
@@ -1074,6 +1370,113 @@ def _validate_config(config: CaptureConfig) -> None:
         raise ValueError("capture.gc_optimum is a GC fraction, in [0, 1]")
     if not config.gc_half_distance > 0.0:
         raise ValueError("capture.gc_half_distance must be > 0 (inf: no GC effect)")
+
+    if config.pull_mode not in ("max_overlap", "linear_thresh", "mean_probe_bases"):
+        raise ValueError(
+            "capture.pull_mode must be 'max_overlap', 'linear_thresh', or 'mean_probe_bases'; "
+            f"got {config.pull_mode!r}"
+        )
+    u0 = float(config.overlap_threshold_bp)
+    if not (math.isfinite(u0) and u0 >= 0.0):
+        raise ValueError(
+            f"capture.overlap_threshold_bp must be finite and >= 0; got {config.overlap_threshold_bp!r}"
+        )
+    if config.pull_mode == "linear_thresh":
+        if config.overlap_saturation_bp is None:
+            raise ValueError(
+                "capture.overlap_saturation_bp is required when pull_mode='linear_thresh'"
+            )
+        sat = float(config.overlap_saturation_bp)
+        if not (math.isfinite(sat) and sat > u0):
+            raise ValueError(
+                "capture.overlap_saturation_bp must be finite and > overlap_threshold_bp; "
+                f"got {config.overlap_saturation_bp!r} vs {u0!r}"
+            )
+    else:
+        if u0 != 0.0:
+            raise ValueError(
+                "capture.overlap_threshold_bp is only read when pull_mode='linear_thresh'; "
+                f"got {config.overlap_threshold_bp!r} under pull_mode={config.pull_mode!r}"
+            )
+        if config.overlap_saturation_bp is not None:
+            raise ValueError(
+                "capture.overlap_saturation_bp is only read when pull_mode='linear_thresh'; "
+                f"got {config.overlap_saturation_bp!r} under pull_mode={config.pull_mode!r}"
+            )
+
+    if not _is_plain_int(config.probe_overhang_bp) or int(config.probe_overhang_bp) < 0:
+        raise ValueError(
+            f"capture.probe_overhang_bp must be a non-negative integer; got {config.probe_overhang_bp!r}"
+        )
+
+    if config.probe_layout not in ("as_is", "central", "partial"):
+        raise ValueError(
+            "capture.probe_layout must be 'as_is', 'central', or 'partial'; "
+            f"got {config.probe_layout!r}"
+        )
+    if not _is_plain_int(config.partial_min_exon_bp) or int(config.partial_min_exon_bp) < 0:
+        raise ValueError(
+            "capture.partial_min_exon_bp must be a non-negative integer; "
+            f"got {config.partial_min_exon_bp!r}"
+        )
+    if config.probe_coverage_fraction is not None:
+        frac = float(config.probe_coverage_fraction)
+        if not (math.isfinite(frac) and 0.0 < frac <= 1.0):
+            raise ValueError(
+                "capture.probe_coverage_fraction must be finite in (0, 1]; "
+                f"got {config.probe_coverage_fraction!r}"
+            )
+    if config.central_probe_bp is not None:
+        if not _is_plain_int(config.central_probe_bp) or int(config.central_probe_bp) < 1:
+            raise ValueError(
+                f"capture.central_probe_bp must be an integer >= 1; got {config.central_probe_bp!r}"
+            )
+    if config.probe_layout == "as_is":
+        if config.probe_coverage_fraction is not None:
+            raise ValueError(
+                "capture.probe_coverage_fraction is not used when probe_layout='as_is'"
+            )
+        if config.central_probe_bp is not None:
+            raise ValueError("capture.central_probe_bp is not used when probe_layout='as_is'")
+        if int(config.partial_min_exon_bp) != 0:
+            raise ValueError("capture.partial_min_exon_bp is not used when probe_layout='as_is'")
+    elif config.probe_layout == "central":
+        if config.central_probe_bp is None and config.probe_coverage_fraction is None:
+            raise ValueError(
+                "capture.probe_layout='central' requires central_probe_bp or probe_coverage_fraction"
+            )
+    else:
+        if config.central_probe_bp is not None:
+            raise ValueError("capture.central_probe_bp is only used when probe_layout='central'")
+        if config.probe_coverage_fraction is None:
+            raise ValueError(
+                "capture.probe_layout='partial' requires probe_coverage_fraction in (0, 1]"
+            )
+
+    if config.strength_distribution not in ("none", "gamma", "lognormal"):
+        raise ValueError(
+            "capture.strength_distribution must be 'none', 'gamma', or 'lognormal'; "
+            f"got {config.strength_distribution!r}"
+        )
+    if config.strength_distribution == "none":
+        if config.strength_variance is not None:
+            raise ValueError(
+                "capture.strength_variance is only read when strength_distribution is 'gamma' or 'lognormal'"
+            )
+    else:
+        if config.strength_variance is None:
+            raise ValueError(
+                f"capture.strength_variance is required for strength_distribution={config.strength_distribution!r}"
+            )
+        var = float(config.strength_variance)
+        if not (math.isfinite(var) and var > 0.0):
+            raise ValueError(
+                f"capture.strength_variance must be finite and > 0; got {config.strength_variance!r}"
+            )
+    for name in ("layout_seed", "strength_seed"):
+        seed = getattr(config, name)
+        if not _is_plain_int(seed) or int(seed) < 0:
+            raise ValueError(f"capture.{name} must be a non-negative integer; got {seed!r}")
 
 
 def _read_probe_lines(path: Path) -> list[str]:
