@@ -12,7 +12,12 @@ directory with `rigel index`. All that this version adds to the index is in this
 
 ### Added
 
-- **`rigel index --ref-groups`** (issue #170) names the group each reference belongs to, in an index of several genomes.
+- **`rigel index --ref-groups`** (issue #170), for an index of several genomes, such as a xenograft's or a host's and its
+  virus's. A table names each reference's group, and each group's gDNA background, capture and junction cap are read on
+  its own references. A genome that the library does not hold then changes no count of another, to the last bit. Where
+  genes of both share sequence the counts agree to one part in a million. The tables gain `group`, `group_tpm` and
+  `group_tpm_cond`, and `summary.json` gains `calibration.by_group`. `rigel index` refuses a group without any sequence
+  between its genes. At run time a group with too little of it takes its background from the others, with a warning.
 - **How often an aligner places a fragment** (issue #150). From an `alignable` store the index takes, for each region and
   each boundary, the share of read pairs that are placed back, at every read length of the store. The store served only as
   a mask before, at its longest read length. No count reads the shares yet.

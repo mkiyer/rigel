@@ -56,6 +56,7 @@ def build_scorer(
     clip_log_penalty: float = 0.0,
     pruning_min_posterior: float = FragmentScoringConfig.pruning_min_posterior,
     t_eff_len_em=None,
+    gdna_ref_log_weight=None,
 ):
     """The run's ``NativeFragmentScorer``.
 
@@ -76,6 +77,9 @@ def build_scorer(
     t_eff_len_em : np.ndarray or None
         Per-transcript unfloored EM effective lengths. A transcript whose yield is 0 cannot emit RNA on either the
         deterministic path or the EM path. ``None`` treats every transcript as able to emit.
+    gdna_ref_log_weight : np.ndarray or None
+        float64[n_refs] — the log of gDNA's rate in each reference's group over the highest group's
+        (``calibration.group_slice.GroupRates``), which a place's gDNA term takes after pruning. ``None``: one rate.
     """
     from .native import NativeFragmentScorer
 
@@ -124,4 +128,5 @@ def build_scorer(
         pruning_max_ll_delta=-math.log(threshold) if threshold < 1.0 else 0.0,
         t_can_emit=t_can_emit,
         unobservable_csr=unobs_csr,
+        gdna_ref_log_weight=gdna_ref_log_weight,
     )

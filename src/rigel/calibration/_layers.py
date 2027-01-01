@@ -127,6 +127,7 @@ LAYERS: tuple[tuple[int, str, tuple[str, ...]], ...] = (
             "result",
             "track",
             "calibrate",
+            "group_slice",
             "<pkg>",
         ),
     ),

@@ -625,6 +625,7 @@ void FragmentResolver::resolve(const std::vector<ExonBlock>& exons, const std::v
     scratch.reset_per_fragment();
     // the molecule's extent, the mate gap included: where it starts, and the genome it spans
     const std::pair<int32_t, int32_t> extent = fragment_extent(exons);
+    out.ref_id = exons.front().ref_id;
     out.genomic_start = extent.first;
     out.genomic_footprint = extent.second - extent.first;
 

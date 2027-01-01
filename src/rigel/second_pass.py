@@ -580,6 +580,42 @@ def pass_one_bulk(
     return float(counts.sum()) / support
 
 
+def pass_one_bulk_by_ref(
+    payload: AccumulatorPayload,
+    region_types: np.ndarray,
+    region_support: np.ndarray,
+    region_ref_id: np.ndarray,
+    ref_group_ids: np.ndarray,
+) -> np.ndarray:
+    """Per-reference pass-one intergenic bulk density, pooled within each reference opportunity group.
+
+    Returns ``float64[n_refs]`` where each reference takes its own group's intergenic pass-one contained
+    fragment density (``0.0`` when that group has no intergenic support or zero pass-one intergenic counts),
+    so an absent genome's intergenic placements are never floored at another genome's gDNA density."""
+    ref_groups = np.asarray(ref_group_ids, dtype=np.int64)
+    n_groups = int(ref_groups.max(initial=-1)) + 1
+    if n_groups <= 0:
+        return np.zeros(ref_groups.shape[0], dtype=np.float64)
+    intergenic = region_types == RegionType.INTERGENIC
+    group_of_region = ref_groups[np.asarray(region_ref_id, dtype=np.int64)[intergenic]]
+    support = np.bincount(
+        group_of_region,
+        weights=np.asarray(region_support, dtype=np.float64)[intergenic],
+        minlength=n_groups,
+    )
+    counts = np.bincount(
+        group_of_region,
+        weights=np.asarray(payload.region_contained_count, dtype=np.float64)[intergenic].sum(
+            axis=1
+        ),
+        minlength=n_groups,
+    )
+    group_bulk = np.divide(
+        counts, support, out=np.zeros(n_groups, dtype=np.float64), where=support > 0.0
+    )
+    return group_bulk[ref_groups]
+
+
 def _abundances(
     payload: AccumulatorPayload, paths: _Paths, region_support: np.ndarray, bulk: float
 ) -> np.ndarray:
@@ -671,10 +707,18 @@ class _HeldScorer:
     clip_price: float
     junction_strands: np.ndarray
     accumulators: _Accumulators
+    bulk_by_ref: np.ndarray | None = None
 
     @classmethod
     def build(
-        cls, payload: AccumulatorPayload, fl_models, rna_sense_frac: float, regions, sj
+        cls,
+        payload: AccumulatorPayload,
+        fl_models,
+        rna_sense_frac: float,
+        regions,
+        sj,
+        *,
+        ref_group_ids: np.ndarray | None = None,
     ) -> "_HeldScorer":
         n_regions = int(np.asarray(payload.region_contained_count).shape[0])
         if regions.n_regions != n_regions:
@@ -685,6 +729,13 @@ class _HeldScorer:
         region_types = coarse_type_array(regions.signature)
         region_support = observable_contained_eff_length(regions, fl_models.global_pmf)
         mismatch_price, clip_price = sequence_log_penalties(payload.mismatch_rate)
+        bulk_by_ref = (
+            pass_one_bulk_by_ref(
+                payload, region_types, region_support, regions.ref_id, ref_group_ids
+            )
+            if ref_group_ids is not None
+            else None
+        )
         return cls(
             payload=payload,
             rna_pmf=fl_models.rna_pmf,
@@ -697,6 +748,7 @@ class _HeldScorer:
             clip_price=clip_price,
             junction_strands=np.asarray(sj.strand, dtype=np.int64),
             accumulators=_Accumulators(payload, region_types, sj),
+            bulk_by_ref=bulk_by_ref,
         )
 
     def score(self, d) -> HeldScores:
@@ -799,9 +851,8 @@ class _HeldScorer:
             observed_spliced=paths.spliced if has_multi else None,
         )
         raw_bare = _abundances(payload, paths, self.region_support, 0.0)
-        abundance = np.where(
-            paths.spliced, raw_bare, np.where(self.bulk > raw_bare, self.bulk, raw_bare)
-        )
+        bulk = self.bulk if self.bulk_by_ref is None else self.bulk_by_ref[d.ref]
+        abundance = np.where(paths.spliced, raw_bare, np.where(bulk > raw_bare, bulk, raw_bare))
         measured_abundance: np.ndarray | None = raw_bare > 0.0 if has_multi else None
         placement_abundance = np.where(multi, abundance, 1.0)[placement]
         terms = HypothesisTerms(
@@ -891,6 +942,7 @@ def score_held_fragments(
     rna_sense_frac: float,
     regions: "RegionArrays",
     sj,
+    ref_group_ids: np.ndarray | None = None,
 ) -> HeldScores:
     """Score every held fragment's hypotheses. Pure: reads pass-1 state, writes nothing.
 
@@ -908,7 +960,9 @@ def score_held_fragments(
         From the index, since neither is on the payload: ``RegionArrays.from_index`` (the scanner's partition with
         the unobservable mask, giving region types and observable support) and ``build_sj_arrays``.
     """
-    scorer = _HeldScorer.build(payload, fl_models, rna_sense_frac, regions, sj)
+    scorer = _HeldScorer.build(
+        payload, fl_models, rna_sense_frac, regions, sj, ref_group_ids=ref_group_ids
+    )
     return scorer.score(_whole(payload.deferred))
 
 
@@ -1096,6 +1150,7 @@ def drain_held(
     records_per_slice: int,
     keep_choices: bool = False,
     n_threads: int = 1,
+    ref_group_ids: np.ndarray | None = None,
 ) -> HeldDrain:
     """Score, draw and drain the side buffer a slice of ``records_per_slice`` records at a time.
 
@@ -1111,7 +1166,9 @@ def drain_held(
         raise ValueError(f"n_threads must be >= 1; got {n_threads}")
     bank = payload.deferred
     n = bank.n_fragments
-    scorer = _HeldScorer.build(payload, fl_models, rna_sense_frac, regions, sj)
+    scorer = _HeldScorer.build(
+        payload, fl_models, rna_sense_frac, regions, sj, ref_group_ids=ref_group_ids
+    )
     draw = _Draw(np.random.default_rng(seed))
     sink = _DrainSink(payload, region_types, sj)
     n_undecided, kept = 0, []

@@ -47,6 +47,7 @@ _FRAGMENT_ARRAYS = {
     "ambig_strand": np.uint8,
     "frag_id": np.int64,
     "read_length": np.uint16,
+    "ref_id": np.int32,
     "genomic_footprint": np.int32,
     "genomic_start": np.int32,
     "nm": np.uint16,
@@ -95,6 +96,7 @@ class FinalizedChunk:
     ambig_strand: np.ndarray  # uint8[N]
     frag_id: np.ndarray  # int64[N]
     read_length: np.ndarray  # uint16[N]
+    ref_id: np.ndarray  # int32[N]
     genomic_footprint: np.ndarray  # int32[N]
     genomic_start: np.ndarray  # int32[N]
     nm: np.ndarray  # uint16[N]

@@ -22,7 +22,12 @@ The scales multiply gDNA's efficiencies in its place weights (``GdnaPlaceWeights
 (``assemble_priors``) alike. A scale that is common to a locus cancels between the two, and RNA's weights, the
 transcripts' lengths and the intergenic rate do not read them.
 
-Gate: ``tests/calibration/test_local_gdna.py``.
+An index that declares several reference groups (``rigel index --ref-groups``) fits each group's references as a family
+of their own, so that a genome the library holds little of, or nothing, moves no scale of another. What the groups
+themselves differ by is their background rate. :func:`with_group_weights` multiplies it in where a locus that joins groups
+needs it.
+
+Gate: ``tests/calibration/test_local_gdna.py``, ``tests/test_ref_groups.py``.
 """
 
 from __future__ import annotations
@@ -46,6 +51,7 @@ __all__ = [
     "ReferenceGdnaScales",
     "fit_reference_gdna_scales",
     "scaled_gdna_calibration",
+    "with_group_weights",
 ]
 
 
@@ -55,8 +61,8 @@ class ReferenceGdnaScales:
 
     ``s_ref`` holds one positive finite scale per reference, ``s_region`` and ``s_boundary`` the same on the regions and
     the contiguous boundaries. ``alpha`` is the fitted negative binomial size, ``inf`` where the references do not
-    differ beyond Poisson noise, and ``n_live`` counts the references with opportunity. ``active`` is False where every
-    scale is exactly 1.
+    differ beyond Poisson noise, and of several groups' the smallest. ``n_live`` counts the references with opportunity.
+    ``active`` is False where every scale is exactly 1.
     """
 
     s_ref: np.ndarray
@@ -110,10 +116,42 @@ def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
     return float(values[order][min(at, values.size - 1)])
 
 
-def fit_reference_gdna_scales(
-    calibration: "CalibrationResult", region_arrays: "RegionArrays"
+def _on_objects(
+    s_ref: np.ndarray, region_arrays: "RegionArrays", alpha: float, n_live: int
 ) -> ReferenceGdnaScales:
-    """Fit gDNA's density scale on each reference from calibration's conserved gDNA counts and opportunities."""
+    """The references' scales on the regions and the boundaries too."""
+    ref_of_region = np.asarray(region_arrays.ref_id, dtype=np.int64)
+    left_region, _ = boundary_region_indices(ref_of_region)
+    return ReferenceGdnaScales(
+        s_ref=s_ref,
+        s_region=s_ref[ref_of_region],
+        s_boundary=s_ref[ref_of_region[left_region]],
+        alpha=alpha,
+        n_live=n_live,
+        active=bool(np.any(s_ref != 1.0)),
+    )
+
+
+def with_group_weights(
+    scales: ReferenceGdnaScales, ref_weight: np.ndarray, region_arrays: "RegionArrays"
+) -> ReferenceGdnaScales:
+    """``scales`` times each reference's ``ref_weight``, its group's gDNA rate over the highest group's. In a group without
+    gDNA the weight is 0, and its sequence then takes no part in a locus's gDNA length."""
+    return _on_objects(
+        scales.s_ref * np.asarray(ref_weight, dtype=np.float64),
+        region_arrays,
+        scales.alpha,
+        scales.n_live,
+    )
+
+
+def fit_reference_gdna_scales(
+    calibration: "CalibrationResult",
+    region_arrays: "RegionArrays",
+    ref_group_ids: np.ndarray | None = None,
+) -> ReferenceGdnaScales:
+    """Fit gDNA's density scale on each reference from calibration's conserved gDNA counts and opportunities, among the
+    references of each group of ``ref_group_ids`` (``None``: one group)."""
     n_refs = int(region_arrays.n_refs)
     ref_of_region = np.asarray(region_arrays.ref_id, dtype=np.int64)
     left_region, _ = boundary_region_indices(ref_of_region)
@@ -137,24 +175,22 @@ def fit_reference_gdna_scales(
     )
 
     c = CONSTANTS.calibration
-    live = np.flatnonzero(np.isfinite(w_ref) & (w_ref > float(c.opportunity_floor)))
-    k, w = np.maximum(k_ref[live], 0.0), w_ref[live]
+    has_opportunity = np.isfinite(w_ref) & (w_ref > float(c.opportunity_floor))
+    group = np.zeros(n_refs, dtype=np.int64) if ref_group_ids is None else np.asarray(ref_group_ids)
     s_ref = np.ones(n_refs, dtype=np.float64)
     alpha = math.inf
-    if live.size >= 2 and float(k.sum()) > float(c.mass_floor):
+    for g in np.unique(group):
+        live = np.flatnonzero(has_opportunity & (group == g))
+        k, w = np.maximum(k_ref[live], 0.0), w_ref[live]
+        if live.size < 2 or float(k.sum()) <= float(c.mass_floor):
+            continue
         mu = float(k.sum()) / float(w.sum()) * w
-        alpha = _fit_nb_dispersion(k, mu)
-        if math.isfinite(alpha):
-            mean = (k + alpha) / (mu + alpha)
+        size = _fit_nb_dispersion(k, mu)
+        if math.isfinite(size):
+            mean = (k + size) / (mu + size)
             s_ref[live] = mean / _weighted_median(mean, w)
-    return ReferenceGdnaScales(
-        s_ref=s_ref,
-        s_region=s_ref[ref_of_region],
-        s_boundary=s_ref[ref_of_boundary],
-        alpha=alpha,
-        n_live=int(live.size),
-        active=bool(np.any(s_ref != 1.0)),
-    )
+            alpha = min(alpha, size)
+    return _on_objects(s_ref, region_arrays, alpha, int(has_opportunity.sum()))
 
 
 class _ScaledGdnaCalibration:

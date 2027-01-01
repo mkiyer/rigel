@@ -319,7 +319,7 @@ rigel index --fasta genome.fa --gtf annotation.gtf --alignable-zarr alignable_ou
 | `-o`, `--output-dir` | required (CLI or `--config`) | Output directory for index files. Give it one of its own: a file there with the name of an index file, such as `transcripts.tsv` or `manifest.json`, is replaced, or removed with `--no-tsv` |
 | `--alignable-zarr PATH` | — | Alignable output directory or packaged store built for the same genome and aligner. The index takes from it how often a read pair of each region and boundary is placed back, at each read length of the store (see Mappability below). Required unless `--no-mappability` is set. Rigel checks the store before writing. An unreadable or incomplete store, a reference length mismatch, or no overlap with FASTA reference names stops the build and leaves an existing index in place. |
 | `--mappability` / `--no-mappability` | on | `--no-mappability` opts out of the alignable store explicitly (synthetic genomes, stranded-only benchmarks); the index then records no mappable share, and no result differs. Mutually exclusive with `--alignable-zarr`. `--mappability` overrides `no_mappability: true` in `--config`. |
-| `--ref-groups TSV` | — | Two columns, `ref<TAB>group`, that name the group each reference of the FASTA belongs to, for an index of several genomes. The index records them. Default: one group. |
+| `--ref-groups TSV` | — | Two columns, `ref<TAB>group`, that put every reference of the FASTA into a group of its own calibration, for an index of several genomes ([Reference groups](#reference-groups)). Default: one group. |
 | `--end-tolerance N` | `20` | Multi-exon transcripts whose start and end sites each lie within N bp of another's share one synthetic span, the nascent RNA they model, transitively; no span is made equal to a single-exon transcript within N bp of it (a single-exon transcript is its own nascent RNA) |
 | `--config FILE` | — | YAML config: the same keys as these flags, with underscores, at the top level or in an `index:` block. The two switches are `no_tsv` and `no_mappability`. CLI flags override it. See [YAML configuration](#yaml-configuration). |
 | `--collapse-duplicate-transcripts` / `--no-collapse-duplicate-transcripts` | off | Collapse transcripts sharing identical exon coordinates (keeps the lexicographically-smallest ID; `transcript_aliases` maps each collapsed ID to the one kept). Default: fail with a report. Useful for GENCODE, which has a few byte-identical annotations. |
@@ -547,6 +547,36 @@ Without the `[report]` extra (see Installation) the report still builds, with ev
 omitted.
 
 ---
+
+## Reference groups
+
+An index can hold several genomes: human and mouse for a xenograft, or a host and what infects it. Their gDNA need not be
+equally dense, and a sample may hold one alone. `rigel index --ref-groups groups.tsv` names which references belong
+together, in two columns separated by a tab, the reference and its group:
+
+```
+chr1	human
+chrM	human
+mm_chr1	mouse
+```
+
+Every reference of the FASTA has to be there once. Blank lines, lines that start with `#` and a header `ref	group` are
+skipped. Without the option all references are one group, and nothing differs.
+
+Each group is then calibrated on its own references: its gDNA background, whether and how it was captured, and the cap on
+its junctions. Strands and fragment lengths stay the library's. A locus that joins genes of two groups, by reads that fit
+both, weighs gDNA at each place by its group's background. So a genome that the sample does not hold adds no gDNA, and no
+count of the other's genes moves.
+
+The transcript and gene tables gain `group`, `group_tpm` and `group_tpm_cond`, which are `tpm` and `tpm_cond` with a
+million to each group. `tpm` stays over the whole library. `summary.json` gains `calibration.by_group`.
+
+`rigel index` refuses a group that has no sequence between its genes, for it cannot show its gDNA, and warns where no
+stretch between them is 1,000 bases long. Put a compact genome into its host's group, and spike-in controls into the
+genome's, naming them to `rigel quant` with `--rna-only-manifest`. At run time, a group that holds fragments is calibrated
+together with the others, with a warning, where its stretches of that length between genes hold no gDNA and too few bases for
+that to mean anything: less than half a fragment would be expected on them. `background_from` in the summary names whose
+background a group has.
 
 ## Mappability
 
@@ -950,6 +980,10 @@ scalars:
   }
 }
 ```
+
+With `--ref-groups` the block also holds `by_group`: for each group these same fields on its own references, its
+`fragments`, gDNA's `background_rate` between its genes, and the groups that was read from (`background_from`). The capture
+fields above are then all those of one group, the one in which capture is likeliest.
 
 Where no capture is read `chance` and `gdna_capture_weight` are 0, every enrichment is 1, and `alike`, `followed` and
 `part` stand at 1. Where no junctions can be compared (`junction_pairs` 0) these three stand at 0.33, 0.25 and 0.22,
@@ -1924,12 +1958,16 @@ first. A protocol whose first read is a barcode leaves single reads of RNA, and 
   to gDNA (simulated). A strand tag from the aligner prevents that, but then the gene itself has no count: its spliced
   fragments are left out and the others count as gDNA.
 
-**A reference that holds more than the sample.** The regions of a second genome that the sample does not hold are empty.
-They lower the background, and some of an unstranded library's gDNA is then counted as nascent RNA. The genes of human
-chromosomes 20 to 22 hold 403,410 fragments of DNA in a real K562 mixture. Rigel counts 404,191 with these chromosomes
-as the reference, and 382,001 with three of the mouse beside them. In a simulated library with evenly spread gDNA and a
-second genome as large as its own it counts 1,920 where there are 6,499 (6,501). Build the index from the genomes that
-the sample can hold.
+**A reference that holds more than one genome** ([issue #170](https://github.com/mkiyer/rigel/issues/170)). The regions of
+a second genome that the sample does not hold are empty. In one group with the first they lower the background, and some of
+an unstranded library's gDNA is then counted as nascent RNA. In a simulated library with evenly spread gDNA and an empty
+genome as large as its own, 1,207 of 3,000 fragments of gDNA were. Name the genomes with `--ref-groups`
+([Reference groups](#reference-groups)). What is left then:
+
+- The fragment lengths of gDNA and of RNA are learned from the whole library, so genomes whose fragments differ in length
+  are read at their mixture.
+- A group needs sequence between its genes to show its gDNA. A compact genome, such as a virus, is better put into its
+  host's group. Left on its own it is refused, or borrows the others' background with a warning.
 
 **Little gDNA in a small genome.** How many of the unspliced fragments are gDNA and how many nascent RNA then depends on
 how far calibration smooths its law of gDNA's density, and so on the number of its refits. On 57,551 real read pairs of

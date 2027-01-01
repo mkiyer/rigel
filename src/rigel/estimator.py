@@ -9,6 +9,7 @@ weights, so the distribution within the RNA pool is the data's.
 ``rigel.locus``, and the per-locus prior is assembled in ``rigel.calibration.priors``.
 """
 
+import math
 import logging
 from dataclasses import dataclass
 
@@ -130,7 +131,8 @@ def _tpm(
     floor = CONSTANTS.fragment_length.min_effective_length
     rpk = counts / np.maximum(eff_len, floor)
     denom_rpk = rpk if denom_counts is None else denom_counts / np.maximum(eff_len, floor)
-    denom = denom_rpk.sum()
+    # summed exactly, so that transcripts which count nothing, another genome's say, change no bit
+    denom = math.fsum(denom_rpk)
     return (rpk / denom * 1e6) if denom > 0 else np.zeros_like(rpk)
 
 
@@ -146,11 +148,20 @@ def _tpm_cond(counts: np.ndarray, cond_eff_len: np.ndarray) -> np.ndarray:
     if not np.any(valid):
         return out
     rate = np.divide(counts, cond_eff_len, out=np.zeros_like(counts, dtype=np.float64), where=valid)
-    denom = float(rate[valid].sum())
+    denom = math.fsum(rate[valid])
     if denom > 0.0:
         out[valid] = rate[valid] / denom * 1e6
     else:
         out[valid] = 0.0
+    return out
+
+
+def _by_group(tpm, counts: np.ndarray, eff_len: np.ndarray, groups: np.ndarray) -> np.ndarray:
+    """``tpm`` (:func:`_tpm` or :func:`_tpm_cond`) of each reference group's rows on their own: a million to a group."""
+    out = np.empty(counts.shape[0], dtype=np.float64)
+    for group in pd.unique(groups):
+        rows = groups == group
+        out[rows] = tpm(counts[rows], eff_len[rows])
     return out
 
 
@@ -734,13 +745,23 @@ class AbundanceEstimator:
         nascent_id = np.where(has_nascent, t_ids[span.clip(0)], ".")
         count_nascent = np.where(has_nascent, t_total[span.clip(0)], 0.0)
 
-        df = pd.DataFrame(
+        has_groups = bool(getattr(index, "has_multiple_groups", False))
+        t_groups = (
+            np.array([index.ref_groups[str(r)] for r in index.t_df["ref"].values], dtype=object)
+            if has_groups
+            else None
+        )
+        data = {
+            "transcript_id": t_ids,
+            "gene_id": index.t_df["g_id"].values,
+            "gene_name": index.t_df["g_name"].values,
+            "gene_type": index.t_df["g_type"].values,
+            "ref": index.t_df["ref"].values,
+        }
+        if has_groups:
+            data["group"] = t_groups
+        data.update(
             {
-                "transcript_id": t_ids,
-                "gene_id": index.t_df["g_id"].values,
-                "gene_name": index.t_df["g_name"].values,
-                "gene_type": index.t_df["g_type"].values,
-                "ref": index.t_df["ref"].values,
                 "strand": _strand_glyph(index.t_df["strand"].to_numpy()),
                 "start": index.t_df["start"].values,
                 "end": index.t_df["end"].values,
@@ -764,6 +785,14 @@ class AbundanceEstimator:
                 "posterior_mean": pmean,
             }
         )
+        if has_groups:
+            data["group_tpm"] = _by_group(_tpm, count, eff, t_groups)
+            group_tpm_cond = np.full(self.num_transcripts, np.nan, dtype=np.float64)
+            group_tpm_cond[annot] = _by_group(
+                _tpm_cond, count[annot], self._t_eff_len_cond[annot], t_groups[annot]
+            )
+            data["group_tpm_cond"] = group_tpm_cond
+        df = pd.DataFrame(data)
 
         # Drop the synthetic spans (they are the nascent table's rows)
         df = df[~is_synthetic].reset_index(drop=True)
@@ -806,12 +835,18 @@ class AbundanceEstimator:
         annot_t = ~index.t_df["is_synthetic"].values
         annotated_mask = annot_t.astype(np.float64)
         t_counts_all = self.t_counts.sum(axis=1)
-        t_tpm_cond = np.full(self.num_transcripts, np.nan, dtype=np.float64)
-        t_tpm_cond[annot_t] = _tpm_cond(t_counts_all[annot_t], self._t_eff_len_cond[annot_t])
-        valid_cond = annot_t & np.isfinite(t_tpm_cond)
-        g_has_cond = _aggregate_to_gene(t_to_g, n_genes, valid_cond.astype(np.float64)) > 0.0
-        g_tpm_cond_sum = _aggregate_to_gene(t_to_g, n_genes, np.where(valid_cond, t_tpm_cond, 0.0))
-        g_tpm_cond = np.where(g_has_cond, g_tpm_cond_sum, np.nan)
+
+        def gene_cond(annotated_tpm_cond: np.ndarray) -> np.ndarray:
+            """Each gene's sum of its annotated transcripts' conditional-length TPM, ``NaN`` where none has one."""
+            t_cond = np.full(self.num_transcripts, np.nan, dtype=np.float64)
+            t_cond[annot_t] = annotated_tpm_cond
+            valid = np.isfinite(t_cond)
+            has = _aggregate_to_gene(t_to_g, n_genes, valid.astype(np.float64)) > 0.0
+            total = _aggregate_to_gene(t_to_g, n_genes, np.where(valid, t_cond, 0.0))
+            return np.where(has, total, np.nan)
+
+        cond = t_counts_all[annot_t], self._t_eff_len_cond[annot_t]
+        g_tpm_cond = gene_cond(_tpm_cond(*cond))
         g_count = _aggregate_to_gene(t_to_g, n_genes, t_counts_all * annotated_mask)
         g_annot_unambig = _aggregate_to_gene(
             t_to_g, n_genes, self.unambig_counts.sum(axis=1) * annotated_mask
@@ -884,12 +919,23 @@ class AbundanceEstimator:
             .to_numpy()
         )[annotated_gene]
 
-        df = pd.DataFrame(
+        has_groups = bool(getattr(index, "has_multiple_groups", False))
+        g_refs = index.g_df["ref"].values[annotated_gene]
+        g_groups = (
+            np.array([index.ref_groups[str(r)] for r in g_refs], dtype=object)
+            if has_groups
+            else None
+        )
+        data = {
+            "gene_id": index.g_df["g_id"].values[annotated_gene],
+            "gene_name": index.g_df["g_name"].values[annotated_gene],
+            "gene_type": g_type,
+            "ref": g_refs,
+        }
+        if has_groups:
+            data["group"] = g_groups
+        data.update(
             {
-                "gene_id": index.g_df["g_id"].values[annotated_gene],
-                "gene_name": index.g_df["g_name"].values[annotated_gene],
-                "gene_type": g_type,
-                "ref": index.g_df["ref"].values[annotated_gene],
                 "strand": _strand_glyph(index.g_df["strand"].to_numpy()[annotated_gene]),
                 "start": index.g_df["start"].values[annotated_gene],
                 "end": index.g_df["end"].values[annotated_gene],
@@ -898,6 +944,17 @@ class AbundanceEstimator:
                 "tpm_cond": g_tpm_cond[annotated_gene],
             }
         )
+        if has_groups:
+            data["group_tpm"] = _by_group(
+                _tpm, columns["count"], columns["effective_length"], g_groups
+            )
+            t_groups = np.array(
+                [index.ref_groups[str(r)] for r in index.t_df["ref"].values[annot_t]], dtype=object
+            )
+            data["group_tpm_cond"] = gene_cond(_by_group(_tpm_cond, *cond, t_groups))[
+                annotated_gene
+            ]
+        df = pd.DataFrame(data)
         for col in df.select_dtypes(include="category").columns:
             df[col] = df[col].cat.remove_unused_categories()
         # Sort by gene_id for deterministic output

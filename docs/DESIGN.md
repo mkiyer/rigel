@@ -152,8 +152,8 @@ places. `ROADMAP.md`, *Chosen numbers that are left*, names them.
 
 ## 2. The index
 
-`rigel index` writes format 16 (`INDEX_FORMAT_VERSION`; a load refuses any other): the references with their groups,
-the splice graph (`regions.feather`, `edges.feather`; `calibration/splice_graph.py`), the transcript table with the
+`rigel index` writes format 16 (`INDEX_FORMAT_VERSION`; a load refuses any other): the references with their groups
+(§2.4), the splice graph (`regions.feather`, `edges.feather`; `calibration/splice_graph.py`), the transcript table with the
 SHA-256 of each spliced sequence, the junction table (`sj.feather`: each annotated junction's transcripts, its microhomology
 on either side and the 32 bases beside both of its ends, from which the load takes which intron bases the exon across
 shares; `index.junction_sequence`, `index.junction_agreement`, `EQUATIONS.md` §16.5), the unobservable mask and the
@@ -289,6 +289,27 @@ of any annotated gene. In a library that keeps its strands the part that they sh
 changes no estimate. Captured gDNA between genes looks the same where no strands distinguish it, so where capture is
 read in a library without strands the regions are listed and no warning is given. A missing gene that lies inside
 another gene is not found, for there an annotated RNA may lie.
+
+### 2.4 The groups of references
+
+> **Genomes that need not be equally dense are calibrated apart** (`rigel index --ref-groups`; issue #170). Each group has
+> its own background, landscape, capture response and junction cap (`pipeline._calibrate_groups`,
+> `calibration/group_slice.py`). The strands and the fragment lengths are the library's.
+
+- **A locus that joins groups has one gDNA rate**, in units of the group with the highest background. Each place's gDNA term
+  takes the log of its group's rate over that one, in the scorer and after pruning (`gdna_ref_log_weight`), and the locus's
+  gDNA length takes the same factor (`local_gdna.with_group_weights`), times the scale of the reference within its group
+  (`EQUATIONS.md` §11). A factor common to a locus cancels between the two. A group without gDNA has the factor 0: its copy
+  of a human gene then adds neither a place nor a length. *Refused*: the factor before pruning, which would drop the gDNA of
+  a genome with little of it, and in the length alone, which misprices a locus that lies in one group.
+- **Which groups have a background** (`group_slice.anchored_groups`). Only the regions between genes with a stretch no
+  shorter than the longest fragment are evidence: what lies in a shorter one may be RNA that runs past a gene. A group that
+  counts half a fragment of gDNA or more there keeps its own background, however little the others hold. So does one that
+  counts less where as much is to be expected at the rate of all groups together: it has shown that it holds no gDNA. Any
+  other with fragments on its references borrows. A group without a fragment is at 0 and never borrows. *Refused*: what is to
+  be expected at the others' rate alone. In a human library, beside three mouse chromosomes that it holds nothing of but
+  homologs (real, RNA and added DNA), the human genome then borrowed the mouse's background, a thirtieth of its own.
+- The report's library-wide capture scalars are one group's, all of them, the one in which capture is likeliest.
 
 ---
 

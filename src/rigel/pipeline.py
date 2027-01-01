@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from .calibration import CalibrationResult
     from .calibration.capture_eff_length import CaptureResponse
     from .calibration.fl import FLModels
+    from .calibration.group_slice import GroupRates
     from .calibration.local_gdna import ReferenceGdnaScales
     from .calibration.region_arrays import RegionArrays
     from .calibration.shared_length_law import LengthTables
@@ -92,6 +93,38 @@ class PipelineResult:
     # Per-region genome-wide gDNA track (ref/start/end + gDNA mass/density/frac),
     # built from the calibration result; feeds the report's genome track + bedGraph.
     calibration_track: pd.DataFrame
+    # Each reference group's own calibration, by name, where the index declares several; `calibration`, `junction_cap`
+    # and `capture_response` then hold the scalars of the one in which capture is likeliest.
+    by_group: "dict[str, GroupCalibration] | None" = None
+
+
+@dataclass(frozen=True, slots=True)
+class GroupCalibration:
+    """One reference group's calibration, as the run reports it."""
+
+    calibration: CalibrationResult
+    junction_cap: float
+    capture_response: CaptureResponse
+    #: the fragments deposited on its references
+    fragments: int
+    #: gDNA's rate between genes, and the groups it was read from
+    background_rate: float
+    background_from: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Calibrated:
+    """What calibration hands the locus EM, for a library read as one or group by group."""
+
+    calibration: CalibrationResult
+    rna_calibration: CalibrationResult
+    fl_models: FLModels
+    response: CaptureResponse
+    tables: LengthTables
+    junction_cap: float
+    geometry: TranscriptGeometry
+    groups: "GroupRates | None" = None
+    by_group: dict[str, GroupCalibration] | None = None
 
 
 def _log_sj_tags(stats: PipelineStats, scan: BamScanConfig) -> None:
@@ -580,13 +613,19 @@ def library_fl_models(payload, index: TranscriptIndex, regions: "RegionArrays") 
     """
     from .calibration.fl import build_fl_models
     from .calibration.gdna_opportunity import intergenic_probability
+    from .calibration.group_slice import active_group_ref_ids, slice_group_subset
     from .calibration.sj_opportunity import crossing_probability_from_index
 
     max_length = int(payload.max_length)
+    fl_index, fl_regions = index, regions
+    if getattr(index, "has_multiple_groups", False):
+        active_refs = active_group_ref_ids(payload, index, regions)
+        if active_refs is not None:
+            fl_index, fl_regions = slice_group_subset(index, regions, active_refs)
     return build_fl_models(
         payload,
-        sj_opportunity=crossing_probability_from_index(index, max_length),
-        gdna_opportunity=intergenic_probability(regions, max_length),
+        sj_opportunity=crossing_probability_from_index(fl_index, max_length),
+        gdna_opportunity=intergenic_probability(fl_regions, max_length),
     )
 
 
@@ -663,6 +702,9 @@ def drain_side_buffer(
         records_per_slice=CONSTANTS.resources.held_records_per_slice,
         keep_choices=lift is not None,
         n_threads=n_threads,
+        ref_group_ids=(
+            index.ref_group_ids if getattr(index, "has_multiple_groups", False) else None
+        ),
     )
     drained = result.payload
     if lift is not None:
@@ -774,7 +816,11 @@ def transcript_geometry(
     )
 
     frame = TranscriptFrame(
-        index, region_arrays, tables, n_threads, price_shares=calibration.gdna_capture_weight != 0.0
+        index,
+        region_arrays,
+        tables,
+        n_threads,
+        price_shares=calibration.gdna_capture_weight != 0.0,
     )
     junction_cap = fit_junction_cap(calibration, frame, junctions=junctions)
     em_base = observable_fl_eff_lengths(frame, rna_fl, min_value=0.0)
@@ -803,10 +849,12 @@ def score_fragments(
     gdna_weights,
     *,
     controls: RNAOnlyControls | None = None,
+    ref_log_weight=None,
 ) -> "ScoredFragments":
     """Build the scorer and route the buffer.
 
-    Price each hit at the mismatch rate measured on unique unspliced hits.
+    Price each hit at the mismatch rate measured on unique unspliced hits. ``ref_log_weight`` is the log of gDNA's rate on
+    each reference over the highest group's, where the index declares several groups.
     """
     mismatch_log_penalty, clip_log_penalty = sequence_log_penalties(stats.mismatch_rate)
     scorer = build_scorer(
@@ -819,6 +867,7 @@ def score_fragments(
         clip_log_penalty=clip_log_penalty,
         pruning_min_posterior=scoring.pruning_min_posterior,
         t_eff_len_em=estimator._t_eff_len_em,
+        gdna_ref_log_weight=ref_log_weight,
     )
     router = FragmentRouter(
         scorer,
@@ -828,6 +877,7 @@ def score_fragments(
         annotations=annotations,
         place_efficiencies=place_efficiencies,
         gdna_weights=gdna_weights,
+        intergenic_ref_log_weights=ref_log_weight,
     )
     # routing consumes the buffer; the router and the scorer go with this frame
     return router.route(
@@ -1074,6 +1124,7 @@ def quant_from_buffer(
     emit_locus_stats: bool = False,
     controls: RNAOnlyControls | None = None,
     junctions: SpliceJunctionGeometry | None = None,
+    groups: "GroupRates | None" = None,
 ) -> AbundanceEstimator:
     """Quantify buffered fragments: calibration prior → per-locus EM.
 
@@ -1083,12 +1134,16 @@ def quant_from_buffer(
     capture gives gDNA at each place over RNA (``GdnaPlaceWeights``). Builds connected-component loci, turns the per-region ``CalibrationResult``
     into each locus's gDNA count, fragment count and gDNA length (``assemble_priors``), partitions
     the global CSR, and runs the per-locus EM, whose pseudocounts read the gDNA count
-    against the fragment count (``em_pseudocounts``). Returns the populated
-    ``AbundanceEstimator``.
+    against the fragment count (``em_pseudocounts``). ``groups`` is what the reference groups differ by, where the index
+    declares several (``calibration.group_slice.GroupRates``). Returns the populated ``AbundanceEstimator``.
     """
     from . import locus_partition as _lp
     from .calibration.capture_eff_length import GdnaPlaceWeights, place_efficiencies
-    from .calibration.local_gdna import fit_reference_gdna_scales, scaled_gdna_calibration
+    from .calibration.local_gdna import (
+        fit_reference_gdna_scales,
+        scaled_gdna_calibration,
+        with_group_weights,
+    )
     from .calibration.priors import assemble_priors, intergenic_gdna_rate
     from .locus import build_multi_loci
 
@@ -1098,7 +1153,9 @@ def quant_from_buffer(
 
     # gDNA's density on each reference: a locus that joins several has one gDNA rate, so its place weights and its
     # length carry what the references differ by
-    ref_scales = fit_reference_gdna_scales(calibration, region_arrays)
+    ref_scales = fit_reference_gdna_scales(
+        calibration, region_arrays, None if groups is None else groups.ref_group_ids
+    )
     _log_reference_gdna_scales(ref_scales, index.ref_names)
 
     estimator = AbundanceEstimator(
@@ -1123,15 +1180,16 @@ def quant_from_buffer(
         log_every,
         annotations,
         # each multimapper's place weighs its candidates by its capture, a junction's at the lengths' own cap
-        place_efficiencies(
-            rna_calibration, region_arrays, index, junction_cap, junctions=junctions
-        ),
+        place_efficiencies(rna_calibration, region_arrays, index, junction_cap, junctions=junctions)
+        if groups is None
+        else groups.place_efficiencies,
         None
         if (rna_calibration is calibration and not ref_scales.active)
         else GdnaPlaceWeights(
             scaled_gdna_calibration(calibration, ref_scales), rna_calibration, region_arrays, index
         ),
         controls=controls,
+        ref_log_weight=None if groups is None else groups.log_ref_weight,
     )
 
     multi_loci = build_multi_loci(em_data, index)
@@ -1145,7 +1203,15 @@ def quant_from_buffer(
     if annotations is None:
         em_data.frag_ids = None
 
-    priors = assemble_priors(calibration, region_arrays, multi_loci, scales=ref_scales)
+    priors = assemble_priors(
+        calibration,
+        region_arrays,
+        multi_loci,
+        # the scorer multiplied the same two into gDNA's term at each place
+        scales=ref_scales
+        if groups is None
+        else with_group_weights(ref_scales, groups.ref_weight, region_arrays),
+    )
     if controls is not None:
         controls.exclude_gdna(multi_loci, em_data)
     partitions = _lp.view_and_free(em_data, multi_loci)
@@ -1161,7 +1227,11 @@ def quant_from_buffer(
         priors.fragment_count,
         priors.gdna_eff_len,
         reported_gdna_eff_len=priors.reported_gdna_eff_len,
-        intergenic_rate=intergenic_gdna_rate(calibration, region_arrays),
+        intergenic_rate=(
+            intergenic_gdna_rate(calibration, region_arrays)
+            if groups is None
+            else groups.anchor_rate
+        ),
         annotations=annotations,
         emit_locus_stats=emit_locus_stats,
     )
@@ -1222,11 +1292,6 @@ def run_pipeline(
     -------
     PipelineResult
     """
-    from .calibration.capture_eff_length import (
-        captured_as_gdna,
-        captured_as_rna,
-        fit_capture_response,
-    )
     from .calibration.region_arrays import RegionArrays
     from .calibration.splice_graph import ScanGraph, build_sj_geometry_arrays
 
@@ -1265,7 +1330,7 @@ def run_pipeline(
         # in the same order. Release the scanner's lookup arrays before the solve.
         junctions = build_sj_geometry_arrays(index, slots=graph.junctions)
         del graph
-        calibration, fl_models = _calibrate(
+        calibrated = (_calibrate_groups if index.has_multiple_groups else _calibrate_library)(
             calibration_payload,
             index,
             region_arrays,
@@ -1274,46 +1339,18 @@ def run_pipeline(
             junctions=junctions,
         )
         del calibration_payload
-        # The capture readings are gDNA's own. RNA's spliced fragments show whether they are capture, and how far RNA
-        # follows them
-        response = fit_capture_response(
-            calibration,
-            index,
-            region_arrays,
-            fl_models.rna_pmf,
-            config.calibration.n_threads,
-            junctions=junctions,
-        )
-        _log_capture_response(calibration, response)
-        calibration = captured_as_gdna(calibration, response)
-        rna_calibration = captured_as_rna(calibration, response)
-        # The EM's two length tables: one shared law unless the data show a difference capture cannot make
-        tables = length_tables(fl_models)
-        _log_length_tables(tables)
-        # The cap on a junction's capture price (the saturated level, raised as far as RNA's spliced fragments
-        # support) and the transcripts' lengths priced under it
-        junction_cap, geometry = transcript_geometry(
-            index,
-            length_models(tables)[0],
-            rna_calibration,
-            region_arrays,
-            tables,
-            n_threads=config.calibration.n_threads,
-            junctions=junctions,
-        )
-        _log_junction_cap(rna_calibration.gdna_capture_saturation, junction_cap)
         annotations = None if config.annotated_bam_path is None else _annotation_table(buffer)
         estimator = quant_from_buffer(
             buffer,
             index,
             strand_models,
-            tables,
+            calibrated.tables,
             region_arrays,
             stats,
-            calibration,
-            rna_calibration,
-            junction_cap,
-            geometry,
+            calibrated.calibration,
+            calibrated.rna_calibration,
+            calibrated.junction_cap,
+            calibrated.geometry,
             em_config=config.em,
             scoring=config.scoring,
             log_every=scan.log_every,
@@ -1321,24 +1358,26 @@ def run_pipeline(
             emit_locus_stats=config.emit_locus_stats,
             controls=controls,
             junctions=junctions,
+            groups=calibrated.groups,
         )
 
     # The genome-wide gDNA track for the QC report and the bedGraph: the per-region calibration solution
     from .calibration.track import build_gdna_track
 
-    calibration_track = build_gdna_track(calibration, region_arrays, index.ref_names)
+    calibration_track = build_gdna_track(calibrated.calibration, region_arrays, index.ref_names)
     del region_arrays
     result = PipelineResult(
         stats=stats,
         strand_models=strand_models,
         estimator=estimator,
         pipeline_config=config,
-        calibration=calibration,
-        fl_models=fl_models,
-        length_tables=tables,
-        junction_cap=junction_cap,
-        capture_response=response,
+        calibration=calibrated.calibration,
+        fl_models=calibrated.fl_models,
+        length_tables=calibrated.tables,
+        junction_cap=calibrated.junction_cap,
+        capture_response=calibrated.response,
         calibration_track=calibration_track,
+        by_group=calibrated.by_group,
     )
     if before_annotated_bam is not None:
         before_annotated_bam(result)
@@ -1430,6 +1469,226 @@ def _calibrate(
     return calibration, fl_models
 
 
+def _calibrate_library(
+    payload,
+    index: TranscriptIndex,
+    region_arrays: "RegionArrays",
+    strand_models: StrandModels,
+    calibration_config,
+    *,
+    junctions: SpliceJunctionGeometry,
+) -> _Calibrated:
+    """The whole library read as one: calibration, how its RNA was captured, and the transcripts' lengths."""
+    from .calibration.capture_eff_length import (
+        captured_as_gdna,
+        captured_as_rna,
+        fit_capture_response,
+    )
+
+    calibration, fl_models = _calibrate(
+        payload, index, region_arrays, strand_models, calibration_config, junctions=junctions
+    )
+    # The capture readings are gDNA's own. RNA's spliced fragments show whether they are capture, and how far RNA
+    # follows them
+    response = fit_capture_response(
+        calibration,
+        index,
+        region_arrays,
+        fl_models.rna_pmf,
+        calibration_config.n_threads,
+        junctions=junctions,
+    )
+    _log_capture_response(calibration, response)
+    calibration = captured_as_gdna(calibration, response)
+    rna_calibration = captured_as_rna(calibration, response)
+    # The EM's two length tables: one shared law unless the data show a difference capture cannot make
+    tables = length_tables(fl_models)
+    _log_length_tables(tables)
+    # The cap on a junction's capture price (the saturated level, raised as far as RNA's spliced fragments support) and
+    # the transcripts' lengths priced under it
+    junction_cap, geometry = transcript_geometry(
+        index,
+        length_models(tables)[0],
+        rna_calibration,
+        region_arrays,
+        tables,
+        n_threads=calibration_config.n_threads,
+        junctions=junctions,
+    )
+    _log_junction_cap(rna_calibration.gdna_capture_saturation, junction_cap)
+    return _Calibrated(
+        calibration, rna_calibration, fl_models, response, tables, junction_cap, geometry
+    )
+
+
+def _calibrate_groups(
+    payload,
+    index: TranscriptIndex,
+    region_arrays: "RegionArrays",
+    strand_models: StrandModels,
+    calibration_config,
+    *,
+    junctions: SpliceJunctionGeometry,
+) -> _Calibrated:
+    """Each reference group of the index calibrated on its own references, and the results merged onto the index's axes.
+
+    The fragment lengths and the strands are the library's and common to all. A group that holds fragments but cannot read
+    a gDNA background of its own is calibrated with those that can (``calibration.group_slice.anchored_groups``), with a
+    warning. One without a fragment has no gDNA, whatever the others hold.
+    """
+    from .calibration import calibrate
+    from .calibration.capture_eff_length import (
+        CaptureResponse,
+        captured_as_gdna,
+        captured_as_rna,
+        fit_capture_response,
+        place_efficiencies,
+    )
+    from .calibration.group_slice import (
+        GroupRates,
+        anchored_groups,
+        intergenic_evidence,
+        merge_calibration_results,
+        merge_place_efficiencies,
+        slice_references,
+    )
+    from .calibration.priors import intergenic_gdna_rate
+    from .calibration.splice_graph import build_boundary_flags_array
+
+    warn_if_calibration_strand_unidentifiable(strand_models)
+    boundary_flags = build_boundary_flags_array(index)
+    fl_models = library_fl_models(payload, index, region_arrays)
+    tables = length_tables(fl_models)
+    _log_length_tables(tables)
+    group_of_ref = np.asarray(index.ref_group_ids)
+
+    def solved(members: list[int]):
+        ref_ids = np.flatnonzero(np.isin(group_of_ref, members))
+        s = slice_references(payload, index, region_arrays, junctions, boundary_flags, ref_ids)
+        return s, calibrate(
+            payload=s.payload,
+            region_arrays=s.region_arrays,
+            strand_model=strand_models,
+            gdna_fl_pmf=fl_models.gdna_pmf,
+            rna_fl_pmf=fl_models.rna_pmf,
+            config=calibration_config,
+            sj=s.sj,
+            boundary_flags=s.boundary_flags,
+        )
+
+    names = index.group_names
+    own = [solved([g]) for g in range(len(names))]
+    members = [[g] for g in range(len(names))]
+    present = [g for g, (s, _) in enumerate(own) if s.n_deposited > 0]
+    if len(present) > 1:
+        anchored = anchored_groups(
+            [
+                intergenic_evidence(own[g][1], own[g][0].region_arrays, fl_models.gdna_pmf.size - 1)
+                for g in present
+            ]
+        )
+        lenders = [g for g, has in zip(present, anchored, strict=True) if has]
+        for g in (g for g, has in zip(present, anchored, strict=True) if not has):
+            members[g] = sorted([g, *lenders])
+            own[g] = solved(members[g])
+            logger.warning(
+                "The reference group %s has too little sequence between genes to read its gDNA background from. It is "
+                "calibrated with the group(s) %s, as if it were one of them",
+                names[g],
+                CONSTANTS.qc.examples([names[x] for x in lenders]),
+            )
+
+    rna_fl = length_models(tables)[0]
+    results, rna_results, responses, caps, places = [], [], [], [], []
+    length = {name: np.zeros(index.num_transcripts) for name in TranscriptGeometry.__annotations__}
+    rates = np.zeros(len(names))
+    # a borrower's calibration holds its lenders' objects too, which their own then replace
+    order = sorted(range(len(names)), key=lambda g: len(members[g]), reverse=True)
+    for g in order:
+        s, calibration = own[g]
+        held = int(
+            own[g][0]
+            .payload.region_start_count[group_of_ref[s.ref_ids][s.region_arrays.ref_id] == g]
+            .sum()
+        )
+        response = CaptureResponse(chance=0.0)
+        if s.index_view.num_transcripts > 0:
+            response = fit_capture_response(
+                calibration,
+                s.index_view,
+                s.region_arrays,
+                fl_models.rna_pmf,
+                calibration_config.n_threads,
+                junctions=s.sj,
+            )
+        logger.info(
+            "calibration of the reference group %s: %d fragments, %d regions, gDNA density %.4g",
+            names[g],
+            held,
+            calibration.n_regions,
+            calibration.gdna_density_global,
+        )
+        whose = f"reference group {names[g]}: "
+        _log_capture_response(calibration, response, whose)
+        calibration = captured_as_gdna(calibration, response)
+        rna_calibration = captured_as_rna(calibration, response)
+        cap = float(rna_calibration.gdna_capture_saturation)
+        if s.index_view.num_transcripts > 0:
+            cap, geometry = transcript_geometry(
+                s.index_view,
+                rna_fl,
+                rna_calibration,
+                s.region_arrays,
+                tables,
+                n_threads=calibration_config.n_threads,
+                junctions=s.sj,
+            )
+            for name, values in length.items():
+                values[s.t_indices] = getattr(geometry, name)
+            _log_junction_cap(rna_calibration.gdna_capture_saturation, cap, whose)
+        rates[g] = intergenic_gdna_rate(calibration, s.region_arrays) if held else 0.0
+        results.append(calibration)
+        rna_results.append(rna_calibration)
+        responses.append(response)
+        caps.append(cap)
+        places.append(
+            place_efficiencies(rna_calibration, s.region_arrays, s.index_view, cap, junctions=s.sj)
+        )
+        members[g] = tuple(names[x] for x in members[g] if x != g or len(members[g]) == 1)
+        own[g] = s, held
+
+    slices = [own[g][0] for g in order]
+    # the library's capture scalars are one group's, all of them: the one in which capture is likeliest, and of equals
+    # the one with the most fragments
+    lead = max(range(len(order)), key=lambda i: (results[i].gdna_capture_weight, own[order[i]][1]))
+    merged, rna_merged = (
+        merge_calibration_results(slices, parts, region_arrays, junctions, lead)
+        for parts in (results, rna_results)
+    )
+    if all(r is c for r, c in zip(rna_results, results, strict=True)):
+        rna_merged = merged
+    return _Calibrated(
+        merged,
+        rna_merged,
+        fl_models,
+        replace(responses[lead], unstranded=any(r.unstranded for r in responses)),
+        tables,
+        caps[lead],
+        TranscriptGeometry(**length),
+        GroupRates.of(
+            group_of_ref,
+            merge_place_efficiencies(slices, places, region_arrays, junctions),
+            rates,
+        ),
+        {
+            names[g]: GroupCalibration(
+                results[i], caps[i], responses[i], own[g][1], float(rates[g]), members[g]
+            )
+            for i, g in sorted(enumerate(order), key=lambda x: x[1])
+        },
+    )
+
+
 def _log_length_tables(tables: "LengthTables") -> None:
     decision = tables.decision
     bins = np.arange(tables.rna.size, dtype=np.float64)
@@ -1463,14 +1722,18 @@ def _log_reference_gdna_scales(scales: "ReferenceGdnaScales", ref_names: list[st
     )
 
 
-def _log_capture_response(calibration: "CalibrationResult", response: "CaptureResponse") -> None:
-    """Log how far gDNA's correction for capture is applied, what shows the capture, and how RNA was captured."""
+def _log_capture_response(
+    calibration: "CalibrationResult", response: "CaptureResponse", whose: str = ""
+) -> None:
+    """Log how far gDNA's correction for capture is applied, what shows the capture, and how RNA was captured. ``whose``
+    opens each line with the reference group it is about, when the references are grouped."""
     if calibration.gdna_capture_weight == 0.0:
         return
     logger.info(
-        "capture: gDNA's enrichment is applied at the power %.4g, by the library's exons (raised at a chance of "
+        "%scapture: gDNA's enrichment is applied at the power %.4g, by the library's exons (raised at a chance of "
         "%.4g) and the RNA at %d pairs of neighbouring junctions with exactly the same transcripts (%.1f nats, evidence "
         "for capture counting %.3g; unevenness %.3f, drift %.3f a kilobase). gDNA's saturated enrichment is %.4g×",
+        whose,
         response.chance,
         calibration.exons_raised,
         response.pairs,
@@ -1481,8 +1744,9 @@ def _log_capture_response(calibration: "CalibrationResult", response: "CaptureRe
         calibration.gdna_capture_saturation**response.chance,
     )
     logger.info(
-        "capture: if there was any, RNA was captured as gDNA was at %.4g of the genes, following %.3f ± %.3f of the "
+        "%scapture: if there was any, RNA was captured as gDNA was at %.4g of the genes, following %.3f ± %.3f of the "
         "differences among captured places, and otherwise has %.3f of every log efficiency",
+        whose,
         response.alike,
         response.followed,
         response.error,
@@ -1490,25 +1754,28 @@ def _log_capture_response(calibration: "CalibrationResult", response: "CaptureRe
     )
     if response.unstranded:
         logger.warning(
-            "This library looks captured, and only %.1f %% of its fragments keep their strand. If it was captured, the split "
+            "%sThis library looks captured, and only %.1f %% of its fragments keep their strand. If it was captured, the split "
             "between gDNA and RNA may be far off in either direction: Rigel does not support captured libraries without "
             "strands. If it was not, a capture correction is applied that it does not need",
+            whose,
             100.0 * max(calibration.rna_sense_frac, 1.0 - calibration.rna_sense_frac),
         )
 
 
-def _log_junction_cap(saturation: float, junction_cap: float) -> None:
-    """Log where the junction cap sits, and whether RNA's spliced fragments raised it."""
+def _log_junction_cap(saturation: float, junction_cap: float, whose: str = "") -> None:
+    """Log where the junction cap sits, and whether RNA's spliced fragments raised it. ``whose`` is as above."""
     if junction_cap == saturation:
         logger.info(
-            "junction cap: the saturated level, %.4g× the uncaptured baseline "
+            "%sjunction cap: the saturated level, %.4g× the uncaptured baseline "
             "(the spliced counts raise nothing)",
+            whose,
             saturation,
         )
     else:
         logger.info(
-            "junction cap: %.4g× the uncaptured baseline, raised by RNA's spliced fragments from the saturated level, "
+            "%sjunction cap: %.4g× the uncaptured baseline, raised by RNA's spliced fragments from the saturated level, "
             "%.4g×",
+            whose,
             junction_cap,
             saturation,
         )

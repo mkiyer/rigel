@@ -233,9 +233,12 @@ def _summary(result, index, command: dict, tables: dict, fl_summary: dict) -> di
         "read_pairs": _read_pair_summary(stats),
         "fragment_stats": _fragment_summary(stats),
         "strand_model": _strand_model_summary(result.strand_models),
-        "calibration": _calibration_summary(
-            result.calibration, result.junction_cap, result.capture_response
-        ),
+        "calibration": {
+            **_calibration_summary(
+                result.calibration, result.junction_cap, result.capture_response
+            ),
+            **_by_group_summary(result.by_group),
+        },
         "unstranded_capture_warning": bool(result.capture_response.unstranded),
         "iteration_limit_loci": result.estimator.iteration_limit_loci,
         "unannotated": unannotated_summary(result.calibration_track, tables["gene_quant"]["count"]),
@@ -563,6 +566,27 @@ def _calibration_summary(cal, junction_cap: float, response) -> dict:
         "n_regions": int(cal.n_regions),
         "n_boundaries": int(cal.n_boundaries),
         "n_sj": int(cal.n_sj),
+    }
+
+
+def _by_group_summary(by_group) -> dict:
+    """``by_group``: each reference group's own calibration, in the fields of the library's, with the ``fragments`` on its
+    references, gDNA's ``background_rate`` between genes and the groups it was read from (``background_from``). No key
+    where the index declares one group."""
+    if by_group is None:
+        return {}
+    return {
+        "by_group": {
+            name: {
+                "fragments": group.fragments,
+                "background_rate": group.background_rate,
+                "background_from": list(group.background_from),
+                **_calibration_summary(
+                    group.calibration, group.junction_cap, group.capture_response
+                ),
+            }
+            for name, group in by_group.items()
+        }
     }
 
 

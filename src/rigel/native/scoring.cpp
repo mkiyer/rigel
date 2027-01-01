@@ -159,6 +159,8 @@ class NativeFragmentScorer {
     std::vector<uint8_t> t_can_emit_;      // empty = all can emit; 0 = zero EM yield, cannot emit RNA
     rigel::UnobservableMask unobs_;        // per-reference unobservable mask runs (CSR); empty = unmasked
 
+    std::vector<double> gdna_ref_log_weight_;  // gDNA's log rate on each reference over the highest; empty: all alike
+
     double max_ll_delta_;             // the pruning bound, -log(pruning_min_posterior)
 
     // Exons in CSR layout, for mapping a genomic position onto a transcript
@@ -249,7 +251,8 @@ public:
         i32_1d  t_ref_arr,
         double  pruning_max_ll_delta,
         nb::object t_can_emit_obj = nb::none(),
-        nb::object unobservable_csr_obj = nb::none())
+        nb::object unobservable_csr_obj = nb::none(),
+        nb::object gdna_ref_log_weight_obj = nb::none())
       : log_p_sense_(log_p_sense),
         log_p_antisense_(log_p_antisense),
         r1_antisense_(r1_antisense),
@@ -296,6 +299,15 @@ public:
             if (sta.shape(0) != end.shape(0))
                 throw std::invalid_argument("NativeFragmentScorer: unobservable starts and ends must match length");
             unobs_.set(off.data(), off.shape(0), sta.data(), end.data(), sta.shape(0), "NativeFragmentScorer");
+        }
+        if (!gdna_ref_log_weight_obj.is_none()) {
+            gdna_ref_log_weight_ = copy_of(nb::cast<f64_1d>(gdna_ref_log_weight_obj));
+            for (double w : gdna_ref_log_weight_)
+                if (!(w <= 0.0))
+                    throw std::invalid_argument("NativeFragmentScorer: gdna_ref_log_weight must be at most 0");
+            for (int32_t r : t_ref_)
+                if (r < 0 || static_cast<size_t>(r) >= gdna_ref_log_weight_.size())
+                    throw std::invalid_argument("NativeFragmentScorer: gdna_ref_log_weight lacks a transcript's reference");
         }
         if (exon_offsets_.size() != n_t + 1)
             throw std::invalid_argument("NativeFragmentScorer: exon_offsets must have length n_transcripts + 1");
@@ -586,6 +598,14 @@ private:
         return gdna_fl_.log_lik(cp.g_fp[row]) + LOG_HALF + (cp.lg ? static_cast<double>(cp.lg[row]) : 0.0);
     }
 
+    // What a kept gDNA term takes for its reference: the log of gDNA's rate in the reference's group over the highest
+    // group's, -inf in a group without gDNA. A locus that joins groups has one gDNA rate, so each place brings what its
+    // group differs by, as it does in the locus's gDNA length (`assemble_priors`). Whether gDNA competes at a place is
+    // decided before, by the likelihoods alone: a group's low rate is no likelihood that a place could be pruned by.
+    inline double gdna_ref_log_weight(int32_t ref) const {
+        return gdna_ref_log_weight_.empty() ? 0.0 : gdna_ref_log_weight_[static_cast<size_t>(ref)];
+    }
+
     // Scores one multimapper alignment from the current chunk: appends its candidates to st.mm.terms and updates the
     // group's gDNA terms.
     void score_mm_alignment(
@@ -705,10 +725,12 @@ private:
         mm.gdna_kept.clear();
         mm.gdna_survived.assign(mm.gdna_terms.size(), 0);
         for (size_t i = 0; i < mm.gdna_terms.size(); ++i) {
-            if (gdna_competes(mm.gdna_terms[i].log_lik, mm.places[mm.place_of[n_rna + i]].rna())) {
-                mm.gdna_kept.push_back(mm.gdna_terms[i]);
-                mm.gdna_survived[i] = 1;
-            }
+            PlaceTerm term = mm.gdna_terms[i];
+            if (!gdna_competes(term.log_lik, mm.places[mm.place_of[n_rna + i]].rna())) continue;
+            term.log_lik += gdna_ref_log_weight(term.key);
+            if (term.log_lik == NEG_INF) continue;
+            mm.gdna_kept.push_back(term);
+            mm.gdna_survived[i] = 1;
         }
     }
 
@@ -871,6 +893,10 @@ private:
                 has_gdna = gdna_competes(gdna_ll, best_ll);
             else
                 has_gdna = !any_hard_gated && std::isfinite(gdna_ll);
+            if (has_gdna && end > start) {
+                gdna_ll += gdna_ref_log_weight(t_ref_[cp.t_ind[start]]);
+                has_gdna = gdna_ll > NEG_INF;
+            }
         }
         if (best_ll == NEG_INF && !has_gdna) {
             gate(st, cp.f_id[i], fclass);
@@ -1358,7 +1384,7 @@ NB_MODULE(_scoring_impl, m) {
                  nb::object, nb::object,
                  i8_1d, i32_1d,
                  i32_1d, i32_1d, i32_1d, i32_1d,
-                 u8_1d, i32_1d, double, nb::object, nb::object>(),
+                 u8_1d, i32_1d, double, nb::object, nb::object, nb::object>(),
              nb::arg("log_p_sense"),
              nb::arg("log_p_antisense"),
              nb::arg("r1_antisense"),
@@ -1377,7 +1403,8 @@ NB_MODULE(_scoring_impl, m) {
              nb::arg("t_ref_arr"),
              nb::arg("pruning_max_ll_delta"),
              nb::arg("t_can_emit").none() = nb::none(),
-             nb::arg("unobservable_csr").none() = nb::none());
+             nb::arg("unobservable_csr").none() = nb::none(),
+             nb::arg("gdna_ref_log_weight").none() = nb::none());
 
     bind_column<rigel::PackedCoverage>(m, "PackedCoverage");
     bind_column<rigel::PackedLikelihoods>(m, "PackedLikelihoods");

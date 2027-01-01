@@ -91,6 +91,7 @@ class FragmentRouter:
         annotations=None,
         place_efficiencies=None,
         gdna_weights=None,
+        intergenic_ref_log_weights=None,
     ):
         self.scorer = scorer
         self.estimator = estimator
@@ -99,6 +100,11 @@ class FragmentRouter:
         self.annotations = annotations
         self.place_efficiencies = place_efficiencies
         self.gdna_weights = gdna_weights
+        self.intergenic_ref_log_weights = (
+            None
+            if intergenic_ref_log_weights is None
+            else np.asarray(intergenic_ref_log_weights, dtype=np.float32)
+        )
 
     def route(
         self,
@@ -183,6 +189,14 @@ class FragmentRouter:
                 sj_low_boundary=sj_low_boundary,
                 sj_high_boundary=sj_high_boundary,
             )
+        if self.intergenic_ref_log_weights is not None:
+            # a fragment on no transcript is gDNA's alone, at the weight of the reference it lies on
+            bare = np.flatnonzero(np.diff(chunk.t_offsets) == 0)
+            weight = np.zeros(chunk.t_offsets.size - 1, dtype=np.float32)
+            if arrays.get("log_weight") is not None:
+                weight[:] = arrays["log_weight"]
+            weight[bare] = self.intergenic_ref_log_weights[chunk.ref_id[bare]]
+            arrays["log_weight"] = weight
         return arrays
 
     def _count(self, routed: _Routed) -> None:

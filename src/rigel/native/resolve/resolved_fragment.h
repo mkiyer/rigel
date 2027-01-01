@@ -34,6 +34,7 @@ struct ResolvedFragment {
     int32_t sj_strand = STRAND_NONE;     // observed junction strand from the tags or unanimous annotation
     int32_t ambig_strand = 0;            // 1 when the candidates lie on both strands
     int32_t read_length = 0;             // the blocks' aligned bases
+    int32_t ref_id = -1;                 // canonical reference id of the hit
     int32_t genomic_footprint = -1;      // the molecule's extent, the mate gap included: its bases
     int32_t genomic_start = -1;          // and its leftmost base
 
@@ -91,6 +92,7 @@ public:
         num_hits_.reserve(n_fragments);
         frag_id_.reserve(n_fragments);
         read_length_.reserve(n_fragments);
+        ref_id_.reserve(n_fragments);
         genomic_footprint_.reserve(n_fragments);
         genomic_start_.reserve(n_fragments);
         nm_.reserve(n_fragments);
@@ -141,6 +143,7 @@ public:
 
         frag_id_.push_back(frag_id);
         read_length_.push_back(rl_u16);
+        ref_id_.push_back(r.ref_id);
         genomic_footprint_.push_back(r.genomic_footprint);
         genomic_start_.push_back(r.genomic_start);
         nm_.push_back(nm_u16);
@@ -165,6 +168,7 @@ public:
         result["ambig_strand"]      = vec_to_ndarray(std::move(ambig_strand_));
         result["frag_id"]           = vec_to_ndarray(std::move(frag_id_));
         result["read_length"]       = vec_to_ndarray(std::move(read_length_));
+        result["ref_id"]            = vec_to_ndarray(std::move(ref_id_));
         result["genomic_footprint"] = vec_to_ndarray(std::move(genomic_footprint_));
         result["genomic_start"]     = vec_to_ndarray(std::move(genomic_start_));
         result["nm"]                = vec_to_ndarray(std::move(nm_));
@@ -199,6 +203,7 @@ private:
     std::vector<uint16_t> junction_mismatches_;
     std::vector<int64_t>  frag_id_;
     std::vector<uint16_t> read_length_;
+    std::vector<int32_t>  ref_id_;
     std::vector<int32_t>  genomic_footprint_;
     std::vector<int32_t>  genomic_start_;
     std::vector<uint16_t> nm_;

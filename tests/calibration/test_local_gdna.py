@@ -543,7 +543,7 @@ def test_a_scale_that_is_common_to_a_locus_cancels(tmp_path, monkeypatch):
     scaled = run_pipeline(str(bam), index, cfg).estimator
     assert scaled.reference_gdna_scales.s_ref[index.ref_name_to_id["chrM"]] > 20.0
 
-    def no_scale(calibration, region_arrays):
+    def no_scale(calibration, region_arrays, ref_group_ids):
         fitted = scaled.reference_gdna_scales
         ones = (np.ones_like(x) for x in (fitted.s_ref, fitted.s_region, fitted.s_boundary))
         return L.ReferenceGdnaScales(*ones, alpha=math.inf, n_live=fitted.n_live, active=False)
