@@ -7,7 +7,7 @@ package:
 
 source:
   url: https://pypi.org/packages/source/r/rigel-rnaseq/rigel_rnaseq-{{ version }}.tar.gz
-  sha256: UPDATE_WITH_ACTUAL_HASH
+  sha256: 0c0ff1d62817e3b40d496e7f6e10d0f179d7ac36cb39d3e9d377e9794a2c7035
 
 build:
   number: 0
