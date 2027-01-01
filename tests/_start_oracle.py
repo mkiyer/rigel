@@ -630,6 +630,7 @@ def _scan_and_route_batch(
     geom = SimpleNamespace(
         effective_lengths=output_eff_lens,
         effective_lengths_em=em_eff_lens,
+        conditional_effective_lengths=output_eff_lens,
     )
     est = AbundanceEstimator(
         index.num_transcripts,

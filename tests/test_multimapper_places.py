@@ -1269,7 +1269,9 @@ def test_scaling_a_places_weight_and_its_transcripts_length_together_changes_not
         em = AbundanceEstimator(
             1,
             geometry=TranscriptGeometry(
-                effective_lengths=np.array([1000.0]), effective_lengths_em=np.array([1000.0 * a])
+                effective_lengths=np.array([1000.0]),
+                effective_lengths_em=np.array([1000.0 * a]),
+                conditional_effective_lengths=np.array([1000.0]),
             ),
             em_config=EMConfig(mode="map", assignment_mode="fractional", seed=1, n_threads=1),
         )
@@ -1384,7 +1386,11 @@ def _native(p, *, mode, gdna_prior, rna_prior):
     n_u, n_t = p.rna.shape
     em = AbundanceEstimator(
         n_t,
-        geometry=TranscriptGeometry(effective_lengths=p.lengths, effective_lengths_em=p.lengths),
+        geometry=TranscriptGeometry(
+            effective_lengths=p.lengths,
+            effective_lengths_em=p.lengths,
+            conditional_effective_lengths=p.lengths,
+        ),
         em_config=EMConfig(mode=mode, assignment_mode="fractional", seed=1, n_threads=1),
     )
     em.unambig_counts[:, int(SpliceStrandCol.SPLICED_ANNOT_SENSE)] = p.deterministic

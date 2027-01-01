@@ -8,6 +8,7 @@ summary is read only through :class:`~rigel.report.substrate.SummaryReader`."""
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 from ..config import CONSTANTS
@@ -310,7 +311,9 @@ def _fragment_length(summary: SummaryReader) -> dict:
 
 
 def _short_rna_tpm(quant_df: pd.DataFrame | None) -> dict | None:
-    """Share of annotated TPM and fragments held by short transcripts (``effective_length <= cutoff``)."""
+    """Share of annotated TPM and fragments held by short transcripts, those whose ``effective_length``, which ``tpm``
+    divides by, is at most the cutoff. ``tpm_cond_share``, where the run has the column, is the share of ``tpm_cond``
+    that these same transcripts hold: they are chosen by ``tpm``'s length and not by ``tpm_cond``'s own, which is longer."""
     if quant_df is None or quant_df.empty:
         return None
     if not {"effective_length", "tpm", "count"} <= set(quant_df.columns):
@@ -324,13 +327,20 @@ def _short_rna_tpm(quant_df: pd.DataFrame | None) -> dict | None:
     total_count = float(cnt.sum())
     short_tpm = float(tpm[short_mask].sum())
     short_count = float(cnt[short_mask].sum())
-    return {
+    out = {
         "cutoff_bp": cutoff,
         "n_transcripts": int(short_mask.sum()),
         "tpm_share": _pct(short_tpm, total_tpm),
         "count_share": _pct(short_count, total_count),
         "count": short_count,
     }
+    if "tpm_cond" in quant_df.columns:
+        tpm_cond = quant_df["tpm_cond"].to_numpy(dtype="float64")
+        finite = np.isfinite(tpm_cond)
+        total_cond = float(tpm_cond[finite].sum())
+        short_cond = float(tpm_cond[short_mask & finite].sum())
+        out["tpm_cond_share"] = _pct(short_cond, total_cond)
+    return out
 
 
 def _quant(summary: SummaryReader, quant_df: pd.DataFrame | None = None) -> dict:
@@ -391,6 +401,14 @@ def _quant(summary: SummaryReader, quant_df: pd.DataFrame | None = None) -> dict
                 "fmt": "pct",
             }
         )
+        if "tpm_cond_share" in short_rna:
+            kpis.append(
+                {
+                    "l": "tpm_cond on the same transcripts",
+                    "v": short_rna["tpm_cond_share"],
+                    "fmt": "pct",
+                }
+            )
     return {
         "pools": pools,
         "table": table,
@@ -412,23 +430,32 @@ def _genes(sub: ReportSubstrate) -> dict:
     missing = [c for c in GENE_COLUMNS if c not in gq.columns]
     if missing:
         raise SubstrateError(f"gene_quant.feather lacks {missing}")
+    has_tpm_cond = "tpm_cond" in gq.columns
+    selected = [*GENE_COLUMNS, "tpm_cond"] if has_tpm_cond else list(GENE_COLUMNS)
     # Embed only expressed genes, capped to bound the HTML size; the rest stay in gene_quant.feather.
-    df = gq.loc[gq["count"] > 0, list(GENE_COLUMNS)].sort_values("tpm", ascending=False)
+    df = gq.loc[gq["count"] > 0, selected].sort_values("tpm", ascending=False)
     total = len(df)
     truncated = total > qc.gene_table_rows
     df = df.head(qc.gene_table_rows)
 
     # Rows are built column-wise, not with iterrows.
-    # each cell as the front end shows it: text, or a number to its decimals
+    # each cell as the front end shows it: text, or a number to its decimals (NaN -> None for strict JSON)
     cast = {
         "tpm": lambda v: round(float(v), qc.tpm_decimals),
+        "tpm_cond": lambda v: None if pd.isna(v) else round(float(v), qc.tpm_decimals),
         "count": lambda v: round(float(v), qc.count_decimals),
         "effective_length": lambda v: round(float(v), qc.length_decimals),
         "n_transcripts": int,
     }
-    cols = [[cast.get(name, _text_cell)(v) for v in df[name].to_numpy()] for name in GENE_COLUMNS]
+    cols = [[cast.get(name, _text_cell)(v) for v in df[name].to_numpy()] for name in selected]
     rows = [list(r) for r in zip(*cols)]
-    return {"rows": rows, "total": total, "shown": len(rows), "truncated": truncated}
+    return {
+        "rows": rows,
+        "total": total,
+        "shown": len(rows),
+        "truncated": truncated,
+        "has_tpm_cond": has_tpm_cond,
+    }
 
 
 def _calibration(summary: SummaryReader, track) -> dict:

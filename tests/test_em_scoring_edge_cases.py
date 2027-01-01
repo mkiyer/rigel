@@ -111,6 +111,7 @@ def test_zero_effective_length_all_candidates_emit_winner_none(assignment_mode):
     geom = TranscriptGeometry(
         effective_lengths=np.ones(2, dtype=np.float64),
         effective_lengths_em=np.zeros(2, dtype=np.float64),
+        conditional_effective_lengths=np.full(2, np.nan),
     )
     part = em_partition(
         offsets=np.array([0, 2], dtype=np.int64),

@@ -349,6 +349,7 @@ def test_zero_effective_length_sole_candidate_is_not_seeded(mode, assignment_mod
         geom = TranscriptGeometry(
             effective_lengths=np.ones(n_transcripts, dtype=np.float64),
             effective_lengths_em=eff_em,
+            conditional_effective_lengths=np.ones(n_transcripts),
         )
         locus = _intergenic_locus(
             n_units,

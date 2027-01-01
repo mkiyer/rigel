@@ -1847,6 +1847,13 @@ spans), `loci.feather`, `fragment_lengths.feather`, `calibration_track.feather`,
   synthetic spans. A transcript names its span (`nascent_id`); `tpm` is over annotated transcripts, `tpm_total_rna`
   over transcripts and spans. TPM's length is the observable fl-marginal `effective_length`, floored at 1 bp; the EM's
   yield is `em_effective_length`.
+- **`tpm_cond` stands beside `tpm` and does not replace it** (issue #182). `tpm` prices a short RNA as if it had been broken
+  up as the rest was, `tpm_cond` as if what does not fit had never been there: `L_raw / F(r_max)`, the expected number of
+  starts given that there is one, `F` the RNA length law's share of fragments no longer than the longest observable
+  stretch. Real short RNA is of both kinds, so both ship and the manual says which is off where. It has no floor and is
+  `NaN` where nothing fits, exactly where the EM's length is 0. `TranscriptGeometry` requires its length
+  (`capture_eff_length.observable_conditional_eff_lengths`). *Refused*: a length law cut off below the shortest spliced
+  fragment. The EM prices fragments by that law, and one read would set the cut.
 - `summary.json`'s pools `count_annotated`, `count_nascent` and `count_gdna` sum to one in fraction, `count_gdna` being
   the EM's genic gDNA (`count_gdna_em`) plus intergenic gDNA; it records the read-pair outcomes, the observable genome,
   `fragment_stats.mismatch_rate`, κ pooled and genuine, the length decision, and the bulk and saturation, and names the

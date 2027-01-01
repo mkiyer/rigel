@@ -62,6 +62,7 @@ __all__ = [
     "captured_as_rna",
     "fit_capture_response",
     "fit_junction_cap",
+    "observable_conditional_eff_lengths",
     "observable_fl_eff_lengths",
     "place_efficiencies",
     "place_log_weights",
@@ -1757,3 +1758,53 @@ def _carried(
     or below ``1`` carries nothing and enters as read, and so does an object ``T_G`` has no share of."""
     carry = (c > 1.0) & (share_table > 0.0)
     return np.where(carry, 1.0 + (c - 1.0) * _carry_factor(share_uncaptured, share_table), c)
+
+
+def observable_conditional_eff_lengths(frame: TranscriptFrame, rna_pmf: np.ndarray) -> np.ndarray:
+    """Every template's conditional expected observable start count ``E_f[S(w) | S(w) > 0]`` under the unfloored
+    smoothed RNA pmf ``rna_pmf``, over its unmasked runs ``frame.runs``:
+
+        L_cond = L_raw / F_rna(r_max)
+
+    where ``L_raw = Σ_runs Σ_{1 ≤ w ≤ run} f(w) (run − w + 1)`` is the unfloored observable fl-marginal length,
+    ``r_max = max_runs run`` is the longest unmasked stretch of the template (the exact support limit of
+    ``S(w) > 0``), and ``F_rna(r_max) = Σ_{1 ≤ w ≤ r_max} f(w)`` is the probability that a fragment fits at least
+    one observable start. Returns ``NaN`` where ``F_rna(r_max) == 0`` (shorter than the shortest supported RNA
+    fragment length, or fully masked) — never floored to 1. Where ``F_rna(r_max) > 0``, satisfies
+    ``1 ≤ L_cond ≤ Σ run`` analytically.
+    """
+    p = np.asarray(rna_pmf, dtype=np.float64)
+    if p.ndim != 1 or p.shape[0] == 0:
+        raise ValueError("rna_pmf must be a non-empty 1-D array indexed by fragment length.")
+    if not np.all(np.isfinite(p)) or np.any(p < 0.0):
+        raise ValueError("rna_pmf must be finite and non-negative.")
+    # Zero w = 0 BEFORE normalising so contained_eff_length and cdf share the exact same pmf.
+    p = p.copy()
+    p[0] = 0.0
+    total = float(p.sum())
+    if total > 0.0:
+        p /= total
+
+    cdf = np.cumsum(p)
+    max_bin = p.shape[0] - 1
+
+    lengths = frame.index.t_df["length"].to_numpy(np.int64)
+    raw = contained_eff_length(lengths.astype(np.float64), p)
+    prob = cdf[np.clip(lengths, 0, max_bin)]
+
+    if frame.region_arrays.unobservable.shape[0] > 0:
+        pieces = frame.runs
+        touched = pieces.masked > 0.0
+        if touched.any():
+            on = touched[pieces.run_t]
+            over_runs = np.zeros(lengths.size, dtype=np.float64)
+            max_run = np.zeros(lengths.size, dtype=np.int64)
+            run_t = pieces.run_t[on]
+            run_len = pieces.run_length[on].astype(np.int64)
+            np.add.at(over_runs, run_t, contained_eff_length(run_len.astype(np.float64), p))
+            np.maximum.at(max_run, run_t, run_len)
+            raw[touched] = over_runs[touched]
+            prob[touched] = cdf[np.clip(max_run[touched], 0, max_bin)]
+
+    valid = (prob > 0.0) & (raw > 0.0)
+    return np.divide(raw, prob, out=np.full(lengths.size, np.nan, dtype=np.float64), where=valid)

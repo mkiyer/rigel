@@ -79,6 +79,7 @@ def _solve(locus: str, mode: str, lean=None):
     geometry = TranscriptGeometry(
         effective_lengths=np.maximum(fx["t_eff_len_em"], 1.0),
         effective_lengths_em=fx["t_eff_len_em"],
+        conditional_effective_lengths=np.maximum(fx["t_eff_len_em"], 1.0),
     )
     config = EMConfig(
         mode=mode,

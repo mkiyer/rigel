@@ -109,9 +109,14 @@ def _make_index():
 
 
 def _lengths(values):
-    """One effective length per transcript, the same for the output and the EM (capture-off)."""
+    """One effective length per transcript, the same for the output and the EM (capture-off); where it is 0 no fragment
+    fits, and the conditional length is undefined."""
     a = np.asarray(values, dtype=np.float64)
-    return TranscriptGeometry(effective_lengths=a, effective_lengths_em=a)
+    return TranscriptGeometry(
+        effective_lengths=a,
+        effective_lengths_em=a,
+        conditional_effective_lengths=np.where(a > 0.0, a, np.nan),
+    )
 
 
 def _make_em_data(t_indices_per_unit):
@@ -546,6 +551,7 @@ class TestCountsOutput:
             "count_spliced",
             "count_nascent",
             "tpm",
+            "tpm_cond",
             "tpm_total_rna",
             "posterior_mean",
         ]
@@ -556,6 +562,7 @@ class TestCountsOutput:
         geometry = TranscriptGeometry(
             effective_lengths=np.array([100.0, 200.0, 300.0]),
             effective_lengths_em=np.array([50.0, 100.0, 300.0]),
+            conditional_effective_lengths=np.array([100.0, 200.0, 300.0]),
         )
         rc = AbundanceEstimator(3, em_config=EMConfig(seed=42), geometry=geometry)
 
@@ -577,7 +584,9 @@ class TestCountsOutput:
     ):
         """A NaN output length survived the floor (``max(nan, 1)`` is NaN) and a short array was read as it was."""
         geometry = TranscriptGeometry(
-            effective_lengths=np.array(lengths), effective_lengths_em=np.array(lengths_em)
+            effective_lengths=np.array(lengths),
+            effective_lengths_em=np.array(lengths_em),
+            conditional_effective_lengths=np.ones(3),
         )
         with pytest.raises(ValueError, match="one finite"):
             AbundanceEstimator(3, em_config=EMConfig(seed=42), geometry=geometry)
@@ -603,6 +612,7 @@ class TestCountsOutput:
             "count_em",
             "count_spliced",
             "tpm",
+            "tpm_cond",
         ]
         assert list(df.columns) == expected_cols
 

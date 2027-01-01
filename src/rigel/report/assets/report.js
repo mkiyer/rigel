@@ -222,9 +222,14 @@
       if (q) rows = rows.filter((r) => searchIdx.some((i) => String(r[i]).toLowerCase().includes(q)));
       if (st.sort != null) {
         const c = cols[st.sort], d = st.dir;
-        rows = rows.slice().sort((a, b) =>
-          c.num ? (Number(a[c.idx]) - Number(b[c.idx])) * d
-                : String(a[c.idx]).localeCompare(String(b[c.idx])) * d);
+        rows = rows.slice().sort((a, b) => {
+          if (!c.num) return String(a[c.idx]).localeCompare(String(b[c.idx])) * d;
+          const na = a[c.idx], nb = b[c.idx];
+          if (na == null && nb == null) return 0;
+          if (na == null) return 1;
+          if (nb == null) return -1;
+          return (Number(na) - Number(nb)) * d;
+        });
       }
       return rows;
     }
@@ -284,21 +289,30 @@
   }
 
   function geneTable() {
-    const g = M.genes || { rows: [] };  // rows: [gene_name, gene_id, gene_type, ref, strand, tpm, count, effective_length, n_transcripts]
+    const g = M.genes || { rows: [] };  // rows: [gene_name, gene_id, gene_type, ref, strand, tpm, count, effective_length, n_transcripts[, tpm_cond]]
+    const columns = [
+      { idx: 0, label: "Gene", search: true, render: (v) => `<b>${esc(v)}</b>` },
+      { idx: 1, label: "ID", search: true, render: (v) => `<span class="num" style="color:var(--muted);font-size:11.5px">${esc(v)}</span>` },
+      { idx: 2, label: "type", search: true, render: (v) => `<span style="font-size:11px;color:var(--ink-2)">${esc(v)}</span>` },
+      { idx: 3, label: "locus", render: (v, r) => `<span class="num" style="font-size:11.5px">${esc(r[3])} ${esc(r[4])}</span>` },
+      { idx: 5, label: "TPM", num: true, render: (v) => Number(v).toLocaleString("en-US") },
+      { idx: 6, label: "count", num: true, render: (v) => grp(v) },
+      { idx: 7, label: "eff. length", num: true, render: (v) => Number(v).toLocaleString("en-US") },
+      { idx: 8, label: "n_tx", num: true, render: (v) => String(v) },
+    ];
+    if (g.has_tpm_cond) {
+      columns.splice(5, 0, {
+        idx: 9,
+        label: "TPM (cond)",
+        num: true,
+        render: (v) => v == null ? "—" : Number(v).toLocaleString("en-US"),
+      });
+    }
     dataTable({
       table: "gene-table", search: "gsearch", count: "gcount", pager: "gene-pager",
       noun: "expressed genes", rows: g.rows || [], sort: 4, dir: -1,
       hint: () => (g.truncated ? ` · showing top ${grp(g.shown)} of ${grp(g.total)} by TPM (full set in gene_quant.feather)` : ""),
-      columns: [
-        { idx: 0, label: "Gene", search: true, render: (v) => `<b>${esc(v)}</b>` },
-        { idx: 1, label: "ID", search: true, render: (v) => `<span class="num" style="color:var(--muted);font-size:11.5px">${esc(v)}</span>` },
-        { idx: 2, label: "type", search: true, render: (v) => `<span style="font-size:11px;color:var(--ink-2)">${esc(v)}</span>` },
-        { idx: 3, label: "locus", render: (v, r) => `<span class="num" style="font-size:11.5px">${esc(r[3])} ${esc(r[4])}</span>` },
-        { idx: 5, label: "TPM", num: true, render: (v) => Number(v).toLocaleString("en-US") },
-        { idx: 6, label: "count", num: true, render: (v) => grp(v) },
-        { idx: 7, label: "eff. length", num: true, render: (v) => Number(v).toLocaleString("en-US") },
-        { idx: 8, label: "n_tx", num: true, render: (v) => String(v) },
-      ],
+      columns,
     });
   }
   function config() {
@@ -418,13 +432,22 @@
     const s = M.quant && M.quant.short_rna;
     if (!s) { n.style.display = "none"; return; }
     n.style.display = "";
+    const condBit = s.tpm_cond_share == null
+      ? ""
+      : ` (the same transcripts hold <span class="num">${esc(fmtValue(s.tpm_cond_share, "pct"))}</span> of <span class="num">tpm_cond</span>)`;
+    const condNote = s.tpm_cond_share == null
+      ? ""
+      : `<span class="num">tpm</span> divides by the effective length, an average over all of the library's fragments, in which those too long for a short RNA count as nothing. ` +
+        `<span class="num">tpm_cond</span> divides by the length given that a fragment fits, as Salmon and kallisto do: a few fragments weigh less there, ` +
+        `but where short RNA was broken up as the long RNA was it reads too low. Neither is right for every library. Within a sample, compare mRNAs over the protein-coding transcripts alone; `;
     n.innerHTML = `<b>Transcripts with an effective length ≤ <span class="num">${esc(fmtValue(s.cutoff_bp, "g4"))}</span> bp:</b> ` +
       `<span class="num">${esc(fmtValue(s.n_transcripts, "int"))}</span> expressed transcript(s) hold ` +
-      `<span class="num">${esc(fmtValue(s.tpm_share, "pct"))}</span> of annotated TPM from ` +
+      `<span class="num">${esc(fmtValue(s.tpm_share, "pct"))}</span> of annotated TPM${condBit} from ` +
       `<span class="num">${esc(fmtValue(s.count_share, "pct"))}</span> of annotated fragments ` +
       `(<span class="num">${esc(fmtValue(s.count, "int"))}</span> fragments). ` +
-      `Because TPM sums to 1,000,000 across annotated transcripts, a few fragments on these transcripts can compress all other transcripts' TPMs; ` +
-      `use <span class="num">count</span> with library-size scaling (e.g. DESeq2 / edgeR) for cross-sample comparisons.`;
+      `Because TPM sums to 1,000,000 across annotated transcripts, a few fragments on these transcripts can compress all other transcripts' TPMs. ` +
+      condNote +
+      `${condNote ? "between" : "Between"} samples, use <span class="num">count</span> with library-size scaling (e.g. DESeq2 / edgeR).`;
   }
 
   /* ---------- capture note: calibration's own result ---------- */

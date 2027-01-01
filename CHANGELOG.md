@@ -11,6 +11,10 @@ Indexes of 0.9.0 (format 15) stay valid, and `summary.json` keeps schema 13.
 
 ### Added
 
+- **`tpm_cond`** in the transcript and gene tables (issue #182): TPM by the length that a transcript has given that a
+  fragment fits into it, as Salmon and kallisto reckon it, without a floor. A few fragments on a short RNA then move the
+  TPM of every other gene much less. `tpm` and every count are unchanged. Neither is right for every short RNA:
+  `docs/MANUAL.md` states where each is off (*Every library*). The report shows both.
 - **`gdna_reference_scales` in `summary.json`**: how far gDNA's density differs between the references, as the EM read
   it. The log names the range and the reference with the highest.
 - **`unobservable`**, a reason for which a read pair is withheld (`read_pairs.withheld` and `fragment_stats.hits_rejected`

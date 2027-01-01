@@ -33,7 +33,7 @@ def test_probe_reuses_rows_and_rescales_all_three_terms(monkeypatch, mode):
         )
     )
     index = SimpleNamespace(t_df=ids)
-    geometry = TranscriptGeometry(np.ones(3), np.array([100.0, 211.0, 312.0]))
+    geometry = TranscriptGeometry(np.ones(3), np.array([100.0, 211.0, 312.0]), np.ones(3))
     opts = stability.config(mode, 150, 1)
     original = AbundanceEstimator.run_batch_locus_em_partitioned
     calls = []

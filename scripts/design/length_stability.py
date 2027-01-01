@@ -71,7 +71,9 @@ def _scaled(data, factor, *, rate=False):
 def _refit(estimator, nascent, factor):
     # The displayed TPM lengths and all deterministic counts stay fixed.
     geometry = TranscriptGeometry(
-        estimator.effective_lengths, _scaled(estimator._t_eff_len_em, factor)
+        estimator.effective_lengths,
+        _scaled(estimator._t_eff_len_em, factor),
+        estimator.conditional_effective_lengths,
     )
     fit = AbundanceEstimator(
         estimator.num_transcripts,

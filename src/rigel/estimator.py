@@ -45,10 +45,15 @@ class TranscriptGeometry:
     effective_lengths_em : np.ndarray
         float64[n_transcripts] — the EM's effective lengths, capture-contracted; equal to
         ``effective_lengths`` off capture.
+    conditional_effective_lengths : np.ndarray
+        float64[n_transcripts] — the lengths ``tpm_cond`` divides by, ``L_raw / F_rna(r_max)``, ``NaN`` where no
+        fragment of the library fits (``F_rna(r_max) == 0``). Required: another length in their place would give a
+        ``tpm_cond`` that is none.
     """
 
     effective_lengths: np.ndarray
     effective_lengths_em: np.ndarray
+    conditional_effective_lengths: np.ndarray
 
 
 #: ``EMConfig``'s mode names → the codes the native EM defines (it refuses any other code).
@@ -127,6 +132,26 @@ def _tpm(
     denom_rpk = rpk if denom_counts is None else denom_counts / np.maximum(eff_len, floor)
     denom = denom_rpk.sum()
     return (rpk / denom * 1e6) if denom > 0 else np.zeros_like(rpk)
+
+
+def _tpm_cond(counts: np.ndarray, cond_eff_len: np.ndarray) -> np.ndarray:
+    """Conditional-length TPM over transcripts with finite ``L_cond > 0``; ``NaN`` where undefined.
+
+    Unlike :func:`_tpm`, no floor is applied: transcripts with undefined ``L_cond`` (``NaN``, e.g.
+    shorter than the shortest supported RNA fragment length) carry ``NaN`` and are excluded from the
+    normalization denominator. Finite-length transcripts receive ``0.0`` when all finite rates are 0.
+    """
+    valid = np.isfinite(cond_eff_len) & (cond_eff_len > 0.0)
+    out = np.full(counts.shape, np.nan, dtype=np.float64)
+    if not np.any(valid):
+        return out
+    rate = np.divide(counts, cond_eff_len, out=np.zeros_like(counts, dtype=np.float64), where=valid)
+    denom = float(rate[valid].sum())
+    if denom > 0.0:
+        out[valid] = rate[valid] / denom * 1e6
+    else:
+        out[valid] = 0.0
+    return out
 
 
 def _span_children_counts(
@@ -353,9 +378,22 @@ class AbundanceEstimator:
                 output, CONSTANTS.fragment_length.min_effective_length
             )
             self._t_eff_len_em = em
+            cond = np.asarray(geometry.conditional_effective_lengths, dtype=np.float64)
+            if cond.shape != (num_transcripts,):
+                raise ValueError(
+                    "conditional_effective_lengths must hold one entry per transcript "
+                    f"({num_transcripts:,})"
+                )
+            if np.any(np.isinf(cond)) or np.any(cond <= 0.0):
+                raise ValueError(
+                    "conditional_effective_lengths entries must be finite and positive, "
+                    "or NaN where undefined"
+                )
+            self._t_eff_len_cond = cond
         else:
             self._t_eff_len_output = np.ones(num_transcripts, dtype=np.float64)
             self._t_eff_len_em = self._t_eff_len_output
+            self._t_eff_len_cond = self._t_eff_len_output
 
         self.unambig_counts = np.zeros((num_transcripts, NUM_SPLICE_STRAND_COLS), dtype=np.float64)
         self.em_counts = np.zeros((num_transcripts, NUM_SPLICE_STRAND_COLS), dtype=np.float64)
@@ -387,6 +425,11 @@ class AbundanceEstimator:
     def effective_lengths(self) -> np.ndarray:
         """Per-transcript effective lengths (read-only)."""
         return self._t_eff_len_output
+
+    @property
+    def conditional_effective_lengths(self) -> np.ndarray:
+        """Per-transcript conditional effective lengths (NaN where undefined; read-only)."""
+        return self._t_eff_len_cond
 
     @property
     def gdna_em_count(self) -> float:
@@ -604,6 +647,7 @@ class AbundanceEstimator:
         count_spliced : spliced fragment count
         count_nascent : the synthetic span's own count (0 when ``nascent_id`` is ".")
         tpm : transcripts per million (annotated transcripts only)
+        tpm_cond : conditional-length TPM (annotated transcripts with finite ``L_cond > 0``; ``NaN`` where undefined)
         tpm_total_rna : TPM normalized over all RNA (annotated transcripts + synthetic spans)
         posterior_mean : mean posterior at EM assignment (:meth:`posterior_mean`), NaN where the EM assigned the
             transcript nothing
@@ -624,12 +668,17 @@ class AbundanceEstimator:
 
         # TPM:
         #   - ``tpm``           — annotated-only (synthetic counts forced to 0).
+        #   - ``tpm_cond``      — annotated-only, divided by unfloored conditional effective length
+        #     ``L_raw / F_rna(r_max)`` (``NaN`` where undefined, excluded from denominator).
         #   - ``tpm_total_rna`` — annotated-only numerator, but normalized over
         #     annotated + synthetic so values are directly comparable to the
         #     nascent table's ``tpm_total_rna``.
         eff = self._t_eff_len_output
         em_eff = self._t_eff_len_em
         tpm = _tpm(count, eff)
+        annot = ~is_synthetic
+        tpm_cond = np.full(self.num_transcripts, np.nan, dtype=np.float64)
+        tpm_cond[annot] = _tpm_cond(count[annot], self._t_eff_len_cond[annot])
         tpm_total_rna = _tpm(count, eff, denom_counts=t_total)
 
         # The nascent span: the span entity ``span_t_index`` names, when that entity is a
@@ -667,6 +716,7 @@ class AbundanceEstimator:
                 "count_spliced": count_spliced,
                 "count_nascent": count_nascent,
                 "tpm": tpm,
+                "tpm_cond": tpm_cond,
                 "tpm_total_rna": tpm_total_rna,
                 "posterior_mean": pmean,
             }
@@ -700,13 +750,22 @@ class AbundanceEstimator:
         count_em : EM-assigned count
         count_spliced : spliced fragment count
         tpm : transcripts per million, the sum of the gene's transcripts' TPMs
+        tpm_cond : conditional-length TPM, the sum of the gene's annotated isoforms' finite ``tpm_cond``
+            (``NaN`` iff all annotated isoforms have ``NaN`` ``tpm_cond``)
         """
         t_to_g = index.t_to_g_arr
         n_genes = index.num_genes
         # The annotated transcripts only: every synthetic span is its own gene row, so no aggregate puts its count on
         # an annotated gene, and the synthetic rows are dropped below
-        annotated_mask = (~index.t_df["is_synthetic"].values).astype(np.float64)
+        annot_t = ~index.t_df["is_synthetic"].values
+        annotated_mask = annot_t.astype(np.float64)
         t_counts_all = self.t_counts.sum(axis=1)
+        t_tpm_cond = np.full(self.num_transcripts, np.nan, dtype=np.float64)
+        t_tpm_cond[annot_t] = _tpm_cond(t_counts_all[annot_t], self._t_eff_len_cond[annot_t])
+        valid_cond = annot_t & np.isfinite(t_tpm_cond)
+        g_has_cond = _aggregate_to_gene(t_to_g, n_genes, valid_cond.astype(np.float64)) > 0.0
+        g_tpm_cond_sum = _aggregate_to_gene(t_to_g, n_genes, np.where(valid_cond, t_tpm_cond, 0.0))
+        g_tpm_cond = np.where(g_has_cond, g_tpm_cond_sum, np.nan)
         columns = {
             "n_transcripts": _aggregate_to_gene(t_to_g, n_genes, annotated_mask).astype(int),
             # the locus of the gene's highest-count transcript
@@ -747,6 +806,7 @@ class AbundanceEstimator:
                 "end": index.g_df["end"].values[annotated_gene],
                 **columns,
                 "tpm": _tpm(columns["count"], columns["effective_length"]),
+                "tpm_cond": g_tpm_cond[annotated_gene],
             }
         )
         for col in df.select_dtypes(include="category").columns:

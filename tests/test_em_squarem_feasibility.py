@@ -162,7 +162,11 @@ def test_large_synthetic_locus_dying_transcript_and_ridge_converges_fast_and_thr
     def run(threads: int):
         est = AbundanceEstimator(
             n_t,
-            geometry=TranscriptGeometry(effective_lengths=lengths, effective_lengths_em=lengths),
+            geometry=TranscriptGeometry(
+                effective_lengths=lengths,
+                effective_lengths_em=lengths,
+                conditional_effective_lengths=lengths,
+            ),
             em_config=EMConfig(
                 mode="vbem",
                 assignment_mode="fractional",
@@ -206,6 +210,7 @@ def test_elbo_safeguard_converges_cleanly_on_grouped_prior_loci(mode):
             geometry=TranscriptGeometry(
                 effective_lengths=np.maximum(fx["t_eff_len_em"], 1.0),
                 effective_lengths_em=fx["t_eff_len_em"],
+                conditional_effective_lengths=np.maximum(fx["t_eff_len_em"], 1.0),
             ),
             em_config=EMConfig(
                 mode=mode,
@@ -585,7 +590,11 @@ def test_vbem_preserves_plain_step_support_through_convergence(n, anchors, lengt
     )
     estimator = AbundanceEstimator(
         3,
-        geometry=TranscriptGeometry(effective_lengths=lengths, effective_lengths_em=lengths),
+        geometry=TranscriptGeometry(
+            effective_lengths=lengths,
+            effective_lengths_em=lengths,
+            conditional_effective_lengths=lengths,
+        ),
         em_config=EMConfig(
             mode="vbem",
             assignment_mode="fractional",
@@ -630,6 +639,7 @@ def test_end_to_end_intergenic_locus_converges_cleanly_with_m_near_zero(mode):
     geometry = TranscriptGeometry(
         effective_lengths=np.array([1000.0, 1000.0]),
         effective_lengths_em=np.array([1000.0, 1000.0]),
+        conditional_effective_lengths=np.array([1000.0, 1000.0]),
     )
     config = EMConfig(
         mode=mode,
@@ -695,7 +705,11 @@ def test_end_to_end_intergenic_locus_exercises_backtracking(mode):
 
     est = AbundanceEstimator(
         n_t,
-        geometry=TranscriptGeometry(effective_lengths=lengths, effective_lengths_em=lengths),
+        geometry=TranscriptGeometry(
+            effective_lengths=lengths,
+            effective_lengths_em=lengths,
+            conditional_effective_lengths=lengths,
+        ),
         em_config=EMConfig(
             mode=mode,
             assignment_mode="fractional",
@@ -746,6 +760,7 @@ def test_elbo_safeguard_exercises_backtracking_on_curved_grouped_prior_loci():
             geometry=TranscriptGeometry(
                 effective_lengths=np.maximum(fx["t_eff_len_em"], 1.0),
                 effective_lengths_em=fx["t_eff_len_em"],
+                conditional_effective_lengths=np.maximum(fx["t_eff_len_em"], 1.0),
             ),
             em_config=EMConfig(
                 mode="vbem",
@@ -802,6 +817,7 @@ def test_end_to_end_map_tiny_total_near_exp_cutoff():
         geometry=TranscriptGeometry(
             effective_lengths=np.ones(n_t),
             effective_lengths_em=np.ones(n_t),
+            conditional_effective_lengths=np.ones(n_t),
         ),
         em_config=EMConfig(
             mode="map",
@@ -849,6 +865,7 @@ def test_frozen_locus_751_map_retains_large_bounded_steps():
         geometry=TranscriptGeometry(
             effective_lengths=np.maximum(fx["t_eff_len_em"], 1.0),
             effective_lengths_em=fx["t_eff_len_em"],
+            conditional_effective_lengths=np.maximum(fx["t_eff_len_em"], 1.0),
         ),
         em_config=EMConfig(
             mode="map",
@@ -901,7 +918,11 @@ def test_a_fit_does_not_stop_while_its_last_update_still_moves():
     tolerance = 0.01
     est = AbundanceEstimator(
         lengths.size,
-        geometry=TranscriptGeometry(effective_lengths=lengths, effective_lengths_em=lengths),
+        geometry=TranscriptGeometry(
+            effective_lengths=lengths,
+            effective_lengths_em=lengths,
+            conditional_effective_lengths=lengths,
+        ),
         em_config=EMConfig(
             mode="vbem",
             assignment_mode="fractional",

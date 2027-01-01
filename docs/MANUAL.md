@@ -693,6 +693,7 @@ synthetic nascent spans are rows of `nascent_quant`.
 | `count_spliced` | Count assigned from hits with an observed annotated junction. For a multimapper each transcript uses its best hit, breaking ties by genomic start, end, count column and coverage weight in ascending order (§15.1 of EQUATIONS). |
 | `count_nascent` | Fragment count of the transcript's nascent span (`nascent_id`); `0` when it has none. Every transcript the span models repeats it, so never sum it over isoforms |
 | `tpm` | Transcripts per million, over the annotated transcripts. It can depend on a few fragments of short RNAs ([Every library](#every-library)) |
+| `tpm_cond` | TPM with each transcript's length taken given that a fragment of the library fits into it: `effective_length`, before its floor of 1, over the share of the library's RNA fragments that are no longer than the transcript (than its longest stretch without an unobservable base). Salmon and kallisto divide by nearly the same length, one base shorter. On transcripts longer than every fragment the two TPMs stand in the same proportions. On short RNAs `tpm_cond` is lower, and a few fragments weigh less. Which is nearer to the truth depends on how the short RNA was made ([Every library](#every-library)). `NaN` (an empty field in the TSV) where no fragment fits; such a transcript is left out of the sum |
 | `tpm_total_rna` | TPM over all RNA, annotated transcripts and nascent spans together; comparable to `tpm_total_rna` in `nascent_quant` |
 | `posterior_mean` | The EM's mean posterior for the transcript, Σp²/Σp over the fragments the EM weighed it for, p each fragment's posterior there (under `--assignment-mode sample` the fragments drawn to it). `NaN` (an empty field in the TSV) where the EM assigned it nothing: its fragments were all deterministic, it had none, or the EM gave it none |
 
@@ -724,6 +725,7 @@ so they are reported per span in `nascent_quant` and never attributed to a gene 
 | `count_em` | EM-assigned fragment count |
 | `count_spliced` | Sum of the transcript-level spliced counts for the gene |
 | `tpm` | Gene-level TPM: the sum of the gene's transcripts' TPMs in `quant` |
+| `tpm_cond` | The sum of the gene's transcripts' `tpm_cond` in `quant`, those without one left out; `NaN` (an empty field in the TSV) where none has one |
 
 ### nascent_quant.feather / nascent_quant.tsv
 
@@ -1486,8 +1488,23 @@ mitochondrial tRNAs are, have next to none (`1` at the least). A few fragments t
 mRNA, and every other TPM falls by what they take. In 86 public human libraries (real) the transcripts with an effective
 length of 10 or less hold 0.2 to 54 % of all TPM, 8.5 % at the median and more than a fifth in 26 of them, on 0.4 % of
 the RNA's fragments at most. In one library of archived tissue 48 fragments hold 37 %. 0.8.3 is no different. Section 05 of `rigel report` reports
-this short-RNA share of annotated TPM directly. So the TPM of two samples can differ at every gene for this alone.
-Compare samples by `count`, each scaled by the median ratio of its genes, as DESeq2 does.
+this short-RNA share of annotated TPM directly, and what the same transcripts hold of `tpm_cond`. So the TPM of two
+samples can differ at every gene for this alone. Compare samples by `count`, each scaled by the median ratio of its genes,
+as DESeq2 does. Within a sample, compare mRNAs by TPM over the protein-coding transcripts alone.
+
+**`tpm` and `tpm_cond` answer different questions about a short RNA**
+([issue #182](https://github.com/mkiyer/rigel/issues/182)). `tpm` takes it that short RNA was broken up as the long RNA
+was, and that the fragments too long to fit were lost with it. So it multiplies its count by one over the share `F` of
+the library's fragments that fit, which is large and uncertain where few do. `tpm_cond` leaves `F` out.
+- *Where a short RNA is sequenced whole or nearly so*, as snoRNAs and Y RNAs are, `tpm` is far too high and `tpm_cond`
+  nearer. In four libraries of human total RNA (real) the transcripts of up to 150 bases hold 1.81 to 5.50 % of `tpm_cond`,
+  1.80 to 5.26 % of Salmon's TPM and 5.81 to 11.14 % of `tpm`. In archived tissue (real) those with an effective length
+  of 10 or less hold 51 % of `tpm` in one library and 20 % of `tpm_cond`.
+- *Where it was broken up as the rest was*, `tpm_cond` is too low by the factor `F`. In simulated libraries, which are made
+  so, with fragments of 213 ± 86 bases, it is 0.35 of the truth at 150 to 200 bases, 0.61 at 200 to 250, 0.75 at 250 to
+  300 and 0.99 or more beyond 400.
+
+`F` differs between libraries, so neither column compares short RNAs between samples whose fragments differ in length.
 
 **Transcripts that no fragment can come from** ([issue #177](https://github.com/mkiyer/rigel/issues/177),
 [issue #189](https://github.com/mkiyer/rigel/issues/189)). A transcript that is shorter than every fragment of the

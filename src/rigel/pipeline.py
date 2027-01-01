@@ -744,6 +744,7 @@ def transcript_geometry(
     from .calibration.capture_eff_length import (
         TranscriptFrame,
         fit_junction_cap,
+        observable_conditional_eff_lengths,
         observable_fl_eff_lengths,
         transcript_capture_eff_lengths,
     )
@@ -754,10 +755,12 @@ def transcript_geometry(
     junction_cap = fit_junction_cap(calibration, frame, junctions=junctions)
     em_base = observable_fl_eff_lengths(frame, rna_fl, min_value=0.0)
     effective_lengths = np.maximum(em_base, CONSTANTS.fragment_length.min_effective_length)
+    conditional_effective_lengths = observable_conditional_eff_lengths(frame, tables.rna)
     effective_lengths_em = transcript_capture_eff_lengths(calibration, frame, em_base, junction_cap)
     return junction_cap, TranscriptGeometry(
         effective_lengths=effective_lengths,
         effective_lengths_em=effective_lengths_em,
+        conditional_effective_lengths=conditional_effective_lengths,
     )
 
 

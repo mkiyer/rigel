@@ -92,6 +92,21 @@ OPTIONAL_SUMMARY_KEYS: dict[str, tuple[str, ...]] = {
 
 #: Columns read from ``quant.feather`` (when present) to report the short-RNA share of annotated TPM.
 QUANT_REPORT_COLUMNS = ("effective_length", "tpm", "count")
+#: Optional columns read from ``quant.feather`` when present (degrades cleanly for minimal fixtures).
+QUANT_REPORT_OPTIONAL_COLUMNS = ("tpm_cond",)
+
+
+def _read_quant_report_table(path: Path) -> pd.DataFrame:
+    """Read required (and any present optional) report columns from ``quant.feather``."""
+    import pyarrow.ipc as ipc
+
+    with ipc.open_file(path) as reader:
+        available = set(reader.schema.names)
+    cols = list(QUANT_REPORT_COLUMNS) + [
+        col for col in QUANT_REPORT_OPTIONAL_COLUMNS if col in available
+    ]
+    return pd.read_feather(path, columns=cols)
+
 
 #: The tables ``rigel quant`` writes that the report draws.
 REPORT_TABLES = tuple(
@@ -182,7 +197,7 @@ class ReportSubstrate:
         if not outputs.regular_file(path):
             raise SubstrateError(f"{path.name} in {self.output_dir} is not a regular file")
         try:
-            return pd.read_feather(path, columns=list(QUANT_REPORT_COLUMNS))
+            return _read_quant_report_table(path)
         except Exception as exc:  # pragma: no cover - a corrupt file is unusual
             raise SubstrateError(f"Could not read {path.name}: {exc}") from exc
 
@@ -255,9 +270,7 @@ def load_substrate(output_dir: str | Path) -> ReportSubstrate:
                 if not outputs.regular_file(quant_path):
                     raise SubstrateError(f"{quant_path.name} in {output_dir} is not a regular file")
                 try:
-                    tables["quant.feather"] = pd.read_feather(
-                        quant_path, columns=list(QUANT_REPORT_COLUMNS)
-                    )
+                    tables["quant.feather"] = _read_quant_report_table(quant_path)
                 except Exception as exc:  # pragma: no cover - a corrupt file is unusual
                     raise SubstrateError(f"Could not read {quant_path.name}: {exc}") from exc
     except (outputs.OutputLockError, OSError) as exc:

@@ -210,6 +210,7 @@ def _write_substrate(d: Path) -> Path:
             "count": [4200.37, 3800.0, 120.0, 300.0, 900.0],
             "count_spliced": [4100.0, 3700.0, 110.0, 280.0, 40.0],
             "tpm": [42000.456, 38000.0, 1200.0, 2900.0, 9000.0],
+            "tpm_cond": [42000.456, 38000.0, 1200.0, 2900.0, 9000.0],
             "effective_length": [1100.25, 1650.0, 2300.0, 2100.0, 8500.0],
             "n_transcripts": [3, 4, 6, 2, 1],
         }
@@ -709,6 +710,24 @@ def test_short_rna_tpm_share_is_surfaced_in_quant_section(tmp_path, monkeypatch)
     assert vm_min["quant"]["short_rna"] is None
     assert build_report(d).exists()
 
+    # Legacy quant.feather without tpm_cond still degrades cleanly.
+    pd.DataFrame(
+        {
+            "transcript_id": ["SNORD104", "SNORD33", "LONG1", "SHORT_ZERO"],
+            "effective_length": [1.0, 8.5, 1200.0, 1.0],
+            "count": [60.0, 40.0, 900.0, 0.0],
+            "tpm": [400_000.0, 100_000.0, 500_000.0, 0.0],
+        }
+    ).to_feather(d / "quant.feather")
+    vm_legacy = build_view_model(load_substrate(d))
+    assert vm_legacy["quant"]["short_rna"] == {
+        "cutoff_bp": 10.0,
+        "n_transcripts": 2,
+        "tpm_share": pytest.approx(0.5),
+        "count_share": pytest.approx(0.1),
+        "count": pytest.approx(100.0),
+    }
+
     # With quant.feather containing expressed short transcripts (effective_length <= 10 bp) alongside long ones.
     pd.DataFrame(
         {
@@ -716,6 +735,7 @@ def test_short_rna_tpm_share_is_surfaced_in_quant_section(tmp_path, monkeypatch)
             "effective_length": [1.0, 8.5, 1200.0, 1.0],
             "count": [60.0, 40.0, 900.0, 0.0],
             "tpm": [400_000.0, 100_000.0, 500_000.0, 0.0],
+            "tpm_cond": [150_000.0, 50_000.0, 800_000.0, 0.0],
         }
     ).to_feather(d / "quant.feather")
 
@@ -725,6 +745,7 @@ def test_short_rna_tpm_share_is_surfaced_in_quant_section(tmp_path, monkeypatch)
         "cutoff_bp": 10.0,
         "n_transcripts": 2,
         "tpm_share": pytest.approx(0.5),
+        "tpm_cond_share": pytest.approx(0.2),
         "count_share": pytest.approx(0.1),
         "count": pytest.approx(100.0),
     }

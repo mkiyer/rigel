@@ -95,7 +95,11 @@ def _solve_and_audit(
     tol: float = 1e-6,
 ) -> dict:
     n_t = len(eff_lens)
-    geom = TranscriptGeometry(effective_lengths=eff_lens, effective_lengths_em=eff_lens)
+    geom = TranscriptGeometry(
+        effective_lengths=eff_lens,
+        effective_lengths_em=eff_lens,
+        conditional_effective_lengths=eff_lens,
+    )
     cfg = EMConfig(
         mode="vbem",
         iterations=iterations,
