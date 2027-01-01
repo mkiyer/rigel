@@ -1,3 +1,3 @@
-gene_id	gene_name	gene_type	ref	strand	start	end	n_transcripts	locus_id	effective_length	count	count_unambig	count_em	count_spliced	tpm	tpm_cond
-g1	g1	protein_coding	golden_3iso	+	500	2300	3	0	589.9955533025434	971.9999888075887	571.0	400.99998880758864	571.0	859991.4034911606	859991.4034902161
-g_h	g_h	protein_coding	golden_3iso	-	6000	6300	1	1	104.39499989216282	27.999985841087437	0.0	27.999985841087437	0.0	140008.5965088393	140008.59650978394
+gene_id	gene_name	gene_type	ref	strand	start	end	n_transcripts	locus_id	effective_length	count	count_unambig	count_em	count_spliced	count_own	shares_with	shares_count	tpm	tpm_cond
+g1	g1	protein_coding	golden_3iso	+	500	2300	3	0	589.9955533025434	971.9999888075887	571.0	400.99998880758864	571.0	971.9999888075886		0.0	859991.4034911606	859991.4034902161
+g_h	g_h	protein_coding	golden_3iso	-	6000	6300	1	1	104.39499989216282	27.999985841087437	0.0	27.999985841087437	0.0	27.999985841087444		0.0	140008.5965088393	140008.59650978394

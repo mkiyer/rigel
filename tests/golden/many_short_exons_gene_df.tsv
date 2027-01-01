@@ -1,3 +1,3 @@
-gene_id	gene_name	gene_type	ref	strand	start	end	n_transcripts	locus_id	effective_length	count	count_unambig	count_em	count_spliced	tpm	tpm_cond
-g1	g1	protein_coding	golden_short_exons	+	500	3150	1	0	704.1030000000006	859.0	788.0	71.0	788.0	724613.4101258228	724613.4101258226
-g_h	g_h	protein_coding	golden_short_exons	-	6000	6500	1	1	304.1030000000004	140.99837086131743	0.0	140.99837086131743	0.0	275386.58987417724	275386.58987417724
+gene_id	gene_name	gene_type	ref	strand	start	end	n_transcripts	locus_id	effective_length	count	count_unambig	count_em	count_spliced	count_own	shares_with	shares_count	tpm	tpm_cond
+g1	g1	protein_coding	golden_short_exons	+	500	3150	1	0	704.1030000000006	859.0	788.0	71.0	788.0	859.0		0.0	724613.4101258228	724613.4101258226
+g_h	g_h	protein_coding	golden_short_exons	-	6000	6500	1	1	304.1030000000004	140.99837086131743	0.0	140.99837086131743	0.0	140.99837086131743		0.0	275386.58987417724	275386.58987417724

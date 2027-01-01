@@ -347,6 +347,7 @@ struct BatchEM {
     // One byte per locus, independent writes. No timers, extra E-step or
     // Python dictionaries are needed to report the run's stop count.
     std::vector<uint8_t> iteration_limit;
+    std::vector<LocusSharing> locus_sharing;
 
     // One locus, end to end: extract, classes, warm start, SQUAREM, assignment. `pool` runs the E-step on every
     // thread (a mega-locus), or is nullptr. The candidates stay on the partition, read a unit at a time (`LocusRows`),
@@ -396,12 +397,13 @@ struct BatchEM {
         std::vector<EmEquivClass>().swap(ec_data);
         const auto t_profiled = now();
         SplitMix64 rng = SplitMix64::stream(rng_seed, static_cast<uint64_t>(li));
-        const LocusAssignment assigned = assign_posteriors(sub, rows, em.log_weights, ig, assignment_mode, rng, sinks,
-                                                           unit_offsets[l_idx], pool);
+        LocusAssignment assigned = assign_posteriors(sub, rows, em.log_weights, ig, assignment_mode, rng, sinks,
+                                                     unit_offsets[l_idx], pool);
         const auto t_assign = now();
         locus_rna[l_idx] = assigned.rna.value;
         locus_gdna[l_idx] = assigned.gdna.value;
         locus_ig[l_idx] = assigned.intergenic.value;
+        if (!locus_sharing.empty()) locus_sharing[l_idx] = std::move(assigned.sharing);
         if (prof == nullptr) return;
 
         auto us = [](auto a, auto b) { return std::chrono::duration<double, std::micro>(b - a).count(); };
@@ -516,7 +518,8 @@ nb::tuple batch_locus_em_partitioned(
     u8_1d t_is_synthetic_arr,          // per transcript, or empty: 1 for a nascent span, which the class masses separate
     nb::object run_stats,
     bool emit_class_mass,
-    nb::object unit_group)
+    nb::object unit_group,
+    nb::object t_to_g_obj)
 {
     check_assignment_mode(assignment_mode);
     // The count matrix is the transcript axis and the column axis; every per-transcript array is checked against it
@@ -609,6 +612,27 @@ nb::tuple batch_locus_em_partitioned(
         group_mass.resize(2 * n_transcripts_sz);
     }
 
+    // Optional transcript -> gene map for own-fragment and shared-read accounting.
+    std::vector<int32_t> t_to_g_vec;
+    size_t n_genes_sharing = 0;
+    if (!t_to_g_obj.is_none()) {
+        if (t_is_synthetic_arr.size() != n_transcripts_sz || run_stats.is_none())
+            throw std::invalid_argument("batch_locus_em_partitioned: t_to_g requires t_is_synthetic and run_stats");
+        Array1<int32_t> t2g;
+        if (!nb::try_cast(t_to_g_obj, t2g, false))
+            throw std::invalid_argument("batch_locus_em_partitioned: t_to_g must be a contiguous 1-D int32 array");
+        if (t2g.shape(0) != n_transcripts_sz)
+            throw std::invalid_argument("batch_locus_em_partitioned: t_to_g length must equal n_transcripts_total");
+        t_to_g_vec.assign(t2g.data(), t2g.data() + n_transcripts_sz);
+        int32_t max_g = -1;
+        for (int32_t g : t_to_g_vec) {
+            if (g < 0) throw std::invalid_argument("batch_locus_em_partitioned: t_to_g entries must be non-negative");
+            if (g > max_g) max_g = g;
+        }
+        n_genes_sharing = max_g >= 0 ? static_cast<size_t>(max_g) + 1 : 0;
+    }
+    const bool want_sharing = !t_to_g_obj.is_none();
+
     BatchEM batch{inputs,
                   locus_gdna_prior_count.data(),
                   locus_rna_prior_count.data(),
@@ -629,13 +653,15 @@ nb::tuple batch_locus_em_partitioned(
                                   classes ? class_mass.data() : nullptr,
                                   t_is_synthetic_arr.size() ? t_is_synthetic_arr.data() : nullptr,
                                   groups.empty() ? nullptr : groups.data(),
-                                  groups.empty() ? nullptr : group_mass.data()},
+                                  groups.empty() ? nullptr : group_mass.data(),
+                                  want_sharing ? t_to_g_vec.data() : nullptr},
                   std::move(unit_offsets),
                   std::vector<double>(n_loci, 0.0),
                   std::vector<double>(n_loci, 0.0),
                   std::vector<double>(n_loci, 0.0),
                   std::vector<LocusProfile>(emit_locus_stats ? n_loci : 0),
-                  std::vector<uint8_t>(n_loci, 0)};
+                  std::vector<uint8_t>(n_loci, 0),
+                  std::vector<LocusSharing>(want_sharing ? n_loci : 0)};
     {
         nb::gil_scoped_release release;
         batch.solve_all(thread_budget(n_threads));
@@ -647,6 +673,43 @@ nb::tuple batch_locus_em_partitioned(
             sums.reserve(group_mass.size());
             for (const auto& total : group_mass) sums.push_back(total.value);
             run_stats["group_mass"] = vec_to_ndarray(std::move(sums), {n_transcripts_sz, 2});
+        }
+        if (want_sharing) {
+            std::vector<CompensatedSum> tx_own(n_transcripts_sz);
+            std::vector<CompensatedSum> gene_own(n_genes_sharing);
+            std::unordered_map<uint64_t, CompensatedSum> shared_map;
+            for (size_t li = 0; li < n_loci; ++li) {
+                const LocusSharing& ls = batch.locus_sharing[li];
+                for (const auto& kv : ls.tx_own) tx_own[static_cast<size_t>(kv.first)].add(kv.second);
+                for (const auto& kv : ls.gene_own) gene_own[static_cast<size_t>(kv.first)].add(kv.second);
+                for (const auto& kv : ls.shared) shared_map[kv.first].add(kv.second);
+            }
+            std::vector<double> tx_own_out(n_transcripts_sz, 0.0);
+            for (size_t i = 0; i < n_transcripts_sz; ++i) tx_own_out[i] = tx_own[i].value;
+            std::vector<double> gene_own_out(n_genes_sharing, 0.0);
+            for (size_t i = 0; i < n_genes_sharing; ++i) gene_own_out[i] = gene_own[i].value;
+            std::vector<std::pair<uint64_t, double>> sorted_shared;
+            sorted_shared.reserve(shared_map.size());
+            for (const auto& kv : shared_map) {
+                if (kv.second.value > 0.0) sorted_shared.emplace_back(kv.first, kv.second.value);
+            }
+            std::sort(sorted_shared.begin(), sorted_shared.end(),
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+            std::vector<int32_t> ga, gb;
+            std::vector<double> sm;
+            ga.reserve(sorted_shared.size());
+            gb.reserve(sorted_shared.size());
+            sm.reserve(sorted_shared.size());
+            for (const auto& kv : sorted_shared) {
+                ga.push_back(static_cast<int32_t>(kv.first >> 32));
+                gb.push_back(static_cast<int32_t>(kv.first & 0xffffffffULL));
+                sm.push_back(kv.second);
+            }
+            run_stats["tx_own_count"] = vec_to_ndarray(std::move(tx_own_out));
+            run_stats["gene_own_count"] = vec_to_ndarray(std::move(gene_own_out));
+            run_stats["shared_gene_a"] = vec_to_ndarray(std::move(ga));
+            run_stats["shared_gene_b"] = vec_to_ndarray(std::move(gb));
+            run_stats["shared_mass"] = vec_to_ndarray(std::move(sm));
         }
         const auto& limited = batch.iteration_limit;
         run_stats["iteration_limit"] = std::count(limited.begin(), limited.end(), 1);
@@ -703,6 +766,7 @@ NB_MODULE(_em_impl, m) {
           nb::arg("run_stats").none() = nb::none(),
           nb::arg("emit_class_mass") = true,
           nb::arg("unit_group").none() = nb::none(),
+          nb::arg("t_to_g").none() = nb::none(),
           "Run locus EM from per-locus partition data.\n\n"
           "Accepts one partition per locus (a LocusView), each array read by its name.\n"
           "If supplied, run_stats receives the number of loci that reached the iteration limit.\n"

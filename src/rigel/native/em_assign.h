@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <numeric>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -82,8 +83,12 @@ struct CachedUnitEval {
     std::vector<uint8_t> cols;
     std::vector<double> post, prev_post;
     int prev_k = -1;
+    bool cache_hit = false;
 
-    void reset() noexcept { prev_k = -1; }
+    void reset() noexcept {
+        prev_k = -1;
+        cache_hit = false;
+    }
 
     int eval(const LocusRows& rows, const std::vector<double>& log_weights, int64_t ui) {
         const PartitionView& pv = rows.partition();
@@ -101,6 +106,7 @@ struct CachedUnitEval {
         post.resize(static_cast<size_t>(k));
         if (k == 0) {
             prev_k = 0;
+            cache_hit = false;
             return 0;
         }
         auto likelihood = pv.log_liks->reader(static_cast<size_t>(p_start));
@@ -127,8 +133,10 @@ struct CachedUnitEval {
             std::memcmp(comps.data(), prev_comps.data(), static_cast<size_t>(k) * sizeof(int32_t)) == 0 &&
             std::memcmp(lls.data(), prev_lls.data(), static_cast<size_t>(k) * sizeof(float)) == 0) {
             std::memcpy(post.data(), prev_post.data(), static_cast<size_t>(k) * sizeof(double));
+            cache_hit = true;
             return k;
         }
+        cache_hit = false;
         unit_posterior(comps.data(), lls.data(), k, log_weights, post.data());
         prev_k = k;
         prev_comps.assign(comps.begin(), comps.end());
@@ -152,7 +160,7 @@ public:
     ThreadPool* pool() const noexcept { return pool_; }
     const LocusRows& rows() const noexcept { return rows_; }
 
-    /// fn(ui, k, comps, cols, post) for every unit in order: its k candidates' components, count columns and posterior.
+    /// fn(ui, k, comps, cols, post, lls, cache_hit) for every unit in order.
     template <class Fn>
     void for_each(Fn&& fn) {
         const int64_t n = n_units();
@@ -160,7 +168,7 @@ public:
             CachedUnitEval u;
             for (int64_t ui = 0; ui < n; ++ui) {
                 const int k = u.eval(rows_, log_weights_, ui);
-                fn(ui, k, u.comps.data(), u.cols.data(), u.post.data());
+                fn(ui, k, u.comps.data(), u.cols.data(), u.post.data(), u.lls.data(), u.cache_hit);
             }
             return;
         }
@@ -174,6 +182,7 @@ public:
             comps_.resize(static_cast<size_t>(total));
             cols_.resize(static_cast<size_t>(total));
             post_.resize(static_cast<size_t>(total));
+            lls_.resize(static_cast<size_t>(total));
             // each thread a run of units holding about its share of the block's candidates
             const int size = static_cast<int>(last - first);
             const auto start = [&](int t) {
@@ -193,13 +202,14 @@ public:
                         std::memcpy(comps_.data() + o, u.comps.data(), static_cast<size_t>(k) * sizeof(int32_t));
                         std::memcpy(cols_.data() + o, u.cols.data(), static_cast<size_t>(k) * sizeof(uint8_t));
                         std::memcpy(post_.data() + o, u.post.data(), static_cast<size_t>(k) * sizeof(double));
+                        std::memcpy(lls_.data() + o, u.lls.data(), static_cast<size_t>(k) * sizeof(float));
                     }
                 }
             });
             for (int b = 0; b < size; ++b) {
                 const int64_t o = offsets_[static_cast<size_t>(b)];
                 const int k = static_cast<int>(offsets_[static_cast<size_t>(b) + 1] - o);
-                fn(first + b, k, comps_.data() + o, cols_.data() + o, post_.data() + o);
+                fn(first + b, k, comps_.data() + o, cols_.data() + o, post_.data() + o, lls_.data() + o, false);
             }
         }
     }
@@ -213,6 +223,7 @@ private:
     std::vector<int32_t> comps_;
     std::vector<uint8_t> cols_;
     std::vector<double> post_;
+    std::vector<float> lls_;
 };
 
 // SAMPLE's whole counts and the draw that meets them, over the locus's units read a unit at a time
@@ -282,7 +293,7 @@ private:
         stranded = 0;
         choice_.assign(static_cast<size_t>(n_units), -1);
         chosen_.assign(static_cast<size_t>(n_units), -1);
-        units_.for_each([&](int64_t ui, int k, const int32_t* comp, const uint8_t*, const double* post) {
+        units_.for_each([&](int64_t ui, int k, const int32_t* comp, const uint8_t*, const double* post, const float*, bool) {
             auto drawable_at = [&](int j) { return owed[static_cast<size_t>(comp[j])] > 0 && post[j] > 0.0; };
             bool has_posterior = false;
             double drawable = 0.0;
@@ -357,7 +368,7 @@ private:
         const int64_t n_units = units_.n_units();
         support_offsets_.assign(static_cast<size_t>(n_units) + 1, 0);
         support_positive_.assign(static_cast<size_t>((n_candidates_ + 63) / 64), 0);
-        units_.for_each([&](int64_t ui, int k, const int32_t*, const uint8_t*, const double* post) {
+        units_.for_each([&](int64_t ui, int k, const int32_t*, const uint8_t*, const double* post, const float*, bool) {
             const int64_t at = support_offsets_[static_cast<size_t>(ui)];
             for (int j = 0; j < k; ++j) {
                 const int64_t i = at + j;
@@ -561,6 +572,215 @@ private:
     int last_ = -1;
 };
 
+// Per-locus own-fragment and cross-gene shared-fragment summary.
+// Accumulated purely as a read-only observer of posterior assignment; never alters any EM state or count.
+struct LocusSharing {
+    std::vector<std::pair<int32_t, double>> tx_own;     // (global_t, assigned own mass)
+    std::vector<std::pair<int32_t, double>> gene_own;   // (global_g, assigned own mass)
+    std::vector<std::pair<uint64_t, double>> shared;    // ((g_a << 32) | g_b, assigned mass of g_a shared with g_b)
+};
+
+inline uint64_t pack_gene_pair(int32_t g_a, int32_t g_b) noexcept {
+    return (static_cast<uint64_t>(static_cast<uint32_t>(g_a)) << 32) |
+           static_cast<uint64_t>(static_cast<uint32_t>(g_b));
+}
+
+// Per-locus / per-worker accumulator for own-fragment and cross-gene shared-fragment mass.
+// Viability is structural (non-synthetic annotated transcript with finite log-likelihood and finite
+// log effective length), never posterior > 0, so a competing gene/isoform collapsed to 0 by VBEM still
+// marks shared fragments as shared.
+class SharingTracker {
+public:
+    explicit SharingTracker(int n_t) : tx_own_(static_cast<size_t>(n_t)) {}
+
+    void flush_batch() {
+        if (batch_mult_ <= 0 || last_kind_ == 0) {
+            batch_mult_ = 0;
+            last_kind_ = 0;
+            return;
+        }
+        const double mult = static_cast<double>(batch_mult_);
+        if (last_kind_ == 1) {
+            const double val = mult * last_mass_;
+            if (val > 0.0) {
+                tx_own_[static_cast<size_t>(last_local_t_)].add(val);
+                gene_own_[last_g_].add(val);
+            }
+        } else if (last_kind_ == 2) {
+            const double val = mult * last_mass_;
+            if (val > 0.0) gene_own_[last_g_].add(val);
+        } else if (last_kind_ == 3) {
+            const size_t d = last_genes_.size();
+            for (size_t a = 0; a < d; ++a) {
+                const double val = mult * last_genes_[a].second;
+                if (val <= 0.0) continue;
+                const int32_t ga = last_genes_[a].first;
+                for (size_t b = 0; b < d; ++b) {
+                    if (b == a) continue;
+                    shared_[pack_gene_pair(ga, last_genes_[b].first)].add(val);
+                }
+            }
+        }
+        batch_mult_ = 0;
+        last_kind_ = 0;
+    }
+
+    void record_fractional(const LocusSubProblem& sub, const int32_t* comps, const float* lls,
+                           const double* post, int k, bool cache_hit,
+                           const int32_t* t_to_g, const uint8_t* t_is_synthetic) {
+        if (cache_hit && last_kind_ != 0) {
+            ++batch_mult_;
+            return;
+        }
+        flush_batch();
+        int n_annot = 0;
+        int32_t first_local = -1;
+        int32_t first_g = -1;
+        double sum_p = 0.0;
+        bool multi_gene = false;
+        last_genes_.clear();
+        for (int j = 0; j < k; ++j) {
+            const int32_t comp = comps[j];
+            if (comp >= sub.n_t) continue;
+            if (!std::isfinite(static_cast<double>(lls[j])) ||
+                !std::isfinite(sub.log_eff_len[static_cast<size_t>(comp)]))
+                continue;
+            const int32_t global_t = sub.local_to_global_t[static_cast<size_t>(comp)];
+            if (t_is_synthetic[static_cast<size_t>(global_t)]) continue;
+            const int32_t g = t_to_g[static_cast<size_t>(global_t)];
+            const double p = post[j];
+            if (n_annot == 0) {
+                first_local = comp;
+                first_g = g;
+            } else if (g != first_g) {
+                multi_gene = true;
+            }
+            last_genes_.emplace_back(g, p);
+            sum_p += p;
+            ++n_annot;
+        }
+        if (n_annot == 0) {
+            last_kind_ = 0;
+            return;
+        }
+        if (n_annot == 1) {
+            last_kind_ = 1;
+            last_local_t_ = first_local;
+            last_g_ = first_g;
+            last_mass_ = sum_p;
+            batch_mult_ = 1;
+            return;
+        }
+        if (!multi_gene) {
+            last_kind_ = 2;
+            last_g_ = first_g;
+            last_mass_ = sum_p;
+            batch_mult_ = 1;
+            return;
+        }
+        std::sort(last_genes_.begin(), last_genes_.end(),
+                  [](const auto& a, const auto& b) { return a.first < b.first; });
+        size_t w = 0;
+        for (size_t i = 0; i < last_genes_.size(); ++i) {
+            if (w > 0 && last_genes_[w - 1].first == last_genes_[i].first) {
+                last_genes_[w - 1].second += last_genes_[i].second;
+            } else {
+                last_genes_[w++] = last_genes_[i];
+            }
+        }
+        last_genes_.resize(w);
+        last_kind_ = 3;
+        batch_mult_ = 1;
+    }
+
+    void record_sample(const LocusSubProblem& sub, const int32_t* comps, const float* lls,
+                       int k, int winner, const int32_t* t_to_g, const uint8_t* t_is_synthetic) {
+        if (winner < 0 || winner >= k) return;
+        const int32_t win_comp = comps[winner];
+        if (win_comp >= sub.n_t) return;
+        if (!std::isfinite(static_cast<double>(lls[winner])) ||
+            !std::isfinite(sub.log_eff_len[static_cast<size_t>(win_comp)]))
+            return;
+        const int32_t win_global = sub.local_to_global_t[static_cast<size_t>(win_comp)];
+        if (t_is_synthetic[static_cast<size_t>(win_global)]) return;
+        const int32_t g_win = t_to_g[static_cast<size_t>(win_global)];
+
+        int n_annot = 0;
+        other_genes_.clear();
+        for (int j = 0; j < k; ++j) {
+            const int32_t comp = comps[j];
+            if (comp >= sub.n_t) continue;
+            if (!std::isfinite(static_cast<double>(lls[j])) ||
+                !std::isfinite(sub.log_eff_len[static_cast<size_t>(comp)]))
+                continue;
+            const int32_t global_t = sub.local_to_global_t[static_cast<size_t>(comp)];
+            if (t_is_synthetic[static_cast<size_t>(global_t)]) continue;
+            ++n_annot;
+            const int32_t g = t_to_g[static_cast<size_t>(global_t)];
+            if (g != g_win) other_genes_.push_back(g);
+        }
+        if (n_annot <= 1) {
+            tx_own_[static_cast<size_t>(win_comp)].add(1.0);
+            gene_own_[g_win].add(1.0);
+            return;
+        }
+        if (other_genes_.empty()) {
+            gene_own_[g_win].add(1.0);
+            return;
+        }
+        std::sort(other_genes_.begin(), other_genes_.end());
+        other_genes_.erase(std::unique(other_genes_.begin(), other_genes_.end()), other_genes_.end());
+        for (int32_t h : other_genes_) shared_[pack_gene_pair(g_win, h)].add(1.0);
+    }
+
+    void merge_from(SharingTracker& other) {
+        other.flush_batch();
+        for (size_t i = 0; i < tx_own_.size(); ++i) {
+            if (other.tx_own_[i].value > 0.0) tx_own_[i].add(other.tx_own_[i].value);
+        }
+        for (const auto& kv : other.gene_own_) {
+            if (kv.second.value > 0.0) gene_own_[kv.first].add(kv.second.value);
+        }
+        for (const auto& kv : other.shared_) {
+            if (kv.second.value > 0.0) shared_[kv.first].add(kv.second.value);
+        }
+    }
+
+    LocusSharing finalize(const LocusSubProblem& sub) {
+        flush_batch();
+        LocusSharing out;
+        for (int i = 0; i < sub.n_t; ++i) {
+            const double v = tx_own_[static_cast<size_t>(i)].value;
+            if (v > 0.0) out.tx_own.emplace_back(sub.local_to_global_t[static_cast<size_t>(i)], v);
+        }
+        out.gene_own.reserve(gene_own_.size());
+        for (const auto& kv : gene_own_) {
+            if (kv.second.value > 0.0) out.gene_own.emplace_back(kv.first, kv.second.value);
+        }
+        std::sort(out.gene_own.begin(), out.gene_own.end(),
+                  [](const auto& a, const auto& b) { return a.first < b.first; });
+        out.shared.reserve(shared_.size());
+        for (const auto& kv : shared_) {
+            if (kv.second.value > 0.0) out.shared.emplace_back(kv.first, kv.second.value);
+        }
+        std::sort(out.shared.begin(), out.shared.end(),
+                  [](const auto& a, const auto& b) { return a.first < b.first; });
+        return out;
+    }
+
+private:
+    std::vector<CompensatedSum> tx_own_;
+    std::unordered_map<int32_t, CompensatedSum> gene_own_;
+    std::unordered_map<uint64_t, CompensatedSum> shared_;
+    std::vector<std::pair<int32_t, double>> last_genes_;
+    std::vector<int32_t> other_genes_;
+    int last_kind_ = 0;
+    int32_t last_local_t_ = -1;
+    int32_t last_g_ = -1;
+    double last_mass_ = 0.0;
+    int64_t batch_mult_ = 0;
+};
+
 // The accumulators every locus's assignment adds into: the per-transcript count matrix (n_transcripts, n_cols), the
 // per-transcript posterior sums the confidence metric reads (Σp² and Σp over the units assigned to it), the optional
 // per-unit annotation and the optional per-unit class masses (nullptr when not requested), with the per-transcript flag
@@ -580,6 +800,8 @@ struct AssignmentSinks {
     // participate in sorting, fitting or choosing an assignment.
     const uint8_t* unit_group;
     CompensatedSum* group_mass;   // [transcript][2], one writer per transcript
+    // Optional transcript -> gene map for own-fragment and shared-read accounting.
+    const int32_t* t_to_g = nullptr;
 };
 
 // A unit's posterior mass by class (`EM_CLASS_*`), from the posterior the assignment keeps (FRACTIONAL) or draws from
@@ -614,6 +836,7 @@ inline void add_group_mass(const LocusSubProblem& sub, const int32_t* comps, con
 struct LocusAssignment {
     CompensatedSum rna, gdna, intergenic;
     int64_t stranded = 0, unrepaired = 0;
+    LocusSharing sharing;
 };
 
 // A unit's annotation: its candidate count, and its winner (SAMPLE's draw; FRACTIONAL's most probable candidate) as a
@@ -729,6 +952,12 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
             std::vector<std::vector<double>> rna_vals(T), gdna_vals(T), ig_vals(T);
             FastBarrier barrier(n_threads);
             const bool want_group = out.group_mass != nullptr;
+            const bool want_sharing = out.t_to_g != nullptr && out.t_is_synthetic != nullptr;
+            std::vector<SharingTracker> sharing_workers;
+            if (want_sharing) {
+                sharing_workers.reserve(T);
+                for (size_t s = 0; s < T; ++s) sharing_workers.emplace_back(sub.n_t);
+            }
 
             for (int64_t first = 0; first < n; first += POSTERIOR_BLOCK_UNITS) {
                 const int64_t last = std::min<int64_t>(n, first + POSTERIOR_BLOCK_UNITS);
@@ -741,6 +970,7 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
                                        std::min<int64_t>(tid + 1, size % n_threads);
                     CachedUnitEval& u = evals[t];
                     u.reset();
+                    if (want_sharing) sharing_workers[t].flush_batch();
                     auto& my_stripes = stripes[t];
                     for (size_t s = 0; s < T; ++s) my_stripes[s].clear();
                     auto& my_rna = rna_vals[t];
@@ -760,6 +990,11 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
                         if (k == 0) continue;
                         if (out.winner_tid != nullptr)
                             annotate_unit(sub, ig, post, comps, k, -1, true, out, at);
+                        if (want_sharing) {
+                            sharing_workers[t].record_fractional(
+                                sub, comps, u.lls.data(), post, k, u.cache_hit,
+                                out.t_to_g, out.t_is_synthetic);
+                        }
                         const uint8_t grp = want_group ? out.unit_group[at] : 0;
                         for (int j = 0; j < k; ++j) {
                             const double p = post[j];
@@ -774,6 +1009,7 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
                             }
                         }
                     }
+                    if (want_sharing) sharing_workers[t].flush_batch();
                 }, [&](int tid) {
                     const size_t t = static_cast<size_t>(tid);
                     for (size_t w = 0; w < T; ++w) {
@@ -797,31 +1033,51 @@ inline LocusAssignment assign_posteriors(const LocusSubProblem& sub, const Locus
                     }
                 });
             }
+            if (want_sharing) {
+                SharingTracker merged(sub.n_t);
+                for (size_t s = 0; s < T; ++s) merged.merge_from(sharing_workers[s]);
+                res.sharing = merged.finalize(sub);
+            }
             return res;
         }
-        units.for_each([&](int64_t ui, int k, const int32_t* comps, const uint8_t* cols, const double* post) {
+        const bool want_sharing = out.t_to_g != nullptr && out.t_is_synthetic != nullptr;
+        SharingTracker tracker(want_sharing ? sub.n_t : 0);
+        units.for_each([&](int64_t ui, int k, const int32_t* comps, const uint8_t* cols,
+                           const double* post, const float* lls, bool cache_hit) {
             const int64_t at = unit_offset + rows.source(ui);
             if (out.class_mass != nullptr) add_class_mass(sub, ig, comps, post, k, out, at);
             if (out.group_mass != nullptr) add_group_mass(sub, comps, post, k, out, at);
             if (k == 0) return;
             if (out.winner_tid != nullptr) annotate_unit(sub, ig, post, comps, k, -1, true, out, at);
+            if (want_sharing) {
+                tracker.record_fractional(sub, comps, lls, post, k, cache_hit, out.t_to_g, out.t_is_synthetic);
+            }
             scatter_unit(sub, ig, comps, cols, post, k, -1, counts, res);
         });
+        if (want_sharing) res.sharing = tracker.finalize(sub);
         return res;
     }
 
     WholeCountDraw draw(units, sub.n_components);
-    units.for_each([&](int64_t ui, int k, const int32_t* comps, const uint8_t*, const double* post) {
+    units.for_each([&](int64_t ui, int k, const int32_t* comps, const uint8_t*,
+                       const double* post, const float*, bool) {
         if (out.class_mass != nullptr) add_class_mass(sub, ig, comps, post, k, out, unit_offset + rows.source(ui));
         draw.add_unit(k, comps, post);
     });
     const std::vector<int> choice = draw.run(rng, res.stranded, res.unrepaired);
-    units.for_each([&](int64_t ui, int k, const int32_t* comps, const uint8_t* cols, const double* post) {
+    const bool want_sharing = out.t_to_g != nullptr && out.t_is_synthetic != nullptr;
+    SharingTracker tracker(want_sharing ? sub.n_t : 0);
+    units.for_each([&](int64_t ui, int k, const int32_t* comps, const uint8_t* cols,
+                       const double* post, const float* lls, bool) {
         if (k == 0) return;
         const int winner = choice[static_cast<size_t>(ui)];   // SAMPLE's candidate position within the unit
         if (out.winner_tid != nullptr) annotate_unit(sub, ig, post, comps, k, winner, false, out, unit_offset + rows.source(ui));
+        if (want_sharing) {
+            tracker.record_sample(sub, comps, lls, k, winner, out.t_to_g, out.t_is_synthetic);
+        }
         scatter_unit(sub, ig, comps, cols, post, k, winner, counts, res);
     });
+    if (want_sharing) res.sharing = tracker.finalize(sub);
     return res;
 }
 

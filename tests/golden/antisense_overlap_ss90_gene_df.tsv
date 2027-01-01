@@ -1,3 +1,3 @@
-gene_id	gene_name	gene_type	ref	strand	start	end	n_transcripts	locus_id	effective_length	count	count_unambig	count_em	count_spliced	tpm	tpm_cond
-g_anti	g_anti	protein_coding	golden_as	-	400	1400	1	0	405.2510000000005	390.8459146898158	185.0	205.8459146898158	185.0	390863.8313625546	390863.8313625549
-g_sense	g_sense	protein_coding	golden_as	+	500	1500	1	0	405.2510000000005	609.1082466541069	284.0	325.1082466541069	284.0	609136.1686374453	609136.1686374451
+gene_id	gene_name	gene_type	ref	strand	start	end	n_transcripts	locus_id	effective_length	count	count_unambig	count_em	count_spliced	count_own	shares_with	shares_count	tpm	tpm_cond
+g_anti	g_anti	protein_coding	golden_as	-	400	1400	1	0	405.2510000000005	390.8459146898158	185.0	205.8459146898158	185.0	356.97950879033	g_sense	33.86640589948706	390863.8313625546	390863.8313625549
+g_sense	g_sense	protein_coding	golden_as	+	500	1500	1	0	405.2510000000005	609.1082466541069	284.0	325.1082466541069	284.0	555.9800459498318	g_anti	53.12820070427642	609136.1686374453	609136.1686374451

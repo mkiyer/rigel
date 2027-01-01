@@ -691,6 +691,7 @@ synthetic nascent spans are rows of `nascent_quant`.
 | `count_unambig` | Deterministically assigned fragment count |
 | `count_em` | EM-assigned fragment count |
 | `count_spliced` | Count assigned from hits with an observed annotated junction. For a multimapper each transcript uses its best hit, breaking ties by genomic start, end, count column and coverage weight in ascending order (§15.1 of EQUATIONS). |
+| `count_own` | The part of `count` from fragments that no other annotated transcript could hold ([What `count_own` tells](#what-count_own-tells)). Never more than `count`, and over a gene's transcripts never more than the gene's `count_own` |
 | `count_nascent` | Fragment count of the transcript's nascent span (`nascent_id`); `0` when it has none. Every transcript the span models repeats it, so never sum it over isoforms |
 | `tpm` | Transcripts per million, over the annotated transcripts. It can depend on a few fragments of short RNAs ([Every library](#every-library)) |
 | `tpm_cond` | TPM with each transcript's length taken given that a fragment of the library fits into it: `effective_length`, before its floor of 1, over the share of the library's RNA fragments that are no longer than the transcript (than its longest stretch without an unobservable base). Salmon and kallisto divide by nearly the same length, one base shorter. On transcripts longer than every fragment the two TPMs stand in the same proportions. On short RNAs `tpm_cond` is lower, and a few fragments weigh less. Which is nearer to the truth depends on how the short RNA was made ([Every library](#every-library)). `NaN` (an empty field in the TSV) where no fragment fits; such a transcript is left out of the sum |
@@ -724,6 +725,9 @@ so they are reported per span in `nascent_quant` and never attributed to a gene 
 | `count_unambig` | Deterministic fragment count |
 | `count_em` | EM-assigned fragment count |
 | `count_spliced` | Sum of the transcript-level spliced counts for the gene |
+| `count_own` | The part of `count` from fragments that no transcript of another annotated gene could hold ([What `count_own` tells](#what-count_own-tells)) |
+| `shares_with` | The `gene_id` of the other annotated gene that could hold most of the rest; of two alike the first by name; empty where there is none |
+| `shares_count` | How many fragments of this gene's `count` the gene in `shares_with` could hold as well: at most `count - count_own`, and all of it where no third gene takes part |
 | `tpm` | Gene-level TPM: the sum of the gene's transcripts' TPMs in `quant` |
 | `tpm_cond` | The sum of the gene's transcripts' `tpm_cond` in `quant`, those without one left out; `NaN` (an empty field in the TSV) where none has one |
 
@@ -780,6 +784,23 @@ transcript and nascent span, plus a gDNA component where `has_gdna`.
 | `count_rna_prior` | Calibrated RNA pseudocount of the locus EM's Dirichlet prior |
 | `has_gdna` | True if the locus has a gDNA component: some unspliced fragment in it can be gDNA |
 | `gdna_em_effective_length` | Exposure-adjusted EM effective length of the locus gDNA component. The scales of `gdna_reference_scales` (`summary.json`), by which the EM also multiplies it, are left out |
+
+### What `count_own` tells
+
+Reads that fit two near-identical genes, as *SMN1* and *SMN2*, are shared out by the EM, and nothing in `count` shows it.
+`count_own` is what stays with the gene however they are shared out. A gene whose `count_own` is far below its `count`
+is to be read together with the one in `shares_with`. In `quant.feather` it says the same of a transcript against the
+other transcripts, those of its own gene included.
+
+- **It is certain among annotated genes, or transcripts, and no further.** A fragment in it may still be nascent RNA or
+  gDNA that was taken for RNA of this gene.
+- **A candidate is one that the scorer kept.** An alignment whose likelihood is under `--pruning-min-posterior` (`1e-4`) of
+  the best at its place is dropped before the EM, and does not count as a competitor. At another setting `count_own`
+  differs. A candidate that the EM gave nothing counts as one: that the EM chose the one gene whole does not make its
+  reads certain.
+- **Do not test `count_own > 0` under `--assignment-mode fractional`.** A share of a fragment can be as small as `1e-72`
+  there. Compare it with `count`, or with a number of fragments that means something to you. Under `sample`, the
+  default, it counts whole fragments.
 
 ### Identical transcript sequences
 

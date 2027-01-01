@@ -1854,6 +1854,11 @@ spans), `loci.feather`, `fragment_lengths.feather`, `calibration_track.feather`,
   `NaN` where nothing fits, exactly where the EM's length is 0. `TranscriptGeometry` requires its length
   (`capture_eff_length.observable_conditional_eff_lengths`). *Refused*: a length law cut off below the shortest spliced
   fragment. The EM prices fragments by that law, and one read would set the cut.
+- **What of a count is certain is read from the candidates and not from the posterior** (issues #173 and #156;
+  `em_assign.h`'s `SharingTracker`). `count_own` holds the fragments for which no transcript of another annotated gene (in
+  `quant`, no other annotated transcript) had a finite likelihood and a finite length. The EM can leave one of two
+  identical genes empty, and the posterior then calls the other certain. The accounting reads the assignment and moves no
+  count. It says nothing of nascent RNA or gDNA, and a candidate that the scorer pruned is none.
 - `summary.json`'s pools `count_annotated`, `count_nascent` and `count_gdna` sum to one in fraction, `count_gdna` being
   the EM's genic gDNA (`count_gdna_em`) plus intergenic gDNA; it records the read-pair outcomes, the observable genome,
   `fragment_stats.mismatch_rate`, κ pooled and genuine, the length decision, and the bulk and saturation, and names the

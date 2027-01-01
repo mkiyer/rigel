@@ -549,6 +549,7 @@ class TestCountsOutput:
             "count_unambig",
             "count_em",
             "count_spliced",
+            "count_own",
             "count_nascent",
             "tpm",
             "tpm_cond",
@@ -611,6 +612,9 @@ class TestCountsOutput:
             "count_unambig",
             "count_em",
             "count_spliced",
+            "count_own",
+            "shares_with",
+            "shares_count",
             "tpm",
             "tpm_cond",
         ]

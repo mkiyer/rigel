@@ -11,6 +11,9 @@ Indexes of 0.9.0 (format 15) stay valid, and `summary.json` keeps schema 13.
 
 ### Added
 
+- **`count_own`, `shares_with` and `shares_count`** in the gene table, and `count_own` in the transcript table (issues #173
+  and #156): how much of a count no other annotated gene, or transcript, could hold, and which gene could hold most of the
+  rest. A competitor that the EM gave nothing counts as one. No other column moves.
 - **`tpm_cond`** in the transcript and gene tables (issue #182): TPM by the length that a transcript has given that a
   fragment fits into it, as Salmon and kallisto reckon it, without a floor. A few fragments on a short RNA then move the
   TPM of every other gene much less. `tpm` and every count are unchanged. Neither is right for every short RNA:

@@ -348,6 +348,8 @@ class AbundanceEstimator:
         em_config: EMConfig | None = None,
         geometry: TranscriptGeometry | None = None,
         is_synthetic: np.ndarray | None = None,
+        t_to_g: np.ndarray | None = None,
+        num_genes: int | None = None,
     ):
         if em_config is None:
             em_config = EMConfig()
@@ -420,6 +422,28 @@ class AbundanceEstimator:
         #: gDNA's density scale on each reference, as its place weights and its length carried them
         #: (``calibration.local_gdna``); ``None`` until a run fits them
         self.reference_gdna_scales = None
+
+        # Own-fragment and cross-gene shared-fragment accounting.
+        self._em_tx_own_counts = np.zeros(num_transcripts, dtype=np.float64)
+        self._em_gene_shared: dict[int, dict[int, float]] = {}
+        if t_to_g is not None:
+            t2g = np.ascontiguousarray(t_to_g, dtype=np.int32)
+            if t2g.shape != (num_transcripts,):
+                raise ValueError(
+                    f"t_to_g length {t2g.shape[0]} != num_transcripts {num_transcripts}"
+                )
+            if np.any(t2g < 0):
+                raise ValueError("t_to_g entries must be non-negative")
+            n_g = (
+                int(num_genes) if num_genes is not None else (int(t2g.max()) + 1 if t2g.size else 0)
+            )
+            if t2g.size and int(t2g.max()) >= n_g:
+                raise ValueError(f"t_to_g max index {int(t2g.max())} >= num_genes {n_g}")
+            self._t_to_g: np.ndarray | None = t2g
+            self._em_gene_own_counts: np.ndarray | None = np.zeros(n_g, dtype=np.float64)
+        else:
+            self._t_to_g = None
+            self._em_gene_own_counts = None
 
     @property
     def effective_lengths(self) -> np.ndarray:
@@ -579,13 +603,25 @@ class AbundanceEstimator:
             emit_assignments,
             float(intergenic_rate),
             np.ascontiguousarray(self._synthetic_mask, dtype=np.uint8)
-            if emit_class_mass
+            if (emit_class_mass or self._t_to_g is not None)
             else np.zeros(0, dtype=np.uint8),
             run_stats=run_stats,
             emit_class_mass=emit_class_mass,
             unit_group=unit_group,
+            t_to_g=self._t_to_g,
         )
         self.iteration_limit_loci += run_stats["iteration_limit"]
+        if self._t_to_g is not None and "tx_own_count" in run_stats:
+            self._em_tx_own_counts += np.asarray(run_stats["tx_own_count"], dtype=np.float64)
+            g_own = np.asarray(run_stats["gene_own_count"], dtype=np.float64)
+            if g_own.size > 0 and self._em_gene_own_counts is not None:
+                self._em_gene_own_counts[: g_own.size] += g_own
+            ga = np.asarray(run_stats["shared_gene_a"], dtype=np.int64)
+            gb = np.asarray(run_stats["shared_gene_b"], dtype=np.int64)
+            sm = np.asarray(run_stats["shared_mass"], dtype=np.float64)
+            for a, b, m in zip(ga.tolist(), gb.tolist(), sm.tolist(), strict=True):
+                row = self._em_gene_shared.setdefault(a, {})
+                row[b] = row.get(b, 0.0) + m
         self._gdna_em_total += float(total_gdna_em)
         self._gdna_intergenic_em_total += float(total_intergenic_em)
 
@@ -645,6 +681,7 @@ class AbundanceEstimator:
         count_unambig : uniquely-assigned count
         count_em : EM-assigned count
         count_spliced : spliced fragment count
+        count_own : assigned fragments on units whose only viable annotated-transcript candidate is this transcript
         count_nascent : the synthetic span's own count (0 when ``nascent_id`` is ".")
         tpm : transcripts per million (annotated transcripts only)
         tpm_cond : conditional-length TPM (annotated transcripts with finite ``L_cond > 0``; ``NaN`` where undefined)
@@ -664,6 +701,11 @@ class AbundanceEstimator:
         is_synthetic = index.t_df["is_synthetic"].values
         is_single_exon = index.t_df["is_single_exon"].values
         count = np.where(is_synthetic, 0.0, t_total)
+        count_own = np.where(
+            is_synthetic,
+            0.0,
+            np.minimum(count_unambig + self._em_tx_own_counts, count),
+        )
         pmean = self.posterior_mean()
 
         # TPM:
@@ -714,6 +756,7 @@ class AbundanceEstimator:
                 "count_unambig": count_unambig,
                 "count_em": count_em,
                 "count_spliced": count_spliced,
+                "count_own": count_own,
                 "count_nascent": count_nascent,
                 "tpm": tpm,
                 "tpm_cond": tpm_cond,
@@ -749,6 +792,9 @@ class AbundanceEstimator:
         count_unambig : uniquely-assigned count
         count_em : EM-assigned count
         count_spliced : spliced fragment count
+        count_own : assigned fragments on units whose viable annotated-transcript candidates all belong to this gene
+        shares_with : gene_id of the competing annotated gene with the largest shared fragment mass ("" when none)
+        shares_count : assigned fragments on units shared with ``shares_with`` (0.0 <= shares_count <= count - count_own)
         tpm : transcripts per million, the sum of the gene's transcripts' TPMs
         tpm_cond : conditional-length TPM, the sum of the gene's annotated isoforms' finite ``tpm_cond``
             (``NaN`` iff all annotated isoforms have ``NaN`` ``tpm_cond``)
@@ -766,6 +812,46 @@ class AbundanceEstimator:
         g_has_cond = _aggregate_to_gene(t_to_g, n_genes, valid_cond.astype(np.float64)) > 0.0
         g_tpm_cond_sum = _aggregate_to_gene(t_to_g, n_genes, np.where(valid_cond, t_tpm_cond, 0.0))
         g_tpm_cond = np.where(g_has_cond, g_tpm_cond_sum, np.nan)
+        g_count = _aggregate_to_gene(t_to_g, n_genes, t_counts_all * annotated_mask)
+        g_annot_unambig = _aggregate_to_gene(
+            t_to_g, n_genes, self.unambig_counts.sum(axis=1) * annotated_mask
+        )
+        g_em_own = (
+            self._em_gene_own_counts[:n_genes]
+            if self._em_gene_own_counts is not None and self._em_gene_own_counts.size >= n_genes
+            else np.zeros(n_genes, dtype=np.float64)
+        )
+        g_count_own = np.minimum(g_annot_unambig + g_em_own, g_count)
+        g_ids_all = index.g_df["g_id"].astype(str).to_numpy()
+        annotated_gene_all = ~index.g_df["is_synthetic"].to_numpy()
+        shares_with = np.full(n_genes, "", dtype=object)
+        shares_count = np.zeros(n_genes, dtype=np.float64)
+        for g_idx, comps in self._em_gene_shared.items():
+            if g_idx < 0 or g_idx >= n_genes or not annotated_gene_all[g_idx]:
+                continue
+            max_allowed = max(float(g_count[g_idx] - g_count_own[g_idx]), 0.0)
+            if max_allowed <= 0.0:
+                continue
+            best_h = -1
+            best_mass = 0.0
+            best_id = ""
+            for h_idx, mass in comps.items():
+                if (
+                    h_idx == g_idx
+                    or h_idx < 0
+                    or h_idx >= n_genes
+                    or not annotated_gene_all[h_idx]
+                    or mass <= 0.0
+                ):
+                    continue
+                hid = g_ids_all[h_idx]
+                if mass > best_mass or (mass == best_mass and (best_h < 0 or hid < best_id)):
+                    best_h = h_idx
+                    best_mass = mass
+                    best_id = hid
+            if best_h >= 0:
+                shares_with[g_idx] = best_id
+                shares_count[g_idx] = min(best_mass, max_allowed)
         columns = {
             "n_transcripts": _aggregate_to_gene(t_to_g, n_genes, annotated_mask).astype(int),
             # the locus of the gene's highest-count transcript
@@ -775,7 +861,7 @@ class AbundanceEstimator:
             "effective_length": _gene_effective_lengths(
                 t_to_g, n_genes, t_counts_all, self._t_eff_len_output
             ),
-            "count": _aggregate_to_gene(t_to_g, n_genes, t_counts_all * annotated_mask),
+            "count": g_count,
             "count_unambig": _aggregate_to_gene(t_to_g, n_genes, self.unambig_counts).sum(axis=1),
             "count_em": _aggregate_to_gene(
                 t_to_g, n_genes, self.em_counts.sum(axis=1) * annotated_mask
@@ -783,6 +869,9 @@ class AbundanceEstimator:
             "count_spliced": _aggregate_to_gene(t_to_g, n_genes, self.t_counts)[
                 :, list(SPLICED_COLS)
             ].sum(axis=1),
+            "count_own": g_count_own,
+            "shares_with": shares_with,
+            "shares_count": shares_count,
         }
         annotated_gene = ~index.g_df["is_synthetic"].to_numpy()
         columns = {name: values[annotated_gene] for name, values in columns.items()}

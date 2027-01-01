@@ -1082,6 +1082,8 @@ def quant_from_buffer(
         em_config=em_config,
         geometry=geometry,
         is_synthetic=index.t_df["is_synthetic"].values,
+        t_to_g=index.t_to_g_arr,
+        num_genes=index.num_genes,
     )
     estimator.reference_gdna_scales = ref_scales
 
