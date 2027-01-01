@@ -10,8 +10,8 @@ Rigel is a Bayesian RNA-seq transcript quantifier that separates RNA from genomi
 2. A **calibration** stage splits each region's unspliced count into gDNA and RNA.
 3. A per-locus EM assigns RNA to transcripts.
 
-The PyPI package is `rigel-rnaseq`. The import and CLI are `rigel`. The development build is 0.9.0.dev1
-(`pyproject.toml`). The last release is 0.8.3 (2026-12-15). See `CHANGELOG.md` for unreleased changes.
+The PyPI package is `rigel-rnaseq`. The import and CLI are `rigel`. The current release is 0.9.0 (2026-12-31;
+`pyproject.toml`). See `CHANGELOG.md` for release history.
 
 ## Axiom 0: RNA is RNA
 

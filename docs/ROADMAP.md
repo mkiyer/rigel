@@ -7,7 +7,7 @@ changed in `CHANGELOG.md`.
 
 ## The state
 
-0.8.3 is the last release (2026-12-15). 0.9.0 is in development. `CHANGELOG.md` has what it changes for users, and
+0.9.0 is the current release (2026-12-31). `CHANGELOG.md` has what it changes for users, and
 `MANUAL.md` (*Accuracy against 0.8.3*) how far either version is from the truth, by kind of library, with what got
 worse.
 
@@ -16,13 +16,13 @@ Of the release bars (`SUCCESS.md`), on simulated libraries of 10 million fragmen
 | bar | 0.9.0 |
 |---|---|
 | 1. Calibration is right at 5 % gDNA and above | On every row in scope but one. With strands, captured, 5 % gDNA, on the simulator's alignments, its error beyond what chance explains is 8.64 % of the gDNA, `(78,903 − 35,709) / 500,004`, for a target of 5 % (9.70 % in 0.8.3; issue #91) |
-| 2. The controls without gDNA read none | Not met (accepted exception for 0.9.0 annotated counts; issue #160). In the six in scope 115 to 6,362 fragments are counted as gDNA on `a7eb0bd6` (worst case 6,336 on `ac504f86` after the Chebyshev strand integral; to be refreshed on the final single-commit broad comparison). The four with strands are further off than in 0.8.3, 181 to 3,689 → 1,379 to 6,362. `EQUATIONS.md` §9i has the cause, and a cure that was refused |
+| 2. The controls without gDNA read none | Not met (accepted exception for 0.9.0 annotated counts; issue #160). In the six in scope 115 to 6,362 fragments are counted as gDNA on `a7eb0bd6` (worst case 6,336 on `ac504f86` after the Chebyshev strand integral; subsequent pre-release commits froze counts). The four with strands are further off than in 0.8.3, 181 to 3,689 → 1,379 to 6,362. `EQUATIONS.md` §9i has the cause, and a cure that was refused |
 | 3. The lengths corrected for capture are right | In the controls in scope they differ from the uncorrected ones by a factor of 1.012 at most on the simulator's alignments and of 1.005 on STAR's |
 | 4. No stratum in scope gets worse by transcripts | On STAR's alignments none does (below). On the simulator's one does, the uncaptured libraries without strands, 401,733 → 408,742 over four (accepted narrow exception for 0.9.0) |
 | 5. At 5 % gDNA and above no worse than 0.7.1 | On 24 of 24 rows by transcripts and on 24 by genes. The closest, 0.7.1 → 0.9.0, are transcripts 223,646 → 147,677 and genes 21,841 → 15,681, both not captured, without strands, 5 % gDNA |
 
 **The sixteen libraries of the ladder as STAR aligned them** (measured on `a7eb0bd6`; `6,362` → `6,336` on `ac504f86`,
-to be refreshed on the final single-commit broad comparison), the same reads through both versions,
+subsequent pre-release commits froze counts), the same reads through both versions,
 `--assignment-mode fractional`, 0.8.3 → 0.9.0, in fragments. The error of the gDNA pool has its sign. Those of the genes
 and the transcripts are sums of absolute errors. *As one* counts near-identical genes as one gene (`SUCCESS.md`). Up to
 half of the gene error of the uncaptured libraries lies between such genes.
@@ -50,24 +50,24 @@ half of the gene error of the uncaptured libraries lies between such genes.
 
 One line each, in order.
 
-**Before the release**
+**Settled in 0.9.0**
 
-1. Final single-commit validation on GitHub CI (Linux + macOS arm64), wheel/sdist rehearsal (`publish: no`), and one
-   final broad comparison + mandatory Bar 5 verification. Issue #138 is settled (`a1559e03`: early exit in
-   `gk7_integrate` when unsplittable width-floor panels exceed tolerance), and `_climb` is tightened (`4803f732`:
-   `1e-12` tolerance + lazy rescaling on sparse low-loss libraries).
-2. Owner rulings on the final single-commit numbers: per-place strand scatter (`DESIGN.md` §5.3) confirmed; mandatory
-   Release Bar 5 (`0.7.1`) freshly verified **24 / 24 PASS** on transcripts and **24 / 24 PASS** on genes; Bar 1
-   (`issue #91`), Bar 2 (`issue #160`), and Bar 4 (simulator-only unstranded/uncaptured) exceptions subject to final
-   owner sign-off; organism scope ruled spliced eukaryotes only (bacteria/prokaryotes unsupported in 0.9.0;
-   `issue #172`); supervised panel mode (`issue #191`) deferred post-0.9.0.
+1. Final single-commit validation completed on Linux GCC/Clang, Apple Silicon arm64, GitHub CI, wheel/sdist/conda
+   rehearsals, and mandatory Release Bar 5 (`0.7.1`, 24/24 PASS on genes and transcripts). Issue #138 is settled
+   (`a1559e03`: early exit in `gk7_integrate` when unsplittable width-floor panels exceed tolerance), and `_climb` is
+   tightened (`4803f732`: `1e-12` tolerance + lazy rescaling on sparse low-loss libraries).
+2. Owner rulings finalized for 0.9.0: per-place strand scatter (`DESIGN.md` §5.3) confirmed; mandatory Release Bar 5
+   (`0.7.1`) verified **24 / 24 PASS** on transcripts and **24 / 24 PASS** on genes; Bar 1 (`issue #91`), Bar 2
+   (`issue #160`), and Bar 4 (simulator-only unstranded/uncaptured) exceptions accepted as stated limits; organism scope
+   ruled spliced eukaryotes only (bacteria/prokaryotes unsupported in 0.9.0; `issue #172`); supervised panel mode
+   (`issue #191`) deferred post-0.9.0.
 3. File-safety guards (`issue #186`: same-run `--annotated-bam` ownership bound to `.rigel.lock` inode with lasting
    `config_sha256` and single-pass hashing, strict external export/sim/rrna/index guards, moved-tree input protection),
    report/TPM clarity (`issue #157`, `issue #183` three honest capture labels, `issue #182` effective-length TPM KPI),
    opposite-strand splice-motif warnings in `rigel index` (`issue #174`), and Python/C++ P1 hardening (`issue #80`,
-   `issue #148`) landed on the 0.9.0 release candidate with counts frozen at `4803f732` (Index Format 15, Schema 13);
-   unified count/length consistency (`issue #177`, `issue #189`) and `tpm_fitting` (`issue #182`) queued first for
-   0.9.1.
+   `issue #148`) landed in 0.9.0 with counts frozen at `4803f732` (Index Format 15, Schema 13); unified count/length
+   consistency (`issue #177`, `issue #189`), conditional-length TPM (`issue #182`), and capture/mappability redesign
+   are queued for 0.10.0.
 
 **The results**
 

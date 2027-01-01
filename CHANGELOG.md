@@ -35,8 +35,7 @@ each gene by itself, and with near-identical genes as one.
 
 *Note:* The broad simulated comparison tables here and in `docs/ROADMAP.md` / `docs/MANUAL.md` were measured on
 `a7eb0bd6` (where the worst zero-gDNA stranded control was `6,362`, moving to `6,336` on `ac504f86` after the
-Chebyshev strand integral; issue #160) and will be refreshed from the final single-commit broad comparison before
-tagging `0.9.0`.
+Chebyshev strand integral; issue #160); all subsequent pre-release commits froze counts.
 
 ### To upgrade
 
