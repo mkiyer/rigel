@@ -153,7 +153,9 @@ Input BAM requirements:
 - A read pair's multiplicity is its usable alignments; `NH` is read only to find a truncated output
 - For stranded libraries, prefer `XS` (HISAT2 or STAR with `--outSAMstrandField intronMotif`) or `ts`
   (minimap2). In the default `auto` mode an untagged fragment can also train the strand model if every
-  transcript holding all its observed junctions has the same strand
+  transcript holding all its observed junctions has the same strand, which minimap2's reads need
+- HISAT2 and minimap2 need the annotation's junctions and room for 50 alignments
+  ([commands](https://github.com/mkiyer/rigel/blob/main/docs/MANUAL.md#supported-aligners))
 - With STAR, align with `--sjdbScore 0 --outFilterMultimapScoreRange 2`, so an unspliced reading competes
   with an annotated splice (the manual's input requirements explain why)
 

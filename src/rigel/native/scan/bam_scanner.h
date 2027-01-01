@@ -112,6 +112,9 @@ struct BamScanStats {
     std::array<int64_t, N_HIT_VERDICTS> hits_rejected{};
     // Templates whose NH exceeds the records reported for either mate: the aligner truncated its output
     int64_t n_nh_above_reported = 0;
+    // Templates by the alignments reported for the mate that has more of them: primary and secondary records, at their
+    // number. An aligner's limit holds for a mate, where the pairings of two mates can be more than either has.
+    std::vector<int64_t> reported_alignments;
     // Read pairs a record of which calls its mate mapped while the run holds no record of that mate: the mate is
     // elsewhere in the BAM (one not grouped by name) or was removed
     int64_t n_read_pairs_lacking_mate = 0;

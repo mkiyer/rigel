@@ -65,6 +65,9 @@ void BamScanStats::merge_from(const BamScanStats& o) {
     n_unique_unspliced_bases += o.n_unique_unspliced_bases;
     for (int32_t v = 0; v < N_HIT_VERDICTS; v++) hits_rejected[v] += o.hits_rejected[v];
     n_nh_above_reported += o.n_nh_above_reported;
+    if (reported_alignments.size() < o.reported_alignments.size())
+        reported_alignments.resize(o.reported_alignments.size());
+    for (size_t i = 0; i < o.reported_alignments.size(); i++) reported_alignments[i] += o.reported_alignments[i];
     n_read_pairs_lacking_mate += o.n_read_pairs_lacking_mate;
     for (size_t i = 0; i < splice_census.size(); i++) splice_census[i] += o.splice_census[i];
 }
@@ -439,6 +442,9 @@ void BamScanner::Worker::scan_template(const QnameGroup& group, TemplateRecords 
     }
     const int32_t reported = std::max(n_r1, n_r2);
     if (reported > 0 && max_nh > reported) stats.n_nh_above_reported++;
+    if (stats.reported_alignments.size() <= static_cast<size_t>(reported))
+        stats.reported_alignments.resize(static_cast<size_t>(reported) + 1);
+    stats.reported_alignments[reported]++;
 
     TemplateJudgment judgment = judge_template(records, group.frag_id, group.name_hash, include_multimap_, resolver_,
                                                scratch_, judge_, stats.pairs);

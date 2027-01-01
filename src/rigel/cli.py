@@ -1402,7 +1402,8 @@ def _add_quant_alignment_options(grp, qd: dict) -> None:
         "'auto' reads XS and minimap2's ts on every spliced record; an alignment on which the two disagree is "
         "dropped. Only auto uses unanimous annotation for untagged fragments. "
         "Name 'XS' (HISAT2, or STAR with --outSAMstrandField intronMotif) or "
-        "'ts' (minimap2) to read only that tag, or list two to check in order (e.g. XS ts); 'none' reads no tag.",
+        "'ts' (minimap2) to read only that tag, or list two to check in order (e.g. XS ts); 'none' reads no tag. "
+        "Keep auto for minimap2, which leaves many spliced records without ts.",
     )
 
 

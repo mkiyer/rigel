@@ -369,7 +369,7 @@ Every flag is also documented by `rigel <subcommand> --help`.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--bam PATH` | — | Name-sorted or collated paired-end BAM. STAR (with the [recommended settings](#bam)), HISAT2, and minimap2 are supported. A read pair's multiplicity is its usable alignments; `NH` is read only to find a truncated output. |
+| `--bam PATH` | — | Name-sorted or collated paired-end BAM. STAR (with the [recommended settings](#bam)), HISAT2, and minimap2 are supported ([commands](#supported-aligners)). A read pair's multiplicity is its usable alignments; `NH` is read only to find a truncated output. |
 | `--index DIR` | — | Directory of `rigel index` files |
 | `-o`, `--output-dir DIR` | — | Output directory for results |
 | `--config FILE` | — | YAML config (same keys as CLI options, underscored). CLI flags override it. See [YAML configuration](#yaml-configuration). |
@@ -382,7 +382,7 @@ Every flag is also documented by `rigel <subcommand> --help`.
 |------|---------|-------------|
 | `--include-multimap` / `--no-include-multimap` | on | Include read pairs with more than one usable alignment; off, each is excluded, counted (`read_pairs.excluded_by_option`) and written to the annotated BAM as dropped (`ZF` 0x80) |
 | `--keep-duplicates` / `--no-keep-duplicates` | off | Keep read pairs marked as PCR/optical duplicates. Off, a read pair one of whose records carries the flag is left out whole |
-| `--sj-strand-tag TAG [...]` | `auto` | Splice-junction strand tag. `auto` reads `XS` and `ts` on every spliced record. An alignment whose two tags disagree contradicts itself and is dropped. Only `auto` uses unanimous annotation for untagged fragments. Name `XS` (HISAT2, or STAR with `--outSAMstrandField intronMotif`) or `ts` (minimap2) to read only that tag, both to take the first present on each record (`XS ts`, either order), or `none` to read no tag (the library is then quantified as unstranded). Any other value is refused. |
+| `--sj-strand-tag TAG [...]` | `auto` | Splice-junction strand tag. `auto` reads `XS` and `ts` on every spliced record. An alignment whose two tags disagree contradicts itself and is dropped. Only `auto` uses unanimous annotation for untagged fragments. Name `XS` (HISAT2, or STAR with `--outSAMstrandField intronMotif`) or `ts` (minimap2) to read only that tag, both to take the first present on each record (`XS ts`, either order), or `none` to read no tag (the library is then quantified as unstranded). Any other value is refused. Keep `auto` unless one of the tags is wrong, above all for minimap2, which leaves many spliced records without `ts`: where a named tag is missing on spliced records, the log warns with their number. |
 
 **Model parameters**
 
@@ -597,7 +597,7 @@ quant:
 # Library handling
 include_multimap: true
 keep_duplicates: false
-sj_strand_tag: [auto]       # both tags on every record; [XS] for STAR, [ts] for minimap2, [XS, ts] first present
+sj_strand_tag: [auto]       # both tags on every record, and the annotation where there is none; keep it for minimap2
 
 # EM algorithm (defaults are suitable for most libraries)
 em_iterations: 1000
@@ -1286,10 +1286,53 @@ moved by more than a quarter, but the split between the isoforms, and TPM with i
 | Aligner | SJ strand tag | Notes |
 |---------|--------------|-------|
 | STAR | `XS` | Written only with `--outSAMstrandField intronMotif`; collate its unsorted output first ([Name-sorted or collated](#bam)) |
-| HISAT2 | `XS` | Standard RNA-seq workflow |
-| minimap2 | `ts` | Short-read splice mode (`-ax splice:sr`) |
+| HISAT2 | `XS` | `--dta`, the annotation's splice sites, and `-k 50` |
+| minimap2 | `ts`, on some spliced reads | `-ax splice:sr` with the annotation in `-j`; keep `--sj-strand-tag auto` |
 
-No real library that HISAT2 or minimap2 aligned was among Rigel's tests.
+HISAT2 2.2.3 and minimap2 2.31 were tried with these settings. Both write the mates of a pair together, so their output
+needs no sorting:
+
+```bash
+hisat2_extract_splice_sites.py genes.gtf > splicesites.txt
+hisat2 -x genome --known-splicesite-infile splicesites.txt --dta -k 50 -1 r1.fq.gz -2 r2.fq.gz \
+    | samtools view -b -o sample.bam -
+
+paftools.js gff2bed genes.gtf > junctions.bed
+minimap2 -ax splice:sr --secondary=yes -N 50 --MD -j junctions.bed genome.fa r1.fq.gz r2.fq.gz \
+    | samtools view -b -o sample.bam -
+```
+
+- **minimap2: give the annotation as `-j`, not as `--junc-bed`.** Only `-j` lets a short read reach a few bases past a
+  known junction. With `--junc-bed` alone 1,520 of 100,000 read pairs of a real library were spliced, for 2,201 with
+  `-j`, and the rest ran on into the introns.
+- **minimap2: leave `--sj-strand-tag` at `auto`.** A read that `-j` takes across a junction mostly has no `ts`: 806 of 834
+  spliced reads that reach at most 10 bases past it, and 519 of 1,069 that reach 11 to 20. `auto` reads their strand from
+  the annotation. `--sj-strand-tag ts` does not, and the log then warns with the number of spliced records without one.
+- **Both stop at a limit, and STAR does not.** A read that fits more places than `-k` or `-N` allows is reported at so many
+  of them, and the rest are missing. STAR leaves such reads out. In archived breast tissue the limit cuts short one
+  multimapping read pair in ten with HISAT2 and three in ten with minimap2, whose counts then rise in a few families of
+  repeated genes: the ribosomal RNA and five others have 174,721 fragments more than with STAR. The log warns where the
+  read pairs pile up at one number of alignments and next to none have more. minimap2 reports one more than `-N`. A
+  sequence that the genome holds in exactly so many copies looks the same.
+
+*How they compare with STAR* on four mixtures of captured RNA of archived tissue, breast and lymphoma, with 30 and 60 %
+DNA (real; 0.9.0, whole counts). What is RNA counted as DNA is estimated from the strands. Rigel found the capture in all
+of them.
+
+| | STAR | HISAT2 | minimap2 |
+|---|---:|---:|---:|
+| read pairs withheld, most of them for want of a mate | 0.1 to 0.5 % | 3.5 to 8.2 % | 1.2 to 6.2 % |
+| added DNA counted as RNA, breast, 30 and 60 % | 13.5, 4.3 % | 12.3, 4.3 % | 10.1, 3.8 % |
+| lymphoma | 12.8, 6.0 % | 13.2, 6.1 % | 13.0, 6.4 % |
+| RNA counted as DNA, breast | 13.0, 24.4 % | 13.8, 24.6 % | 16.5, 27.4 % |
+| lymphoma | 10.4, 17.0 % | 10.3, 16.6 % | 10.2, 15.9 % |
+| fragments at other genes than without the DNA, breast | 4.8, 6.4 % | 5.0, 7.2 % | 5.5, 8.3 % |
+| lymphoma | 4.0, 6.9 % | 4.1, 6.9 % | 4.0, 7.3 % |
+
+Compare them by these shares and not by fragments. HISAT2 makes fewer errors than STAR in all four, 72,256 for 78,063
+fragments in the first, but it also places fewer read pairs: between 3.1 and 9.6 % of them are withheld over all
+libraries tried, with and without DNA. Of its added DNA a smaller share is counted as RNA in one mixture of the four, and
+of its RNA a smaller share as DNA in two. The genes are further off in all four.
 
 The default `--sj-strand-tag auto` reads both tags on every spliced record. One usable tag or two agreeing tags give the
 junction strand. Disagreement is a contradiction and the alignment is withheld. A tag with a value other than `+` or `-`
@@ -1323,7 +1366,6 @@ rigel quant \
     --bam     STAR_out/Aligned.collated.bam \
     --index   index/ \
     -o        results/ \
-    --sj-strand-tag XS \
     --threads 16 \
     --seed    42
 ```

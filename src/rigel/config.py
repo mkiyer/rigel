@@ -899,6 +899,10 @@ class QcConstants:
     #: Confidence of the upper credible limit on the wrong-strand rate the strand trainer's log line reports.
     strand_ci_confidence: float = 0.99
 
+    #: Fewer read pairs than this at one number of reported alignments are no sign of an aligner's limit
+    #: (``stats.alignment_limit``): next to nothing at any other number, a handful would pass for one.
+    alignment_limit_min_pairs: int = 20
+
     #: The normal quantile of the strand rate's two-sided 95 % interval (``StrandModel.wald_interval_95``), which the
     #: QC summary reports.
     strand_interval_quantile: float = 0.975
@@ -973,6 +977,7 @@ class QcConstants:
             self,
             strand_min_observations=self.strand_min_observations >= 0,
             strand_ci_confidence=0.0 < self.strand_ci_confidence < 1.0,
+            alignment_limit_min_pairs=self.alignment_limit_min_pairs >= 1,
             strand_interval_quantile=0.5 < self.strand_interval_quantile < 1.0,
             report_examples=self.report_examples >= 1,
             mapping_rate_good=0.0 < self.mapping_rate_good <= 1.0,

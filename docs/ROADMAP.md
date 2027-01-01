@@ -148,7 +148,7 @@ One line each, in order.
 
 42. Where the peak and the time of a deep library lie now (issue #39), and of repeats at over a hundred places.
 43. The genome opened once when an index is built, by a `.fai` of its own, so that none beside it is needed or refused.
-44. Real libraries that HISAT2 or minimap2 aligned, and a genome with gaps in its exons: no test set holds one.
+44. A genome with gaps in its exons: no test set holds one.
 45. An alignable store for the ladder's genome, so that its STAR rows run as a user's do.
 46. Keep regression gates green on narrow-posterior lattices, two-strand adaptive quadrature, and strand-only solves
     (settled in 0.9.0).

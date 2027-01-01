@@ -20,6 +20,13 @@ Indexes of 0.9.0 (format 15) stay valid, and `summary.json` keeps schema 13.
   `docs/MANUAL.md` states where each is off (*Every library*). The report shows both.
 - **`gdna_reference_scales` in `summary.json`**: how far gDNA's density differs between the references, as the EM read
   it. The log names the range and the reference with the highest.
+- **Two warnings about the alignments** (issue #185). `rigel quant` warns where the read pairs pile up at one number of
+  reported alignments and next to none have more, as they do at the limit of HISAT2's `-k` or minimap2's `-N`. The number
+  is read from the library. And where `--sj-strand-tag` names a tag, it warns of the spliced records that lack it, whose
+  strand only `auto` reads from the annotation.
+- **Tested commands for HISAT2 and minimap2** in `docs/MANUAL.md` (*Supported aligners*), with what each does on real
+  libraries of archived tissue beside STAR (issue #185). minimap2 needs the annotation in `-j`, not in `--junc-bed`, and
+  `--sj-strand-tag auto`.
 - **`unobservable`**, a reason for which a read pair is withheld (`read_pairs.withheld` and `fragment_stats.hits_rejected`
   in `summary.json`, `ZC` in the annotated BAM): every molecule that it can be covers a base of the unobservable genome,
   a gap of 100 N or more or what an `alignable` store masks.

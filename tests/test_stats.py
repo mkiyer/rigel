@@ -34,7 +34,8 @@ class TestPipelineStats:
         assert "deterministic_unambig_units" in d
         assert "em_routed_ambig_same_strand_units" in d
         assert "em_routed_ambig_opp_strand_units" in d
-        # All values should be zero by default
+        # every counter is zero by default, and the list of them empty
+        assert d.pop("reported_alignments") == []
         assert all(v == 0 for v in d.values())
 
     def test_to_dict_reflects_updates(self):

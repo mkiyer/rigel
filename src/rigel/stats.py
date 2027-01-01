@@ -1,6 +1,9 @@
 """rigel.stats — the pipeline's counters (:class:`PipelineStats`) and the library's mismatch rate."""
 
-from dataclasses import dataclass, asdict
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
+
+from .config import CONSTANTS
 
 
 def library_mismatch_rate(mismatches: int, bases: int) -> float | None:
@@ -9,6 +12,29 @@ def library_mismatch_rate(mismatches: int, bases: int) -> float | None:
     no library's bases make a mismatch impossible; ``None`` with no such base. The EM's prices
     (:class:`PipelineStats`) and the second pass's draw (the payload) both read it."""
     return (mismatches + 1) / (bases + 2) if bases else None
+
+
+def alignment_limit(pairs: Sequence[int]) -> int | None:
+    """The number of alignments at which an aligner seems to have stopped reporting, or ``None``. ``pairs[m]`` is how many
+    read pairs have ``m`` alignments reported for the mate that has more of them.
+
+    With more places the pairs get fewer, without an end at any one number. A limit puts all that fit more places at the
+    limit itself. So it shows as a number that holds more than twice the pairs of any other down to half of it, which makes
+    most of its pairs ones that were cut short, and above which no more lie than at the emptiest of those. The number is
+    read from the pairs, for an aligner can report one more than it was told (minimap2's ``-N`` counts the secondary
+    alignments). A repeat of exactly so many copies, with nothing above it, looks the same, and one of fewer copies that
+    holds as many pairs hides a limit."""
+    above = 0
+    for m in range(len(pairs) - 1, 1, -1):
+        below = pairs[(m + 1) // 2 : m]
+        if (
+            pairs[m] >= CONSTANTS.qc.alignment_limit_min_pairs
+            and pairs[m] > 2 * max(below)
+            and above <= min(below)
+        ):
+            return m
+        above += pairs[m]
+    return None
 
 
 @dataclass
@@ -130,6 +156,8 @@ class PipelineStats:
         0  # templates whose hits intersect an unobservable run, none usable
     )
     n_nh_above_reported: int = 0  # NH above a mate's reported records (truncated, or a pair split)
+    # read pairs by the alignments reported for the mate that has more of them (primary and secondary records)
+    reported_alignments: list[int] = field(default_factory=list)
     # read pairs a record of which calls its mate mapped while the run holds no record of it: the mate is elsewhere
     # in the BAM (one not grouped by read name) or was removed
     n_read_pairs_lacking_mate: int = 0

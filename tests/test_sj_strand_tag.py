@@ -6,6 +6,7 @@ lacks a usable tag. Explicit tag choices disable inference. An unknown spec is r
 """
 
 import logging
+import os
 
 import pytest
 import yaml
@@ -160,6 +161,7 @@ def late_tagged_library(tmp_path_factory):
     late = work / "late_tagged.bam"
     stripped = _strip_tags_from_first_spliced(result.bam_path, late, 1200)
     assert stripped == 1200, stripped
+    os.link(result.bam_path, work / "every_record_tagged.bam")
     yield late, result.index
     sc.cleanup()
 
@@ -189,6 +191,36 @@ def _scan(bam, index, tag):
     )
     with buffer:
         return stats, models.sj_table
+
+
+@pytest.mark.parametrize(
+    "tag, untagged",
+    [("auto", 0), ("none", 0), ("XS", 1200), (("XS", "ts"), 1200), (("ts", "XS"), 1200)],
+)
+def test_a_named_tag_that_spliced_records_lack_is_warned_of(
+    late_tagged_library, caplog, tag, untagged
+):
+    """1,200 spliced records carry no tag. ``auto`` reads their strand from the annotation, and ``none`` asks for none. A
+    named tag leaves them without a strand, so the run says how many they are and advises ``auto``. Where every record
+    carries the tag that is named there is nothing to say."""
+    from rigel.pipeline import _log_sj_tags
+
+    def warnings(bam) -> list[str]:
+        caplog.clear()
+        scan = BamScanConfig(sj_strand_tag=tag, total_threads=2)
+        with caplog.at_level(logging.WARNING, logger="rigel.pipeline"):
+            _log_sj_tags(_scan(bam, index, tag)[0], scan)
+        said = [r.getMessage() for r in caplog.records]
+        return [message for message in said if "carry no readable strand" in message]
+
+    bam, index = late_tagged_library
+    found = warnings(bam)
+    if not untagged:
+        assert not found
+        return
+    assert len(found) == 1
+    assert found[0].startswith("1,200 of ") and "XS" in found[0] and "at auto" in found[0]
+    assert not warnings(bam.parent / "every_record_tagged.bam")
 
 
 def test_auto_recovers_the_tagged_table_without_changing_record_counts(tmp_path, caplog):

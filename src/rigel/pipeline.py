@@ -42,7 +42,7 @@ from .native import RecordError
 from .rna_controls import RNAOnlyControls
 from .routing import FragmentRouter
 from .scoring import build_scorer, sequence_is_priced, sequence_log_penalties
-from .stats import PipelineStats
+from .stats import PipelineStats, alignment_limit
 from .strand_model import StrandModels
 
 if TYPE_CHECKING:
@@ -114,6 +114,17 @@ def _log_sj_tags(stats: PipelineStats, scan: BamScanConfig) -> None:
         share(stats.n_sj_tag_conflicting),
         stats.n_sj_tag_invalid,
     )
+    if scan.sj_tag_spec not in ("auto", "none") and stats.n_sj_tag_untagged:
+        logger.warning(
+            "%s of %s spliced records carry no readable strand in %s, which is all that --sj-strand-tag %s reads. They "
+            "show no strand, and a named tag does not let the annotation show it instead, as auto does. Leave "
+            "--sj-strand-tag at auto unless another tag of these reads is wrong: minimap2 with -j, for one, writes no "
+            "ts on most reads that reach a few bases past a junction.",
+            f"{stats.n_sj_tag_untagged:,}",
+            f"{spliced:,}",
+            " or ".join(scan.sj_tag_spec.split(",")),
+            " ".join(scan.sj_tag_spec.split(",")),
+        )
     if spliced > 0 and stats.n_sj_tag_tagged == 0:
         if stats.n_strand_trained:
             logger.info(
@@ -200,6 +211,19 @@ def _log_hit_verdicts(stats: PipelineStats) -> None:
             "--outSAMmultNmax -1), or a read pair's records sit in two places in a BAM that is not collated, and the "
             "pair is counted once in each (collate the BAM with samtools collate)",
             stats.n_nh_above_reported,
+        )
+    limit = alignment_limit(stats.reported_alignments)
+    if limit is not None:
+        at_limit = stats.reported_alignments[limit]
+        logger.warning(
+            "%s read pairs, %.1f %% of those with more than one alignment, have exactly %d reported for a mate, and next "
+            "to none have more. That is how an aligner's limit shows (HISAT2 -k; minimap2 -N, which reports one more), or a "
+            "repeat of exactly %d copies. At a limit the other places that these pairs fit are missing, and all of a pair "
+            "is shared among the places reported. Raise the limit, or read the counts of genes with many copies with care.",
+            f"{at_limit:,}",
+            100.0 * at_limit / sum(stats.reported_alignments[2:]),
+            limit,
+            limit,
         )
     if not any(rejected.values()):
         return

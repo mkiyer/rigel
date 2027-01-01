@@ -66,6 +66,7 @@ BROKEN = {
     "qc": {
         "strand_min_observations": -1,
         "strand_ci_confidence": 1.0,
+        "alignment_limit_min_pairs": 0,
         "strand_interval_quantile": 0.5,
         "report_examples": 0,
         "mapping_rate_good": 1.5,
