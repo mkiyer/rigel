@@ -29,12 +29,12 @@ the intron abundance model and the capture reader.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 import numpy as np
 from scipy.optimize import brentq, minimize
-from scipy.special import betaln, digamma, expit, gammaln, log_expit, softmax
+from scipy.special import betaln, digamma, expit, gammaincinv, gammaln, log_expit, softmax
 
 from ..config import CONSTANTS
 from ..native import BackgroundPool
@@ -172,10 +172,11 @@ class BackgroundLaw:
     against: an object of gDNA opportunity ``E`` draws ``g ~ NegBinom(mean exp(log_rate)·E, size)``, except with
     prior probability ``departure``, when its gDNA is not at the background and any ``g`` in ``[0, C]`` is as likely.
 
-    Fitted by :func:`background_law`. ``size`` joins the over-dispersion ``phi`` the pool supports and the rate's own
-    posterior width, ``1/size = phi + 1/(sum w·n + ½)``, so an intron is one more draw from the law rather than a draw
-    at a known rate. ``pooled_rate``, the naive ``sum n / sum E``, and ``kept``, the regions' summed chance of holding
-    gDNA alone, report how much of the pool transcription reached.
+    Fitted by :func:`background_law`. ``rate_shape`` is the shape of the rate's own Gamma posterior, ``sum w·n + ½``, and
+    ``inf`` where the rate is taken as known. ``size`` joins the over-dispersion ``phi`` the pool supports and the width of
+    that posterior, ``1/size = phi + 1/rate_shape``, so an intron is one more draw from the law rather than a draw at a known
+    rate. What averages over the rate itself reads the law :meth:`at_rates`. ``pooled_rate``, the naive ``sum n / sum E``,
+    and ``kept``, the regions' summed chance of holding gDNA alone, report how much of the pool transcription reached.
 
     ``departure`` is the run's ``calibration.intron_departure_prior``. The pool does not measure it: a region leaves
     the law because RNA was added to it, and an intron's gDNA because a probe or a copy-number change moved it. The
@@ -188,11 +189,24 @@ class BackgroundLaw:
     departure: float
     pooled_rate: float
     kept: float
+    rate_shape: float = np.inf
 
     @property
     def informative(self) -> bool:
         """False when the pool has no opportunity to read a rate from; the model is then off."""
         return bool(self.total_exposure > CONSTANTS.calibration.opportunity_floor)
+
+    def at_rates(self, n: int) -> list[BackgroundLaw]:
+        """The law at ``n`` known rates, from the lowest to the highest: the medians of ``n`` equally likely parts of the
+        rate's posterior. At a known rate only the spread between places is left in ``size``. Where the rate is known, or
+        the pool shows none, that is the law itself and no other."""
+        if not (self.informative and np.isfinite(self.rate_shape)):
+            return [self]
+        spread = 1.0 / self.size - 1.0 / self.rate_shape
+        size = 1.0 / spread if spread > 0.0 else np.inf
+        parts = gammaincinv(self.rate_shape, (np.arange(n) + 0.5) / n) / self.rate_shape
+        rates = (self.log_rate + np.log(parts)).tolist()
+        return [replace(self, log_rate=rate, size=size, rate_shape=np.inf) for rate in rates]
 
 
 def background_law(counts, exposure, departure: float, n_threads: int = 1) -> BackgroundLaw:
@@ -233,9 +247,11 @@ def background_law(counts, exposure, departure: float, n_threads: int = 1) -> Ba
     rate, phi, alone = half / total_e, 0.0, np.ones(n.size)  # an empty pool's: half a fragment
     if total_n > c.mass_floor:
         rate, phi, alone = _mean_law(n, e, n_threads)
-    size = 1.0 / (phi + 1.0 / (float(alone @ n) + half))
+    shape = float(alone @ n) + half
+    size = 1.0 / (phi + 1.0 / shape)
+    kept = float(alone.sum())
     return BackgroundLaw(
-        float(np.log(rate)), size, int(n.size), total_e, departure, pooled, float(alone.sum())
+        float(np.log(rate)), size, int(n.size), total_e, departure, pooled, kept, shape
     )
 
 

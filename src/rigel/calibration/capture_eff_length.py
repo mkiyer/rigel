@@ -917,7 +917,7 @@ def _summed(at_all: Callable[[np.ndarray], np.ndarray], low: float, high: float)
         last["logs"] = np.logaddexp(rows[:, 0], rows[:, 1])
         return last["logs"]
 
-    whole, _, held = integrate_near(either, low, high)
+    whole, _, held, _ = integrate_near(either, low, high)
     with np.errstate(divide="ignore"):
         log_weight = np.log(held) + whole - last["logs"]
     return _pooled(log_weight, last["rows"])

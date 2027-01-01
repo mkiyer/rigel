@@ -235,7 +235,8 @@ def test_the_integral_near_a_window_is_the_whole_one_wherever_the_window_lies(wi
     def log_likelihood(at):
         return -0.5 * ((at - 0.5) / width) ** 2
 
-    whole, at, held = integrate_near(log_likelihood, *window)
+    whole, at, held, (low, high) = integrate_near(log_likelihood, *window)
+    assert low < at[0] and at[-1] < high
     area = quad(lambda x: np.exp(log_likelihood(x)), 0.0, 1.0, points=[0.5], epsabs=1e-13)[0]
     assert whole == pytest.approx(np.log(area), abs=1e-3)
     assert held @ at == pytest.approx(0.5, abs=1e-3)

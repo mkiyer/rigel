@@ -75,16 +75,17 @@ def integrate_likelihood(
 
 def integrate_near(
     log_likelihood: Callable[[np.ndarray], np.ndarray], low: float, high: float
-) -> tuple[float, np.ndarray, np.ndarray]:
+) -> tuple[float, np.ndarray, np.ndarray, tuple[float, float]]:
     """:func:`integrate_likelihood` of a parameter from 0 to 1 whose likelihood is thought to lie from ``low`` to
     ``high``. Where that window cuts it off, or is so wide that less than half of the nodes meet it, the integral is taken
-    over :func:`likelihood_range` instead."""
+    over :func:`likelihood_range` instead. The window that it was taken over comes last."""
     whole, at, held = integrate_likelihood(log_likelihood, low, high)
     least = float(np.exp(-CONSTANTS.calibration.integral_depth))
     cut = held[0] * (low > 0.0) + held[-1] * (high < 1.0)
     if cut > least or 2 * np.count_nonzero(held > least * held.max()) < held.size:
-        return integrate_likelihood(log_likelihood, *likelihood_range(log_likelihood))
-    return whole, at, held
+        low, high = likelihood_range(log_likelihood)
+        whole, at, held = integrate_likelihood(log_likelihood, low, high)
+    return whole, at, held, (low, high)
 
 
 def integrate_smooth(

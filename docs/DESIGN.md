@@ -964,7 +964,9 @@ component-agnostic; who trains it is the caller's (`calibrate._fit_gdna_hyperpri
   decided on, and a gene is one piece of evidence however many exons it has, together with those that no intergenic
   region parts from it: it weighs by how much likelier its counts are if any share of its exons is raised than if none
   is. `c` is the chance that all genes give together. Which exons are read is the annotation's alone, so no fragment
-  brings a gene in or takes it out. Where strands are kept they distinguish the two things that raise an exon: gDNA lies
+  brings a gene in or takes it out. `c` is the mean over what the fragments between the genes leave unknown of the
+  background's rate, at fifteen equally likely values of it, all of them read (EQUATIONS §7.4), so where there are few
+  such fragments one more does not decide. Where strands are kept they distinguish the two things that raise an exon: gDNA lies
   on both strands, and RNA that the annotation lacks on one. A few genes are then enough, where it takes one to four in
   a hundred without strands, the fewer the more genes there are. The strands of one gene count at eight to one at most,
   so one gene never shows capture by itself, in a genome or in an annotation of a few genes. And captured gDNA stands at

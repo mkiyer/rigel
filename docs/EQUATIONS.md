@@ -976,8 +976,9 @@ the two strands as all that lie there do, and of the spliced ones all.
 
 *If an exon is not raised*, each end holds what is foretold, or less, or it departs for a reason of its own. Let `n`
 fragments cross an end and `m` lie in the introns of the gene together, `E_e` and `E_m` the room of either for gDNA and
-`R_e`, `R_m` that for RNA. `ρ` and `s` are the background's rate and size, `ε` the departure prior (§7.1), and `r` how
-much likelier the strands of the `n` are if they are RNA than if they are gDNA (below). If what lies in the introns goes
+`R_e`, `R_m` that for RNA. `ρ` is a rate of the background and `s` its size at a known rate (*Over the background's
+rate*, below), `ε` the departure prior (§7.1), and `r` how much likelier the strands of the `n` are if they are RNA than
+if they are gDNA (below). If what lies in the introns goes
 on across the end, the end is expected to hold
 
     t = max(E_e/E_m, R_e/R_m),      μ = max(ρ·E_e, (m + ½)·t),      v = (ρ·E_e)²/s + (m + ½)·t²
@@ -1057,6 +1058,22 @@ Any `p` is as likely as another. `τ` is the mean of `t` (`CONSTANTS.calibration
 Beta(1, 1/τ − 1)` one of the laws that have it. Then
 
     c = K/(K + U),      K = (1/L)·Σ_λ ∫∫ L(t, p, λ)·π(t) dp dt,      U = ∫ L(t, 0, ·)·π(t) dt
+
+*Over the background's rate.* All of this is the chance `c(ρ)` at a known rate `ρ` of the background. The fragments
+between the genes show the rate as well as their number allows. Its posterior is a gamma law about `ρ̂` of the shape `k =
+Σw·n + ½` (§7.1). `c` is the mean over that posterior, taken at the medians of fifteen equally likely parts of it, the
+highest of which is 2,600 times the lowest where no fragment lies between the genes, 1.8 times with 40 and 1.02 times with
+30,000:
+
+    c = (1/15)·Σ_j c(ρ_j),      ρ_j = ρ̂·Q_k((j − ½)/15)/k,      1/s = φ = 1/s̄ − 1/k
+
+`Q_k` is the quantile of the gamma law of shape `k`, and `s̄` the size of §7.1. That size holds the rate's uncertainty
+`1/k` beside the spread `φ` between places, for an object that is one more draw at a rate that is not known. At a known
+rate `ρ_j` only the spread is left, or what is unknown of the rate would count twice. All fifteen are read, however close
+they lie: `c(ρ)` is no slope. The octaves `λ` of the captured level start at `ρ`, so within one octave of the rate the
+log odds rise and fall again. In a simulated library of 600 genes they run from −1 to 37 and turn four times. With `k =
+40` the lowest, the middle and the highest `ρ_j` there give 1 to six digits, one between them 0.47, and all together 0.963
+(`test_every_rate_of_the_posterior_is_read_where_the_chance_is_no_slope`).
 
 `c` weighs the evidence on a scale from 0 to 1. It is not a frequency: `A(n)` is no law, and that every second library
 is captured is an assumption. The integrals are Gauss's over the part of the range that holds `L`. There is one such

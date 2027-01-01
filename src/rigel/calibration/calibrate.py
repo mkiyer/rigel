@@ -30,6 +30,7 @@ Gate: ``tests/calibration/test_calibrate.py``.
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING
@@ -59,7 +60,7 @@ from .lock_departure import (
 )
 from .messages.silent import SilentPolicy
 from .messages.transfer import TransferPolicy
-from .numeric import integrate_likelihood, likelihood_range, unit_leggauss
+from .numeric import integrate_near, unit_leggauss
 from .region_chain import (
     BOUNDARY,
     REGION,
@@ -131,6 +132,7 @@ def _exons_raised(
     length: np.ndarray,
     background: BackgroundLaw,
     strand: StrandBalance,
+    n_threads: int = 1,
 ) -> float:
     """The chance that the library's exons hold captured gDNA.
 
@@ -167,9 +169,15 @@ def _exons_raised(
     likely as each other beforehand, over every share and any one level. Before any gene is read as many more count as
     not raised as RNA raises one among. So a library that shows nothing is taken for uncaptured, and so is one of a few
     genes. Where none can be read the chance is that of a library that shows nothing, and the RNA may still show
-    capture."""
+    capture.
+
+    All of that is the chance at a known rate of the background. Where few fragments lie between the genes the rate is not
+    known, and one more of them could decide. So the chance is the mean over the rate's own posterior, at the medians of
+    equally likely parts of it (:meth:`.BackgroundLaw.at_rates`). None is left out, for between two rates the chance may
+    move and come back: the octaves of the captured level start at the rate. ``n_threads`` is the thread budget (0: every
+    core); each thread takes whole rates, so the chance is bit-identical at every count."""
     constants, departs = CONSTANTS.calibration, background.departure
-    half, rate = constants.background_rate_shape, np.exp(background.log_rate)
+    half = constants.background_rate_shape
     count, gdna = region_gdna_geometry(unique)
     rna = np.asarray(unique.eff_rna, np.float64)
     room = np.minimum(gdna, rna) > constants.opportunity_floor
@@ -191,85 +199,108 @@ def _exons_raised(
     first = np.flatnonzero(np.diff(gene_of[exon], prepend=-1))
     gene = np.repeat(np.arange(first.size), np.diff(first, append=exon.size))
 
-    # what an end holds if nothing raises it, or less, by the lengths of whichever origin's fragments lie there: what the
-    # background gives it, or the introns of the gene together
+    # what lies in the introns of a gene, and how much of it an end has room for, by the lengths of whichever origin's
+    # fragments lie there
     introns = np.unique(beyond[intron])
     of = np.searchsorted(gene_of[exon[first]], gene_of[introns])
     held, gdna_room, rna_room = (np.bincount(of, x[introns])[gene] for x in (count, gdna, rna))
-    n, own = count[end], rate * gdna[end]
+    n = count[end]
     ratio = np.maximum(gdna[end] / gdna_room, rna[end] / rna_room)
-    foretold = np.maximum(own, (held + half) * ratio)
-    size = foretold**2 / (own**2 / background.size + (held + half) * ratio**2)
-    # too few fragments are no evidence: where an end holds less than foretold its law is no wider than that of a raised
-    # end, whose size is 1
-    size = np.where(n < foretold, np.maximum(size, 1.0), size)
-    ordinary = np.log1p(-departs) + log_negbinom(n, np.minimum(n, foretold), size)
-    # or RNA, which lies on one strand but as often as anything departs
+    # an end may depart for a reason of its own, or hold RNA, which lies on one strand but as often as anything departs
     strands = np.moveaxis(np.asarray(unique.unspliced_count)[end], -1, 0)
     one_strand = log_one_strand(*strands, strand.rna_sense_frac, strand.spread)
     departed = np.logaddexp(np.log1p(-departs) + one_strand, np.log(departs))
-    alone = np.logaddexp(ordinary, np.log(departs) - np.log1p(n) + departed)
-
-    # what raised ends hold, by octaves of the level from the background's to the densest end's
-    lowest = max(rate, half / max(gdna[end].sum(), half))
-    octaves = np.arange(np.log2(max((n / gdna[end]).max(initial=0.0) / lowest, 1.0)) + 1.0)
-    means = lowest * 2.0 ** octaves[:, None, None] * gdna[end]
-    raised = xlogy(n, means) - (n + 1.0) * np.log1p(means) - alone
+    departed += np.log(departs) - np.log1p(n)
     # what goes on across an end lies beyond it too, and as densely. By chance nothing does in one case of
     # (1 + beyond_room)^(n + half), and an end shows no more for a probe than that
     beyond_room = np.minimum(gdna[beyond] / gdna[end], rna[beyond] / rna[end])
-    raised = np.minimum(raised, (n + half) * np.log1p(beyond_room))
+    at_most = (n + half) * np.log1p(beyond_room)
     # of what crosses an end this part spans the exon and crosses the other too
     crossing = gdna[end].mean(axis=0)
     spanning = np.clip((gdna[exon] + crossing - length[exon]) / crossing, 0.0, 1.0)
-    # an exon counts as far as what lies on either side is at the background, and by the part of what crosses its ends that
-    # as many as are spliced there do not account for
     spliced = np.stack([unique.sj_count_hi[end[0]], unique.sj_count_lo[end[1]]]).sum(axis=2)
-    counts = background_chance(count[beyond], gdna[beyond], background)
-    counts = (counts * (n + half) / (n + half + spliced)).prod(axis=0)
     shares, weights, *_ = unit_leggauss(constants.integral_nodes, 1)
     most = 0.5 * np.log(np.finfo(np.float64).max)
-
-    def by_gene(shown):
-        """What each gene shows for a share of its exons being raised, any as likely as another, over none."""
-        gain = counts * np.expm1(np.minimum((1.0 - 0.5 * spanning) * shown.sum(axis=0), most))
-        rows = np.array([np.add.reduceat(np.log1p(share * gain), first) for share in shares])
-        return logsumexp(rows, axis=0, b=weights[:, None])
-
-    by_gdna = np.array([by_gene(shown) for shown in raised])
-    by_rna = np.array([by_gene(shown + one_strand) for shown in raised])
-    # what the strands of one gene can show for gDNA ends here
     evenly, among = constants.rna_on_both_strands, 1.0 / constants.raised_by_rna
-    by_rna = np.logaddexp(np.log1p(-evenly) + by_rna, np.log(evenly) + by_gdna)
-    # captured gDNA has one level, and RNA one of its own in each gene, any as likely as another
-    by_rna = logsumexp(by_rna, axis=0) - np.log(octaves.size)
-
     # genes that cannot be read count as not raised, and beforehand as many more as RNA raises one among
     unread = genes - first.size + among
 
-    def over(log_likelihood):
-        """The log of the integral of a likelihood over all shares."""
-        return integrate_likelihood(log_likelihood, *likelihood_range(log_likelihood))[0]
+    def over_shares():
+        """The log of the integral of a likelihood over all shares, for likelihoods much like each other: each is looked for
+        where the last one lay."""
+        window = (0.0, 1.0)
 
-    def library(by_gdna, any_share):
-        """How likely the genes' counts are where RNA raises a share of them, whose mean is known, and capture a share of the
-        others, over all shares of the one and those of the other that ``any_share`` takes."""
-        # what a gene of many raised exons shows beyond what a number holds, it shows for both
-        both = np.maximum(np.maximum(by_gdna, by_rna) - most, 0.0)
-        # most genes hold little and show the same to one part in ``among``
-        gains = np.rint(among * np.expm1(np.stack([by_gdna, by_rna]) - both)) / among
-        gains, alike = np.unique(gains, axis=1, return_counts=True)
+        def over(log_likelihood):
+            nonlocal window
+            whole, *_, window = integrate_near(log_likelihood, *window)
+            return whole
 
-        def at(some, rest):
-            beside = (1.0 - some) * rest
-            shown = np.log1p(np.multiply.outer(beside, gains[0]) + some * gains[1]) @ alike
-            return shown + unread * np.log1p(-some - beside) + (among - 2.0) * np.log1p(-some)
+        return over
 
-        return both.sum() + over(lambda t: np.array([any_share(partial(at, some)) for some in t]))
+    def chance_at(law: BackgroundLaw) -> float:
+        """The chance where the background's rate is known to be the law's."""
+        # what an end holds if nothing raises it, or less: what the background gives it, or the introns of the gene together
+        rate = np.exp(law.log_rate)
+        own = rate * gdna[end]
+        foretold = np.maximum(own, (held + half) * ratio)
+        size = foretold**2 / (own**2 / law.size + (held + half) * ratio**2)
+        # too few fragments are no evidence: where an end holds less than foretold its law is no wider than that of a
+        # raised end, whose size is 1
+        size = np.where(n < foretold, np.maximum(size, 1.0), size)
+        ordinary = np.log1p(-departs) + log_negbinom(n, np.minimum(n, foretold), size)
+        alone = np.logaddexp(ordinary, departed)
 
-    captured = logsumexp([library(shown, over) for shown in by_gdna]) - np.log(octaves.size)
-    uncaptured = library(by_rna, lambda at: at(0.0))
-    chance = float(expit(captured - uncaptured))
+        # what raised ends hold, by octaves of the level from the background's to the densest end's
+        lowest = max(rate, half / max(gdna[end].sum(), half))
+        octaves = np.arange(np.log2(max((n / gdna[end]).max(initial=0.0) / lowest, 1.0)) + 1.0)
+        means = lowest * 2.0 ** octaves[:, None, None] * gdna[end]
+        raised = np.minimum(xlogy(n, means) - (n + 1.0) * np.log1p(means) - alone, at_most)
+        # an exon counts as far as what lies on either side is at the background, and by the part of what crosses its ends
+        # that as many as are spliced there do not account for
+        counts = background_chance(count[beyond], gdna[beyond], law)
+        counts = (counts * (n + half) / (n + half + spliced)).prod(axis=0)
+
+        def by_gene(shown):
+            """What each gene shows for a share of its exons being raised, any as likely as another, over none."""
+            gain = counts * np.expm1(np.minimum((1.0 - 0.5 * spanning) * shown.sum(axis=0), most))
+            rows = np.array([np.add.reduceat(np.log1p(share * gain), first) for share in shares])
+            return logsumexp(rows, axis=0, b=weights[:, None])
+
+        by_gdna = np.array([by_gene(shown) for shown in raised])
+        by_rna = np.array([by_gene(shown + one_strand) for shown in raised])
+        # what the strands of one gene can show for gDNA ends here
+        by_rna = np.logaddexp(np.log1p(-evenly) + by_rna, np.log(evenly) + by_gdna)
+        # captured gDNA has one level, and RNA one of its own in each gene, any as likely as another
+        by_rna = logsumexp(by_rna, axis=0) - np.log(octaves.size)
+
+        def library(by_gdna, any_share):
+            """How likely the genes' counts are where RNA raises a share of them, whose mean is known, and capture a share
+            of the others, over all shares of the one and those of the other that ``any_share`` takes."""
+            # what a gene of many raised exons shows beyond what a number holds, it shows for both
+            both = np.maximum(np.maximum(by_gdna, by_rna) - most, 0.0)
+            # most genes hold little and show the same to one part in ``among``
+            gains = np.rint(among * np.expm1(np.stack([by_gdna, by_rna]) - both)) / among
+            gains, alike = np.unique(gains, axis=1, return_counts=True)
+
+            def at(some, rest):
+                beside = (1.0 - some) * rest
+                shown = np.log1p(np.multiply.outer(beside, gains[0]) + some * gains[1]) @ alike
+                return shown + unread * np.log1p(-some - beside) + (among - 2.0) * np.log1p(-some)
+
+            return both.sum() + over(
+                lambda t: np.array([any_share(partial(at, some)) for some in t])
+            )
+
+        over = over_shares()
+        captured = logsumexp([library(shown, over_shares()) for shown in by_gdna])
+        captured -= np.log(octaves.size)
+        uncaptured = library(by_rna, lambda at: at(0.0))
+        return float(expit(captured - uncaptured))
+
+    # the rate is known as well as the fragments between the genes show it, and each of its quantiles counts the same
+    laws = background.at_rates(constants.integral_nodes - 1)
+    with ThreadPoolExecutor(min(len(laws), n_threads) or None) as pool:
+        chance = float(np.mean(list(pool.map(chance_at, laws))))
     logger.info(
         "calibration: %d of %d genes have an exon beside an intron that can be read. The chance that capture raised the "
         "exons is %.4g",
@@ -517,6 +548,7 @@ def _sweep_inputs(
         (region_arrays.end - region_arrays.start)[np.asarray(chain.obj_idx)],
         background,
         strand,
+        int(config.n_threads),
     )
     logger.info(
         "calibration: a fragment's strand keeps %.4g of its information: RNA lies on the sense strand at %.4f, and one "

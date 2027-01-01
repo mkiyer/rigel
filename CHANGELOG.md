@@ -41,6 +41,12 @@ Indexes of 0.9.0 (format 15) stay valid, and `summary.json` keeps schema 13.
   0. In the human genome that is some thirty transcripts of under 24 bases.
 - **A gDNA fragment belongs to one locus.** The genes between its two mates, and those that it covers but that cannot hold
   it, join its locus, as calibration counts it on all of them. So a few loci are larger.
+- **Few fragments between the genes no longer decide whether a library was captured** (issue #171). The chance that the
+  exons hold captured gDNA was read at the likeliest rate of the gDNA background, as if that were known. It is now the
+  mean over what the fragments between the genes leave unknown of the rate. In a simulated library with room for a fragment
+  in only one place between its genes, the first one there moves 792 fragments of annotated RNA (1,795). Two whole-genome
+  libraries of captured archived tissue (real) keep every table to the bit, and one that was not captured moves 17
+  fragments among 7 genes. The step reads fifteen rates for one and takes half a minute more at most on four threads.
 - **gDNA's rate between the genes no longer doubles** where a library first holds half a fragment there (issue #148).
 
 ## [0.9.0] - 2026-12-31

@@ -15,10 +15,15 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from _synthetic import make_strand_models, make_synthetic_payload, make_synthetic_sj, spike_pmf
-from scipy.special import gammaln, logit
+from scipy.special import gammaincinv, gammaln, logit
 from scipy.stats import binom, nbinom
 
-from rigel.calibration.gdna_density import BackgroundLaw, above_background, background_chance
+from rigel.calibration.gdna_density import (
+    BackgroundLaw,
+    above_background,
+    background_chance,
+    background_law,
+)
 from rigel.calibration.intron_departure import DepartureFit
 from rigel.calibration.lock_departure import log_one_strand
 from rigel.calibration.region_chain import BOUNDARY, REGION, RegionChain
@@ -143,7 +148,7 @@ class _Genes:
             total_exposure=1000.0 * (n + 1),
         )
 
-    def chance(self) -> float:
+    def chance(self, n_threads: int = 1) -> float:
         count = self.geometry.unspliced_count
         count[:, 0], count[:, 1] = self.plus * self.count, (1.0 - self.plus) * self.count
         self.geometry.sj_count_hi[:, 0], self.geometry.sj_count_lo[:, 1] = self.spliced.T
@@ -154,7 +159,22 @@ class _Genes:
             self.length,
             self.background,
             self.strand,
+            n_threads,
         )
+
+    def chance_at(
+        self, rate: float, size: float, shape: float = np.inf, n_threads: int = 1
+    ) -> float:
+        """The chance over a background of this rate and size whose rate is known to the shape of its posterior."""
+        law = replace(self.background, log_rate=float(np.log(rate)), size=size, rate_shape=shape)
+        self.background = law
+        return self.chance(n_threads)
+
+
+def _on(genes: _Genes, law: BackgroundLaw) -> _Genes:
+    """The same genes on another background."""
+    genes.background = law
+    return genes
 
 
 def _probed(n: int, raised: int) -> _Genes:
@@ -756,7 +776,7 @@ def test_the_exons_are_read_at_the_runs_own_setting(monkeypatch, sense, chance):
     the strand rate and what a strand keeps of its information as they are."""
     own = CalibrationConfig().intron_departure_prior
 
-    def shown(chain, unique, region_type, length, background, law):
+    def shown(chain, unique, region_type, length, background, law, n_threads):
         assert background.departure == own and (law.information > 0.0) == (sense != 0.5)
         long = region_arrays.end - region_arrays.start
         np.testing.assert_array_equal(length[np.asarray(chain.kind) == REGION], long)
@@ -802,3 +822,106 @@ def test_the_exons_are_read_at_the_runs_own_setting(monkeypatch, sense, chance):
     assert result.rna_sense_frac == strand.rna_sense_frac == pytest.approx(sense, abs=3e-3)
     assert result.strand_information == strand.information
     assert strand.information <= 4.0 * (strand.rna_sense_frac - 0.5) ** 2
+
+
+#: the medians of fifteen equally likely parts of a rate's posterior, over the rate
+MEDIANS = (np.arange(CONSTANTS.calibration.integral_nodes - 1) + 0.5) / (
+    CONSTANTS.calibration.integral_nodes - 1
+)
+
+
+def _saw_toothed() -> _Genes:
+    """600 genes of a library that hardly keeps its strands, with five fragments at either end of 101 inner exons and twenty
+    at those of 398. RNA at a level of its own in each gene and captured gDNA at one are about as likely. The octaves of the
+    captured level start at the background's rate, so within one octave of the rate the chance falls and rises again."""
+    genes = _Genes(600)
+    genes.strand = StrandBalance(0.29434, 1000, False)
+    genes.plus[:] = 0.29434
+    genes.count[genes.parts[:, [1, 3]]] = genes.count[genes.ends] = 0.0
+    genes.count[genes.ends[:101, 2:4]] = 5.0
+    genes.count[genes.ends[101:499, 2:4]] = 20.0
+    return genes
+
+
+def test_every_rate_of_the_posterior_is_read_where_the_chance_is_no_slope():
+    """Some dozens of fragments between the genes leave the rate unknown within an octave. The chance at the lowest, the
+    middle and the highest of its fifteen quantiles is the same to six digits, and between them it falls by half. So three
+    quantiles that agree say nothing of the others, and the chance is the mean of all fifteen."""
+    genes, rate, shape = _saw_toothed(), 2.5149168172389544e-4, 40.0
+    spread = 0.5 - 1.0 / shape
+    at = gammaincinv(shape, MEDIANS) / shape
+    assert at[-1] < 2.0 * at[0]
+    each = np.array([genes.chance_at(rate * x, 1.0 / spread) for x in at])
+    three = each[[0, 7, 14]]
+    assert np.ptp(three) < 1e-5 and each.min() < three.min() - 0.3
+    turns = np.diff(np.sign(np.diff(each)))
+    assert (turns > 0).any() and (turns < 0).any()
+    assert genes.chance_at(rate, 2.0, shape) == pytest.approx(each.mean(), abs=1e-12)
+    assert abs(each.mean() - three.mean()) > 0.01
+
+
+@pytest.mark.parametrize("n_threads", [2, 4, 0])
+def test_the_chance_is_the_same_on_any_number_of_threads(n_threads):
+    """Each thread takes whole rates and the mean is taken in their order, so no bit depends on how many there are."""
+    for genes, rate, size, shape in (
+        (_saw_toothed(), 2.5149168172389544e-4, 2.0, 40.0),
+        (_probed(300, 9), 1e-3, 0.5, 0.5),
+        (_probed(300, 9), 1e-3, 100.0, np.inf),
+    ):
+        alone = genes.chance_at(rate, size, shape)
+        assert 0.0 < alone < 1.0
+        assert genes.chance_at(rate, size, shape, n_threads) == alone
+
+
+def test_what_is_unknown_of_the_rate_counts_once(monkeypatch):
+    """Given a rate, an object's count scatters by the spread between places alone. The law's own size holds the rate's
+    uncertainty too. At each rate that the chance is averaged over, that part is left out."""
+    genes, seen = _probed(300, 9), []
+    read = calibrate_module.background_chance
+
+    def spied(counts, exposure, law):
+        seen.append(law)
+        return read(counts, exposure, law)
+
+    monkeypatch.setattr(calibrate_module, "background_chance", spied)
+    for spread, shape in ((0.35, 0.5), (0.35, 30_000.0), (0.0, 1.5)):
+        seen.clear()
+        got = genes.chance_at(1e-3, 1.0 / (spread + 1.0 / shape), shape)
+        assert len(seen) == MEDIANS.size
+        assert [1.0 / law.size for law in seen] == pytest.approx([spread] * len(seen), abs=1e-12)
+        rates = np.exp([law.log_rate for law in seen])
+        assert rates == pytest.approx(1e-3 * gammaincinv(shape, MEDIANS) / shape, rel=1e-12)
+        known = 1.0 / spread if spread else np.inf
+        assert got == pytest.approx(np.mean([genes.chance_at(r, known) for r in rates]), abs=1e-9)
+
+
+def test_a_rate_that_is_known_is_one_rate():
+    """There is no switch between a rate that is known and one that is not. As more fragments show it the fifteen quantiles
+    close in on it. A background without room shows none, and is read once as well."""
+    genes = _probed(100, 9)
+    known = genes.chance_at(1.1e-3, 100.0)
+    assert 0.0 < known < 1.0
+    off = []
+    for shape in (1e5, 1e8, 1e14):
+        size = 1.0 / (0.01 + 1.0 / shape)
+        off.append(abs(genes.chance_at(1.1e-3, size, shape) - known))
+    assert off[0] < 1e-2 and off[1] < 1e-5 and off[2] < 1e-9
+    bare = replace(genes.background, log_rate=-np.inf, size=np.inf, total_exposure=0.0)
+    genes.background = replace(bare, rate_shape=0.5)
+    assert genes.chance() == _on(genes, bare).chance()
+
+
+def test_the_first_fragment_between_the_genes_does_not_decide():
+    """One stretch between the genes has room for a fragment. Its first one triples the likeliest rate, and with that rate
+    taken as known the library goes from captured to not captured. But one fragment leaves the rate unknown within a factor
+    of ten or more, so the chance moves by less than half of that."""
+    genes = _Genes(300)
+    genes.strand = StrandBalance(KAPPA, 1000, False)
+    genes.count[genes.parts[:, [1, 3]]] = genes.count[genes.ends] = 0.0
+    genes.count[genes.ends[:180, 2:4]] = 12.0
+    none, one = (background_law(np.array([k]), np.array([400.0]), 0.01) for k in (0.0, 1.0))
+    assert none.rate_shape == 0.5 < one.rate_shape < 1.5
+    known = [_on(genes, replace(law, rate_shape=np.inf)).chance() for law in (none, one)]
+    assert known[0] - known[1] > 0.9
+    before, after = (_on(genes, law).chance() for law in (none, one))
+    assert 0.0 < before - after < 0.5 * (known[0] - known[1])

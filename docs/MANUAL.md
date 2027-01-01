@@ -1856,11 +1856,12 @@ first. A protocol whose first read is a barcode leaves single reads of RNA, and 
   that hold two such regions or fewer. Where no read aligns between the genes and nothing shows the strands, half to two
   thirds of the gDNA is counted as RNA.
 - *The background*, against which the ends of exons are read as well as an unstranded library's introns. If only one
-  region between the genes has room for a fragment, its first gDNA fragment can decide about capture: in a simulated
-  library of 300 genes it takes the chance from 0.79 to 0.00 and the annotated RNA from 2,129 to 3,924 of 12,124 pairs,
-  where 3,609 are true; even with more intergenic pairs in the same 300-gene sparse-intergenic design, leaving out a
-  single telling pair can still move about 1.3 % of annotated fragments (~2.8× steadier than 0.8.3). Where few regions disagree, by chance, because some are transcribed or because an aligner places
-  no read in some, it is uncertain, and some gDNA in the introns is counted as nascent RNA, or the reverse. In a
+  region between the genes has room for a fragment, the first gDNA fragment there still counts for much. In a simulated
+  library of 300 genes it takes the chance of capture from 0.93 to 0.53 and the annotated RNA from 2,209 to 3,002 of
+  12,124 pairs, where 3,609 are true (0.9.0: from 0.99 to 0.00, and from 2,129 to 3,924). With more pairs between the
+  genes of the same design, the one pair that tells most can still move 131 of 7,836 (147 of 11,435, and 417 of 5,319 in
+  0.8.3). Where few regions disagree, by chance, because some are transcribed or because an aligner places no read in
+  some, it is uncertain, and some gDNA in the introns is counted as nascent RNA, or the reverse. In a
   simulated library of 72 genes with 9,156 fragments of gDNA, 52 of these are counted as nascent RNA where the four
   regions between the genes hold 60, 60, 200 and 200 fragments, and 957 where they hold 60, 60, 60 and 200. Where five
   regions hold 82, 119, 3, 4 and none it is 4,067. The log gives the background's rate, the number of regions and a

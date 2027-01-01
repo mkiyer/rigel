@@ -4,13 +4,16 @@ own."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from scipy.optimize import minimize
 from scipy.special import expit, log_expit
-from scipy.stats import nbinom, poisson
+from scipy.stats import gamma, nbinom, poisson
 
 from rigel.calibration.gdna_density import (
+    BackgroundLaw,
     _log_coefficient,
     background_chance,
     background_law,
@@ -523,6 +526,7 @@ def test_the_law_is_the_mean_of_the_peaks(pool, step, to):
     assert law.kept == pytest.approx((weight @ alone).sum(), rel=to)
     assert law.log_rate == pytest.approx(np.log(mean), abs=to)
     assert 1.0 / law.size == pytest.approx(phi + 1.0 / (weight @ alone @ k + 0.5), rel=to)
+    assert law.rate_shape == pytest.approx(weight @ alone @ k + 0.5, rel=2.0 * to)
 
 
 @pytest.mark.parametrize(
@@ -616,3 +620,48 @@ def test_no_gap_at_a_level_of_its_own_is_an_even_background(counts):
     law = background_law(*_evenly(counts), 0.01)
     assert 1.0 / law.size > 0.005
     assert min(counts) < 1000.0 * np.exp(law.log_rate) < max(counts)
+
+
+def test_what_is_unknown_of_the_rate_is_kept_apart_from_the_spread():
+    """``rate_shape`` is half a fragment and the pool's own, those of the RNA in it left out. ``size`` joins it with the
+    spread between places."""
+    empty = background_law(np.zeros(10), np.full(10, 1000.0), 0.01)
+    assert empty.rate_shape == empty.size == 0.5
+    bare = background_law(np.zeros(10), np.zeros(10), 0.01)
+    assert not bare.informative and bare.rate_shape == np.inf
+
+    counts, exposure, _ = _pool(np.random.default_rng(2), gdna=30_000, spread=0.35)
+    uneven = background_law(counts, exposure, 0.01)
+    assert uneven.rate_shape == pytest.approx(30_000, rel=0.05)
+    assert 1.0 / uneven.size - 1.0 / uneven.rate_shape == pytest.approx(0.35, rel=0.35)
+
+    counts, exposure, rna = _pool(np.random.default_rng(1), gdna=300, transcribed=0.5)
+    assert rna.sum() > 10_000
+    assert 0.5 * 300 < background_law(counts, exposure, 0.01).rate_shape < 2.0 * 300
+
+
+@pytest.mark.parametrize("gdna, spread", [(0, 0.0), (1, 0.0), (40, 0.3), (30_000, 0.3)])
+def test_the_law_at_known_rates(gdna, spread):
+    """The quantiles of the rate's posterior, in order. Their mean is the rate, and they lie as far apart as so many fragments
+    leave it unknown. Each law's size holds the spread between places alone."""
+    shape = gdna + 0.5
+    law = BackgroundLaw(
+        np.log(2e-3), 1.0 / (spread + 1.0 / shape), 9, 9e3, 0.01, 2e-3, 9.0, rate_shape=shape
+    )
+    laws = law.at_rates(15)
+    rates = np.exp([at.log_rate for at in laws])
+    assert len(laws) == 15 and (np.diff(rates) > 0.0).all()
+    below = gamma.cdf(rates, shape, scale=2e-3 / shape)
+    np.testing.assert_allclose(below, (np.arange(15) + 0.5) / 15, rtol=1e-9)
+    assert rates.mean() == pytest.approx(2e-3, rel=0.15)
+    for at in laws:
+        assert 1.0 / at.size == pytest.approx(spread, abs=1e-12)
+        assert at.at_rates(15) == [at]
+        assert replace(at, log_rate=law.log_rate, size=law.size, rate_shape=shape) == law
+
+
+def test_a_known_rate_has_no_quantiles():
+    known = BackgroundLaw(np.log(2e-3), 7.0, 9, 9e3, 0.01, 2e-3, 9.0)
+    assert known.at_rates(15) == [known]
+    bare = background_law(np.zeros(3), np.zeros(3), 0.01)
+    assert bare.at_rates(15) == [bare]
