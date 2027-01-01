@@ -108,19 +108,74 @@ def crossing_probability(
 
 
 def crossing_probability_from_index(index: "TranscriptIndex", max_length: int) -> np.ndarray:
-    """``pi(w)`` for an index, weighting every non-synthetic transcript equally.
+    """``pi(w)`` for an index, weighting every non-synthetic transcript equally over observable exon runs.
 
     The filter is ``~is_synthetic`` alone. Synthetic spans are not sequenced molecules, while a single-exon
-    transcript is a real one and must stay in: it adds placements to ``T`` and none to ``A``.
+    transcript is a real one and must stay in: it adds placements to ``T`` and none to ``A``. Exons are cut at
+    ``index.unobservable_df`` so ``T(w)`` counts observable placements across unmasked transcript runs and
+    ``A(w)`` subtracts placements wholly inside one observable exon piece; with no masked exon this matches
+    the unmasked formula bit-for-bit.
     """
-    offsets, exon_starts, exon_ends, _ = index.build_exon_csr()
-    theta = (~index.t_df["is_synthetic"].to_numpy()).astype(np.float64)
-    return crossing_probability(
-        (np.asarray(exon_ends) - np.asarray(exon_starts)),
-        np.asarray(offsets),
-        theta,
-        max_length,
+    offsets, exon_starts, exon_ends, exon_cumsum = (
+        np.asarray(a, dtype=np.int64) for a in index.build_exon_csr()
     )
+    is_real = ~index.t_df["is_synthetic"].to_numpy(dtype=bool)
+    from .splice_graph import (
+        _mask_touched_transcripts,
+        _merged_mask_by_ref,
+        _transcript_mask_intervals,
+    )
+
+    mask_by_ref = _merged_mask_by_ref(getattr(index, "unobservable_df", None))
+    if not mask_by_ref:
+        return crossing_probability(
+            exon_ends - exon_starts, offsets, is_real.astype(np.float64), max_length
+        )
+
+    t_refs = index.t_df["ref"].astype(str).to_numpy()
+    touched = _mask_touched_transcripts(
+        offsets, exon_starts, exon_ends, t_refs, is_real, mask_by_ref
+    )
+    if not touched.any():
+        return crossing_probability(
+            exon_ends - exon_starts, offsets, is_real.astype(np.float64), max_length
+        )
+
+    # Untouched real transcripts contribute their raw transcript and exon lengths.
+    total, crossing = sj_opportunity(
+        exon_ends - exon_starts, offsets, (is_real & ~touched).astype(np.float64), max_length
+    )
+
+    # Touched real transcripts contribute observable transcript runs to T(w) and observable exon pieces to U(w).
+    run_lens: list[np.ndarray] = []
+    piece_lens: list[np.ndarray] = []
+    for ti in np.flatnonzero(touched).tolist():
+        o0, o1 = int(offsets[ti]), int(offsets[ti + 1])
+        es, ee, cs = exon_starts[o0:o1], exon_ends[o0:o1], exon_cumsum[o0:o1]
+        tx_len = int(cs[-1] + (ee[-1] - es[-1]))
+        ms, me = mask_by_ref[str(t_refs[ti])]
+        mts, mte = _transcript_mask_intervals(es, ee, cs, ms, me)
+        runs = np.r_[mts, tx_len] - np.r_[0, mte]
+        runs = runs[runs > 0]
+        if runs.size:
+            run_lens.append(runs)
+        cuts = np.unique(np.concatenate(([0, tx_len], cs[1:], mts, mte)))
+        a, b = cuts[:-1], cuts[1:]
+        j = np.searchsorted(mts, a, side="right") - 1
+        masked = (j >= 0) & (a < mte[np.maximum(j, 0)])
+        pieces = (b - a)[~masked]
+        if pieces.size:
+            piece_lens.append(pieces)
+
+    if run_lens:
+        t_runs = contained_opportunity(np.concatenate(run_lens), max_length)
+        t_pieces = contained_opportunity(np.concatenate(piece_lens), max_length)
+        t_runs[0] = 0.0
+        t_pieces[0] = 0.0
+        total = total + t_runs
+        crossing = crossing + (t_runs - t_pieces)
+
+    return np.divide(crossing, total, out=np.zeros_like(total), where=total > 0.0)
 
 
 def detilt_pool(counts: np.ndarray, crossing_probability: np.ndarray) -> np.ndarray:

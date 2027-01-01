@@ -40,6 +40,10 @@ void build_exon_index(FragmentResolver& resolver, const Signed& offsets, const S
     resolver.build_exon_index(view(offsets), view(starts), view(ends));
 }
 
+void set_unobservable_runs(FragmentResolver& resolver, const Signed& offsets, const Signed& starts, const Signed& ends) {
+    resolver.set_unobservable_runs(view(offsets), view(starts), view(ends));
+}
+
 }  // namespace
 
 NB_MODULE(_resolve_impl, m) {
@@ -79,7 +83,12 @@ NB_MODULE(_resolve_impl, m) {
              "during resolution; synthetics are not in cgranges.")
         .def("build_exon_index", &build_exon_index, nb::arg("offsets").noconvert(), nb::arg("starts").noconvert(),
              nb::arg("ends").noconvert(),
-             "Build the per-transcript exon CSR: each candidate's introns, for its path and its length.");
+             "Build the per-transcript exon CSR: each candidate's introns, for its path and its length.")
+        .def("set_unobservable_runs", &set_unobservable_runs, nb::arg("offsets").noconvert(),
+             nb::arg("starts").noconvert(), nb::arg("ends").noconvert(),
+             "Install the per-reference unobservable mask runs (CSR, sorted disjoint [start, end) per ref_id).")
+        .def("intersects_unobservable", &FragmentResolver::intersects_unobservable, nb::arg("ref_id"), nb::arg("lo"),
+             nb::arg("hi"), "Return True if [lo, hi) on ref_id intersects any installed unobservable run.");
 
     m.attr("MIN_INTRON") = rigel::MIN_INTRON;
     rigel::bind_testing(m.def_submodule("testing", "The resolver's test seams; production never imports them."));

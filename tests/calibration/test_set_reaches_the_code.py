@@ -124,6 +124,7 @@ def test_the_rulers_oracle_arm_reads_the_true_counts_at_the_runs_setting(
         boundary_conserved_mass=count[n:],
         boundary_mass_per_crossing=np.ones(n - 1),
         sj_conserved_mass=np.zeros(0),
+        sj_eff_len=None,
         sj_src_region=np.zeros(0, np.int64),
         sj_dst_region=np.zeros(0, np.int64),
     )

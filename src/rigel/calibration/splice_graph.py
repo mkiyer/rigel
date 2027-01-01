@@ -1048,13 +1048,215 @@ def build_sj_geometry_arrays(
             boundaries[column_neg].to_numpy(np.int64)[rows],
         ).astype(np.float64)
 
-    return SpliceJunctionGeometry(
-        src_region=boundaries["src"].to_numpy(np.int64)[rows],
-        dst_region=boundaries["dst"].to_numpy(np.int64)[rows],
-        strand=strand,
-        reach_lo=reach("reach_lo_pos", "reach_lo_neg"),
-        reach_hi=reach("reach_hi_pos", "reach_hi_neg"),
+    src_region = boundaries["src"].to_numpy(np.int64)[rows]
+    dst_region = boundaries["dst"].to_numpy(np.int64)[rows]
+    reach_lo = reach("reach_lo_pos", "reach_lo_neg")
+    reach_hi = reach("reach_hi_pos", "reach_hi_neg")
+    reach_lo, reach_hi = _clip_sj_reaches_for_mask(
+        index, src_region, dst_region, strand, reach_lo, reach_hi
     )
+    return SpliceJunctionGeometry(
+        src_region=src_region,
+        dst_region=dst_region,
+        strand=strand,
+        reach_lo=reach_lo,
+        reach_hi=reach_hi,
+    )
+
+
+def _merged_mask_by_ref(unobs: pd.DataFrame | None) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Per-reference sorted, merged disjoint ``(starts, ends)`` int64 arrays from ``unobservable_df``."""
+    if unobs is None or len(unobs) == 0:
+        return {}
+    refs = unobs["ref"].astype(str).to_numpy()
+    starts = np.asarray(unobs["start"], dtype=np.int64)
+    ends = np.asarray(unobs["end"], dtype=np.int64)
+    keep = ends > starts
+    if not keep.any():
+        return {}
+    refs, starts, ends = refs[keep], starts[keep], ends[keep]
+    merged: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for ref_name in np.unique(refs):
+        m = refs == ref_name
+        s, e = starts[m], ends[m]
+        order = np.argsort(s, kind="mergesort")
+        s, e = s[order], e[order]
+        if s.size > 1 and np.any(s[1:] <= e[:-1]):
+            ms, me = [int(s[0])], [int(e[0])]
+            for si, ei in zip(s[1:].tolist(), e[1:].tolist()):
+                if si <= me[-1]:
+                    me[-1] = max(me[-1], ei)
+                else:
+                    ms.append(si)
+                    me.append(ei)
+            s, e = np.asarray(ms, dtype=np.int64), np.asarray(me, dtype=np.int64)
+        merged[str(ref_name)] = (s, e)
+    return merged
+
+
+def _mask_touched_transcripts(
+    offsets: np.ndarray,
+    exon_starts: np.ndarray,
+    exon_ends: np.ndarray,
+    t_refs: np.ndarray,
+    active: np.ndarray,
+    mask_by_ref: dict[str, tuple[np.ndarray, np.ndarray]],
+) -> np.ndarray:
+    """``bool[n_t]``: active transcripts with at least one exon intersecting a mask run."""
+    n_exons = np.diff(offsets)
+    touched = np.zeros(active.shape[0], dtype=bool)
+    eligible = active & (n_exons > 0)
+    if not eligible.any():
+        return touched
+    exon_t = np.repeat(np.arange(active.shape[0], dtype=np.int64), n_exons)
+    keep = eligible[exon_t]
+    et, es, ee, er = exon_t[keep], exon_starts[keep], exon_ends[keep], t_refs[exon_t[keep]]
+    for ref_name, (ms, me) in mask_by_ref.items():
+        m = er == ref_name
+        if not m.any():
+            continue
+        s_e, e_e = es[m], ee[m]
+        idx = np.searchsorted(me, s_e, side="right")
+        hit = (idx < ms.size) & (ms[np.minimum(idx, ms.size - 1)] < e_e)
+        if hit.any():
+            touched[et[m][hit]] = True
+    return touched
+
+
+def _transcript_mask_intervals(
+    es: np.ndarray,
+    ee: np.ndarray,
+    cs: np.ndarray,
+    ms: np.ndarray,
+    me: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Project genomic mask runs ``(ms, me)`` onto one transcript's exons, returning merged
+    disjoint ``(mts, mte)`` intervals in transcript coordinates ``[0, L)``."""
+    if ms.size == 0 or es.size == 0:
+        return EMPTY_I64, EMPTY_I64
+    out: list[list[int]] = []
+    for a, b, base in zip(es.tolist(), ee.tolist(), cs.tolist()):
+        if b <= a:
+            continue
+        lo = int(np.searchsorted(me, a, side="right"))
+        hi = int(np.searchsorted(ms, b, side="left"))
+        for p in range(lo, hi):
+            ts = base + max(a, int(ms[p])) - a
+            te = base + min(b, int(me[p])) - a
+            if out and ts <= out[-1][1]:
+                out[-1][1] = max(out[-1][1], te)
+            else:
+                out.append([ts, te])
+    if not out:
+        return EMPTY_I64, EMPTY_I64
+    arr = np.asarray(out, dtype=np.int64)
+    return arr[:, 0], arr[:, 1]
+
+
+def _clip_sj_reaches_for_mask(
+    index,
+    src_region: np.ndarray,
+    dst_region: np.ndarray,
+    strand: np.ndarray,
+    reach_lo: np.ndarray,
+    reach_hi: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Clip each SJ's exonic ``(reach_lo, reach_hi)`` at the nearest unobservable exon mask run.
+
+    Each isoform's upstream/downstream exonic reach from the junction is truncated at any masked exonic base
+    in that isoform's transcript coordinates, then the maximum over all non-synthetic isoforms carrying the
+    junction on its strand is taken. Untouched junctions keep their stored reaches bit-identically.
+    """
+    if src_region.size == 0:
+        return reach_lo, reach_hi
+    mask_by_ref = _merged_mask_by_ref(getattr(index, "unobservable_df", None))
+    if not mask_by_ref or not hasattr(index, "build_exon_csr") or not hasattr(index, "t_df"):
+        return reach_lo, reach_hi
+
+    offsets, exon_starts, exon_ends, exon_cumsum = (
+        np.asarray(a, dtype=np.int64) for a in index.build_exon_csr()
+    )
+    t_df = index.t_df
+    is_real_multi = (~t_df["is_synthetic"].to_numpy(dtype=bool)) & (np.diff(offsets) >= 2)
+    if not is_real_multi.any():
+        return reach_lo, reach_hi
+
+    t_refs = t_df["ref"].astype(str).to_numpy()
+    t_strands = t_df["strand"].to_numpy(dtype=np.int8)
+    touched = _mask_touched_transcripts(
+        offsets, exon_starts, exon_ends, t_refs, is_real_multi, mask_by_ref
+    )
+    touched_idx = np.flatnonzero(touched)
+    if touched_idx.size == 0:
+        return reach_lo, reach_hi
+
+    # Map SJ slots on touched references to their (ref, intron_start, intron_end, strand) key.
+    touched_refs = set(t_refs[touched_idx].tolist())
+    reg_refs = index.regions_df["ref_name"].astype(str).to_numpy()
+    reg_starts = index.regions_df["start"].to_numpy(dtype=np.int64)
+    reg_ends = index.regions_df["end"].to_numpy(dtype=np.int64)
+    sj_key_to_slot: dict[tuple[str, int, int, int], int] = {
+        (r, int(reg_ends[s]), int(reg_starts[d]), st): j
+        for j, (s, d, st) in enumerate(
+            zip(src_region.tolist(), dst_region.tolist(), strand.tolist(), strict=True)
+        )
+        if (r := str(reg_refs[s])) in touched_refs
+    }
+
+    affected_sjs: set[int] = set()
+    for ti in touched_idx.tolist():
+        rname, st = str(t_refs[ti]), int(t_strands[ti])
+        o0, o1 = int(offsets[ti]), int(offsets[ti + 1])
+        for k in range(o0, o1 - 1):
+            slot = sj_key_to_slot.get((rname, int(exon_ends[k]), int(exon_starts[k + 1]), st))
+            if slot is not None:
+                affected_sjs.add(slot)
+    if not affected_sjs:
+        return reach_lo, reach_hi
+
+    affected_lookup = {k: v for k, v in sj_key_to_slot.items() if v in affected_sjs}
+    out_lo, out_hi = reach_lo.copy(), reach_hi.copy()
+    aff_idx = np.fromiter(affected_sjs, dtype=np.int64)
+    out_lo[aff_idx] = 0.0
+    out_hi[aff_idx] = 0.0
+
+    # Recompute max clipped reach across ALL real multi-exon isoforms carrying any affected SJ.
+    for rname in {k[0] for k in affected_lookup}:
+        ms, me = mask_by_ref[rname]
+        for ti in np.flatnonzero(is_real_multi & (t_refs == rname)).tolist():
+            st, o0, o1 = int(t_strands[ti]), int(offsets[ti]), int(offsets[ti + 1])
+            tx_sjs = [
+                (k - o0, slot)
+                for k in range(o0, o1 - 1)
+                if (
+                    slot := affected_lookup.get(
+                        (rname, int(exon_ends[k]), int(exon_starts[k + 1]), st)
+                    )
+                )
+                is not None
+            ]
+            if not tx_sjs:
+                continue
+            es, ee, cs = exon_starts[o0:o1], exon_ends[o0:o1], exon_cumsum[o0:o1]
+            total_len = int(cs[-1] + (ee[-1] - es[-1]))
+            mts, mte = (
+                _transcript_mask_intervals(es, ee, cs, ms, me)
+                if touched[ti]
+                else (EMPTY_I64, EMPTY_I64)
+            )
+            for ek, slot in tx_sjs:
+                x = int(cs[ek + 1])
+                if mts.size:
+                    jl = int(np.searchsorted(mts, x, side="left")) - 1
+                    r_lo = x - min(int(mte[jl]), x) if jl >= 0 else x
+                    jr = int(np.searchsorted(mte, x, side="right"))
+                    r_hi = max(int(mts[jr]), x) - x if jr < mts.size else total_len - x
+                else:
+                    r_lo, r_hi = x, total_len - x
+                out_lo[slot] = max(out_lo[slot], float(r_lo))
+                out_hi[slot] = max(out_hi[slot], float(r_hi))
+
+    return out_lo, out_hi
 
 
 def load_regions(path) -> pd.DataFrame:

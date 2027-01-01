@@ -108,6 +108,9 @@ class PipelineStats:
     n_hits_rejected_unsupported: int = 0  # junctions no one transcript over both mates holds
     n_hits_rejected_off_index: int = 0  # both mates on one reference the index does not hold
     n_hits_rejected_chimeric: int = 0  # a mate aligned in pieces (SA, or a 5' hard clip)
+    n_hits_rejected_unobservable: int = (
+        0  # every valid template path intersects an unobservable run
+    )
     n_withheld_unpaired: int = (
         0  # no hit yields a representable molecule, including templates with no hit
     )
@@ -123,6 +126,9 @@ class PipelineStats:
     )
     n_withheld_off_index: int = 0  # templates with a hit on a reference outside the index
     n_withheld_chimeric: int = 0  # templates with a chimeric hit, none usable
+    n_withheld_unobservable: int = (
+        0  # templates whose hits intersect an unobservable run, none usable
+    )
     n_nh_above_reported: int = 0  # NH above a mate's reported records (truncated, or a pair split)
     # read pairs a record of which calls its mate mapped while the run holds no record of it: the mate is elsewhere
     # in the BAM (one not grouped by read name) or was removed

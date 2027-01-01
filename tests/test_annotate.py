@@ -654,7 +654,7 @@ class TestAnnotatedBamIntegration:
         )
 
         allowed_zc = {"unambig", "ambig_same_strand", "ambig_opp_strand", "multimapper", "."}
-        withheld_zc = {"unpaired", "unannotated_splice", "off_index", "chimeric"}
+        withheld_zc = {"unpaired", "unannotated_splice", "off_index", "chimeric", "unobservable"}
 
         with pysam.AlignmentFile(str(annotated_bam), "rb") as fout:
             for rec in fout.fetch(until_eof=True):

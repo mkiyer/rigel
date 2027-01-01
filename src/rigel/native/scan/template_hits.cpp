@@ -750,12 +750,13 @@ void keep_readings_once(TemplateHits& th, size_t enough, JudgeScratch& js, const
 }
 
 /// Why a template with no usable hit is withheld, from its pairings ``rejected`` by reason, in this order: off the
-/// index, chimeric, an unannotated splice, else unpaired (as is a template with no pairing).
+/// index, chimeric, an unannotated splice, unobservable, else unpaired (as is a template with no pairing).
 int32_t withheld_outcome(const std::array<int64_t, N_HIT_VERDICTS>& rejected) {
     if (rejected[HIT_OFF_INDEX]) return WITHHELD_OFF_INDEX;
     if (rejected[HIT_CHIMERIC]) return WITHHELD_CHIMERIC;
     for (int32_t v = 0; v < N_HIT_VERDICTS; ++v)
         if (rejected[v] && is_unannotated_splice(v)) return WITHHELD_UNANNOTATED_SPLICE;
+    if (rejected[HIT_UNOBSERVABLE]) return WITHHELD_UNOBSERVABLE;
     return WITHHELD_UNPAIRED;
 }
 
@@ -855,7 +856,18 @@ int32_t judge_hit(Hit& hit, const FragmentResolver& resolver, ResolverScratch& s
     if (!hit.unspliced && (holds_what_partner_skips(*hit.r1, *hit.r2, resolver) ||
                            holds_what_partner_skips(*hit.r2, *hit.r1, resolver)))
         return HIT_CONTRADICTORY;
-    return fits_fragment_buffer(hit) ? HIT_USABLE : HIT_OVERSIZED;
+    if (!fits_fragment_buffer(hit)) return HIT_OVERSIZED;
+    if (resolver.has_unobservable()) {
+        observed_junctions(hit, junctions);
+        const bool ok = hit.unspliced
+                            ? resolver.hit_is_observable(hit.r1->ref_id, &hit.blocks[0], 1, &hit.blocks[1], 1,
+                                                         junctions, scratch)
+                            : resolver.hit_is_observable(hit.r1->ref_id, hit.r1->exons.data(), hit.r1->exons.size(),
+                                                         hit.r2->exons.data(), hit.r2->exons.size(), junctions,
+                                                         scratch);
+        if (!ok) return HIT_UNOBSERVABLE;
+    }
+    return HIT_USABLE;
 }
 
 }  // namespace

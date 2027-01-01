@@ -411,6 +411,7 @@ def _read_pair_summary(stats) -> dict:
             "unannotated_splice": stats.n_withheld_unannotated_splice,
             "off_index": stats.n_withheld_off_index,
             "chimeric": stats.n_withheld_chimeric,
+            "unobservable": stats.n_withheld_unobservable,
         },
         "unpaired_by_reason": {
             "missing_mate": stats.n_withheld_unpaired_missing_mate,
@@ -450,6 +451,7 @@ def _fragment_summary(stats) -> dict:
             "unsupported": stats.n_hits_rejected_unsupported,
             "off_index": stats.n_hits_rejected_off_index,
             "chimeric": stats.n_hits_rejected_chimeric,
+            "unobservable": stats.n_hits_rejected_unobservable,
         },
         "splice": _splice_summary(stats),
         # The library's mismatch rate, read on its unique unspliced hits (their NM over the read bases they align):

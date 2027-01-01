@@ -81,7 +81,8 @@ static constexpr int32_t HIT_UNSUPPORTED    = 8;  // each junction held, but no 
 static constexpr int32_t HIT_OFF_INDEX      = 9;   // both mates on one reference the index does not hold
 static constexpr int32_t HIT_CHIMERIC       = 10;  // a mate aligned in pieces: its record carries SA, or a 5' hard clip
 static constexpr int32_t HIT_OVERSIZED     = 11;  // merged aligned bases, NM or soft clips exceed uint16
-static constexpr int32_t N_HIT_VERDICTS    = 12;
+static constexpr int32_t HIT_UNOBSERVABLE  = 12;  // every valid template path intersects an index unobservable run
+static constexpr int32_t N_HIT_VERDICTS    = 13;
 
 /// A molecule whose splicing no annotated transcript explains: its template, left with no usable hit, is an
 /// unannotated splice.
@@ -96,7 +97,8 @@ static constexpr int32_t WITHHELD_UNPAIRED           = 1;  // no hit yields a re
 static constexpr int32_t WITHHELD_UNANNOTATED_SPLICE = 2;  // no transcript explains the splicing of one of its hits
 static constexpr int32_t WITHHELD_OFF_INDEX          = 3;  // one of its hits lies on a reference outside the index
 static constexpr int32_t WITHHELD_CHIMERIC           = 4;  // one of its hits has a mate aligned in pieces
-static constexpr int32_t N_WITHHELD                  = 5;
+static constexpr int32_t WITHHELD_UNOBSERVABLE       = 5;  // one of its hits intersects an unobservable run, none usable
+static constexpr int32_t N_WITHHELD                  = 6;
 
 // The rest of a read pair's outcomes, numbered after the WITHHELD_* ones (`pair_digest`)
 static constexpr int32_t PAIR_EXCLUDED_BY_OPTION  = N_WITHHELD;

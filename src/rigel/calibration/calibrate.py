@@ -39,7 +39,7 @@ from scipy.special import expit, logsumexp, xlogy
 
 from .capture_efficiency import CaptureReading, fit_capture_reading
 from .diagnostics import CalibrationDiagnostics, SweepDiagnostics, check_diagnostic_size
-from .effective_length import observable_cut_shares
+from .effective_length import crossing_eff_length, observable_cut_shares
 from .gdna_density import (
     BackgroundLaw,
     above_background,
@@ -951,6 +951,7 @@ def _result(
     belief,
     landscape,
     gdna_fl_pmf: np.ndarray,
+    rna_fl_pmf: np.ndarray,
 ) -> tuple[CalibrationResult, CaptureReading | None]:
     """Project the solved chain onto the two payload axes and publish the :class:`CalibrationResult` alongside the
     capture reading (``None`` when no gDNA landscape was fitted)."""
@@ -1007,6 +1008,7 @@ def _result(
             exons_raised=s.exons_raised,
             readings_trusted=s.capture_weight,
             strand_information=s.strand.information,
+            sj_eff_len=crossing_eff_length(rna_fl_pmf, sj.reach_lo, sj.reach_hi),
         ),
         reading,
     )
@@ -1266,7 +1268,7 @@ def calibrate(
         config,
     )
     belief, landscape = _solve(inputs, None if diagnostics is None else diagnostics.sweep)
-    result, cap_reading = _result(inputs, substrate, sj, belief, landscape, gdna_fl_pmf)
+    result, cap_reading = _result(inputs, substrate, sj, belief, landscape, gdna_fl_pmf, rna_fl_pmf)
     if diagnostics is not None:
         diagnostics.chain = inputs.chain
         diagnostics.geometry = inputs.geometry

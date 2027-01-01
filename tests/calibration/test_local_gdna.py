@@ -72,6 +72,7 @@ def _mock_calibration(
         region_conserved_mass=np.asarray(k_reg, dtype=np.float64),
         boundary_conserved_mass=k_b,
         sj_conserved_mass=np.zeros(0, dtype=np.float64),
+        sj_eff_len=None,
         sj_src_region=np.zeros(0, dtype=np.int64),
         sj_dst_region=np.zeros(0, dtype=np.int64),
         gdna_capture_weight=0.0,

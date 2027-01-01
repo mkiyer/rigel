@@ -1667,6 +1667,24 @@ def _nascent_parents(t_df: pd.DataFrame) -> np.ndarray:
     return parent
 
 
+def _unobservable_csr(
+    unobservable_df: pd.DataFrame | None, ref_name_to_id: dict[str, int]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per-reference unobservable mask runs as CSR ``(offsets, starts, ends)`` in canonical ``ref_id`` order."""
+    n_refs = len(ref_name_to_id)
+    if unobservable_df is None or len(unobservable_df) == 0:
+        empty = np.zeros(0, dtype=np.int32)
+        return np.zeros(n_refs + 1, dtype=np.int32), empty, empty
+    rids = np.array([ref_name_to_id[str(r)] for r in unobservable_df["ref"]], dtype=np.int64)
+    starts = unobservable_df["start"].to_numpy(dtype=np.int64)
+    ends = unobservable_df["end"].to_numpy(dtype=np.int64)
+    order = np.lexsort((starts, rids))
+    rids, starts, ends = rids[order], starts[order], ends[order]
+    offsets = np.zeros(n_refs + 1, dtype=np.int64)
+    np.cumsum(np.bincount(rids, minlength=n_refs), out=offsets[1:])
+    return _index_column(offsets), _index_column(starts), _index_column(ends)
+
+
 # ---------------------------------------------------------------------------
 # TranscriptIndex — unified index class
 # ---------------------------------------------------------------------------
@@ -2073,7 +2091,12 @@ class TranscriptIndex:
         resolver.set_metadata(self.num_transcripts)
         resolver.set_transcript_strands(_index_column(self.t_to_strand_arr))
         resolver.set_nascent_parent_index(_nascent_parents(self.t_df))
+        resolver.set_unobservable_runs(*self.unobservable_csr())
         return resolver
+
+    def unobservable_csr(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Per-reference unobservable mask runs as CSR ``(offsets, starts, ends)`` in canonical ``ref_id`` order."""
+        return _unobservable_csr(self.unobservable_df, self.ref_name_to_id)
 
     def get_exon_intervals(self, t_idx: int) -> np.ndarray:
         """Transcript ``t_idx``'s exons, ``(n_exons, 2)`` int32 ``[start, end)`` sorted by start: its slice of the exon

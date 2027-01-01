@@ -19,6 +19,7 @@ extern "C" {
 #include "fragment_blocks.h"
 #include "resolve/resolved_fragment.h"
 #include "resolve/resolver_scratch.h"
+#include "unobservable_mask.h"
 
 namespace rigel {
 
@@ -101,7 +102,28 @@ public:
     /// each annotated candidate's span to the fragment's candidates.
     void set_nascent_parent_index(IndexColumn<int32_t> nascent_parent);
 
+    /// The unobservable runs per reference, CSR in canonical `set_ref_names` order: ascending, disjoint half-open
+    /// `[start, end)` intervals on each reference (empty offsets clears the mask).
+    void set_unobservable_runs(IndexColumn<int32_t> offsets, IndexColumn<int32_t> starts,
+                               IndexColumn<int32_t> ends);
+
     // ── what the scan reads ────────────────────────────────────────────────────────────────────────────────────
+
+    bool has_unobservable() const noexcept { return !unobs_.empty(); }
+    /// Whether `[lo, hi)` on `ref_id` intersects any installed unobservable run.
+    bool intersects_unobservable(int32_t ref_id, int32_t lo, int32_t hi) const {
+        return unobs_.intersects(ref_id, lo, hi);
+    }
+    /// Whether any non-empty segment in `segments` on `ref_id` intersects an installed unobservable run.
+    bool path_intersects_unobservable(int32_t ref_id,
+                                      const std::vector<std::pair<int64_t, int64_t>>& segments) const {
+        return unobs_.intersects_any(ref_id, segments);
+    }
+    /// Whether a pair with mate blocks `a_blocks` and `b_blocks` and observed `junctions` on `ref_id` has at least
+    /// one valid path (within `max_fragment_length`) whose template segments intersect no unobservable run.
+    bool hit_is_observable(int32_t ref_id, const std::pair<int32_t, int32_t>* a_blocks, size_t n_a,
+                           const std::pair<int32_t, int32_t>* b_blocks, size_t n_b,
+                           const std::vector<IntronBlock>& junctions, ResolverScratch& scratch) const;
 
     /// The index's id of a reference name, or -1 for a reference outside the index.
     int32_t ref_id(const char* name) const;
@@ -233,6 +255,8 @@ private:
     void enumerate_gap_hypotheses(const std::vector<ExonBlock>& exons, std::pair<int32_t, int32_t> extent,
                                   const std::vector<IntronBlock>& observed_introns, bool certified_rna,
                                   ResolvedFragment& out, ResolverScratch& scratch) const;
+    void attach_mate_gap_transcripts(int32_t ref_id, std::pair<int32_t, int32_t> extent, ResolvedFragment& out,
+                                     ResolverScratch& scratch) const;
     void unsequenced_gaps(const std::vector<ExonBlock>& exons, const std::vector<IntronBlock>& observed_introns,
                           ResolverScratch& scratch) const;
 
@@ -268,6 +292,9 @@ private:
     std::vector<int32_t> exon_offsets_;
     std::vector<int32_t> exon_starts_;
     std::vector<int32_t> exon_ends_;
+
+    // Unobservable mask runs per reference, CSR in canonical ref_id order
+    UnobservableMask unobs_;
 
     std::unordered_map<std::string, int32_t> ref_to_id_;
     std::vector<std::string> id_to_ref_;

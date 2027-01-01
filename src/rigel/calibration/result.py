@@ -217,6 +217,10 @@ class CalibrationResult:
     #: The part of its information that a fragment's strand keeps in this library
     #: (`strand_balance.StrandBalance.information`).
     strand_information: float = 1.0
+    #: float64[n_sj]: each sj's RNA crossing opportunity (``crossing_eff_length`` on the mask-clipped reaches).
+    #: ``assemble_priors`` leaves a junction without any out of a locus's fragment count, as the EM gates every fragment
+    #: spliced there. ``None`` leaves none out.
+    sj_eff_len: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         for axis in ("n_regions", "n_boundaries", "n_sj"):
@@ -231,6 +235,8 @@ class CalibrationResult:
         ):
             for name in names:
                 _check_axis_array(getattr(self, name), name, axis)
+        if self.sj_eff_len is not None:
+            _check_axis_array(self.sj_eff_len, "sj_eff_len", self.n_sj)
         self._check_sj_regions()
         self._check_fractions()
         if not np.isfinite(self.gdna_density_global) or self.gdna_density_global < 0.0:

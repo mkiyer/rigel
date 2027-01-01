@@ -120,8 +120,8 @@ def certified(
     for column, (free, block) in enumerate(zip((statics.free_pos, statics.free_neg), blocks)):
         held = holding(
             crossed & np.asarray(free, bool),
-            is_boundary & (np.asarray(geometry.sj_count_lo)[:, column] > 0.0),
-            is_boundary & (np.asarray(geometry.sj_count_hi)[:, column] > 0.0),
+            is_boundary & (np.asarray(geometry.route_rate_lo)[:, column] > 0.0),
+            is_boundary & (np.asarray(geometry.route_rate_hi)[:, column] > 0.0),
         )
         out |= held
         member = np.flatnonzero(block >= 0)

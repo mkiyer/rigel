@@ -55,6 +55,7 @@ def build_scorer(
     mismatch_log_penalty: float = 0.0,
     clip_log_penalty: float = 0.0,
     pruning_min_posterior: float = FragmentScoringConfig.pruning_min_posterior,
+    t_eff_len_em=None,
 ):
     """The run's ``NativeFragmentScorer``.
 
@@ -72,6 +73,9 @@ def build_scorer(
         junction mismatch then costs ``overhang_log_penalty``.
     pruning_min_posterior : float
         A candidate whose likelihood falls below this fraction of its pool's best is pruned.
+    t_eff_len_em : np.ndarray or None
+        Per-transcript unfloored EM effective lengths. A transcript whose yield is 0 cannot emit RNA on either the
+        deterministic path or the EM path. ``None`` treats every transcript as able to emit.
     """
     from .native import NativeFragmentScorer
 
@@ -82,6 +86,21 @@ def build_scorer(
     # The coverage weight's exon CSR, built once by the index and cached there
     exon_offsets, exon_starts, exon_ends, exon_cumsum = index.build_exon_csr()
     t_df = index.t_df
+    t_can_emit = (
+        None
+        if t_eff_len_em is None
+        else np.ascontiguousarray(np.asarray(t_eff_len_em, dtype=np.float64) > 0.0, dtype=np.uint8)
+    )
+    t_refs_str = t_df["ref"].astype(str).to_numpy()
+    ref_map = getattr(index, "ref_name_to_id", None)
+    unobs = getattr(index, "unobservable_df", None)
+    unobs_csr = index.unobservable_csr() if unobs is not None and len(unobs) > 0 else None
+    if ref_map:
+        t_ref_arr = np.ascontiguousarray([ref_map.get(r, -1) for r in t_refs_str], dtype=np.int32)
+    else:
+        t_ref_arr = np.ascontiguousarray(
+            np.unique(t_refs_str, return_inverse=True)[1], dtype=np.int32
+        )
     return NativeFragmentScorer(
         log_p_sense=math.log(p_sense),
         log_p_antisense=math.log(p_antisense),
@@ -100,9 +119,9 @@ def build_scorer(
         # Only rigel's synthetic spans form the span pool; an annotated single-exon transcript is pruned with the
         # annotated ones, even one carrying a multi-exon transcript's span
         t_is_synthetic_arr=np.ascontiguousarray(t_df["is_synthetic"].values, dtype=np.uint8),
-        # Each transcript's reference, as a code: it distinguishes a multimapper's genic places
-        t_ref_arr=np.ascontiguousarray(
-            np.unique(t_df["ref"].astype(str).to_numpy(), return_inverse=True)[1], dtype=np.int32
-        ),
+        # Each transcript's reference, in canonical ref_id order when available (keying places and unobservable runs)
+        t_ref_arr=t_ref_arr,
         pruning_max_ll_delta=-math.log(threshold) if threshold < 1.0 else 0.0,
+        t_can_emit=t_can_emit,
+        unobservable_csr=unobs_csr,
     )

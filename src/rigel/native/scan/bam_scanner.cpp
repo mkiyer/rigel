@@ -542,7 +542,9 @@ void BamScanner::Worker::train_strand(const ResolvedFragment& r) {
     } else {
         stats.n_strand_skipped_ambiguous++;
     }
-    if (r.is_same_strand() && (r.align_strand == STRAND_POS || r.align_strand == STRAND_NEG)) {
+    const bool any_exon_bp =
+        std::any_of(r.exon_bp.begin(), r.exon_bp.end(), [](int32_t bp) { return bp > 0; });
+    if (any_exon_bp && r.is_same_strand() && (r.align_strand == STRAND_POS || r.align_strand == STRAND_NEG)) {
         const int32_t t_strand = resolver_.transcript_strand(r.t_inds.front());
         if (t_strand == STRAND_POS || t_strand == STRAND_NEG) strand_obs.exonic.add(r.align_strand, t_strand);
     }

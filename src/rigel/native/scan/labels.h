@@ -32,6 +32,7 @@ inline const char* hit_verdict_label(int32_t verdict) {
         case HIT_UNSUPPORTED:    return "unsupported";
         case HIT_OFF_INDEX:      return "off_index";
         case HIT_CHIMERIC:       return "chimeric";
+        case HIT_UNOBSERVABLE:   return "unobservable";
         default:                 return "unknown";
     }
 }
@@ -43,6 +44,7 @@ inline const char* withheld_label(int32_t outcome) {
         case WITHHELD_UNANNOTATED_SPLICE: return "unannotated_splice";
         case WITHHELD_OFF_INDEX:          return "off_index";
         case WITHHELD_CHIMERIC:           return "chimeric";
+        case WITHHELD_UNOBSERVABLE:       return "unobservable";
         default:                          return "unknown";
     }
 }

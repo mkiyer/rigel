@@ -283,13 +283,18 @@ def transcript_pieces(
     )
 
 
-def observable_fl_eff_lengths(frame: TranscriptFrame, rna_fl) -> np.ndarray:
+def observable_fl_eff_lengths(
+    frame: TranscriptFrame,
+    rna_fl,
+    *,
+    min_value: float = CONSTANTS.fragment_length.min_effective_length,
+) -> np.ndarray:
     """Every template's fl-marginal length over the starts the index's mask leaves: ``Σ_runs Σ_w f(w) (run − w + 1)₊``
     over its runs, the stretches no masked base interrupts, since a fragment touching a masked base is never observed.
-    A template the mask does not touch keeps the closed form of its whole length, to the bit; every template keeps the
-    closed form's floor of one base, as one shorter than every fragment does."""
+    A template the mask does not touch keeps the closed form of its whole length, to the bit; every template is floored
+    at ``min_value`` (the output floor of one base by default; pass ``0.0`` for unfloored EM yields)."""
     lengths = frame.index.t_df["length"].to_numpy(np.int64)
-    eff = rna_fl.compute_all_transcript_eff_lens(lengths)
+    eff = rna_fl.compute_all_transcript_eff_lens(lengths, min_value=min_value)
     if frame.region_arrays.unobservable.shape[0] == 0:
         return eff
     pieces = frame.runs
@@ -305,7 +310,7 @@ def observable_fl_eff_lengths(frame: TranscriptFrame, rna_fl) -> np.ndarray:
             pieces.run_length[on].astype(np.int64), min_value=0.0
         ),
     )
-    eff[touched] = np.maximum(over_runs[touched], CONSTANTS.fragment_length.min_effective_length)
+    eff[touched] = np.maximum(over_runs[touched], min_value)
     return eff
 
 

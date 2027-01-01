@@ -201,8 +201,17 @@ zebrafish libraries. A shorter run is letters missing from sequence of known len
 Rigel counts them, so a template cut there would have fewer starts than its fragments. A store built with STAR on GRCh38
 loses no start at a single N, where a cut takes away a fragment's length. The limit also lies where the two answers are
 about equally wrong: in simulated libraries aligned by STAR, cutting at runs of 50 or 75 N raises the transcripts' error,
-and cutting at runs of 99 lowers it. A pair that is placed across a gap is counted and has no start. No exon of GENCODE 50
-holds a gap.
+and cutting at runs of 99 lowers it. No exon of GENCODE 50 holds a gap.
+
+> **A read pair is read on the observable genome as its opportunity is.** A hit every molecule of which covers a masked
+> base is no hit (`FragmentResolver::hit_is_observable`, `HIT_UNOBSERVABLE`). Where an annotated intron skips the mask,
+> the hit is kept for the transcripts that splice it out, and neither gDNA nor nascent RNA can explain it.
+
+Scan and scorer read one mask (`unobservable_mask.h`). A junction's reach on either side, and the chance that a fragment
+of a length crosses one, stop at a masked exon base as well (`splice_graph._clip_sj_reaches_for_mask`,
+`sj_opportunity.crossing_probability_from_index`), for each isoform by itself before the longest is taken.
+`tests/test_start_oracle.py` places all 36,601 fragments of a small genome with gaps one by one: every start that a
+length counts is scored, and none beside.
 
 ### 2.2 Nascent spans
 
@@ -363,10 +372,10 @@ Drop each failing hit with its reason. Withhold a template with no usable hit.
 A read pair (records sharing a name, filtered ones included) has one outcome: **excluded** (every record unmapped, or
 one of them QC-failed or a skipped duplicate: a pair is a copy at every place it aligns to, and the tools that mark
 copies flag its primary records alone); **withheld**, by reason `off_index` > `chimeric` > `unannotated_splice` >
-`unpaired` (an unpaired pair also by the furthest pair check reached); **excluded by the multimap option**; or
-**placed**. Each record is filtered, used, unused or unplaced. Outcomes sum to the read pairs and statuses to the
-records by construction, and the scan stops on a difference (`tests/test_accounting.py`). The annotation pass re-judges
-every pair with the scan's code and stops unless its counts and a digest of its pairs equal the scan's.
+`unobservable` > `unpaired` (an unpaired pair also by the furthest pair check reached); **excluded by the multimap
+option**; or **placed**. Each record is filtered, used, unused or unplaced. Outcomes sum to the read pairs and statuses
+to the records by construction, and the scan stops on a difference (`tests/test_accounting.py`). The annotation pass
+re-judges every pair with the scan's code and stops unless its counts and a digest of its pairs equal the scan's.
 
 ### 3.4 The accumulator
 
@@ -1547,7 +1556,19 @@ but for the difference of the template's own length under the two laws (`EQUATIO
 deterministic unique spliced fragment is assigned directly, every other becomes an EM unit. Loci are connected
 components of transcripts linked by shared fragments (`locus.build_multi_loci`), each holding its transcripts,
 annotated and synthetic alike, and one gDNA component. A template no hit of which reaches a transcript is intergenic
-gDNA. A candidate’s terms are its length table, strand, per-base overhang penalty for the bases no
+gDNA.
+
+> **Every locus that a gDNA fragment touches is one locus.** Calibration counts a fragment on every object that it
+> covers. So where gDNA can explain a fragment, the transcripts it covers that cannot hold it (zero yield, or no exonic
+> base under its mates) are candidates at `−∞`: they join the loci and take nothing
+> (`NativeFragmentScorer::should_anchor`).
+
+A gene that lies wholly between two mates is attached without exonic bases
+(`FragmentResolver::attach_mate_gap_transcripts`), and with a multi-exon transcript its nascent span, whose extent is the
+gene's. A multi-exon transcript in whose intron the fragment lies is no anchor where RNA explains the fragment: its
+nascent span already holds the place.
+
+A candidate’s terms are its length table, strand, per-base overhang penalty for the bases no
 exon of it reads (past its ends, past an exon across a junction, in an intron a block spans or lies inside;
 `FragmentScoringConfig.overhang_alpha`) and its junction mismatches at the library's mismatch price, or at the overhang
 price with no rate to price one (a block's run into its intron from an exon reads the exon across, as far as it
@@ -1613,11 +1634,12 @@ With no landscape every length is its uncontracted span, bit-identically.
   fit reads every junction on its own footprint. **Capture efficiency stays outside the EM**.
 - **The yield's two consumers**: the contracted length is a YIELD and enters only the E-step, where only ratios within
   a locus decide, and the locus prior's gDNA length. TPM uses the plain fl-marginal length, since Rigel never knows
-  which transcripts a panel probes. While the EM itself rejects a zero-length component, `observable_fl_eff_lengths`
-  currently applies the `1.0`-bp floor (`CONSTANTS.fragment_length.min_effective_length`) before passing lengths to
-  `transcript_capture_eff_lengths`; unifying scored placements with unfloored start sets (zero-start short transcripts
-  and `>= 100 N` exon gaps) is scheduled for `0.9.1` (issue #177, issue #189). The yield's uncertainty is not
-  propagated through the EM.
+  which transcripts a panel probes. The EM's length has no floor: a transcript with no observable start, shorter than
+  every fragment or cut up by the mask, has an `em_effective_length` of 0 and holds no fragment, on the spliced path
+  outside the EM either (`NativeFragmentScorer::can_emit`). TPM's length keeps the floor of one base
+  (`CONSTANTS.fragment_length.min_effective_length`). Between 0 and 1 a short RNA keeps its yield as it is. A fragment
+  that runs past the end of a transcript is still priced by its overhang and not refused (§9.1), although no length
+  counts such a start. The yield's uncertainty is not propagated through the EM.
 
 ### 9.3 The locus prior
 

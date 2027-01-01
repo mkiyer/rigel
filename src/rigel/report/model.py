@@ -191,7 +191,7 @@ def _alignment(summary: SummaryReader) -> dict:
     n_pairs = pairs["total"]
     unique = summary["read_pairs.placed"]["unique"]
     multi = summary["read_pairs.placed"]["multimapping"]
-    withheld = sum(summary["read_pairs.withheld"].values())
+    withheld = sum(v or 0 for v in summary["read_pairs.withheld"].values())
     copies = pairs["excluded_duplicates"]
     excluded = pairs["excluded"] - copies
     by_option = pairs["excluded_by_option"]

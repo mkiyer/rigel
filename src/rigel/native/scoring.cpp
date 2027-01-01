@@ -22,6 +22,7 @@
 #include "packed_columns.h"
 #include "testing/bind_testing.h"
 #include "thread_pool.h"
+#include "unobservable_mask.h"
 
 namespace nb = nanobind;
 
@@ -154,7 +155,9 @@ class NativeFragmentScorer {
     std::vector<int8_t>  t_strand_;
     std::vector<int32_t> t_length_;        // spliced exonic length
     std::vector<uint8_t> t_is_synthetic_;  // 1 = a synthetic span, 0 = an annotated transcript
-    std::vector<int32_t> t_ref_;           // its reference, which keys gDNA's places
+    std::vector<int32_t> t_ref_;           // its reference, which keys gDNA's places and unobservable runs
+    std::vector<uint8_t> t_can_emit_;      // empty = all can emit; 0 = zero EM yield, cannot emit RNA
+    rigel::UnobservableMask unobs_;        // per-reference unobservable mask runs (CSR); empty = unmasked
 
     double max_ll_delta_;             // the pruning bound, -log(pruning_min_posterior)
 
@@ -163,16 +166,6 @@ class NativeFragmentScorer {
     std::vector<int32_t> exon_starts_;
     std::vector<int32_t> exon_ends_;
     std::vector<int32_t> exon_cumsum_;   // exonic bases before each exon
-
-    /// Whether gDNA can have produced an alignment, for a single fragment and every hit of a multimapper alike:
-    ///   UNSPLICED      yes.
-    ///   IMPLICIT       yes: its mate gap is unobserved, so gDNA reads it unbroken at the footprint and a transcript
-    ///                  at its own length, and the fragment length distinguishes them.
-    ///   SPLICED_ANNOT  no: it carries a sequenced junction.
-    /// Whether gDNA then competes is the likelihood's to decide (`gdna_competes`).
-    inline bool gdna_can_explain(int stype) const {
-        return stype == SPLICE_UNSPLICED || stype == SPLICE_SPLICED_IMPLICIT;
-    }
 
     /// The locus's gDNA candidate is kept when its likelihood is within `max_ll_delta_` of the best RNA candidate at
     /// its place, the bound every RNA candidate meets within its pool there (a unique fragment has one place). A
@@ -217,6 +210,25 @@ class NativeFragmentScorer {
 
 public:
 
+    inline bool can_emit(int32_t t_idx) const {
+        return t_can_emit_.empty() || t_can_emit_[static_cast<size_t>(t_idx)] != 0;
+    }
+
+    inline bool is_single_exon(int32_t t_idx) const {
+        return exon_offsets_[static_cast<size_t>(t_idx) + 1] - exon_offsets_[static_cast<size_t>(t_idx)] <= 1;
+    }
+
+    // Whether an unemitted candidate `t_idx` with `ebp` exonic bases should be emitted as a -inf locus anchor when
+    // gDNA survives on the hit/unit (`any_rna` = whether any finite RNA candidate scored):
+    //   - `!can_emit(t_idx)`: zero-yield transcripts (short or gap-masked) whose genomic span still holds gDNA;
+    //   - `ebp <= 0`: single-exon / synthetic nascent spans (e.g. mate-gap-enclosed genes), or any zero-exon
+    //     candidate when no finite RNA scored.
+    // Multi-exon isoforms with ebp == 0 inside an intron are covered by their single-exon nascent span and are
+    // skipped when finite RNA emitted, avoiding spurious mega-locus bridges.
+    inline bool should_anchor(int32_t t_idx, int32_t ebp, bool any_rna) const {
+        return !can_emit(t_idx) || (ebp <= 0 && (is_single_exon(t_idx) || !any_rna));
+    }
+
     // Copies every input into storage the scorer owns.
     NativeFragmentScorer(
         double log_p_sense,
@@ -235,7 +247,9 @@ public:
         i32_1d  exon_cumsum_arr,
         u8_1d   t_is_synthetic_arr,
         i32_1d  t_ref_arr,
-        double  pruning_max_ll_delta)
+        double  pruning_max_ll_delta,
+        nb::object t_can_emit_obj = nb::none(),
+        nb::object unobservable_csr_obj = nb::none())
       : log_p_sense_(log_p_sense),
         log_p_antisense_(log_p_antisense),
         r1_antisense_(r1_antisense),
@@ -267,6 +281,22 @@ public:
         const size_t n_t = t_strand_.size();
         if (t_length_.size() != n_t || t_is_synthetic_.size() != n_t || t_ref_.size() != n_t)
             throw std::invalid_argument("NativeFragmentScorer: per-transcript arrays must have identical length");
+        if (!t_can_emit_obj.is_none()) {
+            t_can_emit_ = copy_of(nb::cast<u8_1d>(t_can_emit_obj));
+            if (t_can_emit_.size() != n_t)
+                throw std::invalid_argument("NativeFragmentScorer: per-transcript arrays must have identical length");
+        }
+        if (!unobservable_csr_obj.is_none()) {
+            const auto tup = nb::cast<nb::tuple>(unobservable_csr_obj);
+            if (tup.size() != 3)
+                throw std::invalid_argument("NativeFragmentScorer: unobservable_csr must be (offsets, starts, ends)");
+            const auto off = nb::cast<i32_1d>(tup[0]);
+            const auto sta = nb::cast<i32_1d>(tup[1]);
+            const auto end = nb::cast<i32_1d>(tup[2]);
+            if (sta.shape(0) != end.shape(0))
+                throw std::invalid_argument("NativeFragmentScorer: unobservable starts and ends must match length");
+            unobs_.set(off.data(), off.shape(0), sta.data(), end.data(), sta.shape(0), "NativeFragmentScorer");
+        }
         if (exon_offsets_.size() != n_t + 1)
             throw std::invalid_argument("NativeFragmentScorer: exon_offsets must have length n_transcripts + 1");
         if (exon_offsets_[0] != 0)
@@ -417,6 +447,16 @@ private:
         std::vector<Candidate> gdna_merged;
         std::vector<std::pair<double, int32_t>> intergenic;  // each one's term and the hit's number
         int32_t n_hits = 0;
+        // Unemittable overlapping transcripts (!can_emit, exon_bp == 0, or non-finite RNA score) on
+        // unspliced genic hits: when that hit's gDNA survives pruning, emit as -inf locus anchors so
+        // build_multi_loci merges every locus sharing the gDNA fragment.
+        struct Anchor {
+            int32_t tid;
+            size_t  gdna_idx;
+        };
+        std::vector<Anchor> anchors;
+        std::vector<uint8_t> gdna_survived;
+        std::vector<int32_t> anchor_tids;
         // The flush's scratch: each term's place, each place's best, and the terms kept within their place
         std::vector<TermSpan> spans;
         std::vector<size_t> place_of;
@@ -428,6 +468,9 @@ private:
             merged.clear();
             gdna_terms.clear();
             gdna_merged.clear();
+            anchors.clear();
+            gdna_survived.clear();
+            anchor_tids.clear();
             fid = -1;
             has_hits = false;
             n_hits = 0;
@@ -502,6 +545,7 @@ private:
         const int32_t t_idx = cp.t_ind[k];
         const int32_t ebp = cp.e_bp[k];
         if (ebp <= 0) return false;
+        if (!can_emit(t_idx)) return false;
         if (gated(cp, row, k)) return false;
         const int32_t oh = overhang(cp, row, k);
         const int32_t jm = cp.j_mm[k];
@@ -521,6 +565,21 @@ private:
         return true;
     }
 
+    // Whether gDNA can have produced row `row`, for a single fragment and every hit of a multimapper alike:
+    //   UNSPLICED / IMPLICIT  yes, unless its contiguous extent crosses an unobservable run;
+    //   SPLICED_ANNOT         no: it carries a sequenced junction.
+    // Whether gDNA then competes is the likelihood's to decide (`gdna_competes`).
+    inline bool gdna_can_explain(const ChunkPtrs& cp, int row) const {
+        const int stype = cp.s_type[row];
+        if (stype != SPLICE_UNSPLICED && stype != SPLICE_SPLICED_IMPLICIT) return false;
+        if (!unobs_.empty() && cp.t_off[row + 1] > cp.t_off[row] && cp.g_sta[row] >= 0 && cp.g_fp[row] > 0) {
+            const int32_t ref_id = t_ref_[cp.t_ind[cp.t_off[row]]];
+            if (unobs_.intersects(ref_id, cp.g_sta[row], static_cast<int64_t>(cp.g_sta[row]) + cp.g_fp[row]))
+                return false;
+        }
+        return true;
+    }
+
     // gDNA's term at a hit, before any term the hit shares: the gDNA length law at the genomic footprint, ½ for a
     // strand it does not prefer, and what capture gives gDNA there over RNA.
     inline double gdna_term(const ChunkPtrs& cp, int row) const {
@@ -537,7 +596,6 @@ private:
         int64_t end   = cp.t_off[row + 1];
         int n_cand    = static_cast<int>(end - start);
 
-        int stype    = cp.s_type[row];
         // The hit's sequence and its place weight apply to every candidate at it, RNA and gDNA alike.
         const int nm = cp.nm[row], clip = cp.clip[row];
         const double log_seq = (nm > 0 ? nm * mismatch_log_pen_ : 0.0) + (clip > 0 ? clip * clip_log_pen_ : 0.0);
@@ -552,25 +610,46 @@ private:
         // with a transcript candidate is the locus's, on the candidates' reference; a place with none is intergenic.
         // A -inf term adds nothing and is skipped, so the hits' order cannot matter. The EM applies each component's
         // rate and length.
-        if (gdna_can_explain(stype))
+        size_t hit_gdna_idx = SIZE_MAX;
+        if (gdna_can_explain(cp, row))
         {
             double hit_log_ll = gdna_term(cp, row) + log_seq + log_w;
             if (std::isfinite(hit_log_ll)) {
-                if (n_cand > 0)
+                if (n_cand > 0) {
+                    hit_gdna_idx = st.mm.gdna_terms.size();
                     st.mm.gdna_terms.push_back({t_ref_[cp.t_ind[start]], hit_start, hit_end, hit_log_ll, 0, hit, 0.0});
-                else
+                } else {
                     st.mm.intergenic.push_back({hit_log_ll, hit});
+                }
             }
         }
 
         st.mm.has_hits = true;
 
+        bool any_rna = false;
+        bool any_hard_gated = false;
+        const size_t term_start = st.mm.terms.size();
         Candidate c;
         for (int64_t k = start; k < end; ++k) {
-            if (!candidate_term(cp, row, k, c)) continue;
-            const double ll = c.log_lik + log_seq + log_w;
-            if (std::isfinite(ll))
-                st.mm.terms.push_back({c.key, hit_start, hit_end, ll, c.count_col, hit, c.coverage_wt});
+            if (cp.e_bp[k] > 0 && gated(cp, row, k)) any_hard_gated = true;
+            if (candidate_term(cp, row, k, c)) {
+                const double ll = c.log_lik + log_seq + log_w;
+                if (std::isfinite(ll)) {
+                    st.mm.terms.push_back({c.key, hit_start, hit_end, ll, c.count_col, hit, c.coverage_wt});
+                    any_rna = true;
+                }
+            }
+        }
+        if (hit_gdna_idx != SIZE_MAX && (any_rna || !any_hard_gated)) {
+            size_t ti = term_start;
+            for (int64_t k = start; k < end; ++k) {
+                const int32_t t_idx = cp.t_ind[k];
+                if (ti < st.mm.terms.size() && st.mm.terms[ti].key == t_idx) {
+                    ++ti;
+                } else if (should_anchor(t_idx, cp.e_bp[k], any_rna) || (cp.e_bp[k] > 0 && !gated(cp, row, k))) {
+                    st.mm.anchors.push_back({t_idx, hit_gdna_idx});
+                }
+            }
         }
     }
 
@@ -581,28 +660,6 @@ private:
         st.ct.push_back(static_cast<uint8_t>(c.count_col));
         st.cw.push_back(static_cast<float>(c.coverage_wt));
         ++st.cand_cur;
-    }
-
-    // Writes a one-place unit's candidates to the CSR, pruned by pool: annotated transcripts and synthetic spans are
-    // each kept within `max_ll_delta_` of their own pool's best. Returns the best kept term, -inf when none is kept.
-    double emit_pruned(const Candidate* c, int n, FillState& st) const {
-        double annotated_best = NEG_INF;
-        double synthetic_best = NEG_INF;
-        for (int j = 0; j < n; ++j) {
-            if (!std::isfinite(c[j].log_lik)) continue;
-            double& pool_best = t_is_synthetic_[c[j].key] ? synthetic_best : annotated_best;
-            pool_best = std::max(pool_best, c[j].log_lik);
-        }
-        double best_ll = NEG_INF;
-        for (int j = 0; j < n; ++j) {
-            if (!std::isfinite(c[j].log_lik)) continue;
-            const double pool_best = t_is_synthetic_[c[j].key] ? synthetic_best : annotated_best;
-            if (pool_best - c[j].log_lik <= max_ll_delta_) {
-                emit(c[j], st);
-                best_ll = std::max(best_ll, c[j].log_lik);
-            }
-        }
-        return best_ll;
     }
 
     // A multimapper's terms pruned within each place, never across places: at a place, each RNA term is kept within
@@ -646,9 +703,13 @@ private:
         }
         // A place with no RNA term reads -inf, which every gDNA term competes with.
         mm.gdna_kept.clear();
-        for (size_t i = 0; i < mm.gdna_terms.size(); ++i)
-            if (gdna_competes(mm.gdna_terms[i].log_lik, mm.places[mm.place_of[n_rna + i]].rna()))
+        mm.gdna_survived.assign(mm.gdna_terms.size(), 0);
+        for (size_t i = 0; i < mm.gdna_terms.size(); ++i) {
+            if (gdna_competes(mm.gdna_terms[i].log_lik, mm.places[mm.place_of[n_rna + i]].rna())) {
                 mm.gdna_kept.push_back(mm.gdna_terms[i]);
+                mm.gdna_survived[i] = 1;
+            }
+        }
     }
 
     // Closes the unit whose candidates were just written: its CSR offset, identity (and class when annotating), and
@@ -683,8 +744,6 @@ private:
         if (!mm.has_hits) return;
         keep_within_places(mm);
         merge_places(mm.kept, mm.merged);
-        const int64_t emit_start = st.cand_cur;
-        for (const Candidate& c : mm.merged) emit(c, st);
         // The group's two gDNA terms, each summed over its places: the locus's, over the places that kept it, and the
         // intergenic one; -inf where no place of the kind survived.
         const double gdna_ll = sum_over_places(mm.gdna_kept, mm.gdna_merged);
@@ -698,12 +757,43 @@ private:
         const auto likeliest = std::max_element(mm.intergenic.begin(), mm.intergenic.end(),
                                                 [](const auto& a, const auto& b) { return a.first < b.first; });
         const int32_t ig_hit = likeliest == mm.intergenic.end() ? -1 : likeliest->second;
-        if (st.cand_cur > emit_start) {
+        mm.anchor_tids.clear();
+        if (gdna_ll > NEG_INF && !mm.anchors.empty()) {
+            for (const auto& a : mm.anchors) {
+                if (a.gdna_idx < mm.gdna_survived.size() && mm.gdna_survived[a.gdna_idx])
+                    mm.anchor_tids.push_back(a.tid);
+            }
+            std::sort(mm.anchor_tids.begin(), mm.anchor_tids.end());
+            mm.anchor_tids.erase(std::unique(mm.anchor_tids.begin(), mm.anchor_tids.end()), mm.anchor_tids.end());
+            mm.anchor_tids.erase(
+                std::remove_if(mm.anchor_tids.begin(), mm.anchor_tids.end(), [&](int32_t tid) {
+                    const auto it = std::lower_bound(
+                        mm.merged.begin(), mm.merged.end(), tid,
+                        [](const Candidate& c, int32_t key) { return c.key < key; });
+                    return it != mm.merged.end() && it->key == tid;
+                }),
+                mm.anchor_tids.end());
+        }
+        if (!mm.merged.empty() || !mm.anchor_tids.empty()) {
+            // Two-way merge mm.merged and mm.anchor_tids in strictly ascending transcript-index order so EM units
+            // preserve sorted candidate order and best_hits stay 1:1 aligned with emitted candidates.
+            size_t mi = 0, ai = 0;
+            while (mi < mm.merged.size() || ai < mm.anchor_tids.size()) {
+                if (ai == mm.anchor_tids.size() ||
+                    (mi < mm.merged.size() && mm.merged[mi].key < mm.anchor_tids[ai])) {
+                    emit(mm.merged[mi], st);
+                    if (st.emit_annotations) st.best_hits.push_back(mm.merged[mi].best_hit);
+                    ++mi;
+                } else {
+                    emit({mm.anchor_tids[ai], NEG_INF, 0, -1, 0.0}, st);
+                    if (st.emit_annotations) st.best_hits.push_back(-1);
+                    ++ai;
+                }
+            }
             // The intergenic term is kept whenever a place survived: its rate and the locus's rates and lengths are not
             // in these scores, so no difference of scores bounds its posterior.
             close_unit(st, mm.fid, FRAG_MULTIMAPPER, gdna_ll > NEG_INF, gdna_ll, ig_ll);
             if (st.emit_annotations) {
-                for (const Candidate& c : mm.merged) st.best_hits.push_back(c.best_hit);
                 st.best_hits.push_back(best_hit(mm.gdna_kept));
                 st.best_hits.push_back(ig_hit);
             }
@@ -729,7 +819,8 @@ private:
         const double log_strand = (exon_str == STRAND_POS || exon_str == STRAND_NEG)
                                       ? (exon_str == t_strand_[t_idx] ? log_p_sense_ : log_p_antisense_)
                                       : LOG_HALF;
-        if (cp.e_bp[start] <= 0 || gated(cp, i, start) || !std::isfinite(log_strand)) {
+        if (cp.e_bp[start] <= 0 || !can_emit(t_idx) || gated(cp, i, start) || !std::isfinite(log_strand) ||
+            !std::isfinite(rna_fl_.log_lik(cp.f_len[start]))) {
             gate(st, cp.f_id[i], cp.fc[i]);
             return;
         }
@@ -757,21 +848,50 @@ private:
             scored = scored_heap.data();
         }
         int n_scored = 0;
+        bool any_hard_gated = false;
         Candidate c;
-        for (int64_t k = start; k < end; ++k)
+        for (int64_t k = start; k < end; ++k) {
+            if (cp.e_bp[k] > 0 && gated(cp, i, k)) any_hard_gated = true;
             if (candidate_term(cp, i, k, c)) scored[n_scored++] = c;
-        const int64_t emit_start = st.cand_cur;
-        const double best_ll = emit_pruned(scored, n_scored, st);
-        const int fclass = cp.fc[i], stype = cp.s_type[i];
-        if (st.cand_cur == emit_start) {
+        }
+        double annotated_best = NEG_INF;
+        double synthetic_best = NEG_INF;
+        for (int j = 0; j < n_scored; ++j) {
+            if (!std::isfinite(scored[j].log_lik)) continue;
+            double& pool_best = t_is_synthetic_[scored[j].key] ? synthetic_best : annotated_best;
+            pool_best = std::max(pool_best, scored[j].log_lik);
+        }
+        const double best_ll = std::max(annotated_best, synthetic_best);
+        const int fclass = cp.fc[i];
+        double gdna_ll = NEG_INF;
+        bool has_gdna = false;
+        if (gdna_can_explain(cp, i)) {
+            gdna_ll = gdna_term(cp, i);
+            if (best_ll > NEG_INF)
+                has_gdna = gdna_competes(gdna_ll, best_ll);
+            else
+                has_gdna = !any_hard_gated && std::isfinite(gdna_ll);
+        }
+        if (best_ll == NEG_INF && !has_gdna) {
             gate(st, cp.f_id[i], fclass);
             return;
         }
-        double gdna_ll = 0.0;
-        bool has_gdna = false;
-        if (gdna_can_explain(stype)) {
-            gdna_ll = gdna_term(cp, i);
-            has_gdna = gdna_competes(gdna_ll, best_ll);
+        // Emit surviving finite RNA candidates and (when has_gdna is true) -inf locus anchors in ascending
+        // [start, end) order so build_multi_loci merges every locus sharing a gDNA fragment (`should_anchor`).
+        int sj = 0;
+        for (int64_t k = start; k < end; ++k) {
+            const int32_t t_idx = cp.t_ind[k];
+            if (sj < n_scored && scored[sj].key == t_idx) {
+                const Candidate& sc = scored[sj++];
+                if (std::isfinite(sc.log_lik)) {
+                    const double pool_best = t_is_synthetic_[t_idx] ? synthetic_best : annotated_best;
+                    if (pool_best - sc.log_lik <= max_ll_delta_) emit(sc, st);
+                } else if (has_gdna) {
+                    emit({t_idx, NEG_INF, 0, 0, 0.0}, st);
+                }
+            } else if (has_gdna && should_anchor(t_idx, cp.e_bp[k], best_ll > NEG_INF)) {
+                emit({t_idx, NEG_INF, 0, 0, 0.0}, st);
+            }
         }
         // One place: no intergenic reading beside a resolved hit.
         close_unit(st, cp.f_id[i], fclass, has_gdna, gdna_ll, NEG_INF);
@@ -1238,7 +1358,7 @@ NB_MODULE(_scoring_impl, m) {
                  nb::object, nb::object,
                  i8_1d, i32_1d,
                  i32_1d, i32_1d, i32_1d, i32_1d,
-                 u8_1d, i32_1d, double>(),
+                 u8_1d, i32_1d, double, nb::object, nb::object>(),
              nb::arg("log_p_sense"),
              nb::arg("log_p_antisense"),
              nb::arg("r1_antisense"),
@@ -1255,7 +1375,9 @@ NB_MODULE(_scoring_impl, m) {
              nb::arg("exon_cumsum"),
              nb::arg("t_is_synthetic_arr"),
              nb::arg("t_ref_arr"),
-             nb::arg("pruning_max_ll_delta"));
+             nb::arg("pruning_max_ll_delta"),
+             nb::arg("t_can_emit").none() = nb::none(),
+             nb::arg("unobservable_csr").none() = nb::none());
 
     bind_column<rigel::PackedCoverage>(m, "PackedCoverage");
     bind_column<rigel::PackedLikelihoods>(m, "PackedLikelihoods");

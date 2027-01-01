@@ -918,7 +918,7 @@ def test_a_places_gdna_is_judged_against_its_own_rna_not_another_places():
 
 def test_a_place_with_no_rna_keeps_its_gdna():
     """A place whose transcript is no candidate there (no exonic base) is gDNA's alone, so its gDNA term stays however
-    much better another place's RNA reads."""
+    much better another place's RNA reads, and the zero-exon transcript joins as a -inf locus anchor in ascending order."""
     em = _route(
         [
             [
@@ -927,9 +927,28 @@ def test_a_place_with_no_rna_keeps_its_gdna():
             ]
         ]
     )
-    assert em.t_indices.tolist() == [0]
+    assert em.t_indices.tolist() == [0, 1]
+    assert math.isfinite(_rna(em, 0))
+    assert _rna(em, 1) == -math.inf
+    assert em.best_hits.tolist() == [0, -1, 1, -1]
     assert not em.gdna_excluded[0]
     assert float(em.gdna_log_liks[0]) == pytest.approx(_term(250) - 15.0, abs=1e-5)
+
+    # Reverse transcript order (anchor tid < RNA tid) must still emit strictly ascending t_indices and aligned best_hits.
+    em_rev = _route(
+        [
+            [
+                Hit((1,), SpliceType.SPLICED_ANNOT, start=1000),
+                Hit((0,), start=5000, exon_bp=0, log_weight=-15.0),
+            ]
+        ]
+    )
+    assert em_rev.t_indices.tolist() == [0, 1]
+    assert _rna(em_rev, 0) == -math.inf
+    assert math.isfinite(_rna(em_rev, 1))
+    assert em_rev.best_hits.tolist() == [-1, 0, 1, -1]
+    assert not em_rev.gdna_excluded[0]
+    assert float(em_rev.gdna_log_liks[0]) == pytest.approx(_term(250) - 15.0, abs=1e-5)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════════════════════════

@@ -191,6 +191,7 @@ def _log_hit_verdicts(stats: PipelineStats) -> None:
         "junctions no one transcript over both mates holds": stats.n_hits_rejected_unsupported,
         "off the index": stats.n_hits_rejected_off_index,
         "a mate aligned in pieces (chimeric)": stats.n_hits_rejected_chimeric,
+        "template span crosses an unobservable run": stats.n_hits_rejected_unobservable,
     }
     if stats.n_nh_above_reported:
         logger.warning(
@@ -204,13 +205,14 @@ def _log_hit_verdicts(stats: PipelineStats) -> None:
         return
     logger.info(
         "[SCAN] %d pairings dropped (%s); templates left with no usable hit, withheld: %d unpaired, %d unannotated "
-        "splices, %d off the index, %d chimeric",
+        "splices, %d off the index, %d chimeric, %d unobservable",
         sum(rejected.values()),
         ", ".join(f"{why} {n}" for why, n in rejected.items() if n),
         stats.n_withheld_unpaired,
         stats.n_withheld_unannotated_splice,
         stats.n_withheld_off_index,
         stats.n_withheld_chimeric,
+        stats.n_withheld_unobservable,
     )
 
 
@@ -223,6 +225,7 @@ def check_scan_accounting(stats: PipelineStats) -> None:
         + stats.n_withheld_unannotated_splice
         + stats.n_withheld_off_index
         + stats.n_withheld_chimeric
+        + stats.n_withheld_unobservable
     )
     unpaired = (
         stats.n_withheld_unpaired_missing_mate
@@ -749,10 +752,9 @@ def transcript_geometry(
         index, region_arrays, tables, n_threads, price_shares=calibration.gdna_capture_weight != 0.0
     )
     junction_cap = fit_junction_cap(calibration, frame, junctions=junctions)
-    effective_lengths = observable_fl_eff_lengths(frame, rna_fl)
-    effective_lengths_em = transcript_capture_eff_lengths(
-        calibration, frame, effective_lengths, junction_cap
-    )
+    em_base = observable_fl_eff_lengths(frame, rna_fl, min_value=0.0)
+    effective_lengths = np.maximum(em_base, CONSTANTS.fragment_length.min_effective_length)
+    effective_lengths_em = transcript_capture_eff_lengths(calibration, frame, em_base, junction_cap)
     return junction_cap, TranscriptGeometry(
         effective_lengths=effective_lengths,
         effective_lengths_em=effective_lengths_em,
@@ -789,6 +791,7 @@ def score_fragments(
         mismatch_log_penalty=mismatch_log_penalty,
         clip_log_penalty=clip_log_penalty,
         pruning_min_posterior=scoring.pruning_min_posterior,
+        t_eff_len_em=estimator._t_eff_len_em,
     )
     router = FragmentRouter(
         scorer,

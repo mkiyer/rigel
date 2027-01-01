@@ -261,11 +261,15 @@ def assemble_priors(
     gdna_locus = by_region(calibration.count_gdna_region) + by_boundary(gdna_boundary)
 
     # every fragment on the same objects: the regions' and boundaries' whole masses by the gDNA count's own shares,
-    # and the sj mass, which only the sj axis holds
+    # and the sj mass at junctions with positive RNA crossing opportunity (zero-opportunity junctions are gated out
+    # of the EM and excluded here so priors match EM gating)
+    sj_mass = np.asarray(calibration.sj_conserved_mass, dtype=np.float64)
+    if calibration.sj_eff_len is not None:
+        sj_mass = np.where(np.asarray(calibration.sj_eff_len, dtype=np.float64) > 0.0, sj_mass, 0.0)
     fragment_locus = (
         by_region(calibration.region_conserved_mass)
         + by_boundary(calibration.boundary_conserved_mass)
-        + sum_by_locus(j_idx, j_lid, j_w, calibration.sj_conserved_mass, n_loci)
+        + sum_by_locus(j_idx, j_lid, j_w, sj_mass, n_loci)
     )
 
     # the gDNA effective length: gDNA's conserved shares of the count's own objects at their efficiencies
@@ -295,17 +299,19 @@ def intergenic_gdna_rate(calibration: "CalibrationResult", region_arrays: "Regio
     its capture-weighted length.
 
     Intergenic sequence is uncaptured, so its background rate is ``gdna_bulk_density``: the pooled intergenic rate
-    ``(K_ig + ½) / E_ig``. When ``gdna_bulk_density`` is ``None``, falls back to the intergenic regions' gDNA count over
-    their contained support.
+    ``(K_ig + ½) / E_ig``. Where that is ``None``, as below half a fragment, the rate is the same quotient taken here:
+    the intergenic regions' gDNA count plus ``background_rate_shape``, over their contained support. So it does not jump
+    at half a fragment, and it is 0 only without intergenic support.
     """
     if calibration.gdna_bulk_density is not None:
         return float(calibration.gdna_bulk_density)
+    from ..config import CONSTANTS
     from .signature import RegionType, coarse_type_array
 
     intergenic = coarse_type_array(region_arrays.signature) == int(RegionType.INTERGENIC)
     support = float(np.asarray(calibration.gdna_region_eff_len, dtype=np.float64)[intergenic].sum())
     count = float(np.asarray(calibration.count_gdna_region, dtype=np.float64)[intergenic].sum())
-    return count / support if support > 0.0 else 0.0
+    return (count + CONSTANTS.calibration.background_rate_shape) / support if support > 0.0 else 0.0
 
 
 __all__ = ["LocusPriors", "assemble_priors", "intergenic_gdna_rate"]

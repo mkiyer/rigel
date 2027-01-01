@@ -215,6 +215,14 @@ void FragmentResolver::set_nascent_parent_index(IndexColumn<int32_t> nascent_par
     nascent_parent_ = nascent_parent.copy();
 }
 
+void FragmentResolver::set_unobservable_runs(IndexColumn<int32_t> offsets, IndexColumn<int32_t> starts,
+                                             IndexColumn<int32_t> ends) {
+    if (starts.size() != ends.size())
+        throw std::invalid_argument("set_unobservable_runs: starts and ends must have equal length");
+    unobs_.set(offsets.begin(), offsets.size(), starts.begin(), ends.begin(), starts.size(),
+               "set_unobservable_runs");
+}
+
 int32_t FragmentResolver::ref_id(const char* name) const {
     const auto it = ref_to_id_.find(name);
     return it == ref_to_id_.end() ? -1 : it->second;
@@ -548,6 +556,65 @@ int32_t FragmentResolver::validate_pair(int32_t ref_id, const PairMate& f, const
     return HIT_LENGTH;
 }
 
+bool FragmentResolver::hit_is_observable(int32_t ref_id, const std::pair<int32_t, int32_t>* a_blocks, size_t n_a,
+                                         const std::pair<int32_t, int32_t>* b_blocks, size_t n_b,
+                                         const std::vector<IntronBlock>& junctions, ResolverScratch& scratch) const {
+    if (!has_unobservable() || n_a == 0 || n_b == 0) return true;
+    const int32_t a_lo = a_blocks[0].first, a_hi = a_blocks[n_a - 1].second;
+    const int32_t b_lo = b_blocks[0].first, b_hi = b_blocks[n_b - 1].second;
+    const int32_t ext_lo = std::min(a_lo, b_lo);
+    const int32_t ext_hi = std::max(a_hi, b_hi);
+    if (!intersects_unobservable(ref_id, ext_lo, ext_hi)) return true;
+
+    // If any aligned read base itself lies on an unobservable base, no implied intron in a mate gap can remove it.
+    for (size_t i = 0; i < n_a; ++i)
+        if (intersects_unobservable(ref_id, a_blocks[i].first, a_blocks[i].second)) return false;
+    for (size_t i = 0; i < n_b; ++i)
+        if (intersects_unobservable(ref_id, b_blocks[i].first, b_blocks[i].second)) return false;
+
+    const int64_t max_len = scratch.policy.max_fragment_length;
+    if (!junctions.empty()) {
+        const int64_t obs_len = path_length(junctions.data(), junctions.size(), nullptr, 0, ext_lo, ext_hi,
+                                            scratch.path_introns, scratch.path_segments);
+        if (obs_len >= 1 && obs_len <= max_len && !path_intersects_unobservable(ref_id, scratch.path_segments))
+            return true;
+    }
+
+    // Check whether an annotated transcript overlapping both mates skips the unobservable run via an implied intron
+    // inside an unsequenced gap between the blocks.
+    auto& aligned = scratch.pair_aligned;
+    aligned.assign(a_blocks, a_blocks + n_a);
+    aligned.insert(aligned.end(), b_blocks, b_blocks + n_b);
+    std::sort(aligned.begin(), aligned.end());
+    auto& covered = scratch.pair_covered;
+    covered.assign(aligned.begin(), aligned.end());
+    for (const IntronBlock& j : junctions) covered.push_back({j.start, j.end});
+    std::sort(covered.begin(), covered.end());
+    auto& stretches = scratch.pair_stretches;
+    uncovered_stretches(ref_id, covered, stretches);
+    if (stretches.empty()) return false;
+
+    auto& cands = scratch.pair_candidates;
+    if (junctions.empty()) {
+        transcripts_overlapping(ref_id, a_lo, a_hi, scratch, cands);
+        retain_overlapping_both(cands, a_lo, a_hi, b_lo, b_hi);
+    } else if (pair_holders(junctions, a_lo, a_hi, b_lo, b_hi, scratch, cands) != HIT_USABLE) {
+        return false;
+    }
+    auto& cut = scratch.pair_cut;
+    for (int32_t t : cands) {
+        if (!in_exon_index(t)) continue;
+        // Match enumerate_gap_hypotheses: a soft overhang into an unrelated clean intron sets explains=false
+        // while cut still holds the implied gap intron(s) skipping an unobservable run.
+        (void)explains_blocks(t, ref_id, aligned, stretches, cut, true);
+        if (cut.empty()) continue;
+        const int64_t L = path_length(junctions.data(), junctions.size(), cut.data(), cut.size(), ext_lo, ext_hi,
+                                      scratch.path_introns, scratch.path_segments);
+        if (L >= 1 && L <= max_len && !path_intersects_unobservable(ref_id, scratch.path_segments)) return true;
+    }
+    return false;
+}
+
 // ================================================================
 // Resolution
 // ================================================================
@@ -574,7 +641,74 @@ void FragmentResolver::resolve(const std::vector<ExonBlock>& exons, const std::v
     // SPLICE_SPLICED_IMPLICIT promotes unspliced fragments only. `splice_type` is the scanner's census of what it saw
     // and feeds scoring, the buffer, strand training and `rigel report`, so relabelling an observed SPLICED_ANNOT
     // fragment would move mass between reported categories. Deferral is a separate axis.
-    if (out.splice_type == SPLICE_UNSPLICED && out.n_gap_hypotheses() > 1) out.splice_type = SPLICE_SPLICED_IMPLICIT;
+    const bool has_spliced_gap =
+        out.n_gap_hypotheses() > 1 || (out.n_gap_hypotheses() == 1 && out.gap_intron_offsets[1] > 0);
+    if (out.splice_type == SPLICE_UNSPLICED && has_spliced_gap) out.splice_type = SPLICE_SPLICED_IMPLICIT;
+
+    // An unspliced paired-end fragment whose unsequenced mate gap spans a gene deposits on that gene's
+    // boundaries during calibration, whether or not either mate overlaps an adjacent gene. Attach any
+    // spanned transcripts (and their synthetic nascent spans) not already in out.t_inds with zero exonic
+    // bases so the scorer anchors the molecule as locus gDNA rather than splitting loci or dropping it
+    // into intergenic.
+    if (introns.empty() && out.n_gap_hypotheses() > 0 && exons.size() >= 2 && !scratch.implicit_gaps.empty()) {
+        const int32_t ref_id = exons.front().ref_id;
+        if (!intersects_unobservable(ref_id, extent.first, extent.second))
+            attach_mate_gap_transcripts(ref_id, extent, out, scratch);
+    }
+}
+
+void FragmentResolver::attach_mate_gap_transcripts(int32_t ref_id, std::pair<int32_t, int32_t> extent,
+                                                   ResolvedFragment& out, ResolverScratch& scratch) const {
+    auto& spanned = scratch.pair_candidates;
+    transcripts_overlapping(ref_id, extent.first, extent.second, scratch, spanned);
+    if (spanned.empty()) return;
+    if (!nascent_parent_.empty()) {
+        const size_t n_annot = spanned.size();
+        for (size_t k = 0; k < n_annot; ++k) {
+            const int32_t t = spanned[k];
+            if (t >= 0 && static_cast<size_t>(t) < nascent_parent_.size() && nascent_parent_[t] >= 0)
+                spanned.push_back(nascent_parent_[t]);
+        }
+        if (spanned.size() > n_annot) sort_unique(spanned);
+    }
+    size_t keep = 0, oi = 0;
+    for (int32_t t : spanned) {
+        while (oi < out.t_inds.size() && out.t_inds[oi] < t) ++oi;
+        if (oi < out.t_inds.size() && out.t_inds[oi] == t) continue;
+        spanned[keep++] = t;
+    }
+    spanned.resize(keep);
+    if (spanned.empty()) return;
+
+    const size_t old_n = out.t_inds.size();
+    const size_t new_n = old_n + spanned.size();
+    out.t_inds.resize(new_n);
+    out.exon_bp.resize(new_n);
+    out.junction_mismatches.resize(new_n);
+    out.frag_lengths.resize(new_n);
+    auto& path = scratch.hypothesis_path;
+    size_t i = old_n, j = spanned.size(), w = new_n;
+    while (j > 0) {
+        if (i > 0 && out.t_inds[i - 1] > spanned[j - 1]) {
+            --i;
+            --w;
+            out.t_inds[w] = out.t_inds[i];
+            out.exon_bp[w] = out.exon_bp[i];
+            out.junction_mismatches[w] = out.junction_mismatches[i];
+            out.frag_lengths[w] = out.frag_lengths[i];
+        } else {
+            const int32_t t = spanned[--j];
+            (void)explains_blocks(t, ref_id, scratch.held_blocks, scratch.implicit_gaps, path);
+            const int64_t L = path_length(nullptr, 0, path.data(), path.size(), extent.first, extent.second,
+                                          scratch.path_introns, scratch.path_segments);
+            --w;
+            out.t_inds[w] = t;
+            out.exon_bp[w] = 0;
+            out.junction_mismatches[w] = 0;
+            out.frag_lengths[w] = L > 0 ? static_cast<int32_t>(L) : -1;
+        }
+    }
+    out.ambig_strand = candidates_on_both_strands(out.t_inds) ? 1 : 0;
 }
 
 /// Each block's exon-interval and transcript-interval transcripts, sorted and unique, and every transcript's aligned
@@ -860,6 +994,8 @@ void FragmentResolver::enumerate_gap_hypotheses(const std::vector<ExonBlock>& ex
     out.gap_sj_strand.clear();
     out.gap_intron_offsets.assign(1, 0);
 
+    const int32_t ref_id = exons.front().ref_id;
+    const bool check_mask = intersects_unobservable(ref_id, extent.first, extent.second);
     const auto length_of = [&](const std::vector<IntronBlock>& path) -> int32_t {
         const int64_t L = path_length(observed_introns.data(), observed_introns.size(), path.data(), path.size(),
                                       extent.first, extent.second, scratch.path_introns, scratch.path_segments);
@@ -874,8 +1010,18 @@ void FragmentResolver::enumerate_gap_hypotheses(const std::vector<ExonBlock>& ex
     // No unsequenced gap: one hypothesis, the unspliced one, and one length on every candidate, the extent less the
     // observed junctions.
     if (gaps.empty()) {
-        out.frag_lengths.assign(candidates.size(), length_of(path));
-        emit_unspliced_hypothesis(out);
+        const int32_t L = length_of(path);
+        const bool obs_ok = !check_mask || !path_intersects_unobservable(ref_id, scratch.path_segments);
+        if (obs_ok) {
+            out.frag_lengths.assign(candidates.size(), L);
+            emit_unspliced_hypothesis(out);
+        } else {
+            out.t_inds.clear();
+            out.frag_lengths.clear();
+            out.exon_bp.clear();
+            out.junction_mismatches.clear();
+            out.ambig_strand = 0;
+        }
         return;
     }
 
@@ -884,23 +1030,53 @@ void FragmentResolver::enumerate_gap_hypotheses(const std::vector<ExonBlock>& ex
     for (const auto& e : exons) blocks.push_back({e.start, e.end});
 
     bool any_candidate_implies_nothing = false;
-    out.frag_lengths.assign(candidates.size(), -1);
-    for (size_t i = 0; i < candidates.size(); ++i) {
-        const int32_t t = candidates[i];
-        const bool explains = explains_blocks(t, exons.front().ref_id, blocks, gaps, path);
-        out.frag_lengths[i] = length_of(path);
-        if (!explains) continue;
-        if (path.empty()) {
-            any_candidate_implies_nothing = true;
-            continue;
+    out.frag_lengths.resize(out.t_inds.size());
+    size_t w = 0;
+    for (size_t i = 0; i < out.t_inds.size(); ++i) {
+        const int32_t t = out.t_inds[i];
+        const bool explains = explains_blocks(t, ref_id, blocks, gaps, path);
+        const int32_t L = length_of(path);
+        if (check_mask && path_intersects_unobservable(ref_id, scratch.path_segments)) continue;
+        if (w != i) {
+            out.t_inds[w] = t;
+            out.exon_bp[w] = out.exon_bp[i];
+            out.junction_mismatches[w] = out.junction_mismatches[i];
         }
-        add_hypothesis(out, path, transcript_strand(t));
+        out.frag_lengths[w++] = L;
+        if (!explains) continue;
+        if (path.empty()) any_candidate_implies_nothing = true;
+        else add_hypothesis(out, path, transcript_strand(t));
+    }
+    if (w != out.t_inds.size()) {
+        out.t_inds.resize(w);
+        out.frag_lengths.resize(w);
+        out.exon_bp.resize(w);
+        out.junction_mismatches.resize(w);
+        out.ambig_strand = candidates_on_both_strands(out.t_inds) ? 1 : 0;
     }
 
     // The unspliced hypothesis: present when some compatible transcript implies nothing in the gaps (a retained-intron
     // isoform), when no other hypothesis survives, and always when no annotated junction was sequenced, since then the
-    // molecule may be gDNA or RNA that has not spliced there.
-    if (any_candidate_implies_nothing || !certified_rna || out.n_gap_hypotheses() == 0) emit_unspliced_hypothesis(out);
+    // molecule may be gDNA or RNA that has not spliced there — unless the unspliced path itself touches an unobservable
+    // run.
+    bool unspliced_ok = true;
+    if (check_mask) {
+        path.clear();
+        (void)length_of(path);
+        unspliced_ok = !path_intersects_unobservable(ref_id, scratch.path_segments);
+    }
+    if (unspliced_ok && (any_candidate_implies_nothing || !certified_rna || out.n_gap_hypotheses() == 0))
+        emit_unspliced_hypothesis(out);
+    if (check_mask && !unspliced_ok && out.n_gap_hypotheses() == 0 && !out.t_inds.empty()) {
+        // Every surviving candidate avoided the mask via an implied intron while overhanging an unrelated
+        // clean intron (`!explains`). Emit their clean gap paths so calibration never falls back to the
+        // masked unspliced extent (`offered_fragment.h`).
+        for (size_t i = 0; i < out.t_inds.size(); ++i) {
+            const int32_t t = out.t_inds[i];
+            (void)explains_blocks(t, ref_id, blocks, gaps, path);
+            if (!path.empty()) add_hypothesis(out, path, transcript_strand(t));
+        }
+    }
 }
 
 }  // namespace rigel

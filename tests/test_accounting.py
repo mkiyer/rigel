@@ -454,6 +454,7 @@ def test_a_rejected_combination_takes_no_memory(tmp_path):
     [
         "n_excluded",
         "n_withheld_chimeric",
+        "n_withheld_unobservable",
         "n_placed_unique",
         "n_records_unused",
         "n_withheld_unpaired_length",

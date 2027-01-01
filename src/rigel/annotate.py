@@ -19,7 +19,7 @@ ZC    Z     input-ambiguity class: ``unambig``, ``ambig_same_strand``, ``ambig_o
             or ``.`` for a fragment that never entered the EM; ``unused_alignment`` on a placed read pair's
             record in none of its usable alignments (a rejected one's, one that pairs with nothing, a
             supplementary record); for a read pair withheld with no usable alignment (ZF 0), its reason:
-            ``off_index``, ``chimeric``, ``unannotated_splice`` or ``unpaired``
+            ``off_index``, ``chimeric``, ``unannotated_splice``, ``unobservable`` or ``unpaired``
 ZH    i     1 on two records of a resolved read pair, one of each mate, at the placement it is assigned to (of
             those its winner explains, the likeliest), 0 on every other record
 ZN    i     number of EM candidate components
@@ -203,6 +203,7 @@ SAME_AS_THE_SCAN = (
     "n_withheld_unannotated_splice",
     "n_withheld_off_index",
     "n_withheld_chimeric",
+    "n_withheld_unobservable",
     "n_withheld_unpaired_missing_mate",
     "n_withheld_unpaired_reference",
     "n_withheld_unpaired_strand",

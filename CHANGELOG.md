@@ -13,6 +13,9 @@ Indexes of 0.9.0 (format 15) stay valid, and `summary.json` keeps schema 13.
 
 - **`gdna_reference_scales` in `summary.json`**: how far gDNA's density differs between the references, as the EM read
   it. The log names the range and the reference with the highest.
+- **`unobservable`**, a reason for which a read pair is withheld (`read_pairs.withheld` and `fragment_stats.hits_rejected`
+  in `summary.json`, `ZC` in the annotated BAM): every molecule that it can be covers a base of the unobservable genome,
+  a gap of 100 N or more or what an `alignable` store masks.
 
 ### Changed
 
@@ -25,6 +28,13 @@ Indexes of 0.9.0 (format 15) stay valid, and `summary.json` keeps schema 13.
   captured archived tumours with 60 % added DNA (real) they are off by 36,306 (37,002) and 100,341 (101,196). Six simulated
   libraries change little either way. The worst change is at 50 % gDNA, not captured: 105,650 fragments of transcript
   error (105,206).
+- **What a length leaves out is no longer counted** (issues #177 and #189). A pair across a gap inside an exon was counted,
+  although the transcript's length left its place out. It is now withheld, unless an annotated intron skips the gap. A
+  transcript that no fragment of the library can come from has an `em_effective_length` of 0, no longer 1, and a count of
+  0. In the human genome that is some thirty transcripts of under 24 bases.
+- **A gDNA fragment belongs to one locus.** The genes between its two mates, and those that it covers but that cannot hold
+  it, join its locus, as calibration counts it on all of them. So a few loci are larger.
+- **gDNA's rate between the genes no longer doubles** where a library first holds half a fragment there (issue #148).
 
 ## [0.9.0] - 2026-12-31
 

@@ -61,8 +61,12 @@ class FragmentLengthModel:
         pmf,
         max_size: int | None = None,
     ) -> "FragmentLengthModel":
-        """A finalized model from a pmf built upstream. Mass beyond ``max_size`` joins the overflow bin, and every
-        bin is floored at the smallest positive float so its log is finite."""
+        """A finalized model from a pmf built upstream. Mass beyond ``max_size`` joins the overflow bin.
+
+        The normalized pmf is kept unfloored so transcripts shorter than every observed length have exact
+        effective length ``0.0`` when unfloored. For scoring, ``_log_prob`` is ``-inf`` strictly outside
+        the observed positive support ``[min_support, max_support]`` and floored at the smallest positive
+        normal float on sparse interior zero bins within that span."""
         prob_in = np.asarray(pmf, dtype=np.float64)
         if prob_in.ndim != 1:
             raise ValueError("FragmentLengthModel.from_pmf: pmf must be one-dimensional.")
@@ -84,15 +88,22 @@ class FragmentLengthModel:
         if total <= 0.0:
             raise ValueError("FragmentLengthModel.from_pmf: pmf total mass must be > 0.")
 
+        prob /= total
+
         tiny = np.finfo(np.float64).tiny
-        prob = np.maximum(prob / total, tiny)
-        prob /= float(np.sum(prob, dtype=np.float64))
+        log_prob = np.full(max_size + 1, -np.inf, dtype=np.float64)
+        if prob[0] > 0.0:
+            log_prob[0] = float(np.log(prob[0]))
+        pos = np.flatnonzero(prob[1:] > 0.0) + 1
+        if pos.size > 0:
+            lo, hi = int(pos[0]), int(pos[-1])
+            log_prob[lo : hi + 1] = np.log(np.maximum(prob[lo : hi + 1], tiny))
 
         model = cls(max_size=max_size)
         model.counts[:] = prob
         model._total_weight = 1.0
         model._prob = prob
-        model._log_prob = np.log(prob)
+        model._log_prob = log_prob
         return model
 
     # ------------------------------------------------------------------

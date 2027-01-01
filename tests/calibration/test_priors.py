@@ -1025,3 +1025,34 @@ def test_region_shares_are_the_loops():
     np.testing.assert_allclose([got[k] for k in want], list(want.values()), rtol=1e-12, atol=0.0)
     assert np.bincount(r_idx).max() >= 8, "some region must hold many loci"
     assert any(len(ml.loci) > 1 for ml in multi_loci)
+
+
+def test_intergenic_gdna_rate_continuous_across_half_fragment():
+    """intergenic_gdna_rate uses (K_ig + 0.5) / E_ig smoothly when gdna_bulk_density is None,
+    avoiding the 2x discontinuity at K_ig = 0.5 (#148)."""
+    from rigel.calibration.priors import intergenic_gdna_rate
+    from rigel.calibration.signature import RegionType
+
+    ra = RegionArrays(
+        ref_id=np.array([0], dtype=np.int32),
+        start=np.array([0], dtype=np.int64),
+        end=np.array([10000], dtype=np.int64),
+        signature=np.array([int(RegionType.INTERGENIC)], dtype=np.uint8),
+        region_size_bp=np.array([10000.0], dtype=np.float64),
+        ref_offsets=np.array([0, 1], dtype=np.int32),
+        n_refs=1,
+    )
+    cal_below = _result(region_g=[0.499], region_r=[0.0], region_eff=[10000.0])
+    cal_zero = _result(region_g=[0.0], region_r=[0.0], region_eff=[10000.0])
+    import dataclasses
+
+    cal_at = dataclasses.replace(
+        _result(region_g=[0.500], region_r=[0.0], region_eff=[10000.0]),
+        gdna_bulk_density=(0.500 + 0.5) / 10000.0,
+    )
+    r_zero = intergenic_gdna_rate(cal_zero, ra)
+    r_below = intergenic_gdna_rate(cal_below, ra)
+    r_at = intergenic_gdna_rate(cal_at, ra)
+    assert r_zero == pytest.approx(0.5 / 10000.0, rel=1e-12)
+    assert r_below == pytest.approx((0.499 + 0.5) / 10000.0, rel=1e-12)
+    assert r_at / r_below == pytest.approx(1.001, rel=1e-3)

@@ -1010,6 +1010,9 @@ def test_uncaptured_masked_lengths_match_priced_frame_without_cut_shares(masked_
     fl = FragmentLengthModel.from_pmf(PMF)
     tables = _one_law(PMF)
     expected = cel.observable_fl_eff_lengths(TranscriptFrame(masked_index, ra, tables), fl)
+    expected_em = cel.observable_fl_eff_lengths(
+        TranscriptFrame(masked_index, ra, tables), fl, min_value=0.0
+    )
 
     def unexpected(*args, **kwargs):
         pytest.fail("uncaptured lengths must not build capture shares")
@@ -1018,7 +1021,7 @@ def test_uncaptured_masked_lengths_match_priced_frame_without_cut_shares(masked_
     calibration = _cal(ra, np.ones(ra.n_regions), None)
     _, geom = transcript_geometry(masked_index, fl, calibration, ra, tables)
     np.testing.assert_array_equal(geom.effective_lengths, expected, strict=True)
-    np.testing.assert_array_equal(geom.effective_lengths_em, expected, strict=True)
+    np.testing.assert_array_equal(geom.effective_lengths_em, expected_em, strict=True)
 
 
 def test_a_templates_length_counts_only_the_starts_the_mask_leaves(masked_index):
@@ -1039,10 +1042,15 @@ def test_a_templates_length_counts_only_the_starts_the_mask_leaves(masked_index)
         ), idx.t_df["t_id"].iat[t]
     tz = _tidx(idx, "tz")
     assert _observable_starts(idx, tz) == 0.0 and est.effective_lengths[tz] == 1.0
-    # the EM's yield too, before the estimator's own floor on its output: no landscape hands it over verbatim
+    assert est.effective_lengths_em[tz] == 0.0
+    # the EM's yield is unfloored (0 when no observable start exists); output effective_length keeps the 1-bp floor
     from rigel.calibration.capture_eff_length import observable_fl_eff_lengths
 
     assert observable_fl_eff_lengths(TranscriptFrame(idx, ra, _one_law(PMF)), fl)[tz] == 1.0
+    assert (
+        observable_fl_eff_lengths(TranscriptFrame(idx, ra, _one_law(PMF)), fl, min_value=0.0)[tz]
+        == 0.0
+    )
 
 
 def test_a_masked_templates_shares_partition_its_observable_starts(masked_index):

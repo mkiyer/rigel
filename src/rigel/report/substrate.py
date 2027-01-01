@@ -32,7 +32,13 @@ SUMMARY_KEYS: dict[str, tuple[str, ...]] = {
         "qc_fail_reads",
     ),
     "read_pairs": ("total", "excluded", "excluded_duplicates", "excluded_by_option"),
-    "read_pairs.withheld": ("unpaired", "unannotated_splice", "off_index", "chimeric"),
+    "read_pairs.withheld": (
+        "unpaired",
+        "unannotated_splice",
+        "off_index",
+        "chimeric",
+        "unobservable",
+    ),
     "read_pairs.placed": ("unique", "multimapping"),
     "fragment_stats": ("total", "genic", "intergenic"),
     "fragment_stats.splice": ("unspliced", "spliced_annotated", "spliced_implicit"),
@@ -77,9 +83,11 @@ SUMMARY_KEYS: dict[str, tuple[str, ...]] = {
     ),
 }
 
-#: Schema-13 keys that ``rigel quant`` writes, allowed to be absent in minimal unit-test fixtures (read as ``None``).
+#: Schema-13 keys that ``rigel quant`` writes, allowed to be absent in a run of 0.9.0 and in minimal unit-test fixtures
+#: (read as ``None``).
 OPTIONAL_SUMMARY_KEYS: dict[str, tuple[str, ...]] = {
     "calibration.capture_response": ("exons_raised", "junction_evidence"),
+    "read_pairs.withheld": ("unobservable",),
 }
 
 #: Columns read from ``quant.feather`` (when present) to report the short-RNA share of annotated TPM.
