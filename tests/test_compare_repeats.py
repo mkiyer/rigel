@@ -25,7 +25,7 @@ def _run(path, *, counts=(2.0, 1.0), prior=1.0, stop="tolerance", stats=True, **
     )
     args.update(overrides)
     summary = {
-        "schema_version": 13,
+        "schema_version": 14,
         "rigel_version": "0.9.0",
         "command": {"arguments": args},
         "read_pairs": {"total": 5},

@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 from _index_builder import build_test_index
 
-from rigel.index import SJ_FEATHER
+from rigel.index import SJ_FEATHER, junction_agreement
 from rigel.types import Strand
 from rigel.splice import SpliceType
 from _resolution_reference import (
@@ -194,7 +194,8 @@ class TestOverlapProfileViaResolve:
         # it, its next exon's. The structural genome's 150-base intron shares no base with the exon across (a length
         # not divisible by 4 in ACGT repeated), so all 20 are its junction mismatches
         sj = pd.read_feather(Path(overlap_index.index_dir) / SJ_FEATHER)
-        assert set(sj.loc[(sj["start"] == 200) & (sj["end"] == 350), "agreement_right"]) == {0}
+        _, agreement = junction_agreement(sj[(sj["start"] == 200) & (sj["end"] == 350)])
+        assert set(agreement) == {0}
         assert result.exon_bp[tm["t_two_exon"]] == 40
         assert result.junction_mismatches[tm["t_two_exon"]] == 20
         # t_one_left: exon(100-200) covers 180-200=20bp, and has no intron: the rest is its overhang

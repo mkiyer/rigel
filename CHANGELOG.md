@@ -7,9 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Indexes of 0.9.0 (format 15) stay valid, and `summary.json` keeps schema 13.
+**Build every index anew.** The index format goes from 15 to 16, and `rigel quant` refuses any other. Build it in a fresh
+directory with `rigel index`. All that this version adds to the index is in this one format.
 
 ### Added
+
+- **`rigel index --ref-groups`** (issue #170) names the group each reference belongs to, in an index of several genomes.
+- **How often an aligner places a fragment** (issue #150). From an `alignable` store the index takes, for each region and
+  each boundary, the share of read pairs that are placed back, at every read length of the store. The store served only as
+  a mask before, at its longest read length. No count reads the shares yet.
+- **The index holds more of the sequence**: a SHA-256 of each transcript's spliced sequence in `transcripts.feather`
+  (issue #173), and the 32 bases on each side of both ends of every junction in `sj.feather` (issue #176). No count reads
+  them yet, except that which bases an intron shares with the exon across is now taken from the second.
 
 - **`count_own`, `shares_with` and `shares_count`** in the gene table, and `count_own` in the transcript table (issues #173
   and #156): how much of a count no other annotated gene, or transcript, could hold, and which gene could hold most of the
@@ -33,10 +42,15 @@ Indexes of 0.9.0 (format 15) stay valid, and `summary.json` keeps schema 13.
   more or less strongly each (`strength_distribution`). `design_exon_probes` and `write_bed12_probes` lay such panels.
 - **`unobservable`**, a reason for which a read pair is withheld (`read_pairs.withheld` and `fragment_stats.hits_rejected`
   in `summary.json`, `ZC` in the annotated BAM): every molecule that it can be covers a base of the unobservable genome,
-  a gap of 100 N or more or what an `alignable` store masks.
+  a gap of 100 N or more.
 
 ### Changed
 
+- **Only a gap of the assembly is masked.** With an `alignable` store the index also masked every base that no pair was
+  placed back at, so a transcript over one lost every start whose fragment touched it. Such a base is now a share of 0
+  among its neighbours', which no count reads, so an index built with a store gives the same tables as one without.
+  `summary.json` has schema 14: `observable_genome` loses `read_length`, and its `store` names the references that the
+  store lacks as `references_not_measured`.
 - **gDNA's density may differ between references** (issue #78). Multimappers join `chrM`, whose gDNA is hundreds of times
   as dense, and the chromosomes that hold copies of its genes into one locus, to which the EM gave one gDNA rate, so that
   gDNA of `chrM` was counted as RNA of its genes. Each reference now has a scale, learned from the library without a

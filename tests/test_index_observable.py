@@ -1,13 +1,13 @@
-"""The index records the unobservable genome (`rigel.observable`): the runs of the reference no read pair is observed
-at, written as ``unobservable.feather`` and checked at load.
+"""The index records the observable genome (`rigel.observable`): the gaps of the reference, which no read pair is
+counted over, as ``unobservable.feather``, and with an alignable store how often a pair from each region, and over the
+boundary at its right end, is placed back where it came from, as ``mappability.feather``. Both are checked at load.
 
-Without an alignable store the mask is the FASTA's gaps, its runs of 100 or more unknown bases (``N`` or ``n``); with one
-it is the store's zero set at its longest read-length bin — every base no covering pair was placed back at — so a short
-N gap the store's pairs span stays observable and the read length the store measured best is the one the mask reads.
-Every gate below holds the index against an enumeration of the same rule, one base at a time.
+The mask is the FASTA's runs of 100 or more unknown bases (``N`` or ``n``), with a store or without: a base no pair was
+placed back at is no gap, and its share says so. Every gate below holds the index against an enumeration of the same
+rule, one base at a time.
 
-The store is `_index_builder.StandInStore`, the package's public surface over zero runs given per bin, so these gates
-hold the index's windowing, stitching and reference policy, not the store's measure.
+The store is `_index_builder.StandInStore`, the package's public surface over made-up counts, so these gates hold the
+index's sums, windows and reference policy, not the store's measure.
 """
 
 from __future__ import annotations
@@ -25,7 +25,13 @@ from _index_builder import MINI_GTF, StandInStore, build_index, stand_in_store
 
 import rigel.observable as OBS
 from rigel.config import CONSTANTS, BamScanConfig, EMConfig, PipelineConfig
-from rigel.index import MANIFEST_JSON, UNOBSERVABLE_FEATHER, IndexLoadError, TranscriptIndex
+from rigel.index import (
+    MANIFEST_JSON,
+    MAPPABILITY_FEATHER,
+    UNOBSERVABLE_FEATHER,
+    IndexLoadError,
+    TranscriptIndex,
+)
 from rigel.observable import unknown_bases
 from rigel.pipeline import run_pipeline
 
@@ -134,7 +140,7 @@ def test_without_a_store_the_index_records_the_fastas_gaps(tmp_path):
     observable = _manifest(out)["observable"]
     masked = sum(e - s for _r, s, e in expected)
     bases = {ref: len(seq) for ref, seq in genome.items()}
-    assert observable["read_length"] is None
+    assert _manifest(out)["mappability"] is None
     assert observable["unobservable_bases"] == masked
     assert observable["observable_bases"] == sum(bases.values()) - masked
 
@@ -192,9 +198,8 @@ def test_a_few_unknown_bases_move_no_length_count_or_tpm(tmp_path, unknown):
 # ── with a store ──────────────────────────────────────────────────────────────────────────────────
 
 
-#: The store's measure of chr1 and chr2. At its longest bin (100) chr1's zero set holds its N runs but not the single N
-#: at 100, a short gap the store's pairs span with both mates on known sequence, and a repeat at [400, 650) the shorter
-#: bin (50) also reaches past; chr2 has a zero run across [930, 1000). chr3 is not in the store.
+#: Where the store's pairs of chr1 and chr2 were never placed back, by read length: a repeat at [400, 650) that shorter
+#: reads (50) also reach past, and runs at either end of a reference. chr3 is not in the store.
 STORE_ZERO = {
     "chr1": {
         100: [(0, 3), (400, 650), (500, 504), (700, 703), (1990, 2000)],
@@ -211,17 +216,6 @@ def _store(*, lengths=None, status="complete"):
         zero=STORE_ZERO,
         status=status,
     )
-
-
-def _merged(runs):
-    """Runs with overlaps and touches joined, ascending."""
-    out = []
-    for s, e in sorted(runs):
-        if out and s <= out[-1][1]:
-            out[-1] = (out[-1][0], max(out[-1][1], e))
-        else:
-            out.append((s, e))
-    return out
 
 
 @pytest.fixture
@@ -289,41 +283,78 @@ def test_nested_zarr_error_names_the_store_directory(tmp_path, monkeypatch):
         OBS.open_alignable_store(inner.parent)
 
 
-def test_with_a_store_the_mask_is_its_zero_set_at_its_longest_bin(tmp_path, store_build, caplog):
+def _shares(store, index, read_length) -> tuple[list[float], list[float]]:
+    """The definition, one base at a time: each region's share and its right boundary's, NaN where no pair was."""
+    regions = index.regions_df
+    gap = {(r, x) for r, s, e in _rows(index) for x in range(s, e)}
+    spans = list(zip(regions["ref_name"].astype(str), regions["start"], regions["end"]))
+
+    def share(ref, bases):
+        known = [x for x in bases if ref in store.chromosomes and (ref, x) not in gap]
+        pairs = [store.pairs(ref, int(x), read_length) for x in known]
+        return sum(m for _, m in pairs) / sum(n for n, _ in pairs) if pairs else np.nan
+
+    inside = [share(ref, range(s, e)) for ref, s, e in spans]
+    beside = [
+        share(ref, (e - 1, e)) if i + 1 < len(spans) and spans[i + 1][0] == ref else np.nan
+        for i, (ref, _, e) in enumerate(spans)
+    ]
+    return inside, beside
+
+
+def test_with_a_store_every_region_and_boundary_has_its_share_and_the_mask_is_the_gaps(
+    tmp_path, store_build, caplog
+):
     store = _store()
     with caplog.at_level(logging.WARNING, logger="rigel.observable"):
         index = store_build(store, tmp_path / "idx")
-    expected = _expected(
-        {
-            "chr1": _merged(STORE_ZERO["chr1"][100]),
-            "chr2": STORE_ZERO["chr2"][100],
-            # not in the store: its gaps, and no run too short to be one
-            "chr3": [(0, 300)],
-        }
-    )
-    assert _rows(index) == expected
-    assert ("chr1", 100, 101) not in _rows(index)  # an N gap pairs span is observable to the store
-    assert {rl for *_x, rl in store.calls} == {100}  # the longest bin, and no other
+    # a place no pair is placed back at is no gap: the mask is what it is without a store
+    assert _rows(index) == [("chr3", 0, 300)]
     assert "chr3" in caplog.text  # the reference the store lacks is named
+    assert {rl for *_x, rl in store.calls} == {50, 100}
 
-    observable = _manifest(tmp_path / "idx")["observable"]
-    assert observable["read_length"] == 100
-    assert observable["read_length_bins"] == [50, 100]
-    assert observable["references_from_fasta"] == ["chr3"]
-    masked = sum(e - s for _r, s, e in expected)
-    assert observable["unobservable_bases"] == masked
+    shares = index.mappable_shares
+    assert shares.read_lengths.tolist() == [50, 100]
+    half_step = 0.5 / np.iinfo(OBS.SHARE_DTYPE).max + np.finfo(np.float32).eps
+    for j, read_length in enumerate((50, 100)):
+        inside, beside = _shares(store, index, read_length)
+        np.testing.assert_allclose(shares.region[:, j], inside, rtol=0, atol=half_step)
+        np.testing.assert_allclose(shares.boundary[:, j], beside, rtol=0, atol=half_step)
+    # the repeat lowers its region's share, more for the shorter reads, and chr3's is not known
+    assert (shares.region[:, 0] < shares.region[:, 1]).any()
+    assert np.isnan(shares.region[index.regions_df["ref_name"] == "chr3"]).all()
+
+    record = _manifest(tmp_path / "idx")["mappability"]
+    assert record["read_length_bins"] == [50, 100]
+    assert record["references_not_measured"] == ["chr3"]
+
+
+def test_a_gap_takes_no_part_in_a_share(tmp_path, monkeypatch):
+    """A region that holds a gap has the share of its other bases, and one wholly inside a gap has none."""
+    regions = pd.DataFrame(
+        {"ref_name": ["c"] * 3, "start": [0, 200, 300], "end": [200, 300, 400]}, dtype=object
+    ).astype({"start": np.int64, "end": np.int64})
+    store = stand_in_store(monkeypatch, StandInStore({"c": 400}, zero={"c": {100: [(0, 50)]}}))
+    mask = pd.DataFrame({"ref": ["c"], "start": [100], "end": [300]})
+    got = OBS.mappable_shares("stand-in", regions, mask)
+    want = [store.pairs("c", x, 100) for x in range(100)]
+    full = np.iinfo(OBS.SHARE_DTYPE).max
+    assert got["region_100"][0] == round(full * sum(m for _, m in want) / sum(n for n, _ in want))
+    assert got["region_100"].isna().tolist() == [False, True, False]
+    # the boundary at 200 lies in the gap; the one at 300 has a known base on its right alone
+    n, m = store.pairs("c", 300, 100)
+    assert got["boundary_100"].isna().tolist() == [True, False, True]
+    assert got["boundary_100"][1] == round(full * m / n)
 
 
 @pytest.mark.parametrize("window", [1, 7, 64, 333, 10_000])
-def test_the_window_moves_no_run(window, tmp_path, monkeypatch):
-    """Runs cross window edges at every one of these windows (chr1's [400, 650) and [1990, 2000), chr2's [930, 1000));
-    the mask read a window at a time is the mask read whole."""
-    stand_in_store(monkeypatch, _store())
-    fasta, _gtf = _write_genome(tmp_path)
-    lengths = {ref: len(seq) for ref, seq in GENOME.items()}
-    whole, _ = OBS.mask_from_store("stand-in", lengths, fasta, window=max(lengths.values()))
-    got, _ = OBS.mask_from_store("stand-in", lengths, fasta, window=window)
-    assert got.equals(whole)
+def test_the_window_moves_no_share(window, tmp_path, store_build):
+    """Regions and boundaries cross window edges at every one of these windows; read a window at a time, the shares are
+    those read whole."""
+    index = store_build(_store(), tmp_path / "idx")
+    whole = pd.read_feather(tmp_path / "idx" / MAPPABILITY_FEATHER)
+    got = OBS.mappable_shares("stand-in", index.regions_df, index.unobservable_df, window=window)
+    pd.testing.assert_frame_equal(got, whole)
 
 
 @pytest.mark.parametrize(
@@ -398,20 +429,88 @@ def test_the_load_refuses_a_mask_that_is_not_merged_runs_inside_the_references(
         TranscriptIndex.load(out)
 
 
-def test_an_index_without_the_mask_is_refused(tmp_path):
+@pytest.mark.parametrize("name", [UNOBSERVABLE_FEATHER, MAPPABILITY_FEATHER])
+def test_an_index_without_the_mask_or_the_shares_is_refused(name, tmp_path):
     fasta, gtf = _write_genome(tmp_path)
     out = tmp_path / "idx"
     TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
-    (out / UNOBSERVABLE_FEATHER).unlink()
-    with pytest.raises(IndexLoadError, match=UNOBSERVABLE_FEATHER):
+    (out / name).unlink()
+    with pytest.raises(IndexLoadError, match=name):
         TranscriptIndex.load(out)
-    # and one of the format before the mask, whatever files it holds
+    # and one of the format before the shares, whatever files it holds
     TranscriptIndex.build(fasta, gtf, out, write_tsv=False)
     manifest = _manifest(out)
-    manifest["format_version"] = 10
+    manifest["format_version"] = 15
     (out / MANIFEST_JSON).write_text(json.dumps(manifest))
-    with pytest.raises(IndexLoadError, match="format_version=10"):
+    with pytest.raises(IndexLoadError, match="format_version=15"):
         TranscriptIndex.load(out)
+
+
+@pytest.mark.parametrize(
+    "corrupt, message",
+    [
+        (lambda df: df.drop(columns="boundary_50"), "columns"),
+        (lambda df: df.rename(columns={"region_50": "region_75"}), "columns"),
+        (lambda df: df.iloc[:-1], "rows"),
+        (
+            lambda df: df.assign(region_50=df["region_50"].astype("Int64") - 2**17),
+            "no stored share",
+        ),
+        (
+            lambda df: df.assign(region_50=df["region_50"].astype("Float64") + 0.5),
+            "no stored share",
+        ),
+    ],
+)
+def test_the_load_refuses_shares_that_are_not_one_for_each_region(
+    corrupt, message, tmp_path, store_build
+):
+    out = tmp_path / "idx"
+    store_build(_store(), out)
+    shares = pd.read_feather(out / MAPPABILITY_FEATHER)
+    corrupt(shares).reset_index(drop=True).to_feather(out / MAPPABILITY_FEATHER)
+    with pytest.raises(IndexLoadError, match=message):
+        TranscriptIndex.load(out)
+
+
+def test_without_a_store_no_share_is_known(tmp_path):
+    fasta, gtf = _write_genome(tmp_path)
+    TranscriptIndex.build(fasta, gtf, tmp_path / "idx", write_tsv=False)
+    index = TranscriptIndex.load(tmp_path / "idx")
+    assert index.mappable_shares.read_lengths.size == 0
+    assert index.mappable_shares.region.shape == (len(index.regions_df), 0)
+
+
+def test_no_count_reads_the_shares(tmp_path, store_build):
+    """A run on an index with a store gives the tables of one without, to the bit, though some of its shares are 0."""
+    rows = []
+    for i in range(300):
+        start = 150 + 7 * i % 1500
+        rows += [
+            record(f"p{i}", R1_FWD, start, "50M", start + 130, nm=0),
+            record(f"p{i}", R2_REV, start + 130, "50M", start, nm=0),
+        ]
+    for i in range(40):
+        start = 105 + i
+        rows += [
+            record(f"s{i}", R1_FWD, start, "50M", 180, nm=0),
+            record(f"s{i}", R2_REV, 180, "20M299N30M", start, nm=0, xs="+"),
+        ]
+    with_store = store_build(_store(), tmp_path / "with")
+    assert (np.nan_to_num(with_store.mappable_shares.region, nan=1.0) < 1.0).any()
+    fasta, gtf = _write_genome(tmp_path)
+    TranscriptIndex.build(fasta, gtf, tmp_path / "without", write_tsv=False)
+    without = TranscriptIndex.load(tmp_path / "without")
+    bam = write_bam(tmp_path / "b.bam", rows, dict(without.ref_lengths))
+    config = PipelineConfig(
+        em=EMConfig(assignment_mode="fractional"), scan=BamScanConfig(total_threads=1)
+    )
+    got, want = (
+        run_pipeline(bam, index, config=config).estimator.get_counts_df(index)
+        for index in (with_store, without)
+    )
+    pd.testing.assert_frame_equal(got, want, check_exact=True)
+    assert want["count"].sum() > 0
 
 
 # ── what a run reports of it ──────────────────────────────────────────────────────────────────────
@@ -439,7 +538,7 @@ def test_a_run_reports_the_mask_without_a_store(tmp_path):
     index = TranscriptIndex.load(tmp_path / "idx")
     block = quant_writer.observable_genome_summary(index)
     record = _manifest(tmp_path / "idx")["observable"]
-    assert block["rule"] == record["rule"] and block["read_length"] is None
+    assert block["rule"] == record["rule"]
     assert block["store"] is None
     assert block["by_reference"] == _per_reference(index)
     assert (
@@ -451,14 +550,14 @@ def test_a_run_reports_the_mask_without_a_store(tmp_path):
 
 
 def test_a_run_reports_the_mask_and_its_store(tmp_path, store_build):
-    """With a store, the block names the store the mask was read from: its aligner, the bins and the bin read, the
-    fragment model it tiled, and the references it lacks, masked at their gaps."""
+    """With a store, the block names the store the shares were read from: its aligner, its read lengths, the fragment
+    model it tiled, and the references it lacks."""
     from rigel import quant_writer
 
     index = store_build(_store(), tmp_path / "idx")
     block = quant_writer.observable_genome_summary(index)
     record = _manifest(tmp_path / "idx")["observable"]
-    assert block["rule"] == record["rule"] and block["read_length"] == 100
+    assert block["rule"] == record["rule"]
     assert block["store"] == {
         "aligner": "star",
         "aligner_version": "2.7.11b",
@@ -466,7 +565,7 @@ def test_a_run_reports_the_mask_and_its_store(tmp_path, store_build):
         "frag_len_mean": 250,
         "frag_len_sd": 50,
         "error_rate": 0.01,
-        "references_from_fasta": ["chr3"],
+        "references_not_measured": ["chr3"],
     }
     assert block["by_reference"] == _per_reference(index)
     assert block["unobservable_bases"] == record["unobservable_bases"]

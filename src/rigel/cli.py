@@ -61,10 +61,13 @@ def index_command(args: argparse.Namespace) -> int:
                 )
         if args.alignable_zarr is not None and not str(args.alignable_zarr).strip():
             raise ValueError("--alignable-zarr must be a non-empty path")
+        if args.ref_groups is not None and not str(args.ref_groups).strip():
+            raise ValueError("--ref-groups must be a non-empty path")
         fasta = Path(args.fasta)
         gtf = Path(args.gtf)
         output_dir = Path(args.output_dir)
         alignable_zarr = Path(args.alignable_zarr) if args.alignable_zarr is not None else None
+        ref_groups = Path(args.ref_groups) if args.ref_groups is not None else None
         index_config = IndexConfig(
             feather_compression=args.feather_compression,
             write_tsv=not args.no_tsv,
@@ -80,6 +83,8 @@ def index_command(args: argparse.Namespace) -> int:
         sys.exit(f"Error: FASTA file not found: {fasta}")
     if not gtf.is_file():
         sys.exit(f"Error: GTF file not found: {gtf}")
+    if ref_groups is not None and not ref_groups.is_file():
+        sys.exit(f"Error: reference groups file not found: {ref_groups}")
 
     if args.no_mappability and alignable_zarr is not None:
         sys.exit("Error: --no-mappability and --alignable-zarr are mutually exclusive.")
@@ -102,6 +107,7 @@ def index_command(args: argparse.Namespace) -> int:
             end_tolerance=index_config.end_tolerance,
             allow_missing_rrna=index_config.allow_missing_rrna,
             alignable_zarr_path=alignable_zarr,
+            ref_groups_path=ref_groups,
             resolved_config_path=args.config or None,
         )
     # a malformed annotation, an unreadable store, references that disagree
@@ -1047,6 +1053,7 @@ def build_index_defaults() -> dict:
         "gtf": None,
         "output_dir": None,
         "alignable_zarr": None,
+        "ref_groups": None,
         "no_mappability": False,
         "no_tsv": not cfg.write_tsv,
         "feather_compression": cfg.feather_compression,
@@ -1175,6 +1182,15 @@ def _add_index_parser(subparsers) -> None:
     idx.add_argument("--gtf", help="Gene annotation GTF file (GENCODE recommended)")
     idx.add_argument("-o", "--output-dir", help="Output directory for index files")
     idx.add_argument(
+        "--ref-groups",
+        default=None,
+        help=(
+            "Optional 2-column TSV (ref<TAB>group) assigning every FASTA reference to a calibration "
+            "opportunity group (e.g. human vs mouse in a xenograft or host vs virus). Each group "
+            "calibrates its own gDNA background, landscape and capture response independently."
+        ),
+    )
+    idx.add_argument(
         "--config",
         help=(
             "YAML configuration file: the same keys as these options, with underscores, at the top level or in an "
@@ -1247,8 +1263,8 @@ def _add_index_parser(subparsers) -> None:
         help=(
             "Alignable output directory containing mappability.zarr, or a packaged .zarr.zip "
             "store built for the same genome and aligner. "
-            "Provides the unobservable genome: the bases no read pair can be placed "
-            "back at, at the store's longest read length. "
+            "The index takes from it how often a read pair from each region is placed "
+            "back where it came from, at each read length the store measured. "
             "Required unless --no-mappability is set explicitly."
         ),
     )
@@ -1257,9 +1273,9 @@ def _add_index_parser(subparsers) -> None:
         action="store_true",
         default=None,
         help=(
-            "Explicitly opt out of the alignable store: the unobservable genome is then the "
-            "FASTA's gaps, its runs of 100 N or more. Use this for synthetic "
-            "genomes or any setting where running "
+            "Explicitly opt out of the alignable store: every read pair outside the "
+            "FASTA's gaps, its runs of 100 N or more, is then taken to be placed. Use this "
+            "for synthetic genomes or any setting where running "
             "'alignable' is unnecessary. Mutually exclusive with --alignable-zarr."
         ),
     )

@@ -12,7 +12,7 @@ import yaml
 from _bam_builder import R1_FWD, R2_REV, record, write_bam
 from _index_builder import write_fasta_sequences
 from rigel import cli
-from rigel.index import TranscriptIndex
+from rigel.index import TRANSCRIPTS_FEATHER, TRANSCRIPTS_TSV, TranscriptIndex
 from rigel.sequence_groups import SequenceGroups
 
 
@@ -62,6 +62,26 @@ def test_repeats_exclude_spans_and_single_base_differences(reference, tmp_path):
     (tmp_path / "reference.fa.fai").write_text("stale")
     assert SequenceGroups.from_reference(index, relocated) == groups
     assert (tmp_path / "reference.fa.fai").read_text() == "stale"
+
+
+def test_the_index_holds_the_digest_of_every_annotated_transcript(reference):
+    """The transcript table's digests are those read from the FASTA: the copies share one, a single other base makes
+    another, and a synthetic span has none."""
+    directory, fasta, key = reference
+    table = pd.read_feather(directory / TRANSCRIPTS_FEATHER)
+    # 32 bytes in the table, and hex in its mirror
+    mirror = pd.read_csv(directory / TRANSCRIPTS_TSV, sep="\t", keep_default_na=False)
+    table["sequence_sha256"] = [x.hex() if x else "" for x in table["sequence_sha256"]]
+    assert mirror["sequence_sha256"].tolist() == table["sequence_sha256"].tolist()
+    digest = dict(zip(table["t_id"], table["sequence_sha256"], strict=True))
+    assert digest["NA"] == digest["negative"] == key
+    near = table.loc[~table["is_synthetic"] & (table["t_id"] == "near"), "sequence_sha256"]
+    assert len(near.item()) == 64 and near.item() != key
+    assert table["is_synthetic"].any()
+    assert set(table.loc[table["is_synthetic"], "sequence_sha256"]) == {""}
+    members = table[~table["is_synthetic"]].groupby("sequence_sha256")["t_id"].agg(sorted)
+    from_fasta = SequenceGroups.from_reference(TranscriptIndex.load(directory), fasta).repeats
+    assert members[members.str.len() > 1].to_dict() == {k: sorted(v) for k, v in from_fasta.items()}
 
 
 @pytest.mark.parametrize(

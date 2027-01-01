@@ -73,7 +73,7 @@ def write_fasta(
     A structural test's genome holds no unknown base, so an index built from it observes every base and its
     unobservable set is empty, as a real genome's is outside its gaps. An all-``N`` genome is unobservable end to end.
     *unknown* writes ``N`` over the given ``[start, end)`` runs of a reference, which an index built without a store
-    then masks. Each intron ``[s, e)`` of *introns* is given no microhomology (`rigel.index.junction_microhomology`):
+    then masks. Each intron ``[s, e)`` of *introns* is given no microhomology (`rigel.index.junction_sequence`):
     its first base unlike exon 2's first, exon 1's last unlike its own last, so a read crossing it proves its splice,
     as a structural test assumes. In ``ACGT`` repeated, an intron of a length divisible by 4 would otherwise share
     every base with the exon across from it. Returns *path*.
@@ -142,12 +142,12 @@ def build_test_index(
 
 class StandInStore:
     """The public surface of an ``alignable`` store the index reads (`rigel.observable`): ``status``,
-    ``chromosomes``, ``read_length_bins``, ``unmappable_regions`` and the provenance attributes, so the suite needs
-    neither the package nor a store.
+    ``chromosomes``, ``read_length_bins``, ``counts`` and the provenance attributes, so the suite needs neither the
+    package nor a store.
 
-    *zero* gives, per reference and read-length bin, the runs no covering read pair was placed back at — what
-    ``AlignableStore.unmappable_regions`` returns at threshold 0 — and every other base is placed back. ``calls``
-    records each read, ``(chrom, start, end, read_length)``.
+    Base ``x`` is covered by ``3 + x % 5`` simulated pairs (:meth:`pairs`). *zero* gives, per reference and read-length
+    bin, the runs none of them was placed back at; at every other base all but ``x % 3`` were. ``calls`` records each
+    read, ``(chrom, start, end, read_length)``.
     """
 
     def __init__(self, chromosomes, *, bins=(100,), zero=None, status="complete"):
@@ -159,26 +159,28 @@ class StandInStore:
         self._zero = zero or {}
         self.calls = []
 
-    def unmappable_regions(self, chrom, start, end, read_length, *, threshold=0.0):
+    def pairs(self, chrom, x, read_length):
+        """``(simulated, placed back)`` at one base."""
+        n = 3 + x % 5
+        runs = self._zero.get(chrom, {}).get(read_length, ())
+        return n, 0 if any(s <= x < e for s, e in runs) else n - x % 3
+
+    def counts(self, chrom, start, end, read_length):
         import numpy as np
 
-        if threshold != 0.0:
-            raise AssertionError("the index reads the zero set, threshold 0")
+        if not 0 <= start < end <= self.chromosomes[chrom]:
+            raise ValueError(f"{chrom}:{start}-{end} is outside the store")
         self.calls.append((chrom, start, end, read_length))
-        flags = np.zeros(end - start, dtype=bool)
-        for s, e in self._zero.get(chrom, {}).get(read_length, ()):
-            lo, hi = max(s, start), min(e, end)
-            if lo < hi:
-                flags[lo - start : hi - start] = True
-        edges = np.diff(np.concatenate(([0], flags.astype(np.int8), [0])))
-        return [
-            (chrom, start + int(a), start + int(b))
-            for a, b in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1), strict=True)
-        ]
+        # the other two channels are not the index's to read
+        other = np.iinfo(np.uint32).max
+        return np.array(
+            [(*self.pairs(chrom, x, read_length), other, other) for x in range(start, end)],
+            dtype=np.uint32,
+        )
 
 
 def stand_in_store(monkeypatch, store: StandInStore) -> StandInStore:
-    """Make *store* the one the index opens for its unobservable mask, whatever path it is given."""
+    """Make *store* the one the index opens for its mappable shares, whatever path it is given."""
     import rigel.observable
 
     monkeypatch.setattr(rigel.observable, "open_alignable_store", lambda path: store)

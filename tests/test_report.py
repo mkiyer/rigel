@@ -45,7 +45,7 @@ from rigel.report.substrate import SUMMARY_KEYS, SubstrateError, SummaryReader, 
 from rigel.sim import GDNAConfig, ReadSimConfig, Scenario
 
 #: The ``summary.json`` schema the synthesized substrate mirrors, and the one the real writer must write.
-_SCHEMA = 13
+_SCHEMA = 14
 
 #: The output convention's four pools, as the report names them.
 _POOLS = ("Annotated transcripts", "Nascent RNA", "gDNA (EM)", "Intergenic gDNA")

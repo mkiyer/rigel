@@ -152,13 +152,14 @@ places. `ROADMAP.md`, *Chosen numbers that are left*, names them.
 
 ## 2. The index
 
-`rigel index` writes format 15 (`INDEX_FORMAT_VERSION`; a load refuses any other): the splice graph (`regions.feather`,
-`edges.feather`; `calibration/splice_graph.py`), the transcript table, the junction table (`sj.feather`: each annotated
-junction's transcripts and, on either side, its microhomology and which of its first 32 intron bases the exon across
-shares; `index.junction_microhomology`, `EQUATIONS.md` §16.5) and the unobservable mask, with `manifest.json` recording
-the sources. The build is deterministic. Every look-up in the genome trusts the offsets in its FASTA index, so
-`rigel index` and `rigel rrna` first have samtools make that index anew in a private folder, and refuse the one beside
-the genome where it is not the same (`rrna.open_genome`).
+`rigel index` writes format 16 (`INDEX_FORMAT_VERSION`; a load refuses any other): the references with their groups,
+the splice graph (`regions.feather`, `edges.feather`; `calibration/splice_graph.py`), the transcript table with the
+SHA-256 of each spliced sequence, the junction table (`sj.feather`: each annotated junction's transcripts, its microhomology
+on either side and the 32 bases beside both of its ends, from which the load takes which intron bases the exon across
+shares; `index.junction_sequence`, `index.junction_agreement`, `EQUATIONS.md` §16.5), the unobservable mask and the
+mappable shares (§2.1), with `manifest.json` recording the sources. The build is deterministic. Every look-up in the
+genome trusts the offsets in its FASTA index, so `rigel index` and `rigel rrna` first have samtools make that index anew
+in a private folder, and refuse the one beside the genome where it is not the same (`rrna.open_genome`).
 
 > The genome is a graph. Regions are intervals; boundaries connect them. A fragment is a path. A region counts the
 > fragments contained in it; a boundary counts the fragments crossing it.
@@ -185,8 +186,9 @@ the genome where it is not the same (`rrna.open_genome`).
 ### 2.1 The observable genome
 
 > A base on which no fragment can be observed is no opportunity. The index records such bases as a mask
-> (`unobservable.feather`, `rigel.observable`): with an `alignable` store, its zero set at the longest read-length bin;
-> without one, the FASTA's gaps, its runs of 100 N or more. Every opportunity is read over the observable genome.
+> (`unobservable.feather`, `rigel.observable`): the FASTA's gaps, its runs of 100 N or more. Every opportunity is read over
+> the observable genome. How often an aligner places a fragment back is recorded beside it (`mappability.feather`) and
+> changes no opportunity.
 
 `region_arrays` cuts every region at the mask into observable pieces, and every opportunity form has an observable twin
 equal to it to the bit on an empty mask. The geometry, the length laws, the landscape, the capture efficiencies, the
@@ -194,7 +196,34 @@ second pass, the published lengths and the priors all read them; a template's fl
 runs (`capture_eff_length.observable_fl_eff_lengths`). Counting unobservable bases reads them as the cleanest gDNA there
 is and under-calls gDNA. `summary.json`'s `observable_genome` block records the mask.
 
-Without a store only the gaps are masked (`observable.gaps`, `CONSTANTS.fragment_length.min_gap_bases`). Assemblies write
+**A gap and a repeat are two things.** Over a gap a fragment has no known length, so none is counted and none has a start:
+count and length leave out the same ones. In a repeat a fragment has its length, and the aligner loses it where the copies
+are more than it reports. That is a share of the starts there, by read length, never a cut. Until format 16 the mask held
+the store's zero set at its longest read length as well, which took from a length every fragment that touched such a base,
+with both mates outside it or not, and knew nothing of the places that lose a part.
+
+**The mappable shares** (`observable.mappable_shares`) are the pairs an `alignable` store placed back over those it simulated,
+for each region on its bases outside the mask and for each boundary on the two bases beside it, at each of the store's read
+lengths, in steps of 1/65,535. A pair with several placements counts as placed when one of them is its origin. The load
+checks them, and a run reads none.
+
+*Refused*, until a form passes: the shares in the lengths after the second pass, mixed at the library's own read lengths.
+
+- In every region's and boundary's length, they raise the background between genes, where a repeat loses pairs, and the DNA
+  that is called RNA in captured tissue with it. In archived tissue with added DNA (real, three libraries at 30 and 60 % DNA)
+  the DNA called RNA and the RNA called DNA together rose by 417 to 1,698 read pairs in all six mixtures.
+- In the transcripts' lengths as well, they do harm although they are right. Of RNA simulated from 2,277 transcripts that
+  lose pairs, an aligner placed back what the store foretold, to 0.07 in the mean. But of near-identical copies the EM
+  then takes the one that loses most for the source, for it has the shortest length, and TPM multiplies its few pairs by what
+  it lost. In a library with truth, rich in such transcripts (simulated, whole genome), the error of TPM over the genes went
+  from 112,062 to 203,646 of a million. Seven pairs on one copy of 5S RNA took 42 % of `tpm_cond` in a real library.
+
+And the second pass must not read them at all. It draws a held fragment's place by the density of the fragments with one
+placement, and the store counts those with several too. Dividing by a share also raises a place on which one fragment fell
+by chance: on real DNA without RNA it misplaced 10.7 times as many multimappers by the store's lower bound on unique
+placement, and 7.6 times by the calibrated one.
+
+Only the gaps are masked (`observable.gaps`, `CONSTANTS.fragment_length.min_gap_bases`). Assemblies write
 100 N where the length of a gap is not known: 301 of GRCh38's 1,094 runs of N and 17,038 of the 17,105 gaps of zebrafish
 have exactly that many. Few pairs are placed across them, 18 to 24 % of those that would touch one in three public
 zebrafish libraries. A shorter run is letters missing from sequence of known length. Aligners place pairs over it and

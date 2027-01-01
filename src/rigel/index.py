@@ -3,16 +3,19 @@
 The index is built from a genome FASTA (with a samtools .fai) and a GTF annotation. It writes Feather files, with
 optional TSV mirrors, to an output directory:
 
-    ref_lengths.feather        — reference names and lengths
-    transcripts.feather        — one row per transcript with integer indices
+    ref_lengths.feather        — reference names, lengths and opportunity groups
+    transcripts.feather        — one row per transcript with integer indices and the digest of its
+                                 spliced sequence
     intervals.feather          — each transcript's exons and span, and the intergenic gaps
     regions.feather            — the splice graph's regions (the calibration partition)
     edges.feather              — the splice graph's boundaries: contiguous and splice-junction
     sj.feather                 — annotated splice junctions from transcript introns, each with its
-                                 microhomology and agreement on either side (`junction_microhomology`)
-    unobservable.feather       — the unobservable mask: with the alignable store, its zero-
-                                 mappability runs at its longest read length; without, the
-                                 FASTA's gaps, its long runs of N (`rigel.observable`)
+                                 microhomology on either side and the bases beside both of its ends
+                                 (`junction_sequence`)
+    unobservable.feather       — the unobservable mask: the FASTA's gaps, its long runs of N
+                                 (`rigel.observable`)
+    mappability.feather        — each region's and boundary's mappable share at the read lengths
+                                 of the alignable store; no column without one
     transcript_aliases.feather — dropped → kept transcript IDs of the duplicates
                                  ``--collapse-duplicate-transcripts`` folded
     manifest.json              — the format version, the build sources and flags
@@ -22,6 +25,7 @@ optional TSV mirrors, to an output directory:
 
 import bisect
 import collections
+import hashlib
 import itertools
 import json
 import logging
@@ -30,14 +34,15 @@ import stat
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterator
+from typing import TYPE_CHECKING, Iterator
 
 import numpy as np
 import pandas as pd
 import pysam
 
 from ._locking import LOCK, LockError, directory_lock
-from .config import CONSTANTS, GtfParseMode, IndexConfig
+from .config import CONSTANTS, BamScanConfig, GtfParseMode, IndexConfig
+from .dna import DNA_COMPLEMENT
 from .rrna import (
     PRECURSOR,
     RNAS,
@@ -56,6 +61,8 @@ from .rrna import (
 from .types import AnnotatedInterval, Interval, IntervalType, Strand
 from .transcript import Transcript
 
+if TYPE_CHECKING:
+    from .observable import MappableShares
 
 logger = logging.getLogger(__name__)
 
@@ -82,9 +89,13 @@ EDGES_TSV = "edges.tsv"
 SJ_FEATHER = "sj.feather"
 SJ_TSV = "sj.tsv"
 
-#: The unobservable mask: the runs of the reference no read pair is observed at (`rigel.observable`).
+#: The unobservable mask: the gaps of the reference, which no read pair is counted over (`rigel.observable`).
 UNOBSERVABLE_FEATHER = "unobservable.feather"
 UNOBSERVABLE_TSV = "unobservable.tsv"
+
+#: How often an aligner places a read pair back, for each region and boundary (`rigel.observable`).
+MAPPABILITY_FEATHER = "mappability.feather"
+MAPPABILITY_TSV = "mappability.tsv"
 
 #: ``dropped_t_id → kept_t_id`` for every transcript ``--collapse-duplicate-transcripts`` folded into an
 #: identical one; written for the user and loaded only when ``include_aliases=True``.
@@ -95,7 +106,10 @@ MANIFEST_JSON = "manifest.json"
 
 #: On-disk index format version, bumped whenever the schema or the meaning of any persisted column changes;
 #: :meth:`TranscriptIndex.load` refuses any other.
-INDEX_FORMAT_VERSION = 15
+INDEX_FORMAT_VERSION = 16
+
+#: Default opportunity group name assigned to every reference when ``--ref-groups`` is not given.
+DEFAULT_REF_GROUP = "default"
 
 
 def _rigel_version() -> str:
@@ -177,14 +191,115 @@ def load_manifest(index_dir: str | Path) -> dict | None:
     return manifest
 
 
-def load_ref_lengths(path: str | Path) -> dict[str, int]:
-    """Read ``ref_lengths.feather`` into an insertion-ordered dict.
-
-    Iteration order matches the on-disk row order, which is the canonical ``ref_id`` assignment —
-    the reference-id space the resolver, the scanner and the graph all share.
-    """
+def load_ref_lengths_and_groups(path: str | Path) -> tuple[dict[str, int], dict[str, str]]:
+    """Read ``ref_lengths.feather`` into ``(ref_lengths, ref_groups)``, both insertion-ordered in canonical
+    ``ref_id`` order. Refuses a table missing the ``group`` column or holding an empty group name."""
     df = pd.read_feather(str(path))
-    return {str(r): int(L) for r, L in zip(df["ref"], df["length"], strict=True)}
+    if "group" not in df.columns:
+        raise IndexLoadError(f"{path} is missing the 'group' column. Rebuild the index.")
+    lengths = {str(r): int(L) for r, L in zip(df["ref"], df["length"], strict=True)}
+    groups: dict[str, str] = {}
+    for r, g in zip(df["ref"], df["group"], strict=True):
+        gs = str(g).strip()
+        if not gs or pd.isna(g):
+            raise IndexLoadError(
+                f"{path} has an empty group name for reference {str(r)!r}. Rebuild the index."
+            )
+        groups[str(r)] = gs
+    return lengths, groups
+
+
+def load_ref_groups_tsv(path: str | Path, ref_lengths: dict[str, int]) -> dict[str, str]:
+    """Parse and validate a 2-column ``ref\\tgroup`` TSV mapping every reference in ``ref_lengths`` to an
+    opportunity group.
+
+    Skips blank lines and lines starting with ``#``. An optional header row ``ref\\tgroup`` (or
+    ``reference\\tgroup``) is skipped when its first column is not a reference in ``ref_lengths``.
+    Every reference in ``ref_lengths`` must appear exactly once, and no unknown reference is permitted.
+    """
+    mapping: dict[str, str] = {}
+    first_data = True
+    with open(path, encoding="utf-8") as fh:
+        for lineno, raw in enumerate(fh, start=1):
+            line = raw.rstrip("\r\n")
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) != 2:
+                raise ValueError(
+                    f"{path}:{lineno}: expected 2 tab-separated columns (ref<TAB>group), got {len(parts)}"
+                )
+            ref = parts[0].strip()
+            grp = parts[1].strip()
+            if first_data:
+                first_data = False
+                if (
+                    ref.lower() in ("ref", "reference")
+                    and grp.lower() == "group"
+                    and ref not in ref_lengths
+                ):
+                    continue
+            if not ref:
+                raise ValueError(f"{path}:{lineno}: empty reference name")
+            if not grp or any(ch.isspace() for ch in grp):
+                raise ValueError(
+                    f"{path}:{lineno}: group name for {ref!r} must be non-empty without whitespace; got {grp!r}"
+                )
+            if ref in mapping:
+                raise ValueError(f"{path}:{lineno}: duplicate reference {ref!r}")
+            if ref not in ref_lengths:
+                raise ValueError(f"{path}:{lineno}: reference {ref!r} is not present in the FASTA")
+            mapping[ref] = grp
+    missing = [r for r in ref_lengths if r not in mapping]
+    if missing:
+        raise ValueError(
+            f"{path}: missing {len(missing):,} FASTA reference(s) ({CONSTANTS.qc.examples(missing, sep=', ')}); "
+            "every reference in the FASTA must be assigned to a group"
+        )
+    return {r: mapping[r] for r in ref_lengths}
+
+
+def _check_ref_groups(
+    ref_groups: dict[str, str], regions_df: pd.DataFrame, mask: pd.DataFrame
+) -> None:
+    """Refuse a group that no gDNA background can be read from, and warn of one where little can.
+
+    Each group reads its background from its own sequence between genes. A group without any has none, so without
+    strands its unspliced RNA would be taken for gDNA. One whose longest stretch between genes is shorter than the
+    longest fragment a scan keeps holds only its shorter fragments, and few of those.
+    """
+    names = list(dict.fromkeys(ref_groups.values()))
+    if len(names) < 2:
+        return
+    from .calibration.region_arrays import RegionArrays, observable_pieces
+    from .calibration.signature import RegionType, coarse_type_array
+
+    refs = list(ref_groups)
+    arrays = RegionArrays.from_frame(regions_df, {ref: i for i, ref in enumerate(refs)}, mask)
+    piece_region, piece_len = observable_pieces(arrays)
+    between = coarse_type_array(arrays.signature)[piece_region] == RegionType.INTERGENIC
+    group_of_ref = np.array([names.index(ref_groups[ref]) for ref in refs])
+    longest = np.zeros(len(names), dtype=np.int64)
+    np.maximum.at(longest, group_of_ref[arrays.ref_id[piece_region[between]]], piece_len[between])
+    none = [name for name, n in zip(names, longest, strict=True) if n == 0]
+    if none:
+        raise ValueError(
+            f"reference group(s) {CONSTANTS.qc.examples(none, sep=', ')} have no sequence between genes, so they "
+            "have no gDNA background of their own. Put a compact genome, such as a virus, into its host's group. "
+            "Spike-in controls belong in a group with the genome too; name them to rigel quant with "
+            "--rna-only-manifest."
+        )
+    wanted = BamScanConfig.max_frag_length
+    sparse = [f"{name} ({n:,} bases)" for name, n in zip(names, longest, strict=True) if n < wanted]
+    if sparse:
+        logger.warning(
+            "No stretch between genes is as long as the longest fragment a scan keeps, %s bases, in the reference "
+            "group(s) %s (the longest stretch in brackets). Their gDNA background rests on little sequence; consider "
+            "putting them into the group of the genome they came with.",
+            f"{wanted:,}",
+            CONSTANTS.qc.examples(sparse, sep=", "),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -701,78 +816,134 @@ _POS_CANONICAL_MOTIFS = frozenset({("GT", "AG"), ("GC", "AG")})
 _NEG_CANONICAL_MOTIFS = frozenset({("CT", "AC"), ("CT", "GC")})
 
 
+#: The four runs of bases beside a junction, each read outward from it: exon 1's end, the intron's two ends, exon 2's
+#: start. `junction_sequence` names two columns for each.
+_FLANKS = ("exon_left", "intron_left", "intron_right", "exon_right")
+_BASES = "ACGT"
+
+
 def _junction_sequence_features(
     fasta_file: str | Path, sj_df: pd.DataFrame
 ) -> tuple[pd.DataFrame, dict[tuple[str, int, int], tuple[str, str]]]:
-    """Read per-junction microhomology, agreement bitmasks, and 2-bp splice-site dinucleotides in one FASTA pass."""
+    """Read per-junction microhomology, flanking bases, and 2-bp splice-site dinucleotides in one FASTA pass."""
     cap = int(np.iinfo(np.uint8).max)
     held = np.iinfo(np.uint32).bits
 
-    def shared(a: str, b: str) -> list[bool]:
-        return [x == y and x in "ACGT" for x, y in zip(a.upper(), b.upper())]
+    def run(a: str, b: str) -> int:
+        n = 0
+        for x, y in zip(a, b):
+            if x != y or x not in _BASES:
+                break
+            n += 1
+        return n
 
-    def run(flags: list[bool]) -> int:
-        return next((i for i, f in enumerate(flags) if not f), len(flags))
-
-    def bits(flags: list[bool]) -> int:
-        return sum(1 << i for i, f in enumerate(flags[:held]) if f)
+    def packed(seq: str) -> tuple[int, int]:
+        codes = [_BASES.find(x) for x in seq[:held]]
+        return (
+            sum(code << 2 * i for i, code in enumerate(codes) if code >= 0),
+            sum(1 << i for i, code in enumerate(codes) if code >= 0),
+        )
 
     keys = sj_df[["ref", "start", "end"]].drop_duplicates()
-    found: dict[tuple[str, int, int], tuple[int, int, int, int]] = {}
+    found: dict[tuple[str, int, int], tuple[int, ...]] = {}
     motifs: dict[tuple[str, int, int], tuple[str, str]] = {}
     if len(keys) > 0:
         with pysam.FastaFile(str(fasta_file)) as fh:
             for ref, s, e in zip(keys["ref"], keys["start"], keys["end"], strict=True):
                 s_i, e_i = int(s), int(e)
                 n = fh.get_reference_length(ref)
-                around_s = fh.fetch(ref, max(s_i - cap, 0), min(s_i + cap, n))
-                around_e = fh.fetch(ref, max(e_i - cap, 0), min(e_i + cap, n))
+                around_s = fh.fetch(ref, max(s_i - cap, 0), min(s_i + cap, n)).upper()
+                around_e = fh.fetch(ref, max(e_i - cap, 0), min(e_i + cap, n)).upper()
                 ds, de = s_i - max(s_i - cap, 0), e_i - max(e_i - cap, 0)
-                left = shared(around_s[:ds][::-1], around_e[:de][::-1])
-                right = shared(around_s[ds:], around_e[de:])
-                found[(ref, s, e)] = (run(left), run(right), bits(left), bits(right))
+                exon_left, intron_left = around_s[:ds][::-1], around_s[ds:]
+                intron_right, exon_right = around_e[:de][::-1], around_e[de:]
+                flanks = (exon_left, intron_left, intron_right, exon_right)
+                found[(ref, s, e)] = (
+                    run(exon_left, intron_right),
+                    run(intron_left, exon_right),
+                    *itertools.chain.from_iterable(map(packed, flanks)),
+                )
                 if 0 <= s_i and e_i <= n and e_i - s_i >= 4:
-                    donor = around_s[ds : ds + 2].upper()
-                    acceptor = around_e[de - 2 : de].upper()
+                    donor = around_s[ds : ds + 2]
+                    acceptor = around_e[de - 2 : de]
                     motifs[(ref, s_i, e_i)] = (
                         (donor, acceptor) if len(donor) == 2 and len(acceptor) == 2 else ("", "")
                     )
                 else:
                     motifs[(ref, s_i, e_i)] = ("", "")
     rows = [found[k] for k in zip(sj_df["ref"], sj_df["start"], sj_df["end"], strict=True)]
-    columns = {
-        "microhomology_left": np.uint8,
-        "microhomology_right": np.uint8,
-        "agreement_left": np.uint32,
-        "agreement_right": np.uint32,
-    }
-    micro_df = pd.DataFrame(
+    columns = {"microhomology_left": np.uint8, "microhomology_right": np.uint8}
+    for flank in _FLANKS:
+        columns |= {flank: np.uint64, f"{flank}_known": np.uint32}
+    sequence_df = pd.DataFrame(
         {
             name: np.array([r[j] for r in rows], dtype=dtype)
             for j, (name, dtype) in enumerate(columns.items())
         },
         index=sj_df.index,
     )
-    return micro_df, motifs
+    return sequence_df, motifs
 
 
-def junction_microhomology(fasta_file: str | Path, sj_df: pd.DataFrame) -> pd.DataFrame:
-    """Each junction's microhomology and agreement, read from the genome, row by row with ``sj_df``.
+def junction_sequence(fasta_file: str | Path, sj_df: pd.DataFrame) -> pd.DataFrame:
+    """Each junction's microhomology and the bases beside it, read from the genome, row by row with ``sj_df``.
 
-    For an intron ``[s, e)``, base ``i`` into it from exon 1 is ``genome[s + i]``, and across the junction exon 2's
-    ``genome[e + i]`` (the right side); base ``i`` into it from exon 2 is ``genome[e - 1 - i]``, and across exon 1's
-    ``genome[s - 1 - i]`` (the left). A base is shared when the two are one of A, C, G or T alike, case ignored.
+    For an intron ``[s, e)`` four runs of bases are read outward from the junction, case ignored: ``exon_left``, exon 1
+    from its end, base ``i`` at ``genome[s - 1 - i]``; ``intron_left``, the intron from its start, ``genome[s + i]``;
+    ``intron_right``, the intron from its end, ``genome[e - 1 - i]``; and ``exon_right``, exon 2 from its start,
+    ``genome[e + i]``.
 
-    - ``microhomology_left``, ``microhomology_right`` (uint8): the run of shared bases from the junction, held at the
-      column's largest value. A read's block beyond the junction within it is, base for base, also the block read
-      contiguously, so it proves no splice.
-    - ``agreement_left``, ``agreement_right`` (uint32): bit ``i`` set when base ``i`` is shared, for as many bases as
-      the column holds bits; past the reference's end none is. A transcript whose molecule is spliced at the junction
-      reads a block's bases entering the intron as the exon's across, so each not shared is a mismatch of the read
-      against it.
+    - ``microhomology_left``, ``microhomology_right`` (uint8): how many bases from the junction ``exon_left`` and
+      ``intron_right``, and ``intron_left`` and ``exon_right``, are one of A, C, G or T alike, held at the column's
+      largest value. A read's block beyond the junction within it is, base for base, also the block read contiguously,
+      so it proves no splice.
+    - Each run's first bases (uint64): base ``i`` in bits ``2i`` and ``2i + 1``, A, C, G and T as 0 to 3. Its ``_known``
+      column (uint32) has bit ``i`` set where base ``i`` is one of these; an ambiguous base, or one past the
+      reference's end, is not.
     """
-    micro_df, _ = _junction_sequence_features(fasta_file, sj_df)
-    return micro_df
+    sequence_df, _ = _junction_sequence_features(fasta_file, sj_df)
+    return sequence_df
+
+
+def junction_agreement(sj_df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """``(left, right)`` uint32: bit ``i`` set where base ``i`` into the intron is the exon's across the junction, from
+    exon 2 and from exon 1 (:func:`junction_sequence`'s runs). A transcript whose molecule is spliced at the junction
+    reads a block's bases entering the intron as the exon's across, so each not shared is a mismatch of the read against
+    it."""
+
+    def shared(intron: str, exon: str) -> np.ndarray:
+        differ = sj_df[intron].to_numpy(np.uint64) ^ sj_df[exon].to_numpy(np.uint64)
+        known = (sj_df[f"{intron}_known"] & sj_df[f"{exon}_known"]).to_numpy(np.uint32)
+        out = np.zeros(len(sj_df), dtype=np.uint32)
+        for i in range(np.iinfo(np.uint32).bits):
+            same = (differ >> np.uint64(2 * i)) & np.uint64(3) == 0
+            out |= same.astype(np.uint32) << np.uint32(i)
+        return out & known
+
+    return shared("intron_right", "exon_left"), shared("intron_left", "exon_right")
+
+
+def spliced_sequence_digests(
+    fasta_file: str | Path, transcripts: list[Transcript]
+) -> list[bytes | None]:
+    """Each transcript's SHA-256 over its spliced sequence from 5' to 3' in upper case; ``None`` for a synthetic span.
+    Two transcripts have one digest exactly when no read of a whole molecule can tell them apart. Kept as 32 bytes, for
+    nothing compresses them and their hex is as long again."""
+    digests: list[bytes | None] = [None] * len(transcripts)
+    by_ref: dict[str, list[int]] = {}
+    for i, t in enumerate(transcripts):
+        if not t.is_synthetic:
+            by_ref.setdefault(t.ref, []).append(i)
+    with pysam.FastaFile(str(fasta_file)) as fh:
+        for ref, members in by_ref.items():
+            bases = fh.fetch(ref).upper().encode("ascii")
+            for i in members:
+                t = transcripts[i]
+                seq = b"".join(bases[exon.start : exon.end] for exon in t.exons)
+                if t.strand == Strand.NEG:
+                    seq = seq.translate(DNA_COMPLEMENT)[::-1]
+                digests[i] = hashlib.sha256(seq).digest()
+    return digests
 
 
 def _wrong_strand_genes(
@@ -1066,6 +1237,7 @@ _INDEX_MIRRORS = {
     REGIONS_FEATHER: REGIONS_TSV,
     EDGES_FEATHER: EDGES_TSV,
     UNOBSERVABLE_FEATHER: UNOBSERVABLE_TSV,
+    MAPPABILITY_FEATHER: MAPPABILITY_TSV,
 }
 _INDEX_PRODUCTS = (MANIFEST_JSON, *_INDEX_MIRRORS, *_INDEX_MIRRORS.values())
 
@@ -1259,19 +1431,23 @@ class _TableWriter:
         )
         tsv_path = self.output_dir / _INDEX_MIRRORS[feather_name]
         if self.write_tsv:
-            publish(tsv_path, lambda tmp: df.to_csv(tmp, sep="\t", index=False))
+            # the digests are bytes, which a reader of text wants in hex
+            text = df
+            if "sequence_sha256" in df:
+                text = df.assign(sequence_sha256=[x and x.hex() for x in df["sequence_sha256"]])
+            publish(tsv_path, lambda tmp: text.to_csv(tmp, sep="\t", index=False))
         else:
             tsv_path.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True, slots=True)
 class _GenomeInputs:
-    """What the build reads of the genome: the references and the unobservable mask with the manifest's record of
-    what it is (`rigel.observable`)."""
+    """What the build reads of the genome: the references, the unobservable mask, and the manifest's record of the
+    alignable store, ``None`` without one (`rigel.observable`)."""
 
     ref_lengths: dict[str, int]
     mask: pd.DataFrame
-    mask_record: dict
+    store: dict | None
 
     @property
     def masked_bases(self) -> int:
@@ -1290,22 +1466,13 @@ def _read_genome(fasta_file: str | Path, alignable_zarr_path: str | Path | None)
     ref_lengths = load_reference_lengths(fasta_file)
     logger.info(f"[DONE] Read {len(ref_lengths)} references")
 
-    from .observable import mask_from_fasta, mask_from_store
+    from .observable import mask_from_fasta, store_record
 
-    if alignable_zarr_path is None:
-        logger.info("[START] Recording the reference's gaps (no alignable store)")
-        mask = mask_from_fasta(fasta_file, ref_lengths)
-        length = CONSTANTS.fragment_length.min_gap_bases
-        record = {
-            "rule": f"the reference's gaps: {length} or more N or n in a row",
-            "read_length": None,
-        }
-    else:
-        logger.info(f"[START] Recording the unobservable mask from {alignable_zarr_path}")
-        mask, record = mask_from_store(alignable_zarr_path, ref_lengths, fasta_file)
-    genome = _GenomeInputs(ref_lengths, mask, record)
+    store = None if alignable_zarr_path is None else store_record(alignable_zarr_path, ref_lengths)
+    logger.info("[START] Recording the reference's gaps")
+    genome = _GenomeInputs(ref_lengths, mask_from_fasta(fasta_file, ref_lengths), store)
     logger.info(
-        f"[DONE] {len(mask):,} unobservable runs: {genome.masked_bases:,} of {genome.genome_bases:,} bp"
+        f"[DONE] {len(genome.mask):,} gaps: {genome.masked_bases:,} of {genome.genome_bases:,} bp"
     )
     return genome
 
@@ -1414,10 +1581,12 @@ def _build_manifest(
         "build_flags": build_flags,
         # the runs are `unobservable.feather`
         "observable": {
-            **genome.mask_record,
+            "rule": f"no gap of the reference: {CONSTANTS.fragment_length.min_gap_bases} or more N or n in a row",
             "unobservable_bases": genome.masked_bases,
             "observable_bases": genome.genome_bases - genome.masked_bases,
         },
+        # the shares are `mappability.feather`; `null` without a store
+        "mappability": genome.store,
         "ribosomal": ribosomal,
         "wrong_strand_genes": wrong_strand_genes or {"count": 0, "genes": []},
     }
@@ -1501,8 +1670,10 @@ def _checked_manifest(index_dir: str) -> dict:
 
 def _load_transcript_table(index_dir: str) -> pd.DataFrame:
     """The transcript table, its rows in ``t_index`` order, held compactly: string columns categorical (integer codes
-    and a small dictionary), integer columns at their narrowest safe dtype."""
+    and a small dictionary), integer columns at their narrowest safe dtype. The sequence digests stay on disk, since no
+    step of a run reads them."""
     t_df = pd.read_feather(os.path.join(index_dir, TRANSCRIPTS_FEATHER))
+    t_df = t_df.drop(columns="sequence_sha256")
     if not (t_df.index == t_df["t_index"]).all():
         raise IndexLoadError(
             f"Invalid index in {index_dir}: row index does not match "
@@ -1628,7 +1799,7 @@ def _exon_csr(
 
 def _sj_csr(sj_df: pd.DataFrame) -> tuple:
     """Junctions in (ref, start, end, strand) order, their transcripts as CSR,
-    and the microhomology lengths and unsigned agreement masks on either side."""
+    and the microhomology lengths and agreement masks (:func:`junction_agreement`) on either side."""
     refs = sj_df["ref"].values
     starts = sj_df["start"].values
     ends = sj_df["end"].values
@@ -1639,6 +1810,7 @@ def _sj_csr(sj_df: pd.DataFrame) -> tuple:
     )
     logger.debug(f"Splice junctions: {len(first)} unique, {len(sj_df)} total")
     rows = order[first]
+    agreement_left, agreement_right = junction_agreement(sj_df.iloc[rows])
     return (
         refs[rows].tolist(),
         _index_column(starts[rows]),
@@ -1648,8 +1820,8 @@ def _sj_csr(sj_df: pd.DataFrame) -> tuple:
         _index_column(t_offsets),
         _index_column(sj_df["microhomology_left"].values[rows]),
         _index_column(sj_df["microhomology_right"].values[rows]),
-        _index_column(sj_df["agreement_left"].values[rows], np.uint32),
-        _index_column(sj_df["agreement_right"].values[rows], np.uint32),
+        _index_column(agreement_left, np.uint32),
+        _index_column(agreement_right, np.uint32),
     )
 
 
@@ -1701,11 +1873,19 @@ class TranscriptIndex:
         self.index_dir: str | None = None
         #: the index's parsed ``manifest.json``, stored once at :meth:`load`.
         self.manifest: dict | None = None
+        self.ref_lengths: dict[str, int] = {}
+        self.ref_groups: dict[str, str] = {}
+        self.ref_names: list[str] = []
+        self.ref_name_to_id: dict[str, int] = {}
+        self.group_names: tuple[str, ...] = ()
+        self.ref_group_ids: np.ndarray = np.zeros(0, dtype=np.int32)
         self.aliases_by_transcript: dict[str, list[str]] = {}
         #: the splice graph's region partition; :meth:`load` requires it (older formats are refused).
         self.regions_df = None
         #: the unobservable mask, ``ref, start, end`` runs (`rigel.observable.check_mask`); :meth:`load` requires it.
         self.unobservable_df: pd.DataFrame | None = None
+        #: how often a read pair is placed back, by region and boundary (`rigel.observable.check_shares`).
+        self.mappable_shares: "MappableShares | None" = None
         self.edges_df = None
         self.t_df: pd.DataFrame | None = None
         self.g_df: pd.DataFrame | None = None
@@ -1715,6 +1895,11 @@ class TranscriptIndex:
         self._exon_csr_cache: tuple | None = None
 
     # -- properties -----------------------------------------------------------
+
+    @property
+    def has_multiple_groups(self) -> bool:
+        """Whether the index declares more than one reference opportunity group."""
+        return len(self.group_names) > 1
 
     @property
     def num_transcripts(self) -> int:
@@ -1781,6 +1966,7 @@ class TranscriptIndex:
         end_tolerance: int = IndexConfig.end_tolerance,
         allow_missing_rrna: bool = IndexConfig.allow_missing_rrna,
         alignable_zarr_path: str | Path | None = None,
+        ref_groups_path: str | Path | None = None,
         resolved_config_path: str | Path | None = None,
     ) -> None:
         """Build the rigel reference index and write to disk.
@@ -1820,8 +2006,11 @@ class TranscriptIndex:
             repeat in the genome raises ``ValueError``, naming the places and the command that adds the genes. When
             ``True``, the places are recorded in the manifest and every run against the index warns of them.
         alignable_zarr_path : path, optional
-            Path to an alignable Zarr store built for the same genome and aligner, whose zero set is the
-            unobservable mask (`rigel.observable`).  When ``None``, the mask is the FASTA's gaps.
+            Path to an alignable Zarr store built for the same genome and aligner, which the mappable shares are
+            read from (`rigel.observable`).  When ``None``, none is recorded.
+        ref_groups_path : path, optional
+            Two-column table (``ref<TAB>group``) that puts every reference of the FASTA into an opportunity group, each
+            calibrated on its own. When ``None``, all are one group.
         resolved_config_path : path, optional
             Protect this file during publication and cleanup. The caller has already resolved its
             settings into the arguments above. The builder does not read options from this path.
@@ -1836,7 +2025,12 @@ class TranscriptIndex:
         )
 
         output_dir = Path(output_dir)
-        sources = {"fasta": fasta_file, "gtf": gtf_file, "alignable_zarr": alignable_zarr_path}
+        sources = {
+            "fasta": fasta_file,
+            "gtf": gtf_file,
+            "alignable_zarr": alignable_zarr_path,
+            "ref_groups": ref_groups_path,
+        }
         inputs = {key: Path(value) for key, value in sources.items() if value is not None}
         if resolved_config_path is not None:
             inputs["--config"] = Path(resolved_config_path)
@@ -1867,6 +2061,11 @@ class TranscriptIndex:
             if found and not allow_missing_rrna:
                 _require_ribosomal_genes(found, refs, fasta_file, gtf_file)
             genome = _read_genome(fasta_file, alignable_zarr_path)
+            ref_groups = (
+                load_ref_groups_tsv(ref_groups_path, genome.ref_lengths)
+                if ref_groups_path is not None
+                else {ref: DEFAULT_REF_GROUP for ref in genome.ref_lengths}
+            )
             logger.info(f"[START] Reading transcripts from {gtf_file}")
             transcripts = read_transcripts(
                 gtf_file,
@@ -1885,6 +2084,7 @@ class TranscriptIndex:
             # or unlinking an existing manifest.json.
             _add_nascent_spans(transcripts, end_tolerance)
             t_df = transcripts_to_dataframe(transcripts)
+            t_df["sequence_sha256"] = spliced_sequence_digests(fasta_file, transcripts)
             g_df = TranscriptIndex._build_gene_table(t_df)
             aliases_df = pd.DataFrame(
                 [(alias, t.t_id) for t in transcripts for alias in t.aliases],
@@ -1893,8 +2093,8 @@ class TranscriptIndex:
             )
             logger.info("[START] Building splice junctions")
             sj_df = build_splice_sj([t for t in transcripts if not t.is_synthetic])
-            micro_df, sj_motifs = _junction_sequence_features(fasta_file, sj_df)
-            sj_df = sj_df.join(micro_df)
+            sequence_df, sj_motifs = _junction_sequence_features(fasta_file, sj_df)
+            sj_df = sj_df.join(sequence_df)
             wrong_strand_genes = _wrong_strand_genes(t_df, g_df, sj_df, sj_motifs)
             if wrong_strand_genes["count"]:
                 listed = CONSTANTS.qc.examples(
@@ -1917,11 +2117,20 @@ class TranscriptIndex:
 
             logger.info("[START] Building genomic intervals + the splice graph")
             iv_df, regions_df, edges_df = build_index_artifacts(transcripts, genome.ref_lengths)
+            _check_ref_groups(ref_groups, regions_df, genome.mask)
             logger.info(
                 f"[DONE] {len(iv_df)} genomic intervals, {len(regions_df)} regions, {len(edges_df)} boundaries"
             )
+            shares_df = pd.DataFrame(index=pd.RangeIndex(0))
+            if alignable_zarr_path is not None:
+                from .observable import mappable_shares
+
+                logger.info(f"[START] Reading the mappable shares from {alignable_zarr_path}")
+                shares_df = mappable_shares(alignable_zarr_path, regions_df, genome.mask)
+                logger.info(f"[DONE] Mappable shares of {len(shares_df):,} regions")
             ref_lengths_df = pd.DataFrame(
-                list(genome.ref_lengths.items()), columns=["ref", "length"]
+                [(ref, length, ref_groups[ref]) for ref, length in genome.ref_lengths.items()],
+                columns=["ref", "length", "group"],
             )
             manifest = _build_manifest(
                 {key: records.get(key) for key in sources},
@@ -1959,6 +2168,7 @@ class TranscriptIndex:
             write(regions_df, REGIONS_FEATHER)
             write(edges_df, EDGES_FEATHER)
             write(genome.mask, UNOBSERVABLE_FEATHER)
+            write(shares_df, MAPPABILITY_FEATHER)
             _publish_manifest(output_dir, manifest, current.manifest_mode)
         logger.info(f"Index written to {output_dir}")
 
@@ -2030,10 +2240,21 @@ class TranscriptIndex:
         self.index_dir = index_dir
         self.manifest = _checked_manifest(index_dir)
 
-        self.ref_lengths = load_ref_lengths(os.path.join(index_dir, REF_LENGTHS_FEATHER))
+        self.ref_lengths, self.ref_groups = load_ref_lengths_and_groups(
+            os.path.join(index_dir, REF_LENGTHS_FEATHER)
+        )
         self.ref_names = list(self.ref_lengths.keys())
         self.ref_name_to_id = {name: i for i, name in enumerate(self.ref_names)}
-        from .observable import check_mask
+        group_order: dict[str, int] = {}
+        for name in self.ref_names:
+            grp = self.ref_groups[name]
+            if grp not in group_order:
+                group_order[grp] = len(group_order)
+        self.group_names = tuple(group_order.keys())
+        self.ref_group_ids = np.array(
+            [group_order[self.ref_groups[name]] for name in self.ref_names], dtype=np.int32
+        )
+        from .observable import check_mask, check_shares
 
         try:
             self.unobservable_df = check_mask(
@@ -2063,6 +2284,11 @@ class TranscriptIndex:
         self.regions_df = load_regions(os.path.join(index_dir, REGIONS_FEATHER))
         self.edges_df = load_edges(os.path.join(index_dir, EDGES_FEATHER))
         validate_graph(self.regions_df, self.edges_df, self.ref_lengths)
+        self.mappable_shares = check_shares(
+            pd.read_feather(os.path.join(index_dir, MAPPABILITY_FEATHER)),
+            len(self.regions_df),
+            (self.manifest["mappability"] or {}).get("read_length_bins", []),
+        )
 
         self.resolver = self._build_resolver()
         logger.debug("Built native FragmentResolver for C++ resolution")

@@ -379,9 +379,9 @@ def test_load_stores_manifest_and_wraps_type_and_index_errors(tmp_path: Path):
             TranscriptIndex.load(idx_dir)
     assert pd.read_feather is monkeypatch_orig
 
-    # A junction table of this format without a junction's agreement is refused, not read as none.
+    # A junction table of this format without the bases beside a junction is refused, not read as none.
     sj_df = pd.read_feather(idx_dir / SJ_FEATHER)
-    sj_df.drop(columns=["agreement_left", "agreement_right"]).to_feather(idx_dir / SJ_FEATHER)
+    sj_df.drop(columns=["exon_left", "exon_right"]).to_feather(idx_dir / SJ_FEATHER)
     with pytest.raises(IndexLoadError, match="could not be read"):
         TranscriptIndex.load(idx_dir)
     sj_df.to_feather(idx_dir / SJ_FEATHER)
@@ -552,11 +552,7 @@ def test_multi_strand_gene_rejected_at_build_and_load(tmp_path: Path):
         TranscriptIndex.load(good_idx)
 
 
-def test_mask_from_store_closes_store_on_success_and_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    fasta = write_fasta(tmp_path / "genome.fa", {"chr1": 500})
-
+def test_the_store_is_closed_on_success_and_error(monkeypatch: pytest.MonkeyPatch):
     class ClosableStore(StandInStore):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
@@ -567,13 +563,13 @@ def test_mask_from_store_closes_store_on_success_and_error(
 
     ok_store = ClosableStore({"chr1": 500}, bins=(100,), zero={"chr1": {100: [(10, 20)]}})
     stand_in_store(monkeypatch, ok_store)
-    obs_module.mask_from_store("fake", {"chr1": 500}, fasta)
+    obs_module.store_record("fake", {"chr1": 500})
     assert ok_store.closed
 
     bad_store = ClosableStore({"chr1": 500}, bins=(100,), status="partial")
     stand_in_store(monkeypatch, bad_store)
     with pytest.raises(ValueError, match="not 'complete'"):
-        obs_module.mask_from_store("fake", {"chr1": 500}, fasta)
+        obs_module.store_record("fake", {"chr1": 500})
     assert bad_store.closed
 
     # Also verify fallback closing of underlying zarr store (_root.store.close), as in AlignableStore.
@@ -586,15 +582,13 @@ def test_mask_from_store_closes_store_on_success_and_error(
     zarr_like = StandInStore({"chr1": 500}, bins=(100,), zero={"chr1": {100: []}})
     zarr_like._root = SimpleNamespace(store=SimpleNamespace(close=_close_underlying))
     stand_in_store(monkeypatch, zarr_like)
-    obs_module.mask_from_store("fake", {"chr1": 500}, fasta)
+    obs_module.store_record("fake", {"chr1": 500})
     assert underlying_closed
 
 
-def test_mask_from_store_close_error_does_not_mask_active_exception(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+def test_a_store_close_error_does_not_mask_the_active_exception(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ):
-    fasta = write_fasta(tmp_path / "genome.fa", {"chr1": 500})
-
     class FailingCloseStore(StandInStore):
         def close(self):
             raise OSError("close failed")
@@ -606,14 +600,14 @@ def test_mask_from_store_close_error_does_not_mask_active_exception(
         caplog.at_level("WARNING", logger="rigel.observable"),
         pytest.raises(ValueError, match="not 'complete'"),
     ):
-        obs_module.mask_from_store("fake", {"chr1": 500}, fasta)
+        obs_module.store_record("fake", {"chr1": 500})
     assert "Failed to close alignable store" in caplog.text
 
     # On normal exit, a close failure is not silently swallowed.
     ok_store = FailingCloseStore({"chr1": 500}, bins=(100,), zero={"chr1": {100: []}})
     stand_in_store(monkeypatch, ok_store)
     with pytest.raises(OSError, match="close failed"):
-        obs_module.mask_from_store("fake", {"chr1": 500}, fasta)
+        obs_module.store_record("fake", {"chr1": 500})
 
 
 def test_reader_keeps_one_generation_during_rebuild(tmp_path, monkeypatch):

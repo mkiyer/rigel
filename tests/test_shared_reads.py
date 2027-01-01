@@ -395,7 +395,7 @@ def test_end_to_end_pipeline_paralog_and_export_roundtrip(tmp_path):
     )
     assert (args.func(args) or 0) == 0
     summary = json.loads((out / outputs.SUMMARY).read_text(encoding="utf-8"))
-    assert summary["schema_version"] == outputs.SUMMARY_SCHEMA_VERSION == 13
+    assert summary["schema_version"] == outputs.SUMMARY_SCHEMA_VERSION == 14
 
     tx = pd.read_feather(out / "quant.feather").set_index("transcript_id")
     genes = pd.read_feather(out / "gene_quant.feather").set_index("gene_id")

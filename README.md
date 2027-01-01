@@ -131,10 +131,9 @@ Ribosomal RNA is most of the RNA in a cell. Without its genes Rigel would count 
 `rigel index` stops where the genome holds a copy of the repeat and the annotation lacks a gene there. An annotation
 that has them already needs no `rigel rrna`.
 
-`rigel index` requires either `--alignable-zarr PATH` (the store the companion `alignable` tool
-builds for the same genome and aligner, whose unobservable regions Rigel reads; recommended for real
-genomes) or `--no-mappability` to opt out explicitly, when the reference's gaps (100 N or more) are its
-unobservable regions.
+`rigel index` requires either `--no-mappability` or `--alignable-zarr PATH`, the store that the companion `alignable` tool
+builds for the same genome and aligner. The index records from it how often a read pair is placed back where it came from.
+No result depends on that yet.
 
 ### 2. Quantify a BAM
 

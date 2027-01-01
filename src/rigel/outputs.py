@@ -33,7 +33,7 @@ OutputLockError = LockError
 logger = logging.getLogger(__name__)
 
 #: summary.json's layout version, which a consumer reads before parsing; ``rigel report`` reads this one only.
-SUMMARY_SCHEMA_VERSION = 13
+SUMMARY_SCHEMA_VERSION = 14
 
 #: The completion marker, the run's own configuration, and the report built from it.
 SUMMARY = "summary.json"

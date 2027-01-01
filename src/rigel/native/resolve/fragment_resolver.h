@@ -79,7 +79,7 @@ public:
                              IndexColumn<int32_t> tset_data, IndexColumn<int32_t> tset_offsets);
 
     /// The annotated junctions, keyed by (ref, start, end, strand), each with the transcripts holding it, CSR, and its
-    /// microhomology and agreement on either side (`rigel.index.junction_microhomology`). A junction on a reference
+    /// microhomology and agreement on either side (`rigel.index.junction_sequence`). A junction on a reference
     /// `set_ref_names` did not install is an index defect, and throws.
     void build_sj_map(const std::vector<std::string>& refs, IndexColumn<int32_t> starts,
                       IndexColumn<int32_t> ends, IndexColumn<int32_t> strands,

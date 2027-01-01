@@ -25,7 +25,7 @@ from rigel.index import TranscriptIndex
 
 OPTIONS = {
     "index": {
-        "read": ["fasta", "gtf", "alignable_zarr", "config"],
+        "read": ["fasta", "gtf", "alignable_zarr", "ref_groups", "config"],
         "written": ["output_dir"],
         "no path": [],
     },
@@ -110,6 +110,7 @@ def given(tmp_path_factory):
     texts = {
         "controls.json": json.dumps(controls),
         "index.yaml": "end_tolerance: 20\n",
+        "ref_groups.tsv": "chr1\tall\nspike\tall\n",
         "quant.yaml": "quant:\n  threads: 1\n",
         "scenario.yaml": SCENARIO,
         "store/mappability.zarr/zarr.json": "{}",
@@ -123,6 +124,7 @@ def given(tmp_path_factory):
             "fasta": fasta,
             "gtf": gtf,
             "alignable_zarr": home / "store",
+            "ref_groups": home / "ref_groups.tsv",
             "config": home / "index.yaml",
         },
         "rrna": {"fasta": fasta, "gtf": gtf, "units": home / "units.fa"},

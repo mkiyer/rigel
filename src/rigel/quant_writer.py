@@ -43,17 +43,6 @@ _POOL_REPORT_NAMES = (
     "pool_rna_spliced",
 )
 
-#: What a store-built index records of the store its unobservable mask was read from (`rigel.observable`).
-_MASK_STORE_KEYS = (
-    "aligner",
-    "aligner_version",
-    "read_length_bins",
-    "frag_len_mean",
-    "frag_len_sd",
-    "error_rate",
-    "references_from_fasta",
-)
-
 
 def _prior_mode(prior_modes: dict[Path, int] | None, path: Path) -> int | None:
     """Look up a file's snapshotted pre-cleanup mode, if any."""
@@ -323,10 +312,9 @@ def _log_unannotated(found: dict, *, captured: bool = False) -> None:
 
 
 def observable_genome_summary(index) -> dict:
-    """The observable genome the run read (`rigel.observable`): the index's record of what its unobservable mask is —
-    ``rule``, and the store's ``read_length`` bin it reads (``None`` without a store) — the observable and unobservable
-    bases over the genome and ``by_reference``, and the ``store`` the mask was read from (``None`` without one, when the
-    mask is the reference's gaps)."""
+    """The observable genome the run read (`rigel.observable`): the index's ``rule`` for it, the observable and
+    unobservable bases over the genome and ``by_reference``, and the ``store`` the index's mappable shares were
+    read from (``None`` without one)."""
     from .index import load_manifest
 
     manifest = getattr(index, "manifest", None)
@@ -346,10 +334,9 @@ def observable_genome_summary(index) -> dict:
     }
     return {
         "rule": record.get("rule"),
-        "read_length": record.get("read_length"),
         "observable_bases": sum(v["observable_bases"] for v in by_reference.values()),
         "unobservable_bases": sum(v["unobservable_bases"] for v in by_reference.values()),
-        "store": {k: record[k] for k in _MASK_STORE_KEYS} if "aligner" in record else None,
+        "store": (manifest or {}).get("mappability"),
         "by_reference": by_reference,
     }
 

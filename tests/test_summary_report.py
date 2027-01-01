@@ -260,16 +260,16 @@ def test_the_schema_version_is_one_constant_the_writer_and_the_report_share(quan
     from rigel.report.substrate import SubstrateError, load_substrate
 
     pr, result, args, out, summary = quant_run
-    assert summary["schema_version"] == outputs.SUMMARY_SCHEMA_VERSION == 13
+    assert summary["schema_version"] == outputs.SUMMARY_SCHEMA_VERSION == 14
     load_substrate(out)
     bumped = tmp_path / "bumped"
     bumped.mkdir()
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(outputs, "SUMMARY_SCHEMA_VERSION", outputs.SUMMARY_SCHEMA_VERSION + 1)
         cli.write_quant_outputs(pr, result.index, bumped, args)
-        assert json.loads((bumped / "summary.json").read_text())["schema_version"] == 14
+        assert json.loads((bumped / "summary.json").read_text())["schema_version"] == 15
         load_substrate(bumped)
-        with pytest.raises(SubstrateError, match="schema 13"):
+        with pytest.raises(SubstrateError, match="schema 14"):
             load_substrate(out)
 
 
@@ -485,7 +485,8 @@ def test_the_observable_genome_block_is_the_indexs_record_the_manual_lists(quant
     """The index's record of its mask over every reference's bases."""
     _pr, result, _args, _out, summary = quant_run
     observable = summary["observable_genome"]
-    assert observable == quant_writer.observable_genome_summary(result.index)
+    genome = quant_writer.observable_genome_summary(result.index)
+    assert observable == genome
     assert observable["observable_bases"] + observable["unobservable_bases"] == sum(
         result.index.ref_lengths.values()
     )

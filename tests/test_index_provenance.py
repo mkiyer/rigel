@@ -26,7 +26,14 @@ from rigel.index import MANIFEST_JSON, INDEX_FORMAT_VERSION, TranscriptIndex, so
 #: Only the paths are excluded. The resolved YAML path protects an active input during cleanup.
 #: Its settings are already represented by the individual flags.
 PATH_PARAMETERS = frozenset(
-    {"fasta_file", "gtf_file", "output_dir", "alignable_zarr_path", "resolved_config_path"}
+    {
+        "fasta_file",
+        "gtf_file",
+        "output_dir",
+        "alignable_zarr_path",
+        "ref_groups_path",
+        "resolved_config_path",
+    }
 )
 
 

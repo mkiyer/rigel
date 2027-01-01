@@ -99,7 +99,8 @@ rigel -v quant ...       # -v / --verbose: DEBUG-level logging for any subcomman
   alignment there can only be gDNA and a spliced one is dropped (a read pair with another alignment keeps it). To
   quantify every copy, give each its own `gene_id`, or use a genome without alternate contigs
 - Optional: an **alignable Zarr store** built by the companion `alignable` tool for the
-  same genome + aligner, the source of the unobservable genome (see [Mappability](#mappability))
+  same genome + aligner, which tells how often a read pair is placed back. The index records it; no result depends on
+  it yet (see [Mappability](#mappability))
 
 ### BAM
 
@@ -195,8 +196,8 @@ samtools sort -n -@ 8 -o sample.namesorted.bam sample.bam
 rigel rrna --fasta genome.fa --gtf annotation.gtf -o annotation_with_rrna.gtf
 
 # Step 2: Build index (once per genome + annotation).
-#   --no-mappability opts out of the alignable Zarr store; drop it and pass
-#   --alignable-zarr for real genomes (see Mappability below).
+#   --no-mappability opts out of the alignable Zarr store, which no result
+#   depends on yet (see Mappability below).
 rigel index \
     --fasta genome.fa \
     --gtf annotation_with_rrna.gtf \
@@ -316,8 +317,9 @@ rigel index --fasta genome.fa --gtf annotation.gtf --alignable-zarr alignable_ou
 | `--fasta` | required (CLI or `--config`) | Genome FASTA (its `.fai` index is made if it is missing) |
 | `--gtf` | required (CLI or `--config`) | Annotation GTF (GENCODE recommended; `exon` records required) |
 | `-o`, `--output-dir` | required (CLI or `--config`) | Output directory for index files. Give it one of its own: a file there with the name of an index file, such as `transcripts.tsv` or `manifest.json`, is replaced, or removed with `--no-tsv` |
-| `--alignable-zarr PATH` | — | Alignable output directory or packaged store built for the same genome and aligner. The mask covers bases where no spanning pair was placed back at the longest read length (see Mappability below). Required unless `--no-mappability` is set. Rigel checks the store before writing. An unreadable or incomplete store, a reference length mismatch, or no overlap with FASTA reference names stops the build and leaves an existing index in place. |
-| `--mappability` / `--no-mappability` | on | `--no-mappability` opts out of the alignable store explicitly (synthetic genomes, stranded-only benchmarks); the unobservable genome is then the FASTA's gaps, its runs of 100 N or more. Mutually exclusive with `--alignable-zarr`. `--mappability` overrides `no_mappability: true` in `--config`. |
+| `--alignable-zarr PATH` | — | Alignable output directory or packaged store built for the same genome and aligner. The index takes from it how often a read pair of each region and boundary is placed back, at each read length of the store (see Mappability below). Required unless `--no-mappability` is set. Rigel checks the store before writing. An unreadable or incomplete store, a reference length mismatch, or no overlap with FASTA reference names stops the build and leaves an existing index in place. |
+| `--mappability` / `--no-mappability` | on | `--no-mappability` opts out of the alignable store explicitly (synthetic genomes, stranded-only benchmarks); the index then records no mappable share, and no result differs. Mutually exclusive with `--alignable-zarr`. `--mappability` overrides `no_mappability: true` in `--config`. |
+| `--ref-groups TSV` | — | Two columns, `ref<TAB>group`, that name the group each reference of the FASTA belongs to, for an index of several genomes. The index records them. Default: one group. |
 | `--end-tolerance N` | `20` | Multi-exon transcripts whose start and end sites each lie within N bp of another's share one synthetic span, the nascent RNA they model, transitively; no span is made equal to a single-exon transcript within N bp of it (a single-exon transcript is its own nascent RNA) |
 | `--config FILE` | — | YAML config: the same keys as these flags, with underscores, at the top level or in an `index:` block. The two switches are `no_tsv` and `no_mappability`. CLI flags override it. See [YAML configuration](#yaml-configuration). |
 | `--collapse-duplicate-transcripts` / `--no-collapse-duplicate-transcripts` | off | Collapse transcripts sharing identical exon coordinates (keeps the lexicographically-smallest ID; `transcript_aliases` maps each collapsed ID to the one kept). Default: fail with a report. Useful for GENCODE, which has a few byte-identical annotations. |
@@ -329,12 +331,14 @@ rigel index --fasta genome.fa --gtf annotation.gtf --alignable-zarr alignable_ou
 **Index artifacts** (Feather, plus `.tsv` mirrors unless `--no-tsv`):
 `transcripts`, `intervals`, `ref_lengths`, `sj`, `transcript_aliases` (`dropped_t_id → kept_t_id` for every
 transcript `--collapse-duplicate-transcripts` folded into an identical one; empty otherwise),
-`unobservable` (the unobservable genome's runs, see Mappability below), `manifest.json`, and the two
+`unobservable` (the gaps of the genome) and `mappability` (each region's and boundary's mappable share at every read
+length of the store, for both see Mappability below), `manifest.json`, and the two
 calibration partitions — `regions.feather` (the genome partition into intergenic / intron / exon
 pieces) and `edges` (the contiguous and splice-junction boundaries between those pieces). `sj.feather` holds
 each annotated junction's transcripts and, on either side, its microhomology (the bases the exon shares with the
-intron's far end) and which of its first 32 intron bases the exon across shares. The on-disk format is version 15;
-`rigel quant` refuses an index of any other version, so an index built before 0.9.0 is rebuilt with `rigel index`.
+intron's far end) and the 32 bases on each side of both of its ends. `transcripts` holds a SHA-256 of each annotated
+transcript's spliced sequence, which identical transcripts share. The on-disk format is version 16;
+`rigel quant` refuses an index of any other version, so an index built by 0.9.0 or before is rebuilt with `rigel index`.
 
 Use a fresh versioned directory for each shared reference, outside the alignable store. Do not change the FASTA, its
 `.fai`, the GTF or the store during the build. Before it writes, Rigel compares every file of theirs with what it read,
@@ -553,21 +557,21 @@ directory**, which holds `mappability.zarr/` and its metadata, or the packaged `
 `mappability.zarr/`. Match its aligner index, parameters, read lengths and fragment lengths to the libraries being
 quantified.
 
-The index records the **unobservable genome**: every base over which, at the store's longest read length, no read pair
-was placed back where it came from. Wherever Rigel divides a count by the number of places that a fragment could have
-come from, gDNA's and every transcript's alike, it leaves these bases out. If they were counted, a region that nobody
-can read would look like an empty one and lower the estimate of gDNA. `summary.json`'s `observable_genome` block reports
-the mask that a run read. A reference that the store does not hold is treated as without a store, with a warning. Bases
-that an aligner places only some of the time are not treated differently.
+The index takes two things from the genome, and keeps them apart.
 
-Without a store (`--no-mappability`, for synthetic genomes and stranded benchmarks) the unobservable genome is the
-reference's gaps, its runs of 100 N or more. Assemblies write 100 N where the length of a gap is not known. A shorter
+**The gaps.** The unobservable genome is the reference's gaps, its runs of 100 N or more, with a store or without.
+Assemblies write 100 N where the length of a gap is not known, so a fragment over one has no known length. Wherever Rigel
+divides a count by the number of places that a fragment could have come from, it leaves these bases out, and a read pair
+whose molecule would cover one is withheld (`read_pairs.withheld.unobservable` in `summary.json`). One that a spliced
+transcript explains, with the gap inside an intron, is kept and counts for the transcripts that skip it alone. A shorter
 run is letters missing from sequence of known length. Aligners place read pairs over it, and its bases count as
 observable. The human genome has 761 gaps and 333 shorter runs, and no exon of GENCODE 50 holds a gap.
 
-A read pair whose molecule would cover an unobservable base is withheld, as the lengths leave its place out as well
-(`read_pairs.withheld.unobservable` in `summary.json`). One that a spliced transcript explains, with the unobservable
-bases inside an intron, is kept and counts for the transcripts that skip them alone. See [Every library](#every-library).
+**The mappable shares.** In a repeat of more copies than the aligner reports, a read pair is lost. The store tells, for each
+region and for each boundary between two, which share of the pairs simulated there was placed back, at several read
+lengths. The index records these shares. No result depends on them yet: corrected by them, the counts of real tissue came
+out worse, not better. So an index built with a store and one built with `--no-mappability` give the same tables. A reference
+that the store does not hold has no share, with a warning.
 
 ---
 
@@ -898,7 +902,7 @@ the current version is **13**. Top-level keys:
 | `rigel_version`, `timestamp` | Version and run time |
 | `command` | Subcommand, resolved arguments (the BAM, index and output paths absolute), and the paths of the config file and of the RNA-only declaration, if given |
 | `configuration` | All resolved pipeline parameters |
-| `observable_genome` | The observable genome the run read: what the index's unobservable mask is and where it came from, and the bases a fragment can and cannot be observed on, over the genome and per reference (see below) |
+| `observable_genome` | The observable genome the run read: the genome's gaps, the bases a fragment can and cannot be observed on, over the genome and per reference, and where the index's mappable shares came from (see below) |
 | `alignment_stats` | The alignment records: `total_reads`; `mapped_reads`, `unmapped_reads`, `secondary_reads`, `supplementary_reads`, `duplicate_reads`, `qc_fail_reads`, each the records carrying its flag; and `proper_pairs`, the primary records flagged as a proper pair. A `records` sub-block gives each record one status, summing to `total_reads`: `filtered` (unmapped, or of a read pair one of whose records is QC-failed, or a duplicate when duplicates are skipped), `used` (an alignment of a read pair's placement), `unused` (in a placed read pair but in none of its usable alignments: one the pair rule rejected, one that pairs with nothing, a supplementary record) and `unplaced` (in a read pair withheld or excluded by `--no-include-multimap`). An `sj_strand_tag` sub-block counts the spliced records the scan read (secondary and supplementary included) by what their junction-strand tags gave: `tagged` (a strand), `untagged` (none) and `conflicting` (XS and ts disagree, so the alignment is dropped), with `invalid` the tag values that were neither `+` nor `-`, each read as absent. `nm_tag` and `nh_tag` count the records without the tag (`missing`) and with it held as anything but an integer (`invalid`), each read as absent (`NM` unknown: 0 in a multimapper's price and left out of the mismatch rate; `NH` 1); `nm_tag.conflicting` counts the alignments whose records disagree on `NM`, each read with the largest |
 | `read_pairs` | One outcome per read pair (a read name's records), summing to `total`, decided in this order: `excluded` (every record filtered, as a pair whose mates are both unmapped, or one marked as a duplicate, is; `excluded_duplicates` of them as duplicates); `withheld`, with no usable alignment, by reason: `off_index` when one of its alignments lies on a reference the index does not hold, else `chimeric` when one of its alignments has a mate aligned in pieces, else `unannotated_splice` when no one annotated transcript explains the splicing of one of its alignments (a junction no transcript has, junctions no one transcript joins, or a mate that holds a base of the intron the other skips), else `unobservable` when one of its alignments covers a base of the unobservable genome and no annotated intron there can skip it, else `unpaired`, which `unpaired_by_reason` splits by the furthest check of the pair rule any of its alignments reached (`missing_mate`, `reference`, `strand`, `outward`, `length`, `oversized`); `excluded_by_option` (`--no-include-multimap`: more than one usable alignment); and `placed`, `unique` (one usable alignment) or `multimapping` (more). The report's read-fate bar shows every read pair by outcome |
 | `fragment_stats` | The fragments (the placed read pairs): `total`, `genic` and `intergenic` counts; `with_annotated_sj` (the annotated SJ count); a `splice` sub-block with the splice-type breakdown, one count per fragment, a multimapper as one representative hit, preferring one with a candidate, then ascending index reference, start, end, splice class and strand ambiguity (`unspliced`, `spliced_annotated`, `spliced_implicit`; a spliced fragment's junctions are always annotated, and `spliced_annotated` equals `with_annotated_sj`); `hits_rejected`, the pairings of an R1 alignment with an R2 alignment tried and dropped, by reason (`missing_mate`, `reference`, `strand`, `outward`, `length`: the two mates are not one molecule; `oversized` for a hit that exceeds the short-read limits; `contradictory`: a mate holds a base of the intron the other skips, or their junctions overlap without being equal or name both strands; `novel_junction`, `unsupported`: no one annotated transcript overlapping both mates holds the junctions it observes; `off_index`: both mates on one reference the index does not hold; `chimeric`: a mate aligned in pieces; `unobservable`: every molecule that the pairing can be covers a base of the unobservable genome; a read pair none of whose pairings has both mates on one reference and on opposite strands counts once); `nh_above_reported`, the read pairs whose largest `NH` exceeds the records reported for a mate (a truncated output, whose multiplicity is read from the alignments present); and `mismatch_rate`, the library's mismatch rate read on its unique unspliced alignments (`mismatches`, their summed `NM`; `bases`, the read bases aligned by their records that carry `NM`; `rate`, one more mismatch in two more bases, so never 0, and `null` with no base), at which a multimapper's alignments are priced against each other and a read's run into an intron against the transcript that splices it out |
@@ -1011,17 +1015,16 @@ can follow RNA that was taken for gDNA. The log gives the range and the referenc
 }
 ```
 
-The **`observable_genome`** block is the index's mask of unobservable bases as the run read it (see
-[Mappability](#mappability)).
+The **`observable_genome`** block is the genome's gaps as the run read them, and the store that the index's mappable shares
+came from (see [Mappability](#mappability)).
 
 ```jsonc
 {
   "observable_genome": {
-    "rule":               <str>,       // what the mask is: the alignable store's zero set, or the reference's gaps
-    "read_length":        <int|null>,  // the store's read-length bin the mask reads; null without a store
+    "rule":               <str>,       // what is observable: all but the reference's gaps
     "observable_bases":   <int>,       // the genome's bases a fragment can be observed on
     "unobservable_bases": <int>,       // its masked bases
-    "store":              <obj|null>,  // the store the mask came from: aligner, aligner_version, read_length_bins, frag_len_mean, frag_len_sd, error_rate, references_from_fasta (references it lacks, masked at their gaps); null without one
+    "store":              <obj|null>,  // the store the mappable shares came from: aligner, aligner_version, read_length_bins, frag_len_mean, frag_len_sd, error_rate, references_not_measured (those it lacks); null without one
     "by_reference":       <obj>        // per reference: observable_bases, unobservable_bases
   }
 }
@@ -1571,12 +1574,10 @@ the library's fragments that fit, which is large and uncertain where few do. `tp
 
 **Transcripts that no fragment can come from** ([issue #177](https://github.com/mkiyer/rigel/issues/177),
 [issue #189](https://github.com/mkiyer/rigel/issues/189)). A transcript that is shorter than every fragment of the
-library, or whose every place covers an unobservable base ([Mappability](#mappability)), has an `em_effective_length` of
+library, or whose every place covers a gap of the genome ([Mappability](#mappability)), has an `em_effective_length` of
 0 and a count of 0. In human libraries read against GENCODE 50 these are some thirty transcripts of under 24 bases. A
 fragment that lies over one of them is then another transcript's or gDNA's. `effective_length`, by which TPM divides,
-stays at `1` at the least. With an `alignable` store exons can hold unobservable bases, in 50 of the 646,681 transcripts
-of GENCODE 50, and a read pair there is withheld. Aligners place next to none: in two archived libraries of 0.7 and 1.8
-million read pairs (real) 5 and 7 were withheld, and 782 and 8,648 single places of multimappers dropped.
+stays at `1` at the least.
 
 To keep the gDNA of a fragment in one place, a locus also takes in the genes that lie wholly between the two mates of a
 pair, or that the pair covers although they cannot hold it. So a few loci are larger than in 0.9.0.
@@ -2208,9 +2209,8 @@ how far the library's rate lies from 50 %, and from how far one place may differ
 to count. Where they show little, the neighbouring regions and the library's law of gDNA's density decide. A library
 that keeps 50 to 57 % of its strands is read nearly as one without.
 
-**Do I need the alignable store?** For real genomes it is recommended: it shows where no read can be placed
-([Mappability](#mappability)). For synthetic genomes, or to compare settings on a stranded library, `--no-mappability`
-at index time will do.
+**Do I need the alignable store?** No. The index records from it how often a read is placed, for versions to come, and no
+result depends on that yet ([Mappability](#mappability)). Pass `--no-mappability` without one.
 
 **How much memory does Rigel use?** A whole `rigel quant` run on ENCODE K562 total RNA with 8 threads takes 2 minutes
 and 5.9 GiB for 2 million read pairs. For 81 million it takes 18.5 minutes and 19.4 GiB on an index without the

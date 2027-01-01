@@ -74,7 +74,7 @@ from _em_harness import dense
 
 from rigel.calibration.region_arrays import RegionArrays
 from rigel.config import BamScanConfig, EMConfig, PipelineConfig
-from rigel.index import SJ_FEATHER, TranscriptIndex
+from rigel.index import SJ_FEATHER, TranscriptIndex, junction_agreement
 from rigel.pipeline import drain_side_buffer, run_pipeline, scan_and_buffer
 from rigel.scoring import sequence_log_penalties
 from rigel.splice import SpliceType
@@ -332,12 +332,33 @@ def test_the_index_stores_each_junctions_microhomology_as_the_genome_defines_it(
     assert stored == {(s, e): _definition(genome, s, e) for s, e in stored}
 
 
-def test_the_index_stores_each_junctions_agreement_as_the_genome_defines_it(built):
+def test_the_index_stores_the_bases_beside_each_junction(built):
+    """The four runs of bases, each outward from the junction, by the definition; a base that is none of A, C, G and T,
+    or past the reference's end, is marked as not known."""
+    genome, index_dir, _ = built
+    sj = pd.read_feather(index_dir / SJ_FEATHER)
+    at = {
+        "exon_left": lambda s, e, i: s - 1 - i,
+        "intron_left": lambda s, e, i: s + i,
+        "intron_right": lambda s, e, i: e - 1 - i,
+        "exon_right": lambda s, e, i: e + i,
+    }
+    for flank, place in at.items():
+        assert sj[flank].dtype == np.uint64 and sj[f"{flank}_known"].dtype == np.uint32
+        for s, e, bases, known in zip(sj["start"], sj["end"], sj[flank], sj[f"{flank}_known"]):
+            for i in range(AGREEMENT_BITS):
+                x = place(int(s), int(e), i)
+                base = genome[x].upper() if 0 <= x < len(genome) else "N"
+                stored = "ACGT"[int(bases) >> 2 * i & 3] if int(known) >> i & 1 else "N"
+                assert stored == (base if base in "ACGT" else "N"), (flank, s, e, i)
+
+
+def test_each_junctions_agreement_is_as_the_genome_defines_it(built):
     """Which of the first 32 bases into each intron are shared with the exon across, on either side, by the definition:
     the microhomology is the run of set bits from the junction, and tA's planted chance agreement past h_R is set."""
     genome, index_dir, _ = built
     sj = pd.read_feather(index_dir / SJ_FEATHER)
-    assert sj["agreement_left"].dtype == np.uint32 and sj["agreement_right"].dtype == np.uint32
+    sj["agreement_left"], sj["agreement_right"] = junction_agreement(sj)
     for s, e, hl, hr, al, ar in zip(
         sj["start"],
         sj["end"],
@@ -361,7 +382,7 @@ def test_the_index_stores_each_junctions_agreement_as_the_genome_defines_it(buil
 def test_an_ambiguous_base_matches_nothing(tmp_path):
     """Case is ignored, and a base that is not A, C, G or T ends the run, as an N does, and is shared with nothing; a
     base past the reference's end is shared with nothing either."""
-    from rigel.index import junction_microhomology
+    from rigel.index import junction_sequence
 
     seq = ["T"] * 40
     seq[6], seq[26] = "G", "C"
@@ -371,12 +392,13 @@ def test_an_ambiguous_base_matches_nothing(tmp_path):
     fasta = tmp_path / "iupac.fa"
     fasta.write_text(">c\n" + "".join(seq) + "\n")
     pysam.faidx(str(fasta))
-    found = junction_microhomology(fasta, pd.DataFrame({"ref": ["c"], "start": [10], "end": [30]}))
+    found = junction_sequence(fasta, pd.DataFrame({"ref": ["c"], "start": [10], "end": [30]}))
+    (left,), (right,) = junction_agreement(found)
     assert (int(found["microhomology_left"][0]), int(found["microhomology_right"][0])) == (0, 2)
     # left: exon 1's 9..6 (R R R G) against the intron's 29..26 (r r r C), then T against T for 5..0, then nothing
-    assert int(found["agreement_left"][0]) == 0b1111110000
+    assert int(left) == 0b1111110000
     # right: the intron's 10..14 (A C R Y G) against exon 2's 30..34 (a c r y C), then T against T for 15..19
-    assert int(found["agreement_right"][0]) == 0b1111100011
+    assert int(right) == 0b1111100011
 
 
 # ── 2. A genomic read within the microhomology ───────────────────────────────────────────────────────────────────

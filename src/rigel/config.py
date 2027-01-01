@@ -1102,9 +1102,9 @@ class ResourceConstants:
     #: Read size when the index digests its input files.
     digest_chunk_bytes: int = 1 << 20
 
-    #: Bases of an alignable store the index reads per call when it records a reference's unobservable runs: one
-    #: read-length bin's counts cost 16 bytes a base, so a window is 160 MB. It sets memory only, since a run is
-    #: stitched across window edges.
+    #: Bases of an alignable store the index reads per call when it sums the mappable shares: one read-length bin's
+    #: counts cost 16 bytes a base, so a window is 160 MB, and each bin has one open. It sets memory only, since a
+    #: region's sums run across window edges.
     alignable_window_bp: int = 10_000_000
 
     #: The caller judges templates. Threaded BGZF adds one compression worker and

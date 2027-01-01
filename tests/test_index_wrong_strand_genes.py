@@ -122,7 +122,7 @@ def test_clean_canonical_single_exon_noncanonical_and_tied_genes_are_not_flagged
     assert manifest["wrong_strand_genes"] == {"count": 0, "genes": []}
     assert not [r for r in caplog.records if "opposite strand" in r.getMessage()]
 
-    # sj.feather schema is unchanged and index loads cleanly.
+    # sj.feather holds no column of the check and the index loads cleanly.
     sj = pd.read_feather(out / SJ_FEATHER)
     assert list(sj.columns) == [
         "ref",
@@ -132,8 +132,14 @@ def test_clean_canonical_single_exon_noncanonical_and_tied_genes_are_not_flagged
         "t_index",
         "microhomology_left",
         "microhomology_right",
-        "agreement_left",
-        "agreement_right",
+        "exon_left",
+        "exon_left_known",
+        "intron_left",
+        "intron_left_known",
+        "intron_right",
+        "intron_right_known",
+        "exon_right",
+        "exon_right_known",
     ]
     loaded = TranscriptIndex.load(out)
     assert loaded.manifest["wrong_strand_genes"] == {"count": 0, "genes": []}

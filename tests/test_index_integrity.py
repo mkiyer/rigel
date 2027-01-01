@@ -35,6 +35,7 @@ from rigel.index import (
     IntergenicSpan,
     _sj_csr,
     iter_reference_layout,
+    junction_agreement,
     read_transcripts,
 )
 from rigel.transcript import Transcript
@@ -815,18 +816,8 @@ def test_index_build_hashes_directory_input_only_once_and_detects_nested_edits(
     leaf = zarr_dir / "chr1" / "0"
     leaf.write_bytes(b"chunk-bytes-v1")
 
-    empty_mask = pd.DataFrame(
-        {
-            "ref": pd.Series([], dtype="object"),
-            "start": pd.Series([], dtype="int32"),
-            "end": pd.Series([], dtype="int32"),
-        }
-    )
-    monkeypatch.setattr(
-        observable,
-        "mask_from_store",
-        lambda *_args, **_kwargs: (empty_mask, {"rule": "test", "read_length": 100}),
-    )
+    monkeypatch.setattr(observable, "store_record", lambda *_args: {"read_length_bins": []})
+    monkeypatch.setattr(observable, "mappable_shares", lambda *_args: pd.DataFrame())
 
     real_record = index.source_record
     zarr_calls = 0
@@ -1620,8 +1611,9 @@ def test_the_resolver_inputs_are_the_per_run_specification():
     sj = iv.rename(columns={"interval_type": "strand"})
     sj["t_index"] = sj["t_index"].abs()
     sj["microhomology_left"], sj["microhomology_right"] = sj["start"] % 7, sj["end"] % 5
-    sj["agreement_left"] = (sj["start"] * 2_654_435_761 % 2**32).astype(np.uint32)
-    sj["agreement_right"] = (sj["end"] * 40_503 % 2**32).astype(np.uint32)
+    for k, flank in enumerate(("exon_left", "intron_left", "intron_right", "exon_right")):
+        sj[flank] = (sj["start"] * (2_654_435_761 + k) + sj["end"]).astype(np.uint64)
+        sj[f"{flank}_known"] = (sj["end"] * (40_503 + k) % 2**32).astype(np.uint32)
     csr = _sj_csr(sj)
     for col in (*collapsed[1:], *csr[1:8]):
         assert col.dtype == np.int32 and col.flags.c_contiguous
@@ -1633,10 +1625,10 @@ def test_the_resolver_inputs_are_the_per_run_specification():
         [k[1] % 7 for k, _ in want],
         [k[2] % 5 for k, _ in want],
     )
-    assert (csr[8].tolist(), csr[9].tolist()) == (
-        [k[1] * 2_654_435_761 % 2**32 for k, _ in want],
-        [k[2] * 40_503 % 2**32 for k, _ in want],
-    )
+    by_key = sj.drop_duplicates(["ref", "start", "end", "strand"])
+    by_key = by_key.sort_values(["ref", "start", "end", "strand"])
+    for got, agreement in zip(csr[8:], junction_agreement(by_key), strict=True):
+        assert got.tolist() == agreement.tolist()
 
     synthetic = np.zeros(n_t, dtype=bool)
     synthetic[rng.choice(n_t, 40, replace=False)] = True

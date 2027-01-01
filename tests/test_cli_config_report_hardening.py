@@ -377,7 +377,6 @@ def test_observable_genome_summary_handles_manifest_and_none_index_dir(tmp_path)
     )
     obs = quant_writer.observable_genome_summary(in_memory)
     assert obs["rule"] is None
-    assert obs["read_length"] is None
     assert obs["store"] is None
     assert obs["observable_bases"] == 90
     assert obs["unobservable_bases"] == 10
@@ -385,7 +384,7 @@ def test_observable_genome_summary_handles_manifest_and_none_index_dir(tmp_path)
     # Case 2: index carries manifest attribute directly (no disk read needed)
     with_manifest = SimpleNamespace(
         index_dir=None,
-        manifest={"observable": {"rule": "n_runs", "read_length": None}},
+        manifest={"observable": {"rule": "n_runs"}, "mappability": None},
         unobservable_df=None,
         ref_lengths={"chr1": 50},
     )
@@ -395,7 +394,7 @@ def test_observable_genome_summary_handles_manifest_and_none_index_dir(tmp_path)
 
     # Case 3: falls back to reading manifest.json from index_dir when manifest attr absent
     (tmp_path / "manifest.json").write_text(
-        json.dumps({"observable": {"rule": "n_runs", "read_length": 100}})
+        json.dumps({"observable": {"rule": "n_runs"}, "mappability": {"aligner": "star"}})
     )
     from_disk = SimpleNamespace(
         index_dir=tmp_path,
@@ -404,7 +403,7 @@ def test_observable_genome_summary_handles_manifest_and_none_index_dir(tmp_path)
     )
     obs3 = quant_writer.observable_genome_summary(from_disk)
     assert obs3["rule"] == "n_runs"
-    assert obs3["read_length"] == 100
+    assert obs3["store"] == {"aligner": "star"}
 
 
 def test_write_quant_outputs_refuses_nan_in_summary_json(tmp_path):
