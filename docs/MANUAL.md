@@ -776,7 +776,7 @@ transcript and nascent span, plus a gDNA component where `has_gdna`.
 | `count_gdna_prior` | Calibrated gDNA pseudocount of the locus EM's Dirichlet prior |
 | `count_rna_prior` | Calibrated RNA pseudocount of the locus EM's Dirichlet prior |
 | `has_gdna` | True if the locus has a gDNA component: some unspliced fragment in it can be gDNA |
-| `gdna_em_effective_length` | Exposure-adjusted EM effective length of the locus gDNA component |
+| `gdna_em_effective_length` | Exposure-adjusted EM effective length of the locus gDNA component. The scales of `gdna_reference_scales` (`summary.json`), by which the EM also multiplies it, are left out |
 
 ### Identical transcript sequences
 
@@ -837,7 +837,7 @@ Optional per-locus EM convergence and timing profile, emitted only with `--emit-
 | `em_fixed_point_residual` | L1 change of one extra EM update from the returned state. Profiling computes this without changing the fit. |
 | `assignment_stranded` | Fragments stranded during initial sampled draw before Dinic repair |
 | `assignment_unrepaired` | Stranded fragments remaining after Dinic repair |
-| `gdna_em_effective_length` | Exposure-adjusted EM effective length of the locus gDNA component |
+| `gdna_em_effective_length` | The length the EM divided the locus's gDNA by: that of `loci.feather`, with each part multiplied by its reference's scale (`gdna_reference_scales` in `summary.json`) |
 | `final_data_loglik` | Final data log-likelihood at EM termination |
 | `extract_us`, `build_ec_us`, `warm_start_us`, `squarem_us`, `assign_us`, `total_us` | Wall-clock microseconds spent in each EM sub-stage and total |
 
@@ -882,6 +882,7 @@ the current version is **13**. Top-level keys:
 | `calibration` | Library-scalar calibration outputs (see below) |
 | `unannotated` | The places with no annotated gene that hold more fragments than the gDNA background explains (see below) |
 | `gdna_em_effective_length` | Summary of the loci table's column of that name: its `min`, `median`, `p95`, `max` |
+| `gdna_reference_scales` | gDNA's density on each reference over that of the genome at large, as the EM read it (see below) |
 | `fragment_length` | Per-category FL **summary statistics only** (`n_observations`, `mean`, `std`, `median`, `mode`, `max_size`, `overflow_count`, `overflow_fraction`) for `global`, `gdna`, `rna` and the five pools. The raw per-bin histograms are in `fragment_lengths.feather` |
 | `length_tables` | The EM's two fragment-length tables and the decision behind them (see below) |
 | `config_sha256` | The digest of the `config.yaml` that this run wrote. A later run into the same directory replaces that file only if it still has this digest, so one that you wrote or edited is never overwritten |
@@ -968,6 +969,23 @@ gDNA never crosses a splice junction, so the capture of one is read from the gDN
 was captured more. The cap starts at RNA's enrichment and rises where the library's spliced fragments support more.
 `gdna_bulk_density` is `null` where the reference has no sequence between genes, where less than half a fragment of gDNA
 is found there, and with `--calib-refit-iters 0`.
+
+**`gdna_reference_scales`** holds how far gDNA's density differs between the references. A cell holds hundreds or
+thousands of mitochondrial genomes, so gDNA lies much more densely on `chrM` than on the chromosomes, and copies of
+mitochondrial genes in the nucleus join them into one locus, to which the EM gives one gDNA rate. Each reference
+therefore has a scale, 1 at the middle of the genome, which multiplies gDNA's weight and its length there. A scale is not
+a number of copies: it is pulled towards 1 as far as a reference holds few fragments, and in a library with little gDNA it
+can follow RNA that was taken for gDNA. The log gives the range and the reference with the highest.
+
+```jsonc
+{
+  "gdna_reference_scales": {
+    "dispersion":   <float|null>,  // how alike the references are: the size of a negative binomial, smaller where they differ more; null where chance alone explains the difference, and then every scale is 1
+    "references":   <int>,         // the references on which gDNA can be observed
+    "by_reference": <obj>          // every scale that is not 1, by reference
+  }
+}
+```
 
 The **`observable_genome`** block is the index's mask of unobservable bases as the run read it (see
 [Mappability](#mappability)).
@@ -1450,8 +1468,16 @@ for certain RNA. Errors go both ways:
 at several places is partly called RNA, and RNA is split wrongly between the copies of a gene. In a simulated captured
 library of 98 % gDNA 5.3 % of such gDNA was called RNA, against 1.4 % with every read at its true place. Such reads also
 join genes into one locus, which held 61 to 78 % of the fragments of the simulated libraries that STAR aligned (both
-measured before 0.9.0). The EM works with one gDNA rate per locus, so calibration's local estimates enter there only
+measured before 0.9.0). The EM works with one gDNA rate per locus, which it scales by the density of gDNA on each
+reference (`gdna_reference_scales` in `summary.json`). Within a reference calibration's local estimates enter only
 through their sum.
+
+**gDNA of the mitochondrial genome** ([issue #78](https://github.com/mkiyer/rigel/issues/78)). The scale of `chrM` keeps
+its gDNA from being counted as RNA of its genes, with two exceptions:
+- *Libraries without strands.* Nothing distinguishes RNA from gDNA on a genome that has no introns, so `chrM` gets no scale
+  that would correct it. Its genes gain as much from added DNA as with 0.9.0.
+- *Fragments that also fit between the genes of `chrM`.* A multimapper's place outside every gene is priced at the gDNA
+  rate between the genes of the whole genome, `gdna_bulk_density`, on every reference.
 
 **TPM can depend on a few fragments of short RNAs.** TPM divides a count by the effective length, the number of places
 at which a fragment of the library fits into the transcript. RNAs that are shorter than most fragments, as snoRNAs and

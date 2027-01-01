@@ -124,7 +124,7 @@ _TRUTH_FREE_ARMS = ("base", "no_capture")
 _ARM_FIELDS = {
     "base": (),
     "noop": (),
-    "oracle": ("gdna_count", "fragment_count", "gdna_eff_len"),
+    "oracle": ("gdna_count", "fragment_count", "gdna_eff_len", "reported_gdna_eff_len"),
 }
 
 # Only these arms load the origin partitions. The ruler and allocation arms read other simulator truth.
@@ -603,10 +603,12 @@ def install_ruler_arm(arm: str, factor: np.ndarray, held: np.ndarray, gdna: Gdna
         # Reuse the run's exact locus shares and fitted DNA support. Only the length
         # escapes this private projection. Prior counts, rates and place scores stay fixed.
         projection = gdna.project(calibration)
-        truth = orig_priors(projection, region_arrays, multi_loci, **kwargs).gdna_eff_len
-        out = dataclasses.replace(shipped, gdna_eff_len=truth) if substitute else shipped
+        truth = orig_priors(projection, region_arrays, multi_loci, **kwargs)
+        # the EM's length and the one the loci table reports, which differ by gDNA's scale on each reference
+        lengths = {f: getattr(truth, f) for f in ("gdna_eff_len", "reported_gdna_eff_len")}
+        out = dataclasses.replace(shipped, **lengths) if substitute else shipped
         fired["gdna"] += 1
-        record("gdna_", shipped.gdna_eff_len, truth, out.gdna_eff_len)
+        record("gdna_", shipped.gdna_eff_len, truth.gdna_eff_len, out.gdna_eff_len)
         return out
 
     if gdna is not None:

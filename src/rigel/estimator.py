@@ -379,6 +379,9 @@ class AbundanceEstimator:
         # Per-locus profiling stats (populated if emit_locus_stats=True)
         self.locus_stats: list[dict] | None = None
         self.iteration_limit_loci = 0
+        #: gDNA's density scale on each reference, as its place weights and its length carried them
+        #: (``calibration.local_gdna``); ``None`` until a run fits them
+        self.reference_gdna_scales = None
 
     @property
     def effective_lengths(self) -> np.ndarray:

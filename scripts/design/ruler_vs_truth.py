@@ -34,7 +34,7 @@ ladder-derived panel, or the test chromosome's index is loaded against the ladde
 
 ``--scale`` tests whether every hypothesis class's opportunities are on one scale: the E-step balances two hypotheses
 only if their opportunities are the same multiple of the yield the simulator drew them with. It prints L / Y,
-unanchored, for the locus gDNA component (``LocusPriors.gdna_eff_len`` against the gDNA-space yield over its
+unanchored, for the locus gDNA component (``LocusPriors.reported_gdna_eff_len`` against the gDNA-space yield over its
 footprint), the synthetic spans and the annotated transcripts (the shipped lengths against ``partition_array``), by
 probed class with the junction-probed transcripts apart, then the pairwise class-mean ratios, which must agree to
 ``ONE_SCALE_TOL``. The pipeline runs to the prior assembly and stops there: no EM.
@@ -935,7 +935,7 @@ def scale_readout(index, index_dir, panel_dir, condition, config, min_frags: int
     id2name = {v: k for k, v in index.ref_name_to_id.items()}
     n_loci, blocks = locus_blocks(cap["multi_loci"])
     Y_g = gdna_space_yield(sim, blocks, n_loci, id2name, width_step)
-    L_g = np.asarray(cap["priors"].gdna_eff_len, dtype=np.float64)
+    L_g = np.asarray(cap["priors"].reported_gdna_eff_len, dtype=np.float64)
     gdna_count = np.asarray(cap["priors"].gdna_count, dtype=np.float64)
     jp = junction_probed_flags(sim, index)
     pf_loc = footprint_probed_fraction(sim, blocks, n_loci, id2name)

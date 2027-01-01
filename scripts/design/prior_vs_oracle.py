@@ -65,6 +65,7 @@ from _scan_cache import bam_identity  # noqa: E402
 import rigel.calibration.priors as PRIORS  # noqa: E402
 from rigel.calibration.calibrate import calibrate  # noqa: E402
 from rigel.calibration.capture_eff_length import captured_as_gdna, captured_as_rna, fit_capture_response  # noqa: E402
+from rigel.calibration.local_gdna import fit_reference_gdna_scales  # noqa: E402
 from rigel.calibration.region_arrays import RegionArrays  # noqa: E402
 from rigel.index import TranscriptIndex  # noqa: E402
 from rigel.pipeline import (  # noqa: E402
@@ -77,7 +78,7 @@ from rigel.pipeline import (  # noqa: E402
 )
 
 #: The ``LocusPriors`` fields: the noop gate holds every one byte-identical.
-PRIOR_FIELDS = ("gdna_count", "fragment_count", "gdna_eff_len")
+PRIOR_FIELDS = ("gdna_count", "fragment_count", "gdna_eff_len", "reported_gdna_eff_len")
 
 # ── the scoring ──────────────────────────────────────────────────────────────────────────────────
 
@@ -150,9 +151,9 @@ def capture_priors(buffer, index, strand_models, tables, region_arrays, stats, c
     captured: dict = {}
     original = PRIORS.assemble_priors
 
-    def _wrapper(cal, ra, multi_loci):
+    def _wrapper(cal, ra, multi_loci, **kwargs):
         captured["multi_loci"] = multi_loci
-        captured["priors"] = original(cal, ra, multi_loci)
+        captured["priors"] = original(cal, ra, multi_loci, **kwargs)
         raise _StopAfterPriors
 
     PRIORS.assemble_priors = _wrapper
@@ -174,26 +175,28 @@ def capture_priors(buffer, index, strand_models, tables, region_arrays, stats, c
     return captured["multi_loci"], captured["priors"]
 
 
-def oracle_priors(oracle: OracleTruth, calibration, region_arrays, multi_loci):
+def oracle_priors(oracle: OracleTruth, calibration, region_arrays, multi_loci, scales=None):
     """O, the prior a perfect deconvolution would produce, and the ``noop`` gate beside it. Returns ``(O, noop)``.
 
     ``override_masses`` swaps the six mass arrays for the origin-split truth. ``noop`` re-injects the shipped
-    masses through the identical ``dataclasses.replace`` and must come back byte-identical.
+    masses through the identical ``dataclasses.replace`` and must come back byte-identical. ``scales`` are the run's own
+    gDNA scales by reference, so the length stays ``P``'s.
     """
     override = oracle.override_masses(region_arrays)
     check_override_fields(override)
     o = PRIORS.assemble_priors(
-        dataclasses.replace(calibration, **override), region_arrays, multi_loci
+        dataclasses.replace(calibration, **override), region_arrays, multi_loci, scales=scales
     )
     noop = PRIORS.assemble_priors(
         dataclasses.replace(calibration, **{f: getattr(calibration, f) for f in OVERRIDE_FIELDS}),
         region_arrays,
         multi_loci,
+        scales=scales,
     )
     return o, noop
 
 
-def share_priors(oracle: OracleTruth, calibration, region_arrays, multi_loci):
+def share_priors(oracle: OracleTruth, calibration, region_arrays, multi_loci, scales=None):
     """S, the O arm with the gDNA count's crossing term converted by gDNA's own true per-boundary share.
 
     ``assemble_priors`` converts the crossing term by one pooled share, ``q = mass / count`` off the mixture, so
@@ -205,7 +208,7 @@ def share_priors(oracle: OracleTruth, calibration, region_arrays, multi_loci):
     truth_cal = dataclasses.replace(calibration, **oracle.override_masses(region_arrays))
     return PRIORS.assemble_priors(
         dataclasses.replace(truth_cal, boundary_mass_per_crossing=shares["gdna"]),
-        region_arrays, multi_loci,
+        region_arrays, multi_loci, scales=scales,
     ), shares
 
 
@@ -292,8 +295,9 @@ def measure_condition(bam, index, pipeline_config, work_dir, tag, *, oracle_cach
     cal, multi_loci, p_arm = _calibrate_and_prior(
         payload, strand_model, buffer, stats, index, ra, pipeline_config
     )
-    o_arm, noop = oracle_priors(oracle, cal, ra, multi_loci)
-    s_arm, _shares = share_priors(oracle, cal, ra, multi_loci)
+    scales = fit_reference_gdna_scales(cal, ra)
+    o_arm, noop = oracle_priors(oracle, cal, ra, multi_loci, scales)
+    s_arm, _shares = share_priors(oracle, cal, ra, multi_loci, scales)
 
     noop_identical = {
         f: bool(np.array_equal(getattr(noop, f), getattr(p_arm, f))) for f in PRIOR_FIELDS

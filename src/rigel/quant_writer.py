@@ -251,6 +251,9 @@ def _summary(result, index, command: dict, tables: dict, fl_summary: dict) -> di
         "iteration_limit_loci": result.estimator.iteration_limit_loci,
         "unannotated": unannotated_summary(result.calibration_track, tables["gene_quant"]["count"]),
         "gdna_em_effective_length": _series_summary(tables["loci"], "gdna_em_effective_length"),
+        "gdna_reference_scales": _reference_scales_summary(
+            result.estimator.reference_gdna_scales, index.ref_names
+        ),
         "fragment_length": fl_summary,
         "length_tables": _length_tables_summary(result.length_tables),
         "quantification": _quantification_summary(
@@ -571,6 +574,19 @@ def _calibration_summary(cal, junction_cap: float, response) -> dict:
         "n_regions": int(cal.n_regions),
         "n_boundaries": int(cal.n_boundaries),
         "n_sj": int(cal.n_sj),
+    }
+
+
+def _reference_scales_summary(scales, ref_names) -> dict:
+    """gDNA's density on each reference over that of the genome at large, as the locus EM read it
+    (`calibration.local_gdna`): the ``dispersion`` between the references (``None`` where Poisson noise explains it), how
+    many ``references`` have opportunity, and ``by_reference`` every scale that is not 1."""
+    return {
+        "dispersion": float(scales.alpha) if scales.active else None,
+        "references": int(scales.n_live),
+        "by_reference": {
+            str(name): float(scale) for name, scale in zip(ref_names, scales.s_ref) if scale != 1.0
+        },
     }
 
 

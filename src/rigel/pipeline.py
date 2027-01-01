@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from .calibration import CalibrationResult
     from .calibration.capture_eff_length import CaptureResponse
     from .calibration.fl import FLModels
+    from .calibration.local_gdna import ReferenceGdnaScales
     from .calibration.region_arrays import RegionArrays
     from .calibration.shared_length_law import LengthTables
     from .calibration.splice_graph import ScanGraph, SpliceJunctionGeometry
@@ -920,6 +921,7 @@ def run_locus_em_partitioned(
     fragment_count: np.ndarray,
     gdna_eff_len: np.ndarray,
     *,
+    reported_gdna_eff_len: np.ndarray | None = None,
     intergenic_rate: float = 0.0,
     annotations: "AnnotationTable | None" = None,
     emit_locus_stats: bool = False,
@@ -930,7 +932,8 @@ def run_locus_em_partitioned(
     one ``run_batch_locus_em_partitioned`` call (the solver runs its own threads), and appends a per-locus dict to
     ``estimator.locus_results`` for ``get_loci_df``. Calibration enters as its per-locus gDNA count, which
     :func:`em_pseudocounts` reads against its count of every fragment it deposited on the locus. The loci table's
-    ``has_gdna`` is structural: some unspliced unit carries a finite gDNA log-likelihood.
+    ``has_gdna`` is structural: some unspliced unit carries a finite gDNA log-likelihood. Its gDNA length is
+    ``reported_gdna_eff_len``, which leaves out the references' density scales that ``gdna_eff_len`` may carry.
     """
     if not multi_loci:
         return
@@ -970,7 +973,7 @@ def run_locus_em_partitioned(
         rna_prior,
         n_em_fragments=n_em_fragments,
         has_gdna=n_gdna_eligible > 0,
-        gdna_eff_len=gdna_eff_len,
+        gdna_eff_len=gdna_eff_len if reported_gdna_eff_len is None else reported_gdna_eff_len,
     )
 
     n_units = sum(n_em_fragments)
@@ -1055,6 +1058,7 @@ def quant_from_buffer(
     """
     from . import locus_partition as _lp
     from .calibration.capture_eff_length import GdnaPlaceWeights, place_efficiencies
+    from .calibration.local_gdna import fit_reference_gdna_scales, scaled_gdna_calibration
     from .calibration.priors import assemble_priors, intergenic_gdna_rate
     from .locus import build_multi_loci
 
@@ -1062,12 +1066,18 @@ def quant_from_buffer(
     # transcripts' geometry and RNA's normaliser read the same tables; calibration and the priors keep `gdna_pmf`.
     rna_fl, gdna_fl = length_models(tables)
 
+    # gDNA's density on each reference: a locus that joins several has one gDNA rate, so its place weights and its
+    # length carry what the references differ by
+    ref_scales = fit_reference_gdna_scales(calibration, region_arrays)
+    _log_reference_gdna_scales(ref_scales, index.ref_names)
+
     estimator = AbundanceEstimator(
         index.num_transcripts,
         em_config=em_config,
         geometry=geometry,
         is_synthetic=index.t_df["is_synthetic"].values,
     )
+    estimator.reference_gdna_scales = ref_scales
 
     em_data = score_fragments(
         buffer,
@@ -1085,8 +1095,10 @@ def quant_from_buffer(
             rna_calibration, region_arrays, index, junction_cap, junctions=junctions
         ),
         None
-        if rna_calibration is calibration
-        else GdnaPlaceWeights(calibration, rna_calibration, region_arrays, index),
+        if (rna_calibration is calibration and not ref_scales.active)
+        else GdnaPlaceWeights(
+            scaled_gdna_calibration(calibration, ref_scales), rna_calibration, region_arrays, index
+        ),
         controls=controls,
     )
 
@@ -1101,7 +1113,7 @@ def quant_from_buffer(
     if annotations is None:
         em_data.frag_ids = None
 
-    priors = assemble_priors(calibration, region_arrays, multi_loci)
+    priors = assemble_priors(calibration, region_arrays, multi_loci, scales=ref_scales)
     if controls is not None:
         controls.exclude_gdna(multi_loci, em_data)
     partitions = _lp.view_and_free(em_data, multi_loci)
@@ -1116,6 +1128,7 @@ def quant_from_buffer(
         priors.gdna_count,
         priors.fragment_count,
         priors.gdna_eff_len,
+        reported_gdna_eff_len=priors.reported_gdna_eff_len,
         intergenic_rate=intergenic_gdna_rate(calibration, region_arrays),
         annotations=annotations,
         emit_locus_stats=emit_locus_stats,
@@ -1398,6 +1411,23 @@ def _log_length_tables(tables: "LengthTables") -> None:
         decision.weight,
         float(np.dot(bins, tables.rna)),
         float(np.dot(bins, tables.gdna)),
+    )
+
+
+def _log_reference_gdna_scales(scales: "ReferenceGdnaScales", ref_names: list[str]) -> None:
+    """Log how far gDNA's density differs between the references, where it does."""
+    if not scales.active:
+        return
+    top = int(np.argmax(scales.s_ref))
+    logger.info(
+        "gDNA density by reference: %d references with opportunity differ beyond Poisson noise (dispersion %.4g). "
+        "Against the genome at large the scales run from %.4g to %.4g, %.4g at the median; the highest is %s's",
+        scales.n_live,
+        scales.alpha,
+        float(scales.s_ref.min()),
+        float(scales.s_ref.max()),
+        float(np.median(scales.s_ref)),
+        ref_names[top],
     )
 
 

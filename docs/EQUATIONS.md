@@ -1863,6 +1863,25 @@ count's overlap weights `ω`:
 once. The crossing support `E_f[w−1]` counts a start at every boundary its fragment crosses and would read the density
 `ρ q̄`. The share is gDNA's own geometry, never the pooled `q` (`tests/calibration/test_priors.py`).
 
+**gDNA's density by reference** (`local_gdna.fit_reference_gdna_scales`; issue #78). The component has one rate, and a
+locus that multimappers join over several references has one component. Let reference `r` hold gDNA at `s_r ρ`. With
+`K_r = Σ k_r + Σ k_e q_e` and `W_r = Σ S_r c_r + Σ M_e c_e` over all of its objects,
+
+    K_r | s_r ~ Poisson(s_r ρ W_r),     s_r ~ Gamma(α, α),     ρ = Σ_r K_r / Σ_r W_r
+
+so `K_r ~ NegBinom(mean ρ W_r, size α)`. `α` maximises `Σ_r log NB(K_r; ρ W_r, α)` over octaves from `1/Σ K` to `Σ K`,
+then within the best, and is `∞` where the Poisson's sum is no lower. The scale is the posterior mean
+`(K_r + α)/(ρ W_r + α)` over the median of those means, each weighted by `W_r`. The mean `ρ` cannot be the unit: a contig
+that holds most of the gDNA on next to no length raises it, every chromosome then reads far below 1, and a gDNA term that
+low falls under the scorer's pruning bound. The median holds as long as less than half of the opportunity is unusual.
+
+With `c_o → s_r(o) c_o` in gDNA's place weight (§15) and in the sum above, a fragment's gDNA term over the component's
+length is `s_r c_p / Σ_o s_r(o) S_o c_o`: the chance that a fragment of a field of density `s_r ρ c` starts there. A scale
+common to the locus cancels, up to the rounding of the stored term, except in the pruning within a place, which compares
+the gDNA term with RNA's before the length divides it. Every scale is exactly 1 with one reference, or where the counts
+are no more dispersed than Poisson ones. At equal true densities the noise of the counts can still favour a finite `α`,
+with scales within that noise (`tests/calibration/test_local_gdna.py`).
+
 **Transcripts and synthetic spans** (`transcript_capture_eff_lengths`). Pieces and cuts come
 from the annotation and the RNA law; a cut is a junction where its pieces are different exons with a region between.
 

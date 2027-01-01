@@ -1662,6 +1662,23 @@ fragments on the STAR rung) and are 4–7 % of it, so the share reads that much 
 capture ON, clipped to one, an RNA pseudocount of exactly 0 on 7.66 M fragments. The simulator's alignments hold no
 multimapper and cannot show it.
 
+**The density of gDNA on each reference** (`local_gdna.fit_reference_gdna_scales`; `EQUATIONS.md` §11). A locus has one
+gDNA rate, and multimappers join references whose gDNA differs by orders of magnitude: `chrM`, of which a cell holds
+hundreds of copies or more, and its copies in the nucleus.
+
+> **gDNA's efficiencies are multiplied by its density on each reference over that of the genome at large, in its place
+> weights and in its length alike, and in nothing else.** The scales are read from calibration's own counts as one
+> Gamma-Poisson family, with no threshold. RNA's weights, the transcripts' lengths, the locus's two counts and the
+> intergenic rate do not read them.
+
+The loci table's `gdna_em_effective_length` leaves them out (`LocusPriors.reported_gdna_eff_len`), so a count over that
+length stays a density of gDNA in the uncaptured unit of §7.2. The scales are in the log and in `summary.json`. Two
+limits ship stated. Without strands nothing on `chrM`, which has no introns, separates RNA from gDNA, so its count and
+with it its scale are read too low. And an intergenic place is priced at the one intergenic rate on every reference.
+*Refused*: a scale for each region. With 60 % added DNA in an archived captured breast tumour (real) the genes were then
+off by 42,746 fragments, where one rate left 37,002, and in a simulated captured library without gDNA the RNA counted as
+gDNA rose from 5,272 fragments to 25,802.
+
 ### 9.4 A multimapper's places, and the intergenic background
 
 > **A fragment's likelihood under a component sums, over its places, each place's term times its capture weight; hits

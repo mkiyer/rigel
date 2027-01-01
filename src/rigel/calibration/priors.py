@@ -15,10 +15,12 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from .local_gdna import scaled_gdna_calibration
 from .region_arrays import boundary_region_indices, overlapping_region_runs
 
 if TYPE_CHECKING:
     from ..locus import MultiLocus
+    from .local_gdna import ReferenceGdnaScales
     from .region_arrays import RegionArrays
     from .result import CalibrationResult
 
@@ -31,7 +33,11 @@ class LocusPriors:
     #: calibration's count of every fragment it deposited on the same objects, gDNA and RNA, spliced or not: what
     #: ``gdna_count`` is a share of
     fragment_count: np.ndarray
-    gdna_eff_len: np.ndarray  # capture-contracted effective length of the gDNA component
+    #: the length the EM divides gDNA by: capture-contracted, and each object also weighted by gDNA's density scale on its
+    #: reference (``local_gdna``)
+    gdna_eff_len: np.ndarray
+    #: the same without the references' scales, as the loci table reports it: equal where no scale is active
+    reported_gdna_eff_len: np.ndarray
 
 
 def region_locus_shares(
@@ -167,6 +173,8 @@ def assemble_priors(
     calibration: "CalibrationResult",
     region_arrays: "RegionArrays",
     multi_loci: "list[MultiLocus]",
+    *,
+    scales: "ReferenceGdnaScales | None" = None,
 ) -> LocusPriors:
     """Build the per-locus EM prior inputs from the calibration result.
 
@@ -214,6 +222,10 @@ def assemble_priors(
     the gDNA count would hold the drawn multimappers and its divisor none, and a locus that multimappers join could be
     handed a share above one. Every term of the gDNA count is a part of a term of the fragment count, summed in the same
     order, so ``gdna_count <= fragment_count`` holds in floating point too.
+
+    ``scales`` are gDNA's density scales on the references (``local_gdna``), which its place weights carry as well. They
+    multiply the efficiencies in ``gdna_eff_len`` alone: the counts are not scaled, and ``reported_gdna_eff_len`` leaves
+    them out.
     """
     if calibration.n_regions != region_arrays.n_regions:
         raise ValueError(
@@ -259,15 +271,21 @@ def assemble_priors(
     # the gDNA effective length: gDNA's conserved shares of the count's own objects at their efficiencies
     region_s = np.asarray(calibration.gdna_region_eff_len, dtype=np.float64)
     boundary_m = np.asarray(calibration.gdna_boundary_conserved_len, dtype=np.float64)
-    c_region = np.asarray(calibration.gdna_capture_efficiency_region, dtype=np.float64)
-    c_boundary = np.asarray(calibration.gdna_capture_efficiency_boundary, dtype=np.float64)
-    eff_len = by_region(region_s * c_region) + by_boundary(boundary_m * c_boundary)
+
+    def length(of: "CalibrationResult") -> np.ndarray:
+        c_region = np.asarray(of.gdna_capture_efficiency_region, dtype=np.float64)
+        c_boundary = np.asarray(of.gdna_capture_efficiency_boundary, dtype=np.float64)
+        return by_region(region_s * c_region) + by_boundary(boundary_m * c_boundary)
+
+    reported = length(calibration)
+    scaled = scales is not None and scales.active
 
     return LocusPriors(
         gdna_count=gdna_locus,
         fragment_count=fragment_locus,
         # in canonical uncaptured-baseline units; no floor, because the EM reads a zero yield as "cannot emit"
-        gdna_eff_len=eff_len,
+        gdna_eff_len=length(scaled_gdna_calibration(calibration, scales)) if scaled else reported,
+        reported_gdna_eff_len=reported,
     )
 
 

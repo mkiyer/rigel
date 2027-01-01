@@ -5,6 +5,27 @@ All notable changes to Rigel will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Indexes of 0.9.0 (format 15) stay valid, and `summary.json` keeps schema 13.
+
+### Added
+
+- **`gdna_reference_scales` in `summary.json`**: how far gDNA's density differs between the references, as the EM read
+  it. The log names the range and the reference with the highest.
+
+### Changed
+
+- **gDNA's density may differ between references** (issue #78). Multimappers join `chrM`, whose gDNA is hundreds of times
+  as dense, and the chromosomes that hold copies of its genes into one locus, to which the EM gave one gDNA rate, so that
+  gDNA of `chrM` was counted as RNA of its genes. Each reference now has a scale, learned from the library without a
+  threshold.
+  With 3.4 million pairs of DNA added to 2.3 million of an archived breast tumour that was not captured (real), the count
+  of `chrM`'s genes rises by 5.0 %, where it rose by 91.3 %, and the genes are off by 24,635 fragments (29,682). In two
+  captured archived tumours with 60 % added DNA (real) they are off by 36,306 (37,002) and 100,341 (101,196). Six simulated
+  libraries change little either way. The worst change is at 50 % gDNA, not captured: 105,650 fragments of transcript
+  error (105,206).
+
 ## [0.9.0] - 2026-12-31
 
 **Build every index anew, and add the genes of ribosomal RNA to the annotation first** (*To upgrade*, below). Captured

@@ -122,6 +122,7 @@ LAYERS: tuple[tuple[int, str, tuple[str, ...]], ...] = (
         7,
         "assemble — turning the solve into a result",
         (
+            "local_gdna",
             "priors",
             "result",
             "track",

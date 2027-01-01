@@ -458,6 +458,29 @@ def test_the_calibration_block_is_the_library_scalars_the_manual_lists(quant_run
     assert _manual_block("calibration") == listed
 
 
+def test_the_reference_scales_block_is_what_the_em_read_and_the_manual_lists(quant_run):
+    """One reference has no other to differ from: no dispersion and no scale. Where the references differ every scale
+    that is not 1 is listed under its reference's name."""
+    pr, result, _args, _out, summary = quant_run
+    held = summary["gdna_reference_scales"]
+    assert held == {"dispersion": None, "references": 1, "by_reference": {}}
+    assert _manual_block("gdna_reference_scales") == set(held)
+    scales = replace(
+        pr.estimator.reference_gdna_scales,
+        s_ref=np.array([1.0, 412.5, 0.25]),
+        alpha=0.0625,
+        n_live=3,
+        active=True,
+    )
+    written = quant_writer._reference_scales_summary(scales, ["chr1", "chrM", "chrY"])
+    assert written == {
+        "dispersion": 0.0625,
+        "references": 3,
+        "by_reference": {"chrM": 412.5, "chrY": 0.25},
+    }
+    assert json.loads(json.dumps(written, allow_nan=False)) == written
+
+
 def test_the_observable_genome_block_is_the_indexs_record_the_manual_lists(quant_run):
     """The index's record of its mask over every reference's bases."""
     _pr, result, _args, _out, summary = quant_run
